@@ -466,6 +466,15 @@ panel or a registered server's **Shared SSH keys** panel; access starts empty.
 Clanky stores public metadata and grants, never private keys or passphrases.
 The custodian must remain connected and its selected keys must remain loaded.
 
+On a Linux worker with the Clanky-managed SSH agent, run
+`clanky worker ssh-agent refresh` as the worker account after adding or replacing
+keys with OpenSSH's standard filenames under `~/.ssh`, such as `id_ed25519`.
+This empties the worker's agent, then loads only those current keys, prompting
+for passphrases as needed. Failed or skipped keys stay unloaded; if there are no
+standard keys, the agent stays empty. This does not change key files, restart
+the worker, or change sharing grants. **Discover keys** shows the new inventory.
+After a host reboot, the existing first-login unlock still applies.
+
 Ordinary workspaces and direct server commands, terminals and chats can use
 shared keys alongside the execution host's existing local agent identities,
 SSH configuration and key files. Server grants apply only to direct server

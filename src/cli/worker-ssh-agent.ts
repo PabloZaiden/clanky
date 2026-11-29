@@ -44,7 +44,7 @@ export interface WorkerSshAgentConfiguration {
   sshAddPath: string;
 }
 
-export type WorkerSshAgentOperation = "unlock" | "status" | "relay";
+export type WorkerSshAgentOperation = "unlock" | "refresh" | "status" | "relay";
 
 export interface WorkerSshAgentCommand {
   operation: WorkerSshAgentOperation;
@@ -276,8 +276,8 @@ export function parseWorkerSshAgentArgs(
   args: readonly string[],
 ): WorkerSshAgentCommand {
   const [operation, ...rest] = args;
-  if (operation !== "unlock" && operation !== "status" && operation !== "relay") {
-    throw new Error("Worker ssh-agent command must be unlock, status, or relay");
+  if (operation !== "unlock" && operation !== "refresh" && operation !== "status" && operation !== "relay") {
+    throw new Error("Worker ssh-agent command must be unlock, refresh, status, or relay");
   }
   let ifNeeded = false;
   for (const arg of rest) {
@@ -335,13 +335,17 @@ function countIdentities(output: string): number {
   return output.trim() ? output.trim().split(/\r?\n/).length : 0;
 }
 
-async function listAgentIdentities(
-  configuration: WorkerSshAgentConfiguration,
-): Promise<ProcessResult> {
-  const environment = {
+function workerSshAgentEnvironment(configuration: WorkerSshAgentConfiguration) {
+  return {
     HOME: configuration.homeDirectory,
     SSH_AUTH_SOCK: configuration.paths.socketPath,
   };
+}
+
+async function listAgentIdentities(
+  configuration: WorkerSshAgentConfiguration,
+): Promise<ProcessResult> {
+  const environment = workerSshAgentEnvironment(configuration);
   let result: ProcessResult = {
     exitCode: 2,
     stdout: "",
@@ -355,9 +359,10 @@ async function listAgentIdentities(
   return result;
 }
 
-async function hasDefaultSshIdentity(
+async function* existingDefaultSshIdentities(
   configuration: WorkerSshAgentConfiguration,
-): Promise<boolean> {
+  homeDirectory: string,
+): AsyncGenerator<string> {
   // Query the matching client without loading user or system SSH configuration.
   const sshPath = resolve(dirname(configuration.sshAddPath), "ssh");
   const defaults = await runProcess(sshPath, ["-F", "/dev/null", "-G", "-T", "localhost"], {}, false);
@@ -369,31 +374,59 @@ async function hasDefaultSshIdentity(
   if (identities.length === 0) {
     throw new Error("OpenSSH did not report its default identity files.");
   }
-  // Bare ssh-add looks up the account's home rather than reading $HOME.
-  const homeDirectory = userInfo().homedir;
   for (const [, identity] of identities) {
     if (!identity) continue;
     const path = resolve(homeDirectory, identity);
     try {
       await stat(path);
-      return true;
     } catch (error) {
       if (typeof error === "object" && error !== null
           && "code" in error && error.code === "ENOENT") continue;
       throw new Error(`Unable to inspect SSH identity: ${path}`, { cause: error });
     }
+    yield path;
+  }
+}
+
+async function hasDefaultSshIdentity(configuration: WorkerSshAgentConfiguration): Promise<boolean> {
+  // Bare ssh-add looks up the account's home rather than reading $HOME.
+  for await (const _ of existingDefaultSshIdentities(configuration, userInfo().homedir)) {
+    return true;
   }
   return false;
+}
+
+async function refreshWorkerSshAgent(configuration: WorkerSshAgentConfiguration): Promise<number> {
+  const identities: string[] = [];
+  for await (const path of existingDefaultSshIdentities(configuration, configuration.homeDirectory)) {
+    identities.push(path);
+  }
+
+  const environment = workerSshAgentEnvironment(configuration);
+  const cleared = await runProcess(configuration.sshAddPath, ["-D"], environment, false);
+  if (cleared.exitCode !== 0) {
+    const details = cleared.stderr.trim() || cleared.stdout.trim() || `exit code ${String(cleared.exitCode)}`;
+    throw new Error(`Unable to clear the Clanky worker SSH agent: ${details}`);
+  }
+  if (identities.length === 0) return 0;
+
+  const added = await runProcess(configuration.sshAddPath, identities, environment, true);
+  if (added.exitCode !== 0) {
+    throw new Error(`The Clanky worker SSH agent was cleared, but ssh-add could not load all current identities (exit code ${String(added.exitCode)}).`);
+  }
+  const listed = await listAgentIdentities(configuration);
+  if (listed.exitCode !== 0) {
+    const details = listed.stderr.trim() || listed.stdout.trim() || `exit code ${String(listed.exitCode)}`;
+    throw new Error(`Unable to verify the refreshed Clanky worker SSH agent: ${details}`);
+  }
+  return countIdentities(listed.stdout);
 }
 
 export async function unlockWorkerSshAgent(
   configuration: WorkerSshAgentConfiguration,
   options: { allowNoKeys?: boolean } = {},
 ): Promise<WorkerSshAgentUnlockResult> {
-  const environment = {
-    HOME: configuration.homeDirectory,
-    SSH_AUTH_SOCK: configuration.paths.socketPath,
-  };
+  const environment = workerSshAgentEnvironment(configuration);
   const listed = await listAgentIdentities(configuration);
   if (listed.exitCode === 0) {
     return {
@@ -444,10 +477,7 @@ async function getWorkerSshAgentStatus(
   const listed = await runProcess(
     configuration.sshAddPath,
     ["-l"],
-    {
-      HOME: configuration.homeDirectory,
-      SSH_AUTH_SOCK: configuration.paths.socketPath,
-    },
+    workerSshAgentEnvironment(configuration),
     false,
   );
   if (listed.exitCode === 0) {
@@ -488,6 +518,15 @@ export async function runWorkerSshAgentCommand(
   }
   if (command.operation === "status") {
     context.stdout.write(`${JSON.stringify(await getWorkerSshAgentStatus(configuration))}\n`);
+    return { exitCode: 0 };
+  }
+  if (command.operation === "refresh") {
+    const identities = await refreshWorkerSshAgent(configuration);
+    context.stdout.write(`${JSON.stringify({
+      socket: configuration.paths.socketPath,
+      unlocked: identities > 0,
+      identities,
+    })}\n`);
     return { exitCode: 0 };
   }
   const result = await unlockWorkerSshAgent(configuration, { allowNoKeys: command.ifNeeded });

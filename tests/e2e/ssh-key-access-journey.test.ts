@@ -1,9 +1,9 @@
 import { beforeAll, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import net from "node:net";
-import { lstat, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, rm, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import {
   compiledClankyCommand, enrollMeshWorker, meshJsonRequest, meshNodeDiagnostics,
   startMeshNode, stopMeshNode, type ManagedMeshNode,
@@ -30,8 +30,16 @@ test("workspace grants filter a Mesh custodian agent and revoke new signatures l
   let failure: unknown;
   try {
     const home = join(directory, "home");
-    const agentPath = join(directory, "agent");
     await mkdir(home, { mode: 0o700 });
+    const command = await compiledClankyCommand();
+    const agentCli = [...command, "worker", "ssh-agent"];
+    const cliEnvironment = currentEnvironment({ HOME: home, CLANKY_DATA_DIR: join(home, "data"), SSH_AUTH_SOCK: undefined, BASH_ENV: undefined, ENV: undefined });
+    let agentPath = join(directory, "agent");
+    if (process.platform === "linux") {
+      const status = await requireCommand([...agentCli, "status"], { cwd: directory, env: cliEnvironment });
+      agentPath = JSON.parse(status.stdout).socket;
+      await mkdir(dirname(agentPath), { recursive: true, mode: 0o700 });
+    }
     const environment = currentEnvironment({ HOME: home, SSH_AUTH_SOCK: agentPath, BASH_ENV: undefined, ENV: undefined });
     agent = Bun.spawn(["ssh-agent", "-D", "-a", agentPath], {
       cwd: directory, env: environment, stdout: "pipe", stderr: "pipe",
@@ -49,7 +57,6 @@ test("workspace grants filter a Mesh custodian agent and revoke new signatures l
     const unselected = join(directory, "unselected");
     for (const key of [selected, unselected]) await requireCommand(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", key === selected ? "selected" : "unselected", "-f", key], { cwd: directory, env: environment });
     await requireCommand(["ssh-add", selected, unselected], { cwd: directory, env: environment });
-    const command = await compiledClankyCommand();
     const controller = await startMeshNode({
       role: "controller", command,
       environment: { HOME: home, SSH_AUTH_SOCK: undefined, CLANKY_SSH_AGENT_SOURCE_SOCK: "", CLANKY_SSH_AGENT_SOCKET_DIR: join(directory, "c") },
@@ -151,6 +158,47 @@ test("workspace grants filter a Mesh custodian agent and revoke new signatures l
     expect((await agentCommand(["-L"])).exitCode).toBe(1);
     expect((await agentCommand(["-T", `${selected}.pub`])).exitCode).not.toBe(0);
     expect((await meshJsonRequest(controller, grantPath, { method: "PUT", body: { enabled: true } })).status).toBe(200);
+    if (process.platform === "linux") {
+      const sshDirectory = join(home, ".ssh");
+      await mkdir(sshDirectory, { mode: 0o700 });
+      const plain = join(sshDirectory, "id_ecdsa");
+      const encrypted = join(sshDirectory, "id_ed25519");
+      const passphrase = "disposable-ssh-key-passphrase";
+      await requireCommand(["ssh-keygen", "-q", "-t", "ecdsa", "-N", "", "-C", "current-plain", "-f", plain], { cwd: directory, env: environment });
+      await requireCommand(["ssh-keygen", "-q", "-t", "ed25519", "-N", passphrase, "-C", "current-encrypted", "-f", encrypted], { cwd: directory, env: environment });
+      const askpass = join(directory, "askpass");
+      await Bun.write(askpass, `#!/bin/sh\nprintf '%s\\n' '${passphrase}'\n`);
+      await chmod(askpass, 0o700);
+      const refreshEnvironment = {
+        ...cliEnvironment,
+        SSH_AUTH_SOCK: socket.body.socketPath,
+        SSH_ASKPASS: askpass,
+        SSH_ASKPASS_REQUIRE: "force",
+      };
+      await requireCommand([...agentCli, "refresh"], { cwd: directory, env: refreshEnvironment });
+      const refreshed = await meshJsonRequest<{ identities: Identity[] }>(controller, `/api/ssh-key-access/sources/${source.body.id}/identities`);
+      expect(refreshed.status).toBe(200);
+      expect(refreshed.body.identities.map((key) => key.comment).sort()).toEqual(["current-encrypted", "current-plain"]);
+      expect((await agentCommand(["-T", `${selected}.pub`])).exitCode).not.toBe(0);
+      expect((await agentCommand(["-T", `${encrypted}.pub`])).exitCode).not.toBe(0);
+
+      const cancelled = await runCommand([...agentCli, "refresh"], {
+        cwd: directory, env: { ...refreshEnvironment, SSH_ASKPASS: "/bin/false" },
+      });
+      expect(cancelled.exitCode).not.toBe(0);
+      expect(cancelled.stderr).toContain("could not load all current identities");
+      const remaining = await requireCommand(["ssh-add", "-L"], { cwd: directory, env: environment });
+      expect(remaining.stdout.trim().split("\n").map((key) => key.split(" ").at(-1))).toEqual(["current-plain"]);
+
+      await unlink(plain);
+      await unlink(encrypted);
+      await requireCommand([...agentCli, "refresh"], { cwd: directory, env: refreshEnvironment });
+      const emptied = await meshJsonRequest<{ identities: Identity[] }>(controller, `/api/ssh-key-access/sources/${source.body.id}/identities`);
+      expect(emptied.status).toBe(200);
+      expect(emptied.body.identities).toEqual([]);
+      await requireCommand(["ssh-add", selected], { cwd: directory, env: environment });
+      expect((await agentCommand(["-T", `${selected}.pub`])).exitCode).toBe(0);
+    }
     agent.kill();
     await agent.exited;
     expect((await agentCommand(["-T", `${selected}.pub`])).exitCode).not.toBe(0);
