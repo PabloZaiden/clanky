@@ -25,6 +25,10 @@ visible; edge-to-edge backgrounds do not mean placing controls underneath them.
 The shared shell follows the keyboard's visual viewport even when a tablet or
 unfolded Duo uses its wide layout, keeping the composer above the keyboard and
 restoring the full height when it closes.
+Terminal focus mode fills the shell's usable content area on iOS, leaving
+system indicators, the native toolbar, and sidebar navigation unobstructed.
+The terminal key row reserves bottom safe-area clearance only when the
+keyboard is closed; the shell already follows the visible keyboard boundary.
 
 On iPhone, the shell hides WebKit's previous/next/Done form accessory bar while
 keeping the web composer and system keyboard. This requires a runtime override

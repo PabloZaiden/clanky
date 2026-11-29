@@ -69,7 +69,7 @@ export function ControlOAuthGrantsContent() {
           <span className="block break-all">{grant.resource}</span>
         </>}
         meta={`Expires ${new Date(grant.expiresAt).toLocaleString()}`} metaPlacement="below"
-        actions={<Button variant="danger" disabled={saving} onClick={() => { setError(null); setRevoke(grant); }}>Revoke access</Button>} />)}
+        actions={<Button tone="danger" disabled={saving} onClick={() => { setError(null); setRevoke(grant); }}>Revoke access</Button>} />)}
     </DataList>
     <ConfirmModal isOpen={revoke !== null} title="Revoke integration access?"
       message={`Revoke access for “${revoke?.clientName ?? ""}”? Its current access and refresh credentials will stop working.`}

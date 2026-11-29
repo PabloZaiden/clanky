@@ -8,6 +8,7 @@ import {
   isThemePreference,
   setLogLevel,
   useRealtimeRefresh,
+  type WebAppAppearanceAdapter,
   type WebAppRootController,
 } from "@pablozaiden/webapp/web";
 import { appJson, appPagePath, getWebAppClientVersion } from "./api-client";
@@ -19,7 +20,7 @@ import type { WebAppRootProps } from "./root-types";
 import { WebAppConfigProvider, useWebAppConfig } from "./webapp-config";
 import type { ThemePreference } from "../contracts";
 import { useSidebarPinProvider } from "@/hooks/useSidebarPinProvider";
-import { AppearanceProvider } from "./appearance-context";
+import { AppearancePreferenceSchema, CLANKY_APPEARANCE } from "@/contracts/schemas/appearance";
 import { CLANKY_REALTIME_RESOURCES } from "@/shared/realtime";
 import { PerformanceStatsPanel } from "./performance-stats-panel";
 import { CLANKY_VERSION } from "../../version";
@@ -55,6 +56,32 @@ function useAccountTheme() {
       return request;
     },
   } : undefined, [config?.currentUser?.id, revision]);
+}
+
+function useAccountAppearance(userId: string | undefined) {
+  const source = useMemo(() => {
+    const listeners = new Set<() => void>();
+    const adapter: WebAppAppearanceAdapter = {
+      async load(signal) {
+        return AppearancePreferenceSchema.parse(await appJson("/api/preferences/appearance", { signal }));
+      },
+      async save(value, signal) {
+        await appJson("/api/preferences/appearance", { method: "PUT", body: JSON.stringify(value), signal });
+      },
+      subscribe(listener) {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      },
+    };
+    return { adapter, invalidate: () => { for (const listener of listeners) listener(); } };
+  }, [userId]);
+  useRealtimeRefresh({
+    enabled: Boolean(userId),
+    resources: [CLANKY_REALTIME_RESOURCES.appearance],
+    refresh: source.invalidate,
+    deps: [source],
+  });
+  return userId ? source.adapter : undefined;
 }
 
 function ClankyApplicationContent({ children }: { children: ReactNode }) {
@@ -94,10 +121,8 @@ function ClankyApplicationContent({ children }: { children: ReactNode }) {
   }
   const identity = config?.currentUser?.id ?? `${external?.scope ?? ""}:${external?.generation ?? 0}`;
   return <Fragment key={identity}>
-    <AppearanceProvider accountBacked={Boolean(config?.currentUser)}>
-      {children}
-      {config?.currentUser ? <PerformanceStatsPanel version={config.version} /> : null}
-    </AppearanceProvider>
+    {children}
+    {config?.currentUser ? <PerformanceStatsPanel version={config.version} /> : null}
   </Fragment>;
 }
 
@@ -108,6 +133,7 @@ export function ClankyApplication({ children }: { children: ReactNode }) {
 export const ClankyRoot = forwardRef<WebAppRootController, WebAppRootProps>(function ClankyRoot(props, controllerRef) {
   const { config, external, refresh } = useWebAppConfig();
   const theme = useAccountTheme();
+  const appearance = useAccountAppearance(config?.currentUser?.id);
   const pins = useSidebarPinProvider();
   const uiVersion = getWebAppClientVersion();
   return <WebAppRoot
@@ -115,6 +141,7 @@ export const ClankyRoot = forwardRef<WebAppRootController, WebAppRootProps>(func
     ref={controllerRef}
     version={uiVersion ?? props.version ?? config?.version ?? ""}
     theme={theme}
+    appearance={{ ...CLANKY_APPEARANCE, storageKey: "clanky.appearance", fileBrand: "Clanky", adapter: appearance }}
     sidebar={{
       ...props.sidebar,
       pinning: props.sidebar.pinning === false ? false : {

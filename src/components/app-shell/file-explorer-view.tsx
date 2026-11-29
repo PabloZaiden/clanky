@@ -1035,7 +1035,7 @@ export function FileExplorerView({
             <Button
               type="submit"
               form="file-explorer-rename-form"
-              variant="secondary"
+              variant="ghost"
               loading={renamingNode}
               disabled={!renameInputValue.trim()}
             >
@@ -1130,7 +1130,7 @@ export function FileExplorerView({
               <Button
                type="submit"
                form="explorer-root-picker-form"
-               variant="secondary"
+               variant="ghost"
                disabled={!normalizedRootInputValue || !pickerHasChanges || fullTreePreference.loading || fullTreePreference.saving}
               >
                Apply changes

@@ -155,7 +155,7 @@ export function RelaySettingsContent() {
                       >
                         Edit pairing
                       </Button>
-                      <Button size="sm" variant="danger" disabled={saving} onClick={() => setConfirmUnpair(relay.name)}>Unpair</Button>
+                      <Button size="sm" tone="danger" disabled={saving} onClick={() => setConfirmUnpair(relay.name)}>Unpair</Button>
                     </div>}
                 />
               ))}

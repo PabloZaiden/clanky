@@ -1,8 +1,5 @@
 import type { CSSProperties } from "react";
-import type { VisualViewportState } from "../common/use-visual-viewport";
-
-export { useVisualViewport } from "../common/use-visual-viewport";
-export type { VisualViewportState } from "../common/use-visual-viewport";
+import type { VisualViewportState } from "@pablozaiden/webapp/web";
 
 const MIN_BOTTOM_CLEARANCE_PX = 12;
 

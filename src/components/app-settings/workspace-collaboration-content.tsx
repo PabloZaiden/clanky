@@ -180,7 +180,7 @@ function ApiWorkspaceCollaborationContent({ workspaces }: { workspaces: Workspac
             badge={<StatusBadge variant={status === "Connected" ? "success" : "warning"}>{status}</StatusBadge>}
             actions={<>
               {connection.status !== "revoked" ? <Button size="sm" disabled={saving} onClick={() => void recover(connection.id)}>Reconnect</Button> : null}
-              <Button size="sm" variant="danger" disabled={saving} onClick={() => setConfirmation({
+              <Button size="sm" tone="danger" disabled={saving} onClick={() => setConfirmation({
                 path: `/api/collaboration/connections/${encodeURIComponent(connection.id)}`,
                 title: "Disconnect controller", message: "Remote chats and automation schedules will continue on the controller.",
               })}>Disconnect</Button>
@@ -194,7 +194,7 @@ function ApiWorkspaceCollaborationContent({ workspaces }: { workspaces: Workspac
           <Fragment key={guest.id}>
             <DataListRow title={guest.name ?? "Collaborator"}
               description={guest.allWorkspacesAdmin ? "Work access to all current and future workspaces" : undefined}
-              actions={<Button variant="danger" size="sm" disabled={saving} onClick={() => setConfirmation({
+              actions={<Button tone="danger" size="sm" disabled={saving} onClick={() => setConfirmation({
                 path: `/api/collaboration/guests/${encodeURIComponent(guest.id)}`,
                 title: "Revoke collaborator", message: "This revokes all workspace access and closes the collaborator's terminals and previews. Admitted work continues.",
               })}>Revoke</Button>} />
@@ -205,7 +205,7 @@ function ApiWorkspaceCollaborationContent({ workspaces }: { workspaces: Workspac
                     checked={guest.workspacePermissions[id] === "read"} disabled={saving}
                     onChange={(event) => void changePermission(guest.id, id, event.currentTarget.checked ? "read" : "work")} />
                 </div>
-                <Button size="sm" variant="danger" disabled={saving} aria-label={`Revoke access to ${workspaceName(id)}`} onClick={() => setConfirmation({
+                <Button size="sm" tone="danger" disabled={saving} aria-label={`Revoke access to ${workspaceName(id)}`} onClick={() => setConfirmation({
                   path: `/api/collaboration/guests/${encodeURIComponent(guest.id)}/workspaces/${encodeURIComponent(id)}`,
                   title: `Revoke ${workspaceName(id)}`, message: "This closes the collaborator's terminals and previews in this workspace. Admitted work continues.",
                 })}>Revoke</Button>
@@ -219,7 +219,7 @@ function ApiWorkspaceCollaborationContent({ workspaces }: { workspaces: Workspac
             metaPlacement="below"
             description={entry.allWorkspacesAdmin ? "Work access to all current and future workspaces"
               : entry.workspaceIds.map((id) => `${workspaceName(id)} (${entry.workspacePermissions[id] === "read" ? "Read only" : "Work"})`).join(", ")}
-            actions={<Button variant="danger" size="sm" disabled={saving} onClick={() => setConfirmation({
+            actions={<Button tone="danger" size="sm" disabled={saving} onClick={() => setConfirmation({
               path: `/api/collaboration/invitations/${encodeURIComponent(entry.id)}`,
               title: "Revoke invitation", message: "The unused invitation will no longer allow pairing.",
             })}>Revoke invitation</Button>} />

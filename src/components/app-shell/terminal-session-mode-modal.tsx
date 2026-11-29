@@ -33,7 +33,7 @@ export function TerminalSessionModeModal({
             Cancel
           </Button>
           <Button
-            variant="secondary"
+            variant="ghost"
             loading={submitting}
             onClick={() => {
               void onSelect(false);

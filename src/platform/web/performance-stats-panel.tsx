@@ -1,6 +1,5 @@
 import { useId, useState, useSyncExternalStore } from "react";
-import { Button, FormSection, SettingsFieldRow } from "@pablozaiden/webapp/web";
-import { downloadGeneratedFile } from "./download-generated-file";
+import { Button, downloadGeneratedFile, FormSection, SettingsFieldRow } from "@pablozaiden/webapp/web";
 import {
   exportPerformanceStats, getPerformanceStats, performanceStatsRevision, setPerformanceCapture,
   setPerformancePanel, subscribePerformanceStats, summarizePerformanceRtt,

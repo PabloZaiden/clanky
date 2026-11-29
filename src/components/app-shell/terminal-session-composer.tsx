@@ -1,24 +1,17 @@
-import { useEffect, useId, useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 import type { Workspace, TerminalSession, TerminalConnectionMode } from "@/shared";
 import type { CreateTerminalSessionRequest } from "@/contracts";
 import { WorkspaceSelector } from "../WorkspaceSelector";
-import { Panel, useHeaderActions, useToast, type WebAppRoute } from "@pablozaiden/webapp/web";
-import { getDemoStorage } from "@/client-sdk/demo/storage";
+import { Panel, readPreference, useHeaderActions, useToast, warnPreferenceIssue, writePreference, type WebAppRoute } from "@pablozaiden/webapp/web";
 
 const TERMINAL_USE_TMUX_STORAGE_KEY = "clanky.terminalSession.useTmux";
 
 function readStoredUseTmuxPreference(): boolean {
-  if (typeof window === "undefined") {
-    return false;
+  const stored = readPreference(TERMINAL_USE_TMUX_STORAGE_KEY);
+  if (stored.ok && stored.value !== null && stored.value !== "true" && stored.value !== "false") {
+    warnPreferenceIssue(TERMINAL_USE_TMUX_STORAGE_KEY, "invalid-value");
   }
-  return (getDemoStorage() ?? window.localStorage).getItem(TERMINAL_USE_TMUX_STORAGE_KEY) === "true";
-}
-
-function storeUseTmuxPreference(useTmux: boolean): void {
-  if (typeof window === "undefined") {
-    return;
-  }
-  (getDemoStorage() ?? window.localStorage).setItem(TERMINAL_USE_TMUX_STORAGE_KEY, String(useTmux));
+  return stored.ok && stored.value === "true";
 }
 
 export function TerminalSessionComposer({
@@ -40,9 +33,11 @@ export function TerminalSessionComposer({
   const [useTmux, setUseTmux] = useState(readStoredUseTmuxPreference);
   const [submitting, setSubmitting] = useState(false);
 
-  useEffect(() => {
-    storeUseTmuxPreference(useTmux);
-  }, [useTmux]);
+  function updateUseTmux(checked: boolean) {
+    setUseTmux(checked);
+    const result = writePreference(TERMINAL_USE_TMUX_STORAGE_KEY, String(checked));
+    if (!result.ok) toast.error(result.error.message);
+  }
 
   const selectedWorkspace = workspaces.find((w) => w.id === selectedWorkspaceId);
 
@@ -121,7 +116,7 @@ export function TerminalSessionComposer({
               type="checkbox"
               id="terminal-use-tmux"
               checked={useTmux}
-              onChange={(e) => setUseTmux(e.target.checked)}
+              onChange={(e) => updateUseTmux(e.currentTarget.checked)}
             />
             <label htmlFor="terminal-use-tmux" className="text-sm">
               Use tmux inside session

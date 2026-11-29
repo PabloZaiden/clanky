@@ -88,12 +88,12 @@ export function MeshSettingsContent({ mesh }: MeshSettingsContentProps) {
                 ) : (
                   <>
                     <Button size="sm" disabled={mesh.saving || killingWorkerNodeId !== null} onClick={() => setKillWorkerNodeId(worker.workerNodeId)}>Stop</Button>
-                    <Button size="sm" variant="danger" disabled={mesh.saving || killingWorkerNodeId !== null} onClick={() => setRevokeWorkerNodeId(worker.workerNodeId)}>Revoke</Button>
+                    <Button size="sm" tone="danger" disabled={mesh.saving || killingWorkerNodeId !== null} onClick={() => setRevokeWorkerNodeId(worker.workerNodeId)}>Revoke</Button>
                   </>
                 )}
               </div>
             ) : worker.registrationScope === "workspace" ? undefined : (
-              <Button size="sm" variant="danger" disabled={mesh.saving} onClick={() => setRemoveWorkerNodeId(worker.workerNodeId)}>Delete</Button>
+              <Button size="sm" tone="danger" disabled={mesh.saving} onClick={() => setRemoveWorkerNodeId(worker.workerNodeId)}>Delete</Button>
             )}
           />
         )) : (

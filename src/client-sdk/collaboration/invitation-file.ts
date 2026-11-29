@@ -1,5 +1,5 @@
 import { decodeWorkspaceInvitation } from "./proof";
-import { downloadGeneratedFile } from "@/platform/web/download-generated-file";
+import { downloadGeneratedFile } from "@pablozaiden/webapp/web";
 
 const INVITATION_FILE_FORMAT = "clanky-workspace-invitation";
 const MAX_INVITATION_FILE_BYTES = 72 * 1_024;

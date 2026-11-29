@@ -174,7 +174,7 @@ export function ComposeWorkspaceView(props: ComposeWorkspaceViewProps) {
       <Button
         type="button"
         size="sm"
-        variant={workspaceCreateMode === "manual" ? "primary" : "secondary"}
+        variant={workspaceCreateMode === "manual" ? "primary" : "ghost"}
         onClick={() => setWorkspaceCreateMode("manual")}
       >
         Manual
@@ -183,7 +183,7 @@ export function ComposeWorkspaceView(props: ComposeWorkspaceViewProps) {
         type="button"
         size="sm"
         disabled={Boolean(workspaceControllerId) || !localAdministration}
-        variant={workspaceCreateMode === "automatic" ? "primary" : "secondary"}
+        variant={workspaceCreateMode === "automatic" ? "primary" : "ghost"}
         onClick={() => setWorkspaceCreateMode("automatic")}
       >
         Automatic

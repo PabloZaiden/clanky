@@ -9,7 +9,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react"
 import type { Terminal } from "@xterm/xterm";
 import type { FitAddon } from "@xterm/addon-fit";
 import { useTerminalSession } from "../../hooks/useTerminalSession";
-import { useToast } from "@pablozaiden/webapp/web";
+import { isVisualViewportReduced, useToast, useVisualViewport } from "@pablozaiden/webapp/web";
 import { writeTextToClipboard } from "../../utils";
 import {
   TERMINAL_PADDING_BOTTOM_PX,
@@ -26,7 +26,7 @@ import { useTerminalConnection } from "./use-terminal-connection";
 import { useTerminalRenderer } from "./use-terminal-renderer";
 import { useFocusMode } from "./use-focus-mode";
 import { FocusModeBar } from "./focus-mode-bar";
-import { getFocusModeViewportStyle, useVisualViewport } from "./use-visual-viewport";
+import { getFocusModeViewportStyle } from "./use-visual-viewport";
 
 export interface TerminalSessionDetailsProps {
   terminalSessionId: string;
@@ -97,7 +97,8 @@ export function TerminalSessionDetails({
   });
 
   const { isFocusMode, toggleFocusMode } = useFocusMode(forcedFocusMode);
-  const usesViewportAwareFocusMode = isFocusMode && !forcedFocusMode;
+  const isNativeIOS = typeof window !== "undefined" && window.webappNativeToolbar !== undefined;
+  const usesFullscreenLayer = isFocusMode && !forcedFocusMode && !isNativeIOS;
   const hasTerminalSession = session !== null;
 
   // Escape route-level containing blocks without mutating the framework header.
@@ -107,7 +108,7 @@ export function TerminalSessionDetails({
       return;
     }
 
-    if (usesViewportAwareFocusMode) {
+    if (usesFullscreenLayer) {
       layer.setAttribute("popover", "manual");
       if (!layer.matches(":popover-open")) {
         layer.showPopover();
@@ -121,9 +122,13 @@ export function TerminalSessionDetails({
     }
 
     layer.removeAttribute("popover");
-  }, [hasTerminalSession, usesViewportAwareFocusMode]);
+  }, [hasTerminalSession, usesFullscreenLayer]);
 
-  const viewport = useVisualViewport(usesViewportAwareFocusMode);
+  const visualViewport = useVisualViewport(isFocusMode && !forcedFocusMode);
+  const viewport = usesFullscreenLayer ? visualViewport : null;
+  const hasNativeKeyboard = isNativeIOS && isVisualViewportReduced(
+    visualViewport, window.innerHeight, window.visualViewport?.scale,
+  );
 
   const prevViewportHeightRef = useRef<number | null>(null);
   useEffect(() => {
@@ -150,7 +155,7 @@ export function TerminalSessionDetails({
     };
   }, [viewport?.height, connection.syncTerminalSize]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const focusModeContainerStyle = getFocusModeViewportStyle(usesViewportAwareFocusMode, viewport);
+  const focusModeContainerStyle = getFocusModeViewportStyle(usesFullscreenLayer, viewport);
 
   useTerminalRenderer({
     sessionConfigId: session?.config.id,
@@ -210,10 +215,10 @@ export function TerminalSessionDetails({
   return (
     <div
       className={
-        usesViewportAwareFocusMode
+        usesFullscreenLayer
           ? "fixed inset-0 z-50 m-0 flex h-dvh min-h-0 w-screen max-h-none max-w-none flex-col border-0 bg-[#1e1e1e] p-0"
           : isFocusMode
-            ? "flex min-h-0 flex-1 flex-col bg-[#1e1e1e]"
+            ? "flex min-h-0 min-w-0 flex-1 flex-col bg-[#1e1e1e]"
             : "flex min-h-0 flex-1 flex-col"
       }
       ref={focusModeLayerRef}
@@ -262,6 +267,7 @@ export function TerminalSessionDetails({
       {isFocusMode && !forcedFocusMode && (
         <FocusModeBar
           {...touchControlProps}
+          reserveBottomInset={!hasNativeKeyboard}
           onExitFocusMode={toggleFocusMode}
         />
       )}

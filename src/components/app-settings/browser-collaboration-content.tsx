@@ -119,7 +119,7 @@ export function BrowserCollaborationContent() {
           actions={<>
             {connection.status !== "revoked" ? <Button size="sm" disabled={saving || inUse}
               onClick={() => void recover(connection.id)}>Reconnect</Button> : null}
-            <Button size="sm" variant="danger" disabled={saving || inUse}
+            <Button size="sm" tone="danger" disabled={saving || inUse}
               onClick={() => setConfirmation(entry)}>Disconnect</Button>
           </>} />;
       })}

@@ -1,7 +1,6 @@
 import { useSyncExternalStore } from "react";
 import {
-  Badge,
-  formatStatusLabel,
+  SidebarItemContent,
   type SidebarNode,
 } from "@pablozaiden/webapp/web";
 import type { Workspace } from "@/shared";
@@ -68,12 +67,12 @@ export function ActiveWorkMetadata({
   const relativeTime = formatSidebarRelativeTime(lastInteractionAt, nowMs);
 
   return (
-    <span className="clanky-sidebar-item-metadata">
+    <>
       {relativeTime ? (
-        <small className="clanky-sidebar-item-age"><time dateTime={lastInteractionAt}>{relativeTime}</time></small>
+        <small className="min-w-0 truncate"><time dateTime={lastInteractionAt}>{relativeTime}</time></small>
       ) : null}
       <span className="ml-auto inline-flex shrink-0 items-center gap-1">
-        <small className="clanky-sidebar-item-type">{itemType}</small>
+        <small>{itemType}</small>
         {workspace ? (
           <ProviderIcon
             provider={workspace.serverSettings.agent.provider}
@@ -82,7 +81,7 @@ export function ActiveWorkMetadata({
           />
         ) : null}
       </span>
-    </span>
+    </>
   );
 }
 
@@ -97,41 +96,9 @@ export function ActiveWorkSidebarItem({
   lastInteractionAt: string;
   workspace?: Workspace;
 }) {
-  const badgeLabel = node.badge ? formatStatusLabel(node.badge) : "";
-  const isTextBadge = node.badgeAppearance === "text";
-
-  return (
-    <>
-      <span>
-        <strong>{node.title}</strong>
-        {workspace ? (
-          <WorkspaceIdentity
-            workspace={workspace}
-            iconSize="h-3.5 w-3.5"
-            className="mt-0.5 text-xs text-gray-500 dark:text-gray-400"
-            showProviderIcon={false}
-          />
-        ) : node.subtitle ? <small>{node.subtitle}</small> : null}
-        <ActiveWorkMetadata
-          itemType={itemType}
-          lastInteractionAt={lastInteractionAt}
-          workspace={workspace}
-        />
-      </span>
-      {node.badge ? (
-        <Badge
-          variant={node.badgeVariant}
-          appearance={isTextBadge ? "text" : "pill"}
-          className={[
-            "wapp-sidebar-badge",
-            isTextBadge ? "wapp-sidebar-badge-text" : "",
-          ].filter(Boolean).join(" ")}
-          title={badgeLabel}
-          aria-label={badgeLabel}
-        >
-          {isTextBadge ? badgeLabel : " "}
-        </Badge>
-      ) : null}
-    </>
-  );
+  return <SidebarItemContent node={node}
+    subtitle={workspace ? <WorkspaceIdentity workspace={workspace} iconSize="h-3.5 w-3.5"
+      className="mt-0.5 text-xs text-gray-500 dark:text-gray-400" showProviderIcon={false} /> : node.subtitle}
+    metadata={<ActiveWorkMetadata itemType={itemType} lastInteractionAt={lastInteractionAt} workspace={workspace} />}
+  />;
 }

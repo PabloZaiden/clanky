@@ -6,7 +6,7 @@ import {
   type TerminalSpecialKey,
 } from "../../utils/terminal-keys";
 import { CompactBar } from "./compact-bar";
-import { TouchControlButton } from "./touch-control-button";
+import { Button } from "@pablozaiden/webapp/web";
 
 const touchButtonClassName = "min-h-[28px] shrink-0 whitespace-nowrap px-1.5 py-0.5 text-[11px]";
 
@@ -53,7 +53,7 @@ export function TouchControlsSection({
         </Badge>
       )}
       {onEnterFocusMode && (
-        <TouchControlButton
+        <Button preserveFocus
           variant="ghost"
           size="xs"
           className="min-h-[24px] shrink-0 px-1.5 py-0 text-[11px]"
@@ -65,7 +65,7 @@ export function TouchControlsSection({
           title="Focus mode — fullscreen terminal with compact controls"
         >
           ⛶
-        </TouchControlButton>
+        </Button>
       )}
       <span className="hidden min-w-0 break-words text-xs text-gray-500 dark:text-gray-400 [overflow-wrap:anywhere] sm:block">
         Touch keys
@@ -83,135 +83,135 @@ export function TouchControlsSection({
       <div className="flex flex-col gap-2">
         <div className="px-1 pb-1" data-testid="terminal-touch-controls-layout">
           <div className="flex flex-wrap items-center gap-1" data-testid="terminal-touch-controls-buttons">
-            <TouchControlButton
-              variant={terminalModifiers.ctrl ? "primary" : "secondary"}
+            <Button preserveFocus
+              variant={terminalModifiers.ctrl ? "primary" : "ghost"}
               size="xs"
               className={touchButtonClassName}
               aria-pressed={terminalModifiers.ctrl}
               onClick={() => toggleTerminalModifier("ctrl")}
             >
               Ctrl
-            </TouchControlButton>
-            <TouchControlButton
-              variant={terminalModifiers.alt ? "primary" : "secondary"}
+            </Button>
+            <Button preserveFocus
+              variant={terminalModifiers.alt ? "primary" : "ghost"}
               size="xs"
               className={touchButtonClassName}
               aria-pressed={terminalModifiers.alt}
               onClick={() => toggleTerminalModifier("alt")}
             >
               Alt
-            </TouchControlButton>
-            <TouchControlButton
-              variant={terminalModifiers.shift ? "primary" : "secondary"}
+            </Button>
+            <Button preserveFocus
+              variant={terminalModifiers.shift ? "primary" : "ghost"}
               size="xs"
               className={touchButtonClassName}
               aria-pressed={terminalModifiers.shift}
               onClick={() => toggleTerminalModifier("shift")}
             >
               Shift
-            </TouchControlButton>
+            </Button>
             {hasActiveTerminalModifiers(terminalModifiers) && (
-              <TouchControlButton
+              <Button preserveFocus
                 variant="ghost"
                 size="xs"
                 className={touchButtonClassName}
                 onClick={resetTerminalModifiers}
               >
                 Clear
-              </TouchControlButton>
+              </Button>
             )}
             <span className="mx-0.5 h-4 w-px shrink-0 bg-gray-200 dark:bg-neutral-700" aria-hidden="true" />
-            <TouchControlButton
-              variant="secondary"
+            <Button preserveFocus
+              variant="ghost"
               size="xs"
               className={touchButtonClassName}
               onClick={() => sendEncodedTerminalKey("Escape")}
             >
               Esc
-            </TouchControlButton>
-            <TouchControlButton
-              variant="secondary"
+            </Button>
+            <Button preserveFocus
+              variant="ghost"
               size="xs"
               className={touchButtonClassName}
               onClick={() => sendEncodedTerminalKey("Tab")}
             >
               Tab
-            </TouchControlButton>
-            <TouchControlButton
-              variant="secondary"
+            </Button>
+            <Button preserveFocus
+              variant="ghost"
               size="xs"
               className={touchButtonClassName}
               onClick={() => sendEncodedTerminalKey("Enter")}
             >
               Enter
-            </TouchControlButton>
-            <TouchControlButton
-              variant="secondary"
+            </Button>
+            <Button preserveFocus
+              variant="ghost"
               size="xs"
               className={touchButtonClassName}
               aria-label="Backspace"
               onClick={() => sendEncodedTerminalKey("Backspace")}
             >
               Bksp
-            </TouchControlButton>
-            <TouchControlButton
-              variant="secondary"
+            </Button>
+            <Button preserveFocus
+              variant="ghost"
               size="xs"
               className={touchButtonClassName}
               onClick={() => sendEncodedTerminalKey("Space")}
             >
               Space
-            </TouchControlButton>
-            <TouchControlButton
-              variant="secondary"
+            </Button>
+            <Button preserveFocus
+              variant="ghost"
               size="xs"
               className={touchButtonClassName}
               onClick={sendCtrlC}
             >
               Ctrl+C
-            </TouchControlButton>
-            <TouchControlButton
-              variant="secondary"
+            </Button>
+            <Button preserveFocus
+              variant="ghost"
               size="xs"
               className={touchButtonClassName}
               onClick={() => sendEncodedTerminalKey("ArrowUp")}
             >
               ↑
-            </TouchControlButton>
-            <TouchControlButton
-              variant="secondary"
+            </Button>
+            <Button preserveFocus
+              variant="ghost"
               size="xs"
               className={touchButtonClassName}
               onClick={() => sendEncodedTerminalKey("ArrowLeft")}
             >
               ←
-            </TouchControlButton>
-            <TouchControlButton
-              variant="secondary"
+            </Button>
+            <Button preserveFocus
+              variant="ghost"
               size="xs"
               className={touchButtonClassName}
               onClick={() => sendEncodedTerminalKey("ArrowDown")}
             >
               ↓
-            </TouchControlButton>
-            <TouchControlButton
-              variant="secondary"
+            </Button>
+            <Button preserveFocus
+              variant="ghost"
               size="xs"
               className={touchButtonClassName}
               onClick={() => sendEncodedTerminalKey("ArrowRight")}
             >
               →
-            </TouchControlButton>
+            </Button>
             <span className="mx-0.5 h-4 w-px shrink-0 bg-gray-200 dark:bg-neutral-700" aria-hidden="true" />
-            <TouchControlButton
-              variant="secondary"
+            <Button preserveFocus
+              variant="ghost"
               size="xs"
               className={touchButtonClassName}
               disabled={!hasSelectedTerminalText}
               onClick={copySelectedTerminalText}
             >
               Copy selection
-            </TouchControlButton>
+            </Button>
           </div>
         </div>
       </div>

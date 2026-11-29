@@ -5,7 +5,7 @@ import {
   type ClientPerformanceSample as Sample,
   type ClientPerformanceStats,
 } from "@/shared/client-performance-stats";
-import { readStorage, warnStorageIssue, writeStorage } from "./storage";
+import { readPreference, warnPreferenceIssue, writePreference } from "@pablozaiden/webapp/web";
 
 type Screen = "home" | "chat";
 type Mode = "integrated" | "remote";
@@ -273,13 +273,13 @@ export function initializePerformanceStats(clientMode: Mode | "external", client
   mode = clientMode;
   version = clientVersion;
   document.addEventListener("visibilitychange", visibilityChanged);
-  const stored = readStorage(STORAGE_KEY);
+  const stored = readPreference(STORAGE_KEY);
   if (stored.ok && stored.value === "1") startCapture(true);
-  else if (stored.ok && stored.value !== null && stored.value !== "0") warnStorageIssue(STORAGE_KEY, "invalid-value");
+  else if (stored.ok && stored.value !== null && stored.value !== "0") warnPreferenceIssue(STORAGE_KEY, "invalid-value");
 }
 
 export function setPerformanceCapture(enabled: boolean): void {
-  const result = writeStorage(STORAGE_KEY, enabled ? "1" : "0");
+  const result = writePreference(STORAGE_KEY, enabled ? "1" : "0");
   if (!result.ok) throw result.error;
   if (enabled && !capture) startCapture(false);
   if (!enabled) {

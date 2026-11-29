@@ -303,7 +303,7 @@ export function useChatActions({
               Cancel
             </Button>
             <Button
-              variant="secondary"
+              variant="ghost"
               disabled={isTranscriptPending}
               onClick={() => void openTranscript("download")}
             >

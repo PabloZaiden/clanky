@@ -49,138 +49,19 @@
   --color-gray-950: var(--wapp-content-bg);
 }
 
-:root[data-wapp-themed] .clanky-card {
-  background: var(--wapp-surface);
-  border-color: var(--wapp-border-soft);
-  border-radius: var(--wapp-panel-radius, 0.5rem);
+.clanky-terminal-clipboard-panel {
+  border-color: var(--color-amber-300);
+  background: var(--color-amber-50);
 }
 
-.clanky-theme-picker {
-  container: clanky-themes / inline-size;
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
+.dark .clanky-terminal-clipboard-panel {
+  border-color: var(--color-amber-700);
+  background: color-mix(in srgb, var(--color-amber-950) 40%, var(--wapp-surface));
 }
 
-.clanky-theme-picker legend {
-  margin-bottom: 0.75rem;
-  font-size: 0.875rem;
-  font-weight: 500;
-}
-
-.clanky-theme-gallery {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0.75rem;
-}
-
-@container clanky-themes (max-width: 32rem) {
-  .clanky-theme-gallery {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@container clanky-themes (max-width: 17rem) {
-  .clanky-theme-gallery {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-.clanky-theme-choice {
-  position: relative;
-  min-width: 0;
-  display: grid;
-  gap: 0.625rem;
-  padding: 0.5rem;
-  border: 1px solid var(--wapp-border-soft);
-  border-radius: var(--wapp-control-radius, 0.75rem);
-  cursor: pointer;
-  font-size: 0.8125rem;
-  text-align: center;
-}
-
-.clanky-theme-choice:has(input:checked) {
-  border-color: var(--wapp-primary);
-  box-shadow: 0 0 0 1px var(--wapp-primary);
-}
-
-.clanky-theme-choice:has(input:focus-visible) {
-  outline: 2px solid var(--wapp-primary);
-  outline-offset: 3px;
-}
-
-.clanky-theme-choice:has(input:disabled) {
-  cursor: default;
-  opacity: 0.6;
-}
-
-.clanky-theme-choice input {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  opacity: 0;
-}
-
-.clanky-theme-choice > span:last-child {
-  overflow-wrap: anywhere;
-}
-
-.clanky-theme-preview {
-  display: flex;
-  height: 5.25rem;
-  overflow: hidden;
-  text-align: left;
-}
-
-.clanky-theme-preview-sidebar {
-  flex: 0 0 28%;
-  display: grid;
-  align-content: start;
-  gap: 0.5rem;
-  padding: 0.625rem 0.375rem;
-}
-
-.clanky-theme-preview i {
-  display: block;
-  height: 0.25rem;
-  border-radius: 2px;
-  opacity: 0.45;
-}
-
-.clanky-theme-preview-sidebar i:first-child {
-  width: 35%;
-  height: 0.375rem;
-  margin-bottom: 0.25rem;
-  opacity: 1;
-}
-
-.clanky-theme-preview-content {
-  flex: 1;
-  min-width: 0;
-  display: grid;
-  align-content: start;
-  gap: 0.5rem;
-  padding: 0.75rem 0.625rem;
-}
-
-.clanky-theme-preview-content > i:first-child {
-  width: 55%;
-}
-
-.clanky-theme-preview-content > span {
-  display: grid;
-  gap: 0.375rem;
-  padding: 0.5rem;
-}
-
-.clanky-theme-preview-content > span i:last-child {
-  width: 65%;
-}
-
-.clanky-theme-preview-content > i:last-child {
-  width: 30%;
-  opacity: 1;
+.clanky-terminal-clipboard-panel-compact {
+  border-inline: 0;
+  border-radius: 0;
 }
 
 @layer base {
@@ -334,11 +215,6 @@
   cursor: default;
 }
 
-.clanky-sidebar-item-type {
-  flex-shrink: 0;
-  text-align: right;
-}
-
 .clanky-activity-active {
   @apply text-gray-900 hover:text-black dark:text-gray-100 dark:hover:text-white;
   /* Avoid interpolating from muted inactive text. */
@@ -369,27 +245,6 @@
   }
 }
 
-.clanky-sidebar-item-metadata {
-  align-items: center;
-  display: flex;
-  gap: 0.5rem;
-  justify-content: space-between;
-  min-width: 0;
-}
-
-.clanky-sidebar-item-age {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.wapp-sidebar-item-subtitle-above-title > span:first-child > .clanky-sidebar-item-metadata {
-  grid-column: 1 / -1;
-  grid-row: 3;
-  margin-top: 0;
-}
-
 /* Keep the compact Provisioning action beside its title on mobile. */
 :root[data-wapp-mobile] .clanky-provisioning-panel .wapp-panel-header {
   align-items: center;
@@ -398,15 +253,6 @@
 
 :root[data-wapp-mobile] .clanky-provisioning-panel .wapp-panel-actions {
   width: auto;
-}
-
-/* Preserve descenders in active-work text badges such as "Planning". */
-:root .wapp-sidebar-item-subtitle-above-title > .wapp-badge.wapp-sidebar-badge-text {
-  line-height: 0.75rem;
-}
-
-:root.dark .wapp-sidebar-item-subtitle-above-title > .wapp-badge.wapp-sidebar-badge-text {
-  line-height: 0.75rem;
 }
 
 .tool-json-highlight .hljs {
