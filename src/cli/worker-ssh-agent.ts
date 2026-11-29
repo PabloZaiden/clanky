@@ -1,4 +1,4 @@
-import { stat } from "node:fs/promises";
+import { open, stat } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
 import { dirname, resolve } from "node:path";
 import type {
@@ -342,6 +342,30 @@ function workerSshAgentEnvironment(configuration: WorkerSshAgentConfiguration) {
   };
 }
 
+async function withWorkerSshAgentLock<T>(
+  configuration: WorkerSshAgentConfiguration,
+  operation: () => Promise<T>,
+): Promise<T> {
+  const flock = Bun.which("flock");
+  if (!flock) throw new Error("The Linux worker SSH agent requires flock (util-linux).");
+  const path = resolve(configuration.paths.agentDirectory, "identities.lock");
+  const file = await open(path, "a", 0o600);
+  try {
+    // The inherited descriptor shares the lock with this process after flock exits.
+    const child = Bun.spawn([flock, "-x", "3"], {
+      stdio: ["ignore", "ignore", "pipe", file.fd],
+    });
+    const [exitCode, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+    if (exitCode !== 0) {
+      const details = stderr.trim() || `exit code ${String(exitCode)}`;
+      throw new Error(`Unable to lock the Clanky worker SSH agent: ${details}`);
+    }
+    return await operation();
+  } finally {
+    await file.close();
+  }
+}
+
 async function listAgentIdentities(
   configuration: WorkerSshAgentConfiguration,
 ): Promise<ProcessResult> {
@@ -426,45 +450,47 @@ export async function unlockWorkerSshAgent(
   configuration: WorkerSshAgentConfiguration,
   options: { allowNoKeys?: boolean } = {},
 ): Promise<WorkerSshAgentUnlockResult> {
-  const environment = workerSshAgentEnvironment(configuration);
-  const listed = await listAgentIdentities(configuration);
-  if (listed.exitCode === 0) {
+  return await withWorkerSshAgentLock(configuration, async () => {
+    const environment = workerSshAgentEnvironment(configuration);
+    const listed = await listAgentIdentities(configuration);
+    if (listed.exitCode === 0) {
+      return {
+        changed: false,
+        identities: countIdentities(listed.stdout),
+      };
+    }
+    if (listed.exitCode !== 1) {
+      const details = listed.stderr.trim() || listed.stdout.trim();
+      throw new Error(
+        `Unable to access the Clanky worker SSH agent${details ? `: ${details}` : "."}`,
+      );
+    }
+    if (options.allowNoKeys && !(await hasDefaultSshIdentity(configuration))) {
+      return { changed: false, identities: 0 };
+    }
+
+    const added = await runProcess(
+      configuration.sshAddPath,
+      [],
+      environment,
+      true,
+    );
+    if (added.exitCode !== 0) {
+      throw new Error(`ssh-add could not unlock the Clanky worker SSH agent (exit code ${String(added.exitCode)}).`);
+    }
+
+    const verified = await listAgentIdentities(configuration);
+    if (verified.exitCode !== 0) {
+      const details = verified.stderr.trim() || verified.stdout.trim();
+      throw new Error(
+        `ssh-add completed but the Clanky worker SSH agent has no identities${details ? `: ${details}` : "."}`,
+      );
+    }
     return {
-      changed: false,
-      identities: countIdentities(listed.stdout),
+      changed: true,
+      identities: countIdentities(verified.stdout),
     };
-  }
-  if (listed.exitCode !== 1) {
-    const details = listed.stderr.trim() || listed.stdout.trim();
-    throw new Error(
-      `Unable to access the Clanky worker SSH agent${details ? `: ${details}` : "."}`,
-    );
-  }
-  if (options.allowNoKeys && !(await hasDefaultSshIdentity(configuration))) {
-    return { changed: false, identities: 0 };
-  }
-
-  const added = await runProcess(
-    configuration.sshAddPath,
-    [],
-    environment,
-    true,
-  );
-  if (added.exitCode !== 0) {
-    throw new Error(`ssh-add could not unlock the Clanky worker SSH agent (exit code ${String(added.exitCode)}).`);
-  }
-
-  const verified = await listAgentIdentities(configuration);
-  if (verified.exitCode !== 0) {
-    const details = verified.stderr.trim() || verified.stdout.trim();
-    throw new Error(
-      `ssh-add completed but the Clanky worker SSH agent has no identities${details ? `: ${details}` : "."}`,
-    );
-  }
-  return {
-    changed: true,
-    identities: countIdentities(verified.stdout),
-  };
+  });
 }
 
 async function getWorkerSshAgentStatus(
@@ -521,7 +547,7 @@ export async function runWorkerSshAgentCommand(
     return { exitCode: 0 };
   }
   if (command.operation === "refresh") {
-    const identities = await refreshWorkerSshAgent(configuration);
+    const identities = await withWorkerSshAgentLock(configuration, () => refreshWorkerSshAgent(configuration));
     context.stdout.write(`${JSON.stringify({
       socket: configuration.paths.socketPath,
       unlocked: identities > 0,

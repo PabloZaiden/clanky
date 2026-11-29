@@ -167,13 +167,20 @@ test("workspace grants filter a Mesh custodian agent and revoke new signatures l
       await requireCommand(["ssh-keygen", "-q", "-t", "ecdsa", "-N", "", "-C", "current-plain", "-f", plain], { cwd: directory, env: environment });
       await requireCommand(["ssh-keygen", "-q", "-t", "ed25519", "-N", passphrase, "-C", "current-encrypted", "-f", encrypted], { cwd: directory, env: environment });
       const askpass = join(directory, "askpass");
-      await Bun.write(askpass, `#!/bin/sh\nprintf '%s\\n' '${passphrase}'\n`);
+      await Bun.write(askpass, [
+        "#!/bin/sh",
+        'flock -n -E 42 "$CLANKY_TEST_SSH_AGENT_LOCK" true',
+        '[ "$?" -eq 42 ] || { echo "Worker SSH agent was not locked during the prompt" >&2; exit 1; }',
+        `printf '%s\\n' '${passphrase}'`,
+        "",
+      ].join("\n"));
       await chmod(askpass, 0o700);
       const refreshEnvironment = {
         ...cliEnvironment,
         SSH_AUTH_SOCK: socket.body.socketPath,
         SSH_ASKPASS: askpass,
         SSH_ASKPASS_REQUIRE: "force",
+        CLANKY_TEST_SSH_AGENT_LOCK: join(dirname(agentPath), "identities.lock"),
       };
       await requireCommand([...agentCli, "refresh"], { cwd: directory, env: refreshEnvironment });
       const refreshed = await meshJsonRequest<{ identities: Identity[] }>(controller, `/api/ssh-key-access/sources/${source.body.id}/identities`);

@@ -473,7 +473,8 @@ This empties the worker's agent, then loads only those current keys, prompting
 for passphrases as needed. Failed or skipped keys stay unloaded; if there are no
 standard keys, the agent stays empty. This does not change key files, restart
 the worker, or change sharing grants. **Discover keys** shows the new inventory.
-After a host reboot, the existing first-login unlock still applies.
+Refresh and first-login unlock use `flock` from util-linux to avoid overlapping
+agent changes. After a host reboot, the existing first-login unlock still applies.
 
 Ordinary workspaces and direct server commands, terminals and chats can use
 shared keys alongside the execution host's existing local agent identities,
