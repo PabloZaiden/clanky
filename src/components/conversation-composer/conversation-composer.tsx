@@ -145,7 +145,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
                   <Button
                     type="button"
                     size="sm"
-                    variant="secondary"
+                    variant="ghost"
                     onClick={() => void notice.onAction()}
                   >
                     {notice.actionLabel}

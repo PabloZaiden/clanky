@@ -347,7 +347,7 @@ function AutomationRunsList({
             <Button
               type="button"
               size="sm"
-              variant="danger"
+              tone="danger"
               disabled={readOnly || deletePending}
               onClick={() => setDeleteRun(run)}
             >

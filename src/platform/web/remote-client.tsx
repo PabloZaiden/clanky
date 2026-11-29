@@ -12,7 +12,7 @@ import {
   clientSessionDiagnosticsEnabled, readClientSessionDiagnostics, readNativeDiagnostics,
 } from "./client-session-diagnostics";
 import { PrivacyPolicyLink } from "./privacy-policy-link";
-import { SAFE_THEME_PARAMETER } from "@/contracts/schemas/appearance";
+import { SAFE_THEME_PARAMETER } from "@pablozaiden/webapp/contracts";
 
 function SessionDiagnostics() {
   const [diagnostics, setDiagnostics] = useState(readClientSessionDiagnostics);

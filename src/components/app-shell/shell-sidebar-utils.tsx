@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Badge, formatStatusLabel } from "@pablozaiden/webapp/web";
+import { SidebarItemContent } from "@pablozaiden/webapp/web";
 import type {
   ActionMenuItem,
   SidebarItemRenderContext,
@@ -80,34 +80,6 @@ export function getPrivateHidden(
   );
 }
 
-function DefaultPrivateSidebarItem({ node }: SidebarItemRenderContext) {
-  const badgeLabel = node.badge ? formatStatusLabel(node.badge) : "";
-  const isTextBadge = node.badgeAppearance === "text";
-
-  return (
-    <>
-      <span>
-        <strong>{node.title}</strong>
-        {node.subtitle ? <small>{node.subtitle}</small> : null}
-      </span>
-      {node.badge ? (
-        <Badge
-          variant={node.badgeVariant}
-          appearance={isTextBadge ? "text" : "pill"}
-          className={[
-            "wapp-sidebar-badge",
-            isTextBadge ? "wapp-sidebar-badge-text" : "",
-          ].filter(Boolean).join(" ")}
-          title={badgeLabel}
-          aria-label={badgeLabel}
-        >
-          {isTextBadge ? badgeLabel : " "}
-        </Badge>
-      ) : null}
-    </>
-  );
-}
-
 type PrivateSidebarActivationGate = {
   canActivate: boolean;
 };
@@ -165,7 +137,7 @@ export function privateSidebarPresentation<T extends SidebarNode>(
     privateHidden: true,
     render: (context) => (
       <PrivateSidebarReveal activationGate={activationGate}>
-        {originalRender?.(context) ?? <DefaultPrivateSidebarItem {...context} />}
+        {originalRender?.(context) ?? <SidebarItemContent node={context.node} />}
       </PrivateSidebarReveal>
     ),
   };

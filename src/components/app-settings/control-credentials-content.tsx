@@ -87,7 +87,7 @@ export function ControlCredentialsContent() {
         description={credential.grant.level === "general" ? "General access"
           : `Workspace: ${workspaceName(credential, state.options)}`}
         meta={`Expires ${new Date(credential.expiresAt).toLocaleString()}`} metaPlacement="below"
-        actions={<Button variant="danger" disabled={saving} onClick={() => { setError(null); setRevoke(credential); }}>Revoke</Button>} />)}
+        actions={<Button tone="danger" disabled={saving} onClick={() => { setError(null); setRevoke(credential); }}>Revoke</Button>} />)}
     </DataList>
     <Modal isOpen={creating} onClose={close} title={created ? "Save your service credential" : "Create service credential"}
       description={created ? "Shown only once. Copy it now and store it securely. Closing this dialog removes it from this page." : undefined}

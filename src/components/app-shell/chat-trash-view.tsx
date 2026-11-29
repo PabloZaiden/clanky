@@ -29,7 +29,7 @@ export function ChatTrashView({
               metaPlacement="footer"
               actions={actions.canModify(chat) ? (
                 <div className="flex shrink-0 items-center gap-2">
-                  <Button size="sm" variant="secondary" disabled={actions.pending} onClick={() => void actions.restore(chat)}>Restore</Button>
+                  <Button size="sm" variant="ghost" disabled={actions.pending} onClick={() => void actions.restore(chat)}>Restore</Button>
                   <ActionMenu
                     ariaLabel={`Actions for ${chat.name}`}
                     triggerVariant="ghost"
@@ -44,8 +44,8 @@ export function ChatTrashView({
         </DataList>
       )}
       <div className="flex flex-wrap gap-2">
-        {cursor ? <Button variant="secondary" onClick={() => setCursor(undefined)}>Newest</Button> : null}
-        {trash.nextCursor ? <Button variant="secondary" onClick={() => setCursor(trash.nextCursor!)}>Older chats</Button> : null}
+        {cursor ? <Button variant="ghost" onClick={() => setCursor(undefined)}>Newest</Button> : null}
+        {trash.nextCursor ? <Button variant="ghost" onClick={() => setCursor(trash.nextCursor!)}>Older chats</Button> : null}
       </div>
       <div className="flex justify-end border-t border-gray-200 pt-4 dark:border-gray-800">
         <Button

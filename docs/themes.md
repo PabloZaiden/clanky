@@ -1,12 +1,13 @@
 # Themes
 
-Open **Settings > Appearance** to choose a theme. **Color mode**
-keeps Light, Dark and System independent of the theme.
+Open **Settings > Appearance** to choose a theme. **Rounded Graphite** is used
+when no theme is saved. **Color mode** keeps Light, Dark and System independent
+of the theme.
 
 Select a gallery card to preview the whole app. Choose **Apply theme** to keep
 it, or **Cancel preview** to return to the saved appearance. Leaving Settings
-also cancels an unapplied preview. **Reset to Clanky** previews the original
-appearance without deleting imported themes; apply it to keep the reset.
+also cancels an unapplied preview. **Reset to default** previews Rounded
+Graphite without deleting imported themes; apply it to keep the reset.
 
 Theme selections, Custom CSS, and named themes are saved to your Clanky account.
 Saved theme and color-mode changes update open clients without reloading;
@@ -79,6 +80,6 @@ If a theme makes Settings inaccessible, open Clanky without the theme:
 - **iPhone or iPad:** touch and hold the Clanky app icon and choose
   **Open Without Theme**.
 
-The original styling loads without deleting your themes or changing the saved
-selection. To recover, choose another theme or **Reset to Clanky**, then
+The unthemed interface loads without deleting your themes or changing the saved
+selection. To recover, choose another theme or **Reset to default**, then
 **Apply theme** and **Resume themes**.

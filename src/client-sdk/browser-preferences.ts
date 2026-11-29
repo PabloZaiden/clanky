@@ -2,7 +2,7 @@
  * Validated device preferences for a browser collaboration profile.
  */
 
-import { clientScopedStorageKey } from "@/platform/web/client-session";
+import { clientScopedStorageKey, getWebAppPreferenceAdapter } from "@pablozaiden/webapp/web";
 import type { z } from "zod";
 import { DomainError } from "../domain/domain-error";
 import {
@@ -37,7 +37,7 @@ function createPreference<T>(key: string, schema: z.ZodType<T>, initial: T): Bro
       signal?.throwIfAborted();
       let stored: string | null;
       try {
-        stored = localStorage.getItem(storageKey());
+        stored = getWebAppPreferenceAdapter().getItem(storageKey());
       } catch (error) {
         throw new DomainError("client_preference_unavailable", `Could not read the ${key} device preference.`, { cause: error });
       }
@@ -54,7 +54,7 @@ function createPreference<T>(key: string, schema: z.ZodType<T>, initial: T): Bro
       signal?.throwIfAborted();
       const parsed = validate(value);
       try {
-        localStorage.setItem(storageKey(), JSON.stringify(parsed));
+        getWebAppPreferenceAdapter().setItem(storageKey(), JSON.stringify(parsed));
       } catch (error) {
         throw new DomainError("client_preference_unavailable", `Could not save the ${key} device preference.`, { cause: error });
       }
@@ -62,14 +62,11 @@ function createPreference<T>(key: string, schema: z.ZodType<T>, initial: T): Bro
       return parsed;
     },
     subscribe(listener) {
-      const handleStorage = (event: StorageEvent) => {
-        if (event.storageArea === localStorage && (event.key === null || event.key === storageKey())) listener();
-      };
+      const unsubscribe = getWebAppPreferenceAdapter().subscribe?.(storageKey(), listener);
       listeners.add(listener);
-      window.addEventListener("storage", handleStorage);
       return () => {
         listeners.delete(listener);
-        window.removeEventListener("storage", handleStorage);
+        unsubscribe?.();
       };
     },
   };

@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { SAFE_THEME_PARAMETER } from "./contracts/schemas/appearance";
+import { SAFE_THEME_PARAMETER } from "@pablozaiden/webapp/contracts";
 
 interface PagesChoice {
   href: string;

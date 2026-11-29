@@ -133,6 +133,10 @@ in app-owned adapters, not silently convert/reset them.
   default; preserve Light/System.
 - Server theme synchronization is app-injected through `WebAppRoot.theme` or
   `ThemeProvider.adapter` load/save callbacks. There is no implicit theme API.
+- `WebAppRoot` owns visual appearance separately from color mode. Rounded
+  Graphite is the default without a saved visual choice. Inject an appearance
+  adapter when preferences belong to an account; keep custom CSS opt-in and
+  preserve the `?safe-theme=1` recovery path.
 - Inject account-backed pins through `sidebar.pinning.provider`; Webapp owns
   their UI and async lifecycle, while apps own persistence and invalidation.
   The local preference provider remains the default. Injected providers never
@@ -168,6 +172,8 @@ in app-owned adapters, not silently convert/reset them.
   `max(spacing, inset)` rather than stacking duplicate bottom clearance.
   Only top-band occlusions may replace top clearance; full-height side regions
   retain the separate top safe area.
+- Use `useVisualViewport` and opt-in focus-preserving buttons when custom
+  keyboard-driven content needs them; leave keyboard activation native.
 - Sidebar ready snapshots control pin retirement. Temporary loading/error
   must not delete pins. Async producers/consumers own explicit ready/error state.
 - Injected pin providers retain unavailable references; snapshot reconciliation
@@ -175,6 +181,8 @@ in app-owned adapters, not silently convert/reset them.
 - Let sidebar defaults align sibling disclosure controls. Only lists containing
   expandable items reserve a compact gutter; leaf-only lists stay compact.
   Keep item-child indentation fixed instead of accumulating depth-based margins.
+- Reuse `SidebarItemContent` for a custom subtitle or metadata instead of
+  rebuilding badge markup or targeting internal row geometry.
 - Let sidebar defaults reset tree/search scroll on every tab activation, including
   the selected tab, without changing main-content scroll or adding app workarounds.
 - Opt sidebar items into `swipeActions` for a small set of quick actions.

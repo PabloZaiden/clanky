@@ -17,11 +17,8 @@ import {
   makeModelKey,
   parseModelKey,
 } from "../ModelSelector";
-import {
-  isVisualViewportReduced,
-  useComposerSizing,
-  useVisualViewport,
-} from "../common";
+import { isVisualViewportReduced, useVisualViewport } from "@pablozaiden/webapp/web";
+import { useComposerSizing } from "../common";
 import { useAvailableModels } from "../../hooks/useAvailableModels";
 import {
   MESSAGE_ATTACHMENT_LIMIT,

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { FloatingPanel } from "@pablozaiden/webapp/web";
-import { FocusPreservingButton, MicrophoneIcon } from "../common";
+import { FocusPreservingButton } from "@pablozaiden/webapp/web";
+import { MicrophoneIcon } from "../common";
 import { useLiveVoiceBusy } from "../../lib/voice-audio-ownership";
 
 const TALK_HOLD_MS = 450;

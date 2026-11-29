@@ -50,6 +50,9 @@ implement titles/actions or infer theme. Use route-backed sidebar data and
 documented header APIs; use public `useTheme()` for JavaScript theme state and
 CSS variants when JavaScript is unnecessary. Dark is the no-preference default,
 not an override of saved Light/System choices.
+Webapp owns the visual-theme workflow and Rounded Graphite default. Clanky
+injects its account preference adapter and opts into custom CSS; it retains
+its theme-file branding, original preset identity and native recovery entry.
 
 Use Clanky's shared account/configuration and effective log-level state.
 Configure the framework through that integration; do not fetch parallel copies
@@ -176,6 +179,9 @@ scope. Selectors/toggles go in `content`, operations in `actions`, and destructi
 operations in danger presentation with framework confirmation. Custom `render`
 is an escape hatch only when the row model cannot represent the setting; add
 a nearby comment explaining the limitation.
+For Clanky's custom Settings route, shared `SettingsView` owns category
+navigation and the remembered selection; Clanky supplies filtered sections and
+account panels.
 
 Account, logging, passkey, session, API-key, user, and server settings are
 Clanky-owned compositions. Keep their policy and data loading out of webapp.

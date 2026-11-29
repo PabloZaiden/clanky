@@ -32,7 +32,7 @@ function EditorDesktopTools({ tools, languageLabel, wordWrapLabel }: {
     <div className="hidden items-center gap-2 sm:flex">
       {tools.canPreview ? (
         <Button
-          variant={tools.showPreview ? "secondary" : "ghost"}
+          variant={tools.showPreview ? "ghost" : "ghost"}
           size="sm"
           onClick={tools.onTogglePreview}
           disabled={tools.loading}
@@ -58,7 +58,7 @@ function EditorDesktopTools({ tools, languageLabel, wordWrapLabel }: {
         </Select>
       ) : null}
       <Button
-        variant={tools.wordWrapEnabled ? "secondary" : "ghost"}
+        variant={tools.wordWrapEnabled ? "ghost" : "ghost"}
         size="sm"
         onClick={tools.onToggleWordWrap}
         disabled={!tools.filePath || tools.loading || tools.showPreview}
@@ -154,7 +154,7 @@ export function WorkspaceEditorToolbar({ displayPath, statusText, dirty, saving,
         onClose={() => setLanguageDialogOpen(false)}
         title="Editor language"
         size="sm"
-        footer={<Button variant="secondary" onClick={() => setLanguageDialogOpen(false)}>Done</Button>}
+        footer={<Button variant="ghost" onClick={() => setLanguageDialogOpen(false)}>Done</Button>}
       >
         <SelectField
           label="Language"

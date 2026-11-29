@@ -33,13 +33,13 @@ export function getBrowserCollaborationClient(): BrowserCollaborationClient | un
 
 export async function initializeClankyClient(): Promise<void> {
   configureClientRuntime(getWebAppClientBootstrap());
-  initializePerformanceStats(getWebAppClientMode(), getWebAppClientVersion());
   const browserAdapter = createBrowserPreferenceAdapter();
   const configurePreferences = () => configureWebAppPreferences({
     adapter: getClientSession().demo ? getDemoStorage() : browserAdapter,
     scope: getClientStorageScope,
   });
   configurePreferences();
+  initializePerformanceStats(getWebAppClientMode(), getWebAppClientVersion());
   subscribeClientSession(() => {
     if (!getClientSession().demo) return;
     configurePreferences();
