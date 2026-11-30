@@ -11,6 +11,14 @@ struct NativeToolbarItem: Decodable, Equatable, Identifiable {
     let active: Bool
     let busy: Bool
     let destructive: Bool
+
+    // The bridge prefixes page actions with their placement and suffixes them with their list index.
+    var actionID: Substring {
+        guard let start = id.firstIndex(of: ":"), let end = id.lastIndex(of: ":"), start < end else {
+            return id[...]
+        }
+        return id[id.index(after: start)..<end]
+    }
 }
 
 struct NativeToolbarSnapshot: Decodable, Equatable {
@@ -21,6 +29,28 @@ struct NativeToolbarSnapshot: Decodable, Equatable {
     let sidebar: [NativeToolbarItem]
     let primary: [NativeToolbarItem]
     let menu: [NativeToolbarItem]
+
+    var groups: NativeToolbarGroups {
+        let leadingIDs = ["sidebar:home", "sidebar:toggle", "sidebar:settings"]
+        let global = leadingIDs.compactMap { id in sidebar.first { $0.id == id } }
+            + sidebar.filter { !leadingIDs.contains($0.id) }
+        let principal = primary.first ?? menu.first { $0.actionID == "trash-chat" }
+        var seen = Set<Substring>()
+        let contextual = ([principal].compactMap { $0 } + primary + menu).filter {
+            seen.insert($0.actionID).inserted
+        }
+        return .init(global: global, contextual: contextual, principalID: principal?.id)
+    }
+}
+
+struct NativeToolbarGroups {
+    let global: [NativeToolbarItem]
+    let contextual: [NativeToolbarItem]
+    let principalID: String?
+
+    static func entries(_ items: [NativeToolbarItem], scope: String) -> [(id: String, item: NativeToolbarItem)] {
+        items.map { (id: scope + ":" + $0.id, item: $0) }
+    }
 }
 
 struct NativeToolbarLayout: Encodable, Equatable {
@@ -251,34 +281,39 @@ struct NativeToolbarContent: View {
                 .ignoresSafeArea()
                 .toolbar {
                     if toolbar.canPresent, let snapshot = toolbar.snapshot {
-                        // Scope each toolbar entry, without nesting changing item collections.
-                        ForEach(
-                            snapshot.sidebar.map { (id: snapshot.scope + ":" + $0.id, item: $0) },
-                            id: \.id
-                        ) { entry in
-                            ToolbarItem(id: entry.id, placement: .bottomBar) {
-                                NativeToolbarButton(toolbar: toolbar, id: entry.item.id, scope: snapshot.scope)
-                            }
-                            .visibilityPriority(
-                                entry.item.id == "sidebar:toggle" || entry.item.id == "sidebar:settings" ? .high : .automatic
-                            )
-                            .sharedBackgroundVisibility(.hidden)
+                        let groups = snapshot.groups
+                        ForEach(NativeToolbarGroups.entries(groups.global, scope: snapshot.scope), id: \.id) { entry in
+                            control(entry.item, scope: snapshot.scope, priority: globalPriority(entry.item))
                         }
-                        ForEach(
-                            (snapshot.primary + snapshot.menu).map { (id: snapshot.scope + ":" + $0.id, item: $0) },
-                            id: \.id
-                        ) { entry in
-                            ToolbarItem(id: entry.id, placement: .bottomBar) {
-                                NativeToolbarButton(toolbar: toolbar, id: entry.item.id, scope: snapshot.scope)
-                            }
-                            .sharedBackgroundVisibility(.hidden)
+                        if !groups.global.isEmpty && !groups.contextual.isEmpty {
+                            ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                        }
+                        ForEach(NativeToolbarGroups.entries(groups.contextual, scope: snapshot.scope), id: \.id) { entry in
+                            control(entry.item, scope: snapshot.scope,
+                                    priority: entry.item.id == groups.principalID ? .high : .automatic)
                         }
                     }
                 }
-                .toolbarVisibility(.hidden, for: .navigationBar)
-                .toolbarBackground(.hidden, for: .bottomBar)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbarVisibility(toolbar.canPresent ? .automatic : .hidden, for: .navigationBar)
+                .toolbarBackground(.hidden, for: .navigationBar)
         }
         .preferredColorScheme(colorScheme)
+    }
+
+    private func globalPriority(_ item: NativeToolbarItem) -> ToolbarItemVisibilityPriority {
+        switch item.id {
+        case "sidebar:home", "sidebar:toggle": .init(higherThan: .high)
+        case "sidebar:settings": .init(lowerThan: .high)
+        default: .low
+        }
+    }
+
+    private func control(_ item: NativeToolbarItem, scope: String, priority: ToolbarItemVisibilityPriority) -> some ToolbarContent {
+        ToolbarItem(id: scope + ":" + item.id, placement: .topBarTrailing) {
+            NativeToolbarButton(toolbar: toolbar, id: item.id, scope: scope)
+        }
+        .visibilityPriority(priority)
     }
 }
 
@@ -290,11 +325,12 @@ private struct NativeToolbarButton: View {
 
     var body: some View {
         if let item = toolbar.item(id, scope: scope) {
-            Button(role: item.destructive ? .destructive : nil) {
+            let label = id == "sidebar:home" ? "Home" : id == "sidebar:settings" ? "Clanky Settings" : item.label
+            Button {
                 toolbar.activate(id, scope: scope)
             } label: {
                 if item.busy {
-                    Label(item.label, systemImage: "hourglass").labelStyle(.iconOnly)
+                    Label(label, systemImage: "hourglass")
                 } else if let url = item.imageURL, let image = toolbar.images[url] {
                     Image(uiImage: image)
                         .renderingMode(.original)
@@ -302,16 +338,16 @@ private struct NativeToolbarButton: View {
                         .scaledToFit()
                         .frame(width: 28, height: 28)
                 } else if let symbol = item.systemImage {
-                    Label(item.label, systemImage: symbol)
+                    Label(label, systemImage: symbol)
                 } else {
-                    Label(item.label, systemImage: "checkmark")
+                    Text(label)
                 }
             }
-            .accessibilityLabel(item.label)
+            .accessibilityLabel(label)
             .accessibilityValue(item.busy ? "In progress" : "")
-            .help(item.label)
+            .help(label)
             .disabled(item.disabled || item.busy)
-            .tint(item.destructive ? .red : item.active ? .accentColor : .primary)
+            .tint(item.active && item.imageURL == nil ? .accentColor : .primary)
         }
     }
 }

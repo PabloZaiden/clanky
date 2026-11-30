@@ -211,7 +211,7 @@ export function useChatActions({
       disabled: isChatBusyStatus(target.state.status) || target.state.status === "reconnecting" || isMarkDonePending,
     }] : []),
     {
-      id: "delete",
+      id: "trash-chat",
       label: "Delete",
       systemImage: "trash",
       onAction: () => {
