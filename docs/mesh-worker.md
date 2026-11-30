@@ -806,8 +806,9 @@ runtime, the workspace directory, and any other tools used by agents.
 On Linux, installation creates system-wide systemd services, but the worker
 process runs as the worker account. Status queries do not need `sudo`, and the
 worker can update its binary without elevation if its installation directory is
-writable. Restarting the unit requires authorization from the system manager
-or permission to run `sudo systemctl restart clanky-worker.service`. For
+writable. Clanky asks the system manager to restart the unit directly and
+tries `sudo systemctl restart clanky-worker.service` only if the manager denies
+authorization. A failed or unconfirmed restart is not retried with `sudo`. For
 unattended maintenance, grant only the needed restart permission to the worker
 account; the job cannot answer password prompts.
 

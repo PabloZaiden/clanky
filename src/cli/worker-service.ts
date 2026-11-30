@@ -18,6 +18,7 @@ import {
 } from "@/platform/cli";
 import type { ClankyCliContext } from "./mesh";
 import { systemdToken } from "./systemd";
+import { restartSystemdUnit } from "./systemd-restart";
 import {
   getWorkerSshAgentPaths,
   LINUX_SSH_AGENT_UNIT_NAME,
@@ -113,7 +114,7 @@ export interface WorkerServiceProcessResult {
 export type WorkerServiceProcessRunner = (
   command: string,
   args: readonly string[],
-  options?: { inheritOutput?: boolean; env?: NodeJS.ProcessEnv },
+  options?: { inheritOutput?: boolean },
 ) => Promise<WorkerServiceProcessResult>;
 
 type ProcessResult = WorkerServiceProcessResult;
@@ -519,7 +520,6 @@ async function defaultProcessRunner(
 ): Promise<ProcessResult> {
   if (options?.inheritOutput) {
     const process = Bun.spawn([command, ...args], {
-      env: options.env,
       stdin: "inherit",
       stdout: "inherit",
       stderr: "inherit",
@@ -531,7 +531,6 @@ async function defaultProcessRunner(
     };
   }
   const process = Bun.spawn([command, ...args], {
-    env: options?.env,
     stdin: "inherit",
     stdout: "pipe",
     stderr: "pipe",
@@ -890,22 +889,7 @@ async function restartLinuxWorkerService(
   label: string,
   runner: ProcessRunner,
 ): Promise<void> {
-  const args = ["--no-ask-password", "restart", label];
-  const result = await runner("systemctl", args, {
-    env: { ...process.env, LC_ALL: "C", SYSTEMD_COLORS: "0" },
-  });
-  if (result.exitCode === 0) return;
-
-  // Only an authorization rejection establishes that systemd did not queue the restart.
-  const failurePrefix = `Failed to restart ${label}: `;
-  const denied = result.stderr.split("\n").some((line) => {
-    const reason = line.trim().replace(/\.$/, "");
-    return reason === `${failurePrefix}Access denied`
-      || reason === `${failurePrefix}Interactive authentication required`;
-  });
-  if (!denied) {
-    throw commandFailure(result, "systemctl", args);
-  }
+  if (restartSystemdUnit(label) !== "denied") return;
   await runRequired(runner, "sudo", [
     ...(process.stdin.isTTY ? [] : ["-n"]),
     ...systemctlArgs(["restart", label]),
