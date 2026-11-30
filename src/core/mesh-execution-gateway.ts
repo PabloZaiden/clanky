@@ -80,6 +80,8 @@ import {
   type ExecutionPathStyle,
 } from "./execution-path";
 import {
+  DIRECTORY_TREE_BASE_VERSION,
+  DIRECTORY_TREE_DOT_DIRECTORIES_VERSION,
   EXECUTION_HOST_CAPABILITY_VERSIONS,
   getManagedWorktreesCommandMinimumVersion,
   MANAGED_WORKTREES_BASE_VERSION,
@@ -318,6 +320,7 @@ const FILE_OPERATIONS_V2 = new Set<MeshExecutionOperation>([
 
 export function getMeshExecutionOperationCapability(
   operation: MeshExecutionOperation,
+  deferDotDirectories?: boolean,
 ): {
   id: ExecutionHostCapabilityId;
   minimumVersion: number;
@@ -328,7 +331,7 @@ export function getMeshExecutionOperationCapability(
   if (operation === "walkDirectoryTree") {
     return {
       id: "directoryTree",
-      minimumVersion: EXECUTION_HOST_CAPABILITY_VERSIONS.directoryTree,
+      minimumVersion: deferDotDirectories ? DIRECTORY_TREE_DOT_DIRECTORIES_VERSION : DIRECTORY_TREE_BASE_VERSION,
     };
   }
   if (operation === "git" || operation === "gitEnvironment") {
@@ -1174,6 +1177,7 @@ export class MeshExecutionGateway {
   async execute(request: MeshExecutionRpcRequest, signal?: AbortSignal): Promise<MeshExecutionRpcResult> {
     const requiredCapability = getMeshExecutionOperationCapability(
       request.operation,
+      request.deferDotDirectories,
     );
     const { session } = await this.requireValidatedSession(
       request.sessionId,
@@ -1530,6 +1534,7 @@ export class MeshExecutionGateway {
       return await walkDirectoryTree(session.executor, root, {
         includeHidden: request.includeHidden,
         deferredDirectoryNames: request.deferredDirectoryNames,
+        deferDotDirectories: request.deferDotDirectories,
         maxResultBytes: MESH_EXECUTION_MAX_RESULT_BYTES,
         signal,
       });

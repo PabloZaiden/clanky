@@ -35,6 +35,8 @@ import { DomainError } from "../domain/domain-error";
 import { streamFileRange } from "./ranged-file-stream";
 import { assertGitCommand } from "./git-command-policy";
 import {
+  DIRECTORY_TREE_BASE_VERSION,
+  DIRECTORY_TREE_DOT_DIRECTORIES_VERSION,
   EXECUTION_HOST_CAPABILITY_VERSIONS,
   getManagedWorktreesCommandMinimumVersion,
   getUnavailableGitCommandCapability,
@@ -228,13 +230,18 @@ export class MeshCommandExecutor implements CommandExecutor {
     path: string,
     options: FileSystemTreeOptions,
   ): Promise<FileSystemTreeEntry[] | null> {
-    if (!supportsExecutionHostCapability(this.capabilities, "directoryTree")) {
+    if (!supportsExecutionHostCapability(this.capabilities, "directoryTree", DIRECTORY_TREE_BASE_VERSION)) {
       log.debug("Using per-directory traversal: worker has no directoryTree capability");
       return null;
     }
+    const deferOnController = options.deferDotDirectories
+      && !supportsExecutionHostCapability(this.capabilities, "directoryTree", DIRECTORY_TREE_DOT_DIRECTORIES_VERSION);
     let entries: FileSystemTreeEntry[];
     try {
-      entries = await this.client.walkDirectoryTree(path, options);
+      entries = await this.client.walkDirectoryTree(
+        path,
+        deferOnController ? { ...options, deferDotDirectories: false } : options,
+      );
     } catch (error) {
       if (
         error instanceof DomainError
@@ -266,7 +273,9 @@ export class MeshCommandExecutor implements CommandExecutor {
       }
       paths.add(entry.path);
     }
-    return entries;
+    return deferOnController
+      ? entries.filter((entry) => !entry.path.split("/").slice(0, -1).some((name) => name.startsWith(".")))
+      : entries;
   }
 
   async writeFile(path: string, content: string): Promise<boolean> {

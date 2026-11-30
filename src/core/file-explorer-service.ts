@@ -16,7 +16,7 @@ import type {
   FileMoveResult,
   FileSystemMetadata,
 } from "./command-executor";
-import { walkDirectoryTree } from "./directory-tree-walker";
+import { createDirectoryDeferralPredicate, walkDirectoryTree } from "./directory-tree-walker";
 import {
   FileExplorerConflictError,
   FileExplorerError,
@@ -40,11 +40,13 @@ import {
   resolveExecutionPathUnscoped,
   type ExecutionPathStyle,
 } from "./execution-path";
+import { MANAGED_WORKTREE_DIRECTORY_NAME } from "./managed-path-service";
 
 export { FileExplorerConflictError } from "./file-explorer-errors";
 
 const FULL_TREE_DEFERRED_DIRECTORY_NAMES = [
   ".git",
+  MANAGED_WORKTREE_DIRECTORY_NAME, // Also defer worktrees on Mesh workers that only match exact names.
   "node_modules",
   ".next",
   "dist",
@@ -70,7 +72,12 @@ const FULL_TREE_DEFERRED_DIRECTORY_NAMES = [
   ".nuget",
   "Pods",
 ] as const;
-const FULL_TREE_DEFERRED_DIRECTORY_NAME_SET = new Set<string>(FULL_TREE_DEFERRED_DIRECTORY_NAMES);
+const FULL_TREE_OPTIONS = {
+  includeHidden: true,
+  deferredDirectoryNames: FULL_TREE_DEFERRED_DIRECTORY_NAMES,
+  deferDotDirectories: true,
+};
+const shouldDeferFullTreeDirectory = createDirectoryDeferralPredicate(FULL_TREE_OPTIONS);
 
 export interface FileExplorerTarget {
   id: string;
@@ -416,15 +423,6 @@ async function getFileMetadata(
   });
 }
 
-function isDeferredFullTreeDirectory(
-  absolutePath: string,
-  pathStyle: ExecutionPathStyle,
-): boolean {
-  return FULL_TREE_DEFERRED_DIRECTORY_NAME_SET.has(
-    basenameExecutionPath(absolutePath, pathStyle),
-  );
-}
-
 function toFileNode(
   target: FileExplorerTarget,
   absolutePath: string,
@@ -542,11 +540,7 @@ async function loadFullTree(
     );
   }
 
-  const options = {
-    includeHidden: true,
-    deferredDirectoryNames: FULL_TREE_DEFERRED_DIRECTORY_NAMES,
-    signal,
-  };
+  const options = { ...FULL_TREE_OPTIONS, signal };
   const entries = await target.executor.walkDirectoryTree?.(target.rootDirectory, options)
     ?? await walkDirectoryTree(target.executor, target.rootDirectory, options);
   return entries.map((entry) => {
@@ -557,7 +551,7 @@ async function loadFullTree(
     );
     return toFileNode(target, absolutePath, entry.kind, {
       loadOnExpand: entry.kind === "directory"
-        && isDeferredFullTreeDirectory(absolutePath, target.executor.pathStyle),
+        && shouldDeferFullTreeDirectory(basenameExecutionPath(absolutePath, target.executor.pathStyle)),
     });
   });
 }

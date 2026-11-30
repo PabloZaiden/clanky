@@ -21,12 +21,19 @@ export function isDirectoryListingUnavailable(error: unknown): boolean {
   );
 }
 
+export function createDirectoryDeferralPredicate(
+  options: Pick<FileSystemTreeOptions, "deferredDirectoryNames" | "deferDotDirectories">,
+): (name: string) => boolean {
+  const deferredNames = new Set(options.deferredDirectoryNames);
+  return (name) => deferredNames.has(name) || (options.deferDotDirectories === true && name.startsWith("."));
+}
+
 export async function walkDirectoryTree(
   executor: CommandExecutor,
   rootDirectory: string,
   options: FileSystemTreeOptions & { maxResultBytes?: number },
 ): Promise<FileSystemTreeEntry[]> {
-  const deferredNames = new Set(options.deferredDirectoryNames);
+  const shouldDeferDirectory = createDirectoryDeferralPredicate(options);
   const result: FileSystemTreeEntry[] = [];
   const pendingDirectories = [""];
   const skippedDirectories = new Set<string>();
@@ -80,7 +87,7 @@ export async function walkDirectoryTree(
         if (
           entry.kind === "directory"
           && !entry.isSymbolicLink
-          && !deferredNames.has(entry.name)
+          && !shouldDeferDirectory(entry.name)
         ) {
           pendingDirectories.push(path);
         }

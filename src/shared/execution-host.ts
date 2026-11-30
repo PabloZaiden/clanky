@@ -75,6 +75,8 @@ export type GitCommandScope = typeof GIT_COMMAND_SCOPES[number];
 export type GitEnvironmentVariableName = "GIT_SSH_COMMAND";
 export type CommandTerminationOutcome = "confirmed" | "failed";
 
+export const DIRECTORY_TREE_BASE_VERSION = 1;
+export const DIRECTORY_TREE_DOT_DIRECTORIES_VERSION = 2;
 export const MANAGED_WORKTREES_BASE_VERSION = 2;
 export const MANAGED_WORKTREES_SELECTED_BRANCH_VERSION = 3;
 
@@ -83,7 +85,7 @@ export const EXECUTION_HOST_CAPABILITY_VERSIONS = {
   claudeHarness: 1,
   htmlArtifacts: 1,
   fileOperations: 2,
-  directoryTree: 1,
+  directoryTree: DIRECTORY_TREE_DOT_DIRECTORIES_VERSION,
   git: 2,
   managedWorktrees: MANAGED_WORKTREES_SELECTED_BRANCH_VERSION,
   interactiveTerminal: 1,

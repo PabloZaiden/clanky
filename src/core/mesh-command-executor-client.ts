@@ -1278,6 +1278,7 @@ export class MeshCommandExecutorClient {
       path,
       includeHidden: options.includeHidden,
       deferredDirectoryNames: [...options.deferredDirectoryNames],
+      ...(options.deferDotDirectories ? { deferDotDirectories: true } : {}),
     }, options.signal);
     const parsed = MeshDirectoryTreeResultSchema.safeParse(response);
     if (
