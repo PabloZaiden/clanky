@@ -789,7 +789,6 @@ export function FileExplorerView({
                 selectedNodePath={explorer.selectedNode?.path}
                 showHiddenFiles={explorer.showHiddenFiles}
                 loading={explorer.loadingTree}
-                warning={explorer.fullTreeFallback ? "Full tree unavailable. Folders load on demand." : undefined}
                 error={shouldToastMobileUploadFailure ? null : explorer.error}
                 dropError={uploadDropError}
                 collapsed={explorerCollapsed}

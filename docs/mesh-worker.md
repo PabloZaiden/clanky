@@ -234,9 +234,12 @@ the existing per-directory traversal. An explicit
 `mesh_execution_capability_unavailable` or `mesh_execution_operation_unsupported`
 rejection also uses that traversal. Aggregates are bounded by the existing
 8 MiB plaintext result limit; `mesh_execution_result_too_large` selects the same
-fallback rather than returning a partial tree. Rejection-based fallbacks are
-logged. Filesystem, authorization, transport, cancellation, and malformed-result
-failures remain errors, not empty trees or compatibility fallbacks.
+fallback rather than returning a truncated tree. When the filesystem denies
+access to a descendant or a descendant disappears during traversal, the
+scan logs the omission and continues with the remaining folders. This does
+not apply to the root or to explicit directory listings. Other filesystem,
+Mesh authorization, transport, cancellation, and malformed-result failures
+remain errors. Rejection-based fallbacks are logged.
 
 ### Relayed file downloads and response flow control
 
