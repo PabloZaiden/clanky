@@ -237,9 +237,11 @@ rejection also uses that traversal. Aggregates are bounded by the existing
 fallback rather than returning a truncated tree. When the filesystem denies
 access to a descendant or a descendant disappears during traversal, the
 scan logs the omission and continues with the remaining folders. This does
-not apply to the root or to explicit directory listings. Other filesystem,
-Mesh authorization, transport, cancellation, and malformed-result failures
-remain errors. Rejection-based fallbacks are logged.
+not apply to the root or to explicit directory listings. Per-directory
+traversal applies the same rule when the worker reports a listing as
+unavailable; unclassified errors from older workers still fail the scan.
+Other filesystem, Mesh authorization, transport, cancellation, and
+malformed-result failures remain errors. Rejection-based fallbacks are logged.
 
 ### Relayed file downloads and response flow control
 

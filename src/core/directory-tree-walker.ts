@@ -11,7 +11,10 @@ import { DomainError } from "../domain/domain-error";
 const DIRECTORY_CONCURRENCY = 8;
 const log = createLogger("core:directory-tree-walker");
 
-function isUnavailableDirectory(error: unknown): boolean {
+export function isDirectoryListingUnavailable(error: unknown): boolean {
+  if (error instanceof DomainError) {
+    return error.code === "directory_listing_unavailable";
+  }
   return error instanceof Error && "code" in error && (
     error.code === "EACCES" || error.code === "EPERM"
     || error.code === "ENOENT" || error.code === "ENOTDIR"
@@ -40,7 +43,7 @@ export async function walkDirectoryTree(
         );
         return { directory, entries };
       } catch (error) {
-        if (!directory || !isUnavailableDirectory(error)) throw error;
+        if (!directory || !isDirectoryListingUnavailable(error)) throw error;
         return { directory, entries: null };
       }
     }));

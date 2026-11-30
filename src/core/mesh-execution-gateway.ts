@@ -54,7 +54,7 @@ import { getMeshWorkerDirectory } from "./mesh-runtime";
 import { getWorkerPathsForSupervisor } from "./provisioning/worker-assets";
 import { posix as pathPosix } from "node:path";
 import { CommandExecutorImpl } from "./remote-command-executor";
-import { walkDirectoryTree } from "./directory-tree-walker";
+import { isDirectoryListingUnavailable, walkDirectoryTree } from "./directory-tree-walker";
 import type { FileSystemTreeEntry } from "@/shared/file-system";
 import {
   isCommandOutputLimitError,
@@ -1434,7 +1434,14 @@ export class MeshExecutionGateway {
               request.path,
             ),
             { includeHidden: request.includeHidden },
-          );
+          ).catch((error: unknown) => {
+            if (!isDirectoryListingUnavailable(error)) throw error;
+            throw new DomainError(
+              "directory_listing_unavailable",
+              "The requested directory cannot be listed.",
+              { cause: error },
+            );
+          });
           assertStringSize(JSON.stringify(entries), "directory entry listing");
           return entries;
         }
