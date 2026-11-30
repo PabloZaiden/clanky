@@ -20,6 +20,7 @@ export interface MeshHealthServiceDependencies {
   checkWorkerReachability?: (
     userId: string,
     workerNodeId: string,
+    signal?: AbortSignal,
   ) => Promise<void>;
 }
 
@@ -33,6 +34,7 @@ export class MeshHealthService {
   private readonly checkWorkerReachability: (
     userId: string,
     workerNodeId: string,
+    signal?: AbortSignal,
   ) => Promise<void>;
 
   constructor(dependencies: MeshHealthServiceDependencies = {}) {
@@ -42,24 +44,25 @@ export class MeshHealthService {
       dependencies.listActiveWorkerRegistrations ?? listActiveWorkerRegistrations;
     this.checkWorkerReachability =
       dependencies.checkWorkerReachability
-      ?? (async (userId, workerNodeId) => {
-        await meshManager.checkWorkerReachability(userId, workerNodeId);
+      ?? (async (userId, workerNodeId, signal) => {
+        await meshManager.checkWorkerReachability(userId, workerNodeId, { signal });
       });
   }
 
-  async refreshAllWorkers(): Promise<void> {
+  async refreshAllWorkers(signal?: AbortSignal): Promise<void> {
     if (this.allWorkersRefresh) {
       return await this.allWorkersRefresh;
     }
 
     const refresh = this.runForEachActiveUser(async (user) => {
+      if (signal?.aborted) return;
       try {
         const workers = await this.listActiveWorkerRegistrations(user.id);
         await Promise.all(workers.map(async (worker) => {
           try {
-            await this.refreshWorker(user.id, worker.workerNodeId);
+            await this.refreshWorker(user.id, worker.workerNodeId, signal);
           } catch (error) {
-            log.warn("Mesh worker health refresh failed", {
+            if (!signal?.aborted) log.warn("Mesh worker health refresh failed", {
               userId: user.id,
               workerNodeId: worker.workerNodeId,
               error: String(error),
@@ -82,14 +85,14 @@ export class MeshHealthService {
     return await trackedRefresh;
   }
 
-  async refreshWorker(userId: string, workerNodeId: string): Promise<void> {
+  async refreshWorker(userId: string, workerNodeId: string, signal?: AbortSignal): Promise<void> {
     const key = `${userId}:${workerNodeId}`;
     const existingRefresh = this.workerRefreshes.get(key);
     if (existingRefresh) {
       return await existingRefresh;
     }
 
-    const refresh = this.checkWorkerReachability(userId, workerNodeId);
+    const refresh = this.checkWorkerReachability(userId, workerNodeId, signal);
     const trackedRefresh = refresh.finally(() => {
       if (this.workerRefreshes.get(key) === trackedRefresh) {
         this.workerRefreshes.delete(key);

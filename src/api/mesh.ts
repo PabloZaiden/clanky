@@ -111,9 +111,9 @@ export const meshRoutes = defineRoutes({
   "/api/mesh/workers/revoke": {
     auth: "owner",
     sameOrigin: "mutations",
-    description: "Revoke one controller-to-worker grant.",
+    description: "Revoke a controller-to-worker grant and remove the worker registration.",
     operations: {
-      POST: { requestSchema: RevokeMeshWorkerRequestSchema, querySchema: undefined, automation: executionAutomation("confirm", "Revokes a controller-to-worker trust grant.") },
+      POST: { requestSchema: RevokeMeshWorkerRequestSchema, querySchema: undefined, automation: executionAutomation("confirm", "Revokes a controller-to-worker trust grant and removes the worker registration.") },
     },
     tags: ["mesh", "workers"],
     async POST(req, ctx): Promise<Response> {
@@ -148,35 +148,6 @@ export const meshRoutes = defineRoutes({
       }
       try {
         await meshManager.killWorker(ctx.requireOwner().id, workerNodeId);
-        return successResponse({
-          status: await meshManager.getControllerStatus(ctx.requireOwner().id),
-        });
-      } catch (error) {
-        return meshErrorResponse(error);
-      }
-    },
-  },
-  "/api/mesh/workers/:workerNodeId": {
-    auth: "owner",
-    sameOrigin: "mutations",
-    description: "Delete a revoked worker registration.",
-    operations: {
-      DELETE: { requestSchema: undefined, querySchema: undefined, automation: { policy: "confirm", reason: "Permanently deletes a revoked worker registration." } },
-    },
-    tags: ["mesh", "workers"],
-    async DELETE(_req, ctx): Promise<Response> {
-      const workerNodeId = ctx.params["workerNodeId"];
-      if (!workerNodeId) {
-        return domainErrorResponse(new Error("Worker node ID is required."), {
-          fallback: {
-            error: "mesh_worker_id_required",
-            message: "Worker node ID is required.",
-            status: 400,
-          },
-        });
-      }
-      try {
-        await meshManager.removeRevokedWorker(ctx.requireOwner().id, workerNodeId);
         return successResponse({
           status: await meshManager.getControllerStatus(ctx.requireOwner().id),
         });

@@ -13,6 +13,7 @@ import type {
   MeshPeerRoute,
   MeshTransport,
   MeshWorkerRegistration,
+  MeshWorkerRegistrationScope,
 } from "@/shared/mesh";
 import {
   isMeshOutboundRoute,
@@ -339,17 +340,17 @@ export async function listGloballyDiscoverableWorkerRegistrations(
 export async function revokeWorkerRegistration(
   workerNodeId: string,
   localUserId: string,
-): Promise<void> {
+  scope: MeshWorkerRegistrationScope,
+): Promise<"revoked" | "not-found" | "scope-mismatch"> {
   const db = getDatabase();
   const now = new Date().toISOString();
 
-  const txn = db.transaction(() => {
+  const txn = db.transaction((): "revoked" | "not-found" | "scope-mismatch" => {
     const row = db
       .query("SELECT * FROM mesh_worker_registrations WHERE worker_node_id = ? AND local_user_id = ?")
       .get(workerNodeId, localUserId) as WorkerRegistrationRow | null;
-    if (!row) {
-      throw new Error(`Worker registration not found: ${workerNodeId}`);
-    }
+    if (!row) return "not-found";
+    if (row.registration_scope !== scope) return "scope-mismatch";
     db.run(`INSERT INTO mesh_worker_revocations (id, local_user_id, worker_node_id, registration_json)
       VALUES (?, ?, ?, ?) ON CONFLICT(local_user_id, worker_node_id) DO NOTHING`,
     [crypto.randomUUID(), localUserId, workerNodeId, JSON.stringify(row)]);
@@ -357,28 +358,28 @@ export async function revokeWorkerRegistration(
       localUserId,
       getWorkerRegistrationExecutionHostRef({
         workerNodeId: row.worker_node_id,
-        registrationScope: row.registration_scope === "workspace"
-          ? "workspace"
-          : "global",
+        registrationScope: scope,
         workspaceWorkerEnrollmentId: row.workspace_worker_enrollment_id,
         workspaceId: row.workspace_id,
       }),
     );
-    const result = db.run(
-      "UPDATE mesh_worker_registrations SET grant_status = 'revoked', updated_at = ? WHERE worker_node_id = ? AND local_user_id = ?",
-      [now, workerNodeId, localUserId],
-    );
-    if (result.changes === 0) {
-      throw new Error(`Worker registration not found: ${workerNodeId}`);
+    if (scope === "global") {
+      db.run("DELETE FROM mesh_worker_registrations WHERE worker_node_id = ? AND local_user_id = ?",
+        [workerNodeId, localUserId]);
+    } else {
+      db.run("UPDATE mesh_worker_registrations SET grant_status = 'revoked', updated_at = ? WHERE worker_node_id = ? AND local_user_id = ?",
+        [now, workerNodeId, localUserId]);
     }
 
     if (host) {
       revokeExecutionHost(localUserId, host.id);
     }
+    return "revoked";
   });
 
-  txn();
-  log.info("Revoked worker registration", { workerNodeId });
+  const result = txn();
+  if (result === "revoked") log.info("Revoked worker registration", { workerNodeId, scope });
+  return result;
 }
 
 export interface PendingWorkerRevocation {
