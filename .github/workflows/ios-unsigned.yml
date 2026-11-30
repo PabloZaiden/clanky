@@ -1,0 +1,76 @@
+name: Build unsigned iOS device app
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios-device:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      APPLE_BUILD_CONFIGURATION: Release
+    steps:
+      - name: Checkout selected source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build, verify and archive unsigned iOS app
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcode_version="$(xcodebuild -version)"
+          xcrun --sdk iphoneos --show-sdk-version
+          version="$(bun -p 'require("./package.json").version')"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          fi
+          bun run build:apple:ios:device --configuration "$APPLE_BUILD_CONFIGURATION" --frontend-version "$version"
+          root="dist/apple/build/Build/Products/$APPLE_BUILD_CONFIGURATION-iphoneos"
+          app="$root/Clanky.app"
+          bun scripts/verify-apple-frontend.ts "$app/Web" "$GITHUB_SHA" "$version"
+          /usr/bin/lipo -verify_arch arm64 "$app/Clanky"
+          actual_sdk="$(/usr/bin/plutil -extract CFBundleSupportedPlatforms.0 raw -o - "$app/Info.plist")"
+          if [[ "$actual_sdk" != iPhoneOS ]]; then
+            echo "::error::Expected iPhoneOS app, got $actual_sdk." >&2
+            exit 1
+          fi
+          output="$RUNNER_TEMP/apple-app-ios-arm64"
+          mkdir -p "$output"
+          archive="Clanky-ios-arm64-unsigned.tar.gz"
+          COPYFILE_DISABLE=1 tar -czf "$output/$archive" -C "$root" Clanky.app
+          (
+            cd "$output"
+            shasum -a 256 "$archive" > "$archive.sha256"
+          )
+          jq -n \
+            --arg revision "$GITHUB_SHA" \
+            --arg ref "$GITHUB_REF" \
+            --arg archive "$archive" \
+            --arg xcode "$xcode_version" \
+            --arg configuration "$APPLE_BUILD_CONFIGURATION" \
+            --arg version "$version" \
+            '{sourceRevision: $revision, sourceRef: $ref, platform: "ios",
+              architecture: "arm64", configuration: $configuration, version: $version, archive: $archive,
+              distributionSigned: false, notarized: false, xcode: $xcode}' \
+            > "$output/build.json"
+
+      - name: Upload iOS device app build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apple-app-ios-arm64
+          path: ${{ runner.temp }}/apple-app-ios-arm64/*
+          if-no-files-found: error
+          compression-level: 0
