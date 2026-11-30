@@ -49,19 +49,18 @@ the normal safe-area fallback. Full-height side regions do not remove the
 separate top-bar clearance. Opening the mobile sidebar focuses navigation,
 not Search; tapping Search or explicitly requesting search still focuses it.
 
-In iOS 27.1 modes with a system side bar, existing sidebar actions and page
-actions use the native toolbar, anchored at the bottom. They replace their web
-counterparts, including the logo/Home button, and remove the entire sidebar
-header row. The same bundled PNG logo is used on web and in the native bar.
-Native controls have no shared capsule/background; they keep the system's
-bottom-anchored placement and native interactions.
-Show/Hide sidebar and Settings have higher native visibility priority than the
-other toolbar controls, without changing their order or system-managed spacing.
-Pages without actions leave no empty toolbar group reserving space.
-Declare each primary and page-menu action as its own toolbar item with an
-appropriate SF Symbol. iOS handles overflow directly, with no additional
-**More** submenu. Keep each action's semantic icon-and-text label so it has a
-name in overflow; plain text controls can create a separate bottom bar.
+In iOS 27.1 modes with a system side bar, one native toolbar replaces the web
+controls and removes the sidebar header row. Keep Home, Sidebar, Clanky
+Settings, and other global actions in the first capsule; put page actions in a
+separate capsule. Home uses the bundled app logo. The first direct page action
+has higher visibility priority than secondary controls; in a chat, the
+existing trash action takes that priority when no direct action is declared.
+
+Offer actions directly while they fit. Let iOS put them in a single overflow
+menu when space is limited, preserving Home and Sidebar ahead of the primary
+page action and Clanky Settings. Avoid a separate bottom bar: iOS can hide it
+when the keyboard opens. Use semantic labels and SF Symbols so actions remain
+recognizable in overflow.
 Scope each entry's identity to its route; do not hide changing toolbar
 structure inside an ordinary nested view or a route-level collection.
 Actions invoke the same web callbacks; Swift does not implement their
