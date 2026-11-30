@@ -22,23 +22,21 @@ export async function createSelfSignedTlsIdentity(options: {
   notAfter: Date;
 }): Promise<{ certificate: string; privateKey: string }> {
   const algorithm = {
-    name: "RSASSA-PKCS1-v1_5",
-    hash: "SHA-256",
-    publicExponent: new Uint8Array([1, 0, 1]),
-    modulusLength: 2048,
+    name: "ECDSA",
+    namedCurve: "P-256",
   } as const;
   const keys = await crypto.subtle.generateKey(algorithm, true, ["sign", "verify"]);
   const certificate = await X509CertificateGenerator.createSelfSigned({
     name: options.name,
     keys,
-    signingAlgorithm: algorithm,
+    signingAlgorithm: { ...algorithm, hash: "SHA-256" },
     notBefore: options.notBefore,
     notAfter: options.notAfter,
     extensions: [
       // Bun's per-connection CA validation requires a self-signed trust anchor.
       new BasicConstraintsExtension(true, 0, true),
       new KeyUsagesExtension(
-        KeyUsageFlags.digitalSignature | KeyUsageFlags.keyEncipherment | KeyUsageFlags.keyCertSign,
+        KeyUsageFlags.digitalSignature | KeyUsageFlags.keyCertSign,
         true,
       ),
       new ExtendedKeyUsageExtension([ExtendedKeyUsage.serverAuth], true),

@@ -10,6 +10,8 @@ import type { ControlToolConnection } from "./control-tool-transport";
 import { DomainError } from "../domain/domain-error";
 import { MESH_PROTOCOL_VERSION, MESH_PROTOCOL_VERSION_HEADER } from "@/shared/mesh-protocol";
 import { readMeshPayload } from "./mesh-payload";
+import { isMeshOutboundRoute } from "@/shared/mesh";
+import { refreshControllerTlsPin } from "./mesh-tls-rotation";
 
 export function legacyMeshControlConnection(controllerNodeId: string, credential: string): ControlToolConnection {
   return {
@@ -21,6 +23,7 @@ export function legacyMeshControlConnection(controllerNodeId: string, credential
       const worker = await ensureLocalMeshNodeIdentity();
       const requestId = crypto.randomUUID();
       try {
+        if (!isMeshOutboundRoute(grant.controllerRoute)) await refreshControllerTlsPin(grant, signal);
         const response = await requestMeshPeer(grant.controllerRoute, "api/mesh/internal/control-tools", {
           method: "POST", signal,
           headers: {

@@ -71,7 +71,7 @@ import { assertGitCommand } from "./git-command-policy";
 import { buildMeshExecutionSessionSigningPayload } from "./mesh-protocol";
 import type { AgentProvider } from "@/shared/settings";
 import type { HarnessAdapter } from "@/shared/settings";
-import { requireTrustedController } from "./mesh-peer-auth";
+import { requireTrustedSignedController } from "./mesh-peer-auth";
 import { meshInboundResourceRegistry } from "./mesh-inbound-resource-registry";
 import { parseManagedContextEnvironment } from "./managed-context-environment";
 import {
@@ -384,7 +384,7 @@ async function assertTrustedCaller(
     throw new DomainError("mesh_execution_target_invalid", "The execution request targets another mesh node.");
   }
 
-  await requireTrustedController({
+  await requireTrustedSignedController({
     controllerNodeId: request.callerNodeId,
     publicKey: request.callerPublicKey,
     fingerprint: request.callerFingerprint,

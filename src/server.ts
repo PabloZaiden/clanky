@@ -73,6 +73,7 @@ import {
 } from "./core/mesh-runtime";
 import { getMeshTransport } from "./core/mesh-transport-config";
 import { isSecureMeshRequest } from "./core/mesh-transport-security";
+import { MESH_TLS_ROTATION_PATH, type MeshTlsRotation } from "./lib/mesh-tls-rotation";
 import { setLocalMeshExecutionConfiguration } from "./persistence/mesh-node-identity";
 import {
   ensureMeshWorkerTlsIdentity,
@@ -381,7 +382,25 @@ async function stopBackgroundWorkers(): Promise<void> {
   await stopMeshWorkerReconciliation();
 }
 
+let activeMeshTlsRotation: MeshTlsRotation | undefined;
+const meshTlsRotationRoutes = defineRoutes<ClankyRealtimeEvent>({
+  [MESH_TLS_ROTATION_PATH]: {
+    auth: "public", sameOrigin: "never",
+    description: "Retrieve public proof of a managed Mesh certificate rotation.",
+    operations: { GET: { automation: { policy: "excluded", reason: "Internal certificate trust bootstrap, not user automation." } } },
+    tags: ["mesh", "internal", "discovery"],
+    GET(req): Response {
+      const proof = activeMeshTlsRotation;
+      if (!isSecureMeshRequest(req) || !proof || proof.expiresAt <= Date.now()) {
+        return new Response(null, { status: 404 });
+      }
+      return Response.json(proof, { headers: { "cache-control": "no-store" } });
+    },
+  },
+});
+
 export const routes = defineRoutes<ClankyRealtimeEvent>({
+  ...meshTlsRotationRoutes,
   ...mcpRoutes,
   ...meshOutboundRoutes,
   [MESH_RELAY_DESCRIPTOR_PATH]: {
@@ -507,6 +526,7 @@ export const routes = defineRoutes<ClankyRealtimeEvent>({
 });
 
 export const meshWorkerRoutes = defineRoutes<ClankyRealtimeEvent>({
+  ...meshTlsRotationRoutes,
   ...meshWorkerInternalRoutes,
   "/api/mesh/status": apiRoutes["/api/mesh/status"]!,
   "/api/mesh/instance-name": apiRoutes["/api/mesh/instance-name"]!,
@@ -520,7 +540,7 @@ export function isMeshWorkerRequestAllowed(request: Request): boolean {
     return request.method === "GET";
   }
   if (path.startsWith("/api/mesh/internal/")) {
-    const route = meshWorkerInternalRoutes[path];
+    const route = path === MESH_TLS_ROTATION_PATH ? meshTlsRotationRoutes[path] : meshWorkerInternalRoutes[path];
     const method = ROUTE_METHODS.find((candidate) => candidate === request.method);
     return method !== undefined && Boolean(route?.[method]);
   }
@@ -600,6 +620,7 @@ export async function getWebAppServer(
     log.info("Loading Mesh worker node identity");
   }
   const identity = await ensureLocalMeshNodeIdentity();
+  activeMeshTlsRotation = undefined;
   if (meshWorker) {
     log.info("Mesh worker node identity loaded");
   }
@@ -618,11 +639,12 @@ export async function getWebAppServer(
         );
       }
       log.info("Loading Mesh worker TLS identity");
-      const tlsIdentity = await ensureMeshWorkerTlsIdentity(workerEndpoint, {
+      const tlsIdentity = await ensureMeshWorkerTlsIdentity(workerEndpoint, identity.nodeId, {
         rotate: options.rotateWorkerTls,
       });
       log.info("Mesh worker TLS identity loaded");
       workerTls = getMeshWorkerServerTls(tlsIdentity);
+      if (tlsIdentity.rotation?.endpoint === new URL(workerEndpoint).origin) activeMeshTlsRotation = tlsIdentity.rotation;
     }
     log.info("Configuring Mesh worker execution");
     await setLocalMeshExecutionConfiguration({
@@ -651,9 +673,10 @@ export async function getWebAppServer(
     if (Number(new URL(endpoint).port || "443") !== controlRuntime.port) {
       throw new Error("The managed HTTPS endpoint port must match the controller listener port.");
     }
-    const tlsIdentity = await loadManagedControllerTls(endpoint);
+    const tlsIdentity = await loadManagedControllerTls(endpoint, identity.nodeId);
     workerTls = { cert: tlsIdentity.certificate, key: tlsIdentity.privateKey };
     setActiveControllerTls(tlsIdentity);
+    if (tlsIdentity.rotation?.endpoint === tlsIdentity.endpoint) activeMeshTlsRotation = tlsIdentity.rotation;
     await reconcileLocalMeshEndpoint(tlsIdentity.endpoint);
   } else {
     setActiveControllerTls(undefined);
@@ -741,6 +764,7 @@ export async function getWebAppServer(
         });
       },
       beforeStop: async () => {
+        activeMeshTlsRotation = undefined;
         setActiveControllerTls(undefined);
         await remoteChatRecovery.stop();
         chatManager.beginShutdown();

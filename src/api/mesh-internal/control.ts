@@ -1,5 +1,5 @@
 import { defineRoutes } from "@/platform/server";
-import { describeMeshWorkerGeneration } from "../../core/mesh-worker-generation";
+import { describeMeshWorkerGeneration, MESH_ENCRYPTION_KEY_HEADER } from "../../core/mesh-worker-generation";
 import { assertMeshRequestTransport, meshRequestProtocolVersions } from "../../core/mesh-transport-security";
 import {
   MeshEnrollmentRequestSchema,
@@ -49,6 +49,7 @@ export const meshControlRoutes = defineRoutes({
           controlVersion === String(MESH_EXECUTION_CONTROL_VERSION) ? MESH_EXECUTION_CONTROL_VERSION
             : controlVersion === "1" ? 1 : undefined,
           req.headers.get("x-clanky-mesh-continuity") === "1" ? 1 : undefined,
+          req.headers.get(MESH_ENCRYPTION_KEY_HEADER) === "1",
         );
         return Response.json(descriptor, { headers: {
           [MESH_PROTOCOL_VERSION_HEADER]: String(descriptor.protocolVersion),

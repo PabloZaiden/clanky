@@ -10,8 +10,9 @@ import type { MeshControllerGrant, MeshWorkerRegistration } from "@/shared/mesh"
 import {
   getControllerGrant,
   getWorkerRegistration,
+  migrateControllerEncryptionKey,
 } from "../persistence/mesh";
-import { getMeshNodeFingerprint } from "../persistence/mesh-node-identity";
+import { getMeshEncryptionKeyAlgorithm, getMeshNodeFingerprint } from "../persistence/mesh-node-identity";
 import { DomainError } from "../domain/domain-error";
 
 export interface TrustedController {
@@ -44,10 +45,10 @@ export function assertMeshPeerIdentity(
 }
 
 /**
- * Verify an inbound request from a controller (worker side).
- * Checks that the caller has an active controller grant with matching identity.
+ * Bind an already signature-verified request to the active controller grant.
+ * The request signature must cover the proposed encryption public key.
  */
-export async function requireTrustedController(options: {
+export async function requireTrustedSignedController(options: {
   controllerNodeId: string;
   publicKey: string;
   fingerprint: string;
@@ -74,10 +75,15 @@ export async function requireTrustedController(options: {
     );
   }
   if (grant.controllerEncryptionPublicKey !== options.encryptionPublicKey) {
-    throw new DomainError(
-      "mesh_peer_not_trusted",
-      `The ${context} encryption identity does not match the stored grant.`,
-    );
+    if (getMeshEncryptionKeyAlgorithm(grant.controllerEncryptionPublicKey) !== "rsa"
+      || getMeshEncryptionKeyAlgorithm(options.encryptionPublicKey) !== "p256"
+      || !migrateControllerEncryptionKey(grant, options.encryptionPublicKey)) {
+      throw new DomainError(
+        "mesh_peer_not_trusted",
+        `The ${context} encryption identity does not match the stored grant.`,
+      );
+    }
+    grant.controllerEncryptionPublicKey = options.encryptionPublicKey;
   }
 
   return { grant };

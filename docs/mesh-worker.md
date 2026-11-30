@@ -121,6 +121,23 @@ loss of that identity requires re-enrollment with a fresh command; workers do
 not silently accept a replacement certificate. Re-pairing updates the live
 connection's trust. Dispatched commands or prompts are never replayed.
 
+When upgrading from RSA, update and restart workers before updating the
+controller. On upgrade, Clanky switches its managed TLS certificates to
+ECDSA P-256 after a local TLS check. An enrolled peer with a valid RSA pin
+automatically verifies the replacement over TLS at the same HTTPS origin,
+using a proof signed by both the old TLS key and the existing Mesh signing
+key. It replaces its pin only after both checks succeed. The proof remains
+usable until the earlier of the two certificate expirations. Both peers must
+run the updated build; an older peer can be temporarily unavailable during
+the upgrade. Unexpired, enrolled peers do not need to be re-enrolled.
+Re-enroll explicitly if the old pin expired or the prior key was lost.
+Browser trust and certificates managed outside Clanky are not migrated by Mesh.
+
+The required Mesh encryption key field also switches to P-256 on startup.
+An upgraded peer learns the new key from a verified request using the
+existing Ed25519 signing identity. Node IDs, signing fingerprints, and
+enrollment remain unchanged.
+
 ### Protocol evolution
 
 For a future breaking wire change, keep generations global and aligned with

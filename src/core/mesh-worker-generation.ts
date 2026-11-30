@@ -6,18 +6,22 @@ import type { MeshWorkerRegistration } from "@/shared/mesh";
 import { MESH_PROTOCOL_VERSION_HEADER, MESH_PROTOCOL_VERSIONS_HEADER, MESH_SUPPORTED_PROTOCOL_VERSIONS, isSupportedMeshProtocolVersion, negotiateMeshProtocolVersion, serializeMeshProtocolVersions, parseMeshProtocolVersionsHeader, meshProtocolProjection, type MeshProtocolVersion } from "@/shared/mesh-protocol";
 import { describeMeshTransportFailure, requestMeshPeer } from "./mesh-peer-transport";
 import { meshRouteSupportedProtocolVersions } from "./mesh-route-version";
-import { verifyMeshPayloadSignature, ensureLocalMeshNodeIdentity, signMeshPayload } from "../persistence/mesh-node-identity";
+import { getMeshEncryptionKeyAlgorithm, verifyMeshPayloadSignature, ensureLocalMeshNodeIdentity, signMeshPayload } from "../persistence/mesh-node-identity";
 import { DomainError } from "../domain/domain-error";
 import { requireMeshRuntimeRole } from "./mesh-runtime";
 import { getLocalMeshProtocolMetadata } from "./mesh-protocol-version";
 import { readMeshControlResponseJson } from "./mesh-control-client";
-import { updateWorkerNegotiatedProtocolVersion } from "../persistence/mesh";
+import { migrateWorkerEncryptionKey, updateWorkerNegotiatedProtocolVersion } from "../persistence/mesh";
 import { MESH_EXECUTION_CONTROL_VERSION } from "@/shared/mesh-execution";
+import { refreshWorkerTlsPin } from "./mesh-tls-rotation";
+
+export const MESH_ENCRYPTION_KEY_HEADER = "x-clanky-mesh-encryption-key";
 
 export function meshWorkerGenerationSigningPayload(input: Omit<MeshWorkerProtocolDescriptor, "signature">): string {
   const payload: unknown[] = [`clanky-mesh-worker-generation-v${input.protocolVersion}`, input.nodeId, input.fingerprint, input.requestNonce, input.binaryVersion, input.supportedProtocolVersions, input.preferredProtocolVersion];
   if (input.controlTools !== undefined) payload.push(["control-tools", input.controlTools]);
   if (input.continuity !== undefined) payload.push(["continuity", input.continuity]);
+  if (input.encryptionPublicKey !== undefined) payload.push(["encryption-key", input.encryptionPublicKey]);
   return JSON.stringify(payload);
 }
 
@@ -27,6 +31,7 @@ export async function describeMeshWorkerGeneration(
   localVersions: readonly MeshProtocolVersion[] = MESH_SUPPORTED_PROTOCOL_VERSIONS,
   controlTools?: MeshWorkerProtocolDescriptor["controlTools"],
   continuity?: 1,
+  advertiseEncryptionKey = false,
 ): Promise<MeshWorkerProtocolDescriptor> {
   requireMeshRuntimeRole("worker");
   const selected = negotiateMeshProtocolVersion(
@@ -43,6 +48,7 @@ export async function describeMeshWorkerGeneration(
     binaryVersion: getLocalMeshProtocolMetadata().binaryVersion!,
     ...(controlTools ? { controlTools } : {}),
     ...(continuity ? { continuity } : {}),
+    ...(advertiseEncryptionKey ? { encryptionPublicKey: identity.encryptionPublicKey } : {}),
   };
   return { ...descriptor, signature: await signMeshPayload(meshWorkerGenerationSigningPayload(descriptor)) };
 }
@@ -58,12 +64,14 @@ export async function discoverMeshWorkerGeneration(worker: MeshWorkerRegistratio
   if (signal?.aborted) abort(); else signal?.addEventListener("abort", abort, { once: true });
   const timer = setTimeout(() => controller.abort(), 10_000);
   try {
+    await refreshWorkerTlsPin(worker, controller.signal);
     const response = await requestMeshPeer(worker.route, "api/mesh/internal/protocol", {
       method: "GET", signal: controller.signal, fetch,
       headers: {
         [MESH_PROTOCOL_VERSIONS_HEADER]: serializeMeshProtocolVersions(versions), "x-clanky-mesh-request-id": nonce,
         ...(controlTools ? { "x-clanky-mesh-control-tools": String(MESH_EXECUTION_CONTROL_VERSION) } : {}),
         ...(onContinuity ? { "x-clanky-mesh-continuity": "1" } : {}),
+        [MESH_ENCRYPTION_KEY_HEADER]: "1",
       },
     });
     if (response.status === 404) {
@@ -100,6 +108,14 @@ export async function discoverMeshWorkerGeneration(worker: MeshWorkerRegistratio
     ) throw new DomainError("mesh_execution_protocol_mismatch", "The worker generation descriptor is invalid.");
     if (controlTools && descriptor.controlTools !== MESH_EXECUTION_CONTROL_VERSION) {
       throw new DomainError("control_unavailable", "Update the Mesh peers to support lease-owned Clanky control.");
+    }
+    if (descriptor.encryptionPublicKey && descriptor.encryptionPublicKey !== worker.workerEncryptionPublicKey) {
+      if (getMeshEncryptionKeyAlgorithm(worker.workerEncryptionPublicKey) !== "rsa"
+        || getMeshEncryptionKeyAlgorithm(descriptor.encryptionPublicKey) !== "p256"
+        || !migrateWorkerEncryptionKey(worker, descriptor.encryptionPublicKey)) {
+        throw new DomainError("mesh_peer_not_trusted", "The worker encryption identity does not match its registration.");
+      }
+      worker.workerEncryptionPublicKey = descriptor.encryptionPublicKey;
     }
     onContinuity?.(descriptor.continuity === 1);
     await updateWorkerNegotiatedProtocolVersion({

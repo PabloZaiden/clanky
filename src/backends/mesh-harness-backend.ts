@@ -622,6 +622,8 @@ export class MeshHarnessBackend implements Backend {
         "ConnectionRefused", "ConnectionClosed", "ECONNREFUSED", "ECONNRESET",
         "ETIMEDOUT", "ENOTFOUND", "ENETUNREACH", "EHOSTUNREACH",
       ].includes(String(error.code))) return true;
+      if (route.kind === "direct" && route.tlsTrust === "pinned" && error instanceof TypeError && "code" in error
+        && ["DEPTH_ZERO_SELF_SIGNED_CERT", "UNABLE_TO_VERIFY_LEAF_SIGNATURE"].includes(String(error.code))) return true;
       log.warn("Unable to establish native Mesh peer reachability", getHarnessObservationDetails(error));
       return false;
     }

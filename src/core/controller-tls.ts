@@ -1,3 +1,4 @@
+import { X509Certificate } from "node:crypto";
 import { chmod, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { readWebAppConfig, webAppConfigPath } from "@pablozaiden/webapp/server";
 import { DomainError } from "../domain/domain-error";
@@ -10,6 +11,8 @@ import {
 } from "../persistence/controller-tls";
 import { normalizeMeshEnrollmentTarget } from "./mesh-target-discovery";
 import { assertSelfSignedTlsCertificate } from "../lib/tls-certificate";
+import { createMeshTlsRotation } from "../lib/mesh-tls-rotation";
+import { signMeshPayload } from "../persistence/mesh-node-identity";
 
 let activeIdentity: ControllerTlsIdentity | undefined;
 
@@ -75,16 +78,22 @@ export async function configureControllerTls(input: {
   return identity;
 }
 
-export async function loadManagedControllerTls(endpoint: string): Promise<ControllerTlsIdentity> {
+export async function loadManagedControllerTls(endpoint: string, nodeId: string): Promise<ControllerTlsIdentity> {
   const normalized = controllerEndpoint(endpoint);
-  const identity = await readControllerTlsIdentity();
+  let identity = await readControllerTlsIdentity();
   if (!identity || readWebAppConfig(getDataDir()).serve?.options?.["managed-tls"] !== true) {
     const configured = await configureControllerTls({ enabled: true, endpoint: normalized });
     if (!configured) throw new Error("Managed controller TLS initialization did not create an identity.");
-    return configured;
+    identity = configured;
   }
   if (new URL(identity.endpoint).hostname !== new URL(normalized).hostname) {
     throw new DomainError("controller_tls_endpoint_changed", "Changing the controller hostname requires explicit TLS rotation.");
+  }
+  if (new X509Certificate(identity.certificate).publicKey.asymmetricKeyType === "rsa") {
+    const replacement = await createControllerTlsIdentity(normalized);
+    replacement.rotation = await createMeshTlsRotation(identity, replacement, normalized, nodeId, signMeshPayload);
+    await writeControllerTlsIdentity(replacement, { replace: true });
+    return replacement;
   }
   return { ...identity, endpoint: normalized };
 }

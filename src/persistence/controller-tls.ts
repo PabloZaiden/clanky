@@ -7,6 +7,7 @@ import {
   getTlsCertificateFingerprint,
 } from "../lib/tls-certificate";
 import { createSelfSignedTlsIdentity } from "../lib/self-signed-tls";
+import { MeshTlsRotationSchema } from "../lib/mesh-tls-rotation";
 import { DomainError } from "../domain/domain-error";
 import { getDataDir } from "./database";
 
@@ -17,6 +18,7 @@ const identitySchema = z.object({
   privateKey: z.string().max(32 * 1024),
   fingerprint: z.string().regex(/^sha256:[a-f0-9]{64}$/),
   createdAt: z.iso.datetime(),
+  rotation: MeshTlsRotationSchema.optional(),
 });
 
 export type ControllerTlsIdentity = z.infer<typeof identitySchema>;
