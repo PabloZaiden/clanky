@@ -223,11 +223,19 @@ browser authentication, permissions, retention and security limits.
 
 ### Optional aggregated directory trees
 
-Workers can advertise `directoryTree: 1` alongside the unchanged
+Workers can advertise `directoryTree` alongside the unchanged
 `fileOperations: 2` capability. Controllers use it for full Code Explorer trees:
 the worker traverses its native filesystem in one execution RPC rather
 than requiring a Mesh request for every directory. This additive extension uses
 the existing Mesh generation and does not require Bash or `commandExecution`.
+Full-tree loading lists dot-directories but defers their contents until
+expansion, alongside `node_modules` and other known heavy directories.
+Regular dotfiles do not require expansion. Workers with `directoryTree: 2`
+can apply the dot-directory rule during aggregate traversal. With version 1,
+the controller still requests exact-name deferral (including
+`.clanky-worktrees`) and removes the remaining dot-directory descendants
+from the aggregate before presenting it; version 1 workers may still scan
+those descendants.
 
 Workers without this capability receive no new operation: the controller keeps
 the existing per-directory traversal. An explicit

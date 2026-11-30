@@ -122,6 +122,7 @@ export interface FileSystemMetadataOptions {
 export interface FileSystemTreeOptions extends FileSystemListOptions {
   /** These directory basenames are listed, but their contents are deferred. */
   deferredDirectoryNames: readonly string[];
+  deferDotDirectories?: boolean;
 }
 
 export interface FileWriteStreamOptions {

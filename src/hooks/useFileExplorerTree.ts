@@ -272,11 +272,17 @@ export function useFileExplorerTree(
       return nextPaths;
     });
 
-    if (effectiveLoadFullTree) {
+    const firstLazyDirectory = effectiveLoadFullTree
+      ? ancestorDirectories.findIndex((directory) =>
+        lazySubtreeRoots.includes(directory)
+        || findDirectoryNode(directoryEntriesRef.current, directory)?.loadOnExpand === true
+      )
+      : 0;
+    if (firstLazyDirectory === -1) {
       return;
     }
 
-    for (const directory of ancestorDirectories) {
+    for (const directory of ancestorDirectories.slice(firstLazyDirectory)) {
       if (!operation.isCurrent()) {
         return;
       }
@@ -293,7 +299,7 @@ export function useFileExplorerTree(
           return;
         }
         applyDirectoryResponse(directory, response, directoryOperation, {
-          markAsLazySubtreeRoot: false,
+          markAsLazySubtreeRoot: effectiveLoadFullTree && directory === ancestorDirectories[firstLazyDirectory],
         });
       } finally {
         finishTreeLoad(directoryOperation);
@@ -304,6 +310,7 @@ export function useFileExplorerTree(
     beginTreeLoad,
     effectiveLoadFullTree,
     finishTreeLoad,
+    lazySubtreeRoots,
     loadDirectory,
     scope,
   ]);

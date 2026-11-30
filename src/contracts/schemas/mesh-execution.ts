@@ -114,6 +114,7 @@ export const MeshExecutionRpcRequestSchema = z.object({
       (name) => name !== "." && name !== ".." && !/[\\/\0]/.test(name),
     ),
   ).max(256).optional(),
+  deferDotDirectories: z.boolean().optional(),
 }).superRefine((value, context) => {
   if (
     value.operation === "walkDirectoryTree"
