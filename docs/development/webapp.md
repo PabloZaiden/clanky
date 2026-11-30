@@ -147,6 +147,9 @@ Server **...** menus and sidebar right-click menus also expose **Code Explorer**
 for the selected local or Mesh server, without requiring or creating a workspace.
 This is a menu-only action, not a standalone page button. It is disabled when
 the server does not accept execution or lacks the required file-operation capability.
+If a Mesh server cannot load the full tree but can list the initial directory,
+the explorer loads folders on demand for that view without changing the saved
+preference.
 
 Find completed workspace and direct-host chats under **Done** in the sidebar's
 **Active** tab. The section appears below **Active work** only when there are

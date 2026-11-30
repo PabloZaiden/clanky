@@ -107,6 +107,7 @@ export function useFileExplorer(
     videoPreviewUrl: document.videoPreviewUrl,
     savedContent: document.savedContent,
     loadingTree: tree.loadingTree,
+    fullTreeFallback: tree.fullTreeFallback,
     loadingFile: document.loadingFile,
     savingFile: mutations.savingFile,
     error: hasCurrentErrorState ? error : null,
