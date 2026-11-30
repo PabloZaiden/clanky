@@ -7,13 +7,23 @@ import { isP256Key } from "../lib/p256";
 import {
   MESH_TLS_ROTATION_PATH, MeshTlsRotationSchema, readTlsPeerCertificate, verifyMeshTlsRotation,
 } from "../lib/mesh-tls-rotation";
-import { migrateControllerTlsPin, migrateWorkerTlsPin } from "../persistence/mesh";
+import {
+  migrateControllerTlsPin, migratePendingWorkerRevocationTlsPin, migrateWorkerTlsPin, type PendingWorkerRevocation,
+} from "../persistence/mesh";
 import { verifyMeshPayloadSignature } from "../persistence/mesh-node-identity";
 import { readMeshControlResponseJson } from "./mesh-control-client";
 import { createMeshTlsFetch } from "./mesh-peer-transport";
 import { assertMeshEndpointAllowed } from "./mesh-transport-config";
 
 const log = createLogger("core:mesh-tls-rotation");
+
+function isProbeConnectionFailure(error: unknown): boolean {
+  return error instanceof Error && "code" in error && [
+    "ConnectionRefused", "ConnectionClosed", "ECONNREFUSED", "ECONNRESET", "ECONNABORTED",
+    "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH",
+    "mesh_control_response_unreachable",
+  ].includes(String(error.code));
+}
 
 async function refreshTlsPin(
   route: MeshPeerRoute | null,
@@ -24,13 +34,13 @@ async function refreshTlsPin(
   if (route?.kind !== "direct" || route.tlsTrust !== "pinned" || !route.tlsCertificate || !route.tlsFingerprint) return;
   const certificate = route.tlsCertificate;
   const fingerprint = route.tlsFingerprint;
+  const deadline = AbortSignal.timeout(5000);
   try {
     const previous = new X509Certificate(certificate);
     if (previous.publicKey.asymmetricKeyType !== "rsa") return;
     const endpoint = assertMeshEndpointAllowed(route.endpoint, "https");
     const hostname = endpoint.hostname.replace(/^\[|\]$/g, "");
     assertSelfSignedTlsCertificate(certificate, hostname, fingerprint);
-    const deadline = AbortSignal.timeout(5000);
     const signal = callerSignal ? AbortSignal.any([callerSignal, deadline]) : deadline;
     // This first connection only reads the public certificate, not HTTP or credentials.
     const candidate = await readTlsPeerCertificate(endpoint, signal);
@@ -58,8 +68,18 @@ async function refreshTlsPin(
     log.info("Rotated a trusted Mesh TLS certificate to P-256", { nodeId: peer.nodeId });
   } catch (error) {
     callerSignal?.throwIfAborted();
+    if (deadline.aborted || isProbeConnectionFailure(error)) {
+      throw new DomainError("mesh_execution_unreachable", "The Mesh peer was unreachable during the TLS rotation probe.", { cause: error });
+    }
     throw new DomainError("mesh_peer_tls_rotation_failed", "The pinned Mesh TLS certificate could not be verified for rotation.", { cause: error });
   }
+}
+
+export async function refreshPendingWorkerRevocationTlsPin(notice: PendingWorkerRevocation, signal?: AbortSignal): Promise<void> {
+  const worker = notice.registration;
+  await refreshTlsPin(worker.route, { nodeId: worker.workerNodeId, publicKey: worker.workerPublicKey },
+    (previous, certificate, fingerprint) => migratePendingWorkerRevocationTlsPin(notice, previous, certificate, fingerprint),
+    signal);
 }
 
 export async function refreshWorkerTlsPin(worker: MeshWorkerRegistration, signal?: AbortSignal): Promise<void> {

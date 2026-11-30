@@ -96,7 +96,7 @@ import {
 } from "@/shared/mesh-protocol";
 import { meshWorkerRouteSecurity, meshWorkerRouteVersion } from "./mesh-route-version";
 import { discoverMeshWorkerGeneration } from "./mesh-worker-generation";
-import { refreshWorkerTlsPin } from "./mesh-tls-rotation";
+import { refreshPendingWorkerRevocationTlsPin, refreshWorkerTlsPin } from "./mesh-tls-rotation";
 import {
   assertMeshWorkerTlsCertificate,
   getMeshWorkerTlsIdentity,
@@ -239,6 +239,7 @@ export class MeshManager {
     if (existing) return await existing;
     const delivery = (async () => {
       signal?.throwIfAborted();
+      await refreshPendingWorkerRevocationTlsPin(notice, signal);
       const identity = await ensureLocalMeshNodeIdentity();
       const envelope: Omit<MeshRevocationNotice, "signature"> = {
         protocolVersion: meshWorkerRouteVersion(target),

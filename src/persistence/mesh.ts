@@ -386,6 +386,23 @@ export interface PendingWorkerRevocation {
   registration: MeshWorkerRegistration;
 }
 
+export function migratePendingWorkerRevocationTlsPin(
+  notice: PendingWorkerRevocation, previous: string, certificate: string, fingerprint: string,
+): boolean {
+  const worker = notice.registration;
+  return getDatabase().run(
+    `UPDATE mesh_worker_revocations
+     SET registration_json = json_set(registration_json, '$.worker_tls_certificate', ?, '$.worker_tls_fingerprint', ?)
+     WHERE id = ? AND local_user_id = ? AND worker_node_id = ?
+       AND json_extract(registration_json, '$.route_kind') = 'direct'
+       AND json_extract(registration_json, '$.worker_endpoint') = ?
+       AND json_extract(registration_json, '$.worker_public_key') = ?
+       AND json_extract(registration_json, '$.worker_tls_fingerprint') IN (?, ?)`,
+    [certificate, fingerprint, notice.id, worker.localUserId, worker.workerNodeId,
+      worker.workerEndpoint, worker.workerPublicKey, previous, fingerprint],
+  ).changes === 1;
+}
+
 export async function listPendingWorkerRevocations(localUserId: string): Promise<PendingWorkerRevocation[]> {
   const rows = getDatabase().query("SELECT id, registration_json FROM mesh_worker_revocations WHERE local_user_id = ?")
     .all(localUserId) as Array<{ id: string; registration_json: string }>;
