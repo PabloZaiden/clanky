@@ -151,6 +151,7 @@ import {
 } from "./mesh-runtime";
 
 const log = createLogger("core:mesh-manager");
+const MESH_WORKER_HEALTH_RESPONSE_TIMEOUT_MS = 10_000;
 const MESH_WORKER_KILL_DELAY_MS = 100;
 const MESH_WORKER_KILL_EXIT_CODE = 1;
 
@@ -1131,27 +1132,26 @@ export class MeshManager {
         ),
       };
     };
-    const sendHealthRequest = async (request: MeshHealthCheck): Promise<Response> => (
-      await postMeshControlMessage(
-        worker.route,
-        "api/mesh/internal/health",
-        request,
-        request.nonce,
-        {
-          signal: options.signal,
-          headers: {
-            [MESH_RUNTIME_SNAPSHOT_HEADER]: String(
-              MESH_RUNTIME_SNAPSHOT_VERSION,
-            ),
-            [MESH_PROTOCOL_VERSIONS_HEADER]: MESH_SUPPORTED_PROTOCOL_VERSIONS.join(","),
-          },
-        },
-      )
-    );
     const healthRequest = await buildHealthRequest();
-    const response = await sendHealthRequest(healthRequest);
+    const deadline = AbortSignal.timeout(MESH_WORKER_HEALTH_RESPONSE_TIMEOUT_MS);
+    const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
+    const response = await postMeshControlMessage(
+      worker.route,
+      "api/mesh/internal/health",
+      healthRequest,
+      healthRequest.nonce,
+      {
+        signal,
+        headers: {
+          [MESH_RUNTIME_SNAPSHOT_HEADER]: String(
+            MESH_RUNTIME_SNAPSHOT_VERSION,
+          ),
+          [MESH_PROTOCOL_VERSIONS_HEADER]: MESH_SUPPORTED_PROTOCOL_VERSIONS.join(","),
+        },
+      },
+    );
     const parsedResponse = MeshHealthCheckResponseSchema.safeParse(
-      await readMeshControlResponseJson(response, { signal: options.signal }),
+      await readMeshControlResponseJson(response, { signal }),
     );
     if (!parsedResponse.success) {
       throw new DomainError(

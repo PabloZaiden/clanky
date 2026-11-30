@@ -1084,6 +1084,23 @@ export const migrations: Migration[] = [
     version: 104,
     name: "remove_revoked_global_worker_registrations",
     up: (db) => {
+      const missing = db.query<{ local_user_id: string; worker_node_id: string }, []>(`
+        SELECT registration.* FROM mesh_worker_registrations registration
+        JOIN webapp_users owner ON owner.id = registration.local_user_id
+        WHERE registration.registration_scope = 'global' AND registration.grant_status = 'revoked'
+          AND NOT EXISTS (
+            SELECT 1 FROM mesh_worker_revocations pending
+            WHERE pending.local_user_id = registration.local_user_id
+              AND pending.worker_node_id = registration.worker_node_id
+          )
+      `).all();
+      const insert = db.query(`
+        INSERT INTO mesh_worker_revocations (id, local_user_id, worker_node_id, registration_json)
+        VALUES (?, ?, ?, ?)
+      `);
+      for (const row of missing) {
+        insert.run(crypto.randomUUID(), row.local_user_id, row.worker_node_id, JSON.stringify(row));
+      }
       db.run("DELETE FROM mesh_worker_registrations WHERE registration_scope = 'global' AND grant_status = 'revoked'");
     },
   },
