@@ -57,7 +57,6 @@ export interface UseFileExplorerTreeResult {
   showHiddenFiles: boolean;
   loadingTree: boolean;
   effectiveLoadFullTree: boolean;
-  fullTreeFallback: boolean;
   refreshTree: (path?: string) => Promise<void>;
   toggleShowHiddenFiles: () => Promise<void>;
   toggleDirectory: (path: string) => Promise<void>;
@@ -434,7 +433,6 @@ export function useFileExplorerTree(
     showHiddenFiles: hasCurrentTargetState ? showHiddenFiles : true,
     loadingTree: hasCurrentTargetState ? loadingTree : enabled,
     effectiveLoadFullTree,
-    fullTreeFallback: hasCurrentTargetState && loadFullTree && !effectiveLoadFullTree,
     refreshTree,
     toggleShowHiddenFiles,
     toggleDirectory,

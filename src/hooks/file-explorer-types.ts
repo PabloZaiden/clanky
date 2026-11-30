@@ -34,7 +34,6 @@ export interface UseFileExplorerResult {
   videoPreviewUrl: FileExplorerVideoPreviewResource | null;
   savedContent: string;
   loadingTree: boolean;
-  fullTreeFallback: boolean;
   loadingFile: boolean;
   savingFile: boolean;
   error: string | null;
