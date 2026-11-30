@@ -76,12 +76,14 @@ one prerelease tagged `latest`. A unique version and source revision identify
 each build; `release.json` selects its binaries and checksum files. The workflow
 skips superseded main commits, preserves macOS signing, and removes obsolete
 rolling assets without deleting versioned releases.
-After both CLI publication and native Apple builds succeed, the same release
-also receives the Mac/iOS app archives, checksums and platform build metadata.
-Their filenames use that release's exact version; rolling publication shares
-the CLI publisher's lock and freshness checks. These app bundles are not inputs
-to the CLI installer or updater. Public Mac apps instead use their own signed Sparkle
-updates, with independent stable/latest feeds and native channel preferences.
+After CLI publication and the native Mac build succeed, the same release
+receives the Mac archive, checksum and build metadata. Their filenames use
+that release's exact version; rolling publication shares the CLI publisher's
+lock and freshness checks. Unsigned iOS builds are
+[on demand only](apple-apps.md#deploy-an-existing-ci-build).
+The Mac bundle is not an input to the CLI installer or updater. Public Mac apps
+use their own signed Sparkle updates, with independent stable/latest feeds and
+native channel preferences.
 They update the whole bundle on quit, not just the embedded binary. Latest Mac
 archives have no retention; a stale/in-progress download may fail safely during
 rolling publication. See [automatic Mac updates](apple-apps.md#automatic-mac-app-updates)

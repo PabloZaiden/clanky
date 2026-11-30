@@ -87,67 +87,43 @@ Clanky CLI.
 
 ## CI builds for main and releases
 
-The [binary build workflow](../.github/workflows/binary-release.yml) also builds
-both Apple apps during nightly/manual main publication and published releases,
+The [binary build workflow](../.github/workflows/binary-release.yml) builds the
+Mac app during nightly/manual main publication and published releases,
 excluding the rolling `latest` release event. Ordinary main merges do not build,
 sign or publish apps. See the [nightly/manual publication entrypoint](binary-updates.md).
-The Apple job uses GitHub's Apple Silicon `xcode-27`
-runner and selects its installed Xcode 27.1. That runner image is currently in
-preview; ordinary `macos-26` images do not provide the required iOS 27.1 SDK.
-The SDK stays on the runner: no private SDK archive, Apple login, provisioning
-profile or signing certificate is needed for compilation. Mac distribution
-signing and notarization run afterward with protected CI credentials.
-The CLI publisher also compiles its four Linux/macOS Bun targets on the same
-hosted Mac runner image; main and versioned releases share this arrangement.
+The Mac job uses GitHub's Apple Silicon `xcode-27` runner and its installed
+Xcode 27.1. The CLI publisher compiles its four Linux/macOS Bun targets on the
+same runner image. Mac distribution signing and notarization run after
+compilation with protected CI credentials.
 
-The job runs `bun run build:apple:macos` and
-`bun run build:apple:ios:device`. The Mac bundle includes the standalone
-controller and shared web UI; the iOS bundle targets physical iPhones/iPads,
-not the simulator. Nightly/manual main runs use Xcode's Debug configuration;
-published versioned releases use Release, with the project's optimized Swift
-settings.
-Archive paths and build metadata follow that configuration, and publication
-rejects artifacts built in the wrong mode for the event. Public Mac archives
-embed an increasing native build number and their distribution channel/version;
-public unsigned iOS archives retain the project's native version numbers.
-The bundled frontend and Mac controller embed the exact distribution version: the release tag without `v`,
-or the CLI publisher's exact rolling main version. Apple builds wait for CLI
-publication so main does not independently generate a different timestamp-based
-version. Superseded main commits are skipped. Before signing and packaging,
-both connection-mode bootstraps, frontend metadata and integrity manifest must
-match that version and source, and the Mac controller must report that version.
-Build metadata records the embedded version; publication rejects a mismatch
-instead of merely relabeling an archive. Ordinary local builds retain their
-development version unless explicitly configured otherwise.
-The separate TestFlight IPA uses its release tag and an Apple build number.
-Explicit stable-release and TestFlight publication keep their existing behavior.
-The optional Linux cross-build commands below remain available independently of CI.
+The job runs `bun run build:apple:macos`, bundling the standalone controller and
+shared web UI. Nightly/manual main runs use Xcode's Debug configuration;
+published versioned releases use Release. Mac archives embed an increasing
+native build number and their distribution channel/version. The Mac build
+waits for CLI publication and uses its exact version: the release tag without
+`v` or the CLI publisher's rolling main version. Superseded main commits are
+skipped. Before signing and packaging, both connection-mode bootstraps,
+frontend metadata and the integrity manifest must match that version and
+source, and the controller must report that version. Publication rejects a
+version or configuration mismatch.
 
-Download `apple-app-macos-arm64` or `apple-app-ios-arm64` from the workflow run's
-Actions artifacts; they use the repository's artifact retention policy.
-The Mac artifact contains `Clanky-macos-arm64-notarized.zip`, its `.sha256`
-file and `build.json`; iOS contains `Clanky-ios-arm64-unsigned.tar.gz` and the
-corresponding checksum/metadata. Metadata records the exact source revision/ref,
-distribution version, target, configuration and Xcode version. Mac metadata
-also identifies the verified signing certificate, team, accepted notarization
-submission and stapled ticket. Verify and extract the Mac archive preserving
-bundle metadata:
+Download `apple-app-macos-arm64` from the workflow run's Actions artifacts. It
+contains `Clanky-macos-arm64-notarized.zip`, its `.sha256` file and `build.json`.
+Metadata records the source revision/ref, distribution version, target,
+configuration, Xcode version, verified signing certificate, team, accepted
+notarization submission and stapled ticket. Verify and extract the Mac archive
+preserving bundle metadata:
 
 ```bash
 shasum -a 256 -c Clanky-macos-arm64-notarized.zip.sha256
 ditto -x -k Clanky-macos-arm64-notarized.zip .
 ```
 
-Use `tar -xzf Clanky-ios-arm64-unsigned.tar.gz` for the device app after
-verifying its checksum. Once both Apple and
-CLI builds succeed, the same app archives are also attached to the rolling
-[`latest` prerelease](https://github.com/pablozaiden/clanky/releases/tag/latest)
+Once both Mac and CLI builds succeed, the Mac archive is also attached to the
+rolling [`latest` prerelease](https://github.com/pablozaiden/clanky/releases/tag/latest)
 for nightly/manual main publication and to the exact versioned release for
-published-release events.
-Each platform has three assets: its versioned archive, `.sha256` file and
-`Clanky-v<version>-<platform>-arm64-build.json`. Mac archives are named
-`Clanky-v<version>-macos-arm64-notarized.zip`; iOS archives retain
-`Clanky-v<version>-ios-arm64-unsigned.tar.gz`.
+published-release events, as `Clanky-v<version>-macos-arm64-notarized.zip`
+with its `.sha256` file and `Clanky-v<version>-macos-arm64-build.json`.
 Download the matching archive and checksum together and verify with
 `shasum -a 256 -c <archive>.sha256` before extraction. Metadata identifies the
 source revision, release version and archive filename. Main uses the CLI
@@ -167,12 +143,12 @@ The Mac app, bundled controller and native dynamic libraries are Developer ID
 Application signed with Hardened Runtime and secure timestamps, notarized and
 verified before upload.
 The app's ticket is stapled and validated before the final ZIP is created.
-The public iOS archive remains an input for later signing, not an installable
-IPA. After all public app/CLI assets succeed, published versioned releases also
-archive, sign and publish a separate internal-only iOS build to TestFlight.
-Main and rolling `latest` never upload to TestFlight. CI does not submit apps
-for public App Store/external beta review, install apps or require the private
-signing host.
+Normal publication does not build or attach an unsigned iOS app.
+Published versioned releases separately archive, sign and upload an
+internal-only iOS build to TestFlight after Mac and CLI publication succeeds.
+Main and rolling `latest` never upload to TestFlight. For a private device
+build, see [Deploy an existing CI build](#deploy-an-existing-ci-build).
+Public App Store submission uses a separate manual workflow.
 
 ### CI signing and notarization
 
@@ -288,7 +264,7 @@ fail the job, with no automatic uncertain upload retry or unsigned fallback.
 The build cannot be used for external TestFlight or public App Store submission.
 Only a non-secret result goes to the Actions summary; the IPA, temporary signing
 keychain, installed job-owned profile and API-key files are removed, not exposed
-as public release assets. Existing unsigned iOS downloads remain unchanged.
+as public release assets.
 
 ### Public iOS App Store prerequisites
 
@@ -1271,10 +1247,18 @@ CA or signing material. Receipts remain available for inspection.
 
 ### Deploy an existing CI build
 
-The unsigned `apple-app-ios-arm64` Actions artifact can replace local compilation.
-Download it into a private directory outside the checkout and select its exact
-expected source revision. After completing the ordinary `preflight` requests,
-prepare the downloaded artifact instead of rebuilding:
+In GitHub Actions, run [Build unsigned iOS device app](../.github/workflows/ios-unsigned.yml)
+on a ref that contains the workflow. It uses GitHub's Apple Silicon `xcode-27`
+runner because regular `macos-26` runners lack the required iOS 27.1 SDK.
+It builds for physical iPhones and iPads, not the simulator, requires no
+Apple signing credentials, and uploads only the
+`apple-app-ios-arm64` Actions artifact, which contains
+`Clanky-ios-arm64-unsigned.tar.gz`, its checksum and `build.json`.
+
+The artifact can replace local compilation. Download it into a private
+directory outside the checkout and select its exact expected source revision.
+After completing the ordinary `preflight` requests, prepare it instead of
+rebuilding:
 
 ```bash
 bun run ios:ota prepare --config "$PARAMETERS" --work "$RUN" \
