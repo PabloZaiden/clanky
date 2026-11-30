@@ -51,7 +51,7 @@ export async function getPreviewListenerTls(options: {
   await mkdir(directory, { recursive: true, mode: 0o700 });
   await chmod(directory, 0o700);
   const id = createHash("sha256").update(hostnames.join("\n")).digest("hex");
-  const path = join(directory, `${id}.json`);
+  const path = join(directory, `${id}-p256.json`);
   if (!(await Bun.file(path).exists())) {
     const identity = await createSelfSignedTlsIdentity({
       name: "CN=Clanky Local Preview",
@@ -79,6 +79,11 @@ export async function getPreviewListenerTls(options: {
     validateIdentity(identity, hostnames);
   } catch (error) {
     throw new Error(`Unable to load local preview TLS identity at ${path}`, { cause: error });
+  }
+  const legacyPath = join(directory, `${id}.json`);
+  if (await Bun.file(legacyPath).exists()) {
+    await rm(legacyPath, { force: true });
+    options.warn("Warning: the local preview certificate was rotated to ECDSA. Refresh its trust in your browser.");
   }
   options.warn("Warning: the local preview uses a self-signed certificate. Accept it in your browser or use --tls-cert and --tls-key with a trusted development certificate.");
   return { cert: identity.certificate, key: identity.privateKey };

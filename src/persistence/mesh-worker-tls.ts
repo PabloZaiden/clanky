@@ -16,10 +16,12 @@ import { chmod, mkdir, rename, rm } from "node:fs/promises";
 import { isIP } from "node:net";
 import { dirname, join } from "node:path";
 import { createSelfSignedTlsIdentity } from "../lib/self-signed-tls";
+import { createMeshTlsRotation, MeshTlsRotationSchema, type MeshTlsRotation } from "../lib/mesh-tls-rotation";
 import { assertSelfSignedTlsCertificate } from "../lib/tls-certificate";
 import { DomainError } from "../domain/domain-error";
 import { assertMeshEndpointAllowed } from "../core/mesh-transport-config";
 import { getDataDir } from "./database";
+import { signMeshPayload } from "./mesh-node-identity";
 
 const WORKER_TLS_FILE_NAME = "worker-tls.json";
 const WORKER_TLS_FILE_VERSION = 1;
@@ -32,6 +34,7 @@ export interface MeshWorkerTlsIdentity {
   privateKey: string;
   fingerprint: string;
   createdAt: string;
+  rotation?: MeshTlsRotation;
 }
 
 interface StoredMeshWorkerTlsIdentity extends MeshWorkerTlsIdentity {
@@ -128,6 +131,7 @@ function validateTlsIdentity(identity: StoredMeshWorkerTlsIdentity): StoredMeshW
     || typeof identity.privateKey !== "string"
     || typeof identity.fingerprint !== "string"
     || typeof identity.createdAt !== "string"
+    || identity.rotation !== undefined && !MeshTlsRotationSchema.safeParse(identity.rotation).success
   ) {
     throw new DomainError(
       "mesh_worker_tls_identity_invalid",
@@ -246,21 +250,25 @@ async function createTlsIdentity(endpoint: string): Promise<StoredMeshWorkerTlsI
  */
 export async function ensureMeshWorkerTlsIdentity(
   endpoint: string,
+  nodeId: string,
   options: { rotate?: boolean } = {},
 ): Promise<MeshWorkerTlsIdentity> {
   return await withTlsIdentityMutation(async () => {
     const normalizedEndpoint = assertMeshEndpointAllowed(endpoint, "https").origin;
-    const existing = await readStoredTlsIdentity();
-    if (existing && !options.rotate) {
+    const existing = options.rotate ? null : await readStoredTlsIdentity();
+    if (existing) {
       if (endpointHostname(existing.endpoint) !== endpointHostname(normalizedEndpoint)) {
         throw new DomainError(
           "mesh_worker_tls_endpoint_changed",
           "The Mesh worker endpoint hostname changed; rotate the worker TLS identity before restarting.",
         );
       }
-      return existing;
+      if (new NodeX509Certificate(existing.certificate).publicKey.asymmetricKeyType !== "rsa") return existing;
     }
     const created = await createTlsIdentity(normalizedEndpoint);
+    if (existing) {
+      created.rotation = await createMeshTlsRotation(existing, created, normalizedEndpoint, nodeId, signMeshPayload);
+    }
     await writeStoredTlsIdentity(created);
     return created;
   });

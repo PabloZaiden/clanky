@@ -277,6 +277,29 @@ export function getWorkerRegistration(
   return row ? mapWorkerRegistrationRow(row) : null;
 }
 
+export function migrateWorkerEncryptionKey(worker: MeshWorkerRegistration, publicKey: string): boolean {
+  return getDatabase().run(
+    `UPDATE mesh_worker_registrations SET worker_encryption_public_key = ?, updated_at = ?
+     WHERE worker_node_id = ? AND local_user_id = ? AND grant_status = 'active'
+       AND worker_public_key = ? AND worker_encryption_public_key IN (?, ?)`,
+    [publicKey, new Date().toISOString(), worker.workerNodeId, worker.localUserId,
+      worker.workerPublicKey, worker.workerEncryptionPublicKey, publicKey],
+  ).changes === 1;
+}
+
+export function migrateWorkerTlsPin(
+  worker: MeshWorkerRegistration, previous: string, certificate: string, fingerprint: string,
+): boolean {
+  return getDatabase().run(
+    `UPDATE mesh_worker_registrations SET worker_tls_certificate = ?, worker_tls_fingerprint = ?, updated_at = ?
+     WHERE worker_node_id = ? AND local_user_id = ? AND grant_status = 'active'
+       AND route_kind = 'direct' AND worker_endpoint = ? AND worker_public_key = ?
+       AND worker_tls_fingerprint IN (?, ?)`,
+    [certificate, fingerprint, new Date().toISOString(), worker.workerNodeId, worker.localUserId,
+      worker.workerEndpoint, worker.workerPublicKey, previous, fingerprint],
+  ).changes === 1;
+}
+
 export async function listWorkerRegistrations(
   localUserId: string,
 ): Promise<MeshWorkerRegistration[]> {
@@ -779,6 +802,28 @@ export async function getControllerGrant(
     )
     .get(controllerNodeId) as ControllerGrantRow | null;
   return row ? mapControllerGrantRow(row) : null;
+}
+
+export function migrateControllerEncryptionKey(grant: MeshControllerGrant, publicKey: string): boolean {
+  return getDatabase().run(
+    `UPDATE mesh_controller_grants SET controller_encryption_public_key = ?, updated_at = ?
+     WHERE controller_node_id = ? AND grant_status = 'active' AND controller_public_key = ?
+       AND controller_encryption_public_key IN (?, ?)`,
+    [publicKey, new Date().toISOString(), grant.controllerNodeId, grant.controllerPublicKey,
+      grant.controllerEncryptionPublicKey, publicKey],
+  ).changes === 1;
+}
+
+export function migrateControllerTlsPin(
+  grant: MeshControllerGrant, endpoint: string, previous: string, certificate: string, fingerprint: string,
+): boolean {
+  return getDatabase().run(
+    `UPDATE mesh_controller_grants SET controller_tls_certificate = ?, controller_tls_fingerprint = ?, updated_at = ?
+     WHERE controller_node_id = ? AND grant_status = 'active' AND route_kind IN ('direct', 'direct-outbound')
+       AND controller_endpoint = ? AND controller_public_key = ? AND controller_tls_fingerprint IN (?, ?)`,
+    [certificate, fingerprint, new Date().toISOString(), grant.controllerNodeId,
+      endpoint, grant.controllerPublicKey, previous, fingerprint],
+  ).changes === 1;
 }
 
 export async function listControllerGrants(): Promise<MeshControllerGrant[]> {

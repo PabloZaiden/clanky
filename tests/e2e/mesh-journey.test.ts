@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { createPublicKey } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -117,6 +118,14 @@ test("users enroll a worker, iterate on a plan and implement it in one chat", as
     expect(execution.body.exitCode).toBe(0);
     const baseBranch = execution.body.stdout.trim();
     expect(baseBranch).toBe(git.branch);
+    const meshStatus = await meshJsonRequest<{
+      node: { encryptionPublicKey: string };
+      workers: Array<{ workerNodeId: string; workerEncryptionPublicKey: string }>;
+    }>(controller, "/api/mesh/status");
+    const enrolledWorker = meshStatus.body.workers.find((entry) => entry.workerNodeId === host.ref.nodeId)!;
+    for (const publicKey of [meshStatus.body.node.encryptionPublicKey, enrolledWorker.workerEncryptionPublicKey]) {
+      expect(createPublicKey(publicKey).asymmetricKeyDetails?.namedCurve).toBe("prime256v1");
+    }
 
     const workspace = await meshJsonRequest<{ id: string }>(controller, "/api/workspaces", {
       method: "POST",

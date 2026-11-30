@@ -26,7 +26,7 @@ import {
   requireLocalMeshExecutionCapability,
   verifyMeshPayloadSignature,
 } from "../persistence/mesh-node-identity";
-import { requireTrustedController } from "./mesh-peer-auth";
+import { requireTrustedSignedController } from "./mesh-peer-auth";
 import { buildMeshTerminalSessionSigningPayload } from "./mesh-terminal-protocol";
 import {
   resolveMeshExecutionPath,
@@ -592,7 +592,7 @@ export class MeshTerminalGateway {
     if (request.targetNodeId !== identity.nodeId) {
       throw new DomainError("mesh_terminal_target_invalid", "The terminal request targets another Mesh node.");
     }
-    await requireTrustedController({
+    await requireTrustedSignedController({
       controllerNodeId: request.callerNodeId,
       publicKey: request.callerPublicKey,
       fingerprint: request.callerFingerprint,

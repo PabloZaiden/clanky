@@ -188,7 +188,7 @@ export const meshRoutes = defineRoutes({
   "/api/mesh/health": {
     auth: "owner",
     sameOrigin: "mutations",
-    description: "Probe enrolled workers without changing durable trust.",
+    description: "Probe enrolled workers using their established Mesh trust.",
     operations: {
       POST: { requestSchema: undefined, querySchema: undefined, automation: { policy: "read" } },
     },

@@ -14,10 +14,11 @@ import {
   sign,
   verify,
 } from "node:crypto";
-import { chmod, mkdir, unlink } from "node:fs/promises";
+import { mkdir, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { DomainError } from "../domain/domain-error";
+import { isP256Key } from "../lib/p256";
 import {
   MESH_INSTANCE_NAME_MAX_LENGTH,
   type MeshNodeIdentity,
@@ -185,22 +186,19 @@ function createMeshEncryptionKeyPair(): {
   publicKey: string;
   privateKey: string;
 } {
-  const encryptionKeys = generateKeyPairSync("rsa", {
-    modulusLength: 2048,
-    publicExponent: 0x10001,
-  });
+  const encryptionKeys = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
   return {
     publicKey: asPem(encryptionKeys.publicKey.export({ format: "pem", type: "spki" })),
     privateKey: asPem(encryptionKeys.privateKey.export({ format: "pem", type: "pkcs8" })),
   };
 }
 
-export function validateMeshEncryptionPublicKey(publicKey: string): void {
+export function getMeshEncryptionKeyAlgorithm(publicKey: string): "rsa" | "p256" {
   try {
     const key = createPublicKey(publicKey);
-    if (key.asymmetricKeyType !== "rsa") {
-      throw new Error("mesh encryption key must be RSA");
-    }
+    if (isP256Key(key)) return "p256";
+    if (key.asymmetricKeyType === "rsa") return "rsa";
+    throw new Error("Unsupported Mesh encryption key algorithm.");
   } catch (error) {
     throw new DomainError(
       "mesh_encryption_identity_invalid",
@@ -358,7 +356,7 @@ function parseStoredIdentity(raw: string): StoredMeshNodeIdentity {
     throw new DomainError("mesh_node_identity_invalid", "The stored mesh node identity fingerprint does not match its public key.");
   }
 
-  validateMeshEncryptionPublicKey(identity.encryptionPublicKey);
+  getMeshEncryptionKeyAlgorithm(identity.encryptionPublicKey);
   try {
     const privateKey = createPrivateKey(identity.encryptionPrivateKey);
     const derivedPublicKey = createPublicKey(privateKey).export({ format: "der", type: "spki" });
@@ -391,8 +389,13 @@ async function readStoredIdentity(): Promise<StoredMeshNodeIdentity | null> {
 async function writeStoredIdentity(identity: StoredMeshNodeIdentity): Promise<void> {
   const path = identityFilePath();
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  await Bun.write(path, JSON.stringify(identity, null, 2));
-  await chmod(path, 0o600);
+  const temporary = `${path}.${crypto.randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, JSON.stringify(identity, null, 2), { mode: 0o600, flag: "wx" });
+    await rename(temporary, path);
+  } finally {
+    await rm(temporary, { force: true });
+  }
 }
 
 function createStoredIdentity(
@@ -478,6 +481,10 @@ function upsertIdentityRows(identity: StoredMeshNodeIdentity): void {
  * stale file and generate a fresh identity.
  */
 export async function ensureLocalMeshNodeIdentity(): Promise<MeshNodeIdentity> {
+  return await withIdentityMutation(ensureLocalMeshNodeIdentityUnlocked);
+}
+
+async function ensureLocalMeshNodeIdentityUnlocked(): Promise<MeshNodeIdentity> {
   const db = getDatabase();
   const row = db.query(`
     SELECT node_id, instance_name, mesh_endpoint, public_key, fingerprint,
@@ -513,13 +520,19 @@ export async function ensureLocalMeshNodeIdentity(): Promise<MeshNodeIdentity> {
   }
 
   let identity = stored ?? createStoredIdentity();
+  const encryptionAlgorithm = getMeshEncryptionKeyAlgorithm(identity.encryptionPublicKey);
+  // The key file is committed first. A restart can finish projecting it into
+  // SQLite as long as all of the original signing identity still matches.
+  const pendingCurveProjection = encryptionAlgorithm === "p256"
+    && Boolean(row?.encryption_public_key && row.encryption_public_key !== identity.encryptionPublicKey
+      && getMeshEncryptionKeyAlgorithm(row.encryption_public_key) === "rsa");
   if (row && (
     row.node_id !== identity.nodeId
     || (row.instance_name ?? null) !== identity.instanceName
     || (row.mesh_endpoint ?? null) !== identity.meshEndpoint
     || row.public_key !== identity.publicKey
     || row.fingerprint !== identity.fingerprint
-    || (row.encryption_public_key !== null && row.encryption_public_key !== identity.encryptionPublicKey)
+    || (row.encryption_public_key !== null && row.encryption_public_key !== identity.encryptionPublicKey && !pendingCurveProjection)
   )) {
     throw new DomainError(
       "mesh_node_identity_mismatch",
@@ -534,6 +547,16 @@ export async function ensureLocalMeshNodeIdentity(): Promise<MeshNodeIdentity> {
       nodeId: identity.nodeId,
       fingerprint: identity.fingerprint,
     });
+  } else if (encryptionAlgorithm === "rsa") {
+    const keys = createMeshEncryptionKeyPair();
+    identity = {
+      ...identity,
+      encryptionPublicKey: keys.publicKey,
+      encryptionPrivateKey: keys.privateKey,
+      updatedAt: new Date().toISOString(),
+    };
+    await writeStoredIdentity(identity);
+    log.info("Migrated Mesh encryption identity to P-256", { nodeId: identity.nodeId });
   }
   upsertIdentityRows(identity);
   return publicIdentity(identity);
@@ -548,7 +571,7 @@ async function setLocalMeshInstanceNameUnlocked(value: string): Promise<MeshNode
   const instanceName = normalizeMeshInstanceName(value);
   let identity = await readStoredIdentity();
   if (!identity) {
-    await ensureLocalMeshNodeIdentity();
+    await ensureLocalMeshNodeIdentityUnlocked();
     identity = await readStoredIdentity();
   }
   if (!identity) {
@@ -579,7 +602,7 @@ export async function setLocalMeshInstanceName(value: string): Promise<MeshNodeI
 async function setLocalMeshEndpointUnlocked(meshEndpoint: string | null, managed: boolean): Promise<MeshNodeIdentity> {
   let identity = await readStoredIdentity();
   if (!identity) {
-    await ensureLocalMeshNodeIdentity();
+    await ensureLocalMeshNodeIdentityUnlocked();
     identity = await readStoredIdentity();
   }
   if (!identity) {
@@ -627,7 +650,7 @@ async function setLocalMeshExecutionConfigurationUnlocked(
 ): Promise<MeshNodeIdentity> {
   let identity = await readStoredIdentity();
   if (!identity) {
-    await ensureLocalMeshNodeIdentity();
+    await ensureLocalMeshNodeIdentityUnlocked();
     identity = await readStoredIdentity();
   }
   if (!identity) {

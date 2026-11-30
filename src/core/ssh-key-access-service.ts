@@ -21,6 +21,8 @@ import { runWithAuthenticatedUser } from "../context/user-context";
 import { executionHostService } from "./execution-host-service";
 import { getMeshRuntimeRole } from "./mesh-runtime";
 import { callSshMeshPeer, type SshMeshPeer } from "./ssh-agent-mesh";
+import { refreshControllerTlsPin, refreshWorkerTlsPin } from "./mesh-tls-rotation";
+import { isMeshOutboundRoute } from "@/shared/mesh";
 import {
   decodeSshBase64, listSourceAgentIdentities, parseSshAgentIdentities, parseSshAgentRequest, signWithSourceAgent, sshAgentError,
   sshIdentity, sshIdentityResponse,
@@ -94,6 +96,7 @@ async function hostIdentity(userId: string, host: ExecutionHostRef): Promise<{ f
   if (!worker || worker.grantStatus !== "active" || worker.registrationScope === "workspace") {
     throw sshAgentError("access_denied", "Select an active owner-authorized general Mesh host as the SSH-key custodian or provisioning host.");
   }
+  await refreshWorkerTlsPin(worker);
   return { fingerprint: worker.workerFingerprint, peer: { nodeId: worker.workerNodeId, publicKey: worker.workerPublicKey, route: worker.route } };
 }
 async function sourceIdentities(userId: string, source: StoredSshKeySource): Promise<SshAgentIdentity[]> {
@@ -142,6 +145,7 @@ async function closeSocket(key: string): Promise<void> {
 async function controllerPeer(controllerNodeId: string): Promise<SshMeshPeer> {
   const grant = await getControllerGrant(controllerNodeId);
   if (grant?.grantStatus !== "active" || !grant.controllerRoute) throw sshAgentError("access_denied", "The scoped SSH-agent controller is disconnected or revoked.");
+  if (!isMeshOutboundRoute(grant.controllerRoute)) await refreshControllerTlsPin(grant);
   return { nodeId: controllerNodeId, publicKey: grant.controllerPublicKey, route: grant.controllerRoute };
 }
 async function workerSocket(controllerNodeId: string, leaseId?: string): Promise<ScopedSshAgentSocket> {
@@ -442,6 +446,7 @@ export const sshKeyAccessService = {
     if (worker.grantStatus !== "active" || worker.workerNodeId !== workspace.executionHostBinding.host.nodeId) {
       throw sshAgentError("access_denied", "The dedicated workspace SSH-agent binding is no longer active.");
     }
+    await refreshWorkerTlsPin(worker);
     return z.object({ socketPath: z.string().min(1) }).strict().parse(await callSshMeshPeer({
       nodeId: worker.workerNodeId, publicKey: worker.workerPublicKey, route: worker.route,
     }, { kind: "open-workspace" }));

@@ -14,6 +14,7 @@ import { negotiateMeshDescriptorGeneration } from "./mesh-protocol-version";
 import { MESH_PROTOCOL_VERSION, meshTransportProtocolVersions } from "@/shared/mesh-protocol";
 import { createMeshTlsFetch, openMeshDirectSocket, setMeshOutboundTransport } from "./mesh-peer-transport";
 import { sameMeshTlsTrust } from "./mesh-tls-trust";
+import { refreshControllerTlsPin } from "./mesh-tls-rotation";
 import { createMeshStreamPeerTransport } from "./mesh-relay-transport";
 
 type RelayDispatch = (request: Request) => Promise<Response | undefined>;
@@ -248,6 +249,7 @@ export class WorkerRelayService {
         },
         dispatch: this.dispatch!,
         refreshProtocol: async () => {
+          await refreshControllerTlsPin(grant);
           const discovered = await discoverMeshEnrollmentTarget(route.endpoint, {
             outboundWorker: true,
             fetchFn: createMeshTlsFetch(route.endpoint, route.tlsCertificate ?? undefined),

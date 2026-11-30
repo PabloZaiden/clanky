@@ -96,6 +96,7 @@ import {
 } from "@/shared/mesh-protocol";
 import { meshWorkerRouteSecurity, meshWorkerRouteVersion } from "./mesh-route-version";
 import { discoverMeshWorkerGeneration } from "./mesh-worker-generation";
+import { refreshWorkerTlsPin } from "./mesh-tls-rotation";
 import {
   assertMeshWorkerTlsCertificate,
   getMeshWorkerTlsIdentity,
@@ -886,6 +887,7 @@ export class MeshManager {
       );
     }
 
+    await refreshWorkerTlsPin(registration);
     const identity = await ensureLocalMeshNodeIdentity();
     const nonce = crypto.randomUUID();
     const expiresAt = new Date(

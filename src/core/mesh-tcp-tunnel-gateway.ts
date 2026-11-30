@@ -16,7 +16,7 @@ import {
 import { DomainError } from "../domain/domain-error";
 import { meshInboundResourceRegistry } from "./mesh-inbound-resource-registry";
 import { countMeshProtocolSessions } from "./mesh-protocol-version";
-import { requireTrustedController } from "./mesh-peer-auth";
+import { requireTrustedSignedController } from "./mesh-peer-auth";
 import { buildMeshTcpTunnelSigningPayload } from "./mesh-tcp-tunnel-protocol";
 
 const MAX_TUNNELS = 32;
@@ -92,7 +92,7 @@ export class MeshTcpTunnelGateway {
     if (request.targetNodeId !== identity.nodeId) {
       throw new DomainError("mesh_tunnel_target_invalid", "The TCP tunnel targets another node.");
     }
-    await requireTrustedController({
+    await requireTrustedSignedController({
       controllerNodeId: request.callerNodeId,
       publicKey: request.callerPublicKey,
       fingerprint: request.callerFingerprint,
