@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { WorkspaceFileNode } from "@/shared";
+import { isApiErrorCode } from "../lib/api-error";
 import {
   listFileExplorerFilesApi,
   loadFileExplorerTreeApi,
@@ -56,6 +57,7 @@ export interface UseFileExplorerTreeResult {
   showHiddenFiles: boolean;
   loadingTree: boolean;
   effectiveLoadFullTree: boolean;
+  fullTreeFallback: boolean;
   refreshTree: (path?: string) => Promise<void>;
   toggleShowHiddenFiles: () => Promise<void>;
   toggleDirectory: (path: string) => Promise<void>;
@@ -139,12 +141,37 @@ export function useFileExplorerTree(
     });
   }, [scope]);
 
-  const loadTree = useCallback(async (signal: AbortSignal) => {
-    return await loadFileExplorerTreeApi(scope.target, {
-      startDirectory: scope.target.startDirectory,
-      signal,
-    });
-  }, [scope]);
+  const loadFullTreeOrRoot = useCallback(async (operation: FileExplorerRequestOperation) => {
+    try {
+      const { entriesByDirectory } = await loadFileExplorerTreeApi(scope.target, {
+        signal: operation.signal,
+      });
+      if (operation.isCurrent()) {
+        setDirectoryEntries(entriesByDirectory);
+        setLazySubtreeRoots([]);
+        setExpandedDirectories((currentPaths) =>
+          getExpandedDirectoriesForTreeResponse(currentPaths, entriesByDirectory)
+        );
+      }
+    } catch (error) {
+      if (
+        !operation.isCurrent()
+        || scope.target.type !== "executionHost"
+        || scope.target.kind !== "mesh"
+        || !isApiErrorCode(error, "execution_host_file_error")
+        || error.status !== 500
+      ) {
+        throw error;
+      }
+      const { entries } = await loadDirectory("", operation.signal);
+      if (operation.isCurrent()) {
+        setDirectoryEntries({ "": entries });
+        setExpandedDirectories([]);
+        setLazySubtreeRoots([]);
+        setEffectiveLoadFullTree(false);
+      }
+    }
+  }, [loadDirectory, scope]);
 
   const beginTreeLoad = useCallback((
     request: FileExplorerTreeLoadRequest,
@@ -181,15 +208,7 @@ export function useFileExplorerTree(
 
     try {
       if (effectiveLoadFullTree && !shouldLoadDirectory) {
-        const response = await loadTree(operation.signal);
-        if (!operation.isCurrent()) {
-          return;
-        }
-        setDirectoryEntries(response.entriesByDirectory);
-        setLazySubtreeRoots([]);
-        setExpandedDirectories((currentPaths) =>
-          getExpandedDirectoriesForTreeResponse(currentPaths, response.entriesByDirectory)
-        );
+        await loadFullTreeOrRoot(operation);
         return;
       }
 
@@ -211,7 +230,7 @@ export function useFileExplorerTree(
     finishTreeLoad,
     lazySubtreeRoots,
     loadDirectory,
-    loadTree,
+    loadFullTreeOrRoot,
     clearError,
     onError,
     scope,
@@ -373,12 +392,7 @@ export function useFileExplorerTree(
     const loadInitialTree = async (): Promise<void> => {
       try {
         if (loadFullTree) {
-          const response = await loadTree(operation.signal);
-          if (!operation.isCurrent()) {
-            return;
-          }
-          setDirectoryEntries(response.entriesByDirectory);
-          setLazySubtreeRoots([]);
+          await loadFullTreeOrRoot(operation);
         } else {
           const response = await loadDirectory("", operation.signal);
           applyDirectoryResponse("", response, operation);
@@ -407,6 +421,7 @@ export function useFileExplorerTree(
     finishTreeLoad,
     loadDirectory,
     loadFullTree,
+    loadFullTreeOrRoot,
     onError,
     scope,
   ]);
@@ -419,6 +434,7 @@ export function useFileExplorerTree(
     showHiddenFiles: hasCurrentTargetState ? showHiddenFiles : true,
     loadingTree: hasCurrentTargetState ? loadingTree : enabled,
     effectiveLoadFullTree,
+    fullTreeFallback: hasCurrentTargetState && loadFullTree && !effectiveLoadFullTree,
     refreshTree,
     toggleShowHiddenFiles,
     toggleDirectory,

@@ -46,6 +46,7 @@ interface WorkspaceFileTreeProps {
   selectedNodePath?: string;
   showHiddenFiles: boolean;
   loading: boolean;
+  warning?: string;
   error?: string | null;
   dropError: string | null;
   collapsed: boolean;
@@ -79,6 +80,7 @@ function WorkspaceFileTreeComponent({
   selectedNodePath,
   showHiddenFiles,
   loading,
+  warning,
   error,
   dropError,
   collapsed,
@@ -128,6 +130,10 @@ function WorkspaceFileTreeComponent({
   const visibleErrors = [error, dropError].filter(
     (message): message is string => typeof message === "string" && message.length > 0,
   );
+  const notices = [
+    ...(warning ? [{ message: warning, role: "status" }] : []),
+    ...visibleErrors.map((message) => ({ message, role: "alert" })),
+  ];
   const getNodeActions = useCallback((node: WorkspaceFileNode): ActionMenuItem[] => [
     ...(node.kind === "file" ? [{
       id: "download",
@@ -285,10 +291,10 @@ function WorkspaceFileTreeComponent({
               : "",
           ].join(" ")}
         >
-          {visibleErrors.map((message, index) => (
+          {notices.map(({ message, role }, index) => (
             <div
               key={`${index}-${message}`}
-              role="alert"
+              role={role}
               className="mb-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
             >
               {message}
