@@ -22,6 +22,7 @@ import {
 import type {
   MeshControllerGrant,
   MeshControllerStatus,
+  MeshWorkerConnectionStatus,
   MeshNodeIdentity,
   MeshPeerRoute,
   MeshWorkerExecutionConfig,
@@ -65,7 +66,6 @@ import {
   deleteExecutionHost,
   getExecutionHostByRef,
 } from "../persistence/execution-hosts";
-import { InvalidMeshRelayRouteError } from "../persistence/errors";
 import {
   assertActiveControllerWorkerIdentity,
   InconsistentMeshWorkerIdentityError,
@@ -125,7 +125,6 @@ import { meshTerminalGateway } from "./mesh-terminal-gateway";
 import { meshTcpTunnelGateway } from "./mesh-tcp-tunnel-gateway";
 import {
   decideEnrollWorker,
-  decideRevokeWorker,
   decideAcceptEnrollment,
 } from "../domain/mesh-transitions";
 import { buildWorkerJoinCommand } from "./mesh-join-command";
@@ -218,6 +217,37 @@ function workerSnapshotImpact(
 
 export class MeshManager {
   private readonly revocationDeliveries = new Map<string, Promise<void>>();
+  private readonly workerHealth = new Map<string, {
+    worker: MeshWorkerRegistration;
+    startedAt: number;
+    status: Exclude<MeshWorkerConnectionStatus, "checking">;
+  }>();
+
+  private workerHealthKey(userId: string, workerNodeId: string): string {
+    return JSON.stringify([userId, workerNodeId]);
+  }
+
+  private matchesWorkerProbe(current: MeshWorkerRegistration | null, probed: MeshWorkerRegistration): boolean {
+    return current?.grantStatus === "active"
+      && current.createdAt === probed.createdAt
+      && current.workerPublicKey === probed.workerPublicKey
+      && meshRoutesEqual(current.route, probed.route);
+  }
+
+  private recordWorkerHealth(
+    worker: MeshWorkerRegistration,
+    startedAt: number,
+    status: "connected" | "disconnected",
+  ): boolean {
+    const key = this.workerHealthKey(worker.localUserId, worker.workerNodeId);
+    const current = getWorkerRegistration(worker.workerNodeId, worker.localUserId);
+    const previous = this.workerHealth.get(key);
+    if (!this.matchesWorkerProbe(current, worker) || previous && previous.startedAt > startedAt) {
+      return false;
+    }
+    this.workerHealth.set(key, { worker, startedAt, status });
+    return previous?.status !== status || !this.matchesWorkerProbe(current, previous.worker);
+  }
 
   async retryWorkerRevocations(userId: string, signal?: AbortSignal): Promise<void> {
     const pending = await listPendingWorkerRevocations(userId);
@@ -710,6 +740,7 @@ export class MeshManager {
               await revokeWorkerRegistration(
                 envelope.workerNodeId,
                 tokenResult.userId,
+                "workspace",
               );
               await deleteRevokedWorkerRegistration(
                 envelope.workerNodeId,
@@ -800,7 +831,16 @@ export class MeshManager {
     const workers = await listWorkerRegistrations(userId);
     return {
       node: identity,
-      workers: workers.map((worker) => ({ ...worker, routeSecurity: meshWorkerRouteSecurity(worker) })),
+      workers: workers.map((worker) => {
+        const health = this.workerHealth.get(this.workerHealthKey(userId, worker.workerNodeId));
+        return {
+          ...worker,
+          routeSecurity: meshWorkerRouteSecurity(worker),
+          connectionStatus: worker.grantStatus === "revoked" ? "disconnected"
+            : health && this.matchesWorkerProbe(worker, health.worker) ? health.status
+            : "checking",
+        };
+      }),
       protocol: getLocalMeshProtocolMetadata(),
     };
   }
@@ -810,36 +850,21 @@ export class MeshManager {
     workerNodeId: string,
   ): Promise<void> {
     requireMeshRuntimeRole("controller");
-    let registration: MeshWorkerRegistration | null;
-    try {
-      registration = await getWorkerRegistration(workerNodeId, userId);
-    } catch (error) {
-      if (!(error instanceof InvalidMeshRelayRouteError)) {
-        throw error;
-      }
-      log.warn("Revoking worker with an invalid persisted relay route locally", {
-        workerNodeId,
-      });
-      await revokeWorkerRegistration(workerNodeId, userId);
-      meshStateEventEmitter.emit(
-        { type: "mesh.changed", reason: "revoked", impact: "resources", scope: { userId, workerNodeIds: [workerNodeId] } },
-        { userId },
+    const result = await revokeWorkerRegistration(workerNodeId, userId, "global");
+    if (result === "not-found") {
+      throw new DomainError(
+        "mesh_worker_not_found",
+        "The worker registration was not found.",
       );
-      return;
     }
-    const decision = decideRevokeWorker({ registration });
-
-    const target = registration!;
-    if (target.registrationScope === "workspace") {
+    if (result === "scope-mismatch") {
       throw new DomainError(
         "workspace_worker_workspace_scoped",
         "Workspace-dedicated workers are revoked with their workspace.",
       );
     }
 
-    if (decision.kind === "apply") {
-      await revokeWorkerRegistration(workerNodeId, userId);
-    }
+    this.workerHealth.delete(this.workerHealthKey(userId, workerNodeId));
     // The controller is authoritative. A worker may be offline, so failure to
     // prepare or deliver the signed notice must not undo the local revocation.
     try {
@@ -921,25 +946,6 @@ export class MeshManager {
     );
   }
 
-  async removeRevokedWorker(
-    userId: string,
-    workerNodeId: string,
-  ): Promise<void> {
-    const registration = await getWorkerRegistration(workerNodeId, userId);
-    if (registration?.registrationScope === "workspace") {
-      throw new DomainError(
-        "workspace_worker_workspace_scoped",
-        "Workspace-dedicated workers are removed with their workspace.",
-      );
-    }
-
-    await deleteRevokedWorkerRegistration(workerNodeId, userId);
-    meshStateEventEmitter.emit(
-      { type: "mesh.changed", reason: "removed", impact: "resources", scope: { userId, workerNodeIds: [workerNodeId] } },
-      { userId },
-    );
-  }
-
   async removeDedicatedWorker(
     userId: string,
     workerNodeId: string,
@@ -1009,7 +1015,13 @@ export class MeshManager {
       );
     }
 
-    await revokeWorkerRegistration(registration.workerNodeId, userId);
+    if (await revokeWorkerRegistration(registration.workerNodeId, userId, "workspace") !== "revoked") {
+      throw new DomainError(
+        "mesh_worker_not_found",
+        "The dedicated worker registration was not found.",
+      );
+    }
+    this.workerHealth.delete(this.workerHealthKey(userId, registration.workerNodeId));
     try {
       const notice = (await listPendingWorkerRevocations(userId))
         .find((pending) => pending.registration.workerNodeId === registration.workerNodeId);
@@ -1093,14 +1105,13 @@ export class MeshManager {
 
   private async probeWorkerHealth(
     options: {
-      userId: string;
-      identity: MeshNodeIdentity;
       worker: MeshWorkerRegistration;
       signal?: AbortSignal;
       expectedBinaryVersion?: string;
     },
   ): Promise<"inventory" | "cache" | "resources"> {
-    const { identity, worker } = options;
+    const { worker } = options;
+    const identity = await ensureLocalMeshIdentityWithEndpoint();
     const localProtocol = getLocalMeshProtocolMetadata();
     const negotiated = await discoverMeshWorkerGeneration(worker, options.signal);
     const buildHealthRequest = async (): Promise<MeshHealthCheck> => {
@@ -1182,29 +1193,31 @@ export class MeshManager {
         }.`,
       );
     }
-    if (health.workerConfigRevision < worker.workerConfigRevision) {
+    options.signal?.throwIfAborted();
+    const current = getWorkerRegistration(worker.workerNodeId, worker.localUserId);
+    if (!current || !this.matchesWorkerProbe(current, worker)) {
+      throw new DomainError("mesh_worker_not_found", "The worker registration changed during the health check.");
+    }
+    if (health.workerConfigRevision < current.workerConfigRevision) {
       throw new DomainError(
         "mesh_health_check_response_invalid",
         "The worker health response contains a stale configuration revision.",
       );
     }
-    const configurationChanged =
-      health.workerConfigRevision !== worker.workerConfigRevision
-      || health.workerDirectory !== worker.workerDirectory
-      || health.workerAcceptRemoteExecution !== worker.workerAcceptRemoteExecution;
     if (
-      health.workerConfigRevision === worker.workerConfigRevision
-      && configurationChanged
+      health.workerConfigRevision === current.workerConfigRevision
+      && (health.workerDirectory !== current.workerDirectory
+        || health.workerAcceptRemoteExecution !== current.workerAcceptRemoteExecution)
     ) {
       throw new DomainError(
         "mesh_health_check_response_invalid",
         "The worker changed configuration without advancing its revision.",
       );
     }
-    const impact = workerSnapshotImpact(worker, { ...health, workerCapabilities });
+    const impact = workerSnapshotImpact(current, { ...health, workerCapabilities });
     await updateWorkerHealthSnapshot({
       workerNodeId: worker.workerNodeId,
-      localUserId: options.userId,
+      localUserId: worker.localUserId,
       directory: health.workerDirectory,
       platform: health.workerPlatform ?? null,
       capabilities: workerCapabilities,
@@ -1231,14 +1244,19 @@ export class MeshManager {
         "The selected Mesh worker is not active.",
       );
     }
-    const identity = await ensureLocalMeshIdentityWithEndpoint();
-    const impact = await this.probeWorkerHealth({
-      userId,
-      identity,
-      worker,
-      signal: options.signal,
-      expectedBinaryVersion: options.expectedBinaryVersion,
-    });
+    const startedAt = performance.now();
+    let impact: MeshStateEvent["impact"];
+    try {
+      impact = await this.probeWorkerHealth({ worker, ...options });
+    } catch (error) {
+      if (!options.signal?.aborted
+        && !(isDomainError(error) && error.code === "mesh_worker_binary_version_mismatch")
+        && this.recordWorkerHealth(worker, startedAt, "disconnected")) {
+        meshStateEventEmitter.emit({ type: "mesh.changed", reason: "health", impact: "inventory" }, { userId });
+      }
+      throw error;
+    }
+    this.recordWorkerHealth(worker, startedAt, "connected");
     meshStateEventEmitter.emit(
       impact === "inventory"
         ? { type: "mesh.changed", reason: "health", impact }
@@ -1251,36 +1269,18 @@ export class MeshManager {
     userId: string,
   ): Promise<void> {
     requireMeshRuntimeRole("controller");
-    const identity = await ensureLocalMeshIdentityWithEndpoint();
     const workers = await listActiveWorkerRegistrations(userId);
 
-    for (const worker of workers) {
+    await Promise.all(workers.map(async (worker) => {
       try {
-        const impact = await this.probeWorkerHealth({
-          userId,
-          identity,
-          worker,
-        });
-        if (impact !== "inventory") {
-          meshStateEventEmitter.emit(
-            { type: "mesh.changed", reason: "health", impact, scope: { userId, workerNodeIds: [worker.workerNodeId] } },
-            { userId },
-          );
-        }
+        await this.checkWorkerReachability(userId, worker.workerNodeId);
       } catch (error) {
         log.warn("Worker health check failed", {
           workerNodeId: worker.workerNodeId,
           error: String(error),
         });
-        // No trust mutation — failed health does not change grant status
       }
-
-    }
-
-    meshStateEventEmitter.emit(
-      { type: "mesh.changed", reason: "health", impact: "inventory" },
-      { userId },
-    );
+    }));
   }
 
   // --- Worker: receive health check ---

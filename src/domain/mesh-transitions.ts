@@ -39,29 +39,6 @@ export function decideEnrollWorker(
   return { kind: "apply" };
 }
 
-export interface RevokeWorkerTransitionInput {
-  registration: MeshWorkerRegistration | null;
-}
-
-export type RevokeWorkerDecision =
-  | { kind: "apply" }
-  | { kind: "idempotent" };
-
-export function decideRevokeWorker(
-  input: RevokeWorkerTransitionInput,
-): RevokeWorkerDecision {
-  if (!input.registration) {
-    throw new DomainError(
-      "mesh_worker_not_found",
-      "The worker registration was not found.",
-    );
-  }
-  if (input.registration.grantStatus === "revoked") {
-    return { kind: "idempotent" };
-  }
-  return { kind: "apply" };
-}
-
 export interface AcceptEnrollmentTransitionInput {
   existingGrant: MeshControllerGrant | null;
   controllerNodeId: string;

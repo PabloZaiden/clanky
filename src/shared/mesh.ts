@@ -169,10 +169,15 @@ export interface MeshRouteSecurity {
   fallbackReason: "tls-unavailable" | "protocol-unavailable" | "revoked" | null;
 }
 
+export type MeshWorkerConnectionStatus = "checking" | "connected" | "disconnected";
+
 /** Aggregated mesh status for controllers. */
 export interface MeshControllerStatus {
   node: MeshNodeIdentity;
-  workers: Array<MeshWorkerRegistration & { routeSecurity: MeshRouteSecurity }>;
+  workers: Array<MeshWorkerRegistration & {
+    routeSecurity: MeshRouteSecurity;
+    connectionStatus: MeshWorkerConnectionStatus;
+  }>;
   protocol: MeshProtocolMetadata;
 }
 

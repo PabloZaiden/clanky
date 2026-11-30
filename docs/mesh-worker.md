@@ -560,7 +560,7 @@ Revocation, a changed worker route or endpoint, disabling remote execution, or
 removing execution capabilities invalidates resources belonging to that user
 and worker. Intentional connection closures report `harness_transport_closed`
 with their lifecycle reason. New execution cannot reuse a revoked grant.
-General-worker revocation marks the controller grant revoked immediately,
+General-worker revocation immediately removes the controller registration,
 attempts the signed worker notice, and then invalidates its transport resources
 even when notice delivery fails. Undelivered notices are persisted and retried
 when connectivity returns, including after controller restart or registration
@@ -887,11 +887,12 @@ clanky mesh status
 clanky mesh revoke <worker-node-id>
 ```
 
-**Settings > Workers** lists enrollments, checks health, opens worker runtime
-details, and offers **Stop** or **Revoke** for global workers. Revoked global
-registrations can be deleted. Dedicated workers remain managed by their
-workspace lifecycle. A service supervisor can start a stopped process again.
-Execution acceptance remains worker-owned configuration; disabling it keeps
+**Settings > Workers** shows connectivity from authenticated health checks,
+independently of enrollment. Use **Check health** to check immediately rather
+than waiting for the next automatic check. **Revoke** removes a global worker
+from this controller even if it is offline. **Stop** terminates a connected
+global worker; a service supervisor can start it again. Dedicated workers are
+managed by their workspace lifecycle. Disabling execution on a worker keeps
 the enrollment but prevents selection for new remote work.
 
 To update a service-managed worker, replace the standalone binary and run:

@@ -53,7 +53,7 @@ export function demoMeshStatus(now: string): MeshControllerStatus {
       route: { kind: "direct", endpoint: DEMO_WORKER.endpoint!, transport: "https", tlsTrust: "system", tlsCertificate: null, tlsFingerprint: null },
       workerDirectory: DEMO_DIRECTORY, workerPlatform: DEMO_WORKER.platform, workerCapabilities: DEMO_WORKER.capabilities,
       workerAcceptRemoteExecution: true, workerConfigRevision: 1, grantStatus: "active", localUserId: "demo-user",
-      lastSeenAt: now, createdAt: now, updatedAt: now,
+      lastSeenAt: now, createdAt: now, updatedAt: now, connectionStatus: "connected",
       routeSecurity: { protocolVersion: null, payloadProtection: "unavailable", fallbackReason: "protocol-unavailable" },
     }],
     protocol: { binaryVersion: "Demo", supportedProtocolVersions: [...MESH_SUPPORTED_PROTOCOL_VERSIONS],

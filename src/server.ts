@@ -230,7 +230,7 @@ async function reconcileStartupState(): Promise<void> {
 function reconcileMeshWorkers(): Promise<void> {
   if (meshWorkerReconciliation) return meshWorkerReconciliation.promise;
   const controller = new AbortController();
-  const promise = runForEachActiveUser(async (user) => {
+  const lifecycle = runForEachActiveUser(async (user) => {
     if (controller.signal.aborted) return;
     const results = await Promise.allSettled([
       meshManager.reconcileWorkspaceWorkerEnrollments(user.id),
@@ -241,8 +241,16 @@ function reconcileMeshWorkers(): Promise<void> {
         log.error("Mesh worker reconciliation failed", { userId: user.id, error: String(result.reason) });
       }
     }
-  }).catch((error: unknown) => {
-    if (!controller.signal.aborted) log.error("Mesh worker reconciliation failed", { error: String(error) });
+  });
+  const promise = Promise.allSettled([
+    lifecycle,
+    meshHealthService.refreshAllWorkers(controller.signal),
+  ]).then((results) => {
+    for (const result of results) {
+      if (result.status === "rejected" && !controller.signal.aborted) {
+        log.error("Mesh worker reconciliation failed", { error: String(result.reason) });
+      }
+    }
   }).finally(() => {
     if (meshWorkerReconciliation?.promise === promise) meshWorkerReconciliation = undefined;
   });
@@ -756,7 +764,6 @@ export async function getWebAppServer(
           await workspaceConnections.start();
           await remoteChatRecovery.start();
           await chatProviderRecovery.start();
-          meshHealthService.scheduleRefreshAllWorkers("controller startup");
           await cleanupRetiredTaskResources();
         }
         await completeStartup(server, {

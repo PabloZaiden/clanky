@@ -1080,6 +1080,13 @@ export const migrations: Migration[] = [
       `);
     },
   },
+  {
+    version: 104,
+    name: "remove_revoked_global_worker_registrations",
+    up: (db) => {
+      db.run("DELETE FROM mesh_worker_registrations WHERE registration_scope = 'global' AND grant_status = 'revoked'");
+    },
+  },
 ];
 
 function getMigrationTableColumns(db: Database, tableName: string): string[] {

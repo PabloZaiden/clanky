@@ -23,7 +23,6 @@ export function MeshSettingsContent({ mesh }: MeshSettingsContentProps) {
   const [detailsNodeId, setDetailsNodeId] = useState<string | null>(null);
   const details = workers.find((worker) => worker.workerNodeId === detailsNodeId);
   const [revokeWorkerNodeId, setRevokeWorkerNodeId] = useState<string | null>(null);
-  const [removeWorkerNodeId, setRemoveWorkerNodeId] = useState<string | null>(null);
   const [killWorkerNodeId, setKillWorkerNodeId] = useState<string | null>(null);
   const [killingWorkerNodeId, setKillingWorkerNodeId] = useState<string | null>(null);
   const [killCountdown, setKillCountdown] = useState<number | null>(null);
@@ -48,8 +47,8 @@ export function MeshSettingsContent({ mesh }: MeshSettingsContentProps) {
     if (!killingWorkerNodeId || killCountdown !== 0) return;
     setKillingWorkerNodeId(null);
     setKillCountdown(null);
-    void mesh.refresh();
-  }, [killCountdown, killingWorkerNodeId, mesh.refresh]);
+    void mesh.checkHealth();
+  }, [killCountdown, killingWorkerNodeId, mesh.checkHealth]);
 
   return (
     <div className="space-y-4">
@@ -64,8 +63,8 @@ export function MeshSettingsContent({ mesh }: MeshSettingsContentProps) {
             meta={worker.lastSeenAt ? <span title="Last successful probe"><DateTimeValue value={worker.lastSeenAt} /></span> : undefined}
             metaPlacement="inline"
             badge={<div className="flex items-center gap-2">
-              <StatusBadge variant={worker.grantStatus === "active" ? "success" : "disabled"}>
-                {worker.grantStatus === "active" ? "Active" : "Revoked"}
+              <StatusBadge variant={worker.connectionStatus === "connected" ? "success" : "disabled"}>
+                {worker.grantStatus === "revoked" ? "Revoked" : worker.connectionStatus}
               </StatusBadge>
               {worker.registrationScope === "workspace" ? <Badge variant="info" appearance="text">Dedicated</Badge> : null}
             </div>}
@@ -87,14 +86,12 @@ export function MeshSettingsContent({ mesh }: MeshSettingsContentProps) {
                   </div>
                 ) : (
                   <>
-                    <Button size="sm" disabled={mesh.saving || killingWorkerNodeId !== null} onClick={() => setKillWorkerNodeId(worker.workerNodeId)}>Stop</Button>
+                    <Button size="sm" disabled={worker.connectionStatus !== "connected" || mesh.saving || killingWorkerNodeId !== null} onClick={() => setKillWorkerNodeId(worker.workerNodeId)}>Stop</Button>
                     <Button size="sm" tone="danger" disabled={mesh.saving || killingWorkerNodeId !== null} onClick={() => setRevokeWorkerNodeId(worker.workerNodeId)}>Revoke</Button>
                   </>
                 )}
               </div>
-            ) : worker.registrationScope === "workspace" ? undefined : (
-              <Button size="sm" tone="danger" disabled={mesh.saving} onClick={() => setRemoveWorkerNodeId(worker.workerNodeId)}>Delete</Button>
-            )}
+            ) : undefined}
           />
         )) : (
           <EmptyState title="No workers" />
@@ -136,30 +133,13 @@ export function MeshSettingsContent({ mesh }: MeshSettingsContentProps) {
           if (!revokeWorkerNodeId) return;
           const result = await mesh.revokeWorker(revokeWorkerNodeId);
           if (result) {
-            toast.success("Worker grant revoked.");
+            toast.success("Worker revoked and removed.");
             setRevokeWorkerNodeId(null);
           }
         }}
         title="Revoke worker"
-        message="This controller will stop trusting the worker. Other controllers are unaffected."
+        message="This removes the worker from this controller and revokes its access. Other controllers are unaffected."
         confirmLabel="Revoke worker"
-        loading={mesh.saving}
-        variant="danger"
-      />
-      <ConfirmModal
-        isOpen={removeWorkerNodeId !== null}
-        onClose={() => setRemoveWorkerNodeId(null)}
-        onConfirm={async () => {
-          if (!removeWorkerNodeId) return;
-          const result = await mesh.removeRevokedWorker(removeWorkerNodeId);
-          if (result) {
-            toast.success("Worker registration deleted.");
-            setRemoveWorkerNodeId(null);
-          }
-        }}
-        title="Delete worker registration"
-        message="This removes the local revoked registration. It does not affect other controllers."
-        confirmLabel="Delete registration"
         loading={mesh.saving}
         variant="danger"
       />

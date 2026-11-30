@@ -51,7 +51,6 @@ export interface UseMeshResult {
   ) => Promise<CreatedMeshEnrollment | null>;
   revokeWorker: (workerNodeId: string) => Promise<boolean>;
   killWorker: (workerNodeId: string) => Promise<MeshControllerStatus | null>;
-  removeRevokedWorker: (workerNodeId: string) => Promise<MeshControllerStatus | null>;
   checkHealth: () => Promise<MeshControllerStatus | null>;
 }
 
@@ -90,7 +89,6 @@ export function useMesh({ enabled = true }: { enabled?: boolean } = {}): UseMesh
 
   const mutate = useCallback(async (
     path: string,
-    method: "POST" | "DELETE",
     body?: Record<string, unknown>,
   ): Promise<MeshMutationResult> => {
     setSaving(true);
@@ -99,7 +97,7 @@ export function useMesh({ enabled = true }: { enabled?: boolean } = {}): UseMesh
       const status = await mutateQuery(async (signal) => {
         const response = await apiRequest<MeshResponse>(path, {
           signal,
-          method,
+          method: "POST",
           headers: body ? { "Content-Type": "application/json" } : undefined,
           body: body ? JSON.stringify(body) : undefined,
           action: "Update Mesh",
@@ -166,21 +164,18 @@ export function useMesh({ enabled = true }: { enabled?: boolean } = {}): UseMesh
     refresh: query.refresh,
     refreshRelayStatus: query.refresh,
     updateInstanceName: async (instanceName) => (
-      await mutate("/api/mesh/instance-name", "POST", { instanceName })
+      await mutate("/api/mesh/instance-name", { instanceName })
     ).status,
     updateMeshEndpoint: async (meshEndpoint) => (
-      await mutate("/api/mesh/endpoint", "POST", { meshEndpoint })
+      await mutate("/api/mesh/endpoint", { meshEndpoint })
     ).status,
     createEnrollmentToken,
     revokeWorker: async (workerNodeId) => (
-      await mutate("/api/mesh/workers/revoke", "POST", { workerNodeId })
+      await mutate("/api/mesh/workers/revoke", { workerNodeId })
     ).succeeded,
     killWorker: async (workerNodeId) => (
-      await mutate(`/api/mesh/workers/${encodeURIComponent(workerNodeId)}/kill`, "POST")
+      await mutate(`/api/mesh/workers/${encodeURIComponent(workerNodeId)}/kill`)
     ).status,
-    removeRevokedWorker: async (workerNodeId) => (
-      await mutate(`/api/mesh/workers/${encodeURIComponent(workerNodeId)}`, "DELETE")
-    ).status,
-    checkHealth: async () => (await mutate("/api/mesh/health", "POST")).status,
+    checkHealth: async () => (await mutate("/api/mesh/health")).status,
   };
 }
