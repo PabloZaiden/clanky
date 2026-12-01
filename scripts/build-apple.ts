@@ -1,5 +1,6 @@
 import { chmod, cp, mkdir, rm } from "node:fs/promises";
-import { resolve } from "node:path";
+import { homedir } from "node:os";
+import { isAbsolute, resolve } from "node:path";
 import { embedSparkle, macOSBuildSettings, prepareSparkle } from "./sparkle";
 
 const [platform, ...options] = process.argv.slice(2);
@@ -61,13 +62,19 @@ if (linux) {
   const mac = platform === "macos-linux";
   const simulator = platform === "ios-simulator-linux";
   const sdkPlatform = mac ? "MacOSX" : simulator ? "iPhoneSimulator" : "iPhoneOS";
-  const status = Bun.spawnSync(["xtool", "sdk", "status"], { stderr: "inherit" });
-  if (status.exitCode !== 0) throw new Error("Unable to inspect the xtool SDK.");
-  const sdk = status.stdout.toString().match(/^\s*Path: (.+)$/m)?.[1];
-  if (!sdk) throw new Error("Install the Darwin SDK with xtool sdk install before building.");
-  const metadata: unknown = await Bun.file(
+  const configHome = process.env["XDG_CONFIG_HOME"];
+  if (configHome !== undefined && !isAbsolute(configHome)) {
+    throw new Error("XDG_CONFIG_HOME must be absolute for xtool.");
+  }
+  const swiftPm = configHome === undefined ? resolve(homedir(), ".swiftpm") : resolve(configHome, "swiftpm");
+  const sdk = resolve(swiftPm, "swift-sdks", "darwin.artifactbundle");
+  const settings = Bun.file(
     `${sdk}/Developer/Platforms/${sdkPlatform}.platform/Developer/SDKs/${sdkPlatform}.sdk/SDKSettings.json`,
-  ).json();
+  );
+  if (!await settings.exists()) {
+    throw new Error(`Install a Darwin SDK containing ${sdkPlatform} with xtool sdk install before building.`);
+  }
+  const metadata: unknown = await settings.json();
   if (typeof metadata !== "object" || metadata === null || !("Version" in metadata)
     || typeof metadata.Version !== "string" || !/^\d+\.\d+(?:\.\d+)?$/.test(metadata.Version)) {
     throw new Error(`The xtool ${sdkPlatform} SDK has no valid version.`);

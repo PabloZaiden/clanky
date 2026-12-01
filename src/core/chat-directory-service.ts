@@ -12,6 +12,7 @@ import type { ChatStatePort } from "./chat-service-contracts";
 import { executionPathsEqual } from "./execution-path";
 import { GitService } from "./git";
 import { getWorkingTreeDiff, getWorkingTreeFileDiff } from "./git/git-diff";
+import { inspectGitWorkingTree } from "./git/git-repo-query";
 import { ManagedPathService } from "./managed-path-service";
 import { requireGroupRepository, requireRepositoryGroupDirectory } from "./repository-group-service";
 
@@ -165,12 +166,11 @@ export class ChatDirectoryService {
   }
 
   private async isGitRepository(executor: CommandExecutor, directory: string): Promise<boolean> {
-    const result = await executor.execGit(directory, ["rev-parse", "--is-inside-work-tree"], {
-      scope: "repository", logFailures: false,
-    });
-    if (result.success) return result.stdout.trim() === "true";
-    if (/not a git repository/i.test(result.stderr)) return false;
-    throw new DomainError("chat_repository_read_failed", "Git repository information could not be read.");
+    try {
+      return await inspectGitWorkingTree(executor, directory);
+    } catch (error) {
+      throw new DomainError("chat_repository_read_failed", "Git repository information could not be read.", { cause: error });
+    }
   }
 
   private async getBranch(executor: CommandExecutor, directory: string): Promise<string | null> {

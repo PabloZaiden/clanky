@@ -31,6 +31,9 @@ the relevant guide before changing its area, not every guide for unrelated work.
   work offers a clear advantage.
 - Discover APIs and helpers from definitions and callers rather than
   duplicating them.
+- Never decide behavior from human-readable message or error text. Use
+  explicit types, codes, protocol fields, exit statuses, or authoritative
+  state; reserve prose for display and diagnostics.
 - Follow [local-only information](docs/development.md#local-only-information)
   for private environment guidance and reusable processes.
 - Use development hosts recorded in private local guidance for ordinary

@@ -43,18 +43,12 @@ export async function parseApiError(response: Response, fallbackMessage: string)
     parseCause = error;
   }
 
-  const code = typeof data.code === "string"
-    ? data.code
-    : typeof data.error === "string"
-      ? data.error
-      : undefined;
-  const message = typeof data.message === "string"
-    ? data.message
-    : typeof data.error === "string"
-      ? data.error
-      : fallbackMessage;
+  const reason = typeof data.message === "string" ? data.message : undefined;
+  const error = typeof data.error === "string" ? data.error : undefined;
+  // The { error, message } envelope defines error as a code. A lone error string may be prose.
+  const code = typeof data.code === "string" ? data.code : reason !== undefined ? error : undefined;
 
-  return new ApiError(message, {
+  return new ApiError(reason ?? error ?? fallbackMessage, {
     code,
     status: response.status,
     cause: parseCause,

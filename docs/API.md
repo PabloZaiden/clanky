@@ -586,17 +586,18 @@ The selected workspace host (local or Mesh) must already have a `code`
 CLI supporting `serve-web`, `--port 0`, `--connection-token-file`, and
 `--default-folder`. Some editor-launcher `code` commands only launch an
 existing editor and cannot serve one. Clanky does not install or replace VS
-Code and does not use Microsoft's tunnel service. Hosts also need
-`bash`, `ps`, `awk`, and `sort` for the session's process ownership supervision,
-including inherited terminals that change process groups.
+Code and does not use Microsoft's tunnel service. Hosts need `bash`, `ps`,
+`awk`, and `sort` for process ownership supervision. Finding the assigned
+listener requires `readlink` and readable `/proc` socket data on Linux, or
+the system `lsof` on macOS.
 
-Clanky passes `DONT_PROMPT_WSL_INSTALL=1` to VS Code's availability check and
-server process, avoiding the Linux launcher's interactive WSL installation
-warning without changing the host environment globally. Availability errors
-distinguish a missing `code` in the host's `PATH` (`code_unavailable`), a failed
-launcher/probe (`code_probe_failed`), and missing required `serve-web` options
-(`code_unsupported`). Failed probes and early server exits report the exit
-code and suggest host-side checks without exposing raw process output.
+Clanky passes `DONT_PROMPT_WSL_INSTALL=1` to the server process, avoiding
+the Linux launcher's interactive WSL installation warning without changing
+the host environment globally. Availability errors distinguish a missing
+`code` in the host's `PATH` (`code_unavailable`) from an unsuccessful PATH
+probe (`code_probe_failed`). If VS Code exits before its listener is ready,
+Clanky reports the exit code without exposing raw process output. Check that
+the launcher supports `serve-web` and the required options on that host.
 
 The command starts a token-protected VS Code listener on that host's
 `127.0.0.1` and creates a normal Clanky workspace preview. It prints a

@@ -16,14 +16,17 @@ const NODE_STRIP_ONLY_UNSUPPORTED_PATTERNS = [
   },
 ] as const;
 
-function diagnosticFromError(error: unknown): DeterministicCodeDiagnostic {
-  const message = String(error);
-  const location = message.match(/line\s+(\d+)(?:[:,]\s*(\d+))?/i);
-  return {
-    message,
-    ...(location?.[1] ? { line: Number(location[1]) } : {}),
-    ...(location?.[2] ? { column: Number(location[2]) } : {}),
-  };
+function diagnosticsFromError(error: unknown): DeterministicCodeDiagnostic[] {
+  const errors: unknown[] = error instanceof AggregateError && error.errors.length > 0
+    ? error.errors : [error];
+  return errors.map((failure) => {
+    if (!(failure instanceof BuildMessage)) return { message: String(failure) };
+    const position = failure.position;
+    return {
+      message: failure.message,
+      ...(position ? { line: position.line, column: position.column } : {}),
+    };
+  });
 }
 
 function maskCommentsAndStrings(source: string): string {
@@ -217,7 +220,7 @@ export function validateDeterministicAutomationCode(code: string): Deterministic
     const transpiler = new Bun.Transpiler({ loader: "ts" });
     transpiled = transpiler.transformSync(normalized);
   } catch (error) {
-    diagnostics.push(diagnosticFromError(error));
+    diagnostics.push(...diagnosticsFromError(error));
   }
 
   if (transpiled && !DEFAULT_EXPORT_PATTERN.test(maskCommentsAndStrings(transpiled))) {

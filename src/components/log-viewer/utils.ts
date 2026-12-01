@@ -141,7 +141,7 @@ export function annotateReasoningBoundaries(sorted: EntryBase[]): EntryBase[] {
  *
  * - Messages group by role: "message|user" or "message|assistant"
  * - Tool calls group by tool name: "tool|Write", "tool|Read"
- * - Log entries group by level + message: "log|agent|AI reasoning..."
+ * - Log entries keep their own labels.
  */
 export function getEntryGroupKey(entry: GroupedEntryBase): string {
   switch (entry.type) {
@@ -158,7 +158,7 @@ export function getEntryGroupKey(entry: GroupedEntryBase): string {
     case "working-group":
       return "working-group";
     case "log":
-      return `log|${entry.data.level}|${entry.data.message}`;
+      return `log|${entry.data.id}`;
   }
 }
 
@@ -349,8 +349,7 @@ export function formatThoughtDuration(startTimestamp: string, endTimestamp: stri
 }
 
 export function isReasoningLogEntry(logEntry: ConversationLogEntry): boolean {
-  const logKind = logEntry.details?.["logKind"] as string | undefined;
-  return logKind === "reasoning" || (!logKind && logEntry.message === "AI reasoning...");
+  return logEntry.details?.["logKind"] === "reasoning";
 }
 
 

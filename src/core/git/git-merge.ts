@@ -74,6 +74,11 @@ export async function mergeWithConflictDetection(
   sourceBranch: string,
   message?: string
 ): Promise<MergeAttemptResult> {
+  const headArgs = ["rev-parse", "--verify", "--quiet", "HEAD"];
+  const before = await runGitCommand(executor, directory, headArgs, { allowFailure: true });
+  if (!before.success && before.exitCode !== 1) {
+    throw gitError("Could not read HEAD before merging", before, headArgs);
+  }
   const args = ["merge", "--no-ff", sourceBranch];
   if (message) {
     args.push("-m", message);
@@ -81,47 +86,25 @@ export async function mergeWithConflictDetection(
 
   const result = await runGitCommand(executor, directory, args, { allowFailure: true });
 
-  // Check for "already up to date"
-  if (result.success && (
-    result.stdout.toLowerCase().includes("already up to date") ||
-    result.stdout.toLowerCase().includes("already up-to-date")
-  )) {
-    return { success: true, alreadyUpToDate: true, hasConflicts: false };
-  }
-
-  // Clean merge succeeded
   if (result.success) {
-    const shaResult = await runGitCommand(executor, directory, ["rev-parse", "HEAD"]);
+    const after = await runGitCommand(executor, directory, headArgs);
+    if (!after.success) throw gitError("Could not read HEAD after merging", after, headArgs);
+    const mergeCommitSha = after.stdout.trim();
+    const alreadyUpToDate = before.success && before.stdout.trim() === mergeCommitSha;
     return {
       success: true,
-      alreadyUpToDate: false,
+      alreadyUpToDate,
       hasConflicts: false,
-      mergeCommitSha: shaResult.success ? shaResult.stdout.trim() : undefined,
+      ...(alreadyUpToDate ? {} : { mergeCommitSha }),
     };
   }
 
-  // Merge failed — check if it's due to conflicts
-  const hasConflicts =
-    result.stderr.includes("CONFLICT") ||
-    result.stderr.includes("Automatic merge failed") ||
-    result.stdout.includes("CONFLICT") ||
-    result.stdout.includes("Automatic merge failed");
-
-  if (hasConflicts) {
-    const conflictedFiles = await getConflictedFiles(executor, directory);
-    return {
-      success: false,
-      alreadyUpToDate: false,
-      hasConflicts: true,
-      conflictedFiles,
-      stderr: result.stderr,
-    };
-  }
-
+  const conflictedFiles = await getConflictedFiles(executor, directory);
   return {
     success: false,
     alreadyUpToDate: false,
-    hasConflicts: false,
+    hasConflicts: conflictedFiles.length > 0,
+    ...(conflictedFiles.length > 0 ? { conflictedFiles } : {}),
     stderr: result.stderr,
   };
 }

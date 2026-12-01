@@ -6,9 +6,14 @@ export function isControllerUnavailable(entry: WorkspaceConnectionStatus): boole
       || entry.errorCode !== null || entry.operationErrorCode !== null);
 }
 
-export function controllerStatusLabel(entry: WorkspaceConnectionStatus): string {
-  if (entry.connection.status === "revoked") return "Access revoked";
-  if (entry.errorCode === "collaboration_connection_in_use") return "Open in another tab";
-  if (entry.connection.status === "pending") return "Pairing pending";
-  return isControllerUnavailable(entry) ? "Unavailable" : "Connected";
+export function controllerStatusPresentation(entry: WorkspaceConnectionStatus): {
+  label: string;
+  variant: "success" | "warning";
+} {
+  if (entry.connection.status === "revoked") return { label: "Access revoked", variant: "warning" };
+  if (entry.errorCode === "collaboration_connection_in_use") return { label: "Open in another tab", variant: "warning" };
+  if (entry.connection.status === "pending") return { label: "Pairing pending", variant: "warning" };
+  return isControllerUnavailable(entry)
+    ? { label: "Unavailable", variant: "warning" }
+    : { label: "Connected", variant: "success" };
 }

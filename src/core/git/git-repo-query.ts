@@ -4,7 +4,7 @@
 
 import type { CommandExecutor } from "../command-executor";
 import { log } from "@pablozaiden/webapp/server";
-import { resolveExecutionPathFromDirectory } from "../execution-path";
+import { joinExecutionPath, resolveExecutionPathFromDirectory } from "../execution-path";
 import { runGitCommand, gitError, resolveGitDirectory } from "./git-core";
 import type {
   GitCommandResult,
@@ -14,6 +14,75 @@ import type {
 export async function isGitRepo(executor: CommandExecutor, directory: string): Promise<boolean> {
   const result = await runGitCommand(executor, directory, ["rev-parse", "--is-inside-work-tree"]);
   return result.success && result.stdout.trim() === "true";
+}
+
+// On exit 128, look for repository markers only where Git would discover them.
+// Run on the execution host to use the same environment and filesystem as Git.
+const GIT_DISCOVERY_DIRECTORIES = [
+  '[ "${GIT_DIR+x}" != x ] || exit 1',
+  'CDPATH=; export CDPATH',
+  'cd -P . || exit 1',
+  'directory=${PWD%/}; directory=${directory:-/}',
+  'remaining=${GIT_CEILING_DIRECTORIES-}:',
+  'ceiling=; canonicalize=true',
+  'while [ -n "$remaining" ]; do',
+  '  entry=${remaining%%:*}; remaining=${remaining#*:}',
+  '  case "$entry" in "" ) canonicalize=false; continue ;; /*) ;; *) continue ;; esac',
+  '  if "$canonicalize"; then',
+  '    entry=$(cd -P -- "$entry" 2>/dev/null && printf "%s/." "$PWD") || continue',
+  '    entry=${entry%/.}',
+  '  fi',
+  '  case "$directory" in',
+  '    "$entry"/*) if [ "${#entry}" -gt "${#ceiling}" ]; then ceiling=$entry; fi ;;',
+  '  esac',
+  '  if [ "$entry" = / ] && [ -z "$ceiling" ]; then ceiling=/; fi',
+  'done',
+  'cross=$(git config --file /dev/null --type=bool --default "${GIT_DISCOVERY_ACROSS_FILESYSTEM-}" --get discovery.acrossfilesystem) || exit 1',
+  'case "$cross" in true|false) ;; *) exit 1 ;; esac',
+  'if [ "$cross" = false ]; then',
+  '  case "$(uname -s)" in',
+  '    Linux) device() { stat -c %d -- "$1"; } ;;',
+  '    Darwin) device() { stat -f %d "$1"; } ;;',
+  '    *) exit 1 ;;',
+  '  esac',
+  '  start_device=$(device "$directory") || exit 1',
+  'fi',
+  'while :; do',
+  '  printf "%s\\0" "$directory"',
+  '  [ "$directory" != / ] || break',
+  '  parent=${directory%/*}; parent=${parent:-/}',
+  '  [ "$parent" != "$ceiling" ] || break',
+  '  if [ "$cross" = false ]; then',
+  '    parent_device=$(device "$parent") || exit 1',
+  '    [ "$parent_device" = "$start_device" ] || break',
+  '  fi',
+  '  directory=$parent',
+  'done',
+].join("\n");
+
+export async function inspectGitWorkingTree(executor: CommandExecutor, directory: string): Promise<boolean> {
+  const args = ["rev-parse", "--is-inside-work-tree"];
+  const result = await runGitCommand(executor, directory, args, { allowFailure: true });
+  const status = result.stdout.trim();
+  if (result.success && (status === "true" || status === "false")) return status === "true";
+  const failure = gitError("Could not inspect the Git working tree", result, args);
+  if (result.exitCode !== 128) throw failure;
+
+  const cwd = await resolveGitDirectory(executor, directory);
+  const probe = await executor.exec("sh", ["-c", GIT_DISCOVERY_DIRECTORIES], { cwd, logFailures: false });
+  if (!probe.success || !probe.stdout.endsWith("\0")) throw failure;
+  for (const candidate of probe.stdout.slice(0, -1).split("\0")) {
+    if (!candidate.startsWith("/")) throw failure;
+    const exists = (name: string) => executor.getFileMetadata(
+      joinExecutionPath(executor.pathStyle, candidate, name), { includeContentHash: false },
+    );
+    if (await exists(".git") || (await exists("HEAD") && (await exists("objects"))?.kind === "directory")) {
+      throw failure;
+    }
+  }
+  const config = await runGitCommand(executor, directory, ["config", "--list", "--name-only", "--null"], { allowFailure: true });
+  if (!config.success) throw failure;
+  return false;
 }
 
 export async function getCommonGitDirectory(
@@ -258,16 +327,10 @@ export async function isAncestor(
 }
 
 export async function getConflictedFiles(executor: CommandExecutor, directory: string): Promise<string[]> {
-  const result = await runGitCommand(
-    executor,
-    directory,
-    ["diff", "--name-only", "--diff-filter=U"],
-    { allowFailure: true }
-  );
-
-  if (!result.success || !result.stdout.trim()) return [];
-
-  return result.stdout.replace(/\r\n/g, "\n").trim().split("\n").filter(Boolean);
+  const args = ["diff", "--name-only", "--diff-filter=U", "-z", "--"];
+  const result = await runGitCommand(executor, directory, args);
+  if (!result.success) throw gitError("Could not inspect unmerged paths", result, args);
+  return result.stdout.split("\0").filter(Boolean);
 }
 
 // Re-export GitCommandResult for use in other git sub-modules

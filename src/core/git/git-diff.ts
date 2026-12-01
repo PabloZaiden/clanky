@@ -180,24 +180,20 @@ export async function getDiffSummary(
   if (!diffBase) {
     return { files: 0, insertions: 0, deletions: 0 };
   }
-  const shortstatArgs = ["diff", "--shortstat", diffBase];
-  const result = await runGitCommand(executor, directory, shortstatArgs);
+  const args = ["diff", "--numstat", "-z", diffBase, "--"];
+  const result = await runGitCommand(executor, directory, args);
   if (!result.success) {
-    throw gitError("Failed to get diff summary", result, shortstatArgs);
+    throw gitError("Failed to get diff summary", result, args);
   }
 
-  const output = result.stdout.trim();
-  if (!output) return { files: 0, insertions: 0, deletions: 0 };
-
-  const filesMatch = output.match(/(\d+) files? changed/);
-  const insertionsMatch = output.match(/(\d+) insertions?\(\+\)/);
-  const deletionsMatch = output.match(/(\d+) deletions?\(-\)/);
-
-  return {
-    files: filesMatch?.[1] ? parseInt(filesMatch[1], 10) : 0,
-    insertions: insertionsMatch?.[1] ? parseInt(insertionsMatch[1], 10) : 0,
-    deletions: deletionsMatch?.[1] ? parseInt(deletionsMatch[1], 10) : 0,
-  };
+  const stats = parseNullDelimitedNumstat(result.stdout);
+  let insertions = 0;
+  let deletions = 0;
+  for (const file of stats.values()) {
+    insertions += file.additions;
+    deletions += file.deletions;
+  }
+  return { files: stats.size, insertions, deletions };
 }
 
 export async function getFileDiffContent(
