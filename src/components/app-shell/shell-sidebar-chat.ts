@@ -3,7 +3,8 @@ import type {
   SidebarNode,
   WebAppRoute,
 } from "@pablozaiden/webapp/web";
-import type { Chat } from "@/shared";
+import { createElement, type ReactNode } from "react";
+import { isStandaloneChat, type Chat } from "@/shared/chat";
 import type { PrivateEntity } from "../../lib/private-items";
 import {
   getPrivateHidden,
@@ -13,6 +14,7 @@ import {
 } from "./shell-sidebar-utils";
 import type { SidebarChatNode } from "./shell-types";
 import { harnessActivityActions } from "./harness-actions";
+import { SidebarPullRequestBadge } from "./sidebar-pull-requests";
 
 export interface ChatSidebarContext {
   openHarnessActivity: (route: WebAppRoute) => void;
@@ -30,7 +32,7 @@ export interface ChatSidebarNodeOptions {
   subtitle?: string;
   badgeAppearance?: SidebarNode["badgeAppearance"];
   itemLayout?: SidebarNode["itemLayout"];
-  render?: SidebarNode["render"];
+  render?: (context: Parameters<NonNullable<SidebarNode["render"]>>[0], prBadge?: ReactNode) => ReactNode;
 }
 
 function getChatSidebarActions(
@@ -62,7 +64,10 @@ export function createChatSidebarNode(
   }: ChatSidebarNodeOptions,
   context: ChatSidebarContext,
 ): SidebarNode {
-  const privateHidden = getPrivateHidden(chatNode.chat.config, ancestors, context.showPrivateItems);
+  const { chat } = chatNode;
+  const privateHidden = getPrivateHidden(chat.config, ancestors, context.showPrivateItems);
+  const showPullRequest = !privateHidden && isStandaloneChat(chat)
+    && (!chat.config.useWorktree || Boolean(chat.state.worktree?.worktreePath));
   const actions = privateActions(
     getChatSidebarActions(chatNode.chat, context),
     privateHidden,
@@ -77,7 +82,7 @@ export function createChatSidebarNode(
     badgeVariant: chatNode.badgeVariant,
     badgeAppearance,
     itemLayout,
-    render,
+    render: render && ((row) => render(row, showPullRequest ? createElement(SidebarPullRequestBadge, { chat }) : undefined)),
     route: { view: "chat", chatId: chatNode.chat.config.id },
     actions,
     swipeActions: privateHidden ? undefined : actions.filter(({ id }) => id === "mark-done" || id === "trash-chat"),

@@ -18,6 +18,7 @@ export const CLANKY_REALTIME_RESOURCES = {
   chats: "chats",
   subagents: "subagents",
   chatActivity: "chat-activity",
+  chatPullRequests: "chat-pull-requests",
   trash: "trash",
   automations: "automations",
   automationRuns: "automation-runs",

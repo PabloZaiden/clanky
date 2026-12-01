@@ -19,6 +19,7 @@ import {
   type ClankyRealtimeEvent, type RetainedChatEvent, type TranscriptResourceChange,
 } from "@/shared/realtime";
 import type { MeshStateEvent, HarnessStateEvent } from "./core/event-emitter";
+import type { ChatPullRequestChange } from "./core/chat-pull-request-cache";
 import { createToolCallSummary, projectTranscriptMessage, serializeExecutionHostRef } from "@/shared";
 import type { ControlUiActionEvent } from "@/shared/clanky-control";
 import type { LiveVoiceActivityEvent } from "@/shared/live-voice";
@@ -33,6 +34,7 @@ import type {
 
 export type ClankyDomainEvent =
   | ChatEvent
+  | ChatPullRequestChange
   | AutomationEvent
   | TerminalSessionEvent
   | ProvisioningEvent
@@ -257,6 +259,11 @@ export function publishClankyDomainEvent(
         },
         { chatId: event.chatId },
       );
+      return;
+    case "chat.pull-requests":
+      publisher.publishResource(owner, {
+        resource: CLANKY_REALTIME_RESOURCES.chatPullRequests, action: "changed", id: event.chatId, chatId: event.chatId,
+      });
       return;
     case "chat.status":
       publishChanged(publisher, owner, CLANKY_REALTIME_RESOURCES.chats, event.chatId);

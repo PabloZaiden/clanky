@@ -267,12 +267,13 @@ export function renderActiveWorkSidebarItem(
   lastInteractionAt: string,
   workspace?: Workspace,
 ) {
-  return ({ node }: SidebarItemRenderContext) => (
+  return ({ node }: SidebarItemRenderContext, prBadge?: ReactNode) => (
     <ActiveWorkSidebarItem
       node={node}
       itemType={itemType}
       lastInteractionAt={lastInteractionAt}
       workspace={workspace}
+      prBadge={prBadge}
     />
   );
 }

@@ -32,6 +32,7 @@ import { useBrowserDownloadSettings } from "../app-settings/browser-download-set
 import { WorkspaceReadOnlyContext } from "../../context/workspace-access-context";
 import { isReadOnlyWorkspaceAction, isReadOnlyWorkspaceRoute } from "../../lib/workspace-access";
 import type { ChatInspection } from "../chat-details/chat-inspection-actions";
+import { SidebarPullRequestProvider } from "./sidebar-pull-requests";
 
 export function AppShell() {
   const capabilities = getClankyClientCapabilities();
@@ -472,30 +473,32 @@ export function AppShell() {
   return (
     <WorkspaceReadOnlyContext.Provider value={readOnly}>
       <LiveVoiceContext.Provider value={liveVoice}>
-        <WebAppRoot
-          ref={webAppRootRef}
-          appName="Clanky"
-          appIcon={logoPath}
-          homeRoute={HOME_ROUTE}
-          sidebar={sidebarComposition.sidebar}
-          mainOverlay={<>
-            <ShellRuntimeObserver onOwnerChange={setIsOwner} onConfigChange={setFrameworkConfig} />
-            {liveVoice.busy && liveVoiceExpanded
-              ? <LiveVoiceControls voice={liveVoice} expanded onToggleExpanded={() => setLiveVoiceExpanded(false)} />
-              : null}
-          </>}
-          routes={routes}
-          onRouteChange={handleRouteChange}
-          header={{
-            renderTitle: ({ defaultTitle }) => <RouteHeaderTitle key={routeToHash(header.headerOwnerRoute ?? route)} model={header.headerModel} defaultTitle={defaultTitle} />,
-            getHeaderActions: () => ({
-              primary: readOnly ? [] : header.directHeaderActions,
-              overflow: readOnly ? header.headerActions?.filter(isReadOnlyWorkspaceAction) : header.headerActions,
-            }),
-          }}
-          settings={{ sections: settingsSections }}
-          version={dashboardData.version ?? undefined}
-        />
+        <SidebarPullRequestProvider enabled={capabilities.controllerAdministration} includePrivate={privateItemsPreference.showPrivateItems}>
+          <WebAppRoot
+            ref={webAppRootRef}
+            appName="Clanky"
+            appIcon={logoPath}
+            homeRoute={HOME_ROUTE}
+            sidebar={sidebarComposition.sidebar}
+            mainOverlay={<>
+              <ShellRuntimeObserver onOwnerChange={setIsOwner} onConfigChange={setFrameworkConfig} />
+              {liveVoice.busy && liveVoiceExpanded
+                ? <LiveVoiceControls voice={liveVoice} expanded onToggleExpanded={() => setLiveVoiceExpanded(false)} />
+                : null}
+            </>}
+            routes={routes}
+            onRouteChange={handleRouteChange}
+            header={{
+              renderTitle: ({ defaultTitle }) => <RouteHeaderTitle key={routeToHash(header.headerOwnerRoute ?? route)} model={header.headerModel} defaultTitle={defaultTitle} />,
+              getHeaderActions: () => ({
+                primary: readOnly ? [] : header.directHeaderActions,
+                overflow: readOnly ? header.headerActions?.filter(isReadOnlyWorkspaceAction) : header.headerActions,
+              }),
+            }}
+            settings={{ sections: settingsSections }}
+            version={dashboardData.version ?? undefined}
+          />
+        </SidebarPullRequestProvider>
       </LiveVoiceContext.Provider>
       {dialogs.modals}
       {trashActions.dialogs}

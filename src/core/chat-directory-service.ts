@@ -1,6 +1,12 @@
-import type { Chat, ChatRepositoryContext } from "@/shared/chat";
-import { requireExecutionOwnerUserId } from "../context/user-context";
+import { createLogger } from "@pablozaiden/webapp/server";
+import { getChatWorkspaceId, isStandaloneChat, isWorkspaceChat, type Chat, type ChatPullRequest, type ChatPullRequestSnapshot, type ChatRepositoryContext } from "@/shared/chat";
+import { isPrivateMeshExecutionHostRef, serializeExecutionHostRef, type ExecutionHostBinding } from "@/shared/execution-host";
+import { getCollaborationActor, requireExecutionOwnerUserId, runWithExecutionOwner } from "../context/user-context";
 import { DomainError, isDomainError } from "../domain/domain-error";
+import { normalizeGitHubRepositoryUrl } from "../lib/github-repository-url";
+import { getAccountStore } from "../persistence/database";
+import { toCurrentUser } from "../persistence/users";
+import { chatPullRequestCache, type ChatPullRequestRead, type ChatPullRequestTarget } from "./chat-pull-request-cache";
 import {
   closeCommandExecutor,
   resolveCommandExecutorDirectory,
@@ -28,11 +34,59 @@ async function selectRepository({ chat, executor, directory }: ChatDirectoryCont
 
 interface ChatDirectoryContext {
   chat: Chat;
+  binding: ExecutionHostBinding;
   executor: CommandExecutor;
   directory: string;
 }
 
 const log = createLogger("core:chat-directory");
+
+function pullRequestBindingKey(binding: ExecutionHostBinding): string {
+  return JSON.stringify([serializeExecutionHostRef(binding.host), binding.targetKey, binding.revision]);
+}
+
+async function lookupBranchPullRequest(executor: CommandExecutor, directory: string, branch: string): Promise<ChatPullRequest | null> {
+  const read = async (state: "open" | "all"): Promise<unknown[]> => {
+    const result = await executor.exec("gh", [
+      "pr", "list", "--head", branch, "--state", state, "--limit", "1", "--json", "number,url,state",
+    ], { cwd: directory, timeout: 5_000, logFailures: false });
+    if (!result.success) throw new Error(`Pull request lookup exited with code ${result.exitCode}`);
+    const entries: unknown = JSON.parse(result.stdout);
+    if (!Array.isArray(entries)) throw new Error("Invalid pull request response");
+    return entries;
+  };
+  let entries = await read("open");
+  if (entries.length === 0) entries = await read("all");
+  if (entries.length === 0) return null;
+  const entry = entries[0] as Record<string, unknown> | null;
+  if (!entry || !Number.isSafeInteger(entry["number"]) || Number(entry["number"]) <= 0
+    || typeof entry["url"] !== "string"
+    || !["OPEN", "CLOSED", "MERGED"].includes(String(entry["state"]))) {
+    throw new Error("Invalid pull request response");
+  }
+  const state = entry["state"] === "OPEN" ? "open" : entry["state"] === "CLOSED" ? "closed" : "merged";
+  const url = new URL(entry["url"]);
+  if (!["https:", "http:"].includes(url.protocol) || !url.pathname.endsWith(`/pull/${String(entry["number"])}`)) {
+    throw new Error("Invalid pull request URL");
+  }
+  return { number: Number(entry["number"]), url: url.toString(), state };
+}
+
+async function pullRequestRepositoryKey(executor: CommandExecutor, directory: string): Promise<string> {
+  // Only share across checkouts when GitHub CLI has one unambiguous remote.
+  const remotes = await executor.execGit(directory, ["remote", "-v"], { scope: "repository", logFailures: false });
+  if (remotes.success) {
+    const fetches = remotes.stdout.split(/\r?\n/).flatMap((line) => {
+      const match = /^\S+\s+(\S+) \(fetch\)$/.exec(line);
+      return match?.[1] ? [match[1]] : [];
+    });
+    if (fetches.length === 1) {
+      const normalized = normalizeGitHubRepositoryUrl(fetches[0]!);
+      if (normalized && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+$/.test(normalized)) return normalized.toLowerCase();
+    }
+  }
+  return directory;
+}
 
 export class ChatDirectoryService {
   constructor(private readonly state: Pick<ChatStatePort, "getChatSummary" | "getWorkspace">) {}
@@ -92,59 +146,146 @@ export class ChatDirectoryService {
 
   async getRepositoryContext(chatId: string, repository?: string): Promise<ChatRepositoryContext> {
     return this.withDirectory(chatId, async (work) => {
-      const { executor } = work;
       const { directory, record } = await selectRepository(work, repository);
-      if (!await this.isGitRepository(executor, directory)) {
-        return { isGitRepo: false, branch: null, pullRequest: null, pullRequestLookup: "none" };
+      const ownerId = getCollaborationActor()?.kind === "user" ? requireExecutionOwnerUserId() : undefined;
+      const target = ownerId ? await this.pullRequestTarget(work.chat, ownerId, true) : null;
+      const read = () => this.inspectRepository(work, directory, target?.ownerId, Number.POSITIVE_INFINITY);
+      const observed = target ? await chatPullRequestCache.runOnHost(target.hostKey, read) : await read();
+      const current = target && await this.state.getChatSummary(chatId);
+      if (target && current && (await this.pullRequestTarget(current, target.ownerId, true))?.association === target.association) {
+        chatPullRequestCache.remember(target, repository ?? null, observed);
       }
-      const branch = await this.getBranch(executor, directory);
-      const context: ChatRepositoryContext = {
-        isGitRepo: true,
-        branch,
-        pullRequest: null,
-        pullRequestLookup: "unavailable",
-        ...(record ? { hasChanges: await GitService.withExecutor(executor).hasUncommittedChanges(directory) } : {}),
-      };
-      if (!branch) return { ...context, message: "Pull request lookup is unavailable for a detached HEAD." };
-      try {
-        const readPullRequests = async (state: "open" | "all"): Promise<unknown[]> => {
-          const result = await executor.exec("gh", [
-            "pr", "list", "--head", branch, "--state", state, "--limit", "1", "--json", "number,url,state",
-          ], { cwd: directory, timeout: 5_000, logFailures: false });
-          if (!result.success) throw new Error(`Pull request lookup exited with code ${result.exitCode}`);
-          const entries: unknown = JSON.parse(result.stdout);
-          if (!Array.isArray(entries)) throw new Error("Invalid pull request response");
-          return entries;
-        };
-        let entries = await readPullRequests("open");
-        if (entries.length === 0) entries = await readPullRequests("all");
-        if (entries.length === 0) return { ...context, pullRequestLookup: "none" };
-        const entry = entries[0] as Record<string, unknown> | null;
-        if (!entry || !Number.isSafeInteger(entry["number"]) || Number(entry["number"]) <= 0
-          || typeof entry["url"] !== "string"
-          || !["OPEN", "CLOSED", "MERGED"].includes(String(entry["state"]))) {
-          throw new Error("Invalid pull request response");
-        }
-        const state = entry["state"] === "OPEN" ? "open"
-          : entry["state"] === "CLOSED" ? "closed" : "merged";
-        const url = new URL(entry["url"]);
-        if (!["https:", "http:"].includes(url.protocol)
-          || !url.pathname.endsWith(`/pull/${String(entry["number"])}`)) {
-          throw new Error("Invalid pull request URL");
-        }
-        return {
-          ...context,
-          pullRequest: { number: Number(entry["number"]), url: url.toString(), state },
-          pullRequestLookup: "found",
-        };
-      } catch (error) {
-        log.warn("Existing pull request lookup failed", {
-          chatId,
-          errorType: error instanceof Error ? error.name : "unknown",
-        });
-        return { ...context, message: "Existing pull requests could not be checked on the execution host." };
-      }
+      const { context: result } = observed;
+      if (!record || !result.isGitRepo) return result;
+      return { ...result, hasChanges: await GitService.withExecutor(work.executor).hasUncommittedChanges(directory) };
     });
+  }
+
+  async getPullRequestSnapshots(
+    chatIds: readonly string[],
+    refresh: "none" | "stale" | "open",
+    includePrivate: boolean,
+  ): Promise<ChatPullRequestSnapshot[]> {
+    const ownerId = requireExecutionOwnerUserId();
+    const snapshots = await Promise.all(chatIds.map(async (chatId) => {
+      const chat = await this.state.getChatSummary(chatId);
+      const target = chat && await this.pullRequestTarget(chat, ownerId, includePrivate);
+      return target ? this.pullRequestSnapshot(target, refresh, includePrivate) : null;
+    }));
+    return snapshots.filter((snapshot) => snapshot !== null);
+  }
+
+  refreshRequestedPullRequests(chat: Chat): void {
+    const ownerId = requireExecutionOwnerUserId();
+    if (!chatPullRequestCache.wasRequested(ownerId, chat.config.id)) return;
+    void this.pullRequestTarget(chat, ownerId, true).then((target) => {
+      if (target && chatPullRequestCache.wasRequested(ownerId, chat.config.id, target.privateTarget)) {
+        this.pullRequestSnapshot(target, "turn", target.privateTarget);
+      }
+    }).catch((error: unknown) => {
+      log.warn("Could not schedule the post-turn pull request refresh", {
+        chatId: chat.config.id, errorType: error instanceof Error ? error.name : "unknown",
+      });
+    });
+  }
+
+  private pullRequestSnapshot(target: ChatPullRequestTarget, refresh: "none" | "stale" | "open" | "turn", includePrivate: boolean) {
+    return chatPullRequestCache.snapshot(target, refresh, async (repository, freshAfter) => {
+      const account = getAccountStore().getUserById(target.ownerId);
+      if (!account || account.disabledAt) return null;
+      return runWithExecutionOwner(toCurrentUser(account), async () => {
+        const isCurrent = async () => {
+          const current = await this.state.getChatSummary(target.chatId);
+          return current && (await this.pullRequestTarget(current, target.ownerId, includePrivate))?.association === target.association;
+        };
+        if (!await isCurrent()) return null;
+        const result = await this.withDirectory(target.chatId, async (work) => {
+          const { directory } = await selectRepository(work, repository ?? undefined);
+          return this.inspectRepository(work, directory, target.ownerId, freshAfter);
+        });
+        const currentAccount = getAccountStore().getUserById(target.ownerId);
+        return currentAccount && !currentAccount.disabledAt && await isCurrent() ? result : null;
+      });
+    });
+  }
+
+  private async pullRequestTarget(chat: Chat, ownerId: string, includePrivate: boolean): Promise<ChatPullRequestTarget | null> {
+    if (!isStandaloneChat(chat) || (chat.config.useWorktree && !chat.state.worktree?.worktreePath)) return null;
+    const workspace = isWorkspaceChat(chat) ? await this.state.getWorkspace(getChatWorkspaceId(chat)) : null;
+    if (isWorkspaceChat(chat) && !workspace) return null;
+    const worktree = chat.state.worktree;
+    const group = worktree?.group;
+    const binding = await getChatExecutionHostBinding(this.state, chat);
+    const privateTarget = chat.config.isPrivate === true || workspace?.isPrivate === true
+      || (!workspace && isPrivateMeshExecutionHostRef(binding.host));
+    if (!includePrivate && privateTarget) return null;
+    try {
+      executionHostService.validateBinding(binding, ownerId);
+    } catch (error) {
+      if (isDomainError(error) && (error.code === "execution_host_unavailable" || error.code === "execution_host_binding_stale")) return null;
+      throw error;
+    }
+    return {
+      ownerId,
+      chatId: chat.config.id,
+      hostKey: binding.host.nodeId,
+      privateTarget,
+      association: JSON.stringify([
+        pullRequestBindingKey(binding), privateTarget, workspace?.id, chat.config.directory, chat.config.useWorktree,
+        chat.state.session?.binding?.directory ?? worktree?.worktreePath ?? chat.config.directory,
+        worktree?.worktreePath, worktree?.workingBranch, group,
+      ]),
+      repositories: group ? group.repositories.map(({ name }) => name) : [null],
+    };
+  }
+
+  private async inspectRepository(
+    { chat, binding, executor }: ChatDirectoryContext,
+    directory: string,
+    ownerId: string | undefined,
+    freshAfter: number,
+  ): Promise<ChatPullRequestRead> {
+    if (!await this.isGitRepository(executor, directory)) {
+      return { context: { isGitRepo: false, branch: null, pullRequest: null, pullRequestLookup: "none" } };
+    }
+    let branch = await this.getBranch(executor, directory);
+    const unavailable = (message: string): ChatPullRequestRead => ({
+      context: { isGitRepo: true, branch, pullRequest: null, pullRequestLookup: "unavailable", message },
+    });
+    if (!branch) return unavailable("Pull request lookup is unavailable for a detached HEAD.");
+    try {
+      const repositoryKey = ownerId ? await pullRequestRepositoryKey(executor, directory) : undefined;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const head: string = branch;
+        const read = () => lookupBranchPullRequest(executor, directory, head);
+        const probeKey = ownerId ? JSON.stringify([ownerId, pullRequestBindingKey(binding), repositoryKey, head]) : undefined;
+        const probe = probeKey
+          ? await chatPullRequestCache.probe(probeKey, freshAfter, read)
+          : { pullRequest: await read(), version: undefined };
+        if (!ownerId || (branch = await this.getBranch(executor, directory)) === head) {
+          return {
+            context: { isGitRepo: true, branch: head, pullRequest: probe.pullRequest, pullRequestLookup: probe.pullRequest ? "found" : "none" },
+            probeKey,
+            probeVersion: probe.version,
+          };
+        }
+        if (!branch) return unavailable("Pull request lookup is unavailable for a detached HEAD.");
+      }
+      return unavailable("The branch changed while checking for a pull request.");
+    } catch (error) {
+      log.warn("Existing pull request lookup failed", {
+        chatId: chat.config.id,
+        errorType: error instanceof Error ? error.name : "unknown",
+      });
+      try {
+        if (ownerId) branch = await this.getBranch(executor, directory);
+      } catch (branchError) {
+        log.warn("Could not verify the branch after a pull request lookup failure", {
+          chatId: chat.config.id, errorType: branchError instanceof Error ? branchError.name : "unknown",
+        });
+      }
+      return unavailable("Existing pull requests could not be checked on the execution host.");
+    }
   }
 
   async preparePlanningKickoff(chatId: string): Promise<void> {
@@ -222,10 +363,9 @@ export class ChatDirectoryService {
       if (!await executor.directoryExists(directory)) {
         throw new DomainError("chat_directory_unavailable", "The chat's execution directory is unavailable.");
       }
-      return await read({ chat, executor, directory });
+      return await read({ chat, binding, executor, directory });
     } finally {
       closeCommandExecutor(executor);
     }
   }
 }
-import { createLogger } from "@pablozaiden/webapp/server";
