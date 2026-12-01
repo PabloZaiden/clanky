@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import type { ToastService, WebAppRoute } from "@pablozaiden/webapp/web";
 import type {
   Automation,
@@ -22,11 +22,13 @@ import {
 import { useWorkspaceCreate } from "./use-workspace-create";
 import { useWorkspaceSettingsShell } from "./use-workspace-settings-shell";
 import { useChatActions } from "./chat-actions";
+import type { ChatInspection } from "../chat-details/chat-inspection-actions";
 import { useShellDialogComposition } from "./shell-dialog-composition";
 
 interface UseShellActionsOptions {
   route: WebAppRoute;
   navigateWithinShell: (route: WebAppRoute) => void;
+  openChatInspection: (inspection: ChatInspection) => void;
   provisioning: UseProvisioningJobResult;
   mesh: UseMeshResult;
   createWorkspace: UseWorkspacesResult["createWorkspace"];
@@ -36,7 +38,6 @@ interface UseShellActionsOptions {
   toast: ToastService;
   markChatDone: UseChatsResult["markChatDone"];
   deleteChat: UseChatsResult["deleteChat"];
-  selectedChat: Chat | null;
   refreshChats: UseChatsResult["refresh"];
   updateChat: UseChatsResult["updateChat"];
   automations: UseAutomationsResult;
@@ -53,6 +54,7 @@ interface UseShellActionsOptions {
 export function useShellActions({
   route,
   navigateWithinShell,
+  openChatInspection,
   provisioning,
   mesh,
   createWorkspace,
@@ -62,7 +64,6 @@ export function useShellActions({
   toast,
   markChatDone,
   deleteChat,
-  selectedChat,
   refreshChats,
   updateChat,
   automations,
@@ -165,23 +166,17 @@ export function useShellActions({
     navigateWithinShell,
   ]);
   const chatActions = useChatActions({
-    chat: route.view === "chat" ? selectedChat : null,
-    hasCodeExplorerAction: true,
-    onOpenCodeExplorer: (chat) => navigateWithinShell({
-      view: "code-explorer",
-      contentType: "chat",
-      chatId: chat.config.id,
-    }),
+    navigate: navigateWithinShell,
+    onOpenInspection: openChatInspection,
     onCreateChatInCurrentDirectory: createChatInCurrentDirectory,
-    onChatRenamed: () => refreshChats(),
+    onChatRenamed: refreshChats,
     onChatDone: handleMarkChatDone,
     onDeleteChat: deleteChat,
     onChatDeleted: (target) => {
       if (routeRef.current["chatId"] === target.config.id) navigateWithinShell({ view: "home" });
     },
-    onActionError: (message) => toast.error(message),
+    onActionError: toast.error,
   });
-  const selectedChatActions = useMemo(() => chatActions.items, [chatActions.items]);
   const dialogs = useShellDialogComposition({
     route,
     navigateWithinShell,
@@ -220,12 +215,10 @@ export function useShellActions({
   return {
     workspaceCreate,
     workspaceSettings,
-    chatActions,
-    selectedChatActions,
     dialogs,
     pullingLatestWorkspaceIds,
     pullLatestWorkspaceChanges,
-    getChatLifecycleActions: chatActions.getLifecycleActions,
+    getChatActions: chatActions.getItems,
     toggleChatPrivate,
     toggleAutomationPrivate,
     toggleTerminalSessionPrivate,

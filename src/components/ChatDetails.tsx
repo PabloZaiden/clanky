@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { type TranscriptFileLinkContext, type TranscriptFileLinkTarget } from "./log-viewer";
 import {
-  getChatWorkspaceId, getExecutionHostSourceId, isWorkspaceChat, type ExecutionHostDescriptor, type Workspace,
+  getChatWorkspaceId, getExecutionHostSourceId, type ExecutionHostDescriptor, type Workspace,
 } from "@/shared";
 import { appAbsoluteUrl } from "../lib/public-path";
 import { replaceWebAppRoute, routeToHash, useHeaderActions, useToast, type WebAppRoute } from "@pablozaiden/webapp/web";
@@ -21,9 +21,10 @@ import { ChatHistoryRecoveryAction } from "./chat-details/chat-history-recovery-
 import { HarnessEntityView } from "./harness-activity";
 import { harnessActivityActions } from "./app-shell/harness-actions";
 import { ChatDiffView, ChatPlanView } from "./chat-details/chat-inspection";
+import { chatInspectionActions, getChatInspectionWorkspaceId, type ChatInspectionView } from "./chat-details/chat-inspection-actions";
 import type { ChatSendMessageHandler } from "./chat-details/types";
 import { VoicePlaybackOverlay } from "./chat-details/voice-playback-overlay";
-import { notePerformanceChatOpenFailure, notePerformanceChatOpenPaint } from "@/platform/web/performance-stats";
+import { notePerformanceChatOpenPaint } from "@/platform/web/performance-stats";
 import { usePerformanceContent } from "@/platform/web/use-performance-content";
 import type { StreamPosition } from "@/shared/stream-position";
 import { useLiveVoiceBusy } from "../lib/voice-audio-ownership";
@@ -38,6 +39,8 @@ function transcriptPositionRevision(position: StreamPosition): string {
 
 export function ChatDetails({
   chatId,
+  inspectionView,
+  onCloseInspection,
   embedded = false,
   isExternallyBusy = false,
   onSendMessage,
@@ -50,6 +53,8 @@ export function ChatDetails({
   executionHosts = [],
 }: {
   chatId: string;
+  inspectionView?: ChatInspectionView;
+  onCloseInspection?: () => void;
   embedded?: boolean;
   isExternallyBusy?: boolean;
   onSendMessage?: ChatSendMessageHandler;
@@ -65,8 +70,14 @@ export function ChatDetails({
   const readOnly = useWorkspaceReadOnly();
   const isEmbedded = embedded;
   const [embeddedActivity, setEmbeddedActivity] = useState(false);
-  const [contentView, setContentView] = useState<"conversation" | "plan" | "diff">("conversation");
+  const [embeddedInspectionView, setEmbeddedInspectionView] = useState<ChatInspectionView>();
+  const contentView = (isEmbedded ? embeddedInspectionView : inspectionView) ?? "conversation";
   const [visitedViews, setVisitedViews] = useState({ plan: false, diff: false });
+  useEffect(() => {
+    if (contentView !== "conversation") {
+      setVisitedViews((current) => current[contentView] ? current : { ...current, [contentView]: true });
+    }
+  }, [contentView]);
   const [questionAnswerInputFocused, setQuestionAnswerInputFocused] = useState(false);
   useEffect(() => {
     setQuestionAnswerInputFocused(false);
@@ -100,32 +111,28 @@ export function ChatDetails({
     if (isEmbedded) setEmbeddedActivity(true);
     else onOpenActivity?.();
   }, [isEmbedded, onOpenActivity]);
-  const showInspection = useCallback((view: "conversation" | "plan" | "diff") => {
-    if (!isEmbedded && view !== "conversation") notePerformanceChatOpenFailure(chatId, "aborted");
+  const showEmbeddedInspection = useCallback((view?: ChatInspectionView) => {
     setEmbeddedActivity(false);
     onCloseActivity?.();
-    setContentView(view);
-    if (view !== "conversation") setVisitedViews((current) => ({ ...current, [view]: true }));
-  }, [chatId, isEmbedded, onCloseActivity]);
-  const workspaceId = chat && isWorkspaceChat(chat) ? getChatWorkspaceId(chat) : undefined;
-  const inspectionActions = useMemo(() => isVisible ? [
-    { id: "chat-plan", label: "Plan", systemImage: "list.bullet.clipboard", onAction: () => showInspection("plan") },
-    { id: "chat-diff", label: "Diff", systemImage: "plus.forwardslash.minus", onAction: () => showInspection("diff") },
-    ...(workspaceId ? [{
-      id: "go-to-workspace",
-      label: "Go to workspace",
-      systemImage: "arrow.right",
-      onAction: () => replaceWebAppRoute({ view: "workspace", workspaceId }),
-    }] : []),
-    ...(isEmbedded ? harnessActivityActions({
+    setEmbeddedInspectionView(view);
+  }, [onCloseActivity]);
+  const embeddedWorkspaceId = isEmbedded ? getChatInspectionWorkspaceId(chat) : undefined;
+  const embeddedCapabilities = isEmbedded ? chat?.state.harness?.capabilities : undefined;
+  const embeddedActions = useMemo(() => isEmbedded && isVisible ? [
+    ...chatInspectionActions(
+      embeddedWorkspaceId,
+      showEmbeddedInspection,
+      (workspaceId) => replaceWebAppRoute({ view: "workspace", workspaceId }),
+    ),
+    ...harnessActivityActions({
       route: { view: "chat", chatId },
-      capabilities: chat?.state.harness?.capabilities,
+      capabilities: embeddedCapabilities,
       onOpenActivity: openActivity,
       embeddedChat: true,
-    }) : []),
-  ] : [], [isVisible, isEmbedded, chatId, chat?.state.harness?.capabilities, workspaceId, openActivity, showInspection]);
+    }),
+  ] : [], [isVisible, isEmbedded, chatId, embeddedWorkspaceId, embeddedCapabilities, openActivity, showEmbeddedInspection]);
   useHeaderActions({
-    overflow: inspectionActions,
+    overflow: embeddedActions,
   });
   const voice = useConversationVoice();
   const liveVoiceBusy = useLiveVoiceBusy();
@@ -311,7 +318,7 @@ export function ChatDetails({
           ) : null}
           {contentView !== "conversation" ? (
             <button type="button" className="shrink-0 py-1 underline decoration-dotted underline-offset-2 hover:text-gray-900 dark:hover:text-gray-100"
-              onClick={() => showInspection("conversation")}>Back to chat</button>
+              onClick={isEmbedded ? () => showEmbeddedInspection() : onCloseInspection}>Back to chat</button>
           ) : null}
         </div>
       ) : null}
@@ -350,7 +357,7 @@ export function ChatDetails({
             readAloudStatus={voicePlayback.status === "idle" ? null : voicePlayback.status}
           />
         </div>
-        {visitedViews.plan ? (
+        {visitedViews.plan || contentView === "plan" ? (
           <div
             className={`dark-scrollbar absolute inset-0 min-w-0 overflow-x-hidden overflow-y-auto ${contentView !== "plan" ? "invisible" : ""}`}
             inert={contentView !== "plan" || undefined}
@@ -360,7 +367,7 @@ export function ChatDetails({
             <ChatPlanView chatId={chatId} visible={isVisible && contentView === "plan" && !showActivity && !embeddedActivity} active={isActive} />
           </div>
         ) : null}
-        {visitedViews.diff ? (
+        {visitedViews.diff || contentView === "diff" ? (
           <div
             className={`dark-scrollbar absolute inset-0 min-w-0 overflow-x-hidden overflow-y-auto ${contentView !== "diff" ? "invisible" : ""}`}
             inert={contentView !== "diff" || undefined}

@@ -1,5 +1,6 @@
 import type {
   ActionMenuItem,
+  WebAppRoute,
 } from "@pablozaiden/webapp/web";
 import { isRestartableAutomaticWorkspace } from "@/shared";
 import { decodeCollaborationResourceReference } from "@/shared/collaboration-reference";
@@ -29,7 +30,7 @@ import {
 import { getClankyClientCapabilities } from "../../client-sdk/capabilities";
 
 export interface WorkspaceSidebarContext {
-  navigateWithinShell: ChatSidebarContext["navigateWithinShell"];
+  navigateWithinShell: (route: WebAppRoute) => void;
   showPrivateItems: boolean;
 }
 
