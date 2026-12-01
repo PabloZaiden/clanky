@@ -4,7 +4,7 @@
 
 import type { CommandExecutor } from "../command-executor";
 import { log } from "@pablozaiden/webapp/server";
-import { dirnameExecutionPath, joinExecutionPath, normalizeExecutionRoot, resolveExecutionPathFromDirectory } from "../execution-path";
+import { joinExecutionPath, resolveExecutionPathFromDirectory } from "../execution-path";
 import { runGitCommand, gitError, resolveGitDirectory } from "./git-core";
 import type {
   GitCommandResult,
@@ -16,6 +16,50 @@ export async function isGitRepo(executor: CommandExecutor, directory: string): P
   return result.success && result.stdout.trim() === "true";
 }
 
+// On exit 128, look for repository markers only where Git would discover them.
+// Run on the execution host to use the same environment and filesystem as Git.
+const GIT_DISCOVERY_DIRECTORIES = [
+  '[ "${GIT_DIR+x}" != x ] || exit 1',
+  'CDPATH=; export CDPATH',
+  'cd -P . || exit 1',
+  'directory=${PWD%/}; directory=${directory:-/}',
+  'remaining=${GIT_CEILING_DIRECTORIES-}:',
+  'ceiling=; canonicalize=true',
+  'while [ -n "$remaining" ]; do',
+  '  entry=${remaining%%:*}; remaining=${remaining#*:}',
+  '  case "$entry" in "" ) canonicalize=false; continue ;; /*) ;; *) continue ;; esac',
+  '  if "$canonicalize"; then',
+  '    entry=$(cd -P -- "$entry" 2>/dev/null && printf "%s/." "$PWD") || continue',
+  '    entry=${entry%/.}',
+  '  fi',
+  '  case "$directory" in',
+  '    "$entry"/*) if [ "${#entry}" -gt "${#ceiling}" ]; then ceiling=$entry; fi ;;',
+  '  esac',
+  '  if [ "$entry" = / ] && [ -z "$ceiling" ]; then ceiling=/; fi',
+  'done',
+  'cross=$(git config --file /dev/null --type=bool --default "${GIT_DISCOVERY_ACROSS_FILESYSTEM-}" --get discovery.acrossfilesystem) || exit 1',
+  'case "$cross" in true|false) ;; *) exit 1 ;; esac',
+  'if [ "$cross" = false ]; then',
+  '  case "$(uname -s)" in',
+  '    Linux) device() { stat -c %d -- "$1"; } ;;',
+  '    Darwin) device() { stat -f %d "$1"; } ;;',
+  '    *) exit 1 ;;',
+  '  esac',
+  '  start_device=$(device "$directory") || exit 1',
+  'fi',
+  'while :; do',
+  '  printf "%s\\0" "$directory"',
+  '  [ "$directory" != / ] || break',
+  '  parent=${directory%/*}; parent=${parent:-/}',
+  '  [ "$parent" != "$ceiling" ] || break',
+  '  if [ "$cross" = false ]; then',
+  '    parent_device=$(device "$parent") || exit 1',
+  '    [ "$parent_device" = "$start_device" ] || break',
+  '  fi',
+  '  directory=$parent',
+  'done',
+].join("\n");
+
 export async function inspectGitWorkingTree(executor: CommandExecutor, directory: string): Promise<boolean> {
   const args = ["rev-parse", "--is-inside-work-tree"];
   const result = await runGitCommand(executor, directory, args, { allowFailure: true });
@@ -24,22 +68,17 @@ export async function inspectGitWorkingTree(executor: CommandExecutor, directory
   const failure = gitError("Could not inspect the Git working tree", result, args);
   if (result.exitCode !== 128) throw failure;
 
-  // Git uses the same exit status for absent and broken repositories.
   const cwd = await resolveGitDirectory(executor, directory);
-  const physical = await executor.exec("pwd", ["-P"], { cwd, logFailures: false });
-  if (!physical.success) throw failure;
-  const style = executor.pathStyle;
-  let current = normalizeExecutionRoot(physical.stdout.replace(/\n$/, ""), style);
-  const exists = (name: string) => executor.getFileMetadata(
-    joinExecutionPath(style, current, name), { includeContentHash: false },
-  );
-  for (;;) {
+  const probe = await executor.exec("sh", ["-c", GIT_DISCOVERY_DIRECTORIES], { cwd, logFailures: false });
+  if (!probe.success || !probe.stdout.endsWith("\0")) throw failure;
+  for (const candidate of probe.stdout.slice(0, -1).split("\0")) {
+    if (!candidate.startsWith("/")) throw failure;
+    const exists = (name: string) => executor.getFileMetadata(
+      joinExecutionPath(executor.pathStyle, candidate, name), { includeContentHash: false },
+    );
     if (await exists(".git") || (await exists("HEAD") && (await exists("objects"))?.kind === "directory")) {
       throw failure;
     }
-    const parent = dirnameExecutionPath(current, style);
-    if (parent === current) break;
-    current = parent;
   }
   const config = await runGitCommand(executor, directory, ["config", "--list", "--name-only", "--null"], { allowFailure: true });
   if (!config.success) throw failure;

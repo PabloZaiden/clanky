@@ -76,6 +76,7 @@ export interface WorkerServicePaths {
   servicePath: string;
   supervisorTarget: string;
   supervisorDomain?: string;
+  supervisorUid?: number;
 }
 
 export interface WorkerServiceConfiguration {
@@ -208,6 +209,7 @@ export function getWorkerServicePaths(
       servicePath: join(homeDirectory, "Library", "LaunchAgents", `${MACOS_LABEL}.plist`),
       supervisorTarget: `gui/${String(uid)}/${MACOS_LABEL}`,
       supervisorDomain: `gui/${String(uid)}`,
+      supervisorUid: uid,
     };
   }
   return {
@@ -745,24 +747,37 @@ async function isMacServiceLoaded(
   throw commandFailure(result, "launchctl", args);
 }
 
+function macServiceRunning(stdout: string, label: string): boolean | undefined {
+  // Unlike `print`, the legacy table documents its PID, exit status, and label columns.
+  for (const job of stdout.trimEnd().split(/\r?\n/).slice(1)) {
+    const [pid, exitStatus, jobLabel] = job.trim().split(/\s+/);
+    if (jobLabel !== label) continue;
+    if (pid === undefined || exitStatus === undefined || !/^-?\d+$/.test(exitStatus)
+      || (pid !== "-" && !/^[1-9]\d*$/.test(pid))) {
+      throw new Error(`launchctl list returned invalid status for ${label}.`);
+    }
+    return pid !== "-";
+  }
+  return undefined;
+}
+
 async function inspectMacService(paths: WorkerServicePaths, runner: ProcessRunner): Promise<MacServiceStatus> {
   if (!await isMacServiceLoaded(paths, runner)) return { loaded: false, running: false };
 
-  const args = ["list"];
-  const result = await runner("launchctl", args);
-  if (result.exitCode !== 0) throw commandFailure(result, "launchctl", args);
-  // Unlike `print`, the legacy table documents its PID, exit status, and label columns.
-  for (const job of result.stdout.trimEnd().split(/\r?\n/).slice(1)) {
-    const [pid, exitStatus, label] = job.trim().split(/\s+/);
-    if (label !== paths.label) continue;
-    if (pid === undefined || exitStatus === undefined || !/^-?\d+$/.test(exitStatus)
-      || (pid !== "-" && !/^[1-9]\d*$/.test(pid))) {
-      throw new Error(`launchctl list returned invalid status for ${paths.label}.`);
-    }
-    return { loaded: true, running: pid !== "-" };
-  }
+  const caller = await runner("launchctl", ["list"]);
+  const callerRunning = caller.exitCode === 0 ? macServiceRunning(caller.stdout, paths.label) : undefined;
+  if (callerRunning !== undefined) return { loaded: true, running: callerRunning };
+
+  // The caller's bootstrap may omit a loaded agent, but switching audit sessions can also be denied.
+  if (paths.supervisorUid === undefined) throw new Error("macOS worker service UID is unavailable.");
+  const args = ["asuser", String(paths.supervisorUid), "/bin/launchctl", "list"];
+  const target = await runner("launchctl", args);
+  const targetRunning = target.exitCode === 0 ? macServiceRunning(target.stdout, paths.label) : undefined;
+  if (targetRunning !== undefined) return { loaded: true, running: targetRunning };
+
   if (!await isMacServiceLoaded(paths, runner)) return { loaded: false, running: false };
-  throw new Error(`launchctl list did not report ${paths.label}. Run this command from the worker's graphical login session.`);
+  if (target.exitCode !== 0) throw commandFailure(target, "launchctl", args);
+  throw new Error(`launchctl list did not report ${paths.label} in its bootstrap context.`);
 }
 
 async function unloadMacService(
