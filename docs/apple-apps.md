@@ -17,9 +17,11 @@ including behind a Duo's side status area and the home indicator. Its background
 follows the web page's color, without separate native-color bands. The shared web
 framework protects headers and route content from system overlays; the connection
 chooser and conversation composer handle their own safe-area clearance.
-Do not also constrain the WebView to native safe areas, which would apply the
-insets twice. WebKit handles the on-screen keyboard without a second SwiftUI
-resize. Rotation, folding and window-size changes use native layout constraints
+The exception is the top edge when the Duo presents a horizontal native
+toolbar: SwiftUI places the WebView below that bar so it cannot cover the web
+title. Do not add a separate web inset for the toolbar. WebKit handles the
+on-screen keyboard without a second SwiftUI resize. Rotation, folding and
+window-size changes use native layout constraints
 and web safe-area values, not fixed device dimensions. System indicators remain
 visible; edge-to-edge backgrounds do not mean placing controls underneath them.
 The shared shell follows the keyboard's visual viewport even when a tablet or
@@ -49,18 +51,16 @@ the normal safe-area fallback. Full-height side regions do not remove the
 separate top-bar clearance. Opening the mobile sidebar focuses navigation,
 not Search; tapping Search or explicitly requesting search still focuses it.
 
-In iOS 27.1 modes with a system side bar, one native toolbar replaces the web
-controls and removes the sidebar header row. Keep Home, Sidebar, Clanky
-Settings, and other global actions in the first capsule; put page actions in a
-separate capsule. Home uses the bundled app logo. Place the screen's declared
-primary below its secondary actions with a native spacer. Do not infer a
-primary from a menu action or special-case a route in the Apple app.
+On iOS 27.1, the native action bar uses the system side bar where available
+and moves to the top on the unfolded Duo in portrait. Only while the native
+bar is available, it replaces the web controls, including the header action
+menu. Standard iPhones keep the web header and responsive web sidebar.
 
-Offer actions directly while they fit. Let iOS put them in a single overflow
-menu when space is limited, preserving Home and Sidebar ahead of the primary
-page action and Clanky Settings. When overflow is present, iOS can group its
-trigger with the primary. Keep both in the same system toolbar: a separate
-bottom-bar placement can disappear when the software keyboard opens. Use
+Use ungrouped native buttons in one order: Home, Sidebar, Settings,
+Notifications, Quick Chat, Live Voice, then page actions, with the screen's
+declared primary first among its own actions. Home uses the bundled app logo.
+Let iOS move the actions that do not fit into a single trailing overflow menu;
+do not reserve a place for a primary action or create separate capsules. Use
 semantic labels and SF Symbols so actions remain recognizable in overflow.
 Scope each entry's identity to its route; do not hide changing toolbar
 structure inside an ordinary nested view or a route-level collection.
