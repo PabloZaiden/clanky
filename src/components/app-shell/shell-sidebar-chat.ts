@@ -9,19 +9,14 @@ import {
   getPrivateHidden,
   privateActions,
   privateSidebarPresentation,
-  sidebarActionItems,
   withPrivateToggleAction,
 } from "./shell-sidebar-utils";
 import type { SidebarChatNode } from "./shell-types";
 import { harnessActivityActions } from "./harness-actions";
 
 export interface ChatSidebarContext {
-  route: WebAppRoute;
-  selectedChat: Chat | null;
-  selectedChatActions: ActionMenuItem[];
-  navigateWithinShell: (route: WebAppRoute) => void;
   openHarnessActivity: (route: WebAppRoute) => void;
-  getChatLifecycleActions: (chat: Chat) => ActionMenuItem[];
+  getChatActions: (chat: Chat) => ActionMenuItem[];
   toggleChatPrivate: (chat: Chat) => void | Promise<void>;
   showPrivateItems: boolean;
 }
@@ -38,31 +33,16 @@ export interface ChatSidebarNodeOptions {
   render?: SidebarNode["render"];
 }
 
-export function getChatSidebarActions(
+function getChatSidebarActions(
   chat: Chat,
   context: ChatSidebarContext,
 ): ActionMenuItem[] {
-  const chatId = chat.config.id;
-  const baseActions = context.route.view === "chat" && context.selectedChat?.config.id === chatId
-    ? context.selectedChatActions
-    : sidebarActionItems([
-        {
-          id: "open-code-explorer",
-          label: "Code Explorer",
-          systemImage: "folder",
-          onClick: () => context.navigateWithinShell({
-            view: "code-explorer",
-            contentType: "chat",
-            chatId,
-          }),
-        },
-      ]).concat(context.getChatLifecycleActions(chat));
   return withPrivateToggleAction(
     [...harnessActivityActions({
-      route: { view: "chat", chatId },
+      route: { view: "chat", chatId: chat.config.id },
       capabilities: chat.state.harness?.capabilities,
       onOpenActivity: context.openHarnessActivity,
-    }), ...baseActions],
+    }), ...context.getChatActions(chat)],
     chat.config,
     () => void context.toggleChatPrivate(chat),
   );
@@ -83,7 +63,11 @@ export function createChatSidebarNode(
   context: ChatSidebarContext,
 ): SidebarNode {
   const privateHidden = getPrivateHidden(chatNode.chat.config, ancestors, context.showPrivateItems);
-  const actions = getChatSidebarActions(chatNode.chat, context);
+  const actions = privateActions(
+    getChatSidebarActions(chatNode.chat, context),
+    privateHidden,
+    chatNode.chat.config.isPrivate === true,
+  );
   return privateSidebarPresentation({
     type: "item",
     id: id ?? `${idPrefix}:${chatNode.chat.config.id}`,
@@ -96,8 +80,8 @@ export function createChatSidebarNode(
     render,
     route: { view: "chat", chatId: chatNode.chat.config.id },
     actions,
-    swipeActions: privateHidden ? undefined : context.getChatLifecycleActions(chatNode.chat),
+    swipeActions: privateHidden ? undefined : actions.filter(({ id }) => id === "mark-done" || id === "trash-chat"),
     pinnable: true,
     pinId: pinId ?? `${idPrefix}:${chatNode.chat.config.id}`,
-  }, privateHidden, privateActions(actions, privateHidden, chatNode.chat.config.isPrivate === true));
+  }, privateHidden);
 }

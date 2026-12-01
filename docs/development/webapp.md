@@ -99,6 +99,10 @@ title as an app-local heading; `EntityHeader` is for distinct entity headings.
 
 Declare entity actions through route-backed `SidebarNode.actions`. Framework
 sidebar context menus and the active title-bar menu share those actions.
+Define chat actions for the targeted chat, not the current selection. For chats
+with a sidebar entry, do not register actions separately in the title bar.
+Marking an action primary changes its placement, not its availability from the
+sidebar context menu.
 Framework Pin/Unpin actions remain available in both menus, including when
 explicit `contextActions` customize the sidebar menu.
 Account-backed clients store pins per user on the Clanky server through an

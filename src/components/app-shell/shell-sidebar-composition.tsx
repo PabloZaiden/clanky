@@ -40,12 +40,8 @@ export const SIDEBAR_TABS: SidebarTab[] = [
 function buildSidebarNodes(options: ShellSidebarCompositionOptions, forHeader = false): SidebarNode[] {
   const { handlers } = options;
   const chatContext = {
-    route: handlers.route,
-    selectedChat: handlers.selectedChat,
-    selectedChatActions: handlers.selectedChatActions,
     openHarnessActivity: handlers.openHarnessActivity,
-    navigateWithinShell: handlers.navigateWithinShell,
-    getChatLifecycleActions: handlers.getChatLifecycleActions,
+    getChatActions: handlers.getChatActions,
     toggleChatPrivate: handlers.toggleChatPrivate,
     showPrivateItems: handlers.showPrivateItems,
   };

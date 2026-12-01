@@ -1,5 +1,5 @@
-import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
-import { ConfirmModal, Modal, getWebAppClientMode, useToast, type ActionMenuItem } from "@pablozaiden/webapp/web";
+import { useCallback, useRef, useState } from "react";
+import { ConfirmModal, Modal, getWebAppClientMode, useToast, type ActionMenuItem, type WebAppRoute } from "@pablozaiden/webapp/web";
 import { Button } from "../common";
 import { RenameChatModal } from "../RenameChatModal";
 import { appResourceUrl, appSaveResource } from "../../lib/public-path";
@@ -10,22 +10,13 @@ import {
   isChatBusyStatus,
   isStandaloneChat,
 } from "@/shared/chat";
+import { chatInspectionActions, getChatInspectionWorkspaceId, type ChatInspection } from "../chat-details/chat-inspection-actions";
 
-interface ChatActionItemOptions {
-  chat: Chat;
-  hasCodeExplorerAction: boolean;
-  sameDirectoryChatPending: boolean;
-  lifecycleActions: ActionMenuItem[];
-  onCreateSameDirectoryChat: () => void;
-  onOpenCodeExplorer: () => void;
-  onTranscript: () => void;
-  onRename: () => void;
-}
+type ChatActionItem = ActionMenuItem & { primary?: true };
 
 interface UseChatActionsOptions {
-  chat: Chat | null;
-  hasCodeExplorerAction: boolean;
-  onOpenCodeExplorer?: (chat: Chat) => void;
+  navigate: (route: WebAppRoute) => void;
+  onOpenInspection: (inspection: ChatInspection) => void;
   onCreateChatInCurrentDirectory: (chat: Chat, directory: string) => Promise<void>;
   onChatRenamed?: (chat: Chat) => void | Promise<void>;
   onChatDone?: (chat: Chat) => Chat | null | Promise<Chat | null>;
@@ -34,74 +25,20 @@ interface UseChatActionsOptions {
   onActionError: (message: string) => void;
 }
 
-interface ChatActionsController {
-  items: ActionMenuItem[];
-  getLifecycleActions: (chat: Chat) => ActionMenuItem[];
-  modals: ReactNode;
-  isDeletePending: boolean;
-}
-
 function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function buildChatActionItems({
-  chat,
-  hasCodeExplorerAction,
-  sameDirectoryChatPending,
-  lifecycleActions,
-  onCreateSameDirectoryChat,
-  onOpenCodeExplorer,
-  onTranscript,
-  onRename,
-}: ChatActionItemOptions): ActionMenuItem[] {
-  const hasMessages = chat.state.hasMessages ?? chat.state.messages.length > 0;
-  const hasTranscript = chat.state.hasTranscript ?? (hasMessages || chat.state.toolCalls.length > 0);
-  const canCreateSameDirectoryChat = Boolean(getCurrentChatDirectory(chat));
-
-  return [
-    {
-      id: "new-chat-current-directory",
-      label: sameDirectoryChatPending ? "Creating chat..." : "New Chat here",
-      systemImage: "plus.bubble",
-      onAction: onCreateSameDirectoryChat,
-      disabled: sameDirectoryChatPending || !canCreateSameDirectoryChat,
-    },
-    {
-      id: "code-explorer",
-      label: "Code explorer",
-      systemImage: "folder",
-      onAction: onOpenCodeExplorer,
-      disabled: !hasCodeExplorerAction,
-    },
-    {
-      id: "rename",
-      label: "Rename",
-      systemImage: "pencil",
-      onAction: onRename,
-    },
-    {
-      id: "transcript",
-      label: "Transcript",
-      systemImage: "text.bubble",
-      onAction: onTranscript,
-      disabled: !hasTranscript,
-    },
-    ...lifecycleActions,
-  ];
-}
-
 export function useChatActions({
-  chat,
-  hasCodeExplorerAction,
-  onOpenCodeExplorer,
+  navigate,
+  onOpenInspection,
   onCreateChatInCurrentDirectory,
   onChatRenamed,
   onChatDone,
   onDeleteChat,
   onChatDeleted,
   onActionError,
-}: UseChatActionsOptions): ChatActionsController {
+}: UseChatActionsOptions) {
   const toast = useToast();
   const browserOnly = getWebAppClientMode() === "external";
   const [renameTarget, setRenameTarget] = useState<Chat | null>(null);
@@ -202,27 +139,7 @@ export function useChatActions({
     }
   }, [onChatDone, onActionError]);
 
-  const getLifecycleActions = useCallback((target: Chat): ActionMenuItem[] => [
-    ...(isStandaloneChat(target) && target.state.status !== "done" ? [{
-      id: "mark-done",
-      label: isMarkDonePending ? "Marking as Done..." : "Mark as Done",
-      systemImage: "checkmark.circle",
-      onAction: () => void markChatDone(target),
-      disabled: isChatBusyStatus(target.state.status) || target.state.status === "reconnecting" || isMarkDonePending,
-    }] : []),
-    {
-      id: "trash-chat",
-      label: "Delete",
-      systemImage: "trash",
-      onAction: () => {
-        if (!deletePendingRef.current) setDeleteTarget(target);
-      },
-      disabled: isDeletePending,
-      destructive: true,
-    },
-  ], [isMarkDonePending, isDeletePending, markChatDone]);
-
-  async function createChatInCurrentDirectory(target: Chat): Promise<void> {
+  const createChatInCurrentDirectory = useCallback(async (target: Chat): Promise<void> => {
     if (isSameDirectoryChatPending) {
       return;
     }
@@ -241,33 +158,72 @@ export function useChatActions({
     } finally {
       setIsSameDirectoryChatPending(false);
     }
-  }
+  }, [isSameDirectoryChatPending, onActionError, onCreateChatInCurrentDirectory]);
 
-  const items = useMemo(() => {
-    if (!chat) {
-      return [];
-    }
-
-    return buildChatActionItems({
-      chat,
-      hasCodeExplorerAction,
-      sameDirectoryChatPending: isSameDirectoryChatPending,
-      lifecycleActions: getLifecycleActions(chat),
-      onCreateSameDirectoryChat: () => void createChatInCurrentDirectory(chat),
-      onOpenCodeExplorer: () => onOpenCodeExplorer?.(chat),
-      onTranscript: () => setTranscriptTarget(chat),
-      onRename: () => setRenameTarget(chat),
-    });
+  const getItems = useCallback((chat: Chat): ChatActionItem[] => {
+    const chatId = chat.config.id;
+    const status = chat.state.status;
+    const hasMessages = chat.state.hasMessages ?? chat.state.messages.length > 0;
+    const hasTranscript = chat.state.hasTranscript ?? (hasMessages || chat.state.toolCalls.length > 0);
+    return [
+      {
+        id: "new-chat-current-directory",
+        label: isSameDirectoryChatPending ? "Creating chat..." : "New Chat here",
+        systemImage: "plus.bubble",
+        onAction: () => void createChatInCurrentDirectory(chat),
+        disabled: isSameDirectoryChatPending || !getCurrentChatDirectory(chat),
+      },
+      {
+        id: "open-code-explorer",
+        label: "Code Explorer",
+        systemImage: "folder",
+        onAction: () => navigate({ view: "code-explorer", contentType: "chat", chatId }),
+      },
+      {
+        id: "rename",
+        label: "Rename",
+        systemImage: "pencil",
+        onAction: () => setRenameTarget(chat),
+      },
+      {
+        id: "transcript",
+        label: "Transcript",
+        systemImage: "text.bubble",
+        onAction: () => setTranscriptTarget(chat),
+        disabled: !hasTranscript,
+      },
+      ...chatInspectionActions(
+        getChatInspectionWorkspaceId(chat),
+        (view) => onOpenInspection({ chatId, view }),
+        (workspaceId) => navigate({ view: "workspace", workspaceId }),
+      ),
+      ...(isStandaloneChat(chat) && status !== "done" ? [{
+        id: "mark-done",
+        label: isMarkDonePending ? "Marking as Done..." : "Mark as Done",
+        systemImage: "checkmark.circle",
+        onAction: () => void markChatDone(chat),
+        disabled: isChatBusyStatus(status) || status === "reconnecting" || isMarkDonePending,
+      }] : []),
+      {
+        id: "trash-chat",
+        label: "Delete",
+        systemImage: "trash",
+        onAction: () => {
+          if (!deletePendingRef.current) setDeleteTarget(chat);
+        },
+        disabled: isDeletePending,
+        destructive: true,
+        primary: true,
+      },
+    ];
   }, [
-    chat,
-    hasCodeExplorerAction,
+    createChatInCurrentDirectory,
+    isDeletePending,
+    isMarkDonePending,
     isSameDirectoryChatPending,
-    getLifecycleActions,
-    onCreateChatInCurrentDirectory,
-    onActionError,
-    onChatDeleted,
-    onDeleteChat,
-    onOpenCodeExplorer,
+    markChatDone,
+    navigate,
+    onOpenInspection,
   ]);
 
   const modals = (
@@ -324,5 +280,5 @@ export function useChatActions({
     </>
   );
 
-  return { items, getLifecycleActions, modals, isDeletePending };
+  return { getItems, modals };
 }

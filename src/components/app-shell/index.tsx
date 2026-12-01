@@ -31,6 +31,7 @@ import { getClankyClientCapabilities } from "../../client-sdk/capabilities";
 import { useBrowserDownloadSettings } from "../app-settings/browser-download-settings";
 import { WorkspaceReadOnlyContext } from "../../context/workspace-access-context";
 import { isReadOnlyWorkspaceAction, isReadOnlyWorkspaceRoute } from "../../lib/workspace-access";
+import type { ChatInspection } from "../chat-details/chat-inspection-actions";
 
 export function AppShell() {
   const capabilities = getClankyClientCapabilities();
@@ -41,6 +42,7 @@ export function AppShell() {
   const [frameworkConfig, setFrameworkConfig] = useState<WebAppConfigState["config"]>(undefined);
   const [route, setRoute] = useState<WebAppRoute>(HOME_ROUTE);
   const [activityRoute, setActivityRoute] = useState<WebAppRoute | null>(null);
+  const [chatInspection, setChatInspection] = useState<ChatInspection | null>(null);
   const [liveVoiceExpanded, setLiveVoiceExpanded] = useState(true);
   const resources = useShellResources(route, isOwner, frameworkConfig);
   const {
@@ -108,12 +110,12 @@ export function AppShell() {
   useEffect(() => {
     if (route.view === "chat" && chatId) {
       if (missingRouteTarget) notePerformanceChatOpenFailure(chatId, "error");
-      else if (activityRoute?.view === "chat" && activityRoute["chatId"] === chatId) {
+      else if (chatInspection?.chatId === chatId || (activityRoute?.view === "chat" && activityRoute["chatId"] === chatId)) {
         notePerformanceChatOpenFailure(chatId, "aborted");
       }
     }
     if (missingRouteTarget) navigateWithinShell(HOME_ROUTE);
-  }, [activityRoute, chatId, missingRouteTarget, navigateWithinShell, route.view]);
+  }, [activityRoute, chatId, chatInspection, missingRouteTarget, navigateWithinShell, route.view]);
 
   const liveVoiceCall = useLiveVoice({
     enabled: voiceSettings.settings.live.configured, route,
@@ -144,12 +146,20 @@ export function AppShell() {
     handleClientAction: voiceClient.handleAction,
   });
   const openHarnessActivity = useCallback((entityRoute: WebAppRoute): void => {
+    setChatInspection(null);
     setActivityRoute(entityRoute);
     navigateWithinShell(entityRoute);
   }, [navigateWithinShell]);
   const closeHarnessActivity = useCallback(() => setActivityRoute(null), []);
+  const openChatInspection = useCallback((inspection: ChatInspection): void => {
+    setActivityRoute(null);
+    setChatInspection(inspection);
+    navigateWithinShell({ view: "chat", chatId: inspection.chatId });
+  }, [navigateWithinShell]);
+  const closeChatInspection = useCallback(() => setChatInspection(null), []);
   const handleRouteChange = useCallback((nextRoute: WebAppRoute): void => {
     setActivityRoute((current) => current && Object.entries(current).every(([key, value]) => nextRoute[key] === value) ? current : null);
+    setChatInspection((current) => nextRoute.view === "chat" && current?.chatId === nextRoute["chatId"] ? current : null);
     handleWebRouteChange(nextRoute);
   }, [handleWebRouteChange]);
 
@@ -206,17 +216,17 @@ export function AppShell() {
   const {
     workspaceCreate,
     workspaceSettings,
-    selectedChatActions,
     dialogs,
     pullingLatestWorkspaceIds,
     pullLatestWorkspaceChanges,
-    getChatLifecycleActions,
+    getChatActions,
     toggleChatPrivate,
     toggleAutomationPrivate,
     toggleTerminalSessionPrivate,
   } = useShellActions({
     route,
     navigateWithinShell,
+    openChatInspection,
     provisioning,
     mesh,
     createWorkspace,
@@ -226,7 +236,6 @@ export function AppShell() {
     toast,
     markChatDone,
     deleteChat,
-    selectedChat,
     refreshChats,
     updateChat,
     automations,
@@ -243,6 +252,8 @@ export function AppShell() {
   const routes = useMemo(() => buildShellRoutes({
     trashActions,
     activityRoute,
+    chatInspection,
+    closeChatInspection,
     closeHarnessActivity,
     openHarnessActivity,
     shellLoading,
@@ -286,6 +297,8 @@ export function AppShell() {
   } satisfies ShellRouteCompositionContext), [
     trashActions,
     activityRoute,
+    chatInspection,
+    closeChatInspection,
     closeHarnessActivity,
     openHarnessActivity,
     automations,
@@ -376,14 +389,11 @@ export function AppShell() {
     workspaces,
     automations: automations.automations,
     handlers: {
-      route,
-      selectedChat,
-      selectedChatActions,
       navigateWithinShell,
       openHarnessActivity,
       onError: (message) => toast.error(message),
       toggleChatPrivate,
-      getChatLifecycleActions,
+      getChatActions,
       toggleAutomationPrivate,
       toggleTerminalSessionPrivate,
       openRenameTerminalSession: dialogs.openRenameTerminalSession,
@@ -415,9 +425,8 @@ export function AppShell() {
     privateItemsPreference.showPrivateItems,
     dialogs.quickChatCreating,
     quickChatUnavailableReason,
-    route,
-    selectedChat,
-    selectedChatActions,
+    chats,
+    terminalSessions,
     executionHostNodes,
     dashboardData.remoteOnly,
     sidebarSnapshotReady,
@@ -431,7 +440,7 @@ export function AppShell() {
     toast,
     toggleAutomationPrivate,
     toggleChatPrivate,
-    getChatLifecycleActions,
+    getChatActions,
     toggleTerminalSessionPrivate,
     workspaces,
     voiceActions,
