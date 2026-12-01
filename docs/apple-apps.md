@@ -60,10 +60,7 @@ Offer actions directly while they fit. Let iOS put them in a single overflow
 menu when space is limited, preserving Home and Sidebar ahead of the primary
 page action and Clanky Settings. Avoid a separate bottom bar: iOS can hide it
 when the keyboard opens. Use semantic labels and SF Symbols so actions remain
-recognizable in overflow and in the press-and-hold preview. After holding a
-button, slide along the bar to preview another action. To run it, slide into
-its preview and release there; releasing anywhere else cancels. Short taps
-continue to run actions directly.
+recognizable in overflow.
 Scope each entry's identity to its route; do not hide changing toolbar
 structure inside an ordinary nested view or a route-level collection.
 Actions invoke the same web callbacks; Swift does not implement their

@@ -266,9 +266,6 @@ final class NativeToolbar: NSObject, ObservableObject, WKScriptMessageHandlerWit
 struct NativeToolbarContent: View {
     @ObservedObject var browser: BrowserModel
     @ObservedObject var toolbar: NativeToolbar
-    @State private var preview: NativeToolbarPreview?
-    @State private var bubble: NativeToolbarBubble?
-    @State private var isArmed = false
 
     private var colorScheme: ColorScheme? {
         switch toolbar.snapshot?.theme {
@@ -282,47 +279,6 @@ struct NativeToolbarContent: View {
         NavigationStack {
             WebView(browser: browser)
                 .ignoresSafeArea()
-                .background(NativeToolbarPressMonitor(toolbar: toolbar, bubble: bubble,
-                                                      preview: $preview, isArmed: $isArmed))
-                .overlay {
-                    if let preview, toolbar.canPresent,
-                       let item = toolbar.item(preview.id, scope: preview.scope), !item.disabled, !item.busy {
-                        GeometryReader { geometry in
-                            let frame = geometry.frame(in: .global)
-                            let width = min(160, frame.width / 2)
-                            let placeLeft = preview.anchor.midX > frame.midX
-                            let x = placeLeft ? preview.anchor.minX - width / 2 - 8
-                                : preview.anchor.maxX + width / 2 + 8
-                            VStack(spacing: 6) {
-                                if let url = item.imageURL, let image = toolbar.images[url] {
-                                    Image(uiImage: image)
-                                        .resizable()
-                                        .scaledToFit()
-                                        .frame(width: 30, height: 30)
-                                } else if let symbol = item.systemImage {
-                                    Image(systemName: symbol)
-                                        .font(.title2)
-                                }
-                                Text(item.displayLabel)
-                                    .font(.callout.weight(.semibold))
-                                    .multilineTextAlignment(.center)
-                            }
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 12)
-                            .glassEffect(isArmed ? .regular.tint(.accentColor.opacity(0.35)) : .regular, in: .capsule)
-                            .onGeometryChange(for: NativeToolbarBubble.self) { geometry in
-                                .init(target: preview, frame: geometry.frame(in: .global))
-                            } action: {
-                                bubble = $0
-                            }
-                            .frame(width: width, alignment: placeLeft ? .trailing : .leading)
-                            .position(x: min(max(x - frame.minX, width / 2), frame.width - width / 2),
-                                      y: min(max(preview.anchor.midY - frame.minY, 48), frame.height - 48))
-                        }
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                    }
-                }
                 .toolbar {
                     if toolbar.canPresent, let snapshot = toolbar.snapshot {
                         let groups = snapshot.groups
@@ -361,134 +317,6 @@ struct NativeToolbarContent: View {
     }
 }
 
-private struct NativeToolbarPreview: Equatable {
-    let id: String
-    let scope: String
-    let anchor: CGRect
-
-    static func identifierPrefix(for scope: String) -> String { "clanky.toolbar." + scope + ":" }
-}
-
-private struct NativeToolbarBubble: Equatable {
-    let target: NativeToolbarPreview
-    let frame: CGRect
-
-    func contains(_ point: CGPoint, for target: NativeToolbarPreview) -> Bool {
-        self.target == target && Capsule().path(in: frame).contains(point)
-    }
-}
-
-@available(iOS 27.1, *)
-private struct NativeToolbarPressMonitor: UIViewRepresentable {
-    let toolbar: NativeToolbar
-    let bubble: NativeToolbarBubble?
-    @Binding var preview: NativeToolbarPreview?
-    @Binding var isArmed: Bool
-
-    func makeUIView(context: Context) -> Monitor { Monitor() }
-
-    func updateUIView(_ view: Monitor, context: Context) {
-        view.toolbar = toolbar
-        view.bubble = bubble
-        view.onChange = { target, armed in
-            preview = target
-            isArmed = armed
-        }
-    }
-
-    final class Monitor: UIView, UIGestureRecognizerDelegate {
-        weak var toolbar: NativeToolbar?
-        var bubble: NativeToolbarBubble?
-        var onChange: ((NativeToolbarPreview?, Bool) -> Void)?
-        private var candidate: NativeToolbarPreview?
-        private var isArmed = false
-        private lazy var hold = UILongPressGestureRecognizer(target: self, action: #selector(held))
-
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            hold.view?.removeGestureRecognizer(hold)
-            hold.delegate = self
-            hold.minimumPressDuration = 0.4
-            window?.addGestureRecognizer(hold)
-        }
-
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            guard !UILargeContentViewerInteraction.isEnabled else { return false }
-            candidate = target(at: touch.view)
-            return candidate != nil
-        }
-
-        private func target(at view: UIView?) -> NativeToolbarPreview? {
-            guard let toolbar, toolbar.canPresent, let scope = toolbar.snapshot?.scope,
-                  let window else { return nil }
-            let prefix = NativeToolbarPreview.identifierPrefix(for: scope)
-            var view = view
-            while let current = view {
-                if current is UIControl, let identifier = current.accessibilityIdentifier, identifier.hasPrefix(prefix) {
-                    let id = String(identifier.dropFirst(prefix.count))
-                    guard let item = toolbar.item(id, scope: scope), !item.disabled, !item.busy else { return nil }
-                    return .init(id: id, scope: scope, anchor: current.convert(current.bounds, to: window))
-                }
-                view = current.superview
-            }
-            return nil
-        }
-
-        private func updateSelection(_ target: NativeToolbarPreview?, armed: Bool = false) {
-            candidate = target
-            isArmed = armed
-            onChange?(target, armed)
-        }
-
-        @objc private func held() {
-            switch hold.state {
-            case .began:
-                updateSelection(candidate)
-            case .changed:
-                guard let window, let candidate else { return }
-                guard let toolbar, toolbar.canPresent,
-                      let item = toolbar.item(candidate.id, scope: candidate.scope), !item.disabled, !item.busy else {
-                    updateSelection(nil)
-                    return
-                }
-                let point = hold.location(in: window)
-                if bubble?.contains(point, for: candidate) == true {
-                    if !isArmed { updateSelection(candidate, armed: true) }
-                } else if let next = target(at: window.hitTest(point, with: nil)), next != candidate {
-                    updateSelection(next)
-                } else if isArmed {
-                    updateSelection(candidate)
-                }
-            case .ended:
-                let selected: NativeToolbarPreview? = if isArmed, let candidate, let window,
-                    bubble?.contains(hold.location(in: window), for: candidate) == true {
-                    candidate
-                } else {
-                    nil
-                }
-                updateSelection(nil)
-                if let selected, let toolbar, toolbar.canPresent,
-                   let item = toolbar.item(selected.id, scope: selected.scope), !item.disabled, !item.busy {
-                    toolbar.activate(item.id, scope: selected.scope)
-                }
-            case .cancelled, .failed:
-                updateSelection(nil)
-            default: break
-            }
-        }
-    }
-}
-
-private extension NativeToolbarItem {
-    var displayLabel: String {
-        switch id {
-        case "sidebar:home": "Home"
-        case "sidebar:settings": "Clanky Settings"
-        default: label
-        }
-    }
-}
-
 @available(iOS 27.1, *)
 private struct NativeToolbarButton: View {
     @ObservedObject var toolbar: NativeToolbar
@@ -497,7 +325,7 @@ private struct NativeToolbarButton: View {
 
     var body: some View {
         if let item = toolbar.item(id, scope: scope) {
-            let label = item.displayLabel
+            let label = id == "sidebar:home" ? "Home" : id == "sidebar:settings" ? "Clanky Settings" : item.label
             Button {
                 toolbar.activate(id, scope: scope)
             } label: {
@@ -516,7 +344,6 @@ private struct NativeToolbarButton: View {
                 }
             }
             .accessibilityLabel(label)
-            .accessibilityIdentifier(NativeToolbarPreview.identifierPrefix(for: scope) + id)
             .accessibilityValue(item.busy ? "In progress" : "")
             .help(label)
             .disabled(item.disabled || item.busy)
