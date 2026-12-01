@@ -30,26 +30,14 @@ struct NativeToolbarSnapshot: Decodable, Equatable {
     let primary: [NativeToolbarItem]
     let menu: [NativeToolbarItem]
 
-    var groups: NativeToolbarGroups {
-        let leadingIDs = ["sidebar:home", "sidebar:toggle", "sidebar:settings"]
-        let global = leadingIDs.compactMap { id in sidebar.first { $0.id == id } }
-            + sidebar.filter { !leadingIDs.contains($0.id) }
-        let principal = primary.first
-        var seen = Set(primary.prefix(1).map(\.actionID))
-        let contextual = (Array(primary.dropFirst()) + menu).filter {
-            seen.insert($0.actionID).inserted
-        }
-        return .init(global: global, contextual: contextual, principal: principal)
-    }
-}
-
-struct NativeToolbarGroups {
-    let global: [NativeToolbarItem]
-    let contextual: [NativeToolbarItem]
-    let principal: NativeToolbarItem?
-
-    static func entries(_ items: [NativeToolbarItem], scope: String) -> [(id: String, item: NativeToolbarItem)] {
-        items.map { (id: scope + ":" + $0.id, item: $0) }
+    var orderedItems: [NativeToolbarItem] {
+        let leadingIDs: [Substring] = [
+            "sidebar:home", "sidebar:toggle", "sidebar:settings", "automatic-notifications", "quick-chat", "live-voice",
+        ]
+        let global = leadingIDs.flatMap { id in sidebar.filter { $0.actionID == id } }
+            + sidebar.filter { !leadingIDs.contains($0.actionID) }
+        var seen = Set<Substring>()
+        return global + (primary + menu).filter { seen.insert($0.actionID).inserted }
     }
 }
 
@@ -67,9 +55,12 @@ struct NativeToolbarLayout: Encodable, Equatable {
 
 @MainActor
 final class NativeToolbar: NSObject, ObservableObject, WKScriptMessageHandlerWithReply {
+    enum Placement { case unavailable, side, top }
+
     @Published private(set) var snapshot: NativeToolbarSnapshot?
-    @Published private(set) var supported = false
+    @Published private(set) var placement: Placement = .unavailable
     @Published private(set) var images: [URL: UIImage] = [:]
+    @Published private(set) var backgroundColor: UIColor = .clear
     private var generation = 0
     private weak var webView: WKWebView?
     private var onError: ((String) -> Void)?
@@ -115,6 +106,8 @@ final class NativeToolbar: NSObject, ObservableObject, WKScriptMessageHandlerWit
         snapshot = nil
     }
 
+    private var supported: Bool { placement != .unavailable }
+
     var canPresent: Bool {
         supported && snapshot.map { snapshot in
             (snapshot.sidebar + snapshot.primary + snapshot.menu).allSatisfy { item in
@@ -123,16 +116,22 @@ final class NativeToolbar: NSObject, ObservableObject, WKScriptMessageHandlerWit
         } == true
     }
 
-    func setSupported(_ value: Bool) {
-        guard supported != value else { return }
-        supported = value
-        notifyChange()
+    func setPlacement(_ value: Placement) {
+        guard placement != value else { return }
+        let wasSupported = supported
+        placement = value
+        if supported != wasSupported { notifyChange() }
     }
 
     func setLayout(_ value: NativeToolbarLayout) {
         guard layout != value else { return }
         layout = value
         notifyChange()
+    }
+
+    func setBackgroundColor(_ value: UIColor) {
+        guard backgroundColor != value else { return }
+        backgroundColor = value
     }
 
     private func notifyChange() {
@@ -267,6 +266,8 @@ struct NativeToolbarContent: View {
     @ObservedObject var browser: BrowserModel
     @ObservedObject var toolbar: NativeToolbar
 
+    private var hasTopBar: Bool { toolbar.canPresent && toolbar.placement == .top }
+
     private var colorScheme: ColorScheme? {
         switch toolbar.snapshot?.theme {
         case .dark: .dark
@@ -278,24 +279,20 @@ struct NativeToolbarContent: View {
     var body: some View {
         NavigationStack {
             WebView(browser: browser)
-                .ignoresSafeArea()
+                .ignoresSafeArea(edges: hasTopBar ? [.horizontal, .bottom] : .all)
+                .background {
+                    if hasTopBar {
+                        Color(uiColor: toolbar.backgroundColor).ignoresSafeArea(.container, edges: .top)
+                    }
+                }
                 .toolbar {
                     if toolbar.canPresent, let snapshot = toolbar.snapshot {
-                        let groups = snapshot.groups
-                        ForEach(NativeToolbarGroups.entries(groups.global, scope: snapshot.scope), id: \.id) { entry in
-                            control(entry.item, scope: snapshot.scope, priority: globalPriority(entry.item))
-                        }
-                        if !groups.global.isEmpty && !groups.contextual.isEmpty {
-                            ToolbarSpacer(.fixed, placement: .topBarTrailing)
-                        }
-                        ForEach(NativeToolbarGroups.entries(groups.contextual, scope: snapshot.scope), id: \.id) { entry in
-                            control(entry.item, scope: snapshot.scope, priority: .automatic)
-                        }
-                        if let principal = groups.principal {
-                            if !groups.global.isEmpty || !groups.contextual.isEmpty {
-                                ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                        ForEach(entries(for: snapshot), id: \.id) { entry in
+                            ToolbarItem(id: entry.id, placement: .topBarTrailing) {
+                                NativeToolbarButton(toolbar: toolbar, id: entry.item.id, scope: snapshot.scope)
                             }
-                            control(principal, scope: snapshot.scope, priority: .high)
+                            .sharedBackgroundVisibility(.hidden)
+                            .visibilityPriority(entry.priority)
                         }
                     }
                 }
@@ -306,19 +303,14 @@ struct NativeToolbarContent: View {
         .preferredColorScheme(colorScheme)
     }
 
-    private func globalPriority(_ item: NativeToolbarItem) -> ToolbarItemVisibilityPriority {
-        switch item.id {
-        case "sidebar:home", "sidebar:toggle": .init(higherThan: .high)
-        case "sidebar:settings": .init(lowerThan: .high)
-        default: .low
+    private func entries(for snapshot: NativeToolbarSnapshot)
+        -> [(id: String, item: NativeToolbarItem, priority: ToolbarItemVisibilityPriority)] {
+        var priority = ToolbarItemVisibilityPriority.low
+        let entries = snapshot.orderedItems.reversed().map { item in
+            priority = .init(higherThan: priority)
+            return (snapshot.scope + ":" + item.id, item, priority)
         }
-    }
-
-    private func control(_ item: NativeToolbarItem, scope: String, priority: ToolbarItemVisibilityPriority) -> some ToolbarContent {
-        ToolbarItem(id: scope + ":" + item.id, placement: .topBarTrailing) {
-            NativeToolbarButton(toolbar: toolbar, id: item.id, scope: scope)
-        }
-        .visibilityPriority(priority)
+        return entries.reversed()
     }
 }
 

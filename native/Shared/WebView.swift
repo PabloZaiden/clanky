@@ -94,6 +94,7 @@ struct WebView: UIViewRepresentable {
 final class WebContentView: UIView {
     private var backgroundObservation: NSKeyValueObservation?
     private let toolbar: NativeToolbar
+    private var hasHinge = false
 
     init(webView: WKWebView, toolbar: NativeToolbar) {
         self.toolbar = toolbar
@@ -107,14 +108,32 @@ final class WebContentView: UIView {
             webView.trailingAnchor.constraint(equalTo: trailingAnchor),
         ])
         backgroundObservation = webView.observe(\.underPageBackgroundColor, options: [.initial, .new]) { [weak self] view, _ in
-            self?.backgroundColor = view.underPageBackgroundColor
+            let color = view.underPageBackgroundColor
+            self?.backgroundColor = color
+            DispatchQueue.main.async { [weak self] in self?.toolbar.setBackgroundColor(color ?? .clear) }
+        }
+        if #available(iOS 27.1, *) {
+            addInteraction(UIHingeInteraction { [weak self] _, update in
+                let hasHinge = update.hinge != nil
+                guard let self, self.hasHinge != hasHinge else { return }
+                self.hasHinge = hasHinge
+                self.setNeedsLayout()
+            })
         }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         if #available(iOS 27.1, *), window != nil, !bounds.isEmpty {
-            let supported = traitCollection.verticalBarEdge != .unspecified
+            let traits = traitCollection
+            let hasExpandedDisplay = hasHinge && traits.horizontalSizeClass == .regular && traits.verticalSizeClass == .regular
+            let placement: NativeToolbar.Placement = if traits.verticalBarEdge != .unspecified {
+                .side
+            } else if hasExpandedDisplay {
+                .top
+            } else {
+                .unavailable
+            }
             let insets = safeAreaInsets
             let layout = NativeToolbarLayout(
                 width: bounds.width, height: bounds.height,
@@ -124,7 +143,7 @@ final class WebContentView: UIView {
                 }
             )
             DispatchQueue.main.async { [weak toolbar] in
-                toolbar?.setSupported(supported)
+                toolbar?.setPlacement(placement)
                 toolbar?.setLayout(layout)
             }
         }
