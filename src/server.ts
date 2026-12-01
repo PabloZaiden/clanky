@@ -125,6 +125,7 @@ import { mcpRoutes } from "./api/control";
 import { loadManagedControllerTls, setActiveControllerTls } from "./core/controller-tls";
 import { reconcileLocalMeshEndpoint } from "./persistence/mesh-node-identity";
 import { isOwnerInitialized } from "./platform/server/auth/users";
+import { isDeviceSessionActive } from "./platform/server/auth/device-auth";
 
 const PREVIEW_BRIDGE_IDLE_TIMEOUT_SECONDS = 0;
 const MESH_WORKER_RECONCILE_INTERVAL_MS = 30_000;
@@ -466,6 +467,9 @@ export const routes = defineRoutes<ClankyRealtimeEvent>({
     operations: { GET: { automation: { policy: "excluded", reason: "Raw websocket transport." } } },
     GET: (req, ctx) => {
       const user = ctx.requireUser();
+      const auth = ctx.auth;
+      const deviceSession = req.headers.get("x-clanky-preview-lifetime") === "app"
+        && auth.kind === "bearer" && auth.clientTicket?.kind === "websocket" ? auth.claims : undefined;
       return authorizedRawWebSocketUpgrade(user.id, () => {
         ctx.server?.timeout(req, PREVIEW_BRIDGE_IDLE_TIMEOUT_SECONDS);
         const upgraded = ctx.server?.upgrade(req, {
@@ -473,6 +477,13 @@ export const routes = defineRoutes<ClankyRealtimeEvent>({
             webappSocketHandler: "clanky",
             previewBridgeMode: true,
             previewBridgeUserId: user.id,
+            ...(deviceSession && {
+              previewDeviceSession: {
+                familyId: deviceSession.familyId,
+                clientId: deviceSession.clientId,
+                isActive: () => isDeviceSessionActive(getAccountStore(), deviceSession),
+              },
+            }),
             user,
           },
         });

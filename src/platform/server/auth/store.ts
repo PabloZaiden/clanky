@@ -204,6 +204,7 @@ export interface ClankyAccountStore {
   saveRefreshSession(record: RefreshSessionRecord): void;
   getRefreshSession(id: string, userId: string): RefreshSessionRecord | undefined;
   getRefreshSessionByHash(refreshTokenHash: string): RefreshSessionRecord | undefined;
+  hasActiveRefreshFamily(userId: string, familyId: string, nowIso: string): boolean;
   listRefreshSessions(userId?: string): RefreshSessionRecord[];
   rotateRefreshSession(oldHash: string, next: RefreshSessionRecord, nowIso: string, clientId?: string, resumable?: boolean): RefreshSessionRotationResult;
   revokeRefreshSession(id: string, revokedAt: string, userId?: string): boolean;

@@ -6,6 +6,7 @@ export interface AccessTokenClaims {
   role?: string;
   jti: string;
   sid: string;
+  familyId: string;
   clientId: string;
   scope: string;
 }

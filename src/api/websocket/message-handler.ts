@@ -1,6 +1,7 @@
 import type { ServerWebSocket } from "bun";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { runWithCurrentUser } from "../../context/user-context";
+import { checkPreviewDeviceSession } from "./connection";
 import type { WebSocketData } from "./types";
 import type {
   startTerminalBridge,
@@ -109,6 +110,7 @@ export function createMessageHandler(helpers: TerminalHelpers) {
   const resizeStates: TerminalResizeStates = new WeakMap();
 
   return function message(ws: ServerWebSocket<WebSocketData>, msg: string | Buffer): void {
+    if (ws.data.previewDeviceSession && !checkPreviewDeviceSession(ws)) return;
     if (ws.data.workspaceProxy) {
       try {
         ws.data.workspaceProxy.send(msg);
