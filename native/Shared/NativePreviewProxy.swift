@@ -266,11 +266,12 @@ final class NativePreviewProxy: NSObject, URLSessionTaskDelegate {
         switch type {
         case "connected":
             #if os(macOS)
-            guard !sessionConfirmed, case let .session(_, familyID) = owner,
-                  let confirmed = message["sessionFamilyId"] as? String else {
+            guard !sessionConfirmed, case let .session(_, clientID, familyID) = owner,
+                  let confirmed = message["sessionFamilyId"] as? String,
+                  let confirmedClient = message["clientId"] as? String else {
                 throw NativePreviewFailure(message: "Update the Clanky controller to start app-scoped previews.")
             }
-            guard UUID(uuidString: confirmed) == familyID else {
+            guard UUID(uuidString: confirmed) == familyID, confirmedClient == clientID else {
                 throw NativePreviewFailure(message: "The preview bridge belongs to a different device session.")
             }
             sessionConfirmed = true

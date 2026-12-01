@@ -10,14 +10,19 @@ import UIKit
 
 enum NativePreviewOwner: Equatable {
     case page(String)
-    case session(endpoint: URL, familyID: UUID)
+    case session(endpoint: URL, clientID: String, familyID: UUID)
 
     func accepts(_ bridge: URLComponents) -> Bool {
-        guard case let .session(endpoint, _) = self else { return true }
+        guard case let .session(endpoint, _, _) = self else { return true }
         guard let base = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else { return false }
         return bridge.scheme == (base.scheme == "https" ? "wss" : "ws")
             && bridge.host == base.host && bridge.port == base.port
             && bridge.percentEncodedPath == "\(base.percentEncodedPath)/api/previews/bridge"
+    }
+
+    func belongs(to endpoint: URL, clientID: String) -> Bool {
+        guard case let .session(ownEndpoint, ownClientID, _) = self else { return false }
+        return ownEndpoint == endpoint && ownClientID == clientID
     }
 }
 
@@ -64,9 +69,11 @@ final class NativePreviews: NSObject, WKScriptMessageHandlerWithReply {
         #if os(macOS)
         let platform = "macos"
         Self.windows.add(self)
+        let appLifetimeCapability = "supportsAppLifetime: true,"
         let resetOnPageHide = ""
         #else
         let platform = "ios"
+        let appLifetimeCapability = ""
         let resetOnPageHide = """
           window.addEventListener("pagehide", () => {
             postMessage({ type: "reset" }).catch(error => console.error("Unable to close local previews.", error));
@@ -80,7 +87,7 @@ final class NativePreviews: NSObject, WKScriptMessageHandlerWithReply {
           const page = crypto.randomUUID();
           const postMessage = body => window.webkit.messageHandlers.clankyPreviews.postMessage({ ...body, page });
           window.clankyPreviews = {
-            platform: "\(platform)", supportsOpenPath: true, postMessage,
+            platform: "\(platform)", supportsOpenPath: true, \(appLifetimeCapability) postMessage,
             publish: (source, previews) => {
               if (source === page) window.dispatchEvent(new CustomEvent("clanky-previews-changed", { detail: previews }));
             }
@@ -175,6 +182,16 @@ final class NativePreviews: NSObject, WKScriptMessageHandlerWithReply {
         appPreviews = appPreviews.filter { !$0.value.authorizationEnded }
         for window in windows.allObjects { window.publish() }
     }
+
+    private static func retire(endpoint: URL, clientID: String) {
+        for window in windows.allObjects where window.owner?.belongs(to: endpoint, clientID: clientID) == true {
+            window.owner = nil
+        }
+        let retired = appPreviews.values.filter { $0.owner.belongs(to: endpoint, clientID: clientID) }
+        for preview in retired { appPreviews.removeValue(forKey: preview.id) }
+        for preview in retired { preview.stop("The owning Clanky session closed.") }
+        publishAppPreviews()
+    }
     #endif
 
     private func publish() {
@@ -229,17 +246,24 @@ final class NativePreviews: NSObject, WKScriptMessageHandlerWithReply {
                 }
                 switch type {
                 #if os(macOS)
-                case "session":
+                case "session", "retire":
                     guard let value = body["endpoint"] as? String, value.utf8.count <= 16_384,
                           let base = URLComponents(string: value), let host = base.host,
                           base.scheme == "https" || (base.scheme == "http" && Self.loopbackHosts.contains(host)),
                           base.user == nil, base.password == nil, base.query == nil, base.fragment == nil,
                           !base.percentEncodedPath.hasSuffix("/"), let endpoint = base.url,
-                          let session = body["familyId"] as? String, let familyID = UUID(uuidString: session) else {
+                          let clientID = body["clientId"] as? String, !clientID.isEmpty, clientID.utf16.count <= 200 else {
                         throw NativePreviewFailure(message: "Invalid Clanky preview session.")
                     }
-                    owner = .session(endpoint: endpoint, familyID: familyID)
-                    publish()
+                    if type == "retire" {
+                        Self.retire(endpoint: endpoint, clientID: clientID)
+                    } else {
+                        guard let session = body["familyId"] as? String, let familyID = UUID(uuidString: session) else {
+                            throw NativePreviewFailure(message: "Invalid Clanky preview session.")
+                        }
+                        owner = .session(endpoint: endpoint, clientID: clientID, familyID: familyID)
+                        publish()
+                    }
                     replyHandler(true, nil)
                 #endif
                 case "list":

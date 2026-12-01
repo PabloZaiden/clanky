@@ -167,6 +167,7 @@ export async function selectClientEndpoint(endpoint: string): Promise<void> {
     login?.abort();
     // Finish real credential rotation before switching to in-memory storage.
     while (refresh) await refresh;
+    await retireMacNativePreviews(credentials);
     startDemoStorage();
     startDemoController();
     credentials = undefined;
@@ -186,10 +187,14 @@ export async function selectClientEndpoint(endpoint: string): Promise<void> {
     return;
   }
   const previous = state.endpoint;
-  if (previous) await withClientCredentialLock(previous, async () => { await store.remove(previous); }, undefined, store);
+  if (previous) await withClientCredentialLock(previous, async () => {
+    if (window.clankyPreviews?.supportsAppLifetime) {
+      await retireMacNativePreviews(await readClientCredentials(store, previous) ?? credentials);
+    }
+    await store.remove(previous);
+  }, undefined, store);
   const result = writeStorage(clientStorageKey("endpoint"), normalized);
   if (!result.ok) throw result.error;
-  await retireMacNativePreviews();
   recordClientSessionDiagnostic("server-changed");
   login?.abort();
   // A fresh JavaScript context also retires application-owned caches and pending work.
@@ -250,10 +255,10 @@ export async function logoutClient(): Promise<void> {
   try {
     if (endpoint) await withClientCredentialLock(endpoint, async () => {
       previous = await readClientCredentials(store, endpoint) ?? previous;
+      await retireMacNativePreviews(previous);
       await store.remove(endpoint);
       recordClientSessionDiagnostic("signed-out");
     }, undefined, store);
-    await retireMacNativePreviews();
     if (previous) await revokeClientCredentials(previous);
     window.location.reload();
   } catch (error) {

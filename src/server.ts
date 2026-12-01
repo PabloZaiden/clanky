@@ -478,6 +478,7 @@ export const routes = defineRoutes<ClankyRealtimeEvent>({
             ...(deviceSession && {
               previewDeviceSession: {
                 familyId: deviceSession.familyId,
+                clientId: deviceSession.clientId,
                 isActive: () => isDeviceSessionActive(getAccountStore(), deviceSession),
               },
             }),

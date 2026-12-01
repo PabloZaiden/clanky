@@ -1,7 +1,6 @@
-import { appJson, createLogger } from "@pablozaiden/webapp/web";
+import { appJson, appResourceUrl } from "@pablozaiden/webapp/web";
 import { z } from "zod";
 import { parsePreviewBridgePath } from "@/shared/preview";
-import { appResourceUrl } from "../../lib/public-path";
 import { getClientSession, getClientStorageScope } from "./client-session";
 
 const previewTargetSchema = z.object({
@@ -28,9 +27,11 @@ type StartNativePreviewOptions = Pick<NativePreview, "target" | "port" | "path" 
 interface NativePreviewBridge {
   platform: "ios" | "macos";
   supportsOpenPath?: true;
+  supportsAppLifetime?: true;
   postMessage(message:
     | { type: "list" | "reset" }
-    | { type: "session"; endpoint: string; familyId: string }
+    | { type: "session"; endpoint: string; clientId: string; familyId: string }
+    | { type: "retire"; endpoint: string; clientId: string }
     | { type: "open"; id: string; path?: string }
     | { type: "close"; id: string }
     | (StartNativePreviewOptions & { type: "start"; socketUrl: string })
@@ -58,32 +59,35 @@ export async function resetNativePreviews(): Promise<void> {
 }
 
 export async function setMacNativePreviewSession(endpoint?: string): Promise<void> {
-  if (window.clankyPreviews?.platform !== "macos") return;
+  if (!window.clankyPreviews?.supportsAppLifetime) return;
   const reset = macPreviewSession ? resetNativePreviews() : Promise.resolve();
   macPreviewSession = endpoint ? { endpoint, reset } : undefined;
   await reset;
 }
 
-export async function retireMacNativePreviews(): Promise<void> {
-  try {
-    await setMacNativePreviewSession();
-  } catch (error) {
-    createLogger("nativePreviews").error("Unable to close previews after a client session change", { error: String(error) });
-  }
+export async function retireMacNativePreviews(credential?: { baseUrl: string; clientId: string }): Promise<void> {
+  const bridge = window.clankyPreviews;
+  if (!bridge?.supportsAppLifetime || !credential) return;
+  const session = macPreviewSession;
+  if (session?.endpoint === credential.baseUrl) macPreviewSession = undefined;
+  z.literal(true).parse(await bridge.postMessage({
+    type: "retire", endpoint: credential.baseUrl, clientId: credential.clientId,
+  }));
 }
 
 export async function prepareNativePreviews(): Promise<void> {
   const bridge = window.clankyPreviews;
   const session = macPreviewSession;
-  if (bridge?.platform !== "macos" || !session) return;
+  if (!bridge?.supportsAppLifetime || !session) return;
   session.binding ??= (async () => {
     await session.reset;
     if (macPreviewSession !== session) return;
-    const status = z.object({ sessionFamilyId: z.uuid() }).safeParse(await appJson("/api/auth/status"));
+    const status = z.object({ sessionFamilyId: z.uuid(), clientId: z.string().min(1) })
+      .safeParse(await appJson("/api/auth/status"));
     if (macPreviewSession !== session) return;
     if (!status.success) throw new Error("Update the Clanky controller to use app-scoped previews.");
     z.literal(true).parse(await bridge.postMessage({
-      type: "session", endpoint: session.endpoint, familyId: status.data.sessionFamilyId,
+      type: "session", endpoint: session.endpoint, clientId: status.data.clientId, familyId: status.data.sessionFamilyId,
     }));
   })().catch(error => {
     session.binding = undefined;

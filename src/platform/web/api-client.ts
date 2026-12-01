@@ -208,7 +208,7 @@ subscribeClientSession(() => {
   const scope = session.authenticated && !session.demo ? getClientStorageScope() : undefined;
   if (scope !== previewSessionScope) {
     previewSessionScope = scope;
-    const transition = window.clankyPreviews?.platform === "macos"
+    const transition = window.clankyPreviews?.supportsAppLifetime
       ? setMacNativePreviewSession(scope ? session.endpoint : undefined)
       : resetNativePreviews();
     void transition.catch(error => {

@@ -101,7 +101,11 @@ export function open(ws: ServerWebSocket<WebSocketData>): void {
   }
   if (previewBridgeMode) {
     if (!checkPreviewDeviceSession(ws)) return;
-    ws.send(JSON.stringify({ type: "connected", sessionFamilyId: ws.data.previewDeviceSession?.familyId }));
+    ws.send(JSON.stringify({
+      type: "connected",
+      sessionFamilyId: ws.data.previewDeviceSession?.familyId,
+      clientId: ws.data.previewDeviceSession?.clientId,
+    }));
     ws.data.previewBridgeKeepalive = startPreviewBridgeKeepalive(ws);
     return;
   }
