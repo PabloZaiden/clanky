@@ -58,7 +58,10 @@ export async function openNativePreviewPath(id: string, path: string): Promise<v
   z.literal(true).parse(await bridge.postMessage({ type: "open", id, path }));
 }
 
-export async function startNativePreview(options: StartNativePreviewOptions): Promise<NativePreview> {
+export async function startNativePreview(
+  options: StartNativePreviewOptions,
+  validateTarget?: () => void,
+): Promise<NativePreview> {
   const bridge = window.clankyPreviews;
   if (!bridge) throw new Error("Update the native app to start previews on this device.");
   if (!Number.isInteger(options.port) || options.port < 1 || options.port > 65535) {
@@ -75,6 +78,7 @@ export async function startNativePreview(options: StartNativePreviewOptions): Pr
     if (getClientStorageScope() !== owner || session.generation !== generation || !session.authenticated) {
       throw new Error("The server session changed before the preview could start.");
     }
+    validateTarget?.();
     return nativePreviewSchema.parse(await bridge.postMessage({
       ...options, type: "start", socketUrl: resource.url,
     }));

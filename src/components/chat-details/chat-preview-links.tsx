@@ -1,8 +1,8 @@
-import { useRef, useState, type MouseEvent } from "react";
+import { useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { ConfirmDialog, useToast } from "@pablozaiden/webapp/web";
 import {
-  executionHostRefsEqual, getChatWorkspaceId, getExecutionHostSourceId,
-  type Chat, type ExecutionHostDescriptor, type Workspace,
+  executionHostBindingsEqual, executionHostRefsEqual, getChatWorkspaceId, getExecutionHostSourceId,
+  type Chat, type ExecutionHostBinding, type ExecutionHostDescriptor, type Workspace,
 } from "@/shared";
 import { parsePreviewBridgePath } from "@/shared/preview";
 import { getClientSession } from "../../platform/web/client-session";
@@ -11,9 +11,9 @@ import {
 } from "../../platform/web/native-previews";
 
 type PreviewTarget = NativePreview["target"];
-export type ChatPreviewScope = { target: PreviewTarget; name: string };
+export type ChatPreviewScope = { target: PreviewTarget; binding: ExecutionHostBinding; name: string };
 type PreviewLink = Pick<NativePreview, "port" | "path" | "protocol">;
-type PreviewRequest = { link: PreviewLink; target: PreviewTarget; generation: number };
+type PreviewRequest = { link: PreviewLink; scope: ChatPreviewScope; generation: number };
 
 export function getChatPreviewScope(
   chat: Chat,
@@ -26,16 +26,17 @@ export function getChatPreviewScope(
     if (host.kind === "local") return;
     return {
       target: { kind: "server", reference: getExecutionHostSourceId(host) },
+      binding: source.executionHost,
       name: hosts.find(({ ref }) => executionHostRefsEqual(ref, host))?.name ?? "remote worker",
     };
   }
   if (!workspace || workspace.id !== getChatWorkspaceId(chat) || workspace.access === "read") return;
-  const host = workspace.executionHostBinding.host;
-  const chatHost = chat.config.executionHostBinding?.host;
-  if (host.kind === "local" || (chatHost && !executionHostRefsEqual(chatHost, host))) return;
+  const binding = chat.config.executionHostBinding;
+  if (!binding || binding.host.kind === "local" || !executionHostBindingsEqual(binding, workspace.executionHostBinding)) return;
   return {
     target: { kind: "workspace", reference: workspace.id },
-    name: hosts.find(({ ref }) => executionHostRefsEqual(ref, host))?.name ?? `remote worker for ${workspace.name}`,
+    binding,
+    name: hosts.find(({ ref }) => executionHostRefsEqual(ref, binding.host))?.name ?? `remote worker for ${workspace.name}`,
   };
 }
 
@@ -53,41 +54,56 @@ function sameTarget(left: PreviewTarget, right: PreviewTarget): boolean {
   return left.kind === right.kind && left.reference === right.reference;
 }
 
+function matchesScope(current: ChatPreviewScope | undefined, requested: ChatPreviewScope): boolean {
+  return current !== undefined && sameTarget(current.target, requested.target)
+    && executionHostBindingsEqual(current.binding, requested.binding);
+}
+
 export function useChatPreviewLinks(scope: ChatPreviewScope | undefined) {
   const toast = useToast();
   const busy = useRef(false);
+  const currentScope = useRef(scope);
   const [pending, setPending] = useState<PreviewRequest | null>(null);
   const [starting, setStarting] = useState(false);
   const session = getClientSession();
   const bridge = window.clankyPreviews;
   const enabled = scope && bridge?.supportsOpenPath && session.authenticated && !session.demo;
   const confirmation = enabled && pending
-    && pending.generation === session.generation && sameTarget(pending.target, scope.target)
+    && pending.generation === session.generation && matchesScope(scope, pending.scope)
     ? pending : null;
+
+  useLayoutEffect(() => {
+    currentScope.current = scope;
+    return () => { currentScope.current = undefined; };
+  }, [scope]);
 
   async function openPreview(request: PreviewRequest, allowStart: boolean) {
     if (!bridge?.supportsOpenPath || busy.current) return;
     busy.current = true;
     if (allowStart) setStarting(true);
-    const { link, target, generation } = request;
-    const checkSession = () => {
+    const { link, generation } = request;
+    const { target } = request.scope;
+    const validateRequest = () => {
       const current = getClientSession();
       if (current.generation !== generation || !current.authenticated || window.clankyPreviews !== bridge) {
         throw new Error("The server session changed before the preview could open.");
       }
+      if (!matchesScope(currentScope.current, request.scope)) {
+        throw new Error("The chat execution target changed before the preview could open.");
+      }
     };
     try {
-      checkSession();
+      validateRequest();
       const previews = nativePreviewListSchema.parse(await bridge.postMessage({ type: "list" }));
-      checkSession();
+      validateRequest();
       const existing = previews.find((preview) =>
         preview.status === "active" && preview.port === link.port && preview.protocol === link.protocol
         && sameTarget(preview.target, target));
       if (existing) {
         await openNativePreviewPath(existing.id, link.path);
       } else if (allowStart) {
-        const preview = await startNativePreview({ target, ...link });
-        checkSession();
+        const preview = await startNativePreview({ target, ...link }, validateRequest);
+        validateRequest();
         await openNativePreviewPath(preview.id, link.path);
       } else {
         setPending(request);
@@ -112,7 +128,7 @@ export function useChatPreviewLinks(scope: ChatPreviewScope | undefined) {
     const link = href && parseLoopbackLink(href);
     if (!link) return;
     event.preventDefault();
-    if (!confirmation) void openPreview({ link, target: scope.target, generation: session.generation }, false);
+    if (!confirmation) void openPreview({ link, scope, generation: session.generation }, false);
   }
 
   return {
