@@ -18,11 +18,10 @@ import {
 } from "../../hooks";
 import { writeTextToClipboard } from "../../utils";
 import { getExecutionHostSourceId } from "@/shared";
-import { appResourceUrl } from "../../lib/public-path";
-import { getClientSession, getClientStorageScope } from "../../platform/web/client-session";
+import { getClientSession } from "../../platform/web/client-session";
 import {
   nativePreviewAction,
-  nativePreviewSchema,
+  startNativePreview,
 } from "../../platform/web/native-previews";
 import { useNativePreviews } from "../../hooks/useNativePreviews";
 import { useWorkspaceReadOnly } from "../../context/workspace-access-context";
@@ -104,38 +103,14 @@ export function PreviewSessionsView({
   }
 
   async function startPreview() {
-    const bridge = window.clankyPreviews;
     if (starting) return;
-    if (!bridge) {
-      toast.error("Update the native app to start previews on this device.");
-      return;
-    }
     setStarting(true);
-    const owner = getClientStorageScope();
     try {
-      const remotePort = Number(port);
-      const initialPath = path.trim() || "/";
-      if (!Number.isInteger(remotePort) || remotePort < 1 || remotePort > 65535) {
-        throw new Error("Remote port must be between 1 and 65535.");
-      }
-      if (!initialPath.startsWith("/") || initialPath.startsWith("//")
-        || /[\\\u0000-\u001f\u007f]/.test(initialPath)) {
-        throw new Error("Initial path must be a local path beginning with /.");
-      }
       if (protocol !== "http" && protocol !== "https") throw new Error("Choose HTTP or HTTPS.");
-      const resource = await appResourceUrl("/api/previews/bridge", "websocket");
-      try {
-        if (getClientStorageScope() !== owner || !getClientSession().authenticated) {
-          throw new Error("The server session changed before the preview could start.");
-        }
-        const preview = nativePreviewSchema.parse(await bridge.postMessage({
-          type: "start", target, port: remotePort, path: initialPath,
-          protocol, socketUrl: resource.url,
-        }));
-        await localAction("open", preview.id);
-      } finally {
-        resource.dispose?.();
-      }
+      const preview = await startNativePreview({
+        target, port: Number(port), path: path.trim() || "/", protocol,
+      });
+      await localAction("open", preview.id);
     } catch (error) {
       toast.error(`Unable to start preview: ${String(error)}`);
     } finally {

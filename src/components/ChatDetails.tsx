@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { type TranscriptFileLinkContext, type TranscriptFileLinkTarget } from "./log-viewer";
-import { getChatWorkspaceId, getExecutionHostSourceId } from "@/shared";
+import {
+  getChatWorkspaceId, getExecutionHostSourceId, type ExecutionHostDescriptor, type Workspace,
+} from "@/shared";
 import { appAbsoluteUrl } from "../lib/public-path";
 import { replaceWebAppRoute, routeToHash, useHeaderActions, useToast, type WebAppRoute } from "@pablozaiden/webapp/web";
 import { useChatLifecycle } from "./chat-details/chat-lifecycle";
@@ -14,6 +16,7 @@ import {
   ChatQueuedMessagesPanel,
 } from "./chat-details/chat-support-panels";
 import { ChatTranscript } from "./chat-details/chat-transcript";
+import { getChatPreviewScope } from "./chat-details/chat-preview-links";
 import { ChatHistoryRecoveryAction } from "./chat-details/chat-history-recovery-action";
 import { HarnessEntityView } from "./harness-activity";
 import { harnessActivityActions } from "./app-shell/harness-actions";
@@ -46,6 +49,8 @@ export function ChatDetails({
   onOpenActivity,
   onMissingEntity,
   isVisible = true,
+  previewWorkspace,
+  executionHosts = [],
 }: {
   chatId: string;
   inspectionView?: ChatInspectionView;
@@ -58,6 +63,8 @@ export function ChatDetails({
   onOpenActivity?: () => void;
   onMissingEntity?: () => void;
   isVisible?: boolean;
+  previewWorkspace?: Workspace;
+  executionHosts?: readonly ExecutionHostDescriptor[];
 }) {
   const { error: notifyError } = useToast();
   const readOnly = useWorkspaceReadOnly();
@@ -329,6 +336,7 @@ export function ChatDetails({
         >
           <ChatTranscript
             chat={chat}
+            previewScope={readOnly || isEmbedded ? undefined : getChatPreviewScope(chat, previewWorkspace, executionHosts)}
             transcript={transcript}
             lifecycleError={error}
             isActive={isActive}

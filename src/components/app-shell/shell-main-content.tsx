@@ -14,9 +14,11 @@ import {
   type WebAppRoute,
 } from "@pablozaiden/webapp/web";
 import {
+  getChatWorkspaceId,
   getExecutionHostSourceId,
   canRetryProvisioningJob,
   isProvisioningJobTerminal,
+  isWorkspaceChat,
   isWorkerUpdateJobTerminal,
   type Chat,
   type ExecutionHostDescriptor,
@@ -511,10 +513,13 @@ function renderMainContent(props: ShellMainContentProps) {
       );
     }
 
+    const workspaceId = isWorkspaceChat(selectedChat) ? getChatWorkspaceId(selectedChat) : undefined;
     return (
       <ChatDetails
         key={`chat:${chatId}`}
         chatId={chatId}
+        previewWorkspace={workspaces.find(({ id }) => id === workspaceId)}
+        executionHosts={executionHosts}
         inspectionView={props.chatInspection?.chatId === chatId ? props.chatInspection.view : undefined}
         onCloseInspection={props.closeChatInspection}
         onMissingEntity={() => navigateWithinShell({ view: "home" })}
