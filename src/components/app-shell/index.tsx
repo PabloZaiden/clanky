@@ -364,6 +364,7 @@ export function AppShell() {
 
   const sidebarSnapshotReady = !shellLoading && shellErrors.length === 0;
   const sidebarComposition = useMemo(() => buildShellSidebarComposition({
+    editingAutomationId: dialogs.editingAutomationId,
     trash,
     trashActions,
     sidebarWorkspaceGroups,
@@ -421,6 +422,7 @@ export function AppShell() {
     dashboardData.remoteOnly,
     sidebarSnapshotReady,
     dialogs.setDeleteAutomationTarget,
+    dialogs.editingAutomationId,
     dialogs.setEditingAutomationId,
     dialogs.setPurgeAutomationTarget,
     exportAutomation,
@@ -454,6 +456,7 @@ export function AppShell() {
     terminalSessions,
     workspaces,
     editingAutomationId: dialogs.editingAutomationId,
+    navigateWithinShell,
   });
   const readOnly = isReadOnlyWorkspaceRoute(route, { workspaces, chats, automations: automations.automations, terminalSessions });
 

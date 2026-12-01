@@ -287,6 +287,7 @@ function renderShellRouteContent(
           : transcriptChatId
             ? (
               <StandaloneChatTranscriptViewer
+                key={transcriptChatId}
                 chatId={transcriptChatId}
                 onMissingEntity={() => context.navigateWithinShell({ view: "home" })}
               />

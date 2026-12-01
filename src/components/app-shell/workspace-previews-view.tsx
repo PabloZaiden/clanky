@@ -12,6 +12,7 @@ export function WorkspacePreviewsView({
   return (
     <PreviewSessionsView
       scope={{ kind: "workspace", workspaceId: workspace.id }}
+      showHeaderAction
       buildCommand={(port) => buildPreviewCliCommand({ workspace, workspaces, port })}
     />
   );

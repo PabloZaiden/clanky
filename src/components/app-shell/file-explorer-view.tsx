@@ -2,7 +2,7 @@ import {
   useCallback, useEffect, useId, useMemo, useRef, useState,
   type ChangeEvent, type CSSProperties, type FormEvent, type KeyboardEvent, type PointerEvent,
 } from "react";
-import { getWebAppClientMode, useToast, type WebAppRoute } from "@pablozaiden/webapp/web";
+import { getWebAppClientMode, useHeaderActions, useToast, type WebAppRoute } from "@pablozaiden/webapp/web";
 import type { WorkspaceFileEntry, WorkspaceFileNode, TerminalSession } from "@/shared";
 import {
   useFileExplorer,
@@ -336,6 +336,18 @@ export function FileExplorerView({
   }
 
   const conflictState = explorer.conflictState;
+  const canSaveFile = !readOnly && activePane === "editor" && explorer.currentFile
+    && !explorer.currentFile.isImage && !explorer.currentFile.isVideo && !explorer.largeFileWarning;
+  useHeaderActions({
+    primary: canSaveFile && (explorer.isDirty || explorer.savingFile) ? [{
+      id: "save-file",
+      label: "Save File",
+      systemImage: "checkmark",
+      onAction: () => void handleSave(),
+      loading: explorer.savingFile,
+      disabled: explorer.loadingFile || Boolean(conflictState),
+    }] : undefined,
+  });
   const normalizedRootInputValue = rootInputValue.trim();
   const rootChanged = normalizedRootInputValue !== activeRootDirectory;
   const modeChanged = loadFullTreeInput !== fullTreePreference.enabled;

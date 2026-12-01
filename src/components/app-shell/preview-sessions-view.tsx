@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { Button, StatusBadge } from "../common";
 import {
   ActionMenu,
@@ -8,6 +8,7 @@ import {
   LoadingState,
   SelectField,
   TextField,
+  useHeaderActions,
   useToast,
   type ActionMenuItem,
 } from "@pablozaiden/webapp/web";
@@ -24,6 +25,7 @@ import {
   nativePreviewSchema,
 } from "../../platform/web/native-previews";
 import { useNativePreviews } from "../../hooks/useNativePreviews";
+import { useWorkspaceReadOnly } from "../../context/workspace-access-context";
 
 function formatDateTime(value?: string): string {
   if (!value) {
@@ -54,12 +56,16 @@ function RemotePortField({ value, onChange, required }: {
 export interface PreviewSessionsViewProps {
   scope: PreviewSessionScope;
   buildCommand: (port: string) => string;
+  showHeaderAction?: boolean;
 }
 
 export function PreviewSessionsView({
   scope,
   buildCommand,
+  showHeaderAction = false,
 }: PreviewSessionsViewProps) {
+  const formId = useId();
+  const readOnly = useWorkspaceReadOnly();
   const [port, setPort] = useState("3000");
   const [path, setPath] = useState("/");
   const [protocol, setProtocol] = useState("http");
@@ -70,6 +76,15 @@ export function PreviewSessionsView({
   const command = useMemo(() => buildCommand(port), [buildCommand, port]);
   const native = useNativePreviews();
   const nativeAvailable = native.platform !== undefined && !getClientSession().demo;
+  useHeaderActions({
+    primary: showHeaderAction && nativeAvailable && !readOnly ? [{
+      id: "start-preview",
+      label: "Start Preview",
+      systemImage: "play",
+      form: formId,
+      loading: starting,
+    }] : undefined,
+  });
   const target = scope.kind === "workspace"
     ? { kind: "workspace" as const, reference: scope.workspaceId }
     : { kind: "server" as const, reference: getExecutionHostSourceId(scope.executionHost) };
@@ -161,7 +176,7 @@ export function PreviewSessionsView({
       {nativeAvailable ? (
         <section className="space-y-4 rounded-2xl border border-gray-200 bg-white p-5 shadow-sm dark:border-gray-800 dark:bg-neutral-900">
           <h2 className="text-base font-semibold text-gray-950 dark:text-gray-100">Preview on this device</h2>
-          <form className="flex flex-wrap items-end gap-3" onSubmit={(event) => {
+          <form id={formId} className="flex flex-wrap items-end gap-3" onSubmit={(event) => {
             event.preventDefault();
             void startPreview();
           }}>

@@ -39,6 +39,19 @@ export interface WorkspaceSidebarBuilderContext {
   terminal: TerminalSessionSidebarContext;
 }
 
+export function newAutomationSidebarAction(navigate: WorkspaceSidebarContext["navigateWithinShell"], workspaceId?: string) {
+  return {
+    id: "new-automation",
+    label: "New Automation",
+    systemImage: "bolt",
+    onClick: () => navigate({
+      view: "compose",
+      kind: "automation",
+      ...(workspaceId ? { workspaceId } : {}),
+    }),
+  };
+}
+
 function getWorkspaceSidebarActions(
   workspaceNode: SidebarWorkspaceGroupNode["workspaces"][number],
   context: WorkspaceSidebarContext,
@@ -67,16 +80,7 @@ function getWorkspaceSidebarActions(
           workspaceId,
         }),
       },
-      {
-        id: "new-automation",
-        label: "New Automation",
-        systemImage: "bolt",
-        onClick: () => context.navigateWithinShell({
-          view: "compose",
-          kind: "automation",
-          workspaceId,
-        }),
-      },
+      newAutomationSidebarAction(context.navigateWithinShell, workspaceId),
       {
         id: "open-code-explorer",
         label: "Code Explorer",

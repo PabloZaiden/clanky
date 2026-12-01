@@ -3,6 +3,7 @@ import {
   ConfirmModal,
   ErrorState,
   LoadingState,
+  useHeaderActions,
   useToast,
 } from "@pablozaiden/webapp/web";
 import {
@@ -187,6 +188,17 @@ export function WorkspaceScratchpadView({
     }
     void reloadFromServer();
   }
+
+  useHeaderActions({
+    primary: !readOnly && !loadError && (dirty || saving) ? [{
+      id: "save-scratchpad",
+      label: "Save Scratchpad",
+      systemImage: "checkmark",
+      onAction: saveToServer,
+      loading: saving,
+      disabled: loading || contentTooLong,
+    }] : undefined,
+  });
 
   if (loading && serverContent === null) {
     return <LoadingState title="Loading Scratchpad" />;

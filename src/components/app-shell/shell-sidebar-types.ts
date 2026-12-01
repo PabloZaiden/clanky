@@ -59,6 +59,7 @@ export interface ShellSidebarCompositionOptions {
   workspaces: Workspace[];
   automations: Automation[];
   handlers: ShellSidebarActionHandlers;
+  editingAutomationId: string | null;
   sidebarSnapshotReady: boolean;
   quickChatUnavailableReason: string | null;
   quickChatCreating: boolean;

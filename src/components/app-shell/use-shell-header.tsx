@@ -15,8 +15,11 @@ import { getWorkspaceDisplayName } from "../../lib/workspace-label";
 import { isWorkspaceReadOnly } from "@/shared/workspace";
 import {
   getHeaderOwnerRoute,
+  getSidebarNodePrimaryAction,
+  sidebarActionItems,
   sidebarNodeMatchesRoute,
 } from "./shell-sidebar-utils";
+import { newAutomationSidebarAction } from "./shell-sidebar-workspace";
 import type {
   Automation,
   Chat,
@@ -50,6 +53,7 @@ interface UseShellHeaderOptions {
   terminalSessions: import("@/shared").TerminalSession[];
   workspaces: Workspace[];
   editingAutomationId: ShellDialogComposition["editingAutomationId"];
+  navigateWithinShell: (route: WebAppRoute) => void;
 }
 
 export function RouteHeaderTitle({ model, defaultTitle }: { model: HeaderModel; defaultTitle: string }) {
@@ -212,6 +216,7 @@ export function useShellHeader({
   terminalSessions,
   workspaces,
   editingAutomationId,
+  navigateWithinShell,
 }: UseShellHeaderOptions) {
   const headerOwnerRoute = useMemo(() => {
     return getHeaderOwnerRoute(route);
@@ -425,17 +430,19 @@ export function useShellHeader({
     route,
   ]);
   const directHeaderActions = useMemo<HeaderPrimaryAction[] | undefined>(() => {
-    if (route.view === "workspace") {
-      const newChatAction = headerNode?.actions?.find((action) => action.id === "new-chat");
-      return newChatAction ? [newChatAction] : undefined;
+    if (headerNode && sidebarNodeMatchesRoute(headerNode, route)) {
+      const primary = getSidebarNodePrimaryAction(headerNode, editingAutomationId);
+      return primary ? [primary] : undefined;
     }
 
+    if (route.view === "automations") {
+      const workspaceId = getRouteString(route, "workspaceId");
+      const canCreate = workspaces.some((workspace) =>
+        !isWorkspaceReadOnly(workspace) && (!workspaceId || workspace.id === workspaceId));
+      if (canCreate) return sidebarActionItems([newAutomationSidebarAction(navigateWithinShell, workspaceId)]);
+    }
     return undefined;
-  }, [
-    composeKind,
-    headerNode,
-    route,
-  ]);
+  }, [editingAutomationId, headerNode, navigateWithinShell, route, workspaces]);
 
   return {
     headerOwnerRoute,

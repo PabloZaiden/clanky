@@ -9,7 +9,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react"
 import type { Terminal } from "@xterm/xterm";
 import type { FitAddon } from "@xterm/addon-fit";
 import { useTerminalSession } from "../../hooks/useTerminalSession";
-import { isVisualViewportReduced, useToast, useVisualViewport } from "@pablozaiden/webapp/web";
+import { isVisualViewportReduced, useHeaderActions, useToast, useVisualViewport } from "@pablozaiden/webapp/web";
 import { writeTextToClipboard } from "../../utils";
 import {
   TERMINAL_PADDING_BOTTOM_PX,
@@ -33,6 +33,7 @@ export interface TerminalSessionDetailsProps {
   onMissingEntity?: () => void;
   copyTextToClipboard?: (text: string) => Promise<void>;
   forcedFocusMode?: boolean;
+  showHeaderAction?: boolean;
 }
 
 export function TerminalSessionDetails({
@@ -40,6 +41,7 @@ export function TerminalSessionDetails({
   onMissingEntity,
   copyTextToClipboard: copyClipboardFn = writeTextToClipboard,
   forcedFocusMode = false,
+  showHeaderAction = false,
 }: TerminalSessionDetailsProps) {
   const toast = useToast();
   const { error: showErrorToast } = toast;
@@ -98,6 +100,14 @@ export function TerminalSessionDetails({
 
   const { isFocusMode, toggleFocusMode } = useFocusMode(forcedFocusMode);
   const isNativeIOS = typeof window !== "undefined" && window.webappNativeToolbar !== undefined;
+  useHeaderActions({
+    primary: showHeaderAction && session && !forcedFocusMode ? [{
+      id: "terminal-focus-mode",
+      label: isFocusMode ? "Exit Focus Mode" : "Focus Mode",
+      systemImage: isFocusMode ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+      onAction: toggleFocusMode,
+    }] : undefined,
+  });
   const usesFullscreenLayer = isFocusMode && !forcedFocusMode && !isNativeIOS;
   const hasTerminalSession = session !== null;
 
