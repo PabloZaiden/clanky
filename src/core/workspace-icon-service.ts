@@ -324,7 +324,7 @@ function tryNormalizeCandidatePath(path: string): string | null {
 function isExpectedMeshExecutionAbort(error: unknown): boolean {
   return error instanceof DomainError
     && error.code === "mesh_execution_aborted"
-    && error.cause === undefined;
+    && error.details["terminationConfirmed"] === true;
 }
 
 async function getWorkspaceExecutor(workspace: Workspace): Promise<CommandExecutor> {
@@ -895,7 +895,7 @@ export async function listWorkspaceIconCandidates(
   }
 
   const expectedLocalAbort = result?.exitCode === 130
-    && !result.stderr.includes("Process-tree cleanup failed:");
+    && result.termination === "confirmed";
   if (
     signal?.aborted
     || (!truncated && !result?.success)

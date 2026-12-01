@@ -4,7 +4,7 @@
 
 import type { CommandExecutor } from "../command-executor";
 import { log } from "@pablozaiden/webapp/server";
-import { resolveExecutionPathFromDirectory } from "../execution-path";
+import { dirnameExecutionPath, joinExecutionPath, normalizeExecutionRoot, resolveExecutionPathFromDirectory } from "../execution-path";
 import { runGitCommand, gitError, resolveGitDirectory } from "./git-core";
 import type {
   GitCommandResult,
@@ -14,6 +14,36 @@ import type {
 export async function isGitRepo(executor: CommandExecutor, directory: string): Promise<boolean> {
   const result = await runGitCommand(executor, directory, ["rev-parse", "--is-inside-work-tree"]);
   return result.success && result.stdout.trim() === "true";
+}
+
+export async function inspectGitWorkingTree(executor: CommandExecutor, directory: string): Promise<boolean> {
+  const args = ["rev-parse", "--is-inside-work-tree"];
+  const result = await runGitCommand(executor, directory, args, { allowFailure: true });
+  const status = result.stdout.trim();
+  if (result.success && (status === "true" || status === "false")) return status === "true";
+  const failure = gitError("Could not inspect the Git working tree", result, args);
+  if (result.exitCode !== 128) throw failure;
+
+  // Git uses the same exit status for absent and broken repositories.
+  const cwd = await resolveGitDirectory(executor, directory);
+  const physical = await executor.exec("pwd", ["-P"], { cwd, logFailures: false });
+  if (!physical.success) throw failure;
+  const style = executor.pathStyle;
+  let current = normalizeExecutionRoot(physical.stdout.replace(/\n$/, ""), style);
+  const exists = (name: string) => executor.getFileMetadata(
+    joinExecutionPath(style, current, name), { includeContentHash: false },
+  );
+  for (;;) {
+    if (await exists(".git") || (await exists("HEAD") && (await exists("objects"))?.kind === "directory")) {
+      throw failure;
+    }
+    const parent = dirnameExecutionPath(current, style);
+    if (parent === current) break;
+    current = parent;
+  }
+  const config = await runGitCommand(executor, directory, ["config", "--list", "--name-only", "--null"], { allowFailure: true });
+  if (!config.success) throw failure;
+  return false;
 }
 
 export async function getCommonGitDirectory(
@@ -258,16 +288,10 @@ export async function isAncestor(
 }
 
 export async function getConflictedFiles(executor: CommandExecutor, directory: string): Promise<string[]> {
-  const result = await runGitCommand(
-    executor,
-    directory,
-    ["diff", "--name-only", "--diff-filter=U"],
-    { allowFailure: true }
-  );
-
-  if (!result.success || !result.stdout.trim()) return [];
-
-  return result.stdout.replace(/\r\n/g, "\n").trim().split("\n").filter(Boolean);
+  const args = ["diff", "--name-only", "--diff-filter=U", "-z", "--"];
+  const result = await runGitCommand(executor, directory, args);
+  if (!result.success) throw gitError("Could not inspect unmerged paths", result, args);
+  return result.stdout.split("\0").filter(Boolean);
 }
 
 // Re-export GitCommandResult for use in other git sub-modules

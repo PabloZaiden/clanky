@@ -760,19 +760,17 @@ function unsetConfigValue(
 }
 
 async function assertDirectory(path: string): Promise<void> {
+  let info;
   try {
-    const info = await stat(path);
-    if (!info.isDirectory()) {
-      throw new Error(`Development source path is not a directory: ${path}`);
-    }
+    info = await stat(path);
   } catch (error) {
-    if (error instanceof Error && error.message.startsWith("Development source path is not a directory:")) {
-      throw error;
-    }
     if (errorCode(error) === "ENOENT") {
       throw new Error(`Development source path does not exist: ${path}`, { cause: error });
     }
     throw new Error(`Unable to inspect development source path: ${path}`, { cause: error });
+  }
+  if (!info.isDirectory()) {
+    throw new Error(`Development source path is not a directory: ${path}`);
   }
 }
 

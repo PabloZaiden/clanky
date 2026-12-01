@@ -5,7 +5,6 @@
 import type { CommandExecutor } from "../command-executor";
 import { log } from "@pablozaiden/webapp/server";
 import { runGitCommand, gitError } from "./git-core";
-import type { GitCommandResult } from "./git-types";
 import { getCurrentBranch } from "./git-repo-query";
 
 export interface RemoteBranchReference {
@@ -86,29 +85,32 @@ export async function hasRemote(
   const result = await runGitCommand(executor, directory, args, {
     allowFailure: true,
   });
-  if (!result.success && !isMissingRemoteError(result.stderr, remote)) {
-    log.error(`[GitService] Command failed: git ${args.join(" ")}`);
-    log.error(`[GitService]   exitCode: ${result.exitCode}`);
-    log.error(`[GitService]   stderr: ${result.stderr || "(empty)"}`);
-    if (result.stdout) {
-      log.error(`[GitService]   stdout: ${result.stdout.slice(0, 300)}${result.stdout.length > 300 ? "..." : ""}`);
-    }
+  if (result.success) return result.stdout.trim().length > 0;
+  if (result.exitCode === 2) return false;
+  throw gitError(`Failed to check remote ${remote}`, result, args);
+}
+
+async function fetchConfiguredBranch(
+  executor: CommandExecutor,
+  directory: string,
+  branchName: string,
+  remote: string,
+): Promise<boolean> {
+  const ref = `refs/heads/${branchName}`;
+  const fetchArgs = ["fetch", "--", remote, ref];
+  const result = await runGitCommand(executor, directory, fetchArgs, { allowFailure: true });
+  if (result.success) return true;
+
+  const lookupArgs = ["ls-remote", "--exit-code", "--heads", "--", remote, ref];
+  const lookup = await runGitCommand(executor, directory, lookupArgs, { allowFailure: true });
+  // ls-remote patterns can also match a slash-delimited suffix of a ref.
+  const refs = lookup.stdout.trimEnd().split("\n").map((line) => line.split("\t")[1]);
+  if (lookup.exitCode === 2
+    || (lookup.success && refs.every((name) => name?.startsWith("refs/heads/") && name !== ref))) {
+    log.debug(`[GitService] Remote branch '${branchName}' does not exist on '${remote}'`);
+    return false;
   }
-  return result.success && result.stdout.trim().length > 0;
-}
-
-function isMissingRemoteError(stderr: string, remote: string): boolean {
-  return stderr.includes(`No such remote '${remote}'`) || stderr.includes(`No such remote: ${remote}`);
-}
-
-/**
- * Git reports a missing remote ref through stderr rather than a dedicated
- * command error, so keep that wording compatibility at this boundary.
- */
-function isMissingRemoteRefError(result: GitCommandResult): boolean {
-  return !result.success &&
-    result.exitCode === 128 &&
-    result.stderr.includes("couldn't find remote ref");
+  throw gitError(`Failed to fetch ${remote}/${branchName}`, result, fetchArgs);
 }
 
 export async function pushBranch(
@@ -136,19 +138,7 @@ export async function fetchBranch(
     return false;
   }
 
-  const fetchArgs = ["fetch", remote, branchName];
-  const fetchResult = await runGitCommand(executor, directory, fetchArgs, {
-    allowFailure: true,
-  });
-  if (!fetchResult.success) {
-    if (isMissingRemoteRefError(fetchResult)) {
-      log.debug(`[GitService] Remote branch '${branchName}' does not exist, skipping fetch`);
-      return false;
-    }
-    throw gitError(`Failed to fetch ${remote}/${branchName}`, fetchResult, fetchArgs);
-  }
-
-  return true;
+  return await fetchConfiguredBranch(executor, directory, branchName, remote);
 }
 
 export async function pull(
@@ -164,17 +154,7 @@ export async function pull(
 
   const branch = branchName ?? (await getCurrentBranch(executor, directory));
 
-  const fetchArgs = ["fetch", remote, branch];
-  const fetchResult = await runGitCommand(executor, directory, fetchArgs, {
-    allowFailure: true,
-  });
-  if (!fetchResult.success) {
-    if (isMissingRemoteRefError(fetchResult)) {
-      log.debug(`[GitService] Remote branch '${branch}' does not exist, skipping pull`);
-      return false;
-    }
-    throw gitError(`Failed to fetch ${remote}/${branch}`, fetchResult, fetchArgs);
-  }
+  if (!(await fetchConfiguredBranch(executor, directory, branch, remote))) return false;
 
   const mergeResult = await runGitCommand(executor, directory, [
     "merge",

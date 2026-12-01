@@ -1,3 +1,4 @@
+import { createServer } from "node:net";
 import type { WebAppServerCommand } from "./create-web-app-cli";
 
 interface ProcessCommandResult {
@@ -123,6 +124,26 @@ function spawnDetached(input: {
   });
 }
 
+async function canBindPort(port: number): Promise<boolean> {
+  const bind = (host: string) => new Promise<boolean>((resolve, reject) => {
+    const probe = createServer((socket) => socket.destroy());
+    probe.once("error", (error) => {
+      if (errorCode(error) === "EADDRINUSE") resolve(false);
+      else reject(error);
+    });
+    probe.listen({ port, host, exclusive: true, ipv6Only: host === "::" }, () => {
+      probe.close((error) => error ? reject(error) : resolve(true));
+    });
+  });
+  if (!await bind("0.0.0.0")) return false;
+  try {
+    return await bind("::");
+  } catch (error) {
+    if (errorCode(error) !== "EAFNOSUPPORT" && errorCode(error) !== "EADDRNOTAVAIL") throw error;
+    return true;
+  }
+}
+
 async function inspectPosixPort(port: number): Promise<PortInspection> {
   const lsof = await runUtility("lsof", [
     "-nP",
@@ -131,14 +152,17 @@ async function inspectPosixPort(port: number): Promise<PortInspection> {
     "-sTCP:LISTEN",
     "-t",
   ]);
-  if (!lsof.notFound && (lsof.status === 0 || (lsof.status === 1 && !lsof.stderr.trim()))) {
+  if (lsof.status === 0) {
     return { pids: parsePidList(lsof.stdout, "lsof") };
   }
 
   const ss = await runUtility("ss", ["-ltnpH", `sport = :${String(port)}`]);
-  if (!ss.notFound && (ss.status === 0 || (ss.status === 1 && !ss.stderr.trim()))) {
+  if (ss.status === 0) {
     return { pids: parseSsPids(ss.stdout) };
   }
+
+  // lsof uses status 1 for both an empty result and a failed search.
+  if (lsof.status === 1 && await canBindPort(port)) return { pids: [] };
 
   const details = [lsof.stderr.trim(), ss.stderr.trim()].filter(Boolean).join("; ");
   throw new Error(

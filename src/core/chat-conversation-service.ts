@@ -417,9 +417,7 @@ export class ChatConversationService implements ChatConversationPort {
         }
       }
       if (current.config.planningKickoffMessageId === userMessage.id) {
-        const planningPrefix = `${INITIAL_PLANNING_GUIDANCE}\n\n`;
-        userMessage = { ...userMessage, content: input.message.startsWith(planningPrefix)
-          ? input.message : `${planningPrefix}${input.message}` };
+        userMessage = { ...userMessage, content: `${INITIAL_PLANNING_GUIDANCE}\n\n${input.message}` };
         if (current.state.messages.some((message) => message.id === userMessage.id)) {
           current = await this.appendMessage(current, userMessage, {});
         }

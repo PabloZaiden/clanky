@@ -109,6 +109,16 @@ class ClaudeInput {
   }
 }
 
+function readStateFrame(line: string): unknown {
+  try {
+    return JSON.parse(line);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    // The SDK still receives the original bytes and owns the stream parser.
+    return undefined;
+  }
+}
+
 function stateFrames(onState: (state: SDKSessionStateChangedMessage["state"], sessionId: string) => void): Transform {
   let parts: Buffer[] = [];
   let length = 0;
@@ -126,17 +136,14 @@ function stateFrames(onState: (state: SDKSessionStateChangedMessage["state"], se
           if (!discarded) parts.push(Buffer.from(chunk.subarray(offset, end)));
           if (newline >= 0) {
             if (!discarded) {
-              const line = Buffer.concat(parts).toString("utf8");
-              if (line.includes('"session_state_changed"')) {
-                const value: unknown = JSON.parse(line);
-                if (typeof value === "object" && value !== null && "type" in value && value.type === "system"
-                  && "subtype" in value && value.subtype === "session_state_changed") {
-                  if (!("state" in value) || !["idle", "running", "requires_action"].includes(String(value.state))
-                    || !("session_id" in value) || typeof value.session_id !== "string") {
-                    throw new HarnessError("harness_event_gap", "Claude reported invalid native session-state metadata.");
-                  }
-                  if (value.state === "idle" || value.state === "running" || value.state === "requires_action") onState(value.state, value.session_id);
+              const value = readStateFrame(Buffer.concat(parts).toString("utf8"));
+              if (typeof value === "object" && value !== null && "type" in value && value.type === "system"
+                && "subtype" in value && value.subtype === "session_state_changed") {
+                if (!("state" in value) || (value.state !== "idle" && value.state !== "running" && value.state !== "requires_action")
+                  || !("session_id" in value) || typeof value.session_id !== "string") {
+                  throw new HarnessError("harness_event_gap", "Claude reported invalid native session-state metadata.");
                 }
+                onState(value.state, value.session_id);
               }
             }
             parts = []; length = 0; discarded = false;

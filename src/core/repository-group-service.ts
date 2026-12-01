@@ -6,6 +6,7 @@ import { resolveCommandExecutorDirectory } from "./command-executor";
 import { executionPathsEqual, joinExecutionPath, normalizeExecutionRoot } from "./execution-path";
 import { GitService } from "./git";
 import { gitError, runGitCommand } from "./git/git-core";
+import { inspectGitWorkingTree } from "./git/git-repo-query";
 import { ManagedPathService, MANAGED_WORKTREE_DIRECTORY_NAME } from "./managed-path-service";
 
 type SourceRepository = Pick<WorkspaceRepository, "name" | "identity"> & { directory: string };
@@ -22,10 +23,10 @@ function child(executor: CommandExecutor, parent: string, name: string): string 
 }
 
 async function gitRoot(executor: CommandExecutor, directory: string): Promise<string | null> {
+  if (!await inspectGitWorkingTree(executor, directory)) return null;
   const args = ["rev-parse", "--show-toplevel"];
-  const result = await runGitCommand(executor, directory, args, { allowFailure: true });
+  const result = await runGitCommand(executor, directory, args);
   if (result.success) return result.stdout.replace(/\n$/, "");
-  if (/not a git repository/i.test(result.stderr)) return null;
   throw gitError("Could not read the Git root", result, args);
 }
 

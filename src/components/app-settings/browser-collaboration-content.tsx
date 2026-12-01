@@ -9,7 +9,7 @@ import { browserPreferences } from "../../client-sdk/browser-preferences";
 import { getBrowserCollaborationClient } from "../../client-sdk/browser-runtime";
 import { readWorkspaceInvitationFile } from "../../client-sdk/collaboration/invitation-file";
 import { Button, StatusBadge } from "../common";
-import { controllerStatusLabel, isControllerUnavailable } from "./collaboration-connection-status";
+import { controllerStatusPresentation, isControllerUnavailable } from "./collaboration-connection-status";
 import { PrivacyPolicyLink } from "@/platform/web/privacy-policy-link";
 
 function useBrowserConnections() {
@@ -112,9 +112,9 @@ export function BrowserCollaborationContent() {
       {state.connections.map((entry) => {
         const { connection } = entry;
         const inUse = entry.errorCode === "collaboration_connection_in_use";
-        const label = controllerStatusLabel(entry);
+        const status = controllerStatusPresentation(entry);
         return <DataListRow key={connection.id} title={connection.name ?? "Shared controller"}
-          badge={<StatusBadge variant={label === "Connected" ? "success" : "warning"}>{label}</StatusBadge>}
+          badge={<StatusBadge variant={status.variant}>{status.label}</StatusBadge>}
           description={inUse ? "Close the other Clanky tab before reconnecting here." : undefined}
           actions={<>
             {connection.status !== "revoked" ? <Button size="sm" disabled={saving || inUse}
@@ -162,5 +162,5 @@ export function BrowserConnectionsNotice() {
   const unavailable = state.connections.filter((entry) => entry.connection.status !== "active" || isControllerUnavailable(entry));
   if (unavailable.length === 0) return null;
   return <ErrorState title="Some shared workspaces are unavailable"
-    description={`${unavailable.map((entry) => `${entry.connection.name ?? "Shared controller"}: ${controllerStatusLabel(entry)}`).join(", ")}. Reconnect in Settings > Collaboration.`} />;
+    description={`${unavailable.map((entry) => `${entry.connection.name ?? "Shared controller"}: ${controllerStatusPresentation(entry).label}`).join(", ")}. Reconnect in Settings > Collaboration.`} />;
 }

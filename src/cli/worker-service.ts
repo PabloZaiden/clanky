@@ -734,61 +734,57 @@ interface MacServiceStatus {
   running: boolean;
 }
 
-function describeMacServiceStatus(status: MacServiceStatus): string {
-  return `loaded=${String(status.loaded)}, running=${String(status.running)}`;
-}
-
-async function inspectMacService(
+async function isMacServiceLoaded(
   paths: WorkerServicePaths,
   runner: ProcessRunner,
-): Promise<MacServiceStatus> {
-  const result = await runner("launchctl", ["print", paths.supervisorTarget]);
-  if (result.exitCode === 0) {
-    return {
-      loaded: true,
-      running: /(?:^|\n)\s*state = running\s*(?:\n|$)/i.test(result.stdout),
-    };
-  }
-  if (result.exitCode === 113 || /could not find|no such process/i.test(result.stderr)) {
-    return { loaded: false, running: false };
-  }
-  throw commandFailure(result, "launchctl", ["print", paths.supervisorTarget]);
+): Promise<boolean> {
+  const args = ["print", paths.supervisorTarget];
+  const result = await runner("launchctl", args);
+  if (result.exitCode === 0) return true;
+  if (result.exitCode === 113) return false;
+  throw commandFailure(result, "launchctl", args);
 }
 
-async function waitForMacServiceState(
-  paths: WorkerServicePaths,
-  runner: ProcessRunner,
-  predicate: (status: MacServiceStatus) => boolean,
-  description: string,
-): Promise<MacServiceStatus> {
-  const deadline = Date.now() + MACOS_SERVICE_TRANSITION_TIMEOUT_MS;
-  let lastStatus: MacServiceStatus | undefined;
-  while (Date.now() <= deadline) {
-    lastStatus = await inspectMacService(paths, runner);
-    if (predicate(lastStatus)) {
-      return lastStatus;
+async function inspectMacService(paths: WorkerServicePaths, runner: ProcessRunner): Promise<MacServiceStatus> {
+  if (!await isMacServiceLoaded(paths, runner)) return { loaded: false, running: false };
+
+  const args = ["list"];
+  const result = await runner("launchctl", args);
+  if (result.exitCode !== 0) throw commandFailure(result, "launchctl", args);
+  // Unlike `print`, the legacy table documents its PID, exit status, and label columns.
+  for (const job of result.stdout.trimEnd().split(/\r?\n/).slice(1)) {
+    const [pid, exitStatus, label] = job.trim().split(/\s+/);
+    if (label !== paths.label) continue;
+    if (pid === undefined || exitStatus === undefined || !/^-?\d+$/.test(exitStatus)
+      || (pid !== "-" && !/^[1-9]\d*$/.test(pid))) {
+      throw new Error(`launchctl list returned invalid status for ${paths.label}.`);
     }
-    await Bun.sleep(MACOS_SERVICE_POLL_INTERVAL_MS);
+    return { loaded: true, running: pid !== "-" };
   }
-  throw new Error(
-    `macOS worker service ${paths.label} did not ${description} within `
-    + `${String(MACOS_SERVICE_TRANSITION_TIMEOUT_MS)}ms; last state: `
-    + describeMacServiceStatus(lastStatus ?? { loaded: false, running: false }),
-  );
+  if (!await isMacServiceLoaded(paths, runner)) return { loaded: false, running: false };
+  throw new Error(`launchctl list did not report ${paths.label}. Run this command from the worker's graphical login session.`);
 }
 
 async function unloadMacService(
   paths: WorkerServicePaths,
   runner: ProcessRunner,
 ): Promise<void> {
-  if ((await inspectMacService(paths, runner)).loaded) {
-    await runRequired(runner, "launchctl", ["bootout", paths.supervisorTarget]);
-    await waitForMacServiceState(
-      paths,
-      runner,
-      (status) => !status.loaded,
-      "finish unloading",
-    );
+  if (!await isMacServiceLoaded(paths, runner)) return;
+  await runRequired(runner, "launchctl", ["bootout", paths.supervisorTarget]);
+  const deadline = Date.now() + MACOS_SERVICE_TRANSITION_TIMEOUT_MS;
+  while (Date.now() <= deadline) {
+    if (!await isMacServiceLoaded(paths, runner)) return;
+    await Bun.sleep(MACOS_SERVICE_POLL_INTERVAL_MS);
+  }
+  throw new Error(`macOS worker service ${paths.label} did not unload within ${MACOS_SERVICE_TRANSITION_TIMEOUT_MS}ms.`);
+}
+
+async function kickstartMacService(paths: WorkerServicePaths, runner: ProcessRunner, restart: boolean): Promise<void> {
+  const args = ["kickstart", restart ? "-kp" : "-p", paths.supervisorTarget];
+  const result = await runner("launchctl", args);
+  if (result.exitCode !== 0) throw commandFailure(result, "launchctl", args);
+  if (!/^[1-9]\d*$/.test(result.stdout.trim())) {
+    throw new Error(`launchctl kickstart did not report a PID for ${paths.label}.`);
   }
 }
 
@@ -796,44 +792,25 @@ async function startMacService(
   paths: WorkerServicePaths,
   runner: ProcessRunner,
 ): Promise<void> {
-  const status = await inspectMacService(paths, runner);
-  if (!status.loaded) {
+  if (!await isMacServiceLoaded(paths, runner)) {
     await runRequired(runner, "launchctl", [
       "bootstrap",
       paths.supervisorDomain!,
       paths.servicePath,
     ]);
-  } else if (!status.running) {
-    await runRequired(runner, "launchctl", ["kickstart", paths.supervisorTarget]);
   }
-  await waitForMacServiceState(
-    paths,
-    runner,
-    (nextStatus) => nextStatus.loaded && nextStatus.running,
-    "reach the running state",
-  );
+  await kickstartMacService(paths, runner, false);
 }
 
 async function restartMacService(
   paths: WorkerServicePaths,
   runner: ProcessRunner,
 ): Promise<void> {
-  const status = await inspectMacService(paths, runner);
-  if (!status.loaded) {
+  if (!await isMacServiceLoaded(paths, runner)) {
     await startMacService(paths, runner);
     return;
   }
-  await runRequired(runner, "launchctl", [
-    "kickstart",
-    "-k",
-    paths.supervisorTarget,
-  ]);
-  await waitForMacServiceState(
-    paths,
-    runner,
-    (nextStatus) => nextStatus.loaded && nextStatus.running,
-    "reach the running state",
-  );
+  await kickstartMacService(paths, runner, true);
 }
 
 export async function runMacWorkerServiceOperation(
@@ -874,15 +851,32 @@ async function assertSystemctlSuccess(
   return result;
 }
 
-function assertSystemctlStatusResult(
-  result: ProcessResult,
-  args: readonly string[],
-): void {
-  const unavailable = /access denied|permission denied|authentication required|command not found|failed to connect to (?:the )?bus|system has not been booted/i;
-  if ([0, 1, 3, 4].includes(result.exitCode) && !unavailable.test(result.stderr)) {
-    return;
+const SYSTEMD_ENABLED_STATES = new Set(["enabled", "enabled-runtime", "static", "alias", "indirect", "generated"]);
+
+async function inspectLinuxService(label: string, runner: ProcessRunner) {
+  const args = ["show", "--all", "--property=LoadState,ActiveState,UnitFileState", "--", label];
+  const result = await runner("systemctl", args);
+  if (result.exitCode !== 0) throw commandFailure(result, "systemctl", args);
+
+  const properties = new Map<string, string>();
+  for (const line of result.stdout.trimEnd().split(/\r?\n/)) {
+    const separator = line.indexOf("=");
+    if (separator <= 0 || properties.has(line.slice(0, separator))) {
+      throw new Error(`systemctl show returned invalid status for ${label}.`);
+    }
+    properties.set(line.slice(0, separator), line.slice(separator + 1));
   }
-  throw commandFailure(result, "systemctl", args);
+  const load = properties.get("LoadState");
+  const active = properties.get("ActiveState");
+  const enabled = properties.get("UnitFileState");
+  if (!load || !active || enabled === undefined) {
+    throw new Error(`systemctl show did not report all unit properties for ${label}.`);
+  }
+  return {
+    missing: load === "not-found" && active === "inactive" && enabled === "",
+    loaded: SYSTEMD_ENABLED_STATES.has(enabled),
+    running: active === "active",
+  };
 }
 
 async function restartLinuxWorkerService(
@@ -900,17 +894,8 @@ async function stopLinuxService(
   label: string,
   runner: ProcessRunner,
 ): Promise<void> {
-  const result = await runSystemctl(runner, ["disable", "--now", label]);
-  if (
-    result.exitCode !== 0
-    && !/not loaded|does not exist|not found/i.test(`${result.stdout}\n${result.stderr}`)
-  ) {
-    throw commandFailure(result, "sudo", systemctlArgs([
-      "disable",
-      "--now",
-      label,
-    ]));
-  }
+  if ((await inspectLinuxService(label, runner)).missing) return;
+  await assertSystemctlSuccess(runner, ["disable", "--now", label]);
 }
 
 async function installService(
@@ -1015,101 +1000,35 @@ export async function getWorkerServiceStatus(
       path: paths.servicePath,
     };
   }
-  const active = await runner("systemctl", ["is-active", paths.label]);
-  const enabled = await runner("systemctl", ["is-enabled", paths.label]);
-  assertSystemctlStatusResult(active, ["is-active", paths.label]);
-  assertSystemctlStatusResult(enabled, ["is-enabled", paths.label]);
-  const sshAgentActive = sshAgentPaths
-    ? await runner("systemctl", ["is-active", sshAgentPaths.label])
-    : undefined;
-  const sshAgentEnabled = sshAgentPaths
-    ? await runner("systemctl", ["is-enabled", sshAgentPaths.label])
-    : undefined;
-  const sshAgentRelayActive = sshAgentPaths
-    ? await runner("systemctl", ["is-active", LINUX_SSH_AGENT_RELAY_SERVICE_UNIT_NAME])
-    : undefined;
-  const sshAgentRelayEnabled = sshAgentPaths
-    ? await runner("systemctl", ["is-enabled", LINUX_SSH_AGENT_RELAY_SERVICE_UNIT_NAME])
-    : undefined;
-  const sshAgentRelaySocketActive = sshAgentPaths
-    ? await runner("systemctl", ["is-active", LINUX_SSH_AGENT_RELAY_SOCKET_UNIT_NAME])
-    : undefined;
-  const sshAgentRelaySocketEnabled = sshAgentPaths
-    ? await runner("systemctl", ["is-enabled", LINUX_SSH_AGENT_RELAY_SOCKET_UNIT_NAME])
-    : undefined;
-  const sshAgentStatus = sshAgentPaths
-    && sshAgentActive
-    && sshAgentEnabled
-    && sshAgentRelayActive
-    && sshAgentRelayEnabled
-    && sshAgentRelaySocketActive
-    && sshAgentRelaySocketEnabled
+  const { loaded, running } = await inspectLinuxService(paths.label, runner);
+  const readUnit = async (label: string, path: string) => {
+    const { loaded, running } = await inspectLinuxService(label, runner);
+    return { installed: await pathExists(path), loaded, running, path };
+  };
+  const sshAgent = sshAgentPaths
     ? {
-        active: sshAgentActive,
-        enabled: sshAgentEnabled,
-        paths: sshAgentPaths,
-        relayActive: sshAgentRelayActive,
-        relayEnabled: sshAgentRelayEnabled,
-        relaySocketActive: sshAgentRelaySocketActive,
-        relaySocketEnabled: sshAgentRelaySocketEnabled,
+        service: sshAgentPaths.label,
+        ...await readUnit(sshAgentPaths.label, sshAgentPaths.servicePath),
+        socket: sshAgentPaths.socketPath,
+        upstreamSocket: sshAgentPaths.upstreamSocketPath,
+        relayService: {
+          name: LINUX_SSH_AGENT_RELAY_SERVICE_UNIT_NAME,
+          ...await readUnit(LINUX_SSH_AGENT_RELAY_SERVICE_UNIT_NAME, sshAgentPaths.relayServicePath),
+        },
+        relaySocket: {
+          name: LINUX_SSH_AGENT_RELAY_SOCKET_UNIT_NAME,
+          ...await readUnit(LINUX_SSH_AGENT_RELAY_SOCKET_UNIT_NAME, sshAgentPaths.relaySocketPath),
+        },
       }
     : undefined;
-  if (sshAgentStatus) {
-    assertSystemctlStatusResult(sshAgentStatus.active, ["is-active", sshAgentStatus.paths.label]);
-    assertSystemctlStatusResult(sshAgentStatus.enabled, ["is-enabled", sshAgentStatus.paths.label]);
-    assertSystemctlStatusResult(
-      sshAgentStatus.relayActive,
-      ["is-active", LINUX_SSH_AGENT_RELAY_SERVICE_UNIT_NAME],
-    );
-    assertSystemctlStatusResult(
-      sshAgentStatus.relayEnabled,
-      ["is-enabled", LINUX_SSH_AGENT_RELAY_SERVICE_UNIT_NAME],
-    );
-    assertSystemctlStatusResult(
-      sshAgentStatus.relaySocketActive,
-      ["is-active", LINUX_SSH_AGENT_RELAY_SOCKET_UNIT_NAME],
-    );
-    assertSystemctlStatusResult(
-      sshAgentStatus.relaySocketEnabled,
-      ["is-enabled", LINUX_SSH_AGENT_RELAY_SOCKET_UNIT_NAME],
-    );
-  }
   return {
     platform: paths.platform,
     service: paths.label,
     installed,
-    loaded: enabled.exitCode === 0,
-    running: active.exitCode === 0 && active.stdout.trim() === "active",
+    loaded,
+    running,
     path: paths.servicePath,
-    ...(sshAgentStatus
-      ? {
-          sshAgent: {
-            service: sshAgentStatus.paths.label,
-            installed: await pathExists(sshAgentStatus.paths.servicePath),
-            loaded: sshAgentStatus.enabled.exitCode === 0,
-            running: sshAgentStatus.active.exitCode === 0 && sshAgentStatus.active.stdout.trim() === "active",
-            path: sshAgentStatus.paths.servicePath,
-            socket: sshAgentStatus.paths.socketPath,
-            upstreamSocket: sshAgentStatus.paths.upstreamSocketPath,
-            relayService: {
-              name: LINUX_SSH_AGENT_RELAY_SERVICE_UNIT_NAME,
-              installed: await pathExists(sshAgentStatus.paths.relayServicePath),
-              loaded: sshAgentStatus.relayEnabled.exitCode === 0,
-              running: sshAgentStatus.relayActive.exitCode === 0
-                && sshAgentStatus.relayActive.stdout.trim() === "active",
-              path: sshAgentStatus.paths.relayServicePath,
-            },
-            relaySocket: {
-              name: LINUX_SSH_AGENT_RELAY_SOCKET_UNIT_NAME,
-              installed: await pathExists(sshAgentStatus.paths.relaySocketPath),
-              loaded: sshAgentStatus.relaySocketEnabled.exitCode === 0,
-              running: sshAgentStatus.relaySocketActive.exitCode === 0
-                && sshAgentStatus.relaySocketActive.stdout.trim() === "active",
-              path: sshAgentStatus.paths.relaySocketPath,
-            },
-          },
-        }
-      : {}),
+    ...(sshAgent ? { sshAgent } : {}),
   };
 }
 

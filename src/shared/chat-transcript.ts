@@ -230,21 +230,11 @@ export function shouldIncludeConversationTranscriptLog(log: ConversationLogEntry
     logKind === "tool"
     || logKind === "response"
     || logKind === "system"
-    || (!logKind && log.message.startsWith("AI calling tool:"))
-    || (!logKind && (log.message === "AI generating response..." || log.message === "AI finished response"))
   ) {
     return false;
   }
 
   if (log.level === "error" && logKind === "subagent-error") return true;
 
-  if (log.level !== "agent" && log.level !== "user") {
-    return false;
-  }
-
-  return !(
-    log.level === "agent"
-    && !logKind
-    && (log.message.startsWith("AI started") || log.message.startsWith("AI finished"))
-  );
+  return log.level === "agent" || log.level === "user";
 }

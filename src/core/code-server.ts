@@ -5,7 +5,7 @@
 import { posix as paths } from "node:path";
 import type { CommandExecutor, CommandResult } from "./command-executor";
 import { DomainError, isDomainError } from "../domain/domain-error";
-import { CODE_PROCESS_CLEANUP, CODE_PROCESS_WRAPPER } from "./code-process-supervision";
+import { CODE_PROCESS_CLEANUP, CODE_PROCESS_LISTENER, CODE_PROCESS_WRAPPER } from "./code-process-supervision";
 import type { CodePreviewCleanup } from "@/shared/preview";
 import { prepareCodeSession, cleanupCodeSession } from "./code-session-resources";
 
@@ -21,27 +21,18 @@ export interface CodeServer {
 }
 
 async function assertCodeAvailable(executor: CommandExecutor, directory: string, signal: AbortSignal): Promise<void> {
-  const help = await executor.exec("code", ["serve-web", "--help"], {
-    cwd: directory, timeout: 5_000, signal, env: CODE_ENV, logFailures: false, maxOutputBytes: 64 * 1024,
+  const lookup = await executor.exec("sh", ["-c", "command -v code >/dev/null"], {
+    cwd: directory, timeout: 5_000, signal, logFailures: false,
   });
   signal.throwIfAborted();
-  if (!help.success) {
-    const lookup = await executor.exec(
-      "sh",
-      ["-c", "command -v code >/dev/null 2>&1 || exit 1"],
-      { cwd: directory, timeout: 5_000, signal, logFailures: false },
-    );
-    signal.throwIfAborted();
-    if (!lookup.success && lookup.exitCode === 1) {
+  if (!lookup.success) {
+    if ([1, 127].includes(lookup.exitCode) && lookup.termination === undefined) {
       throw new DomainError("code_unavailable", "The code CLI was not found in PATH on the selected workspace host. Install a VS Code CLI that supports serve-web or update the host's PATH.");
     }
     throw new DomainError(
       "code_probe_failed",
-      `The workspace host could not run code serve-web --help (exit ${help.exitCode}). Run it on that host with DONT_PROMPT_WSL_INSTALL=1 to check launcher prompts, permissions, and runtime dependencies.`,
+      `The workspace host could not look up the code CLI (exit ${lookup.exitCode}). Check the host's PATH and shell.`,
     );
-  }
-  if (!["--connection-token-file", "--default-folder", "--port"].every((flag) => help.stdout.includes(flag))) {
-    throw new DomainError("code_unsupported", "The workspace host's code CLI does not advertise the required serve-web options: --connection-token-file, --default-folder, and --port. Use a VS Code CLI that supports serve-web, not an editor launcher.");
   }
   const bash = await executor.exec("bash", ["--version"], { cwd: directory, timeout: 5_000, signal, logFailures: false });
   if (!bash.success) {
@@ -56,28 +47,35 @@ function launchCodeProcess(options: {
   pidPath: string;
   cleanupPath: string;
   signal: AbortSignal;
-}): { run: Promise<CommandResult>; listening: Promise<number> } {
-  let output = "";
-  let resolvePort!: (port: number) => void;
-  const listening = new Promise<number>((resolve) => { resolvePort = resolve; });
-  const run = options.executor.exec(
+}): Promise<CommandResult> {
+  return options.executor.exec(
     "bash",
     ["-c", CODE_PROCESS_WRAPPER, "clanky-code", "code", ...options.args],
     {
       cwd: options.directory, timeout: null, signal: options.signal,
       env: { ...CODE_ENV, CLANKY_CODE_PID_FILE: options.pidPath, CLANKY_CODE_CLEANUP_FILE: options.cleanupPath },
       longRunning: true, logFailures: false, maxOutputBytes: MAX_OUTPUT_BYTES,
-      onStdoutChunk(chunk) {
-        output = `${output}${chunk}`.slice(-8192);
-        const match = /Web UI available at http:\/\/127\.0\.0\.1:(\d+)/.exec(output);
-        if (match) {
-          const port = Number(match[1]);
-          if (port > 0 && port <= 65535) resolvePort(port);
-        }
-      },
     },
   );
-  return { run, listening };
+}
+
+async function findCodePort(executor: CommandExecutor, directory: string, pidPath: string, signal: AbortSignal): Promise<number> {
+  const result = await executor.exec("bash", ["-c", CODE_PROCESS_LISTENER, "clanky-code-listener", pidPath], {
+    cwd: directory, signal, timeout: null, longRunning: true, logFailures: false, maxOutputBytes: 16 * 1024,
+  });
+  signal.throwIfAborted();
+  if (!result.success) {
+    const message = result.exitCode === 74
+      ? "The VS Code session opened more than one loopback listener."
+      : `Unable to inspect the VS Code listener (exit ${result.exitCode}). Check the host's process-inspection tools.`;
+    throw new DomainError("code_start_failed", message);
+  }
+  const text = result.stdout.trim();
+  const port = Number(text);
+  if (!/^[1-9]\d{0,4}$/.test(text) || port > 65_535) {
+    throw new DomainError("code_start_failed", "The VS Code listener probe returned an invalid port.");
+  }
+  return port;
 }
 
 async function stopCodeProcess(options: {
@@ -177,16 +175,15 @@ export async function startCodeServer(options: {
       "--default-folder", directory, "--log", "warn",
       "--accept-server-license-terms",
     ];
-    const launched = launchCodeProcess({ executor, directory, args, pidPath, cleanupPath, signal: controller.signal });
-    run = launched.run;
+    run = launchCodeProcess({ executor, directory, args, pidPath, cleanupPath, signal: controller.signal });
     // The owner handles every exit identically; close still awaits the original outcome.
     const exited = run.then(() => undefined, () => undefined);
     const port = await Promise.race([
-      launched.listening,
+      findCodePort(executor, directory, pidPath, controller.signal),
       run.then((result) => {
         throw new DomainError(
           "code_start_failed",
-          `VS Code stopped before its web listener was ready (exit ${result.exitCode}). Check the workspace host's VS Code runtime dependencies and network access for server downloads. Server license terms are accepted automatically.`,
+          `VS Code stopped before its web listener was ready (exit ${result.exitCode}). Check that the host's code CLI supports serve-web and its required options, and that it can download the server.`,
         );
       }),
     ]);
@@ -215,12 +212,12 @@ export async function waitForCodeEditor(server: CodeServer, baseUrl: string, sig
       redirect: "manual",
       signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
     });
+    await response.body?.cancel();
     if (response.status === 200) {
-      const html = await response.text();
-      if (html.includes("workbench")) return;
+      const type = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
+      if (type === "text/html") return;
       throw new DomainError("code_start_failed", "VS Code did not serve its editor.");
     }
-    await response.body?.cancel();
     if (response.status === 302) {
       cookie = response.headers.getSetCookie().map((value) => value.split(";")[0]).join("; ");
       if (cookie) continue;

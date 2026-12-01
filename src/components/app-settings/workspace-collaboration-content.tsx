@@ -12,7 +12,7 @@ import { SettingsSelect } from "./settings-row-controls";
 import { isBrowserCollaborationClient } from "../../client-sdk/browser-runtime";
 import { downloadWorkspaceInvitationFile, readWorkspaceInvitationFile } from "../../client-sdk/collaboration/invitation-file";
 import { BrowserCollaborationContent, BrowserConnectionsNotice } from "./browser-collaboration-content";
-import { controllerStatusLabel, isControllerUnavailable } from "./collaboration-connection-status";
+import { controllerStatusPresentation, isControllerUnavailable } from "./collaboration-connection-status";
 
 interface SharingState {
   connections: WorkspaceConnectionStatus[];
@@ -174,10 +174,10 @@ function ApiWorkspaceCollaborationContent({ workspaces }: { workspaces: Workspac
       <DataList>
         {state?.connections.map((entry) => {
           const { connection } = entry;
-          const status = controllerStatusLabel(entry);
+          const status = controllerStatusPresentation(entry);
           return (
           <DataListRow key={connection.id} title={connection.name ?? "Shared controller"}
-            badge={<StatusBadge variant={status === "Connected" ? "success" : "warning"}>{status}</StatusBadge>}
+            badge={<StatusBadge variant={status.variant}>{status.label}</StatusBadge>}
             actions={<>
               {connection.status !== "revoked" ? <Button size="sm" disabled={saving} onClick={() => void recover(connection.id)}>Reconnect</Button> : null}
               <Button size="sm" tone="danger" disabled={saving} onClick={() => setConfirmation({
