@@ -5,6 +5,7 @@ import type {
 } from "@pablozaiden/webapp/web";
 import { createElement, type ReactNode } from "react";
 import { isStandaloneChat, type Chat } from "@/shared/chat";
+import { decodeCollaborationResourceReference } from "@/shared/collaboration-reference";
 import type { PrivateEntity } from "../../lib/private-items";
 import {
   getPrivateHidden,
@@ -67,6 +68,7 @@ export function createChatSidebarNode(
   const { chat } = chatNode;
   const privateHidden = getPrivateHidden(chat.config, ancestors, context.showPrivateItems);
   const showPullRequest = !privateHidden && isStandaloneChat(chat)
+    && !decodeCollaborationResourceReference(chat.config.id)
     && (!chat.config.useWorktree || Boolean(chat.state.worktree?.worktreePath));
   const actions = privateActions(
     getChatSidebarActions(chatNode.chat, context),

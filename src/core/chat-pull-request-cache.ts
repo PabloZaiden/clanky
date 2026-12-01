@@ -46,6 +46,7 @@ interface Observation {
   probeVersion?: number;
   result?: ChatRepositoryContext;
   checkedAt: number;
+  checkedOpen?: boolean;
   failures: number;
   retryAt: number;
   running?: Promise<ChatPullRequestRead | null>;
@@ -90,6 +91,11 @@ function sameResult(a: Repository, b: Repository): boolean {
     && a.pullRequest?.number === b.pullRequest?.number && a.pullRequest?.url === b.pullRequest?.url;
 }
 
+function needsOpenRefresh(observation: Observation): boolean {
+  // An alias may report a terminal result before this checkout has rechecked its branch.
+  return observation.checkedOpen === true || observation.result?.pullRequest?.state === "open";
+}
+
 export class ChatPullRequestCache {
   private readonly targets = new Map<string, TargetEntry>();
   private readonly probes = new Map<string, Probe>();
@@ -113,13 +119,14 @@ export class ChatPullRequestCache {
     const entry = this.entry(key, target);
     for (const repository of target.repositories) {
       const observation = this.observation(entry, repository);
-      if (refresh === "none" || (refresh === "open" && observation.result?.pullRequest?.state !== "open")) continue;
+      const open = needsOpenRefresh(observation);
+      if (refresh === "none" || (refresh === "open" && observation.result && !open)) continue;
       const now = Date.now();
       if (refresh === "turn") {
         observation.turnAt = now;
       } else {
         const pr = observation.result?.pullRequest;
-        const ttl = pr?.state === "open" ? OPEN_CHAT_PULL_REQUEST_REFRESH_MS : pr ? TERMINAL_MS : MISSES_MS;
+        const ttl = open ? OPEN_CHAT_PULL_REQUEST_REFRESH_MS : pr ? TERMINAL_MS : MISSES_MS;
         if (observation.retryAt > now || (observation.checkedAt !== 0 && observation.failures === 0 && now - observation.checkedAt < ttl)) continue;
       }
       this.start(target, key, entry, observation, load);
@@ -127,7 +134,7 @@ export class ChatPullRequestCache {
     const observations = target.repositories.map((repo) => this.observation(entry, repo));
     const now = Date.now();
     const nextOpenRefreshInMs = Math.min(...observations
-      .filter(({ result }) => result?.pullRequest?.state === "open")
+      .filter(needsOpenRefresh)
       .map(({ running, retryAt, checkedAt, failures }) => running
         ? OPEN_CHAT_PULL_REQUEST_REFRESH_MS
         : Math.max(1_000, (failures > 0 ? retryAt : checkedAt + OPEN_CHAT_PULL_REQUEST_REFRESH_MS) - now)));
@@ -255,26 +262,34 @@ export class ChatPullRequestCache {
       for (const alias of other.observations.values()) {
         if (alias !== observation && alias.probeKey === probeKey && probeVersion > (alias.probeVersion ?? 0)) {
           alias.probeVersion = probeVersion;
-          this.commit(other, alias, context);
+          this.publishResult(other, alias, context);
         }
       }
     }
   }
 
   private commit(target: Pick<TargetEntry, "ownerId" | "chatId">, observation: Observation, result: ChatRepositoryContext, branchKnown = true): void {
-    const before = project(observation);
     const sameBranch = !branchKnown || observation.branch === undefined || result.branch === observation.branch;
     if (branchKnown) observation.branch = result.branch;
     observation.checkedAt = Date.now();
     if (result.pullRequestLookup === "unavailable") {
       observation.failures++;
       observation.retryAt = observation.checkedAt + Math.min(30_000 * 2 ** (observation.failures - 1), TERMINAL_MS);
-      if (!sameBranch || !observation.result) observation.result = result;
-    } else {
-      observation.result = result;
-      observation.failures = 0;
-      observation.retryAt = 0;
+      if (!sameBranch || !observation.result) {
+        observation.checkedOpen = false;
+        this.publishResult(target, observation, result);
+      }
+      return;
     }
+    observation.checkedOpen = result.pullRequest?.state === "open";
+    observation.failures = 0;
+    observation.retryAt = 0;
+    this.publishResult(target, observation, result);
+  }
+
+  private publishResult(target: Pick<TargetEntry, "ownerId" | "chatId">, observation: Observation, result: ChatRepositoryContext): void {
+    const before = project(observation);
+    observation.result = result;
     if (!sameResult(before, project(observation))) {
       chatPullRequestEvents.emit({ type: "chat.pull-requests", chatId: target.chatId }, { userId: target.ownerId });
     }
