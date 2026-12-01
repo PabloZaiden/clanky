@@ -272,7 +272,12 @@ function ProvisioningJobRouteView({
     snapshot,
     status,
   ]);
-  useHeaderActions({ overflow: headerMenuActions });
+  const [primary, ...secondary] = headerMenuActions;
+  const primaryIsDismiss = primary?.id === "dismiss";
+  useHeaderActions({
+    primary: primary && !primaryIsDismiss ? [primary] : undefined,
+    overflow: primaryIsDismiss ? headerMenuActions : secondary,
+  });
 
   if (provisioning.notFoundJobId === provisioningJobId) {
     return null;
@@ -372,7 +377,7 @@ function WorkerUpdateJobRouteContent({
     }
   }
 
-  const headerMenuActions = useMemo<ActionMenuItem[]>(() => {
+  const primaryActions = useMemo<ActionMenuItem[]>(() => {
     if (!snapshot || !isTerminal) {
       return [];
     }
@@ -385,7 +390,7 @@ function WorkerUpdateJobRouteContent({
       onAction: () => setDismissConfirmOpen(true),
     }];
   }, [dismissing, isTerminal, snapshot]);
-  useHeaderActions({ overflow: headerMenuActions });
+  useHeaderActions({ primary: primaryActions });
 
   if (workerUpdates.notFoundJobId === workerUpdateJobId) {
     return null;
@@ -525,6 +530,7 @@ function renderMainContent(props: ShellMainContentProps) {
       <TerminalSessionDetails
         key={`terminal:${terminalSessionId}`}
         terminalSessionId={terminalSessionId}
+        showHeaderAction
         onMissingEntity={() => navigateWithinShell({ view: "home" })}
       />
     );

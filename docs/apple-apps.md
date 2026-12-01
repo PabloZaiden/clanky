@@ -52,15 +52,16 @@ not Search; tapping Search or explicitly requesting search still focuses it.
 In iOS 27.1 modes with a system side bar, one native toolbar replaces the web
 controls and removes the sidebar header row. Keep Home, Sidebar, Clanky
 Settings, and other global actions in the first capsule; put page actions in a
-separate capsule. Home uses the bundled app logo. The first direct page action
-has higher visibility priority than secondary controls; in a chat, the
-existing trash action takes that priority when no direct action is declared.
+separate capsule. Home uses the bundled app logo. Place the screen's declared
+primary below its secondary actions with a native spacer. Do not infer a
+primary from a menu action or special-case a route in the Apple app.
 
 Offer actions directly while they fit. Let iOS put them in a single overflow
 menu when space is limited, preserving Home and Sidebar ahead of the primary
-page action and Clanky Settings. Avoid a separate bottom bar: iOS can hide it
-when the keyboard opens. Use semantic labels and SF Symbols so actions remain
-recognizable in overflow.
+page action and Clanky Settings. When overflow is present, iOS can group its
+trigger with the primary. Keep both in the same system toolbar: a separate
+bottom-bar placement can disappear when the software keyboard opens. Use
+semantic labels and SF Symbols so actions remain recognizable in overflow.
 Scope each entry's identity to its route; do not hide changing toolbar
 structure inside an ordinary nested view or a route-level collection.
 Actions invoke the same web callbacks; Swift does not implement their

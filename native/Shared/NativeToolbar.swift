@@ -34,19 +34,19 @@ struct NativeToolbarSnapshot: Decodable, Equatable {
         let leadingIDs = ["sidebar:home", "sidebar:toggle", "sidebar:settings"]
         let global = leadingIDs.compactMap { id in sidebar.first { $0.id == id } }
             + sidebar.filter { !leadingIDs.contains($0.id) }
-        let principal = primary.first ?? menu.first { $0.actionID == "trash-chat" }
-        var seen = Set<Substring>()
-        let contextual = ([principal].compactMap { $0 } + primary + menu).filter {
+        let principal = primary.first
+        var seen = Set(primary.prefix(1).map(\.actionID))
+        let contextual = (Array(primary.dropFirst()) + menu).filter {
             seen.insert($0.actionID).inserted
         }
-        return .init(global: global, contextual: contextual, principalID: principal?.id)
+        return .init(global: global, contextual: contextual, principal: principal)
     }
 }
 
 struct NativeToolbarGroups {
     let global: [NativeToolbarItem]
     let contextual: [NativeToolbarItem]
-    let principalID: String?
+    let principal: NativeToolbarItem?
 
     static func entries(_ items: [NativeToolbarItem], scope: String) -> [(id: String, item: NativeToolbarItem)] {
         items.map { (id: scope + ":" + $0.id, item: $0) }
@@ -289,8 +289,13 @@ struct NativeToolbarContent: View {
                             ToolbarSpacer(.fixed, placement: .topBarTrailing)
                         }
                         ForEach(NativeToolbarGroups.entries(groups.contextual, scope: snapshot.scope), id: \.id) { entry in
-                            control(entry.item, scope: snapshot.scope,
-                                    priority: entry.item.id == groups.principalID ? .high : .automatic)
+                            control(entry.item, scope: snapshot.scope, priority: .automatic)
+                        }
+                        if let principal = groups.principal {
+                            if !groups.global.isEmpty || !groups.contextual.isEmpty {
+                                ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                            }
+                            control(principal, scope: snapshot.scope, priority: .high)
                         }
                     }
                 }

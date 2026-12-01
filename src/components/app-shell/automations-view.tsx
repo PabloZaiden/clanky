@@ -172,15 +172,15 @@ function AutomationForm({
   const handleSubmit = useCallback((): void => {
     void form.submit(generation.code);
   }, [form.submit, generation.code]);
-  const headerActions = useMemo(() => [
-    {
-      id: "save-automation",
-      label: mode === "edit" ? "Save" : "Create",
-      systemImage: mode === "edit" ? "checkmark" : "plus",
-      onAction: handleSubmit,
-      disabled: !canSubmit,
-      loading: form.isSubmitting,
-    },
+  const headerActions = useMemo(() => [{
+    id: "save-automation",
+    label: mode === "edit" ? "Save" : "Create",
+    systemImage: mode === "edit" ? "checkmark" : "plus",
+    onAction: handleSubmit,
+    disabled: !canSubmit,
+    loading: form.isSubmitting,
+  }], [canSubmit, form.isSubmitting, handleSubmit, mode]);
+  const headerMenuActions = useMemo<ActionMenuItem[]>(() => [
     ...(mode === "create" && onImportAutomation ? [{
       id: "import-automation",
       label: "Import Automation",
@@ -191,11 +191,6 @@ function AutomationForm({
       disabled: !form.selectedWorkspace || form.selectedWorkspace.access === "read"
         || form.isSubmitting || generation.isGeneratingCode || testing.isTestingCode,
     }] : []),
-  ], [
-    canSubmit, form.isSubmitting, form.selectedWorkspace, generation.isGeneratingCode,
-    handleSubmit, mode, onImportAutomation, testing.isTestingCode,
-  ]);
-  const headerMenuActions = useMemo<ActionMenuItem[]>(() => [
     {
       id: "generate-code",
       label: generation.isGeneratingCode ? "Generating..." : "Generate",
@@ -227,8 +222,11 @@ function AutomationForm({
   ], [
     canGenerateCode,
     canTestCode,
-    generation,
     form.isSubmitting,
+    form.selectedWorkspace,
+    generation,
+    mode,
+    onImportAutomation,
     testing,
   ]);
   useHeaderActions({ primary: headerActions, overflow: headerMenuActions });

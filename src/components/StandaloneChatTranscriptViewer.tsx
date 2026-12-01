@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { getWebAppClientMode, useHeaderActions, useToast } from "@pablozaiden/webapp/web";
 import { readApiResponse, requestApiResponse } from "../lib/api-client";
+import { appSaveResource } from "../lib/public-path";
 
 interface StandaloneChatTranscriptViewerProps {
   chatId: string;
@@ -22,8 +24,30 @@ export function StandaloneChatTranscriptViewer({
   onMissingEntity,
 }: StandaloneChatTranscriptViewerProps) {
   const [loadState, setLoadState] = useState<LoadState>({ status: "loading" });
+  const [downloading, setDownloading] = useState(false);
   const onMissingEntityRef = useRef(onMissingEntity);
   const transcriptUrl = useMemo(() => `/api/chats/${encodeURIComponent(chatId)}/transcript.md`, [chatId]);
+  const toast = useToast();
+  useHeaderActions({
+    primary: loadState.status === "loaded" ? [{
+      id: "download-transcript-markdown",
+      label: "Download Markdown",
+      systemImage: "square.and.arrow.down",
+      loading: downloading,
+      onAction: async () => {
+        if (downloading) return;
+        setDownloading(true);
+        try {
+          await appSaveResource(`${transcriptUrl}?download=1`, { suggestedName: "transcript.md" });
+          if (getWebAppClientMode() === "external") toast.success("Transcript is ready to export in Settings > Downloads.");
+        } catch (error) {
+          toast.error(error instanceof Error ? error.message : String(error));
+        } finally {
+          setDownloading(false);
+        }
+      },
+    }] : undefined,
+  });
 
   useEffect(() => {
     onMissingEntityRef.current = onMissingEntity;

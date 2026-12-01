@@ -121,19 +121,20 @@ behavior; deleting another chat does not leave the current conversation.
 Obscured private entries and read-only workspaces expose no lifecycle swipe
 actions. Keep gesture mechanics in Webapp, not Clanky renderers or CSS.
 
-Declare primary header actions through semantic `HeaderPrimaryAction`
-descriptors. The framework moves them first into overflow on narrow screens
-while preserving native form validation/submission. Do not duplicate or clip
-actions or crowd titles.
+Declare one primary header action per screen state through a semantic
+`HeaderPrimaryAction` descriptor. Reuse its existing callback or form; leave
+the slot empty when the screen has no suitable action. The framework moves
+the primary first into overflow on narrow screens while preserving native
+form validation and submission. Do not duplicate it in the header menu.
 
 The web header's action-menu trigger uses a bulleted-list glyph. Sidebar and
 inline menus retain their existing icons. Preserve the shell's contextual
 accessible labels. Supply `systemImage` on page actions for the
 [iOS system side bar](../apple-apps.md#apple-apps).
 
-The workspace overview promotes **New Chat** to a primary header action when
-space permits, with framework-managed overflow otherwise. Its sidebar context
-menu retains the same action; workspace subpages keep their existing menu.
+The workspace overview and server use **New Chat**, and the chat uses its
+existing **Delete** confirmation. Entity rows retain their sidebar context
+actions. Subpages do not inherit their parent's primary.
 
 Workspace menus list **New Chat** first, followed by **New Terminal** and
 **New Automation**. **Import Automation** belongs to

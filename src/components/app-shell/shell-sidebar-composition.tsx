@@ -9,6 +9,7 @@ import {
 import {
   filterSidebarNodes,
   flattenSidebarNodes,
+  getSidebarNodePrimaryAction,
 } from "./shell-sidebar-utils";
 import {
   buildSidebarDomainNodes,
@@ -117,12 +118,12 @@ function buildSidebarNodes(options: ShellSidebarCompositionOptions, forHeader = 
   function applyWorkspacePermissions(node: SidebarNode, inherited = false): SidebarNode {
     const readOnly = inherited || Boolean(node.route && isReadOnlyWorkspaceRoute(node.route, accessResources));
     const actions = readOnly ? node.actions?.filter(isReadOnlyWorkspaceAction) : node.actions;
-    const workspaceNode = node.route?.view === "workspace";
-    const contextActions = node.contextActions ?? (workspaceNode ? actions : undefined);
+    const primary = !readOnly && !forHeader ? getSidebarNodePrimaryAction(node, options.editingAutomationId) : undefined;
+    const contextActions = node.contextActions ?? (primary ? actions : undefined);
     return {
       ...node,
-      actions: workspaceNode && !forHeader
-        ? actions?.filter((action) => action.id !== "new-chat")
+      actions: primary
+        ? actions?.filter((action) => action.id !== primary.id)
         : actions,
       contextActions: readOnly ? contextActions?.filter(isReadOnlyWorkspaceAction) : contextActions,
       swipeActions: readOnly ? node.swipeActions?.filter(isReadOnlyWorkspaceAction) : node.swipeActions,

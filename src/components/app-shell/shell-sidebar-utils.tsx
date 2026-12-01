@@ -190,6 +190,21 @@ export function sidebarNodeMatchesRoute(node: SidebarNode, route: WebAppRoute): 
   return Object.entries(node.route).every(([key, value]) => route[key] === value);
 }
 
+export function getSidebarNodePrimaryAction(node: SidebarNode, editingAutomationId: string | null) {
+  switch (node.route?.view) {
+    case "workspace":
+    case "execution-host":
+      return node.actions?.find((action) => action.id === "new-chat");
+    case "chat":
+      return node.actions?.find((action) => action.id === "trash-chat");
+    case "automation":
+      return node.route["automationId"] === editingAutomationId ? undefined
+        : node.actions?.find((action) => action.id === "run-automation" || action.id === "interrupt-automation");
+    default:
+      return undefined;
+  }
+}
+
 export function getHeaderOwnerRoute(route: WebAppRoute): WebAppRoute | null {
   switch (route.view) {
     case "chat":
