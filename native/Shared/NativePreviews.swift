@@ -49,7 +49,7 @@ final class NativePreviews: NSObject, WKScriptMessageHandlerWithReply {
               !/^\\/(api|local)(\\/|$)/.test(location.pathname)) return;
           const page = crypto.randomUUID();
           const postMessage = body => window.webkit.messageHandlers.clankyPreviews.postMessage({ ...body, page });
-          window.clankyPreviews = { platform: "\(platform)", postMessage };
+          window.clankyPreviews = { platform: "\(platform)", supportsOpenPath: true, postMessage };
           const attach = () => postMessage({ type: "attach" })
             .catch(error => console.error("Unable to initialize local previews.", error));
           attach();
@@ -129,6 +129,11 @@ final class NativePreviews: NSObject, WKScriptMessageHandlerWithReply {
         }
     }
 
+    private static func isValidPath(_ path: String) -> Bool {
+        path.hasPrefix("/") && !path.hasPrefix("//") && !path.contains("\\")
+            && path.utf8.count <= 8192 && path.utf8.allSatisfy { $0 >= 32 && $0 != 127 }
+    }
+
     func userContentController(_ userContentController: WKUserContentController,
                                didReceive message: WKScriptMessage,
                                replyHandler: @escaping (Any?, String?) -> Void) {
@@ -177,10 +182,7 @@ final class NativePreviews: NSObject, WKScriptMessageHandlerWithReply {
                           let reference = target["reference"], !reference.isEmpty, reference.utf8.count <= 16_384,
                           let number = body["port"] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
                           number.doubleValue == Double(number.intValue), (1...65535).contains(number.intValue),
-                          let initialPath = body["path"] as? String, initialPath.hasPrefix("/"),
-                          !initialPath.hasPrefix("//"), !initialPath.contains("\\"),
-                          initialPath.utf8.count <= 8192,
-                          initialPath.utf8.allSatisfy({ $0 >= 32 && $0 != 127 }),
+                          let initialPath = body["path"] as? String, Self.isValidPath(initialPath),
                           let upstreamProtocol = body["protocol"] as? String, ["http", "https"].contains(upstreamProtocol),
                           let rawURL = body["socketUrl"] as? String, let url = URLComponents(string: rawURL),
                           let host = url.host, url.user == nil, url.password == nil, url.fragment == nil,
@@ -219,8 +221,20 @@ final class NativePreviews: NSObject, WKScriptMessageHandlerWithReply {
                         preview.stop("Preview closed from the app.")
                         changed()
                     } else {
-                        guard preview.status == "active", let url = preview.localURL else {
+                        guard preview.status == "active", let localURL = preview.localURL else {
                             throw NativePreviewFailure(message: "Start the interrupted preview again before opening it.")
+                        }
+                        let url: URL
+                        if let requestedPath = body["path"] {
+                            guard let path = requestedPath as? String, Self.isValidPath(path),
+                                  let port = localURL.port,
+                                  let destination = URL(string: "http://localhost:\(port)\(path)"),
+                                  destination.host == "localhost", destination.port == port else {
+                                throw NativePreviewFailure(message: "Invalid preview link path.")
+                            }
+                            url = destination
+                        } else {
+                            url = localURL
                         }
                         #if os(macOS)
                         guard NSWorkspace.shared.open(url) else {

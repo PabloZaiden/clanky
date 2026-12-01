@@ -455,6 +455,11 @@ blocked by browsers. It listens only on IPv4 and IPv6 loopback (IPv4 only if
 IPv6 is unavailable); the URL is not usable from another device. HTTPS upstream
 certificates are accepted, including self-signed certificates, as with the CLI.
 
+In a chat running on a remote worker, click an HTTP or HTTPS link to
+`localhost` or `127.0.0.1` to open that address as a preview. The app opens the
+linked page directly if a matching preview is active in the window; otherwise
+choose **Create and open**. Links in chats on local workers open as usual.
+
 iPhone/iPad opens native Safari inside Clanky, keeping the app foregrounded.
 After switching to another app, preview activity continues only for whatever
 finite background allowance iOS grants. It may stop at any time; return to

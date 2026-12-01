@@ -10,6 +10,7 @@ import type {
   ConversationComposerVoice,
 } from "../conversation-composer";
 import type { TranscriptFileLinkContext } from "../log-viewer";
+import type { ChatPreviewScope } from "./chat-preview-links";
 
 export interface ChatLifecycleResult {
   chat: Chat | null;
@@ -31,6 +32,7 @@ export interface ChatLifecycleResult {
 
 export interface ChatTranscriptProps {
   chat: Chat;
+  previewScope?: ChatPreviewScope;
   transcript: ChatTranscript;
   lifecycleError: string | null;
   isActive: boolean;

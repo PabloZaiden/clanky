@@ -7,12 +7,14 @@ import { ChatQuestions } from "./chat-questions";
 import { LiveVoiceContext } from "../../hooks/useLiveVoice";
 import { useWorkspaceReadOnly } from "../../context/workspace-access-context";
 import { ChatProviderLimitPanel } from "./chat-provider-limit-panel";
+import { useChatPreviewLinks } from "./chat-preview-links";
 
 const VOICE_TRIPLE_TAP_WINDOW_MS = 750;
 const VOICE_TAP_MOVE_THRESHOLD_PX = 10;
 
 export function ChatTranscript({
   chat,
+  previewScope,
   transcript,
   lifecycleError,
   isActive,
@@ -31,6 +33,7 @@ export function ChatTranscript({
 }: ChatTranscriptProps) {
   const liveVoice = useContext(LiveVoiceContext);
   const readOnly = useWorkspaceReadOnly();
+  const previewLinks = useChatPreviewLinks(previewScope);
   const tapCountRef = useRef(0);
   const lastTapAtRef = useRef(0);
   const pointerDownRef = useRef<{
@@ -167,6 +170,7 @@ export function ChatTranscript({
   return (
     <div
       className="flex min-h-0 min-w-0 flex-1 flex-col"
+      onClick={previewLinks.onClick}
       onPointerDown={handleTranscriptPointerDown}
       onPointerMove={handleTranscriptPointerMove}
       onPointerUp={handleTranscriptPointerUp}
@@ -220,6 +224,7 @@ export function ChatTranscript({
           />
         )}
       />
+      {previewLinks.dialog}
     </div>
   );
 }
