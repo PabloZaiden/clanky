@@ -1107,6 +1107,11 @@ export function createAccountStore(db: Database): ClankyAccountStore {
       const row = db.query("SELECT * FROM webapp_refresh_sessions WHERE refresh_token_hash = ?").get(refreshTokenHash) as Row | null;
       return row ? mapRefresh(row) : undefined;
     },
+    hasActiveRefreshFamily: (userId, familyId, nowIso) => db.query(`
+      SELECT 1 FROM webapp_refresh_sessions
+      WHERE user_id = ? AND family_id = ? AND revoked_at IS NULL AND expires_at > ?
+      LIMIT 1
+    `).get(userId, familyId, nowIso) !== null,
     listRefreshSessions: (userId) => {
       const rows = userId
         ? (db.query("SELECT * FROM webapp_refresh_sessions WHERE user_id = ? ORDER BY created_at DESC").all(userId) as Row[])

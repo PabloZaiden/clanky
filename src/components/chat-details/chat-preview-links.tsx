@@ -7,7 +7,7 @@ import {
 import { parsePreviewBridgePath } from "@/shared/preview";
 import { getClientSession } from "../../platform/web/client-session";
 import {
-  nativePreviewListSchema, openNativePreviewPath, startNativePreview, type NativePreview,
+  nativePreviewListSchema, openNativePreviewPath, prepareNativePreviews, startNativePreview, type NativePreview,
 } from "../../platform/web/native-previews";
 
 type PreviewTarget = NativePreview["target"];
@@ -93,6 +93,7 @@ export function useChatPreviewLinks(scope: ChatPreviewScope | undefined) {
       }
     };
     try {
+      await prepareNativePreviews();
       validateRequest();
       const previews = nativePreviewListSchema.parse(await bridge.postMessage({ type: "list" }));
       validateRequest();

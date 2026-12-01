@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   nativePreviewListSchema,
+  prepareNativePreviews,
   type NativePreview,
 } from "../platform/web/native-previews";
 
@@ -22,7 +23,7 @@ export function useNativePreviews() {
       }
     };
     const refresh = () => {
-      void bridge.postMessage({ type: "list" }).then(accept, error => {
+      void prepareNativePreviews().then(() => bridge.postMessage({ type: "list" })).then(accept, error => {
         if (active) setError(`Unable to read local previews: ${String(error)}`);
       });
     };

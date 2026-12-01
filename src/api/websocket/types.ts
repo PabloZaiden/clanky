@@ -20,6 +20,7 @@ export interface WebSocketData {
   previewBridgeMode?: boolean;
   /** Authenticated user ID captured when the preview bridge is upgraded */
   previewBridgeUserId?: string;
+  previewDeviceSession?: { familyId: string; clientId: string; isActive(): boolean };
   /** Registered preview session for a CLI bridge socket */
   previewBridgeSessionId?: string;
   /** Keepalive timer for CLI live-preview bridge sockets */

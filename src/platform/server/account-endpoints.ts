@@ -323,8 +323,9 @@ export function createAccountEndpointHandler(dependencies: AccountEndpointDepend
           authKind: auth.kind,
           subject: user?.id ?? null,
           clientId: auth.kind === "bearer" ? auth.claims.clientId : null,
+          sessionFamilyId: auth.kind === "bearer" ? auth.claims.familyId : null,
           scope: auth.kind === "bearer" ? auth.claims.scope : null,
-        });
+        }, { headers: { "cache-control": "no-store" } });
       }
       if (path === "/api/passkey-auth/status" && req.method === "GET") {
         return jsonResponse(passkeyStatus(req, store, config, passkeysEnabled));

@@ -447,8 +447,9 @@ page and use **Start preview**. Choose the remote dev-server port, initial path
 and upstream HTTP or HTTPS. The development server must already be running.
 Only one on-device preview can use a given remote port at a time, even across
 windows. Close the existing preview before starting another on that port.
-Update both the native app and its controller; native preview WebSockets require
-the controller's upstream-handshake acknowledgement.
+Update both the native app and its controller. Native preview WebSockets require
+the controller's upstream-handshake acknowledgement, and Mac previews also
+require controller support for app-scoped device sessions.
 The native proxy opens an HTTP `localhost` URL on your device, preferring the
 remote port and choosing a free local port if that port is unavailable or
 blocked by browsers. It listens only on IPv4 and IPv6 loopback (IPv4 only if
@@ -463,13 +464,15 @@ choose **Create and open**. Links in chats on local workers open as usual.
 iPhone/iPad opens native Safari inside Clanky, keeping the app foregrounded.
 After switching to another app, preview activity continues only for whatever
 finite background allowance iOS grants. It may stop at any time; return to
-Clanky and start an interrupted preview again. Mac opens the system browser
-and keeps proxying while Clanky is running.
+Clanky and start an interrupted preview again. Mac opens the system browser.
+The same preview URL works after closing all Clanky windows or reloading a
+window. Open Clanky again with the same signed-in session to manage the preview.
 
 Use the local preview's **Open**, **Copy URL** or **Close** controls to manage
-it. Closing its app window, signing out, changing servers, reloading the owning
-page or quitting Clanky ends the local proxy. Previews started elsewhere are
-listed separately; their loopback URLs do not refer to this window's proxy.
+it. Signing out, changing servers, losing authorization for the device session
+on Mac, or quitting Clanky ends the local proxy. On iPhone/iPad, closing its
+window or reloading the owning page also ends it. Previews started elsewhere
+are listed separately; their loopback URLs do not refer to this app's proxy.
 The ordinary browser client, older native apps and browser-only collaboration
 keep their existing CLI-based workflow. Shared workspaces reached through an
 API controller use its existing delegated preview transport.
