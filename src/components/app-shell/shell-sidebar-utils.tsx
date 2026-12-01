@@ -196,7 +196,7 @@ export function getSidebarNodePrimaryAction(node: SidebarNode, editingAutomation
     case "execution-host":
       return node.actions?.find((action) => action.id === "new-chat");
     case "chat":
-      return node.actions?.find((action) => action.id === "trash-chat");
+      return node.actions?.find((action) => "primary" in action && action.primary === true);
     case "automation":
       return node.route["automationId"] === editingAutomationId ? undefined
         : node.actions?.find((action) => action.id === "run-automation" || action.id === "interrupt-automation");

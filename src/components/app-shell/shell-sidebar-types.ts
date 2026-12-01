@@ -27,14 +27,11 @@ export type SearchableSidebarNode = PrivateSidebarNode & {
 };
 
 export interface ShellSidebarActionHandlers {
-  route: WebAppRoute;
-  selectedChat: Chat | null;
-  selectedChatActions: ActionMenuItem[];
   navigateWithinShell: (route: WebAppRoute) => void;
   openHarnessActivity: (route: WebAppRoute) => void;
   onError: (message: string) => void;
   toggleChatPrivate: (chat: Chat) => void | Promise<void>;
-  getChatLifecycleActions: (chat: Chat) => ActionMenuItem[];
+  getChatActions: (chat: Chat) => ActionMenuItem[];
   toggleAutomationPrivate: (automation: Automation) => void | Promise<void>;
   toggleTerminalSessionPrivate: (session: TerminalSession) => void | Promise<void>;
   openRenameTerminalSession: (target: TerminalSessionActionTarget) => void;

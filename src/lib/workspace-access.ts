@@ -27,7 +27,7 @@ export function isReadOnlyWorkspaceRoute(route: WebAppRoute, resources: Workspac
 const READ_ONLY_ACTIONS = new Set([
   "open-code-explorer", "open-pull-request",
   "export-automation", "harness-activity", "chat-harness-activity",
-  "chat-plan", "chat-diff", "chat-conversation",
+  "chat-plan", "chat-diff", "chat-conversation", "go-to-workspace",
 ]);
 
 export function isReadOnlyWorkspaceAction(action: { id?: string }): boolean {

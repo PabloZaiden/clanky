@@ -28,6 +28,7 @@ import type { UseChatsResult } from "../../hooks/useChats";
 import type { UseProvisioningJobResult } from "../../hooks/useProvisioningJob";
 import type { UseWorkerUpdateJobsResult } from "../../hooks/useWorkerUpdateJobs";
 import { ChatDetails } from "../ChatDetails";
+import type { ChatInspection } from "../chat-details/chat-inspection-actions";
 import { TerminalSessionDetails } from "../terminal/terminal-session-details";
 import { OverviewView, WorkspaceView } from "./shell-views";
 import { ComposeView, isComposeKind } from "./shell-compose-view";
@@ -57,6 +58,8 @@ export interface ShellMainContentProps {
   trashActions: ChatTrashActions;
   route: WebAppRoute;
   activityRoute: WebAppRoute | null;
+  chatInspection: ChatInspection | null;
+  closeChatInspection: () => void;
   closeHarnessActivity: () => void;
   openHarnessActivity: (route: WebAppRoute) => void;
   shellLoading: boolean;
@@ -512,6 +515,8 @@ function renderMainContent(props: ShellMainContentProps) {
       <ChatDetails
         key={`chat:${chatId}`}
         chatId={chatId}
+        inspectionView={props.chatInspection?.chatId === chatId ? props.chatInspection.view : undefined}
+        onCloseInspection={props.closeChatInspection}
         onMissingEntity={() => navigateWithinShell({ view: "home" })}
         showActivity={props.activityRoute?.view === "chat" && props.activityRoute["chatId"] === chatId}
         onCloseActivity={props.closeHarnessActivity}
