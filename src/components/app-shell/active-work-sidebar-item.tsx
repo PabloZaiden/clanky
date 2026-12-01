@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useSyncExternalStore, type ReactNode } from "react";
 import {
   SidebarItemContent,
   type SidebarNode,
@@ -54,10 +54,12 @@ export function ActiveWorkMetadata({
   itemType,
   lastInteractionAt,
   workspace,
+  prBadge,
 }: {
   itemType: ActiveWorkSidebarItemType;
   lastInteractionAt: string;
   workspace?: Workspace;
+  prBadge?: ReactNode;
 }) {
   const nowMs = useSyncExternalStore(
     subscribeToActiveWorkClock,
@@ -72,6 +74,7 @@ export function ActiveWorkMetadata({
         <small className="min-w-0 truncate"><time dateTime={lastInteractionAt}>{relativeTime}</time></small>
       ) : null}
       <span className="ml-auto inline-flex shrink-0 items-center gap-1">
+        {prBadge}
         <small>{itemType}</small>
         {workspace ? (
           <ProviderIcon
@@ -90,15 +93,17 @@ export function ActiveWorkSidebarItem({
   itemType,
   lastInteractionAt,
   workspace,
+  prBadge,
 }: {
   node: SidebarNode;
   itemType: ActiveWorkSidebarItemType;
   lastInteractionAt: string;
   workspace?: Workspace;
+  prBadge?: ReactNode;
 }) {
   return <SidebarItemContent node={node}
     subtitle={workspace ? <WorkspaceIdentity workspace={workspace} iconSize="h-3.5 w-3.5"
       className="mt-0.5 text-xs text-gray-500 dark:text-gray-400" showProviderIcon={false} /> : node.subtitle}
-    metadata={<ActiveWorkMetadata itemType={itemType} lastInteractionAt={lastInteractionAt} workspace={workspace} />}
+    metadata={<ActiveWorkMetadata itemType={itemType} lastInteractionAt={lastInteractionAt} workspace={workspace} prBadge={prBadge} />}
   />;
 }

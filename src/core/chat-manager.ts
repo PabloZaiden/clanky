@@ -262,6 +262,10 @@ export class ChatManager {
     return new ChatDirectoryService(this.services.state).getRepositoryContext(chatId, repository);
   }
 
+  getPullRequestSnapshots(chatIds: readonly string[], refresh: "none" | "stale" | "open", includePrivate: boolean) {
+    return new ChatDirectoryService(this.services.state).getPullRequestSnapshots(chatIds, refresh, includePrivate);
+  }
+
   async getChatSummariesByWorkspace(workspaceId: string): Promise<Chat[]> {
     return (await this.services.state.getChatSummariesByWorkspace(workspaceId))
       .map((chat) => this.services.conversation.withLiveActivity(chat));

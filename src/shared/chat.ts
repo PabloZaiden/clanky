@@ -87,10 +87,29 @@ export interface ChatWorktreeState {
   group?: import("./repository-group").ChatWorktreeGroup;
 }
 
+export interface ChatPullRequest {
+  number: number;
+  url: string;
+  state: "open" | "closed" | "merged";
+}
+
+export const CHAT_PULL_REQUEST_BATCH_LIMIT = 100;
+export const OPEN_CHAT_PULL_REQUEST_REFRESH_MS = 3 * 60_000;
+
+export interface ChatPullRequestSnapshot {
+  chatId: string;
+  nextOpenRefreshInMs?: number;
+  repositories: {
+    repository: string | null;
+    pullRequest: ChatPullRequest | null;
+    lookup: "pending" | "found" | "none" | "unavailable";
+  }[];
+}
+
 export interface ChatRepositoryContext {
   isGitRepo: boolean;
   branch: string | null;
-  pullRequest: { number: number; url: string; state: "open" | "closed" | "merged" } | null;
+  pullRequest: ChatPullRequest | null;
   pullRequestLookup: "found" | "none" | "unavailable";
   hasChanges?: boolean;
   message?: string;

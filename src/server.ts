@@ -23,6 +23,7 @@ import { runForEachActiveUser } from "./core/background-users";
 import { backendManager } from "./core/backend-manager";
 import { cleanupRetiredTaskResources } from "./core/retired-task-cleanup";
 import { chatManager } from "./core/chat-manager";
+import { chatPullRequestCache, chatPullRequestEvents } from "./core/chat-pull-request-cache";
 import { chatProviderRecovery } from "./core/chat-provider-recovery";
 import { remoteChatRecovery } from "./core/remote-chat-recovery";
 import { automationRunner } from "./core/automation-runner";
@@ -192,6 +193,7 @@ function registerClankyRealtimeBridge(appServer: WebAppServer<ClankyRealtimeEven
   };
   realtimeBridgeUnsubscribers = [
     chatEventEmitter.subscribe(publishEvent),
+    chatPullRequestEvents.subscribe(publishEvent),
     automationEventEmitter.subscribe(publishEvent),
     terminalSessionEventEmitter.subscribe(publishEvent),
     provisioningEventEmitter.subscribe(publishEvent),
@@ -810,6 +812,7 @@ export async function getWebAppServer(
           cleanup(() => controlServer?.close()),
         ]);
         await cleanup(() => chatManager.shutdown());
+        await cleanup(() => chatPullRequestCache.shutdown());
         await cleanup(() => agentNotificationService.stop());
         await cleanup(() => backendManager.shutdown());
         // Remote clients must release their sessions before relays and gateways close.

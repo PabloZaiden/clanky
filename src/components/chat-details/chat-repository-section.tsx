@@ -3,14 +3,8 @@ import type { ChatRepositoryContext } from "@/contracts";
 import { apiRequest } from "../../lib/api-client";
 import { SNAPSHOT_REQUEST_TIMEOUT_MS } from "../../lib/request-lifecycle";
 import { ComposerActionsMenuSection } from "../ComposerActionsMenu";
-import { PullRequestIcon } from "../common/Icons";
+import { PULL_REQUEST_STATE_COLORS, PullRequestIcon } from "../common/Icons";
 import { writeTextToClipboard } from "../../utils/clipboard";
-
-const PR_STATE_COLORS = {
-  open: "text-green-600 dark:text-green-400",
-  closed: "text-red-600 dark:text-red-400",
-  merged: "text-purple-600 dark:text-purple-400",
-};
 
 export function ChatRepositorySection({ chatId, selectedRepository }: { chatId: string; selectedRepository?: string }) {
   const toast = useToast();
@@ -72,7 +66,7 @@ export function ChatRepositorySection({ chatId, selectedRepository }: { chatId: 
                 title={`Pull request #${repository.pullRequest.number} (${repository.pullRequest.state})`}
                 aria-label={`Pull request #${repository.pullRequest.number}, ${repository.pullRequest.state}`}
               >
-                <PullRequestIcon state={repository.pullRequest.state} className={PR_STATE_COLORS[repository.pullRequest.state]} />
+                <PullRequestIcon state={repository.pullRequest.state} className={PULL_REQUEST_STATE_COLORS[repository.pullRequest.state]} />
                 #{repository.pullRequest.number}
               </a>
             ) : repository.pullRequestLookup === "unavailable" ? (
