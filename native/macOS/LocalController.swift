@@ -757,6 +757,10 @@ struct ControllerCommands: Commands {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var model: AppModel?
 
+    func applicationWillTerminate(_ notification: Notification) {
+        NativePreviews.applicationWillQuit()
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let model else { return .terminateNow }
         Task {

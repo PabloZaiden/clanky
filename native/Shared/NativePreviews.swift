@@ -8,15 +8,38 @@ import SafariServices
 import UIKit
 #endif
 
+enum NativePreviewOwner: Equatable {
+    case page(String)
+    case session(endpoint: URL, familyID: UUID)
+
+    func accepts(_ bridge: URLComponents) -> Bool {
+        guard case let .session(endpoint, _) = self else { return true }
+        guard let base = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else { return false }
+        return bridge.scheme == (base.scheme == "https" ? "wss" : "ws")
+            && bridge.host == base.host && bridge.port == base.port
+            && bridge.percentEncodedPath == "\(base.percentEncodedPath)/api/previews/bridge"
+    }
+}
+
 @MainActor
 final class NativePreviews: NSObject, WKScriptMessageHandlerWithReply {
     private static let localProxies = NSHashTable<NativePreviewProxy>.weakObjects()
+    private static let loopbackHosts: Set<String> = ["localhost", "127.0.0.1", "::1", "[::1]"]
     private let origin: URL
     private weak var webView: WKWebView?
     private let trust: @MainActor (URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?)?
-    private var previews: [String: NativePreviewProxy] = [:]
     private var activePage: String?
-    #if os(iOS)
+    #if os(macOS)
+    private static let windows = NSHashTable<NativePreviews>.weakObjects()
+    private static var appPreviews: [String: NativePreviewProxy] = [:]
+    private var owner: NativePreviewOwner?
+    private var previews: [String: NativePreviewProxy] {
+        get { Self.appPreviews }
+        set { Self.appPreviews = newValue }
+    }
+    #else
+    private var previews: [String: NativePreviewProxy] = [:]
+    private var owner: NativePreviewOwner? { activePage.map(NativePreviewOwner.page) }
     private var backgroundTask = UIBackgroundTaskIdentifier.invalid
     private var backgrounded = false
     #endif
@@ -40,8 +63,15 @@ final class NativePreviews: NSObject, WKScriptMessageHandlerWithReply {
         controller.addScriptMessageHandler(self, contentWorld: .page, name: "clankyPreviews")
         #if os(macOS)
         let platform = "macos"
+        Self.windows.add(self)
+        let resetOnPageHide = ""
         #else
         let platform = "ios"
+        let resetOnPageHide = """
+          window.addEventListener("pagehide", () => {
+            postMessage({ type: "reset" }).catch(error => console.error("Unable to close local previews.", error));
+          });
+        """
         #endif
         controller.addUserScript(WKUserScript(source: """
         (() => {
@@ -49,30 +79,45 @@ final class NativePreviews: NSObject, WKScriptMessageHandlerWithReply {
               !/^\\/(api|local)(\\/|$)/.test(location.pathname)) return;
           const page = crypto.randomUUID();
           const postMessage = body => window.webkit.messageHandlers.clankyPreviews.postMessage({ ...body, page });
-          window.clankyPreviews = { platform: "\(platform)", supportsOpenPath: true, postMessage };
+          window.clankyPreviews = {
+            platform: "\(platform)", supportsOpenPath: true, postMessage,
+            publish: (source, previews) => {
+              if (source === page) window.dispatchEvent(new CustomEvent("clanky-previews-changed", { detail: previews }));
+            }
+          };
           const attach = () => postMessage({ type: "attach" })
             .catch(error => console.error("Unable to initialize local previews.", error));
           attach();
           window.addEventListener("pageshow", event => {
             if (event.persisted) attach();
           });
-          window.addEventListener("pagehide", () => {
-            postMessage({ type: "reset" }).catch(error => console.error("Unable to close local previews.", error));
-          });
+          \(resetOnPageHide)
         })();
         """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
     }
 
-    func stopAll(_ reason: String, remove: Bool = true) {
+    #if os(macOS)
+    static func applicationWillQuit() {
+        let existing = Array(appPreviews.values)
+        appPreviews.removeAll()
+        for preview in existing { preview.stop("Clanky is quitting.") }
+    }
+    #else
+    private func stopAll(_ reason: String, remove: Bool = true) {
         let existing = Array(previews.values)
         if remove { previews.removeAll() }
         for preview in existing { preview.stop(reason) }
         changed()
     }
+    #endif
 
     func documentClosed(_ reason: String) {
         activePage = nil
+        #if os(macOS)
+        owner = nil
+        #else
         stopAll(reason)
+        #endif
     }
 
     func setScenePhase(_ phase: ScenePhase) {
@@ -109,19 +154,42 @@ final class NativePreviews: NSObject, WKScriptMessageHandlerWithReply {
     }
     #endif
 
+    private var ownedPreviews: [NativePreviewProxy] {
+        guard let owner else { return [] }
+        return previews.values.filter { $0.owner == owner }
+    }
+
     private func changed() {
-        #if os(iOS)
+        #if os(macOS)
+        Self.publishAppPreviews()
+        #else
         if !previews.values.contains(where: { $0.status == "active" || $0.status == "starting" }) {
             endBackgroundTask()
         }
+        publish()
         #endif
-        guard let webView, let url = webView.url, url.scheme == origin.scheme,
+    }
+
+    #if os(macOS)
+    private static func publishAppPreviews() {
+        appPreviews = appPreviews.filter { !$0.value.authorizationEnded }
+        for window in windows.allObjects { window.publish() }
+    }
+    #endif
+
+    private func publish() {
+        guard let webView, let activePage, let url = webView.url, url.scheme == origin.scheme,
               url.host == origin.host, url.port == origin.port,
               url.path == "/api" || url.path.hasPrefix("/api/") ||
                 url.path == "/local" || url.path.hasPrefix("/local/") else { return }
         webView.callAsyncJavaScript(
-            "window.dispatchEvent(new CustomEvent('clanky-previews-changed', { detail: previews }));",
-            arguments: ["previews": previews.values.map(\.snapshot)], in: nil, in: .page
+            """
+            if (location.origin === origin && /^\\/(api|local)(\\/|$)/.test(location.pathname)) {
+              window.clankyPreviews?.publish(page, previews);
+            }
+            """,
+            arguments: ["origin": origin.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")),
+                        "page": activePage, "previews": ownedPreviews.map(\.snapshot)], in: nil, in: .page
         ) { result in
             if case .failure(let failure) = result {
                 NSLog("Clanky could not publish local preview state: %@", failure.localizedDescription)
@@ -149,7 +217,7 @@ final class NativePreviews: NSObject, WKScriptMessageHandlerWithReply {
             return
         }
         if type == "attach" {
-            if activePage != page { stopAll("The owning Clanky document changed.") }
+            if activePage != page { documentClosed("The owning Clanky document changed.") }
             activePage = page
             replyHandler(true, nil)
             return
@@ -160,10 +228,27 @@ final class NativePreviews: NSObject, WKScriptMessageHandlerWithReply {
                     throw NativePreviewFailure(message: "The owning Clanky document is no longer active.")
                 }
                 switch type {
+                #if os(macOS)
+                case "session":
+                    guard let value = body["endpoint"] as? String, value.utf8.count <= 16_384,
+                          let base = URLComponents(string: value), let host = base.host,
+                          base.scheme == "https" || (base.scheme == "http" && Self.loopbackHosts.contains(host)),
+                          base.user == nil, base.password == nil, base.query == nil, base.fragment == nil,
+                          !base.percentEncodedPath.hasSuffix("/"), let endpoint = base.url,
+                          let session = body["familyId"] as? String, let familyID = UUID(uuidString: session) else {
+                        throw NativePreviewFailure(message: "Invalid Clanky preview session.")
+                    }
+                    owner = .session(endpoint: endpoint, familyID: familyID)
+                    publish()
+                    replyHandler(true, nil)
+                #endif
                 case "list":
-                    replyHandler(previews.values.filter { $0.page == page }.map(\.snapshot), nil)
+                    replyHandler(ownedPreviews.map(\.snapshot), nil)
                 case "reset":
-                    let owned = previews.values.filter { $0.page == page }
+                    let owned = ownedPreviews
+                    #if os(macOS)
+                    owner = nil
+                    #endif
                     for preview in owned {
                         previews.removeValue(forKey: preview.id)
                         preview.stop("The owning Clanky session closed.")
@@ -171,12 +256,13 @@ final class NativePreviews: NSObject, WKScriptMessageHandlerWithReply {
                     changed()
                     replyHandler(true, nil)
                 case "start":
+                    guard let owner else { throw NativePreviewFailure(message: "Sign in before starting a preview.") }
                     #if os(iOS)
                     guard !backgrounded else {
                         throw NativePreviewFailure(message: "Return to Clanky before starting a preview.")
                     }
                     #endif
-                    guard previews.count < 8,
+                    guard ownedPreviews.count < 8,
                           let target = body["target"] as? [String: String], target.count == 2,
                           ["workspace", "server"].contains(target["kind"] ?? ""),
                           let reference = target["reference"], !reference.isEmpty, reference.utf8.count <= 16_384,
@@ -186,11 +272,11 @@ final class NativePreviews: NSObject, WKScriptMessageHandlerWithReply {
                           let upstreamProtocol = body["protocol"] as? String, ["http", "https"].contains(upstreamProtocol),
                           let rawURL = body["socketUrl"] as? String, let url = URLComponents(string: rawURL),
                           let host = url.host, url.user == nil, url.password == nil, url.fragment == nil,
-                          url.scheme == "wss" || (url.scheme == "ws" && ["localhost", "127.0.0.1", "::1"].contains(host)),
+                          url.scheme == "wss" || (url.scheme == "ws" && Self.loopbackHosts.contains(host)),
                           url.path.hasSuffix("/api/previews/bridge"), url.queryItems?.count == 1,
                           let ticket = url.queryItems?.first, ticket.name == "webapp_ticket",
                           let value = ticket.value, !value.isEmpty, value.utf8.count <= 1024,
-                          let socketURL = url.url else {
+                          owner.accepts(url), let socketURL = url.url else {
                         throw NativePreviewFailure(message: "Invalid preview options or local preview capacity reached.")
                     }
                     let remotePort = number.intValue
@@ -199,22 +285,27 @@ final class NativePreviews: NSObject, WKScriptMessageHandlerWithReply {
                     }) else {
                         throw NativePreviewFailure(message: "A local preview is already using remote port \(remotePort). Close it before starting another.")
                     }
+                    #if os(macOS)
+                    let onChange = Self.publishAppPreviews
+                    #else
+                    let onChange: @MainActor () -> Void = { [weak self] in self?.changed() }
+                    #endif
                     let preview = NativePreviewProxy(
-                        page: page, target: target, port: remotePort, path: initialPath,
+                        owner: owner, target: target, port: remotePort, path: initialPath,
                         upstreamProtocol: upstreamProtocol, socketURL: socketURL, origin: origin,
-                        trust: trust, changed: { [weak self] in self?.changed() })
+                        trust: trust, changed: onChange)
                     previews[preview.id] = preview
                     Self.localProxies.add(preview)
                     changed()
                     try await preview.start()
-                    guard activePage == page, previews[preview.id] === preview else {
+                    guard previews[preview.id] === preview else {
                         preview.stop("The owning Clanky session changed.")
                         throw NativePreviewFailure(message: "The owning Clanky session changed.")
                     }
                     replyHandler(preview.snapshot, nil)
                 case "close", "open":
-                    guard let id = body["id"] as? String, let preview = previews[id], preview.page == page else {
-                        throw NativePreviewFailure(message: "This preview belongs to another window or is no longer available.")
+                    guard let owner, let id = body["id"] as? String, let preview = previews[id], preview.owner == owner else {
+                        throw NativePreviewFailure(message: "This preview belongs to another session or is no longer available.")
                     }
                     if type == "close" {
                         previews.removeValue(forKey: id)

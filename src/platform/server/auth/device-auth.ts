@@ -363,9 +363,15 @@ export async function verifyAccessToken(store: ClankyAccountStore, config: Runti
     role: typeof payload["role"] === "string" ? payload["role"] : undefined,
     jti: payload.jti ?? "",
     sid: sessionId,
+    familyId: session.familyId,
     clientId: String(payload["clientId"] ?? ""),
     scope: String(payload["scope"] ?? ""),
   };
+}
+
+export function isDeviceSessionActive(store: ClankyAccountStore, claims: AccessTokenClaims): boolean {
+  const user = store.getUserById(claims.sub);
+  return Boolean(user && !user.disabledAt && store.hasActiveRefreshFamily(claims.sub, claims.familyId, nowIso()));
 }
 
 export function listAuthSessions(store: ClankyAccountStore, userId: string): AuthSessionSummary[] {

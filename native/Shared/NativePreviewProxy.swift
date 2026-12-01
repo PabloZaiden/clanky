@@ -9,7 +9,7 @@ struct NativePreviewFailure: LocalizedError {
 @MainActor
 final class NativePreviewProxy: NSObject, URLSessionTaskDelegate {
     let id = UUID().uuidString
-    let page: String
+    let owner: NativePreviewOwner
     let target: [String: String]
     let remotePort: Int
     let initialPath: String
@@ -18,6 +18,10 @@ final class NativePreviewProxy: NSObject, URLSessionTaskDelegate {
     private(set) var localURL: URL?
     private(set) var status = "starting"
     private(set) var error: String?
+    #if os(macOS)
+    private(set) var authorizationEnded = false
+    private var sessionConfirmed = false
+    #endif
     private let socketURL: URL
     private let origin: URL
     private let trust: @MainActor (URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?)?
@@ -44,11 +48,11 @@ final class NativePreviewProxy: NSObject, URLSessionTaskDelegate {
         6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
     ]
 
-    init(page: String, target: [String: String], port: Int, path: String, upstreamProtocol: String,
+    init(owner: NativePreviewOwner, target: [String: String], port: Int, path: String, upstreamProtocol: String,
          socketURL: URL, origin: URL,
          trust: @escaping @MainActor (URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?)?,
          changed: @escaping @MainActor () -> Void) {
-        self.page = page
+        self.owner = owner
         self.target = target
         remotePort = port
         initialPath = path
@@ -209,6 +213,9 @@ final class NativePreviewProxy: NSObject, URLSessionTaskDelegate {
         var request = URLRequest(url: socketURL)
         request.setValue(origin.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")),
                          forHTTPHeaderField: "Origin")
+        #if os(macOS)
+        request.setValue("app", forHTTPHeaderField: "X-Clanky-Preview-Lifetime")
+        #endif
         let socket = session.webSocketTask(with: request)
         socket.maximumMessageSize = 12 * 1024 * 1024
         self.socket = socket
@@ -227,9 +234,19 @@ final class NativePreviewProxy: NSObject, URLSessionTaskDelegate {
                     try self.receive(data)
                 }
             } catch {
-                self?.stop("Preview connection ended: \(error.localizedDescription)")
+                guard let self, self.status == "starting" || self.status == "active" else { return }
+                #if os(macOS)
+                self.authorizationEnded = socket.closeCode.rawValue == 4401
+                #endif
+                self.stop("Preview connection ended: \(error.localizedDescription)")
             }
         }
+        #if os(iOS)
+        sendHello()
+        #endif
+    }
+
+    private func sendHello() {
         Task { [weak self] in
             guard let self, let localURL else { return }
             await forward([
@@ -247,10 +264,26 @@ final class NativePreviewProxy: NSObject, URLSessionTaskDelegate {
             throw NativePreviewFailure(message: "Invalid preview transport response.")
         }
         switch type {
-        case "connected": return
+        case "connected":
+            #if os(macOS)
+            guard !sessionConfirmed, case let .session(_, familyID) = owner,
+                  let confirmed = message["sessionFamilyId"] as? String else {
+                throw NativePreviewFailure(message: "Update the Clanky controller to start app-scoped previews.")
+            }
+            guard UUID(uuidString: confirmed) == familyID else {
+                throw NativePreviewFailure(message: "The preview bridge belongs to a different device session.")
+            }
+            sessionConfirmed = true
+            sendHello()
+            #endif
         case "bridge.ping":
             Task { await forward(["type": "bridge.pong"]) }
         case "ready":
+            #if os(macOS)
+            guard sessionConfirmed else {
+                throw NativePreviewFailure(message: "The preview bridge did not confirm the device session.")
+            }
+            #endif
             guard status == "starting", let previewID = message["previewId"] as? String, !previewID.isEmpty else {
                 throw NativePreviewFailure(message: "Invalid preview registration response.")
             }

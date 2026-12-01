@@ -23,7 +23,7 @@ import {
 } from "./client-session";
 import { clankyClientRuntime } from "./runtime";
 import { getDemoController } from "@/client-sdk/demo/controller";
-import { resetNativePreviews } from "./native-previews";
+import { resetNativePreviews, setMacNativePreviewSession } from "./native-previews";
 import { measurePerformanceRequest } from "./performance-stats";
 import { measureRealtimeConnection } from "./performance-realtime";
 
@@ -208,7 +208,10 @@ subscribeClientSession(() => {
   const scope = session.authenticated && !session.demo ? getClientStorageScope() : undefined;
   if (scope !== previewSessionScope) {
     previewSessionScope = scope;
-    void resetNativePreviews().catch(error => {
+    const transition = window.clankyPreviews?.platform === "macos"
+      ? setMacNativePreviewSession(scope ? session.endpoint : undefined)
+      : resetNativePreviews();
+    void transition.catch(error => {
       createLogger("nativePreviews").error("Unable to close previews after a client session change", { error: String(error) });
     });
   }

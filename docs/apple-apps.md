@@ -1475,8 +1475,10 @@ The app does not chain background tasks or request VPN, audio or location modes
 to keep a preview alive. Force-quitting still ends all preview activity.
 
 On Mac, previews open in the external system browser and their native proxies
-continue while Clanky runs. On both platforms, closing the owning window,
-document or signed-in session also closes its previews.
+belong to the signed-in device session, not a window. Closing or reloading
+the window leaves the proxy running, including when no Clanky windows remain.
+Signing out, losing session authorization, or quitting Clanky stops the proxy.
+On iPhone/iPad, closing the owning window or document still stops its previews.
 
 ### Frontend updates on iPhone and iPad
 

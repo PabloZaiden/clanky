@@ -1,4 +1,5 @@
 import { ClientAuthorizationError, authorizeClient, refreshClientCredentials, revokeClientCredentials } from "./client-auth";
+import { retireMacNativePreviews } from "./native-previews";
 import {
   browserClientCredentialStore, clientStorageKey, credentialsKey, readClientCredentials, withClientCredentialLock,
   type WebAppClientCredentials, type WebAppClientCredentialStore,
@@ -188,6 +189,7 @@ export async function selectClientEndpoint(endpoint: string): Promise<void> {
   if (previous) await withClientCredentialLock(previous, async () => { await store.remove(previous); }, undefined, store);
   const result = writeStorage(clientStorageKey("endpoint"), normalized);
   if (!result.ok) throw result.error;
+  await retireMacNativePreviews();
   recordClientSessionDiagnostic("server-changed");
   login?.abort();
   // A fresh JavaScript context also retires application-owned caches and pending work.
@@ -251,6 +253,7 @@ export async function logoutClient(): Promise<void> {
       await store.remove(endpoint);
       recordClientSessionDiagnostic("signed-out");
     }, undefined, store);
+    await retireMacNativePreviews();
     if (previous) await revokeClientCredentials(previous);
     window.location.reload();
   } catch (error) {

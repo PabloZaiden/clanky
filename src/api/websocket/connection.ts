@@ -18,11 +18,25 @@ export const PREVIEW_BRIDGE_KEEPALIVE_INTERVAL_MS = 30000;
 /** Set of active WebSocket connections for tracking and limit enforcement */
 export const activeConnections = new Set<ServerWebSocket<WebSocketData>>();
 
+export function checkPreviewDeviceSession(ws: ServerWebSocket<WebSocketData>): boolean {
+  const session = ws.data.previewDeviceSession;
+  if (!session) return true;
+  try {
+    if (session.isActive()) return true;
+    ws.close(4401, "Preview device session is no longer active");
+  } catch (error) {
+    log.error("Failed to verify preview device session", { error: String(error) });
+    ws.close(1011, "Preview device session verification failed");
+  }
+  return false;
+}
+
 export function startPreviewBridgeKeepalive(
   ws: ServerWebSocket<WebSocketData>,
   intervalMs = PREVIEW_BRIDGE_KEEPALIVE_INTERVAL_MS,
 ): ReturnType<typeof setInterval> {
   const timer = setInterval(() => {
+    if (!checkPreviewDeviceSession(ws)) return;
     try {
       ws.send(JSON.stringify({ type: "bridge.ping" }));
     } catch (sendError) {
@@ -86,7 +100,8 @@ export function open(ws: ServerWebSocket<WebSocketData>): void {
     return;
   }
   if (previewBridgeMode) {
-    ws.send(JSON.stringify({ type: "connected" }));
+    if (!checkPreviewDeviceSession(ws)) return;
+    ws.send(JSON.stringify({ type: "connected", sessionFamilyId: ws.data.previewDeviceSession?.familyId }));
     ws.data.previewBridgeKeepalive = startPreviewBridgeKeepalive(ws);
     return;
   }
