@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createLogger, useLiveQuery, useWebAppRuntime } from "@pablozaiden/webapp/web";
 import { CHAT_PULL_REQUEST_BATCH_LIMIT, OPEN_CHAT_PULL_REQUEST_REFRESH_MS, type Chat, type ChatPullRequest, type ChatPullRequestSnapshot } from "@/shared/chat";
 import { CLANKY_REALTIME_RESOURCES } from "@/shared/realtime";
@@ -9,10 +9,16 @@ import { isAbortError, SNAPSHOT_REQUEST_TIMEOUT_MS } from "../../lib/request-lif
 import { PULL_REQUEST_STATE_COLORS, PullRequestIcon } from "../common/Icons";
 
 const log = createLogger("sidebar-pull-requests");
+const MAX_RETAINED_BADGES = 500;
 const EMPTY_DEMAND = new Map<string, string>();
-const EMPTY_RESULTS = new Map<string, ChatPullRequestSnapshot>();
+const EMPTY_BADGES = new Map<string, RetainedBadge>();
 type Demand = ReadonlyMap<string, string>;
 type SidebarDemand = ReturnType<typeof createSidebarDemand>;
+
+interface RetainedBadge {
+  association: string;
+  repositories: ReadonlyMap<string | null, ChatPullRequest>;
+}
 
 interface BatchSnapshot {
   demand: SidebarDemand;
@@ -20,6 +26,28 @@ interface BatchSnapshot {
   statuses: ReadonlyMap<string, ChatPullRequestSnapshot>;
   includePrivate: boolean;
   subscription: number;
+}
+
+function retainBadges(previous: ReadonlyMap<string, RetainedBadge>, batch: BatchSnapshot): ReadonlyMap<string, RetainedBadge> {
+  const badges = new Map(previous);
+  for (const [chatId, association] of batch.associations) {
+    badges.delete(chatId);
+    const snapshot = batch.statuses.get(chatId);
+    if (!snapshot) continue;
+    const old = previous.get(chatId);
+    const repositories = new Map<string | null, ChatPullRequest>();
+    for (const { repository, pullRequest, lookup } of snapshot.repositories) {
+      const confirmed = pullRequest ?? (old?.association === association && (lookup === "pending" || lookup === "unavailable")
+        ? old.repositories.get(repository) : undefined);
+      if (confirmed) repositories.set(repository, confirmed);
+    }
+    if (repositories.size) badges.set(chatId, { association, repositories });
+  }
+  for (const id of badges.keys()) {
+    if (badges.size <= MAX_RETAINED_BADGES) break;
+    badges.delete(id);
+  }
+  return badges;
 }
 
 function createSidebarDemand() {
@@ -71,8 +99,7 @@ function createSidebarDemand() {
 
 const SidebarPullRequests = createContext<{
   demand: SidebarDemand;
-  statuses: ReadonlyMap<string, ChatPullRequestSnapshot>;
-  associations: Demand;
+  badges: ReadonlyMap<string, RetainedBadge>;
 } | null>(null);
 
 function readBatch(ids: readonly string[], includePrivate: boolean, refresh: "none" | "stale" | "open", signal: AbortSignal) {
@@ -116,6 +143,22 @@ export function SidebarPullRequestProvider({ children, enabled, includePrivate }
     },
   });
   const current = query.data?.demand === demand && query.data.includePrivate === includePrivate ? query.data : undefined;
+  const [retained, setRetained] = useState<{
+    demand: SidebarDemand;
+    includePrivate: boolean;
+    badges: ReadonlyMap<string, RetainedBadge>;
+  }>();
+  const badges = retained?.demand === demand && retained.includePrivate === includePrivate ? retained.badges : EMPTY_BADGES;
+
+  // Changing the observed rows resets the live query, not the last confirmed badges.
+  useLayoutEffect(() => {
+    setRetained((previous) => {
+      const scoped = active && previous?.demand === demand && previous.includePrivate === includePrivate ? previous : undefined;
+      if (!active || !current) return scoped;
+      return { demand, includePrivate, badges: retainBadges(scoped?.badges ?? EMPTY_BADGES, current) };
+    });
+  }, [active, current, demand, includePrivate]);
+
   const refreshSnapshot = query.refresh;
   const openIds = useMemo(() => ids.filter((id) => current?.associations.get(id) === associations.get(id)
     && current?.statuses.get(id)?.nextOpenRefreshInMs !== undefined), [ids, current, associations]);
@@ -142,11 +185,7 @@ export function SidebarPullRequestProvider({ children, enabled, includePrivate }
     return () => { clearTimeout(timer); abort.abort(); };
   }, [active, visible, openIds, current, query.realtimeStatus, includePrivate, refreshSnapshot]);
 
-  const value = useMemo(() => ({
-    demand,
-    statuses: current?.statuses ?? EMPTY_RESULTS,
-    associations: current?.associations ?? EMPTY_DEMAND,
-  }), [demand, current]);
+  const value = useMemo(() => ({ demand, badges }), [demand, badges]);
   return <SidebarPullRequests.Provider value={active ? value : null}>{children}</SidebarPullRequests.Provider>;
 }
 
@@ -169,8 +208,10 @@ export function SidebarPullRequestBadge({ chat }: { chat: Chat }) {
     if (element && demand) return demand.observe(element, chatId, association);
   }, [demand, chatId, association]);
   if (!context) return null;
-  const result = context.associations.get(chatId) === association ? context.statuses.get(chatId) : undefined;
-  const pullRequests = [...new Map(result?.repositories.flatMap(({ pullRequest }) => pullRequest ? [[pullRequest.url, pullRequest] as const] : [])).values()];
+  const badge = context.badges.get(chatId);
+  const pullRequests = badge?.association === association
+    ? [...new Map([...badge.repositories.values()].map((pr) => [pr.url, pr])).values()]
+    : [];
   if (pullRequests.length === 0) return <span ref={ref} className="pointer-events-none absolute h-px w-px" aria-hidden="true" />;
   const first = pullRequests[0]!;
   const counts = (["open", "closed", "merged"] as const).flatMap((state) => {
