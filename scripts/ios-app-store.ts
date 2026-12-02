@@ -13,7 +13,8 @@ const storeVersion = resource.extend({
 const submission = resource.extend({
   attributes: z.object({ state: z.string(), submittedDate: z.string().nullable().optional() }),
 });
-const editableStates = new Set(["PREPARE_FOR_SUBMISSION", "DEVELOPER_REJECTED", "REJECTED", "METADATA_REJECTED"]);
+const rejectedStates = new Set(["DEVELOPER_REJECTED", "REJECTED", "METADATA_REJECTED"]);
+const editableStates = new Set(["PREPARE_FOR_SUBMISSION", ...rejectedStates]);
 const publishedStates = new Set(["READY_FOR_DISTRIBUTION", "REPLACED_WITH_NEW_VERSION"]);
 const localization = resource.extend({ attributes: z.object({
   locale: z.string(), description: z.string().nullish(), keywords: z.string().nullish(),
@@ -80,14 +81,19 @@ export async function ensureAppStoreVersion(
   const versions = await client.list(`/v1/apps/${appId}/appStoreVersions`, storeVersion, {
     "filter[platform]": "IOS",
   });
-  const conflict = versions.find(row => row.attributes.versionString !== version
-    && !publishedStates.has(row.attributes.appVersionState));
-  if (conflict) {
-    throw new Error(`Resolve pending iOS ${conflict.attributes.versionString} (${conflict.id}) before publishing ${version}. No version was changed.`);
-  }
   const matching = versions.filter(row => row.attributes.versionString === version);
   if (matching.length > 1) throw new Error(`Apple returned multiple iOS ${version} versions.`);
-  let draft = matching[0];
+  const pending = versions.filter(row => row.attributes.versionString !== version
+    && !publishedStates.has(row.attributes.appVersionState));
+  const [previous] = pending;
+  if (previous && (pending.length !== 1 || matching.length
+    || !rejectedStates.has(previous.attributes.appVersionState)
+    || compareVersions(parseMarketingVersion(previous.attributes.versionString), parseMarketingVersion(version)) >= 0)) {
+    const conflicts = pending.map(row => `${row.attributes.versionString} (${row.attributes.appVersionState})`).join(", ");
+    throw new Error(`Resolve pending iOS ${conflicts} before publishing ${version}. No version was changed.`);
+  }
+  const isUpdate = versions.some(row => publishedStates.has(row.attributes.appVersionState));
+  let draft = matching[0] ?? previous;
   let whatsNew: string | undefined;
   if (!draft) {
     const copyright = getPublishedCopyright(versions, version);
@@ -100,12 +106,15 @@ export async function ensureAppStoreVersion(
       relationships: { app: { data: { type: "apps", id: appId } } },
     } })).data;
     console.error(`Created iOS ${version} draft ${draft.id}; inherited metadata will be validated before upload.`);
+  } else if (previous && isUpdate) {
+    whatsNew = readAppStoreReleaseNotes(releaseNotes);
   }
-  requireEditableVersion(draft, version);
+  requireEditableVersion(draft, previous?.attributes.versionString ?? version);
   const primary = await primaryLocalization(client, appId, draft.id);
-  if (whatsNew !== undefined || (versions.some(row => publishedStates.has(row.attributes.appVersionState))
-    && !primary.attributes.whatsNew?.trim())) {
-    whatsNew ??= readAppStoreReleaseNotes(releaseNotes);
+  if (whatsNew === undefined && isUpdate && !primary.attributes.whatsNew?.trim()) {
+    whatsNew = readAppStoreReleaseNotes(releaseNotes);
+  }
+  if (whatsNew !== undefined && primary.attributes.whatsNew !== whatsNew) {
     const updated = z.object({ data: localization }).parse(await client.api(
       `/v1/appStoreVersionLocalizations/${primary.id}`, "PATCH", { data: {
         type: "appStoreVersionLocalizations", id: primary.id, attributes: { whatsNew },
@@ -114,6 +123,19 @@ export async function ensureAppStoreVersion(
     if (updated.id !== primary.id || updated.attributes.whatsNew !== whatsNew) {
       throw new Error("Apple did not confirm the intended App Store What's New.");
     }
+  }
+  if (previous) {
+    // Write release notes before renumbering so a rerun cannot reuse the new draft with stale notes.
+    console.error(`Renumbering rejected iOS ${previous.attributes.versionString} (${draft.id}) to ${version}; inspect App Store Connect if interrupted.`);
+    const updated = z.object({ data: storeVersion }).parse(await client.api(
+      `/v1/appStoreVersions/${draft.id}`, "PATCH", { data: {
+        type: "appStoreVersions", id: draft.id, attributes: { versionString: version },
+      } },
+    )).data;
+    if (updated.id !== draft.id || updated.attributes.versionString !== version) {
+      throw new Error("Apple did not confirm the intended App Store version number.");
+    }
+    requireEditableVersion(updated, version);
   }
   const preparedId = await prepareAppStoreVersion(client, appId, version);
   if (preparedId !== draft.id) throw new Error("The prepared App Store version changed during preparation.");

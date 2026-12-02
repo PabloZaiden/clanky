@@ -313,13 +313,18 @@ notes as data, not shell code.
 
 Before building, the workflow reuses an editable App Store draft matching the
 release number. Prepared copy and media are preserved; missing primary-language
-What's New is filled from the release's dedicated section. If no draft exists,
-it creates the matching iOS version using Apple's current-version metadata
-inheritance, copies copyright unchanged from the highest iOS version ready for
-distribution, and sets What's New from the selected release.
-Another pending version or active review blocks preparation rather than being
-renamed, overwritten or submitted accidentally. The first App Store version
-must still be prepared manually because there is no distributed listing to inherit.
+What's New is filled from the release's dedicated section. If no matching draft
+exists and the only pending iOS version is older and marked Developer Rejected,
+Rejected, or Metadata Rejected, the workflow reuses that record and renumbers it.
+It preserves the listing and screenshots and replaces primary-language What's New
+for an update. Other pending versions or an active review (including unresolved
+issues) block preparation.
+
+If there is no draft to reuse, the workflow creates the matching iOS version using
+Apple's current-version metadata inheritance, copies copyright unchanged from
+the highest iOS version ready for distribution, and sets What's New from the
+selected release. The first App Store draft must still be prepared manually
+because there is no distributed listing to inherit.
 
 Inherited metadata must pass the same preflight as a prepared draft: copyright,
 primary-language description/keywords/support URL, release notes for updates,
