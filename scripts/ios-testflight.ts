@@ -51,7 +51,6 @@ const profileSchema = z.object({
 const uploadIdentity = z.object({
   appId: z.string().min(1), bundleId: z.string().regex(/^[A-Za-z0-9.-]+$/), releaseTag: z.literal(tag),
   sourceRevision: z.string().regex(/^[a-f0-9]{40}$/), buildNumber: z.string().regex(/^[1-9]\d{0,3}$/),
-  uploadedAt: z.number().int().positive(),
 });
 const receiptSchema = z.discriminatedUnion("internalOnly", [
   uploadIdentity.extend({ internalOnly: z.literal(false), draftId: z.string().min(1) }),
@@ -248,7 +247,7 @@ print(json.dumps({k: p[k] for k in keys if k in p}))
   await mkdir(keys, { mode: 0o700 });
   await writeFile(join(keys, `AuthKey_${keyId}.p8`), `${privateKey}\n`, { mode: 0o600 });
   const receipt = receiptSchema.parse({
-    appId: app.id, bundleId, releaseTag: tag, sourceRevision, buildNumber, uploadedAt: Date.now(),
+    appId: app.id, bundleId, releaseTag: tag, sourceRevision, buildNumber,
     ...(appStore ? { internalOnly: false, draftId } : {
       internalOnly: true, groupId: group?.id, appName: app.attributes.name,
       signingCertificateSHA1: identity, teamId: team, profileUUID: profile.UUID,
@@ -257,7 +256,7 @@ print(json.dumps({k: p[k] for k in keys if k in p}))
   console.error(`Uploading verified iOS ${version} (${buildNumber}); ${appStore ? "App Review submission and automatic release will follow processing" : "no external distribution or App Store submission"}.`);
   await run(["xcrun", "altool", "--upload-package", ipa, "--api-key", keyId, "--api-issuer", issuer],
     false, { ...process.env, API_PRIVATE_KEYS_DIR: keys });
-  return { ...receipt, uploadedAt: Date.now() };
+  return receipt;
 }
 
 async function finishPublication(receipt: UploadReceipt) {
@@ -267,7 +266,7 @@ async function finishPublication(receipt: UploadReceipt) {
   }
   const filters = { "filter[app]": appId, "filter[preReleaseVersion.version]": version!,
     "filter[preReleaseVersion.platform]": "IOS", "filter[version]": buildNumber };
-  const deadline = receipt.uploadedAt + 30 * 60_000;
+  const deadline = Date.now() + 30 * 60_000;
   while (Date.now() < deadline) {
     const builds = await list("/v1/builds", buildSchema, filters);
     if (builds.length > 1) throw new Error("Apple returned multiple builds for the same marketing/build version.");
