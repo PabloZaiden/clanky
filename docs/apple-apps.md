@@ -92,17 +92,18 @@ Mac app during nightly/manual main publication and published releases,
 excluding the rolling `latest` release event. Ordinary main merges do not build,
 sign or publish apps. See the [nightly/manual publication entrypoint](binary-updates.md).
 The Mac job uses GitHub's Apple Silicon `xcode-27` runner and its installed
-Xcode 27.1. The CLI publisher compiles its four Linux/macOS Bun targets on the
-same runner image. Mac distribution signing and notarization run after
-compilation with protected CI credentials.
+Xcode 27.1, as do the Darwin CLI builds. Linux CLI targets build separately on
+Ubuntu. Mac distribution signing and notarization run after compilation with
+protected CI credentials.
 
 The job runs `bun run build:apple:macos`, bundling the standalone controller and
 shared web UI. Nightly/manual main runs use Xcode's Debug configuration;
 published versioned releases use Release. Mac archives embed an increasing
-native build number and their distribution channel/version. The Mac build
-waits for CLI publication and uses its exact version: the release tag without
-`v` or the CLI publisher's rolling main version. Superseded main commits are
-skipped. Before signing and packaging, both connection-mode bootstraps,
+native build number and their distribution channel/version. Mac and CLI
+builds start independently with one shared version: the release tag without
+`v` or the rolling main version. Upload still waits for CLI publication and
+rejects a version mismatch or skips a superseded main commit. Before signing
+and packaging, both connection-mode bootstraps,
 frontend metadata and the integrity manifest must match that version and
 source, and the controller must report that version. Publication rejects a
 version or configuration mismatch.
@@ -254,10 +255,12 @@ non-exempt encryption: native hashing, client signing and transport use
 CryptoKit/Web Crypto/system networking. Reassess this declaration before adding
 cryptography not provided by the operating system.
 
-The Apple upload is followed by bounded processing and internal-readiness
-verification. The selected internal group must still have automatic distribution
-enabled and at least one tester when the build is ready. This automatic-only
-flow does not manually assign build/group relationships, which Apple can reject
+After Xcode exports and uploads the IPA, a Linux job waits for Apple and verifies
+internal readiness for that exact build. Both jobs share one iOS distribution
+queue with the public App Store workflow. The selected internal group must still
+have automatic distribution enabled and at least one tester when the build is
+ready. This automatic-only flow does not manually assign build/group
+relationships, which Apple can reject
 for internal-only uploads even when the build is already available.
 Apple rejection, compliance/credential/signature problems or timeout
 fail the job, with no automatic uncertain upload retry or unsigned fallback.
@@ -328,10 +331,10 @@ in App Store Connect when the shipping behavior changes. Apple additionally
 validates exact screenshot specifications, other locales, privacy, agreements
 and other submission requirements.
 
-After processing, the workflow rechecks readiness without creating versions or
-refilling fields, selects the verified build,
-changes that version to **automatic release after approval**, and submits only
-that app version using the review-submissions API. Existing active iOS review
+After Xcode exports and uploads the IPA, a Linux job verifies Apple processing,
+rechecks readiness without creating versions or refilling fields, selects the
+verified build, changes that version to **automatic release after approval**,
+and submits only that app version using the review-submissions API. Existing active iOS review
 submissions block it before upload; it never includes unrelated review items.
 The Actions summary records submission, not approval or actual availability.
 Apple handles publication after approval; no runner waits for the review.

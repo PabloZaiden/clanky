@@ -80,6 +80,8 @@ publishing. Main merges do not deploy: the
 Docker and native assets succeed. Stable releases also trigger publication;
 drafts, prereleases and the rolling `latest` release do not select stable.
 Both channels must be published together from their exact source revisions.
+The stable Mac feed refresh reuses those browser snapshots when both source
+revisions still match; a cache miss builds them again.
 Publication succeeds only after verifying the publicly served metadata,
 integrity manifests and connection bootstraps, not merely admitting deployment.
 If GitHub cannot list the uploaded artifact before the deploy step, rerun

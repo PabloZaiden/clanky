@@ -22,14 +22,14 @@
       "id": "linux-x64",
       "os": "linux",
       "architecture": "x64",
-      "runner": "xcode-27",
+      "runner": "ubuntu-24.04",
       "bunTarget": "bun-linux-x64"
     },
     {
       "id": "linux-arm64",
       "os": "linux",
       "architecture": "arm64",
-      "runner": "xcode-27",
+      "runner": "ubuntu-24.04",
       "bunTarget": "bun-linux-arm64"
     },
     {

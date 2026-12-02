@@ -100,9 +100,10 @@ not by the release label. Preserve the workflow's build sequence on both
 channels. See
 [Linux desktop](linux-desktop.md) for download, launch and update instructions.
 
-Stable and rolling binary builds share one Apple Silicon `xcode-27` compilation
-job. It installs dependencies and runs prebuild once, then uses the same Bun
-entrypoint to compile Linux and Darwin x64/arm64 targets in sequence. Only
+For both channels, CLI and desktop builds start independently after metadata
+resolves their shared version. An Ubuntu job compiles both Linux CLI targets;
+one Apple Silicon `xcode-27` job compiles both Darwin targets. Both jobs use
+the same Bun entrypoint and Linux also validates types and the client SDK. Only
 Darwin binaries receive Developer ID Application signing with Hardened Runtime
 and secure timestamps. On both channels, the two standalone architectures
 share one Apple notarization submission after compilation; publication requires

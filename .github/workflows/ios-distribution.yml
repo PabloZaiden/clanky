@@ -1,0 +1,173 @@
+name: Distribute a signed iOS build
+
+on:
+  workflow_call:
+    inputs:
+      release_tag:
+        required: true
+        type: string
+      source_revision:
+        required: true
+        type: string
+      app_store:
+        default: false
+        type: boolean
+      release_notes:
+        default: '""'
+        type: string
+    secrets:
+      signing_certificate:
+        required: true
+      signing_password:
+        required: true
+      provisioning_profile:
+        required: true
+      apple_key:
+        required: true
+      apple_key_id:
+        required: true
+      apple_issuer_id:
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  IOS_RELEASE_TAG: ${{ inputs.release_tag }}
+  IOS_SOURCE_REVISION: ${{ inputs.source_revision }}
+  IOS_MODE: ${{ inputs.app_store && 'app-store' || 'internal' }}
+  IOS_TESTFLIGHT_GROUP: ${{ vars.CLANKY_IOS_TESTFLIGHT_GROUP }}
+
+jobs:
+  upload:
+    name: Archive, verify and upload iOS build
+    runs-on: xcode-27
+    timeout-minutes: 60
+    outputs:
+      receipt: ${{ steps.upload.outputs.receipt }}
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+    steps:
+      - name: Checkout pinned release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source_revision }}
+          path: release-source
+          persist-credentials: false
+
+      - name: Checkout App Store publication tooling
+        if: inputs.app_store && inputs.source_revision != github.sha
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: publication-tooling
+          persist-credentials: false
+
+      - name: Require release containing bundled-only App Store tooling
+        if: inputs.app_store
+        working-directory: release-source
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -f scripts/ios-app-store.ts ]] \
+            || ! grep -q '<key>ClankyFrontendUpdates</key>' native/Configuration/iOS.plist; then
+            echo "The latest release predates bundled-only App Store builds. Create a normal release after merging this tooling first." >&2
+            exit 1
+          fi
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: latest
+
+      - name: Install release source dependencies
+        working-directory: release-source
+        run: bun install --frozen-lockfile
+
+      - name: Install publication tooling dependencies
+        if: inputs.app_store && inputs.source_revision != github.sha
+        working-directory: publication-tooling
+        run: bun install --frozen-lockfile
+
+      - name: Archive, verify and upload
+        id: upload
+        working-directory: release-source
+        env:
+          IOS_RELEASE_NOTES_JSON: ${{ inputs.release_notes }}
+          IOS_SIGNING_CERTIFICATE_BASE64: ${{ secrets.signing_certificate }}
+          IOS_SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.signing_password }}
+          IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.provisioning_profile }}
+          IOS_APP_STORE_KEY_P8: ${{ secrets.apple_key }}
+          IOS_APP_STORE_KEY_ID: ${{ secrets.apple_key_id }}
+          IOS_APP_STORE_ISSUER_ID: ${{ secrets.apple_issuer_id }}
+          IOS_TOOLING: ${{ inputs.app_store && inputs.source_revision != github.sha && '../publication-tooling' || '.' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(--upload)
+          if [[ "$IOS_MODE" == app-store ]]; then args+=(--app-store); fi
+          receipt="$(GITHUB_SHA="$IOS_SOURCE_REVISION" bun "$IOS_TOOLING/scripts/ios-testflight.ts" "$IOS_RELEASE_TAG" "${args[@]}")"
+          printf 'receipt=%s\n' "$receipt" >> "$GITHUB_OUTPUT"
+
+  complete:
+    name: Verify iOS processing and complete distribution
+    needs: upload
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout exact publication tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.app_store && github.sha || inputs.source_revision }}
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: latest
+
+      - name: Install publication tooling dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Verify processing and finish the selected distribution
+        env:
+          IOS_UPLOAD_RECEIPT: ${{ needs.upload.outputs.receipt }}
+          IOS_APP_STORE_KEY_P8: ${{ secrets.apple_key }}
+          IOS_APP_STORE_KEY_ID: ${{ secrets.apple_key_id }}
+          IOS_APP_STORE_ISSUER_ID: ${{ secrets.apple_issuer_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          result="$RUNNER_TEMP/ios-distribution.json"
+          args=(--complete)
+          if [[ "$IOS_MODE" == app-store ]]; then args+=(--app-store); fi
+          bun scripts/ios-testflight.ts "$IOS_RELEASE_TAG" "${args[@]}" > "$result"
+          jq -e --arg frontend_version "${IOS_RELEASE_TAG#v}" --arg source "$IOS_SOURCE_REVISION" '
+            .frontendVersion == $frontend_version and .sourceRevision == $source
+            and .processingState == "VALID" and .configuration == "Release" and .architecture == "arm64"
+          ' "$result" > /dev/null
+          if [[ "$IOS_MODE" == app-store ]]; then
+            jq -e --arg version "${IOS_RELEASE_TAG#v}" '
+              .version == $version and .internalOnly == false and .frontendUpdatesEnabled == false
+              and .buildAudienceType == "APP_STORE_ELIGIBLE" and .releaseType == "AFTER_APPROVAL"
+              and (.reviewSubmissionId | length > 0) and (.appStoreVersionId | length > 0)
+              and (.reviewState == "WAITING_FOR_REVIEW" or .reviewState == "IN_REVIEW"
+                or .reviewState == "COMPLETING" or .reviewState == "COMPLETE")
+            ' "$result" > /dev/null
+            jq -r '"### App Review submission\n\n"
+              + "iOS " + .version + " (" + .buildNumber + ") submitted as `" + .reviewSubmissionId + "`.\n\n"
+              + "Review state: `" + .reviewState + "`. Automatic public release is configured after Apple approval.\n\n"
+              + "Source: `" + .sourceRevision + "`. Submission is not proof of approval or publication."
+            ' "$result" >> "$GITHUB_STEP_SUMMARY"
+          else
+            jq -e '
+              .internalOnly == true and .frontendUpdatesEnabled == true
+              and (.internalBuildState == "READY_FOR_BETA_TESTING" or .internalBuildState == "IN_BETA_TESTING")
+              and .internalTesterCount > 0
+            ' "$result" > /dev/null
+            jq -r '"### Internal TestFlight\n\n"
+              + "iOS " + .version + " (" + .buildNumber + ") is available to **" + .internalGroupName + "**.\n\n"
+              + "Bundled frontend: `" + .frontendVersion + "`.\n\n"
+              + "Source: `" + .sourceRevision + "`. Internal-only; no external testing or App Store submission."
+            ' "$result" >> "$GITHUB_STEP_SUMMARY"
+          fi
