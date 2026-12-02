@@ -7,15 +7,21 @@ import { createAppleDistributionCommands, createAppStoreConnectClient } from "./
 import { ensureAppStoreVersion, submitAppStoreVersion } from "./ios-app-store";
 import { verifyAppleFrontend } from "./verify-apple-frontend";
 
-const [tag, mode, ...extra] = process.argv.slice(2);
+const [tag, ...options] = process.argv.slice(2);
 const version = tag?.match(/^v((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/)?.[1];
-if (!tag || !version || extra.length || (mode !== undefined && mode !== "--app-store")) {
-  throw new Error("Usage: bun scripts/ios-testflight.ts vX.Y.Z[-prerelease] [--app-store]");
+const appStore = options.includes("--app-store");
+const uploadOnly = options.includes("--upload");
+const completeOnly = options.includes("--complete");
+if (!tag || !version || (uploadOnly && completeOnly) || options.length !== Number(appStore) + Number(uploadOnly) + Number(completeOnly)) {
+  throw new Error("Usage: bun scripts/ios-testflight.ts vX.Y.Z[-prerelease] [--app-store] [--upload | --complete]");
 }
-const appStore = mode === "--app-store";
 if (appStore && tag !== `v${version}`) throw new Error("App Store publication requires a stable versioned release.");
 const frontendVersion = tag.slice(1);
-if (process.platform !== "darwin") throw new Error("iOS distribution requires macOS and Xcode.");
+if (!completeOnly && process.platform !== "darwin") throw new Error("iOS archiving and upload require macOS and Xcode.");
+const expectedSource = process.env["IOS_SOURCE_REVISION"] ?? (!appStore && !completeOnly ? process.env["GITHUB_SHA"] : undefined);
+if ((appStore || completeOnly || uploadOnly) && !/^[a-f0-9]{40}$/.test(expectedSource ?? "")) {
+  throw new Error("iOS publication requires an exact IOS_SOURCE_REVISION.");
+}
 const { secret, redact, safe, run, importIdentity } = createAppleDistributionCommands();
 const keyId = secret("IOS_APP_STORE_KEY_ID");
 const issuer = secret("IOS_APP_STORE_ISSUER_ID");
@@ -42,20 +48,27 @@ const profileSchema = z.object({
   Entitlements: z.record(z.string(), z.unknown()), ExpirationDate: z.string(),
   ProvisionedDevices: z.array(z.string()).optional(), ProvisionsAllDevices: z.boolean().optional(),
 });
-const work = await mkdtemp(join(process.env["RUNNER_TEMP"] ?? "/tmp", "clanky-ios-testflight-"));
-await chmod(work, 0o700);
-const keychain = join(work, "signing.keychain-db");
+const uploadIdentity = z.object({
+  appId: z.string().min(1), bundleId: z.string().regex(/^[A-Za-z0-9.-]+$/), releaseTag: z.literal(tag),
+  sourceRevision: z.string().regex(/^[a-f0-9]{40}$/), buildNumber: z.string().regex(/^[1-9]\d{0,3}$/),
+});
+const receiptSchema = z.discriminatedUnion("internalOnly", [
+  uploadIdentity.extend({ internalOnly: z.literal(false), draftId: z.string().min(1) }),
+  uploadIdentity.extend({
+    internalOnly: z.literal(true), groupId: z.string().min(1), appName: z.string(),
+    signingCertificateSHA1: z.string().regex(/^[A-F0-9]{40}$/), teamId: z.string().regex(/^[A-Z0-9]{10}$/),
+    profileUUID: z.string().uuid(),
+  }),
+]);
+type UploadReceipt = z.infer<typeof receiptSchema>;
+
 let originalSearchList: string[] | undefined;
 let installedProfile: string | undefined;
 let ownsProfile = false;
 let profileBytes: Buffer | undefined;
 
-async function publish() {
+async function archiveAndUpload(work: string, keychain: string): Promise<UploadReceipt> {
   const sourceRevision = (await run(["git", "rev-parse", "HEAD"], true)).trim();
-  const expectedSource = appStore ? process.env["IOS_SOURCE_REVISION"] : process.env["GITHUB_SHA"];
-  if (appStore && !/^[a-f0-9]{40}$/.test(expectedSource ?? "")) {
-    throw new Error("App Store publication requires an exact IOS_SOURCE_REVISION.");
-  }
   if (expectedSource && sourceRevision !== expectedSource) {
     throw new Error("The checked-out iOS source does not match the selected publication source.");
   }
@@ -233,12 +246,29 @@ print(json.dumps({k: p[k] for k in keys if k in p}))
   const keys = join(work, "private_keys");
   await mkdir(keys, { mode: 0o700 });
   await writeFile(join(keys, `AuthKey_${keyId}.p8`), `${privateKey}\n`, { mode: 0o600 });
+  const receipt = receiptSchema.parse({
+    appId: app.id, bundleId, releaseTag: tag, sourceRevision, buildNumber,
+    ...(appStore ? { internalOnly: false, draftId } : {
+      internalOnly: true, groupId: group?.id, appName: app.attributes.name,
+      signingCertificateSHA1: identity, teamId: team, profileUUID: profile.UUID,
+    }),
+  });
   console.error(`Uploading verified iOS ${version} (${buildNumber}); ${appStore ? "App Review submission and automatic release will follow processing" : "no external distribution or App Store submission"}.`);
   await run(["xcrun", "altool", "--upload-package", ipa, "--api-key", keyId, "--api-issuer", issuer],
     false, { ...process.env, API_PRIVATE_KEYS_DIR: keys });
+  return receipt;
+}
+
+async function finishPublication(receipt: UploadReceipt) {
+  const { appId, bundleId, sourceRevision, buildNumber } = receipt;
+  if ((expectedSource && sourceRevision !== expectedSource) || receipt.internalOnly === appStore) {
+    throw new Error("The iOS upload receipt does not match the selected source and distribution.");
+  }
+  const filters = { "filter[app]": appId, "filter[preReleaseVersion.version]": version!,
+    "filter[preReleaseVersion.platform]": "IOS", "filter[version]": buildNumber };
   const deadline = Date.now() + 30 * 60_000;
   while (Date.now() < deadline) {
-    const builds = await list("/v1/builds", buildSchema, { ...filters, "filter[version]": buildNumber });
+    const builds = await list("/v1/builds", buildSchema, filters);
     if (builds.length > 1) throw new Error("Apple returned multiple builds for the same marketing/build version.");
     const build = builds[0];
     if (build && build.attributes.version !== buildNumber) {
@@ -257,31 +287,29 @@ print(json.dumps({k: p[k] for k in keys if k in p}))
         attributes: z.object({ version: z.literal(version!), platform: z.literal("IOS") }),
       }) }).parse(await api(`/v1/builds/${build.id}/preReleaseVersion`));
       if (!prerelease.data.id) throw new Error("Missing processed iOS prerelease version.");
-      if (appStore) {
-        if (!draftId) throw new Error("Missing prepared App Store version.");
-        const review = await submitAppStoreVersion(client, app.id, version!, draftId, build.id);
-        return { appId: app.id, bundleId, releaseTag: tag, version, frontendVersion, buildNumber,
+      if (!receipt.internalOnly) {
+        const review = await submitAppStoreVersion(client, appId, version!, receipt.draftId, build.id);
+        return { appId, bundleId, releaseTag: tag, version, frontendVersion, buildNumber,
           buildId: build.id, sourceRevision, configuration: "Release", architecture: "arm64",
           internalOnly: false, frontendUpdatesEnabled: false,
           processingState: "VALID", buildAudienceType: audience, ...review };
       }
-      if (!group) throw new Error("Missing verified internal TestFlight group.");
       const detail = z.object({ data: resourceId.extend({
         attributes: z.object({ internalBuildState: z.string() }),
       }) }).parse(await api(`/v1/builds/${build.id}/buildBetaDetail`));
       if (["READY_FOR_BETA_TESTING", "IN_BETA_TESTING"].includes(detail.data.attributes.internalBuildState)) {
-        const currentGroup = z.object({ data: groupSchema }).parse(await api(`/v1/betaGroups/${group.id}`)).data;
+        const currentGroup = z.object({ data: groupSchema }).parse(await api(`/v1/betaGroups/${receipt.groupId}`)).data;
         if (currentGroup.attributes.name !== groupName
           || !currentGroup.attributes.isInternalGroup || !currentGroup.attributes.hasAccessToAllBuilds) {
           throw new Error("The selected automatic internal TestFlight group changed or is no longer available.");
         }
-        const currentTesters = await list(`/v1/betaGroups/${group.id}/betaTesters`, resourceId);
+        const currentTesters = await list(`/v1/betaGroups/${receipt.groupId}/betaTesters`, resourceId);
         if (!currentTesters.length) throw new Error("The internal group has no testers.");
-        return { appId: app.id, appName: app.attributes.name, bundleId, releaseTag: tag, version, frontendVersion,
+        return { appId, appName: receipt.appName, bundleId, releaseTag: tag, version, frontendVersion,
           buildNumber, buildId: build.id, sourceRevision, configuration: "Release", architecture: "arm64",
-          signingCertificateSHA1: identity, teamId: team, profileUUID: profile.UUID,
+          signingCertificateSHA1: receipt.signingCertificateSHA1, teamId: receipt.teamId, profileUUID: receipt.profileUUID,
           internalOnly: true, frontendUpdatesEnabled: true,
-          internalGroupId: group.id, internalGroupName: groupName,
+          internalGroupId: receipt.groupId, internalGroupName: groupName,
           internalTesterCount: currentTesters.length, processingState: "VALID",
           internalBuildState: detail.data.attributes.internalBuildState };
       }
@@ -296,31 +324,46 @@ print(json.dumps({k: p[k] for k in keys if k in p}))
     : `Apple did not make iOS ${version} (${buildNumber}) available to ${groupName} within the processing deadline.`);
 }
 
-let result: Awaited<ReturnType<typeof publish>> | undefined;
-let failure: unknown;
-try {
-  result = await publish();
-} catch (error) {
-  failure = error;
-} finally {
-  const cleanup: (() => Promise<unknown>)[] = [
-    async () => {
-      if (originalSearchList) await run(["security", "list-keychains", "-d", "user", "-s", ...originalSearchList]);
-    },
-    async () => { if (await Bun.file(keychain).exists()) await run(["security", "delete-keychain", keychain]); },
-    async () => {
-      if (ownsProfile && installedProfile) {
-        if (!(await readFile(installedProfile)).equals(profileBytes!)) throw new Error("The owned profile changed; refusing to delete it.");
-        await rm(installedProfile);
+async function upload(): Promise<UploadReceipt> {
+  const work = await mkdtemp(join(process.env["RUNNER_TEMP"] ?? "/tmp", "clanky-ios-testflight-"));
+  const keychain = join(work, "signing.keychain-db");
+  let result: UploadReceipt | undefined;
+  let failure: unknown;
+  try {
+    await chmod(work, 0o700);
+    result = await archiveAndUpload(work, keychain);
+  } catch (error) {
+    failure = error;
+  } finally {
+    const cleanup: (() => Promise<unknown>)[] = [
+      async () => {
+        if (originalSearchList) await run(["security", "list-keychains", "-d", "user", "-s", ...originalSearchList]);
+      },
+      async () => { if (await Bun.file(keychain).exists()) await run(["security", "delete-keychain", keychain]); },
+      async () => {
+        if (ownsProfile && installedProfile) {
+          if (!(await readFile(installedProfile)).equals(profileBytes!)) throw new Error("The owned profile changed; refusing to delete it.");
+          await rm(installedProfile);
+        }
+      },
+      async () => { await rm(work, { recursive: true, force: true }); },
+    ];
+    for (const action of cleanup) {
+      try { await action(); } catch (error) {
+        failure = failure ? new AggregateError([failure, error], "iOS upload and cleanup failed.") : error;
       }
-    },
-    async () => { await rm(work, { recursive: true, force: true }); },
-  ];
-  for (const action of cleanup) {
-    try { await action(); } catch (error) {
-      failure = failure ? new AggregateError([failure, error], "TestFlight publication and cleanup failed.") : error;
     }
   }
+  if (failure) throw failure;
+  if (!result) throw new Error("The iOS upload did not produce a receipt.");
+  return result;
 }
-if (failure) throw failure;
-console.log(JSON.stringify(result));
+
+function readUploadReceipt(): UploadReceipt {
+  const receipt = process.env["IOS_UPLOAD_RECEIPT"];
+  if (!receipt) throw new Error("Missing successful iOS upload receipt. Inspect App Store Connect before rerunning the upload.");
+  return receiptSchema.parse(JSON.parse(receipt));
+}
+
+const receipt = completeOnly ? readUploadReceipt() : await upload();
+console.log(JSON.stringify(uploadOnly ? receipt : await finishPublication(receipt)));
