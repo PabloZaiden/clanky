@@ -29,6 +29,7 @@ import { getClankyClientCapabilities } from "../../client-sdk/capabilities";
 
 export function useShellResources(route: WebAppRoute, isOwner: boolean, config: WebAppConfigState["config"]) {
   const capabilities = getClankyClientCapabilities();
+  const privateItemsPreference = usePrivateItemsPreference();
   const {
     chats,
     loading: chatsLoading,
@@ -40,7 +41,7 @@ export function useShellResources(route: WebAppRoute, isOwner: boolean, config: 
     updateChat,
     markChatDone,
     deleteChat,
-  } = useChats();
+  } = useChats(capabilities.controllerAdministration && privateItemsPreference.showPrivateItems);
   const automations = useAutomations();
   const {
     sessions: terminalSessions,
@@ -70,7 +71,6 @@ export function useShellResources(route: WebAppRoute, isOwner: boolean, config: 
   const translationSettings = useTranslationSettings();
   const mesh = useMesh({ enabled: capabilities.controllerAdministration });
   const fullTreePreference = useFileExplorerFullTreePreference();
-  const privateItemsPreference = usePrivateItemsPreference();
   const voiceSettings = useVoiceSettings({ enabled: capabilities.voice });
   const dashboardData = useDashboardData(config);
   const provisioning = useProvisioningJob({ enabled: capabilities.provisioning });

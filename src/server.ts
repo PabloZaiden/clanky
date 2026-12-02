@@ -24,6 +24,7 @@ import { backendManager } from "./core/backend-manager";
 import { cleanupRetiredTaskResources } from "./core/retired-task-cleanup";
 import { chatManager } from "./core/chat-manager";
 import { chatPullRequestCache, chatPullRequestEvents } from "./core/chat-pull-request-cache";
+import { startChatPullRequestRefresh } from "./core/chat-pull-request-refresh";
 import { chatProviderRecovery } from "./core/chat-provider-recovery";
 import { remoteChatRecovery } from "./core/remote-chat-recovery";
 import { automationRunner } from "./core/automation-runner";
@@ -584,6 +585,7 @@ export async function getWebAppServer(
   } = {},
 ): Promise<WebAppServer<ClankyRealtimeEvent>> {
   const meshWorker = options.meshWorker ?? false;
+  let stopPullRequestRefresh: (() => Promise<void>) | undefined;
   const relayOnly = options.relayOnly ?? false;
   const apiOnly = options.apiOnly ?? false;
   const runtimeInput = {
@@ -782,6 +784,7 @@ export async function getWebAppServer(
         await completeStartup(server, {
           startBackgroundWorkers: !meshWorker,
         });
+        if (!meshWorker) stopPullRequestRefresh = startChatPullRequestRefresh();
       },
       beforeStop: async () => {
         activeMeshTlsRotation = undefined;
@@ -796,6 +799,7 @@ export async function getWebAppServer(
             errors.push(error);
           }
         };
+        await cleanup(() => stopPullRequestRefresh?.());
         await cleanup(() => chatProviderRecovery.stop());
         await cleanup(() => workspaceConnections.stop());
         await cleanup(closeSshAgentSockets);

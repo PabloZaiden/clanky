@@ -19,6 +19,8 @@ import { CollectionReadOptionsSchema, WorkCollectionReadOptionsSchema } from "@/
 import { readWorkCollection, readWorkCollectionItem } from "../../core/work-read-service";
 import { readScope } from "../../client-sdk/collaboration/resource-read";
 import { resourcePageResponse, workMetadataResponse } from "../resource-reads";
+import { getCollaborationActor, getWorkspaceAccessAuthority } from "../../context/user-context";
+import { z } from "zod";
 
 const log = createLogger("api:chats");
 
@@ -86,7 +88,9 @@ export const chatsCrudRoutes = defineRoutes({
       GET: {
         description: "List chats, optionally filtered by workspace.",
         requestSchema: undefined,
-        querySchema: WorkspaceFilterQuerySchema.safeExtend(WorkCollectionReadOptionsSchema.shape),
+        querySchema: WorkspaceFilterQuerySchema.safeExtend(WorkCollectionReadOptionsSchema.shape).extend({
+          includePrivatePullRequests: z.enum(["true", "false"]).optional(),
+        }),
         automation: { policy: "read" },
       },
       POST: {
@@ -115,7 +119,10 @@ export const chatsCrudRoutes = defineRoutes({
       const chats = workspaceId
         ? await chatManager.getChatSummariesByWorkspace(workspaceId)
         : await chatManager.getChatSummaries();
-      return Response.json(chats);
+      if (getCollaborationActor()?.kind !== "user" || getWorkspaceAccessAuthority()) return Response.json(chats);
+      return Response.json(await chatManager.withCachedPullRequests(
+        chats, url.searchParams.get("includePrivatePullRequests") === "true",
+      ));
     },
 
     async POST(req: Request, _ctx): Promise<Response> {

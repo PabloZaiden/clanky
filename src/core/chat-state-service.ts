@@ -58,7 +58,9 @@ import { isQuestionOpen } from "@/shared/harness-questions";
 import { MAX_PROVIDER_CONTINUATION_ATTEMPTS, nextProviderContinuationAt, readProviderLimit } from "@/shared/provider-limit";
 import { readHarnessDiagnostic } from "../backends/harness-diagnostics";
 import { ChatDirectoryService } from "./chat-directory-service";
+import { createLogger } from "@pablozaiden/webapp/server";
 
+const log = createLogger("core:chat-state");
 const CHAT_TRANSCRIPT_EXPORT_PAGE_SIZE = 4;
 
 export class ChatStateService implements ChatStatePort {
@@ -407,7 +409,13 @@ export class ChatStateService implements ChatStatePort {
         timestamp: state.lastActivityAt ?? createTimestamp(),
       });
     }
-    if (options.completedTurn) new ChatDirectoryService(this).refreshRequestedPullRequests(updated);
+    if (options.completedTurn) {
+      void new ChatDirectoryService(this).refreshPullRequests(updated, { completedTurn: true }).catch((error: unknown) => {
+        log.warn("Could not schedule the post-turn pull request refresh", {
+          chatId: updated.config.id, errorType: error instanceof Error ? error.name : "unknown",
+        });
+      });
+    }
     for (const message of questionMessages) {
       this.emitter.emit({
         type: "chat.message", chatId: chat.config.id, scope: chat.config.scope,

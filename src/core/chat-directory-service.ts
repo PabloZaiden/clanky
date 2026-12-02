@@ -1,7 +1,7 @@
 import { createLogger } from "@pablozaiden/webapp/server";
-import { getChatWorkspaceId, isStandaloneChat, isWorkspaceChat, type Chat, type ChatPullRequest, type ChatPullRequestSnapshot, type ChatRepositoryContext } from "@/shared/chat";
+import { getChatWorkspaceId, isStandaloneChat, isWorkspaceChat, type Chat, type ChatPullRequest, type ChatRepositoryContext } from "@/shared/chat";
 import { isPrivateMeshExecutionHostRef, serializeExecutionHostRef, type ExecutionHostBinding } from "@/shared/execution-host";
-import { getCollaborationActor, requireExecutionOwnerUserId, runWithExecutionOwner } from "../context/user-context";
+import { getCollaborationActor, getWorkspaceAccessAuthority, requireExecutionOwnerUserId, runWithExecutionOwner } from "../context/user-context";
 import { DomainError, isDomainError } from "../domain/domain-error";
 import { normalizeGitHubRepositoryUrl } from "../lib/github-repository-url";
 import { getAccountStore } from "../persistence/database";
@@ -147,7 +147,8 @@ export class ChatDirectoryService {
   async getRepositoryContext(chatId: string, repository?: string): Promise<ChatRepositoryContext> {
     return this.withDirectory(chatId, async (work) => {
       const { directory, record } = await selectRepository(work, repository);
-      const ownerId = getCollaborationActor()?.kind === "user" ? requireExecutionOwnerUserId() : undefined;
+      const ownerId = getCollaborationActor()?.kind === "user" && !getWorkspaceAccessAuthority()
+        ? requireExecutionOwnerUserId() : undefined;
       const target = ownerId ? await this.pullRequestTarget(work.chat, ownerId, true) : null;
       const read = () => this.inspectRepository(work, directory, target?.ownerId, Number.POSITIVE_INFINITY);
       const observed = target ? await chatPullRequestCache.runOnHost(target.hostKey, read) : await read();
@@ -161,42 +162,25 @@ export class ChatDirectoryService {
     });
   }
 
-  async getPullRequestSnapshots(
-    chatIds: readonly string[],
-    refresh: "none" | "stale" | "open",
-    includePrivate: boolean,
-  ): Promise<ChatPullRequestSnapshot[]> {
+  async withCachedPullRequests(chat: Chat, includePrivate: boolean): Promise<Chat> {
     const ownerId = requireExecutionOwnerUserId();
-    const snapshots = await Promise.all(chatIds.map(async (chatId) => {
-      const chat = await this.state.getChatSummary(chatId);
-      const target = chat && await this.pullRequestTarget(chat, ownerId, includePrivate);
-      return target ? this.pullRequestSnapshot(target, refresh, includePrivate) : null;
-    }));
-    return snapshots.filter((snapshot) => snapshot !== null);
+    if (!chatPullRequestCache.hasPullRequests(ownerId, chat.config.id)) return chat;
+    const target = await this.pullRequestTarget(chat, ownerId, includePrivate);
+    const pullRequests = target ? chatPullRequestCache.get(target) : [];
+    return pullRequests.length ? { ...chat, pullRequests } : chat;
   }
 
-  refreshRequestedPullRequests(chat: Chat): void {
+  async refreshPullRequests(chat: Chat, options: { completedTurn?: boolean; signal?: AbortSignal }): Promise<boolean> {
     const ownerId = requireExecutionOwnerUserId();
-    if (!chatPullRequestCache.wasRequested(ownerId, chat.config.id)) return;
-    void this.pullRequestTarget(chat, ownerId, true).then((target) => {
-      if (target && chatPullRequestCache.wasRequested(ownerId, chat.config.id, target.privateTarget)) {
-        this.pullRequestSnapshot(target, "turn", target.privateTarget);
-      }
-    }).catch((error: unknown) => {
-      log.warn("Could not schedule the post-turn pull request refresh", {
-        chatId: chat.config.id, errorType: error instanceof Error ? error.name : "unknown",
-      });
-    });
-  }
-
-  private pullRequestSnapshot(target: ChatPullRequestTarget, refresh: "none" | "stale" | "open" | "turn", includePrivate: boolean) {
-    return chatPullRequestCache.snapshot(target, refresh, async (repository, freshAfter) => {
+    const target = await this.pullRequestTarget(chat, ownerId, true);
+    if (!target) return false;
+    await chatPullRequestCache.refresh(target, async (repository, freshAfter) => {
       const account = getAccountStore().getUserById(target.ownerId);
       if (!account || account.disabledAt) return null;
       return runWithExecutionOwner(toCurrentUser(account), async () => {
         const isCurrent = async () => {
           const current = await this.state.getChatSummary(target.chatId);
-          return current && (await this.pullRequestTarget(current, target.ownerId, includePrivate))?.association === target.association;
+          return current && (await this.pullRequestTarget(current, target.ownerId, true))?.association === target.association;
         };
         if (!await isCurrent()) return null;
         const result = await this.withDirectory(target.chatId, async (work) => {
@@ -206,7 +190,8 @@ export class ChatDirectoryService {
         const currentAccount = getAccountStore().getUserById(target.ownerId);
         return currentAccount && !currentAccount.disabledAt && await isCurrent() ? result : null;
       });
-    });
+    }, options);
+    return true;
   }
 
   private async pullRequestTarget(chat: Chat, ownerId: string, includePrivate: boolean): Promise<ChatPullRequestTarget | null> {
@@ -215,7 +200,7 @@ export class ChatDirectoryService {
     if (isWorkspaceChat(chat) && !workspace) return null;
     const worktree = chat.state.worktree;
     const group = worktree?.group;
-    const binding = await getChatExecutionHostBinding(this.state, chat);
+    const binding = await getChatExecutionHostBinding({ getWorkspace: async () => workspace }, chat);
     const privateTarget = chat.config.isPrivate === true || workspace?.isPrivate === true
       || (!workspace && isPrivateMeshExecutionHostRef(binding.host));
     if (!includePrivate && privateTarget) return null;
@@ -229,7 +214,6 @@ export class ChatDirectoryService {
       ownerId,
       chatId: chat.config.id,
       hostKey: binding.host.nodeId,
-      privateTarget,
       association: JSON.stringify([
         pullRequestBindingKey(binding), privateTarget, workspace?.id, chat.config.directory, chat.config.useWorktree,
         chat.state.session?.binding?.directory ?? worktree?.worktreePath ?? chat.config.directory,
