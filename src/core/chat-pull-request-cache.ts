@@ -1,16 +1,15 @@
 import { createLogger } from "@pablozaiden/webapp/server";
-import { OPEN_CHAT_PULL_REQUEST_REFRESH_MS, type ChatPullRequest, type ChatPullRequestSnapshot, type ChatRepositoryContext } from "@/shared/chat";
+import type { ChatPullRequest, ChatRepositoryContext } from "@/shared/chat";
 import { DomainError } from "../domain/domain-error";
 import { SimpleEventEmitter } from "./event-emitter";
 
 const log = createLogger("core:chat-pull-requests");
-const MAX_TARGETS = 500;
 const MAX_PROBES = 1_000;
 const MAX_QUEUED = 200;
 const MAX_RUNNING = 8;
 const MAX_PER_HOST = 2;
-const MISSES_MS = 30 * 60_000;
-const TERMINAL_MS = 15 * 60_000;
+const OPEN_REFRESH_MS = 3 * 60_000;
+const MAX_RETRY_MS = 15 * 60_000;
 const COALESCE_MS = 10_000;
 
 export interface ChatPullRequestChange {
@@ -25,11 +24,8 @@ export interface ChatPullRequestTarget {
   chatId: string;
   hostKey: string;
   association: string;
-  privateTarget: boolean;
   repositories: readonly (string | null)[];
 }
-
-type Repository = ChatPullRequestSnapshot["repositories"][number];
 
 export interface ChatPullRequestRead {
   context: ChatRepositoryContext;
@@ -46,10 +42,9 @@ interface Observation {
   probeVersion?: number;
   result?: ChatRepositoryContext;
   checkedAt: number;
-  checkedOpen?: boolean;
   failures: number;
   retryAt: number;
-  running?: Promise<ChatPullRequestRead | null>;
+  running?: Promise<void>;
   turnAt?: number;
 }
 
@@ -57,7 +52,6 @@ interface TargetEntry {
   ownerId: string;
   chatId: string;
   association: string;
-  privateTarget: boolean;
   observations: Map<string | null, Observation>;
 }
 
@@ -78,22 +72,8 @@ interface Job {
   cancel(): void;
 }
 
-function project(observation: Observation): Repository {
-  return {
-    repository: observation.repository,
-    lookup: observation.result?.pullRequestLookup ?? "pending",
-    pullRequest: observation.result?.pullRequest ?? null,
-  };
-}
-
-function sameResult(a: Repository, b: Repository): boolean {
-  return a.lookup === b.lookup && a.pullRequest?.state === b.pullRequest?.state
-    && a.pullRequest?.number === b.pullRequest?.number && a.pullRequest?.url === b.pullRequest?.url;
-}
-
-function needsOpenRefresh(observation: Observation): boolean {
-  // An alias may report a terminal result before this checkout has rechecked its branch.
-  return observation.checkedOpen === true || observation.result?.pullRequest?.state === "open";
+export function pullRequestTargetKey(ownerId: string, chatId: string): string {
+  return JSON.stringify([ownerId, chatId]);
 }
 
 export class ChatPullRequestCache {
@@ -103,51 +83,67 @@ export class ChatPullRequestCache {
   private readonly active = new Set<Promise<void>>();
   private readonly runningByHost = new Map<string, number>();
   private probeVersion = 0;
+  private backgroundEnabled = false;
   private stopped = false;
 
-  wasRequested(ownerId: string, chatId: string, privateTarget = false): boolean {
-    const entry = this.targets.get(JSON.stringify([ownerId, chatId]));
-    return entry !== undefined && (!privateTarget || entry.privateTarget);
+  setBackgroundRefresh(enabled: boolean): void {
+    this.backgroundEnabled = enabled;
   }
 
-  snapshot(
+  hasPullRequests(ownerId: string, chatId: string): boolean {
+    return this.entryHasPullRequests(this.targets.get(pullRequestTargetKey(ownerId, chatId)));
+  }
+
+  get(target: ChatPullRequestTarget): ChatPullRequest[] {
+    const entry = this.targets.get(pullRequestTargetKey(target.ownerId, target.chatId));
+    if (entry?.association !== target.association) return [];
+    return target.repositories.flatMap((repository) => {
+      const pr = entry.observations.get(repository)?.result?.pullRequest;
+      return pr ? [pr] : [];
+    });
+  }
+
+  async refresh(
     target: ChatPullRequestTarget,
-    refresh: "none" | "stale" | "open" | "turn",
     load: Load,
-  ): ChatPullRequestSnapshot {
-    const key = JSON.stringify([target.ownerId, target.chatId]);
+    options: { completedTurn?: boolean; signal?: AbortSignal },
+  ): Promise<void> {
+    if (!this.backgroundEnabled || this.stopped || options.signal?.aborted) return;
+    const key = pullRequestTargetKey(target.ownerId, target.chatId);
     const entry = this.entry(key, target);
     for (const repository of target.repositories) {
+      if (!this.backgroundEnabled || this.stopped || options.signal?.aborted || this.targets.get(key) !== entry) return;
       const observation = this.observation(entry, repository);
-      const open = needsOpenRefresh(observation);
-      if (refresh === "none" || (refresh === "open" && observation.result && !open)) continue;
       const now = Date.now();
-      if (refresh === "turn") {
+      if (options.completedTurn) {
         observation.turnAt = now;
-      } else {
-        const pr = observation.result?.pullRequest;
-        const ttl = open ? OPEN_CHAT_PULL_REQUEST_REFRESH_MS : pr ? TERMINAL_MS : MISSES_MS;
-        if (observation.retryAt > now || (observation.checkedAt !== 0 && observation.failures === 0 && now - observation.checkedAt < ttl)) continue;
+      } else if (observation.running || (observation.failures > 0
+        ? observation.retryAt > now
+        : observation.result && (observation.result.pullRequest?.state !== "open"
+          || now - observation.checkedAt < OPEN_REFRESH_MS))) {
+        continue;
       }
       this.start(target, key, entry, observation, load);
+      await observation.running;
     }
-    const observations = target.repositories.map((repo) => this.observation(entry, repo));
-    const now = Date.now();
-    const nextOpenRefreshInMs = Math.min(...observations
-      .filter(needsOpenRefresh)
-      .map(({ running, retryAt, checkedAt, failures }) => running
-        ? OPEN_CHAT_PULL_REQUEST_REFRESH_MS
-        : Math.max(1_000, (failures > 0 ? retryAt : checkedAt + OPEN_CHAT_PULL_REQUEST_REFRESH_MS) - now)));
-    return {
-      chatId: target.chatId,
-      repositories: observations.map(project),
-      ...(Number.isFinite(nextOpenRefreshInMs) ? { nextOpenRefreshInMs } : {}),
-    };
+  }
+
+  async retainActiveTargets(visit: (active: Set<string>) => Promise<void>, signal: AbortSignal): Promise<void> {
+    const previous = [...this.targets];
+    const active = new Set<string>();
+    await visit(active);
+    if (signal.aborted) return;
+    for (const [key, entry] of previous) {
+      if (!active.has(key) && this.targets.get(key) === entry) {
+        this.targets.delete(key);
+        this.publishRemoval(entry);
+      }
+    }
   }
 
   remember(target: ChatPullRequestTarget, repository: string | null, result: ChatPullRequestRead): void {
     if (this.stopped) return;
-    const key = JSON.stringify([target.ownerId, target.chatId]);
+    const key = pullRequestTargetKey(target.ownerId, target.chatId);
     const entry = this.entry(key, target);
     this.commitRead(entry, this.observation(entry, repository), result);
   }
@@ -202,16 +198,26 @@ export class ChatPullRequestCache {
     this.probes.clear();
   }
 
-  private entry(key: string, { association, privateTarget, ownerId, chatId }: ChatPullRequestTarget): TargetEntry {
+  private entry(key: string, { association, ownerId, chatId }: ChatPullRequestTarget): TargetEntry {
     const previous = this.targets.get(key);
-    const entry = previous?.association === association ? previous : { association, privateTarget, ownerId, chatId, observations: new Map() };
-    this.targets.delete(key);
+    if (previous?.association === association) return previous;
+    const entry = { association, ownerId, chatId, observations: new Map<string | null, Observation>() };
     this.targets.set(key, entry);
-    if (this.targets.size > MAX_TARGETS) {
-      const oldest = this.targets.keys().next().value;
-      if (oldest !== undefined) this.targets.delete(oldest);
-    }
+    if (previous) this.publishRemoval(previous);
     return entry;
+  }
+
+  private publishRemoval(entry: TargetEntry): void {
+    if (this.entryHasPullRequests(entry)) {
+      chatPullRequestEvents.emit({ type: "chat.pull-requests", chatId: entry.chatId }, { userId: entry.ownerId });
+    }
+  }
+
+  private entryHasPullRequests(entry: TargetEntry | undefined): boolean {
+    for (const observation of entry?.observations.values() ?? []) {
+      if (observation.result?.pullRequest) return true;
+    }
+    return false;
   }
 
   private observation(entry: TargetEntry, repository: string | null): Observation {
@@ -232,8 +238,7 @@ export class ChatPullRequestCache {
       observation.turnAt = undefined;
       return load(observation.repository, freshAfter);
     });
-    observation.running = run;
-    void run.then((result) => {
+    observation.running = run.then((result) => {
       if (result && !this.stopped && this.targets.get(key) === entry) this.commitRead(entry, observation, result);
     }).catch((error: unknown) => {
       if (this.stopped || this.targets.get(key) !== entry) return;
@@ -242,7 +247,7 @@ export class ChatPullRequestCache {
       this.commit(entry, observation, { isGitRepo: false, branch: null, pullRequest: null, pullRequestLookup: "unavailable" }, false);
     }).finally(() => {
       observation.running = undefined;
-      if (observation.turnAt !== undefined && this.targets.get(key) === entry) {
+      if (this.backgroundEnabled && observation.turnAt !== undefined && this.targets.get(key) === entry) {
         this.start(target, key, entry, observation, load);
       }
     });
@@ -256,16 +261,6 @@ export class ChatPullRequestCache {
       observation.probeVersion = probeVersion;
     }
     this.commit(entry, observation, context);
-    if (probeKey === undefined || probeVersion === undefined || context.pullRequestLookup === "unavailable") return;
-    for (const other of this.targets.values()) {
-      if (other.ownerId !== entry.ownerId) continue;
-      for (const alias of other.observations.values()) {
-        if (alias !== observation && alias.probeKey === probeKey && probeVersion > (alias.probeVersion ?? 0)) {
-          alias.probeVersion = probeVersion;
-          this.publishResult(other, alias, context);
-        }
-      }
-    }
   }
 
   private commit(target: Pick<TargetEntry, "ownerId" | "chatId">, observation: Observation, result: ChatRepositoryContext, branchKnown = true): void {
@@ -274,23 +269,22 @@ export class ChatPullRequestCache {
     observation.checkedAt = Date.now();
     if (result.pullRequestLookup === "unavailable") {
       observation.failures++;
-      observation.retryAt = observation.checkedAt + Math.min(30_000 * 2 ** (observation.failures - 1), TERMINAL_MS);
+      observation.retryAt = observation.checkedAt + Math.min(30_000 * 2 ** (observation.failures - 1), MAX_RETRY_MS);
       if (!sameBranch || !observation.result) {
-        observation.checkedOpen = false;
         this.publishResult(target, observation, result);
       }
       return;
     }
-    observation.checkedOpen = result.pullRequest?.state === "open";
     observation.failures = 0;
     observation.retryAt = 0;
     this.publishResult(target, observation, result);
   }
 
   private publishResult(target: Pick<TargetEntry, "ownerId" | "chatId">, observation: Observation, result: ChatRepositoryContext): void {
-    const before = project(observation);
+    const before = observation.result?.pullRequest;
+    const after = result.pullRequest;
     observation.result = result;
-    if (!sameResult(before, project(observation))) {
+    if (before?.state !== after?.state || before?.number !== after?.number || before?.url !== after?.url) {
       chatPullRequestEvents.emit({ type: "chat.pull-requests", chatId: target.chatId }, { userId: target.ownerId });
     }
   }

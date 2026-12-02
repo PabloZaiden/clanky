@@ -262,8 +262,13 @@ export class ChatManager {
     return new ChatDirectoryService(this.services.state).getRepositoryContext(chatId, repository);
   }
 
-  getPullRequestSnapshots(chatIds: readonly string[], refresh: "none" | "stale" | "open", includePrivate: boolean) {
-    return new ChatDirectoryService(this.services.state).getPullRequestSnapshots(chatIds, refresh, includePrivate);
+  withCachedPullRequests(chats: Chat[], includePrivate: boolean): Promise<Chat[]> {
+    const directory = new ChatDirectoryService(this.services.state);
+    return Promise.all(chats.map((chat) => directory.withCachedPullRequests(chat, includePrivate)));
+  }
+
+  refreshPullRequests(chat: Chat, signal: AbortSignal): Promise<boolean> {
+    return new ChatDirectoryService(this.services.state).refreshPullRequests(chat, { signal });
   }
 
   async getChatSummariesByWorkspace(workspaceId: string): Promise<Chat[]> {

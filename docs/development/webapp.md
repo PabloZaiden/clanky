@@ -260,6 +260,8 @@ Chat rows show a known pull request beside their secondary metadata without
 replacing the chat's own status. Keep PR detail links in Repository details,
 not inside the sidebar row button. Multi-repository rows summarize the known
 PRs by state. Obscured private rows do not show or request this metadata.
+Treat PR badges as chat-list metadata. The controller owns discovery and
+refresh; sidebar visibility and navigation never schedule PR lookups.
 
 Activity opens through framework entity actions while preserving conversation
 DOM, scroll, and composer draft; tool rows link to their own scope.

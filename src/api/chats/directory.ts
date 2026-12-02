@@ -7,18 +7,8 @@ import { workspaceOperation } from "../workspace-delegation";
 import { chatActionErrorResponse } from "./helpers";
 import { ChatDiffFileQuerySchema } from "@/contracts/schemas/chat";
 import { RepositoryQuerySchema } from "../route-schemas";
-import { CHAT_PULL_REQUEST_BATCH_LIMIT } from "@/shared/chat";
-import { getCollaborationActor, getWorkspaceAccessAuthority } from "../../context/user-context";
-import { z } from "zod";
 
 const log = createLogger("api:chat-directory");
-
-const PullRequestSnapshotQuery = z.strictObject({
-  ids: z.string().max(CHAT_PULL_REQUEST_BATCH_LIMIT * 129).transform((ids) => ids.split(","))
-    .pipe(z.array(z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)).min(1).max(CHAT_PULL_REQUEST_BATCH_LIMIT)),
-  refresh: z.enum(["none", "stale", "open"]).default("none"),
-  includePrivate: z.enum(["true", "false"]).default("false"),
-});
 
 async function readChatDirectory(chatId: string, read: () => Promise<Response>): Promise<Response> {
   try {
@@ -47,28 +37,6 @@ async function readChatDirectory(chatId: string, read: () => Promise<Response>):
 }
 
 export const chatsDirectoryRoutes = defineRoutes({
-  "/api/chats/pull-request-status": {
-    auth: "user",
-    sameOrigin: "mutations",
-    description: "Read a bounded batch of cached PR summaries for sidebar chats.",
-    operations: {
-      GET: {
-        querySchema: PullRequestSnapshotQuery,
-        automation: { policy: "excluded", reason: "Sidebar status and background lookup demand are client UI concerns." },
-      },
-    },
-    async GET(req) {
-      if (getCollaborationActor()?.kind !== "user" || getWorkspaceAccessAuthority()) {
-        return errorResponse("forbidden", "Sidebar PR status requires an authenticated controller session.", 403);
-      }
-      const parsed = PullRequestSnapshotQuery.safeParse(Object.fromEntries(new URL(req.url).searchParams));
-      if (!parsed.success) return errorResponse("validation_error", "Choose up to 100 chats.");
-      const { ids, refresh, includePrivate } = parsed.data;
-      return Response.json(await chatManager.getPullRequestSnapshots([...new Set(ids)], refresh, includePrivate === "true"), {
-        headers: { "Cache-Control": "no-store" },
-      });
-    },
-  },
   "/api/chats/:id/diff": {
     delegation: workspaceOperation("chat"),
     auth: "user",

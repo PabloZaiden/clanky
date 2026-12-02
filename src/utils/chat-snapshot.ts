@@ -17,6 +17,7 @@ function mergeChatSnapshotByKind(current: Chat, incoming: Chat, kind: ChatSnapsh
 
   return {
     ...incoming,
+    pullRequests: incoming.pullRequests ?? current.pullRequests,
     config: {
       ...current.config,
       ...incoming.config,
@@ -58,6 +59,7 @@ export function reuseChatSnapshotPresentation(current: Chat, incoming: Chat): Ch
   if (current === incoming) return current;
   const presentation = (chat: Chat) => ({
     config: chat.config,
+    pullRequests: chat.pullRequests,
     state: { ...chat.state, lastActivityAt: undefined, revision: undefined },
   });
   if (
@@ -81,7 +83,7 @@ export function reuseChatSnapshotPresentation(current: Chat, incoming: Chat): Ch
 
 export function hasSameChatPresentation(current: Chat | null, next: Chat | null): boolean {
   if (current === next) return true;
-  if (!current || !next || current.config !== next.config) return false;
+  if (!current || !next || current.config !== next.config || current.pullRequests !== next.pullRequests) return false;
   const keys = new Set([...Object.keys(current.state), ...Object.keys(next.state)]);
   for (const key of keys) {
     if (key === "lastActivityAt" || key === "revision") continue;

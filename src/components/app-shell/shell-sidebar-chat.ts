@@ -4,7 +4,7 @@ import type {
   WebAppRoute,
 } from "@pablozaiden/webapp/web";
 import { createElement, type ReactNode } from "react";
-import { isStandaloneChat, type Chat } from "@/shared/chat";
+import type { Chat } from "@/shared/chat";
 import { decodeCollaborationResourceReference } from "@/shared/collaboration-reference";
 import type { PrivateEntity } from "../../lib/private-items";
 import {
@@ -67,9 +67,9 @@ export function createChatSidebarNode(
 ): SidebarNode {
   const { chat } = chatNode;
   const privateHidden = getPrivateHidden(chat.config, ancestors, context.showPrivateItems);
-  const showPullRequest = !privateHidden && isStandaloneChat(chat)
-    && !decodeCollaborationResourceReference(chat.config.id)
-    && (!chat.config.useWorktree || Boolean(chat.state.worktree?.worktreePath));
+  const requests = !privateHidden && !decodeCollaborationResourceReference(chat.config.id)
+    ? chat.pullRequests
+    : undefined;
   const actions = privateActions(
     getChatSidebarActions(chatNode.chat, context),
     privateHidden,
@@ -84,7 +84,7 @@ export function createChatSidebarNode(
     badgeVariant: chatNode.badgeVariant,
     badgeAppearance,
     itemLayout,
-    render: render && ((row) => render(row, showPullRequest ? createElement(SidebarPullRequestBadge, { chat }) : undefined)),
+    render: render && ((row) => render(row, requests?.length ? createElement(SidebarPullRequestBadge, { requests }) : undefined)),
     route: { view: "chat", chatId: chatNode.chat.config.id },
     actions,
     swipeActions: privateHidden ? undefined : actions.filter(({ id }) => id === "mark-done" || id === "trash-chat"),

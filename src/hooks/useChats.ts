@@ -14,6 +14,7 @@ import {
   type ExecutionHostRef,
 } from "@/shared/execution-host";
 import { DEFAULT_CHAT_INTERRUPT_REASON, isStandaloneChat } from "@/shared";
+import { CLANKY_REALTIME_RESOURCES } from "@/shared/realtime";
 import { mergeChatSummarySnapshot } from "../utils/chat-snapshot";
 import { SNAPSHOT_REQUEST_TIMEOUT_MS } from "../lib/request-lifecycle";
 import { getClankyClientId } from "../lib/clanky-client-id";
@@ -65,17 +66,21 @@ export interface UseChatsResult {
   reconnectChat: (id: string) => Promise<Chat | null>;
 }
 
-export function useChats(): UseChatsResult {
+export function useChats(includePrivatePullRequests: boolean): UseChatsResult {
   const [error, setError] = useState<string | null>(null);
   const { chats: allChats, setChats: setAllChats, getChat, recordActivity } = useChatActivityState();
   const chats = useMemo(() => allChats.filter(isStandaloneChat), [allChats]);
   const query = useLiveQuery<Chat[]>({
-    load: async (signal) => sortChats((await apiRequest<Chat[]>("/api/chats", {
-      signal: AbortSignal.any([signal, AbortSignal.timeout(SNAPSHOT_REQUEST_TIMEOUT_MS)]),
-      action: "Fetch chats",
-      fallbackMessage: "Failed to fetch chats",
-    })).filter(isStandaloneChat)),
-    realtime: { resources: ["chats"] },
+    load: async (signal) => sortChats((await apiRequest<Chat[]>(
+      includePrivatePullRequests ? "/api/chats?includePrivatePullRequests=true" : "/api/chats",
+      {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(SNAPSHOT_REQUEST_TIMEOUT_MS)]),
+        action: "Fetch chats",
+        fallbackMessage: "Failed to fetch chats",
+      },
+    )).filter(isStandaloneChat)),
+    deps: [includePrivatePullRequests],
+    realtime: { resources: ["chats", CLANKY_REALTIME_RESOURCES.chatPullRequests] },
   });
   const mutate = query.mutate;
   const refresh = useCallback(async () => {
@@ -91,7 +96,9 @@ export function useChats(): UseChatsResult {
       const byId = new Map(current.map((chat) => [chat.config.id, chat]));
       const standalone = query.data!.map((chat) => {
         const previous = byId.get(chat.config.id);
-        return previous ? mergeChatSummarySnapshot(previous, chat) : chat;
+        return previous
+          ? { ...mergeChatSummarySnapshot(previous, chat), pullRequests: chat.pullRequests }
+          : chat;
       });
       return [...current.filter((chat) => !isStandaloneChat(chat)), ...standalone];
     });
