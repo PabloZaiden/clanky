@@ -1,6 +1,7 @@
 /**
  * Provider-neutral Mesh host proxy.
  */
+import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { MESH_PROTOCOL_VERSION } from "@/shared/mesh-protocol";
 import type { Backend, BackendConnectionConfig, AgentSession, AgentResponse, CreateSessionOptions, ConfigOption, ConnectionInfo, PromptInput } from "./types";
@@ -41,12 +42,14 @@ import { requireMatchingHarnessBinding } from "./harness-binding";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { detectBrowserImageMimeType } from "../utils/workspace-file-images";
 import {
+  isMeshRelayCapacityExceeded,
   isMeshRelayResponseInterrupted,
   MeshRelayStreamError,
 } from "../core/mesh-relay-errors";
 
 const log = createLogger("backend:mesh-harness");
 const MAX_PENDING_RESTORED_IMAGE_WARNINGS = 128;
+const ACK_CAPACITY_RETRY_DELAYS_MS = [50, 150, 450];
 const Capabilities = HarnessConversationStateSchema.shape.capabilities.unwrap();
 const Admission = HarnessConversationStateSchema.shape.inputs.unwrap().element.shape.admission;
 const Cleanup = HarnessConversationStateSchema.shape.cleanup.unwrap();
@@ -176,14 +179,26 @@ export class MeshHarnessBackend implements Backend {
     else signal?.addEventListener("abort", abort, { once: true });
     const timer = setTimeout(() => controller.abort(), operation.operation === "prompt" && operation.synchronous ? 30 * 60_000 : 60_000);
     try {
-      const response = await requestMeshPeer(connection.route, "api/mesh/internal/harness/rpc", {
+      const request = {
         method: "POST", signal: controller.signal,
         headers: { "content-type": "application/json", "x-clanky-mesh-protocol-version": String(connection.protocolVersion), "x-clanky-mesh-session-id": connection.sessionId, "x-clanky-mesh-request-id": requestId },
         body: JSON.stringify({
           protocolVersion: connection.protocolVersion, sessionId: connection.sessionId, sessionToken: connection.sessionToken, requestId,
           payload: operation,
         }),
-      });
+      };
+      let response: Response;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          response = await requestMeshPeer(connection.route, "api/mesh/internal/harness/rpc", request);
+          break;
+        } catch (error) {
+          const backoff = ACK_CAPACITY_RETRY_DELAYS_MS[attempt];
+          if (operation.operation !== "ack" || backoff === undefined || !isMeshRelayCapacityExceeded(error)) throw error;
+          // Only the cumulative ACK can be retried without replaying native work.
+          await delay(backoff + Math.random() * backoff, undefined, { signal: controller.signal });
+        }
+      }
       await this.assertResponse(response);
       const body = await readMeshControlResponseJson(response, { signal: controller.signal, maxBytes: null }) as MeshPayloadFields & { protocolVersion: unknown; requestId: unknown };
       if (body.protocolVersion !== connection.protocolVersion || body.requestId !== requestId) throw new HarnessError("harness_request_failed", "The native Mesh response does not match its request.");

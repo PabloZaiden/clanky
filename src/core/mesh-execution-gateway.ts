@@ -25,8 +25,6 @@ import {
   MESH_CONTROL_MAX_IN_FLIGHT_REQUESTS,
   MESH_EXECUTION_CHANNEL,
   MESH_EXECUTION_ASYNC_COMMAND_RETENTION_MS,
-  MESH_EXECUTION_ASYNC_MAX_RETAINED_OUTPUT_BYTES,
-  MESH_EXECUTION_ASYNC_MAX_COMMANDS,
   MESH_EXECUTION_DEFAULT_TIMEOUT_MS,
   MESH_EXECUTION_MAX_RESULT_BYTES,
   MESH_EXECUTION_MAX_MESSAGE_BYTES,
@@ -94,7 +92,6 @@ import {
 import { countMeshProtocolSessions } from "./mesh-protocol-version";
 
 const log = createLogger("core:mesh-execution-gateway");
-const MAX_SESSIONS = 256;
 const MAX_REQUEST_IDS = 512;
 const EXCLUSIVE_EXECUTION_OPERATIONS = new Set<MeshExecutionOperation>([
   "writeFile",
@@ -419,7 +416,6 @@ export class MeshExecutionGateway {
   private readonly fileOperationsLock = new AsyncReadWriteLock();
   private readonly asyncCommandRequestIds = new Map<string, string>();
   private readonly usedNonces = new Map<string, number>();
-  private retainedAsyncOutputBytes = 0;
 
   private scheduleSessionExpiry(session: MeshExecutionSession): void {
     if (session.expiryTimer !== undefined) {
@@ -450,11 +446,6 @@ export class MeshExecutionGateway {
         this.usedNonces.delete(nonce);
       }
     }
-    while (this.sessions.size > MAX_SESSIONS) {
-      const oldest = this.sessions.keys().next().value as string | undefined;
-      if (!oldest) break;
-      this.closeSession(oldest);
-    }
   }
 
   private pruneAsyncCommands(now: number = Date.now()): void {
@@ -466,22 +457,6 @@ export class MeshExecutionGateway {
         this.removeAsyncCommand(jobId);
       }
     }
-    while (this.asyncCommands.size > MESH_EXECUTION_ASYNC_MAX_COMMANDS) {
-      if (!this.removeOldestTerminalAsyncCommand()) {
-        break;
-      }
-    }
-  }
-
-  private removeOldestTerminalAsyncCommand(): boolean {
-    const oldestTerminal = [...this.asyncCommands.values()]
-      .filter((command) => command.completedAt !== undefined)
-      .sort((left, right) => (left.completedAt ?? 0) - (right.completedAt ?? 0))[0];
-    if (!oldestTerminal) {
-      return false;
-    }
-    this.removeAsyncCommand(oldestTerminal.jobId);
-    return true;
   }
 
   private removeAsyncCommand(jobId: string): void {
@@ -493,45 +468,6 @@ export class MeshExecutionGateway {
     if (this.asyncCommandRequestIds.get(command.requestId) === jobId) {
       this.asyncCommandRequestIds.delete(command.requestId);
     }
-    this.retainedAsyncOutputBytes -= this.getAsyncCommandOutputBytes(command);
-    if (this.retainedAsyncOutputBytes < 0) {
-      this.retainedAsyncOutputBytes = 0;
-    }
-  }
-
-  private getAsyncCommandOutputBytes(command: MeshExecutionAsyncCommand): number {
-    return Buffer.byteLength(command.stdout, "utf8") + Buffer.byteLength(command.stderr, "utf8");
-  }
-
-  private ensureAsyncOutputCapacity(additionalBytes: number): boolean {
-    if (additionalBytes > MESH_EXECUTION_ASYNC_MAX_RETAINED_OUTPUT_BYTES) {
-      return false;
-    }
-    while (
-      this.retainedAsyncOutputBytes + additionalBytes
-      > MESH_EXECUTION_ASYNC_MAX_RETAINED_OUTPUT_BYTES
-    ) {
-      const removed = this.removeOldestTerminalAsyncCommand();
-      if (!removed) {
-        return false;
-      }
-    }
-    return this.retainedAsyncOutputBytes + additionalBytes
-      <= MESH_EXECUTION_ASYNC_MAX_RETAINED_OUTPUT_BYTES;
-  }
-
-  private failAsyncCommand(
-    command: MeshExecutionAsyncCommand,
-    code: string,
-    message: string,
-  ): void {
-    if (command.status !== "running") {
-      return;
-    }
-    command.status = "failed";
-    command.error = { code, message };
-    command.completedAt = Date.now();
-    command.controller.abort();
   }
 
   private appendAsyncCommandOutput(
@@ -542,19 +478,7 @@ export class MeshExecutionGateway {
     if (command.status !== "running" || chunk.length === 0) {
       return;
     }
-    const current = command[stream];
-    const next = current + chunk;
-    const additionalBytes = Buffer.byteLength(next, "utf8") - Buffer.byteLength(current, "utf8");
-    if (!this.ensureAsyncOutputCapacity(additionalBytes)) {
-      this.failAsyncCommand(
-        command,
-        "mesh_execution_result_too_large",
-        "The worker output retention limit was exceeded.",
-      );
-      return;
-    }
-    command[stream] = next;
-    this.retainedAsyncOutputBytes += additionalBytes;
+    command[stream] += chunk;
   }
 
   private requireSessionRecord(
@@ -888,14 +812,6 @@ export class MeshExecutionGateway {
     if (session.inFlight >= MESH_EXECUTION_MAX_IN_FLIGHT_REQUESTS) {
       throw new DomainError("mesh_execution_limit_exceeded", "The execution session has too many in-flight requests.");
     }
-    while (this.asyncCommands.size >= MESH_EXECUTION_ASYNC_MAX_COMMANDS) {
-      if (!this.removeOldestTerminalAsyncCommand()) {
-        break;
-      }
-    }
-    if (this.asyncCommands.size >= MESH_EXECUTION_ASYNC_MAX_COMMANDS) {
-      throw new DomainError("mesh_execution_limit_exceeded", "The execution worker has too many asynchronous commands.");
-    }
     if (!request.command) {
       throw new DomainError("mesh_execution_request_invalid", "Asynchronous execution requires a command.");
     }
@@ -1133,20 +1049,8 @@ export class MeshExecutionGateway {
         return;
       }
       if (command.status === "running") {
-        const previousOutputBytes = this.getAsyncCommandOutputBytes(command);
         command.stdout = result.stdout;
         command.stderr = result.stderr;
-        const outputBytes = this.getAsyncCommandOutputBytes(command);
-        const outputDelta = outputBytes - previousOutputBytes;
-        if (outputDelta > 0 && !this.ensureAsyncOutputCapacity(outputDelta)) {
-          this.failAsyncCommand(
-            command,
-            "mesh_execution_result_too_large",
-            "The worker output retention limit was exceeded.",
-          );
-          return;
-        }
-        this.retainedAsyncOutputBytes += outputDelta;
         command.status = "completed";
         command.result = {
           success: result.success,
@@ -1796,7 +1700,6 @@ export class MeshExecutionGateway {
     await this.awaitCommandCleanup();
     this.asyncCommands.clear();
     this.asyncCommandRequestIds.clear();
-    this.retainedAsyncOutputBytes = 0;
     this.usedNonces.clear();
   }
 

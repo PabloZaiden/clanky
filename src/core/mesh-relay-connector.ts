@@ -73,8 +73,6 @@ export const MESH_RELAY_CONNECT_TIMEOUT_MS = 15_000;
 export const MESH_RELAY_HEARTBEAT_TIMEOUT_MS = 45_000;
 export const MESH_RELAY_STREAM_REQUEST_TIMEOUT_MS = 15_000;
 export const MESH_RELAY_AUTHORIZATION_TIMEOUT_MS = 15_000;
-export const MESH_RELAY_MAX_PENDING_REQUESTS = 64;
-export const MESH_RELAY_MAX_INBOUND_STREAMS = 64;
 const HEARTBEAT_MONITOR_INTERVAL_MS = 5_000;
 const CLOCK_SKEW_TOLERANCE_MS = 60_000;
 
@@ -133,8 +131,6 @@ export interface MeshRelayConnectorOptions {
   heartbeatTimeoutMs?: number;
   streamRequestTimeoutMs?: number;
   dataOpenTimeoutMs?: number;
-  maxPendingRequests?: number;
-  maxInboundStreams?: number;
   authorizationTimeoutMs?: number;
   onStatusChange?(status: MeshRelayConnectorStatus): void;
   onAuthenticated?(frame: MeshRelayAuthOkFrame): void;
@@ -310,7 +306,6 @@ export class MeshRelayConnector {
   private readonly pendingTickets = new Map<string, PendingTicket>();
   private readonly pendingAuthorizations = new Map<string, PendingAuthorization>();
   private authorizationTail: Promise<void> = Promise.resolve();
-  private readonly activeOffers = new Set<string>();
   private lastServerFrameAt = 0;
   private heartbeatMonitor?: ReturnType<typeof setInterval>;
   private connectSettled = false;
@@ -589,13 +584,6 @@ export class MeshRelayConnector {
         "mesh_relay_route_forbidden",
         `The Mesh route "${pathname}" may not be opened through the relay.`,
         { status: 403 },
-      );
-    }
-    if (this.pendingTickets.size >= (this.options.maxPendingRequests ?? MESH_RELAY_MAX_PENDING_REQUESTS)) {
-      throw new MeshRelayStreamError(
-        "mesh_relay_pending_limit",
-        "The Mesh relay connection has too many pending stream requests.",
-        { status: 429 },
       );
     }
     const requestId = crypto.randomUUID();
@@ -1100,16 +1088,8 @@ export class MeshRelayConnector {
       });
       return;
     }
-    if (this.activeOffers.size >= (this.options.maxInboundStreams ?? MESH_RELAY_MAX_INBOUND_STREAMS)) {
-      this.log.warn("Discarding a Mesh relay offer past the inbound stream limit", {
-        streamId: offer.streamId,
-      });
-      return;
-    }
-    this.activeOffers.add(offer.streamId);
     const relayUrl = this.relayUrl;
     if (!relayUrl) {
-      this.activeOffers.delete(offer.streamId);
       this.close(4400, "Mesh relay connection has no validated origin");
       return;
     }
@@ -1140,9 +1120,6 @@ export class MeshRelayConnector {
           path: new URL(offer.path, "https://mesh.invalid").pathname,
           error: String(error),
         });
-      })
-      .finally(() => {
-        this.activeOffers.delete(offer.streamId);
       });
   }
 
@@ -1212,7 +1189,6 @@ export class MeshRelayConnector {
       clearTimeout(pending.timer);
       pending.reject(disconnected);
     }
-    this.activeOffers.clear();
     this.failConnect(disconnected);
     this.options.onClosed?.({ code, reason });
   }

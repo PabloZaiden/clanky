@@ -47,7 +47,7 @@ import {
 import { readMeshPayload, type MeshPayloadFields } from "./mesh-payload";
 import { buildMeshExecutionSessionSigningPayload } from "./mesh-protocol";
 import { describeMeshTransportFailure, requestMeshPeer } from "./mesh-peer-transport";
-import { isMeshRelayResponseInterrupted, MeshRelayStreamError } from "./mesh-relay-errors";
+import { isMeshRelayCapacityExceeded, isMeshRelayResponseInterrupted, MeshRelayStreamError } from "./mesh-relay-errors";
 import { DomainError } from "../domain/domain-error";
 import { requireExecutionOwnerUserId } from "../context/user-context";
 import type {
@@ -1866,6 +1866,12 @@ export class MeshCommandExecutorClient {
         throw new DomainError(error.code, error.message, {
           cause: error,
           details: { ...error.details, requestDispatched },
+        });
+      }
+      if (isMeshRelayCapacityExceeded(error)) {
+        throw new DomainError("mesh_execution_unreachable", "The Mesh relay is temporarily at capacity.", {
+          cause: error,
+          details: { requestDispatched },
         });
       }
       if (error instanceof SyntaxError

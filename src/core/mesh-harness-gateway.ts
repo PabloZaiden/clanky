@@ -26,8 +26,6 @@ import { createHash } from "node:crypto";
 import { withHarnessDiagnostic } from "../backends/harness-diagnostics";
 
 const log = createLogger("core:mesh-harness-gateway");
-const MAX_HOSTS = 64;
-const MAX_CONVERSATIONS = 64;
 const MAX_SUBSCRIBERS = 8;
 
 interface Conversation {
@@ -125,7 +123,6 @@ export class MeshHarnessGateway {
     this.leaseKeys.set(id, key);
     const pending = this.opening.get(id);
     if (pending) return await pending.promise;
-    if (this.hosts.size + this.opening.size >= MAX_HOSTS) throw new DomainError("harness_runtime_unavailable", "The native Mesh host is at capacity.");
     const controller = new AbortController();
     const abort = (): void => controller.abort(signal?.reason);
     signal?.addEventListener("abort", abort, { once: true });
@@ -195,7 +192,6 @@ export class MeshHarnessGateway {
     if (!session.binding || session.id !== expected.nativeId) throw new DomainError("harness_session_not_owned", "The native runtime did not preserve the conversation binding.");
     requireMatchingHarnessBinding(JSON.stringify(session.binding), this.nativeBinding(host, expected));
     if (host.conversations.has(session.id)) return { ...session, binding: expected };
-    if (host.conversations.size >= MAX_CONVERSATIONS) throw new DomainError("harness_input_capacity", "The native host conversation limit was reached.");
     const source = await host.backend.subscribeToEvents(session.id);
     if (host.controller.signal.aborted) { source.close(); throw new DomainError("harness_transport_closed", "The native Mesh host closed during observation admission."); }
     const conversation: Conversation = {
@@ -317,7 +313,6 @@ export class MeshHarnessGateway {
         : await backend.getModelVariants?.(host.config.directory, operation.modelId) ?? [];
     }
     if (operation.operation === "create") {
-      if (host.conversations.size >= MAX_CONVERSATIONS) throw new DomainError("harness_input_capacity", "The native host conversation limit was reached.");
       const canonical = { ...operation.options.ownership, directory: operation.options.directory, adapter: host.config.adapter, nativeId: "" };
       const native = this.nativeBinding(host, canonical);
       const session = await backend.createSession({
@@ -534,7 +529,6 @@ export class MeshHarnessGateway {
       if (!config.continuity) throw new DomainError("control_busy", "The execution control channel is already observed.");
       return this.controls.get(key)!.events;
     }
-    if (this.controls.size >= MAX_HOSTS) throw new DomainError("control_busy", "The execution control channel capacity was reached.");
     const control = new MeshControlToolChannel(config.continuity !== undefined);
     this.controls.set(key, control);
     return control.events;

@@ -28,6 +28,15 @@ export function isMeshRelayUnreachable(error: unknown): boolean {
   return error instanceof MeshRelayStreamError && error.status === 503;
 }
 
+export function isMeshRelayCapacityExceeded(error: unknown): boolean {
+  return error instanceof MeshRelayStreamError && error.status === 429 && [
+    "mesh_relay_relay_capacity_exceeded",
+    "mesh_relay_relay_stream_capacity_exceeded",
+    "mesh_relay_relay_ticket_capacity_exceeded",
+    "mesh_relay_pending_limit",
+  ].includes(error.code);
+}
+
 export function isMeshRelayResponseInterrupted(error: unknown): boolean {
   return error instanceof MeshRelayStreamError && [
     "mesh_relay_response_truncated",

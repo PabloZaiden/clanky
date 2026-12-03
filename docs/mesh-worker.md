@@ -721,6 +721,13 @@ standard WebApp logger to stdout/stderr: routine connection and stream details
 are visible at trace level, and abnormal outcomes remain warnings. The relay
 does not retain a persistent audit history.
 
+Authenticated Mesh channels, execution leases, native runtimes and async
+commands are not subject to fixed aggregate concurrency caps. Size each
+deployment for the expected workload. Individual request and output limits,
+flow control, and lease and handshake expiry still apply. An attached chat
+can recover after a temporary capacity rejection from an older relay without
+replaying prompts or tool calls.
+
 ## Existing listener-based direct workers
 
 Existing direct registrations are not migrated on startup, binary update or

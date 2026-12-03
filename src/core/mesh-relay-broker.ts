@@ -169,10 +169,7 @@ export const RELAY_TICKET_LIFETIME_MS = 15_000;
 export const RELAY_HEARTBEAT_INTERVAL_MS = 15_000;
 export const RELAY_HEARTBEAT_TIMEOUT_MS = 45_000;
 export const RELAY_AUTHORIZATION_TRANSACTION_TIMEOUT_MS = 15_000;
-export const RELAY_MAX_CONNECTIONS = 1_024;
 export const RELAY_MAX_PENDING_WORKERS = 128;
-export const RELAY_MAX_STREAMS_PER_NODE = 32;
-export const RELAY_MAX_TICKETS_PER_NODE = 64;
 export const RELAY_MAX_CONTROL_FRAME_BYTES = MESH_RELAY_MAX_CONTROL_FRAME_BYTES;
 export const RELAY_MAX_DATA_FRAME_BYTES = MESH_RELAY_MAX_STREAM_FRAME_BYTES;
 
@@ -225,6 +222,8 @@ interface RelayControlConnection {
   authorizationTransaction?: RelayAuthorizationTransaction;
   lastHeartbeatAt: number;
   protocolVersion: RelayProtocolVersion;
+  ticketIds: Set<string>;
+  streamIds: Set<string>;
 }
 
 type RelayProtocolVersion = MeshProtocolVersion;
@@ -602,15 +601,6 @@ export class MeshRelayBroker {
     );
   }
 
-  get connectionCount(): number {
-    let attachingDataSockets = 0;
-    for (const ticket of this.tickets.values()) {
-      if (ticket.initiatorSocket) attachingDataSockets++;
-      if (ticket.receiverSocket) attachingDataSockets++;
-    }
-    return this.controls.size + this.dataConnections.size + attachingDataSockets;
-  }
-
   getControllerProtocolVersion(): MeshProtocolVersion | null {
     for (const connection of this.controls.values()) {
       if (connection.role === "controller" && connection.identity) return connection.protocolVersion;
@@ -628,14 +618,6 @@ export class MeshRelayBroker {
     protocolVersion: RelayProtocolVersion = MESH_PROTOCOL_VERSION,
   ): string {
     this.assertRunning();
-    if (this.connectionCount >= RELAY_MAX_CONNECTIONS) {
-      socket.close(CONTROL_CLOSE_CAPACITY, "Relay connection capacity exceeded");
-      throw new RelayRequestError(
-        "relay_capacity_exceeded",
-        "Relay connection capacity exceeded.",
-        429,
-      );
-    }
     const id = randomUUID();
     const issuedAt = new Date();
     const expiresAt = new Date(
@@ -656,6 +638,8 @@ export class MeshRelayBroker {
       authTimer,
       lastHeartbeatAt: Date.now(),
       protocolVersion,
+      ticketIds: new Set(),
+      streamIds: new Set(),
     };
     this.controls.set(id, connection);
     const unsignedChallenge = {
@@ -1283,8 +1267,6 @@ export class MeshRelayBroker {
   ): void {
     const request = validateStreamRoute(initiator, input);
     const receiver = this.resolveReceiver(initiator, request.targetNodeId);
-    this.assertNodeCapacity(initiator.id);
-    this.assertNodeCapacity(receiver.id);
 
     const ticketId = randomToken();
     const streamId = randomUUID();
@@ -1308,6 +1290,8 @@ export class MeshRelayBroker {
       createdAt: Date.now(),
     };
     this.tickets.set(ticketId, ticket);
+    initiator.ticketIds.add(ticketId);
+    receiver.ticketIds.add(ticketId);
 
     const initiatorFrame: MeshRelayStreamTicketFrame = {
       protocolVersion: initiator.protocolVersion,
@@ -1425,49 +1409,11 @@ export class MeshRelayBroker {
     return worker;
   }
 
-  private assertNodeCapacity(connectionId: string): void {
-    let tickets = 0;
-    for (const ticket of this.tickets.values()) {
-      if (
-        ticket.initiatorConnectionId === connectionId
-        || ticket.receiverConnectionId === connectionId
-      ) {
-        tickets++;
-      }
-    }
-    if (tickets >= RELAY_MAX_TICKETS_PER_NODE) {
-      throw new RelayRequestError(
-        "relay_ticket_capacity_exceeded",
-        "The relay peer has too many pending stream tickets.",
-        429,
-      );
-    }
-    let streams = 0;
-    for (const stream of this.streams.values()) {
-      if (
-        stream.initiatorConnectionId === connectionId
-        || stream.receiverConnectionId === connectionId
-      ) {
-        streams++;
-      }
-    }
-    if (streams >= RELAY_MAX_STREAMS_PER_NODE) {
-      throw new RelayRequestError(
-        "relay_stream_capacity_exceeded",
-        "The relay peer has too many active streams.",
-        429,
-      );
-    }
-  }
-
   reserveDataSocket(
     ticketId: string,
     credential: string,
   ): MeshRelayDataReservation | undefined {
     this.assertRunning();
-    if (this.connectionCount >= RELAY_MAX_CONNECTIONS) {
-      return undefined;
-    }
     const ticket = this.tickets.get(ticketId);
     if (!ticket || Date.now() > Date.parse(ticket.expiresAt)) {
       return undefined;
@@ -1511,15 +1457,6 @@ export class MeshRelayBroker {
       socket.close(CONTROL_CLOSE_TIMEOUT, "Relay stream ticket expired");
       return;
     }
-    if (this.connectionCount >= RELAY_MAX_CONNECTIONS) {
-      this.cancelTicket(
-        ticket.id,
-        CONTROL_CLOSE_CAPACITY,
-        "Relay connection capacity exceeded",
-      );
-      socket.close(CONTROL_CLOSE_CAPACITY, "Relay connection capacity exceeded");
-      return;
-    }
     if (reservation.side === "initiator") {
       ticket.initiatorSocket = socket;
     } else {
@@ -1530,6 +1467,16 @@ export class MeshRelayBroker {
     }
     const initiatorDataId = ticket.initiatorReservationId!;
     const receiverDataId = ticket.receiverReservationId!;
+    const initiatorConnection = this.controls.get(ticket.initiatorConnectionId);
+    const receiverConnection = this.controls.get(ticket.receiverConnectionId);
+    if (!initiatorConnection || !receiverConnection) {
+      this.cancelTicket(ticket.id, 1011, "Relay control connection is unavailable");
+      return;
+    }
+    initiatorConnection.ticketIds.delete(ticket.id);
+    receiverConnection.ticketIds.delete(ticket.id);
+    initiatorConnection.streamIds.add(ticket.streamId);
+    receiverConnection.streamIds.add(ticket.streamId);
     clearTimeout(ticket.timer);
     this.tickets.delete(ticket.id);
     this.reservations.delete(initiatorDataId);
@@ -1550,12 +1497,6 @@ export class MeshRelayBroker {
       bytesToReceiver: 0,
     };
     this.streams.set(stream.id, stream);
-    const initiatorConnection = this.controls.get(ticket.initiatorConnectionId);
-    const receiverConnection = this.controls.get(ticket.receiverConnectionId);
-    if (!initiatorConnection || !receiverConnection) {
-      this.closeStream(stream.id, 1011, "Relay control connection is unavailable");
-      return;
-    }
     this.dataConnections.set(initiatorDataId, {
       id: initiatorDataId,
       streamId: stream.id,
@@ -1693,6 +1634,8 @@ export class MeshRelayBroker {
       return;
     }
     this.streams.delete(streamId);
+    this.controls.get(stream.initiatorConnectionId)?.streamIds.delete(streamId);
+    this.controls.get(stream.receiverConnectionId)?.streamIds.delete(streamId);
     this.dataConnections.delete(stream.initiatorDataId);
     this.dataConnections.delete(stream.receiverDataId);
     stream.initiatorSocket.close(code, reason);
@@ -1723,6 +1666,8 @@ export class MeshRelayBroker {
     }
     clearTimeout(ticket.timer);
     this.tickets.delete(ticketId);
+    this.controls.get(ticket.initiatorConnectionId)?.ticketIds.delete(ticketId);
+    this.controls.get(ticket.receiverConnectionId)?.ticketIds.delete(ticketId);
     if (ticket.initiatorReservationId) {
       this.reservations.delete(ticket.initiatorReservationId);
     }
@@ -1791,22 +1736,8 @@ export class MeshRelayBroker {
       && this.clientConnections.get(connection.identity.nodeId) === connectionId) {
       this.clientConnections.delete(connection.identity.nodeId);
     }
-    for (const ticket of [...this.tickets.values()]) {
-      if (
-        ticket.initiatorConnectionId === connectionId
-        || ticket.receiverConnectionId === connectionId
-      ) {
-        this.cancelTicket(ticket.id, code, reason);
-      }
-    }
-    for (const stream of [...this.streams.values()]) {
-      if (
-        stream.initiatorConnectionId === connectionId
-        || stream.receiverConnectionId === connectionId
-      ) {
-        this.closeStream(stream.id, code, reason);
-      }
-    }
+    for (const ticketId of connection.ticketIds) this.cancelTicket(ticketId, code, reason);
+    for (const streamId of connection.streamIds) this.closeStream(streamId, code, reason);
     if (closeSocket) {
       connection.socket.close(code, reason);
     }
