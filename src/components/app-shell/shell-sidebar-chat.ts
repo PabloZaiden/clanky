@@ -3,9 +3,8 @@ import type {
   SidebarNode,
   WebAppRoute,
 } from "@pablozaiden/webapp/web";
-import { createElement, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import type { Chat } from "@/shared/chat";
-import { decodeCollaborationResourceReference } from "@/shared/collaboration-reference";
 import type { PrivateEntity } from "../../lib/private-items";
 import {
   getPrivateHidden,
@@ -15,7 +14,6 @@ import {
 } from "./shell-sidebar-utils";
 import type { SidebarChatNode } from "./shell-types";
 import { harnessActivityActions } from "./harness-actions";
-import { SidebarPullRequestBadge } from "./sidebar-pull-requests";
 
 export interface ChatSidebarContext {
   openHarnessActivity: (route: WebAppRoute) => void;
@@ -33,7 +31,7 @@ export interface ChatSidebarNodeOptions {
   subtitle?: string;
   badgeAppearance?: SidebarNode["badgeAppearance"];
   itemLayout?: SidebarNode["itemLayout"];
-  render?: (context: Parameters<NonNullable<SidebarNode["render"]>>[0], prBadge?: ReactNode) => ReactNode;
+  render?: (context: Parameters<NonNullable<SidebarNode["render"]>>[0], visibleChat?: Chat) => ReactNode;
 }
 
 function getChatSidebarActions(
@@ -67,9 +65,6 @@ export function createChatSidebarNode(
 ): SidebarNode {
   const { chat } = chatNode;
   const privateHidden = getPrivateHidden(chat.config, ancestors, context.showPrivateItems);
-  const requests = !privateHidden && !decodeCollaborationResourceReference(chat.config.id)
-    ? chat.pullRequests
-    : undefined;
   const actions = privateActions(
     getChatSidebarActions(chatNode.chat, context),
     privateHidden,
@@ -84,7 +79,7 @@ export function createChatSidebarNode(
     badgeVariant: chatNode.badgeVariant,
     badgeAppearance,
     itemLayout,
-    render: render && ((row) => render(row, requests?.length ? createElement(SidebarPullRequestBadge, { requests }) : undefined)),
+    render: render && ((row) => render(row, privateHidden ? undefined : chat)),
     route: { view: "chat", chatId: chatNode.chat.config.id },
     actions,
     swipeActions: privateHidden ? undefined : actions.filter(({ id }) => id === "mark-done" || id === "trash-chat"),

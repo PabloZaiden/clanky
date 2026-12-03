@@ -252,10 +252,9 @@ that intent through app switching, resizing, orientation and transcript reflow.
 Intentional scrolling up must let users read older messages without being
 pulled back to the end. Keep the composer draft when navigating away and back.
 
-Work-item lists and sidebar Active work share a composition: workspace/host
-name and status, then item name, then relative interaction time and type/provider.
-Keep framework controls and compact descriptions rather than screen-specific
-spacing corrections.
+Reuse the sidebar row control for Overview work items: workspace/host name
+and status, then item name, then relative interaction time and type/provider.
+Do not fork the layout or badge rendering for either surface.
 Chat rows show a known pull request beside their secondary metadata without
 replacing the chat's own status. Keep PR detail links in Repository details,
 not inside the sidebar row button. Multi-repository rows summarize the known

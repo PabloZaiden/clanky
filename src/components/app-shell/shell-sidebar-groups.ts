@@ -14,6 +14,7 @@ import {
   type SidebarWorkspaceGroupNode,
 } from "./shell-types";
 import {
+  ACTIVE_WORK_ITEM_PRESENTATION,
   renderActiveWorkSidebarItem,
   sortSidebarNodesByActivity,
 } from "./shell-sidebar-utils";
@@ -81,8 +82,7 @@ export function buildSidebarDomainNodes({
       pinId: item.key,
       ancestors: item.kind === "chat" ? [item.workspace] : [item.host],
       subtitle: item.kind === "chat" ? item.workspaceName : item.host.name,
-      badgeAppearance: "text",
-      itemLayout: "subtitle-above-title",
+      ...ACTIVE_WORK_ITEM_PRESENTATION,
       render: renderActiveWorkSidebarItem("Chat", getActiveWorkItemTimestamp(item), workspace),
     }, contexts.chat);
   };
@@ -106,8 +106,7 @@ export function buildSidebarDomainNodes({
         ancestors: [item.workspace],
         badge: item.sessionNode.badge,
         badgeVariant: item.sessionNode.badgeVariant,
-        badgeAppearance: "text",
-        itemLayout: "subtitle-above-title",
+        ...ACTIVE_WORK_ITEM_PRESENTATION,
         render: renderActiveWorkSidebarItem(
           "Terminal",
           getActiveWorkItemTimestamp(item),
@@ -129,8 +128,7 @@ export function buildSidebarDomainNodes({
       ancestors: [item.host],
       badge: item.sessionNode.badge,
       badgeVariant: item.sessionNode.badgeVariant,
-      badgeAppearance: "text",
-      itemLayout: "subtitle-above-title",
+      ...ACTIVE_WORK_ITEM_PRESENTATION,
       render: renderActiveWorkSidebarItem("Terminal", getActiveWorkItemTimestamp(item)),
     }, contexts.terminal);
   });
