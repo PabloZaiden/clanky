@@ -432,8 +432,9 @@ A native transport closure alone is a disconnection, not a failed conversation.
 A completed idle chat remains idle after a normal restart, `SIGKILL`, or container
 loss, without requiring a new message to clear a false error. An interrupted
 principal is stopped, not reported as successful; incomplete responses and
-uncertain input delivery remain available for reconciliation. Genuine provider,
-ownership and history-integrity failures remain explicit.
+uncertain input delivery remain available for reconciliation. A confirmed
+user-requested Stop returns the chat to idle without reporting an error.
+Genuine provider, ownership and history-integrity failures remain explicit.
 
 For native Mesh chats, a worker restart that ends the event stream cleanly, or
 an explicitly identified relay transport interruption, preserves the idle

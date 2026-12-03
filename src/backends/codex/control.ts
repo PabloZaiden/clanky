@@ -14,6 +14,8 @@ import type { CodexSessionService } from "./session-service";
 import { toCodexInput } from "./prompt";
 import type { HarnessUsageSnapshot } from "@/shared/harness-usage";
 
+const STOP_SETTLE_WAIT_MS = 5_000;
+
 export class CodexControl implements HarnessControl {
   readonly capabilities: HarnessCapabilities = {
     adapter: "codex", experimental: true, steering: "expected-turn", activity: "partial",
@@ -33,7 +35,11 @@ export class CodexControl implements HarnessControl {
     return sessions.getUsage(rootId);
   }
 
-  async getActivity(rootId: string): Promise<HarnessActivitySnapshot> {
+  getActivity(rootId: string): Promise<HarnessActivitySnapshot> {
+    return this.observeActivity(rootId, "all");
+  }
+
+  private async observeActivity(rootId: string, scope: "all" | "loaded"): Promise<HarnessActivitySnapshot> {
     const { runtime, sessions } = this.resolve();
     if (!runtime.isOpen()) return { observation: "unavailable", reason: "disconnected" };
     await sessions.reconcileDescendants(rootId);
@@ -42,6 +48,8 @@ export class CodexControl implements HarnessControl {
     const descendants = sessions.descendants(rootId);
     const threads = [root.thread, ...descendants.map((entry) => entry.thread)];
     for (const thread of threads) {
+      // Unloaded descendants remain visible as history, but have no live work to stop.
+      if (scope === "loaded" && thread.status.type === "notLoaded") continue;
       if (thread.id !== rootId) activities.push({
         id: thread.id, parentId: thread.parentThreadId === rootId ? undefined : thread.parentThreadId ?? undefined,
         kind: "subagent", description: thread.agentNickname ?? thread.agentRole ?? thread.name ?? "Subagent",
@@ -172,11 +180,17 @@ export class CodexControl implements HarnessControl {
         });
       }
     }
-    const current = await this.getActivity(rootId);
-    if (current.observation === "unavailable") return { status: "unavailable", reason: current.reason };
-    const activityIds = current.activities.filter((activity) => ["running", "waiting", "stopping", "unknown"].includes(activity.status)).map((activity) => activity.id);
-    if (current.principalProcessing) activityIds.push(rootId);
-    return activityIds.length ? { status: "pending", activityIds } : { status: "settled", observedAt: current.observedAt };
+    const deadline = performance.now() + STOP_SETTLE_WAIT_MS;
+    for (;;) {
+      const current = await this.observeActivity(rootId, "loaded");
+      if (current.observation === "unavailable") return { status: "unavailable", reason: current.reason };
+      const activityIds = current.activities.filter((activity) => ["running", "waiting", "stopping", "unknown"].includes(activity.status)).map((activity) => activity.id);
+      if (current.principalProcessing) activityIds.push(rootId);
+      if (!activityIds.length) return { status: "settled", observedAt: current.observedAt };
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) return { status: "pending", activityIds };
+      await Bun.sleep(Math.min(100, remaining));
+    }
   }
 
   private async stopThread(threadId: string): Promise<void> {
