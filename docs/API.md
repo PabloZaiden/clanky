@@ -697,7 +697,7 @@ application data remain on the controller.
 
 See [harness adapters](harnesses.md) for native runtime requirements, scoped
 activity/Stop and queued-input steering. Native execution requires a local host
-or an end-to-end Mesh v7 path over TLS.
+or an end-to-end Mesh path over TLS.
 
 `workspace.directory` is the initial navigation directory, not a filesystem
 sandbox. File operations may access parent paths, absolute paths and alternate

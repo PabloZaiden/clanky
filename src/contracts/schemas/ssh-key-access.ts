@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { MESH_SSH_AGENT_VERSION, SSH_AGENT_MAX_FRAME_BYTES } from "@/shared/ssh-key-access";
 import { ExecutionHostBindingSchema } from "./execution-host";
+import { MeshProtocolVersionSchema } from "./mesh-protocol";
 
 const Id = z.string().uuid();
 const Host = z.discriminatedUnion("kind", [
@@ -55,7 +56,7 @@ export const SshAgentOperationSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("close-lease"), leaseId: Id }).strict(),
 ]);
 export const MeshSshAgentRequestSchema = z.object({
-  protocolVersion: z.literal(7),
+  protocolVersion: MeshProtocolVersionSchema,
   sshAgent: z.literal(MESH_SSH_AGENT_VERSION),
   senderNodeId: z.string().min(1).max(200),
   recipientNodeId: z.string().min(1).max(200),
@@ -67,7 +68,7 @@ export const MeshSshAgentRequestSchema = z.object({
 export type MeshSshAgentRequest = z.infer<typeof MeshSshAgentRequestSchema>;
 export type SshAgentOperation = z.infer<typeof SshAgentOperationSchema>;
 export const MeshSshAgentResponseSchema = z.object({
-  protocolVersion: z.literal(7),
+  protocolVersion: MeshProtocolVersionSchema,
   sshAgent: z.literal(MESH_SSH_AGENT_VERSION),
   senderNodeId: z.string().min(1).max(200),
   recipientNodeId: z.string().min(1).max(200),

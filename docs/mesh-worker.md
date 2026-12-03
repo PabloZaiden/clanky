@@ -28,19 +28,22 @@ Relays contains paired connections and primary selection; **Pair relay** or
 
 ## Protocol and transport security
 
-Mesh protocol generations are global and aligned with the Clanky release major.
-Only Mesh v7 is supported. Every controller, relay, and worker on a route
-must support v7, with HTTPS/WSS on every hop. Discovery and negotiation reject
-incompatible peers before parsing session contracts. Additional advertised
-generations are metadata only and do not enable another wire format.
+Mesh protocol generations cover controllers, relays, and workers and are
+versioned separately from the Clanky binary. Current binaries prefer Mesh v8
+and also support v7 for rolling upgrades. V8 uses the current v7 wire contracts
+and requires their latest capability versions where applicable, including
+versioned execution operations, native control and continuity, scoped SSH,
+and response flow control for relayed HTTP. That baseline does not grant
+access, make provider runtimes available, or enable features for a session.
+Discovery rejects incompatible peers before parsing session contracts.
 
 Selection is automatic, with no activation flag:
 
 | Route | New session |
 | --- | --- |
-| Mesh 7 controller and worker, direct HTTPS | v7, trusted TLS |
-| Mesh 7 controller, selected relay and worker, HTTPS/WSS on both hops | v7, trusted TLS |
-| Incompatible peer or relay, or an insecure transport | Rejected |
+| Every participant supports v8, HTTPS/WSS on every hop | v8, trusted TLS |
+| Every participant supports at least v7, with a v7-only participant | v7, trusted TLS |
+| No shared generation, missing required v8 support, or insecure transport | Rejected |
 
 Native RPC/event frames and execution, terminal and tunnel admission responses
 use `payload`; managed environments use `environment`. The protocol version
@@ -48,13 +51,13 @@ is checked against the admitted session before reading or responding.
 Admissions and session traffic require TLS, including on loopback; Mesh peer
 requests do not follow redirects.
 
-**Relays and TLS-terminating proxies are trusted with Mesh 7 content.** This
+**Relays and TLS-terminating proxies are trusted with Mesh content.** This
 is hop-by-hop TLS, not an opaque end-to-end tunnel: a relay can see traffic
 after TLS termination. The relay still only authenticates nodes, routes
 bounded streams and forwards bytes with backpressure; it does not decode
 agent/tool payloads or perform application payload encryption. Node signatures,
 certificate verification, grants, ownership, tokens, expiry, renewal and
-revocation remain in place. The signed v7 identity and enrollment contracts
+revocation remain in place. The signed identity and enrollment contracts
 retain their required key fields; these are not payload-encryption support.
 
 Preserve data directories during upgrades so identities, keys, grants and
@@ -90,7 +93,7 @@ not prove its external runtime is installed or authenticated.
 `payloadProtection` (`trusted-tls` or `unavailable`), and
 `fallbackReason` when TLS or peer/relay support is missing. This is route
 eligibility based on the last verified capabilities, not a live health probe.
-Worker status exposes v7 `activeSessions` counts for execution/native,
+Worker status exposes `activeSessions` counts by generation for execution/native,
 terminal and TCP leases.
 
 Before selecting a native adapter, check worker and relay generations in
@@ -113,8 +116,8 @@ trust for subsequent HTTPS requests, control/data WebSockets and reconnects.
 No insecure verification, redirect fallback or global worker CA installation
 is needed. Workers still connect outward and need no public listener.
 Ordinary public-PKI/proxy routes and relay invitations keep their existing
-system trust, without the certificate flag. Mesh stays v7; trust is local
-grant state, not an enrollment wire-format change.
+system trust, without the certificate flag. Trust is local grant state, not an
+enrollment wire-format change.
 
 Restarting a controller preserves its TLS identity. Explicit TLS rotation or
 loss of that identity requires re-enrollment with a fresh command; workers do
@@ -140,9 +143,8 @@ enrollment remain unchanged.
 
 ### Protocol evolution
 
-For a future breaking wire change, keep generations global and aligned with
-the Clanky release major. Introduce the new generation behind a narrow
-compatibility adapter, migrate existing persisted Mesh state idempotently at
+For a future breaking wire change, keep generations global. Introduce the new
+generation behind a narrow compatibility adapter, migrate persisted Mesh state idempotently at
 startup, and negotiate the highest mutually supported generation before
 parsing or emitting contracts.
 
@@ -150,8 +152,9 @@ Keep the old generation isolated during a short dual-version rollout and
 expose binary/protocol metadata in status so completion is observable. Remove
 the old adapter, migration-only paths, and compatibility tests only after every
 controller, relay, and worker has been confirmed on the new generation. Do not
-mix compatibility cleanup with the wire-contract change. This policy governs
-future transitions; it does not restore support for pre-v7 peers today.
+mix compatibility cleanup with the wire-contract change. For v8, verify both
+relay link status and negotiated worker routes before removing v7; a relay
+link at v8 alone does not establish that its workers can use v8.
 
 ### Execution-owned control tools
 
@@ -170,8 +173,9 @@ Current controllers request `x-clanky-mesh-control-tools: 2` during generation
 discovery and require signed `controlTools: 2` metadata before admission. The
 signed lease enables that capability without sending a bearer credential.
 Both controller and worker must support v2; current controllers never fall back
-to v1 callbacks or a tool-less session. The global Mesh generation remains v7.
-Discovery without the opt-in and noncontrol contracts are unchanged.
+to v1 callbacks or a tool-less session. In v8 worker discovery always
+advertises control v2 and continuity, but the signed lease still selects
+whether to enable each feature.
 
 Direct TLS and relay use the same execution infrastructure. No independent
 worker-to-controller callback, public hostname, route backfill or pairing reset
@@ -206,8 +210,8 @@ Native harness capability discovery optionally advertises `secretFiles: 1`.
 Supporting controllers opt interactive conversations into that capability in
 their binding; workers do not register the tool for older controllers that
 omit the opt-in. Unsupported workers continue ordinary chat without it.
-This is additive within Mesh v7, independent of the Control-tools capability
-and grant.
+Protocol support is optional in v7 and required in v8, independent of the
+Control-tools capability and grant. Unattended sessions still cannot request secrets.
 
 Only secret-request metadata uses the normal harness question event stream.
 The private human response uses the authenticated, conversation-correlated
@@ -270,8 +274,8 @@ large HTTP/native results span fragments, not a single transport frame.
 Update controller, worker and relay binaries to apply this policy throughout
 a deployment; no wire-generation change is required.
 
-Response flow control is an optional Mesh v7 extension. The initiator advertises
-`x-clanky-mesh-response-flow: 1`; the peer confirms `responseFlowControl: 1`
+Response flow control is optional in v7 and required on v8 relay streams.
+The initiator advertises `x-clanky-mesh-response-flow: 1`; the peer confirms `responseFlowControl: 1`
 in the HTTP response metadata before either side uses `http.response.ack`
 frames. Acknowledgements are cumulative byte offsets at frame boundaries.
 At EOF the sender drains acknowledgements through the final body byte, sends
@@ -326,7 +330,7 @@ Execution-host transport and harness are independent:
 | Execution host | Available adapters |
 | --- | --- |
 | Local | Copilot native, Codex native, OpenCode 2 native, Claude Agent |
-| Mesh v7, including relays | Copilot native, Codex native, OpenCode 2 native, Claude Agent |
+| Mesh, including relays | Copilot native, Codex native, OpenCode 2 native, Claude Agent |
 
 Install and authenticate the selected runtime under the **worker service
 account**, not just on the controller. Native support uses the current
@@ -340,9 +344,9 @@ operations on that host through `CommandExecutor`. Model catalogs, native
 conversation IDs, principal/child attribution, admission receipts, and scoped
 Stop retain the selected provider's capabilities and limitations.
 
-Saved subagent transcripts use the optional native `subagentHistory` capability
-and an additive child-history read operation within Mesh v7. A controller never
-sends that operation to an older worker that does not advertise it. Stored
+Saved subagent transcripts use the native `subagentHistory` capability, required
+by Mesh v8. A controller never sends the child-history read operation to a v7
+worker that does not advertise it. Stored
 controller-side child conversations remain readable without a worker
 connection; missing recovery support is explicit and does not switch adapters.
 The owned root lease, native lineage and cursors apply to child reads too.
@@ -378,9 +382,9 @@ batching target without invalidating the read.
 
 ### Controller reconnection
 
-Updated controllers and remote workers explicitly negotiate execution
-continuity within Mesh v7. It uses existing harness routes and needs no relay
-protocol update. Older peers keep their existing disconnect behavior; execution
+Execution continuity uses existing harness routes. Support is required in Mesh
+v8 and negotiated separately in v7. Older v7 peers without it keep their
+existing disconnect behavior; execution
 local to the controller is unchanged.
 
 The worker retains active native execution, owned background work, pending
@@ -538,10 +542,10 @@ the scoped socket with key-file fallback disabled and strict SSH server
 host-key verification. Provisioning hosts need the correct server entry in
 their normal known-hosts store; Clanky does not accept unknown host keys.
 
-This is an explicitly negotiated, signed `sshAgent: 1` extension within Mesh
-v7, with additional `contexts: 1` negotiation for general consumers. Update
-controller, custodian, workspace worker and any relay before using
-it. Relays admit only the bounded SSH-agent route, not arbitrary API forwarding.
+On v7 routes, scoped SSH access negotiates signed `sshAgent: 1` and `contexts: 1`
+support. Both are required in v8. Update the controller, custodian, workspace
+worker, and any relay before using it. Relays admit only the bounded SSH-agent
+route, not arbitrary API forwarding.
 Signing uses node trust and active grants, not an API token or control-tool
 conversation. Manual dedicated-worker integrations enable the socket with
 `CLANKY_WORKSPACE_SSH_AGENT=1`. If the application data directory is too long
@@ -615,9 +619,9 @@ Use HTTPS for controller, worker and relay Mesh endpoints, including during
 local development. Plain HTTP listeners are only appropriate behind trusted
 TLS-terminating proxies or for an outbound-only worker's private local API.
 
-Direct outbound support is an opt-in Mesh v7 extension. Supporting workers
-request it during discovery; the controller advertises it only to those
-requests. An unsupported controller is rejected explicitly before enrollment,
+The direct outbound route remains opt-in. The controller advertises support
+on request in v7 and by default in v8. An unsupported controller is rejected
+explicitly before enrollment,
 not retried with a publicly exposed worker listener. Direct connections use
 the controller's own signed identity and the existing authenticated control,
 ticketed stream, route allowlist and execution gateway infrastructure. No
@@ -625,7 +629,7 @@ separate relay process or relay pairing is created on the controller.
 Upgrade the controller before joining new outbound workers. Both endpoints
 must retain binaries supporting this extension; older binaries do not
 understand persisted outbound grants. Existing listener and relay routes
-continue to use their negotiated Mesh v7 transport.
+continue to use their negotiated Mesh transport.
 
 Persisted grants restore the outbound connections after service/controller
 restart. Each direct controller grant has its own connection lifecycle;

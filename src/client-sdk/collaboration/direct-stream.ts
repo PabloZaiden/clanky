@@ -1,8 +1,7 @@
 import {
-  WORKSPACE_DIRECT_PATH, WorkspaceDirectReadySchema, workspaceDirectReadyPayload,
+  WORKSPACE_DIRECT_PATH, WORKSPACE_DIRECT_PROTOCOL_VERSION, WorkspaceDirectReadySchema, workspaceDirectReadyPayload,
 } from "@/contracts/schemas/mesh-client";
 import type { MeshRelayPeerIdentity } from "@/shared/mesh-relay";
-import { MESH_PROTOCOL_VERSION } from "@/shared/mesh-protocol";
 import { DomainError } from "../../domain/domain-error";
 import { openMeshDataStream } from "../../core/mesh-relay-data-stream";
 import { normalizeMeshEnrollmentTarget } from "../../core/mesh-target-discovery";
@@ -25,8 +24,9 @@ export async function openWorkspaceDirectStream(input: {
   const streamId = crypto.randomUUID();
   return await openMeshDataStream({
     url: url.toString(), requestId: proof.requestId, streamId,
+    protocolVersion: WORKSPACE_DIRECT_PROTOCOL_VERSION,
     openingFrame: JSON.stringify({
-      type: "workspace.open", protocolVersion: MESH_PROTOCOL_VERSION,
+      type: "workspace.open", protocolVersion: WORKSPACE_DIRECT_PROTOCOL_VERSION,
       requestId: proof.requestId, streamId, kind: input.kind,
       identity: {
         nodeId: input.identity.nodeId, publicKey: input.identity.publicKey,

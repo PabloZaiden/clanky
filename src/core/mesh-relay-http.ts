@@ -2,7 +2,7 @@
  * Authoritative inbound Mesh HTTP dispatch; client framing lives in the portable initiator.
  */
 import { createLogger } from "@pablozaiden/webapp/server";
-import type { MeshProtocolVersion } from "@/shared/mesh-protocol";
+import { MESH_PROTOCOL_VERSION, type MeshProtocolVersion } from "@/shared/mesh-protocol";
 import { MESH_RELAY_CLIENT_ENROLLMENT_PATH } from "@/shared/mesh-relay";
 import { utf8ByteLength } from "@/shared/encoding";
 import { MeshRelayStreamError } from "./mesh-relay-errors";
@@ -191,6 +191,13 @@ export async function serveMeshRelayHttpStream(
   const bodyless = method === "GET" || method === "HEAD";
   const responseFlowControl = options.headers[MESH_RELAY_RESPONSE_FLOW_HEADER]
     === String(MESH_RELAY_RESPONSE_FLOW_VERSION);
+  if (options.transportProtocolVersion === MESH_PROTOCOL_VERSION && !responseFlowControl) {
+    stream.close(MESH_RELAY_STREAM_CLOSE_PROTOCOL_ERROR, "Mesh v8 requires HTTP response flow control");
+    stream.dispose();
+    throw new MeshRelayStreamError(
+      "mesh_relay_response_flow_required", "Mesh v8 requires HTTP response flow control.",
+    );
+  }
   const body = new MeshRelayRequestBody(bodyless);
   const requestBodyLimit = (url.pathname === "/api/mesh/internal/enrollment"
     || url.pathname === MESH_RELAY_CLIENT_ENROLLMENT_PATH)

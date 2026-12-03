@@ -22,7 +22,7 @@ export function meshRouteSupportedProtocolVersions(route: MeshPeerRoute): readon
     throw new DomainError("mesh_execution_protocol_mismatch", "The Mesh relay hop has no negotiated generation.");
   }
   return meshTransportProtocolVersions(route.relayUrl).filter((version) =>
-    relay.relaySupportedProtocolVersions.includes(version) && version === relayVersion);
+    relay.relaySupportedProtocolVersions.includes(version) && version <= relayVersion);
 }
 
 export function meshWorkerRouteVersion(worker: MeshWorkerRegistration): MeshProtocolVersion {

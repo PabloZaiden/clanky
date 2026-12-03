@@ -17,7 +17,7 @@ enabled.
 ## Setup
 
 1. Install and authenticate Codex, Copilot or OpenCode 2 on the workspace's
-   execution host. Native runtimes run on the selected host; local and Mesh v7 paths are
+   execution host. Native runtimes run on the selected host; local and Mesh paths are
    supported. See
    [Harness adapters](harnesses.md#workspace-configuration) for runtime setup.
 2. Create a native chat or Automation run in that workspace.

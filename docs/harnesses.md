@@ -22,7 +22,7 @@ workspaces are the exception: their persistent hook manages the selected native
 CLI in a private workspace prefix. See
 [automatic workspace runtimes](mesh-worker.md#automatic-workspace-runtimes).
 
-Local hosts and end-to-end Mesh v7 paths support native adapters. Every
+Local hosts and end-to-end Mesh paths support native adapters. Every
 controller, relay, and worker on a Mesh route must use v7 over TLS.
 A native failure does not switch adapters. See [Mesh workers](mesh-worker.md)
 for setup details.

@@ -5,7 +5,6 @@ import { z } from "zod";
 import { normalizeMeshRelayOrigin } from "@/shared/mesh-relay";
 import { CollaborationNameSchema } from "./collaboration";
 import { ControllerRelayUrlSchema, MeshRelayPeerIdentitySchema } from "./mesh-relay";
-import { MESH_PROTOCOL_VERSION } from "@/shared/mesh-protocol";
 
 const IdentityString = z.string().min(1).max(200);
 const PublicKey = z.string().min(1).max(16_384);
@@ -85,9 +84,10 @@ export const WorkspaceClientEnrollmentSchema = z.union([
 export type WorkspaceClientEnrollment = z.infer<typeof WorkspaceClientEnrollmentSchema>;
 
 export const WORKSPACE_DIRECT_PATH = "/api/mesh/internal/client/direct";
+export const WORKSPACE_DIRECT_PROTOCOL_VERSION = 7 as const;
 export const WorkspaceDirectOpenSchema = z.object({
   type: z.literal("workspace.open"),
-  protocolVersion: z.literal(MESH_PROTOCOL_VERSION),
+  protocolVersion: z.literal(WORKSPACE_DIRECT_PROTOCOL_VERSION),
   requestId: z.uuid(),
   streamId: z.uuid(),
   kind: z.enum(["http", "socket", "probe"]),
@@ -98,13 +98,13 @@ export const WorkspaceDirectOpenSchema = z.object({
 export type WorkspaceDirectOpen = z.infer<typeof WorkspaceDirectOpenSchema>;
 export const WorkspaceDirectReadySchema = z.object({
   type: z.literal("stream.ready"),
-  protocolVersion: z.literal(MESH_PROTOCOL_VERSION),
+  protocolVersion: z.literal(WORKSPACE_DIRECT_PROTOCOL_VERSION),
   requestId: z.uuid(),
   streamId: z.uuid(),
   signature: Signature,
 }).strict();
 export function workspaceDirectReadyPayload(value: { requestId: string; streamId: string }): string {
-  return JSON.stringify(["clanky-workspace-direct-ready-v1", MESH_PROTOCOL_VERSION, value.requestId, value.streamId]);
+  return JSON.stringify(["clanky-workspace-direct-ready-v1", WORKSPACE_DIRECT_PROTOCOL_VERSION, value.requestId, value.streamId]);
 }
 
 export const WorkspaceRealtimeFrameSchema = z.discriminatedUnion("type", [

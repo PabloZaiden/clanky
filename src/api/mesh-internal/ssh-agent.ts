@@ -1,4 +1,5 @@
 import { defineRoutes } from "@/platform/server";
+import { isSupportedMeshProtocolVersion, MESH_PROTOCOL_VERSION_HEADER } from "@/shared/mesh-protocol";
 import { parseSshMeshRequest, signSshMeshResponse, verifySshMeshRequest } from "../../core/ssh-agent-mesh";
 import { receiveSshAgentOperation } from "../../core/ssh-key-access-service";
 import { assertMeshRequestTransport } from "../../core/mesh-transport-security";
@@ -18,8 +19,15 @@ export const meshSshAgentRoutes = defineRoutes({
       automation: { policy: "excluded", reason: "Signed internal scoped SSH-agent protocol; not a user API or generic forwarding route." } } },
     async POST(req) {
       try {
-        assertMeshRequestTransport(req, 7);
+        const protocolVersion = Number(req.headers.get(MESH_PROTOCOL_VERSION_HEADER));
+        if (!isSupportedMeshProtocolVersion(protocolVersion)) {
+          throw sshAgentError("protocol_invalid", "The Mesh SSH-agent generation is unsupported.");
+        }
+        assertMeshRequestTransport(req, protocolVersion);
         const body = await parseSshMeshRequest(req);
+        if (body.protocolVersion !== protocolVersion) {
+          throw sshAgentError("protocol_invalid", "The Mesh SSH-agent generation does not match the signed request.");
+        }
         const error = validateMeshIdentityHeaders(req, body.senderNodeId, body.requestId, "Mesh SSH-agent headers do not match the signed identity.");
         if (error) return error;
         const initiator = getMeshRelayRequestInitiatorNodeId(req);

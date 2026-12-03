@@ -267,7 +267,7 @@ Disconnecting a pairing on the invited instance also leaves controller work
 intact. Neither action can retract information already seen or downloaded.
 
 Direct pairing pins the controller identity. With Relay, the relay is a trusted
-Mesh 7 hop: TLS protects each hop, but the relay can see the traffic, and pairing
+Mesh hop: TLS protects each hop, but the relay can see the traffic, and pairing
 pins both relay and controller. Neither route adds transitive trust, automatic
 route fallback, offline work or an audit history; relay traffic is not
 end-to-end encrypted between guests and controllers.

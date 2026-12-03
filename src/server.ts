@@ -424,7 +424,7 @@ export const routes = defineRoutes<ClankyRealtimeEvent>({
     operations: { GET: { automation: { policy: "excluded", reason: "Mesh wire-protocol discovery, not an app operation." } } },
     async GET(req): Promise<Response> {
       if (!isSecureMeshRequest(req)) {
-        return new Response("Mesh 7 requires HTTPS", { status: 406 });
+        return new Response("Mesh requires HTTPS", { status: 406 });
       }
       const identity = await ensureLocalMeshNodeIdentity();
       const protocol = getLocalMeshProtocolMetadata();
@@ -443,7 +443,8 @@ export const routes = defineRoutes<ClankyRealtimeEvent>({
         fingerprint: identity.fingerprint,
         binaryVersion: protocol.binaryVersion!,
         negotiatedProtocolVersion: negotiatedVersion,
-        ...(req.headers.get(MESH_OUTBOUND_WORKER_HEADER) === String(MESH_OUTBOUND_WORKER_VERSION)
+        ...(negotiatedVersion === MESH_PROTOCOL_VERSION
+          || req.headers.get(MESH_OUTBOUND_WORKER_HEADER) === String(MESH_OUTBOUND_WORKER_VERSION)
           ? { outboundWorker: MESH_OUTBOUND_WORKER_VERSION } : {}),
       };
       return Response.json(descriptor, {

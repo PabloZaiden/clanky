@@ -8,7 +8,7 @@ import { requestMeshPeer } from "./mesh-peer-transport";
 import { readMeshControlResponseJson } from "./mesh-control-client";
 import type { ControlToolConnection } from "./control-tool-transport";
 import { DomainError } from "../domain/domain-error";
-import { MESH_PROTOCOL_VERSION, MESH_PROTOCOL_VERSION_HEADER } from "@/shared/mesh-protocol";
+import { MESH_LEGACY_PROTOCOL_VERSION, MESH_PROTOCOL_VERSION_HEADER } from "@/shared/mesh-protocol";
 import { readMeshPayload } from "./mesh-payload";
 import { isMeshOutboundRoute } from "@/shared/mesh";
 import { refreshControllerTlsPin } from "./mesh-tls-rotation";
@@ -28,12 +28,12 @@ export function legacyMeshControlConnection(controllerNodeId: string, credential
           method: "POST", signal,
           headers: {
             "content-type": "application/json",
-            [MESH_PROTOCOL_VERSION_HEADER]: String(MESH_PROTOCOL_VERSION),
+            [MESH_PROTOCOL_VERSION_HEADER]: String(MESH_LEGACY_PROTOCOL_VERSION),
             "x-clanky-mesh-node-id": worker.nodeId,
             "x-clanky-mesh-request-id": requestId,
           },
           body: JSON.stringify({
-            protocolVersion: MESH_PROTOCOL_VERSION, requestId, workerNodeId: worker.nodeId, credential, request,
+            protocolVersion: MESH_LEGACY_PROTOCOL_VERSION, requestId, workerNodeId: worker.nodeId, credential, request,
           }),
         });
         const body = await readMeshControlResponseJson(response, { signal, maxBytes: 1024 * 1024 + 4096 });
@@ -49,7 +49,7 @@ export function legacyMeshControlConnection(controllerNodeId: string, credential
           });
         }
         if (typeof body !== "object" || body === null || !("protocolVersion" in body)
-          || body.protocolVersion !== MESH_PROTOCOL_VERSION || !("requestId" in body) || body.requestId !== requestId
+          || body.protocolVersion !== MESH_LEGACY_PROTOCOL_VERSION || !("requestId" in body) || body.requestId !== requestId
           || !("payload" in body)) {
           throw new DomainError("control_result_invalid", "The Mesh control response does not match its request.");
         }

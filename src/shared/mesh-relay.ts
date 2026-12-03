@@ -3,6 +3,7 @@
  */
 
 import {
+  type MESH_LEGACY_PROTOCOL_VERSION,
   type MeshProtocolGeneration,
   type MeshProtocolVersion,
   type MeshProtocolMetadata,
@@ -185,6 +186,7 @@ export interface MeshRelayStreamCancelFrame {
 
 export interface MeshRelayStreamTicketFrame {
   protocolVersion: MeshProtocolVersion;
+  compatibilityProtocolVersion?: typeof MESH_LEGACY_PROTOCOL_VERSION;
   type: "stream.ticket";
   requestId: string;
   streamId: string;
@@ -195,6 +197,7 @@ export interface MeshRelayStreamTicketFrame {
 
 export interface MeshRelayStreamOfferFrame {
   protocolVersion: MeshProtocolVersion;
+  compatibilityProtocolVersion?: typeof MESH_LEGACY_PROTOCOL_VERSION;
   type: "stream.offer";
   requestId: string;
   streamId: string;

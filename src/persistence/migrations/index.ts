@@ -1110,6 +1110,16 @@ export const migrations: Migration[] = [
     name: "remove_terminal_backends",
     up: removeTerminalBackends,
   },
+  {
+    version: 106,
+    name: "record_mesh_protocol_v8",
+    up(db) {
+      db.run(
+        "UPDATE mesh_protocol_state SET current_version = 8, updated_at = ? WHERE singleton = 1 AND current_version = 7",
+        [new Date().toISOString()],
+      );
+    },
+  },
 ];
 
 function getMigrationTableColumns(db: Database, tableName: string): string[] {
