@@ -205,6 +205,10 @@ export function createMessageHandler(helpers: TerminalHelpers) {
       const data = JSON.parse(typeof msg === "string" ? msg : msg.toString());
 
       if (ws.data.terminalMode && ws.data.terminalBridge) {
+        if (data.type === "terminal.restore.ack" && Number.isSafeInteger(data.sequence)) {
+          ws.data.terminalBridge.acknowledge(data.sequence);
+          return;
+        }
         if (data.type === "terminal.input" && typeof data.data === "string") {
           if (Buffer.byteLength(data.data, "utf8") > MESH_TERMINAL_MAX_INPUT_BYTES) {
             ws.close(1009, "Terminal input is too large");

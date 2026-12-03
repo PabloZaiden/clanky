@@ -23,8 +23,8 @@ export function TerminalSessionModeModal({
         }
       }}
       title="Create terminal"
-      description="Choose how this terminal should start."
       size="sm"
+      children={null}
       showCloseButton={!submitting}
       closeOnOverlayClick={!submitting}
       footer={(
@@ -52,10 +52,6 @@ export function TerminalSessionModeModal({
           </Button>
         </>
       )}
-    >
-      <p className="text-sm text-gray-600 dark:text-gray-300">
-        Clanky will use dtach when available and fall back to a direct shell if the persistent session cannot be started.
-      </p>
-    </Modal>
+    />
   );
 }

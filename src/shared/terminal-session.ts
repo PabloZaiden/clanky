@@ -12,8 +12,9 @@ import type { ExecutionHostBinding } from "./execution-host";
  */
 export type TerminalConnectionMode = "dtach" | "direct";
 
-export const DEFAULT_TERMINAL_CONNECTION_MODE: TerminalConnectionMode = "dtach";
+export const DEFAULT_TERMINAL_CONNECTION_MODE: TerminalConnectionMode = "direct";
 export const DEFAULT_TERMINAL_USE_TMUX = false;
+export const TERMINAL_SCROLLBACK_LINES = 10_000;
 
 export function normalizeTerminalConnectionMode(value: unknown): TerminalConnectionMode {
   return value === "direct" ? "direct" : "dtach";
@@ -73,7 +74,7 @@ export interface TerminalSessionConfig {
 export interface TerminalSessionState {
   /** Current session status */
   status: TerminalSessionStatus;
-  /** Last time a client successfully connected */
+  /** Last time the shell runtime successfully started */
   lastConnectedAt?: string;
   /** Last recorded error message */
   error?: string;

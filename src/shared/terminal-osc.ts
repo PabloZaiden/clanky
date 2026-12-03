@@ -6,7 +6,7 @@ import {
   TERMINAL_OSC_QUERY_SEQUENCE_START,
   TERMINAL_OSC_STRING_TERMINATOR,
   TERMINAL_THEME,
-} from "./terminal-constants";
+} from "./terminal-palette";
 
 function toOscRgb(color: string): string | null {
   const match = /^#([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(color);

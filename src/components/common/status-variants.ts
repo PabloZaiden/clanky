@@ -70,9 +70,9 @@ export function getTerminalSessionStatusBadgeVariant(status: TerminalSessionStat
 
 export function getTerminalSessionStatusLabel(status: TerminalSessionStatus): string {
   switch (status) {
-    case "connected": return "Connected";
-    case "connecting": return "Connecting";
-    case "disconnected": return "Disconnected";
+    case "connected": return "Running";
+    case "connecting": return "Starting";
+    case "disconnected": return "Stopped";
     case "failed": return "Failed";
     case "ready": return "Ready";
   }

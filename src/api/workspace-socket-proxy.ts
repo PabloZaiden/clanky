@@ -11,8 +11,8 @@ import {
 
 const log = createLogger("api:workspace-socket-proxy");
 
-export function remoteTerminalProxy(id: string, user: CurrentUser): CollaborationSocketBridge | undefined {
-  const target = collaborationTerminalOperation(id);
+export function remoteTerminalProxy(id: string, user: CurrentUser, restore: boolean): CollaborationSocketBridge | undefined {
+  const target = collaborationTerminalOperation(id, restore);
   if (!target) return undefined;
   const runtime = runWithCurrentUser(user, () => workspaceConnections.require(target.connectionId));
   return new CollaborationSocketBridge(runtime, target.operation, log);

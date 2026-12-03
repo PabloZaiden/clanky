@@ -201,7 +201,6 @@ export function resolveCodeExplorerTarget({
             workspaceId: workspace.id,
             name: `${workspace.name} terminal`,
             directory: startDirectory?.trim() || defaultRootDirectory,
-            connectionMode: "dtach",
             useTmux: options?.useTmux,
           })
         ),
@@ -268,7 +267,6 @@ export function resolveCodeExplorerTarget({
             executionHost: host.ref,
             name: `${host.name} terminal`,
             directory: startDirectory?.trim() || target.startDirectory || defaultRootDirectory,
-            connectionMode: "dtach",
             useTmux: options?.useTmux,
           })
         ),
@@ -327,7 +325,6 @@ export function resolveCodeExplorerTarget({
               executionHost: host.ref,
               name: `${host.name} terminal`,
               directory: startDirectory?.trim() || target.startDirectory || defaultRootDirectory,
-              connectionMode: "dtach",
               useTmux: options?.useTmux,
             })
           ),
@@ -372,7 +369,6 @@ export function resolveCodeExplorerTarget({
             workspaceId: workspace.id,
             name: `${workspace.name} terminal`,
             directory: startDirectory?.trim() || defaultRootDirectory,
-            connectionMode: "dtach",
             useTmux: options?.useTmux,
           })
         ),

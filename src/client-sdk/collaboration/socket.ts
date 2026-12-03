@@ -173,13 +173,13 @@ export function qualifyCollaborationSocketFrame(connectionId: string, kind: Coll
   return JSON.stringify(frame);
 }
 
-export function collaborationTerminalOperation(id: string): { connectionId: string; operation: CollaborationSocketOperation } | undefined {
+export function collaborationTerminalOperation(id: string, restore = false): { connectionId: string; operation: CollaborationSocketOperation } | undefined {
   const reference = decodeCollaborationResourceReference(id);
   if (!reference) return undefined;
   if (reference.resourceKind !== "terminal") throw new DomainError("collaboration_reference_invalid", "A terminal reference is required.");
   return {
     connectionId: reference.connectionId,
-    operation: { kind: "terminal", path: `/api/terminal?terminalSessionId=${encodeURIComponent(reference.resourceId)}` },
+    operation: { kind: "terminal", path: `/api/terminal?terminalSessionId=${encodeURIComponent(reference.resourceId)}${restore ? "&restore=1" : ""}` },
   };
 }
 

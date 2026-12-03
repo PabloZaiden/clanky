@@ -44,13 +44,13 @@ export function useTerminalConnection({
 
   const { writeTerminalOutput, flushPendingOutput } = useTerminalOutput({
     pendingOutputRef: socketState.pendingOutputRef,
-    pendingOscColorQueryRef: socketState.pendingOscColorQueryRef,
     terminalRef,
-    sendTerminalInput,
+    terminalReadyRef: socketState.terminalReadyRef,
   });
 
   const { sendTerminalResize, syncTerminalSize } = useTerminalResize({
     lastSentResizeRef: socketState.lastSentResizeRef,
+    terminalReadyRef: socketState.terminalReadyRef,
     terminalRef,
     fitAddonRef,
     sendTerminalPayload,
@@ -62,7 +62,6 @@ export function useTerminalConnection({
     terminalSocketRef: socketState.terminalSocketRef,
     terminalReadyRef: socketState.terminalReadyRef,
     pendingOutputRef: socketState.pendingOutputRef,
-    pendingOscColorQueryRef: socketState.pendingOscColorQueryRef,
     lastSentResizeRef: socketState.lastSentResizeRef,
     terminalConnectInFlightRef: socketState.terminalConnectInFlightRef,
     setSocketStatus: socketState.setSocketStatus,

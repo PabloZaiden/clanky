@@ -12,7 +12,7 @@ export interface TerminalConnectionModeSessionLike {
 }
 
 export function getTerminalConnectionModeLabel(mode: TerminalConnectionMode): string {
-  return mode === "direct" ? "Direct" : "Persistent";
+  return mode === "direct" ? "Clanky" : "dtach";
 }
 
 export function getEffectiveTerminalConnectionMode(

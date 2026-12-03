@@ -7,16 +7,9 @@
 import { useMemo, useState } from "react";
 import { DateTimeValue } from "@pablozaiden/webapp/web";
 import type { TerminalSession } from "@/shared";
+import { getEffectiveTerminalConnectionMode, getTerminalConnectionModeLabel } from "@/utils/terminal-connection-mode";
 import { StatusBadge } from "../common";
 import { CompactBar } from "./compact-bar";
-
-function getTerminalConnectionModeLabel(mode: "dtach" | "direct" | string): string {
-  return mode === "direct" ? "Direct" : "Persistent";
-}
-
-function getEffectiveConnectionMode(session: TerminalSession): string {
-  return session.state.runtimeConnectionMode ?? session.config.connectionMode;
-}
 
 export interface TerminalInfoSectionProps {
   session: TerminalSession;
@@ -25,7 +18,7 @@ export interface TerminalInfoSectionProps {
 export function TerminalInfoSection({ session }: TerminalInfoSectionProps) {
   const [expanded, setExpanded] = useState(false);
 
-  const effectiveConnectionMode = useMemo(() => getEffectiveConnectionMode(session), [session]);
+  const effectiveConnectionMode = getEffectiveTerminalConnectionMode(session);
 
   const summary = useMemo(() => (
     <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 text-xs text-gray-500 dark:text-gray-400">
@@ -67,7 +60,7 @@ export function TerminalInfoSection({ session }: TerminalInfoSectionProps) {
           </dd>
         </div>
         <div className="min-w-0">
-          <dt className="text-gray-500 dark:text-gray-400">Last connected</dt>
+          <dt className="text-gray-500 dark:text-gray-400">Last started</dt>
           <dd className="text-gray-900 dark:text-gray-100">{session.state.lastConnectedAt ? <DateTimeValue value={session.state.lastConnectedAt} /> : "Never"}</dd>
         </div>
         <div className="min-w-0">

@@ -1065,11 +1065,20 @@ clanky server exec mesh:worker-1 -- journalctl -u clanky-worker --no-pager
 The operation does not start a persistent shell. Use the terminal endpoints
 for interactive sessions.
 
-Terminal `connected`/`connecting` describes a live controller attachment, not the
-shell's lifetime. Startup resets those saved states to `disconnected`, including
-after an unclean shutdown, without deleting the terminal or stopping its
-persistent dtach/tmux shell. Reattach to resume the shell when its execution host
-and session survived; direct shells do not have that persistence guarantee.
+Terminal `connected`/`connecting` describes the shell runtime, not whether a
+browser is attached. By default Clanky runs the PTY itself; leaving the view,
+closing the client, or reloading a page does not end the shell. The live screen
+and up to 10,000 lines of scrollback are kept in memory on the execution host.
+Mesh terminals require a worker that supports terminal retention
+(`interactiveTerminal` capability version 2). The worker keeps the shell and
+screen through controller restarts or link interruptions; reopen the same
+terminal after the controller can reach the worker again. The controller's
+status is last known while detached. Deletion requires the enrolled worker
+to confirm termination, even if the terminal has not been reopened since a
+restart. A worker restart ends its native terminals; a controller restart
+ends only native terminals executed on the controller itself. Explicitly
+configured dtach shells can survive separately, but Clanky screen history is
+not stored on disk.
 
 ## Endpoints
 
@@ -2093,7 +2102,7 @@ sessions also require `directory`.
 {
   "workspaceId": "ws-abc123",
   "name": "Debug Shell",
-  "connectionMode": "dtach",
+  "connectionMode": "direct",
   "useTmux": false
 }
 ```
@@ -2941,10 +2950,16 @@ WebSocket endpoint for an interactive terminal session.
 | Parameter | Required | Description |
 |-----------|----------|-------------|
 | `terminalSessionId` | Required | Connect to a terminal session created through `/api/terminal-sessions` |
+| `restore` | Optional | Set to `1` to restore the current screen and scrollback before live output |
 
 The terminal socket emits events such as `terminal.connected`,
 `terminal.output`, `terminal.clipboard`, `terminal.error`, and
-`terminal.closed`.
+`terminal.closed`. With `restore=1`, first reset the emulator and size it to
+the `cols` and `rows` in `terminal.restore`. Then write each
+`terminal.restore.output` frame's `data` verbatim. After applying each restore
+frame, reply with `{"type":"terminal.restore.ack","sequence":<frame sequence>}`.
+Wait for `terminal.connected` before sending input or resizing to fit the client.
+Do not replay prior input or clipboard actions.
 
 ---
 

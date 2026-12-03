@@ -122,6 +122,7 @@ import {
 import { assertMeshPeerIdentity } from "./mesh-peer-auth";
 import { meshExecutionGateway } from "./mesh-execution-gateway";
 import { meshTerminalGateway } from "./mesh-terminal-gateway";
+import { closeTerminalAttachmentsForMeshWorker } from "./terminal-attachment-registry";
 import { meshTcpTunnelGateway } from "./mesh-tcp-tunnel-gateway";
 import {
   decideEnrollWorker,
@@ -893,6 +894,7 @@ export class MeshManager {
         { userId },
       );
     }
+    await closeTerminalAttachmentsForMeshWorker(userId, workerNodeId);
   }
 
   async killWorker(
@@ -1770,6 +1772,7 @@ export class MeshManager {
       const { closeSshAgentContextsForController } = await import("./ssh-key-access-service");
       const results = await Promise.allSettled([
         meshExecutionGateway.closeSessionsForCaller(envelope.controllerNodeId),
+        meshTerminalGateway.closeSessionsForCaller(envelope.controllerNodeId),
         closeSshAgentContextsForController(envelope.controllerNodeId),
       ]);
       const errors = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);

@@ -9,6 +9,7 @@ import type { SendTerminalPayloadFn } from "./use-terminal-sender";
 
 interface UseTerminalResizeParams {
   lastSentResizeRef: React.MutableRefObject<{ cols: number; rows: number } | null>;
+  terminalReadyRef: React.MutableRefObject<boolean>;
   terminalRef: React.MutableRefObject<Terminal | null>;
   fitAddonRef: React.MutableRefObject<FitAddon | null>;
   sendTerminalPayload: SendTerminalPayloadFn;
@@ -16,6 +17,7 @@ interface UseTerminalResizeParams {
 
 export function useTerminalResize({
   lastSentResizeRef,
+  terminalReadyRef,
   terminalRef,
   fitAddonRef,
   sendTerminalPayload,
@@ -39,14 +41,14 @@ export function useTerminalResize({
 
   const syncTerminalSize = useCallback((options?: { fit?: boolean }) => {
     const terminal = terminalRef.current;
-    if (!terminal) {
+    if (!terminal || !terminalReadyRef.current) {
       return;
     }
     if (options?.fit) {
       fitAddonRef.current?.fit();
     }
     void sendTerminalResize(terminal.cols, terminal.rows);
-  }, [fitAddonRef, sendTerminalResize, terminalRef]);
+  }, [fitAddonRef, sendTerminalResize, terminalReadyRef, terminalRef]);
 
   return { sendTerminalResize, syncTerminalSize };
 }

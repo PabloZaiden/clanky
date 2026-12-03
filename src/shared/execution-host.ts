@@ -79,6 +79,7 @@ export const DIRECTORY_TREE_BASE_VERSION = 1;
 export const DIRECTORY_TREE_DOT_DIRECTORIES_VERSION = 2;
 export const MANAGED_WORKTREES_BASE_VERSION = 2;
 export const MANAGED_WORKTREES_SELECTED_BRANCH_VERSION = 3;
+export const INTERACTIVE_TERMINAL_RETENTION_VERSION = 2;
 
 export const EXECUTION_HOST_CAPABILITY_VERSIONS = {
   commandExecution: 1,
@@ -88,7 +89,7 @@ export const EXECUTION_HOST_CAPABILITY_VERSIONS = {
   directoryTree: DIRECTORY_TREE_DOT_DIRECTORIES_VERSION,
   git: 2,
   managedWorktrees: MANAGED_WORKTREES_SELECTED_BRANCH_VERSION,
-  interactiveTerminal: 1,
+  interactiveTerminal: INTERACTIVE_TERMINAL_RETENTION_VERSION,
   provisioning: 1,
   environmentLifecycle: 1,
   tcpTunnel: 1,
@@ -166,7 +167,7 @@ export const POSIX_EXECUTION_HOST_CAPABILITIES: ExecutionHostCapabilities = {
   fileOperations: 2,
   git: 2,
   managedWorktrees: EXECUTION_HOST_CAPABILITY_VERSIONS.managedWorktrees,
-  interactiveTerminal: 1,
+  interactiveTerminal: INTERACTIVE_TERMINAL_RETENTION_VERSION,
   provisioning: 1,
   environmentLifecycle: 1,
   tcpTunnel: 1,

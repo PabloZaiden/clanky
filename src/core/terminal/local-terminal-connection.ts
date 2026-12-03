@@ -242,31 +242,6 @@ export class LocalTerminalConnection implements InteractiveTerminalConnection {
       executionDirectory,
       environment,
     );
-    const terminal = new Bun.Terminal({
-      cols: 80,
-      rows: 24,
-      name: DEFAULT_TERM,
-      data: (_terminal, data) => {
-        if (!this.disposed) {
-          this.output.write(data);
-        }
-      },
-      exit: (_terminal, exitCode) => {
-        if (
-          exitCode !== 0
-          && !this.disposed
-          && !(
-            this.activeMode === "dtach"
-            && !this.allowPersistentSessionCreate
-            && exitCode === PERSISTENT_SESSION_ATTACH_UNAVAILABLE_EXIT_CODE
-          )
-        ) {
-          this.config.callbacks.onError?.(new Error("The terminal PTY stream closed unexpectedly."));
-        }
-      },
-    });
-    this.terminal = terminal;
-
     let processHandle: Bun.Subprocess;
     try {
       processHandle = Bun.spawn([
@@ -275,11 +250,17 @@ export class LocalTerminalConnection implements InteractiveTerminalConnection {
       ], {
         cwd: spawnConfig.cwd,
         env: spawnConfig.env,
-        terminal,
+        // Inline options give the child a controlling TTY and foreground job control.
+        terminal: {
+          cols: 80,
+          rows: 24,
+          name: DEFAULT_TERM,
+          data: (_terminal, data) => {
+            if (!this.disposed) this.output.write(data);
+          },
+        },
       });
     } catch (error) {
-      terminal.close();
-      this.terminal = null;
       throw new DomainError(
         "terminal_process_spawn_failed",
         "Failed to start the terminal process.",
@@ -287,6 +268,11 @@ export class LocalTerminalConnection implements InteractiveTerminalConnection {
       );
     }
     this.process = processHandle;
+    const terminal = processHandle.terminal;
+    this.terminal = terminal ?? null;
+    if (!terminal) {
+      throw new DomainError("terminal_process_spawn_failed", "The terminal process has no PTY.");
+    }
     const startupStdin = this.activeMode === "dtach"
       ? buildManagedContextStdinPayload(this.runtimeEnvironment)
       : undefined;

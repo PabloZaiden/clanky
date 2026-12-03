@@ -8,12 +8,12 @@ import { createLogger } from "@pablozaiden/webapp/web";
 import { Terminal, type IDisposable } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
+import { TERMINAL_SCROLLBACK_LINES } from "@/shared/terminal-session";
+import { TERMINAL_THEME } from "@/shared/terminal-palette";
 import {
   refreshTerminalFont,
   resolveTerminalFontFamily,
   TERMINAL_FONT_SIZE_PX,
-  TERMINAL_SCROLLBACK_LINES,
-  TERMINAL_THEME,
 } from "./terminal-constants";
 import { attachTerminalScrollBehavior } from "./terminal-scroll";
 
@@ -21,6 +21,7 @@ const log = createLogger("terminal-renderer");
 
 interface UseTerminalRendererParams {
   sessionConfigId: string | undefined;
+  onReady: (sessionId: string | undefined) => void;
   terminalContainerRef: React.RefObject<HTMLDivElement | null>;
   terminalRef: React.MutableRefObject<Terminal | null>;
   fitAddonRef: React.MutableRefObject<FitAddon | null>;
@@ -36,6 +37,7 @@ interface UseTerminalRendererParams {
 
 export function useTerminalRenderer({
   sessionConfigId,
+  onReady,
   terminalContainerRef,
   terminalRef,
   fitAddonRef,
@@ -99,7 +101,7 @@ export function useTerminalRenderer({
     }
 
     async function setupTerminal() {
-      if (!terminalContainerRef.current || terminalRef.current) {
+      if (!sessionConfigId || !terminalContainerRef.current || terminalRef.current) {
         return;
       }
 
@@ -174,6 +176,7 @@ export function useTerminalRenderer({
         if (terminalReadyRef.current) {
           syncTerminalSize();
         }
+        onReady(sessionConfigId);
         void refreshTerminalFont(terminal, fitAddon);
       } catch (error) {
         if (!disposed) {
@@ -200,10 +203,12 @@ export function useTerminalRenderer({
       terminal?.dispose();
       terminalRef.current = null;
       fitAddonRef.current = null;
+      onReady(undefined);
     };
   }, [
     fitAddonRef,
     flushPendingOutput,
+    onReady,
     sendTerminalInput,
     sendTerminalKeystroke,
     sendTerminalResize,

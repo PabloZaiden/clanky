@@ -5,7 +5,7 @@
  * canonical terminal session API and connects via /api/terminal.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Terminal } from "@xterm/xterm";
 import type { FitAddon } from "@xterm/addon-fit";
 import { useTerminalSession } from "../../hooks/useTerminalSession";
@@ -63,17 +63,18 @@ export function TerminalSessionDetails({
   const focusModeLayerRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
+  const [rendererSessionId, setRendererSessionId] = useState<string>();
 
   const focusTerminal = useCallback(() => {
     terminalRef.current?.focus();
   }, []);
 
   const terminalUrl = useMemo(() => {
-    if (!session) {
+    if (!session || rendererSessionId !== terminalSessionId) {
       return null;
     }
-    return `/api/terminal?terminalSessionId=${encodeURIComponent(terminalSessionId)}`;
-  }, [session, terminalSessionId]);
+    return `/api/terminal?terminalSessionId=${encodeURIComponent(terminalSessionId)}&restore=1`;
+  }, [rendererSessionId, session, terminalSessionId]);
 
   const clipboard = useClipboard({ terminalRef, focusTerminal, showErrorToast, copyTextToClipboard: copyClipboardFn });
 
@@ -169,6 +170,7 @@ export function TerminalSessionDetails({
 
   useTerminalRenderer({
     sessionConfigId: session?.config.id,
+    onReady: setRendererSessionId,
     terminalContainerRef,
     terminalRef,
     fitAddonRef,

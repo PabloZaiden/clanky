@@ -1,5 +1,6 @@
 import { getChatWorkspaceId, isStandaloneChat, isWorkspaceChat } from "@/shared/chat";
 import { providerLimitLabel } from "@/shared/provider-limit";
+import { getTerminalConnectionModeLabel } from "@/utils/terminal-connection-mode";
 import {
   executionHostRefsEqual,
   type Automation,
@@ -140,10 +141,6 @@ export type CodeExplorerTarget =
       startDirectory?: string;
       filePath?: string;
     };
-
-export function getTerminalConnectionModeLabel(mode: "direct" | "dtach" | string): string {
-  return mode === "direct" ? "Direct" : "Persistent";
-}
 
 export function getProvisioningStatusBadgeVariant(status: string | undefined): BadgeVariant {
   switch (status) {

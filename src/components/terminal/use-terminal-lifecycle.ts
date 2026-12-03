@@ -15,6 +15,9 @@ const TerminalMessageSchema = z.object({
   data: z.string().optional(),
   message: z.string().optional(),
   text: z.string().optional(),
+  sequence: z.number().int().nonnegative().optional(),
+  cols: z.number().int().min(2).max(1_000).optional(),
+  rows: z.number().int().min(1).max(1_000).optional(),
 });
 
 interface TerminalMessageContext {
@@ -28,7 +31,6 @@ interface UseTerminalLifecycleParams {
   terminalSocketRef: React.MutableRefObject<WebAppDuplex | null>;
   terminalReadyRef: React.MutableRefObject<boolean>;
   pendingOutputRef: React.MutableRefObject<string[]>;
-  pendingOscColorQueryRef: React.MutableRefObject<string>;
   lastSentResizeRef: React.MutableRefObject<{ cols: number; rows: number } | null>;
   terminalConnectInFlightRef: React.MutableRefObject<boolean>;
   setSocketStatus: (status: "connecting" | "open" | "closed") => void;
@@ -47,7 +49,6 @@ export function useTerminalLifecycle({
   terminalSocketRef,
   terminalReadyRef,
   pendingOutputRef,
-  pendingOscColorQueryRef,
   lastSentResizeRef,
   terminalConnectInFlightRef,
   setSocketStatus,
@@ -65,10 +66,9 @@ export function useTerminalLifecycle({
     terminalSocketRef.current = null;
     terminalReadyRef.current = false;
     lastSentResizeRef.current = null;
-    pendingOscColorQueryRef.current = "";
     clearSelectedTerminalText();
     setSocketStatus("closed");
-  }, [clearSelectedTerminalText, lastSentResizeRef, pendingOscColorQueryRef, setSocketStatus, terminalReadyRef, terminalSocketRef]);
+  }, [clearSelectedTerminalText, lastSentResizeRef, setSocketStatus, terminalReadyRef, terminalSocketRef]);
   const closeTerminal = useCallback((): Promise<void> => {
     const previous = currentRef.current;
     currentRef.current = null;
@@ -89,8 +89,11 @@ export function useTerminalLifecycle({
     terminalReadyRef.current = true;
     lastSentResizeRef.current = null;
     setSocketStatus("open");
-    syncTerminalSize({ fit: true });
     flushPendingOutput();
+    const terminal = terminalRef.current;
+    terminal?.write("", () => {
+      if (terminalReadyRef.current && terminalRef.current === terminal) syncTerminalSize({ fit: true });
+    });
     void refresh();
   }, [
     flushPendingOutput,
@@ -99,6 +102,7 @@ export function useTerminalLifecycle({
     setSocketStatus,
     syncTerminalSize,
     terminalReadyRef,
+    terminalRef,
   ]);
 
   const handleMessage = useCallback((raw: string | ArrayBuffer, context: TerminalMessageContext): void => {
@@ -106,6 +110,34 @@ export function useTerminalLifecycle({
     try {
       if (typeof raw !== "string") throw new Error("The terminal received an unsupported binary message.");
       const data = TerminalMessageSchema.parse(JSON.parse(raw));
+      if (data.type === "terminal.restore" || data.type === "terminal.restore.output") {
+        const terminal = terminalRef.current;
+        const channel = terminalSocketRef.current;
+        if (!terminal || !channel || data.sequence === undefined || terminalReadyRef.current) {
+          throw new Error("The terminal received an unexpected screen restore frame.");
+        }
+        const acknowledge = () => {
+          if (context.isCurrent()) {
+            void channel.send(JSON.stringify({ type: "terminal.restore.ack", sequence: data.sequence })).catch(context.fail);
+          }
+        };
+        if (data.type === "terminal.restore") {
+          const { cols, rows } = data;
+          if (cols === undefined || rows === undefined || data.sequence !== 0) {
+            throw new Error("The terminal received invalid screen dimensions.");
+          }
+          terminal.write("", () => {
+            if (!context.isCurrent()) return;
+            terminal.reset();
+            terminal.resize(cols, rows);
+            acknowledge();
+          });
+        } else {
+          if (data.data === undefined) throw new Error("The terminal received an empty screen restore frame.");
+          terminal.write(data.data, acknowledge);
+        }
+        return;
+      }
       if (data.type === "terminal.connected") markTerminalReady();
       if (data.type === "terminal.clipboard" && typeof data.text === "string") {
         void copyTerminalClipboardText(data.text).catch((error: unknown) => {
@@ -114,7 +146,6 @@ export function useTerminalLifecycle({
         });
       }
       if (data.type === "terminal.output" && data.data) {
-        markTerminalReady();
         writeTerminalOutput(data.data);
       }
       if (data.type === "terminal.closed") {
@@ -129,7 +160,7 @@ export function useTerminalLifecycle({
     }
   }, [
     closeTerminal, copyTerminalClipboardText, markTerminalReady, reportCleanupFailure,
-    showErrorToast, terminalRef, writeTerminalOutput,
+    showErrorToast, terminalReadyRef, terminalRef, terminalSocketRef, writeTerminalOutput,
   ]);
 
   const connectTerminal = useCallback(async () => {
@@ -163,7 +194,6 @@ export function useTerminalLifecycle({
       if (currentRef.current !== owner) return;
       terminalReadyRef.current = false;
       pendingOutputRef.current = [];
-      pendingOscColorQueryRef.current = "";
       lastSentResizeRef.current = null;
       clearSelectedTerminalText();
       setSocketStatus("connecting");
@@ -179,7 +209,6 @@ export function useTerminalLifecycle({
     closeTerminal,
     handleMessage,
     lastSentResizeRef,
-    pendingOscColorQueryRef,
     pendingOutputRef,
     reportCleanupFailure,
     resetTerminal,
@@ -230,9 +259,11 @@ export function useTerminalLifecycle({
     };
 
     window.addEventListener("focus", handleWindowFocus);
+    window.addEventListener("online", recoverTerminalOnForeground);
     document.addEventListener("visibilitychange", handleVisibilityChange);
     return () => {
       window.removeEventListener("focus", handleWindowFocus);
+      window.removeEventListener("online", recoverTerminalOnForeground);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, [recoverTerminalOnForeground, terminalUrl]);

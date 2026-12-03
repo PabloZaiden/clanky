@@ -6,14 +6,15 @@ import type {
   MeshTerminalServerFrame,
   MeshTerminalSessionCloseRequest,
   MeshTerminalSessionRequest,
+  MeshTerminalStopRequest,
 } from "@/contracts/schemas/mesh-terminal";
 import { MeshTerminalServerFrameSchema } from "@/contracts/schemas/mesh-terminal";
 import {
-  MESH_TERMINAL_CAPABILITY,
+  MESH_RETAINED_TERMINAL_CAPABILITY,
   MESH_TERMINAL_MAX_FRAME_BYTES,
   MESH_TERMINAL_MAX_INPUT_BYTES,
   MESH_TERMINAL_SESSION_REQUEST_TIMEOUT_MS,
-  MESH_TERMINAL_SESSION_REQUEST_TTL_MS,
+  MESH_RETAINED_TERMINAL_REQUEST_TTL_MS,
   MESH_TERMINAL_WEBSOCKET_OPEN_TIMEOUT_MS,
   type MeshTerminalProtocolVersion,
 } from "@/shared/mesh-terminal";
@@ -28,7 +29,7 @@ import {
   signMeshPayload,
 } from "../../persistence/mesh-node-identity";
 import { readMeshPayload, type MeshPayloadFields } from "../mesh-payload";
-import { buildMeshTerminalSessionSigningPayload } from "../mesh-terminal-protocol";
+import { buildMeshTerminalSessionSigningPayload, buildMeshTerminalStopSigningPayload, type UnsignedMeshTerminalSessionRequest } from "../mesh-terminal-protocol";
 import { MeshRelayStreamError } from "../mesh-relay-errors";
 import {
   openMeshPeerSocket,
@@ -46,7 +47,7 @@ import { isDomainError } from "../../domain/domain-error";
 
 interface MeshTerminalSessionResponse extends MeshPayloadFields {
   protocolVersion: MeshTerminalProtocolVersion;
-  capability: typeof MESH_TERMINAL_CAPABILITY;
+  capability: typeof MESH_RETAINED_TERMINAL_CAPABILITY;
   sessionId: string;
   expiresAt: string;
 }
@@ -61,9 +62,11 @@ export interface MeshTerminalConnectionConfig {
   remoteSessionName: string;
   connectionMode: TerminalConnectionMode;
   useTmux: boolean;
-  allowPersistentSessionCreate: boolean;
-  environment?: Record<string, string>;
+  restore: boolean;
+  prepareLaunch(): Promise<{ environment?: Record<string, string>; allowPersistentSessionCreate: boolean }>;
   callbacks: InteractiveTerminalCallbacks;
+  onRestore(frame: Extract<MeshTerminalServerFrame, { sequence: number }>): void;
+  onDisconnect(): void;
   localUserId?: string;
   fetch?: typeof globalThis.fetch;
   onPersistentSessionAttachUnavailable?: () => Promise<{
@@ -99,6 +102,71 @@ function asRecord(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+async function prepareTerminalRequest(
+  nodeId: string,
+  terminalSessionId: string,
+  ownerId: string,
+  fetchImpl?: typeof globalThis.fetch,
+) {
+  const identity = await ensureLocalMeshNodeIdentity();
+  const registration = await getWorkerRegistration(nodeId, ownerId);
+  if (!registration || registration.grantStatus !== "active") {
+    throw new DomainError("mesh_terminal_target_unavailable", "The selected Mesh worker cannot accept terminal sessions.");
+  }
+  const protocolVersion = await discoverMeshWorkerGeneration(registration, undefined, fetchImpl);
+  return {
+    route: registration.route,
+    envelope: {
+      protocolVersion,
+      capability: MESH_RETAINED_TERMINAL_CAPABILITY,
+      requestId: crypto.randomUUID(),
+      callerNodeId: identity.nodeId,
+      callerPublicKey: identity.publicKey,
+      callerFingerprint: identity.fingerprint,
+      callerEncryptionPublicKey: identity.encryptionPublicKey,
+      targetNodeId: nodeId,
+      terminalSessionId,
+      nonce: crypto.randomUUID(),
+      expiresAt: new Date(Date.now() + MESH_RETAINED_TERMINAL_REQUEST_TTL_MS).toISOString(),
+    } as const,
+  };
+}
+
+function terminalRequestHeaders(request: { protocolVersion: number; callerNodeId: string; requestId: string }) {
+  return {
+    "content-type": "application/json",
+    "x-clanky-mesh-protocol-version": String(request.protocolVersion),
+    "x-clanky-mesh-node-id": request.callerNodeId,
+    "x-clanky-mesh-request-id": request.requestId,
+  };
+}
+
+async function decodeTerminalResponse(response: Response): Promise<Record<string, unknown>> {
+  const payload: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    const record = payload && typeof payload === "object" ? asRecord(payload) : {};
+    const code = typeof record["error"] === "string" ? record["error"] : "mesh_terminal_session_failed";
+    const message = typeof record["message"] === "string" ? record["message"] : "The Mesh terminal request failed.";
+    throw new DomainError(code, message, { details: { status: response.status } });
+  }
+  return asRecord(payload);
+}
+
+export async function stopMeshTerminalRuntime(nodeId: string, terminalSessionId: string): Promise<void> {
+  const { route, envelope } = await prepareTerminalRequest(nodeId, terminalSessionId, requireExecutionOwnerUserId());
+  const unsigned: Omit<MeshTerminalStopRequest, "signature"> = { ...envelope, intent: "stop" };
+  const request: MeshTerminalStopRequest = { ...unsigned, signature: await signMeshPayload(buildMeshTerminalStopSigningPayload(unsigned)) };
+  const response = await requestMeshPeer(route, "api/mesh/internal/terminal/session", {
+    method: "POST",
+    headers: terminalRequestHeaders(request),
+    body: JSON.stringify(request),
+    signal: AbortSignal.timeout(MESH_TERMINAL_SESSION_REQUEST_TIMEOUT_MS),
+  });
+  if ((await decodeTerminalResponse(response))["success"] !== true) {
+    throw new DomainError("mesh_terminal_response_invalid", "The Mesh worker did not confirm the terminal stopped.");
+  }
+}
+
 export class MeshInteractiveTerminalConnection implements InteractiveTerminalConnection {
   private readonly fetchImpl: typeof globalThis.fetch;
   private socket: MeshDuplexSocket | null = null;
@@ -112,16 +180,11 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
   private receivedExit = false;
   private readyResolve: ((result: InteractiveTerminalConnectResult) => void) | null = null;
   private readyReject: ((error: Error) => void) | null = null;
-  private runtimeEnvironment?: Record<string, string>;
-  private allowPersistentSessionCreate: boolean;
-  private persistentAttachRetried = false;
   private releaseRetryTimer: ReturnType<typeof setTimeout> | undefined;
   private releaseRetryAttempts = 0;
 
   constructor(private readonly config: MeshTerminalConnectionConfig) {
     this.fetchImpl = config.fetch ?? globalThis.fetch;
-    this.runtimeEnvironment = config.environment;
-    this.allowPersistentSessionCreate = config.allowPersistentSessionCreate;
   }
 
   async connect(): Promise<InteractiveTerminalConnectResult> {
@@ -157,40 +220,37 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
     if (this.disposed) {
       throw new DomainError("mesh_terminal_connection_closed", "The Mesh terminal connection is closed.");
     }
-    this.persistentAttachRetried = false;
     try {
-      return await this.connectOnce();
+      return await this.connectOnce("attach");
     } catch (error) {
-      if (
-        this.disposed
-        || (
-          !isDomainError(error)
-          || error.code !== "terminal_persistent_session_attach_unavailable"
-          || this.persistentAttachRetried
-        )
-      ) {
+      if (this.disposed || !isDomainError(error) || error.code !== "mesh_terminal_runtime_not_found") throw error;
+    }
+    const launch = await this.config.prepareLaunch();
+    try {
+      return await this.connectOnce("start", launch);
+    } catch (error) {
+      if (this.disposed || !isDomainError(error) || error.code !== "terminal_persistent_session_attach_unavailable") {
         throw error;
       }
       const recovery = await this.config.onPersistentSessionAttachUnavailable?.();
       if (!recovery) {
         throw error;
       }
-      this.persistentAttachRetried = true;
-      this.runtimeEnvironment = recovery.environment;
-      this.allowPersistentSessionCreate = true;
-      this.closing = false;
-      this.receivedExit = false;
-      return await this.connectOnce(recovery.notice);
+      return await this.connectOnce("start", { environment: recovery.environment, allowPersistentSessionCreate: true }, recovery.notice);
     }
   }
 
-  private async connectOnce(recoveryNotice?: string): Promise<InteractiveTerminalConnectResult> {
+  private async connectOnce(
+    intent: "attach" | "start",
+    launch?: { environment?: Record<string, string>; allowPersistentSessionCreate: boolean },
+    recoveryNotice?: string,
+  ): Promise<InteractiveTerminalConnectResult> {
     if (this.disposed) {
       throw new DomainError("mesh_terminal_connection_closed", "The Mesh terminal connection is closed.");
     }
     this.closing = false;
     this.receivedExit = false;
-    const session = await this.openSession();
+    const session = await this.openSession(intent, launch);
     this.session = session;
     if (this.disposed || this.closing) {
       try {
@@ -226,14 +286,10 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
       ));
     };
     socket.onclose = () => {
-      const isCurrentSocket = this.socket === socket;
+      if (this.socket !== socket) return;
+      const wasReady = this.ready;
       this.ready = false;
-      if (isCurrentSocket) {
-        this.socket = null;
-      }
-      if (!isCurrentSocket) {
-        return;
-      }
+      this.socket = null;
       activeMeshTerminalConnections.delete(this);
       if (!this.closing) {
         if (this.receivedExit) {
@@ -244,8 +300,7 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
           "The Mesh terminal WebSocket closed.",
         );
         this.rejectReady(error);
-        this.config.callbacks.onError?.(error);
-        this.config.callbacks.onExit?.(null, null);
+        if (wasReady) this.config.onDisconnect();
       }
     };
     try {
@@ -286,6 +341,10 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
       cols: Math.max(2, Math.min(10_000, Math.floor(cols))),
       rows: Math.max(1, Math.min(10_000, Math.floor(rows))),
     });
+  }
+
+  acknowledge(sequence: number): void {
+    this.sendFrame({ type: "terminal.restore.ack", sequence });
   }
 
   async dispose(): Promise<void> {
@@ -387,66 +446,39 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
     }
   }
 
-  private async openSession(): Promise<OpenMeshTerminalSession> {
-    const identity = await ensureLocalMeshNodeIdentity();
-    if (!identity.encryptionPublicKey) {
-      throw new DomainError("mesh_terminal_encryption_unavailable", "The local Mesh identity has no encryption key.");
-    }
+  private async openSession(
+    intent: "attach" | "start",
+    launch?: { environment?: Record<string, string>; allowPersistentSessionCreate: boolean },
+  ): Promise<OpenMeshTerminalSession> {
     const localUserId = this.config.localUserId ?? requireExecutionOwnerUserId();
-    const registration = await getWorkerRegistration(
-      this.config.executionNodeId,
-      localUserId,
+    const { route, envelope } = await prepareTerminalRequest(
+      this.config.executionNodeId, this.config.terminalSessionId, localUserId, this.fetchImpl,
     );
-    if (
-      !registration
-      || registration.grantStatus !== "active"
-    ) {
-      throw new DomainError(
-        "mesh_terminal_target_unavailable",
-        "The selected workspace execution peer cannot accept terminal sessions.",
-      );
+    if (this.disposed) {
+      throw new DomainError("mesh_terminal_connection_closed", "The Mesh terminal connection is closed.");
     }
-    const peerRoute = registration.route;
-    const protocolVersion = await discoverMeshWorkerGeneration(registration, undefined, this.fetchImpl);
-    const expiresAt = new Date(Date.now() + MESH_TERMINAL_SESSION_REQUEST_TTL_MS).toISOString();
-    const buildRequest = async (): Promise<MeshTerminalSessionRequest> => {
-      const unsigned: Omit<MeshTerminalSessionRequest, "signature"> = {
-        protocolVersion,
-        capability: MESH_TERMINAL_CAPABILITY,
-        requestId: crypto.randomUUID(),
-        callerNodeId: identity.nodeId,
-        callerPublicKey: identity.publicKey,
-        callerFingerprint: identity.fingerprint,
-        callerEncryptionPublicKey: identity.encryptionPublicKey,
-        targetNodeId: this.config.executionNodeId,
-        workspaceId: this.config.workspaceId,
-        executionRoot: this.config.executionRoot,
-        directory: this.config.directory,
-        provider: this.config.provider,
-        terminalSessionId: this.config.terminalSessionId,
-        remoteSessionName: this.config.remoteSessionName,
-        connectionMode: this.config.connectionMode,
-        useTmux: this.config.useTmux,
-        allowPersistentSessionCreate: this.allowPersistentSessionCreate,
-        environment: this.runtimeEnvironment,
-        nonce: crypto.randomUUID(),
-        expiresAt,
-      };
-      return {
-        ...unsigned,
-        signature: await signMeshPayload(buildMeshTerminalSessionSigningPayload(unsigned)),
-      };
+    const unsigned: UnsignedMeshTerminalSessionRequest = {
+      ...envelope,
+      intent,
+      restore: this.config.restore,
+      workspaceId: this.config.workspaceId,
+      executionRoot: this.config.executionRoot,
+      directory: this.config.directory,
+      provider: this.config.provider,
+      remoteSessionName: this.config.remoteSessionName,
+      connectionMode: this.config.connectionMode,
+      useTmux: this.config.useTmux,
+      allowPersistentSessionCreate: launch?.allowPersistentSessionCreate ?? false,
+      environment: launch?.environment,
     };
-    const request = await buildRequest();
-    const response = await this.post(peerRoute, "api/mesh/internal/terminal/session", request, {
-      "x-clanky-mesh-node-id": identity.nodeId,
-      "x-clanky-mesh-request-id": request.requestId,
-    });
+    const request = { ...unsigned, signature: await signMeshPayload(buildMeshTerminalSessionSigningPayload(unsigned)) };
+    const response = await this.post(route, request);
+    const { protocolVersion } = envelope;
     if (response.protocolVersion !== protocolVersion) {
       throw new DomainError("mesh_terminal_protocol_mismatch", "The Mesh peer uses an unsupported terminal protocol.");
     }
-    if (response.capability !== MESH_TERMINAL_CAPABILITY) {
-      throw new DomainError("mesh_terminal_capability_mismatch", "The Mesh peer does not support terminal-v1.");
+    if (response.capability !== MESH_RETAINED_TERMINAL_CAPABILITY) {
+      throw new DomainError("mesh_terminal_capability_mismatch", "Update the Mesh worker to support retained terminals.");
     }
     const decrypted = asRecord(readMeshPayload(response));
     const sessionToken = decrypted["sessionToken"];
@@ -458,7 +490,7 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
       throw new DomainError("mesh_terminal_session_expired", "The Mesh terminal session has expired.");
     }
     return {
-      route: peerRoute,
+      route,
       sessionId: response.sessionId,
       sessionToken,
       protocolVersion,
@@ -468,44 +500,24 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
 
   private async post(
     route: MeshPeerRoute,
-    path: string,
     body: MeshTerminalSessionRequest,
-    headers: Record<string, string>,
   ): Promise<MeshTerminalSessionResponse> {
     const controller = new AbortController();
+    if (this.disposed) {
+      throw new DomainError("mesh_terminal_connection_closed", "The Mesh terminal connection is closed.");
+    }
     this.sessionRequestController = controller;
     const timer = setTimeout(() => controller.abort(), MESH_TERMINAL_SESSION_REQUEST_TIMEOUT_MS);
     timer.unref?.();
     try {
-      const response = await requestMeshPeer(route, path, {
+      const response = await requestMeshPeer(route, "api/mesh/internal/terminal/session", {
         method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "x-clanky-mesh-protocol-version": String(body.protocolVersion),
-          ...headers,
-        },
+        headers: terminalRequestHeaders(body),
         body: JSON.stringify(body),
         signal: controller.signal,
         fetch: this.fetchImpl,
       });
-      const payload = await response.json().catch(() => null) as unknown;
-      if (!response.ok) {
-        const record = payload && typeof payload === "object"
-          ? payload as Record<string, unknown>
-          : {};
-        const code = typeof record["error"] === "string"
-          ? record["error"]
-          : response.status === 404
-            ? "mesh_terminal_capability_unavailable"
-            : "mesh_terminal_session_failed";
-        const message = typeof record["message"] === "string"
-          ? record["message"]
-          : response.status === 404
-            ? "The Mesh peer does not expose terminal-v1."
-            : "The Mesh terminal session request failed.";
-        throw new DomainError(code, message, { details: { status: response.status } });
-      }
-      const record = asRecord(payload);
+      const record = await decodeTerminalResponse(response);
       if (
         typeof record["protocolVersion"] !== "number"
         || typeof record["capability"] !== "string"
@@ -779,6 +791,18 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
       case "terminal.output":
         this.config.callbacks.onOutput(frame.data);
         return;
+      case "terminal.restore":
+      case "terminal.restore.output":
+        if (!this.config.restore || this.ready) {
+          this.fail(new DomainError("mesh_terminal_frame_invalid", "The Mesh terminal sent an unexpected restore frame."));
+          return;
+        }
+        try {
+          this.config.onRestore(frame);
+        } catch (error) {
+          this.fail(error instanceof Error ? error : new Error(String(error)));
+        }
+        return;
       case "terminal.clipboard":
         this.config.callbacks.onClipboardCopy?.(frame.text);
         return;
@@ -800,7 +824,7 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
         );
         this.closing = true;
         this.rejectReady(error);
-        this.config.callbacks.onError?.(error);
+        if (this.ready) this.config.callbacks.onError?.(error);
         if (this.socket && this.socket.readyState !== WebSocket.CLOSED) {
           this.socket.close(1011, "Remote terminal error");
         }
@@ -811,12 +835,12 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
     }
   }
 
-  private sendFrame(frame: { type: "terminal.input"; data: string } | {
+  private sendFrame(frame: { type: "terminal.input"; data: string } | { type: "terminal.restore.ack"; sequence: number } | {
     type: "terminal.resize";
     cols: number;
     rows: number;
   }): void {
-    if (!this.ready || !this.socket || this.socket.readyState !== WebSocket.OPEN) {
+    if ((!this.ready && frame.type !== "terminal.restore.ack") || !this.socket || this.socket.readyState !== WebSocket.OPEN) {
       throw new DomainError("mesh_terminal_connection_unavailable", "The Mesh terminal connection is not writable.");
     }
     const serialized = JSON.stringify(frame);

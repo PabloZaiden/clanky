@@ -8,10 +8,12 @@ import type {
   MeshTerminalClientFrame,
   MeshTerminalServerFrame,
   MeshTerminalSessionRequest,
+  MeshTerminalStopRequest,
 } from "@/contracts/schemas/mesh-terminal";
 import { MeshTerminalClientFrameSchema } from "@/contracts/schemas/mesh-terminal";
 import {
-  MESH_TERMINAL_CAPABILITY,
+  MESH_RETAINED_TERMINAL_CAPABILITY,
+  MESH_RETAINED_TERMINAL_REQUEST_TTL_MS,
   MESH_TERMINAL_LEASE_CHECK_INTERVAL_MS,
   MESH_TERMINAL_MAX_CLIPBOARD_BYTES,
   MESH_TERMINAL_MAX_FRAME_BYTES,
@@ -27,7 +29,7 @@ import {
   verifyMeshPayloadSignature,
 } from "../persistence/mesh-node-identity";
 import { requireTrustedSignedController } from "./mesh-peer-auth";
-import { buildMeshTerminalSessionSigningPayload } from "./mesh-terminal-protocol";
+import { buildMeshTerminalSessionSigningPayload, buildMeshTerminalStopSigningPayload } from "./mesh-terminal-protocol";
 import {
   resolveMeshExecutionPath,
   resolveTrustedExecutionRoot,
@@ -41,7 +43,9 @@ import { CommandExecutorImpl } from "./remote-command-executor";
 import { DomainError, isDomainError } from "../domain/domain-error";
 import { parseManagedContextEnvironment } from "./managed-context-environment";
 import { LocalTerminalConnection } from "./terminal";
-import type { InteractiveTerminalConnection } from "./terminal";
+import type { InteractiveTerminalCallbacks, InteractiveTerminalConnection } from "./terminal";
+import { TerminalRuntime } from "./terminal/terminal-runtime";
+import { TerminalView } from "./terminal/terminal-view";
 import { meshInboundResourceRegistry } from "./mesh-inbound-resource-registry";
 import { countMeshProtocolSessions } from "./mesh-protocol-version";
 
@@ -55,7 +59,12 @@ const log = createLogger("core:mesh-terminal-gateway");
 export interface MeshTerminalSocket {
   send(data: string): void;
   close(code?: number, reason?: string): void;
+  getBufferedAmount?(): number;
 }
+
+type RetainedTerminalRequest = Extract<MeshTerminalSessionRequest, { intent: string }>;
+type RetainedTerminalContext = Pick<RetainedTerminalRequest,
+  "callerNodeId" | "workspaceId" | "executionRoot" | "directory" | "remoteSessionName">;
 
 interface MeshTerminalLease {
   sessionId: string;
@@ -69,7 +78,8 @@ interface MeshTerminalLease {
 
 interface MeshTerminalRelay {
   socket: MeshTerminalSocket;
-  connection: InteractiveTerminalConnection;
+  connection: Pick<InteractiveTerminalConnection, "sendInput" | "resize" | "dispose">;
+  view?: TerminalView;
   validationTimer: ReturnType<typeof setInterval>;
   cleanupRetryTimer?: ReturnType<typeof setTimeout>;
   cleanupRetryAttempts?: number;
@@ -89,7 +99,7 @@ interface MeshTerminalCloseState {
 
 export interface MeshTerminalSessionResponse {
   protocolVersion: MeshTerminalProtocolVersion;
-  capability: typeof MESH_TERMINAL_CAPABILITY;
+  capability: MeshTerminalSessionRequest["capability"];
   sessionId: string;
   sessionToken: string;
   expiresAt: string;
@@ -121,7 +131,8 @@ export function splitUtf8(value: string, maximumBytes: number): string[] {
 export class MeshTerminalGateway {
   getProtocolSessionCounts() {
     return countMeshProtocolSessions(this.leases.values(), (lease) => ({
-      protocolVersion: lease.request.protocolVersion, expiresAt: lease.expiresAt,
+      protocolVersion: lease.request.protocolVersion,
+      expiresAt: this.relays.has(lease.sessionId) ? Number.POSITIVE_INFINITY : lease.expiresAt,
     }));
   }
 
@@ -132,6 +143,9 @@ export class MeshTerminalGateway {
   private readonly closing = new Set<string>();
   private readonly closePromises = new Map<string, MeshTerminalCloseState>();
   private readonly usedNonces = new Map<string, UsedMeshTerminalNonce>();
+  private readonly runtimes = new Map<string, { context: RetainedTerminalContext; runtime: TerminalRuntime }>();
+  private readonly stoppingRuntimes = new Set<string>();
+  private readonly stoppedRuntimes = new Map<string, number>();
 
   async createSession(request: MeshTerminalSessionRequest): Promise<MeshTerminalSessionResponse> {
     this.pruneExpired();
@@ -139,40 +153,7 @@ export class MeshTerminalGateway {
     if (Buffer.byteLength(JSON.stringify(request), "utf8") > MESH_TERMINAL_MAX_HANDSHAKE_BYTES) {
       throw new DomainError("mesh_terminal_handshake_too_large", "The Mesh terminal handshake exceeds the size limit.");
     }
-    if (request.capability !== MESH_TERMINAL_CAPABILITY) {
-      throw new DomainError("mesh_terminal_capability_mismatch", "The peer does not support the requested terminal capability.");
-    }
-    const expiresAtRequest = new Date(request.expiresAt).getTime();
-    if (!Number.isFinite(expiresAtRequest) || expiresAtRequest <= Date.now()) {
-      throw new DomainError("mesh_terminal_session_expired", "The Mesh terminal session request has expired.");
-    }
-    if (expiresAtRequest > Date.now() + MESH_TERMINAL_SESSION_TTL_MS) {
-      throw new DomainError("mesh_terminal_session_expiry_invalid", "The Mesh terminal session expiry is too far in the future.");
-    }
-    if (this.usedNonces.has(request.nonce)) {
-      throw new DomainError("mesh_terminal_replay", "The Mesh terminal session nonce has already been used.");
-    }
-    if (
-      this.usedNonces.size >= MAX_USED_NONCES
-      && ![...this.usedNonces.values()].some((entry) => !entry.reserved)
-    ) {
-      throw new DomainError("mesh_terminal_capacity", "The Mesh terminal nonce capacity has been reached.");
-    }
-    const nonceReservation: UsedMeshTerminalNonce = {
-      expiresAt: expiresAtRequest,
-      reserved: true,
-    };
-    this.usedNonces.set(request.nonce, nonceReservation);
-    try {
-      const { signature, ...unsigned } = request;
-      if (!verifyMeshPayloadSignature(
-        buildMeshTerminalSessionSigningPayload(unsigned),
-        signature,
-        request.callerPublicKey,
-      )) {
-        throw new DomainError("mesh_peer_signature_invalid", "The Mesh terminal session signature is invalid.");
-      }
-      await this.assertTrustedCaller(request);
+    return await this.withSignedRequest(request, async (expiresAtRequest) => {
       const pathStyle = executionPathStyleForPlatform(process.platform);
       if (!pathStyle) {
         throw new DomainError(
@@ -180,21 +161,14 @@ export class MeshTerminalGateway {
           "The worker operating system does not provide supported path semantics.",
         );
       }
-      const trustedRoot = await resolveTrustedExecutionRoot(
-        getMeshWorkerDirectory(),
-        request.executionRoot,
-        pathStyle,
-      );
-      const directory = resolveMeshExecutionPath(
-        trustedRoot,
-        request.directory,
-      );
-      request.executionRoot = trustedRoot.executionRoot;
-      request.directory = directory;
-      const environment = parseManagedContextEnvironment(
-        request.environment,
-        "mesh_terminal_environment_invalid",
-      );
+      const trustedRoot = await resolveTrustedExecutionRoot(getMeshWorkerDirectory(), request.executionRoot, pathStyle);
+      const directory = resolveMeshExecutionPath(trustedRoot, request.directory);
+      request = { ...request, executionRoot: trustedRoot.executionRoot, directory };
+      if (request.capability === MESH_RETAINED_TERMINAL_CAPABILITY) this.findRetainedRuntime(request);
+      if (this.leases.size >= MAX_TERMINAL_SESSIONS) {
+        throw new DomainError("mesh_terminal_capacity", "Too many terminal stream admissions on the worker.");
+      }
+      const environment = parseManagedContextEnvironment(request.environment, "mesh_terminal_environment_invalid");
       const expiresAt = Math.min(expiresAtRequest, Date.now() + MESH_TERMINAL_SESSION_TTL_MS);
       const sessionId = crypto.randomUUID();
       const lease: MeshTerminalLease = {
@@ -206,47 +180,126 @@ export class MeshTerminalGateway {
         environment,
       };
       const expiryTimer = setTimeout(() => {
-        this.closeInBackground(
-          sessionId,
-          true,
-          1000,
-          "Mesh terminal session expired",
-        );
+        this.closeInBackground(sessionId, true, 1000, "Mesh terminal session expired");
       }, Math.max(1, expiresAt - Date.now()));
       expiryTimer.unref?.();
       lease.expiryTimer = expiryTimer;
       this.leases.set(sessionId, lease);
-      nonceReservation.expiresAt = expiresAt;
-      nonceReservation.reserved = false;
-      while (this.leases.size > MAX_TERMINAL_SESSIONS) {
-        const oldest = this.leases.keys().next().value as string | undefined;
-        if (!oldest) break;
-        this.closeInBackground(
-          oldest,
-          true,
-          1013,
-          "Mesh terminal capacity exceeded",
-        );
-      }
-      while (this.usedNonces.size > MAX_USED_NONCES) {
-        const oldestReusable = [...this.usedNonces.entries()]
-          .find(([, entry]) => !entry.reserved);
-        if (!oldestReusable) break;
-        this.usedNonces.delete(oldestReusable[0]);
-      }
       return {
         protocolVersion: request.protocolVersion,
-        capability: MESH_TERMINAL_CAPABILITY,
+        capability: request.capability,
         sessionId,
         sessionToken: lease.sessionToken,
         expiresAt: new Date(expiresAt).toISOString(),
       };
-    } catch (error) {
-      if (this.usedNonces.get(request.nonce) === nonceReservation) {
-        this.usedNonces.delete(request.nonce);
-      }
-      throw error;
+    });
+  }
+
+  async stopRuntime(request: MeshTerminalStopRequest): Promise<void> {
+    this.pruneExpired();
+    await requireLocalMeshExecutionCapability("interactiveTerminal");
+    await this.withSignedRequest(request, (expiresAt) => this.stopRetainedRuntime(request, expiresAt));
+  }
+
+  private async withSignedRequest<T>(
+    request: MeshTerminalSessionRequest | MeshTerminalStopRequest,
+    operation: (expiresAt: number) => Promise<T>,
+  ): Promise<T> {
+    const expiresAtRequest = new Date(request.expiresAt).getTime();
+    if (!Number.isFinite(expiresAtRequest) || expiresAtRequest <= Date.now()) {
+      throw new DomainError("mesh_terminal_session_expired", "The Mesh terminal session request has expired.");
     }
+    const retained = request.capability === MESH_RETAINED_TERMINAL_CAPABILITY;
+    const ttl = retained ? 2 * MESH_RETAINED_TERMINAL_REQUEST_TTL_MS : MESH_TERMINAL_SESSION_TTL_MS;
+    if (expiresAtRequest > Date.now() + ttl) {
+      throw new DomainError("mesh_terminal_session_expiry_invalid", "The Mesh terminal session expiry is too far in the future.");
+    }
+    const nonceKey = JSON.stringify([request.callerNodeId, request.nonce]);
+    if (this.usedNonces.has(nonceKey)) {
+      throw new DomainError("mesh_terminal_replay", "The Mesh terminal session nonce has already been used.");
+    }
+    if (this.usedNonces.size >= MAX_USED_NONCES) {
+      throw new DomainError("mesh_terminal_capacity", "The Mesh terminal nonce capacity has been reached.");
+    }
+    const nonceReservation: UsedMeshTerminalNonce = {
+      expiresAt: expiresAtRequest,
+      reserved: true,
+    };
+    this.usedNonces.set(nonceKey, nonceReservation);
+    let trusted = false;
+    try {
+      const { signature, ...unsigned } = request;
+      if (!verifyMeshPayloadSignature(
+        "intent" in unsigned && unsigned.intent === "stop"
+          ? buildMeshTerminalStopSigningPayload(unsigned)
+          : buildMeshTerminalSessionSigningPayload(unsigned),
+        signature,
+        request.callerPublicKey,
+      )) {
+        throw new DomainError("mesh_peer_signature_invalid", "The Mesh terminal session signature is invalid.");
+      }
+      await this.assertTrustedCaller(request);
+      trusted = true;
+      return await operation(expiresAtRequest);
+    } finally {
+      if (trusted) nonceReservation.reserved = false;
+      else this.usedNonces.delete(nonceKey);
+    }
+  }
+
+  private runtimeKey(request: Pick<MeshTerminalSessionRequest, "callerNodeId" | "terminalSessionId">): string {
+    return JSON.stringify([request.callerNodeId, request.terminalSessionId]);
+  }
+
+  private findRetainedRuntime(request: RetainedTerminalRequest): TerminalRuntime | undefined {
+    const key = this.runtimeKey(request);
+    if (this.stoppingRuntimes.has(key) || this.stoppedRuntimes.has(key)) {
+      throw new DomainError("terminal_session_closing", "The terminal session is no longer available.");
+    }
+    const entry = this.runtimes.get(key);
+    if (entry && (
+      entry.context.workspaceId !== request.workspaceId
+      || entry.context.executionRoot !== request.executionRoot
+      || entry.context.directory !== request.directory
+      || entry.context.remoteSessionName !== request.remoteSessionName
+    )) {
+      throw new DomainError("mesh_terminal_context_changed", "The retained terminal does not match the requested execution context.");
+    }
+    if (!entry && request.intent === "attach") {
+      throw new DomainError("mesh_terminal_runtime_not_found", "There is no running terminal to reattach on the worker.");
+    }
+    return entry?.runtime;
+  }
+
+  private async stopRetainedRuntime(request: MeshTerminalStopRequest, expiresAt: number): Promise<void> {
+    const key = this.runtimeKey(request);
+    if (this.stoppingRuntimes.has(key)) {
+      throw new DomainError("terminal_session_closing", "The terminal session is already stopping.");
+    }
+    this.stoppingRuntimes.add(key);
+    // Prevent an already dispatched start request from reopening a deleted terminal.
+    this.stoppedRuntimes.set(key, expiresAt);
+    try {
+      const tasks = [...this.leases.values()]
+        .filter((lease) => this.runtimeKey(lease.request) === key)
+        .map((lease) => this.close(lease.sessionId, true, 1000, "Mesh terminal stopped"));
+      const runtime = this.runtimes.get(key)?.runtime;
+      if (runtime) tasks.push(this.disposeRuntime(runtime));
+      await this.finishCleanup(tasks);
+    } finally {
+      this.stoppingRuntimes.delete(key);
+    }
+  }
+
+  private async disposeRuntime(runtime: TerminalRuntime): Promise<void> {
+    await runtime.dispose();
+    await Promise.allSettled([runtime.waitForStartup()]);
+  }
+
+  private async finishCleanup(tasks: Promise<void>[]): Promise<void> {
+    const outcomes = await Promise.allSettled(tasks);
+    const errors = outcomes.flatMap((outcome) => outcome.status === "rejected" ? [outcome.reason] : []);
+    if (errors.length) throw new AggregateError(errors, "Failed to clean up Mesh terminals.");
   }
 
   async authorize(sessionId: string, sessionToken: string): Promise<MeshTerminalProtocolVersion> {
@@ -332,58 +385,123 @@ export class MeshTerminalGateway {
         "The validated Mesh terminal directory must be an absolute host path.",
       );
     }
-    const executor = new CommandExecutorImpl({
-      directory: lease.request.executionRoot,
-    });
-    const connection = new LocalTerminalConnection({
-      sessionId: lease.request.terminalSessionId,
-      remoteSessionName: lease.request.remoteSessionName,
-      directory: lease.request.directory,
-      connectionMode: lease.request.connectionMode,
-      useTmux: lease.request.useTmux,
-      allowPersistentSessionCreate: lease.request.allowPersistentSessionCreate,
-      executor,
-      environment: lease.environment,
-      callbacks: {
-        onOutput: (chunk) => {
-          for (const boundedChunk of splitUtf8(chunk, MESH_TERMINAL_MAX_OUTPUT_BYTES)) {
-            this.sendFrame(sessionId, { type: "terminal.output", data: boundedChunk }, socket);
-          }
-        },
-        onClipboardCopy: (text) => {
-          if (Buffer.byteLength(text, "utf8") > MESH_TERMINAL_MAX_CLIPBOARD_BYTES) {
-            this.sendFrame(sessionId, {
-              type: "terminal.error",
-              code: "mesh_terminal_clipboard_too_large",
-              message: "The terminal clipboard payload exceeds the size limit.",
-            }, socket);
-            return;
-          }
-          this.sendFrame(sessionId, { type: "terminal.clipboard", text }, socket);
-        },
-        onError: (error) => {
-          const payload = isDomainError(error)
-            ? { code: error.code, message: error.message }
-            : { message: "The terminal process failed." };
-          this.sendFrame(sessionId, { type: "terminal.error", ...payload }, socket);
-        },
-        onExit: (code, signal) => {
-          this.sendFrame(sessionId, { type: "terminal.exit", code, signal }, socket);
-          const relay = this.relays.get(sessionId);
-          if (relay?.socket === socket) {
-            this.closeInBackground(
-              sessionId,
-              true,
-              1000,
-              "Terminal process exited",
-              socket,
-            );
-          }
-        },
+    if (this.closing.has(sessionId)) return;
+    if (lease.request.capability === MESH_RETAINED_TERMINAL_CAPABILITY) {
+      this.openRetained(socket, lease, lease.request);
+      return;
+    }
+    const connection = this.createLocalConnection(lease, {
+      onOutput: (chunk) => {
+        for (const boundedChunk of splitUtf8(chunk, MESH_TERMINAL_MAX_OUTPUT_BYTES)) {
+          this.sendFrame(sessionId, { type: "terminal.output", data: boundedChunk }, socket);
+        }
+      },
+      onClipboardCopy: (text) => this.sendFrame(sessionId, { type: "terminal.clipboard", text }, socket),
+      onError: (error) => {
+        const payload = isDomainError(error)
+          ? { code: error.code, message: error.message }
+          : { message: "The terminal process failed." };
+        this.sendFrame(sessionId, { type: "terminal.error", ...payload }, socket);
+      },
+      onExit: (code, signal) => {
+        this.sendFrame(sessionId, { type: "terminal.exit", code, signal }, socket);
+        if (this.relays.get(sessionId)?.socket === socket) {
+          this.closeInBackground(sessionId, true, 1000, "Terminal process exited", socket);
+        }
       },
     });
+    this.setRelay(lease, sessionToken, { socket, connection });
+    try {
+      const result = await connection.connect();
+      if (this.closing.has(sessionId) || !this.relays.has(sessionId)) {
+        await this.cleanup(sessionId);
+        return;
+      }
+      this.sendFrame(sessionId, { type: "terminal.ready", ...result });
+    } catch (error) {
+      if (isDomainError(error)) {
+        this.sendFrame(sessionId, { type: "terminal.error", code: error.code, message: error.message }, socket);
+      }
+      await this.cleanup(sessionId, socket);
+      throw error;
+    }
+  }
+
+  private openRetained(
+    socket: MeshTerminalSocket,
+    lease: MeshTerminalLease,
+    request: RetainedTerminalRequest,
+  ): void {
+    const key = this.runtimeKey(request);
+    let runtime = this.findRetainedRuntime(request);
+    if (!runtime) {
+      if (this.runtimes.size >= MAX_TERMINAL_SESSIONS) {
+        throw new DomainError("mesh_terminal_capacity", "Too many terminals are running on the worker.");
+      }
+      const created = new TerminalRuntime(request.terminalSessionId,
+        async (callbacks) => this.createLocalConnection(lease, callbacks),
+        () => {
+          if (this.runtimes.get(key)?.runtime === created) this.runtimes.delete(key);
+        });
+      const { callerNodeId, workspaceId, executionRoot, directory, remoteSessionName } = request;
+      this.runtimes.set(key, {
+        context: { callerNodeId, workspaceId, executionRoot, directory, remoteSessionName },
+        runtime: created,
+      });
+      runtime = created;
+    }
+    const { sessionId } = lease;
+    const view = new TerminalView(runtime, {
+      send: (frame) => this.sendFrame(sessionId, frame, socket),
+      fail: (error) => {
+        log.warn("Mesh terminal view failed", { sessionId, error: String(error) });
+        const payload = isDomainError(error)
+          ? { code: error.code, message: error.message }
+          : { message: "The terminal view failed." };
+        this.sendFrame(sessionId, { type: "terminal.error", ...payload }, socket);
+        this.closeInBackground(sessionId, true, 1011, "Mesh terminal view failed", socket);
+      },
+      close: () => this.closeInBackground(sessionId, true, 1000, "Mesh terminal view ended", socket),
+    });
+    this.setRelay(lease, lease.sessionToken, {
+      socket, view, connection: {
+        sendInput: (data) => view.sendInput(data),
+        resize: (cols, rows) => view.resize(cols, rows),
+        dispose: async () => { view.detach(); },
+      },
+    });
+    void view.attach(request.restore).catch((error: unknown) => {
+      if (!this.relays.has(sessionId) || this.closePromises.has(sessionId)) return;
+      log.warn("Could not attach the Mesh terminal view", { sessionId, error: String(error) });
+      const payload = isDomainError(error) ? { code: error.code, message: error.message } : { message: "The terminal view failed." };
+      this.sendFrame(sessionId, { type: "terminal.error", ...payload }, socket);
+      this.closeInBackground(sessionId, true, 1011, "Mesh terminal view failed", socket);
+    });
+  }
+
+  private createLocalConnection(lease: MeshTerminalLease, callbacks: InteractiveTerminalCallbacks): LocalTerminalConnection {
+    const { request } = lease;
+    return new LocalTerminalConnection({
+      sessionId: request.terminalSessionId,
+      remoteSessionName: request.remoteSessionName,
+      directory: request.directory,
+      connectionMode: request.connectionMode,
+      useTmux: request.useTmux,
+      allowPersistentSessionCreate: request.allowPersistentSessionCreate,
+      executor: new CommandExecutorImpl({ directory: request.executionRoot }),
+      environment: lease.environment,
+      callbacks,
+    });
+  }
+
+  private setRelay(
+    lease: MeshTerminalLease,
+    sessionToken: string,
+    relay: Omit<MeshTerminalRelay, "validationTimer">,
+  ): void {
+    const { sessionId } = lease;
     const validationTimer = setInterval(() => {
-      void this.requireValidatedLease(sessionId, sessionToken).catch(() => {
+      void this.requireValidatedLease(sessionId, sessionToken, true).catch(() => {
         this.closeInBackground(
           sessionId,
           true,
@@ -393,33 +511,10 @@ export class MeshTerminalGateway {
       });
     }, MESH_TERMINAL_LEASE_CHECK_INTERVAL_MS);
     validationTimer.unref?.();
-    this.relays.set(sessionId, { socket, connection, validationTimer });
-    if (this.closing.has(sessionId)) {
-      await this.cleanup(sessionId, socket);
-      return;
-    }
-    try {
-      const result = await connection.connect();
-      if (this.closing.has(sessionId) || !this.relays.has(sessionId)) {
-        await this.cleanup(sessionId);
-        return;
-      }
-      this.sendFrame(sessionId, {
-        type: "terminal.ready",
-        runtimeConnectionMode: result.runtimeConnectionMode,
-        ...(result.notice ? { notice: result.notice } : {}),
-      });
-    } catch (error) {
-      if (isDomainError(error)) {
-        this.sendFrame(sessionId, {
-          type: "terminal.error",
-          code: error.code,
-          message: error.message,
-        }, socket);
-      }
-      await this.cleanup(sessionId, socket);
-      throw error;
-    }
+    this.relays.set(sessionId, { ...relay, validationTimer });
+    // The ticket bounds admission. The admitted socket remains subject to grant validation.
+    clearTimeout(lease.expiryTimer);
+    lease.expiryTimer = undefined;
   }
 
   async message(
@@ -434,7 +529,7 @@ export class MeshTerminalGateway {
       await opening;
     }
     this.assertSocketOwner(sessionId, socket);
-    await this.requireValidatedLease(sessionId, sessionToken);
+    await this.requireValidatedLease(sessionId, sessionToken, true);
     this.assertSocketOwner(sessionId, socket);
     const relay = this.relays.get(sessionId);
     if (!relay) {
@@ -458,6 +553,10 @@ export class MeshTerminalGateway {
         return;
       case "terminal.resize":
         await relay.connection.resize(frame.cols, frame.rows);
+        return;
+      case "terminal.restore.ack":
+        if (!relay.view) throw new DomainError("mesh_terminal_frame_invalid", "The Mesh terminal did not request a restore acknowledgement.");
+        relay.view.acknowledge(frame.sequence);
         return;
       case "terminal.close":
         await this.close(sessionId, true, 1000, "Terminal closed", socket);
@@ -581,13 +680,24 @@ export class MeshTerminalGateway {
       ...this.opening.keys(),
       ...this.closePromises.keys(),
     ]);
-    await Promise.all([...sessionIds].map(
-      async (sessionId) => await this.close(sessionId, true, 1001, "Mesh terminal gateway stopped"),
-    ));
+    await this.finishCleanup([
+      ...[...sessionIds].map((sessionId) => this.close(sessionId, true, 1001, "Mesh terminal gateway stopped")),
+      ...[...this.runtimes.values()].map(({ runtime }) => this.disposeRuntime(runtime)),
+    ]);
     this.usedNonces.clear();
+    this.stoppedRuntimes.clear();
   }
 
-  private async assertTrustedCaller(request: MeshTerminalSessionRequest): Promise<void> {
+  async closeSessionsForCaller(callerNodeId: string): Promise<void> {
+    const sessions = [...this.leases.values()].filter((lease) => lease.callerNodeId === callerNodeId);
+    await this.finishCleanup([
+      ...sessions.map(({ sessionId }) => this.close(sessionId, true, 1008, "Mesh terminal authority changed")),
+      ...[...this.runtimes.values()].filter(({ context }) => context.callerNodeId === callerNodeId)
+        .map(({ runtime }) => this.disposeRuntime(runtime)),
+    ]);
+  }
+
+  private async assertTrustedCaller(request: MeshTerminalSessionRequest | MeshTerminalStopRequest): Promise<void> {
     const identity = await ensureLocalMeshNodeIdentity();
     if (request.targetNodeId !== identity.nodeId) {
       throw new DomainError("mesh_terminal_target_invalid", "The terminal request targets another Mesh node.");
@@ -604,6 +714,7 @@ export class MeshTerminalGateway {
   private async requireValidatedLease(
     sessionId: string,
     sessionToken: string,
+    admitted = false,
   ): Promise<MeshTerminalLease> {
     await requireLocalMeshExecutionCapability("interactiveTerminal");
     this.pruneExpired();
@@ -611,12 +722,9 @@ export class MeshTerminalGateway {
     if (!lease || lease.sessionToken !== sessionToken) {
       throw new DomainError("mesh_terminal_session_invalid", "The Mesh terminal session is invalid.");
     }
-    if (lease.expiresAt <= Date.now()) {
-      await this.closeInvalidLease(
-        sessionId,
-        1000,
-        "Mesh terminal session expired",
-      );
+    const active = this.relays.has(sessionId);
+    if (lease.expiresAt <= Date.now() && !(admitted && active)) {
+      if (!active) await this.closeInvalidLease(sessionId, 1000, "Mesh terminal session expired");
       throw new DomainError("mesh_terminal_session_expired", "The Mesh terminal session has expired.");
     }
     const grant = await getControllerGrant(lease.callerNodeId);
@@ -645,13 +753,16 @@ export class MeshTerminalGateway {
 
   private pruneExpired(): void {
     const now = Date.now();
+    for (const [key, expiresAt] of this.stoppedRuntimes) {
+      if (expiresAt <= now) this.stoppedRuntimes.delete(key);
+    }
     for (const [nonce, entry] of this.usedNonces) {
       if (!entry.reserved && entry.expiresAt <= now) {
         this.usedNonces.delete(nonce);
       }
     }
     for (const [sessionId, lease] of this.leases) {
-      if (lease.expiresAt <= now) {
+      if (!this.relays.has(sessionId) && lease.expiresAt <= now) {
         this.closeInBackground(
           sessionId,
           true,
@@ -768,6 +879,16 @@ export class MeshTerminalGateway {
     const relay = this.relays.get(sessionId);
     if (!relay || (ownerSocket && relay.socket !== ownerSocket)) {
       return;
+    }
+    if ((relay.socket.getBufferedAmount?.() ?? 0) > MESH_TERMINAL_MAX_FRAME_BYTES) {
+      this.closeInBackground(sessionId, true, 1013, "The Mesh terminal client is too slow", ownerSocket);
+      return;
+    }
+    if (frame.type === "terminal.clipboard" && Buffer.byteLength(frame.text, "utf8") > MESH_TERMINAL_MAX_CLIPBOARD_BYTES) {
+      frame = {
+        type: "terminal.error", code: "mesh_terminal_clipboard_too_large",
+        message: "The terminal clipboard payload exceeds the size limit.",
+      };
     }
     const serialized = JSON.stringify(frame);
     if (Buffer.byteLength(serialized, "utf8") > MESH_TERMINAL_MAX_FRAME_BYTES) {

@@ -1,94 +1,49 @@
-/**
- * Owns active terminal attachments independently of WebSocket
- * transport details so lifecycle operations can close them before deletion.
- */
-
+import { TerminalRuntime } from "./terminal/terminal-runtime";
 import { DomainError } from "../domain/domain-error";
-interface DisposableTerminalConnection {
-  dispose(): Promise<void>;
-}
+import { requireExecutionOwnerUserId } from "../context/user-context";
 
-interface TerminalAttachment {
-  connection: DisposableTerminalConnection;
-}
-
-export interface TerminalAttachmentHandle {
-  isActive(): boolean;
-  release(): void;
-}
-
-const activeAttachments = new Map<string, TerminalAttachment>();
+const MAX_ACTIVE_TERMINALS = 64;
+const runtimes = new Map<string, TerminalRuntime>();
+const meshAttachments = new Map<string, { close: () => Promise<void>; ownerId: string; nodeId: string }>();
 const blockedSessions = new Set<string>();
+let stopping = false;
 
-export async function claimTerminalAttachment(
+export function getOrCreateTerminalRuntime(
   sessionId: string,
-  connection: DisposableTerminalConnection,
-): Promise<TerminalAttachmentHandle> {
-  if (blockedSessions.has(sessionId)) {
-    throw new DomainError(
-      "terminal_session_closing",
-      "The terminal session is being deleted.",
-      { details: { terminalSessionId: sessionId } },
-    );
+  create: ConstructorParameters<typeof TerminalRuntime>[1],
+): TerminalRuntime {
+  assertTerminalAttachmentAvailable(sessionId);
+  const existing = runtimes.get(sessionId);
+  if (existing) return existing;
+  if (runtimes.size >= MAX_ACTIVE_TERMINALS) {
+    throw new DomainError("terminal_connection_unavailable", "Too many terminals are running. Close a terminal before opening another.");
   }
+  const runtime = new TerminalRuntime(sessionId, create, () => {
+    if (runtimes.get(sessionId) === runtime) runtimes.delete(sessionId);
+  });
+  runtimes.set(sessionId, runtime);
+  return runtime;
+}
 
-  const attachment: TerminalAttachment = {
-    connection,
+export function registerMeshTerminalAttachment(sessionId: string, nodeId: string, close: () => Promise<void>): () => void {
+  assertTerminalAttachmentAvailable(sessionId);
+  const entry = { close, ownerId: requireExecutionOwnerUserId(), nodeId };
+  meshAttachments.set(sessionId, entry);
+  return () => {
+    if (meshAttachments.get(sessionId) === entry) meshAttachments.delete(sessionId);
   };
-  const previous = activeAttachments.get(sessionId);
-  activeAttachments.set(sessionId, attachment);
-  if (previous) {
-    try {
-      await previous.connection.dispose();
-    } catch (error) {
-      if (activeAttachments.get(sessionId) === attachment) {
-        activeAttachments.set(sessionId, previous);
-      }
-      try {
-        await connection.dispose();
-      } catch (cleanupError) {
-        throw new AggregateError(
-          [error, cleanupError],
-          "Failed to replace the existing terminal attachment.",
-        );
-      }
-      throw error;
-    }
-  }
+}
 
-  if (
-    blockedSessions.has(sessionId)
-    || activeAttachments.get(sessionId) !== attachment
-  ) {
-    if (activeAttachments.get(sessionId) === attachment) {
-      activeAttachments.delete(sessionId);
-    }
-    await connection.dispose();
-    throw new DomainError(
-      "terminal_session_closing",
-      "The terminal session is no longer available.",
-      { details: { terminalSessionId: sessionId } },
-    );
+function assertTerminalAttachmentAvailable(sessionId: string): void {
+  if (stopping || blockedSessions.has(sessionId)) {
+    throw new DomainError("terminal_session_closing", "The terminal session is no longer available.");
   }
-
-  return {
-    isActive: () => activeAttachments.get(sessionId) === attachment,
-    release: () => {
-      if (activeAttachments.get(sessionId) === attachment) {
-        activeAttachments.delete(sessionId);
-      }
-    },
-  };
 }
 
 export async function blockAndCloseTerminalAttachment(sessionId: string): Promise<void> {
   blockedSessions.add(sessionId);
-  const attachment = activeAttachments.get(sessionId);
-  if (!attachment) {
-    return;
-  }
-  activeAttachments.delete(sessionId);
-  await attachment.connection.dispose();
+  await runtimes.get(sessionId)?.dispose();
+  await meshAttachments.get(sessionId)?.close();
 }
 
 export function unblockTerminalAttachment(sessionId: string): void {
@@ -97,4 +52,27 @@ export function unblockTerminalAttachment(sessionId: string): void {
 
 export function isTerminalAttachmentBlocked(sessionId: string): boolean {
   return blockedSessions.has(sessionId);
+}
+
+export async function closeAllTerminalRuntimes(): Promise<void> {
+  stopping = true;
+  await finishCleanup([
+    ...[...runtimes.values()].map(async (runtime) => {
+      await runtime.dispose();
+      await Promise.allSettled([runtime.waitForStartup()]);
+    }),
+    ...[...meshAttachments.values()].map(({ close }) => close()),
+  ]);
+}
+
+export async function closeTerminalAttachmentsForMeshWorker(ownerId: string, nodeId: string): Promise<void> {
+  await finishCleanup([...meshAttachments.values()]
+    .filter((entry) => entry.ownerId === ownerId && entry.nodeId === nodeId)
+    .map(({ close }) => close()));
+}
+
+async function finishCleanup(tasks: Promise<void>[]): Promise<void> {
+  const outcomes = await Promise.allSettled(tasks);
+  const failures = outcomes.flatMap((outcome) => outcome.status === "rejected" ? [outcome.reason] : []);
+  if (failures.length > 0) throw new AggregateError(failures, "Terminal shutdown failed.");
 }

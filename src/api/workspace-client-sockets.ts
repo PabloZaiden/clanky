@@ -17,7 +17,7 @@ import { previewSessionManager } from "../core/preview-session-manager";
 import { isReadRecord } from "../client-sdk/collaboration/resource-read";
 import { isWorkspaceRealtimeEvent, type ClankyRealtimeEvent } from "@/shared/realtime";
 import { workspaceGuestActor } from "./workspace-client-gateway";
-import { startTerminalBridge, releaseTerminalSocket, type TerminalSocket } from "./websocket/terminal";
+import { startTerminalBridge, closeTerminalBridge, type TerminalSocket } from "./websocket/terminal";
 
 const log = createLogger("api:workspace-client-sockets");
 type SocketInput = Parameters<NonNullable<MeshRelayInboundOptions["openWorkspaceClientSocket"]>>[0] & {
@@ -109,7 +109,7 @@ class WorkspaceClientSockets {
         const id = url.pathname === "/api/terminal" ? url.searchParams.get("terminalSessionId") : null;
         workspaceId = id ? findGuestResourceWorkspace(guest, "terminal", id) : undefined;
         if (!id || !workspaceId) throw new DomainError("collaboration_resource_unavailable", "Terminal unavailable.");
-        attachment = await this.openTerminal(input, guest, workspaceId, id);
+        attachment = await this.openTerminal(input, guest, workspaceId, id, url.searchParams.get("restore") === "1");
       } else if (proof.kind === "preview" && proof.path === "/api/previews/bridge" && workspaceId) {
         attachment = this.openPreview(input, guest, workspaceId);
       } else throw new DomainError("collaboration_operation_denied", "This socket is not available to collaborators.");
@@ -225,19 +225,18 @@ class WorkspaceClientSockets {
   }
 
   private async openTerminal(
-    input: SocketInput, guest: CollaborationGuestGrant, workspaceId: string, id: string,
+    input: SocketInput, guest: CollaborationGuestGrant, workspaceId: string, id: string, restore: boolean,
   ): Promise<MeshInboundSocketAttachment> {
     const actor = workspaceGuestActor(guest);
     const terminal: TerminalSocket = {
-      data: { terminalSessionId: id, user: actor },
+      data: { terminalSessionId: id, terminalRestore: restore, user: actor },
       send: (data) => input.socket.send(data),
       close: (code, reason) => input.socket.close(code, reason),
     };
-    const close = async (): Promise<void> => {
-      releaseTerminalSocket(id, terminal);
-      terminal.data.terminalAttachment?.release();
-      await terminal.data.terminalBridge?.dispose();
-    };
+    const close = async (): Promise<void> => closeTerminalBridge(terminal);
+    const abort = () => closeTerminalBridge(terminal);
+    input.signal.throwIfAborted();
+    input.signal.addEventListener("abort", abort, { once: true });
     try {
       await this.run(guest, workspaceId, async () => {
         collaborationService.authorizeInteractiveResource({ kind: "terminal", id, workspaceId });
@@ -253,6 +252,8 @@ class WorkspaceClientSockets {
         throw new AggregateError([error, cleanupError], "Collaborator terminal startup and cleanup failed.", { cause: error });
       }
       throw error;
+    } finally {
+      input.signal.removeEventListener("abort", abort);
     }
     return {
       path: "/api/terminal", sessionId: id,
@@ -262,7 +263,10 @@ class WorkspaceClientSockets {
         if (!frame || typeof frame !== "object" || !("type" in frame)) {
           throw new DomainError("collaboration_request_invalid", "Invalid terminal frame.");
         }
-        if (frame.type === "terminal.input" && "data" in frame && typeof frame.data === "string") {
+        if (frame.type === "terminal.restore.ack" && "sequence" in frame
+          && typeof frame.sequence === "number" && Number.isSafeInteger(frame.sequence)) {
+          terminal.data.terminalBridge?.acknowledge(frame.sequence);
+        } else if (frame.type === "terminal.input" && "data" in frame && typeof frame.data === "string") {
           if (Buffer.byteLength(frame.data) > MESH_TERMINAL_MAX_INPUT_BYTES) {
             throw new DomainError("collaboration_request_invalid", "Terminal input too large.");
           }

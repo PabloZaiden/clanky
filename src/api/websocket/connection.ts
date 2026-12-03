@@ -2,7 +2,7 @@ import type { ServerWebSocket } from "bun";
 import { createLogger } from "@pablozaiden/webapp/server";
 import type { WebSocketData } from "./types";
 import {
-  releaseTerminalSocket,
+  closeTerminalBridge,
   startTerminalBridge,
 } from "./terminal";
 import { previewSessionManager } from "../../core/preview-session-manager";
@@ -165,22 +165,7 @@ export function close(ws: ServerWebSocket<WebSocketData>): void {
     activeConnections: activeConnections.size,
   });
 
-  if (ws.data.terminalBridge) {
-    const bridge = ws.data.terminalBridge;
-    ws.data.terminalBridge = undefined;
-    void bridge.dispose().catch((disposeError: Error) => {
-      log.error("Failed to dispose terminal bridge after WebSocket close", {
-        terminalSessionId: ws.data.terminalSessionId,
-        error: String(disposeError),
-      });
-    });
-  }
-  ws.data.terminalAttachment?.release();
-  ws.data.terminalAttachment = undefined;
-  const terminalSessionId = ws.data.terminalSessionId;
-  if (terminalSessionId) {
-    releaseTerminalSocket(terminalSessionId, ws);
-  }
+  closeTerminalBridge(ws);
 
   if (ws.data.previewBridgeMode && !ws.data.workspaceProxy && ws.data.user) {
     void previewSessionManager.closeBridgeSession(ws, "Preview bridge disconnected").catch((error: unknown) => {
@@ -216,22 +201,7 @@ export function error(ws: ServerWebSocket<WebSocketData>, err: Error): void {
   });
   // Remove from active connections
   activeConnections.delete(ws);
-  if (ws.data.terminalBridge) {
-    const bridge = ws.data.terminalBridge;
-    ws.data.terminalBridge = undefined;
-    void bridge.dispose().catch((disposeError: Error) => {
-      log.error("Failed to dispose terminal bridge after WebSocket error", {
-        terminalSessionId: ws.data.terminalSessionId,
-        error: String(disposeError),
-      });
-    });
-  }
-  ws.data.terminalAttachment?.release();
-  ws.data.terminalAttachment = undefined;
-  const terminalSessionId = ws.data.terminalSessionId;
-  if (terminalSessionId) {
-    releaseTerminalSocket(terminalSessionId, ws);
-  }
+  closeTerminalBridge(ws);
   if (ws.data.previewBridgeMode && !ws.data.workspaceProxy && ws.data.user) {
     void previewSessionManager.closeBridgeSession(ws, "Preview bridge error").catch((error: unknown) => {
       log.error("Failed to close errored preview", { error: String(error) });
