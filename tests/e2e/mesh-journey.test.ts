@@ -120,9 +120,10 @@ test("users enroll a worker, iterate on a plan and implement it in one chat", as
     expect(baseBranch).toBe(git.branch);
     const meshStatus = await meshJsonRequest<{
       node: { encryptionPublicKey: string };
-      workers: Array<{ workerNodeId: string; workerEncryptionPublicKey: string }>;
+      workers: Array<{ workerNodeId: string; workerEncryptionPublicKey: string; workerNegotiatedProtocolVersion: number }>;
     }>(controller, "/api/mesh/status");
     const enrolledWorker = meshStatus.body.workers.find((entry) => entry.workerNodeId === host.ref.nodeId)!;
+    expect(enrolledWorker.workerNegotiatedProtocolVersion).toBe(8);
     for (const publicKey of [meshStatus.body.node.encryptionPublicKey, enrolledWorker.workerEncryptionPublicKey]) {
       expect(createPublicKey(publicKey).asymmetricKeyDetails?.namedCurve).toBe("prime256v1");
     }

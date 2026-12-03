@@ -13,6 +13,7 @@ import type {
   MeshRelayStreamOfferFrame,
 } from "@/shared/mesh-relay";
 import { MESH_RELAY_CLIENT_SOCKET_PATH } from "@/shared/mesh-relay";
+import { isSupportedMeshProtocolVersion } from "@/shared/mesh-protocol";
 import {
   closeMeshInboundSocket,
   openMeshInboundSocket,
@@ -87,7 +88,7 @@ export async function serveSocketStream(
         offer.path,
         offer.headers,
         socket,
-        { signal: openingController.signal, secureTransport },
+        { signal: openingController.signal, secureTransport, maximumProtocolVersion: stream.protocolVersion },
       );
     }
   } catch (error) {
@@ -154,8 +155,9 @@ export function createMeshRelayInboundHandler(
         );
       }
       const stream = await context.openDataStream();
+      const transportProtocolVersion = offer.compatibilityProtocolVersion ?? offer.protocolVersion;
       const secureTransport = new URL(context.relayUrl).protocol === "https:"
-        && offer.protocolVersion === 7;
+        && isSupportedMeshProtocolVersion(transportProtocolVersion);
       if (offer.kind === "socket") {
         await serveSocketStream(
           stream, offer, secureTransport, options.openWorkspaceClientSocket,
@@ -169,7 +171,7 @@ export function createMeshRelayInboundHandler(
         headers: offer.headers,
         initiatorNodeId: offer.initiatorNodeId,
         secureTransport,
-        transportProtocolVersion: offer.protocolVersion,
+        transportProtocolVersion,
         dispatch: options.dispatch,
         reportStatus: context.reportStatus,
       });

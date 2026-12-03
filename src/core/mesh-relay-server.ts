@@ -127,12 +127,10 @@ function hasNoQuery(url: URL): boolean {
   return url.search.length === 0;
 }
 
-export function hasValidControlQuery(url: URL): boolean {
+export function readMeshRelayControlVersion(url: URL): MeshProtocolVersion | undefined {
   const keys = [...url.searchParams.keys()];
-  return keys.length === 1
-    && keys[0] === "protocolVersion"
-    && url.searchParams.getAll("protocolVersion").length === 1
-    && MESH_SUPPORTED_PROTOCOL_VERSIONS.some((version) => String(version) === url.searchParams.get("protocolVersion"));
+  if (keys.length !== 1 || keys[0] !== "protocolVersion") return undefined;
+  return MESH_SUPPORTED_PROTOCOL_VERSIONS.find((version) => String(version) === url.searchParams.get("protocolVersion"));
 }
 
 export function hasValidStreamQuery(url: URL): boolean {
@@ -158,7 +156,7 @@ function relayRequestFilter(req: Request): boolean {
     return hasNoQuery(url);
   }
   if (url.pathname === MESH_RELAY_CONTROL_PATH) {
-    return hasValidControlQuery(url) && isWebSocketUpgrade(req);
+    return readMeshRelayControlVersion(url) !== undefined && isWebSocketUpgrade(req);
   }
   if (url.pathname === MESH_RELAY_STREAM_PATH) {
     return isWebSocketUpgrade(req) && hasValidStreamQuery(url);
@@ -295,7 +293,8 @@ export async function createRelayServer(
       } : {}),
       binaryVersion: CLANKY_VERSION,
       negotiatedProtocolVersion,
-      ...(request?.headers.get(MESH_RELAY_WORKSPACE_CLIENT_HEADER) === "1"
+      ...(negotiatedProtocolVersion === MESH_PROTOCOL_VERSION
+        || request?.headers.get(MESH_RELAY_WORKSPACE_CLIENT_HEADER) === "1"
         ? { workspaceClientVersion: MESH_RELAY_WORKSPACE_CLIENT_VERSION }
         : {}),
     };
@@ -308,7 +307,7 @@ export async function createRelayServer(
       tags: ["mesh", "relay", "discovery"],
       GET(req): Response {
         if (!isSecureMeshRequest(req, runtimeConfig)) {
-          return new Response("Mesh 7 requires HTTPS", { status: 406 });
+          return new Response("Mesh requires HTTPS", { status: 406 });
         }
         const protocol = negotiateMeshProtocolVersion(
           [...MESH_SUPPORTED_PROTOCOL_VERSIONS],
@@ -340,10 +339,10 @@ export async function createRelayServer(
         if (!server) {
           return new Response("Relay server unavailable", { status: 503 });
         }
-        const protocolVersion = negotiateMeshProtocolVersion(MESH_SUPPORTED_PROTOCOL_VERSIONS, parseMeshProtocolVersionsHeader(new URL(req.url).searchParams.get("protocolVersion")));
+        const protocolVersion = readMeshRelayControlVersion(new URL(req.url));
         if (!protocolVersion) return new Response("Unsupported Mesh generation", { status: 406 });
         if (!isSecureMeshRequest(req, runtimeConfig)) {
-          return new Response("Mesh 7 requires WSS", { status: 406 });
+          return new Response("Mesh requires WSS", { status: 406 });
         }
         const upgraded = server.upgrade(req, {
           data: {
@@ -379,8 +378,8 @@ export async function createRelayServer(
           });
         }
         if (!isSecureMeshRequest(req, runtimeConfig)) {
-          broker.closeData(reservation.reservationId, 1008, "Mesh 7 requires WSS");
-          return new Response("Mesh 7 requires WSS", { status: 403 });
+          broker.closeData(reservation.reservationId, 1008, "Mesh requires WSS");
+          return new Response("Mesh requires WSS", { status: 403 });
         }
         const server = upgradeServer(ctx.server);
         if (!server) {

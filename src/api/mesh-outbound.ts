@@ -1,8 +1,7 @@
 import { defineRoutes } from "@/platform/server";
 import { MESH_RELAY_CONTROL_PATH, MESH_RELAY_STREAM_PATH } from "@/shared/mesh-relay";
-import { MESH_PROTOCOL_VERSION } from "@/shared/mesh-protocol";
 import { controllerWorkerConnectionService } from "../core/controller-worker-connection-service";
-import { createRelayWebSocketHandler, hasValidControlQuery, hasValidStreamQuery } from "../core/mesh-relay-server";
+import { createRelayWebSocketHandler, readMeshRelayControlVersion, hasValidStreamQuery } from "../core/mesh-relay-server";
 import { isSecureMeshRequest } from "../core/mesh-transport-security";
 import { meshErrorResponse } from "./mesh";
 import { RELAY_MAX_DATA_FRAME_BYTES } from "../core/mesh-relay-broker";
@@ -18,7 +17,8 @@ export const meshOutboundRoutes = defineRoutes({
       if (!isSecureMeshRequest(request)) {
         return Response.json({ error: "mesh_tls_required" }, { status: 403 });
       }
-      if (!hasValidControlQuery(new URL(request.url))) {
+      const protocolVersion = readMeshRelayControlVersion(new URL(request.url));
+      if (!protocolVersion) {
         return new Response("Unsupported Mesh generation", { status: 406 });
       }
       try {
@@ -27,7 +27,7 @@ export const meshOutboundRoutes = defineRoutes({
           data: {
             webappSocketHandler: "meshOutbound",
             relaySocketKind: "control",
-            relayProtocolVersion: MESH_PROTOCOL_VERSION,
+            relayProtocolVersion: protocolVersion,
           },
         }) ? undefined : new Response("WebSocket upgrade required", { status: 426 });
       } catch (error) {

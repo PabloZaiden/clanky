@@ -3,7 +3,7 @@
  */
 import { MeshWorkerProtocolDescriptorSchema, type MeshWorkerProtocolDescriptor } from "@/contracts/schemas/mesh";
 import type { MeshWorkerRegistration } from "@/shared/mesh";
-import { MESH_PROTOCOL_VERSION_HEADER, MESH_PROTOCOL_VERSIONS_HEADER, MESH_SUPPORTED_PROTOCOL_VERSIONS, isSupportedMeshProtocolVersion, negotiateMeshProtocolVersion, serializeMeshProtocolVersions, parseMeshProtocolVersionsHeader, meshProtocolProjection, type MeshProtocolVersion } from "@/shared/mesh-protocol";
+import { MESH_PROTOCOL_VERSION, MESH_PROTOCOL_VERSION_HEADER, MESH_PROTOCOL_VERSIONS_HEADER, MESH_SUPPORTED_PROTOCOL_VERSIONS, isSupportedMeshProtocolVersion, negotiateMeshProtocolVersion, serializeMeshProtocolVersions, parseMeshProtocolVersionsHeader, meshProtocolProjection, type MeshProtocolVersion } from "@/shared/mesh-protocol";
 import { describeMeshTransportFailure, requestMeshPeer } from "./mesh-peer-transport";
 import { meshRouteSupportedProtocolVersions } from "./mesh-route-version";
 import { getMeshEncryptionKeyAlgorithm, verifyMeshPayloadSignature, ensureLocalMeshNodeIdentity, signMeshPayload } from "../persistence/mesh-node-identity";
@@ -40,6 +40,11 @@ export async function describeMeshWorkerGeneration(
   );
   if (!selected || !nonce || nonce.length > 200) throw new DomainError("mesh_execution_protocol_mismatch", "Supported generations and a request nonce are required.");
   const identity = await ensureLocalMeshNodeIdentity();
+  if (selected === MESH_PROTOCOL_VERSION) {
+    controlTools = MESH_EXECUTION_CONTROL_VERSION;
+    continuity = 1;
+    advertiseEncryptionKey = true;
+  }
   const descriptor: Omit<MeshWorkerProtocolDescriptor, "signature"> = {
     ...meshProtocolProjection(selected),
     supportedProtocolVersions: [...localVersions],
@@ -106,6 +111,13 @@ export async function discoverMeshWorkerGeneration(worker: MeshWorkerRegistratio
       || selected !== negotiateMeshProtocolVersion(versions, descriptor.supportedProtocolVersions)
       || !verifyMeshPayloadSignature(meshWorkerGenerationSigningPayload(unsigned), signature, worker.workerPublicKey)
     ) throw new DomainError("mesh_execution_protocol_mismatch", "The worker generation descriptor is invalid.");
+    if (selected === MESH_PROTOCOL_VERSION && (
+      descriptor.controlTools !== MESH_EXECUTION_CONTROL_VERSION
+      || descriptor.continuity !== 1
+      || !descriptor.encryptionPublicKey
+    )) {
+      throw new DomainError("mesh_execution_protocol_mismatch", "The worker is missing required Mesh v8 capabilities.");
+    }
     if (controlTools && descriptor.controlTools !== MESH_EXECUTION_CONTROL_VERSION) {
       throw new DomainError("control_unavailable", "Update the Mesh peers to support lease-owned Clanky control.");
     }

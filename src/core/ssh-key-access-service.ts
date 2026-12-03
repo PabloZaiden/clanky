@@ -22,7 +22,9 @@ import { executionHostService } from "./execution-host-service";
 import { getMeshRuntimeRole } from "./mesh-runtime";
 import { callSshMeshPeer, type SshMeshPeer } from "./ssh-agent-mesh";
 import { refreshControllerTlsPin, refreshWorkerTlsPin } from "./mesh-tls-rotation";
-import { isMeshOutboundRoute } from "@/shared/mesh";
+import { isMeshOutboundRoute, type MeshWorkerRegistration } from "@/shared/mesh";
+import { MESH_LEGACY_PROTOCOL_VERSION } from "@/shared/mesh-protocol";
+import { meshWorkerRouteVersion } from "./mesh-route-version";
 import {
   decodeSshBase64, listSourceAgentIdentities, parseSshAgentIdentities, parseSshAgentRequest, signWithSourceAgent, sshAgentError,
   sshIdentity, sshIdentityResponse,
@@ -84,6 +86,13 @@ function publicSource(source: StoredSshKeySource): SshKeySource {
   const { hostFingerprint: _, ...result } = source;
   return result;
 }
+function workerPeer(worker: MeshWorkerRegistration): SshMeshPeer {
+  const observed = worker.workerNegotiatedProtocolVersion ?? MESH_LEGACY_PROTOCOL_VERSION;
+  return {
+    nodeId: worker.workerNodeId, publicKey: worker.workerPublicKey, route: worker.route,
+    protocolVersion: meshWorkerRouteVersion(worker) >= observed ? observed : MESH_LEGACY_PROTOCOL_VERSION,
+  };
+}
 async function hostIdentity(userId: string, host: ExecutionHostRef): Promise<{ fingerprint: string; peer?: SshMeshPeer }> {
   requireOwner(userId);
   if (isPrivateMeshExecutionHostRef(host)) throw sshAgentError("access_denied", "Shared SSH-key sources and direct-server grants require a general execution host.");
@@ -97,7 +106,7 @@ async function hostIdentity(userId: string, host: ExecutionHostRef): Promise<{ f
     throw sshAgentError("access_denied", "Select an active owner-authorized general Mesh host as the SSH-key custodian or provisioning host.");
   }
   await refreshWorkerTlsPin(worker);
-  return { fingerprint: worker.workerFingerprint, peer: { nodeId: worker.workerNodeId, publicKey: worker.workerPublicKey, route: worker.route } };
+  return { fingerprint: worker.workerFingerprint, peer: workerPeer(worker) };
 }
 async function sourceIdentities(userId: string, source: StoredSshKeySource): Promise<SshAgentIdentity[]> {
   const host = await hostIdentity(userId, source.host);
@@ -146,7 +155,10 @@ async function controllerPeer(controllerNodeId: string): Promise<SshMeshPeer> {
   const grant = await getControllerGrant(controllerNodeId);
   if (grant?.grantStatus !== "active" || !grant.controllerRoute) throw sshAgentError("access_denied", "The scoped SSH-agent controller is disconnected or revoked.");
   if (!isMeshOutboundRoute(grant.controllerRoute)) await refreshControllerTlsPin(grant);
-  return { nodeId: controllerNodeId, publicKey: grant.controllerPublicKey, route: grant.controllerRoute };
+  return {
+    nodeId: controllerNodeId, publicKey: grant.controllerPublicKey, route: grant.controllerRoute,
+    protocolVersion: grant.controllerNegotiatedProtocolVersion ?? MESH_LEGACY_PROTOCOL_VERSION,
+  };
 }
 async function workerSocket(controllerNodeId: string, leaseId?: string): Promise<ScopedSshAgentSocket> {
   if (!leaseId) {
@@ -447,9 +459,9 @@ export const sshKeyAccessService = {
       throw sshAgentError("access_denied", "The dedicated workspace SSH-agent binding is no longer active.");
     }
     await refreshWorkerTlsPin(worker);
-    return z.object({ socketPath: z.string().min(1) }).strict().parse(await callSshMeshPeer({
-      nodeId: worker.workerNodeId, publicKey: worker.workerPublicKey, route: worker.route,
-    }, { kind: "open-workspace" }));
+    return z.object({ socketPath: z.string().min(1) }).strict().parse(await callSshMeshPeer(
+      workerPeer(worker), { kind: "open-workspace" },
+    ));
   },
 };
 

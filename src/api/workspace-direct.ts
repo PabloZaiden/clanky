@@ -8,7 +8,6 @@ import {
   MESH_RELAY_CLIENT_ENROLLMENT_PATH, MESH_RELAY_CLIENT_OPERATION_PATH, MESH_RELAY_CLIENT_SOCKET_PATH,
 } from "@/shared/mesh-relay";
 import { DomainError, isDomainError } from "../domain/domain-error";
-import { MESH_PROTOCOL_VERSION } from "@/shared/mesh-protocol";
 import { workspaceClientController } from "../core/workspace-client-controller";
 import { MeshRelayDataStream } from "../core/mesh-relay-data-stream";
 import {
@@ -86,7 +85,7 @@ class DirectSession {
     const opening = parsed.data;
     const { enrollment, ready } = await workspaceClientController.admitDirectStream(opening);
     if (this.ws.readyState !== 1) return;
-    this.stream = new MeshRelayDataStream(this.socket, opening.requestId, opening.streamId, () => {}, log);
+    this.stream = new MeshRelayDataStream(this.socket, opening.requestId, opening.streamId, opening.protocolVersion, () => {}, log);
     this.stream.send(JSON.stringify(ready));
     // Enrollment is not authorized until its bounded request body is read.
     if (!enrollment) clearTimeout(this.timeout);
@@ -105,7 +104,7 @@ class DirectSession {
         stream: this.stream, method: "POST",
         path: enrollment ? MESH_RELAY_CLIENT_ENROLLMENT_PATH : MESH_RELAY_CLIENT_OPERATION_PATH,
         headers: opening.headers, initiatorNodeId: opening.identity.nodeId,
-        secureTransport: true, transportProtocolVersion: MESH_PROTOCOL_VERSION, directWorkspace: true,
+        secureTransport: true, transportProtocolVersion: opening.protocolVersion, directWorkspace: true,
         dispatch: async (request) => enrollment
           ? await enrollWorkspaceClient(request) : await dispatchWorkspaceClient(request),
         reportStatus: () => {},

@@ -39,6 +39,8 @@ import {
   createExecutionHostRuntimeSnapshot,
   EXECUTION_HOST_CAPABILITY_IDS,
   parseExecutionHostCapabilities,
+  supportsExecutionHostCapability,
+  type ExecutionHostCapabilities,
 } from "@/shared/execution-host";
 import { createLogger } from "@pablozaiden/webapp/server";
 import {
@@ -92,6 +94,7 @@ import {
 import {
   MESH_SUPPORTED_PROTOCOL_VERSIONS,
   MESH_PROTOCOL_VERSIONS_HEADER,
+  MESH_PROTOCOL_VERSION,
   meshProtocolProjection,
 } from "@/shared/mesh-protocol";
 import { meshWorkerRouteSecurity, meshWorkerRouteVersion } from "./mesh-route-version";
@@ -511,6 +514,7 @@ export class MeshManager {
     const workerCapabilities = parseExecutionHostCapabilities(
       envelope.workerCapabilities,
     );
+    if (envelope.protocolVersion === MESH_PROTOCOL_VERSION) assertWorkerV8Capabilities(workerCapabilities);
 
     // Verify the worker is enrolling against the correct controller
     if (envelope.expectedControllerFingerprint !== identity.fingerprint) {
@@ -1163,7 +1167,8 @@ export class MeshManager {
     }
     const health = parsedResponse.data;
     if (
-      health.workerNodeId !== worker.workerNodeId
+      health.protocolVersion !== negotiated
+      || health.workerNodeId !== worker.workerNodeId
       || health.controllerNodeId !== identity.nodeId
       || health.requestNonce !== healthRequest.nonce
     ) {
@@ -1186,6 +1191,7 @@ export class MeshManager {
     const workerCapabilities = parseExecutionHostCapabilities(
       health.workerCapabilities,
     );
+    if (negotiated === MESH_PROTOCOL_VERSION) assertWorkerV8Capabilities(workerCapabilities);
     if (options.expectedBinaryVersion !== undefined
       && health.binaryVersion !== options.expectedBinaryVersion) {
       throw new DomainError(
@@ -1938,7 +1944,19 @@ async function getWorkerExecutionConfig(): Promise<MeshWorkerExecutionConfig> {
   };
 }
 
-/**
- * Resolve the worker directory with flag > env > config > cwd precedence.
- */
+function assertWorkerV8Capabilities(capabilities: ExecutionHostCapabilities): void {
+  // Later execution-host extensions must not retroactively change the v8 baseline.
+  const baseline = {
+    commandExecution: 1, claudeHarness: 1, htmlArtifacts: 1, fileOperations: 2,
+    directoryTree: 2, git: 2, managedWorktrees: 3, interactiveTerminal: 3,
+    provisioning: 1, environmentLifecycle: 1, tcpTunnel: 1, serverHealth: 1,
+  } satisfies ExecutionHostCapabilities;
+  const missing = (Object.keys(baseline) as (keyof typeof baseline)[]).filter(
+    (id) => !supportsExecutionHostCapability(capabilities, id, baseline[id]),
+  );
+  if (missing.length > 0) {
+    throw new DomainError("mesh_execution_protocol_mismatch", `The worker is missing required Mesh v8 capabilities: ${missing.join(", ")}.`);
+  }
+}
+
 export const meshManager = new MeshManager();

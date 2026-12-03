@@ -8,6 +8,7 @@ import {
   MESH_EXECUTION_CONTROL_VERSION,
 } from "@/shared/mesh-execution";
 import { MeshProtocolVersionSchema } from "./mesh-protocol";
+import { MESH_LEGACY_PROTOCOL_VERSION } from "@/shared/mesh-protocol";
 import { AgentProviderSchema } from "./workspace";
 import { GIT_COMMAND_SCOPES } from "@/shared/execution-host";
 import { HARNESS_ADAPTER_IDS } from "@/shared/harness-events";
@@ -66,6 +67,9 @@ export const MeshExecutionSessionRequestSchema = z.object({
   }
   if (value.controlTools !== undefined && value.controlCredential !== undefined) {
     ctx.addIssue({ code: "custom", path: ["controlTools"], message: "An execution must select exactly one control protocol." });
+  }
+  if (value.controlCredential !== undefined && value.protocolVersion !== MESH_LEGACY_PROTOCOL_VERSION) {
+    ctx.addIssue({ code: "custom", path: ["controlCredential"], message: "Only Mesh v7 can use legacy execution control." });
   }
 });
 

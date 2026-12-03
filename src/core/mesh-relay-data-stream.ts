@@ -12,6 +12,7 @@ import { utf8ByteLength } from "@/shared/encoding";
 import type { CollaborationClientLogger } from "../client-sdk/collaboration/types";
 import { MeshRelayStreamReadyFrameSchema } from "@/contracts/schemas/mesh-relay";
 import { MESH_RELAY_STREAM_PATH } from "@/shared/mesh-relay";
+import type { MeshProtocolVersion } from "@/shared/mesh-protocol";
 import {
   fromMeshRelayCloseCode,
   openMeshRelayClientSocket,
@@ -72,6 +73,7 @@ export class MeshRelayDataStream {
     private readonly socket: MeshRelayClientSocket,
     readonly requestId: string,
     readonly streamId: string,
+    readonly protocolVersion: MeshProtocolVersion,
     private readonly detach: () => void,
     private readonly log: CollaborationClientLogger = console,
   ) {
@@ -302,6 +304,8 @@ export interface OpenMeshRelayDataStreamOptions {
   credential: string;
   requestId: string;
   streamId: string;
+  protocolVersion: MeshProtocolVersion;
+  compatibilityProtocolVersion?: MeshProtocolVersion;
   timeoutMs?: number;
   signal?: AbortSignal;
   socketFactory?: MeshRelayClientSocketFactory;
@@ -333,6 +337,8 @@ export interface OpenMeshDataStreamOptions {
   url: string;
   requestId: string;
   streamId: string;
+  protocolVersion: MeshProtocolVersion;
+  compatibilityProtocolVersion?: MeshProtocolVersion;
   openingFrame?: string;
   verifyReady?(value: unknown): Promise<void>;
   timeoutMs?: number;
@@ -472,6 +478,7 @@ export async function openMeshDataStream(
       !result.success
       || result.data.streamId !== options.streamId
       || result.data.requestId !== options.requestId
+      || result.data.protocolVersion !== options.protocolVersion
     ) {
       fail(new MeshRelayStreamError(
         "mesh_relay_stream_handshake_invalid",
@@ -483,6 +490,7 @@ export async function openMeshDataStream(
       socket,
       options.requestId,
       options.streamId,
+      options.compatibilityProtocolVersion ?? options.protocolVersion,
       detach,
       options.logger,
     );

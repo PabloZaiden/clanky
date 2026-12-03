@@ -15,7 +15,6 @@ import { previewSessionManager } from "./preview-session-manager";
 import { validateCollaborationIdentity } from "./collaboration-identity";
 import { WorkspaceClientProofVerifier } from "./workspace-client-proof";
 import { sameCollaborationRoute } from "@/shared/collaboration";
-import { MESH_PROTOCOL_VERSION } from "@/shared/mesh-protocol";
 
 class WorkspaceClientController {
   private readonly proofs = new WorkspaceClientProofVerifier();
@@ -68,7 +67,7 @@ class WorkspaceClientController {
       throw new DomainError("collaboration_operation_forbidden", "This direct workspace operation is unavailable.");
     }
     const ready = {
-      type: "stream.ready" as const, protocolVersion: MESH_PROTOCOL_VERSION,
+      type: "stream.ready" as const, protocolVersion: opening.protocolVersion,
       requestId: opening.requestId, streamId: opening.streamId,
     };
     return { enrollment, ready: { ...ready, signature: await signMeshPayload(workspaceDirectReadyPayload(ready)) } };

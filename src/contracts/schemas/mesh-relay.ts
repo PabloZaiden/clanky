@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MESH_LEGACY_PROTOCOL_VERSION } from "@/shared/mesh-protocol";
 import {
   MESH_RELAY_MAX_AUTHORIZATION_STAGED_BYTES,
   MESH_RELAY_MAX_AUTHORIZED_WORKERS,
@@ -224,6 +225,7 @@ export const MeshRelayAuthorizationAckFrameSchema = z.object({
 
 export const MeshRelayStreamTicketFrameSchema = z.object({
   protocolVersion: MeshRelayProtocolVersionSchema,
+  compatibilityProtocolVersion: z.literal(MESH_LEGACY_PROTOCOL_VERSION).optional(),
   type: z.literal("stream.ticket"),
   requestId: RelayIdSchema,
   streamId: RelayIdSchema,
@@ -234,6 +236,7 @@ export const MeshRelayStreamTicketFrameSchema = z.object({
 
 export const MeshRelayStreamOfferFrameSchema = z.object({
   protocolVersion: MeshRelayProtocolVersionSchema,
+  compatibilityProtocolVersion: z.literal(MESH_LEGACY_PROTOCOL_VERSION).optional(),
   type: z.literal("stream.offer"),
   requestId: RelayIdSchema,
   streamId: RelayIdSchema,

@@ -4,7 +4,7 @@ import {
   type MeshSshAgentRequest, type SshAgentOperation,
 } from "@/contracts/schemas/ssh-key-access";
 import { MESH_SSH_AGENT_CONTEXT_VERSION, MESH_SSH_AGENT_HEADER, MESH_SSH_AGENT_PATH, MESH_SSH_AGENT_VERSION } from "@/shared/ssh-key-access";
-import { MESH_PROTOCOL_VERSION_HEADER } from "@/shared/mesh-protocol";
+import { MESH_LEGACY_PROTOCOL_VERSION, MESH_PROTOCOL_VERSION_HEADER, type MeshProtocolVersion } from "@/shared/mesh-protocol";
 import type { MeshPeerRoute } from "@/shared/mesh";
 import { ensureLocalMeshNodeIdentity, signMeshPayload, verifyMeshPayloadSignature } from "../persistence/mesh-node-identity";
 import { getControllerGrant, listActiveWorkerRegistrations } from "../persistence/mesh";
@@ -28,9 +28,10 @@ export interface SshMeshPeer {
   nodeId: string;
   publicKey: string;
   route: MeshPeerRoute;
+  protocolVersion: MeshProtocolVersion;
 }
 export async function callSshMeshPeer(peer: SshMeshPeer, operation: SshAgentOperation, negotiate = true): Promise<unknown> {
-  if (negotiate && operation.kind !== "capability") {
+  if (peer.protocolVersion === MESH_LEGACY_PROTOCOL_VERSION && negotiate && operation.kind !== "capability") {
     const capability = await callSshMeshPeer(peer, { kind: "capability" }, false);
     if (!capability || typeof capability !== "object" || !("sshAgent" in capability) || capability.sshAgent !== MESH_SSH_AGENT_VERSION) {
       throw sshAgentError("capability_unavailable", "Update the Mesh peers and relay to support scoped SSH-agent access.");
@@ -42,7 +43,7 @@ export async function callSshMeshPeer(peer: SshMeshPeer, operation: SshAgentOper
   }
   const identity = await ensureLocalMeshNodeIdentity();
   const unsigned: Omit<MeshSshAgentRequest, "signature"> = {
-    protocolVersion: 7, sshAgent: MESH_SSH_AGENT_VERSION, senderNodeId: identity.nodeId,
+    protocolVersion: peer.protocolVersion, sshAgent: MESH_SSH_AGENT_VERSION, senderNodeId: identity.nodeId,
     recipientNodeId: peer.nodeId, requestId: crypto.randomUUID(), issuedAt: Date.now(), operation: SshAgentOperationSchema.parse(operation),
   };
   const body: MeshSshAgentRequest = { ...unsigned, signature: await signMeshPayload(requestSigningPayload(unsigned)) };
@@ -53,7 +54,7 @@ export async function callSshMeshPeer(peer: SshMeshPeer, operation: SshAgentOper
       method: "POST", signal,
       headers: {
         "content-type": "application/json",
-        [MESH_PROTOCOL_VERSION_HEADER]: "7",
+        [MESH_PROTOCOL_VERSION_HEADER]: String(body.protocolVersion),
         [MESH_SSH_AGENT_HEADER]: String(MESH_SSH_AGENT_VERSION),
         "x-clanky-mesh-node-id": identity.nodeId,
         "x-clanky-mesh-request-id": body.requestId,
@@ -84,7 +85,8 @@ export async function callSshMeshPeer(peer: SshMeshPeer, operation: SshAgentOper
   const parsed = MeshSshAgentResponseSchema.safeParse(await readMeshControlResponseJson(response, { signal, maxBytes: 768 * 1024 }));
   if (!parsed.success) throw sshAgentError("protocol_invalid", "The Mesh SSH-agent response is invalid.");
   const { signature, ...reply } = parsed.data;
-  if (reply.senderNodeId !== peer.nodeId || reply.recipientNodeId !== identity.nodeId || reply.requestId !== body.requestId
+  if (reply.protocolVersion !== body.protocolVersion
+    || reply.senderNodeId !== peer.nodeId || reply.recipientNodeId !== identity.nodeId || reply.requestId !== body.requestId
     || !verifyMeshPayloadSignature(responseSigningPayload(reply), signature, peer.publicKey)) {
     throw sshAgentError("access_denied", "The Mesh SSH-agent response identity or signature is invalid.");
   }
@@ -119,7 +121,7 @@ export async function verifySshMeshRequest(body: MeshSshAgentRequest): Promise<s
 }
 export async function signSshMeshResponse(request: MeshSshAgentRequest, payload: unknown): Promise<ResponseEnvelope> {
   const reply: Omit<ResponseEnvelope, "signature"> = {
-    protocolVersion: 7, sshAgent: MESH_SSH_AGENT_VERSION, senderNodeId: request.recipientNodeId,
+    protocolVersion: request.protocolVersion, sshAgent: MESH_SSH_AGENT_VERSION, senderNodeId: request.recipientNodeId,
     recipientNodeId: request.senderNodeId, requestId: request.requestId, payload,
   };
   return { ...reply, signature: await signMeshPayload(responseSigningPayload(reply)) };

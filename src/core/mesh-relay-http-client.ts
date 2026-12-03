@@ -9,6 +9,7 @@
  */
 
 import { utf8ByteLength } from "@/shared/encoding";
+import { MESH_PROTOCOL_VERSION } from "@/shared/mesh-protocol";
 import type { CollaborationClientLogger } from "../client-sdk/collaboration/types";
 import { MeshRelayStreamError } from "./mesh-relay-errors";
 import type { MeshRelayDataStream } from "./mesh-relay-data-stream";
@@ -444,6 +445,11 @@ export async function performMeshRelayHttpRequest(
     }
     if (frame.responseFlowControl && !init.responseFlowControl) {
       throw invalidFrame();
+    }
+    if (stream.protocolVersion === MESH_PROTOCOL_VERSION && !frame.responseFlowControl) {
+      throw new MeshRelayStreamError(
+        "mesh_relay_response_flow_required", "Mesh v8 requires HTTP response flow control.",
+      );
     }
     cancelUpload();
     const finish = (code: number, reason: string): void => {

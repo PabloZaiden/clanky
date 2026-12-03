@@ -20,6 +20,7 @@ import {
   meshTransportProtocolVersions,
   negotiateMeshDescriptorGeneration,
   negotiateMeshProtocolVersion,
+  MESH_PROTOCOL_VERSION,
   MESH_PROTOCOL_VERSIONS_HEADER,
   serializeMeshProtocolVersions,
   type MeshProtocolVersion,
@@ -209,6 +210,14 @@ export async function discoverMeshEnrollmentTarget(
         ? advertisedSnapshotVersion
         : 0;
     const descriptor = parsed.data;
+    if (generation === MESH_PROTOCOL_VERSION && (
+      descriptor.role === "controller"
+        ? descriptor.outboundWorker !== MESH_OUTBOUND_WORKER_VERSION
+          || runtimeSnapshotVersion < MESH_RUNTIME_SNAPSHOT_VERSION
+        : descriptor.workspaceClientVersion !== MESH_RELAY_WORKSPACE_CLIENT_VERSION
+    )) {
+      throw new DomainError("mesh_enrollment_discovery_invalid", "The target is missing required Mesh v8 capabilities.");
+    }
     const controllerVersions = descriptor.role === "relay"
       ? descriptor.controllerSupportedProtocolVersions ?? []
       : descriptor.supportedProtocolVersions;

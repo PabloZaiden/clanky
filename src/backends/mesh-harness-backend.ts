@@ -2,6 +2,7 @@
  * Provider-neutral Mesh host proxy.
  */
 import { z } from "zod";
+import { MESH_PROTOCOL_VERSION } from "@/shared/mesh-protocol";
 import type { Backend, BackendConnectionConfig, AgentSession, AgentResponse, CreateSessionOptions, ConfigOption, ConnectionInfo, PromptInput } from "./types";
 import type { HarnessAdapter } from "@/shared/settings";
 import type { MeshPeerRoute } from "@/shared/mesh";
@@ -141,6 +142,14 @@ export class MeshHarnessBackend implements Backend {
       this.capabilities = Capabilities.parse(await this.rpc({ operation: "capabilities" }, signal));
       if (client.supportsContinuity) this.capabilities = { ...this.capabilities, remoteContinuity: 1 };
       if (this.capabilities.adapter !== this.options.adapter) throw new HarnessError("harness_runtime_unavailable", "The worker returned a different native adapter.");
+      if (client.getSessionConnection().protocolVersion === MESH_PROTOCOL_VERSION
+        && (this.capabilities.clankyControlTools !== true
+          || this.capabilities.questionPolicy !== "session"
+          || this.capabilities.secretFiles !== 1
+          || this.capabilities.history !== "completed"
+          || this.capabilities.subagentHistory !== "completed")) {
+        throw new HarnessError("harness_unsupported_feature", "The native adapter is missing required Mesh v8 capabilities.");
+      }
       if (this.controlFailure) throw this.controlFailure;
     } catch (error) {
       await this.disconnect();
