@@ -620,6 +620,7 @@ export class MeshHarnessBackend implements Backend {
       "mesh_relay_disconnected", "mesh_relay_unavailable",
     ].includes(error.code) || error instanceof MeshRelayStreamError && (
       ["mesh_relay_disconnected", "mesh_relay_stream_unavailable"].includes(error.code)
+      || isMeshRelayCapacityExceeded(error)
       || error.code !== "mesh_relay_dispatch_failed" && isMeshRelayResponseInterrupted(error)
     );
     if (disconnected || route.kind === "direct" && error instanceof TypeError
