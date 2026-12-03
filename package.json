@@ -38,12 +38,12 @@
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.332",
     "@anthropic-ai/sdk": "1.14.0",
-    "@microsoft/copilot-sdk": "2.0.1",
+    "@microsoft/copilot-sdk": "2.0.4",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@modelcontextprotocol/server": "2.4.0",
     "@monaco-editor/react": "4.7.0",
     "@noble/hashes": "2.4.0",
-    "@opencode/client": "2.4.1",
+    "@opencode/client": "2.4.3",
     "@pablozaiden/installer": "github:PabloZaiden/installer#a60b4b71e8add6dcdf1aa89f71f132b742c326e7",
     "@pablozaiden/webapp": "github:PabloZaiden/webapp#eb222fe073abdcc32a8eaa0b8ecf964fc8728471",
     "@peculiar/x509": "2.2.0",
@@ -59,7 +59,7 @@
     "highlight.js": "11.12.0",
     "ipaddr.js": "2.5.0",
     "jose": "6.2.18",
-    "mermaid": "12.3.0",
+    "mermaid": "12.4.0",
     "monaco-editor": "0.58.0",
     "parse5": "8.1.1",
     "png-to-ico": "3.0.2",
@@ -79,7 +79,7 @@
     "@types/css-tree": "3.2.0",
     "@types/hast": "3.0.5",
     "@types/pngjs": "6.0.5",
-    "@types/react": "19.3.0",
+    "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "typescript": "7.0.2"
   }
