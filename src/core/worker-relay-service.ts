@@ -251,7 +251,6 @@ export class WorkerRelayService {
         refreshProtocol: async () => {
           await refreshControllerTlsPin(grant);
           const discovered = await discoverMeshEnrollmentTarget(route.endpoint, {
-            outboundWorker: true,
             fetchFn: createMeshTlsFetch(route.endpoint, route.tlsCertificate ?? undefined),
           });
           if (discovered.descriptor.role !== "controller"

@@ -39,9 +39,7 @@ import {
   type MeshRelayWorkerStatus,
 } from "@/shared/mesh-relay";
 import {
-  MESH_LEGACY_PROTOCOL_VERSION,
   MESH_PROTOCOL_VERSION,
-  MESH_SUPPORTED_PROTOCOL_VERSIONS,
   type MeshProtocolVersion,
 } from "@/shared/mesh-protocol";
 import {
@@ -610,7 +608,7 @@ export class MeshRelayBroker {
 
   getControllerSupportedProtocolVersions(): MeshProtocolVersion[] {
     const version = this.getControllerProtocolVersion();
-    return version ? MESH_SUPPORTED_PROTOCOL_VERSIONS.filter((candidate) => candidate <= version) : [];
+    return version ? [version] : [];
   }
 
   openControl(
@@ -1295,8 +1293,6 @@ export class MeshRelayBroker {
 
     const initiatorFrame: MeshRelayStreamTicketFrame = {
       protocolVersion: initiator.protocolVersion,
-      ...(initiator.protocolVersion > receiver.protocolVersion
-        ? { compatibilityProtocolVersion: MESH_LEGACY_PROTOCOL_VERSION } : {}),
       type: "stream.ticket",
       requestId: request.requestId,
       streamId,
@@ -1306,8 +1302,6 @@ export class MeshRelayBroker {
     };
     const receiverFrame: MeshRelayStreamOfferFrame = {
       protocolVersion: receiver.protocolVersion,
-      ...(receiver.protocolVersion > initiator.protocolVersion
-        ? { compatibilityProtocolVersion: MESH_LEGACY_PROTOCOL_VERSION } : {}),
       type: "stream.offer",
       requestId: request.requestId,
       streamId,

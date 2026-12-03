@@ -305,7 +305,6 @@ export interface OpenMeshRelayDataStreamOptions {
   requestId: string;
   streamId: string;
   protocolVersion: MeshProtocolVersion;
-  compatibilityProtocolVersion?: MeshProtocolVersion;
   timeoutMs?: number;
   signal?: AbortSignal;
   socketFactory?: MeshRelayClientSocketFactory;
@@ -338,7 +337,6 @@ export interface OpenMeshDataStreamOptions {
   requestId: string;
   streamId: string;
   protocolVersion: MeshProtocolVersion;
-  compatibilityProtocolVersion?: MeshProtocolVersion;
   openingFrame?: string;
   verifyReady?(value: unknown): Promise<void>;
   timeoutMs?: number;
@@ -490,7 +488,7 @@ export async function openMeshDataStream(
       socket,
       options.requestId,
       options.streamId,
-      options.compatibilityProtocolVersion ?? options.protocolVersion,
+      options.protocolVersion,
       detach,
       options.logger,
     );

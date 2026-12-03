@@ -27,7 +27,6 @@ export const SshAgentContextSchema = z.object({
   binding: ExecutionHostBindingSchema,
 }).strict();
 export const SshAgentOperationSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("capability") }).strict(),
   z.object({ kind: z.literal("source-list") }).strict(),
   z.object({ kind: z.literal("open-workspace") }).strict(),
   z.object({ kind: z.literal("open-context"), context: SshAgentContextSchema }).strict(),

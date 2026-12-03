@@ -69,9 +69,9 @@ export const MeshWorkerProtocolDescriptorSchema = z.object({
   requestNonce: z.string().min(1).max(200), binaryVersion: z.string().min(1).max(200),
   supportedProtocolVersions: MeshProtocolVersionsSchema,
   preferredProtocolVersion: MeshProtocolGenerationSchema,
-  controlTools: z.union([z.literal(1), z.literal(MESH_EXECUTION_CONTROL_VERSION)]).optional(),
-  continuity: z.literal(1).optional(),
-  encryptionPublicKey: z.string().min(1).max(2048).optional(),
+  controlTools: z.literal(MESH_EXECUTION_CONTROL_VERSION),
+  continuity: z.literal(1),
+  encryptionPublicKey: z.string().min(1).max(2048),
   signature: z.string().min(1).max(16_384),
 }).strict().superRefine(assertMeshProtocolMetadata);
 export type MeshWorkerProtocolDescriptor = z.infer<typeof MeshWorkerProtocolDescriptorSchema>;

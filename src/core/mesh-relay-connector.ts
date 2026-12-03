@@ -675,7 +675,6 @@ export class MeshRelayConnector {
         requestId,
         streamId: ticket.streamId,
         protocolVersion: ticket.protocolVersion,
-        compatibilityProtocolVersion: ticket.compatibilityProtocolVersion,
         logger: this.log,
         timeoutMs: this.options.dataOpenTimeoutMs ?? MESH_RELAY_DATA_OPEN_TIMEOUT_MS,
         ...(input.signal ? { signal: input.signal } : {}),
@@ -1103,7 +1102,6 @@ export class MeshRelayConnector {
         requestId: offer.requestId,
         streamId: offer.streamId,
         protocolVersion: offer.protocolVersion,
-        compatibilityProtocolVersion: offer.compatibilityProtocolVersion,
         timeoutMs: timeoutMs
           ?? this.options.dataOpenTimeoutMs
           ?? MESH_RELAY_DATA_OPEN_TIMEOUT_MS,

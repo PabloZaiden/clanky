@@ -29,21 +29,15 @@ Relays contains paired connections and primary selection; **Pair relay** or
 ## Protocol and transport security
 
 Mesh protocol generations cover controllers, relays, and workers and are
-versioned separately from the Clanky binary. Current binaries prefer Mesh v8
-and also support v7 for rolling upgrades. V8 uses the current v7 wire contracts
-and requires their latest capability versions where applicable, including
+versioned separately from the Clanky binary. Mesh v8 is the only supported
+generation. Its baseline includes
 versioned execution operations, native control and continuity, scoped SSH,
 and response flow control for relayed HTTP. That baseline does not grant
 access, make provider runtimes available, or enable features for a session.
 Discovery rejects incompatible peers before parsing session contracts.
 
-Selection is automatic, with no activation flag:
-
-| Route | New session |
-| --- | --- |
-| Every participant supports v8, HTTPS/WSS on every hop | v8, trusted TLS |
-| Every participant supports at least v7, with a v7-only participant | v7, trusted TLS |
-| No shared generation, missing required v8 support, or insecure transport | Rejected |
+Every participant must support v8 and use HTTPS/WSS on every hop. There is no
+activation flag or fallback generation.
 
 Native RPC/event frames and execution, terminal and tunnel admission responses
 use `payload`; managed environments use `environment`. The protocol version
@@ -152,9 +146,9 @@ Keep the old generation isolated during a short dual-version rollout and
 expose binary/protocol metadata in status so completion is observable. Remove
 the old adapter, migration-only paths, and compatibility tests only after every
 controller, relay, and worker has been confirmed on the new generation. Do not
-mix compatibility cleanup with the wire-contract change. For v8, verify both
-relay link status and negotiated worker routes before removing v7; a relay
-link at v8 alone does not establish that its workers can use v8.
+mix compatibility cleanup with the wire-contract change. Verify both relay link
+status and worker route eligibility; a relay link on the new generation alone
+does not establish that its workers can use it.
 
 ### Execution-owned control tools
 
@@ -169,27 +163,17 @@ Track active calls separately from replies awaiting acknowledgement. Wait for
 bounded reply capacity rather than closing a healthy lease when those stages
 overlap.
 
-Current controllers request `x-clanky-mesh-control-tools: 2` during generation
-discovery and require signed `controlTools: 2` metadata before admission. The
-signed lease enables that capability without sending a bearer credential.
-Both controller and worker must support v2; current controllers never fall back
-to v1 callbacks or a tool-less session. In v8 worker discovery always
-advertises control v2 and continuity, but the signed lease still selects
-whether to enable each feature.
+Signed worker discovery advertises `controlTools: 2` and continuity before
+admission. The signed lease still selects whether to enable each feature,
+without sending a bearer credential.
 
 Direct TLS and relay use the same execution infrastructure. No independent
-worker-to-controller callback, public hostname, route backfill or pairing reset
-is needed. Existing v7 relays already forward these harness routes. Worker
+worker-to-controller callback or public hostname is needed. Worker
 binding, including its revision, and active registration are revalidated on
 each request. Observation loss closes the lease; calls/results are bounded
 and cancellable, and a missing
 authoritative result is uncertain, never automatically replayed.
 
-During rollout, workers retain the old v1 discovery/admission and callback in
-one isolated adapter for older controllers. The existing narrow relay callback
-allowlist remains so a relay upgrade does not break an older pair. It is not
-selected by current controllers; remove this compatibility only after fleet
-rollout is confirmed, following [protocol evolution](#protocol-evolution).
 Relays still reject Authorization headers and arbitrary API forwarding.
 
 Deterministic tools and current-conversation prompts use their trusted runner
@@ -200,18 +184,16 @@ HTML artifact publication requires the execution host's additive
 `htmlArtifacts: 1` capability. Controllers withhold the tool from older workers.
 HTML files and local source images are resolved on the admitted execution host.
 The controller persists the prepared artifact without running a browser; the
-user's browser renders it. Existing v7 relays forward the bounded results
-through the same control channel. See [inline visuals](control-chats.md#inline-visuals)
+user's browser renders it. Relays forward the bounded results through the same
+control channel. See [inline visuals](control-chats.md#inline-visuals)
 for optional visual inspection using the agent's existing tools.
 
 ### Private CLI secret files
 
-Native harness capability discovery optionally advertises `secretFiles: 1`.
-Supporting controllers opt interactive conversations into that capability in
-their binding; workers do not register the tool for older controllers that
-omit the opt-in. Unsupported workers continue ordinary chat without it.
-Protocol support is optional in v7 and required in v8, independent of the
-Control-tools capability and grant. Unattended sessions still cannot request secrets.
+Mesh v8 native harnesses advertise `secretFiles: 1`. Controllers opt
+interactive conversations into it in their binding. This is independent of
+the Control-tools capability and grant; unattended sessions cannot request
+secrets.
 
 Only secret-request metadata uses the normal harness question event stream.
 The private human response uses the authenticated, conversation-correlated
@@ -274,7 +256,7 @@ large HTTP/native results span fragments, not a single transport frame.
 Update controller, worker and relay binaries to apply this policy throughout
 a deployment; no wire-generation change is required.
 
-Response flow control is optional in v7 and required on v8 relay streams.
+Response flow control is required on relayed HTTP streams.
 The initiator advertises `x-clanky-mesh-response-flow: 1`; the peer confirms `responseFlowControl: 1`
 in the HTTP response metadata before either side uses `http.response.ack`
 frames. Acknowledgements are cumulative byte offsets at frame boundaries.
@@ -282,11 +264,8 @@ At EOF the sender drains acknowledgements through the final body byte, sends
 the end frame, and waits for the receiver's normal close before releasing the
 stream. Flushing a local socket alone does not confirm delivery through the
 relay; this completion handshake also protects the final partial frame.
-Both peers must support the extension to protect slow downloads. During a
-gradual rollout, older peers retain the previous response behavior and never
-receive acknowledgement frames. Upgrade the controller and affected worker;
-the relay forwards these frames opaquely and does not need this extension.
-The extension does not change request uploads or raw socket streams.
+The relay forwards these frames opaquely. Response flow control does not
+change request uploads or raw socket streams.
 
 Consumer backpressure has no elapsed-time deadline: a slow or paused reader
 withholds credit, and the sender waits without growing its bounded window.
@@ -345,10 +324,8 @@ conversation IDs, principal/child attribution, admission receipts, and scoped
 Stop retain the selected provider's capabilities and limitations.
 
 Saved subagent transcripts use the native `subagentHistory` capability, required
-by Mesh v8. A controller never sends the child-history read operation to a v7
-worker that does not advertise it. Stored
-controller-side child conversations remain readable without a worker
-connection; missing recovery support is explicit and does not switch adapters.
+by Mesh v8. Stored controller-side child conversations remain readable without
+a worker connection; missing recovery support is explicit and does not switch adapters.
 The owned root lease, native lineage and cursors apply to child reads too.
 History is paginated; a large event is allowed to exceed the normal page
 batching target without invalidating the read.
@@ -382,10 +359,9 @@ batching target without invalidating the read.
 
 ### Controller reconnection
 
-Execution continuity uses existing harness routes. Support is required in Mesh
-v8 and negotiated separately in v7. Older v7 peers without it keep their
-existing disconnect behavior; execution
-local to the controller is unchanged.
+Execution continuity uses the native harness routes and is required in Mesh
+v8. Individual leases still opt in. Execution local to the controller is
+unchanged.
 
 The worker retains active native execution, owned background work, pending
 questions, permissions and private-input callbacks while the controller is
@@ -542,9 +518,7 @@ the scoped socket with key-file fallback disabled and strict SSH server
 host-key verification. Provisioning hosts need the correct server entry in
 their normal known-hosts store; Clanky does not accept unknown host keys.
 
-On v7 routes, scoped SSH access negotiates signed `sshAgent: 1` and `contexts: 1`
-support. Both are required in v8. Update the controller, custodian, workspace
-worker, and any relay before using it. Relays admit only the bounded SSH-agent
+Mesh v8 includes scoped SSH access. Relays admit only the bounded SSH-agent
 route, not arbitrary API forwarding.
 Signing uses node trust and active grants, not an API token or control-tool
 conversation. Manual dedicated-worker integrations enable the socket with
@@ -619,17 +593,11 @@ Use HTTPS for controller, worker and relay Mesh endpoints, including during
 local development. Plain HTTP listeners are only appropriate behind trusted
 TLS-terminating proxies or for an outbound-only worker's private local API.
 
-The direct outbound route remains opt-in. The controller advertises support
-on request in v7 and by default in v8. An unsupported controller is rejected
-explicitly before enrollment,
-not retried with a publicly exposed worker listener. Direct connections use
+The direct outbound route remains opt-in. Mesh v8 controllers advertise support
+during discovery. Direct connections use
 the controller's own signed identity and the existing authenticated control,
 ticketed stream, route allowlist and execution gateway infrastructure. No
 separate relay process or relay pairing is created on the controller.
-Upgrade the controller before joining new outbound workers. Both endpoints
-must retain binaries supporting this extension; older binaries do not
-understand persisted outbound grants. Existing listener and relay routes
-continue to use their negotiated Mesh transport.
 
 Persisted grants restore the outbound connections after service/controller
 restart. Each direct controller grant has its own connection lifecycle;

@@ -87,7 +87,7 @@ export class MeshWorkspaceClient {
     }
     const relayUrl = normalizeMeshRelayOrigin(this.options.relayUrl);
     const refreshProtocol = async () => {
-      const discovered = await discoverMeshEnrollmentTarget(relayUrl, { workspaceClient: true });
+      const discovered = await discoverMeshEnrollmentTarget(relayUrl);
       const descriptor = discovered.descriptor;
       if (descriptor.role !== "relay"
         || descriptor.workspaceClientVersion !== MESH_RELAY_WORKSPACE_CLIENT_VERSION
@@ -150,7 +150,6 @@ export class MeshWorkspaceClient {
     return await performMeshRelayHttpRequest(stream, {
       body: input.body,
       signal: input.signal,
-      responseFlowControl: true,
       logger: this.options.logger,
     });
   }

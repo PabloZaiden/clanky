@@ -3,8 +3,8 @@ import {
   MeshSshAgentRequestSchema, MeshSshAgentResponseSchema, SshAgentOperationSchema,
   type MeshSshAgentRequest, type SshAgentOperation,
 } from "@/contracts/schemas/ssh-key-access";
-import { MESH_SSH_AGENT_CONTEXT_VERSION, MESH_SSH_AGENT_HEADER, MESH_SSH_AGENT_PATH, MESH_SSH_AGENT_VERSION } from "@/shared/ssh-key-access";
-import { MESH_LEGACY_PROTOCOL_VERSION, MESH_PROTOCOL_VERSION_HEADER, type MeshProtocolVersion } from "@/shared/mesh-protocol";
+import { MESH_SSH_AGENT_HEADER, MESH_SSH_AGENT_PATH, MESH_SSH_AGENT_VERSION } from "@/shared/ssh-key-access";
+import { MESH_PROTOCOL_VERSION_HEADER, type MeshProtocolVersion } from "@/shared/mesh-protocol";
 import type { MeshPeerRoute } from "@/shared/mesh";
 import { ensureLocalMeshNodeIdentity, signMeshPayload, verifyMeshPayloadSignature } from "../persistence/mesh-node-identity";
 import { getControllerGrant, listActiveWorkerRegistrations } from "../persistence/mesh";
@@ -30,17 +30,7 @@ export interface SshMeshPeer {
   route: MeshPeerRoute;
   protocolVersion: MeshProtocolVersion;
 }
-export async function callSshMeshPeer(peer: SshMeshPeer, operation: SshAgentOperation, negotiate = true): Promise<unknown> {
-  if (peer.protocolVersion === MESH_LEGACY_PROTOCOL_VERSION && negotiate && operation.kind !== "capability") {
-    const capability = await callSshMeshPeer(peer, { kind: "capability" }, false);
-    if (!capability || typeof capability !== "object" || !("sshAgent" in capability) || capability.sshAgent !== MESH_SSH_AGENT_VERSION) {
-      throw sshAgentError("capability_unavailable", "Update the Mesh peers and relay to support scoped SSH-agent access.");
-    }
-    if ((operation.kind === "open-context" || operation.kind === "close-context" || operation.kind === "context-request")
-      && (!("contexts" in capability) || capability.contexts !== MESH_SSH_AGENT_CONTEXT_VERSION)) {
-      throw sshAgentError("capability_unavailable", "Update the controller and worker to support shared SSH keys on general workers.");
-    }
-  }
+export async function callSshMeshPeer(peer: SshMeshPeer, operation: SshAgentOperation): Promise<unknown> {
   const identity = await ensureLocalMeshNodeIdentity();
   const unsigned: Omit<MeshSshAgentRequest, "signature"> = {
     protocolVersion: peer.protocolVersion, sshAgent: MESH_SSH_AGENT_VERSION, senderNodeId: identity.nodeId,

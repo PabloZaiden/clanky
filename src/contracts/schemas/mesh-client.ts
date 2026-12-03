@@ -3,6 +3,7 @@
  */
 import { z } from "zod";
 import { normalizeMeshRelayOrigin } from "@/shared/mesh-relay";
+import { MESH_PROTOCOL_VERSION } from "@/shared/mesh-protocol";
 import { CollaborationNameSchema } from "./collaboration";
 import { ControllerRelayUrlSchema, MeshRelayPeerIdentitySchema } from "./mesh-relay";
 
@@ -84,7 +85,7 @@ export const WorkspaceClientEnrollmentSchema = z.union([
 export type WorkspaceClientEnrollment = z.infer<typeof WorkspaceClientEnrollmentSchema>;
 
 export const WORKSPACE_DIRECT_PATH = "/api/mesh/internal/client/direct";
-export const WORKSPACE_DIRECT_PROTOCOL_VERSION = 7 as const;
+export const WORKSPACE_DIRECT_PROTOCOL_VERSION = MESH_PROTOCOL_VERSION;
 export const WorkspaceDirectOpenSchema = z.object({
   type: z.literal("workspace.open"),
   protocolVersion: z.literal(WORKSPACE_DIRECT_PROTOCOL_VERSION),

@@ -65,7 +65,7 @@ export async function openMeshInboundSocket(
   path: string,
   headers: Record<string, string>,
   socket: MeshInboundSocket,
-  options?: { signal?: AbortSignal; secureTransport?: boolean; maximumProtocolVersion?: MeshProtocolVersion },
+  options?: { signal?: AbortSignal; secureTransport?: boolean; transportProtocolVersion?: MeshProtocolVersion },
 ): Promise<MeshInboundSocketAttachment> {
   requireMeshRuntimeRole("worker");
   const pathname = new URL(
@@ -85,7 +85,7 @@ export async function openMeshInboundSocket(
       "mesh_terminal_session_invalid",
       "Mesh terminal session headers are required.",
     );
-    assertMeshTransportSecurity(await meshTerminalGateway.authorize(sessionId, sessionToken), options?.secureTransport === true, options?.maximumProtocolVersion);
+    assertMeshTransportSecurity(await meshTerminalGateway.authorize(sessionId, sessionToken), options?.secureTransport === true, options?.transportProtocolVersion);
     await meshTerminalGateway.open(socket, sessionId, sessionToken, options?.signal);
     return {
       path: pathname,
@@ -115,7 +115,7 @@ export async function openMeshInboundSocket(
     "mesh_tunnel_session_invalid",
     "Mesh TCP tunnel headers are required.",
   );
-  assertMeshTransportSecurity(await meshTcpTunnelGateway.authorize(sessionId, sessionToken), options?.secureTransport === true, options?.maximumProtocolVersion);
+  assertMeshTransportSecurity(await meshTcpTunnelGateway.authorize(sessionId, sessionToken), options?.secureTransport === true, options?.transportProtocolVersion);
   await meshTcpTunnelGateway.open(socket, sessionId, sessionToken, options?.signal);
   return {
     path: pathname,

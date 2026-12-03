@@ -11,14 +11,15 @@ import {
 } from "@/contracts/schemas/mesh-relay";
 import {
   MESH_RELAY_DESCRIPTOR_PATH,
-  MESH_RELAY_WORKSPACE_CLIENT_HEADER,
   MESH_RELAY_WORKSPACE_CLIENT_VERSION,
   normalizeMeshRelayOrigin,
   type MeshRelayPeerIdentity,
   type MeshRelayWellKnownDescriptor,
 } from "@/shared/mesh-relay";
-import { MESH_PROTOCOL_VERSIONS_HEADER, serializeMeshProtocolVersions } from "@/shared/mesh-protocol";
-import { meshTransportProtocolVersions, negotiateMeshProtocolVersion } from "@/shared/mesh-protocol";
+import {
+  isSupportedMeshProtocolVersion, MESH_PROTOCOL_VERSION, MESH_PROTOCOL_VERSIONS_HEADER,
+  meshTransportProtocolVersions, serializeMeshProtocolVersions, type MeshProtocolVersion,
+} from "@/shared/mesh-protocol";
 import { normalizeMeshEnrollmentTarget } from "./mesh-target-discovery";
 import type { MeshEnrollmentRoute } from "@/contracts/schemas/mesh";
 import type { MeshRelayPeerRoute } from "@/shared/mesh";
@@ -168,7 +169,8 @@ function pairingStatus(
     relayBinaryVersion: pairing.relayBinaryVersion,
     relaySupportedProtocolVersions: pairing.relaySupportedProtocolVersions,
     relayPreferredProtocolVersion: pairing.relayPreferredProtocolVersion,
-    relayNegotiatedProtocolVersion: pairing.relayNegotiatedProtocolVersion,
+    relayNegotiatedProtocolVersion: isSupportedMeshProtocolVersion(pairing.relayNegotiatedProtocolVersion)
+      ? pairing.relayNegotiatedProtocolVersion : null,
   };
 }
 
@@ -181,7 +183,6 @@ export class ControllerRelayService {
   private onAuthenticated?: () => void;
   private onReady?: () => Promise<void>;
   private openWorkspaceClientSocket?: MeshRelayInboundOptions["openWorkspaceClientSocket"];
-  private readonly workspaceClientRelays = new Set<string>();
   private workspaceClients?: (
     route: { relayUrl: string; relayFingerprint: string },
   ) => MeshRelayPeerIdentity[] | Promise<MeshRelayPeerIdentity[]>;
@@ -346,7 +347,7 @@ export class ControllerRelayService {
           relayUrl: normalizedRelayUrl,
           relayFingerprint: descriptor.fingerprint,
           role: "controller",
-          protocolVersion: descriptor.negotiatedProtocolVersion!,
+          protocolVersion: descriptor.negotiatedProtocolVersion,
         },
       });
       try {
@@ -558,7 +559,7 @@ export class ControllerRelayService {
 
   private async fetchDescriptor(
     relayUrl: string,
-  ): Promise<MeshRelayWellKnownDescriptor> {
+  ): Promise<MeshRelayWellKnownDescriptor & { negotiatedProtocolVersion: MeshProtocolVersion }> {
     const controller = new AbortController();
     const timer = setTimeout(
       () => controller.abort(),
@@ -574,7 +575,6 @@ export class ControllerRelayService {
           headers: {
             accept: "application/json",
             [MESH_PROTOCOL_VERSIONS_HEADER]: serializeMeshProtocolVersions(meshTransportProtocolVersions(relayUrl)),
-            [MESH_RELAY_WORKSPACE_CLIENT_HEADER]: String(MESH_RELAY_WORKSPACE_CLIENT_VERSION),
           },
           signal: controller.signal,
           redirect: "error",
@@ -623,18 +623,7 @@ export class ControllerRelayService {
           { cause: parsed.error },
         );
       }
-      if (!parsed.data.negotiatedProtocolVersion || parsed.data.negotiatedProtocolVersion !== negotiateMeshProtocolVersion(meshTransportProtocolVersions(relayUrl), parsed.data.supportedProtocolVersions)) {
-        throw new DomainError(
-          "mesh_relay_descriptor_invalid",
-          "The Mesh relay does not negotiate the required protocol generation.",
-        );
-      }
-      if (parsed.data.workspaceClientVersion === MESH_RELAY_WORKSPACE_CLIENT_VERSION) {
-        this.workspaceClientRelays.add(relayUrl);
-      } else {
-        this.workspaceClientRelays.delete(relayUrl);
-      }
-      return parsed.data;
+      return { ...parsed.data, negotiatedProtocolVersion: generation };
     } catch (error) {
       if (error instanceof DomainError) {
         throw error;
@@ -724,13 +713,13 @@ export class ControllerRelayService {
         relayUrl,
         relayFingerprint: pairing.relayFingerprint,
         role: "controller",
-        protocolVersion: pairing.relayNegotiatedProtocolVersion!,
+        protocolVersion: MESH_PROTOCOL_VERSION,
       },
       dispatch,
       openWorkspaceClientSocket: this.openWorkspaceClientSocket,
       refreshProtocol: async () => {
         pairing = await this.refreshPairingProtocol(pairing);
-        return pairing.relayNegotiatedProtocolVersion!;
+        return MESH_PROTOCOL_VERSION;
       },
       onAuthenticated: () => {
         runtime.authorizationDirty = true;
@@ -812,7 +801,7 @@ export class ControllerRelayService {
     ) {
       runtime.authorizationDirty = false;
       let workers: MeshRelayPeerIdentity[];
-      let clients: MeshRelayPeerIdentity[] | undefined;
+      let clients: MeshRelayPeerIdentity[];
       try {
         const config = runtime.manager.activeConfig;
         if (!config) {
@@ -822,13 +811,11 @@ export class ControllerRelayService {
           relayUrl: config.relayUrl,
           relayFingerprint: config.relayFingerprint,
         });
-        if (this.workspaceClientRelays.has(config.relayUrl)) {
-          clients = await this.workspaceClients?.({
-            relayUrl: config.relayUrl,
-            relayFingerprint: config.relayFingerprint,
-          }) ?? [];
-          await validateMeshRelayAuthorization([...workers, ...clients]);
-        }
+        clients = await this.workspaceClients?.({
+          relayUrl: config.relayUrl,
+          relayFingerprint: config.relayFingerprint,
+        }) ?? [];
+        await validateMeshRelayAuthorization([...workers, ...clients]);
       } catch (error) {
         const mapped = this.mapRuntimeError(error);
         runtime.runtimeError = {
