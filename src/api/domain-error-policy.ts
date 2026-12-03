@@ -275,6 +275,7 @@ const API_DOMAIN_ERROR_CODES = {
   mesh_public_base_url_not_configured: true,
   mesh_role_invalid: true,
   mesh_terminal_capability_mismatch: true,
+  mesh_terminal_capacity: true,
   mesh_terminal_context_changed: true,
   mesh_terminal_runtime_not_found: true,
   mesh_terminal_capability_unavailable: true,
@@ -1157,6 +1158,10 @@ const POLICY_PROFILES = {
       mesh_role_invalid: {
         status: 404,
         message: "The Mesh role is invalid.",
+      },
+      mesh_terminal_capacity: {
+        status: 503,
+        message: "The Mesh worker is at terminal capacity.",
       },
       mesh_terminal_context_changed: {
         status: 403,

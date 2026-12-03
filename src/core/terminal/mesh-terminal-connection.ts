@@ -52,6 +52,15 @@ interface MeshTerminalSessionResponse extends MeshPayloadFields {
   expiresAt: string;
 }
 
+interface MeshTerminalLaunchEnvironment {
+  environment?: Record<string, string>;
+  cleanupFailedLaunch?: (error: unknown) => Promise<never>;
+}
+
+interface MeshTerminalLaunch extends MeshTerminalLaunchEnvironment {
+  allowPersistentSessionCreate: boolean;
+}
+
 export interface MeshTerminalConnectionConfig {
   workspaceId: string;
   executionRoot: string;
@@ -63,16 +72,13 @@ export interface MeshTerminalConnectionConfig {
   connectionMode: TerminalConnectionMode;
   useTmux: boolean;
   restore: boolean;
-  prepareLaunch(): Promise<{ environment?: Record<string, string>; allowPersistentSessionCreate: boolean }>;
+  prepareLaunch(): Promise<MeshTerminalLaunch>;
   callbacks: InteractiveTerminalCallbacks;
   onRestore(frame: Extract<MeshTerminalServerFrame, { sequence: number }>): void;
   onDisconnect(): void;
   localUserId?: string;
   fetch?: typeof globalThis.fetch;
-  onPersistentSessionAttachUnavailable?: () => Promise<{
-    environment?: Record<string, string>;
-    notice?: string;
-  }>;
+  onPersistentSessionAttachUnavailable?: () => Promise<MeshTerminalLaunchEnvironment & { notice?: string }>;
 }
 
 interface OpenMeshTerminalSession {
@@ -236,25 +242,46 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
       if (!recovery) {
         throw error;
       }
-      return await this.connectOnce("start", { environment: recovery.environment, allowPersistentSessionCreate: true }, recovery.notice);
+      return await this.connectOnce("start", { ...recovery, allowPersistentSessionCreate: true }, recovery.notice);
     }
   }
 
   private async connectOnce(
     intent: "attach" | "start",
-    launch?: { environment?: Record<string, string>; allowPersistentSessionCreate: boolean },
+    launch?: MeshTerminalLaunch,
     recoveryNotice?: string,
   ): Promise<InteractiveTerminalConnectResult> {
-    if (this.disposed) {
-      throw new DomainError("mesh_terminal_connection_closed", "The Mesh terminal connection is closed.");
+    let session: OpenMeshTerminalSession;
+    try {
+      if (this.disposed) {
+        throw new DomainError("mesh_terminal_connection_closed", "The Mesh terminal connection is closed.");
+      }
+      this.closing = false;
+      this.receivedExit = false;
+      session = await this.openSession(intent, launch);
+    } catch (error) {
+      // No attachment was opened with this admission, so it could not start a runtime.
+      await launch?.cleanupFailedLaunch?.(error);
+      throw error;
     }
-    this.closing = false;
-    this.receivedExit = false;
-    const session = await this.openSession(intent, launch);
     this.session = session;
+    try {
+      return await this.connectSocket(session, recoveryNotice);
+    } catch (error) {
+      if (isDomainError(error) && error.details["launchRejected"] === true) {
+        await launch?.cleanupFailedLaunch?.(error);
+      }
+      throw error;
+    }
+  }
+
+  private async connectSocket(
+    session: OpenMeshTerminalSession,
+    recoveryNotice?: string,
+  ): Promise<InteractiveTerminalConnectResult> {
     if (this.disposed || this.closing) {
       try {
-        await this.releaseSessionBeforeSocket(session);
+        await this.releaseSessionWithFallback(session);
         if (this.session === session) {
           this.session = null;
         }
@@ -263,7 +290,9 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
         this.scheduleReleaseRetry();
         throw error;
       }
-      throw new DomainError("mesh_terminal_connection_closed", "The Mesh terminal connection was closed while connecting.");
+      throw new DomainError("mesh_terminal_connection_closed", "The Mesh terminal connection was closed while connecting.", {
+        details: { launchRejected: true },
+      });
     }
     const socket = openMeshPeerSocket(session.route, "api/mesh/internal/terminal", {
       "x-clanky-mesh-protocol-version": String(session.protocolVersion),
@@ -448,7 +477,7 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
 
   private async openSession(
     intent: "attach" | "start",
-    launch?: { environment?: Record<string, string>; allowPersistentSessionCreate: boolean },
+    launch?: MeshTerminalLaunch,
   ): Promise<OpenMeshTerminalSession> {
     const localUserId = this.config.localUserId ?? requireExecutionOwnerUserId();
     const { route, envelope } = await prepareTerminalRequest(
@@ -632,12 +661,6 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
     }
   }
 
-  private async releaseSessionBeforeSocket(
-    session: OpenMeshTerminalSession,
-  ): Promise<void> {
-    await this.releaseSessionWithFallback(session);
-  }
-
   private async releaseSessionWithFallback(
     session: OpenMeshTerminalSession,
     socket?: MeshDuplexSocket | null,
@@ -645,29 +668,18 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
     if (await this.releaseSession(session)) {
       return;
     }
-    const fallbackSocket = socket
-      && (
-        socket.readyState === WebSocket.CONNECTING
-        || socket.readyState === WebSocket.OPEN
-      )
-      ? socket
-      : openMeshPeerSocket(
-      session.route,
-      "api/mesh/internal/terminal",
-      {
-        "x-clanky-mesh-protocol-version": String(session.protocolVersion),
-        "x-clanky-mesh-session-id": session.sessionId,
-        "x-clanky-mesh-session-token": session.sessionToken,
-      },
-    );
+    // Releasing an unused admission must not open a socket that can start a shell.
+    if (!socket || socket.readyState >= WebSocket.CLOSING) {
+      throw new DomainError("mesh_terminal_session_release_failed", "The Mesh worker could not release the terminal admission.");
+    }
     try {
-      await this.waitForSocketOpen(fallbackSocket);
-      fallbackSocket.send(JSON.stringify({ type: "terminal.close" }));
-      await this.waitForSocketClose(fallbackSocket);
+      await this.waitForSocketOpen(socket);
+      socket.send(JSON.stringify({ type: "terminal.close" }));
+      await this.waitForSocketClose(socket);
     } finally {
-      if (fallbackSocket.readyState !== WebSocket.CLOSED) {
+      if (socket.readyState !== WebSocket.CLOSED) {
         try {
-          fallbackSocket.close(1000, "Terminal disconnected");
+          socket.close(1000, "Terminal disconnected");
         } catch {
           // The transport may already be closing.
         }
@@ -821,6 +833,7 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
         const error = new DomainError(
           frame.code ?? "mesh_terminal_remote_error",
           frame.message,
+          { details: { launchRejected: frame.launchRejected } },
         );
         this.closing = true;
         this.rejectReady(error);

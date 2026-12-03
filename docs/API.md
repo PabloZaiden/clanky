@@ -1075,10 +1075,10 @@ screen through controller restarts or link interruptions; reopen the same
 terminal after the controller can reach the worker again. The controller's
 status is last known while detached. Deletion requires the enrolled worker
 to confirm termination, even if the terminal has not been reopened since a
-restart. A worker restart ends its native terminals; a controller restart
-ends only native terminals executed on the controller itself. Explicitly
-configured dtach shells can survive separately, but Clanky screen history is
-not stored on disk.
+restart. Retry deletion if the worker cannot confirm cleanup. Restarting a
+worker ends its native terminals; restarting the controller ends only its own
+native terminals. Explicitly configured dtach shells can survive separately,
+but Clanky screen history is not stored on disk.
 
 ## Endpoints
 

@@ -60,7 +60,7 @@ export function TerminalInfoSection({ session }: TerminalInfoSectionProps) {
           </dd>
         </div>
         <div className="min-w-0">
-          <dt className="text-gray-500 dark:text-gray-400">Last started</dt>
+          <dt className="text-gray-500 dark:text-gray-400">Last connected</dt>
           <dd className="text-gray-900 dark:text-gray-100">{session.state.lastConnectedAt ? <DateTimeValue value={session.state.lastConnectedAt} /> : "Never"}</dd>
         </div>
         <div className="min-w-0">

@@ -104,6 +104,7 @@ export async function resolveTerminal(
 
 class StatusManagedTerminalConnection implements InteractiveTerminalConnection {
   private disposed = false;
+  private disposal?: Promise<void>;
   private connectFailed = false;
   private connected = false;
   private launchCleanupDone = false;
@@ -189,11 +190,16 @@ class StatusManagedTerminalConnection implements InteractiveTerminalConnection {
     await this.connection.resize(cols, rows);
   }
 
-  async dispose(): Promise<void> {
-    if (this.disposed) {
-      return;
-    }
+  dispose(): Promise<void> {
+    if (this.disposal) return this.disposal;
     this.disposed = true;
+    return this.disposal = this.disposeInternal().catch((error: unknown) => {
+      this.disposal = undefined;
+      throw error;
+    });
+  }
+
+  private async disposeInternal(): Promise<void> {
     let disposeError: unknown;
     let disposeFailed = false;
     try {
@@ -220,7 +226,8 @@ class StatusManagedTerminalConnection implements InteractiveTerminalConnection {
       }
     }
     if (
-      !this.remote
+      !disposeFailed
+      && !this.remote
       && !isTerminalAttachmentBlocked(this.sessionId)
       && !this.connectFailed
       && !this.lifecycle.exitStatus
@@ -406,14 +413,22 @@ export async function createMeshTerminalAttachment(
   const workspace = resolved.workspace;
   const lifecycle: { exitStatus?: "disconnected" | "failed" } = {};
   const mode = state.runtimeConnectionMode ?? config.connectionMode;
-  const getEnvironment = async (createCredential: boolean) => {
+  const prepareEnvironment = async (createCredential: boolean) => {
     const ssh = await sshKeyAccessService.environment(user.id, workspace
       ? { kind: "workspace", id: workspace.id }
       : { kind: "host", host });
-    if (!workspace || !createCredential) return ssh;
+    if (!workspace || !createCredential) return { environment: ssh };
     const identity = await managedContextIdentityResolver.forTerminalSession(config.id, workspace.id);
     const credential = await managedCredentialService.ensureCredentialForRuntime(identity, "recreate");
-    return mergeRuntimeEnvironment(buildManagedContextEnvironment(credential), ssh);
+    return {
+      environment: mergeRuntimeEnvironment(buildManagedContextEnvironment(credential), ssh),
+      cleanupFailedLaunch: credential
+        ? (error: unknown) => runWithExecutionOwner(
+            user,
+            async () => await managedCredentialService.cleanupFailedLaunch(credential, error),
+          )
+        : undefined,
+    };
   };
   const connection = new MeshInteractiveTerminalConnection({
     ...view,
@@ -442,9 +457,9 @@ export async function createMeshTerminalAttachment(
           closeCommandExecutor(executor);
         }
       }
-      return { environment: await getEnvironment(!existingDtach), allowPersistentSessionCreate: !existingDtach };
+      return { ...await prepareEnvironment(!existingDtach), allowPersistentSessionCreate: !existingDtach };
     },
-    onPersistentSessionAttachUnavailable: async () => ({ environment: await getEnvironment(true) }),
+    onPersistentSessionAttachUnavailable: async () => await prepareEnvironment(true),
   });
   return {
     connection: new StatusManagedTerminalConnection(config.id, user, connection, config.connectionMode, lifecycle, undefined, true),

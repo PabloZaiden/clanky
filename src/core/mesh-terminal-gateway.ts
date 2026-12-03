@@ -268,6 +268,9 @@ export class MeshTerminalGateway {
     if (!entry && request.intent === "attach") {
       throw new DomainError("mesh_terminal_runtime_not_found", "There is no running terminal to reattach on the worker.");
     }
+    if (!entry && this.runtimes.size >= MAX_TERMINAL_SESSIONS) {
+      throw new DomainError("mesh_terminal_capacity", "Too many terminals are running on the worker.");
+    }
     return entry?.runtime;
   }
 
@@ -433,11 +436,20 @@ export class MeshTerminalGateway {
     request: RetainedTerminalRequest,
   ): void {
     const key = this.runtimeKey(request);
-    let runtime = this.findRetainedRuntime(request);
+    const { sessionId } = lease;
+    let runtime: TerminalRuntime | undefined;
+    try {
+      runtime = this.findRetainedRuntime(request);
+    } catch (error) {
+      if (request.intent !== "start" || !isDomainError(error)) throw error;
+      socket.send(JSON.stringify({
+        type: "terminal.error", code: error.code, message: error.message, launchRejected: true,
+      } satisfies MeshTerminalServerFrame));
+      this.closeInBackground(sessionId, true, 1011, "Mesh terminal launch rejected", socket);
+      return;
+    }
+    let launchedRuntime: TerminalRuntime | undefined;
     if (!runtime) {
-      if (this.runtimes.size >= MAX_TERMINAL_SESSIONS) {
-        throw new DomainError("mesh_terminal_capacity", "Too many terminals are running on the worker.");
-      }
       const created = new TerminalRuntime(request.terminalSessionId,
         async (callbacks) => this.createLocalConnection(lease, callbacks),
         () => {
@@ -449,8 +461,8 @@ export class MeshTerminalGateway {
         runtime: created,
       });
       runtime = created;
+      launchedRuntime = created;
     }
-    const { sessionId } = lease;
     const view = new TerminalView(runtime, {
       send: (frame) => this.sendFrame(sessionId, frame, socket),
       fail: (error) => {
@@ -474,7 +486,10 @@ export class MeshTerminalGateway {
       if (!this.relays.has(sessionId) || this.closePromises.has(sessionId)) return;
       log.warn("Could not attach the Mesh terminal view", { sessionId, error: String(error) });
       const payload = isDomainError(error) ? { code: error.code, message: error.message } : { message: "The terminal view failed." };
-      this.sendFrame(sessionId, { type: "terminal.error", ...payload }, socket);
+      this.sendFrame(sessionId, {
+        type: "terminal.error", ...payload,
+        ...(launchedRuntime?.startupFailed ? { launchRejected: true } : {}),
+      }, socket);
       this.closeInBackground(sessionId, true, 1011, "Mesh terminal view failed", socket);
     });
   }

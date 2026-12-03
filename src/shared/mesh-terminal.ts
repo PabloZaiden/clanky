@@ -38,5 +38,5 @@ export type MeshTerminalServerFrame =
   | { type: "terminal.restore.output"; data: string; sequence: number }
   | { type: "terminal.clipboard"; text: string }
   | { type: "terminal.exit"; code: number | null; signal: string | null }
-  | { type: "terminal.error"; code?: string; message: string }
+  | { type: "terminal.error"; code?: string; message: string; launchRejected?: true }
   | { type: "pong" };

@@ -23,12 +23,15 @@ export class TerminalRuntime {
     if (!this.viewer) this.reply(reply);
   });
   private connection?: InteractiveTerminalConnection;
+  private creating?: Promise<InteractiveTerminalConnection>;
   private connecting?: Promise<InteractiveTerminalConnectResult>;
-  private closing?: Promise<void>;
+  private disposal?: Promise<void>;
   private releaseViewer?: () => void;
   private viewer?: TerminalViewer;
   private connected = false;
+  private stopping = false;
   private ended = false;
+  private failedStartup = false;
   private pendingOsc = "";
   private readonly pendingReplies: string[] = [];
   private pendingWriteBytes = 0;
@@ -41,21 +44,29 @@ export class TerminalRuntime {
   ) {}
 
   connect(): Promise<InteractiveTerminalConnectResult> {
+    if (this.stopping) return Promise.reject(this.closedError());
     return this.connecting ??= this.start().catch(async (error: unknown) => {
-      if (!this.ended && !this.closing && error instanceof Error) this.viewer?.onError?.(error);
+      const failedStartup = !this.stopping;
+      // The pending attach reports the startup error before closing its transport.
+      if (failedStartup && this.viewer) this.detach(this.viewer);
       try {
         await this.dispose();
       } catch (cleanup) {
         throw new AggregateError([error, cleanup], "Terminal startup and cleanup failed.", { cause: error });
       }
+      this.failedStartup = failedStartup;
       throw error;
     });
   }
 
+  get startupFailed(): boolean {
+    return this.failedStartup;
+  }
+
   private async start(): Promise<InteractiveTerminalConnectResult> {
-    const connection = await this.create({
+    const connection = await (this.creating = this.create({
       onOutput: (chunk) => {
-        if (this.closing || this.ended) return;
+        if (this.stopping || this.ended) return;
         const parsed = parseTerminalOscColorQueries(this.pendingOsc + chunk);
         this.pendingOsc = parsed.remainder;
         let output = parsed.visibleOutput;
@@ -75,18 +86,19 @@ export class TerminalRuntime {
         }
         this.screen.write(output, () => {
           this.pendingWriteBytes -= bytes;
-          this.viewer?.onOutput(output);
+          if (!this.stopping) this.viewer?.onOutput(output);
         });
       },
       onClipboardCopy: (text) => this.viewer?.onClipboardCopy?.(text),
       onError: (error) => {
-        if (this.connected && !this.ended && !this.closing) {
+        if (this.connected && !this.ended && !this.stopping) {
           this.viewer?.onError?.(error);
           this.stopAfterError(error);
         }
       },
       onExit: (code, signal) => {
         this.ended = true;
+        if (!this.connected) return;
         void this.afterWrites().then(async () => {
           this.viewer?.onExit?.(code, signal);
           await this.dispose();
@@ -95,14 +107,11 @@ export class TerminalRuntime {
           error: String(error),
         }));
       },
-    });
-    if (this.closing) {
-      await connection.dispose();
-      throw this.closedError();
-    }
+    }));
     this.connection = connection;
+    if (this.stopping) throw this.closedError();
     const result = await connection.connect();
-    if (this.closing || this.ended) throw this.closedError();
+    if (this.stopping || this.ended) throw this.closedError();
     this.connected = true;
     for (const reply of this.pendingReplies.splice(0)) this.reply(reply);
     return result;
@@ -112,7 +121,7 @@ export class TerminalRuntime {
     // Take the snapshot and install its successor stream in the same parser callback.
     await new Promise<void>((resolve, reject) => {
       const attach = () => {
-        if (this.closing || this.ended) {
+        if (this.stopping || this.ended) {
           reject(this.closedError());
           return;
         }
@@ -155,14 +164,24 @@ export class TerminalRuntime {
   }
 
   dispose(): Promise<void> {
-    return this.closing ??= Promise.resolve().then(async () => {
-      this.connected = false;
-      this.releaseViewer?.();
-      this.screen.dispose();
-      for (const done of this.writeBarriers) done();
-      this.writeBarriers.clear();
-      await this.connection?.dispose();
+    if (this.disposal) return this.disposal;
+    const firstStop = !this.stopping;
+    this.stopping = true;
+    this.connected = false;
+    return this.disposal = Promise.resolve().then(async () => {
+      if (firstStop) {
+        this.releaseViewer?.();
+        this.screen.dispose();
+        for (const done of this.writeBarriers) done();
+        this.writeBarriers.clear();
+      }
+      // Startup already reports a failed factory; a pending factory may still yield a connection to close.
+      const connection = this.connection ?? await this.creating?.catch(() => undefined);
+      await connection?.dispose();
       this.release();
+    }).catch((error: unknown) => {
+      this.disposal = undefined;
+      throw error;
     });
   }
 
@@ -175,7 +194,7 @@ export class TerminalRuntime {
   }
 
   private atWriteBoundary(done: () => void): void {
-    if (this.closing || this.pendingWriteBytes === 0) {
+    if (this.stopping || this.pendingWriteBytes === 0) {
       done();
       return;
     }
@@ -186,7 +205,7 @@ export class TerminalRuntime {
   }
 
   private reply(data: string): void {
-    if (this.ended || this.closing) return;
+    if (this.ended || this.stopping) return;
     if (!this.connected) {
       if (this.pendingReplies.length < 128) this.pendingReplies.push(data);
       return;

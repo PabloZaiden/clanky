@@ -116,6 +116,7 @@ export const MeshTerminalServerFrameSchema = z.discriminatedUnion("type", [
     type: z.literal("terminal.error"),
     code: z.string().max(200).optional(),
     message: z.string().min(1).max(4_096),
+    launchRejected: z.literal(true).optional(),
   }),
   z.object({ type: z.literal("pong") }),
 ]);
