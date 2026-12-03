@@ -1,13 +1,11 @@
 import { z } from "zod";
 import {
-  MESH_TERMINAL_CAPABILITY,
   MESH_RETAINED_TERMINAL_CAPABILITY,
   MESH_TERMINAL_MAX_CLIPBOARD_BYTES,
   MESH_TERMINAL_MAX_INPUT_BYTES,
   MESH_TERMINAL_MAX_OUTPUT_BYTES,
 } from "@/shared/mesh-terminal";
 import { MeshProtocolVersionSchema } from "./mesh-protocol";
-import { AgentProviderSchema } from "./workspace";
 
 const MeshTerminalPathSchema = z.string().min(1).max(16_384);
 const MeshTerminalProtocolVersionSchema = MeshProtocolVersionSchema;
@@ -30,26 +28,15 @@ const MeshTerminalIdentitySchema = z.object({
   signature: z.string().trim().min(1).max(16_384),
 });
 
-const MeshTerminalLaunchSchema = MeshTerminalIdentitySchema.extend({
+export const MeshTerminalSessionRequestSchema = MeshTerminalIdentitySchema.extend({
+  capability: z.literal(MESH_RETAINED_TERMINAL_CAPABILITY),
+  intent: z.enum(["attach", "start"]),
+  restore: z.boolean(),
   workspaceId: z.string().trim().min(1).max(200),
   executionRoot: MeshTerminalPathSchema,
   directory: MeshTerminalPathSchema,
-  provider: AgentProviderSchema,
-  remoteSessionName: z.string().trim().min(1).max(200),
-  connectionMode: z.enum(["dtach", "direct"]),
-  useTmux: z.boolean(),
-  allowPersistentSessionCreate: z.boolean().default(true),
   environment: z.record(z.string(), z.string()).optional(),
 });
-
-export const MeshTerminalSessionRequestSchema = z.discriminatedUnion("capability", [
-  MeshTerminalLaunchSchema.extend({ capability: z.literal(MESH_TERMINAL_CAPABILITY) }),
-  MeshTerminalLaunchSchema.extend({
-    capability: z.literal(MESH_RETAINED_TERMINAL_CAPABILITY),
-    intent: z.enum(["attach", "start"]),
-    restore: z.boolean(),
-  }),
-]);
 
 export const MeshTerminalStopRequestSchema = MeshTerminalIdentitySchema.extend({
   capability: z.literal(MESH_RETAINED_TERMINAL_CAPABILITY),
@@ -85,8 +72,6 @@ export const MeshTerminalClientFrameSchema = z.discriminatedUnion("type", [
 export const MeshTerminalServerFrameSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("terminal.ready"),
-    runtimeConnectionMode: z.enum(["dtach", "direct"]),
-    notice: z.string().max(4_096).optional(),
   }),
   z.object({
     type: z.literal("terminal.output"),

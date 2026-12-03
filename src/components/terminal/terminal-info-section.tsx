@@ -1,13 +1,6 @@
-/**
- * Info section for workspace terminal sessions.
- * Shows connection mode, directory, and status
- * using transport-neutral terminology.
- */
-
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { DateTimeValue } from "@pablozaiden/webapp/web";
 import type { TerminalSession } from "@/shared";
-import { getEffectiveTerminalConnectionMode, getTerminalConnectionModeLabel } from "@/utils/terminal-connection-mode";
 import { StatusBadge } from "../common";
 import { CompactBar } from "./compact-bar";
 
@@ -18,26 +11,13 @@ export interface TerminalInfoSectionProps {
 export function TerminalInfoSection({ session }: TerminalInfoSectionProps) {
   const [expanded, setExpanded] = useState(false);
 
-  const effectiveConnectionMode = getEffectiveTerminalConnectionMode(session);
-
-  const summary = useMemo(() => (
-    <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 text-xs text-gray-500 dark:text-gray-400">
-      <StatusBadge variant={effectiveConnectionMode === "direct" ? "info" : "default"} className="shrink-0">
-        {getTerminalConnectionModeLabel(effectiveConnectionMode)}
+  const summary = session.state.error ? (
+    <div className="flex justify-end">
+      <StatusBadge variant="error" className="shrink-0">
+        error
       </StatusBadge>
-
-      {session.state.notice && (
-        <StatusBadge variant="warning" className="shrink-0">
-          fallback
-        </StatusBadge>
-      )}
-      {session.state.error && (
-        <StatusBadge variant="error" className="shrink-0">
-          error
-        </StatusBadge>
-      )}
     </div>
-  ), [effectiveConnectionMode, session]);
+  ) : null;
 
   return (
     <CompactBar
@@ -47,12 +27,6 @@ export function TerminalInfoSection({ session }: TerminalInfoSectionProps) {
       summary={summary}
     >
       <dl className="grid gap-3 text-sm sm:grid-cols-2">
-        <div className="min-w-0">
-          <dt className="text-gray-500 dark:text-gray-400">Mode</dt>
-          <dd className="text-gray-900 dark:text-gray-100">
-            {getTerminalConnectionModeLabel(effectiveConnectionMode)}
-          </dd>
-        </div>
         <div className="min-w-0">
           <dt className="text-gray-500 dark:text-gray-400">Directory</dt>
           <dd className="break-words font-mono text-gray-900 dark:text-gray-100 [overflow-wrap:anywhere]">
@@ -69,12 +43,6 @@ export function TerminalInfoSection({ session }: TerminalInfoSectionProps) {
             {session.config.executionHostBinding.host.kind}
           </dd>
         </div>
-        {session.state.notice && (
-          <div className="min-w-0 sm:col-span-2">
-            <dt className="text-gray-500 dark:text-gray-400">Notice</dt>
-            <dd className="break-words text-amber-700 dark:text-amber-300">{session.state.notice}</dd>
-          </div>
-        )}
         {session.state.error && (
           <div className="min-w-0 sm:col-span-2">
             <dt className="text-gray-500 dark:text-gray-400">Last error</dt>

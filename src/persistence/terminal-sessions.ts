@@ -2,12 +2,7 @@
  * Workspace terminal session persistence layer.
  */
 
-import {
-  DEFAULT_TERMINAL_CONNECTION_MODE,
-  normalizeTerminalUseTmux,
-  normalizeTerminalConnectionMode,
-  type TerminalSession,
-} from "@/shared";
+import type { TerminalSession } from "@/shared";
 import { getDatabase } from "./database";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { filterWorkspacePersistenceRows, requireResourcePersistenceUserId, workspacePersistenceParameters } from "./ownership";
@@ -41,9 +36,6 @@ const ALLOWED_TERMINAL_SESSION_COLUMNS = new Set([
   "workspace_id",
   "collaboration_principal_id",
   "directory",
-  "connection_mode",
-  "use_tmux",
-  "remote_session_name",
   "workspace_execution_target_revision",
   "created_at",
   "updated_at",
@@ -51,8 +43,6 @@ const ALLOWED_TERMINAL_SESSION_COLUMNS = new Set([
   "status",
   "last_connected_at",
   "error_message",
-  "runtime_connection_mode",
-  "notice_message",
   "execution_host_id",
   "execution_host_revision",
 ]);
@@ -84,9 +74,6 @@ function terminalSessionToRow(session: TerminalSession): Record<string, unknown>
     workspace_id: session.config.workspaceId ?? null,
     collaboration_principal_id: existing?.collaboration_principal_id ?? getWorkspaceAccessAuthority()?.guestId ?? "owner",
     directory: session.config.directory,
-    connection_mode: session.config.connectionMode,
-    use_tmux: session.config.useTmux ? 1 : 0,
-    remote_session_name: session.config.remoteSessionName,
     workspace_execution_target_revision:
       session.config.workspaceExecutionTargetRevision ?? null,
     created_at: session.config.createdAt,
@@ -95,8 +82,6 @@ function terminalSessionToRow(session: TerminalSession): Record<string, unknown>
     status: session.state.status,
     last_connected_at: session.state.lastConnectedAt ?? null,
     error_message: session.state.error ?? null,
-    runtime_connection_mode: session.state.runtimeConnectionMode ?? null,
-    notice_message: session.state.notice ?? null,
     execution_host_id: resolveExecutionHostBindingId(
       userId,
       session.config.executionHostBinding,
@@ -112,11 +97,6 @@ function rowToTerminalSession(row: Record<string, unknown>): TerminalSession {
       name: row["name"] as string,
       workspaceId: (row["workspace_id"] as string | null) ?? undefined,
       directory: row["directory"] as string,
-      connectionMode: normalizeTerminalConnectionMode(
-        (row["connection_mode"] as string | null) ?? DEFAULT_TERMINAL_CONNECTION_MODE,
-      ),
-      useTmux: normalizeTerminalUseTmux(row["use_tmux"]),
-      remoteSessionName: row["remote_session_name"] as string,
       workspaceExecutionTargetRevision:
         (row["workspace_execution_target_revision"] as number | null) ?? undefined,
       executionHostBinding: requireExecutionHostBinding(row),
@@ -128,10 +108,6 @@ function rowToTerminalSession(row: Record<string, unknown>): TerminalSession {
       status: row["status"] as TerminalSession["state"]["status"],
       lastConnectedAt: (row["last_connected_at"] as string | null) ?? undefined,
       error: (row["error_message"] as string | null) ?? undefined,
-      runtimeConnectionMode: (row["runtime_connection_mode"] as string | null)
-        ? normalizeTerminalConnectionMode(row["runtime_connection_mode"])
-        : undefined,
-      notice: (row["notice_message"] as string | null) ?? undefined,
     },
   };
 }

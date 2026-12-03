@@ -55,7 +55,7 @@ export class TerminalView {
 
   async attach(restore: boolean): Promise<void> {
     let snapshot: TerminalSnapshot | undefined;
-    const restoredResult = restore ? await this.runtime.connect() : undefined;
+    if (restore) await this.runtime.connect();
     this.abort.signal.throwIfAborted();
     await this.runtime.attach(this.viewer, restore ? (value) => {
       snapshot = value;
@@ -65,14 +65,14 @@ export class TerminalView {
       return;
     }
     if (snapshot) await this.restore(snapshot);
-    const result = restoredResult ?? await this.runtime.connect();
+    if (!restore) await this.runtime.connect();
     if (this.abort.signal.aborted) return;
     this.ready = true;
     for (const data of terminalChunks(this.pendingOutput.splice(0).join(""))) {
       this.send({ type: "terminal.output", data });
     }
     this.pendingOutputBytes = 0;
-    this.send({ type: "terminal.ready", ...result });
+    this.send({ type: "terminal.ready" });
   }
 
   acknowledge(sequence: number): void {

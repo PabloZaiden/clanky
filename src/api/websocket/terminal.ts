@@ -109,11 +109,11 @@ async function attachMeshTerminal(ws: TerminalSocket, resolved: ResolvedTerminal
       }));
     },
   };
-  void connection.connect().then((result) => {
+  void connection.connect().then(() => {
     ready = true;
     sendFrame(ws, {
       type: "terminal.connected", terminalSessionId: resolved.session.config.id,
-      transport: "mesh", runtimeConnectionMode: result.runtimeConnectionMode, notice: result.notice ?? null,
+      transport: "mesh",
     });
   }).catch((error: unknown) => failAttachment(ws, error));
 }
@@ -153,7 +153,6 @@ export async function startTerminalBridge(ws: TerminalSocket): Promise<void> {
           if (frame.type === "terminal.ready") {
             sendFrame(ws, {
               type: "terminal.connected", terminalSessionId, transport: "local",
-              runtimeConnectionMode: frame.runtimeConnectionMode, notice: frame.notice ?? null,
             });
           } else if (frame.type === "terminal.exit") {
             sendFrame(ws, { ...frame, type: "terminal.closed" });

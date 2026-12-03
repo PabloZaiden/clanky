@@ -4,7 +4,6 @@
 
 import type { ExecutionHostPrerequisiteCheck, ExecutionHostPrerequisiteReport, ExecutionHostPrerequisiteStatus } from "@/shared";
 import type { CommandExecutor } from "./command-executor";
-import { buildPersistentSessionBackendInstallHint } from "./terminal/persistent-session";
 
 const automaticProvisioningDisabledDetail =
   "Automatic provisioning is disabled for this server because no repositories base path is configured.";
@@ -233,13 +232,6 @@ export async function checkExecutionHostPrerequisites(
         unavailableAfterConnectionFailureDetail("bash"),
         ["Terminals", "Automatic provisioning", "environment arise"],
       ),
-      createCheck(
-        "dtach",
-        "dtach",
-        "unknown",
-        unavailableAfterConnectionFailureDetail("dtach"),
-        ["Persistent terminals"],
-      ),
     ];
     const provisioningChecks = target.repositoriesBasePath?.trim()
       ? createAutomaticProvisioningUnknownChecks()
@@ -265,21 +257,6 @@ export async function checkExecutionHostPrerequisites(
     ["Terminals", "Automatic provisioning", "environment arise"],
     "Install bash and ensure it is available on PATH before using shell-based workflows.",
   );
-  const dtachResult = await executor.exec(
-    "sh",
-    ["-c", "command -v dtach >/dev/null 2>&1 && dtach --help >/dev/null 2>&1"],
-    { cwd: "/" },
-  );
-  const dtachCheck = createCheck(
-    "dtach",
-    "dtach",
-    dtachResult.success ? "available" : "missing",
-    dtachResult.success
-      ? "dtach is available on the remote host."
-      : missingCommandDetail("dtach"),
-    ["Persistent terminals"],
-    dtachResult.success ? undefined : buildPersistentSessionBackendInstallHint(),
-  );
   const provisioningChecks = await runAutomaticProvisioningChecks(
     executor,
     target.repositoriesBasePath ?? undefined,
@@ -295,7 +272,6 @@ export async function checkExecutionHostPrerequisites(
       connectionUses,
     ),
     bashCheck,
-    dtachCheck,
     ...provisioningChecks,
   ];
 

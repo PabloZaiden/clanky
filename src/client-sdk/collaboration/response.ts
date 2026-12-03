@@ -93,7 +93,6 @@ function qualifyEntity(
 ): Record<string, unknown> {
   const config = isReadRecord(value["config"]) ? value["config"] : value;
   if (["chat", "automation"].includes(String(config["mode"]))) resource = String(config["mode"]);
-  else if (typeof config["remoteSessionName"] === "string") resource = "terminal";
   else if (typeof config["targetKind"] === "string" && typeof config["remotePort"] === "number") resource = "preview";
   else if (typeof value["automationId"] === "string" && isReadRecord(value["configSnapshot"])) resource = "automation-run";
   else if (isReadRecord(value["activity"]) && isReadRecord(value["binding"])

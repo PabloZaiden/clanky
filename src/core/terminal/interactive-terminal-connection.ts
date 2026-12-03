@@ -2,8 +2,6 @@
  * Transport-neutral interactive terminal connection contract.
  */
 
-import type { TerminalConnectionMode } from "@/shared/terminal-session";
-
 export interface InteractiveTerminalCallbacks {
   onOutput: (chunk: string) => void;
   onClipboardCopy?: (text: string) => void;
@@ -11,13 +9,8 @@ export interface InteractiveTerminalCallbacks {
   onError?: (error: Error) => void;
 }
 
-export interface InteractiveTerminalConnectResult {
-  runtimeConnectionMode: TerminalConnectionMode;
-  notice?: string;
-}
-
 export interface InteractiveTerminalConnection {
-  connect(): Promise<InteractiveTerminalConnectResult>;
+  connect(): Promise<void>;
   sendInput(data: string): void;
   resize(cols: number, rows: number): Promise<void>;
   dispose(): Promise<void>;

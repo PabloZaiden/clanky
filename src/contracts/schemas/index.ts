@@ -160,7 +160,6 @@ export {
 
 // Terminal session schemas
 export {
-  TerminalConnectionModeSchema,
   CreateTerminalSessionRequestSchema,
   UpdateTerminalSessionRequestSchema,
 } from "./terminal-session";

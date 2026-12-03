@@ -1,7 +1,6 @@
 export type {
   InteractiveTerminalCallbacks,
   InteractiveTerminalConnection,
-  InteractiveTerminalConnectResult,
 } from "./interactive-terminal-connection";
 export {
   LocalTerminalConnection,

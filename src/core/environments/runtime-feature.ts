@@ -24,11 +24,11 @@ user="$_REMOTE_USER"
 home="$_REMOTE_USER_HOME"
 [ -n "$home" ] && [ -d "$home" ] || { echo "Clanky requires a tooling user with a home directory." >&2; exit 1; }
 packages=""
-for pair in git:git gh:gh curl:curl dtach:dtach tmux:tmux flock:util-linux runuser:util-linux ssh:openssh-client timeout:coreutils; do
+for pair in git:git gh:gh curl:curl flock:util-linux runuser:util-linux ssh:openssh-client timeout:coreutils; do
   command -v "\${pair%%:*}" >/dev/null 2>&1 || packages="$packages \${pair#*:}"
 done
 if [ -n "$packages" ]; then
-  command -v apt-get >/dev/null 2>&1 || { echo "Clanky needs Git, gh, curl, dtach, tmux, util-linux, OpenSSH and coreutils. Install them in the project image or use a Debian/Ubuntu template." >&2; exit 1; }
+  command -v apt-get >/dev/null 2>&1 || { echo "Clanky needs Git, gh, curl, util-linux, OpenSSH and coreutils. Install them in the project image or use a Debian/Ubuntu template." >&2; exit 1; }
   apt-get update
   DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $packages ca-certificates
   rm -rf /var/lib/apt/lists/*

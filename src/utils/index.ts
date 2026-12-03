@@ -18,10 +18,3 @@ export {
   getPreviewServerReference,
   getPreviewWorkspaceReference,
 } from "./preview-command";
-
-export {
-  getEffectiveTerminalConnectionMode,
-  getTerminalConnectionModeLabel,
-  isPersistentTerminalConnectionMode,
-  isPersistentTerminalSession,
-} from "./terminal-connection-mode";

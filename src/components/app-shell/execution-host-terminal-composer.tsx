@@ -1,5 +1,5 @@
-import { useCallback, useState } from "react";
-import { useToast, type WebAppRoute } from "@pablozaiden/webapp/web";
+import { useState } from "react";
+import { ConfirmDialog, useToast, type WebAppRoute } from "@pablozaiden/webapp/web";
 import {
   getExecutionHostDefaultDirectory,
   getExecutionHostSourceId,
@@ -7,7 +7,6 @@ import {
   type TerminalSession,
 } from "@/shared";
 import type { CreateTerminalSessionRequest } from "@/contracts";
-import { TerminalSessionModeModal } from "./terminal-session-mode-modal";
 
 export function ExecutionHostTerminalComposer({
   host,
@@ -25,7 +24,7 @@ export function ExecutionHostTerminalComposer({
     hostKind: host.ref.kind,
     hostId: getExecutionHostSourceId(host.ref),
   };
-  const handleSelection = useCallback(async (useTmux: boolean): Promise<void> => {
+  const createTerminal = async (): Promise<void> => {
     if (submitting) {
       return;
     }
@@ -36,7 +35,6 @@ export function ExecutionHostTerminalComposer({
         executionHost: host.ref,
         name: `${host.name} terminal`,
         directory: getExecutionHostDefaultDirectory(host),
-        useTmux,
       });
       navigateWithinShell({ view: "terminal", terminalSessionId: session.config.id });
     } catch (error) {
@@ -44,14 +42,17 @@ export function ExecutionHostTerminalComposer({
     } finally {
       setSubmitting(false);
     }
-  }, [host, navigateWithinShell, onCreateTerminalSession, submitting, toast]);
+  };
 
   return (
-    <TerminalSessionModeModal
-      isOpen
-      submitting={submitting}
-      onClose={() => navigateWithinShell(closeRoute)}
-      onSelect={handleSelection}
+    <ConfirmDialog
+      open
+      title="New terminal session"
+      message={host.name}
+      confirmLabel="Create"
+      loading={submitting}
+      onCancel={() => navigateWithinShell(closeRoute)}
+      onConfirm={createTerminal}
     />
   );
 }

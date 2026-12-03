@@ -1,18 +1,8 @@
 import { useId, useState, type FormEvent } from "react";
-import type { Workspace, TerminalSession, TerminalConnectionMode } from "@/shared";
+import type { Workspace, TerminalSession } from "@/shared";
 import type { CreateTerminalSessionRequest } from "@/contracts";
 import { WorkspaceSelector } from "../WorkspaceSelector";
-import { Panel, readPreference, useHeaderActions, useToast, warnPreferenceIssue, writePreference, type WebAppRoute } from "@pablozaiden/webapp/web";
-
-const TERMINAL_USE_TMUX_STORAGE_KEY = "clanky.terminalSession.useTmux";
-
-function readStoredUseTmuxPreference(): boolean {
-  const stored = readPreference(TERMINAL_USE_TMUX_STORAGE_KEY);
-  if (stored.ok && stored.value !== null && stored.value !== "true" && stored.value !== "false") {
-    warnPreferenceIssue(TERMINAL_USE_TMUX_STORAGE_KEY, "invalid-value");
-  }
-  return stored.ok && stored.value === "true";
-}
+import { Panel, useHeaderActions, useToast, type WebAppRoute } from "@pablozaiden/webapp/web";
 
 export function TerminalSessionComposer({
   workspaces,
@@ -27,17 +17,10 @@ export function TerminalSessionComposer({
 }) {
   const toast = useToast();
   const formId = useId();
+  const nameId = useId();
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | undefined>(initialWorkspaceId ?? workspaces[0]?.id);
   const [name, setName] = useState("");
-  const [connectionMode, setConnectionMode] = useState<TerminalConnectionMode>("direct");
-  const [useTmux, setUseTmux] = useState(readStoredUseTmuxPreference);
   const [submitting, setSubmitting] = useState(false);
-
-  function updateUseTmux(checked: boolean) {
-    setUseTmux(checked);
-    const result = writePreference(TERMINAL_USE_TMUX_STORAGE_KEY, String(checked));
-    if (!result.ok) toast.error(result.error.message);
-  }
 
   const selectedWorkspace = workspaces.find((w) => w.id === selectedWorkspaceId);
 
@@ -64,8 +47,6 @@ export function TerminalSessionComposer({
       const session = await onCreateTerminalSession({
         workspaceId: selectedWorkspace.id,
         name: sessionName,
-        connectionMode,
-        useTmux: connectionMode === "dtach" ? useTmux : undefined,
       });
       onNavigate({ view: "terminal", terminalSessionId: session.config.id });
     } catch (error) {
@@ -78,18 +59,16 @@ export function TerminalSessionComposer({
   return (
     <Panel title="New terminal session">
       <form id={formId} onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
-        <div>
-          <label className="block text-sm font-medium mb-1">Workspace</label>
-          <WorkspaceSelector
-            workspaces={workspaces}
-            selectedWorkspaceId={selectedWorkspaceId}
-            onSelect={(id) => setSelectedWorkspaceId(id ?? undefined)}
-          />
-        </div>
+        <WorkspaceSelector
+          workspaces={workspaces}
+          selectedWorkspaceId={selectedWorkspaceId}
+          onSelect={(id) => setSelectedWorkspaceId(id ?? undefined)}
+        />
 
         <div>
-          <label className="block text-sm font-medium mb-1">Name (optional)</label>
+          <label htmlFor={nameId} className="block text-sm font-medium mb-1">Name (optional)</label>
           <input
+            id={nameId}
             type="text"
             className="w-full rounded border px-3 py-2 text-sm bg-inherit"
             value={name}
@@ -97,32 +76,6 @@ export function TerminalSessionComposer({
             placeholder={selectedWorkspace ? `${selectedWorkspace.name} terminal` : "Terminal session"}
           />
         </div>
-
-        <div>
-          <label className="block text-sm font-medium mb-1">Session type</label>
-          <select
-            className="w-full rounded border px-3 py-2 text-sm bg-inherit"
-            value={connectionMode}
-            onChange={(e) => setConnectionMode(e.target.value as TerminalConnectionMode)}
-          >
-            <option value="direct">Clanky</option>
-            <option value="dtach">dtach</option>
-          </select>
-        </div>
-
-        {connectionMode === "dtach" && (
-          <div className="flex items-center gap-2">
-            <input
-              type="checkbox"
-              id="terminal-use-tmux"
-              checked={useTmux}
-              onChange={(e) => updateUseTmux(e.currentTarget.checked)}
-            />
-            <label htmlFor="terminal-use-tmux" className="text-sm">
-              Use tmux inside session
-            </label>
-          </div>
-        )}
       </form>
     </Panel>
   );

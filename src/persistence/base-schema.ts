@@ -397,9 +397,6 @@ export function createBaseSchema(
         workspace_id TEXT,
         task_id TEXT,
         directory TEXT NOT NULL,
-        remote_session_name TEXT NOT NULL,
-        connection_mode TEXT NOT NULL DEFAULT 'dtach',
-        use_tmux INTEGER NOT NULL DEFAULT 0,
         workspace_execution_target_revision INTEGER,
         execution_host_id TEXT NOT NULL REFERENCES execution_hosts(id) ON DELETE CASCADE,
         execution_host_revision INTEGER NOT NULL,
@@ -409,8 +406,6 @@ export function createBaseSchema(
         status TEXT NOT NULL DEFAULT 'ready',
         last_connected_at TEXT,
         error_message TEXT,
-        runtime_connection_mode TEXT,
-        notice_message TEXT,
         FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
       );
       CREATE TABLE IF NOT EXISTS preview_sessions (

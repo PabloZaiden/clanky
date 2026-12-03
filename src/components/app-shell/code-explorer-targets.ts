@@ -16,10 +16,6 @@ import { getWorkspaceDisplayName } from "../../lib/workspace-label";
 type ExplorerSession = TerminalSession;
 type CodeExplorerOptionKind = "workspace" | "server" | "chat";
 
-export interface CodeExplorerTerminalOptions {
-  useTmux?: boolean;
-}
-
 export interface CodeExplorerOption {
   id: string;
   kind: CodeExplorerOptionKind;
@@ -61,11 +57,7 @@ export interface ResolvedCodeExplorerTarget {
   hasTerminal: boolean;
   emptyTerminalMessage: string;
   terminalSelectLabel: string;
-  onCreateTerminal: (
-    options?: CodeExplorerTerminalOptions,
-    startDirectory?: string,
-  ) => Promise<ExplorerSession>;
-  canChooseTerminalTmux: boolean;
+  onCreateTerminal: (startDirectory: string) => Promise<ExplorerSession>;
   testIdPrefix: "workspace" | "server";
   initialFilePath?: string;
 }
@@ -196,15 +188,13 @@ export function resolveCodeExplorerTarget({
         hasTerminal,
         emptyTerminalMessage: "Choose an existing terminal session or create a new one.",
         terminalSelectLabel: "Select workspace terminal session",
-        onCreateTerminal: async (options?: CodeExplorerTerminalOptions, startDirectory?: string) => (
+        onCreateTerminal: async (startDirectory) => (
           await createTerminalSession({
             workspaceId: workspace.id,
             name: `${workspace.name} terminal`,
             directory: startDirectory?.trim() || defaultRootDirectory,
-            useTmux: options?.useTmux,
           })
         ),
-        canChooseTerminalTmux: true,
         testIdPrefix: "workspace",
         initialFilePath: target.filePath,
       };
@@ -262,15 +252,13 @@ export function resolveCodeExplorerTarget({
         hasTerminal,
         emptyTerminalMessage: "Create a terminal on this server to open it beside the files.",
         terminalSelectLabel: "Server terminal",
-        onCreateTerminal: async (options?: CodeExplorerTerminalOptions, startDirectory?: string) => (
+        onCreateTerminal: async (startDirectory) => (
           await createTerminalSession({
             executionHost: host.ref,
             name: `${host.name} terminal`,
             directory: startDirectory?.trim() || target.startDirectory || defaultRootDirectory,
-            useTmux: options?.useTmux,
           })
         ),
-        canChooseTerminalTmux: true,
         testIdPrefix: "server",
         initialFilePath: target.filePath,
       };
@@ -320,15 +308,13 @@ export function resolveCodeExplorerTarget({
           hasTerminal: host.capabilities.interactiveTerminal !== undefined,
           emptyTerminalMessage: "Create a terminal on this server to open it beside the files.",
           terminalSelectLabel: "Server terminal",
-          onCreateTerminal: async (options?: CodeExplorerTerminalOptions, startDirectory?: string) => (
+          onCreateTerminal: async (startDirectory) => (
             await createTerminalSession({
               executionHost: host.ref,
               name: `${host.name} terminal`,
               directory: startDirectory?.trim() || target.startDirectory || defaultRootDirectory,
-              useTmux: options?.useTmux,
             })
           ),
-          canChooseTerminalTmux: true,
           testIdPrefix: "server",
           initialFilePath: target.filePath,
         };
@@ -364,15 +350,13 @@ export function resolveCodeExplorerTarget({
         hasTerminal,
         emptyTerminalMessage: "Choose an existing terminal session or create a new one.",
         terminalSelectLabel: "Select workspace terminal session",
-        onCreateTerminal: async (options?: CodeExplorerTerminalOptions, startDirectory?: string) => (
+        onCreateTerminal: async (startDirectory) => (
           await createTerminalSession({
             workspaceId: workspace.id,
             name: `${workspace.name} terminal`,
             directory: startDirectory?.trim() || defaultRootDirectory,
-            useTmux: options?.useTmux,
           })
         ),
-        canChooseTerminalTmux: true,
         testIdPrefix: "workspace",
         initialFilePath: target.filePath,
       };

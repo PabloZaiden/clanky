@@ -1,6 +1,5 @@
 import { getChatWorkspaceId, isStandaloneChat, isWorkspaceChat } from "@/shared/chat";
 import { providerLimitLabel } from "@/shared/provider-limit";
-import { getTerminalConnectionModeLabel } from "@/utils/terminal-connection-mode";
 import {
   executionHostRefsEqual,
   type Automation,
@@ -22,7 +21,6 @@ export type SidebarWorkspaceGroupId = "all";
 export interface SidebarWorkspaceTerminalNode {
   session: TerminalSession;
   title: string;
-  subtitle: string;
   badge: string;
   badgeVariant: BadgeVariant;
   createdAt: string;
@@ -60,7 +58,6 @@ export interface SidebarWorkspaceGroupNode {
 export interface SidebarExecutionHostTerminalNode {
   session: TerminalSession;
   title: string;
-  subtitle: string;
   badge: string;
   badgeVariant: BadgeVariant;
   createdAt: string;
@@ -166,7 +163,6 @@ function createWorkspaceTerminalNode(
   return {
     session,
     title: session.config.name,
-    subtitle: getTerminalConnectionModeLabel(session.config.connectionMode),
     badge: getTerminalSessionStatusLabel(session.state.status),
     badgeVariant: getTerminalSessionStatusBadgeVariant(session.state.status),
     createdAt: session.config.createdAt,
@@ -385,7 +381,6 @@ function createExecutionHostTerminalNode(session: TerminalSession): SidebarExecu
   return {
     session,
     title: session.config.name,
-    subtitle: getTerminalConnectionModeLabel(session.config.connectionMode),
     badge: getTerminalSessionStatusLabel(session.state.status),
     badgeVariant: getTerminalSessionStatusBadgeVariant(session.state.status),
     createdAt: session.config.createdAt,

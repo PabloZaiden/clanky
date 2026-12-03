@@ -85,19 +85,16 @@ function rememberCleanupInventory(db: Database): void {
     }>;
   for (const chat of chats) addSessions(inventoryFor(chat.user_id), chat);
   const terminals = db.query(`SELECT terminal.id, terminal.user_id, terminal.directory,
-      COALESCE(terminal.runtime_connection_mode, terminal.connection_mode) AS connection_mode,
-      terminal.remote_session_name,
       host.kind AS host_kind, host.source_id AS host_source, host.target_key AS host_target,
       terminal.execution_host_revision AS host_revision
     FROM terminal_sessions terminal
     LEFT JOIN execution_hosts host ON host.id = terminal.execution_host_id AND host.user_id = terminal.user_id
     WHERE terminal.task_id IS NOT NULL`).all() as Array<LegacyHostRow & {
-      id: string; user_id: string; directory: string; connection_mode: string; remote_session_name: string;
+      id: string; user_id: string; directory: string;
     }>;
   for (const terminal of terminals) {
     inventoryFor(terminal.user_id).terminals.push({
-      id: terminal.id, directory: terminal.directory, connectionMode: terminal.connection_mode,
-      remoteSessionName: terminal.remote_session_name, executionHost: hostBinding(terminal),
+      id: terminal.id, directory: terminal.directory, executionHost: hostBinding(terminal),
     });
   }
   const attachments = db.query(`SELECT user_id, context_kind, context_id, directory, execution_host_json
