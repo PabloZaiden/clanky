@@ -1,74 +1,10 @@
-import type { Workspace } from "@/shared";
-import type { WebAppRoute } from "@pablozaiden/webapp/web";
-import { isEffectivelyPrivate, shouldObscurePrivateItem } from "../../lib/private-items";
-import { StateText, StatusBadge, type BadgeVariant } from "../common";
-import type { ActiveWorkSidebarItemType } from "./active-work-sidebar-item";
-import { WorkItemRow } from "./work-item-row";
-import type { SidebarActiveWorkItem } from "./shell-types";
+import { SidebarItemButton, type SidebarNode, type WebAppRoute } from "@pablozaiden/webapp/web";
+import { usePrivateItemReveal } from "../../hooks/usePrivateItemReveal";
+import { PRIVATE_SIDEBAR_BADGE } from "../../lib/private-items";
+import { ActiveWorkSidebarItem } from "./active-work-sidebar-item";
 import { getOverviewActivityTimestamp, type OverviewAttention } from "./overview-activity";
-
-function getActiveWorkRoute(item: SidebarActiveWorkItem): WebAppRoute {
-  if (item.kind === "chat") {
-    return { view: "chat", chatId: item.chatNode.chat.config.id };
-  }
-  if (item.kind === "execution-host-chat") {
-    return { view: "chat", chatId: item.chatNode.chat.config.id };
-  }
-  if (item.kind === "terminal-session") {
-    return { view: "terminal", terminalSessionId: item.sessionNode.session.config.id };
-  }
-  return { view: "terminal", terminalSessionId: item.sessionNode.session.config.id };
-}
-
-function getActiveWorkTitle(item: SidebarActiveWorkItem): string {
-  if (item.kind === "chat" || item.kind === "execution-host-chat") {
-    return item.chatNode.title;
-  }
-  return item.sessionNode.title;
-}
-
-function getActiveWorkItemType(item: SidebarActiveWorkItem): ActiveWorkSidebarItemType {
-  if (item.kind === "chat" || item.kind === "execution-host-chat") {
-    return "Chat";
-  }
-  return "Terminal";
-}
-
-function getActiveWorkSubtitle(item: SidebarActiveWorkItem): string {
-  if (item.kind === "execution-host-terminal" || item.kind === "execution-host-chat") {
-    return item.host.name;
-  }
-  return item.workspaceName;
-}
-
-function getActiveWorkWorkspace(item: SidebarActiveWorkItem): Workspace | null {
-  return item.kind === "chat" || item.kind === "terminal-session"
-    ? item.workspace
-    : null;
-}
-
-function getActiveWorkBadge(item: SidebarActiveWorkItem): {
-  label: string;
-  variant: BadgeVariant;
-} {
-  if (item.kind === "chat" || item.kind === "execution-host-chat") {
-    return { label: item.chatNode.badge, variant: item.chatNode.badgeVariant };
-  }
-  return { label: item.sessionNode.badge, variant: item.sessionNode.badgeVariant };
-}
-
-function isActiveWorkPrivateHidden(item: SidebarActiveWorkItem, showPrivateItems: boolean): boolean {
-  if (item.kind === "chat") {
-    return shouldObscurePrivateItem(isEffectivelyPrivate(item.chatNode.chat.config, [item.workspace]), showPrivateItems);
-  }
-  if (item.kind === "execution-host-chat") {
-    return shouldObscurePrivateItem(isEffectivelyPrivate(item.chatNode.chat.config, [item.host]), showPrivateItems);
-  }
-  if (item.kind === "terminal-session") {
-    return shouldObscurePrivateItem(isEffectivelyPrivate(item.sessionNode.session.config, [item.workspace]), showPrivateItems);
-  }
-  return shouldObscurePrivateItem(isEffectivelyPrivate(item.sessionNode.session.config, [item.host]), showPrivateItems);
-}
+import type { SidebarActiveWorkItem } from "./shell-types";
+import { ACTIVE_WORK_ITEM_PRESENTATION, getPrivateHidden } from "./shell-sidebar-utils";
 
 export function OverviewWorkItem({
   item,
@@ -81,20 +17,47 @@ export function OverviewWorkItem({
   showPrivateItems: boolean;
   attention?: OverviewAttention;
 }) {
-  const badge = attention ?? getActiveWorkBadge(item);
-  const privateHidden = isActiveWorkPrivateHidden(item, showPrivateItems);
-  const workspace = getActiveWorkWorkspace(item);
-
-  return (
-    <WorkItemRow
-      title={getActiveWorkTitle(item)}
-      workspace={workspace ?? undefined}
-      subtitle={getActiveWorkSubtitle(item)}
-      itemType={getActiveWorkItemType(item)}
-      lastInteractionAt={getOverviewActivityTimestamp(item)}
-      badge={<StatusBadge variant={badge.variant}><StateText>{badge.label}</StateText></StatusBadge>}
-      onClick={() => onNavigate(getActiveWorkRoute(item))}
-      privateHidden={privateHidden}
-    />
+  const isChat = item.kind === "chat" || item.kind === "execution-host-chat";
+  const workspace = "workspace" in item ? item.workspace : undefined;
+  const parent = "workspace" in item ? item.workspace : item.host;
+  const row = isChat ? item.chatNode : item.sessionNode;
+  const config = isChat ? item.chatNode.chat.config : item.sessionNode.session.config;
+  const privateHidden = getPrivateHidden(config, [parent], showPrivateItems);
+  const reveal = usePrivateItemReveal(privateHidden);
+  const route: WebAppRoute = isChat
+    ? { view: "chat", chatId: config.id }
+    : { view: "terminal", terminalSessionId: config.id };
+  const node: SidebarNode = {
+    type: "item",
+    id: item.key,
+    title: row.title,
+    subtitle: parent.name,
+    ...ACTIVE_WORK_ITEM_PRESENTATION,
+    badge: privateHidden ? PRIVATE_SIDEBAR_BADGE : attention?.label ?? row.badge,
+    badgeVariant: privateHidden ? "disabled" : attention?.variant ?? row.badgeVariant,
+  };
+  const button = (
+    <SidebarItemButton
+      itemLayout={node.itemLayout}
+      disabled={!reveal.canActivate}
+      onClick={() => onNavigate(route)}
+    >
+      <ActiveWorkSidebarItem
+        node={node}
+        itemType={isChat ? "Chat" : "Terminal"}
+        lastInteractionAt={getOverviewActivityTimestamp(item)}
+        workspace={workspace}
+        visibleChat={isChat && !privateHidden ? item.chatNode.chat : undefined}
+      />
+    </SidebarItemButton>
   );
+  return privateHidden ? (
+    <div
+      className={`clanky-private-item-event-surface ${reveal.className}`}
+      onPointerEnter={reveal.onPointerEnter}
+      onPointerLeave={reveal.onPointerLeave}
+    >
+      {button}
+    </div>
+  ) : button;
 }

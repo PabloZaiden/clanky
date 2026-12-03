@@ -6,7 +6,7 @@ import type {
   SidebarNode,
   WebAppRoute,
 } from "@pablozaiden/webapp/web";
-import type { Workspace } from "@/shared";
+import type { Chat, Workspace } from "@/shared";
 import {
   isEffectivelyPrivate,
   PRIVATE_SIDEBAR_BADGE,
@@ -262,18 +262,23 @@ export function getHeaderOwnerRoute(route: WebAppRoute): WebAppRoute | null {
   }
 }
 
+export const ACTIVE_WORK_ITEM_PRESENTATION = {
+  badgeAppearance: "text",
+  itemLayout: "subtitle-above-title",
+} as const satisfies Pick<SidebarNode, "badgeAppearance" | "itemLayout">;
+
 export function renderActiveWorkSidebarItem(
   itemType: ActiveWorkSidebarItemType,
   lastInteractionAt: string,
   workspace?: Workspace,
 ) {
-  return ({ node }: SidebarItemRenderContext, prBadge?: ReactNode) => (
+  return ({ node }: SidebarItemRenderContext, visibleChat?: Chat) => (
     <ActiveWorkSidebarItem
       node={node}
       itemType={itemType}
       lastInteractionAt={lastInteractionAt}
       workspace={workspace}
-      prBadge={prBadge}
+      visibleChat={visibleChat}
     />
   );
 }

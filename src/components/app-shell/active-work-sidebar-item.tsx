@@ -3,9 +3,11 @@ import {
   SidebarItemContent,
   type SidebarNode,
 } from "@pablozaiden/webapp/web";
-import type { Workspace } from "@/shared";
+import type { Chat, Workspace } from "@/shared";
+import { decodeCollaborationResourceReference } from "@/shared/collaboration-reference";
 import { formatSidebarRelativeTime } from "../../utils";
 import { ProviderIcon, WorkspaceIdentity } from "../common";
+import { SidebarPullRequestBadge } from "./sidebar-pull-requests";
 
 export type ActiveWorkSidebarItemType = "Chat" | "Terminal";
 
@@ -67,7 +69,6 @@ export function ActiveWorkMetadata({
     getActiveWorkClockSnapshot,
   );
   const relativeTime = formatSidebarRelativeTime(lastInteractionAt, nowMs);
-
   return (
     <>
       {relativeTime ? (
@@ -93,17 +94,30 @@ export function ActiveWorkSidebarItem({
   itemType,
   lastInteractionAt,
   workspace,
-  prBadge,
+  visibleChat,
 }: {
   node: SidebarNode;
   itemType: ActiveWorkSidebarItemType;
   lastInteractionAt: string;
   workspace?: Workspace;
-  prBadge?: ReactNode;
+  visibleChat?: Chat;
 }) {
-  return <SidebarItemContent node={node}
-    subtitle={workspace ? <WorkspaceIdentity workspace={workspace} iconSize="h-3.5 w-3.5"
-      className="mt-0.5 text-xs text-gray-500 dark:text-gray-400" showProviderIcon={false} /> : node.subtitle}
-    metadata={<ActiveWorkMetadata itemType={itemType} lastInteractionAt={lastInteractionAt} workspace={workspace} prBadge={prBadge} />}
-  />;
+  const requests = visibleChat && !decodeCollaborationResourceReference(visibleChat.config.id)
+    ? visibleChat.pullRequests
+    : undefined;
+  return (
+    <SidebarItemContent
+      node={node}
+      subtitle={workspace ? <WorkspaceIdentity workspace={workspace} iconSize="h-3.5 w-3.5"
+        className="mt-0.5 text-xs text-gray-500 dark:text-gray-400" showProviderIcon={false} /> : node.subtitle}
+      metadata={(
+        <ActiveWorkMetadata
+          itemType={itemType}
+          lastInteractionAt={lastInteractionAt}
+          workspace={workspace}
+          prBadge={requests?.length ? <SidebarPullRequestBadge requests={requests} /> : undefined}
+        />
+      )}
+    />
+  );
 }
