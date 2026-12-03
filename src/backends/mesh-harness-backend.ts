@@ -269,7 +269,7 @@ export class MeshHarnessBackend implements Backend {
   private async adopt(session: AgentSession): Promise<AgentSession> {
     this.sessions.set(session.id, session);
     if (this.observers.has(session.id)) return session;
-    if (this.client?.usesContinuity) {
+    if (this.capabilities.remoteContinuity === 1) {
       this.eventGates.set(session.id, Promise.withResolvers<void>());
       const snapshot = MeshHarnessInteractionSnapshotSchema.parse(await this.rpc({ operation: "interactions", sessionId: session.id }));
       this.acknowledgements.set(session.id, {
@@ -349,7 +349,7 @@ export class MeshHarnessBackend implements Backend {
     const promise = (async (): Promise<void> => {
       let reply: ControlToolReply;
       try {
-        if (this.capabilities.remoteContinuity === 1) {
+        if (this.client?.usesContinuity) {
           if (event.dispatched) {
             throw new DomainError("control_outcome_unknown", "The controller restarted before an authoritative result was retained.");
           }
