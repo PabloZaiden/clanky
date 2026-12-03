@@ -43,7 +43,7 @@
     "@modelcontextprotocol/server": "2.4.0",
     "@monaco-editor/react": "4.7.0",
     "@noble/hashes": "2.4.0",
-    "@opencode/client": "2.4.1",
+    "@opencode/client": "2.4.3",
     "@pablozaiden/installer": "github:PabloZaiden/installer#a60b4b71e8add6dcdf1aa89f71f132b742c326e7",
     "@pablozaiden/webapp": "github:PabloZaiden/webapp#eb222fe073abdcc32a8eaa0b8ecf964fc8728471",
     "@peculiar/x509": "2.2.0",
