@@ -23,17 +23,13 @@ import {
   MeshInteractiveTerminalConnection,
   type InteractiveTerminalCallbacks,
   type InteractiveTerminalConnection,
-  type InteractiveTerminalConnectResult,
 } from "./terminal";
 import type { MeshTerminalConnectionConfig } from "./terminal/mesh-terminal-connection";
-import { DEFAULT_TERMINAL_COMMAND_TIMEOUT_MS } from "./terminal/constants";
-import { hasPersistentSession } from "./terminal/persistent-session";
 import { requireExecutionOwnerUser, runWithExecutionOwner } from "../context/user-context";
 import { workspaceManager } from "./workspace-manager";
 import { resolveWorkspaceExecutionTarget } from "./workspace-execution-target";
 import { isTerminalAttachmentBlocked } from "./terminal-attachment-registry";
 import { executionHostService } from "./execution-host-service";
-import { closeCommandExecutor } from "./command-executor";
 
 const log = createLogger("core:terminal-connection");
 
@@ -113,13 +109,12 @@ class StatusManagedTerminalConnection implements InteractiveTerminalConnection {
     private readonly sessionId: string,
     private readonly user: CurrentUser,
     private readonly connection: InteractiveTerminalConnection,
-    private readonly configuredMode: TerminalSession["config"]["connectionMode"],
     private readonly lifecycle: { exitStatus?: "disconnected" | "failed" },
     private readonly cleanupFailedLaunch?: (error: unknown) => Promise<void>,
     private readonly remote = false,
   ) {}
 
-  async connect(): Promise<InteractiveTerminalConnectResult> {
+  async connect(): Promise<void> {
     if (this.disposed) {
       throw new DomainError("terminal_connection_closed", "The terminal connection is closed.");
     }
@@ -131,25 +126,16 @@ class StatusManagedTerminalConnection implements InteractiveTerminalConnection {
       if (this.disposed) {
         throw new DomainError("terminal_connection_closed", "The terminal connection is closed.");
       }
-      const result = await this.connection.connect();
+      await this.connection.connect();
       if (this.disposed) {
         await this.connection.dispose();
         throw new DomainError("terminal_connection_closed", "The terminal connection was closed while connecting.");
       }
       await runWithExecutionOwner(
         this.user,
-        async () => {
-          await terminalSessionManager.updateRuntimeConnectionState(this.sessionId, {
-            runtimeConnectionMode: result.runtimeConnectionMode === this.configuredMode
-              ? undefined
-              : result.runtimeConnectionMode,
-            notice: result.notice,
-          });
-          await terminalSessionManager.markStatus(this.sessionId, "connected");
-        },
+        async () => await terminalSessionManager.markStatus(this.sessionId, "connected"),
       );
       this.connected = true;
-      return result;
     } catch (error) {
       if (this.disposed) {
         await this.cleanupLaunchCredential(error);
@@ -300,7 +286,6 @@ export async function createTerminalConnection(
   const lifecycle: { exitStatus?: "disconnected" | "failed" } = {};
   let credential: ManagedRuntimeCredential | undefined;
   let environment: Record<string, string> | undefined;
-  let allowPersistentSessionCreate = true;
   const executor = resolved.workspace
     ? await backendManager.getCommandExecutorAsync(
         resolved.workspace.id,
@@ -314,22 +299,7 @@ export async function createTerminalConnection(
           localUserId: user.id,
         },
       );
-  const runtimeMode = resolved.session.state.runtimeConnectionMode
-    ?? resolved.session.config.connectionMode;
-  const persistentRuntimeExists = runtimeMode === "dtach"
-    && await hasPersistentSession(
-      executor,
-      {
-        config: {
-          id: resolved.session.config.id,
-          remoteSessionName: resolved.session.config.remoteSessionName,
-        },
-      },
-      resolved.session.config.directory,
-      DEFAULT_TERMINAL_COMMAND_TIMEOUT_MS,
-    );
-  allowPersistentSessionCreate = !persistentRuntimeExists;
-  if (allowPersistentSessionCreate && resolved.workspace) {
+  if (resolved.workspace) {
     const identity = await managedContextIdentityResolver.forTerminalSession(
       sessionId,
       resolved.workspace.id,
@@ -345,40 +315,15 @@ export async function createTerminalConnection(
     }
     const connection = new LocalTerminalConnection({
       sessionId,
-      remoteSessionName: resolved.session.config.remoteSessionName,
       directory: resolved.session.config.directory,
-      connectionMode: resolved.session.config.connectionMode,
-      runtimeConnectionMode: resolved.session.state.runtimeConnectionMode,
-      useTmux: resolved.session.config.useTmux,
       executor,
       environment,
-      allowPersistentSessionCreate,
       callbacks: statusCallbacks,
-      onRuntimeConnectionState: async (state) => {
-        await runWithExecutionOwner(
-          user,
-          async () => await terminalSessionManager.updateRuntimeConnectionState(sessionId, state),
-        );
-      },
-      onPersistentSessionAttachUnavailable: async () => {
-        if (!resolved.workspace) {
-          return { environment: sshEnvironment };
-        }
-        const identity = await managedContextIdentityResolver.forTerminalSession(
-          sessionId,
-          resolved.workspace.id,
-        );
-        credential = await managedCredentialService.ensureCredentialForRuntime(identity, "recreate");
-        return {
-          environment: mergeRuntimeEnvironment(buildManagedContextEnvironment(credential), sshEnvironment),
-        };
-      },
     });
     return new StatusManagedTerminalConnection(
       sessionId,
       user,
       connection,
-      resolved.session.config.connectionMode,
       lifecycle,
       credential
         ? async (error) => {
@@ -409,15 +354,14 @@ export async function createMeshTerminalAttachment(
     throw new DomainError("terminal_connection_unavailable", "This terminal is not on a Mesh worker.");
   }
   const user = requireExecutionOwnerUser();
-  const { config, state } = resolved.session;
+  const { config } = resolved.session;
   const workspace = resolved.workspace;
   const lifecycle: { exitStatus?: "disconnected" | "failed" } = {};
-  const mode = state.runtimeConnectionMode ?? config.connectionMode;
-  const prepareEnvironment = async (createCredential: boolean) => {
+  const prepareLaunch = async () => {
     const ssh = await sshKeyAccessService.environment(user.id, workspace
       ? { kind: "workspace", id: workspace.id }
       : { kind: "host", host });
-    if (!workspace || !createCredential) return { environment: ssh };
+    if (!workspace) return { environment: ssh };
     const identity = await managedContextIdentityResolver.forTerminalSession(config.id, workspace.id);
     const credential = await managedCredentialService.ensureCredentialForRuntime(identity, "recreate");
     return {
@@ -436,33 +380,13 @@ export async function createMeshTerminalAttachment(
     executionRoot: workspace?.directory ?? config.directory,
     directory: config.directory,
     executionNodeId: host.nodeId,
-    provider: workspace?.serverSettings.agent.provider ?? await executionHostService.resolveAgentProvider(host, user.id),
     terminalSessionId: config.id,
-    remoteSessionName: config.remoteSessionName,
-    connectionMode: mode,
-    useTmux: config.useTmux,
     callbacks: buildStatusCallbacks(config.id, user, view.callbacks, lifecycle),
     localUserId: user.id,
-    prepareLaunch: async () => {
-      let existingDtach = false;
-      if (mode === "dtach") {
-        const executor = await executionHostService.getCommandExecutor(resolved.executionHostBinding, {
-          operationId: `terminal:${config.id}`,
-          directory: config.directory,
-          localUserId: user.id,
-        });
-        try {
-          existingDtach = await hasPersistentSession(executor, resolved.session, config.directory, DEFAULT_TERMINAL_COMMAND_TIMEOUT_MS);
-        } finally {
-          closeCommandExecutor(executor);
-        }
-      }
-      return { ...await prepareEnvironment(!existingDtach), allowPersistentSessionCreate: !existingDtach };
-    },
-    onPersistentSessionAttachUnavailable: async () => await prepareEnvironment(true),
+    prepareLaunch,
   });
   return {
-    connection: new StatusManagedTerminalConnection(config.id, user, connection, config.connectionMode, lifecycle, undefined, true),
+    connection: new StatusManagedTerminalConnection(config.id, user, connection, lifecycle, undefined, true),
     acknowledge: (sequence: number) => connection.acknowledge(sequence),
   };
 }

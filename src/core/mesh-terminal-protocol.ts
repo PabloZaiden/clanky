@@ -3,10 +3,7 @@
  */
 
 import type { MeshTerminalSessionRequest, MeshTerminalStopRequest } from "@/contracts/schemas/mesh-terminal";
-import { MESH_RETAINED_TERMINAL_CAPABILITY } from "@/shared/mesh-terminal";
-
-type Unsigned<T> = T extends unknown ? Omit<T, "signature"> : never;
-export type UnsignedMeshTerminalSessionRequest = Unsigned<MeshTerminalSessionRequest>;
+export type UnsignedMeshTerminalSessionRequest = Omit<MeshTerminalSessionRequest, "signature">;
 
 export function buildMeshTerminalSessionSigningPayload(
   request: UnsignedMeshTerminalSessionRequest,
@@ -24,16 +21,12 @@ export function buildMeshTerminalSessionSigningPayload(
     request.workspaceId,
     request.executionRoot,
     request.directory,
-    request.provider,
     request.terminalSessionId,
-    request.remoteSessionName,
-    request.connectionMode,
-    request.useTmux,
-    request.allowPersistentSessionCreate,
     request.environment ?? null,
     request.nonce,
     request.expiresAt,
-    ...(request.capability === MESH_RETAINED_TERMINAL_CAPABILITY ? [request.intent, request.restore] : []),
+    request.intent,
+    request.restore,
   ]);
 }
 

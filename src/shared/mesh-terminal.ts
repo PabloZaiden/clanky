@@ -6,10 +6,8 @@ import { MESH_PROTOCOL_VERSION, type MeshProtocolVersion } from "./mesh-protocol
 
 export const MESH_TERMINAL_PROTOCOL_VERSION = MESH_PROTOCOL_VERSION;
 export type MeshTerminalProtocolVersion = MeshProtocolVersion;
-export const MESH_TERMINAL_CAPABILITY = "terminal-v1" as const;
-export const MESH_RETAINED_TERMINAL_CAPABILITY = "terminal-v2" as const;
+export const MESH_RETAINED_TERMINAL_CAPABILITY = "terminal-v3" as const;
 export const MESH_TERMINAL_SESSION_TTL_MS = 30 * 60 * 1000;
-export const MESH_TERMINAL_SESSION_REQUEST_TTL_MS = MESH_TERMINAL_SESSION_TTL_MS - 15_000;
 export const MESH_RETAINED_TERMINAL_REQUEST_TTL_MS = 60_000;
 export const MESH_TERMINAL_SESSION_REQUEST_TIMEOUT_MS = 10_000;
 export const MESH_TERMINAL_WEBSOCKET_OPEN_TIMEOUT_MS = 10_000;
@@ -28,11 +26,7 @@ export type MeshTerminalClientFrame =
   | { type: "ping" };
 
 export type MeshTerminalServerFrame =
-  | {
-      type: "terminal.ready";
-      runtimeConnectionMode: "dtach" | "direct";
-      notice?: string;
-    }
+  | { type: "terminal.ready" }
   | { type: "terminal.output"; data: string }
   | { type: "terminal.restore"; cols: number; rows: number; sequence: 0 }
   | { type: "terminal.restore.output"; data: string; sequence: number }

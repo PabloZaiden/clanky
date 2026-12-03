@@ -112,8 +112,7 @@ export function demoTerminal(now: string): TerminalSession {
   return {
     config: {
       id: "demo-terminal", name: "Demo: basic shell", workspaceId: "demo-workspace",
-      directory: DEMO_DIRECTORY, connectionMode: "direct", useTmux: false,
-      remoteSessionName: "demo-terminal", workspaceExecutionTargetRevision: 1,
+      directory: DEMO_DIRECTORY, workspaceExecutionTargetRevision: 1,
       executionHostBinding: { host: DEMO_HOST.ref, targetKey: DEMO_HOST.targetKey, revision: 1 },
       createdAt: now, updatedAt: now,
     },

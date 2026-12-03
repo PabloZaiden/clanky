@@ -14,14 +14,12 @@ import { formatFileSize, writeTextToClipboard } from "../../utils";
 import { TerminalSessionDetails } from "../terminal/terminal-session-details";
 import { ConfirmModal, ErrorState, Modal, Panel } from "@pablozaiden/webapp/web";
 import { Button, SidebarIcon } from "../common";
-import type { CodeExplorerTerminalOptions } from "./code-explorer-targets";
 import { WorkspaceFileTree } from "../workspace-files/file-tree";
 import { WorkspaceEditorPanel } from "../workspace-files/editor-panel";
 import { WorkspaceImagePreviewPanel } from "../workspace-files/image-preview-panel";
 import { WorkspaceVideoPreviewPanel } from "../workspace-files/video-preview-panel";
 import { LargeFileWarningPanel } from "../workspace-files/large-file-warning-panel";
 import { WorkspaceFileConflictModal } from "../workspace-files/conflict-modal";
-import { TerminalSessionModeModal } from "./terminal-session-mode-modal";
 import {
   saveFileExplorerFileApi,
 } from "../../hooks/workspaceFileActions";
@@ -106,11 +104,7 @@ interface FileExplorerViewProps {
   hasTerminal: boolean;
   emptyTerminalMessage: string;
   terminalSelectLabel: string;
-  onCreateTerminal: (
-    options?: CodeExplorerTerminalOptions,
-    startDirectory?: string,
-  ) => Promise<ExplorerSession>;
-  canChooseTerminalTmux: boolean;
+  onCreateTerminal: (startDirectory: string) => Promise<ExplorerSession>;
   testIdPrefix: "workspace" | "server";
   initialFilePath?: string;
   buildRoute?: (startDirectory?: string) => WebAppRoute;
@@ -127,7 +121,6 @@ export function FileExplorerView({
   emptyTerminalMessage,
   terminalSelectLabel,
   onCreateTerminal,
-  canChooseTerminalTmux,
   testIdPrefix,
   initialFilePath,
   buildRoute,
@@ -168,11 +161,9 @@ export function FileExplorerView({
   const [uploadingFile, setUploadingFile] = useState(false);
   const [uploadDropError, setUploadDropError] = useState<string | null>(null);
   const [selectedSessionId, setSelectedSessionId] = useState<string>("");
-  const [tmuxPromptOpen, setTmuxPromptOpen] = useState(false);
   const [creatingTerminal, setCreatingTerminal] = useState(false);
   const [downloadingFilePath, setDownloadingFilePath] = useState<string | null>(null);
   const [openingLargeFile, setOpeningLargeFile] = useState(false);
-  const canPromptForTerminalTmux = !readOnly && hasTerminal && canChooseTerminalTmux;
   const activeRootDirectory = target.startDirectory?.trim() || defaultRootDirectory.trim();
   const selectedFilePath = explorer.currentFile?.path;
   const selectedFileAbsolutePath = explorer.currentFile?.absolutePath;
@@ -289,37 +280,22 @@ export function FileExplorerView({
     toast.error(failure.message || getFileExplorerOperationFallback(failure.operation));
   }, [explorer.operationFailure, explorerCollapsed, isMobileExplorerViewport, toast]);
 
-  useEffect(() => {
-    if (!canPromptForTerminalTmux) {
-      setTmuxPromptOpen(false);
-    }
-  }, [canPromptForTerminalTmux]);
-
-  async function createTerminal(options?: CodeExplorerTerminalOptions) {
+  async function createTerminal() {
     if (readOnly) {
       toast.error("This workspace is read-only.");
       return;
     }
+    if (creatingTerminal) return;
     try {
       setCreatingTerminal(true);
-      const session = await onCreateTerminal(options, activeRootDirectory);
+      const session = await onCreateTerminal(activeRootDirectory);
       setSelectedSessionId(session.config.id);
       setActivePane("terminal");
-      setTmuxPromptOpen(false);
     } catch (error) {
       toast.error(String(error));
     } finally {
       setCreatingTerminal(false);
     }
-  }
-
-  function handleCreateTerminal() {
-    if (canPromptForTerminalTmux) {
-      setTmuxPromptOpen(true);
-      return;
-    }
-
-    void createTerminal();
   }
 
   async function handleSave(): Promise<boolean> {
@@ -986,7 +962,7 @@ export function FileExplorerView({
                     size="sm"
                     loading={creatingTerminal}
                     disabled={!hasTerminal || creatingTerminal || !getClankyClientCapabilities().terminalManagement}
-                    onClick={() => void handleCreateTerminal()}
+                    onClick={() => void createTerminal()}
                   >
                     New
                   </Button>
@@ -1089,13 +1065,6 @@ export function FileExplorerView({
         confirmLabel="Delete"
         loading={deletingNode}
         variant="danger"
-      />
-
-      <TerminalSessionModeModal
-        isOpen={tmuxPromptOpen && canPromptForTerminalTmux}
-        submitting={creatingTerminal}
-        onClose={() => setTmuxPromptOpen(false)}
-        onSelect={(useTmux) => createTerminal({ useTmux })}
       />
 
       <WorkspaceFileConflictModal

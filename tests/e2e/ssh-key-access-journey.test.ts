@@ -351,7 +351,7 @@ test("ordinary workspaces and server work retain local keys alongside separately
     expect((await meshJsonRequest(controller, workspaceGrant, { method: "PUT", body: { enabled: true } })).status).toBe(200);
 
     const session = await meshJsonRequest<{ config: { id: string } }>(controller, "/api/terminal-sessions", {
-      method: "POST", body: { name: "Shared-key project terminal", workspaceId: workspace.body.id, connectionMode: "direct", useTmux: false },
+      method: "POST", body: { name: "Shared-key project terminal", workspaceId: workspace.body.id },
     });
     expect(session.status, JSON.stringify(session.body)).toBe(201);
     let output = "";

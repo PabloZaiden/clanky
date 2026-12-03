@@ -458,40 +458,34 @@ ON CONFLICT(id) DO UPDATE SET
   updated_at = excluded.updated_at;
 
 INSERT INTO terminal_sessions (
-  id, user_id, name, workspace_id, directory, remote_session_name,
-  connection_mode, use_tmux, workspace_execution_target_revision,
+  id, user_id, name, workspace_id, directory, workspace_execution_target_revision,
   execution_host_id, execution_host_revision, created_at, updated_at, is_private,
-  status, last_connected_at, error_message, runtime_connection_mode, notice_message
+  status, last_connected_at, error_message
 ) VALUES
   (
     'demo-terminal-local', 'demo-user', 'Storefront shell', 'demo-workspace-local',
-    '/workspaces/demo-storefront', 'clanky-demo-storefront',
-    'dtach', 1, 2, 'demo-host-local', 1, '2026-04-17T12:30:00.000Z',
+    '/workspaces/demo-storefront', 2, 'demo-host-local', 1, '2026-04-17T12:30:00.000Z',
     '2026-04-17T13:45:00.000Z', 0, 'connected', '2026-04-17T13:45:00.000Z',
-    NULL, NULL, NULL
+    NULL
   ),
   (
-    'demo-terminal-remote', 'demo-user', 'Billing direct shell', 'demo-workspace-remote',
-    '/srv/workspaces/billing-api', 'clanky-demo-billing-direct',
-    'direct', 0, 4, 'demo-host-build', 3, '2026-04-17T11:30:00.000Z',
+    'demo-terminal-remote', 'demo-user', 'Billing shell', 'demo-workspace-remote',
+    '/srv/workspaces/billing-api', 4, 'demo-host-build', 3, '2026-04-17T11:30:00.000Z',
     '2026-04-17T13:20:00.000Z', 0, 'ready', '2026-04-17T13:20:00.000Z',
-    NULL, 'direct', 'Persistent dtach is unavailable; using a direct shell.'
+    NULL
   ),
   (
     'demo-terminal-mesh', 'demo-user', 'Analytics worker shell', NULL,
-    '/srv/mesh/analytics-lab', 'clanky-demo-mesh-shell', 'direct', 0, NULL,
+    '/srv/mesh/analytics-lab', NULL,
     'demo-host-mesh', 2, '2026-04-17T09:40:00.000Z', '2026-04-17T11:45:00.000Z',
     1, 'failed', '2026-04-17T11:44:00.000Z',
-    'Worker disconnected while opening the shell.', NULL, NULL
+    'Worker disconnected while opening the shell.'
   )
 ON CONFLICT(id) DO UPDATE SET
   user_id = excluded.user_id,
   name = excluded.name,
   workspace_id = excluded.workspace_id,
   directory = excluded.directory,
-  remote_session_name = excluded.remote_session_name,
-  connection_mode = excluded.connection_mode,
-  use_tmux = excluded.use_tmux,
   workspace_execution_target_revision = excluded.workspace_execution_target_revision,
   execution_host_id = excluded.execution_host_id,
   execution_host_revision = excluded.execution_host_revision,
@@ -500,9 +494,7 @@ ON CONFLICT(id) DO UPDATE SET
   is_private = excluded.is_private,
   status = excluded.status,
   last_connected_at = excluded.last_connected_at,
-  error_message = excluded.error_message,
-  runtime_connection_mode = excluded.runtime_connection_mode,
-  notice_message = excluded.notice_message;
+  error_message = excluded.error_message;
 
 INSERT INTO preview_sessions (
   id, user_id, target_kind, workspace_id, execution_host_id, execution_host_revision,

@@ -517,7 +517,7 @@ local access.
 After enabling shared access for the first time, start a new terminal or
 reconnect the chat so it receives the scoped socket. New commands pick it up
 automatically. Later grant changes apply through that socket without restarting
-the runtime. A persistent terminal keeps the context with which it was created;
+the runtime. A running terminal keeps the context with which it was created;
 reattaching does not change it. Shared identities remain listed if a custodian
 disconnects, but signing with them fails explicitly; local identities remain
 usable. Context deletion, changed execution bindings and revoked registrations

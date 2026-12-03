@@ -51,13 +51,11 @@ export function ExecutionHostFilesView({
       hasTerminal={host.capabilities.interactiveTerminal !== undefined}
       emptyTerminalMessage="Create a terminal on this server to open it beside the files."
       terminalSelectLabel="Server terminal"
-      onCreateTerminal={async (options) => await createTerminalSession({
+      onCreateTerminal={async (directory) => await createTerminalSession({
         executionHost: host.ref,
         name: `${host.name} terminal`,
-        directory: startDirectory ?? getExecutionHostDefaultDirectory(host),
-        useTmux: options?.useTmux ?? false,
+        directory,
       })}
-      canChooseTerminalTmux
       testIdPrefix="server"
       buildRoute={(directory) => ({
         view: "execution-host-files",

@@ -9,9 +9,6 @@
  */
 
 import {
-  DEFAULT_TERMINAL_CONNECTION_MODE,
-  DEFAULT_TERMINAL_USE_TMUX,
-  type TerminalConnectionMode,
   type ExecutionHostRef,
   type TerminalSession,
   type TerminalSessionStatus,
@@ -30,8 +27,6 @@ import {
   resetTerminalConnections,
 } from "../persistence/terminal-sessions";
 import { terminalSessionEventEmitter } from "./event-emitter";
-import { createLogger } from "@pablozaiden/webapp/server";
-import { buildPersistentSessionDeleteCommand } from "./terminal/persistent-session";
 import { DomainError } from "../domain/domain-error";
 import { managedContextIdentityResolver } from "./managed-context-identity";
 import { managedCredentialService } from "./managed-credential-service";
@@ -41,17 +36,10 @@ import {
   unblockTerminalAttachment,
 } from "./terminal-attachment-registry";
 import { executionHostService } from "./execution-host-service";
-import { closeCommandExecutor } from "./command-executor";
 import { getInteractiveResourceInternal } from "./collaboration-interactive";
 import { getWorkerRegistration } from "../persistence/mesh";
 import { requireExecutionOwnerUserId } from "../context/user-context";
 import { stopMeshTerminalRuntime } from "./terminal/mesh-terminal-connection";
-
-const log = createLogger("core:terminal-session-manager");
-
-function buildRemoteSessionName(id: string): string {
-  return `clanky-${id.replace(/-/g, "").slice(0, 24)}`;
-}
 
 function buildDefaultTerminalSessionName(workspaceName: string, existingSessionCount: number): string {
   const normalizedWorkspaceName = workspaceName.trim() || "Terminal";
@@ -67,14 +55,6 @@ async function requireWorkspace(workspaceId: string): Promise<Workspace> {
     });
   }
   return workspace;
-}
-
-/**
- * Check if a session uses the persistent (dtach) connection mode.
- */
-function isPersistentTerminalSession(session: TerminalSession): boolean {
-  const effectiveMode = session.state.runtimeConnectionMode ?? session.config.connectionMode;
-  return effectiveMode === "dtach";
 }
 
 export class TerminalSessionManager {
@@ -96,7 +76,6 @@ export class TerminalSessionManager {
     try {
       await blockAndCloseTerminalAttachment(session.config.id);
       await this.stopWorkerRuntime(session);
-      await this.deletePersistentSession(session);
     } finally {
       unblockTerminalAttachment(session.config.id);
     }
@@ -110,8 +89,6 @@ export class TerminalSessionManager {
         host: request.executionHost,
         name: request.name,
         directory: request.directory!,
-        connectionMode: request.connectionMode ?? DEFAULT_TERMINAL_CONNECTION_MODE,
-        useTmux: request.useTmux ?? DEFAULT_TERMINAL_USE_TMUX,
       });
     }
     if (!request.workspaceId) {
@@ -123,8 +100,6 @@ export class TerminalSessionManager {
     const workspaceId = request.workspaceId;
     return await withWorkspaceExecutionLock(workspaceId, async () => {
       const workspace = await requireWorkspace(workspaceId);
-      const connectionMode = request.connectionMode ?? DEFAULT_TERMINAL_CONNECTION_MODE;
-      const useTmux = request.useTmux ?? DEFAULT_TERMINAL_USE_TMUX;
       await touchWorkspace(workspace.id);
 
       const requestedName = request.name?.trim();
@@ -135,8 +110,6 @@ export class TerminalSessionManager {
         workspace,
         name: sessionName,
         directory: request.directory?.trim() || workspace.directory,
-        connectionMode,
-        useTmux,
       });
     });
   }
@@ -232,35 +205,6 @@ export class TerminalSessionManager {
     });
   }
 
-  async updateRuntimeConnectionState(
-    id: string,
-    options: { runtimeConnectionMode?: TerminalConnectionMode; notice?: string },
-  ): Promise<TerminalSession> {
-    const session = await this.requireSession(id);
-    return await this.withSessionLock(session, async () => {
-      const currentSession = await this.requireSession(id);
-      const updatedSession: TerminalSession = {
-        config: {
-          ...currentSession.config,
-          updatedAt: new Date().toISOString(),
-        },
-        state: {
-          ...currentSession.state,
-          runtimeConnectionMode: options.runtimeConnectionMode,
-          notice: options.notice?.trim() || undefined,
-        },
-      };
-      await saveTerminalSession(updatedSession);
-      terminalSessionEventEmitter.emit({
-        type: "terminal_session.updated",
-        terminalSessionId: updatedSession.config.id,
-        session: updatedSession,
-        timestamp: updatedSession.config.updatedAt,
-      });
-      return updatedSession;
-    });
-  }
-
   private async buildDefaultSessionName(workspace: Workspace): Promise<string> {
     const existingSessionCount = await countTerminalSessionsByWorkspace(workspace.id);
     return buildDefaultTerminalSessionName(workspace.name, existingSessionCount);
@@ -270,8 +214,6 @@ export class TerminalSessionManager {
     host: ExecutionHostRef;
     name: string;
     directory: string;
-    connectionMode: TerminalConnectionMode;
-    useTmux: boolean;
   }): Promise<TerminalSession> {
     await executionHostService.requireCapability(
       options.host,
@@ -287,9 +229,6 @@ export class TerminalSessionManager {
         id: sessionId,
         name: options.name.trim(),
         directory: options.directory.trim(),
-        connectionMode: options.connectionMode,
-        useTmux: options.useTmux,
-        remoteSessionName: buildRemoteSessionName(sessionId),
         executionHostBinding: binding,
         createdAt: now,
         updatedAt: now,
@@ -319,8 +258,6 @@ export class TerminalSessionManager {
     workspace: Workspace;
     name: string;
     directory: string;
-    connectionMode: TerminalConnectionMode;
-    useTmux: boolean;
   }): Promise<TerminalSession> {
     executionHostService.requireBindingCapability(
       options.workspace.executionHostBinding,
@@ -336,9 +273,6 @@ export class TerminalSessionManager {
         name: options.name,
         workspaceId: options.workspace.id,
         directory: options.directory,
-        connectionMode: options.connectionMode,
-        useTmux: options.useTmux,
-        remoteSessionName: buildRemoteSessionName(sessionId),
         workspaceExecutionTargetRevision: options.workspace.executionTargetRevision,
         executionHostBinding: options.workspace.executionHostBinding,
         createdAt: now,
@@ -376,7 +310,6 @@ export class TerminalSessionManager {
       return false;
     }
     await this.stopWorkerRuntime(currentSession);
-    await this.deletePersistentSessionBestEffort(currentSession);
     if (currentSession.config.workspaceId) {
       const identity = await managedContextIdentityResolver.forTerminalSession(
         currentSession.config.id,
@@ -413,42 +346,6 @@ export class TerminalSessionManager {
       await stopMeshTerminalRuntime(host.nodeId, session.config.id);
     } catch (error) {
       throw new DomainError("mesh_terminal_stop_unconfirmed", "The Mesh worker did not confirm the terminal stopped.", { cause: error });
-    }
-  }
-
-  private async deletePersistentSessionBestEffort(session: TerminalSession): Promise<void> {
-    try {
-      await this.deletePersistentSession(session);
-    } catch (error) {
-      log.warn("Failed to stop remote persistent session during deletion", {
-        terminalSessionId: session.config.id,
-        workspaceId: session.config.workspaceId ?? null,
-        remoteSessionName: session.config.remoteSessionName,
-        status: session.state.status,
-        error: String(error),
-      });
-    }
-  }
-
-  private async deletePersistentSession(session: TerminalSession): Promise<void> {
-    if (!isPersistentTerminalSession(session)) {
-      return;
-    }
-
-    executionHostService.validateBinding(session.config.executionHostBinding);
-    const executor = await executionHostService.getCommandExecutor(session.config.executionHostBinding, {
-      operationId: `terminal-cleanup:${session.config.id}`,
-      directory: session.config.directory,
-    });
-    try {
-      const killResult = await executor.exec("bash", ["-lc", buildPersistentSessionDeleteCommand(session)], {
-        cwd: session.config.directory,
-      });
-      if (!killResult.success) {
-        throw new Error(killResult.stderr.trim() || killResult.stdout.trim() || "Failed to stop remote persistent session");
-      }
-    } finally {
-      closeCommandExecutor(executor);
     }
   }
 }

@@ -6,26 +6,15 @@ import {
   resolveCommandExecutorDirectory,
   type CommandExecutor,
 } from "../command-executor";
-import {
-  buildPersistentSessionAttachCommand,
-  buildPersistentSessionBackendInstallHint,
-  buildPersistentSessionBackendProbeCommand,
-  buildPersistentSessionReadyCommand,
-  buildPersistentSessionResizeCommand,
-  PERSISTENT_SESSION_ATTACH_UNAVAILABLE_EXIT_CODE,
-} from "./persistent-session";
 import { buildShellBootstrapCommand } from "./shell-bootstrap";
 import { DEFAULT_TERM } from "./terminal-env";
 import {
   DEFAULT_SESSION_READY_TIMEOUT_MS,
   SESSION_READY_POLL_INTERVAL_MS,
 } from "./constants";
-import { buildManagedContextStdinPayload } from "../managed-context-environment";
-import type { TerminalConnectionMode } from "@/shared/terminal-session";
 import type {
   InteractiveTerminalCallbacks,
   InteractiveTerminalConnection,
-  InteractiveTerminalConnectResult,
 } from "./interactive-terminal-connection";
 import { TerminalOutput } from "./terminal-output";
 import { DomainError } from "../../domain/domain-error";
@@ -60,23 +49,11 @@ function quarantineTerminal(
 
 export interface LocalTerminalConnectionConfig {
   sessionId: string;
-  remoteSessionName: string;
   directory: string;
-  connectionMode: TerminalConnectionMode;
-  runtimeConnectionMode?: TerminalConnectionMode;
-  useTmux: boolean;
   executor: CommandExecutor;
   environment?: Record<string, string>;
   callbacks: InteractiveTerminalCallbacks;
   readyTimeoutMs?: number;
-  allowPersistentSessionCreate?: boolean;
-  onRuntimeConnectionState?: (
-    state: { runtimeConnectionMode?: TerminalConnectionMode; notice?: string },
-  ) => Promise<void>;
-  onPersistentSessionAttachUnavailable?: () => Promise<{
-    environment?: Record<string, string>;
-    notice?: string;
-  }>;
 }
 
 function quoteShell(value: string): string {
@@ -101,10 +78,7 @@ function buildDirectShellCommand(
     "fi;",
     "printf '%s\\n' \"$tty_path\" > \"$tty_file\";",
     "trap 'rm -f \"$tty_file\"' EXIT HUP INT TERM;",
-    buildShellBootstrapCommand({
-      directory: executionDirectory,
-      useTmux: config.useTmux,
-    }),
+    buildShellBootstrapCommand(executionDirectory),
   ].join(" ");
 }
 
@@ -125,16 +99,11 @@ function normalizeSize(value: number, minimum: number): number {
 export class LocalTerminalConnection implements InteractiveTerminalConnection {
   private terminal: Bun.Terminal | null = null;
   private process: Bun.Subprocess | null = null;
-  private connectPromise: Promise<InteractiveTerminalConnectResult> | null = null;
+  private connectPromise: Promise<void> | null = null;
   private disposePromise: Promise<void> | null = null;
   private disposed = false;
   private ready = false;
   private output: TerminalOutput;
-  private activeMode: TerminalConnectionMode;
-  private runtimeEnvironment?: Record<string, string>;
-  private allowPersistentSessionCreate: boolean;
-  private persistentAttachRetried = false;
-  private suppressNextExitNotification = false;
   private clientTtyCleanupDone = false;
   private retainedProcess: Bun.Subprocess | null = null;
   private retainedProcessRetryTimer?: ReturnType<typeof setInterval>;
@@ -146,15 +115,12 @@ export class LocalTerminalConnection implements InteractiveTerminalConnection {
 
   constructor(private readonly config: LocalTerminalConnectionConfig) {
     this.output = new TerminalOutput(config.callbacks);
-    this.activeMode = config.runtimeConnectionMode ?? config.connectionMode;
-    this.runtimeEnvironment = config.environment;
-    this.allowPersistentSessionCreate = config.allowPersistentSessionCreate ?? true;
   }
 
-  async connect(): Promise<InteractiveTerminalConnectResult> {
+  async connect(): Promise<void> {
     this.assertNotDisposed();
     if (this.ready && this.process?.exitCode === null) {
-      return { runtimeConnectionMode: this.activeMode };
+      return;
     }
     if (this.connectPromise) {
       return await this.connectPromise;
@@ -170,7 +136,7 @@ export class LocalTerminalConnection implements InteractiveTerminalConnection {
     }
   }
 
-  private async connectInternal(): Promise<InteractiveTerminalConnectResult> {
+  private async connectInternal(): Promise<void> {
     if (this.disposed) {
       throw new DomainError("terminal_connection_closed", "The terminal connection is closed.");
     }
@@ -185,59 +151,12 @@ export class LocalTerminalConnection implements InteractiveTerminalConnection {
         { details: { directory: this.config.directory } },
       );
     }
-    this.assertNotDisposed();
-
-    let notice: string | undefined;
-    if (this.config.connectionMode === "dtach") {
-      const probe = await this.config.executor.exec(
-        "bash",
-        ["-lc", buildPersistentSessionBackendProbeCommand()],
-        {
-          cwd: this.config.directory,
-          timeout: DEFAULT_COMMAND_TIMEOUT_MS,
-          logFailures: false,
-        },
-      );
-      if (!probe.success) {
-        if (probe.exitCode !== 1 && probe.exitCode !== 127) {
-          throw new DomainError(
-            "terminal_persistent_backend_probe_failed",
-            probe.stderr.trim() || probe.stdout.trim() || "Failed to verify the persistent terminal backend.",
-          );
-        }
-        this.activeMode = "direct";
-        notice = buildPersistentSessionBackendInstallHint();
-        await this.config.onRuntimeConnectionState?.({
-          runtimeConnectionMode: "direct",
-          notice,
-        });
-        this.assertNotDisposed();
-      } else {
-        this.activeMode = "dtach";
-        if (this.config.runtimeConnectionMode || notice) {
-          await this.config.onRuntimeConnectionState?.({});
-          this.assertNotDisposed();
-        }
-      }
-    } else {
-      this.activeMode = "direct";
-      if (this.config.runtimeConnectionMode) {
-        await this.config.onRuntimeConnectionState?.({});
-        this.assertNotDisposed();
-      }
-    }
-
-    this.assertNotDisposed();
-    this.persistentAttachRetried = false;
-    return await this.connectPty(executionDirectory, notice);
+    await this.connectPty(executionDirectory);
   }
 
-  private async connectPty(
-    executionDirectory: string,
-    notice?: string,
-  ): Promise<InteractiveTerminalConnectResult> {
+  private async connectPty(executionDirectory: string): Promise<void> {
     this.assertNotDisposed();
-    const environment = buildLocalTerminalEnvironment(this.runtimeEnvironment);
+    const environment = buildLocalTerminalEnvironment(this.config.environment);
     const spawnConfig = this.buildSpawnConfig(
       executionDirectory,
       environment,
@@ -273,12 +192,6 @@ export class LocalTerminalConnection implements InteractiveTerminalConnection {
     if (!terminal) {
       throw new DomainError("terminal_process_spawn_failed", "The terminal process has no PTY.");
     }
-    const startupStdin = this.activeMode === "dtach"
-      ? buildManagedContextStdinPayload(this.runtimeEnvironment)
-      : undefined;
-    if (startupStdin) {
-      terminal.write(startupStdin);
-    }
     void processHandle.exited.then((exitCode) => {
       this.handleProcessExit(processHandle, exitCode);
     }).catch((error: Error) => {
@@ -291,16 +204,8 @@ export class LocalTerminalConnection implements InteractiveTerminalConnection {
       await this.waitUntilReady(processHandle, executionDirectory);
       this.assertNotDisposed();
       this.ready = true;
-      return {
-        runtimeConnectionMode: this.activeMode,
-        ...(notice ? { notice } : {}),
-      };
     } catch (error) {
       this.ready = false;
-      const shouldRetry = this.isPersistentAttachUnavailable(error, processHandle);
-      if (shouldRetry) {
-        this.suppressNextExitNotification = true;
-      }
       if (processHandle.exitCode === null) {
         try {
           await this.terminateProcess(processHandle);
@@ -312,18 +217,6 @@ export class LocalTerminalConnection implements InteractiveTerminalConnection {
             pid: processHandle.pid,
             error: String(terminationError),
           });
-        }
-      }
-      if (shouldRetry && !this.disposed && !this.persistentAttachRetried) {
-        const recovery = await this.config.onPersistentSessionAttachUnavailable?.();
-        if (recovery) {
-          this.persistentAttachRetried = true;
-          this.runtimeEnvironment = recovery.environment;
-          this.allowPersistentSessionCreate = true;
-          return await this.connectPty(
-            executionDirectory,
-            recovery.notice ?? notice,
-          );
         }
       }
       throw error;
@@ -341,32 +234,7 @@ export class LocalTerminalConnection implements InteractiveTerminalConnection {
     if (!this.ready || !this.terminal || this.terminal.closed) {
       throw new DomainError("terminal_connection_unavailable", "The terminal connection is not connected.");
     }
-    const normalizedCols = normalizeSize(cols, 2);
-    const normalizedRows = normalizeSize(rows, 1);
-    if (this.activeMode === "dtach") {
-      const result = await this.config.executor.exec(
-        "bash",
-        [
-          "-lc",
-          buildPersistentSessionResizeCommand(
-            this.config.sessionId,
-            normalizedCols,
-            normalizedRows,
-          ),
-        ],
-        {
-          cwd: this.config.directory,
-          timeout: DEFAULT_COMMAND_TIMEOUT_MS,
-        },
-      );
-      if (!result.success) {
-        throw new DomainError(
-          "terminal_resize_failed",
-          result.stderr.trim() || result.stdout.trim() || "Failed to resize the persistent terminal session.",
-        );
-      }
-    }
-    this.terminal.resize(normalizedCols, normalizedRows);
+    this.terminal.resize(normalizeSize(cols, 2), normalizeSize(rows, 1));
   }
 
   async dispose(): Promise<void> {
@@ -674,28 +542,10 @@ export class LocalTerminalConnection implements InteractiveTerminalConnection {
     executionDirectory: string,
   ): Promise<void> {
     const deadline = Date.now() + (this.config.readyTimeoutMs ?? DEFAULT_SESSION_READY_TIMEOUT_MS);
-    const command = this.activeMode === "dtach"
-      ? buildPersistentSessionReadyCommand({
-          config: {
-            id: this.config.sessionId,
-            remoteSessionName: this.config.remoteSessionName,
-          },
-        })
-      : buildDirectReadyCommand(this.config.sessionId);
+    const command = buildDirectReadyCommand(this.config.sessionId);
     while (Date.now() < deadline) {
       this.assertNotDisposed();
       if (processHandle.exitCode !== null) {
-        if (
-          this.activeMode === "dtach"
-          && !this.allowPersistentSessionCreate
-          && processHandle.exitCode === PERSISTENT_SESSION_ATTACH_UNAVAILABLE_EXIT_CODE
-        ) {
-          throw new DomainError(
-            "terminal_persistent_session_attach_unavailable",
-            "The persistent terminal session is no longer available for attach.",
-            { details: { exitCode: processHandle.exitCode } },
-          );
-        }
         throw new DomainError(
           "terminal_process_exited",
           `The terminal process exited before it became ready (code ${String(processHandle.exitCode)}).`,
@@ -739,14 +589,7 @@ export class LocalTerminalConnection implements InteractiveTerminalConnection {
         error: String(error),
       });
     });
-    const suppressExitNotification = this.suppressNextExitNotification
-      || (
-        this.activeMode === "dtach"
-        && !this.allowPersistentSessionCreate
-        && exitCode === PERSISTENT_SESSION_ATTACH_UNAVAILABLE_EXIT_CODE
-      );
-    this.suppressNextExitNotification = false;
-    if (!this.disposed && !suppressExitNotification) {
+    if (!this.disposed) {
       const signal = processHandle.signalCode;
       this.config.callbacks.onExit?.(exitCode, signal === null ? null : String(signal));
     }
@@ -764,16 +607,6 @@ export class LocalTerminalConnection implements InteractiveTerminalConnection {
       cleanupErrors,
       processHandle,
       closeErrorMessage,
-    );
-  }
-
-  private isPersistentAttachUnavailable(error: unknown, processHandle: Bun.Subprocess): boolean {
-    return (
-      this.activeMode === "dtach"
-      && !this.allowPersistentSessionCreate
-      && processHandle.exitCode === PERSISTENT_SESSION_ATTACH_UNAVAILABLE_EXIT_CODE
-      && error instanceof DomainError
-      && error.code === "terminal_persistent_session_attach_unavailable"
     );
   }
 
@@ -828,21 +661,9 @@ export class LocalTerminalConnection implements InteractiveTerminalConnection {
     executionDirectory: string,
     environment: Record<string, string>,
   ): LocalTerminalSpawnConfig {
-    const command = this.activeMode === "dtach"
-      ? buildPersistentSessionAttachCommand({
-          config: {
-            id: this.config.sessionId,
-            remoteSessionName: this.config.remoteSessionName,
-            directory: executionDirectory,
-            useTmux: this.config.useTmux,
-          },
-        }, this.runtimeEnvironment, {
-          allowCreate: this.allowPersistentSessionCreate,
-        })
-      : buildDirectShellCommand(this.config, executionDirectory);
     return {
       command: "bash",
-      args: ["-lc", command],
+      args: ["-lc", buildDirectShellCommand(this.config, executionDirectory)],
       cwd: "/",
       env: environment,
     };

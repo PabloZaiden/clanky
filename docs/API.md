@@ -1066,19 +1066,20 @@ The operation does not start a persistent shell. Use the terminal endpoints
 for interactive sessions.
 
 Terminal `connected`/`connecting` describes the shell runtime, not whether a
-browser is attached. By default Clanky runs the PTY itself; leaving the view,
+browser is attached. The execution host runs the PTY; leaving the view,
 closing the client, or reloading a page does not end the shell. The live screen
 and up to 10,000 lines of scrollback are kept in memory on the execution host.
-Mesh terminals require a worker that supports terminal retention
-(`interactiveTerminal` capability version 2). The worker keeps the shell and
+Mesh terminals require an updated controller and worker
+(`interactiveTerminal` capability version 3). The worker keeps the shell and
 screen through controller restarts or link interruptions; reopen the same
 terminal after the controller can reach the worker again. The controller's
 status is last known while detached. Deletion requires the enrolled worker
 to confirm termination, even if the terminal has not been reopened since a
 restart. Retry deletion if the worker cannot confirm cleanup. Restarting a
-worker ends its native terminals; restarting the controller ends only its own
-native terminals. Explicitly configured dtach shells can survive separately,
-but Clanky screen history is not stored on disk.
+worker ends its terminals. When the controller is also the execution host,
+restarting it ends its local terminals but not those on separate workers.
+Terminal screen history is not stored on disk.
+Recreate existing terminal registrations after upgrading to this capability.
 
 ## Endpoints
 
@@ -2092,7 +2093,7 @@ Returns an array of terminal session objects.
 
 #### POST /api/terminal-sessions
 
-Create a persistent terminal session for a workspace or direct execution host.
+Create a terminal session for a workspace or direct execution host.
 Provide exactly one of `workspaceId` or `executionHost`. Direct execution-host
 sessions also require `directory`.
 
@@ -2101,9 +2102,7 @@ sessions also require `directory`.
 ```json
 {
   "workspaceId": "ws-abc123",
-  "name": "Debug Shell",
-  "connectionMode": "direct",
-  "useTmux": false
+  "name": "Debug Shell"
 }
 ```
 
@@ -2114,9 +2113,7 @@ reference and include the working directory:
 {
   "executionHost": { "kind": "mesh", "nodeId": "worker-1" },
   "directory": "/workspaces/project",
-  "name": "Worker Shell",
-  "connectionMode": "direct",
-  "useTmux": false
+  "name": "Worker Shell"
 }
 ```
 
@@ -2128,7 +2125,7 @@ Returns the created terminal session object with status `201 Created`.
 
 | Status | Error | Description |
 |--------|-------|-------------|
-| 400 | `invalid_session_configuration` | The workspace cannot open a persistent terminal session with its current setup |
+| 400 | `invalid_session_configuration` | The workspace cannot open a terminal session with its current setup |
 | 400 | `validation_error` | Missing or invalid request fields |
 | 404 | `not_found` | Workspace not found |
 | 500 | `terminal_session_error` | Failed to create the session |

@@ -121,7 +121,6 @@ export function CodeExplorerView({
       emptyTerminalMessage={resolvedTarget.emptyTerminalMessage}
       terminalSelectLabel={resolvedTarget.terminalSelectLabel}
       onCreateTerminal={resolvedTarget.onCreateTerminal}
-      canChooseTerminalTmux={resolvedTarget.canChooseTerminalTmux}
       testIdPrefix={resolvedTarget.testIdPrefix}
       initialFilePath={resolvedTarget.initialFilePath}
       controlFileOpenRequest={controlFileOpenRequest}

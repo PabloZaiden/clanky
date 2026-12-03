@@ -24,7 +24,6 @@ sudo apt-get install -y --no-install-recommends \
   binutils \
   ca-certificates \
   curl \
-  dtach \
   fontconfig \
   fonts-liberation \
   fonts-noto-color-emoji \

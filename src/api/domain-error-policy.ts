@@ -304,7 +304,6 @@ const API_DOMAIN_ERROR_CODES = {
   terminal_connection_unavailable: true,
   terminal_directory_unavailable: true,
   terminal_execution_target_changed: true,
-  terminal_persistent_session_attach_unavailable: true,
   terminal_session_closing: true,
   terminal_session_not_found: true,
   terminal_target_mismatch: true,
@@ -1479,10 +1478,6 @@ const POLICY_PROFILES = {
       terminal_execution_target_changed: {
         status: 409,
         message: "The terminal execution target changed.",
-      },
-      terminal_persistent_session_attach_unavailable: {
-        status: 503,
-        message: "The persistent terminal session cannot be attached.",
       },
       terminal_session_closing: {
         status: 409,

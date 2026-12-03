@@ -21,8 +21,6 @@ export const RetiredTaskInventorySchema = z.object({
   terminals: z.array(z.object({
     id: z.string(),
     directory: z.string(),
-    connectionMode: z.string(),
-    remoteSessionName: z.string(),
     executionHost: z.unknown(),
   })),
   attachments: z.array(z.object({

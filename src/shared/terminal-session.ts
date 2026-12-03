@@ -2,33 +2,12 @@
  * Execution-host terminal session domain types.
  *
  * Sessions may belong to a workspace or directly to a canonical execution
- * host. Both forms can use a persistent dtach-backed shell or a direct shell.
+ * host. The execution host owns the terminal's PTY.
  */
 
 import type { ExecutionHostBinding } from "./execution-host";
 
-/**
- * Terminal connection mode — how the terminal shell is managed.
- */
-export type TerminalConnectionMode = "dtach" | "direct";
-
-export const DEFAULT_TERMINAL_CONNECTION_MODE: TerminalConnectionMode = "direct";
-export const DEFAULT_TERMINAL_USE_TMUX = false;
 export const TERMINAL_SCROLLBACK_LINES = 10_000;
-
-export function normalizeTerminalConnectionMode(value: unknown): TerminalConnectionMode {
-  return value === "direct" ? "direct" : "dtach";
-}
-
-export function normalizeTerminalUseTmux(value: unknown): boolean {
-  if (typeof value === "boolean") {
-    return value;
-  }
-  if (typeof value === "number") {
-    return value !== 0;
-  }
-  return DEFAULT_TERMINAL_USE_TMUX;
-}
 
 /**
  * Runtime status for a workspace terminal session.
@@ -50,12 +29,6 @@ export interface TerminalSessionConfig {
   workspaceId?: string;
   /** Working directory for the terminal shell */
   directory: string;
-  /** How this session connects (dtach or direct) */
-  connectionMode: TerminalConnectionMode;
-  /** Whether the shell bootstrap should try to open tmux first */
-  useTmux: boolean;
-  /** Remote identifier used for persistent session sockets and direct-shell tracking */
-  remoteSessionName: string;
   /** Workspace target revision captured at creation, absent for direct sessions. */
   workspaceExecutionTargetRevision?: number;
   /** Canonical execution host snapshot. */
@@ -74,17 +47,10 @@ export interface TerminalSessionConfig {
 export interface TerminalSessionState {
   /** Current session status */
   status: TerminalSessionStatus;
-  /** Last time the shell runtime successfully started */
+  /** Last time a connection was established */
   lastConnectedAt?: string;
   /** Last recorded error message */
   error?: string;
-  /**
-   * Runtime override when the configured persistent backend is unavailable
-   * and the current connection fell back to a different mode.
-   */
-  runtimeConnectionMode?: TerminalConnectionMode;
-  /** User-visible notice about non-fatal session behavior changes */
-  notice?: string;
 }
 
 /**

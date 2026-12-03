@@ -17,7 +17,6 @@ export interface EnvironmentTemplateSummary {
 export type ExecutionHostPrerequisiteId =
   | "connection"
   | "bash"
-  | "dtach"
   | "environment"
   | "docker"
   | "devcontainer"

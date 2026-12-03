@@ -23,6 +23,7 @@ import { dropRetiredExecutionTables, retireExecutionTransport } from "./retire-e
 import { dropLegacyAutomationTables, renameAutomations } from "./rename-automations";
 import { dropLegacyTaskTables, retireTasks, retireTaskPreferences } from "./retire-tasks";
 import { migrateSshKeyAccess } from "./ssh-key-access";
+import { removeTerminalBackends } from "./remove-terminal-backends";
 
 const log = createLogger("persistence:migrations");
 
@@ -1103,6 +1104,11 @@ export const migrations: Migration[] = [
       }
       db.run("DELETE FROM mesh_worker_registrations WHERE registration_scope = 'global' AND grant_status = 'revoked'");
     },
+  },
+  {
+    version: 105,
+    name: "remove_terminal_backends",
+    up: removeTerminalBackends,
   },
 ];
 

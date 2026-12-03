@@ -5,7 +5,6 @@ import { DomainError } from "../../domain/domain-error";
 import type {
   InteractiveTerminalCallbacks,
   InteractiveTerminalConnection,
-  InteractiveTerminalConnectResult,
 } from "./interactive-terminal-connection";
 import { TerminalScreen } from "./terminal-screen";
 
@@ -24,7 +23,7 @@ export class TerminalRuntime {
   });
   private connection?: InteractiveTerminalConnection;
   private creating?: Promise<InteractiveTerminalConnection>;
-  private connecting?: Promise<InteractiveTerminalConnectResult>;
+  private connecting?: Promise<void>;
   private disposal?: Promise<void>;
   private releaseViewer?: () => void;
   private viewer?: TerminalViewer;
@@ -43,7 +42,7 @@ export class TerminalRuntime {
     private readonly release: () => void,
   ) {}
 
-  connect(): Promise<InteractiveTerminalConnectResult> {
+  connect(): Promise<void> {
     if (this.stopping) return Promise.reject(this.closedError());
     return this.connecting ??= this.start().catch(async (error: unknown) => {
       const failedStartup = !this.stopping;
@@ -63,7 +62,7 @@ export class TerminalRuntime {
     return this.failedStartup;
   }
 
-  private async start(): Promise<InteractiveTerminalConnectResult> {
+  private async start(): Promise<void> {
     const connection = await (this.creating = this.create({
       onOutput: (chunk) => {
         if (this.stopping || this.ended) return;
@@ -110,11 +109,10 @@ export class TerminalRuntime {
     }));
     this.connection = connection;
     if (this.stopping) throw this.closedError();
-    const result = await connection.connect();
+    await connection.connect();
     if (this.stopping || this.ended) throw this.closedError();
     this.connected = true;
     for (const reply of this.pendingReplies.splice(0)) this.reply(reply);
-    return result;
   }
 
   async attach(viewer: TerminalViewer, restore?: (snapshot: TerminalSnapshot) => void, signal?: AbortSignal): Promise<void> {

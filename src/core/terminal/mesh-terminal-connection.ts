@@ -19,8 +19,6 @@ import {
   type MeshTerminalProtocolVersion,
 } from "@/shared/mesh-terminal";
 import { discoverMeshWorkerGeneration } from "../mesh-worker-generation";
-import type { AgentProvider } from "@/shared/settings";
-import type { TerminalConnectionMode } from "@/shared/terminal-session";
 import type { MeshPeerRoute } from "@/shared/mesh";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { getWorkerRegistration } from "../../persistence/mesh";
@@ -41,7 +39,6 @@ import { DomainError } from "../../domain/domain-error";
 import type {
   InteractiveTerminalCallbacks,
   InteractiveTerminalConnection,
-  InteractiveTerminalConnectResult,
 } from "./interactive-terminal-connection";
 import { isDomainError } from "../../domain/domain-error";
 
@@ -52,13 +49,9 @@ interface MeshTerminalSessionResponse extends MeshPayloadFields {
   expiresAt: string;
 }
 
-interface MeshTerminalLaunchEnvironment {
+interface MeshTerminalLaunch {
   environment?: Record<string, string>;
   cleanupFailedLaunch?: (error: unknown) => Promise<never>;
-}
-
-interface MeshTerminalLaunch extends MeshTerminalLaunchEnvironment {
-  allowPersistentSessionCreate: boolean;
 }
 
 export interface MeshTerminalConnectionConfig {
@@ -66,11 +59,7 @@ export interface MeshTerminalConnectionConfig {
   executionRoot: string;
   directory: string;
   executionNodeId: string;
-  provider: AgentProvider;
   terminalSessionId: string;
-  remoteSessionName: string;
-  connectionMode: TerminalConnectionMode;
-  useTmux: boolean;
   restore: boolean;
   prepareLaunch(): Promise<MeshTerminalLaunch>;
   callbacks: InteractiveTerminalCallbacks;
@@ -78,7 +67,6 @@ export interface MeshTerminalConnectionConfig {
   onDisconnect(): void;
   localUserId?: string;
   fetch?: typeof globalThis.fetch;
-  onPersistentSessionAttachUnavailable?: () => Promise<MeshTerminalLaunchEnvironment & { notice?: string }>;
 }
 
 interface OpenMeshTerminalSession {
@@ -176,7 +164,7 @@ export async function stopMeshTerminalRuntime(nodeId: string, terminalSessionId:
 export class MeshInteractiveTerminalConnection implements InteractiveTerminalConnection {
   private readonly fetchImpl: typeof globalThis.fetch;
   private socket: MeshDuplexSocket | null = null;
-  private connectPromise: Promise<InteractiveTerminalConnectResult> | null = null;
+  private connectPromise: Promise<void> | null = null;
   private disposePromise: Promise<void> | null = null;
   private sessionRequestController: AbortController | null = null;
   private session: OpenMeshTerminalSession | null = null;
@@ -184,7 +172,7 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
   private closing = false;
   private ready = false;
   private receivedExit = false;
-  private readyResolve: ((result: InteractiveTerminalConnectResult) => void) | null = null;
+  private readyResolve: (() => void) | null = null;
   private readyReject: ((error: Error) => void) | null = null;
   private releaseRetryTimer: ReturnType<typeof setTimeout> | undefined;
   private releaseRetryAttempts = 0;
@@ -193,12 +181,12 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
     this.fetchImpl = config.fetch ?? globalThis.fetch;
   }
 
-  async connect(): Promise<InteractiveTerminalConnectResult> {
+  async connect(): Promise<void> {
     if (this.disposed) {
       throw new DomainError("mesh_terminal_connection_closed", "The Mesh terminal connection is closed.");
     }
     if (this.ready) {
-      return { runtimeConnectionMode: this.config.connectionMode };
+      return;
     }
     if (this.connectPromise) {
       return await this.connectPromise;
@@ -222,7 +210,7 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
     }
   }
 
-  private async connectInternal(): Promise<InteractiveTerminalConnectResult> {
+  private async connectInternal(): Promise<void> {
     if (this.disposed) {
       throw new DomainError("mesh_terminal_connection_closed", "The Mesh terminal connection is closed.");
     }
@@ -231,26 +219,13 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
     } catch (error) {
       if (this.disposed || !isDomainError(error) || error.code !== "mesh_terminal_runtime_not_found") throw error;
     }
-    const launch = await this.config.prepareLaunch();
-    try {
-      return await this.connectOnce("start", launch);
-    } catch (error) {
-      if (this.disposed || !isDomainError(error) || error.code !== "terminal_persistent_session_attach_unavailable") {
-        throw error;
-      }
-      const recovery = await this.config.onPersistentSessionAttachUnavailable?.();
-      if (!recovery) {
-        throw error;
-      }
-      return await this.connectOnce("start", { ...recovery, allowPersistentSessionCreate: true }, recovery.notice);
-    }
+    await this.connectOnce("start", await this.config.prepareLaunch());
   }
 
   private async connectOnce(
     intent: "attach" | "start",
     launch?: MeshTerminalLaunch,
-    recoveryNotice?: string,
-  ): Promise<InteractiveTerminalConnectResult> {
+  ): Promise<void> {
     let session: OpenMeshTerminalSession;
     try {
       if (this.disposed) {
@@ -266,7 +241,7 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
     }
     this.session = session;
     try {
-      return await this.connectSocket(session, recoveryNotice);
+      await this.connectSocket(session);
     } catch (error) {
       if (isDomainError(error) && error.details["launchRejected"] === true) {
         await launch?.cleanupFailedLaunch?.(error);
@@ -277,8 +252,7 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
 
   private async connectSocket(
     session: OpenMeshTerminalSession,
-    recoveryNotice?: string,
-  ): Promise<InteractiveTerminalConnectResult> {
+  ): Promise<void> {
     if (this.disposed || this.closing) {
       try {
         await this.releaseSessionWithFallback(session);
@@ -300,7 +274,7 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
       "x-clanky-mesh-session-token": session.sessionToken,
     });
     this.socket = socket;
-    const readyPromise = new Promise<InteractiveTerminalConnectResult>((resolve, reject) => {
+    const readyPromise = new Promise<void>((resolve, reject) => {
       this.readyResolve = resolve;
       this.readyReject = reject;
     });
@@ -351,10 +325,7 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
         "The Mesh terminal WebSocket closed before the terminal became ready.",
       ));
     }
-    const result = await readyPromise;
-    return recoveryNotice
-      ? { ...result, notice: recoveryNotice }
-      : result;
+    await readyPromise;
   }
 
   sendInput(data: string): void {
@@ -493,11 +464,6 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
       workspaceId: this.config.workspaceId,
       executionRoot: this.config.executionRoot,
       directory: this.config.directory,
-      provider: this.config.provider,
-      remoteSessionName: this.config.remoteSessionName,
-      connectionMode: this.config.connectionMode,
-      useTmux: this.config.useTmux,
-      allowPersistentSessionCreate: launch?.allowPersistentSessionCreate ?? false,
       environment: launch?.environment,
     };
     const request = { ...unsigned, signature: await signMeshPayload(buildMeshTerminalSessionSigningPayload(unsigned)) };
@@ -794,10 +760,7 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
         const resolve = this.readyResolve;
         this.readyResolve = null;
         this.readyReject = null;
-        resolve?.({
-          runtimeConnectionMode: frame.runtimeConnectionMode,
-          ...(frame.notice ? { notice: frame.notice } : {}),
-        });
+        resolve?.();
         return;
       }
       case "terminal.output":
