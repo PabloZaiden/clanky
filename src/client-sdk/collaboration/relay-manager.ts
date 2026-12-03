@@ -16,7 +16,6 @@ import { DomainError } from "../../domain/domain-error";
 import type { MeshRelayClientSocketFactory } from "../../core/mesh-relay-client-socket";
 import {
   MeshRelayConnector,
-  MESH_RELAY_MAX_PENDING_REQUESTS,
   type MeshRelayConnectorConfig,
   type MeshRelayInboundHandler,
   type MeshRelayConnectorOptions,
@@ -142,12 +141,6 @@ export class MeshRelayConnectorManager {
       throw new DomainError(
         "mesh_relay_disconnected",
         "No Mesh relay connection is being maintained.",
-      );
-    }
-    if (this.waiters.size >= MESH_RELAY_MAX_PENDING_REQUESTS) {
-      throw new DomainError(
-        "mesh_relay_connection_capacity",
-        "Too many requests are waiting for the Mesh relay connection.",
       );
     }
     return await new Promise<MeshRelayAuthOkFrame>((resolve, reject) => {

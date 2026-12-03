@@ -63,6 +63,7 @@ class RemoteChatRecovery {
 
   private enqueue(key: string, job: Recovery): void {
     if (this.stopped || job.controller.signal.aborted) { this.jobs.delete(key); return; }
+    const retryCeilingMs = Math.min(30_000, 250 * 2 ** Math.min(job.failures, 7));
     job.timer = setTimeout(() => {
       job.timer = undefined;
       job.operation = runWithExecutionOwner(job.owner, async () => {
@@ -92,7 +93,7 @@ class RemoteChatRecovery {
         this.jobs.delete(key);
         log.error("Remote conversation recovery failed", { chatId: job.chatId, error: String(error) });
       });
-    }, job.failures ? Math.min(30_000, 250 * 2 ** Math.min(job.failures, 7)) : 0);
+    }, job.failures ? retryCeilingMs * (0.5 + Math.random() * 0.5) : 0);
     job.timer.unref?.();
   }
 
