@@ -1,7 +1,5 @@
 import type { CurrentUser } from "@/platform/contracts";
-import type { ExecutionHostKind } from "@/shared";
-import type { InteractiveTerminalConnection } from "../../core/terminal";
-import type { TerminalAttachmentHandle } from "../../core/terminal-attachment-registry";
+import type { TerminalBridge } from "./terminal";
 import type { CollaborationSocketBridge } from "../../client-sdk/collaboration/socket";
 
 /**
@@ -12,8 +10,8 @@ export interface WebSocketData {
   workspaceProxy?: CollaborationSocketBridge;
   /** Canonical terminal session ID */
   terminalSessionId?: string;
-  /** Resolved transport for a canonical workspace terminal */
-  terminalTransport?: ExecutionHostKind;
+  /** Client supports flow-controlled screen restoration */
+  terminalRestore?: boolean;
   /** Whether this socket is a terminal transport socket */
   terminalMode?: boolean;
   /** Whether this socket is the CLI live-preview bridge */
@@ -28,9 +26,7 @@ export interface WebSocketData {
   /** Authenticated framework user for websocket operations that need persistence ownership */
   user?: CurrentUser;
   /** Active terminal bridge for terminal-mode sockets */
-  terminalBridge?: Pick<InteractiveTerminalConnection, "sendInput" | "resize" | "dispose">;
-  /** Core-owned attachment for canonical workspace terminal sessions */
-  terminalAttachment?: TerminalAttachmentHandle;
+  terminalBridge?: TerminalBridge;
   /** Whether this socket relays a Mesh terminal session on the execution peer */
   meshTerminalMode?: boolean;
   /** Mesh terminal session identifier */

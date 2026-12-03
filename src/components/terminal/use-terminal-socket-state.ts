@@ -11,7 +11,6 @@ export interface TerminalSocketState {
   terminalSocketRef: React.MutableRefObject<WebAppDuplex | null>;
   terminalReadyRef: React.MutableRefObject<boolean>;
   pendingOutputRef: React.MutableRefObject<string[]>;
-  pendingOscColorQueryRef: React.MutableRefObject<string>;
   lastSentResizeRef: React.MutableRefObject<{ cols: number; rows: number } | null>;
   terminalConnectInFlightRef: React.MutableRefObject<boolean>;
 }
@@ -21,7 +20,6 @@ export function useTerminalSocketState(): TerminalSocketState {
   const terminalSocketRef = useRef<WebAppDuplex | null>(null);
   const terminalReadyRef = useRef(false);
   const pendingOutputRef = useRef<string[]>([]);
-  const pendingOscColorQueryRef = useRef("");
   const lastSentResizeRef = useRef<{ cols: number; rows: number } | null>(null);
   const terminalConnectInFlightRef = useRef(false);
 
@@ -31,7 +29,6 @@ export function useTerminalSocketState(): TerminalSocketState {
     terminalSocketRef,
     terminalReadyRef,
     pendingOutputRef,
-    pendingOscColorQueryRef,
     lastSentResizeRef,
     terminalConnectInFlightRef,
   };

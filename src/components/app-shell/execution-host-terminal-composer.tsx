@@ -36,7 +36,6 @@ export function ExecutionHostTerminalComposer({
         executionHost: host.ref,
         name: `${host.name} terminal`,
         directory: getExecutionHostDefaultDirectory(host),
-        connectionMode: "dtach",
         useTmux,
       });
       navigateWithinShell({ view: "terminal", terminalSessionId: session.config.id });

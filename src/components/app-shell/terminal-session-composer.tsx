@@ -29,7 +29,7 @@ export function TerminalSessionComposer({
   const formId = useId();
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | undefined>(initialWorkspaceId ?? workspaces[0]?.id);
   const [name, setName] = useState("");
-  const [connectionMode, setConnectionMode] = useState<TerminalConnectionMode>("dtach");
+  const [connectionMode, setConnectionMode] = useState<TerminalConnectionMode>("direct");
   const [useTmux, setUseTmux] = useState(readStoredUseTmuxPreference);
   const [submitting, setSubmitting] = useState(false);
 
@@ -105,8 +105,8 @@ export function TerminalSessionComposer({
             value={connectionMode}
             onChange={(e) => setConnectionMode(e.target.value as TerminalConnectionMode)}
           >
-            <option value="dtach">Persistent (dtach)</option>
-            <option value="direct">Direct</option>
+            <option value="direct">Clanky</option>
+            <option value="dtach">dtach</option>
           </select>
         </div>
 

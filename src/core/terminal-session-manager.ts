@@ -18,6 +18,7 @@ import {
   type Workspace,
 } from "@/shared";
 import type { CreateTerminalSessionRequest, UpdateTerminalSessionRequest } from "@/contracts";
+import { INTERACTIVE_TERMINAL_RETENTION_VERSION, supportsExecutionHostCapability } from "@/shared/execution-host";
 import { getWorkspace, touchWorkspace } from "../persistence/workspaces";
 import {
   countTerminalSessionsByWorkspace,
@@ -42,6 +43,9 @@ import {
 import { executionHostService } from "./execution-host-service";
 import { closeCommandExecutor } from "./command-executor";
 import { getInteractiveResourceInternal } from "./collaboration-interactive";
+import { getWorkerRegistration } from "../persistence/mesh";
+import { requireExecutionOwnerUserId } from "../context/user-context";
+import { stopMeshTerminalRuntime } from "./terminal/mesh-terminal-connection";
 
 const log = createLogger("core:terminal-session-manager");
 
@@ -89,8 +93,9 @@ export class TerminalSessionManager {
   }
 
   async disposeSessionRuntime(session: TerminalSession): Promise<void> {
-    await blockAndCloseTerminalAttachment(session.config.id);
     try {
+      await blockAndCloseTerminalAttachment(session.config.id);
+      await this.stopWorkerRuntime(session);
       await this.deletePersistentSession(session);
     } finally {
       unblockTerminalAttachment(session.config.id);
@@ -165,8 +170,8 @@ export class TerminalSessionManager {
     return await this.withSessionLock(
       session,
       async () => {
-        await blockAndCloseTerminalAttachment(id);
         try {
+          await blockAndCloseTerminalAttachment(id);
           return await this.deleteSessionUnlocked(id);
         } finally {
           unblockTerminalAttachment(id);
@@ -182,8 +187,8 @@ export class TerminalSessionManager {
     // Workspace deletion already owns this lock across its full cleanup transaction.
     const operation = async (): Promise<void> => {
       for (const session of await listTerminalSessionsByWorkspace(workspaceId)) {
-        await blockAndCloseTerminalAttachment(session.config.id);
         try {
+          await blockAndCloseTerminalAttachment(session.config.id);
           await this.deleteSessionUnlocked(session.config.id);
         } finally {
           unblockTerminalAttachment(session.config.id);
@@ -271,6 +276,8 @@ export class TerminalSessionManager {
     await executionHostService.requireCapability(
       options.host,
       "interactiveTerminal",
+      undefined,
+      options.host.kind === "mesh" ? INTERACTIVE_TERMINAL_RETENTION_VERSION : undefined,
     );
     const binding = executionHostService.getBinding(options.host);
     const now = new Date().toISOString();
@@ -318,6 +325,8 @@ export class TerminalSessionManager {
     executionHostService.requireBindingCapability(
       options.workspace.executionHostBinding,
       "interactiveTerminal",
+      undefined,
+      options.workspace.executionHostBinding.host.kind === "mesh" ? INTERACTIVE_TERMINAL_RETENTION_VERSION : undefined,
     );
     const now = new Date().toISOString();
     const sessionId = crypto.randomUUID();
@@ -366,6 +375,7 @@ export class TerminalSessionManager {
     if (!currentSession) {
       return false;
     }
+    await this.stopWorkerRuntime(currentSession);
     await this.deletePersistentSessionBestEffort(currentSession);
     if (currentSession.config.workspaceId) {
       const identity = await managedContextIdentityResolver.forTerminalSession(
@@ -390,6 +400,20 @@ export class TerminalSessionManager {
       });
     }
     return deleted;
+  }
+
+  private async stopWorkerRuntime(session: TerminalSession): Promise<void> {
+    const host = session.config.executionHostBinding.host;
+    if (host.kind !== "mesh") return;
+    const registration = await getWorkerRegistration(host.nodeId, requireExecutionOwnerUserId());
+    if (!registration || registration.grantStatus !== "active" || !supportsExecutionHostCapability(
+      registration.workerCapabilities ?? {}, "interactiveTerminal", INTERACTIVE_TERMINAL_RETENTION_VERSION,
+    )) return;
+    try {
+      await stopMeshTerminalRuntime(host.nodeId, session.config.id);
+    } catch (error) {
+      throw new DomainError("mesh_terminal_stop_unconfirmed", "The Mesh worker did not confirm the terminal stopped.", { cause: error });
+    }
   }
 
   private async deletePersistentSessionBestEffort(session: TerminalSession): Promise<void> {

@@ -202,11 +202,13 @@ export class BrowserCollaborationClient implements WebAppExternalClient {
     options.signal?.throwIfAborted();
     const url = new URL(path, "https://client.invalid");
     if (url.origin !== "https://client.invalid" || url.pathname !== "/api/terminal"
-      || url.hash || [...url.searchParams.keys()].some((key) => key !== "terminalSessionId")
-      || url.searchParams.getAll("terminalSessionId").length !== 1) {
+      || url.hash || [...url.searchParams.keys()].some((key) => key !== "terminalSessionId" && key !== "restore")
+      || url.searchParams.getAll("terminalSessionId").length !== 1
+      || url.searchParams.getAll("restore").some((value) => value !== "1")
+      || url.searchParams.getAll("restore").length > 1) {
       throw new DomainError("collaboration_operation_forbidden", "Only an app-owned shared terminal is available in this browser.");
     }
-    const target = collaborationTerminalOperation(url.searchParams.get("terminalSessionId")!);
+    const target = collaborationTerminalOperation(url.searchParams.get("terminalSessionId")!, url.searchParams.has("restore"));
     if (!target) throw new DomainError("collaboration_authority_required", "Select a terminal in a shared workspace.");
     if (this.channels.size >= 64) throw new DomainError("collaboration_connection_capacity", "Too many open browser terminals.");
     const token = Symbol("terminal");

@@ -62,6 +62,7 @@ import {
 import type { ClankyRealtimeEvent } from "@/shared/realtime";
 import { CLANKY_VERSION } from "./version";
 import { resolveTerminal } from "./core/terminal-connection";
+import { closeAllTerminalRuntimes } from "./core/terminal-attachment-registry";
 import { terminalSessionManager } from "./core/terminal-session-manager";
 import { isDomainError } from "./domain/domain-error";
 import { meshTerminalGateway } from "./core/mesh-terminal-gateway";
@@ -499,12 +500,14 @@ export const routes = defineRoutes<ClankyRealtimeEvent>({
     operations: { GET: { automation: { policy: "excluded", reason: "Raw terminal websocket transport." } } },
     async GET(req, ctx): Promise<Response | undefined> {
       const user = ctx.requireUser();
-      const terminalSessionId = new URL(req.url).searchParams.get("terminalSessionId")?.trim();
+      const { searchParams } = new URL(req.url);
+      const terminalSessionId = searchParams.get("terminalSessionId")?.trim();
+      const terminalRestore = searchParams.get("restore") === "1";
       if (!terminalSessionId) {
         return new Response("terminalSessionId is required", { status: 400 });
       }
       try {
-        const workspaceProxy = remoteTerminalProxy(terminalSessionId, user);
+        const workspaceProxy = remoteTerminalProxy(terminalSessionId, user, terminalRestore);
         if (workspaceProxy) {
           return authorizedRawWebSocketUpgrade(user.id, () => {
             const upgraded = ctx.server?.upgrade(req, {
@@ -514,7 +517,7 @@ export const routes = defineRoutes<ClankyRealtimeEvent>({
             return upgraded ? undefined : new Response("WebSocket upgrade failed", { status: 400 });
           });
         }
-        const resolved = await runWithCurrentUser(
+        await runWithCurrentUser(
           user,
           async () => await resolveTerminal(terminalSessionId),
         );
@@ -523,7 +526,7 @@ export const routes = defineRoutes<ClankyRealtimeEvent>({
             data: {
               webappSocketHandler: "clanky",
               terminalSessionId,
-              terminalTransport: resolved.executionHostBinding.host.kind,
+              terminalRestore,
               terminalMode: true,
               user,
             },
@@ -805,6 +808,8 @@ export async function getWebAppServer(
         await cleanup(closeSshAgentSockets);
         await cleanup(() => workspaceRealtimeSources.stop());
         await cleanup(() => workspaceClientSockets.stop());
+        await cleanup(closeAllTerminalRuntimes);
+        await cleanup(closeAllMeshTerminalConnections);
         await cleanup(stopWorkspaceDirect);
         workspaceClientController.stop();
         await cleanup(stopBackgroundWorkers);
@@ -826,7 +831,6 @@ export async function getWebAppServer(
         if (!meshWorker) await cleanup(() => controllerWorkerConnectionService.stopRuntime());
         await cleanup(() => meshTerminalGateway.closeAll());
         await cleanup(() => meshTcpTunnelGateway.closeAll());
-        await cleanup(closeAllMeshTerminalConnections);
         await cleanup(() => meshHarnessGateway.closeAll());
         await cleanup(() => harnessSecretFiles.close());
         if (errors.length > 0) throw new AggregateError(errors, "Clanky shutdown cleanup failed.");

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   MESH_TERMINAL_CAPABILITY,
+  MESH_RETAINED_TERMINAL_CAPABILITY,
   MESH_TERMINAL_MAX_CLIPBOARD_BYTES,
   MESH_TERMINAL_MAX_INPUT_BYTES,
   MESH_TERMINAL_MAX_OUTPUT_BYTES,
@@ -15,29 +16,49 @@ const byteBoundedString = (maximumBytes: number) => z.string().refine(
   { message: `String exceeds the ${String(maximumBytes)} byte limit` },
 );
 
-export const MeshTerminalSessionRequestSchema = z.object({
+const MeshTerminalIdentitySchema = z.object({
   protocolVersion: MeshTerminalProtocolVersionSchema,
-  capability: z.literal(MESH_TERMINAL_CAPABILITY),
   requestId: z.string().trim().min(1).max(200),
   callerNodeId: z.string().trim().min(1).max(200),
   callerPublicKey: z.string().min(1).max(16_384),
   callerFingerprint: z.string().trim().min(1).max(200),
   callerEncryptionPublicKey: z.string().min(1).max(16_384),
   targetNodeId: z.string().trim().min(1).max(200),
+  terminalSessionId: z.string().trim().min(1).max(200),
+  nonce: z.string().trim().min(1).max(200),
+  expiresAt: z.string().datetime(),
+  signature: z.string().trim().min(1).max(16_384),
+});
+
+const MeshTerminalLaunchSchema = MeshTerminalIdentitySchema.extend({
   workspaceId: z.string().trim().min(1).max(200),
   executionRoot: MeshTerminalPathSchema,
   directory: MeshTerminalPathSchema,
   provider: AgentProviderSchema,
-  terminalSessionId: z.string().trim().min(1).max(200),
   remoteSessionName: z.string().trim().min(1).max(200),
   connectionMode: z.enum(["dtach", "direct"]),
   useTmux: z.boolean(),
   allowPersistentSessionCreate: z.boolean().default(true),
   environment: z.record(z.string(), z.string()).optional(),
-  nonce: z.string().trim().min(1).max(200),
-  expiresAt: z.string().datetime(),
-  signature: z.string().trim().min(1).max(16_384),
 });
+
+export const MeshTerminalSessionRequestSchema = z.discriminatedUnion("capability", [
+  MeshTerminalLaunchSchema.extend({ capability: z.literal(MESH_TERMINAL_CAPABILITY) }),
+  MeshTerminalLaunchSchema.extend({
+    capability: z.literal(MESH_RETAINED_TERMINAL_CAPABILITY),
+    intent: z.enum(["attach", "start"]),
+    restore: z.boolean(),
+  }),
+]);
+
+export const MeshTerminalStopRequestSchema = MeshTerminalIdentitySchema.extend({
+  capability: z.literal(MESH_RETAINED_TERMINAL_CAPABILITY),
+  intent: z.literal("stop"),
+});
+export const MeshTerminalAdmissionRequestSchema = z.union([
+  MeshTerminalStopRequestSchema,
+  MeshTerminalSessionRequestSchema,
+]);
 
 export const MeshTerminalSessionCloseRequestSchema = z.object({
   protocolVersion: MeshTerminalProtocolVersionSchema,
@@ -57,6 +78,7 @@ export const MeshTerminalClientFrameSchema = z.discriminatedUnion("type", [
     rows: z.number().int().min(1).max(10_000),
   }),
   z.object({ type: z.literal("terminal.close") }),
+  z.object({ type: z.literal("terminal.restore.ack"), sequence: z.number().int().nonnegative() }),
   z.object({ type: z.literal("ping") }),
 ]);
 
@@ -71,6 +93,17 @@ export const MeshTerminalServerFrameSchema = z.discriminatedUnion("type", [
     data: byteBoundedString(MESH_TERMINAL_MAX_OUTPUT_BYTES),
   }),
   z.object({
+    type: z.literal("terminal.restore"),
+    cols: z.number().int().min(2).max(1_000),
+    rows: z.number().int().min(1).max(1_000),
+    sequence: z.literal(0),
+  }),
+  z.object({
+    type: z.literal("terminal.restore.output"),
+    data: byteBoundedString(MESH_TERMINAL_MAX_OUTPUT_BYTES),
+    sequence: z.number().int().positive(),
+  }),
+  z.object({
     type: z.literal("terminal.clipboard"),
     text: byteBoundedString(MESH_TERMINAL_MAX_CLIPBOARD_BYTES),
   }),
@@ -83,11 +116,13 @@ export const MeshTerminalServerFrameSchema = z.discriminatedUnion("type", [
     type: z.literal("terminal.error"),
     code: z.string().max(200).optional(),
     message: z.string().min(1).max(4_096),
+    launchRejected: z.literal(true).optional(),
   }),
   z.object({ type: z.literal("pong") }),
 ]);
 
 export type MeshTerminalSessionRequest = z.infer<typeof MeshTerminalSessionRequestSchema>;
+export type MeshTerminalStopRequest = z.infer<typeof MeshTerminalStopRequestSchema>;
 export type MeshTerminalSessionCloseRequest = z.infer<
   typeof MeshTerminalSessionCloseRequestSchema
 >;

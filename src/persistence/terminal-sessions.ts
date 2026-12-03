@@ -23,7 +23,13 @@ const log = createLogger("persistence:terminal-sessions");
 
 export function resetTerminalConnections(): number {
   return getDatabase().run(
-    "UPDATE terminal_sessions SET status = 'disconnected' WHERE user_id = ? AND (? IS NULL OR workspace_id = ?) AND status IN ('connected', 'connecting')",
+    `UPDATE terminal_sessions SET status = 'disconnected'
+     WHERE user_id = ? AND (? IS NULL OR workspace_id = ?) AND status IN ('connected', 'connecting')
+       AND NOT EXISTS (
+         SELECT 1 FROM execution_hosts
+         WHERE execution_hosts.id = terminal_sessions.execution_host_id
+           AND execution_hosts.user_id = terminal_sessions.user_id AND execution_hosts.kind = 'mesh'
+       )`,
     [requireResourcePersistenceUserId("terminal"), ...workspacePersistenceParameters()],
   ).changes;
 }

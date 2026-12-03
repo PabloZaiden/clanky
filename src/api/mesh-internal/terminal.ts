@@ -1,7 +1,7 @@
 import { defineRoutes } from "@/platform/server";
 import {
   MeshTerminalSessionCloseRequestSchema,
-  MeshTerminalSessionRequestSchema,
+  MeshTerminalAdmissionRequestSchema,
 } from "@/contracts/schemas/mesh-terminal";
 import { meshTerminalGateway } from "../../core/mesh-terminal-gateway";
 import { assertMeshRequestTransport } from "../../core/mesh-transport-security";
@@ -26,7 +26,7 @@ export const meshTerminalRoutes = defineRoutes({
     },
     tags: ["mesh", "internal", "terminal"],
     async POST(req): Promise<Response> {
-      const parsed = await parseAndValidate(MeshTerminalSessionRequestSchema, req);
+      const parsed = await parseAndValidate(MeshTerminalAdmissionRequestSchema, req);
       if (!parsed.success) return parsed.response;
       const headerError = validateMeshIdentityHeaders(
         req,
@@ -37,6 +37,10 @@ export const meshTerminalRoutes = defineRoutes({
       if (headerError) return headerError;
       try {
         assertMeshRequestTransport(req, parsed.data.protocolVersion);
+        if ("intent" in parsed.data && parsed.data.intent === "stop") {
+          await meshTerminalGateway.stopRuntime(parsed.data);
+          return Response.json({ success: true });
+        }
         const session = await meshTerminalGateway.createSession(parsed.data);
         return Response.json({
           protocolVersion: session.protocolVersion,

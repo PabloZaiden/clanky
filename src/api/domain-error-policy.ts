@@ -275,10 +275,13 @@ const API_DOMAIN_ERROR_CODES = {
   mesh_public_base_url_not_configured: true,
   mesh_role_invalid: true,
   mesh_terminal_capability_mismatch: true,
+  mesh_terminal_capacity: true,
   mesh_terminal_context_changed: true,
+  mesh_terminal_runtime_not_found: true,
   mesh_terminal_capability_unavailable: true,
   mesh_terminal_session_expired: true,
   mesh_terminal_session_invalid: true,
+  mesh_terminal_stop_unconfirmed: true,
   mesh_terminal_target_invalid: true,
   mesh_tunnel_target_invalid: true,
   mesh_worker_kill_expired: true,
@@ -1156,9 +1159,17 @@ const POLICY_PROFILES = {
         status: 404,
         message: "The Mesh role is invalid.",
       },
+      mesh_terminal_capacity: {
+        status: 503,
+        message: "The Mesh worker is at terminal capacity.",
+      },
       mesh_terminal_context_changed: {
         status: 403,
         message: "The Mesh terminal context changed.",
+      },
+      mesh_terminal_runtime_not_found: {
+        status: 404,
+        message: "There is no running terminal to reattach on the worker.",
       },
       mesh_terminal_session_expired: {
         status: 401,
@@ -1396,6 +1407,10 @@ const POLICY_PROFILES = {
         status: 404,
         error: "not_found",
         message: "Terminal session not found",
+      },
+      mesh_terminal_stop_unconfirmed: {
+        status: 503,
+        message: "The Mesh worker did not confirm the terminal stopped. The terminal was not deleted.",
       },
     },
   },
