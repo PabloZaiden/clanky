@@ -288,7 +288,7 @@ export class MeshCommandExecutorClient {
   private readonly managedEnvironment?: Record<string, string>;
   private readonly controlTools: boolean;
   private readonly continuity: MeshCommandExecutorClientConfig["continuity"];
-  supportsContinuity = false;
+
   private session: MeshExecutionSession | null = null;
   private route: MeshPeerRoute | null = null;
   private openingSession: Promise<void> | null = null;
@@ -302,6 +302,10 @@ export class MeshCommandExecutorClient {
   private readonly activeRequestControllers = new Set<AbortController>();
   private inFlightRequests = 0;
   private readonly requestWaiters: MeshRequestWaiter[] = [];
+
+  get usesContinuity(): boolean {
+    return this.continuity !== undefined;
+  }
 
   constructor(config: MeshCommandExecutorClientConfig) {
     this.workspaceId = config.workspaceId;
@@ -450,8 +454,7 @@ export class MeshCommandExecutorClient {
     }
     const route = registration.route;
     const protocolVersion: MeshExecutionProtocolVersion = await discoverMeshWorkerGeneration(
-      registration, signal, this.fetchImpl, this.controlTools,
-      this.continuity ? (supported) => { this.supportsContinuity = supported; } : undefined,
+      registration, signal, this.fetchImpl,
     );
     if (this.channel === MESH_HARNESS_CHANNEL) {
       if (!this.adapter) throw new DomainError("mesh_execution_protocol_mismatch", "A native Mesh lease requires an adapter.");
@@ -480,7 +483,7 @@ export class MeshCommandExecutorClient {
         ...(channel === MESH_HARNESS_CHANNEL ? { adapter: this.adapter, ownerId: localUserId } : {}),
         environment: this.managedEnvironment,
         ...(this.controlTools ? { controlTools: MESH_EXECUTION_CONTROL_VERSION } : {}),
-        ...(this.supportsContinuity && this.continuity
+        ...(this.continuity
           ? { continuity: { version: 1 as const, ...this.continuity } } : {}),
         nonce: crypto.randomUUID(),
         expiresAt: new Date(Date.now() + sessionTtlMs).toISOString(),

@@ -191,7 +191,6 @@ interface MeshExecutionSession {
   expiresAt: number;
   environment?: Record<string, string>;
   controlTools?: typeof MESH_EXECUTION_CONTROL_VERSION;
-  legacyControlCredential?: string;
   continuity?: MeshExecutionSessionRequest["continuity"];
   executor: CommandExecutor;
   requestIds: Set<string>;
@@ -623,7 +622,6 @@ export class MeshExecutionGateway {
       expiresAt,
       environment,
       controlTools: request.controlTools,
-      legacyControlCredential: request.controlCredential,
       continuity: request.continuity,
       executor: new CommandExecutorImpl({
         directory: executionRoot,
@@ -700,7 +698,7 @@ export class MeshExecutionGateway {
   async getHarnessSessionConfig(sessionId: string, sessionToken: string): Promise<{
     callerNodeId: string; workspaceId: string; ownerId: string;
     executionNodeId: string;
-    adapter: HarnessAdapter; directory: string; bindingDirectory: string; environment?: Record<string, string>; controlTools?: typeof MESH_EXECUTION_CONTROL_VERSION; legacyControlCredential?: string;
+    adapter: HarnessAdapter; directory: string; bindingDirectory: string; environment?: Record<string, string>; controlTools?: typeof MESH_EXECUTION_CONTROL_VERSION;
     continuity?: MeshExecutionSessionRequest["continuity"];
   }> {
     const { session } = await this.requireValidatedSession(sessionId, sessionToken, {
@@ -720,7 +718,6 @@ export class MeshExecutionGateway {
       adapter: session.adapter, directory: session.directory, bindingDirectory: session.bindingDirectory, environment,
       continuity: session.continuity,
       controlTools: session.controlTools,
-      legacyControlCredential: session.legacyControlCredential,
     };
   }
 

@@ -9,7 +9,6 @@
  */
 
 import { utf8ByteLength } from "@/shared/encoding";
-import { MESH_PROTOCOL_VERSION } from "@/shared/mesh-protocol";
 import type { CollaborationClientLogger } from "../client-sdk/collaboration/types";
 import { MeshRelayStreamError } from "./mesh-relay-errors";
 import type { MeshRelayDataStream } from "./mesh-relay-data-stream";
@@ -39,7 +38,7 @@ export interface MeshRelayHttpResponseFrame {
   status: number;
   statusText: string;
   headers: Record<string, string>;
-  responseFlowControl?: typeof MESH_RELAY_RESPONSE_FLOW_VERSION;
+  responseFlowControl: typeof MESH_RELAY_RESPONSE_FLOW_VERSION;
 }
 
 export interface MeshRelayHttpResponseEndFrame {
@@ -135,14 +134,17 @@ export function parseMeshRelayHttpFrame(text: string): MeshRelayHttpFrame {
       ) {
         throw invalidFrame();
       }
+      if (record["responseFlowControl"] !== MESH_RELAY_RESPONSE_FLOW_VERSION) {
+        throw new MeshRelayStreamError(
+          "mesh_relay_response_flow_required", "Mesh v8 requires HTTP response flow control.",
+        );
+      }
       return {
         type: "http.response",
         status,
         statusText: record["statusText"].slice(0, 512),
         headers: parseHeaderRecord(record["headers"]),
-        ...(record["responseFlowControl"] === MESH_RELAY_RESPONSE_FLOW_VERSION
-          ? { responseFlowControl: MESH_RELAY_RESPONSE_FLOW_VERSION }
-          : {}),
+        responseFlowControl: MESH_RELAY_RESPONSE_FLOW_VERSION,
       };
     }
     default:
@@ -210,7 +212,6 @@ function toBodyStream(
 function readBodyStream(
   stream: MeshRelayDataStream,
   finish: (code: number, reason: string) => void,
-  responseFlowControl: boolean,
 ): ReadableStream<Uint8Array> {
   let finished = false;
   let consumedBytes = 0;
@@ -222,7 +223,7 @@ function readBodyStream(
       }
       try {
         // The next pull confirms consumption, not just arrival in our queue.
-        if (responseFlowControl && consumedBytes !== deliveredBytes && !stream.closed) {
+        if (consumedBytes !== deliveredBytes && !stream.closed) {
           stream.send(JSON.stringify({ type: "http.response.ack", bytes: deliveredBytes }));
           consumedBytes = deliveredBytes;
         }
@@ -279,7 +280,7 @@ function readBodyStream(
         "The Mesh relay response body was cancelled",
       );
     },
-  }, { highWaterMark: responseFlowControl ? 0 : 1 });
+  }, { highWaterMark: 0 });
 }
 
 function closeFailedHttpRequest(
@@ -333,7 +334,6 @@ export interface MeshRelayHttpRequestInit {
   signal?: AbortSignal;
   responseHeaderTimeoutMs?: number;
   onDispatch?: () => void;
-  responseFlowControl?: boolean;
 }
 
 /**
@@ -443,14 +443,6 @@ export async function performMeshRelayHttpRequest(
     if (frame.type !== "http.response") {
       throw invalidFrame();
     }
-    if (frame.responseFlowControl && !init.responseFlowControl) {
-      throw invalidFrame();
-    }
-    if (stream.protocolVersion === MESH_PROTOCOL_VERSION && !frame.responseFlowControl) {
-      throw new MeshRelayStreamError(
-        "mesh_relay_response_flow_required", "Mesh v8 requires HTTP response flow control.",
-      );
-    }
     cancelUpload();
     const finish = (code: number, reason: string): void => {
       release();
@@ -480,7 +472,7 @@ export async function performMeshRelayHttpRequest(
       finish(1000, "The Mesh relay response completed");
       body = null;
     } else {
-      body = readBodyStream(stream, finish, frame.responseFlowControl !== undefined);
+      body = readBodyStream(stream, finish);
     }
     return new Response(body, {
       status: frame.status,

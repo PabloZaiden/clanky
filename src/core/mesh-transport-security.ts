@@ -35,18 +35,18 @@ export function isSecureMeshRequest(request: Request, config?: RuntimeConfig): b
 export function meshRequestProtocolVersions(request: Request): readonly MeshProtocolVersion[] {
   const relay = relayRequestSecurity.get(request);
   return isSecureMeshRequest(request)
-    ? MESH_SUPPORTED_PROTOCOL_VERSIONS.filter((version) => relay === undefined || version <= relay.protocolVersion)
+    ? MESH_SUPPORTED_PROTOCOL_VERSIONS.filter((version) => relay === undefined || version === relay.protocolVersion)
     : [];
 }
 
-export function assertMeshTransportSecurity(version: MeshProtocolVersion, secure: boolean, maximumVersion?: MeshProtocolVersion): void {
+export function assertMeshTransportSecurity(version: MeshProtocolVersion, secure: boolean, transportVersion?: MeshProtocolVersion): void {
   if (!isSupportedMeshProtocolVersion(version)) {
     throw new DomainError("mesh_execution_protocol_mismatch", "The Mesh protocol version is unsupported.");
   }
   if (!secure) {
     throw new DomainError("mesh_tls_required", "TLS-only Mesh sessions require HTTPS/WSS on every hop.");
   }
-  if (maximumVersion !== undefined && version > maximumVersion) {
+  if (transportVersion !== undefined && version !== transportVersion) {
     throw new DomainError("mesh_execution_protocol_mismatch", "The Mesh stream does not support this generation.");
   }
 }

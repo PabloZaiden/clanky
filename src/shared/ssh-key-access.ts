@@ -1,7 +1,6 @@
 import type { ExecutionHostBinding, ExecutionHostRef } from "./execution-host";
 
 export const MESH_SSH_AGENT_VERSION = 1;
-export const MESH_SSH_AGENT_CONTEXT_VERSION = 1;
 export const MESH_SSH_AGENT_HEADER = "x-clanky-mesh-ssh-agent";
 export const MESH_SSH_AGENT_PATH = "/api/mesh/internal/ssh-agent";
 export const SSH_AGENT_MAX_FRAME_BYTES = 256 * 1024;

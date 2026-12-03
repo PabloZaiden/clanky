@@ -6,7 +6,7 @@ import {
   type ExecutionHostBinding, type ExecutionHostRef,
 } from "@/shared/execution-host";
 import type { MeshSshAgentRequest } from "@/contracts/schemas/ssh-key-access";
-import { MESH_SSH_AGENT_CONTEXT_VERSION, MESH_SSH_AGENT_VERSION, type SshAgentContext, type SshAgentIdentity, type SshKeyAccessTarget, type SshKeySource, type SshPublicKey, type WorkspaceSshKeyAccess } from "@/shared/ssh-key-access";
+import type { SshAgentContext, SshAgentIdentity, SshKeyAccessTarget, SshKeySource, SshPublicKey, WorkspaceSshKeyAccess } from "@/shared/ssh-key-access";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { getAccountStore, getDataDir } from "../persistence/database";
 import { getWorkspace } from "../persistence/workspaces";
@@ -23,7 +23,7 @@ import { getMeshRuntimeRole } from "./mesh-runtime";
 import { callSshMeshPeer, type SshMeshPeer } from "./ssh-agent-mesh";
 import { refreshControllerTlsPin, refreshWorkerTlsPin } from "./mesh-tls-rotation";
 import { isMeshOutboundRoute, type MeshWorkerRegistration } from "@/shared/mesh";
-import { MESH_LEGACY_PROTOCOL_VERSION } from "@/shared/mesh-protocol";
+import { MESH_PROTOCOL_VERSION } from "@/shared/mesh-protocol";
 import { meshWorkerRouteVersion } from "./mesh-route-version";
 import {
   decodeSshBase64, listSourceAgentIdentities, parseSshAgentIdentities, parseSshAgentRequest, signWithSourceAgent, sshAgentError,
@@ -87,10 +87,9 @@ function publicSource(source: StoredSshKeySource): SshKeySource {
   return result;
 }
 function workerPeer(worker: MeshWorkerRegistration): SshMeshPeer {
-  const observed = worker.workerNegotiatedProtocolVersion ?? MESH_LEGACY_PROTOCOL_VERSION;
   return {
     nodeId: worker.workerNodeId, publicKey: worker.workerPublicKey, route: worker.route,
-    protocolVersion: meshWorkerRouteVersion(worker) >= observed ? observed : MESH_LEGACY_PROTOCOL_VERSION,
+    protocolVersion: meshWorkerRouteVersion(worker),
   };
 }
 async function hostIdentity(userId: string, host: ExecutionHostRef): Promise<{ fingerprint: string; peer?: SshMeshPeer }> {
@@ -157,7 +156,7 @@ async function controllerPeer(controllerNodeId: string): Promise<SshMeshPeer> {
   if (!isMeshOutboundRoute(grant.controllerRoute)) await refreshControllerTlsPin(grant);
   return {
     nodeId: controllerNodeId, publicKey: grant.controllerPublicKey, route: grant.controllerRoute,
-    protocolVersion: grant.controllerNegotiatedProtocolVersion ?? MESH_LEGACY_PROTOCOL_VERSION,
+    protocolVersion: MESH_PROTOCOL_VERSION,
   };
 }
 async function workerSocket(controllerNodeId: string, leaseId?: string): Promise<ScopedSshAgentSocket> {
@@ -467,7 +466,6 @@ export const sshKeyAccessService = {
 
 export async function receiveSshAgentOperation(request: MeshSshAgentRequest, verifiedPublicKey: string): Promise<unknown> {
   const operation = request.operation;
-  if (operation.kind === "capability") return { sshAgent: MESH_SSH_AGENT_VERSION, contexts: MESH_SSH_AGENT_CONTEXT_VERSION };
   if (getMeshRuntimeRole() === "controller") {
     if (operation.kind === "context-request") {
       return (await scopedRequest(

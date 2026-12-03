@@ -104,7 +104,7 @@ class DirectSession {
         stream: this.stream, method: "POST",
         path: enrollment ? MESH_RELAY_CLIENT_ENROLLMENT_PATH : MESH_RELAY_CLIENT_OPERATION_PATH,
         headers: opening.headers, initiatorNodeId: opening.identity.nodeId,
-        secureTransport: true, transportProtocolVersion: opening.protocolVersion, directWorkspace: true,
+        secureTransport: true, directWorkspace: true,
         dispatch: async (request) => enrollment
           ? await enrollWorkspaceClient(request) : await dispatchWorkspaceClient(request),
         reportStatus: () => {},

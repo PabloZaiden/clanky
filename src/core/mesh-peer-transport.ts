@@ -1,4 +1,5 @@
 import { isMeshOutboundRoute, type MeshPeerRoute } from "@/shared/mesh";
+import { MESH_PROTOCOL_VERSION } from "@/shared/mesh-protocol";
 import { assertSelfSignedTlsCertificate } from "../lib/tls-certificate";
 import { checkServerIdentity, type ConnectionOptions } from "node:tls";
 import { meshTargetTlsTrust } from "./mesh-tls-trust";
@@ -25,7 +26,7 @@ export function describeMeshTransportFailure(error: unknown): string {
 }
 
 function assertMeshPeerTransport(route: MeshPeerRoute): void {
-  assertMeshTransportSecurity(7, new URL(route.kind === "direct" ? route.endpoint : route.relayUrl).protocol === "https:");
+  assertMeshTransportSecurity(MESH_PROTOCOL_VERSION, new URL(route.kind === "direct" ? route.endpoint : route.relayUrl).protocol === "https:");
 }
 
 export interface MeshPeerRequest {

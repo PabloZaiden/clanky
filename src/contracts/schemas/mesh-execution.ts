@@ -8,7 +8,6 @@ import {
   MESH_EXECUTION_CONTROL_VERSION,
 } from "@/shared/mesh-execution";
 import { MeshProtocolVersionSchema } from "./mesh-protocol";
-import { MESH_LEGACY_PROTOCOL_VERSION } from "@/shared/mesh-protocol";
 import { AgentProviderSchema } from "./workspace";
 import { GIT_COMMAND_SCOPES } from "@/shared/execution-host";
 import { HARNESS_ADAPTER_IDS } from "@/shared/harness-events";
@@ -44,8 +43,6 @@ export const MeshExecutionSessionRequestSchema = z.object({
     contextId: z.string().min(1).max(500),
     binding: HarnessConversationBindingSchema.optional(),
   }).strict().optional(),
-  // v1 controllers only; retained by the isolated rollout adapter.
-  controlCredential: z.string().min(1).max(4096).optional(),
   nonce: z.string().trim().min(1).max(200),
   expiresAt: z.string().datetime(),
   signature: z.string().trim().min(1).max(16_384),
@@ -53,7 +50,7 @@ export const MeshExecutionSessionRequestSchema = z.object({
   if (value.channel === MESH_HARNESS_CHANNEL && (!value.adapter || !value.ownerId)) {
     ctx.addIssue({ code: "custom", path: ["channel"], message: "Native sessions require adapter and owner." });
   }
-  if ((value.controlTools !== undefined || value.controlCredential !== undefined) && value.channel !== MESH_HARNESS_CHANNEL) {
+  if (value.controlTools !== undefined && value.channel !== MESH_HARNESS_CHANNEL) {
     ctx.addIssue({ code: "custom", path: ["controlTools"], message: "Execution control requires a native harness lease." });
   }
   if (value.continuity && (value.channel !== MESH_HARNESS_CHANNEL
@@ -64,12 +61,6 @@ export const MeshExecutionSessionRequestSchema = z.object({
       || value.continuity.binding.directory !== value.directory
     ))) {
     ctx.addIssue({ code: "custom", path: ["continuity"], message: "Remote continuity requires a matching native execution owner." });
-  }
-  if (value.controlTools !== undefined && value.controlCredential !== undefined) {
-    ctx.addIssue({ code: "custom", path: ["controlTools"], message: "An execution must select exactly one control protocol." });
-  }
-  if (value.controlCredential !== undefined && value.protocolVersion !== MESH_LEGACY_PROTOCOL_VERSION) {
-    ctx.addIssue({ code: "custom", path: ["controlCredential"], message: "Only Mesh v7 can use legacy execution control." });
   }
 });
 

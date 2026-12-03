@@ -84,7 +84,6 @@ import {
 } from "./persistence/mesh-worker-tls";
 import {
   MESH_RELAY_DESCRIPTOR_PATH,
-  MESH_OUTBOUND_WORKER_HEADER,
   MESH_OUTBOUND_WORKER_VERSION,
   type MeshControllerWellKnownDescriptor,
 } from "./shared/mesh-relay";
@@ -443,9 +442,7 @@ export const routes = defineRoutes<ClankyRealtimeEvent>({
         fingerprint: identity.fingerprint,
         binaryVersion: protocol.binaryVersion!,
         negotiatedProtocolVersion: negotiatedVersion,
-        ...(negotiatedVersion === MESH_PROTOCOL_VERSION
-          || req.headers.get(MESH_OUTBOUND_WORKER_HEADER) === String(MESH_OUTBOUND_WORKER_VERSION)
-          ? { outboundWorker: MESH_OUTBOUND_WORKER_VERSION } : {}),
+        outboundWorker: MESH_OUTBOUND_WORKER_VERSION,
       };
       return Response.json(descriptor, {
         headers: {

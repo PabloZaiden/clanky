@@ -5,9 +5,6 @@
 import type { MeshRelayPeerIdentity } from "@/shared/mesh-relay";
 import { normalizeMeshRelayOrigin } from "@/shared/mesh-relay";
 import {
-  MESH_LEGACY_PROTOCOL_VERSION,
-  isMeshProtocolGeneration,
-  isSupportedMeshProtocolVersion,
   normalizeMeshProtocolVersions,
   type MeshProtocolGeneration,
   type MeshProtocolVersion,
@@ -29,7 +26,7 @@ export interface ControllerRelayPairing {
   relayBinaryVersion: string | null;
   relaySupportedProtocolVersions: MeshProtocolGeneration[];
   relayPreferredProtocolVersion: MeshProtocolGeneration;
-  relayNegotiatedProtocolVersion: MeshProtocolVersion | null;
+  relayNegotiatedProtocolVersion: MeshProtocolGeneration;
 }
 
 export interface SaveControllerRelayPairingInput {
@@ -40,9 +37,9 @@ export interface SaveControllerRelayPairingInput {
   controllerNodeId: string;
   controllerFingerprint: string;
   relayBinaryVersion?: string | null;
-  relaySupportedProtocolVersions?: readonly MeshProtocolGeneration[];
-  relayPreferredProtocolVersion?: MeshProtocolGeneration;
-  relayNegotiatedProtocolVersion?: MeshProtocolVersion | null;
+  relaySupportedProtocolVersions: readonly MeshProtocolGeneration[];
+  relayPreferredProtocolVersion: MeshProtocolGeneration;
+  relayNegotiatedProtocolVersion: MeshProtocolVersion;
 }
 
 interface ControllerRelayPairingRow {
@@ -57,8 +54,8 @@ interface ControllerRelayPairingRow {
   updated_at: string;
   relay_binary_version: string | null;
   relay_supported_protocol_versions_json: string | null;
-  relay_preferred_protocol_version: number | null;
-  relay_negotiated_protocol_version: number | null;
+  relay_preferred_protocol_version: number;
+  relay_negotiated_protocol_version: number;
   relay_protocol_updated_at: string | null;
 }
 
@@ -110,12 +107,8 @@ function mapPairing(row: ControllerRelayPairingRow): ControllerRelayPairing {
     updatedAt: row.updated_at,
     relayBinaryVersion: row.relay_binary_version,
     relaySupportedProtocolVersions: supportedProtocolVersions,
-    relayPreferredProtocolVersion: isMeshProtocolGeneration(row.relay_preferred_protocol_version)
-      ? row.relay_preferred_protocol_version
-      : MESH_LEGACY_PROTOCOL_VERSION,
-    relayNegotiatedProtocolVersion: isSupportedMeshProtocolVersion(row.relay_negotiated_protocol_version)
-      ? row.relay_negotiated_protocol_version
-      : null,
+    relayPreferredProtocolVersion: row.relay_preferred_protocol_version,
+    relayNegotiatedProtocolVersion: row.relay_negotiated_protocol_version,
   };
 }
 
@@ -187,12 +180,9 @@ export function saveControllerRelayPairing(
     pairedAt,
     now,
     input.relayBinaryVersion ?? null,
-    JSON.stringify(
-      input.relaySupportedProtocolVersions
-        ?? [MESH_LEGACY_PROTOCOL_VERSION],
-    ),
-    input.relayPreferredProtocolVersion ?? MESH_LEGACY_PROTOCOL_VERSION,
-    input.relayNegotiatedProtocolVersion ?? MESH_LEGACY_PROTOCOL_VERSION,
+    JSON.stringify(input.relaySupportedProtocolVersions),
+    input.relayPreferredProtocolVersion,
+    input.relayNegotiatedProtocolVersion,
     now,
   );
   return {
@@ -202,13 +192,7 @@ export function saveControllerRelayPairing(
     pairedAt,
     updatedAt: now,
     relayBinaryVersion: input.relayBinaryVersion ?? null,
-    relaySupportedProtocolVersions: [
-      ...(input.relaySupportedProtocolVersions ?? [MESH_LEGACY_PROTOCOL_VERSION]),
-    ],
-    relayPreferredProtocolVersion: input.relayPreferredProtocolVersion
-      ?? MESH_LEGACY_PROTOCOL_VERSION,
-    relayNegotiatedProtocolVersion: input.relayNegotiatedProtocolVersion
-      ?? MESH_LEGACY_PROTOCOL_VERSION,
+    relaySupportedProtocolVersions: [...input.relaySupportedProtocolVersions],
   };
 }
 

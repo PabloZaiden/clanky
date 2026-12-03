@@ -19,7 +19,6 @@ import { saveMeshHarnessConversation, requireMeshHarnessConversation, deleteMesh
 import type { EventStream } from "../utils/event-stream";
 import { createEventStream } from "../utils/event-stream";
 import { MeshControlToolChannel } from "./mesh-control-tool-transport";
-import { legacyMeshControlConnection } from "./mesh-control-v1-adapter";
 import type { MeshHarnessControlEvent } from "@/contracts/schemas/mesh-harness";
 import { MeshHarnessBacklog } from "./mesh-harness-backlog";
 import { createHash } from "node:crypto";
@@ -129,8 +128,7 @@ export class MeshHarnessGateway {
     const backend = createLocalHarnessBackend(config.adapter);
     const promise = (async (): Promise<Host> => {
       try {
-        const control = config.controlTools ? this.controls.get(key)?.connection
-          : config.legacyControlCredential ? legacyMeshControlConnection(config.callerNodeId, config.legacyControlCredential) : undefined;
+        const control = config.controlTools ? this.controls.get(key)?.connection : undefined;
         if (config.controlTools && !control) {
           throw new DomainError("control_unavailable", "The execution control channel must be ready before provider connection.");
         }
@@ -173,7 +171,7 @@ export class MeshHarnessGateway {
       || binding.executionHost.host.nodeId !== host.config.executionNodeId
       || ("scope" in binding.executionHost.host && binding.executionHost.host.scope === "workspace" && binding.executionHost.host.workspaceId !== host.config.workspaceId)
     )) throw new DomainError("harness_session_not_owned", "The native conversation execution host does not match the Mesh workspace.");
-    if (binding.controlTools && (!(host.config.controlTools || host.config.legacyControlCredential) || host.backend.harness.capabilities.clankyControlTools !== true)) {
+    if (binding.controlTools && (!host.config.controlTools || host.backend.harness.capabilities.clankyControlTools !== true)) {
       throw new DomainError("harness_unsupported_feature", "The native Mesh worker does not support Clanky control tools.");
     }
     if (binding.secretFiles === 1 && host.backend.harness.capabilities.secretFiles !== 1) {

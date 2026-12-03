@@ -3,7 +3,6 @@
  */
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
-import { MESH_PROTOCOL_VERSION } from "@/shared/mesh-protocol";
 import type { Backend, BackendConnectionConfig, AgentSession, AgentResponse, CreateSessionOptions, ConfigOption, ConnectionInfo, PromptInput } from "./types";
 import type { HarnessAdapter } from "@/shared/settings";
 import type { MeshPeerRoute } from "@/shared/mesh";
@@ -143,14 +142,13 @@ export class MeshHarnessBackend implements Backend {
       client.startSessionRenewal();
       if (config.control) await this.observeControl(config.control, signal);
       this.capabilities = Capabilities.parse(await this.rpc({ operation: "capabilities" }, signal));
-      if (client.supportsContinuity) this.capabilities = { ...this.capabilities, remoteContinuity: 1 };
+      if (client.usesContinuity) this.capabilities = { ...this.capabilities, remoteContinuity: 1 };
       if (this.capabilities.adapter !== this.options.adapter) throw new HarnessError("harness_runtime_unavailable", "The worker returned a different native adapter.");
-      if (client.getSessionConnection().protocolVersion === MESH_PROTOCOL_VERSION
-        && (this.capabilities.clankyControlTools !== true
-          || this.capabilities.questionPolicy !== "session"
-          || this.capabilities.secretFiles !== 1
-          || this.capabilities.history !== "completed"
-          || this.capabilities.subagentHistory !== "completed")) {
+      if (this.capabilities.clankyControlTools !== true
+        || this.capabilities.questionPolicy !== "session"
+        || this.capabilities.secretFiles !== 1
+        || this.capabilities.history !== "completed"
+        || this.capabilities.subagentHistory !== "completed") {
         throw new HarnessError("harness_unsupported_feature", "The native adapter is missing required Mesh v8 capabilities.");
       }
       if (this.controlFailure) throw this.controlFailure;
@@ -351,7 +349,7 @@ export class MeshHarnessBackend implements Backend {
     const promise = (async (): Promise<void> => {
       let reply: ControlToolReply;
       try {
-        if (this.client?.supportsContinuity) {
+        if (this.client?.usesContinuity) {
           if (event.dispatched) {
             throw new DomainError("control_outcome_unknown", "The controller restarted before an authoritative result was retained.");
           }
@@ -513,7 +511,7 @@ export class MeshHarnessBackend implements Backend {
             const parsed = MeshHarnessEventSchema.safeParse("event" in payload ? payload.event : undefined);
             if (!parsed.success) throw createHarnessObservationError("event_schema_invalid", { sequence: sequence - 1 }, parsed.error);
             let event = parsed.data;
-            if (event.delivery && !this.client?.supportsContinuity) throw createHarnessObservationError("event_schema_invalid");
+            if (event.delivery && !this.client?.usesContinuity) throw createHarnessObservationError("event_schema_invalid");
             if (event.type === "error" && event.scope.kind === "principal"
               && (event.code === "harness_event_gap" || event.code === "harness_transport_closed")) {
               const failure = getHarnessObservationFailure(new HarnessError(event.code, event.message, {

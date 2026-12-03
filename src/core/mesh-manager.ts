@@ -94,7 +94,6 @@ import {
 import {
   MESH_SUPPORTED_PROTOCOL_VERSIONS,
   MESH_PROTOCOL_VERSIONS_HEADER,
-  MESH_PROTOCOL_VERSION,
   meshProtocolProjection,
 } from "@/shared/mesh-protocol";
 import { meshWorkerRouteSecurity, meshWorkerRouteVersion } from "./mesh-route-version";
@@ -514,7 +513,7 @@ export class MeshManager {
     const workerCapabilities = parseExecutionHostCapabilities(
       envelope.workerCapabilities,
     );
-    if (envelope.protocolVersion === MESH_PROTOCOL_VERSION) assertWorkerV8Capabilities(workerCapabilities);
+    assertWorkerV8Capabilities(workerCapabilities);
 
     // Verify the worker is enrolling against the correct controller
     if (envelope.expectedControllerFingerprint !== identity.fingerprint) {
@@ -1191,7 +1190,7 @@ export class MeshManager {
     const workerCapabilities = parseExecutionHostCapabilities(
       health.workerCapabilities,
     );
-    if (negotiated === MESH_PROTOCOL_VERSION) assertWorkerV8Capabilities(workerCapabilities);
+    assertWorkerV8Capabilities(workerCapabilities);
     if (options.expectedBinaryVersion !== undefined
       && health.binaryVersion !== options.expectedBinaryVersion) {
       throw new DomainError(
@@ -1382,7 +1381,6 @@ export class MeshManager {
     requireMeshRuntimeRole("worker");
     log.info("Discovering Mesh enrollment target");
     const discovered = await discoverMeshEnrollmentTarget(input.target, {
-      outboundWorker: isMeshWorkerRelayOnly(),
       fetchFn: createMeshTlsFetch(input.target, input.tlsCertificate),
     });
     log.info("Mesh enrollment target discovered", {

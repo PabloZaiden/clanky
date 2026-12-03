@@ -1,7 +1,6 @@
 import { CLANKY_VERSION } from "../version";
 import {
   MESH_PROTOCOL_PREFERRED_VERSION,
-  MESH_LEGACY_PROTOCOL_VERSION,
   MESH_SUPPORTED_PROTOCOL_VERSIONS,
   type MeshProtocolMetadata,
   type MeshProtocolVersion,
@@ -27,7 +26,6 @@ export function countMeshProtocolSessions<T>(
 ): Record<MeshProtocolVersion, number> {
   const counts: Record<MeshProtocolVersion, number> = {
     [MESH_PROTOCOL_PREFERRED_VERSION]: 0,
-    [MESH_LEGACY_PROTOCOL_VERSION]: 0,
   };
   const now = Date.now();
   for (const session of sessions) {

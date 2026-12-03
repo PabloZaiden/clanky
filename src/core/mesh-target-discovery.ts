@@ -9,10 +9,6 @@ import {
 } from "@/shared/mesh";
 import {
   MESH_RELAY_DESCRIPTOR_PATH,
-  MESH_RELAY_WORKSPACE_CLIENT_HEADER,
-  MESH_RELAY_WORKSPACE_CLIENT_VERSION,
-  MESH_OUTBOUND_WORKER_HEADER,
-  MESH_OUTBOUND_WORKER_VERSION,
   normalizeMeshRelayOrigin,
   type MeshWellKnownDescriptor,
 } from "@/shared/mesh-relay";
@@ -20,7 +16,6 @@ import {
   meshTransportProtocolVersions,
   negotiateMeshDescriptorGeneration,
   negotiateMeshProtocolVersion,
-  MESH_PROTOCOL_VERSION,
   MESH_PROTOCOL_VERSIONS_HEADER,
   serializeMeshProtocolVersions,
   type MeshProtocolVersion,
@@ -113,8 +108,6 @@ export async function discoverMeshEnrollmentTarget(
     fetchFn?: typeof fetch;
     timeoutMs?: number;
     maxBytes?: number;
-    workspaceClient?: boolean;
-    outboundWorker?: boolean;
   } = {},
 ): Promise<{
   target: string;
@@ -137,12 +130,6 @@ export async function discoverMeshEnrollmentTarget(
         headers: {
           accept: "application/json",
           [MESH_PROTOCOL_VERSIONS_HEADER]: serializeMeshProtocolVersions(meshTransportProtocolVersions(normalizedTarget)),
-          ...(options.workspaceClient ? {
-            [MESH_RELAY_WORKSPACE_CLIENT_HEADER]: String(MESH_RELAY_WORKSPACE_CLIENT_VERSION),
-          } : {}),
-          ...(options.outboundWorker ? {
-            [MESH_OUTBOUND_WORKER_HEADER]: String(MESH_OUTBOUND_WORKER_VERSION),
-          } : {}),
         },
         signal: controller.signal,
         redirect: "error",
@@ -182,14 +169,6 @@ export async function discoverMeshEnrollmentTarget(
         { cause: parsed.error },
       );
     }
-    if (!parsed.data.negotiatedProtocolVersion || parsed.data.negotiatedProtocolVersion !== negotiateMeshProtocolVersion(
-      meshTransportProtocolVersions(normalizedTarget), parsed.data.supportedProtocolVersions,
-    )) {
-      throw new DomainError(
-        "mesh_enrollment_discovery_invalid",
-        "The Mesh target does not negotiate the required protocol generation.",
-      );
-    }
     if (parsed.data.role === "relay") {
       try {
         normalizeMeshRelayOrigin(normalizedTarget);
@@ -210,12 +189,7 @@ export async function discoverMeshEnrollmentTarget(
         ? advertisedSnapshotVersion
         : 0;
     const descriptor = parsed.data;
-    if (generation === MESH_PROTOCOL_VERSION && (
-      descriptor.role === "controller"
-        ? descriptor.outboundWorker !== MESH_OUTBOUND_WORKER_VERSION
-          || runtimeSnapshotVersion < MESH_RUNTIME_SNAPSHOT_VERSION
-        : descriptor.workspaceClientVersion !== MESH_RELAY_WORKSPACE_CLIENT_VERSION
-    )) {
+    if (descriptor.role === "controller" && runtimeSnapshotVersion < MESH_RUNTIME_SNAPSHOT_VERSION) {
       throw new DomainError("mesh_enrollment_discovery_invalid", "The target is missing required Mesh v8 capabilities.");
     }
     const controllerVersions = descriptor.role === "relay"
@@ -223,7 +197,7 @@ export async function discoverMeshEnrollmentTarget(
       : descriptor.supportedProtocolVersions;
     const negotiated = descriptor.role === "relay"
       ? negotiateMeshProtocolVersion(meshTransportProtocolVersions(normalizedTarget), descriptor.supportedProtocolVersions.filter((version) => controllerVersions.includes(version)))
-      : descriptor.negotiatedProtocolVersion;
+      : generation;
     if (!negotiated) throw new DomainError("mesh_enrollment_discovery_invalid", "The controller, relay and worker have no mutually supported generation.");
     return {
       target: normalizedTarget,

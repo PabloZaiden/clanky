@@ -23,9 +23,9 @@ CLI in a private workspace prefix. See
 [automatic workspace runtimes](mesh-worker.md#automatic-workspace-runtimes).
 
 Local hosts and end-to-end Mesh paths support native adapters. A Mesh route
-requires TLS on every hop and a generation shared by its controller, relay
-(if used), and worker: v8 when all support it, or v7 during rollout. A native
-failure does not switch adapters. See [Mesh protocol and transport security](mesh-worker.md#protocol-and-transport-security).
+requires Mesh v8 and TLS on every hop across its controller, relay (if used),
+and worker. A native failure does not switch adapters. See
+[Mesh protocol and transport security](mesh-worker.md#protocol-and-transport-security).
 
 New workspace creation defaults to native Copilot; generic server settings
 default to native OpenCode 2. Install and authenticate

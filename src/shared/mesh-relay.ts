@@ -3,7 +3,6 @@
  */
 
 import {
-  type MESH_LEGACY_PROTOCOL_VERSION,
   type MeshProtocolGeneration,
   type MeshProtocolVersion,
   type MeshProtocolMetadata,
@@ -16,10 +15,8 @@ export const MESH_RELAY_MAX_AUTHORIZATION_STAGED_BYTES = 4 * 1_024 * 1_024;
 export const MESH_RELAY_DESCRIPTOR_PATH = "/.well-known/clanky-mesh";
 export const MESH_RELAY_CONTROL_PATH = "/api/mesh/relay/control";
 export const MESH_RELAY_STREAM_PATH = "/api/mesh/relay/stream";
-export const MESH_OUTBOUND_WORKER_HEADER = "x-clanky-mesh-outbound-worker";
 export const MESH_OUTBOUND_WORKER_VERSION = 1;
 export const MESH_RELAY_CONTROL_CLOSE_REPLACED = 4409;
-export const MESH_RELAY_WORKSPACE_CLIENT_HEADER = "x-clanky-workspace-client";
 export const MESH_RELAY_WORKSPACE_CLIENT_VERSION = 1;
 export const MESH_RELAY_CLIENT_ENROLLMENT_PATH = "/api/mesh/internal/client/enrollment";
 export const MESH_RELAY_CLIENT_OPERATION_PATH = "/api/mesh/internal/client/operation";
@@ -60,7 +57,7 @@ export interface MeshRelayWellKnownDescriptor extends MeshProtocolMetadata {
   controllerFingerprint: string;
   controllerNodeId: string | null;
   controllerSupportedProtocolVersions?: MeshProtocolGeneration[];
-  workspaceClientVersion?: typeof MESH_RELAY_WORKSPACE_CLIENT_VERSION;
+  workspaceClientVersion: typeof MESH_RELAY_WORKSPACE_CLIENT_VERSION;
 }
 
 export interface MeshControllerWellKnownDescriptor extends MeshProtocolMetadata {
@@ -69,7 +66,7 @@ export interface MeshControllerWellKnownDescriptor extends MeshProtocolMetadata 
   nodeId: string;
   publicKey: string;
   fingerprint: string;
-  outboundWorker?: typeof MESH_OUTBOUND_WORKER_VERSION;
+  outboundWorker: typeof MESH_OUTBOUND_WORKER_VERSION;
 }
 
 export type MeshWellKnownDescriptor =
@@ -186,7 +183,6 @@ export interface MeshRelayStreamCancelFrame {
 
 export interface MeshRelayStreamTicketFrame {
   protocolVersion: MeshProtocolVersion;
-  compatibilityProtocolVersion?: typeof MESH_LEGACY_PROTOCOL_VERSION;
   type: "stream.ticket";
   requestId: string;
   streamId: string;
@@ -197,7 +193,6 @@ export interface MeshRelayStreamTicketFrame {
 
 export interface MeshRelayStreamOfferFrame {
   protocolVersion: MeshProtocolVersion;
-  compatibilityProtocolVersion?: typeof MESH_LEGACY_PROTOCOL_VERSION;
   type: "stream.offer";
   requestId: string;
   streamId: string;

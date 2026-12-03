@@ -2,7 +2,6 @@
  * Authoritative inbound Mesh HTTP dispatch; client framing lives in the portable initiator.
  */
 import { createLogger } from "@pablozaiden/webapp/server";
-import { MESH_PROTOCOL_VERSION, type MeshProtocolVersion } from "@/shared/mesh-protocol";
 import { MESH_RELAY_CLIENT_ENROLLMENT_PATH } from "@/shared/mesh-relay";
 import { utf8ByteLength } from "@/shared/encoding";
 import { MeshRelayStreamError } from "./mesh-relay-errors";
@@ -77,7 +76,6 @@ function closeFailedRequestDrain(
 export interface ServeMeshRelayHttpStreamOptions {
   directWorkspace?: boolean;
   secureTransport?: boolean;
-  transportProtocolVersion: MeshProtocolVersion;
   stream: MeshRelayDataStream;
   method: string;
   path: string;
@@ -189,9 +187,7 @@ export async function serveMeshRelayHttpStream(
   const controller = new AbortController();
   const url = new URL(path.startsWith("/") ? path : `/${path}`, "https://mesh.invalid");
   const bodyless = method === "GET" || method === "HEAD";
-  const responseFlowControl = options.headers[MESH_RELAY_RESPONSE_FLOW_HEADER]
-    === String(MESH_RELAY_RESPONSE_FLOW_VERSION);
-  if (options.transportProtocolVersion === MESH_PROTOCOL_VERSION && !responseFlowControl) {
+  if (options.headers[MESH_RELAY_RESPONSE_FLOW_HEADER] !== String(MESH_RELAY_RESPONSE_FLOW_VERSION)) {
     stream.close(MESH_RELAY_STREAM_CLOSE_PROTOCOL_ERROR, "Mesh v8 requires HTTP response flow control");
     stream.dispose();
     throw new MeshRelayStreamError(
@@ -261,7 +257,7 @@ export async function serveMeshRelayHttpStream(
   if (options.directWorkspace) markDirectWorkspaceRequest(request);
   markMeshRelayRequestTransport(request, {
     secure: options.secureTransport === true,
-    protocolVersion: options.transportProtocolVersion,
+    protocolVersion: stream.protocolVersion,
   });
 
   let responseReader: ReadableStreamDefaultReader<Uint8Array> | undefined;
@@ -280,21 +276,19 @@ export async function serveMeshRelayHttpStream(
       status: response.status,
       statusText: response.statusText,
       headers: sanitizeResponseHeaders(response.headers),
-      ...(responseFlowControl ? { responseFlowControl: MESH_RELAY_RESPONSE_FLOW_VERSION } : {}),
+      responseFlowControl: MESH_RELAY_RESPONSE_FLOW_VERSION,
     }));
-    const sender = responseFlowControl ? new MeshRelayHttpResponseSender(stream) : undefined;
-    if (sender) {
-      // After the headers, the initiator ends its upload. Hand the single
-      // inbound reader from the request drain to response acknowledgements.
-      if (!(await settleRequestDrain(drainFailure))) {
-        throw new MeshRelayStreamError(
-          "mesh_relay_stream_timeout",
-          "The Mesh relay request body drain timed out.",
-          { status: 504 },
-        );
-      }
-      if (drainError) throw drainError;
+    const sender = new MeshRelayHttpResponseSender(stream);
+    // After the headers, the initiator ends its upload. Hand the single
+    // inbound reader from the request drain to response acknowledgements.
+    if (!(await settleRequestDrain(drainFailure))) {
+      throw new MeshRelayStreamError(
+        "mesh_relay_stream_timeout",
+        "The Mesh relay request body drain timed out.",
+        { status: 504 },
+      );
     }
+    if (drainError) throw drainError;
     if (response.body && !STATUSLESS_BODY_STATUSES.has(response.status)) {
       responseReader = response.body.getReader();
       while (!stream.closed) {
@@ -303,19 +297,11 @@ export async function serveMeshRelayHttpStream(
           break;
         }
         if (value.byteLength > 0) {
-          if (sender) {
-            await sender.send(value);
-          } else {
-            await stream.sendBinaryChunks(value);
-          }
+          await sender.send(value);
         }
       }
     }
-    if (sender) {
-      await sender.complete();
-    } else if (!stream.closed) {
-      stream.send(JSON.stringify({ type: "http.response.end" }));
-    }
+    await sender.complete();
   } catch (error) {
     log.warn("The inbound Mesh relay HTTP stream failed", {
       path: url.pathname,
