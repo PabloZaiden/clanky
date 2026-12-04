@@ -119,6 +119,13 @@ export interface FileSystemMetadataOptions {
   signal?: AbortSignal;
 }
 
+export function isFilePathUnavailable(error: unknown): boolean {
+  return error instanceof Error && "code" in error && (
+    error.code === "EACCES" || error.code === "EPERM"
+    || error.code === "ENOENT" || error.code === "ENOTDIR" || error.code === "ELOOP"
+  );
+}
+
 export interface FileSystemTreeOptions extends FileSystemListOptions {
   /** These directory basenames are listed, but their contents are deferred. */
   deferredDirectoryNames: readonly string[];
