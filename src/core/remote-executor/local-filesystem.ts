@@ -3,13 +3,14 @@
  */
 
 import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
+import { constants, createReadStream, createWriteStream } from "node:fs";
 import { Readable, Transform, type TransformCallback } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
   copyFile,
   lstat,
   mkdir,
+  open,
   readdir,
   rename,
   rm,
@@ -98,13 +99,29 @@ export class LocalFileSystem {
     path: string,
     options?: FileStreamOptions,
   ): Promise<ReadableStream<Uint8Array> | null> {
-    if (options?.signal?.aborted || !(await this.fileExists(path))) {
-      return null;
+    if (options?.signal?.aborted) return null;
+    let file;
+    try {
+      file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    } catch (error) {
+      if (isMissingFileError(error)) return null;
+      throw error;
     }
-    const file = Bun.file(path);
-    return options?.range
-      ? file.slice(options.range.start, options.range.end + 1).stream()
-      : file.stream();
+    try {
+      if (!(await file.stat()).isFile() || options?.signal?.aborted) {
+        await file.close();
+        return null;
+      }
+      const stream = Readable.toWeb(file.createReadStream({
+        ...options?.range,
+        signal: options?.signal,
+      }));
+      // Node and Bun declare the same Web stream with different reader overloads.
+      return stream as typeof stream & ReadableStream<Uint8Array>;
+    } catch (error) {
+      await file.close();
+      throw error;
+    }
   }
 
   async writeFileStream(

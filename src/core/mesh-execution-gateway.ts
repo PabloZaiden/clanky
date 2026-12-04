@@ -56,6 +56,7 @@ import { isDirectoryListingUnavailable, walkDirectoryTree } from "./directory-tr
 import type { FileSystemTreeEntry } from "@/shared/file-system";
 import {
   isCommandOutputLimitError,
+  isFilePathUnavailable,
   type CommandExecutor,
   type CommandResult,
   type FileSystemDirectoryEntry,
@@ -92,6 +93,15 @@ import {
 import { countMeshProtocolSessions } from "./mesh-protocol-version";
 
 const log = createLogger("core:mesh-execution-gateway");
+
+function rethrowFileAccessError(error: unknown): never {
+  if (!isFilePathUnavailable(error)) throw error;
+  throw new DomainError(
+    "file_access_unavailable",
+    "The requested file cannot be accessed.",
+    { cause: error },
+  );
+}
 const MAX_REQUEST_IDS = 512;
 const EXCLUSIVE_EXECUTION_OPERATIONS = new Set<MeshExecutionOperation>([
   "writeFile",
@@ -1323,8 +1333,8 @@ export class MeshExecutionGateway {
               session,
               request.path,
             ),
-            { includeContentHash: request.includeContentHash },
-          );
+            { includeContentHash: request.includeContentHash, signal: operation.signal },
+          ).catch(rethrowFileAccessError);
         }
         case "listDirectoryEntries": {
           if (!request.path) {
@@ -1489,7 +1499,8 @@ export class MeshExecutionGateway {
         session,
         requestedPath,
       );
-      const stream = await session.executor.streamFile(path, { signal: operation.signal });
+      const stream = await session.executor.streamFile(path, { signal: operation.signal })
+        .catch(rethrowFileAccessError);
       if (!stream) {
         releaseFileOperation?.();
         operation.cleanup();

@@ -23,6 +23,7 @@ import { DomainError } from "../domain/domain-error";
 import { deleteWorkspaceIcon, getWorkspaceIcon, saveWorkspaceIcon } from "../persistence/workspaces";
 import { backendManager } from "./backend-manager";
 import {
+  isFilePathUnavailable,
   resolveCommandExecutorDirectory,
   type CommandExecutor,
   type CommandResult,
@@ -940,10 +941,13 @@ async function isRegularRepositoryFile(
   const segments = path.split("/");
   for (const [index, segment] of segments.entries()) {
     directory = joinExecutionPath(executor.pathStyle, directory, segment);
-    const metadata = await executor.getFileMetadata(directory, { signal });
+    const metadata = await executor.getFileMetadata(directory, { includeContentHash: false, signal });
     signal.throwIfAborted();
     const expectedKind = index === segments.length - 1 ? "file" : "directory";
     if (metadata?.kind !== expectedKind || metadata.isSymbolicLink) return false;
+    if (expectedKind === "file" && metadata.size > WORKSPACE_ICON_MAX_BYTES) {
+      throw new DomainError("workspace_icon_too_large", "Workspace icons must be 4 MB or smaller.");
+    }
   }
   return true;
 }
@@ -986,22 +990,25 @@ export async function initializeWorkspaceIcon(
 
   for (const { path } of candidates.slice(0, MAX_CANDIDATES)) {
     signal.throwIfAborted();
-    if (!await isRegularRepositoryFile(executor, repository, path, signal)) continue;
+    let icon: WorkspaceIconContent;
     try {
+      if (!await isRegularRepositoryFile(executor, repository, path, signal)) continue;
       const candidate = await readCandidate(executor, repository, path, signal);
-      signal.throwIfAborted();
-      return await saveCandidateIcon(workspace.id, candidate);
+      icon = await normalizeCandidateIcon(candidate);
     } catch (error) {
-      if (!(error instanceof DomainError) || ![
-        "workspace_icon_candidate_not_found",
-        "workspace_icon_invalid",
-        "workspace_icon_too_large",
-      ].includes(error.code)) throw error;
+      signal.throwIfAborted();
+      const code = error instanceof DomainError ? error.code : "";
+      if (!isFilePathUnavailable(error) && ![
+        "file_access_unavailable", "file_not_found", "workspace_icon_candidate_not_found",
+        "workspace_icon_invalid", "workspace_icon_too_large",
+      ].includes(code)) throw error;
       log.debug("Skipped unusable automatic workspace icon", {
-        workspaceId: workspace.id,
-        code: error.code,
+        workspaceId: workspace.id, error: String(error),
       });
+      continue;
     }
+    signal.throwIfAborted();
+    return await saveWorkspaceIcon(workspace.id, icon.mimeType, icon.content);
   }
 }
 
@@ -1015,15 +1022,13 @@ export async function previewWorkspaceIconCandidate(
   return await readCandidate(executor, workspace.directory, relativePath, signal);
 }
 
-async function saveCandidateIcon(
-  workspaceId: string,
+async function normalizeCandidateIcon(
   candidate: WorkspaceIconCandidateContent,
-): Promise<WorkspaceIconMetadata> {
-  const content = candidate.mimeType === "image/png"
-    ? await normalizePngToIco(candidate.content)
-    : candidate.content;
-  const mimeType = candidate.mimeType === "image/png" ? "image/x-icon" : candidate.mimeType;
-  return await saveWorkspaceIcon(workspaceId, mimeType, content);
+): Promise<WorkspaceIconContent> {
+  if (candidate.mimeType === "image/png") {
+    return { mimeType: "image/x-icon", content: await normalizePngToIco(candidate.content) };
+  }
+  return { mimeType: candidate.mimeType, content: candidate.content };
 }
 
 export async function selectWorkspaceIconCandidate(
@@ -1031,8 +1036,8 @@ export async function selectWorkspaceIconCandidate(
   path: string,
   signal?: AbortSignal,
 ): Promise<WorkspaceIconMetadata> {
-  const candidate = await previewWorkspaceIconCandidate(workspace, path, signal);
-  return await saveCandidateIcon(workspace.id, candidate);
+  const icon = await normalizeCandidateIcon(await previewWorkspaceIconCandidate(workspace, path, signal));
+  return await saveWorkspaceIcon(workspace.id, icon.mimeType, icon.content);
 }
 
 export async function uploadWorkspaceIcon(

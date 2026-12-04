@@ -181,6 +181,7 @@ const API_DOMAIN_ERROR_CODES = {
   execution_host_execution_target_invalid: true,
   directory_not_found: true,
   directory_listing_unavailable: true,
+  file_access_unavailable: true,
   operation_failed: true,
   start_directory_not_found: true,
   invalid_start_directory_type: true,
@@ -988,6 +989,10 @@ const POLICY_PROFILES = {
       directory_listing_unavailable: {
         status: 409,
         message: "The requested directory cannot be listed.",
+      },
+      file_access_unavailable: {
+        status: 409,
+        message: "The requested file cannot be accessed.",
       },
       ...COMMON_MAPPINGS,
       mesh_enrollment_controller_mismatch: {
