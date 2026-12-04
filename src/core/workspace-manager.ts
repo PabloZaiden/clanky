@@ -47,6 +47,7 @@ import { executionHostService } from "./execution-host-service";
 import { closeCommandExecutor } from "./command-executor";
 import { bindWorkspaceRepositoryBases } from "./repository-group-service";
 import { workspaceWorkerEnrollmentService } from "./workspace-worker-enrollment-service";
+import { initializeWorkspaceIcon } from "./workspace-icon-service";
 import { meshManager } from "./mesh-manager";
 import {
   getCollaborationActor,
@@ -472,6 +473,15 @@ export class WorkspaceManager {
           normalized.workspaceWorkerEnrollmentId,
           workspaceId,
         );
+      }
+      try {
+        const icon = await initializeWorkspaceIcon(workspace);
+        if (icon) workspace.workspaceIcon = icon;
+      } catch (error) {
+        log.warn("Failed to initialize workspace icon", {
+          workspaceId: workspace.id,
+          error: String(error),
+        });
       }
       log.info("Workspace created", {
         workspaceId: workspace.id,

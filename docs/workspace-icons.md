@@ -4,13 +4,18 @@ Workspace icons make repositories easier to recognize in the sidebar, Active
 Work, and the dashboard. Provider icons are selected automatically from the
 workspace's configured provider.
 
+When you create a Git workspace, Clanky tries to copy an icon from the repository
+on its execution host. It checks the repository root before subdirectories and
+prefers logo, icon, and favicon names, in that order. Within each name group, it
+prefers SVG, then PNG, then ICO. If no usable image is found, the workspace keeps
+the default mark.
+
 ## Set a workspace icon
 
 Open the workspace settings and use the **Icon** row in **General**. You can:
 
 - Choose **Search** to look for repository icons, then preview and select a
-  candidate. Clanky does not search until you request it; choose **Search
-  again** to refresh the candidates.
+  candidate. Choose **Search again** to refresh the candidates.
 - Upload an SVG, PNG, or ICO file from your computer, up to 4 MB. PNG files are
   converted to ICO when saved.
 - Import an SVG, PNG, or ICO from a public HTTP(S) URL. Clanky validates and

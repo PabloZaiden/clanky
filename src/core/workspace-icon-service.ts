@@ -18,11 +18,18 @@ import type {
 import type { WorkspaceIconCandidate } from "@/contracts/schemas";
 import { isPublicIpAddress } from "@/shared/ip-address";
 import { detectBrowserImageMimeType } from "@/utils/workspace-file-images";
+import { createLogger } from "@pablozaiden/webapp/server";
 import { DomainError } from "../domain/domain-error";
 import { deleteWorkspaceIcon, getWorkspaceIcon, saveWorkspaceIcon } from "../persistence/workspaces";
 import { backendManager } from "./backend-manager";
-import { joinExecutionPath } from "./execution-path";
-import type { CommandExecutor, CommandResult } from "./command-executor";
+import {
+  resolveCommandExecutorDirectory,
+  type CommandExecutor,
+  type CommandResult,
+} from "./command-executor";
+import { isAbsoluteExecutionPath, joinExecutionPath } from "./execution-path";
+
+const log = createLogger("core:workspace-icons");
 
 export interface WorkspaceIconContent {
   content: Uint8Array;
@@ -43,6 +50,13 @@ export const WORKSPACE_ICON_MAX_BYTES = 4 * 1024 * 1024;
 
 const MAX_CANDIDATES = 200;
 const MAX_CANDIDATE_LIST_BYTES = 2 * 1024 * 1024;
+const ICON_CANDIDATE_GIT_ARGS = [
+  "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
+  ":(icase,glob)**/*.svg",
+  ":(icase,glob)**/*.ico",
+  ":(icase,glob)**/*.png",
+];
+const AUTOMATIC_ICON_TIMEOUT_MS = 5_000;
 const MAX_PNG_DIMENSION = 8192;
 const MAX_PNG_PIXELS = 4_194_304;
 const PNG_ICON_CANVAS_SIZE = 256;
@@ -380,16 +394,15 @@ async function readBoundedStream(
 }
 
 async function readCandidate(
-  workspace: Workspace,
-  path: string,
+  executor: CommandExecutor,
+  directory: string,
+  relativePath: string,
   signal?: AbortSignal,
 ): Promise<WorkspaceIconCandidateContent> {
-  const relativePath = normalizeCandidatePath(path);
   const mimeType = getCandidateMimeType(relativePath)!;
-  const executor = await getWorkspaceExecutor(workspace);
   const sourcePath = joinExecutionPath(
     executor.pathStyle,
-    workspace.directory,
+    directory,
     ...relativePath.split("/"),
   );
   const stream = await executor.streamFile(sourcePath, { signal });
@@ -846,19 +859,7 @@ export async function listWorkspaceIconCandidates(
   try {
     result = await executor.exec(
       "git",
-      [
-        "-C",
-        workspace.directory,
-        "ls-files",
-        "-z",
-        "--cached",
-        "--others",
-        "--exclude-standard",
-        "--",
-        ":(icase,glob)**/*.svg",
-        ":(icase,glob)**/*.ico",
-        ":(icase,glob)**/*.png",
-      ],
+      ["-C", workspace.directory, ...ICON_CANDIDATE_GIT_ARGS],
       {
         timeout: 5_000,
         signal: executionController.signal,
@@ -918,12 +919,111 @@ export async function listWorkspaceIconCandidates(
   return { candidates, truncated };
 }
 
+function getAutomaticCandidatePriority(path: string) {
+  const filename = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
+  const nameParts = filename.slice(0, filename.lastIndexOf(".")).split(/[ ._-]+/);
+  return {
+    nested: Number(path.includes("/")),
+    name: nameParts.includes("logo") ? 0
+      : nameParts.includes("icon") ? 1
+      : nameParts.includes("favicon") ? 2 : 3,
+    format: filename.endsWith(".svg") ? 0 : filename.endsWith(".png") ? 1 : 2,
+  };
+}
+
+async function isRegularRepositoryFile(
+  executor: CommandExecutor,
+  directory: string,
+  path: string,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const segments = path.split("/");
+  for (const [index, segment] of segments.entries()) {
+    directory = joinExecutionPath(executor.pathStyle, directory, segment);
+    const metadata = await executor.getFileMetadata(directory, { signal });
+    signal.throwIfAborted();
+    const expectedKind = index === segments.length - 1 ? "file" : "directory";
+    if (metadata?.kind !== expectedKind || metadata.isSymbolicLink) return false;
+  }
+  return true;
+}
+
+export async function initializeWorkspaceIcon(
+  workspace: Workspace,
+): Promise<WorkspaceIconMetadata | undefined> {
+  if (workspace.workspaceType !== "git") return;
+
+  const executor = await getWorkspaceExecutor(workspace);
+  const signal = AbortSignal.timeout(AUTOMATIC_ICON_TIMEOUT_MS);
+  const directory = await resolveCommandExecutorDirectory(executor, workspace.directory);
+  const gitOptions = {
+    scope: "repository",
+    timeout: AUTOMATIC_ICON_TIMEOUT_MS,
+    signal,
+    logFailures: false,
+  } as const;
+  const rootResult = await executor.execGit(directory, ["rev-parse", "--show-toplevel"], gitOptions);
+  const repository = rootResult.stdout.replace(/\r?\n$/, "");
+  if (!rootResult.success || !isAbsoluteExecutionPath(repository, executor.pathStyle)) {
+    throw new DomainError("not_git_repo", "The workspace directory is not a Git repository.");
+  }
+  const files = await executor.execGit(repository, ICON_CANDIDATE_GIT_ARGS, {
+    ...gitOptions,
+    maxOutputBytes: MAX_CANDIDATE_LIST_BYTES,
+  });
+  if (!files.success) {
+    throw new DomainError(
+      "workspace_icon_discovery_failed",
+      "Cannot discover workspace icons on the selected execution host.",
+    );
+  }
+  const paths = new Set(files.stdout.split("\0").map(tryNormalizeCandidatePath).filter((path) => path !== null));
+  const candidates = Array.from(paths, (path) => ({ path, ...getAutomaticCandidatePriority(path) }))
+    .sort((left, right) => left.nested - right.nested
+      || left.name - right.name
+      || left.format - right.format
+      || (left.path < right.path ? -1 : Number(left.path > right.path)));
+
+  for (const { path } of candidates.slice(0, MAX_CANDIDATES)) {
+    signal.throwIfAborted();
+    if (!await isRegularRepositoryFile(executor, repository, path, signal)) continue;
+    try {
+      const candidate = await readCandidate(executor, repository, path, signal);
+      signal.throwIfAborted();
+      return await saveCandidateIcon(workspace.id, candidate);
+    } catch (error) {
+      if (!(error instanceof DomainError) || ![
+        "workspace_icon_candidate_not_found",
+        "workspace_icon_invalid",
+        "workspace_icon_too_large",
+      ].includes(error.code)) throw error;
+      log.debug("Skipped unusable automatic workspace icon", {
+        workspaceId: workspace.id,
+        code: error.code,
+      });
+    }
+  }
+}
+
 export async function previewWorkspaceIconCandidate(
   workspace: Workspace,
   path: string,
   signal?: AbortSignal,
 ): Promise<WorkspaceIconCandidateContent> {
-  return await readCandidate(workspace, path, signal);
+  const relativePath = normalizeCandidatePath(path);
+  const executor = await getWorkspaceExecutor(workspace);
+  return await readCandidate(executor, workspace.directory, relativePath, signal);
+}
+
+async function saveCandidateIcon(
+  workspaceId: string,
+  candidate: WorkspaceIconCandidateContent,
+): Promise<WorkspaceIconMetadata> {
+  const content = candidate.mimeType === "image/png"
+    ? await normalizePngToIco(candidate.content)
+    : candidate.content;
+  const mimeType = candidate.mimeType === "image/png" ? "image/x-icon" : candidate.mimeType;
+  return await saveWorkspaceIcon(workspaceId, mimeType, content);
 }
 
 export async function selectWorkspaceIconCandidate(
@@ -931,12 +1031,8 @@ export async function selectWorkspaceIconCandidate(
   path: string,
   signal?: AbortSignal,
 ): Promise<WorkspaceIconMetadata> {
-  const candidate = await readCandidate(workspace, path, signal);
-  const content = candidate.mimeType === "image/png"
-    ? await normalizePngToIco(candidate.content)
-    : candidate.content;
-  const mimeType = candidate.mimeType === "image/png" ? "image/x-icon" : candidate.mimeType;
-  return await saveWorkspaceIcon(workspace.id, mimeType, content);
+  const candidate = await previewWorkspaceIconCandidate(workspace, path, signal);
+  return await saveCandidateIcon(workspace.id, candidate);
 }
 
 export async function uploadWorkspaceIcon(
