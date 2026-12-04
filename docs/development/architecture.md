@@ -125,7 +125,9 @@ Resolve internal origin from validated execution metadata, not API-key
 associations. Scoped API-key and OAuth authentication remain external adapters.
 Optional browser context supplies verified provenance and navigation, never
 authority. Workspace grants permit project work, not workspace/access/host
-administration. General grants stay within the real user's in-scope authority,
+administration. Only admitted native chats may use explicitly classified
+workspace presentation operations under a scoped grant, and only in their
+own workspace. General grants stay within the real user's in-scope authority,
 not wildcard scopes or a fabricated owner. Enforce the immutable grant ceiling
 and current source authorization for discovery, referenced resources and every
 dispatch, including after approval or private credential entry.

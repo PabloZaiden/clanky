@@ -54,6 +54,11 @@ export const WorkspaceIconUrlRequestSchema = z.object({
   url: z.string().trim().min(1).max(2048),
 }).strict();
 
+export const WorkspaceIconSelectionRequestSchema = z.union([
+  WorkspaceIconCandidateRequestSchema,
+  WorkspaceIconUrlRequestSchema,
+]);
+
 export const WorkspaceIconMetadataSchema = z.object({
   mimeType: z.enum(["image/svg+xml", "image/x-icon"]),
   updatedAt: z.string().datetime(),
@@ -123,6 +128,14 @@ export const UpdateWorkspaceRequestSchema = z.object({
     .optional(),
   repositoryBases: RepositoryBasesSchema.optional(),
 });
+
+export const UpdateWorkspacePresentationRequestSchema = z.object({
+  name: z.string().trim().min(1).optional(),
+  archived: z.boolean().optional(),
+}).strict().refine(
+  (value) => value.name !== undefined || value.archived !== undefined,
+  { message: "Provide a workspace name or archive state." },
+);
 
 /**
  * Schema for DeleteWorkspaceRequest - DELETE /api/workspaces/:id

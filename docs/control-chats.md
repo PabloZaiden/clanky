@@ -57,9 +57,12 @@ grant additional authority.
 
 Workspace access permits reading literal chat history and creating,
 messaging and managing work in that project, subject to the user's existing
-permissions and human-approval policies. Explicit general access is required
-for other workspaces and in-scope workspace/server administration. A workspace
-agent cannot grant itself that authority.
+permissions and human-approval policies. A native chat can also rename,
+archive, or unarchive its own workspace without confirmation. It can find
+and set an icon from the repository, set one from a public HTTP(S) URL, or
+restore the default icon. Explicit general access is required for other
+workspaces and for other workspace or server administration. A workspace agent
+cannot grant itself that authority.
 
 For these workspace executions, general access includes all catalogued application
 capabilities within the real user's permissions, including account/key/session
