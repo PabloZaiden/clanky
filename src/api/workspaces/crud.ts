@@ -1,4 +1,4 @@
-import { defineRoutes } from "@/platform/server";
+import { defineRoutes, type RouteContext } from "@/platform/server";
 /**
  * CRUD route handlers for workspace entities.
  * Covers list, create, get, update, and delete operations.
@@ -21,10 +21,11 @@ import {
   sanitizeWorkspaceSummary,
   shouldIncludeSensitiveData,
 } from "../../lib/sensitive-data";
-import { CreateWorkspaceRequestSchema, DeleteWorkspaceRequestSchema, UpdateWorkspaceRequestSchema } from "@/contracts/schemas";
-import { WorkspaceControllerQuerySchema } from "@/contracts/schemas/workspace";
+import { CreateWorkspaceRequestSchema, DeleteWorkspaceRequestSchema, UpdateWorkspaceRequestSchema, type UpdateWorkspaceRequest } from "@/contracts/schemas";
+import { UpdateWorkspacePresentationRequestSchema, WorkspaceControllerQuerySchema } from "@/contracts/schemas/workspace";
+import type { Workspace } from "@/shared/workspace";
 import { SensitiveQuerySchema } from "../route-schemas";
-import { workspaceOperation, workspaceAdministrationOperation } from "../workspace-delegation";
+import { workspaceOperation, workspaceAdministrationOperation, workspacePresentationOperation } from "../workspace-delegation";
 import { requireResourceOwnerUserId } from "../../context/user-context";
 
 const log = createLogger("api:workspaces");
@@ -55,6 +56,45 @@ function logWorkspaceMutationFailure(
     log.error(`Failed to ${operation} workspace`, context);
   } else {
     log.warn(`Rejected workspace ${operation}`, context);
+  }
+}
+
+async function updateWorkspace(
+  ctx: RouteContext,
+  body: UpdateWorkspaceRequest,
+  format: (workspace: Workspace) => unknown,
+): Promise<Response> {
+  const id = ctx.params["id"]!;
+  try {
+    const currentWorkspace = await requireWorkspace(id);
+    if (currentWorkspace instanceof Response) return currentWorkspace;
+
+    const workspace = await workspaceManager.updateWorkspace(id, body);
+    if (!workspace) {
+      log.debug(`Workspace not found: ${id}`);
+      return errorResponse("workspace_not_found", "Workspace not found", 404);
+    }
+
+    if (workspace.updatedAt === currentWorkspace.updatedAt) {
+      log.info(`Workspace unchanged: ${currentWorkspace.name}`);
+    } else {
+      ctx.realtime.publishEntityChanged(CLANKY_REALTIME_RESOURCES.workspaces, workspace.id, {
+        target: { userId: requireResourceOwnerUserId(workspace.id) },
+      });
+      log.info(`Updated workspace: ${workspace.name}`);
+    }
+    return Response.json(format(workspace));
+  } catch (error) {
+    const response = domainErrorResponse(error, {
+      policy: "workspaces",
+      fallback: {
+        error: "update_failed",
+        message: "Failed to update workspace",
+        status: 500,
+      },
+    });
+    logWorkspaceMutationFailure("update", id, error, response);
+    return response;
   }
 }
 
@@ -139,6 +179,22 @@ export const crudRoutes = defineRoutes({
     },
   },
 
+  "/api/workspaces/:id/presentation": {
+    auth: "user",
+    sameOrigin: "mutations",
+    delegation: workspacePresentationOperation(),
+    description: "Rename, archive, or unarchive a workspace without changing its execution or access settings.",
+    requestSchema: UpdateWorkspacePresentationRequestSchema,
+    operations: { PUT: { automation: { policy: "write" } } },
+    async PUT(req: Request, ctx) {
+      const result = await parseAndValidate(UpdateWorkspacePresentationRequestSchema, req);
+      if (!result.success) return result.response;
+      return await updateWorkspace(ctx, result.data, ({ id, name, archived }) => ({
+        id, name, archived: archived === true,
+      }));
+    },
+  },
+
   /**
    * GET /PUT /DELETE /api/workspaces/:id - Single workspace operations
    */
@@ -206,41 +262,8 @@ export const crudRoutes = defineRoutes({
         return result.response;
       }
 
-      const body = result.data;
-
-      try {
-        const currentWorkspace = await requireWorkspace(id);
-        if (currentWorkspace instanceof Response) {
-          return currentWorkspace;
-        }
-
-        const workspace = await workspaceManager.updateWorkspace(id, body);
-        if (!workspace) {
-          log.debug("PUT /api/workspaces/:id - Workspace not found", { workspaceId: id });
-          return errorResponse("workspace_not_found", "Workspace not found", 404);
-        }
-
-        if (workspace.updatedAt === currentWorkspace.updatedAt) {
-          log.info(`Workspace unchanged: ${currentWorkspace.name}`);
-        } else {
-          ctx.realtime.publishEntityChanged(CLANKY_REALTIME_RESOURCES.workspaces, workspace.id, {
-            target: { userId: requireResourceOwnerUserId(workspace.id) },
-          });
-          log.info(`Updated workspace: ${workspace.name}`);
-        }
-        return Response.json(includeSensitive ? workspace : sanitizeWorkspace(workspace));
-      } catch (error) {
-        const response = domainErrorResponse(error, {
-          policy: "workspaces",
-          fallback: {
-            error: "update_failed",
-            message: "Failed to update workspace",
-            status: 500,
-          },
-        });
-        logWorkspaceMutationFailure("update", id, error, response);
-        return response;
-      }
+      return await updateWorkspace(ctx, result.data, (workspace) =>
+        includeSensitive ? workspace : sanitizeWorkspace(workspace));
     },
 
     async DELETE(req: Request, ctx) {

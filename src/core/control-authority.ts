@@ -176,6 +176,11 @@ export class ControlOperationAuthority implements OperationAuthority {
     if (entry.tags.includes(CONTROL_INTERACTION_TAG)) return automation.policy === "read";
     if (!this.workspaceId) return this.options.grant.general && this.current.general;
     const delegation = metadata.delegation;
+    if (delegation && delegation.action === "workspace-presentation") {
+      return delegation.resource === "workspace"
+        && this.options.grant.managedContext?.contextType === "chat"
+        && this.current.managedContext?.contextType === "chat";
+    }
     return !!delegation && WORKSPACE_RESOURCES.has(delegation.resource)
       && (delegation.action === "work" || delegation.action === "scratchpad");
   };

@@ -8,9 +8,9 @@ import { executionAutomation } from "../execution-automation";
 import {
   WorkspaceIconCandidatesResponseSchema,
   WorkspaceIconCandidateQuerySchema,
-  WorkspaceIconCandidateRequestSchema,
   WorkspaceIconUrlRequestSchema,
 } from "@/contracts/schemas";
+import { WorkspaceIconSelectionRequestSchema } from "@/contracts/schemas/workspace";
 import { CLANKY_REALTIME_RESOURCES } from "@/shared/realtime";
 import { DomainError, isDomainError } from "../../domain/domain-error";
 import {
@@ -20,6 +20,7 @@ import {
   previewWorkspaceIconCandidate,
   removeWorkspaceIcon,
   selectWorkspaceIconCandidate,
+  selectWorkspaceIconUrl,
   uploadWorkspaceIcon,
   WORKSPACE_ICON_MULTIPART_BODY_LIMIT,
 } from "../../core/workspace-icon-service";
@@ -29,7 +30,7 @@ import {
   requireWorkspace,
 } from "../helpers";
 import { parseAndValidate } from "../validation";
-import { workspaceOperation, workspaceAdministrationOperation } from "../workspace-delegation";
+import { workspaceOperation, workspaceAdministrationOperation, workspacePresentationOperation } from "../workspace-delegation";
 import { requireResourceOwnerUserId } from "../../context/user-context";
 
 const log = createLogger("api:workspace-icons");
@@ -148,11 +149,20 @@ export const workspaceIconRoutes = defineRoutes({
     auth: "user",
     sameOrigin: "mutations",
     description: "Read, select, or remove the private icon for a workspace.",
-    requestSchema: WorkspaceIconCandidateRequestSchema,
+    requestSchema: WorkspaceIconSelectionRequestSchema,
     operations: {
       GET: { delegation: workspaceOperation("workspace"), requestSchema: undefined, automation: { policy: "read", execution: { policy: "read", responseFormat: "file" } } },
-      PUT: { delegation: workspaceAdministrationOperation(), automation: { policy: "write" } },
-      DELETE: { delegation: workspaceAdministrationOperation(), automation: { policy: "write" } },
+      PUT: {
+        delegation: workspacePresentationOperation(),
+        description: "Save a workspace icon from a repository path or a public HTTP(S) URL.",
+        automation: { policy: "write" },
+      },
+      DELETE: {
+        delegation: workspacePresentationOperation(),
+        description: "Restore the default workspace icon.",
+        requestSchema: undefined,
+        automation: { policy: "write" },
+      },
     },
     async GET(_req: Request, ctx) {
       const workspaceResult = await requireWorkspace(workspaceIdFromContext(ctx));
@@ -182,16 +192,14 @@ export const workspaceIconRoutes = defineRoutes({
       if (workspaceResult instanceof Response) {
         return workspaceResult;
       }
-      const parsed = await parseAndValidate(WorkspaceIconCandidateRequestSchema, req);
+      const parsed = await parseAndValidate(WorkspaceIconSelectionRequestSchema, req);
       if (!parsed.success) {
         return parsed.response;
       }
       try {
-        const metadata = await selectWorkspaceIconCandidate(
-          workspaceResult,
-          parsed.data.path,
-          req.signal,
-        );
+        const metadata = "url" in parsed.data
+          ? await selectWorkspaceIconUrl(workspaceResult, parsed.data.url, req.signal)
+          : await selectWorkspaceIconCandidate(workspaceResult, parsed.data.path, req.signal);
         ctx.realtime.publishEntityChanged(
           CLANKY_REALTIME_RESOURCES.workspaces,
           workspaceResult.id,
@@ -305,7 +313,7 @@ export const workspaceIconRoutes = defineRoutes({
   },
 
   "/api/workspaces/:id/icon-candidates": {
-    delegation: workspaceAdministrationOperation(),
+    delegation: workspacePresentationOperation(),
     auth: "user",
     sameOrigin: "mutations",
     description: "Find workspace SVG, PNG, and ICO files available in a Git repository.",

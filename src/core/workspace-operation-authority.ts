@@ -74,7 +74,7 @@ export async function authorizeWorkspaceOperation(input: {
     readOnly = command.success && ["info", "stat", "list"].includes(command.data.operation);
   }
   const authority = collaborationService.requireWorkspaceAccess(input.workspaceId, readOnly ? "read" : "work");
-  if (operation.delegation.action === "workspace-admin") {
+  if (operation.delegation.action === "workspace-admin" || operation.delegation.action === "workspace-presentation") {
     collaborationService.requireWorkspaceAccess(input.workspaceId, "admin");
   }
   if (operation.delegation.action === "scratchpad") {

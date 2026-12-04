@@ -39,3 +39,7 @@ export function workspaceAdministrationOperation(
     ],
   };
 }
+
+export function workspacePresentationOperation(): RouteDelegationMetadata {
+  return workspaceAdministrationOperation("workspace", "workspace-presentation");
+}

@@ -1040,6 +1040,15 @@ export async function selectWorkspaceIconCandidate(
   return await saveWorkspaceIcon(workspace.id, icon.mimeType, icon.content);
 }
 
+export async function selectWorkspaceIconUrl(
+  workspace: Workspace,
+  url: string,
+  signal?: AbortSignal,
+): Promise<WorkspaceIconMetadata> {
+  const icon = await normalizeCandidateIcon(await fetchWorkspaceIconFromUrl(url, signal));
+  return await saveWorkspaceIcon(workspace.id, icon.mimeType, icon.content);
+}
+
 export async function uploadWorkspaceIcon(
   workspace: Workspace,
   filename: string,
