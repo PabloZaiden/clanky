@@ -12,7 +12,7 @@ curl -fsSL https://raw.githubusercontent.com/pablozaiden/installer/main/install.
 Opt in to the rolling build from main:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/pablozaiden/installer/b62ccad51ff0311e3e02b353fcad4fb7228401e0/install.sh \
+curl -fsSL https://raw.githubusercontent.com/pablozaiden/installer/5675c4a3fdecae4361182c4045a66b89bde4f179/install.sh \
   | sh -s -- pablozaiden/clanky --channel latest
 ```
 

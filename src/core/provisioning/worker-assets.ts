@@ -260,7 +260,7 @@ latest_prerelease_tag() {
 
 case "$CLANKY_RELEASE_CHANNEL" in
   stable|latest)
-    curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/pablozaiden/installer/b62ccad51ff0311e3e02b353fcad4fb7228401e0/install.sh -o "$installer"
+    curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/pablozaiden/installer/5675c4a3fdecae4361182c4045a66b89bde4f179/install.sh -o "$installer"
     printf '%s  %s\\n' 5aac6bcf79c265df30ae336918a028b94cc6eba6bded4afcb3e90545af677f60 "$installer" | sha256sum -c -
     HOME="$install_home" sh "$installer" pablozaiden/clanky --channel "$CLANKY_RELEASE_CHANNEL" --install-dir "$install_dir" --checksum required
     if [ -x "$install_dir/clanky" ]; then
