@@ -4,7 +4,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createWriteStream } from "node:fs";
 import { CLANKY_VERSION } from "../src/version";
-import { linuxDesktopUpdateVersion } from "./linux-desktop-version";
+import { linuxDesktopBuildVersion, linuxDesktopUpdateVersion } from "./linux-desktop-version";
 
 const runtimes = {
   x64: { name: "x86_64", digest: "617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46", machine: 62 },
@@ -24,7 +24,8 @@ const signing = Boolean(process.env["TAURI_SIGNING_PRIVATE_KEY"] || process.env[
 if (signing !== Boolean(process.env["CLANKY_LINUX_UPDATE_PUBLIC_KEY"])) {
   throw new Error("Configure both the updater public key and the private signing key, or neither for an unsigned local build.");
 }
-const updateVersion = signing ? linuxDesktopUpdateVersion(CLANKY_VERSION, process.env["CLANKY_LINUX_UPDATE_BUILD"]) : CLANKY_VERSION;
+const updateVersion = signing ? linuxDesktopUpdateVersion(CLANKY_VERSION, process.env["CLANKY_LINUX_UPDATE_BUILD"])
+  : linuxDesktopBuildVersion(CLANKY_VERSION);
 for (const tool of ["cargo", "mksquashfs", ...(signing ? ["minisign"] : [])]) {
   if (!Bun.which(tool)) throw new Error(`${tool} is required to build the Linux desktop AppImage.`);
 }

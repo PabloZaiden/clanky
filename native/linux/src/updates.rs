@@ -47,8 +47,14 @@ fn build_number(metadata: &str) -> Option<u32> {
     number.parse().ok()
 }
 
-pub fn display_version(version: &str) -> &str {
-    version.split_once('+').map_or(version, |(version, _)| version)
+pub fn display_version(version: &str) -> String {
+    let version = version.split_once('+').map_or(version, |(version, _)| version);
+    if let Some((core, timestamp)) = version.split_once("-main-") {
+        if timestamp.split('-').count() == 4 {
+            return format!("{core}-{timestamp}");
+        }
+    }
+    version.to_owned()
 }
 
 pub fn apply(
@@ -88,7 +94,7 @@ pub fn apply(
     if update.download_url.scheme() != "https" {
         return Err("The update must be downloaded over HTTPS.".into());
     }
-    if !dialogs::confirm_update(app, display_version(&update.version))? {
+    if !dialogs::confirm_update(app, &display_version(&update.version))? {
         return Ok(false);
     }
     let bytes = tauri::async_runtime::block_on(update.download(|_, _| {}, || {}))

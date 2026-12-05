@@ -158,7 +158,7 @@ pub fn update_settings(app: &AppHandle) {
         .update_channel(app);
     let (dialog, content) = form(app, "Update Settings", "Save");
     let installed = app.package_info().version.to_string();
-    let version = Label::new(Some(updates::display_version(&installed)));
+    let version = Label::new(Some(&updates::display_version(&installed)));
     version.set_halign(Align::Start);
     field(&content, "Installed Version", &version);
 

@@ -2,11 +2,9 @@
  * Publish a confirmed stable GitHub release from the remote default branch.
  */
 
-import { formatVersion, github, latestVersion, type Version } from "./release-version";
+import { formatVersion, github, latestVersion, nextStableTag } from "./release-version";
 import { appStoreWhatsNewSchema, extractAppStoreReleaseNotes, formatAppStoreReleaseNotes } from "./app-store-release-notes";
 import { z } from "zod";
-
-type Bump = "major" | "minor" | "patch";
 
 const mainPublicationWorkflow = "binary-release.yml";
 const publicationRunSchema = z.object({
@@ -28,15 +26,9 @@ async function assertCurrentMain(repository: string, branch: string, commit: str
   }
 }
 
-async function assertTagAvailable(repository: string, tag: string): Promise<void> {
-  const existingTag = await github([
-    "api",
-    `repos/${repository}/git/matching-refs/tags/${tag}`,
-    "--jq",
-    `.[] | select(.ref == "refs/tags/${tag}") | .ref`,
-  ]);
-  if (existingTag) {
-    throw new Error(`Tag ${tag} already exists remotely; refusing to release an existing tag.`);
+async function assertNextTag(repository: string, tag: string): Promise<void> {
+  if (await nextStableTag(repository) !== tag) {
+    throw new Error(`The UTC month or release sequence changed since the preview for ${tag}; run bun run release again.`);
   }
 }
 
@@ -90,32 +82,6 @@ async function ensureMainPublication(repository: string, branch: string, commit:
     throw new Error(`Main publication run ${runId} did not complete successfully (${completed.status}/${completed.conclusion}); no release was created.`);
   }
   console.log("Complete main publication succeeded.");
-}
-
-function bumpVersion(version: Version, bump: Bump): Version {
-  const [major, minor, patch] = version;
-  switch (bump) {
-    case "major":
-      return [major + 1n, 0n, 0n];
-    case "minor":
-      return [major, minor + 1n, 0n];
-    case "patch":
-      return [major, minor, patch + 1n];
-  }
-}
-
-function chooseBump(): Bump | null {
-  while (true) {
-    const answer = prompt("Version bump (major/minor/patch, Enter to cancel):");
-    if (answer === null || answer.trim() === "") {
-      return null;
-    }
-    const bump = answer.trim().toLowerCase();
-    if (bump === "major" || bump === "minor" || bump === "patch") {
-      return bump;
-    }
-    console.error("Choose major, minor, or patch.");
-  }
 }
 
 async function readPreviousWhatsNew(repository: string, tag: string): Promise<string | null> {
@@ -172,24 +138,19 @@ async function release(): Promise<void> {
     throw new Error("Could not resolve the GitHub repository and its default branch.");
   }
 
-  const version = await latestVersion(repository);
-  const commit = await github([
-    "api", `repos/${repository}/commits/${encodeURIComponent(branch)}`, "--jq", ".sha",
+  const [currentVersion, commit, tag] = await Promise.all([
+    latestVersion(repository),
+    github(["api", `repos/${repository}/commits/${encodeURIComponent(branch)}`, "--jq", ".sha"]),
+    nextStableTag(repository),
   ]);
   if (!/^[0-9a-f]{40}$/.test(commit)) {
     throw new Error("Could not resolve the remote default branch to a commit SHA.");
   }
 
-  const currentTag = formatVersion(version);
+  const currentTag = formatVersion(currentVersion);
   console.log(`Repository: ${repository}`);
   console.log(`Current stable release: ${currentTag}`);
-  const bump = chooseBump();
-  if (bump === null) {
-    console.log("Release cancelled.");
-    return;
-  }
 
-  const tag = formatVersion(bumpVersion(version, bump));
   const whatsNew = chooseWhatsNew(await readPreviousWhatsNew(repository, currentTag));
   if (whatsNew === null) {
     console.log("Release cancelled.");
@@ -207,16 +168,17 @@ async function release(): Promise<void> {
     return;
   }
 
-  await assertTagAvailable(repository, tag);
+  await assertNextTag(repository, tag);
   await ensureMainPublication(repository, branch, commit);
   await assertCurrentMain(repository, branch, commit);
-  await assertTagAvailable(repository, tag);
+  await assertNextTag(repository, tag);
 
   const url = await github([
     "release", "create", tag,
     "--repo", repository,
     "--target", commit,
     "--title", tag,
+    "--latest",
     "--notes", formatAppStoreReleaseNotes(whatsNew),
     "--generate-notes",
   ]);
