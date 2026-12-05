@@ -9,16 +9,18 @@ import {
 import { parseServerSettings } from "@/shared/settings";
 import { RepositoryBasesSchema } from "@/contracts/schemas/repository-group";
 import { requireResourcePersistenceUserId } from "../ownership";
+import type { SqlExecutor, SqlParameter } from "../sql-connection";
 import {
   executionHostBindingFromRow,
   resolveExecutionHostBindingId,
 } from "../execution-hosts";
 
-export function workspaceToRow(workspace: Workspace): Record<string, unknown> {
-  const userId = requireResourcePersistenceUserId("workspace", workspace.id, workspace.id);
-  const executionHostId = resolveExecutionHostBindingId(
+export async function workspaceToRow(workspace: Workspace, db: SqlExecutor): Promise<Record<string, SqlParameter>> {
+  const userId = await requireResourcePersistenceUserId("workspace", workspace.id, workspace.id, db);
+  const executionHostId = await resolveExecutionHostBindingId(
     userId,
     workspace.executionHostBinding,
+    db,
   );
   return {
     id: workspace.id,
@@ -43,7 +45,7 @@ export function workspaceToRow(workspace: Workspace): Record<string, unknown> {
     execution_host_id: executionHostId,
     execution_host_revision: workspace.executionHostBinding.revision,
     provisioning_host_id: workspace.provisioningHostBinding
-      ? resolveExecutionHostBindingId(userId, workspace.provisioningHostBinding)
+      ? await resolveExecutionHostBindingId(userId, workspace.provisioningHostBinding, db)
       : null,
     provisioning_host_revision: workspace.provisioningHostBinding?.revision ?? null,
   };

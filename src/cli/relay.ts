@@ -25,6 +25,7 @@ async function serveRelay(
     envPrefix: context.envPrefix,
     appDirectoryName: ".clanky",
     environment: context.environment,
+    readRelayConfiguration: true,
   });
   const relay = await startRelayServer({
     runtimeConfig,

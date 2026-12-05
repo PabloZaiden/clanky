@@ -47,18 +47,18 @@ export class ProvisioningAttempt {
     return this.record.abortController.signal;
   }
 
-  step(step: ProvisioningStep, message?: string): void {
+  async step(step: ProvisioningStep, message?: string): Promise<void> {
     if (this.isFinalized()) {
       return;
     }
-    persistStep(this.record, this.maxLogEntries, step, message);
+    await persistStep(this.record, this.maxLogEntries, step, message);
   }
 
-  update(updates: Partial<ProvisioningJobRecord["job"]["state"]>): void {
+  async update(updates: Partial<ProvisioningJobRecord["job"]["state"]>): Promise<void> {
     if (this.isFinalized()) {
       return;
     }
-    persistProvisioningState(this.record, updates, "ProvisioningAttempt.update");
+    await persistProvisioningState(this.record, updates, "ProvisioningAttempt.update");
   }
 
   registerCleanup(
@@ -116,12 +116,17 @@ export class ProvisioningAttempt {
       return;
     }
     if (step) {
-      this.step(step);
+      try {
+        await this.step(step);
+      } catch (error) {
+        await this.finishFailed(error, "provisioning_failed", step);
+        return;
+      }
     }
     const cleanupErrors = await this.runCleanup();
-    this.updateTerminalState("completed", undefined, cleanupErrors);
+    await this.updateTerminalState("completed", undefined, cleanupErrors);
     if (message) {
-      appendSystemLog(this.record, this.maxLogEntries, message, step);
+      await appendSystemLog(this.record, this.maxLogEntries, message, step);
     }
     emitJobCompleted(this.record.job);
   }
@@ -155,13 +160,14 @@ export class ProvisioningAttempt {
       : this.record.job.state.recovery?.status === "verifying" ? "unconfirmed"
         : failure.code === "provisioning_connection_failed" ? "connection_failed"
           : failure.code === "provisioning_execution_interrupted" ? "interrupted"
-            : failure.code === "provisioning_execution_unconfirmed" ? "unconfirmed" : "failed";
-    this.updateTerminalState(
+            : ["provisioning_execution_unconfirmed", "provisioning_persistence_failed"].includes(failure.code)
+              ? "unconfirmed" : "failed";
+    await this.updateTerminalState(
       status,
       failure,
       cleanupErrors,
     );
-    appendSystemLog(this.record, this.maxLogEntries, failure.message, failure.step);
+    await appendSystemLog(this.record, this.maxLogEntries, failure.message, failure.step);
     if (cancelled) {
       emitJobCancelled(this.record.job);
     } else {
@@ -185,7 +191,7 @@ export class ProvisioningAttempt {
         };
         cleanupErrors.push(diagnostic);
         try {
-          appendSystemLog(
+          await appendSystemLog(
             this.record,
             this.maxLogEntries,
             `Cleanup failed for ${action.resource}: ${diagnostic.message}`,
@@ -203,11 +209,11 @@ export class ProvisioningAttempt {
     return cleanupErrors;
   }
 
-  private updateTerminalState(
+  private async updateTerminalState(
     status: Exclude<ProvisioningJobStatus, "pending" | "running" | "verifying">,
     error: ProvisioningJobError | undefined,
     cleanupErrors: ProvisioningCleanupError[],
-  ): void {
+  ): Promise<void> {
     const now = new Date().toISOString();
     const nextState = {
       ...this.record.job.state,
@@ -226,7 +232,7 @@ export class ProvisioningAttempt {
     if (isProvisioningJobTerminal(this.record.job.state.status)) {
       return;
     }
-    persistProvisioningState(this.record, nextState, "ProvisioningAttempt.updateTerminalState");
+    await persistProvisioningState(this.record, nextState, "ProvisioningAttempt.updateTerminalState");
   }
 
   private isFinalized(): boolean {

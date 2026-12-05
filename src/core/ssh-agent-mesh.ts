@@ -93,7 +93,8 @@ export async function verifySshMeshRequest(body: MeshSshAgentRequest): Promise<s
     const grant = await getControllerGrant(body.senderNodeId);
     publicKeys = grant?.grantStatus === "active" ? [grant.controllerPublicKey] : [];
   } else {
-    const registrations = (await Promise.all(listActiveUsers().map((user) => listActiveWorkerRegistrations(user.id)))).flat();
+    const users = await listActiveUsers();
+    const registrations = (await Promise.all(users.map((user) => listActiveWorkerRegistrations(user.id)))).flat();
     publicKeys = registrations.filter((worker) => worker.workerNodeId === body.senderNodeId).map((worker) => worker.workerPublicKey);
   }
   const { signature, ...unsigned } = body;

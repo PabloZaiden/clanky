@@ -5,7 +5,8 @@
 import type { PreviewSession, PreviewSessionStatus } from "@/shared";
 import type { ExecutionHostBinding } from "@/shared";
 import { createLogger } from "@pablozaiden/webapp/server";
-import { getDatabase } from "./database";
+import { getSqlConnection } from "./database";
+import type { SqlExecutor, SqlParameter } from "./sql-connection";
 import {
   executionHostBindingFromRow,
   resolveExecutionHostBindingId,
@@ -33,8 +34,8 @@ function parseCodeCleanup(raw: unknown, id: unknown): CodePreviewCleanup | undef
   }
 }
 
-function previewToRow(preview: PreviewSession): Record<string, number | string | null> {
-  const userId = requireResourcePersistenceUserId("preview", preview.config.id, preview.config.workspaceId ?? null);
+async function previewToRow(preview: PreviewSession, db: SqlExecutor): Promise<Record<string, SqlParameter>> {
+  const userId = await requireResourcePersistenceUserId("preview", preview.config.id, preview.config.workspaceId ?? null, db);
   const workspaceId = preview.config.workspaceId ?? null;
   if (preview.config.targetKind === "workspace" && workspaceId === null) {
     throw new Error("Workspace previews require a workspace association");
@@ -47,9 +48,10 @@ function previewToRow(preview: PreviewSession): Record<string, number | string |
     user_id: userId,
     target_kind: preview.config.targetKind,
     workspace_id: workspaceId,
-    execution_host_id: resolveExecutionHostBindingId(
+    execution_host_id: await resolveExecutionHostBindingId(
       userId,
       preview.config.executionHostBinding,
+      db,
     ),
     execution_host_revision: preview.config.executionHostBinding.revision,
     remote_host: preview.config.remoteHost,
@@ -128,44 +130,39 @@ const PREVIEW_SELECT = `
 `;
 
 export async function savePreviewSession(preview: PreviewSession): Promise<void> {
-  const db = getDatabase();
-  const row = previewToRow(preview);
-  const columns = Object.keys(row);
-  const placeholders = columns.map(() => "?").join(", ");
-  const updateClause = columns
-    .filter((column) => column !== "id")
-    .map((column) => `${column} = excluded.${column}`)
-    .join(", ");
-
-  db.transaction(() => {
-    const exists = db.query("SELECT 1 FROM preview_sessions WHERE id = ?").get(preview.config.id);
-    db.run(
-    `INSERT INTO preview_sessions (${columns.join(", ")}) VALUES (${placeholders})
-     ON CONFLICT(id) DO UPDATE SET ${updateClause}
-     WHERE preview_sessions.user_id = excluded.user_id`,
-    Object.values(row),
+  await getSqlConnection().transaction(async (db) => {
+    const row = await previewToRow(preview, db);
+    const columns = Object.keys(row);
+    const placeholders = columns.map((_, index) => `$${index + 1}`).join(", ");
+    const updateClause = columns.filter((column) => column !== "id")
+      .map((column) => `${column} = excluded.${column}`).join(", ");
+    const exists = await db.get("SELECT 1 FROM preview_sessions WHERE id = $1", [preview.config.id]);
+    await db.run(
+      `INSERT INTO preview_sessions (${columns.join(", ")}) VALUES (${placeholders})
+       ON CONFLICT(id) DO UPDATE SET ${updateClause}
+       WHERE preview_sessions.user_id = excluded.user_id`,
+      Object.values(row),
     );
-    if (!exists) recordWorkspaceResourceCreation({ kind: "preview", id: preview.config.id,
-      ownerUserId: String(row["user_id"]), workspaceId: preview.config.workspaceId });
-  })();
+    if (!exists) await recordWorkspaceResourceCreation({ kind: "preview", id: preview.config.id,
+      ownerUserId: String(row["user_id"]), workspaceId: preview.config.workspaceId }, db);
+  });
   log.debug("Saved preview session", { id: preview.config.id, status: preview.state.status });
 }
 
 export async function getPreviewSession(id: string): Promise<PreviewSession | null> {
-  const db = getDatabase();
-  const row = db.query(`
+  const db = getSqlConnection();
+  const row = await db.get<Record<string, unknown>>(`
     ${PREVIEW_SELECT}
-    WHERE preview.id = ? AND preview.user_id = ?
-  `).get(id, requireResourcePersistenceUserId("preview", id)) as Record<string, unknown> | null;
+    WHERE preview.id = $1 AND preview.user_id = $2
+  `, [id, await requireResourcePersistenceUserId("preview", id)]);
   return row ? rowToPreview(row) : null;
 }
 
 export async function deletePreviewSession(id: string): Promise<void> {
-  const db = getDatabase();
-  db.run(
-    "DELETE FROM preview_sessions WHERE id = ? AND user_id = ?",
-    [id, requireResourcePersistenceUserId("preview", id)],
-  );
+  await getSqlConnection().transaction(async (db) => {
+    await db.run("DELETE FROM preview_sessions WHERE id = $1 AND user_id = $2",
+      [id, await requireResourcePersistenceUserId("preview", id, undefined, db)]);
+  });
   log.debug("Deleted preview session", { id });
 }
 
@@ -176,15 +173,14 @@ export async function listPreviewSessionsByWorkspaceAndStatuses(
   if (statuses.length === 0) {
     return [];
   }
-  const placeholders = statuses.map(() => "?").join(", ");
-  const db = getDatabase();
-  const rows = db.query(`
+  const placeholders = statuses.map((_, index) => `$${index + 3}`).join(", ");
+  const rows = await getSqlConnection().all<Record<string, unknown>>(`
     ${PREVIEW_SELECT}
-    WHERE preview.workspace_id = ? AND preview.user_id = ?
+    WHERE preview.workspace_id = $1 AND preview.user_id = $2
       AND preview.status IN (${placeholders})
     ORDER BY preview.updated_at DESC
-  `).all(workspaceId, requireResourcePersistenceUserId("preview", undefined, workspaceId), ...statuses) as Record<string, unknown>[];
-  return filterWorkspacePersistenceRows(rows, "preview").map(rowToPreview);
+  `, [workspaceId, await requireResourcePersistenceUserId("preview", undefined, workspaceId), ...statuses]);
+  return (await filterWorkspacePersistenceRows(rows, "preview")).map(rowToPreview);
 }
 
 export async function listPreviewSessionsByExecutionHostAndStatuses(
@@ -194,25 +190,19 @@ export async function listPreviewSessionsByExecutionHostAndStatuses(
   if (statuses.length === 0) {
     return [];
   }
-  const placeholders = statuses.map(() => "?").join(", ");
-  const userId = requireResourcePersistenceUserId("preview", undefined, null);
-  const executionHostId = resolveExecutionHostBindingId(userId, binding);
-  const db = getDatabase();
-  const rows = db.query(`
+  const placeholders = statuses.map((_, index) => `$${index + 4}`).join(", ");
+  const userId = await requireResourcePersistenceUserId("preview", undefined, null);
+  const executionHostId = await resolveExecutionHostBindingId(userId, binding);
+  const rows = await getSqlConnection().all<Record<string, unknown>>(`
     ${PREVIEW_SELECT}
-    WHERE preview.execution_host_id = ?
-      AND preview.execution_host_revision = ?
-      AND preview.user_id = ?
+    WHERE preview.execution_host_id = $1
+      AND preview.execution_host_revision = $2
+      AND preview.user_id = $3
       AND preview.target_kind = 'server'
       AND preview.workspace_id IS NULL
       AND preview.status IN (${placeholders})
     ORDER BY preview.updated_at DESC
-  `).all(
-    executionHostId,
-    binding.revision,
-    userId,
-    ...statuses,
-  ) as Record<string, unknown>[];
+  `, [executionHostId, binding.revision, userId, ...statuses]);
   return rows.map(rowToPreview);
 }
 
@@ -222,12 +212,11 @@ export async function listPreviewSessionsByStatuses(
   if (statuses.length === 0) {
     return [];
   }
-  const placeholders = statuses.map(() => "?").join(", ");
-  const db = getDatabase();
-  const rows = db.query(`
+  const placeholders = statuses.map((_, index) => `$${index + 4}`).join(", ");
+  const rows = await getSqlConnection().all<Record<string, unknown>>(`
     ${PREVIEW_SELECT}
-    WHERE preview.user_id = ? AND (? IS NULL OR preview.workspace_id = ?) AND preview.status IN (${placeholders})
+    WHERE preview.user_id = $1 AND (CAST($2 AS TEXT) IS NULL OR preview.workspace_id = $3) AND preview.status IN (${placeholders})
     ORDER BY preview.updated_at DESC
-  `).all(requireResourcePersistenceUserId("preview"), ...workspacePersistenceParameters(), ...statuses) as Record<string, unknown>[];
-  return filterWorkspacePersistenceRows(rows, "preview").map(rowToPreview);
+  `, [await requireResourcePersistenceUserId("preview"), ...workspacePersistenceParameters(), ...statuses]);
+  return (await filterWorkspacePersistenceRows(rows, "preview")).map(rowToPreview);
 }

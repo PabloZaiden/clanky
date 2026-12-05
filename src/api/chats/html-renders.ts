@@ -14,9 +14,9 @@ export const chatsHtmlRenderRoutes = defineRoutes({
       requestSchema: undefined, querySchema: undefined,
       automation: executionAutomation("read", "HTML artifacts require file delivery.", { responseFormat: "file" }),
     } },
-    GET(_req: Request, ctx): Response {
+    async GET(_req: Request, ctx): Promise<Response> {
       try {
-        const html = readHtmlRender(ctx.params["id"]!, ctx.params["artifactId"]!);
+        const html = await readHtmlRender(ctx.params["id"]!, ctx.params["artifactId"]!);
         if (html === null) return errorResponse("not_found", "HTML artifact not found", 404);
         return new Response(html, { headers: {
           "Content-Type": "text/html; charset=utf-8",

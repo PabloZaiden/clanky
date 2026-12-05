@@ -15,13 +15,13 @@ import { collaborationOperationMetadata } from "./collaboration-operation-metada
 const log = createLogger("api:resource-reads");
 const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
 
-export function workMetadataResponse(req: Request, input: {
+export async function workMetadataResponse(req: Request, input: {
   resource: WorkReadResource; id: string; notFound: { code: string; message: string };
-}): Response | undefined {
+}): Promise<Response | undefined> {
   const url = new URL(req.url);
   if (url.searchParams.get("view") !== "compact" || ["section", "item", "cursor"].some((key) => url.searchParams.has(key))) return;
   const options = CollectionReadOptionsSchema.parse(Object.fromEntries(url.searchParams));
-  const metadata = readWorkMetadata({ ...input, maxBytes: options.maxBytes ?? 4096 });
+  const metadata = await readWorkMetadata({ ...input, maxBytes: options.maxBytes ?? 4096 });
   if (metadata) return resourcePageResponse(metadata);
   log.warn("Compact work is unavailable", { resource: input.resource });
   return errorResponse(input.notFound.code, input.notFound.message, 404);

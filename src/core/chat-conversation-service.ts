@@ -713,10 +713,21 @@ export class ChatConversationService implements ChatConversationPort {
     await stream.completion;
   }
 
-  checkpointForDeletion(
+  async checkpointForDeletion(
     chatId: string,
-    markDeleted: (chatId: string, checkpoint?: TranscriptChangeSet) => Chat | null,
-  ): Chat | null {
+    markDeleted: (chatId: string, checkpoint?: TranscriptChangeSet) => Promise<Chat | null>,
+  ): Promise<Chat | null> {
+    const stream = this.activeStreams.get(chatId);
+    if (stream?.native && !stream.native.observer.isClosed) {
+      return stream.native.observer.serialize(() => this.checkpointAndMarkDeleted(chatId, markDeleted));
+    }
+    return this.checkpointAndMarkDeleted(chatId, markDeleted);
+  }
+
+  private async checkpointAndMarkDeleted(
+    chatId: string,
+    markDeleted: (chatId: string, checkpoint?: TranscriptChangeSet) => Promise<Chat | null>,
+  ): Promise<Chat | null> {
     const stream = this.activeStreams.get(chatId);
     const streamState = stream?.streamState;
     const upserts: TranscriptChangeSet["upserts"] = [];
@@ -733,8 +744,8 @@ export class ChatConversationService implements ChatConversationPort {
         }
       }
     }
-    // Capture displayed text and install the fence in one synchronous transaction.
-    const deleted = markDeleted(chatId, streamState
+    // Install the deletion fence with the displayed transcript checkpoint.
+    const deleted = await markDeleted(chatId, streamState
       ? createTranscriptChangeSet(streamState.chat.state, upserts) : undefined);
     if (deleted && streamState) streamState.deletionCheckpointed = true;
     return deleted;

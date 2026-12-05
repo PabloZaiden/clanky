@@ -39,14 +39,8 @@ interface SessionPayload extends SignedCookiePayload {
   passkeyId?: string;
 }
 
-function getSecret(store: ClankyAccountStore): string {
-  const existing = store.getPreference(SECRET_KEY);
-  if (existing) {
-    return existing;
-  }
-  const secret = randomToken();
-  store.setPreference(SECRET_KEY, secret);
-  return secret;
+async function getSecret(store: ClankyAccountStore): Promise<string> {
+  return await store.getPreference(SECRET_KEY) ?? await store.getOrCreateGlobalPreference(SECRET_KEY, randomToken());
 }
 
 function encodeSigned(payload: object, secret: string): string {
@@ -98,9 +92,9 @@ function expiredCookie(req: Request, config: RuntimeConfig, name: string, secure
   return cookieHeader(req, config, name, "", 0, secure);
 }
 
-export function createBrowserSessionHeaders(req: Request, store: ClankyAccountStore, config: RuntimeConfig, user: UserRecord, passkeyId?: string): Headers {
+export async function createBrowserSessionHeaders(req: Request, store: ClankyAccountStore, config: RuntimeConfig, user: Pick<UserRecord, "id" | "authVersion">, passkeyId?: string): Promise<Headers> {
   const origin = getRequestOriginInfo(req, config);
-  const secret = getSecret(store);
+  const secret = await getSecret(store);
   const payload: SessionPayload = {
     nonce: randomToken(16),
     userId: user.id,
@@ -114,9 +108,9 @@ export function createBrowserSessionHeaders(req: Request, store: ClankyAccountSt
   return headers;
 }
 
-function setChallengeHeaders(req: Request, store: ClankyAccountStore, config: RuntimeConfig, payload: Omit<ChallengePayload, "expiresAt">): Headers {
+async function setChallengeHeaders(req: Request, store: ClankyAccountStore, config: RuntimeConfig, payload: Omit<ChallengePayload, "expiresAt">): Promise<Headers> {
   const origin = getRequestOriginInfo(req, config);
-  const secret = getSecret(store);
+  const secret = await getSecret(store);
   const headers = new Headers();
   headers.append("set-cookie", cookieHeader(req, config, CHALLENGE_COOKIE, encodeSigned({
     ...payload,
@@ -125,8 +119,8 @@ function setChallengeHeaders(req: Request, store: ClankyAccountStore, config: Ru
   return headers;
 }
 
-function readChallenge(req: Request, store: ClankyAccountStore, type: ChallengePayload["type"]): ChallengePayload {
-  const secret = getSecret(store);
+async function readChallenge(req: Request, store: ClankyAccountStore, type: ChallengePayload["type"]): Promise<ChallengePayload> {
+  const secret = await getSecret(store);
   const challenge = decodeSigned<ChallengePayload>(getCookie(req, CHALLENGE_COOKIE), secret);
   if (!challenge || challenge.type !== type || challenge.expiresAt <= Date.now()) {
     throw new AuthError("challenge_invalid", "Passkey challenge is invalid or expired", 400);
@@ -171,7 +165,7 @@ async function beginRegistrationForUser(req: Request, store: ClankyAccountStore,
     userHandle: registrationUserId(user.id),
     username: user.username,
   }));
-  return { options, headers: setChallengeHeaders(req, store, config, { challenge: options.challenge, type, userId: user.id, username: user.username, setupTokenHash }) };
+  return { options, headers: await setChallengeHeaders(req, store, config, { challenge: options.challenge, type, userId: user.id, username: user.username, setupTokenHash }) };
 }
 
 async function verifyPasskey(req: Request, config: RuntimeConfig, response: RegistrationResponseJSON, user: UserRecord, challenge: ChallengePayload): Promise<StoredPasskey> {
@@ -192,8 +186,8 @@ async function verifyPasskey(req: Request, config: RuntimeConfig, response: Regi
   };
 }
 
-function persistPasskey(store: ClankyAccountStore, passkey: StoredPasskey, updatedAt: string, expectedAuthVersion?: number, requireUninitialized = false): UserRecord {
-  const result = store.savePasskeyAndIncrementUserAuthVersion(passkey, updatedAt, expectedAuthVersion, requireUninitialized);
+async function persistPasskey(store: ClankyAccountStore, passkey: StoredPasskey, updatedAt: string, expectedAuthVersion?: number, requireUninitialized = false): Promise<UserRecord> {
+  const result = await store.savePasskeyAndIncrementUserAuthVersion(passkey, updatedAt, expectedAuthVersion, requireUninitialized);
   if (result.kind === "saved") {
     return result.user;
   }
@@ -203,15 +197,18 @@ function persistPasskey(store: ClankyAccountStore, passkey: StoredPasskey, updat
   throw new AuthError("registration_failed", "Passkey registration could not be saved", 400);
 }
 
-export function getPasskeySession(req: Request, store: ClankyAccountStore, config: RuntimeConfig): {
+type BrowserSessionStore = Pick<ClankyAccountStore, "getOwnerUser" | "getPreference" | "getUserById" | "getPasskeyByUserId">;
+
+export async function getPasskeySession(req: Request, store: BrowserSessionStore, config: RuntimeConfig): Promise<{
   user: CurrentUser;
+  authVersion: number;
   passkeyId?: string;
-} | undefined {
+} | undefined> {
   if (config.passkeyDisabled) {
-    const owner = store.getOwnerUser();
-    return owner ? { user: toCurrentUser(owner) } : undefined;
+    const owner = await store.getOwnerUser();
+    return owner ? { user: toCurrentUser(owner), authVersion: owner.authVersion } : undefined;
   }
-  const secret = store.getPreference(SECRET_KEY);
+  const secret = await store.getPreference(SECRET_KEY);
   if (!secret) {
     return undefined;
   }
@@ -219,40 +216,41 @@ export function getPasskeySession(req: Request, store: ClankyAccountStore, confi
   if (!session || session.expiresAt <= Date.now()) {
     return undefined;
   }
-  const user = store.getUserById(session.userId);
+  const user = await store.getUserById(session.userId);
   if (!user || user.disabledAt || user.authVersion !== session.authVersion) {
     return undefined;
   }
-  const passkeyId = typeof session.passkeyId === "string"
-    ? store.listPasskeys(user.id).find((passkey) => passkey.id === session.passkeyId)?.id
-    : undefined;
-  return { user: toCurrentUser(user), passkeyId };
+  const passkey = typeof session.passkeyId === "string" ? await store.getPasskeyByUserId(user.id) : undefined;
+  const passkeyId = passkey?.id === session.passkeyId ? passkey?.id : undefined;
+  return { user: toCurrentUser(user), authVersion: user.authVersion, passkeyId };
 }
 
-export function getPasskeySessionUser(req: Request, store: ClankyAccountStore, config: RuntimeConfig) {
-  return getPasskeySession(req, store, config)?.user;
+export async function getPasskeySessionUser(req: Request, store: BrowserSessionStore, config: RuntimeConfig) {
+  return (await getPasskeySession(req, store, config))?.user;
 }
 
-export function hasPasskeySession(req: Request, store: ClankyAccountStore, config: RuntimeConfig): boolean {
-  return Boolean(getPasskeySessionUser(req, store, config));
+export async function hasPasskeySession(req: Request, store: ClankyAccountStore, config: RuntimeConfig): Promise<boolean> {
+  return Boolean(await getPasskeySessionUser(req, store, config));
 }
 
-export function isPasskeyAuthRequired(store: ClankyAccountStore, config: RuntimeConfig): boolean {
-  return !config.passkeyDisabled && store.countUsers() > 0;
+export async function isPasskeyAuthRequired(store: ClankyAccountStore, config: RuntimeConfig): Promise<boolean> {
+  return !config.passkeyDisabled && await store.countUsers() > 0;
 }
 
-export function passkeyStatus(req: Request, store: ClankyAccountStore, config: RuntimeConfig, enabled = true, userId = getPasskeySessionUser(req, store, config)?.id): PasskeyAuthStatusResponse {
-  const users = store.countUsers();
-  const owner = store.getOwnerUser();
-  const passkeyConfigured = store.listPasskeys().length > 0;
+export async function passkeyStatus(req: Request, store: ClankyAccountStore, config: RuntimeConfig, enabled = true, userId?: string): Promise<PasskeyAuthStatusResponse> {
+  const sessionUser = await getPasskeySessionUser(req, store, config);
+  userId ??= sessionUser?.id;
+  const users = await store.countUsers();
+  const owner = await store.getOwnerUser();
+  const passkeyConfigured = (await store.listPasskeys()).length > 0;
   const ownerPasskeySetupRequired = enabled && !config.passkeyDisabled && users > 0 && Boolean(owner && !owner.authInitialized);
   return {
     enabled,
     passkeyConfigured,
-    accountPasskeyConfigured: Boolean(userId && store.getPasskeyByUserId(userId)),
+    accountPasskeyConfigured: Boolean(userId && await store.getPasskeyByUserId(userId)),
     passkeyDisabled: config.passkeyDisabled,
     passkeyRequired: enabled && users > 0 && !config.passkeyDisabled,
-    authenticated: !enabled || config.passkeyDisabled || Boolean(getPasskeySessionUser(req, store, config)),
+    authenticated: !enabled || config.passkeyDisabled || Boolean(sessionUser),
     bootstrapRequired: enabled && !config.passkeyDisabled && users === 0,
     ownerPasskeySetupRequired,
     passkeyAvailable: !isIP(getRequestOriginInfo(req, config).hostname.replace(/^\[|\]$/g, "")),
@@ -261,7 +259,7 @@ export function passkeyStatus(req: Request, store: ClankyAccountStore, config: R
 }
 
 export async function beginBootstrapRegistration(req: Request, store: ClankyAccountStore, config: RuntimeConfig, username: string) {
-  if (store.countUsers() > 0) {
+  if (await store.countUsers() > 0) {
     throw new AuthError("owner_exists", "Owner user is already configured", 409);
   }
   const normalized = assertValidUsername(username);
@@ -269,27 +267,27 @@ export async function beginBootstrapRegistration(req: Request, store: ClankyAcco
 }
 
 export async function completeBootstrapRegistration(req: Request, store: ClankyAccountStore, config: RuntimeConfig, response: RegistrationResponseJSON) {
-  if (store.countUsers() > 0) {
+  if (await store.countUsers() > 0) {
     throw new AuthError("owner_exists", "Owner user is already configured", 409);
   }
-  const challenge = readChallenge(req, store, "bootstrap");
+  const challenge = await readChallenge(req, store, "bootstrap");
   if (!challenge.userId || !challenge.username) {
     throw new AuthError("challenge_invalid", "Passkey challenge is invalid or expired", 400);
   }
   const owner = createUserRecord({ username: challenge.username, role: "owner" });
   owner.id = challenge.userId;
   const passkey = await verifyPasskey(req, config, response, owner, challenge);
-  if (!store.createOwnerWithCredential(owner, passkey)) {
+  if (!await store.createOwnerWithCredential(owner, passkey)) {
     throw new AuthError("owner_exists", "Owner user is already configured", 409);
   }
-  const updatedUser = store.getUserById(owner.id)!;
-  const headers = createBrowserSessionHeaders(req, store, config, updatedUser, passkey.id);
-  audit(store, { eventType: "owner_created", targetUserId: owner.id });
+  const updatedUser = (await store.getUserById(owner.id))!;
+  const headers = await createBrowserSessionHeaders(req, store, config, updatedUser, passkey.id);
+  await audit(store, { eventType: "owner_created", targetUserId: owner.id });
   return headers;
 }
 
 export async function beginOwnerPasskeySetup(req: Request, store: ClankyAccountStore, config: RuntimeConfig, authorizedOwnerId?: string) {
-  const owner = store.getOwnerUser();
+  const owner = await store.getOwnerUser();
   if (!owner || owner.disabledAt || owner.passkeyConfigured || (owner.authInitialized && authorizedOwnerId !== owner.id)) {
     throw new AuthError("owner_setup_unavailable", "Owner passkey setup is not available", 409);
   }
@@ -297,30 +295,30 @@ export async function beginOwnerPasskeySetup(req: Request, store: ClankyAccountS
     userHandle: registrationUserId(owner.id),
     username: owner.username,
   }));
-  return { options, headers: setChallengeHeaders(req, store, config, {
+  return { options, headers: await setChallengeHeaders(req, store, config, {
     challenge: options.challenge, type: "owner-reset", userId: owner.id, username: owner.username, authVersion: owner.authVersion,
   }) };
 }
 
 export async function completeOwnerPasskeySetup(req: Request, store: ClankyAccountStore, config: RuntimeConfig, response: RegistrationResponseJSON, authorizedOwnerId?: string) {
-  const challenge = readChallenge(req, store, "owner-reset");
-  const owner = challenge.userId ? store.getUserById(challenge.userId) : undefined;
+  const challenge = await readChallenge(req, store, "owner-reset");
+  const owner = challenge.userId ? await store.getUserById(challenge.userId) : undefined;
   if (!owner || owner.disabledAt || owner.role !== "owner" || owner.passkeyConfigured || (owner.authInitialized && authorizedOwnerId !== owner.id) || challenge.authVersion !== owner.authVersion) {
     throw new AuthError("owner_setup_unavailable", "Owner passkey setup is not available", 409);
   }
   const passkey = await verifyPasskey(req, config, response, owner, challenge);
-  const updatedUser = persistPasskey(store, passkey, passkey.updatedAt, owner.authVersion, authorizedOwnerId !== owner.id);
-  const headers = createBrowserSessionHeaders(req, store, config, updatedUser, passkey.id);
-  audit(store, { eventType: "owner_passkey_configured", targetUserId: owner.id });
+  const updatedUser = await persistPasskey(store, passkey, passkey.updatedAt, owner.authVersion, authorizedOwnerId !== owner.id);
+  const headers = await createBrowserSessionHeaders(req, store, config, updatedUser, passkey.id);
+  await audit(store, { eventType: "owner_passkey_configured", targetUserId: owner.id });
   return headers;
 }
 
-export function getSetupDetails(store: ClankyAccountStore, token: string) {
-  const link = store.getSetupLinkByTokenHash(sha256(token));
+export async function getSetupDetails(store: ClankyAccountStore, token: string) {
+  const link = await store.getSetupLinkByTokenHash(sha256(token));
   if (!link || link.consumedAt || isExpired(link.expiresAt)) {
     throw new AuthError("setup_link_invalid", "Setup link is invalid or expired", 404);
   }
-  const user = store.getUserById(link.userId);
+  const user = await store.getUserById(link.userId);
   if (!user) {
     throw new AuthError("setup_link_invalid", "Setup link is invalid or expired", 404);
   }
@@ -334,11 +332,11 @@ export function getSetupDetails(store: ClankyAccountStore, token: string) {
 
 export async function beginSetupRegistration(req: Request, store: ClankyAccountStore, config: RuntimeConfig, token: string) {
   const tokenHash = sha256(token);
-  const link = store.getSetupLinkByTokenHash(tokenHash);
+  const link = await store.getSetupLinkByTokenHash(tokenHash);
   if (!link || link.consumedAt || isExpired(link.expiresAt)) {
     throw new AuthError("setup_link_invalid", "Setup link is invalid or expired", 404);
   }
-  const user = store.getUserById(link.userId);
+  const user = await store.getUserById(link.userId);
   if (!user) {
     throw new AuthError("setup_link_invalid", "Setup link is invalid or expired", 404);
   }
@@ -347,17 +345,17 @@ export async function beginSetupRegistration(req: Request, store: ClankyAccountS
 
 export async function completeSetupRegistration(req: Request, store: ClankyAccountStore, config: RuntimeConfig, token: string, response: RegistrationResponseJSON) {
   const tokenHash = sha256(token);
-  const challenge = readChallenge(req, store, "setup");
+  const challenge = await readChallenge(req, store, "setup");
   if (challenge.setupTokenHash !== tokenHash || !challenge.userId) {
     throw new AuthError("challenge_invalid", "Passkey challenge is invalid or expired", 400);
   }
-  const link = store.getSetupLinkByTokenHash(tokenHash);
-  const user = link ? store.getUserById(link.userId) : undefined;
+  const link = await store.getSetupLinkByTokenHash(tokenHash);
+  const user = link ? await store.getUserById(link.userId) : undefined;
   if (!link || !user || link.consumedAt || isExpired(link.expiresAt) || user.id !== challenge.userId) {
     throw new AuthError("setup_link_invalid", "Setup link is invalid or expired", 404);
   }
   const passkey = await verifyPasskey(req, config, response, user, challenge);
-  const result = store.completeSetupLink(tokenHash, user.id, passkey, nowIso());
+  const result = await store.completeSetupLink(tokenHash, user.id, passkey, nowIso());
   if (result.kind !== "completed") {
     switch (result.kind) {
       case "not_found":
@@ -369,13 +367,13 @@ export async function completeSetupRegistration(req: Request, store: ClankyAccou
         throw new AuthError("registration_failed", "Passkey setup could not be completed", 400);
     }
   }
-  const headers = createBrowserSessionHeaders(req, store, config, result.user, passkey.id);
-  audit(store, { eventType: link.kind === "reset" ? "user_reset_completed" : "user_invite_completed", targetUserId: user.id });
+  const headers = await createBrowserSessionHeaders(req, store, config, result.user, passkey.id);
+  await audit(store, { eventType: link.kind === "reset" ? "user_reset_completed" : "user_invite_completed", targetUserId: user.id });
   return headers;
 }
 
 export async function beginAuthentication(req: Request, store: ClankyAccountStore, config: RuntimeConfig) {
-  const passkeys = store.listPasskeys();
+  const passkeys = await store.listPasskeys();
   if (passkeys.length === 0) {
     throw new AuthError("passkey_missing", "No passkey is configured", 409);
   }
@@ -387,13 +385,13 @@ export async function beginAuthentication(req: Request, store: ClankyAccountStor
       transports: passkey.transports,
     })),
   ));
-  return { options, headers: setChallengeHeaders(req, store, config, { challenge: options.challenge, type: "authentication" }) };
+  return { options, headers: await setChallengeHeaders(req, store, config, { challenge: options.challenge, type: "authentication" }) };
 }
 
 export async function completeAuthentication(req: Request, store: ClankyAccountStore, config: RuntimeConfig, response: AuthenticationResponseJSON) {
-  const challenge = readChallenge(req, store, "authentication");
-  const passkey = store.getPasskeyByCredentialId(response.id);
-  const user = passkey ? store.getUserById(passkey.userId) : undefined;
+  const challenge = await readChallenge(req, store, "authentication");
+  const passkey = await store.getPasskeyByCredentialId(response.id);
+  const user = passkey ? await store.getUserById(passkey.userId) : undefined;
   if (!passkey || !user) {
     throw new AuthError("passkey_not_found", "Passkey credential is not registered", 404);
   }
@@ -408,9 +406,10 @@ export async function completeAuthentication(req: Request, store: ClankyAccountS
     },
   ));
   const timestamp = nowIso();
-  store.updatePasskeyUsage(passkey.credentialId, verification.counter, timestamp);
-  store.markUserLogin(user.id, timestamp);
-  audit(store, { eventType: "user_login", actorUserId: user.id });
+  if (!await store.recordPasskeyLogin(passkey, user.authVersion, verification.counter, timestamp)) {
+    throw new AuthError("authentication_failed", "Passkey authentication failed", 401);
+  }
+  await audit(store, { eventType: "user_login", actorUserId: user.id });
   return createBrowserSessionHeaders(req, store, config, user, passkey.id);
 }
 
@@ -422,11 +421,8 @@ export function logoutHeaders(req: Request, config: RuntimeConfig): Headers {
   return headers;
 }
 
-export function deletePasskey(req: Request, store: ClankyAccountStore, config: RuntimeConfig, userId: string): Headers {
-  const timestamp = nowIso();
-  store.deletePasskeysForUser(userId);
-  store.incrementUserAuthVersion(userId, timestamp);
-  store.revokeRefreshSessionsForUser(userId, timestamp);
-  audit(store, { eventType: "passkey_deleted", actorUserId: userId, targetUserId: userId });
+export async function deletePasskey(req: Request, store: ClankyAccountStore, config: RuntimeConfig, userId: string): Promise<Headers> {
+  await store.deletePasskeyAndRevokeSessions(userId, nowIso());
+  await audit(store, { eventType: "passkey_deleted", actorUserId: userId, targetUserId: userId });
   return logoutHeaders(req, config);
 }

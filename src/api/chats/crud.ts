@@ -110,7 +110,7 @@ export const chatsCrudRoutes = defineRoutes({
         }));
       }
       if (url.searchParams.get("view") === "compact" && !url.searchParams.has("section") && !url.searchParams.has("item")) {
-        return resourcePageResponse(readWorkCollection({
+        return resourcePageResponse(await readWorkCollection({
           resource: "chat", workspaceId: workspaceId ?? undefined,
           options: WorkCollectionReadOptionsSchema.parse(Object.fromEntries(url.searchParams)),
           scope: readScope(_ctx.requireUser().id, url),
@@ -245,7 +245,7 @@ export const chatsCrudRoutes = defineRoutes({
       },
     },
     async GET(_req: Request, ctx): Promise<Response> {
-      const compact = workMetadataResponse(_req, { resource: "chat", id: ctx.params["id"]!, notFound: { code: "not_found", message: "Chat not found" } });
+      const compact = await workMetadataResponse(_req, { resource: "chat", id: ctx.params["id"]!, notFound: { code: "not_found", message: "Chat not found" } });
       if (compact) return compact;
       const chat = await chatManager.getChatSummary(ctx.params["id"]!);
       if (!chat) {

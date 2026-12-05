@@ -6,6 +6,7 @@ import { ProvisioningCancelledError, ProvisioningFailedError } from "./errors";
 import { appendLog, appendSystemLog, persistProvisioningState } from "./job-logger";
 import type { ProvisioningJobRecord } from "./types";
 import { environmentCommand } from "../environments/command";
+import { CommandPersistence } from "../command-persistence";
 
 export interface RunCommandOptions {
   step: ProvisioningStep;
@@ -27,8 +28,8 @@ export interface RunCommandOptions {
 function persistExecution(
   record: ProvisioningJobRecord,
   execution: ProvisioningCommandExecution,
-): void {
-  persistProvisioningState(record, {
+): Promise<void> {
+  return persistProvisioningState(record, {
     execution,
     ...(execution.state !== "not_started" ? { hasDispatchedCommands: true } : {}),
     ...(execution.state === "started" && !record.job.state.startedAt
@@ -36,11 +37,11 @@ function persistExecution(
   }, "runProvisioningCommand");
 }
 
-function commandError(
+async function commandError(
   record: ProvisioningJobRecord,
   options: RunCommandOptions,
   error: unknown,
-): ProvisioningFailedError | ProvisioningCancelledError {
+): Promise<ProvisioningFailedError | ProvisioningCancelledError> {
   const details = error instanceof DomainError ? error.details : {};
   const execution = record.job.state.execution!;
   if (record.abortController.signal.aborted && execution.state === "not_started") {
@@ -54,7 +55,7 @@ function commandError(
     && !["mesh_execution_aborted", "mesh_execution_response_invalid", "mesh_execution_output_gap",
       "mesh_execution_cancel_failed", "mesh_execution_result_too_large"].includes(error.code);
   const outcome = interrupted ? "interrupted" : receivedFailure ? "failed" : "unconfirmed";
-  persistExecution(record, { ...execution, outcome: notDispatched ? undefined : outcome });
+  await persistExecution(record, { ...execution, outcome: notDispatched ? undefined : outcome });
   if (record.abortController.signal.aborted) {
     return new ProvisioningCancelledError("Provisioning job was cancelled", { cause: error });
   }
@@ -69,14 +70,14 @@ function commandError(
   );
 }
 
-function recordResult(
+async function recordResult(
   { record, options, result, executionStarted }: {
     record: ProvisioningJobRecord;
     options: RunCommandOptions;
     result: CommandResult;
     executionStarted: boolean;
   },
-): void {
+): Promise<void> {
   const execution = record.job.state.execution!;
   if (record.abortController.signal.aborted && execution.state === "not_started") {
     throw new ProvisioningCancelledError("Provisioning job was cancelled");
@@ -86,7 +87,7 @@ function recordResult(
   const interrupted = !unconfirmed && result.termination === "confirmed";
   const outcome = unconfirmed ? "unconfirmed" : interrupted ? "interrupted"
     : result.success ? "succeeded" : "failed";
-  persistExecution(record, {
+  await persistExecution(record, {
     ...execution,
     state: unconfirmed ? execution.state : "finished",
     outcome,
@@ -117,25 +118,33 @@ export async function runProvisioningCommand(
   options: RunCommandOptions,
   maxLogEntries: number,
 ): Promise<CommandResult> {
-  appendSystemLog(record, maxLogEntries, options.label, options.step);
-  persistExecution(record, { step: options.step, state: "not_started" });
+  await appendSystemLog(record, maxLogEntries, options.label, options.step);
+  await persistExecution(record, { step: options.step, state: "not_started" });
+  const writes = new CommandPersistence();
+  const { hasDispatchedCommands } = record.job.state;
+  let dispatchPrepared = false;
+  let observedState: CommandExecutionState = "not_started";
   let executionStarted = false;
   const observe = (state: CommandExecutionState): void => {
+    observedState = state;
+    if (state === "dispatched") return;
     if (state === "started") executionStarted = true;
-    persistExecution(record, { step: options.step, state });
+    writes.enqueue(() => persistExecution(record, { step: options.step, state }));
   };
   const output = (source: "stdout" | "stderr", text: string): void => {
-    if (text && record.job.state.execution?.state !== "finished"
-      && record.job.state.execution?.state !== "started") {
+    if (text && observedState !== "finished" && observedState !== "started") {
       observe("started");
     }
-    if (options.streamOutput) appendLog(record, maxLogEntries, source, text, options.step);
+    if (options.streamOutput && text) {
+      writes.enqueue(() => appendLog(record, maxLogEntries, source, text, options.step));
+    }
   };
-  let result: CommandResult;
+  const invocation = options.command === "environment"
+    ? environmentCommand(record.job.config.executionHostBinding.host, record.owner.id, options.args)
+    : { command: options.command, args: options.args };
+  let result: CommandResult | undefined;
+  let executionError: unknown;
   try {
-    const invocation = options.command === "environment"
-      ? environmentCommand(record.job.config.executionHostBinding.host, record.owner.id, options.args)
-      : { command: options.command, args: options.args };
     result = await executor.exec(invocation.command, invocation.args, {
       cwd: options.cwd,
       env: options.env,
@@ -143,6 +152,14 @@ export async function runProvisioningCommand(
       signal: options.signal
         ? AbortSignal.any([record.abortController.signal, options.signal])
         : record.abortController.signal,
+      beforeDispatch: async () => {
+        if (dispatchPrepared) return;
+        writes.enqueue(async () => {
+          await persistExecution(record, { step: options.step, state: "dispatched" });
+          dispatchPrepared = true;
+        });
+        await writes.flush();
+      },
       onExecutionState: observe,
       onStdoutChunk: (text) => output("stdout", text),
       onStderrChunk: (text) => output("stderr", text),
@@ -150,15 +167,32 @@ export async function runProvisioningCommand(
       retryStart: false,
     });
   } catch (error) {
-    throw commandError(record, options, error);
+    executionError = error;
   }
-  recordResult({ record, options, result, executionStarted });
+  try {
+    await writes.drain();
+  } catch (error) {
+    throw new ProvisioningFailedError(
+      "provisioning_persistence_failed", options.step, "Could not persist provisioning command progress.",
+      { cause: result ? error : new AggregateError([executionError, error]) },
+    );
+  }
+  if (dispatchPrepared && observedState === "not_started"
+    && !(executionError instanceof DomainError && executionError.details["executionRequestDispatched"] === true)) {
+    // Cancellation or a closed stream can still prevent delivery after the write.
+    await persistProvisioningState(record, {
+      execution: { step: options.step, state: "not_started" },
+      hasDispatchedCommands,
+    }, "runProvisioningCommand");
+  }
+  if (!result) throw await commandError(record, options, executionError);
+  await recordResult({ record, options, result, executionStarted });
   if (!options.streamOutput) {
     if (options.captureStdout !== false && result.stdout.trim()) {
-      appendLog(record, maxLogEntries, "stdout", result.stdout, options.step);
+      await appendLog(record, maxLogEntries, "stdout", result.stdout, options.step);
     }
     if (options.captureStderr !== false && result.stderr.trim()) {
-      appendLog(record, maxLogEntries, "stderr", result.stderr, options.step);
+      await appendLog(record, maxLogEntries, "stderr", result.stderr, options.step);
     }
   }
   return result;

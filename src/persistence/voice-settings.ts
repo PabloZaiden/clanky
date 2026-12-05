@@ -3,12 +3,8 @@
  */
 
 import { createLogger } from "@pablozaiden/webapp/server";
-import { getDatabase } from "./database";
+import { getSqlExecutor } from "./database";
 import { requirePersistenceUserId } from "./ownership";
-import {
-  decryptPersistedSecret,
-  encryptPersistedSecret,
-} from "./encrypted-secret";
 import {
   DEFAULT_VOICE_LANGUAGE_HINTS,
   LIVE_VOICE_MAX_PERSONAL_INSTRUCTIONS_CHARS,
@@ -31,7 +27,7 @@ export interface PersistedVoiceValidation {
 export interface PersistedVoiceSettings {
   version: 3;
   baseUrl: string;
-  apiKeyCiphertext: string | null;
+  apiKey: string | null;
   models: {
     transcription: string;
     text: string;
@@ -41,14 +37,14 @@ export interface PersistedVoiceSettings {
   live: {
     useVoiceProvider: boolean;
     baseUrl: string;
-    apiKeyCiphertext: string | null;
+    apiKey: string | null;
     model: string;
     personalInstructions: string;
   };
 }
 
 export function getDefaultLiveVoiceSettings(): PersistedVoiceSettings["live"] {
-  return { useVoiceProvider: true, baseUrl: "", apiKeyCiphertext: null, model: "", personalInstructions: "" };
+  return { useVoiceProvider: true, baseUrl: "", apiKey: null, model: "", personalInstructions: "" };
 }
 
 function defaultValidation(): Record<VoiceCapability, PersistedVoiceValidation> {
@@ -60,10 +56,11 @@ function defaultValidation(): Record<VoiceCapability, PersistedVoiceValidation> 
   ) as Record<VoiceCapability, PersistedVoiceValidation>;
 }
 
-function getRawSettings(): string | null {
-  const row = getDatabase()
-    .query("SELECT value FROM preferences WHERE key = ? AND user_id = ?")
-    .get(VOICE_SETTINGS_KEY, requirePersistenceUserId()) as { value: string } | null;
+async function getRawSettings(): Promise<string | null> {
+  const row = await getSqlExecutor().get<{ value: string }>(
+    "SELECT value FROM preferences WHERE key = $1 AND user_id = $2",
+    [VOICE_SETTINGS_KEY, requirePersistenceUserId()],
+  );
   return row?.value ?? null;
 }
 
@@ -106,7 +103,7 @@ function parseSettings(raw: string): PersistedVoiceSettings {
   const baseUrl = record["baseUrl"];
   const models = record["models"];
   const validation = record["validation"];
-  const apiKeyCiphertext = record["apiKeyCiphertext"];
+  const apiKey = record["apiKey"];
   const languageHints = record["languageHints"];
   if (
     (version !== 1 && version !== 2 && version !== PERSISTED_VERSION)
@@ -119,8 +116,8 @@ function parseSettings(raw: string): PersistedVoiceSettings {
     || (languageHints !== undefined && !Array.isArray(languageHints))
     || !validation || typeof validation !== "object"
     || (
-      apiKeyCiphertext !== null
-      && typeof apiKeyCiphertext !== "string"
+      apiKey !== null
+      && typeof apiKey !== "string"
     )
   ) {
     throw new Error("Persisted voice settings have an invalid shape.");
@@ -162,9 +159,7 @@ function parseSettings(raw: string): PersistedVoiceSettings {
   return {
     version: PERSISTED_VERSION,
     baseUrl,
-    apiKeyCiphertext: typeof apiKeyCiphertext === "string"
-      ? apiKeyCiphertext
-      : null,
+    apiKey,
     models: {
       transcription: (models as Record<string, unknown>)["transcription"] as string,
       text: (models as Record<string, unknown>)["text"] as string,
@@ -183,18 +178,18 @@ function parseLiveSettings(value: unknown): PersistedVoiceSettings["live"] {
   if (value === undefined) return getDefaultLiveVoiceSettings();
   if (!value || typeof value !== "object") throw new Error("Persisted Live voice settings are invalid.");
   const record = value as Record<string, unknown>;
-  const { useVoiceProvider, baseUrl, apiKeyCiphertext, model, personalInstructions = "" } = record;
+  const { useVoiceProvider, baseUrl, apiKey, model, personalInstructions = "" } = record;
   if (typeof useVoiceProvider !== "boolean" || typeof baseUrl !== "string" || typeof model !== "string"
     || typeof personalInstructions !== "string" || personalInstructions.length > LIVE_VOICE_MAX_PERSONAL_INSTRUCTIONS_CHARS
-    || (apiKeyCiphertext !== null && typeof apiKeyCiphertext !== "string")) {
+    || (apiKey !== null && typeof apiKey !== "string")) {
     throw new Error("Persisted Live voice settings are invalid.");
   }
   validatePersistedBaseUrl(baseUrl);
-  return { useVoiceProvider, baseUrl, apiKeyCiphertext, model, personalInstructions };
+  return { useVoiceProvider, baseUrl, apiKey, model, personalInstructions };
 }
 
 export async function getPersistedVoiceSettings(): Promise<PersistedVoiceSettings | null> {
-  const raw = getRawSettings();
+  const raw = await getRawSettings();
   if (!raw) {
     return null;
   }
@@ -206,27 +201,11 @@ export async function getPersistedVoiceSettings(): Promise<PersistedVoiceSetting
   }
 }
 
-async function readPersistedVoiceApiKey(
-  settings: PersistedVoiceSettings,
-): Promise<string | null> {
-  if (!settings.apiKeyCiphertext) {
-    return null;
-  }
-  try {
-    return await decryptPersistedSecret(settings.apiKeyCiphertext);
-  } catch (error) {
-    log.error("Failed to decrypt persisted voice provider key", {
-      error: String(error),
-    });
-    return null;
-  }
-}
-
 function serializeSettings(settings: PersistedVoiceSettings): string {
   return JSON.stringify({
     version: settings.version,
     baseUrl: settings.baseUrl,
-    apiKeyCiphertext: settings.apiKeyCiphertext,
+    apiKey: settings.apiKey,
     models: settings.models,
     languageHints: settings.languageHints,
     validation: settings.validation,
@@ -238,13 +217,11 @@ async function writePersistedVoiceSettings(
   settings: PersistedVoiceSettings,
 ): Promise<void> {
   const userId = requirePersistenceUserId();
-  getDatabase()
-    .query(`
-      INSERT INTO preferences (key, user_id, value)
-      VALUES (?, ?, ?)
-      ON CONFLICT(key, user_id) DO UPDATE SET value = excluded.value
-    `)
-    .run(VOICE_SETTINGS_KEY, userId, serializeSettings(settings));
+  await getSqlExecutor().run(`
+    INSERT INTO preferences (key, user_id, value)
+    VALUES ($1, $2, $3)
+    ON CONFLICT (key, user_id) DO UPDATE SET value = excluded.value
+  `, [VOICE_SETTINGS_KEY, userId, serializeSettings(settings)]);
 }
 
 let writeQueue: Promise<void> = Promise.resolve();
@@ -258,57 +235,28 @@ function enqueueWrite<T>(operation: () => Promise<T>): Promise<T> {
   return result;
 }
 
-export async function getPersistedVoiceApiKey(
-  settings: PersistedVoiceSettings,
-): Promise<string | null> {
-  return await readPersistedVoiceApiKey(settings);
-}
-
 export async function updatePersistedVoiceSettings(
   update: VoiceSettingsUpdate,
 ): Promise<PersistedVoiceSettings> {
   return await enqueueWrite(async () => {
     const existing = await getPersistedVoiceSettings();
     const previousLive = existing?.live ?? getDefaultLiveVoiceSettings();
-    const existingApiKey = existing
-      ? await readPersistedVoiceApiKey(existing)
-      : null;
-    const nextApiKey = update.clearApiKey
+    const apiKey = update.clearApiKey
       ? null
-      : update.apiKey !== undefined && update.apiKey.trim().length > 0
-        ? update.apiKey.trim()
-        : existingApiKey;
-    const apiKeyCiphertext = nextApiKey
-      ? existing?.apiKeyCiphertext && existingApiKey === nextApiKey
-        ? existing.apiKeyCiphertext
-        : await encryptPersistedSecret(nextApiKey)
-      : null;
+      : update.apiKey?.trim() || existing?.apiKey || null;
     let live = previousLive;
     if (update.live) {
-      const currentKey = live.apiKeyCiphertext
-        ? await decryptPersistedSecret(live.apiKeyCiphertext)
-        : null;
-      const nextKey = update.live.clearApiKey
-        ? null
-        : update.live.apiKey?.trim() || currentKey;
       live = {
         useVoiceProvider: update.live.useVoiceProvider,
         baseUrl: update.live.baseUrl,
         model: update.live.model,
         personalInstructions: update.live.personalInstructions ?? live.personalInstructions,
-        apiKeyCiphertext: nextKey
-          ? nextKey === currentKey
-            ? live.apiKeyCiphertext
-            : await encryptPersistedSecret(nextKey)
-          : null,
+        apiKey: update.live.clearApiKey ? null : update.live.apiKey?.trim() || live.apiKey || null,
       };
     }
 
     const baseUrlChanged = !existing || existing.baseUrl !== update.baseUrl;
-    const apiKeyChanged = !existing
-      || existingApiKey !== nextApiKey
-      || existing.apiKeyCiphertext === null && apiKeyCiphertext !== null
-      || existing.apiKeyCiphertext !== null && apiKeyCiphertext === null;
+    const apiKeyChanged = !existing || existing.apiKey !== apiKey;
     const textModelChanged = !existing || existing.models.text !== update.models.text;
     const changedCapabilities = new Set<VoiceCapability>();
     if (baseUrlChanged || apiKeyChanged) {
@@ -335,7 +283,7 @@ export async function updatePersistedVoiceSettings(
       !existing
       || previousLive.useVoiceProvider !== live.useVoiceProvider
       || previousLive.baseUrl !== live.baseUrl
-      || previousLive.apiKeyCiphertext !== live.apiKeyCiphertext
+      || previousLive.apiKey !== live.apiKey
       || previousLive.model !== live.model
     ) {
       changedCapabilities.add("live");
@@ -348,11 +296,11 @@ export async function updatePersistedVoiceSettings(
       const configured = capability === "live"
         ? Boolean(
             (live.useVoiceProvider ? update.baseUrl : live.baseUrl)
-            && (live.useVoiceProvider ? nextApiKey : live.apiKeyCiphertext)
+            && (live.useVoiceProvider ? apiKey : live.apiKey)
             && live.model
             && update.models.text,
           )
-        : Boolean(update.baseUrl && nextApiKey && update.models[capability]);
+        : Boolean(update.baseUrl && apiKey && update.models[capability]);
       if (changedCapabilities.has(capability) || !configured) {
         validation[capability] = configured
           ? { state: "unvalidated", checkedAt: null, error: null }
@@ -363,7 +311,7 @@ export async function updatePersistedVoiceSettings(
     const next: PersistedVoiceSettings = {
       version: PERSISTED_VERSION,
       baseUrl: update.baseUrl,
-      apiKeyCiphertext,
+      apiKey,
       models: update.models,
       languageHints: update.languageHints,
       validation,
@@ -376,7 +324,7 @@ export async function updatePersistedVoiceSettings(
 
 export interface VoiceValidationIdentity {
   baseUrl: string;
-  apiKeyCiphertext: string | null;
+  apiKey: string | null;
   model: string;
   languageHints: VoiceLanguageHint[] | null;
   delegatedModel: string | null;
@@ -393,9 +341,7 @@ export function getVoiceValidationIdentity(
     baseUrl: isLive && !usesVoiceProvider
       ? settings.live.baseUrl
       : settings.baseUrl,
-    apiKeyCiphertext: isLive && !usesVoiceProvider
-      ? settings.live.apiKeyCiphertext
-      : settings.apiKeyCiphertext,
+    apiKey: isLive && !usesVoiceProvider ? settings.live.apiKey : settings.apiKey,
     model: isLive ? settings.live.model : settings.models[capability],
     languageHints: capability === "transcription"
       ? [...settings.languageHints]
@@ -412,7 +358,7 @@ function validationIdentityMatches(
 ): boolean {
   const actual = getVoiceValidationIdentity(settings, capability);
   return actual.baseUrl === expected.baseUrl
-    && actual.apiKeyCiphertext === expected.apiKeyCiphertext
+    && actual.apiKey === expected.apiKey
     && actual.model === expected.model
     && JSON.stringify(actual.languageHints) === JSON.stringify(expected.languageHints)
     && actual.delegatedModel === expected.delegatedModel

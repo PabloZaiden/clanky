@@ -15,10 +15,15 @@ import { requireExecutionOwnerUser, runWithExecutionOwner } from "../context/use
 import { reconcileHarnessDelta } from "./agent-event-transcript-interpreter";
 
 const log = createLogger("subagent-transcripts");
-const livePositions = new Map<string, StreamVersion>();
+const livePositions = new Map<string, { version: StreamVersion; operations: KeyedOperationQueue }>();
 
 export function getSubagentStreamPosition(id: string): StreamPosition | undefined {
-  return livePositions.get(id)?.position;
+  return livePositions.get(id)?.version.position;
+}
+
+export function withSubagentSnapshot<T>(id: string, read: (position: StreamPosition | undefined) => Promise<T>): Promise<T> {
+  const live = livePositions.get(id);
+  return live ? live.operations.run("capture", () => read(getSubagentStreamPosition(id))) : read(undefined);
 }
 
 interface Child {
@@ -46,15 +51,15 @@ export class SubagentTranscriptObserver {
   consume(event: HarnessEvent): Promise<void> {
     return this.operations.run("capture", () => runWithExecutionOwner(this.owner, async () => {
       if (event.type === "activity.changed" && event.activity?.kind === "subagent" && event.activity.ownership === "owned") {
-        this.child(event.activity);
+        await this.child(event.activity);
       }
       if (event.scope.kind === "child") {
-        const child = this.childForEvent(event);
+        const child = await this.childForEvent(event);
         try {
-          this.project(child, event, false);
+          await this.project(child, event, false);
         } catch (error) {
           log.error("Native child event could not be saved", { subagentId: child.record.id, error: String(error) });
-          child.record = updateSubagent(child.record, {
+          child.record = await updateSubagent(child.record, {
             coverage: "partial", observation: "error", error: "Some native subagent events could not be saved.",
           });
           this.changed(child);
@@ -69,7 +74,7 @@ export class SubagentTranscriptObserver {
       if (!this.restored) {
         let before: string | undefined;
         do {
-          const page = listSubagents(this.context, before);
+          const page = await listSubagents(this.context, before);
           for (const record of page.items) {
             if (record.binding.nativeId === this.binding.nativeId && record.binding.adapter === this.binding.adapter
               && JSON.stringify(record.binding.executionHost) === JSON.stringify(this.binding.executionHost)) {
@@ -81,11 +86,11 @@ export class SubagentTranscriptObserver {
         this.restored = true;
       }
       if (snapshot.observation !== "available") {
-        this.unavailable(snapshot.reason === "unsupported" ? "unsupported" : "disconnected");
+        await this.unavailable(snapshot.reason === "unsupported" ? "unsupported" : "disconnected");
         return;
       }
       for (const activity of snapshot.activities) {
-        if (activity.kind === "subagent" && activity.ownership === "owned") this.child(activity);
+        if (activity.kind === "subagent" && activity.ownership === "owned") await this.child(activity);
       }
       for (const child of this.children.values()) {
         if (final || !child.recovered && Date.now() >= child.nextRecoveryAt) await this.recover(child);
@@ -96,7 +101,7 @@ export class SubagentTranscriptObserver {
   disconnect(): Promise<void> {
     return this.operations.run("capture", () => runWithExecutionOwner(this.owner, async () => {
       try {
-        this.unavailable("disconnected");
+        await this.unavailable("disconnected");
       } finally {
         for (const child of this.children.values()) livePositions.delete(child.record.id);
         this.children.clear();
@@ -110,13 +115,13 @@ export class SubagentTranscriptObserver {
     if (this.children.size >= 1000) throw new HarnessError("harness_event_gap", "The captured native child graph exceeded its limit.");
     const child: Child = { record, version: new StreamVersion(), recovered: false, recoveryFailures: 0, nextRecoveryAt: 0 };
     this.children.set(record.activity.id, child);
-    livePositions.set(record.id, child.version);
+    livePositions.set(record.id, { version: child.version, operations: this.operations });
     this.changed(child);
     return child;
   }
 
-  private child(activity: HarnessActivity): Child {
-    const child = this.children.get(activity.id) ?? this.adopt(retainSubagent(this.context, this.binding, activity));
+  private async child(activity: HarnessActivity): Promise<Child> {
+    const child = this.children.get(activity.id) ?? this.adopt(await retainSubagent(this.context, this.binding, activity));
     const previous = child.record.activity;
     activity = { ...activity, parentId: activity.parentId ?? previous.parentId,
       spawningToolCallId: activity.spawningToolCallId ?? previous.spawningToolCallId };
@@ -125,13 +130,13 @@ export class SubagentTranscriptObserver {
         child.recovered = false;
         child.nextRecoveryAt = 0;
       }
-      child.record = updateSubagent(child.record, { activity, observation: "connected" });
+      child.record = await updateSubagent(child.record, { activity, observation: "connected" });
       this.changed(child);
     }
     return child;
   }
 
-  private childForEvent(event: HarnessEvent): Child {
+  private async childForEvent(event: HarnessEvent): Promise<Child> {
     if (event.scope.kind !== "child") throw new HarnessError("harness_event_gap", "Child capture requires an identified native actor.");
     const known = this.children.get(event.scope.activityId);
     if (known) return known;
@@ -144,7 +149,7 @@ export class SubagentTranscriptObserver {
 
   private async recover(child: Child): Promise<void> {
     if (!this.backend.readSubagentHistory || this.backend.harness.capabilities.subagentHistory !== "completed") {
-      child.record = updateSubagent(child.record, { coverage: "partial", observation: "unsupported" });
+      child.record = await updateSubagent(child.record, { coverage: "partial", observation: "unsupported" });
       child.recovered = true;
       this.changed(child);
       return;
@@ -171,11 +176,11 @@ export class SubagentTranscriptObserver {
             event = { ...event, content };
           }
           incomplete ||= event.type === "error" || event.type === "request.error";
-          this.project(child, event, true);
+          await this.project(child, event, true);
         }
         cursor = page.nextCursor;
       } while (cursor);
-      child.record = updateSubagent(child.record, {
+      child.record = await updateSubagent(child.record, {
         coverage: incomplete || processing || child.record.unfinishedMessageIds?.length ? "partial" : "complete",
         observation: "connected", error: undefined,
       });
@@ -187,7 +192,7 @@ export class SubagentTranscriptObserver {
         subagentId: child.record.id, code: error instanceof HarnessError ? error.code : "harness_request_failed",
       });
       const unsupported = error instanceof HarnessError && error.code === "harness_unsupported_feature";
-      child.record = updateSubagent(child.record, {
+      child.record = await updateSubagent(child.record, {
         coverage: "partial", observation: unsupported ? "unsupported" : "error",
         error: "Some native subagent history could not be recovered.",
       });
@@ -198,13 +203,13 @@ export class SubagentTranscriptObserver {
     this.changed(child);
   }
 
-  private project(child: Child, event: HarnessEvent, recovered: boolean): void {
+  private async project(child: Child, event: HarnessEvent, recovered: boolean): Promise<void> {
     const timestamp = event.timestamp ?? new Date().toISOString();
     const store = subagentTranscriptStore;
     const userId = this.binding.ownerId;
     if (event.type === "message.start" || event.type === "message.delta" || event.type === "message.complete") {
       if (!event.messageId) throw new HarnessError("harness_event_gap", "The native child message has no identity.");
-      const previous = store.getMessageForUser(child.record.id, userId, event.messageId);
+      const previous = await store.getMessageForUser(child.record.id, userId, event.messageId);
       const pending = new Set(child.record.unfinishedMessageIds ?? []);
       if (event.type !== "message.complete" && previous && !pending.has(event.messageId)) return;
       const delta = event.type === "message.delta"
@@ -224,7 +229,7 @@ export class SubagentTranscriptObserver {
             : event.content,
         attachments: event.type === "message.complete" ? event.attachments ?? previous?.attachments : previous?.attachments,
       };
-      this.write(child, { id: message.id, kind: "message", timestamp: message.timestamp, payload: message },
+      await this.write(child, { id: message.id, kind: "message", timestamp: message.timestamp, payload: message },
         event.type === "message.delta" ? {
           type: "transcript.message.delta", messageId: message.id, role: "assistant",
           delta: delta!, baseLength: previous?.content.length ?? 0, messageTimestamp: message.timestamp,
@@ -232,13 +237,13 @@ export class SubagentTranscriptObserver {
     } else if (event.type === "user.message") {
       const id = event.messageId ?? event.scope.native?.messageId ?? event.sourceEventId;
       if (!id) throw new HarnessError("harness_event_gap", "The native child input has no identity.");
-      const previous = store.getMessageForUser(child.record.id, userId, id);
+      const previous = await store.getMessageForUser(child.record.id, userId, id);
       const message: PersistedMessage = { id, role: "user", content: event.content, timestamp: previous?.timestamp ?? timestamp };
-      this.write(child, { id, kind: "message", timestamp: message.timestamp, payload: message }, { type: "transcript.message", message });
+      await this.write(child, { id, kind: "message", timestamp: message.timestamp, payload: message }, { type: "transcript.message", message });
     } else if (event.type === "reasoning.delta") {
       if (!event.reasoningId) throw new HarnessError("harness_event_gap", "The native child reasoning has no identity.");
       const id = `reasoning:${event.reasoningId}`;
-      const previous = getSubagentLog(child.record.id, id);
+      const previous = await getSubagentLog(child.record.id, id);
       if (!event.complete && previous?.details?.["complete"] === true) return;
       const oldText = previous?.details?.["responseContent"];
       const content = recovered || event.complete
@@ -248,17 +253,17 @@ export class SubagentTranscriptObserver {
         id, level: "agent", message: "AI reasoning...", timestamp: previous?.timestamp ?? timestamp,
         details: { logKind: "reasoning", responseContent: content, complete: event.complete === true },
       };
-      this.write(child, { id, kind: "log", timestamp: entry.timestamp, payload: entry }, { type: "transcript.log", log: entry });
+      await this.write(child, { id, kind: "log", timestamp: entry.timestamp, payload: entry }, { type: "transcript.log", log: entry });
     } else if (event.type === "tool.start" || event.type === "tool.complete") {
       if (!event.toolCallId) throw new HarnessError("harness_event_gap", "The native child tool has no identity.");
-      const previous = store.getToolCallForUser(child.record.id, userId, event.toolCallId);
+      const previous = await store.getToolCallForUser(child.record.id, userId, event.toolCallId);
       if (event.type === "tool.start" && previous?.status === "completed") return;
       const tool: ToolCallRecord = mergeToolCallRecord(previous ?? undefined, {
         id: event.toolCallId, name: event.toolName, input: event.input ?? previous?.input,
         output: event.type === "tool.complete" ? event.output : previous?.output,
         status: event.type === "tool.complete" ? "completed" : "running", timestamp: previous?.timestamp ?? timestamp,
       });
-      this.write(child, { id: tool.id, kind: "tool", timestamp: tool.timestamp, payload: tool },
+      await this.write(child, { id: tool.id, kind: "tool", timestamp: tool.timestamp, payload: tool },
         { type: "transcript.tool", tool: createToolCallSummary(tool) });
     } else if (event.type === "error" || event.type === "request.error") {
       const entry: ConversationLogEntry = {
@@ -267,8 +272,8 @@ export class SubagentTranscriptObserver {
         timestamp, level: "error", message: event.message,
         details: { logKind: "subagent-error" },
       };
-      this.write(child, { id: entry.id, kind: "log", timestamp, payload: entry }, { type: "transcript.log", log: entry });
-      child.record = updateSubagent(child.record, {
+      await this.write(child, { id: entry.id, kind: "log", timestamp, payload: entry }, { type: "transcript.log", log: entry });
+      child.record = await updateSubagent(child.record, {
         ...(event.type === "error" ? { activity: { ...child.record.activity, status: "failed" as const } } : {}),
         coverage: "partial",
       });
@@ -282,18 +287,18 @@ export class SubagentTranscriptObserver {
           : event.type === "permission.asked" ? `Permission requested: ${event.permission}. Managed by the parent conversation.`
             : `Question ${event.outcome}.`,
       };
-      this.write(child, { id: entry.id, kind: "log", timestamp, payload: entry }, { type: "transcript.log", log: entry });
+      await this.write(child, { id: entry.id, kind: "log", timestamp, payload: entry }, { type: "transcript.log", log: entry });
     } else if (!recovered && (event.type === "prompt.complete" || event.type === "session.status")) {
       const status = event.type === "prompt.complete" ? event.outcome === "interrupted" ? "stopped" : "idle"
         : event.status === "idle" ? "idle" : "running";
-      child.record = updateSubagent(child.record, { activity: { ...child.record.activity, status } });
+      child.record = await updateSubagent(child.record, { activity: { ...child.record.activity, status } });
       child.recovered = false;
       this.changed(child);
     }
   }
 
-  private write(child: Child, entry: TranscriptEntryUpsert, event: TranscriptStreamEvent): void {
-    writeSubagentEntry(child.record, entry);
+  private async write(child: Child, entry: TranscriptEntryUpsert, event: TranscriptStreamEvent): Promise<void> {
+    await writeSubagentEntry(child.record, entry);
     child.version.advance();
     subagentEventEmitter.emit({
       type: "subagent.transcript", subagentId: child.record.id, chatId: child.record.chatId,
@@ -308,10 +313,10 @@ export class SubagentTranscriptObserver {
     }, { userId: this.binding.ownerId });
   }
 
-  private unavailable(observation: Subagent["observation"]): void {
+  private async unavailable(observation: Subagent["observation"]): Promise<void> {
     for (const child of this.children.values()) {
       child.recovered = false;
-      child.record = updateSubagent(child.record, { observation });
+      child.record = await updateSubagent(child.record, { observation });
       this.changed(child);
     }
   }

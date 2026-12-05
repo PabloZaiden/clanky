@@ -228,7 +228,7 @@ export class ControllerRelayService {
   async getStatus(): Promise<ControllerRelayStatus> {
     requireMeshRuntimeRole("controller");
     const identity = await ensureLocalMeshNodeIdentity();
-    const pairings = listControllerRelayPairings();
+    const pairings = await listControllerRelayPairings();
     return {
       controllerFingerprint: identity.fingerprint,
       bootstrapEnvironment:
@@ -261,8 +261,8 @@ export class ControllerRelayService {
       return { route, target: normalizeMeshEnrollmentTarget(directTarget) };
     }
     const pairing = relayName === undefined
-      ? getPrimaryControllerRelayPairing()
-      : getControllerRelayPairing(this.normalizeRelayName(relayName));
+      ? await getPrimaryControllerRelayPairing()
+      : await getControllerRelayPairing(this.normalizeRelayName(relayName));
     if (!pairing) {
       throw new DomainError(
         relayName === undefined ? "mesh_relay_not_paired" : "mesh_relay_not_found",
@@ -291,17 +291,17 @@ export class ControllerRelayService {
     };
   }
 
-  getDedicatedWorkerEnrollmentRoute(): MeshEnrollmentRoute {
+  async getDedicatedWorkerEnrollmentRoute(): Promise<MeshEnrollmentRoute> {
     requireMeshRuntimeRole("controller");
-    return getPrimaryControllerRelayPairing() ? "relay" : "direct";
+    return await getPrimaryControllerRelayPairing() ? "relay" : "direct";
   }
 
-  assertEnrollmentRelayRoute(route: {
+  async assertEnrollmentRelayRoute(route: {
     relayUrl: string;
     relayFingerprint: string;
-  }): ControllerRelayPairing {
+  }): Promise<ControllerRelayPairing> {
     requireMeshRuntimeRole("controller");
-    const pairing = listControllerRelayPairings().find(
+    const pairing = (await listControllerRelayPairings()).find(
       (candidate) => candidate.relayUrl === route.relayUrl
         && candidate.relayFingerprint === route.relayFingerprint,
     );
@@ -327,7 +327,7 @@ export class ControllerRelayService {
           "The relay is configured for a different controller fingerprint.",
         );
       }
-      if (listControllerRelayPairings().some((pairing) => (
+      if ((await listControllerRelayPairings()).some((pairing) => (
         pairing.name !== name
         && (
           pairing.relayUrl === normalizedRelayUrl
@@ -362,8 +362,8 @@ export class ControllerRelayService {
         connector.close(1000, "Controller relay pairing authentication complete");
       }
 
-      const previousPairing = getControllerRelayPairing(name);
-      const pairing = saveControllerRelayPairing({
+      const previousPairing = await getControllerRelayPairing(name);
+      const pairing = await saveControllerRelayPairing({
         name,
         relayUrl: normalizedRelayUrl,
         relayPublicKey: descriptor.publicKey,
@@ -385,7 +385,7 @@ export class ControllerRelayService {
         } catch (error) {
           await this.stopManager(runtime!);
           if (previousPairing) {
-            restoreControllerRelayPairing(previousPairing);
+            await restoreControllerRelayPairing(previousPairing);
             try {
               await this.restartManager(runtime!, previousPairing, false);
             } catch (restoreError) {
@@ -396,7 +396,7 @@ export class ControllerRelayService {
               });
             }
           } else {
-            deleteControllerRelayPairing(name);
+            await deleteControllerRelayPairing(name);
             this.runtimes.delete(name);
           }
           throw error;
@@ -410,7 +410,7 @@ export class ControllerRelayService {
     return await this.runLifecycle(async () => {
       requireMeshRuntimeRole("controller");
       name = this.normalizeRelayName(name);
-      if (!getControllerRelayPairing(name)) {
+      if (!(await getControllerRelayPairing(name))) {
         throw new DomainError("mesh_relay_not_found", "The controller relay is not paired.");
       }
       const runtime = this.runtimes.get(name);
@@ -418,7 +418,7 @@ export class ControllerRelayService {
         await this.stopManager(runtime);
         this.runtimes.delete(name);
       }
-      deleteControllerRelayPairing(name);
+      await deleteControllerRelayPairing(name);
       return await this.getStatus();
     });
   }
@@ -427,7 +427,7 @@ export class ControllerRelayService {
     return await this.runLifecycle(async () => {
       requireMeshRuntimeRole("controller");
       name = this.normalizeRelayName(name);
-      if (!setPrimaryControllerRelayPairing(name)) {
+      if (!(await setPrimaryControllerRelayPairing(name))) {
         throw new DomainError("mesh_relay_not_found", "The controller relay is not paired.");
       }
       return await this.getStatus();
@@ -450,7 +450,7 @@ export class ControllerRelayService {
       setMeshRelayTransport(createMeshRelayPeerTransport(
         (route) => this.resolveConnector(route),
       ));
-      for (const pairing of listControllerRelayPairings()) {
+      for (const pairing of await listControllerRelayPairings()) {
         const runtime = this.getOrCreateRuntime(pairing.name);
         try {
           await this.restartManager(runtime, pairing, false);
@@ -770,7 +770,7 @@ export class ControllerRelayService {
       if (!this.dispatch) {
         return;
       }
-      for (const pairing of listControllerRelayPairings()) {
+      for (const pairing of await listControllerRelayPairings()) {
         const runtime = this.getOrCreateRuntime(pairing.name);
         if (runtime.manager.activeConfig) {
           this.requestAuthorizationRefresh(runtime);
@@ -883,7 +883,7 @@ export class ControllerRelayService {
     relayUrl: string;
     relayFingerprint: string;
   }): Promise<MeshRelayPeerIdentity[]> {
-    const workers = listControllerWorkerTransportIdentities(route);
+    const workers = await listControllerWorkerTransportIdentities(route);
     await validateMeshRelayAuthorization(workers);
     return workers;
   }

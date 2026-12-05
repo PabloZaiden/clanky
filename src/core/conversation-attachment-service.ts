@@ -60,10 +60,6 @@ function hash(value: string): string {
 export class ConversationAttachmentService {
   private readonly operations = new KeyedOperationQueue();
 
-  hasLocations(context: AttachmentContext): boolean {
-    return listAttachmentLocations(context).length > 0;
-  }
-
   private token(context: AttachmentContext): string {
     return `${context.kind}-${hash(JSON.stringify([requireExecutionOwnerUserId(), context.id]))}`;
   }
@@ -104,7 +100,7 @@ export class ConversationAttachmentService {
   async materialize(options: MaterializeOptions): Promise<PreparedAttachmentFiles> {
     return await this.operations.run(this.token(options.context), async () => {
       options.signal?.throwIfAborted();
-      assertAttachmentContextActive(options.context);
+      await assertAttachmentContextActive(options.context);
       let context: MaterializationContext | undefined;
       const prepare = async (message: AttachmentMessage): Promise<AttachmentFileReference[]> => {
         if (!message.attachments?.some((attachment) =>
@@ -118,7 +114,7 @@ export class ConversationAttachmentService {
         }
         const files = await prepare(options.message);
         options.signal?.throwIfAborted();
-        assertAttachmentContextActive(options.context);
+        await assertAttachmentContextActive(options.context);
         return {
           files,
           ...(context ? {
@@ -146,7 +142,7 @@ export class ConversationAttachmentService {
       const paths = new ManagedPathService(executor.pathStyle);
       const token = this.token(options.context);
       await this.assertManagedDirectories(executor, paths.getConversationAttachmentDirectory(directory, token), directory);
-      rememberAttachmentLocation(options.context, {
+      await rememberAttachmentLocation(options.context, {
         id: hash(JSON.stringify([options.executionHost, directory])),
         executionHost: options.executionHost,
         directory,
@@ -202,7 +198,7 @@ export class ConversationAttachmentService {
         throw new DomainError("attachment_write_failed", "The attachment could not be copied completely.", { cause: result?.error });
       }
       context.signal?.throwIfAborted();
-      assertAttachmentContextActive(context.context);
+      await assertAttachmentContextActive(context.context);
       const moved = await context.executor.movePath(temporaryPath, path, { overwrite: false });
       if (!moved.success) throw new DomainError("attachment_write_failed", "The attachment could not be published.", { cause: moved.error });
       published = true;
@@ -245,13 +241,13 @@ export class ConversationAttachmentService {
 
   async cleanup(context: AttachmentContext): Promise<void> {
     await this.operations.run(this.token(context), async () => {
-      for (const location of listAttachmentLocations(context)) {
+      for (const location of await listAttachmentLocations(context)) {
         const executor = await this.getExecutor({
           context, ...location,
         });
         try {
           await this.cleanupLocation(executor, location.directory, this.token(context));
-          forgetAttachmentLocation(context, location.id);
+          await forgetAttachmentLocation(context, location.id);
         } finally {
           closeCommandExecutor(executor);
         }

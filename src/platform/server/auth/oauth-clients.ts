@@ -164,19 +164,19 @@ async function fetchMetadata(clientId: string, issuerOrigin: string, signal?: Ab
 export function createOAuthClients(config: ValidatedOAuthConfig, store: OAuthStore) {
   const cache = new Map<string, { client: OAuthClient; cacheUntil: number }>();
   return {
-    register(value: unknown) {
+    async register(value: unknown) {
       const parsed = metadataSchema.safeParse(value);
       if (!parsed.success) oauthError("invalid_client_metadata", "Provide valid redirect URIs, grant types and a supported authentication method");
       const metadata = parsed.data;
       const secret = metadata.token_endpoint_auth_method === "client_secret_basic" ? createOAuthClientSecret() : undefined;
       const client = clientFromMetadata(metadata, `oauth_client_${randomToken()}`, secret?.secretHash);
       const now = Date.now();
-      store.transaction(() => {
-        store.deleteExpired(now);
-        if (store.countUnapprovedClients(config.issuer) >= MAX_UNAPPROVED_CLIENTS) {
+      await store.transaction(async (tx) => {
+        await tx.deleteExpired(now);
+        if (await tx.countUnapprovedClients(config.issuer) >= MAX_UNAPPROVED_CLIENTS) {
           oauthError("temporarily_unavailable", "Too many pending client registrations. Try again after unused registrations expire.", 429);
         }
-        store.saveClient(config.issuer, client, now + REGISTRATION_TTL_MS);
+        await tx.saveClient(config.issuer, client, now + REGISTRATION_TTL_MS);
       });
       return {
         client_id: client.clientId, client_id_issued_at: Math.floor(now / 1000),
@@ -187,7 +187,7 @@ export function createOAuthClients(config: ValidatedOAuthConfig, store: OAuthSto
     },
     async resolve(clientId: string | null, signal?: AbortSignal): Promise<OAuthClient> {
       if (!clientId || clientId.length > 2048) oauthError("invalid_client", "Provide a valid client ID", 401);
-      const registered = store.getClient(config.issuer, clientId, Date.now());
+      const registered = await store.getClient(config.issuer, clientId, Date.now());
       if (registered) return registered;
       const cached = cache.get(clientId);
       if (cached && cached.cacheUntil > Date.now()) return cached.client;

@@ -4,7 +4,7 @@
  * Resource-specific adapters live in separate modules; this file owns only
  * the parameterized persistence operations.
  */
-import type { Database } from "bun:sqlite";
+import type { SqlExecutor } from "../sql-connection";
 import {
   hasToolCallImagePreview,
   isCountedAssistantResponse,
@@ -19,7 +19,7 @@ import type {
   ToolCallRecord,
   TranscriptSnapshotOptions,
 } from "@/shared";
-import { getDatabase } from "../database";
+import { getSqlConnection } from "../database";
 import { assertResourcePersistenceUser, requireResourcePersistenceUserId } from "../ownership";
 import { invalidateChatMetadata } from "../chats/metadata-cache";
 import {
@@ -54,26 +54,44 @@ import type {
 } from "./types";
 
 let nextLiveTranscriptSequence = Math.floor(Date.now() * 1000);
-const SUMMARY_TOOL_INPUT_SQL = `CASE
+const summaryToolInputSql = (db: SqlExecutor) => `CASE
   WHEN tool_name IN ('clanky_html_preview', 'clanky_html_render')
-    OR tool_name GLOB '*[_.]clanky_html_preview' OR tool_name GLOB '*[_.]clanky_html_render'
-  THEN CASE WHEN json_type(tool_input) = 'object' THEN json_remove(tool_input, '$.html') ELSE NULL END
+    OR substr(tool_name, length(tool_name) - length('clanky_html_preview')) IN ('_clanky_html_preview', '.clanky_html_preview')
+    OR substr(tool_name, length(tool_name) - length('clanky_html_render')) IN ('_clanky_html_render', '.clanky_html_render')
+  THEN ${db.dialect === "sqlite"
+    ? "CASE WHEN json_type(tool_input) = 'object' THEN json_remove(tool_input, '$.html') ELSE NULL END"
+    : `CASE WHEN pg_input_is_valid(tool_input, 'jsonb') THEN
+        CASE WHEN jsonb_typeof(CAST(tool_input AS jsonb)) = 'object'
+          THEN CAST(CAST(tool_input AS jsonb) - 'html' AS TEXT) END
+      END`}
   ELSE tool_input END AS tool_input`;
+
+const countedResponseSql = (db: SqlExecutor) => db.dialect === "sqlite"
+  ? `CASE WHEN json_valid(payload) = 1 THEN
+      json_extract(payload, '$.role') = 'assistant'
+      AND json_type(payload, '$.content') = 'text'
+      AND json_extract(payload, '$.content') <> ''
+    ELSE 0 END`
+  : `CASE WHEN pg_input_is_valid(payload, 'jsonb') THEN
+      CAST(payload AS jsonb)->>'role' = 'assistant'
+      AND jsonb_typeof(CAST(payload AS jsonb)->'content') = 'string'
+      AND CAST(payload AS jsonb)->>'content' <> ''
+    ELSE FALSE END`;
 
 function allocateLiveTranscriptSequence(): number {
   nextLiveTranscriptSequence += 1;
   return nextLiveTranscriptSequence;
 }
 
-function upsertEntry(
-  db: Database,
+async function upsertEntry(
+  db: SqlExecutor,
   resource: TranscriptResource,
   resourceId: string,
   userId: string,
   entry: Pick<TranscriptStateEntry, "id" | "kind" | "timestamp" | "payload">,
   sequence: number,
   now: string,
-): void {
+): Promise<void> {
   const config = getTableConfig(resource);
   const tool = getToolPayload(entry);
   const payload = tool ? {} : entry.payload;
@@ -82,12 +100,12 @@ function upsertEntry(
   const extras = tool?.extras === undefined ? null : serializeJson(tool.extras);
   const message = entry.kind === "message" && isPersistedMessage(entry.payload) ? entry.payload : null;
 
-  db.query(`
+  await db.run(`
     INSERT INTO ${config.entriesTable} (
       ${config.resourceColumn}, user_id, entry_id, kind, timestamp, sequence,
       payload, message_role, tool_name, tool_status, tool_input, tool_output, tool_extras, tool_has_image_preview,
       message_has_files, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
     ON CONFLICT(${config.resourceColumn}, entry_id) DO UPDATE SET
       user_id = excluded.user_id,
       kind = excluded.kind,
@@ -103,7 +121,7 @@ function upsertEntry(
       tool_has_image_preview = excluded.tool_has_image_preview,
       message_has_files = excluded.message_has_files,
       updated_at = excluded.updated_at
-  `).run(
+  `, [
     resourceId,
     userId,
     getEntryKey(entry.kind, entry.id),
@@ -122,98 +140,95 @@ function upsertEntry(
       getMessageAttachmentKind(attachment) === "file" || message.question?.imageDelivery === "file") ? 1 : 0,
     now,
     now,
-  );
+  ]);
 }
 
-function updateMeta(
-  db: Database,
+async function updateMeta(
+  db: SqlExecutor,
   resource: TranscriptResource,
   resourceId: string,
   userId: string,
   revision: string,
   entryCount: number,
   now: string,
-): void {
+): Promise<void> {
   const config = getTableConfig(resource);
-  db.query(`
+  await db.run(`
     INSERT INTO ${config.metaTable} (${config.resourceColumn}, user_id, revision, entry_count, updated_at)
-    VALUES (?, ?, ?, ?, ?)
+    VALUES ($1, $2, $3, $4, $5)
     ON CONFLICT(${config.resourceColumn}) DO UPDATE SET
       user_id = excluded.user_id,
       revision = excluded.revision,
       entry_count = excluded.entry_count,
       updated_at = excluded.updated_at
-  `).run(resourceId, userId, revision, entryCount, now);
+  `, [resourceId, userId, revision, entryCount, now]);
 }
 
-export function replaceTranscriptEntriesForUserInTransaction(
-  db: Database,
+export async function replaceTranscriptEntriesForUserInTransaction(
+  db: SqlExecutor,
   resource: TranscriptResource,
   resourceId: string,
   userId: string,
   state: TranscriptStateLike,
   shouldIncludeLog: (entry: ConversationLogEntry) => boolean = () => true,
-): void {
-  assertResourcePersistenceUser(resource === "automation_run" ? "automation-run" : resource, resourceId, userId);
-  if (resource === "chat") invalidateChatMetadata(db, userId, resourceId);
+): Promise<void> {
+  await assertResourcePersistenceUser(resource === "automation_run" ? "automation-run" : resource, resourceId, userId, db);
   const config = getTableConfig(resource);
   const entries = sortStateEntries(getTranscriptStateEntries(state, shouldIncludeLog));
   const now = new Date().toISOString();
 
-  db.prepare(`DELETE FROM ${config.entriesTable} WHERE ${config.resourceColumn} = ? AND user_id = ?`)
-    .run(resourceId, userId);
+  await db.run(`DELETE FROM ${config.entriesTable} WHERE ${config.resourceColumn} = $1 AND user_id = $2`, [resourceId, userId]);
   for (const [sequence, entry] of entries.entries()) {
-    upsertEntry(db, resource, resourceId, userId, entry, sequence, now);
+    await upsertEntry(db, resource, resourceId, userId, entry, sequence, now);
   }
-  updateMeta(db, resource, resourceId, userId, getRevision(entries, now), entries.length, now);
+  await updateMeta(db, resource, resourceId, userId, getRevision(entries, now), entries.length, now);
 }
 
-export function replaceTranscriptEntriesForUser(
+export async function replaceTranscriptEntriesForUser(
   resource: TranscriptResource,
   resourceId: string,
   userId: string,
   state: TranscriptStateLike,
   shouldIncludeLog: (entry: ConversationLogEntry) => boolean = () => true,
-): void {
-  const db = getDatabase();
-  db.transaction(() => {
+): Promise<void> {
+  const db = getSqlConnection();
+  await db.transaction((tx) =>
     replaceTranscriptEntriesForUserInTransaction(
-      db,
+      tx,
       resource,
       resourceId,
       userId,
       state,
       shouldIncludeLog,
-    );
-  })();
+    ));
+  if (resource === "chat") invalidateChatMetadata(db, userId, resourceId);
 }
 
-export function replaceTranscriptEntries(
+export async function replaceTranscriptEntries(
   resource: TranscriptResource,
   resourceId: string,
   state: TranscriptStateLike,
   shouldIncludeLog?: (entry: ConversationLogEntry) => boolean,
-): void {
-  replaceTranscriptEntriesForUser(
+): Promise<void> {
+  return replaceTranscriptEntriesForUser(
     resource,
     resourceId,
-    requireResourcePersistenceUserId(resource === "automation_run" ? "automation-run" : resource, resourceId),
+    await requireResourcePersistenceUserId(resource === "automation_run" ? "automation-run" : resource, resourceId),
     state,
     shouldIncludeLog,
   );
 }
 
-export function syncTranscriptEntriesInTransaction(
-  db: Database,
+export async function syncTranscriptEntriesInTransaction(
+  db: SqlExecutor,
   resource: TranscriptResource,
   resourceId: string,
   userId: string,
   previousState: TranscriptStateLike,
   nextState: TranscriptStateLike,
   shouldIncludeLog: (entry: ConversationLogEntry) => boolean = () => true,
-): void {
-  assertResourcePersistenceUser(resource === "automation_run" ? "automation-run" : resource, resourceId, userId);
-  if (resource === "chat") invalidateChatMetadata(db, userId, resourceId);
+): Promise<void> {
+  await assertResourcePersistenceUser(resource === "automation_run" ? "automation-run" : resource, resourceId, userId, db);
   const config = getTableConfig(resource);
   const previousEntries = new Map(
     getTranscriptStateEntries(previousState, shouldIncludeLog)
@@ -221,26 +236,26 @@ export function syncTranscriptEntriesInTransaction(
   );
   const nextEntries = sortStateEntries(getTranscriptStateEntries(nextState, shouldIncludeLog));
   const nextEntryKeys = new Set(nextEntries.map((entry) => getEntryKey(entry.kind, entry.id)));
-  const existingSequenceRows = db.prepare(`
+  const existingSequenceRows = await db.all<{ entry_id: string; sequence: number }>(`
     SELECT entry_id, sequence
     FROM ${config.entriesTable}
-    WHERE ${config.resourceColumn} = ? AND user_id = ?
-  `).all(resourceId, userId) as Array<{ entry_id: string; sequence: number }>;
+    WHERE ${config.resourceColumn} = $1 AND user_id = $2
+  `, [resourceId, userId]);
   const existingSequences = new Map(
     existingSequenceRows.map((row) => [row.entry_id, row.sequence]),
   );
-  const existingMeta = db.prepare(`
+  const existingMeta = await db.get<{ revision: string }>(`
     SELECT revision
     FROM ${config.metaTable}
-    WHERE ${config.resourceColumn} = ? AND user_id = ?
-  `).get(resourceId, userId) as { revision: string } | null;
+    WHERE ${config.resourceColumn} = $1 AND user_id = $2
+  `, [resourceId, userId]);
   let transcriptChanged = existingMeta === null;
-  const maxSequenceRow = db.prepare(`
+  const maxSequenceRow = await db.get<{ sequence: number }>(`
     SELECT COALESCE(MAX(sequence), -1) AS sequence
     FROM ${config.entriesTable}
-    WHERE ${config.resourceColumn} = ? AND user_id = ?
-  `).get(resourceId, userId) as { sequence: number };
-  let nextSequence = maxSequenceRow.sequence + 1;
+    WHERE ${config.resourceColumn} = $1 AND user_id = $2
+  `, [resourceId, userId]);
+  let nextSequence = (maxSequenceRow?.sequence ?? -1) + 1;
   const now = new Date().toISOString();
 
   for (const entry of nextEntries) {
@@ -256,22 +271,22 @@ export function syncTranscriptEntriesInTransaction(
     }
 
     const sequence = existingSequences.get(entryKey) ?? nextSequence++;
-    upsertEntry(db, resource, resourceId, userId, entry, sequence, now);
+    await upsertEntry(db, resource, resourceId, userId, entry, sequence, now);
     transcriptChanged = true;
   }
 
   for (const entryKey of existingSequences.keys()) {
     if (!nextEntryKeys.has(entryKey)) {
-      db.prepare(`
+      await db.run(`
         DELETE FROM ${config.entriesTable}
-        WHERE ${config.resourceColumn} = ? AND user_id = ? AND entry_id = ?
-      `).run(resourceId, userId, entryKey);
+        WHERE ${config.resourceColumn} = $1 AND user_id = $2 AND entry_id = $3
+      `, [resourceId, userId, entryKey]);
       transcriptChanged = true;
     }
   }
 
   if (transcriptChanged) {
-    updateMeta(db, resource, resourceId, userId, getRevision(nextEntries, now), nextEntries.length, now);
+    await updateMeta(db, resource, resourceId, userId, getRevision(nextEntries, now), nextEntries.length, now);
   }
 }
 
@@ -282,21 +297,18 @@ export function syncTranscriptEntriesInTransaction(
  * rows, calculate MAX(sequence), or serialize unchanged payloads. Each
  * resource owner supplies the current entry count from its in-memory state.
  */
-export function applyTranscriptChangeSetInTransaction(
-  db: Database,
+export async function applyTranscriptChangeSetInTransaction(
+  db: SqlExecutor,
   resource: TranscriptResource,
   resourceId: string,
   userId: string,
   changes: TranscriptChangeSet,
-): void {
-  assertResourcePersistenceUser(resource === "automation_run" ? "automation-run" : resource, resourceId, userId);
-  if (resource === "chat" && (changes.upserts.length > 0 || changes.deletes.length > 0)) {
-    invalidateChatMetadata(db, userId, resourceId);
-  }
+): Promise<void> {
+  await assertResourcePersistenceUser(resource === "automation_run" ? "automation-run" : resource, resourceId, userId, db);
   if (changes.upserts.length === 0 && changes.deletes.length === 0) {
     if (changes.revision !== undefined) {
       const now = new Date().toISOString();
-      updateMeta(
+      await updateMeta(
         db,
         resource,
         resourceId,
@@ -311,27 +323,27 @@ export function applyTranscriptChangeSetInTransaction(
 
   const config = getTableConfig(resource);
   const now = new Date().toISOString();
-  const existingSequenceStmt = db.query(`
+  const existingSequenceSql = `
     SELECT sequence
     FROM ${config.entriesTable}
-    WHERE ${config.resourceColumn} = ? AND user_id = ? AND entry_id = ?
+    WHERE ${config.resourceColumn} = $1 AND user_id = $2 AND entry_id = $3
     LIMIT 1
-  `);
-  const deleteStmt = db.query(`
+  `;
+  const deleteSql = `
     DELETE FROM ${config.entriesTable}
-    WHERE ${config.resourceColumn} = ? AND user_id = ? AND entry_id = ?
-  `);
+    WHERE ${config.resourceColumn} = $1 AND user_id = $2 AND entry_id = $3
+  `;
 
   for (const entry of changes.deletes) {
-    deleteStmt.run(resourceId, userId, getEntryKey(entry.kind, entry.id));
+    await db.run(deleteSql, [resourceId, userId, getEntryKey(entry.kind, entry.id)]);
   }
 
   for (const entry of changes.upserts) {
     const entryKey = getEntryKey(entry.kind, entry.id);
     const existing = entry.sequence === undefined
-      ? existingSequenceStmt.get(resourceId, userId, entryKey) as { sequence: number } | null
+      ? await db.get<{ sequence: number }>(existingSequenceSql, [resourceId, userId, entryKey])
       : null;
-    upsertEntry(
+    await upsertEntry(
       db,
       resource,
       resourceId,
@@ -342,7 +354,7 @@ export function applyTranscriptChangeSetInTransaction(
     );
   }
 
-  updateMeta(
+  await updateMeta(
     db,
     resource,
     resourceId,
@@ -353,72 +365,78 @@ export function applyTranscriptChangeSetInTransaction(
   );
 }
 
-export function syncTranscriptEntries(
+export async function syncTranscriptEntries(
   resource: TranscriptResource,
   resourceId: string,
   previousState: TranscriptStateLike,
   nextState: TranscriptStateLike,
   shouldIncludeLog?: (entry: ConversationLogEntry) => boolean,
-): void {
-  const db = getDatabase();
-  const userId = requireResourcePersistenceUserId(resource === "automation_run" ? "automation-run" : resource, resourceId);
-  db.transaction(() => {
+): Promise<void> {
+  const db = getSqlConnection();
+  const userId = await requireResourcePersistenceUserId(resource === "automation_run" ? "automation-run" : resource, resourceId);
+  await db.transaction((tx) =>
     syncTranscriptEntriesInTransaction(
-      db,
+      tx,
       resource,
       resourceId,
       userId,
       previousState,
       nextState,
       shouldIncludeLog,
-    );
-  })();
+    ));
+  if (resource === "chat") invalidateChatMetadata(db, userId, resourceId);
 }
 
-export function getTranscriptMetaForUser(
+export async function getTranscriptMetaForUser(
   resource: TranscriptResource,
   resourceId: string,
   userId: string,
-): TranscriptMeta | null {
-  assertResourcePersistenceUser(resource === "automation_run" ? "automation-run" : resource, resourceId, userId);
+  db: SqlExecutor = getSqlConnection(),
+): Promise<TranscriptMeta | null> {
+  await assertResourcePersistenceUser(resource === "automation_run" ? "automation-run" : resource, resourceId, userId, db);
   const config = getTableConfig(resource);
-  const row = getDatabase().prepare(`
+  const row = await db.get<{ revision: string; entry_count: number }>(`
     SELECT revision, entry_count
     FROM ${config.metaTable}
-    WHERE ${config.resourceColumn} = ? AND user_id = ?
-  `).get(resourceId, userId) as { revision: string; entry_count: number } | null;
+    WHERE ${config.resourceColumn} = $1 AND user_id = $2
+  `, [resourceId, userId]);
   return row ? { revision: row.revision, entryCount: row.entry_count } : null;
 }
 
-export function getTranscriptMeta(resource: TranscriptResource, resourceId: string): TranscriptMeta | null {
-  return getTranscriptMetaForUser(resource, resourceId, requireResourcePersistenceUserId(resource === "automation_run" ? "automation-run" : resource, resourceId));
+export async function getTranscriptMeta(resource: TranscriptResource, resourceId: string): Promise<TranscriptMeta | null> {
+  return getTranscriptMetaForUser(resource, resourceId, await requireResourcePersistenceUserId(resource === "automation_run" ? "automation-run" : resource, resourceId));
 }
 
-export function getConversationMessageIdsForUser(resource: TranscriptResource, resourceId: string, userId: string): string[] {
-  assertResourcePersistenceUser(resource === "automation_run" ? "automation-run" : resource, resourceId, userId);
+export async function getConversationMessageIdsForUser(
+  resource: TranscriptResource,
+  resourceId: string,
+  userId: string,
+  db: SqlExecutor = getSqlConnection(),
+): Promise<string[]> {
+  await assertResourcePersistenceUser(resource === "automation_run" ? "automation-run" : resource, resourceId, userId, db);
   const config = getTableConfig(resource);
-  const rows = getDatabase().prepare(`
+  const rows = await db.all<{ entry_id: string }>(`
     SELECT entry_id FROM ${config.entriesTable}
-    WHERE ${config.resourceColumn} = ? AND user_id = ? AND kind = 'message'
+    WHERE ${config.resourceColumn} = $1 AND user_id = $2 AND kind = 'message'
     ORDER BY timestamp ASC, sequence ASC, entry_id ASC
-  `).all(resourceId, userId) as Array<{ entry_id: string }>;
+  `, [resourceId, userId]);
   return rows.map((row) => row.entry_id);
 }
 
-export function getConversationMessageWindowForUser(input: {
+export async function getConversationMessageWindowForUser(input: {
   resource: TranscriptResource; resourceId: string; userId: string; position: number; limit: number;
-}): PersistedMessage[] {
-  assertResourcePersistenceUser(input.resource === "automation_run" ? "automation-run" : input.resource, input.resourceId, input.userId);
+}, db: SqlExecutor = getSqlConnection()): Promise<PersistedMessage[]> {
+  await assertResourcePersistenceUser(input.resource === "automation_run" ? "automation-run" : input.resource, input.resourceId, input.userId, db);
   const config = getTableConfig(input.resource);
-  const rows = getDatabase().prepare(`
+  const rows = await db.all<TranscriptRow>(`
     SELECT entry_id, kind, timestamp, sequence, payload, updated_at,
       NULL AS tool_name, NULL AS tool_status, NULL AS tool_input,
       NULL AS tool_output, NULL AS tool_extras, 0 AS tool_has_output
     FROM ${config.entriesTable}
-    WHERE ${config.resourceColumn} = ? AND user_id = ? AND kind = 'message'
+    WHERE ${config.resourceColumn} = $1 AND user_id = $2 AND kind = 'message'
     ORDER BY timestamp ASC, sequence ASC, entry_id ASC
-    LIMIT ? OFFSET ?
-  `).all(input.resourceId, input.userId, input.limit, input.position) as TranscriptRow[];
+    LIMIT $3 OFFSET $4
+  `, [input.resourceId, input.userId, input.limit, input.position]);
   return rows.map((row) => {
     const entry = rowToStorageEntry(row, false, input.resource);
     if (!entry || !isPersistedMessage(entry.payload)) {
@@ -428,57 +446,65 @@ export function getConversationMessageWindowForUser(input: {
   });
 }
 
-export function getConversationAdmissionsForUser(
+export async function getConversationAdmissionsForUser(
   resource: TranscriptResource,
   resourceId: string,
   userId: string,
-): Array<{ inputId: string; nativeMessageId: string | null; status: string }> {
-  assertResourcePersistenceUser(resource === "automation_run" ? "automation-run" : resource, resourceId, userId);
+  db: SqlExecutor = getSqlConnection(),
+): Promise<Array<{ inputId: string; nativeMessageId: string | null; status: string }>> {
+  await assertResourcePersistenceUser(resource === "automation_run" ? "automation-run" : resource, resourceId, userId, db);
   if (resource === "subagent") return [];
-  const table = "chats";
   const target = resource === "automation_run"
-    ? getDatabase().prepare("SELECT chat_id FROM automation_runs WHERE id = ? AND user_id = ?")
-      .get(resourceId, userId) as { chat_id: string | null } | null : null;
+    ? await db.get<{ chat_id: string | null }>("SELECT chat_id FROM automation_runs WHERE id = $1 AND user_id = $2", [resourceId, userId]) : null;
   const id = resource === "automation_run" ? target?.chat_id : resourceId;
   if (!id) return [];
-  return getDatabase().prepare(`
+  const postgresInputs = "(CASE WHEN pg_input_is_valid(harness_state_json, 'jsonb') THEN CAST(harness_state_json AS jsonb) END)->'inputs'";
+  return db.all(db.dialect === "sqlite" ? `
     SELECT
-      json_extract(value, '$.admission.inputId') AS inputId,
-      json_extract(value, '$.admission.nativeMessageId') AS nativeMessageId,
+      json_extract(value, '$.admission.inputId') AS "inputId",
+      json_extract(value, '$.admission.nativeMessageId') AS "nativeMessageId",
       json_extract(value, '$.admission.status') AS status
-    FROM ${table}, json_each(
+    FROM chats, json_each(
       CASE WHEN json_valid(harness_state_json) THEN harness_state_json ELSE '{}' END, '$.inputs'
     )
-    WHERE ${table}.id = ? AND user_id = ? AND json_valid(value)
-  `).all(id, userId) as Array<{ inputId: string; nativeMessageId: string | null; status: string }>;
+    WHERE chats.id = $1 AND user_id = $2 AND json_valid(value)
+  ` : `
+    SELECT value #>> '{admission,inputId}' AS "inputId",
+      value #>> '{admission,nativeMessageId}' AS "nativeMessageId",
+      value #>> '{admission,status}' AS status
+    FROM chats, jsonb_array_elements(CASE WHEN jsonb_typeof(${postgresInputs}) = 'array'
+      THEN ${postgresInputs} ELSE '[]'::jsonb END)
+    WHERE chats.id = $1 AND user_id = $2
+  `, [id, userId]);
 }
 
-export function listTranscriptEntriesForUser(
+export async function listTranscriptEntriesForUser(
   resource: TranscriptResource,
   resourceId: string,
   userId: string,
   includeToolPayload = false,
-): ChatTranscriptStorageEntry[] {
-  assertResourcePersistenceUser(resource === "automation_run" ? "automation-run" : resource, resourceId, userId);
+  db: SqlExecutor = getSqlConnection(),
+): Promise<ChatTranscriptStorageEntry[]> {
+  await assertResourcePersistenceUser(resource === "automation_run" ? "automation-run" : resource, resourceId, userId, db);
   const config = getTableConfig(resource);
 
-  const rows = getDatabase().prepare(`
+  const rows = await db.all<TranscriptRow>(`
     SELECT entry_id, kind, timestamp, sequence, payload,
       updated_at,
-      tool_name, tool_status, ${includeToolPayload ? "tool_input, tool_output, tool_extras" : `${SUMMARY_TOOL_INPUT_SQL}, NULL AS tool_output, NULL AS tool_extras`},
+      tool_name, tool_status, ${includeToolPayload ? "tool_input, tool_output, tool_extras" : `${summaryToolInputSql(db)}, NULL AS tool_output, NULL AS tool_extras`},
       CASE WHEN tool_output IS NOT NULL THEN 1 ELSE 0 END AS tool_has_output,
       tool_has_image_preview
     FROM ${config.entriesTable}
-    WHERE ${config.resourceColumn} = ? AND user_id = ?
+    WHERE ${config.resourceColumn} = $1 AND user_id = $2
     ORDER BY timestamp DESC, sequence DESC, kind DESC, entry_id DESC
-  `).all(resourceId, userId) as TranscriptRow[];
+  `, [resourceId, userId]);
 
   return rows
     .map((row) => rowToStorageEntry(row, includeToolPayload, resource))
     .filter((entry): entry is ChatTranscriptStorageEntry => entry !== null);
 }
 
-export function listTranscriptEntriesAfterForUser(
+export async function listTranscriptEntriesAfterForUser(
   resource: TranscriptResource,
   resourceId: string,
   userId: string,
@@ -488,8 +514,9 @@ export function listTranscriptEntriesAfterForUser(
     includeToolPayload?: boolean;
     fileAttachmentsOnly?: boolean;
   },
-): TranscriptStoragePage {
-  assertResourcePersistenceUser(resource === "automation_run" ? "automation-run" : resource, resourceId, userId);
+): Promise<TranscriptStoragePage> {
+  const db = getSqlConnection();
+  await assertResourcePersistenceUser(resource === "automation_run" ? "automation-run" : resource, resourceId, userId, db);
   const MAX_TRANSCRIPT_STORAGE_PAGE_SIZE = 256;
   if (
     !Number.isInteger(options.limit)
@@ -504,54 +531,31 @@ export function listTranscriptEntriesAfterForUser(
   const config = getTableConfig(resource);
   const cursor = options.after;
   const afterClause = cursor
-    ? `
-      AND (
-        timestamp > ?
-        OR (timestamp = ? AND sequence > ?)
-        OR (timestamp = ? AND sequence = ? AND kind > ?)
-        OR (
-          timestamp = ?
-          AND sequence = ?
-          AND kind = ?
-          AND entry_id > ?
-        )
-      )
-    `
+    ? "AND (timestamp, sequence, kind, entry_id) > ($3, $4, $5, $6)"
     : "";
   const cursorParameters = cursor
-    ? [
-        cursor.timestamp,
-        cursor.timestamp,
-        cursor.sequence,
-        cursor.timestamp,
-        cursor.sequence,
-        cursor.kind,
-        cursor.timestamp,
-        cursor.sequence,
-        cursor.kind,
-        cursor.entryId,
-      ]
+    ? [cursor.timestamp, cursor.sequence, cursor.kind, cursor.entryId]
     : [];
   const includeToolPayload = options.includeToolPayload ?? false;
-  const rows = getDatabase().prepare(`
+  const rows = await db.all<TranscriptRow>(`
     SELECT entry_id, kind, timestamp, sequence, payload,
       updated_at,
       tool_name, tool_status,
-      ${includeToolPayload ? "tool_input, tool_output, tool_extras" : `${SUMMARY_TOOL_INPUT_SQL}, NULL AS tool_output, NULL AS tool_extras`},
+      ${includeToolPayload ? "tool_input, tool_output, tool_extras" : `${summaryToolInputSql(db)}, NULL AS tool_output, NULL AS tool_extras`},
       CASE WHEN tool_output IS NOT NULL THEN 1 ELSE 0 END AS tool_has_output,
       tool_has_image_preview
     FROM ${config.entriesTable}
-    WHERE ${config.resourceColumn} = ? AND user_id = ?
+    WHERE ${config.resourceColumn} = $1 AND user_id = $2
       ${options.fileAttachmentsOnly ? "AND message_has_files = 1" : ""}
       ${afterClause}
     ORDER BY timestamp ASC, sequence ASC, kind ASC, entry_id ASC
-    LIMIT ?
-  `).all(
+    LIMIT $${3 + cursorParameters.length}
+  `, [
     resourceId,
     userId,
     ...cursorParameters,
     options.limit,
-  ) as TranscriptRow[];
+  ]);
   const decoded = rows.map((row) => rowToStorageEntry(row, includeToolPayload, resource));
   const entries = decoded.filter(
     (entry): entry is ChatTranscriptStorageEntry => entry !== null,
@@ -575,199 +579,125 @@ export function listTranscriptEntriesAfterForUser(
   };
 }
 
-function getTranscriptResponseCount(
+async function getTranscriptResponseCount(
+  db: SqlExecutor,
   resource: TranscriptResource,
   resourceId: string,
   userId: string,
-): number {
+): Promise<number> {
   const config = getTableConfig(resource);
-  const row = getDatabase().prepare(`
+  const row = await db.get<{ count: number }>(`
     SELECT COUNT(*) AS count
     FROM ${config.entriesTable}
-    WHERE ${config.resourceColumn} = ?
-      AND user_id = ?
+    WHERE ${config.resourceColumn} = $1
+      AND user_id = $2
       AND kind = 'message'
       AND message_role = 'assistant'
-      AND CASE
-        WHEN json_valid(payload) = 1 THEN
-          json_extract(payload, '$.role') = 'assistant'
-          AND json_type(payload, '$.content') = 'text'
-          AND json_extract(payload, '$.content') <> ''
-        ELSE 0
-      END
-  `).get(resourceId, userId) as { count: number };
-  return row.count;
+      AND ${countedResponseSql(db)}
+  `, [resourceId, userId]);
+  return row?.count ?? 0;
 }
 
-function getEntriesBetween(
+async function getEntriesBetween(
+  db: SqlExecutor,
   resource: TranscriptResource,
   resourceId: string,
   userId: string,
   lower: TranscriptResponseRow,
   upper: TranscriptResponseRow | null,
-): ChatTranscriptStorageEntry[] {
+): Promise<ChatTranscriptStorageEntry[]> {
   const config = getTableConfig(resource);
-  const upperClause = upper
-    ? `
-      AND (
-        timestamp < ?
-        OR (
-          timestamp = ?
-          AND (
-            sequence < ?
-            OR (sequence = ? AND entry_id < ?)
-          )
-        )
-      )
-    `
-    : "";
-  const params = upper
-    ? [
-        resourceId,
-        userId,
-        lower.timestamp,
-        lower.timestamp,
-        lower.sequence,
-        lower.sequence,
-        lower.entry_id,
-        upper.timestamp,
-        upper.timestamp,
-        upper.sequence,
-        upper.sequence,
-        upper.entry_id,
-      ]
-    : [
-        resourceId,
-        userId,
-        lower.timestamp,
-        lower.timestamp,
-        lower.sequence,
-        lower.sequence,
-        lower.entry_id,
-      ];
-  const rows = getDatabase().prepare(`
+  const rows = await db.all<TranscriptRow>(`
     SELECT entry_id, kind, timestamp, sequence, payload,
       updated_at,
-      tool_name, tool_status, ${SUMMARY_TOOL_INPUT_SQL}, NULL AS tool_output, NULL AS tool_extras,
+      tool_name, tool_status, ${summaryToolInputSql(db)}, NULL AS tool_output, NULL AS tool_extras,
       CASE WHEN tool_output IS NOT NULL THEN 1 ELSE 0 END AS tool_has_output,
       tool_has_image_preview
     FROM ${config.entriesTable}
-    WHERE ${config.resourceColumn} = ?
-      AND user_id = ?
-      AND (
-        timestamp > ?
-        OR (
-          timestamp = ?
-          AND (
-            sequence > ?
-            OR (sequence = ? AND entry_id >= ?)
-          )
-        )
-      )
-      ${upperClause}
+    WHERE ${config.resourceColumn} = $1 AND user_id = $2
+      AND (timestamp, sequence, entry_id) >= ($3, $4, $5)
+      ${upper ? "AND (timestamp, sequence, entry_id) < ($6, $7, $8)" : ""}
     ORDER BY timestamp ASC, sequence ASC, kind ASC, entry_id ASC
-  `).all(...params) as TranscriptRow[];
+  `, [
+    resourceId, userId, lower.timestamp, lower.sequence, lower.entry_id,
+    ...(upper ? [upper.timestamp, upper.sequence, upper.entry_id] : []),
+  ]);
 
   return rows
     .map((row) => rowToStorageEntry(row, false, resource))
     .filter((entry): entry is ChatTranscriptStorageEntry => entry !== null);
 }
 
-function hasOlderTranscriptResponses(
+async function hasOlderTranscriptResponses(
+  db: SqlExecutor,
   resource: TranscriptResource,
   resourceId: string,
   userId: string,
   oldest: TranscriptResponseRow,
-): boolean {
+): Promise<boolean> {
   const config = getTableConfig(resource);
-  const row = getDatabase().prepare(`
+  const row = await db.get(`
     SELECT 1 AS present
     FROM ${config.entriesTable}
-    WHERE ${config.resourceColumn} = ?
-      AND user_id = ?
+    WHERE ${config.resourceColumn} = $1 AND user_id = $2
       AND kind = 'message'
       AND message_role = 'assistant'
-      AND CASE
-        WHEN json_valid(payload) = 1 THEN
-          json_extract(payload, '$.role') = 'assistant'
-          AND json_type(payload, '$.content') = 'text'
-          AND json_extract(payload, '$.content') <> ''
-        ELSE 0
-      END
-      AND (
-        timestamp < ?
-        OR (
-          timestamp = ?
-          AND (
-            sequence < ?
-            OR (sequence = ? AND entry_id < ?)
-          )
-        )
-      )
+      AND ${countedResponseSql(db)}
+      AND (timestamp, sequence, entry_id) < ($3, $4, $5)
     LIMIT 1
-  `).get(
-    resourceId,
-    userId,
-    oldest.timestamp,
-    oldest.timestamp,
-    oldest.sequence,
-    oldest.sequence,
-    oldest.entry_id,
-  ) as { present: number } | null;
+  `, [resourceId, userId, oldest.timestamp, oldest.sequence, oldest.entry_id]);
   return row !== null;
 }
 
-function getResponseWindowStart({ resource, resourceId, userId, oldest }: {
+async function getResponseWindowStart(db: SqlExecutor, { resource, resourceId, userId, oldest }: {
   resource: TranscriptResource;
   resourceId: string;
   userId: string;
   oldest: TranscriptResponseRow;
-}): TranscriptResponseRow {
+}): Promise<TranscriptResponseRow> {
   const config = getTableConfig(resource);
-  return getDatabase().prepare(`
+  return await db.get<TranscriptResponseRow>(`
     SELECT entry_id, timestamp, sequence
     FROM ${config.entriesTable}
-    WHERE ${config.resourceColumn} = ?
-      AND user_id = ?
+    WHERE ${config.resourceColumn} = $1 AND user_id = $2
       AND kind = 'message'
       AND message_role = 'user'
-      AND (
-        timestamp < ?
-        OR (
-          timestamp = ?
-          AND (
-            sequence < ?
-            OR (sequence = ? AND entry_id < ?)
-          )
-        )
-      )
+      AND (timestamp, sequence, entry_id) < ($3, $4, $5)
     ORDER BY timestamp DESC, sequence DESC, entry_id DESC
     LIMIT 1
-  `).get(
-    resourceId, userId, oldest.timestamp, oldest.timestamp,
-    oldest.sequence, oldest.sequence, oldest.entry_id,
-  ) as TranscriptResponseRow | null ?? oldest;
+  `, [resourceId, userId, oldest.timestamp, oldest.sequence, oldest.entry_id]) ?? oldest;
 }
 
-export function listTranscriptEntriesPageForUser(
+export async function listTranscriptEntriesPageForUser(
   resource: TranscriptResource,
   resourceId: string,
   userId: string,
   options: TranscriptSnapshotOptions = {},
-): TranscriptEntriesPage {
-  assertResourcePersistenceUser(resource === "automation_run" ? "automation-run" : resource, resourceId, userId);
+): Promise<TranscriptEntriesPage> {
+  const db = getSqlConnection();
+  return db.transaction((tx) => readTranscriptEntriesPage(tx, resource, resourceId, userId, options));
+}
+
+async function readTranscriptEntriesPage(
+  db: SqlExecutor,
+  resource: TranscriptResource,
+  resourceId: string,
+  userId: string,
+  options: TranscriptSnapshotOptions,
+): Promise<TranscriptEntriesPage> {
+  await assertResourcePersistenceUser(resource === "automation_run" ? "automation-run" : resource, resourceId, userId, db);
   if ([options.full, options.before, options.since].filter(Boolean).length > 1) {
     throw new TranscriptCursorError("Transcript window options cannot be combined");
   }
 
-  const totalResponses = getTranscriptResponseCount(resource, resourceId, userId);
+  const totalResponses = await getTranscriptResponseCount(db, resource, resourceId, userId);
   if (options.since) {
     const cursor = decodeTranscriptCursor(resource, resourceId, userId, options.since);
     const oldest = { entry_id: cursor.entryId, timestamp: cursor.timestamp, sequence: cursor.sequence };
-    const entries = getEntriesBetween(
-      resource, resourceId, userId, getResponseWindowStart({ resource, resourceId, userId, oldest }), null,
+    const entries = await getEntriesBetween(
+      db, resource, resourceId, userId, await getResponseWindowStart(db, { resource, resourceId, userId, oldest }), null,
     );
-    const hasOlder = hasOlderTranscriptResponses(resource, resourceId, userId, oldest);
+    const hasOlder = await hasOlderTranscriptResponses(db, resource, resourceId, userId, oldest);
     return {
       entries,
       totalResponses,
@@ -780,7 +710,7 @@ export function listTranscriptEntriesPageForUser(
   }
   if (options.full || (!options.before && totalResponses <= TRANSCRIPT_PAGE_SIZE)) {
     return {
-      entries: listTranscriptEntriesForUser(resource, resourceId, userId),
+      entries: await listTranscriptEntriesForUser(resource, resourceId, userId, false, db),
       totalResponses,
       loadedResponses: totalResponses,
       hasOlder: false,
@@ -791,51 +721,22 @@ export function listTranscriptEntriesPageForUser(
   const cursor = options.before
     ? decodeTranscriptCursor(resource, resourceId, userId, options.before)
     : null;
-  const beforeClause = cursor
-    ? `
-      AND (
-        timestamp < ?
-        OR (
-          timestamp = ?
-          AND (
-            sequence < ?
-            OR (sequence = ? AND entry_id < ?)
-          )
-        )
-      )
-    `
-    : "";
-  const responseRows = getDatabase().prepare(`
+  const responseRows = await db.all<TranscriptResponseRow>(`
     SELECT entry_id, timestamp, sequence
     FROM ${config.entriesTable}
-    WHERE ${config.resourceColumn} = ?
-      AND user_id = ?
+    WHERE ${config.resourceColumn} = $1 AND user_id = $2
       AND kind = 'message'
       AND message_role = 'assistant'
-      AND CASE
-        WHEN json_valid(payload) = 1 THEN
-          json_extract(payload, '$.role') = 'assistant'
-          AND json_type(payload, '$.content') = 'text'
-          AND json_extract(payload, '$.content') <> ''
-        ELSE 0
-      END
-      ${beforeClause}
+      AND ${countedResponseSql(db)}
+      ${cursor ? "AND (timestamp, sequence, entry_id) < ($3, $4, $5)" : ""}
     ORDER BY timestamp DESC, sequence DESC, entry_id DESC
-    LIMIT ?
-  `).all(
+    LIMIT $${cursor ? 6 : 3}
+  `, [
     resourceId,
     userId,
-    ...(cursor
-      ? [
-          cursor.timestamp,
-          cursor.timestamp,
-          cursor.sequence,
-          cursor.sequence,
-          cursor.entryId,
-        ]
-      : []),
+    ...(cursor ? [cursor.timestamp, cursor.sequence, cursor.entryId] : []),
     TRANSCRIPT_PAGE_SIZE,
-  ) as TranscriptResponseRow[];
+  ]);
 
   if (responseRows.length === 0) {
     return {
@@ -847,8 +748,8 @@ export function listTranscriptEntriesPageForUser(
   }
 
   const oldest = responseRows[responseRows.length - 1]!;
-  const lower = getResponseWindowStart({ resource, resourceId, userId, oldest });
-  const hasOlder = hasOlderTranscriptResponses(resource, resourceId, userId, oldest);
+  const lower = await getResponseWindowStart(db, { resource, resourceId, userId, oldest });
+  const hasOlder = await hasOlderTranscriptResponses(db, resource, resourceId, userId, oldest);
   const upper = cursor
     ? {
         entry_id: cursor.entryId,
@@ -858,7 +759,7 @@ export function listTranscriptEntriesPageForUser(
     : null;
 
   return {
-    entries: getEntriesBetween(resource, resourceId, userId, lower, upper),
+    entries: await getEntriesBetween(db, resource, resourceId, userId, lower, upper),
     totalResponses,
     loadedResponses: responseRows.length,
     hasOlder,
@@ -866,48 +767,62 @@ export function listTranscriptEntriesPageForUser(
   };
 }
 
-export function listTranscriptEntries(
+export async function listTranscriptEntries(
   resource: TranscriptResource,
   resourceId: string,
   includeToolPayload = false,
-): ChatTranscriptStorageEntry[] {
+): Promise<ChatTranscriptStorageEntry[]> {
   return listTranscriptEntriesForUser(
     resource,
     resourceId,
-    requireResourcePersistenceUserId(resource === "automation_run" ? "automation-run" : resource, resourceId),
+    await requireResourcePersistenceUserId(resource === "automation_run" ? "automation-run" : resource, resourceId),
     includeToolPayload,
   );
 }
 
-export function listTranscriptEntriesPage(
+export async function listTranscriptEntriesPage(
   resource: TranscriptResource,
   resourceId: string,
   options: TranscriptSnapshotOptions = {},
-): TranscriptEntriesPage {
+): Promise<TranscriptEntriesPage> {
   return listTranscriptEntriesPageForUser(
     resource,
     resourceId,
-    requireResourcePersistenceUserId(resource === "automation_run" ? "automation-run" : resource, resourceId),
+    await requireResourcePersistenceUserId(resource === "automation_run" ? "automation-run" : resource, resourceId),
     options,
   );
 }
 
-export function getTranscriptToolCallForUser(
+export async function getTranscriptSnapshot(
+  resource: TranscriptResource,
+  resourceId: string,
+  options: TranscriptSnapshotOptions,
+): Promise<{ meta: TranscriptMeta; page: TranscriptEntriesPage } | null> {
+  return getSqlConnection().transaction(async (tx) => {
+    const userId = await requireResourcePersistenceUserId(
+      resource === "automation_run" ? "automation-run" : resource, resourceId, undefined, tx);
+    const meta = await getTranscriptMetaForUser(resource, resourceId, userId, tx);
+    return meta ? { meta, page: await readTranscriptEntriesPage(tx, resource, resourceId, userId, options) } : null;
+  });
+}
+
+export async function getTranscriptToolCallForUser(
   resource: TranscriptResource,
   resourceId: string,
   userId: string,
   toolCallId: string,
-): ToolCallRecord | null {
-  assertResourcePersistenceUser(resource === "automation_run" ? "automation-run" : resource, resourceId, userId);
+): Promise<ToolCallRecord | null> {
+  const db = getSqlConnection();
+  await assertResourcePersistenceUser(resource === "automation_run" ? "automation-run" : resource, resourceId, userId, db);
   const config = getTableConfig(resource);
-  const row = getDatabase().prepare(`
+  const row = await db.get<TranscriptRow>(`
     SELECT entry_id, kind, timestamp, sequence, payload,
       updated_at,
       tool_name, tool_status, tool_input, tool_output, tool_extras
     FROM ${config.entriesTable}
-    WHERE ${config.resourceColumn} = ? AND user_id = ? AND entry_id = ?
+    WHERE ${config.resourceColumn} = $1 AND user_id = $2 AND entry_id = $3
     LIMIT 1
-  `).get(resourceId, userId, getEntryKey("tool", toolCallId)) as TranscriptRow | null;
+  `, [resourceId, userId, getEntryKey("tool", toolCallId)]);
   if (!row || row.kind !== "tool") {
     return null;
   }
@@ -915,22 +830,23 @@ export function getTranscriptToolCallForUser(
   return rowToStorageEntry(row, true, resource)?.tool ?? null;
 }
 
-export function getTranscriptMessageForUser(
+export async function getTranscriptMessageForUser(
   resource: TranscriptResource,
   resourceId: string,
   userId: string,
   messageId: string,
-): PersistedMessage | null {
-  assertResourcePersistenceUser(resource === "automation_run" ? "automation-run" : resource, resourceId, userId);
+): Promise<PersistedMessage | null> {
+  const db = getSqlConnection();
+  await assertResourcePersistenceUser(resource === "automation_run" ? "automation-run" : resource, resourceId, userId, db);
   const config = getTableConfig(resource);
-  const row = getDatabase().prepare(`
+  const row = await db.get<TranscriptRow>(`
     SELECT entry_id, kind, timestamp, sequence, payload,
       updated_at,
       tool_name, tool_status, tool_input, tool_output, tool_extras
     FROM ${config.entriesTable}
-    WHERE ${config.resourceColumn} = ? AND user_id = ? AND entry_id = ?
+    WHERE ${config.resourceColumn} = $1 AND user_id = $2 AND entry_id = $3
     LIMIT 1
-  `).get(resourceId, userId, getEntryKey("message", messageId)) as TranscriptRow | null;
+  `, [resourceId, userId, getEntryKey("message", messageId)]);
   if (!row || row.kind !== "message") {
     return null;
   }
@@ -941,24 +857,26 @@ export function getTranscriptMessageForUser(
     : null;
 }
 
-export function getTranscriptToolCall(
+export async function getTranscriptToolCall(
   resource: TranscriptResource,
   resourceId: string,
   toolCallId: string,
-): ToolCallRecord | null {
-  return getTranscriptToolCallForUser(resource, resourceId, requireResourcePersistenceUserId(resource === "automation_run" ? "automation-run" : resource, resourceId), toolCallId);
+): Promise<ToolCallRecord | null> {
+  return getTranscriptToolCallForUser(resource, resourceId, await requireResourcePersistenceUserId(resource === "automation_run" ? "automation-run" : resource, resourceId), toolCallId);
 }
 
-export function hydrateTranscriptStateForUser(
+export async function hydrateTranscriptStateForUser(
   resource: TranscriptResource,
   resourceId: string,
   userId: string,
-): TranscriptStateLike {
-  const entries = listTranscriptEntriesForUser(
+  db: SqlExecutor = getSqlConnection(),
+): Promise<TranscriptStateLike> {
+  const entries = await listTranscriptEntriesForUser(
     resource,
     resourceId,
     userId,
     true,
+    db,
   );
   const messages: PersistedMessage[] = [];
   const logs: ConversationLogEntry[] = [];
@@ -988,9 +906,9 @@ export function hydrateTranscriptStateForUser(
   return { messages, logs, toolCalls };
 }
 
-export function hydrateTranscriptState(
+export async function hydrateTranscriptState(
   resource: TranscriptResource,
   resourceId: string,
-): TranscriptStateLike {
-  return hydrateTranscriptStateForUser(resource, resourceId, requireResourcePersistenceUserId(resource === "automation_run" ? "automation-run" : resource, resourceId));
+): Promise<TranscriptStateLike> {
+  return hydrateTranscriptStateForUser(resource, resourceId, await requireResourcePersistenceUserId(resource === "automation_run" ? "automation-run" : resource, resourceId));
 }

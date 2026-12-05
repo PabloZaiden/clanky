@@ -1,5 +1,5 @@
 /**
- * The shared client's encrypted, explicitly user-scoped Bun persistence adapter.
+ * The shared client's explicitly user-scoped Bun persistence adapter.
  */
 
 import type { CreateCollaborationConnection } from "@/contracts/schemas/collaboration";
@@ -19,10 +19,10 @@ import { collaborationService } from "./collaboration-service";
 export class BunCollaborationPairingStore implements CollaborationPairingStore {
   constructor(readonly scope: string) {}
 
-  private withUser<T>(operation: () => T): T {
-    const user = getCollaborationOwnerUser(this.scope);
+  private async withUser<T>(operation: () => T): Promise<Awaited<T>> {
+    const user = await getCollaborationOwnerUser(this.scope);
     if (!user) throw new DomainError("collaboration_user_unavailable", "The local user is unavailable.");
-    return runWithCurrentUser(user, operation);
+    return await runWithCurrentUser(user, operation);
   }
 
   async list() {
@@ -30,8 +30,8 @@ export class BunCollaborationPairingStore implements CollaborationPairingStore {
   }
 
   async get(connectionId: string): Promise<CollaborationPairingSnapshot> {
-    return this.withUser(() => {
-      const connection = collaborationService.listConnections().find((candidate) => candidate.id === connectionId);
+    return this.withUser(async () => {
+      const connection = (await collaborationService.listConnections()).find((candidate) => candidate.id === connectionId);
       if (!connection) throw new DomainError("collaboration_connection_not_found", "Connection not found.");
       return { connection, revision: collaborationPairingRevision(connection) };
     });
@@ -54,17 +54,17 @@ export class BunCollaborationPairingStore implements CollaborationPairingStore {
   }
 
   async activate(snapshot: CollaborationPairingSnapshot, grant: CollaborationGuestGrant): Promise<CollaborationPairingSnapshot> {
-    const connection = this.withUser(() => collaborationService.activateConnection(
+    const connection = await this.withUser(() => collaborationService.activateConnection(
       snapshot.connection.id, grant.id, snapshot.revision,
     ));
     return { connection, revision: collaborationPairingRevision(connection) };
   }
 
   async revoke(snapshot: CollaborationPairingSnapshot): Promise<void> {
-    this.withUser(() => collaborationService.revokeConnection(snapshot.connection.id, snapshot.revision));
+    await this.withUser(() => collaborationService.revokeConnection(snapshot.connection.id, snapshot.revision));
   }
 
   async forget(snapshot: CollaborationPairingSnapshot): Promise<void> {
-    this.withUser(() => collaborationService.deleteConnection(snapshot.connection.id, snapshot.revision));
+    await this.withUser(() => collaborationService.deleteConnection(snapshot.connection.id, snapshot.revision));
   }
 }

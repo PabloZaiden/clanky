@@ -1,5 +1,5 @@
 /**
- * User-bound connection metadata and encrypted pairing keys, never content.
+ * User-bound connection metadata and private pairing keys, never content.
  */
 
 import { z } from "zod";
@@ -10,7 +10,8 @@ import { DomainError } from "../domain/domain-error";
 import {
   activateCollaborationPairing, assertCollaborationPairingRevision,
 } from "../client-sdk/collaboration/pairing-state";
-import { getDatabase } from "./database";
+import { getSqlConnection } from "./database";
+import type { SqlExecutor } from "./sql-connection";
 import { getCollaborationOwner, parseCollaborationRecord } from "./collaboration-storage";
 
 const ConnectionRowSchema = z.object({
@@ -24,7 +25,6 @@ const ConnectionRowSchema = z.object({
   node_id: z.string(),
   public_key: z.string(),
   fingerprint: z.string(),
-  private_key_ciphertext: z.string().min(1).nullable(),
   guest_id: z.string().nullable(),
   status: z.enum(["pending", "active", "revoked"]),
   created_at: z.string(),
@@ -33,6 +33,14 @@ const ConnectionRowSchema = z.object({
   z.object({ controller_url: z.string(), relay_url: z.null(), relay_fingerprint: z.null() }),
   z.object({ controller_url: z.null(), relay_url: z.string(), relay_fingerprint: z.string() }),
 ]));
+
+const CONNECTION_METADATA = `
+  connection.id, connection.protocol_version, connection.local_user_id, connection.name,
+  connection.controller_node_id, connection.controller_public_key, connection.controller_fingerprint,
+  connection.controller_url, connection.relay_url, connection.relay_fingerprint, connection.node_id,
+  connection.public_key, connection.fingerprint, connection.guest_id, connection.status,
+  connection.created_at, connection.pending_expires_at
+`;
 
 function decodeConnection(value: unknown): CollaborationConnection {
   const row = parseCollaborationRecord(ConnectionRowSchema, value);
@@ -53,129 +61,130 @@ function decodeConnection(value: unknown): CollaborationConnection {
   });
 }
 
-export function insertCollaborationConnection(
+export async function insertCollaborationConnection(
   localUserId: string,
   connection: CollaborationConnection,
-  privateKeyCiphertext: string,
-): void {
-  const db = getDatabase();
+  privateKey: string,
+): Promise<void> {
   const route = collaborationRoute(connection);
-  db.transaction(() => {
-    if (!getCollaborationOwner(localUserId)) {
+  await getSqlConnection().transaction(async (db) => {
+    if (!await getCollaborationOwner(localUserId, db)) {
       throw new DomainError("collaboration_user_unavailable", "The local user is unavailable.");
     }
     const count = parseCollaborationRecord(z.object({ count: z.number().int() }),
-      db.query("SELECT count(*) AS count FROM collaboration_connections WHERE local_user_id = ?").get(localUserId));
+      await db.get("SELECT count(*) AS count FROM collaboration_connections WHERE local_user_id = $1", [localUserId]));
     if (count.count >= COLLABORATION_MAX_CONNECTIONS) {
       throw new DomainError("collaboration_connection_limit", "Remove an unused connection before creating another.");
     }
-    db.query(`
+    await db.run(`
       INSERT INTO collaboration_connections
         (id, local_user_id, protocol_version, name, controller_node_id, controller_public_key, controller_fingerprint,
-         controller_url, relay_url, relay_fingerprint, node_id, public_key, fingerprint, private_key_ciphertext,
+         controller_url, relay_url, relay_fingerprint, node_id, public_key, fingerprint, private_key,
          guest_id, status, created_at, pending_expires_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'pending', ?, ?)
-    `).run(connection.id, localUserId, connection.protocolVersion, connection.name, connection.controller.nodeId,
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NULL, 'pending', $15, $16)
+    `, [connection.id, localUserId, connection.protocolVersion, connection.name, connection.controller.nodeId,
       connection.controller.publicKey, connection.controller.fingerprint,
       route.controllerUrl ?? null, route.relayUrl ?? null, route.relayFingerprint ?? null, connection.identity.nodeId,
-      connection.identity.publicKey, connection.identity.fingerprint, privateKeyCiphertext,
-      connection.createdAt, connection.pendingExpiresAt);
-  }).immediate();
+      connection.identity.publicKey, connection.identity.fingerprint, privateKey,
+      connection.createdAt, connection.pendingExpiresAt]);
+  });
 }
 
-export function getCollaborationConnection(
+export async function getCollaborationConnection(
   localUserId: string,
   connectionId: string,
-): CollaborationConnection | undefined {
-  const row = getDatabase().query(`
-    SELECT connection.* FROM collaboration_connections connection
+  db: SqlExecutor = getSqlConnection(),
+): Promise<CollaborationConnection | undefined> {
+  const row = await db.get(`
+    SELECT ${CONNECTION_METADATA} FROM collaboration_connections connection
     JOIN webapp_users owner ON owner.id = connection.local_user_id AND owner.disabled_at IS NULL
-    WHERE connection.id = ? AND connection.local_user_id = ?
-  `).get(connectionId, localUserId);
+    WHERE connection.id = $1 AND connection.local_user_id = $2
+  `, [connectionId, localUserId]);
   return row ? decodeConnection(row) : undefined;
 }
 
-export function requireCollaborationConnection(localUserId: string, connectionId: string): CollaborationConnection {
-  const connection = getCollaborationConnection(localUserId, connectionId);
+export async function requireCollaborationConnection(
+  localUserId: string, connectionId: string, db: SqlExecutor = getSqlConnection(),
+): Promise<CollaborationConnection> {
+  const connection = await getCollaborationConnection(localUserId, connectionId, db);
   if (!connection) {
     throw new DomainError("collaboration_connection_not_found", "Connection not found.");
   }
   return connection;
 }
 
-export function listCollaborationConnections(localUserId: string): CollaborationConnection[] {
-  return getDatabase().query(`
-    SELECT connection.* FROM collaboration_connections connection
+export async function listCollaborationConnections(localUserId: string): Promise<CollaborationConnection[]> {
+  const rows = await getSqlConnection().all(`
+    SELECT ${CONNECTION_METADATA} FROM collaboration_connections connection
     JOIN webapp_users owner ON owner.id = connection.local_user_id AND owner.disabled_at IS NULL
-    WHERE connection.local_user_id = ? ORDER BY connection.created_at, connection.id
-  `).all(localUserId).map(decodeConnection);
+    WHERE connection.local_user_id = $1 ORDER BY connection.created_at, connection.id
+  `, [localUserId]);
+  return rows.map(decodeConnection);
 }
 
-export function listActiveCollaborationConnectionsInternal(): {
+export async function listActiveCollaborationConnectionsInternal(): Promise<{
   localUserId: string;
   connection: CollaborationConnection;
-}[] {
-  return getDatabase().query(`
-    SELECT connection.* FROM collaboration_connections connection
+}[]> {
+  const rows = await getSqlConnection().all(`
+    SELECT ${CONNECTION_METADATA} FROM collaboration_connections connection
     JOIN webapp_users owner ON owner.id = connection.local_user_id AND owner.disabled_at IS NULL
     WHERE connection.status = 'active' ORDER BY connection.id
-  `).all().map((value) => ({
+  `);
+  return rows.map((value) => ({
     localUserId: parseCollaborationRecord(ConnectionRowSchema, value).local_user_id,
     connection: decodeConnection(value),
   }));
 }
 
-export function activateCollaborationConnection(
+export async function activateCollaborationConnection(
   localUserId: string,
   connectionId: string,
   guestId: string,
   expectedRevision: string,
-): CollaborationConnection {
-  const db = getDatabase();
-  return db.transaction(() => {
-    const connection = requireCollaborationConnection(localUserId, connectionId);
+): Promise<CollaborationConnection> {
+  return getSqlConnection().transaction(async (db) => {
+    const connection = await requireCollaborationConnection(localUserId, connectionId, db);
     activateCollaborationPairing(connection, guestId, expectedRevision);
-    db.query(`
-      UPDATE collaboration_connections SET status = 'active', guest_id = ?
-      WHERE id = ? AND local_user_id = ?
-    `).run(guestId, connectionId, localUserId);
-    return requireCollaborationConnection(localUserId, connectionId);
-  }).immediate();
+    await db.run(`
+      UPDATE collaboration_connections SET status = 'active', guest_id = $1
+      WHERE id = $2 AND local_user_id = $3
+    `, [guestId, connectionId, localUserId]);
+    return requireCollaborationConnection(localUserId, connectionId, db);
+  });
 }
 
-export function getCollaborationConnectionCiphertextInternal(
+export async function getCollaborationConnectionPrivateKeyInternal(
   localUserId: string,
   connectionId: string,
   now: string,
-): string {
-  const connection = requireCollaborationConnection(localUserId, connectionId);
-  if (connection.status === "revoked"
-    || (connection.status === "pending" && connection.pendingExpiresAt <= now)) {
-    throw new DomainError("collaboration_connection_inactive", "The connection identity is no longer available.");
-  }
-  const value = getDatabase().query(`
-    SELECT private_key_ciphertext FROM collaboration_connections WHERE id = ? AND local_user_id = ?
-  `).get(connectionId, localUserId);
-  return parseCollaborationRecord(z.object({ private_key_ciphertext: z.string().min(1) }), value)
-    .private_key_ciphertext;
+): Promise<string> {
+  return getSqlConnection().transaction(async (db) => {
+    const connection = await requireCollaborationConnection(localUserId, connectionId, db);
+    if (connection.status === "revoked"
+      || (connection.status === "pending" && connection.pendingExpiresAt <= now)) {
+      throw new DomainError("collaboration_connection_inactive", "The connection identity is no longer available.");
+    }
+    const value = await db.get(`
+      SELECT private_key FROM collaboration_connections WHERE id = $1 AND local_user_id = $2
+    `, [connectionId, localUserId]);
+    return parseCollaborationRecord(z.object({ private_key: z.string().min(1) }), value).private_key;
+  });
 }
 
-export function revokeCollaborationConnection(localUserId: string, connectionId: string, expectedRevision: string): void {
-  const db = getDatabase();
-  db.transaction(() => {
-    assertCollaborationPairingRevision(requireCollaborationConnection(localUserId, connectionId), expectedRevision);
-    db.query(`
-      UPDATE collaboration_connections SET status = 'revoked', private_key_ciphertext = NULL
-      WHERE id = ? AND local_user_id = ?
-    `).run(connectionId, localUserId);
-  }).immediate();
+export async function revokeCollaborationConnection(localUserId: string, connectionId: string, expectedRevision: string): Promise<void> {
+  await getSqlConnection().transaction(async (db) => {
+    assertCollaborationPairingRevision(await requireCollaborationConnection(localUserId, connectionId, db), expectedRevision);
+    await db.run(`
+      UPDATE collaboration_connections SET status = 'revoked', private_key = NULL
+      WHERE id = $1 AND local_user_id = $2
+    `, [connectionId, localUserId]);
+  });
 }
 
-export function deleteCollaborationConnection(localUserId: string, connectionId: string, expectedRevision: string): void {
-  const db = getDatabase();
-  db.transaction(() => {
-    assertCollaborationPairingRevision(requireCollaborationConnection(localUserId, connectionId), expectedRevision);
-    db.query("DELETE FROM collaboration_connections WHERE id = ? AND local_user_id = ?")
-      .run(connectionId, localUserId);
-  }).immediate();
+export async function deleteCollaborationConnection(localUserId: string, connectionId: string, expectedRevision: string): Promise<void> {
+  await getSqlConnection().transaction(async (db) => {
+    assertCollaborationPairingRevision(await requireCollaborationConnection(localUserId, connectionId, db), expectedRevision);
+    await db.run("DELETE FROM collaboration_connections WHERE id = $1 AND local_user_id = $2", [connectionId, localUserId]);
+  });
 }

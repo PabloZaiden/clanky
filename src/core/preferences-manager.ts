@@ -68,16 +68,16 @@ export class PreferencesManager {
     await setTranslationSettingsRecord(settings);
   }
 
-  getSidebarPins(): SidebarPin[] {
+  getSidebarPins(): Promise<SidebarPin[]> {
     return getSidebarPins();
   }
 
-  addSidebarPin(pin: SidebarPin): void {
-    addSidebarPin(pin);
+  addSidebarPin(pin: SidebarPin): Promise<void> {
+    return addSidebarPin(pin);
   }
 
-  removeSidebarPin(id: string): void {
-    removeSidebarPin(id);
+  removeSidebarPin(id: string): Promise<void> {
+    return removeSidebarPin(id);
   }
 
   async getControlApprovalRequired(): Promise<boolean> {
@@ -160,8 +160,8 @@ export class PreferencesManager {
     const templates = await getPromptTemplatesRecord();
     return {
       templates,
-      planningTemplateEnabled: getPlanningTemplateEnabled(),
-      planningTemplateIndex: Math.min(getPlanningTemplateIndex(), templates.length),
+      planningTemplateEnabled: await getPlanningTemplateEnabled(),
+      planningTemplateIndex: Math.min(await getPlanningTemplateIndex(), templates.length),
     };
   }
 

@@ -4,7 +4,7 @@
  * Callers select the conversation resource at this boundary so SQL remains
  * shared without making resource identifiers part of higher-level contracts.
  */
-import type { Database } from "bun:sqlite";
+import type { SqlExecutor } from "../sql-connection";
 import type {
   ChatTranscriptStorageEntry,
   PersistedMessage,
@@ -17,6 +17,7 @@ import {
   applyTranscriptChangeSetInTransaction,
   getTranscriptMeta,
   getTranscriptMetaForUser,
+  getTranscriptSnapshot,
   getTranscriptMessageForUser,
   getTranscriptToolCall,
   getTranscriptToolCallForUser,
@@ -44,64 +45,67 @@ import type {
 
 export interface TranscriptResourceStore {
   readonly resource: TranscriptResource;
-  getMetaForUser(resourceId: string, userId: string): TranscriptMeta | null;
-  getMeta(resourceId: string): TranscriptMeta | null;
+  getMetaForUser(resourceId: string, userId: string, db?: SqlExecutor): Promise<TranscriptMeta | null>;
+  getMeta(resourceId: string): Promise<TranscriptMeta | null>;
   replaceForUserInTransaction(
-    db: Database,
+    db: SqlExecutor,
     resourceId: string,
     userId: string,
     state: TranscriptStateLike,
     shouldIncludeLog?: (entry: ConversationLogEntry) => boolean,
-  ): void;
+  ): Promise<void>;
   replaceForUser(
     resourceId: string,
     userId: string,
     state: TranscriptStateLike,
     shouldIncludeLog?: (entry: ConversationLogEntry) => boolean,
-  ): void;
+  ): Promise<void>;
   replace(
     resourceId: string,
     state: TranscriptStateLike,
     shouldIncludeLog?: (entry: ConversationLogEntry) => boolean,
-  ): void;
+  ): Promise<void>;
   syncInTransaction(
-    db: Database,
+    db: SqlExecutor,
     resourceId: string,
     userId: string,
     previousState: TranscriptStateLike,
     nextState: TranscriptStateLike,
     shouldIncludeLog?: (entry: ConversationLogEntry) => boolean,
-  ): void;
+  ): Promise<void>;
   sync(
     resourceId: string,
     previousState: TranscriptStateLike,
     nextState: TranscriptStateLike,
     shouldIncludeLog?: (entry: ConversationLogEntry) => boolean,
-  ): void;
+  ): Promise<void>;
   applyChangeSetInTransaction(
-    db: Database,
+    db: SqlExecutor,
     resourceId: string,
     userId: string,
     changes: TranscriptChangeSet,
-  ): void;
+  ): Promise<void>;
   listForUser(
     resourceId: string,
     userId: string,
     includeToolPayload?: boolean,
-  ): ChatTranscriptStorageEntry[];
+  ): Promise<ChatTranscriptStorageEntry[]>;
   list(
     resourceId: string,
     includeToolPayload?: boolean,
-  ): ChatTranscriptStorageEntry[];
+  ): Promise<ChatTranscriptStorageEntry[]>;
   listPageForUser(
     resourceId: string,
     userId: string,
     options?: TranscriptSnapshotOptions,
-  ): TranscriptEntriesPage;
+  ): Promise<TranscriptEntriesPage>;
   listPage(
     resourceId: string,
     options?: TranscriptSnapshotOptions,
-  ): TranscriptEntriesPage;
+  ): Promise<TranscriptEntriesPage>;
+  getSnapshot(resourceId: string, options: TranscriptSnapshotOptions): Promise<{
+    meta: TranscriptMeta; page: TranscriptEntriesPage;
+  } | null>;
   listEntriesAfterForUser(
     resourceId: string,
     userId: string,
@@ -111,20 +115,20 @@ export interface TranscriptResourceStore {
       includeToolPayload?: boolean;
       fileAttachmentsOnly?: boolean;
     },
-  ): TranscriptStoragePage;
+  ): Promise<TranscriptStoragePage>;
   getMessageForUser(
     resourceId: string,
     userId: string,
     messageId: string,
-  ): PersistedMessage | null;
+  ): Promise<PersistedMessage | null>;
   getToolCallForUser(
     resourceId: string,
     userId: string,
     toolCallId: string,
-  ): ToolCallRecord | null;
-  getToolCall(resourceId: string, toolCallId: string): ToolCallRecord | null;
-  hydrateForUser(resourceId: string, userId: string): TranscriptStateLike;
-  hydrate(resourceId: string): TranscriptStateLike;
+  ): Promise<ToolCallRecord | null>;
+  getToolCall(resourceId: string, toolCallId: string): Promise<ToolCallRecord | null>;
+  hydrateForUser(resourceId: string, userId: string, db?: SqlExecutor): Promise<TranscriptStateLike>;
+  hydrate(resourceId: string): Promise<TranscriptStateLike>;
 }
 
 export function createTranscriptResourceStore(
@@ -132,8 +136,8 @@ export function createTranscriptResourceStore(
 ): TranscriptResourceStore {
   return {
     resource,
-    getMetaForUser: (resourceId, userId) =>
-      getTranscriptMetaForUser(resource, resourceId, userId),
+    getMetaForUser: (resourceId, userId, db) =>
+      getTranscriptMetaForUser(resource, resourceId, userId, db),
     getMeta: (resourceId) => getTranscriptMeta(resource, resourceId),
     replaceForUserInTransaction: (
       db,
@@ -209,6 +213,7 @@ export function createTranscriptResourceStore(
       ),
     listPage: (resourceId, options) =>
       listTranscriptEntriesPage(resource, resourceId, options),
+    getSnapshot: (resourceId, options) => getTranscriptSnapshot(resource, resourceId, options),
     listEntriesAfterForUser: (resourceId, userId, options) =>
       listTranscriptEntriesAfterForUser(
         resource,
@@ -227,8 +232,8 @@ export function createTranscriptResourceStore(
       ),
     getToolCall: (resourceId, toolCallId) =>
       getTranscriptToolCall(resource, resourceId, toolCallId),
-    hydrateForUser: (resourceId, userId) =>
-      hydrateTranscriptStateForUser(resource, resourceId, userId),
+    hydrateForUser: (resourceId, userId, db) =>
+      hydrateTranscriptStateForUser(resource, resourceId, userId, db),
     hydrate: (resourceId) => hydrateTranscriptState(resource, resourceId),
   };
 }

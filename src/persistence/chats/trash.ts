@@ -5,9 +5,10 @@ import type { Chat, ChatWorktreeState } from "@/shared/chat";
 import { CHAT_TRASH_RETENTION_MS } from "@/shared/chat";
 import type { ChatTrashPage, ChatTrashQuery } from "@/contracts/schemas/chat-trash";
 import { decodeChatTrashCursor, encodeChatTrashCursor } from "@/contracts/schemas/chat-trash";
-import { getDatabase } from "../database";
+import { getSqlConnection } from "../database";
+import type { SqlExecutor } from "../sql-connection";
 import { getPersistenceWorkspaceId, requireResourcePersistenceUserId } from "../ownership";
-import { CHAT_METADATA_COLUMNS } from "./crud";
+import { chatMetadataColumns } from "./crud";
 import { rowToChat } from "./helpers";
 import { closeOpenQuestions } from "@/shared/harness-questions";
 import { projectQuestionMessages } from "@/shared/question-transcript";
@@ -18,54 +19,61 @@ import { invalidateChatMetadata } from "./metadata-cache";
 
 const STANDALONE = "scope = 'workspace'";
 
-export function hasRepositoryGroupDependents(chatId: string, workspaceId: string): boolean {
-  return getDatabase().prepare(`
+const groupOwnerSql = (db: SqlExecutor) => db.dialect === "sqlite"
+  ? "json_extract(worktree_group_json, '$.ownerChatId')"
+  : "(CAST(worktree_group_json AS jsonb)->>'ownerChatId')";
+
+export async function hasRepositoryGroupDependents(chatId: string, workspaceId: string): Promise<boolean> {
+  const db = getSqlConnection();
+  return await db.get(`
     SELECT 1 FROM chats
-    WHERE workspace_id = ? AND user_id = ? AND id <> ?
-      AND json_extract(worktree_group_json, '$.ownerChatId') = ?
+    WHERE workspace_id = $1 AND user_id = $2 AND id <> $3
+      AND ${groupOwnerSql(db)} = $3
     LIMIT 1
-  `).get(workspaceId, requireResourcePersistenceUserId("chat", chatId, workspaceId), chatId, chatId) !== null;
+  `, [workspaceId, await requireResourcePersistenceUserId("chat", chatId, workspaceId), chatId]) !== null;
 }
 
-export function loadTrashedChat(chatId: string): Chat | null {
-  const row = getDatabase().prepare(`
-    SELECT ${CHAT_METADATA_COLUMNS} FROM chats
-    WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL AND ${STANDALONE}
-  `).get(chatId, requireResourcePersistenceUserId("chat", chatId)) as Record<string, unknown> | null;
+export async function loadTrashedChat(chatId: string): Promise<Chat | null> {
+  return selectTrashedChat(getSqlConnection(), chatId, await requireResourcePersistenceUserId("chat", chatId));
+}
+
+async function selectTrashedChat(db: SqlExecutor, chatId: string, userId: string): Promise<Chat | null> {
+  const row = await db.get<Record<string, unknown>>(`
+    SELECT ${chatMetadataColumns(db)} FROM chats
+    WHERE id = $1 AND user_id = $2 AND deleted_at IS NOT NULL AND ${STANDALONE}
+  `, [chatId, userId]);
   return row ? rowToChat(row) : null;
 }
 
-export function listChatTrash(options: ChatTrashQuery): ChatTrashPage {
+export async function listChatTrash(options: ChatTrashQuery): Promise<ChatTrashPage> {
   const cursor = options.cursor ? decodeChatTrashCursor(options.cursor) : undefined;
-  const values: (string | number)[] = [requireResourcePersistenceUserId("chat")];
-  const conditions = ["chat.user_id = ?", "chat.deleted_at IS NOT NULL", "chat.scope = 'workspace'"];
+  const values: (string | number)[] = [await requireResourcePersistenceUserId("chat")];
+  const conditions = ["chat.user_id = $1", "chat.deleted_at IS NOT NULL", "chat.scope = 'workspace'"];
   const workspaceId = getPersistenceWorkspaceId();
-  if (workspaceId) { conditions.push("chat.workspace_id = ?"); values.push(workspaceId); }
+  if (workspaceId) { conditions.push(`chat.workspace_id = $${values.push(workspaceId)}`); }
   if (cursor) {
     if (cursor.timestampBoundary) {
-      conditions.push(cursor.timestampBoundary === "inclusive" ? "chat.deleted_at <= ?" : "chat.deleted_at < ?");
-      values.push(cursor.deletedAt);
+      conditions.push(`chat.deleted_at ${cursor.timestampBoundary === "inclusive" ? "<=" : "<"} $${values.push(cursor.deletedAt)}`);
     } else {
-      conditions.push("(chat.deleted_at, chat.id) < (?, ?)");
-      values.push(cursor.deletedAt, cursor.id);
+      conditions.push(`(chat.deleted_at, chat.id) < ($${values.push(cursor.deletedAt)}, $${values.push(cursor.id)})`);
     }
   }
-  const privateExpression = "(chat.is_private OR COALESCE(workspace.is_private, 0))";
+  const privateExpression = "(CASE WHEN chat.is_private <> 0 OR COALESCE(workspace.is_private, 0) <> 0 THEN 1 ELSE 0 END)";
   if (options.includePrivate === "false") conditions.push(`${privateExpression} = 0`);
   values.push(options.limit + 1);
-  const rows = getDatabase().prepare(`
-    SELECT chat.id, chat.name, chat.workspace_id AS workspaceId,
+  const rows = await getSqlConnection().all<{
+    id: string; name: string; workspaceId: string | null; origin: string;
+    isPrivate: number; deletedAt: string;
+  }>(`
+    SELECT chat.id, chat.name, chat.workspace_id AS "workspaceId",
       COALESCE(workspace.name, host.source_id, chat.directory) AS origin,
-      ${privateExpression} AS isPrivate, chat.deleted_at AS deletedAt
+      ${privateExpression} AS "isPrivate", chat.deleted_at AS "deletedAt"
     FROM chats chat
     LEFT JOIN workspaces workspace ON workspace.id = chat.workspace_id AND workspace.user_id = chat.user_id
     LEFT JOIN execution_hosts host ON host.id = chat.execution_host_id AND host.user_id = chat.user_id
     WHERE ${conditions.join(" AND ")}
-    ORDER BY chat.deleted_at DESC, chat.id DESC LIMIT ?
-  `).all(...values) as Array<{
-    id: string; name: string; workspaceId: string | null; origin: string;
-    isPrivate: number; deletedAt: string;
-  }>;
+    ORDER BY chat.deleted_at DESC, chat.id DESC LIMIT $${values.length}
+  `, values);
   const hasMore = rows.length > options.limit;
   const items = rows.slice(0, options.limit).map((row) => {
     const item = row;
@@ -84,26 +92,25 @@ export function listChatTrash(options: ChatTrashQuery): ChatTrashPage {
   };
 }
 
-export function markChatTrashed(chatId: string, checkpoint?: TranscriptChangeSet): Chat | null {
-  const db = getDatabase();
-  const userId = requireResourcePersistenceUserId("chat", chatId);
-  invalidateChatMetadata(db, userId, chatId);
-  return db.transaction(() => {
-    const row = db.prepare(`
-      SELECT ${CHAT_METADATA_COLUMNS} FROM chats
-      WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND ${STANDALONE}
-    `).get(chatId, userId) as Record<string, unknown> | null;
+export async function markChatTrashed(chatId: string, checkpoint?: TranscriptChangeSet): Promise<Chat | null> {
+  const db = getSqlConnection();
+  const userId = await requireResourcePersistenceUserId("chat", chatId);
+  const result = await db.transaction(async (tx) => {
+    const row = await tx.get<Record<string, unknown>>(`
+      SELECT ${chatMetadataColumns(tx)} FROM chats
+      WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL AND ${STANDALONE}
+    `, [chatId, userId]);
     if (!row) return null;
     const chat = rowToChat(row);
     if (checkpoint) {
-      chatTranscriptStore.applyChangeSetInTransaction(db, chatId, userId, checkpoint);
+      await chatTranscriptStore.applyChangeSetInTransaction(tx, chatId, userId, checkpoint);
     }
     const now = new Date().toISOString();
     const questions = closeOpenQuestions(chat.state.harness?.questions, "cancelled", { includeQueued: true });
     if (questions?.some((question) => question.transcript)) {
-      const transcript = chatTranscriptStore.hydrateForUser(chatId, userId);
+      const transcript = await chatTranscriptStore.hydrateForUser(chatId, userId, tx);
       const updates = projectQuestionMessages(transcript.messages, questions);
-      chatTranscriptStore.applyChangeSetInTransaction(db, chatId, userId, createTranscriptChangeSet(
+      await chatTranscriptStore.applyChangeSetInTransaction(tx, chatId, userId, createTranscriptChangeSet(
         transcript,
         updates.map((message) => ({ id: message.id, kind: "message", timestamp: message.timestamp, payload: message })),
       ));
@@ -111,74 +118,77 @@ export function markChatTrashed(chatId: string, checkpoint?: TranscriptChangeSet
     const harness = chat.state.harness
       ? { ...chat.state.harness, questions, inputs: [], activeTurnAttachmentBytes: 0 }
       : undefined;
-    db.prepare(`
-      UPDATE chats SET deleted_at = ?, state_revision = state_revision + 1,
+    await tx.run(`
+      UPDATE chats SET deleted_at = $1, state_revision = state_revision + 1,
         status = CASE WHEN status IN ('starting', 'streaming', 'waiting', 'interrupting', 'reconnecting') THEN 'stopped' ELSE status END,
-        last_status_changed_at = CASE WHEN status IN ('starting', 'streaming', 'waiting', 'interrupting', 'reconnecting') THEN ? ELSE last_status_changed_at END,
+        last_status_changed_at = CASE WHEN status IN ('starting', 'streaming', 'waiting', 'interrupting', 'reconnecting') THEN $1 ELSE last_status_changed_at END,
         connection_status = 'disconnected', startup_stage = NULL, active_message_id = NULL,
         interrupt_requested = 0, pending_permission_requests = '[]', queued_messages = '[]',
-        harness_state_json = ?
-      WHERE id = ? AND user_id = ? AND deleted_at IS NULL
-    `).run(now, now, harness ? JSON.stringify(harness) : null, chatId, userId);
-    return loadTrashedChat(chatId);
-  })();
+        harness_state_json = $2
+      WHERE id = $3 AND user_id = $4 AND deleted_at IS NULL
+    `, [now, harness ? JSON.stringify(harness) : null, chatId, userId]);
+    return selectTrashedChat(tx, chatId, userId);
+  });
+  invalidateChatMetadata(db, userId, chatId);
+  return result;
 }
 
-export function restoreTrashedChat(chatId: string, deletedAt: string): boolean {
-  const db = getDatabase();
-  const userId = requireResourcePersistenceUserId("chat", chatId);
-  invalidateChatMetadata(db, userId, chatId);
-  return db.prepare(`
+export async function restoreTrashedChat(chatId: string, deletedAt: string): Promise<boolean> {
+  const db = getSqlConnection();
+  const userId = await requireResourcePersistenceUserId("chat", chatId);
+  const result = await db.run(`
     UPDATE chats SET deleted_at = NULL, state_revision = state_revision + 1
-    WHERE id = ? AND user_id = ? AND deleted_at = ? AND ${STANDALONE}
-  `).run(chatId, userId, deletedAt).changes > 0;
+    WHERE id = $1 AND user_id = $2 AND deleted_at = $3 AND ${STANDALONE}
+  `, [chatId, userId, deletedAt]);
+  invalidateChatMetadata(db, userId, chatId);
+  return result.changes > 0;
 }
 
-export function deleteTrashedChat(chatId: string, deletedAt: string): boolean {
-  const db = getDatabase();
-  const userId = requireResourcePersistenceUserId("chat", chatId);
+export async function deleteTrashedChat(chatId: string, deletedAt: string): Promise<boolean> {
+  const db = getSqlConnection();
+  const userId = await requireResourcePersistenceUserId("chat", chatId);
+  const result = await db.run(`
+    DELETE FROM chats WHERE id = $1 AND user_id = $2 AND deleted_at = $3 AND ${STANDALONE}
+  `, [chatId, userId, deletedAt]);
   invalidateChatMetadata(db, userId, chatId);
-  return db.prepare(`
-    DELETE FROM chats WHERE id = ? AND user_id = ? AND deleted_at = ? AND ${STANDALONE}
-  `).run(chatId, userId, deletedAt).changes > 0;
+  return result.changes > 0;
 }
 
-export function saveTrashedChatWorktree(chatId: string, worktree: ChatWorktreeState): boolean {
-  const db = getDatabase();
-  const userId = requireResourcePersistenceUserId("chat", chatId);
+export async function saveTrashedChatWorktree(chatId: string, worktree: ChatWorktreeState): Promise<boolean> {
+  const db = getSqlConnection();
+  const userId = await requireResourcePersistenceUserId("chat", chatId);
+  const result = await db.run(`
+    UPDATE chats SET worktree_original_branch = $1, worktree_working_branch = $2,
+      worktree_path = $3, worktree_group_json = $4, state_revision = state_revision + 1
+    WHERE id = $5 AND user_id = $6 AND deleted_at IS NOT NULL AND ${STANDALONE}
+  `, [worktree.originalBranch ?? null, worktree.workingBranch ?? null, worktree.worktreePath ?? null,
+    worktree.group ? JSON.stringify(worktree.group) : null, chatId, userId]);
   invalidateChatMetadata(db, userId, chatId);
-  return db.prepare(`
-    UPDATE chats SET worktree_original_branch = ?, worktree_working_branch = ?,
-      worktree_path = ?, worktree_group_json = ?, state_revision = state_revision + 1
-    WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL AND ${STANDALONE}
-  `).run(worktree.originalBranch ?? null, worktree.workingBranch ?? null, worktree.worktreePath ?? null,
-    worktree.group ? JSON.stringify(worktree.group) : null,
-    chatId, userId).changes > 0;
+  return result.changes > 0;
 }
 
 type TrashCleanupCandidate = { id: string; deletedAt: string; ownsGroup: number };
 
-export function listTrashCleanupCandidates(options: {
+export async function listTrashCleanupCandidates(options: {
   cutoff: string;
   after?: TrashCleanupCandidate;
   workspaceId?: string;
-}): TrashCleanupCandidate[] {
-  const ownsGroup = "COALESCE(json_extract(worktree_group_json, '$.ownerChatId') = id, 0)";
-  const conditions = ["user_id = ?", "deleted_at <= ?", STANDALONE];
-  const values: (string | number)[] = [requireResourcePersistenceUserId("chat", undefined, options.workspaceId), options.cutoff];
+}): Promise<TrashCleanupCandidate[]> {
+  const db = getSqlConnection();
+  const ownsGroup = `(CASE WHEN ${groupOwnerSql(db)} = id THEN 1 ELSE 0 END)`;
+  const conditions = ["user_id = $1", "deleted_at <= $2", STANDALONE];
+  const values: (string | number)[] = [await requireResourcePersistenceUserId("chat", undefined, options.workspaceId), options.cutoff];
   const scopeWorkspaceId = getPersistenceWorkspaceId();
-  if (scopeWorkspaceId) { conditions.push("workspace_id = ?"); values.push(scopeWorkspaceId); }
+  if (scopeWorkspaceId) { conditions.push(`workspace_id = $${values.push(scopeWorkspaceId)}`); }
   if (options.after) {
-    conditions.push(`(${ownsGroup}, deleted_at, id) > (?, ?, ?)`);
-    values.push(options.after.ownsGroup, options.after.deletedAt, options.after.id);
+    conditions.push(`(${ownsGroup}, deleted_at, id) > ($${values.push(options.after.ownsGroup)}, $${values.push(options.after.deletedAt)}, $${values.push(options.after.id)})`);
   }
   if (options.workspaceId) {
-    conditions.push("workspace_id = ?");
-    values.push(options.workspaceId);
+    conditions.push(`workspace_id = $${values.push(options.workspaceId)}`);
   }
-  return getDatabase().prepare(`
-    SELECT id, deleted_at AS deletedAt, ${ownsGroup} AS ownsGroup
+  return db.all<TrashCleanupCandidate>(`
+    SELECT id, deleted_at AS "deletedAt", ${ownsGroup} AS "ownsGroup"
     FROM chats WHERE ${conditions.join(" AND ")}
-    ORDER BY ownsGroup, deleted_at, id LIMIT 30
-  `).all(...values) as TrashCleanupCandidate[];
+    ORDER BY "ownsGroup", deleted_at, id LIMIT 30
+  `, values);
 }

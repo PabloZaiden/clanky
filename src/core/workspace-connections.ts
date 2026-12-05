@@ -60,7 +60,8 @@ class WorkspaceConnections {
       }
       this.changed?.(event.localUserId);
     });
-    await Promise.all(collaborationService.listActiveConnectionsInternal().map(async ({ localUserId, connection }) => {
+    const activeConnections = await collaborationService.listActiveConnectionsInternal();
+    await Promise.all(activeConnections.map(async ({ localUserId, connection }) => {
       try {
         await this.forUser(localUserId).open(connection.id, { waitForConnection: false });
       } catch (error) {
@@ -81,8 +82,8 @@ class WorkspaceConnections {
     this.forUser(requireCurrentUserId()).reportOperation(connectionId, operation, code);
   }
 
-  list(): WorkspaceConnectionStatus[] {
-    return this.forUser(requireCurrentUserId()).describe(collaborationService.listConnections());
+  async list(): Promise<WorkspaceConnectionStatus[]> {
+    return this.forUser(requireCurrentUserId()).describe(await collaborationService.listConnections());
   }
 
   forCurrentUser(): WorkspaceConnectionRuntime[] {

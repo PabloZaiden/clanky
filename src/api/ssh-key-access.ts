@@ -30,8 +30,8 @@ export const sshKeyAccessRoutes = defineRoutes({
     auth: "user", sameOrigin: "mutations",
     description: "List this account's registered SSH-agent sources and public keys.",
     tags: ["ssh-key-access"], operations: { GET: read },
-    GET(_req, ctx) {
-      try { return Response.json(sshKeyAccessService.list(ctx.requireUser().id)); }
+    async GET(_req, ctx) {
+      try { return Response.json(await sshKeyAccessService.list(ctx.requireUser().id)); }
       catch (error) { return sshKeyAccessErrorResponse(error); }
     },
   },
@@ -55,9 +55,9 @@ export const sshKeyAccessRoutes = defineRoutes({
     auth: "user", sameOrigin: "mutations",
     description: "Remove an SSH-agent source and all of its public-key grants.",
     tags: ["ssh-key-access"], operations: { DELETE: { requestSchema: undefined, querySchema: undefined, automation: change } },
-    DELETE(_req, ctx) {
+    async DELETE(_req, ctx) {
       try {
-        sshKeyAccessService.removeSource(ctx.requireUser().id, ctx.params["sourceId"]!);
+        await sshKeyAccessService.removeSource(ctx.requireUser().id, ctx.params["sourceId"]!);
         ctx.userRealtime.publishChanged("ssh-key-access");
         return Response.json({ success: true });
       }

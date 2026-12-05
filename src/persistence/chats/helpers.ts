@@ -9,6 +9,7 @@ import { ChatWorktreeGroupSchema } from "@/contracts/schemas/repository-group";
 import { HARNESS_ADAPTER_IDS } from "@/shared/harness-events";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { requireResourcePersistenceUserId } from "../ownership";
+import type { SqlExecutor } from "../sql-connection";
 import { collaborationCreatorFromRow } from "../collaboration-authorship";
 import { parseStoredHarnessBinding, parseStoredHarnessState } from "../harness-binding";
 import { parseStoredTokenUsage } from "../harness-usage";
@@ -187,14 +188,14 @@ export function chatStateToRow(state: ChatState, options: {
   return { row, fields };
 }
 
-export function chatToRow(chat: Chat): Record<string, unknown> {
+export async function chatToRow(chat: Chat, db: SqlExecutor): Promise<Record<string, unknown>> {
   const { config, state } = chat;
-  const userId = requireResourcePersistenceUserId("chat", chat.config.id, chat.config.workspaceId ?? null);
+  const userId = await requireResourcePersistenceUserId("chat", chat.config.id, chat.config.workspaceId ?? null, db);
   const source = config.source ?? {
     kind: "workspace" as const,
     workspaceId: config.workspaceId,
   };
-  requireResourcePersistenceUserId("chat", config.id, source.kind === "workspace" ? source.workspaceId : null);
+  await requireResourcePersistenceUserId("chat", config.id, source.kind === "workspace" ? source.workspaceId : null, db);
   const executionHostBinding = source.kind === "execution_host"
     ? source.executionHost
     : config.executionHostBinding;
@@ -227,7 +228,7 @@ export function chatToRow(chat: Chat): Record<string, unknown> {
     mode: config.mode,
     state_revision: state.revision,
     ...chatStateToRow(state).row,
-    execution_host_id: resolveExecutionHostBindingId(userId, executionHostBinding),
+    execution_host_id: await resolveExecutionHostBindingId(userId, executionHostBinding, db),
     execution_host_revision: executionHostBinding.revision,
   };
 }

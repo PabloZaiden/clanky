@@ -41,6 +41,7 @@ const log = createLogger("core:provisioning-manager");
 
 export class ProvisioningManager {
   private readonly jobs = new Map<string, ProvisioningJobRecord>();
+  private readonly admittingTargets = new Set<string>();
   private readonly workerLifecycle: ProvisioningWorkerLifecycle;
   private readonly remoteExecutor: ProvisioningRemoteExecutor;
   private readonly reconciler: ProvisioningReconciler;
@@ -161,49 +162,21 @@ export class ProvisioningManager {
     });
 
     const targetKey = getProvisioningTargetKey(record.job.config);
-    if (targetKey && this.hasActiveTarget(owner.id, targetKey)) {
-      throw new ProvisioningFailedError(
-        "provisioning_target_busy",
-        "verify_environment",
-        "Another provisioning job is already running for this target",
-      );
+    const admissionKey = targetKey ? `${owner.id}:${targetKey}` : null;
+    const busy = () => new ProvisioningFailedError(
+      "provisioning_target_busy",
+      "verify_environment",
+      "Another provisioning job is already running for this target",
+    );
+    if (admissionKey && this.admittingTargets.has(admissionKey)) {
+      throw busy();
     }
-
-    if (workspaceWorkerEnrollmentId) {
-      record.job.config.executionHostBinding = claimProvisioningTarget(
-        owner.id,
-        target,
-        jobId,
-      );
-      record.workspaceWorkerEnrollmentCleanup = record.attempt.registerCleanup(
-        `workspace worker enrollment claim ${workspaceWorkerEnrollmentId}`,
-        () => {
-          releaseProvisioningTargetClaim(
-            owner.id,
-            workspaceWorkerEnrollmentId,
-            jobId,
-          );
-        },
-      );
-    }
-
+    if (admissionKey) this.admittingTargets.add(admissionKey);
     try {
-      this.jobs.set(jobId, record);
-      createProvisioningJob(owner.id, record.job);
-    } catch (error) {
-      this.jobs.delete(jobId);
-      if (workspaceWorkerEnrollmentId) {
-        try {
-          releaseProvisioningTargetClaim(owner.id, workspaceWorkerEnrollmentId, jobId);
-        } catch (cleanupError) {
-          log.error("Failed to release workspace worker enrollment after job creation failed", {
-            provisioningJobId: jobId,
-            enrollmentId: workspaceWorkerEnrollmentId,
-            error: String(cleanupError),
-          });
-        }
-      }
-      throw error;
+      if (targetKey && await this.hasActiveTarget(owner.id, targetKey)) throw busy();
+      await this.createJob(record, target, workspaceWorkerEnrollmentId);
+    } finally {
+      if (admissionKey) this.admittingTargets.delete(admissionKey);
     }
     emitJobStarted(record.job);
 
@@ -246,22 +219,57 @@ export class ProvisioningManager {
     return await this.getSnapshotOrThrow(jobId);
   }
 
+  private async createJob(
+    record: ProvisioningJobRecord,
+    target: Awaited<ReturnType<typeof resolveProvisioningTarget>>,
+    workspaceWorkerEnrollmentId: string | undefined,
+  ): Promise<void> {
+    const { owner, job: { config: { id: jobId } } } = record;
+    if (workspaceWorkerEnrollmentId) {
+      record.job.config.executionHostBinding = await claimProvisioningTarget(owner.id, target, jobId);
+      record.workspaceWorkerEnrollmentCleanup = record.attempt!.registerCleanup(
+        `workspace worker enrollment claim ${workspaceWorkerEnrollmentId}`,
+        async () => {
+          await releaseProvisioningTargetClaim(owner.id, workspaceWorkerEnrollmentId, jobId);
+        },
+      );
+    }
+
+    try {
+      await createProvisioningJob(owner.id, record.job);
+      this.jobs.set(jobId, record);
+    } catch (error) {
+      if (workspaceWorkerEnrollmentId) {
+        try {
+          await releaseProvisioningTargetClaim(owner.id, workspaceWorkerEnrollmentId, jobId);
+        } catch (cleanupError) {
+          log.error("Failed to release workspace worker enrollment after job creation failed", {
+            provisioningJobId: jobId,
+            enrollmentId: workspaceWorkerEnrollmentId,
+            error: String(cleanupError),
+          });
+        }
+      }
+      throw error;
+    }
+  }
+
   async getJobSnapshot(jobId: string): Promise<ProvisioningJobSnapshot | null> {
-    const record = this.getOrLoadRecord(jobId);
+    const record = await this.getOrLoadRecord(jobId);
     if (!record) {
       return null;
     }
     return await this.snapshotProjector.project(record);
   }
 
-  getJobLogs(jobId: string): ProvisioningLogEntry[] | null {
-    const record = this.getOrLoadRecord(jobId);
+  async getJobLogs(jobId: string): Promise<ProvisioningLogEntry[] | null> {
+    const record = await this.getOrLoadRecord(jobId);
     return record ? [...record.logs] : null;
   }
 
-  listJobs(): ProvisioningJob[] {
+  async listJobs(): Promise<ProvisioningJob[]> {
     const ownerId = requireCurrentUserId();
-    const jobs = new Map(listProvisioningJobs(ownerId).map((job) => [job.config.id, job]));
+    const jobs = new Map((await listProvisioningJobs(ownerId)).map((job) => [job.config.id, job]));
     for (const record of this.jobs.values()) {
       if (record.owner.id === ownerId) {
         jobs.set(record.job.config.id, structuredClone(record.job));
@@ -273,7 +281,7 @@ export class ProvisioningManager {
   }
 
   async cancelJob(jobId: string): Promise<ProvisioningJobSnapshot | null> {
-    const record = this.getOrLoadRecord(jobId);
+    const record = await this.getOrLoadRecord(jobId);
     if (!record) {
       return null;
     }
@@ -281,7 +289,7 @@ export class ProvisioningManager {
     if (!isProvisioningJobTerminal(record.job.state.status)) {
       record.abortController.abort();
       if (record.runnerActive) {
-        appendSystemLog(record, this.maxLogEntries, "Cancellation requested", record.job.state.currentStep);
+        await appendSystemLog(record, this.maxLogEntries, "Cancellation requested", record.job.state.currentStep);
       } else {
         if (record.attempt) {
           await record.attempt.fail(
@@ -296,12 +304,12 @@ export class ProvisioningManager {
             record.job.state.currentStep ?? "verify_environment",
             "Provisioning job was cancelled",
           );
-          this.updateState(record, {
+          await this.updateState(record, {
             status: "cancelled",
             error: failure,
             completedAt,
           });
-          appendSystemLog(record, this.maxLogEntries, failure.message, failure.step);
+          await appendSystemLog(record, this.maxLogEntries, failure.message, failure.step);
           emitJobCancelled(record.job);
         }
       }
@@ -311,7 +319,7 @@ export class ProvisioningManager {
   }
 
   async dismissJob(jobId: string): Promise<boolean | null> {
-    const record = this.getOrLoadRecord(jobId);
+    const record = await this.getOrLoadRecord(jobId);
     if (!record) {
       return null;
     }
@@ -324,7 +332,7 @@ export class ProvisioningManager {
       );
     }
 
-    const deleted = dismissProvisioningJob(record.owner.id, jobId);
+    const deleted = await dismissProvisioningJob(record.owner.id, jobId);
     if (!deleted) {
       return false;
     }
@@ -333,7 +341,7 @@ export class ProvisioningManager {
     return true;
   }
 
-  reconcileStartupState(): number {
+  reconcileStartupState(): Promise<number> {
     return this.reconciler.reconcileStartupState(requireCurrentUserId());
   }
 
@@ -349,14 +357,16 @@ export class ProvisioningManager {
     return snapshot;
   }
 
-  private getOrLoadRecord(jobId: string): ProvisioningJobRecord | null {
+  private async getOrLoadRecord(jobId: string): Promise<ProvisioningJobRecord | null> {
     const owner = requireCurrentUser();
     const activeRecord = this.jobs.get(jobId);
     if (activeRecord) {
       return activeRecord.owner.id === owner.id ? activeRecord : null;
     }
 
-    const record = this.snapshotProjector.hydrateRecord(owner, jobId);
+    const record = await this.snapshotProjector.hydrateRecord(owner, jobId);
+    const current = this.jobs.get(jobId);
+    if (current) return current.owner.id === owner.id ? current : null;
     if (!record) {
       return null;
     }
@@ -364,7 +374,7 @@ export class ProvisioningManager {
     return record;
   }
 
-  private hasActiveTarget(ownerId: string, targetKey: string): boolean {
+  private async hasActiveTarget(ownerId: string, targetKey: string): Promise<boolean> {
     for (const record of this.jobs.values()) {
       if (
         record.owner.id === ownerId
@@ -375,7 +385,7 @@ export class ProvisioningManager {
       }
     }
 
-    return listProvisioningJobs(ownerId).some((job) =>
+    return (await listProvisioningJobs(ownerId)).some((job) =>
       !isProvisioningJobTerminal(job.state.status)
       && getProvisioningTargetKey(job.config) === targetKey);
   }
@@ -383,12 +393,11 @@ export class ProvisioningManager {
   private updateState(
     record: ProvisioningJobRecord,
     updates: Partial<ProvisioningJob["state"]>,
-  ): void {
+  ): Promise<void> {
     if (record.attempt) {
-      record.attempt.update(updates);
-      return;
+      return record.attempt.update(updates);
     }
-    persistProvisioningState(record, updates, "ProvisioningManager.updateState");
+    return persistProvisioningState(record, updates, "ProvisioningManager.updateState");
   }
 
 }

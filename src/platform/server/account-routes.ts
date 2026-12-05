@@ -27,11 +27,10 @@ export function createAccountRoutes(options: {
   function createSetupLink(req: Request, userId: string, kind: "invite" | "reset", actorUserId: string) {
     const token = randomToken(32);
     const record = createSetupLinkRecord({ userId, token, kind, createdByUserId: actorUserId });
-    store.createSetupLink(record);
     const url = new URL(`${getRequestBaseUrl(req, config)}/setup`);
     url.search = `?token=${encodeURIComponent(token)}`;
     url.hash = "";
-    return { url: url.toString(), expiresAt: record.expiresAt };
+    return { record, setupLink: { url: url.toString(), expiresAt: record.expiresAt } };
   }
   const keys = options.apiKeysEnabled ? defineRoutes({
     "/api/api-keys": {
@@ -41,17 +40,17 @@ export function createAccountRoutes(options: {
         GET: { automation: READ },
         POST: { requestSchema: createApiKeyRequestSchema, automation: PRIVATE_CONFIRM },
       },
-      GET: (_req, ctx) => jsonResponse(listApiKeys(store, ctx.requireUser().id)),
+      GET: async (_req, ctx) => jsonResponse(await listApiKeys(store, ctx.requireUser().id)),
       async POST(req, ctx) {
-        return jsonResponse(createApiKey(store, ctx.requireUser(), await parseJson(req, createApiKeyRequestSchema)));
+        return jsonResponse(await createApiKey(store, ctx.requireUser(), await parseJson(req, createApiKeyRequestSchema)));
       },
     },
     "/api/api-keys/:id": {
       auth: "user", sameOrigin: "mutations", tags: ["account", "api-keys"],
       description: "Revoke one API key owned by the current user.",
       operations: { DELETE: { automation: CONFIRM } },
-      DELETE(_req, ctx) {
-        deleteApiKey(store, ctx.requireUser().id, ctx.params["id"]!);
+      async DELETE(_req, ctx) {
+        await deleteApiKey(store, ctx.requireUser().id, ctx.params["id"]!);
         return successResponse();
       },
     },
@@ -61,13 +60,13 @@ export function createAccountRoutes(options: {
       auth: "user", sameOrigin: "mutations", tags: ["account", "sessions"],
       description: "List the current user's device sessions without their credentials.",
       operations: { GET: { automation: READ } },
-      GET: (_req, ctx) => jsonResponse(listAuthSessions(store, ctx.requireUser().id)),
+      GET: async (_req, ctx) => jsonResponse(await listAuthSessions(store, ctx.requireUser().id)),
     },
     "/api/auth/sessions/:id": {
       auth: "user", sameOrigin: "mutations", tags: ["account", "sessions"],
       description: "Revoke one device session owned by the current user.",
       operations: { DELETE: { automation: CONFIRM } },
-      DELETE: (_req, ctx) => revokeAuthSession(store, ctx.requireUser().id, ctx.params["id"]!)
+      DELETE: async (_req, ctx) => await revokeAuthSession(store, ctx.requireUser().id, ctx.params["id"]!)
         ? successResponse() : notFound(),
     },
   }) : {};
@@ -79,17 +78,16 @@ export function createAccountRoutes(options: {
         GET: { automation: READ },
         POST: { requestSchema: createUserRequestSchema, automation: PRIVATE_CONFIRM },
       },
-      GET: () => jsonResponse(store.listUsers().map(summarizeUser)),
+      GET: async () => jsonResponse((await store.listUsers()).map(summarizeUser)),
       async POST(req, ctx) {
         const actor = ctx.requireAdmin();
         const body = await parseJson(req, createUserRequestSchema);
         const username = assertValidUsername(body.username ?? "");
-        if (store.getUserByUsername(username)) return errorResponse(409, "username_exists", "Username already exists");
         const user = createUserRecord({ username, role: body.role ?? "user" });
-        store.createUser(user);
-        const setupLink = createSetupLink(req, user.id, "invite", actor.id);
-        audit(store, { eventType: "user_created", actorUserId: actor.id, targetUserId: user.id, metadata: { role: user.role } });
-        return jsonResponse({ user: summarizeUser(store.getUserById(user.id) ?? user), setupLink }, { status: 201 });
+        const { record, setupLink } = createSetupLink(req, user.id, "invite", actor.id);
+        if (!await store.inviteUser(user, record)) return errorResponse(409, "username_exists", "Username already exists");
+        await audit(store, { eventType: "user_created", actorUserId: actor.id, targetUserId: user.id, metadata: { role: user.role } });
+        return jsonResponse({ user: summarizeUser(await store.getUserById(user.id) ?? user), setupLink }, { status: 201 });
       },
     },
     "/api/users/:id/role": {
@@ -99,45 +97,44 @@ export function createAccountRoutes(options: {
       async PATCH(req, ctx) {
         const actor = ctx.requireAdmin();
         const userId = ctx.params["id"]!;
-        const target = store.getUserById(userId);
+        const target = await store.getUserById(userId);
         if (!target) return notFound();
         if (target.role === "owner") return errorResponse(409, "owner_immutable", "Owner role cannot be changed");
         const { role } = await parseJson(req, userRoleRequestSchema);
-        store.setUserRole(userId, role, nowIso());
-        audit(store, { eventType: "user_role_changed", actorUserId: actor.id, targetUserId: userId, metadata: { role } });
-        return jsonResponse(summarizeUser(store.getUserById(userId) ?? target));
+        if (!await store.setUserRole(userId, role, nowIso())) return notFound();
+        await audit(store, { eventType: "user_role_changed", actorUserId: actor.id, targetUserId: userId, metadata: { role } });
+        return jsonResponse(summarizeUser(await store.getUserById(userId) ?? target));
       },
     },
     "/api/users/:id/reset": {
       auth: "admin", sameOrigin: "mutations", tags: ["account", "users"],
       description: "Reset a non-owner account's credentials and issue a private setup link.",
       operations: { POST: { automation: PRIVATE_CONFIRM, actorInvalidation: { userParameter: "id" } } },
-      POST(req, ctx) {
+      async POST(req, ctx) {
         const actor = ctx.requireAdmin();
         const userId = ctx.params["id"]!;
-        const target = store.getUserById(userId);
+        const target = await store.getUserById(userId);
         if (!target) return notFound();
         if (target.role === "owner") return errorResponse(409, "owner_immutable", "Owner cannot be reset");
-        const timestamp = nowIso();
-        store.resetUserCredentials(userId, timestamp);
-        const setupLink = createSetupLink(req, userId, "reset", actor.id);
-        audit(store, { eventType: "user_reset", actorUserId: actor.id, targetUserId: userId });
-        return jsonResponse({ user: summarizeUser(store.getUserById(userId) ?? target), setupLink });
+        const { record, setupLink } = createSetupLink(req, userId, "reset", actor.id);
+        const updated = await store.resetUserCredentials(userId, record);
+        if (!updated) return notFound();
+        await audit(store, { eventType: "user_reset", actorUserId: actor.id, targetUserId: userId });
+        return jsonResponse({ user: summarizeUser(updated), setupLink });
       },
     },
     "/api/users/:id": {
       auth: "admin", sameOrigin: "mutations", tags: ["account", "users"],
       description: "Delete a non-owner account and its API keys.",
       operations: { DELETE: { automation: CONFIRM, actorInvalidation: { userParameter: "id" } } },
-      DELETE(_req, ctx) {
+      async DELETE(_req, ctx) {
         const actor = ctx.requireAdmin();
         const userId = ctx.params["id"]!;
-        const target = store.getUserById(userId);
+        const target = await store.getUserById(userId);
         if (!target) return notFound();
         if (target.role === "owner") return errorResponse(409, "owner_immutable", "Owner cannot be deleted");
-        store.deleteApiKeysForUser(userId);
-        if (!store.deleteUser(userId)) return notFound();
-        audit(store, { eventType: "user_deleted", actorUserId: userId === actor.id ? undefined : actor.id,
+        if (!await store.deleteUser(userId)) return notFound();
+        await audit(store, { eventType: "user_deleted", actorUserId: userId === actor.id ? undefined : actor.id,
           metadata: { deletedUserId: userId, username: target.username } });
         return successResponse();
       },
@@ -146,7 +143,7 @@ export function createAccountRoutes(options: {
       auth: "admin", sameOrigin: "mutations", tags: ["account", "diagnostics"],
       description: "Read the latest account audit events.",
       operations: { GET: { automation: READ } },
-      GET: () => jsonResponse(store.listAuditEvents(100)),
+      GET: async () => jsonResponse(await store.listAuditEvents(100)),
     },
   }) : {};
   return { ...keys, ...sessions, ...users };

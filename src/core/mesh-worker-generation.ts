@@ -50,7 +50,7 @@ export async function describeMeshWorkerGeneration(
 }
 
 export async function discoverMeshWorkerGeneration(worker: MeshWorkerRegistration, signal?: AbortSignal, fetch?: typeof globalThis.fetch): Promise<MeshProtocolVersion> {
-  const versions = meshRouteSupportedProtocolVersions(worker.route);
+  const versions = await meshRouteSupportedProtocolVersions(worker.route);
   if (versions.length === 0) {
     throw new DomainError("mesh_execution_protocol_mismatch", "The Mesh route has no supported generation.");
   }
@@ -102,7 +102,7 @@ export async function discoverMeshWorkerGeneration(worker: MeshWorkerRegistratio
     if (descriptor.encryptionPublicKey !== worker.workerEncryptionPublicKey) {
       if (getMeshEncryptionKeyAlgorithm(worker.workerEncryptionPublicKey) !== "rsa"
         || getMeshEncryptionKeyAlgorithm(descriptor.encryptionPublicKey) !== "p256"
-        || !migrateWorkerEncryptionKey(worker, descriptor.encryptionPublicKey)) {
+        || !(await migrateWorkerEncryptionKey(worker, descriptor.encryptionPublicKey))) {
         throw new DomainError("mesh_peer_not_trusted", "The worker encryption identity does not match its registration.");
       }
       worker.workerEncryptionPublicKey = descriptor.encryptionPublicKey;

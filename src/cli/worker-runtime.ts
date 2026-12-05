@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { readRuntimeConfig } from "@/platform/server";
-import { readWebAppConfig, resolveAppDataDir, type RuntimeEnvironment } from "@pablozaiden/webapp/server";
+import { type RuntimeEnvironment } from "@pablozaiden/webapp/server";
+import { readLocalServerConfiguration } from "../persistence/server-configuration";
 import {
   resolveServeOptionValues,
 } from "@/platform/cli";
@@ -20,18 +21,13 @@ export function resolveWorkerRuntimeConfiguration(input: {
   cwd?: string;
 } = {}): WorkerRuntimeConfiguration {
   const environment = input.environment ?? process.env;
-  const dataDir = resolveAppDataDir({
-    envPrefix: "CLANKY",
-    appDirectoryName: ".clanky",
-    environment,
-  });
   const runtime = readRuntimeConfig({
     appName: "Clanky",
     envPrefix: "CLANKY",
     appDirectoryName: ".clanky",
     environment,
   });
-  const persisted = readWebAppConfig(dataDir);
+  const persisted = readLocalServerConfiguration(runtime.dataDir).config;
   const values = resolveServeOptionValues({
     definitions: CLANKY_SERVE_OPTIONS,
     envPrefix: "CLANKY",
@@ -47,7 +43,7 @@ export function resolveWorkerRuntimeConfiguration(input: {
   );
 
   return {
-    dataDir,
+    dataDir: runtime.dataDir,
     workerDirectory,
     workerExecutionEnabled: values["worker-execution-enabled"] !== false,
     relayOnly: values["relay-only"] === true,

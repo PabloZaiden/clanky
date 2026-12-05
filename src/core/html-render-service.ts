@@ -152,11 +152,11 @@ async function prepareHtml(context: ControlToolContext, source: HtmlSource) {
             messageId = selector.slice(0, slash);
             attachmentId = selector.slice(slash + 1);
           } else {
-            const matches = listHtmlAttachmentReferences(chatId, selector);
+            const matches = await listHtmlAttachmentReferences(chatId, selector);
             if (matches.length !== 1) throw new DomainError("html_resource_unavailable", `Attachment filename is missing or ambiguous: ${selector}. Use attachment:<messageId>/<attachmentId>.`);
             ({ messageId, attachmentId } = matches[0]!);
           }
-          const message = getChatMessageFromTranscript(chatId, messageId);
+          const message = await getChatMessageFromTranscript(chatId, messageId);
           const attachment = message?.attachments?.find((item) => item.id === attachmentId);
           if (!attachment) throw new DomainError("html_resource_unavailable", `Attachment not found in this chat: ${reference}`);
           if (attachment.size > HTML_IMAGE_MAX_BYTES) throw new DomainError("html_resource_too_large", `Attachment exceeds 10 MiB: ${reference}`);
@@ -244,7 +244,7 @@ export async function executeHtmlTool(context: ControlToolContext, input: unknow
   await prepared.authority.revalidate();
   context.options.actions.signal.throwIfAborted();
   const reference = { id: crypto.randomUUID(), chatId: prepared.chatId, title: options.title, height: options.height };
-  const log = saveHtmlRender(reference, prepared.html);
+  const log = await saveHtmlRender(reference, prepared.html);
   chatManager.emitPublishedHtmlRender(prepared.chatId, prepared.scope, log);
   return { ok: true, htmlRender: reference };
 }

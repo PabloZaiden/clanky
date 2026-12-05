@@ -24,7 +24,6 @@ import {
   getDefaultVoiceValidation,
   getDefaultLiveVoiceSettings,
   getVoiceValidationIdentity,
-  getPersistedVoiceApiKey,
   getPersistedVoiceSettings,
   updatePersistedVoiceSettings,
   updatePersistedVoiceValidation,
@@ -39,7 +38,6 @@ import {
   VOICE_MAX_SUMMARY_CHARS,
 } from "./voice-provider";
 import type { PiperSpeechStatus } from "./piper-assets";
-import { decryptPersistedSecret } from "../persistence/encrypted-secret";
 import {
   validateLiveVoiceConfiguration,
   type LiveVoiceCredentials,
@@ -132,7 +130,7 @@ function emptySettings(): PersistedVoiceSettings {
   return {
     version: 3,
     baseUrl: "",
-    apiKeyCiphertext: null,
+    apiKey: null,
     models: {
       transcription: "",
       text: "",
@@ -178,7 +176,7 @@ function buildPublicSettings(
 ): VoiceSettings {
   const liveApiKeyConfigured = settings.live.useVoiceProvider
     ? Boolean(apiKey)
-    : Boolean(settings.live.apiKeyCiphertext);
+    : Boolean(settings.live.apiKey);
   const liveConfigured = Boolean(
     (settings.live.useVoiceProvider ? settings.baseUrl : settings.live.baseUrl)
     && liveApiKeyConfigured
@@ -257,8 +255,7 @@ export class VoiceManager {
     personalInstructions: string;
   }> {
     const settings = await getPersistedVoiceSettings() ?? emptySettings();
-    const apiKey = await getPersistedVoiceApiKey(settings);
-    const credentials = await this.resolveLiveCredentials(settings, apiKey);
+    const credentials = this.resolveLiveCredentials(settings);
     if (!credentials) {
       throw new DomainError("voice_capability_not_configured", "Configure Live voice and its shared text model first.");
     }
@@ -267,7 +264,7 @@ export class VoiceManager {
 
   async getSettings(): Promise<VoiceSettings> {
     const settings = await getPersistedVoiceSettings() ?? emptySettings();
-    const apiKey = await getPersistedVoiceApiKey(settings);
+    const apiKey = settings.apiKey;
     return buildPublicSettings(settings, apiKey, await this.piper.getStatus());
   }
 
@@ -290,7 +287,7 @@ export class VoiceManager {
       } : {}),
     };
     const next = await updatePersistedVoiceSettings(normalized);
-    const apiKey = await getPersistedVoiceApiKey(next);
+    const apiKey = next.apiKey;
     return buildPublicSettings(next, apiKey, await this.piper.getStatus());
   }
 
@@ -300,7 +297,7 @@ export class VoiceManager {
   ): Promise<VoiceSettings> {
     const { signal, sdp } = options;
     const settings = await getPersistedVoiceSettings() ?? emptySettings();
-    const apiKey = await getPersistedVoiceApiKey(settings);
+    const apiKey = settings.apiKey;
     let validationRequest: () => Promise<void>;
     if (capability === "live") {
       if (!sdp) {
@@ -309,7 +306,7 @@ export class VoiceManager {
           "A browser-generated WebRTC offer is required to validate Live voice.",
         );
       }
-      const credentials = await this.resolveLiveCredentials(settings, apiKey);
+      const credentials = this.resolveLiveCredentials(settings);
       if (!credentials) {
         throw new DomainError(
           "voice_capability_not_configured",
@@ -527,7 +524,7 @@ export class VoiceManager {
     capability: Exclude<VoiceCapability, "live">,
   ): Promise<{ settings: PersistedVoiceSettings; apiKey: string }> {
     const settings = await getPersistedVoiceSettings() ?? emptySettings();
-    const apiKey = await getPersistedVoiceApiKey(settings);
+    const apiKey = settings.apiKey;
     const status = settings.validation[capability];
     if (!apiKey || !settings.baseUrl || !settings.models[capability] || status.state !== "valid") {
       throw new DomainError(
@@ -539,16 +536,9 @@ export class VoiceManager {
     return { settings, apiKey };
   }
 
-  private async resolveLiveCredentials(
-    settings: PersistedVoiceSettings,
-    voiceApiKey: string | null,
-  ): Promise<LiveVoiceCredentials | null> {
+  private resolveLiveCredentials(settings: PersistedVoiceSettings): LiveVoiceCredentials | null {
     const live = settings.live;
-    const apiKey = live.useVoiceProvider
-      ? voiceApiKey
-      : live.apiKeyCiphertext
-        ? await decryptPersistedSecret(live.apiKeyCiphertext)
-        : null;
+    const apiKey = live.useVoiceProvider ? settings.apiKey : live.apiKey;
     const baseUrl = live.useVoiceProvider ? settings.baseUrl : live.baseUrl;
     const textModel = settings.models.text;
     if (!apiKey || !baseUrl || !live.model || !textModel) {

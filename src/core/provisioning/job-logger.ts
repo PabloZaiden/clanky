@@ -11,13 +11,13 @@ function redactLogText(record: ProvisioningJobRecord, text: string): string {
   );
 }
 
-export function appendLog(
+export async function appendLog(
   record: ProvisioningJobRecord,
   maxLogEntries: number,
   source: ProvisioningLogEntry["source"],
   text: string,
   step?: ProvisioningStep,
-): void {
+): Promise<void> {
   if (!text) {
     return;
   }
@@ -29,11 +29,11 @@ export function appendLog(
     timestamp: new Date().toISOString(),
     ...(step ? { step } : {}),
   };
+  await appendProvisioningJobLog(record.owner.id, record.job.config.id, entry);
   record.logs.push(entry);
   if (record.logs.length > maxLogEntries) {
     record.logs.splice(0, record.logs.length - maxLogEntries);
   }
-  appendProvisioningJobLog(record.owner.id, record.job.config.id, entry);
   record.version.advance();
   provisioningEventEmitter.emit({
     type: "provisioning.output",
@@ -49,8 +49,8 @@ export function appendSystemLog(
   maxLogEntries: number,
   text: string,
   step?: ProvisioningStep,
-): void {
-  appendLog(record, maxLogEntries, "system", text, step);
+): Promise<void> {
+  return appendLog(record, maxLogEntries, "system", text, step);
 }
 
 export function setStep(
@@ -58,21 +58,20 @@ export function setStep(
   maxLogEntries: number,
   step: ProvisioningStep,
   message?: string,
-): void {
+): Promise<void> {
   if (record.attempt) {
-    record.attempt.step(step, message);
-    return;
+    return record.attempt.step(step, message);
   }
-  persistStep(record, maxLogEntries, step, message);
+  return persistStep(record, maxLogEntries, step, message);
 }
 
-export function persistStep(
+export async function persistStep(
   record: ProvisioningJobRecord,
   maxLogEntries: number,
   step: ProvisioningStep,
   message?: string,
-): void {
-  persistProvisioningState(
+): Promise<void> {
+  await persistProvisioningState(
     record,
     {
       status: record.job.state.status === "verifying" ? "verifying" : "running",
@@ -81,7 +80,7 @@ export function persistStep(
     "setStep",
   );
   if (message) {
-    appendSystemLog(record, maxLogEntries, message, step);
+    await appendSystemLog(record, maxLogEntries, message, step);
   }
   record.version.advance();
   provisioningEventEmitter.emit({
@@ -95,20 +94,21 @@ export function persistStep(
   });
 }
 
-export function persistProvisioningState(
+export async function persistProvisioningState(
   record: ProvisioningJobRecord,
   updates: Partial<ProvisioningJobRecord["job"]["state"]>,
   context: string,
-): void {
+): Promise<void> {
   const currentStatus = record.job.state.status;
   const nextStatus = updates.status ?? currentStatus;
   assertValidProvisioningTransition(currentStatus, nextStatus, context);
-  record.job.state = {
+  const state = {
     ...record.job.state,
     ...updates,
     updatedAt: new Date().toISOString(),
   };
-  updateProvisioningJob(record.owner.id, record.job);
+  await updateProvisioningJob(record.owner.id, { ...record.job, state });
+  record.job.state = state;
   record.version.advance();
   provisioningEventEmitter.emit({
     type: "provisioning.updated",

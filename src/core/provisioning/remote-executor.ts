@@ -78,7 +78,7 @@ export class ProvisioningRemoteExecutor {
         throw new ProvisioningCancelledError("Provisioning job was cancelled", { cause: error });
       }
       const detail = error instanceof Error ? error.message : String(error);
-      appendSystemLog(record, this.maxLogEntries, detail, "verify_environment");
+      await appendSystemLog(record, this.maxLogEntries, detail, "verify_environment");
       throw new ProvisioningFailedError(
         "provisioning_connection_failed", "verify_environment",
         "Could not connect to the execution host.",
@@ -203,7 +203,7 @@ export class ProvisioningRemoteExecutor {
       );
     }
 
-    appendSystemLog(
+    await appendSystemLog(
       record,
       this.maxLogEntries,
       `Reusing existing checkout at ${targetDirectory}`,

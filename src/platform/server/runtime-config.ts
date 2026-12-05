@@ -6,6 +6,7 @@ import {
   webAppConfigPath,
   type RuntimeConfig as CoreRuntimeConfig,
 } from "@pablozaiden/webapp/server";
+import { readLocalServerConfiguration, readStoredServerConfiguration, type StoredConfiguration } from "../../persistence/server-configuration";
 
 export * from "@pablozaiden/webapp/server";
 
@@ -16,9 +17,14 @@ export interface RuntimeConfig extends CoreRuntimeConfig {
   managedTlsEndpoint?: string;
 }
 
-export function readRuntimeConfig(input: Parameters<typeof readCoreRuntimeConfig>[0]): RuntimeConfig {
+export function readRuntimeConfig(input: Parameters<typeof readCoreRuntimeConfig>[0] & {
+  readRelayConfiguration?: boolean;
+  storedConfiguration?: StoredConfiguration;
+}): RuntimeConfig {
   const config = readCoreRuntimeConfig(input);
-  const persisted = readWebAppConfig(config.dataDir);
+  const { config: persisted, path } = input.storedConfiguration ?? (input.readRelayConfiguration
+    ? { config: readWebAppConfig(config.dataDir), path: webAppConfigPath(config.dataDir) }
+    : readLocalServerConfiguration(config.dataDir));
   const environment = input.environment ?? process.env;
   const managedTls = environment[`${config.envPrefix}_MANAGED_TLS`] !== undefined
     ? isTruthyEnv(environment[`${config.envPrefix}_MANAGED_TLS`])
@@ -29,7 +35,7 @@ export function readRuntimeConfig(input: Parameters<typeof readCoreRuntimeConfig
     ...config,
     host: environment[`${config.envPrefix}_HOST`]?.trim() ? config.host : persisted.server?.host ?? config.host,
     port: environment[`${config.envPrefix}_PORT`]?.trim() ? config.port : persisted.server?.port ?? config.port,
-    configPath: webAppConfigPath(config.dataDir),
+    configPath: path,
     developmentSourcePath: persisted.development?.sourcePath,
     passkeyDisabled: isTruthyEnv(environment[`${config.envPrefix}_DISABLE_PASSKEY`]),
     authIssuer: environment[`${config.envPrefix}_AUTH_ISSUER`]?.trim() || undefined,
@@ -40,6 +46,17 @@ export function readRuntimeConfig(input: Parameters<typeof readCoreRuntimeConfig
       trustProxy: { ...config.trustProxy, enabled: false },
     } : {}),
   };
+}
+
+export async function resolveRuntimeConfig(input: Parameters<typeof readRuntimeConfig>[0]): Promise<RuntimeConfig> {
+  if (input.readRelayConfiguration || input.storedConfiguration) return readRuntimeConfig(input);
+  const config = readCoreRuntimeConfig(input);
+  return readRuntimeConfig({
+    ...input,
+    storedConfiguration: await readStoredServerConfiguration(
+      config.dataDir, (input.environment ?? process.env)[`${config.envPrefix}_DATABASE_URL`] ?? null,
+    ),
+  });
 }
 
 export function safeRuntimeConfig(config: RuntimeConfig): Record<string, unknown> {

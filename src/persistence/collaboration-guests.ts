@@ -7,7 +7,8 @@ import type { CollaborationGuestAccess, CollaborationRevocation, CollaborationWo
 import { collaborationRoute } from "@/shared/collaboration";
 import { CollaborationGuestGrantSchema, CollaborationWorkspacePermissionSchema } from "@/contracts/schemas/collaboration";
 import { DomainError } from "../domain/domain-error";
-import { getDatabase } from "./database";
+import { getSqlConnection } from "./database";
+import type { SqlExecutor } from "./sql-connection";
 import { parseCollaborationRecord } from "./collaboration-storage";
 
 const GuestRowSchema = z.object({
@@ -26,18 +27,18 @@ const GuestRowSchema = z.object({
   z.object({ controller_url: z.null(), relay_url: z.string(), relay_fingerprint: z.string() }),
 ]));
 
-function decodeGuest(value: unknown): CollaborationGuestAccess {
+async function decodeGuest(value: unknown, db: SqlExecutor): Promise<CollaborationGuestAccess> {
   const row = parseCollaborationRecord(GuestRowSchema, value);
-  const memberships = row.all_workspaces_admin === 1
-    ? getDatabase().query("SELECT id, 'work' AS permission FROM workspaces WHERE user_id = ? ORDER BY id").all(row.owner_user_id)
-    : getDatabase().query(`
+  const memberships = row.revoked_at !== null ? [] : row.all_workspaces_admin === 1
+    ? await db.all("SELECT id, 'work' AS permission FROM workspaces WHERE user_id = $1 ORDER BY id", [row.owner_user_id])
+    : await db.all(`
     SELECT membership.workspace_id AS id, membership.permission FROM collaboration_memberships membership
     JOIN workspaces workspace ON workspace.id = membership.workspace_id
       AND workspace.user_id = membership.owner_user_id
-    WHERE membership.guest_id = ? AND membership.owner_user_id = ?
+    WHERE membership.guest_id = $1 AND membership.owner_user_id = $2
       AND membership.revoked_at IS NULL
     ORDER BY membership.workspace_id
-  `).all(row.id, row.owner_user_id);
+  `, [row.id, row.owner_user_id]);
   const workspaces = row.revoked_at ? [] : parseCollaborationRecord(z.array(z.object({
     id: z.string().min(1), permission: CollaborationWorkspacePermissionSchema,
   })), memberships);
@@ -59,90 +60,100 @@ function decodeGuest(value: unknown): CollaborationGuestAccess {
     workspacePermissions: Object.fromEntries(workspaces.map((entry) => [entry.id, entry.permission])) };
 }
 
-export function getCollaborationGuestByNodeInternal(nodeId: string): CollaborationGuestAccess | undefined {
-  const row = getDatabase().query(`
+export async function getCollaborationGuestByNodeInternal(
+  nodeId: string, db?: SqlExecutor,
+): Promise<CollaborationGuestAccess | undefined> {
+  // Authority must see the guest and its workspace permissions in one snapshot.
+  if (!db) return getSqlConnection().transaction((tx) => getCollaborationGuestByNodeInternal(nodeId, tx));
+  const row = await db.get(`
     SELECT guest.*, owner.username AS owner_username FROM collaboration_guests guest
     JOIN webapp_users owner ON owner.id = guest.owner_user_id AND owner.disabled_at IS NULL
-    WHERE guest.node_id = ?
-  `).get(nodeId);
-  return row ? decodeGuest(row) : undefined;
+    WHERE guest.node_id = $1
+  `, [nodeId]);
+  return row ? decodeGuest(row, db) : undefined;
 }
 
-export function listCollaborationGuests(ownerUserId: string): CollaborationGuestAccess[] {
-  return getDatabase().query(`
+export async function listCollaborationGuests(ownerUserId: string): Promise<CollaborationGuestAccess[]> {
+  const db = getSqlConnection();
+  const rows = await db.all(`
     SELECT guest.*, owner.username AS owner_username FROM collaboration_guests guest
     JOIN webapp_users owner ON owner.id = guest.owner_user_id AND owner.disabled_at IS NULL
-    WHERE guest.owner_user_id = ? ORDER BY guest.created_at, guest.id
-  `).all(ownerUserId).map(decodeGuest);
+    WHERE guest.owner_user_id = $1 ORDER BY guest.created_at, guest.id
+  `, [ownerUserId]);
+  return Promise.all(rows.map((row) => decodeGuest(row, db)));
 }
 
-export function listActiveCollaborationGuestsInternal(): CollaborationGuestAccess[] {
-  return getDatabase().query(`
+export async function listActiveCollaborationGuestsInternal(): Promise<CollaborationGuestAccess[]> {
+  const db = getSqlConnection();
+  const rows = await db.all(`
     SELECT guest.*, owner.username AS owner_username FROM collaboration_guests guest
     JOIN webapp_users owner ON owner.id = guest.owner_user_id AND owner.disabled_at IS NULL
     WHERE guest.revoked_at IS NULL ORDER BY guest.id
-  `).all().map(decodeGuest).filter((guest) => guest.allWorkspacesAdmin || guest.workspaceIds.length > 0);
+  `);
+  const guests = await Promise.all(rows.map((row) => decodeGuest(row, db)));
+  return guests.filter((guest) => guest.allWorkspacesAdmin || guest.workspaceIds.length > 0);
 }
 
-export function updateCollaborationWorkspacePermission(input: {
+export async function updateCollaborationWorkspacePermission(input: {
   ownerUserId: string; guestId: string; workspaceId: string; permission: CollaborationWorkspacePermission;
-}): void {
-  assertSelectiveGrant(input.ownerUserId, input.guestId);
-  const result = getDatabase().query(`
-    UPDATE collaboration_memberships SET permission = ?
-    WHERE guest_id = ? AND owner_user_id = ? AND workspace_id = ? AND revoked_at IS NULL
-      AND EXISTS (SELECT 1 FROM collaboration_guests
-        WHERE id = ? AND owner_user_id = ? AND revoked_at IS NULL)
-  `).run(input.permission, input.guestId, input.ownerUserId, input.workspaceId, input.guestId, input.ownerUserId);
-  if (result.changes === 0) {
-    throw new DomainError("collaboration_workspace_unavailable", "The collaborator's workspace grant is unavailable.");
-  }
+}): Promise<void> {
+  await getSqlConnection().transaction(async (db) => {
+    await assertSelectiveGrant(input.ownerUserId, input.guestId, db);
+    const result = await db.run(`
+      UPDATE collaboration_memberships SET permission = $1
+      WHERE guest_id = $2 AND owner_user_id = $3 AND workspace_id = $4 AND revoked_at IS NULL
+        AND EXISTS (SELECT 1 FROM collaboration_guests
+          WHERE id = $2 AND owner_user_id = $3 AND revoked_at IS NULL)
+    `, [input.permission, input.guestId, input.ownerUserId, input.workspaceId]);
+    if (result.changes === 0) {
+      throw new DomainError("collaboration_workspace_unavailable", "The collaborator's workspace grant is unavailable.");
+    }
+  });
 }
 
-function assertSelectiveGrant(ownerUserId: string, guestId: string): void {
-  if (getDatabase().query(`
-    SELECT 1 FROM collaboration_guests WHERE id = ? AND owner_user_id = ? AND all_workspaces_admin = 1
-  `).get(guestId, ownerUserId)) {
+async function assertSelectiveGrant(ownerUserId: string, guestId: string, db: SqlExecutor): Promise<void> {
+  if (await db.get(`
+    SELECT 1 FROM collaboration_guests WHERE id = $1 AND owner_user_id = $2 AND all_workspaces_admin = 1
+  `, [guestId, ownerUserId])) {
     throw new DomainError("collaboration_admin_forbidden",
       "This collaborator has Work access to all workspaces. Revoke the collaborator to remove this access.");
   }
 }
 
-export function revokeCollaborationGuest(
+export async function revokeCollaborationGuest(
   input: { ownerUserId: string; guestId: string; workspaceId?: string; now: string },
-): CollaborationRevocation | undefined {
-  const db = getDatabase();
-  return db.transaction(() => {
-    const row = db.query(`
+): Promise<CollaborationRevocation | undefined> {
+  return getSqlConnection().transaction(async (db) => {
+    const row = await db.get(`
       SELECT guest.*, owner.username AS owner_username FROM collaboration_guests guest
       JOIN webapp_users owner ON owner.id = guest.owner_user_id AND owner.disabled_at IS NULL
-      WHERE guest.id = ? AND guest.owner_user_id = ?
-    `).get(input.guestId, input.ownerUserId);
+      WHERE guest.id = $1 AND guest.owner_user_id = $2
+    `, [input.guestId, input.ownerUserId]);
     if (!row) {
       throw new DomainError("collaboration_guest_not_found", "Guest not found.");
     }
-    const guest = decodeGuest(row);
+    const guest = await decodeGuest(row, db);
     if (guest.revokedAt !== null) return undefined;
     const wholeGuest = input.workspaceId === undefined;
-    if (!wholeGuest) assertSelectiveGrant(input.ownerUserId, input.guestId);
+    if (!wholeGuest) await assertSelectiveGrant(input.ownerUserId, input.guestId, db);
     const workspaceIds = wholeGuest
       ? guest.workspaceIds
       : guest.workspaceIds.filter((id) => id === input.workspaceId);
     if (!wholeGuest && workspaceIds.length === 0) return undefined;
     if (wholeGuest) {
-      db.query("UPDATE collaboration_guests SET revoked_at = ? WHERE id = ? AND owner_user_id = ?")
-        .run(input.now, input.guestId, input.ownerUserId);
-      db.query(`
-        UPDATE collaboration_memberships SET revoked_at = ?
-        WHERE guest_id = ? AND owner_user_id = ? AND revoked_at IS NULL
-      `).run(input.now, input.guestId, input.ownerUserId);
+      await db.run("UPDATE collaboration_guests SET revoked_at = $1 WHERE id = $2 AND owner_user_id = $3",
+        [input.now, input.guestId, input.ownerUserId]);
+      await db.run(`
+        UPDATE collaboration_memberships SET revoked_at = $1
+        WHERE guest_id = $2 AND owner_user_id = $3 AND revoked_at IS NULL
+      `, [input.now, input.guestId, input.ownerUserId]);
     } else {
-      db.query(`
-        UPDATE collaboration_memberships SET revoked_at = ?
-        WHERE guest_id = ? AND owner_user_id = ? AND workspace_id = ? AND revoked_at IS NULL
-      `).run(input.now, input.guestId, input.ownerUserId, input.workspaceId!);
+      await db.run(`
+        UPDATE collaboration_memberships SET revoked_at = $1
+        WHERE guest_id = $2 AND owner_user_id = $3 AND workspace_id = $4 AND revoked_at IS NULL
+      `, [input.now, input.guestId, input.ownerUserId, input.workspaceId!]);
     }
     return { guestId: guest.id, nodeId: guest.identity.nodeId,
       ownerUserId: guest.ownerUserId, workspaceIds, wholeGuest };
-  }).immediate();
+  });
 }

@@ -81,7 +81,7 @@ export async function dispatchWorkspaceClient(request: Request): Promise<Respons
   try {
     if (!application) throw new Error("The application dispatcher is unavailable.");
     const nodeId = getMeshRelayRequestInitiatorNodeId(request);
-    const guest = nodeId ? collaborationService.getAuthenticatedGuest(nodeId) : undefined;
+    const guest = nodeId ? await collaborationService.getAuthenticatedGuest(nodeId) : undefined;
     if (!guest) throw new DomainError("collaboration_access_denied", "The client grant is unavailable.");
     if ((guest.controllerUrl !== undefined) !== isDirectWorkspaceRequest(request)) {
       throw new DomainError("collaboration_access_denied", "The guest does not authorize this transport.");

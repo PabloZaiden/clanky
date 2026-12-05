@@ -10,7 +10,8 @@ remains the default deployment.
 
 ## Docker
 
-The image contains the server and web application. Persist `/app/data`:
+The image contains the server and web application. With the default SQLite
+backend, persist `/app/data`:
 
 ```yaml
 services:
@@ -42,6 +43,56 @@ The server listens on port `8080` in the image. Keep the data volume
 backed up; it contains the application database, credentials, configuration,
 and server state.
 
+## Managed PostgreSQL
+
+Set `CLANKY_DATABASE_URL` on the Controller to use PostgreSQL 16 or newer
+instead of SQLite. Provide the URL as a deployment secret and use the database service's
+TLS settings. Use a dedicated database and a role that can create and modify
+its schema. Connect directly or through a session pool, not a transaction
+pool: Clanky holds a session-level advisory lock for its lifetime. An invalid
+or unreachable database fails startup; it does not fall back to SQLite.
+
+For a fresh deployment, create the empty database, set the connection secret,
+and launch the image. Clanky creates its schema on first startup. Initialize
+the first owner using normal account setup; for password-only setup, run
+`clanky auth setup --username NAME --password-stdin` privately with the same
+connection settings before starting the Controller. Set `CLANKY_REMOTE_ONLY=true`
+for a Controller that delegates all execution to Mesh workers. In that mode
+the Controller needs only writable scratch space, not a persistent volume.
+Workers keep their SQLite databases and local execution files.
+
+Run one Controller per database. Stop the old process before starting the
+replacement, using the same database, public URL and TLS trust, and expect a
+brief interruption. Managed platforms may restart a failed process, but
+overlapping revisions cannot serve concurrently against the same database.
+On Azure Container Apps, use HTTPS ingress and one replica; a revision rollout
+must stop the old replica before requiring the new one to become ready.
+
+### Move an existing Controller to PostgreSQL
+
+An ordinary SQLite upgrade runs on startup without an import command. To
+switch engines instead:
+
+1. Stop the old Controller and back up its entire configured data directory.
+   Keep the matching binary and a separate, unchanged backup. Use an offline
+   copy including any SQLite WAL and the original identity, TLS, configuration
+   and encryption-key files, not a live filesystem copy.
+2. With the new binary and `CLANKY_DATABASE_URL` pointing to an empty target,
+   run `clanky controller database import-sqlite --source-dir DIR`. It upgrades
+   a temporary copy, imports transactionally, and does not change `DIR`. Run
+   it before starting the Controller against the target; initialized targets
+   are rejected.
+3. Start the new Controller against PostgreSQL with the original public URL
+   and TLS trust. Verify account access, work history and worker reconnection
+   before reopening access. An engine change does not require re-pairing when
+   the endpoint and identities are unchanged.
+
+Keep PostgreSQL backups private and periodically restore one into a separate
+database to verify it. Restore the entire Clanky schema before pointing a
+replacement Controller at it. To roll back the initial migration, restore
+the stopped pre-cutover SQLite backup with its matching binary. Writes after
+cutover are not replicated back to that backup.
+
 ## Reverse proxy
 
 Use a reverse proxy for any public deployment:
@@ -55,7 +106,8 @@ Use a reverse proxy for any public deployment:
    transports.
 5. Keep the Clanky listener private to the proxy network or bind it to
    loopback.
-6. Persist and back up `/app/data`.
+6. Persist and back up `/app/data` with SQLite, or back up the dedicated
+   PostgreSQL database.
 
 The production image expects a trusted proxy that sanitizes forwarded headers.
 Do not expose the container directly to an untrusted network with those
@@ -190,7 +242,8 @@ The most common server settings are environment variables:
 | --- | --- | --- |
 | `CLANKY_HOST` | Interface used by the server | `127.0.0.1` |
 | `CLANKY_PORT` | HTTP port | `3000` |
-| `CLANKY_DATA_DIR` | Directory for database, configuration, and logs | `$HOME/.clanky` |
+| `CLANKY_DATA_DIR` | Writable directory for local SQLite state and runtime files | `$HOME/.clanky` |
+| `CLANKY_DATABASE_URL` | PostgreSQL connection for the Controller or standalone relay; not used by workers | unset (SQLite) |
 | `CLANKY_PUBLIC_BASE_URL` | External origin used for Mesh, control links and MCP OAuth | unset |
 | `CLANKY_REMOTE_ONLY` | Disable the local execution host | unset |
 | `CLANKY_API_ONLY` | Serve API and server-origin authentication/account pages without the app UI | `false` |
@@ -212,6 +265,18 @@ equivalent account capabilities under the same permissions and scopes; the
 method does not prove human presence. See
 [authentication-method equivalence](development/architecture.md#authentication-method-equivalence).
 Treat API keys, worker keys, and persisted application data as secrets.
+Database backups contain recoverable voice-provider credentials and private
+collaboration signing keys. Restrict access to backups as well as running
+databases. An upgrade from legacy encrypted storage needs the original
+`workspace-execution-target.key` next to `clanky.db`; keep that file with the
+pre-upgrade backup for rollback.
+For upgrades from file-based identities, also keep `installation-id`,
+`mesh/node-identity.json` and any `mesh/controller-tls.json` or
+`mesh/worker-tls.json` with the backup. Clanky imports those identities into
+the database without changing the existing Mesh pairing or certificate pins.
+Keep the original `config.json` for rollback too. Use `clanky serve config`
+to manage server settings after upgrade; the database is authoritative once
+the legacy configuration has been imported.
 
 Deleting a passkey preserves the account's API keys; existing browser-session
 invalidation and device-session revocation still apply. This is separate from
@@ -415,13 +480,17 @@ confirmation policy.
 ## Reset persisted data
 
 **Reset all settings** in Server Settings and `POST /api/settings/reset-all`
-delete persisted application data and recreate the database. Treat reset as
+delete persisted application data (recreating the SQLite database or clearing
+the Controller's resettable PostgreSQL tables), preserving
+listener settings, managed TLS and the installation ID. Treat reset as
 destructive, not a routine troubleshooting step; preserve a backup if data
 must be recoverable. See the [API reference](API.md#post-apisettingsreset-all).
 
-For manual recovery, stop Clanky before removing only `clanky.db` and its
+For manual SQLite recovery, stop Clanky before removing only `clanky.db` and its
 WAL/SHM files from the configured `CLANKY_DATA_DIR`. The default data directory
 is `$HOME/.clanky`; never assume the default when a deployment overrides it.
+Removing the database manually also removes its current settings and
+identities. Restore from a database backup rather than from obsolete files.
 
 ## Remote execution
 

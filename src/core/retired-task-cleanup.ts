@@ -52,21 +52,21 @@ async function settleWriters(userId: string, inventory: RetiredTaskInventory): P
           const result = await backend.harness.settleOwnedWork(saved.nativeId);
           if (result.status !== "settled") throw new Error("Retired native work has not confirmed writer settlement.");
           saved.settled = true;
-          saveRetiredTaskResources(userId, inventory);
+          await saveRetiredTaskResources(userId, inventory);
         }
         await backend.deleteSession(saved.nativeId);
       } catch (error) {
         if (!(saved.settled && error instanceof HarnessError && error.code === "harness_session_not_found")) throw error;
       }
       saved.deleted = true;
-      saveRetiredTaskResources(userId, inventory);
+      await saveRetiredTaskResources(userId, inventory);
     });
   }
   if (inventory.terminals.length) {
     throw new Error("Retired terminal cleanup is pending: historical terminal writer settlement cannot be verified.");
   }
   inventory.writersSettled = true;
-  saveRetiredTaskResources(userId, inventory);
+  await saveRetiredTaskResources(userId, inventory);
 }
 
 async function cleanupAttachments(userId: string, inventory: RetiredTaskInventory): Promise<void> {
@@ -80,7 +80,7 @@ async function cleanupAttachments(userId: string, inventory: RetiredTaskInventor
       const hash = new Bun.CryptoHasher("sha256").update(JSON.stringify([userId, location.contextId])).digest("hex");
       await conversationAttachmentService.cleanupLocation(executor, directory, `${location.contextKind}-${hash}`);
       inventory.attachments.splice(inventory.attachments.indexOf(location), 1);
-      saveRetiredTaskResources(userId, inventory);
+      await saveRetiredTaskResources(userId, inventory);
     } finally {
       closeCommandExecutor(executor);
     }
@@ -101,7 +101,7 @@ async function cleanupWorktrees(userId: string, inventory: RetiredTaskInventory)
       let shared = false;
       if (resource.path) {
         const path = paths.assertCanonicalManagedWorktreePath(repository, resource.taskId, resource.path);
-        shared = getRetirementProtectedDirectories(binding.targetKey)
+        shared = (await getRetirementProtectedDirectories(binding.targetKey))
           .some((directory) => isExecutionPathWithinRoot(path, directory, executor.pathStyle));
         if (shared) {
           log.warn("Preserving a retired worktree that is now shared with a current resource", { taskId: resource.taskId });
@@ -129,7 +129,7 @@ async function cleanupWorktrees(userId: string, inventory: RetiredTaskInventory)
         }
       }
       inventory.worktrees.splice(inventory.worktrees.indexOf(resource), 1);
-      saveRetiredTaskResources(userId, inventory);
+      await saveRetiredTaskResources(userId, inventory);
     } finally {
       closeCommandExecutor(executor);
     }
@@ -140,9 +140,9 @@ async function cleanupWorktrees(userId: string, inventory: RetiredTaskInventory)
 }
 
 export async function cleanupRetiredTaskResources(): Promise<void> {
-  for (const row of listRetiredTaskResources()) {
+  for (const row of await listRetiredTaskResources()) {
     try {
-      const owner = getAccountStore().getUserById(row.userId);
+      const owner = await getAccountStore().getUserById(row.userId);
       if (!owner) throw new Error("The retired resource owner is unavailable; cleanup cannot be authorized.");
       const inventory = RetiredTaskInventorySchema.parse(JSON.parse(row.inventoryJson));
       await runWithExecutionOwner(toCurrentUser(owner), async () => {
@@ -150,11 +150,11 @@ export async function cleanupRetiredTaskResources(): Promise<void> {
         await cleanupAttachments(row.userId, inventory);
         await cleanupWorktrees(row.userId, inventory);
       });
-      completeRetiredTaskCleanup(row.userId);
+      await completeRetiredTaskCleanup(row.userId);
       log.info("Retired Task resources were cleaned up", { userId: row.userId });
     } catch (error) {
       const message = String(error);
-      recordRetiredTaskCleanupFailure(row.userId, message);
+      await recordRetiredTaskCleanupFailure(row.userId, message);
       log.error("Retired Task cleanup remains pending; ownership inventory was retained", {
         userId: row.userId, error: message,
       });

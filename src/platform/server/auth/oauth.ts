@@ -17,7 +17,7 @@ import {
   requireOAuthResource, uniqueOAuthParameters, validateOAuthConfig,
 } from "./oauth-validation";
 import type {
-  OAuthAuthorizationRecord, OAuthClient, OAuthConfig, OAuthPrincipal, OAuthService, OAuthSessionRecord,
+  OAuthAuthorizationRecord, OAuthClient, OAuthConfig, OAuthPrincipal, OAuthService, OAuthSessionRecord, OAuthTransaction,
 } from "./oauth-types";
 import { createOAuthClients } from "./oauth-clients";
 
@@ -55,13 +55,12 @@ export function createOAuthService(input: OAuthConfig, accounts: ClankyAccountSt
   consentPath: string;
 } {
   const config = validateOAuthConfig(input);
+  if (!accounts.oauth) throw new Error("OAuth requires a ClankyAccountStore with atomic OAuth persistence");
   const store = accounts.oauth;
-  if (!store) throw new Error("OAuth requires a ClankyAccountStore with atomic OAuth persistence");
-  store.initialize();
   const clients = createOAuthClients(config, store);
 
-  function account(userId: string | undefined, authVersion: number | undefined, expectedRole?: UserRecord["role"]): UserRecord {
-    const user = userId ? accounts.getUserById(userId) : undefined;
+  async function account(reader: Pick<ClankyAccountStore, "getUserById">, userId: string | undefined, authVersion: number | undefined, expectedRole?: UserRecord["role"]): Promise<UserRecord> {
+    const user = userId ? await reader.getUserById(userId) : undefined;
     if (!user || user.disabledAt || user.authVersion !== authVersion
       || (expectedRole !== undefined && user.role !== expectedRole)) {
       oauthError("invalid_grant", "Authorization is no longer valid");
@@ -69,9 +68,9 @@ export function createOAuthService(input: OAuthConfig, accounts: ClankyAccountSt
     return user;
   }
 
-  function principal(session: OAuthSessionRecord, expectedRole?: UserRecord["role"]): OAuthPrincipal {
+  async function principal(reader: Pick<ClankyAccountStore, "getUserById">, session: OAuthSessionRecord, expectedRole?: UserRecord["role"]): Promise<OAuthPrincipal> {
     return Object.freeze({
-      user: Object.freeze(toCurrentUser(account(session.userId, session.authVersion, expectedRole))),
+      user: Object.freeze(toCurrentUser(await account(reader, session.userId, session.authVersion, expectedRole))),
       clientId: session.clientId, resource: session.resource,
       scopes: Object.freeze([...session.scopes]),
       authorizationContext: structuredClone(session.authorizationContext), grantId: session.familyId,
@@ -109,20 +108,19 @@ export function createOAuthService(input: OAuthConfig, accounts: ClankyAccountSt
       if (!header) return challenge(undefined, requiredScopes, 401);
       const token = /^Bearer (oauth_access_[A-Za-z0-9_-]{43})$/i.exec(header)?.[1];
       if (!token) return challenge("invalid_token", requiredScopes, 401);
-      const session = store!.getSessionByTokenHash(sha256(token));
-      const now = Date.now();
-      if (!validSession(session, now) || session.accessExpiresAt <= now
-        || !secureEqual(session.accessHash, sha256(token))) {
-        return challenge("invalid_token", requiredScopes, 401);
-      }
-      const observed = principal(session);
+      const hash = sha256(token);
+      const readPrincipal = (expectedRole?: UserRecord["role"]) => store.transaction(async (tx) => {
+        const session = await tx.getSessionByTokenHash(hash);
+        const now = Date.now();
+        if (!validSession(session, now) || session.accessExpiresAt <= now || !secureEqual(session.accessHash, hash)) return;
+        return principal(tx.accounts, session, expectedRole);
+      });
+      const observed = await readPrincipal();
+      if (!observed) return challenge("invalid_token", requiredScopes, 401);
       if (!await admitted(observed)) return challenge("invalid_token", requiredScopes, 401);
       // Re-read after the asynchronous application check: rotation/revocation may have won.
-      const current = store!.getSessionByTokenHash(sha256(token));
-      if (!validSession(current, Date.now()) || current.accessExpiresAt <= Date.now()) {
-        return challenge("invalid_token", requiredScopes, 401);
-      }
-      const result = principal(current, observed.user.role);
+      const result = await readPrincipal(observed.user.role);
+      if (!result) return challenge("invalid_token", requiredScopes, 401);
       if (requiredScopes.some(scope => !result.scopes.includes(scope))) {
         return challenge("insufficient_scope", requiredScopes, 403);
       }
@@ -133,12 +131,12 @@ export function createOAuthService(input: OAuthConfig, accounts: ClankyAccountSt
     }
   }
 
-  function browserUser(request: Request, mutation = false, expectedUserId?: string): CurrentUser {
+  async function browserUser(reader: OAuthTransaction["accounts"], request: Request, mutation = false, expectedUserId?: string): Promise<CurrentUser> {
     // Neither API/device/OAuth bearers nor the emergency passkey bypass can consent.
     if (runtime.passkeyDisabled || request.headers.has("authorization")) {
       oauthError("access_denied", "An authenticated browser session is required", 403);
     }
-    const user = getPasskeySessionUser(request, accounts, runtime);
+    const user = await getPasskeySessionUser(request, reader, runtime);
     if (!user) oauthError("login_required", "Sign in before reviewing this authorization", 401);
     if (expectedUserId !== undefined && user.id !== expectedUserId) {
       oauthError("access_denied", "The browser session no longer matches this authorization", 403);
@@ -149,9 +147,9 @@ export function createOAuthService(input: OAuthConfig, accounts: ClankyAccountSt
     return user;
   }
 
-  function authorization(handle: string): OAuthAuthorizationRecord {
+  async function authorization(reader: Pick<OAuthTransaction, "getAuthorization">, handle: string): Promise<OAuthAuthorizationRecord> {
     if (!/^oauth_request_[A-Za-z0-9_-]{43}$/.test(handle)) oauthError("invalid_request", "Invalid authorization request");
-    const record = store!.getAuthorization(sha256(handle));
+    const record = await reader.getAuthorization(sha256(handle));
     if (!record || record.expiresAt <= Date.now()
       || record.issuer !== config.issuer || record.resource !== config.resource) {
       oauthError("invalid_request", "Authorization request is invalid or expired");
@@ -190,9 +188,9 @@ export function createOAuthService(input: OAuthConfig, accounts: ClankyAccountSt
       const scopes = oauthScopes(parameters.get("scope"));
       const scopeDescriptions = await describeOAuthScopes(config, scopes);
       const handle = `oauth_request_${randomToken()}`;
-      store!.transaction(() => {
-        store!.deleteExpired(Date.now());
-        store!.saveAuthorization({
+      await store.transaction(async (tx) => {
+        await tx.deleteExpired(Date.now());
+        await tx.saveAuthorization({
           issuer: config.issuer, resource: config.resource, clientId: client.clientId, client,
           requestHash: sha256(handle), redirectUri, scopes, scopeDescriptions, codeChallenge, state,
           expiresAt: Date.now() + AUTHORIZATION_SECONDS * 1000, status: "pending",
@@ -211,21 +209,20 @@ export function createOAuthService(input: OAuthConfig, accounts: ClankyAccountSt
   }
 
   async function consentDetails(request: Request): Promise<Response> {
-    const user = browserUser(request);
-    const observedRole = user.role;
     const parameters = uniqueOAuthParameters(new URL(request.url).searchParams);
     const handle = parameters.get("request") ?? "";
-    const record = store!.transaction(() => {
-      const record = authorization(handle);
+    const { user, record } = await store.transaction(async (tx) => {
+      const user = await browserUser(tx.accounts, request);
+      const record = await authorization(tx, handle);
       if (record.status !== "pending" || (record.userId && record.userId !== user.id)) {
         oauthError("access_denied", "Authorization request is not available", 403);
       }
-      const current = accounts.getUserById(user.id);
-      if (!current || current.disabledAt || current.role !== observedRole) oauthError("access_denied", "Account is not available", 403);
+      const current = await tx.accounts.getUserById(user.id);
+      if (!current || current.disabledAt || current.role !== user.role) oauthError("access_denied", "Account is not available", 403);
       if (record.userId && record.authVersion !== current.authVersion) oauthError("access_denied", "Authorization is no longer valid", 403);
       const bound = { ...record, userId: user.id, authVersion: current.authVersion };
-      store!.saveAuthorization(bound);
-      return bound;
+      await tx.saveAuthorization(bound);
+      return { user, record: bound };
     });
     const client = record.client;
     const context = config.getConsentContext
@@ -236,13 +233,13 @@ export function createOAuthService(input: OAuthConfig, accounts: ClankyAccountSt
     if (context && Buffer.byteLength(JSON.stringify(context), "utf8") > 8192) {
       throw new Error("OAuth consent presentation context is too large");
     }
-    return store!.transaction(() => {
-      const current = authorization(handle);
+    return store.transaction(async (tx) => {
+      const current = await authorization(tx, handle);
       if (current.status !== "pending" || current.userId !== user.id || current.authVersion !== record.authVersion) {
         oauthError("access_denied", "Authorization request is not available", 403);
       }
-      account(current.userId, current.authVersion, observedRole);
-      browserUser(request, false, current.userId);
+      await account(tx.accounts, current.userId, current.authVersion, user.role);
+      await browserUser(tx.accounts, request, false, current.userId);
       return protocolResponse({
         request: handle, client: { clientId: client.clientId, clientName: client.clientName, redirectUri: record.redirectUri },
         resource: record.resource,
@@ -254,13 +251,13 @@ export function createOAuthService(input: OAuthConfig, accounts: ClankyAccountSt
   }
 
   async function consentDecision(request: Request): Promise<Response> {
-    const user = browserUser(request, true);
+    const user = await browserUser(accounts, request, true);
     const observedRole = user.role;
     const body = await parseJson(request, consentSchema, { requireContentType: true, maxBytes: 16 * 1024 });
-    const record = authorization(body.request);
+    const record = await authorization(store, body.request);
     if (record.status !== "pending" || record.userId !== user.id) oauthError("access_denied", "Review authorization before deciding", 403);
-    account(record.userId, record.authVersion, observedRole);
-    browserUser(request, true, record.userId);
+    await account(accounts, record.userId, record.authVersion, observedRole);
+    await browserUser(accounts, request, true, record.userId);
     const client = record.client;
     const decision = body.decision === "approve"
       ? await config.authorizeConsent({
@@ -276,19 +273,19 @@ export function createOAuthService(input: OAuthConfig, accounts: ClankyAccountSt
     if (Buffer.byteLength(JSON.stringify(approval?.authorizationContext ?? {}), "utf8") > 8192) {
       throw new Error("OAuth authorization context is too large");
     }
-    return store!.transaction(() => {
-      const current = authorization(body.request);
+    return store.transaction(async (tx) => {
+      const current = await authorization(tx, body.request);
       if (current.status !== "pending" || current.userId !== user.id || current.authVersion !== record.authVersion) {
         oauthError("access_denied", "Authorization request has already been decided", 403);
       }
-      account(current.userId, current.authVersion, observedRole);
-      browserUser(request, true, current.userId);
+      await account(tx.accounts, current.userId, current.authVersion, observedRole);
+      await browserUser(tx.accounts, request, true, current.userId);
       if (!approval) {
-        store!.saveAuthorization({ ...current, status: "denied" });
+        await tx.saveAuthorization({ ...current, status: "denied" });
         return protocolResponse({ redirectUri: callback(current, { error: "access_denied" }) });
       }
       const code = `oauth_code_${randomToken()}`;
-      store!.saveAuthorization({
+      await tx.saveAuthorization({
         ...current, status: "approved", scopes,
         authorizationContext: approval.authorizationContext,
         codeHash: sha256(code), codeExpiresAt: Math.min(current.expiresAt, Date.now() + CODE_SECONDS * 1000),
@@ -297,12 +294,13 @@ export function createOAuthService(input: OAuthConfig, accounts: ClankyAccountSt
     });
   }
 
-  function issue(
+  async function issue(
+    tx: OAuthTransaction,
     source: Pick<OAuthSessionRecord, "userId" | "authVersion" | "clientId" | "scopes" | "authorizationContext">,
     client: OAuthClient,
     familyId: string,
     expiresAt: number,
-  ): Response {
+  ): Promise<Response> {
     const now = Date.now();
     const access = `oauth_access_${randomToken()}`;
     const refresh = client.grantTypes.includes("refresh_token") ? `oauth_refresh_${randomToken()}` : undefined;
@@ -312,7 +310,7 @@ export function createOAuthService(input: OAuthConfig, accounts: ClankyAccountSt
       accessExpiresAt: Math.min(expiresAt, now + ACCESS_SECONDS * 1000),
       expiresAt: refresh ? expiresAt : Math.min(expiresAt, now + ACCESS_SECONDS * 1000), createdAt: now,
     };
-    store!.saveSession(session);
+    await tx.saveSession(session);
     return protocolResponse({
       access_token: access, token_type: "Bearer",
       expires_in: Math.max(0, Math.floor((session.accessExpiresAt - now) / 1000)),
@@ -329,8 +327,8 @@ export function createOAuthService(input: OAuthConfig, accounts: ClankyAccountSt
       const verifier = parameters.get("code_verifier");
       if (!code || !/^oauth_code_[A-Za-z0-9_-]{43}$/.test(code)
         || !verifier || !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier)) oauthError("invalid_grant", "Invalid authorization code or PKCE verifier");
-      return store!.transaction(() => {
-        const record = store!.getAuthorizationByCode(sha256(code));
+      return store.transaction(async (tx) => {
+        const record = await tx.getAuthorizationByCode(sha256(code));
         if (!record || !["approved", "consumed"].includes(record.status)
           || record.clientId !== client.clientId || record.redirectUri !== parameters.get("redirect_uri")
           || !oauthRedirectMatches(client, record.redirectUri)
@@ -338,9 +336,9 @@ export function createOAuthService(input: OAuthConfig, accounts: ClankyAccountSt
           || !secureEqual(record.codeChallenge, sha256(verifier))) {
           oauthError("invalid_grant", "Invalid authorization code or PKCE verifier");
         }
-        account(record.userId, record.authVersion);
+        await account(tx.accounts, record.userId, record.authVersion);
         if (record.status === "consumed") {
-          if (record.familyId) store!.revokeFamily(record.familyId, Date.now());
+          if (record.familyId) await tx.revokeFamily(record.familyId, Date.now());
           return protocolResponse({ error: "invalid_grant", error_description: "Authorization code has already been used" }, 400);
         }
         if (record.expiresAt <= Date.now() || !record.codeExpiresAt || record.codeExpiresAt <= Date.now()) {
@@ -348,8 +346,8 @@ export function createOAuthService(input: OAuthConfig, accounts: ClankyAccountSt
         }
         const familyId = crypto.randomUUID();
         const expiresAt = Date.now() + (client.grantTypes.includes("refresh_token") ? REFRESH_SECONDS : ACCESS_SECONDS) * 1000;
-        store!.saveAuthorization({ ...record, status: "consumed", familyId, expiresAt });
-        return issue({
+        await tx.saveAuthorization({ ...record, status: "consumed", familyId, expiresAt });
+        return issue(tx, {
           userId: record.userId!, authVersion: record.authVersion!, clientId: client.clientId,
           scopes: record.scopes, authorizationContext: record.authorizationContext ?? {},
         }, client, familyId, expiresAt);
@@ -360,33 +358,33 @@ export function createOAuthService(input: OAuthConfig, accounts: ClankyAccountSt
     }
     const refresh = parameters.get("refresh_token");
     if (!refresh || !/^oauth_refresh_[A-Za-z0-9_-]{43}$/.test(refresh)) oauthError("invalid_grant", "Invalid refresh token");
-    const snapshot = store!.getSessionByTokenHash(sha256(refresh));
+    const snapshot = await store.getSessionByTokenHash(sha256(refresh));
     if (!snapshot || snapshot.clientId !== client.clientId || snapshot.issuer !== config.issuer || snapshot.resource !== config.resource) {
       oauthError("invalid_grant", "Invalid refresh token");
     }
-    const observed = principal(snapshot);
+    const observed = await principal(accounts, snapshot);
     // Application policy denial/failure must not mask binding-verified replay.
     const policy = snapshot.revokedAt !== undefined ? { allowed: false } : await admitted(observed).then(
       allowed => ({ allowed }),
       (error: unknown) => ({ error }),
     );
-    return store!.transaction(() => {
-      const current = store!.getSessionByTokenHash(sha256(refresh));
+    return store.transaction(async (tx) => {
+      const current = await tx.getSessionByTokenHash(sha256(refresh));
       if (!current || current.clientId !== client.clientId || current.expiresAt <= Date.now()) {
         oauthError("invalid_grant", "Invalid refresh token");
       }
       if (current.revokedAt !== undefined) {
-        store!.revokeFamily(current.familyId, Date.now());
+        await tx.revokeFamily(current.familyId, Date.now());
         // Commit replay revocation rather than throwing and rolling it back.
         return protocolResponse({ error: "invalid_grant", error_description: "Invalid refresh token" }, 400);
       }
       if ("error" in policy) throw policy.error;
       if (!policy.allowed) oauthError("invalid_grant", "Authorization is no longer valid");
-      account(current.userId, current.authVersion, observed.user.role);
+      await account(tx.accounts, current.userId, current.authVersion, observed.user.role);
       const scopes = parameters.has("scope") ? oauthScopes(parameters.get("scope")) : current.scopes;
       if (scopes.some(scope => !current.scopes.includes(scope))) oauthError("invalid_scope", "Refresh cannot widen authorization");
-      store!.saveSession({ ...current, revokedAt: Date.now() });
-      return issue({ ...current, scopes }, client, current.familyId, current.expiresAt);
+      await tx.saveSession({ ...current, revokedAt: Date.now() });
+      return issue(tx, { ...current, scopes }, client, current.familyId, current.expiresAt);
     });
   }
 
@@ -395,10 +393,10 @@ export function createOAuthService(input: OAuthConfig, accounts: ClankyAccountSt
     const client = await authenticateOAuthClient(id => clients.resolve(id, request.signal), request, parameters);
     const value = parameters.get("token");
     if (!value) oauthError("invalid_request", "A token is required");
-    return store!.transaction(() => {
-      const session = store!.getSessionByTokenHash(sha256(value));
+    return store.transaction(async (tx) => {
+      const session = await tx.getSessionByTokenHash(sha256(value));
       if (session?.clientId === client.clientId && session.issuer === config.issuer && session.resource === config.resource) {
-        store!.revokeFamily(session.familyId, Date.now());
+        await tx.revokeFamily(session.familyId, Date.now());
       }
       return protocolResponse({});
     });
@@ -412,19 +410,17 @@ export function createOAuthService(input: OAuthConfig, accounts: ClankyAccountSt
     const user = authentication.requireUser(auth);
     const originError = checkSameOrigin(request, runtime, auth);
     if (originError) return originError;
-    return store!.transaction(() => {
-      const sessions = store!.listSessions(user.id).filter(session => validSession(session, Date.now()));
+    return store.transaction(async (tx) => {
+      const sessions = (await tx.listSessions(user.id)).filter(session => validSession(session, Date.now()));
       if (request.method === "DELETE") {
         const id = uniqueOAuthParameters(new URL(request.url).searchParams).get("id");
         const found = sessions.find(session => session.familyId === id);
-        if (found) store!.revokeFamily(found.familyId, Date.now());
+        if (found) await tx.revokeFamily(found.familyId, Date.now());
         return protocolResponse({});
       }
+      const current = await tx.accounts.getUserById(user.id);
       return protocolResponse({
-        grants: sessions.filter(session => {
-          const current = accounts.getUserById(user.id);
-          return current?.authVersion === session.authVersion;
-        }).map(session => ({
+        grants: sessions.filter(session => current?.authVersion === session.authVersion).map(session => ({
           id: session.familyId, clientId: session.clientId,
           clientName: session.clientName,
           resource: session.resource, scopes: session.scopes,
@@ -494,7 +490,7 @@ export function createOAuthService(input: OAuthConfig, accounts: ClankyAccountSt
       }
       switch (endpoint) {
         case "/register": return respond(request.method === "POST"
-          ? protocolResponse(clients.register(await parseJson(request, z.unknown(), {
+          ? protocolResponse(await clients.register(await parseJson(request, z.unknown(), {
             requireContentType: true, maxBytes: 16 * 1024,
           })), 201) : methodNotAllowed(["POST"]));
         case "/authorize": return request.method === "GET" ? await begin(request) : methodNotAllowed(["GET"]);

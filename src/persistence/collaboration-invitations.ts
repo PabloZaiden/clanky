@@ -11,7 +11,8 @@ import {
 import { CollaborationInvitationSchema, CollaborationWorkspacePermissionSchema } from "@/contracts/schemas/collaboration";
 import type { AcceptCollaborationInvitation } from "@/contracts/schemas/collaboration";
 import { DomainError } from "../domain/domain-error";
-import { getDatabase } from "./database";
+import { getSqlConnection } from "./database";
+import type { SqlExecutor } from "./sql-connection";
 import { getCollaborationGuestByNodeInternal } from "./collaboration-guests";
 import {
   getCollaborationControllerIdentityInternal,
@@ -38,12 +39,12 @@ const InvitationRowSchema = z.object({
   z.object({ controller_url: z.null(), relay_url: z.string(), relay_fingerprint: z.string() }),
 ]));
 
-function decodeInvitation(value: unknown): CollaborationInvitation {
+async function decodeInvitation(value: unknown, db: SqlExecutor): Promise<CollaborationInvitation> {
   const row = parseCollaborationRecord(InvitationRowSchema, value);
-  const relations = getDatabase().query(`
+  const relations = await db.all(`
     SELECT workspace_id AS id, permission FROM collaboration_invitation_workspaces
-    WHERE invitation_id = ? AND owner_user_id = ? ORDER BY workspace_id
-  `).all(row.id, row.owner_user_id);
+    WHERE invitation_id = $1 AND owner_user_id = $2 ORDER BY workspace_id
+  `, [row.id, row.owner_user_id]);
   const workspaces = parseCollaborationRecord(z.array(z.object({
     id: z.string().min(1), permission: CollaborationWorkspacePermissionSchema,
   })), relations);
@@ -62,71 +63,70 @@ function decodeInvitation(value: unknown): CollaborationInvitation {
   });
 }
 
-export function saveCollaborationInvitation(
+export async function saveCollaborationInvitation(
   ownerUserId: string,
   tokenHash: string,
   invitation: CollaborationInvitation,
-): void {
-  const db = getDatabase();
+): Promise<void> {
   const route = collaborationRoute(invitation);
-  db.transaction(() => {
-    if (!invitation.allWorkspacesAdmin) requireCollaborationWorkspaces(ownerUserId, invitation.workspaceIds);
-    db.query("DELETE FROM collaboration_invitations WHERE owner_user_id = ? AND expires_at <= ?")
-      .run(ownerUserId, invitation.createdAt);
+  await getSqlConnection().transaction(async (db) => {
+    if (!invitation.allWorkspacesAdmin) await requireCollaborationWorkspaces(ownerUserId, invitation.workspaceIds, db);
+    await db.run("DELETE FROM collaboration_invitations WHERE owner_user_id = $1 AND expires_at <= $2",
+      [ownerUserId, invitation.createdAt]);
     const count = parseCollaborationRecord(z.object({ count: z.number().int() }),
-      db.query("SELECT count(*) AS count FROM collaboration_invitations WHERE owner_user_id = ?").get(ownerUserId));
+      await db.get("SELECT count(*) AS count FROM collaboration_invitations WHERE owner_user_id = $1", [ownerUserId]));
     if (count.count >= COLLABORATION_MAX_INVITATIONS) {
       throw new DomainError("collaboration_invitation_limit", "Too many unexpired collaboration invitations.");
     }
-    db.query(`
+    await db.run(`
       INSERT INTO collaboration_invitations
         (id, owner_user_id, token_hash, protocol_version, controller_node_id, controller_public_key,
          controller_fingerprint, name, controller_url, relay_url, relay_fingerprint,
          created_at, expires_at, consumed_at, revoked_at, workspace_count, all_workspaces_admin)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)
-    `).run(invitation.id, ownerUserId, tokenHash, invitation.protocolVersion,
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NULL, NULL, $14, $15)
+    `, [invitation.id, ownerUserId, tokenHash, invitation.protocolVersion,
       invitation.controller.nodeId, invitation.controller.publicKey,
       invitation.controller.fingerprint, invitation.name,
       route.controllerUrl ?? null, route.relayUrl ?? null, route.relayFingerprint ?? null, invitation.createdAt,
-      invitation.expiresAt, invitation.workspaceIds.length, invitation.allWorkspacesAdmin ? 1 : 0);
-    const insert = db.query(`
+      invitation.expiresAt, invitation.workspaceIds.length, invitation.allWorkspacesAdmin ? 1 : 0]);
+    const insert = `
       INSERT INTO collaboration_invitation_workspaces (invitation_id, owner_user_id, workspace_id, permission)
-      VALUES (?, ?, ?, ?)
-    `);
+      VALUES ($1, $2, $3, $4)
+    `;
     for (const workspaceId of invitation.workspaceIds) {
-      insert.run(invitation.id, ownerUserId, workspaceId, invitation.workspacePermissions[workspaceId]!);
+      await db.run(insert, [invitation.id, ownerUserId, workspaceId, invitation.workspacePermissions[workspaceId]!]);
     }
-  }).immediate();
+  });
 }
 
-export function listCollaborationInvitations(ownerUserId: string): CollaborationInvitation[] {
-  return getDatabase().query(`
-    SELECT * FROM collaboration_invitations WHERE owner_user_id = ? ORDER BY created_at, id
-  `).all(ownerUserId).map(decodeInvitation);
+export async function listCollaborationInvitations(ownerUserId: string): Promise<CollaborationInvitation[]> {
+  const db = getSqlConnection();
+  const rows = await db.all(`
+    SELECT * FROM collaboration_invitations WHERE owner_user_id = $1 ORDER BY created_at, id
+  `, [ownerUserId]);
+  return Promise.all(rows.map((row) => decodeInvitation(row, db)));
 }
 
-export function revokeCollaborationInvitation(ownerUserId: string, id: string, now: string): void {
-  const result = getDatabase().query(`
-    UPDATE collaboration_invitations SET revoked_at = COALESCE(revoked_at, ?)
-    WHERE id = ? AND owner_user_id = ?
-  `).run(now, id, ownerUserId);
+export async function revokeCollaborationInvitation(ownerUserId: string, id: string, now: string): Promise<void> {
+  const result = await getSqlConnection().run(`
+    UPDATE collaboration_invitations SET revoked_at = COALESCE(revoked_at, $1)
+    WHERE id = $2 AND owner_user_id = $3
+  `, [now, id, ownerUserId]);
   if (result.changes === 0) {
     throw new DomainError("collaboration_invitation_not_found", "Invitation not found.");
   }
 }
 
-export function consumeCollaborationInvitation(
+export async function consumeCollaborationInvitation(
   input: AcceptCollaborationInvitation & { tokenHash: string; now: string },
-): CollaborationGuestGrant {
-  const db = getDatabase();
-  return db.transaction(() => {
-    const value = db.query("SELECT * FROM collaboration_invitations WHERE token_hash = ?")
-      .get(input.tokenHash);
+): Promise<CollaborationGuestGrant> {
+  return getSqlConnection().transaction(async (db) => {
+    const value = await db.get("SELECT * FROM collaboration_invitations WHERE token_hash = $1", [input.tokenHash]);
     if (!value) {
       throw new DomainError("collaboration_invitation_unavailable", "The invitation is unavailable or expired.");
     }
     const row = parseCollaborationRecord(InvitationRowSchema, value);
-    const invitation = decodeInvitation(value);
+    const invitation = await decodeInvitation(value, db);
     if (invitation.revokedAt !== null || invitation.consumedAt !== null
       || invitation.expiresAt <= input.now) {
       throw new DomainError("collaboration_invitation_unavailable", "The invitation is unavailable or expired.");
@@ -134,7 +134,7 @@ export function consumeCollaborationInvitation(
     if (!sameCollaborationRoute(input, invitation)) {
       throw new DomainError("collaboration_relay_mismatch", "The invitation route does not match.");
     }
-    const controller = getCollaborationControllerIdentityInternal();
+    const controller = await getCollaborationControllerIdentityInternal(db);
     if (!controller || controller.nodeId !== invitation.controller.nodeId
       || controller.publicKey !== invitation.controller.publicKey
       || controller.fingerprint !== invitation.controller.fingerprint) {
@@ -143,42 +143,45 @@ export function consumeCollaborationInvitation(
     if (invitation.workspaceIds.length !== row.workspace_count) {
       throw new DomainError("collaboration_workspace_unavailable", "One or more selected workspaces are unavailable.");
     }
-    if (!invitation.allWorkspacesAdmin) requireCollaborationWorkspaces(row.owner_user_id, invitation.workspaceIds);
-    if (db.query("SELECT 1 FROM collaboration_guests WHERE node_id = ? OR fingerprint = ?")
-      .get(input.guest.nodeId, input.guest.fingerprint)) {
+    if (!invitation.allWorkspacesAdmin) await requireCollaborationWorkspaces(row.owner_user_id, invitation.workspaceIds, db);
+    if (await db.get("SELECT 1 FROM collaboration_guests WHERE node_id = $1 OR fingerprint = $2",
+      [input.guest.nodeId, input.guest.fingerprint])) {
       throw new DomainError("collaboration_identity_already_paired", "Use a new identity for each collaboration pairing.");
     }
     const count = parseCollaborationRecord(z.object({ count: z.number().int() }),
-      db.query("SELECT count(*) AS count FROM collaboration_guests WHERE owner_user_id = ?").get(row.owner_user_id));
+      await db.get("SELECT count(*) AS count FROM collaboration_guests WHERE owner_user_id = $1", [row.owner_user_id]));
     if (count.count >= COLLABORATION_MAX_GUESTS) {
       throw new DomainError("collaboration_guest_limit", "The collaboration guest limit has been reached.");
     }
     const guestId = randomUUID();
     const route = collaborationRoute(invitation);
-    db.query(`
+    await db.run(`
       INSERT INTO collaboration_guests
         (id, owner_user_id, node_id, public_key, fingerprint, name,
          controller_url, relay_url, relay_fingerprint, created_at, revoked_at, all_workspaces_admin)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
-    `).run(guestId, row.owner_user_id, input.guest.nodeId, input.guest.publicKey,
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULL, $11)
+    `, [guestId, row.owner_user_id, input.guest.nodeId, input.guest.publicKey,
       input.guest.fingerprint, input.name ?? invitation.name,
       route.controllerUrl ?? null, route.relayUrl ?? null, route.relayFingerprint ?? null,
-      input.now, invitation.allWorkspacesAdmin ? 1 : 0);
-    const insert = db.query(`
+      input.now, invitation.allWorkspacesAdmin ? 1 : 0]);
+    const insert = `
       INSERT INTO collaboration_memberships (guest_id, owner_user_id, workspace_id, permission, revoked_at)
-      VALUES (?, ?, ?, ?, NULL)
-    `);
+      VALUES ($1, $2, $3, $4, NULL)
+    `;
     for (const workspaceId of invitation.workspaceIds) {
-      insert.run(guestId, row.owner_user_id, workspaceId, invitation.workspacePermissions[workspaceId]!);
+      await db.run(insert, [guestId, row.owner_user_id, workspaceId, invitation.workspacePermissions[workspaceId]!]);
     }
-    db.query(`
-      UPDATE collaboration_invitations SET consumed_at = ?
-      WHERE id = ? AND consumed_at IS NULL AND revoked_at IS NULL
-    `).run(input.now, invitation.id);
-    const grant = getCollaborationGuestByNodeInternal(input.guest.nodeId);
+    const consumed = await db.run(`
+      UPDATE collaboration_invitations SET consumed_at = $1
+      WHERE id = $2 AND consumed_at IS NULL AND revoked_at IS NULL
+    `, [input.now, invitation.id]);
+    if (consumed.changes !== 1) {
+      throw new DomainError("collaboration_invitation_unavailable", "The invitation is unavailable or expired.");
+    }
+    const grant = await getCollaborationGuestByNodeInternal(input.guest.nodeId, db);
     if (!grant) {
       throw new DomainError("collaboration_storage_invalid", "The accepted guest could not be loaded.");
     }
     return grant;
-  }).immediate();
+  });
 }

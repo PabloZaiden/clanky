@@ -54,7 +54,7 @@ export const workerUpdateRoutes = defineRoutes({
     },
     async GET(_req, ctx): Promise<Response> {
       try {
-        return Response.json({ jobs: workerUpdateManager.listJobs() });
+        return Response.json({ jobs: await workerUpdateManager.listJobs() });
       } catch (error) {
         log.error("Failed to list worker update jobs", {
           userId: ctx.requireOwner().id,
@@ -107,7 +107,7 @@ export const workerUpdateRoutes = defineRoutes({
     },
     async GET(_req, ctx): Promise<Response> {
       try {
-        const snapshot = workerUpdateManager.getJobSnapshot(ctx.params["id"]!);
+        const snapshot = await workerUpdateManager.getJobSnapshot(ctx.params["id"]!);
         if (!snapshot) {
           return errorResponse("not_found", "Worker update job not found", 404);
         }
@@ -142,7 +142,7 @@ export const workerUpdateRoutes = defineRoutes({
     },
     async POST(_req, ctx): Promise<Response> {
       try {
-        const result = workerUpdateManager.dismissJob(ctx.params["id"]!);
+        const result = await workerUpdateManager.dismissJob(ctx.params["id"]!);
         if (result === "not_found") {
           return errorResponse("not_found", "Worker update job not found", 404);
         }

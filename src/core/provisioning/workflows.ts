@@ -111,12 +111,12 @@ export class ProvisioningWorkflows {
       };
       const executor = await this.remoteExecutor.acquire(record, "/");
 
-      setStep(record, this.maxLogEntries, "verify_environment", "Checking for environment");
+      await setStep(record, this.maxLogEntries, "verify_environment", "Checking for environment");
       await this.remoteExecutor.verifyEnvironment(record, executor);
 
-      setStep(record, this.maxLogEntries, "prepare_directory", "Preparing remote base directory");
+      await setStep(record, this.maxLogEntries, "prepare_directory", "Preparing remote base directory");
       await this.remoteExecutor.prepareBaseDirectory(record, executor);
-      setStep(record, this.maxLogEntries, "clone_repo", "Preparing repository checkout");
+      await setStep(record, this.maxLogEntries, "clone_repo", "Preparing repository checkout");
       if (record.job.config.sshKeyIds?.length) {
         sshGrantCleanup = attempt.registerCleanup("Initial SSH key grants", async () => {
           await discardProvisioningSshKeyGrants(record.owner.id, record.job.config.id);
@@ -129,8 +129,8 @@ export class ProvisioningWorkflows {
         provisioningOperationId: record.job.config.id,
         host: binding.host,
         keyIds: record.job.config.sshKeyIds ?? [],
-        assertActive: () => {
-          const saved = loadProvisioningJob(record.owner.id, record.job.config.id);
+        assertActive: async () => {
+          const saved = await loadProvisioningJob(record.owner.id, record.job.config.id);
           if (record.abortController.signal.aborted || record.attempt !== attempt
             || !saved || isProvisioningJobTerminal(saved.job.state.status)) {
             throw new Error("The provisioning operation no longer authorizes SSH access.");
@@ -145,7 +145,7 @@ export class ProvisioningWorkflows {
       } finally {
         await sshLease.close();
       }
-      this.updateState(record, { targetDirectory });
+      await this.updateState(record, { targetDirectory });
 
       const automaticWorker = !record.job.config.workspaceWorkerEnrollmentId;
       const relayOnlyWorker = automaticWorker;
@@ -159,7 +159,7 @@ export class ProvisioningWorkflows {
         runtimeAdapter: automaticWorker ? serverSettings.agent.adapter : undefined,
       };
 
-      setStep(record, this.maxLogEntries, "environment_up", "Starting environment");
+      await setStep(record, this.maxLogEntries, "environment_up", "Starting environment");
       await this.runCmd(record, executor, {
         step: "environment_up",
         label: "Running environment up",
@@ -176,7 +176,7 @@ export class ProvisioningWorkflows {
         errorMessage: "Failed to start environment",
       });
 
-      setStep(record, this.maxLogEntries, "environment_status", "Reading environment status");
+      await setStep(record, this.maxLogEntries, "environment_status", "Reading environment status");
       let status = await this.remoteExecutor.readEnvironmentStatus(
         record,
         executor,
@@ -198,7 +198,7 @@ export class ProvisioningWorkflows {
           "environment status did not include a workdir value",
         );
       }
-      this.updateState(record, { resolvedDirectory, serverSettings });
+      await this.updateState(record, { resolvedDirectory, serverSettings });
 
       if (automaticWorker) {
         if (!status.workdir.trim()) {
@@ -269,14 +269,14 @@ export class ProvisioningWorkflows {
         workerProcessCleanup = workerResult.processCleanup;
       }
 
-      appendSystemLog(
+      await appendSystemLog(
         record,
         this.maxLogEntries,
         `Configured execution on ${binding.targetKey}`,
         "environment_status",
       );
 
-      setStep(record, this.maxLogEntries, "create_workspace", "Creating workspace record");
+      await setStep(record, this.maxLogEntries, "create_workspace", "Creating workspace record");
       const workspace = await workspaceManager.createWorkspace({
         name: record.job.config.name,
         directory: resolvedDirectory,
@@ -312,12 +312,12 @@ export class ProvisioningWorkflows {
             throw deletion.error;
           }
           if (record.job.state.workspaceId === workspace.id) {
-            attempt.update({
+            await attempt.update({
               workspaceId: undefined,
               workspaceAction: undefined,
             });
           }
-          appendSystemLog(
+          await appendSystemLog(
             record,
             this.maxLogEntries,
             "Removed the partially created workspace after provisioning failure",
@@ -325,14 +325,14 @@ export class ProvisioningWorkflows {
           );
         },
       );
-      this.updateState(record, {
+      await this.updateState(record, {
         workspaceId: workspace.id,
         workspaceAction: "created",
       });
       if (sshGrantCleanup) {
         await attachProvisioningSshKeyGrants(record.owner.id, record.job.config.id, workspace.id);
       }
-      appendSystemLog(record, this.maxLogEntries, `Created workspace ${workspace.name}`, "create_workspace");
+      await appendSystemLog(record, this.maxLogEntries, `Created workspace ${workspace.name}`, "create_workspace");
 
       workspaceCleanup.commit();
       workerEnrollmentCleanup?.commit();
@@ -418,13 +418,13 @@ export class ProvisioningWorkflows {
       }
       record.job.config.adapter = workspace.serverSettings.agent.adapter;
       record.job.config.provider = workspace.serverSettings.agent.provider;
-      updateProvisioningJob(record.owner.id, record.job);
+      await updateProvisioningJob(record.owner.id, record.job);
 
       const devcontainerSubpath =
         record.job.config.devcontainerSubpath ?? workspace.devcontainerSubpath;
       if (devcontainerSubpath && record.job.config.devcontainerSubpath !== devcontainerSubpath) {
         record.job.config.devcontainerSubpath = devcontainerSubpath;
-        updateProvisioningJob(record.owner.id, record.job);
+        await updateProvisioningJob(record.owner.id, record.job);
       }
 
       const binding = record.job.config.executionHostBinding;
@@ -434,7 +434,7 @@ export class ProvisioningWorkflows {
       );
       const automaticWorker = Boolean(record.job.config.workerEnrollmentId);
       const workerEnrollment = record.job.config.workerEnrollmentId
-        ? workspaceWorkerEnrollmentService.getStatus(
+        ? await workspaceWorkerEnrollmentService.getStatus(
             record.owner.id,
             record.job.config.workerEnrollmentId,
           )
@@ -466,16 +466,16 @@ export class ProvisioningWorkflows {
           );
         }
       }
-      this.updateState(record, {
+      await this.updateState(record, {
         targetDirectory,
         workspaceId,
         workspaceAction: "reused",
       });
 
-      setStep(record, this.maxLogEntries, "verify_environment", "Checking for environment");
+      await setStep(record, this.maxLogEntries, "verify_environment", "Checking for environment");
       await this.remoteExecutor.verifyEnvironment(record, executor);
 
-      setStep(record, this.maxLogEntries, "prepare_directory", "Verifying target directory");
+      await setStep(record, this.maxLogEntries, "prepare_directory", "Verifying target directory");
       const targetExists = await executor.directoryExists(targetDirectory);
       if (!targetExists) {
         throw new ProvisioningFailedError(
@@ -484,12 +484,12 @@ export class ProvisioningWorkflows {
           `Target directory does not exist on the remote host: ${targetDirectory}`,
         );
       }
-      appendSystemLog(record, this.maxLogEntries, `Target directory verified: ${targetDirectory}`, "prepare_directory");
+      await appendSystemLog(record, this.maxLogEntries, `Target directory verified: ${targetDirectory}`, "prepare_directory");
       const workerLauncherPaths = automaticWorker
         ? await this.workerLifecycle.prepareLauncher(record, executor, targetDirectory, workspace.directory)
         : undefined;
 
-      setStep(record, this.maxLogEntries, action.step, action.progressLabel);
+      await setStep(record, this.maxLogEntries, action.step, action.progressLabel);
       const recoveredStatus = await this.runLifecycleCommand(record, executor, {
         step: action.step,
         label: action.commandLabel,
@@ -514,7 +514,7 @@ export class ProvisioningWorkflows {
         errorMessage: action.errorMessage,
       });
 
-      setStep(record, this.maxLogEntries, "environment_status", "Reading environment status");
+      await setStep(record, this.maxLogEntries, "environment_status", "Reading environment status");
       const status = recoveredStatus ?? await this.remoteExecutor.readEnvironmentStatus(
         record,
         executor,
@@ -554,8 +554,8 @@ export class ProvisioningWorkflows {
       }
 
       await backendManager.resetWorkspaceConnection(workspaceId);
-      this.updateState(record, { resolvedDirectory, serverSettings });
-      appendSystemLog(
+      await this.updateState(record, { resolvedDirectory, serverSettings });
+      await appendSystemLog(
         record,
         this.maxLogEntries,
         `Resolved execution on ${binding.targetKey}`,
@@ -578,7 +578,7 @@ export class ProvisioningWorkflows {
           `Workspace ${workspaceId} not found or could not be updated`,
         );
       }
-      appendSystemLog(record, this.maxLogEntries, "Updated workspace server settings", "environment_status");
+      await appendSystemLog(record, this.maxLogEntries, "Updated workspace server settings", "environment_status");
 
       await attempt.complete(action.completionMessage, "workspace_ready");
     } catch (error) {
@@ -608,10 +608,10 @@ export class ProvisioningWorkflows {
         record.job.config.targetDirectory ?? "/",
       );
 
-      setStep(record, this.maxLogEntries, "verify_environment", "Checking for environment");
+      await setStep(record, this.maxLogEntries, "verify_environment", "Checking for environment");
       await this.remoteExecutor.verifyEnvironment(record, executor);
 
-      setStep(record, this.maxLogEntries, "environment_arise", "Running environment arise");
+      await setStep(record, this.maxLogEntries, "environment_arise", "Running environment arise");
       await this.runCmd(record, executor, {
         step: "environment_arise",
         label: "Running environment arise",
@@ -657,11 +657,11 @@ export class ProvisioningWorkflows {
       if (!(error instanceof ProvisioningFailedError)
         || error.code !== "provisioning_execution_unconfirmed") throw error;
       // Continue only with the existing environment/worker probes, never replay the command.
-      this.updateState(record, {
+      await this.updateState(record, {
         status: "verifying",
         recovery: { step: options.step, status: "verifying" },
       });
-      appendSystemLog(record, this.maxLogEntries, "Command response lost. Verifying workspace recovery.", options.step);
+      await appendSystemLog(record, this.maxLogEntries, "Command response lost. Verifying workspace recovery.", options.step);
       return await this.remoteExecutor.confirmLifecycleRecovery(
         record, executor, options.cwd ?? record.job.config.targetDirectory ?? "/",
       );
@@ -671,12 +671,11 @@ export class ProvisioningWorkflows {
   private updateState(
     record: ProvisioningJobRecord,
     updates: Partial<ProvisioningJob["state"]>,
-  ): void {
+  ): Promise<void> {
     if (record.attempt) {
-      record.attempt.update(updates);
-      return;
+      return record.attempt.update(updates);
     }
-    persistProvisioningState(record, updates, "ProvisioningWorkflows.updateState");
+    return persistProvisioningState(record, updates, "ProvisioningWorkflows.updateState");
   }
 
   private runCmd(

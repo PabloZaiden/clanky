@@ -6,26 +6,11 @@ import {
   MANAGED_CONTEXT_TYPES,
   type ManagedContextType,
 } from "@/shared/context-api-key";
-import type { ContextApiKeyAssociation, NewContextApiKeyAssociation } from "./types";
+import type { ContextApiKeyAssociation } from "./types";
 
 function isManagedContextType(value: unknown): value is ManagedContextType {
   return typeof value === "string"
     && MANAGED_CONTEXT_TYPES.includes(value as ManagedContextType);
-}
-
-export function associationToRow(
-  association: NewContextApiKeyAssociation & { userId: string },
-): Record<string, unknown> {
-  return {
-    user_id: association.userId,
-    workspace_id: association.workspaceId,
-    context_type: association.contextType,
-    context_id: association.contextId,
-    api_key_id: association.apiKeyId,
-    generation: association.generation,
-    created_at: association.createdAt ?? new Date().toISOString(),
-    revoked_at: association.revokedAt ?? null,
-  };
 }
 
 export function rowToAssociation(row: Record<string, unknown>): ContextApiKeyAssociation {

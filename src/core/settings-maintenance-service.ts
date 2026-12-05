@@ -25,7 +25,7 @@ export class SettingsMaintenanceService {
     log.debug("Resetting all backend connections before database reset");
     try {
       await backendManager.resetAllConnections();
-      log.debug("Deleting and reinitializing database");
+      log.debug("Resetting persisted application data");
       await deleteAndReinitializeDatabase();
     } catch (error) {
       throw new DomainError("reset_failed", String(error), { cause: error });

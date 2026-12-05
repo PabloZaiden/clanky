@@ -192,7 +192,7 @@ export const controlRoutes = defineRoutes({
       try {
         const api = control();
         requireAccountOrExecution(ctx);
-        return Response.json(api.integrations.list(), { headers: NO_STORE });
+        return Response.json(await api.integrations.list(), { headers: NO_STORE });
       } catch (error) { return controlErrorResponse(error); }
     },
     async POST(req, ctx) {
@@ -215,7 +215,7 @@ export const controlRoutes = defineRoutes({
       try {
         const api = control();
         requireAccountOrExecution(ctx);
-        api.integrations.revoke(ctx.params["id"]!);
+        await api.integrations.revoke(ctx.params["id"]!);
         ctx.realtime.publishChanged("control-credentials");
         return Response.json({ revoked: true }, { headers: NO_STORE });
       } catch (error) { return controlErrorResponse(error); }

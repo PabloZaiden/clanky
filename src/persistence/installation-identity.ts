@@ -1,68 +1,63 @@
 /**
- * Stable identity for the local Clanky installation.
- *
- * This identifier is deliberately stored outside the Mesh signing identity.
- * Rotating or rejoining Mesh must not change the identity of the local
- * execution host used by workspace terminal bindings.
+ * Stable installation ID, independent of the Mesh signing identity.
  */
 
-import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import type { Database } from "bun:sqlite";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { getDataDir } from "./database";
+import { getSqlExecutor } from "./database";
 import { DomainError } from "../domain/domain-error";
 
 const INSTALLATION_ID_FILE_NAME = "installation-id";
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-let installationIdPromise: Promise<string> | undefined;
-
-function installationIdPath(): string {
-  return join(getDataDir(), INSTALLATION_ID_FILE_NAME);
-}
+const SELECT_ID = "SELECT id FROM installation_identity WHERE singleton = 1";
 
 function validateInstallationId(value: string): string {
   const normalized = value.trim();
   if (!UUID_PATTERN.test(normalized)) {
-    throw new DomainError(
-      "installation_identity_invalid",
-      "The local installation identity is invalid.",
-    );
+    throw new DomainError("installation_identity_invalid", "The local installation identity is invalid.");
   }
   return normalized;
 }
 
-async function loadOrCreateInstallationId(): Promise<string> {
-  const path = installationIdPath();
-  const file = Bun.file(path);
-  if (await file.exists()) {
-    return validateInstallationId(await file.text());
-  }
-
-  await mkdir(dirname(path), { recursive: true });
-  const generated = crypto.randomUUID();
-  try {
-    await writeFile(path, `${generated}\n`, { encoding: "utf8", flag: "wx", mode: 0o600 });
-  } catch (error) {
-    if (!(error instanceof Error) || !("code" in error) || error.code !== "EEXIST") {
-      throw new DomainError(
-        "installation_identity_write_failed",
-        "The local installation identity could not be persisted.",
-        { cause: error },
-      );
-    }
-  }
-  await chmod(path, 0o600);
-  return validateInstallationId((await readFile(path, "utf8")).trim());
+export function initializeInstallationIdentityStore(db: Database, id?: string): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS installation_identity (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    id TEXT NOT NULL
+  )`);
+  if (id) writeInstallationId(db, id);
 }
 
-/**
- * Return the durable local installation ID, coalescing concurrent first-use
- * calls so two startup paths cannot create competing identities.
- */
+export function migrateInstallationIdentity(db: Database): void {
+  initializeInstallationIdentityStore(db);
+  if (readInstallationId(db)) return;
+  let legacyId: string;
+  try {
+    legacyId = readFileSync(join(dirname(db.filename), INSTALLATION_ID_FILE_NAME), "utf8");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return;
+    throw new DomainError("installation_identity_invalid", "The legacy installation ID could not be read.", { cause: error });
+  }
+  writeInstallationId(db, validateInstallationId(legacyId));
+}
+
+export function readInstallationId(db: Database): string | undefined {
+  const row = db.query<{ id: string }, []>(SELECT_ID).get();
+  return row ? validateInstallationId(row.id) : undefined;
+}
+
+export function writeInstallationId(db: Database, id: string): void {
+  db.run(`INSERT INTO installation_identity (singleton, id) VALUES (1, ?)
+    ON CONFLICT (singleton) DO UPDATE SET id = excluded.id`, [id]);
+}
+
 export async function ensureLocalInstallationId(): Promise<string> {
-  installationIdPromise ??= loadOrCreateInstallationId().catch((error: unknown) => {
-    installationIdPromise = undefined;
-    throw error;
-  });
-  return await installationIdPromise;
+  const db = getSqlExecutor();
+  const existing = await db.get<{ id: string }>(SELECT_ID);
+  if (existing) return validateInstallationId(existing.id);
+
+  await db.run("INSERT INTO installation_identity (singleton, id) VALUES (1, $1) ON CONFLICT (singleton) DO NOTHING", [crypto.randomUUID()]);
+  const created = await db.get<{ id: string }>(SELECT_ID);
+  if (!created) throw new DomainError("installation_identity_write_failed", "The local installation identity could not be persisted.");
+  return validateInstallationId(created.id);
 }

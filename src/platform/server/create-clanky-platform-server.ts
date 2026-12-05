@@ -46,9 +46,9 @@ function restoreServerLogs(enabled: boolean, reset = false): void {
   }
 }
 
-export function createClankyPlatformServer<TEvent = unknown>(
+export async function createClankyPlatformServer<TEvent = unknown>(
   input: WebAppServerConfig<TEvent>,
-): WebAppServer<TEvent> {
+): Promise<WebAppServer<TEvent>> {
   if (input.requestFilter && input.web !== false) throw new Error("requestFilter requires web: false");
   const config = input.runtimeConfig ?? readRuntimeConfig(input);
   const store = input.store;
@@ -57,14 +57,14 @@ export function createClankyPlatformServer<TEvent = unknown>(
   const deviceAuthEnabled = input.auth?.deviceAuth ?? false;
   const wsPath = input.realtime?.path ?? "/api/ws";
   const version = input.version ?? "0.0.0-development";
-  restoreServerLogs(store.getServerLogsEnabledPreference() ?? false, true);
+  restoreServerLogs(await store.getServerLogsEnabledPreference() ?? false, true);
   const serverLogs: ServerLogStorage = {
     ...serverLogStorage,
     setEnabled(enabled) {
       serverLogStorage.setEnabled(enabled);
     },
   };
-  const level = resolveEffectiveLogLevel(config, store.getLogLevelPreference());
+  const level = resolveEffectiveLogLevel(config, await store.getLogLevelPreference());
   setLogLevel(level);
   input.logLevel?.onChange?.(level);
   const authentication = createAuthentication({
@@ -167,7 +167,7 @@ export function createClankyPlatformServer<TEvent = unknown>(
     lifecycle: {
       ...input.lifecycle,
       beforeStart: async () => {
-        restoreServerLogs(store.getServerLogsEnabledPreference() ?? false);
+        restoreServerLogs(await store.getServerLogsEnabledPreference() ?? false);
         await input.lifecycle?.beforeStart?.();
       },
       afterStop: async server => {
@@ -197,15 +197,15 @@ export function createClankyPlatformServer<TEvent = unknown>(
     options: AuthenticatedDispatchOptions<TAuthorization>,
   ): Promise<Response | undefined> {
     if (!await allowed(request)) return responseForRequest(request, withSecurityHeaders(notFound()));
-    const user = store.getUserById(options.userId);
+    const user = await store.getUserById(options.userId);
     if (!user || user.disabledAt) {
       return responseForRequest(request, withSecurityHeaders(errorResponse(403, "authentication_required", "An enabled account is required")));
     }
     const result = await dispatcher.dispatch(request, undefined, undefined, {
       ...options,
       actor: Object.freeze(toCurrentUser(user)),
-      validateActor() {
-        const current = store.getUserById(user.id);
+      async validateActor() {
+        const current = await store.getUserById(user.id);
         return Boolean(current && !current.disabledAt && current.authVersion === user.authVersion && current.role === user.role);
       },
     });

@@ -7,7 +7,8 @@ import type { HarnessConversationBinding } from "@/shared/harness-control";
 import { TOKEN_USAGE_FIELDS, type HarnessUsageSnapshot, type TokenCounts, type TokenUsageSummary } from "@/shared/harness-usage";
 import { HarnessUsageSnapshotSchema, TokenUsageSummarySchema } from "@/contracts/schemas/harness-usage";
 import { HarnessError } from "../backends/harness-errors";
-import { getDatabase } from "./database";
+import { getSqlConnection } from "./database";
+import type { SqlExecutor } from "./sql-connection";
 import { requireResourcePersistenceUserId } from "./ownership";
 import { parseStoredHarnessBinding } from "./harness-binding";
 import { invalidateChatMetadata } from "./chats/metadata-cache";
@@ -86,47 +87,41 @@ function sourceKey(binding: HarnessConversationBinding): string {
   return JSON.stringify([binding.adapter, binding.executionHost?.targetKey ?? "local", binding.nativeId]);
 }
 
-function updateSummaries(context: HarnessContext, row: Pick<UsageRow, "chat_id">): UsageChange {
-  const db = getDatabase();
-  const userId = requireResourcePersistenceUserId(context.kind, context.id);
+async function updateSummaries(db: SqlExecutor, context: HarnessContext, userId: string, row: Pick<UsageRow, "chat_id">): Promise<UsageChange> {
   const contexts: HarnessContext[] = [context];
   const runs: UsageChange["runs"] = [];
   if (row.chat_id) {
-    const summary = summarize(db.query<UsageRow, [string, string]>(
-      "SELECT * FROM harness_usage WHERE user_id = ? AND chat_id = ?",
-    ).all(userId, row.chat_id));
+    const summary = summarize(await db.all<UsageRow>(
+      "SELECT * FROM harness_usage WHERE user_id = $1 AND chat_id = $2", [userId, row.chat_id]));
     const json = JSON.stringify(summary);
-    invalidateChatMetadata(db, userId, row.chat_id);
-    db.query("UPDATE chats SET usage_json = ?, state_revision = state_revision + 1 WHERE id = ? AND user_id = ?")
-      .run(json, row.chat_id, userId);
-    runs.push(...db.query<{ id: string; automationId: string }, [string, string]>(
-      "SELECT id, automation_id AS automationId FROM automation_runs WHERE chat_id = ? AND user_id = ?",
-    ).all(row.chat_id, userId));
-    db.query("UPDATE automation_runs SET usage_json = ? WHERE chat_id = ? AND user_id = ?").run(json, row.chat_id, userId);
+    await db.run("UPDATE chats SET usage_json = $1, state_revision = state_revision + 1 WHERE id = $2 AND user_id = $3",
+      [json, row.chat_id, userId]);
+    runs.push(...await db.all<{ id: string; automationId: string }>(
+      `SELECT id, automation_id AS "automationId" FROM automation_runs WHERE chat_id = $1 AND user_id = $2`,
+      [row.chat_id, userId]));
+    await db.run("UPDATE automation_runs SET usage_json = $1 WHERE chat_id = $2 AND user_id = $3", [json, row.chat_id, userId]);
   }
   return { contexts, runs };
 }
 
-export function saveHarnessUsage(
+export async function saveHarnessUsage(
   context: HarnessContext,
   binding: HarnessConversationBinding,
   snapshot: HarnessUsageSnapshot,
-): UsageChange | undefined {
+): Promise<UsageChange | undefined> {
   const next = HarnessUsageSnapshotSchema.parse(snapshot);
-  const db = getDatabase();
-  const userId = requireResourcePersistenceUserId(context.kind, context.id);
-  return db.transaction(() => {
-    const owner = db.query<{ session_binding_json: string | null }, [string, string]>(
-      "SELECT session_binding_json FROM chats WHERE id = ? AND user_id = ? AND deleted_at IS NULL",
-    ).get(context.id, userId);
+  const db = getSqlConnection();
+  const userId = await requireResourcePersistenceUserId(context.kind, context.id);
+  const result = await db.transaction(async (tx) => {
+    const owner = await tx.get<{ session_binding_json: string | null }>(
+      "SELECT session_binding_json FROM chats WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL", [context.id, userId]);
     const current = owner ? parseStoredHarnessBinding(owner.session_binding_json, context.id) : undefined;
     if (!current || current.ownerId !== userId || current.contextId !== context.id
       || current.adapter !== binding.adapter || current.nativeId !== binding.nativeId) return undefined;
     requireMatchingHarnessBindings(current, binding);
     const key = sourceKey(binding);
-    const previous = db.query<UsageRow, [string, string]>(
-      "SELECT * FROM harness_usage WHERE user_id = ? AND source_key = ?",
-    ).get(userId, key);
+    const previous = await tx.get<UsageRow>(
+      "SELECT * FROM harness_usage WHERE user_id = $1 AND source_key = $2", [userId, key]);
     const chatId = context.id;
     if (previous && previous.chat_id !== chatId) {
       throw new HarnessError("harness_session_not_owned", "Token accounting belongs to another conversation.");
@@ -136,25 +131,28 @@ export function saveHarnessUsage(
     if (previous?.status === "current" && isDeepStrictEqual(previousSnapshot, merged)) {
       return { contexts: [], runs: [] };
     }
-    db.query(`INSERT INTO harness_usage (user_id, source_key, chat_id, snapshot_json, status)
-      VALUES (?, ?, ?, ?, 'current')
-      ON CONFLICT(user_id, source_key) DO UPDATE SET snapshot_json = excluded.snapshot_json, status = excluded.status`)
-      .run(userId, key, chatId, JSON.stringify(merged));
-    return updateSummaries(context, { chat_id: chatId });
-  })();
+    await tx.run(`INSERT INTO harness_usage (user_id, source_key, chat_id, snapshot_json, status)
+      VALUES ($1, $2, $3, $4, 'current')
+      ON CONFLICT(user_id, source_key) DO UPDATE SET snapshot_json = excluded.snapshot_json, status = excluded.status`,
+      [userId, key, chatId, JSON.stringify(merged)]);
+    return updateSummaries(tx, context, userId, { chat_id: chatId });
+  });
+  if (result?.contexts.length) invalidateChatMetadata(db, userId, context.id);
+  return result;
 }
 
-export function markHarnessUsageStale(context: HarnessContext, binding: HarnessConversationBinding): UsageChange | undefined {
-  const db = getDatabase();
-  const userId = requireResourcePersistenceUserId(context.kind, context.id);
-  return db.transaction(() => {
-    const row = db.query<UsageRow, [string, string]>(
-      "SELECT * FROM harness_usage WHERE user_id = ? AND source_key = ?",
-    ).get(userId, sourceKey(binding));
+export async function markHarnessUsageStale(context: HarnessContext, binding: HarnessConversationBinding): Promise<UsageChange | undefined> {
+  const db = getSqlConnection();
+  const userId = await requireResourcePersistenceUserId(context.kind, context.id);
+  const result = await db.transaction(async (tx) => {
+    const row = await tx.get<UsageRow>(
+      "SELECT * FROM harness_usage WHERE user_id = $1 AND source_key = $2", [userId, sourceKey(binding)]);
     if (!row || row.chat_id !== context.id) return undefined;
     if (row.status === "stale") return { contexts: [], runs: [] };
-    db.query("UPDATE harness_usage SET status = 'stale' WHERE user_id = ? AND source_key = ?")
-      .run(userId, sourceKey(binding));
-    return updateSummaries(context, row);
-  })();
+    await tx.run("UPDATE harness_usage SET status = 'stale' WHERE user_id = $1 AND source_key = $2",
+      [userId, sourceKey(binding)]);
+    return updateSummaries(tx, context, userId, row);
+  });
+  if (result?.contexts.length) invalidateChatMetadata(db, userId, context.id);
+  return result;
 }

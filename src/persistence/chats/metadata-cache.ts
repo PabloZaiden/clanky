@@ -1,7 +1,7 @@
 /**
  * Connection-scoped, owner-isolated cache of committed chat metadata.
  */
-import type { Database } from "bun:sqlite";
+import type { SqlExecutor } from "../sql-connection";
 import { channel } from "node:diagnostics_channel";
 import type { Chat, ChatState, ChatStreamControlState } from "@/shared";
 import type { PersistedChatStateField } from "./helpers";
@@ -20,9 +20,19 @@ interface CacheEntry {
 interface MetadataCache {
   entries: Map<string, CacheEntry>;
   bytes: number;
+  generation: number;
 }
 
-const caches = new WeakMap<Database, MetadataCache>();
+const caches = new WeakMap<SqlExecutor, MetadataCache>();
+
+function getCache(db: SqlExecutor): MetadataCache {
+  let cache = caches.get(db);
+  if (!cache) {
+    cache = { entries: new Map(), bytes: 0, generation: 0 };
+    caches.set(db, cache);
+  }
+  return cache;
+}
 
 function publish(operation: string, count = 1): void {
   if (diagnostics.hasSubscribers) diagnostics.publish({ operation, count });
@@ -40,7 +50,7 @@ function remove(cache: MetadataCache, entryKey: string): boolean {
   return true;
 }
 
-export function cacheChatMetadata(db: Database, userId: string, chat: Chat): void {
+function cacheChatMetadata(db: SqlExecutor, userId: string, chat: Chat): void {
   const metadata: Chat = {
     config: chat.config,
     state: { ...chat.state, messages: [], logs: [], toolCalls: [] },
@@ -48,21 +58,16 @@ export function cacheChatMetadata(db: Database, userId: string, chat: Chat): voi
   storeMetadata(db, userId, { metadata, clone: true });
 }
 
-function storeMetadata(db: Database, userId: string, { metadata, clone }: {
+function storeMetadata(db: SqlExecutor, userId: string, { metadata, clone }: {
   metadata: Chat; clone: boolean;
 }): void {
-  if (db.inTransaction) return;
   const bytes = Buffer.byteLength(JSON.stringify(metadata));
   const entryKey = key(userId, metadata.config.id);
-  let cache = caches.get(db);
-  if (cache) remove(cache, entryKey);
+  const cache = getCache(db);
+  remove(cache, entryKey);
   if (bytes > MAX_ENTRY_BYTES) {
     publish("oversized");
     return;
-  }
-  if (!cache) {
-    cache = { entries: new Map(), bytes: 0 };
-    caches.set(db, cache);
   }
   while (cache.entries.size >= MAX_ENTRIES || cache.bytes + bytes > MAX_BYTES) {
     remove(cache, cache.entries.keys().next().value!);
@@ -83,16 +88,19 @@ function copyStateField<Field extends PersistedChatStateField>(
 }
 
 export function beginChatMetadataWrite(
-  db: Database,
+  db: SqlExecutor,
   userId: string,
   chatId: string,
-): (chat: Chat, previousRevision: number, fields: ReadonlySet<PersistedChatStateField>) => void {
-  const previous = db.inTransaction ? undefined : caches.get(db)?.entries.get(key(userId, chatId))?.chat;
-  invalidateChatMetadata(db, userId, chatId);
+): (chat?: Chat, previousRevision?: number, fields?: ReadonlySet<PersistedChatStateField>) => void {
+  const cache = getCache(db);
+  const previous = cache.entries.get(key(userId, chatId))?.chat;
+  const generation = cache.generation;
   return (chat, previousRevision, fields) => {
+    const unchanged = caches.get(db) === cache && cache.generation === generation;
+    invalidateChatMetadata(db, userId, chatId);
+    if (!chat || !unchanged) return;
     if (chat.config.id !== chatId) throw new Error("Chat metadata write returned a different chat");
-    if (db.inTransaction) return;
-    if (!previous || previous.state.revision !== previousRevision) {
+    if (!previous || !fields || previous.state.revision !== previousRevision) {
       cacheChatMetadata(db, userId, chat);
       return;
     }
@@ -110,50 +118,47 @@ export function beginChatMetadataWrite(
   };
 }
 
-function readMetadata(
-  db: Database,
+async function readMetadata(
+  db: SqlExecutor,
   userId: string,
   chatId: string,
-  load: () => Chat | null,
-): Chat | null {
-  // Synchronous fills cannot race a writer; transaction-local rows must never
-  // enter the cache, even if an enclosing transaction later rolls back.
-  if (db.inTransaction) {
-    publish("transaction");
-    return load();
-  }
-  const cache = caches.get(db);
+  load: () => Promise<Chat | null>,
+): Promise<Chat | null> {
+  const cache = getCache(db);
   const entryKey = key(userId, chatId);
-  const entry = cache?.entries.get(entryKey);
-  if (entry && cache) {
+  const entry = cache.entries.get(entryKey);
+  if (entry) {
     cache.entries.delete(entryKey);
     cache.entries.set(entryKey, entry);
     publish("hit");
     return entry.chat;
   }
   publish("miss");
-  const chat = load();
-  if (chat) cacheChatMetadata(db, userId, chat);
+  const generation = cache.generation;
+  const chat = await load();
+  if (chat && caches.get(db) === cache && cache.generation === generation) {
+    cacheChatMetadata(db, userId, chat);
+  }
   return chat;
 }
 
-export function readChatMetadata(
-  db: Database,
+export async function readChatMetadata(
+  db: SqlExecutor,
   userId: string,
   chatId: string,
-  load: () => Chat | null,
-): Chat | null {
-  const chat = readMetadata(db, userId, chatId, load);
+  load: () => Promise<Chat | null>,
+): Promise<Chat | null> {
+  const chat = await readMetadata(db, userId, chatId, load);
   return chat ? structuredClone(chat) : null;
 }
 
-export function readChatStreamControlState(
-  db: Database,
+export async function readChatStreamControlState(
+  db: SqlExecutor,
   userId: string,
   chatId: string,
-  load: () => Chat | null,
-): ChatStreamControlState | null {
-  const chat = readMetadata(db, userId, chatId, load);
+  load: () => Promise<Chat | null>,
+): Promise<ChatStreamControlState | null> {
+  const chat = await readMetadata(db, userId, chatId, load);
   if (!chat) return null;
   const binding = chat.state.session?.binding;
   return {
@@ -168,18 +173,21 @@ export function readChatStreamControlState(
   };
 }
 
-export function invalidateChatMetadata(db: Database, userId: string, chatId: string): void {
+export function invalidateChatMetadata(db: SqlExecutor, userId: string, chatId: string): void {
   const cache = caches.get(db);
-  if (cache && remove(cache, key(userId, chatId))) publish("invalidate");
+  if (!cache) return;
+  cache.generation++;
+  if (remove(cache, key(userId, chatId))) publish("invalidate");
 }
 
 export function invalidateChatMetadataForUser(
-  db: Database,
+  db: SqlExecutor,
   userId: string,
   matches: (chat: Chat) => boolean = () => true,
 ): void {
   const cache = caches.get(db);
   if (!cache) return;
+  cache.generation++;
   for (const [entryKey, entry] of cache.entries) {
     if (entry.userId === userId && matches(entry.chat)) {
       remove(cache, entryKey);
@@ -188,7 +196,7 @@ export function invalidateChatMetadataForUser(
   }
 }
 
-export function clearChatMetadataCache(db: Database): void {
+export function clearChatMetadataCache(db: SqlExecutor): void {
   const cache = caches.get(db);
   if (!cache) return;
   caches.delete(db);

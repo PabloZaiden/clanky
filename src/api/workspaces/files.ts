@@ -23,7 +23,7 @@ async function resolveWorkspaceFileTarget(
   if (workspaceResult instanceof Response) {
     throw workspaceResult;
   }
-  const host = executionHostService.requireBindingCapability(
+  const host = await executionHostService.requireBindingCapability(
     workspaceResult.executionHostBinding,
     "fileOperations",
   );

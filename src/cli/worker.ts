@@ -1,7 +1,8 @@
 import { homedir, hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { createManagedApiKey, listManagedApiKeys, revokeManagedApiKey } from "@/platform/server";
-import { createLogger, readWebAppConfig, webAppConfigPath } from "@pablozaiden/webapp/server";
+import { createLogger } from "@pablozaiden/webapp/server";
+import { readLocalServerConfiguration, updateLocalServerConfiguration } from "../persistence/server-configuration";
 import type {
   CliCommandResult,
   WebAppCliCommandDefinition,
@@ -168,9 +169,7 @@ export function parseWorkerBootstrapArgs(
 async function persistWorkerBootstrapConfiguration(
   options: WorkerBootstrapOptions,
 ): Promise<void> {
-  const dataDir = getDataDir();
-  const current = readWebAppConfig(dataDir);
-  const next = {
+  await updateLocalServerConfiguration(getDataDir(), (current) => ({
     ...current,
     server: {
       ...current.server,
@@ -187,8 +186,7 @@ async function persistWorkerBootstrapConfiguration(
         "worker-execution-enabled": true,
       },
     },
-  };
-  await Bun.write(webAppConfigPath(dataDir), `${JSON.stringify(next, null, 2)}\n`);
+  }));
 }
 
 async function bootstrapWorker(
@@ -196,6 +194,9 @@ async function bootstrapWorker(
   printResult = true,
 ): Promise<CliCommandResult> {
   const options = parseWorkerBootstrapArgs(context.args);
+  if (process.env["CLANKY_DATABASE_URL"] !== undefined) {
+    throw new Error("Mesh workers require SQLite; unset CLANKY_DATABASE_URL.");
+  }
   if (options.relayOnly) {
     await persistWorkerBootstrapConfiguration(options);
   }
@@ -215,7 +216,7 @@ async function bootstrapWorker(
     await setLocalMeshEndpoint(options.meshEndpoint);
   }
   await setLocalMeshInstanceName(options.instanceName);
-  let owner = app.store.getOwnerUser();
+  let owner = await app.store.getOwnerUser();
   if (!owner) {
     const now = new Date().toISOString();
     owner = {
@@ -228,10 +229,10 @@ async function bootstrapWorker(
       createdAt: now,
       updatedAt: now,
     };
-    app.store.createUser(owner);
+    await app.store.createUser(owner);
   }
 
-  const existing = listManagedApiKeys(app.store, owner.id, "clanky-mesh-worker");
+  const existing = await listManagedApiKeys(app.store, owner.id, "clanky-mesh-worker");
   if (existing.length > 0 && !options.rotate) {
     if (printResult) context.stdout.write(`${JSON.stringify({
       apiKey: null,
@@ -245,7 +246,7 @@ async function bootstrapWorker(
   }
   if (options.rotate) {
     for (const key of existing) {
-      revokeManagedApiKey(app.store, key.id, owner.id);
+      await revokeManagedApiKey(app.store, key.id, owner.id);
     }
   }
 
@@ -256,7 +257,7 @@ async function bootstrapWorker(
     isOwner: true,
     isAdmin: true,
   };
-  const created = createManagedApiKey(app.store, currentUser, {
+  const created = await createManagedApiKey(app.store, currentUser, {
     name: options.keyName,
     scopes: ["*"],
     prefix: "clanky",
@@ -332,7 +333,7 @@ async function joinWorker(
   let runtime = resolveWorkerRuntimeConfiguration({
     environment: context.environment,
   });
-  const persisted = readWebAppConfig(runtime.dataDir);
+  const persisted = readLocalServerConfiguration(runtime.dataDir).config;
   if (persisted.serve?.options?.["mesh-worker"] !== true) {
     if (await Bun.file(join(runtime.dataDir, "clanky.db")).exists()) {
       throw new Error("worker join will not convert an existing controller data directory. Use a separate CLANKY_DATA_DIR or explicitly bootstrap this worker.");

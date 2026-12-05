@@ -8,19 +8,19 @@ import { findResourceWorkspace } from "../persistence/workspace-resource-index";
 import { collaborationService } from "./collaboration-service";
 import { isReadRecord } from "../client-sdk/collaboration/resource-read";
 
-export function findGuestResourceWorkspace(
+export async function findGuestResourceWorkspace(
   guest: CollaborationGuestGrant,
   resource: string,
   id: string,
-): string | undefined {
-  const workspaceId = findResourceWorkspace({ resource, id, ownerUserId: guest.ownerUserId });
+): Promise<string | undefined> {
+  const workspaceId = await findResourceWorkspace({ resource, id, ownerUserId: guest.ownerUserId });
   return workspaceId && guest.workspaceIds.includes(workspaceId) ? workspaceId : undefined;
 }
 
-export function resolveWorkspaceEventAuthority(
+export async function resolveWorkspaceEventAuthority(
   guest: CollaborationGuestGrant,
   publication: RealtimePublication<unknown>,
-): string | undefined {
+): Promise<string | undefined> {
   if (publication.target.userId !== guest.ownerUserId || !isReadRecord(publication.event)) return undefined;
   const { target, event } = publication;
   let resource = target.resource ? WORKSPACE_REALTIME_RESOURCE_KINDS[target.resource] : undefined;
@@ -41,18 +41,18 @@ export function resolveWorkspaceEventAuthority(
   } else if (publication.kind !== "state") return undefined;
   if (!resource || (publication.kind === "content" && !id)) return undefined;
   const workspaceId = target["workspaceId"]
-    ?? (id ? findGuestResourceWorkspace(guest, resource, id) : undefined)
+    ?? (id ? await findGuestResourceWorkspace(guest, resource, id) : undefined)
     ?? (resource === "automation-run" && target.scope
-      ? findGuestResourceWorkspace(guest, "automation", target.scope) : undefined)
+      ? await findGuestResourceWorkspace(guest, "automation", target.scope) : undefined)
     ?? (resource === "preview" && target.scope && guest.workspaceIds.includes(target.scope)
       ? target.scope : undefined);
   if (!workspaceId || !guest.workspaceIds.includes(workspaceId)) return undefined;
   if (resource === "terminal" || resource === "preview") {
     if (!id) return undefined;
     const membershipId = target["membershipId"]
-      ?? collaborationService.getInteractiveResourceInternal({
+      ?? (await collaborationService.getInteractiveResourceInternal({
         kind: resource === "terminal" ? "terminal" : "preview", id, workspaceId,
-      })?.membershipId;
+      }))?.membershipId;
     if (membershipId !== guest.id) return undefined;
   }
   return workspaceId;

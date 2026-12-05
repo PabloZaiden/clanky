@@ -22,18 +22,18 @@ export class ProvisioningReconciler {
     private readonly workerLifecycle: ProvisioningWorkerLifecycle,
   ) {}
 
-  reconcileStartupState(userId: string): number {
+  reconcileStartupState(userId: string): Promise<number> {
     return recoverProvisioningJobs(userId);
   }
 
   async reconcileDedicatedWorkerStartupState(userId: string): Promise<void> {
-    const interruptedJobs = listProvisioningJobs(userId).filter(
+    const interruptedJobs = (await listProvisioningJobs(userId)).filter(
       (job) =>
         !isProvisioningJobTerminal(job.state.status)
         && (job.config.mode ?? "provision") === "provision"
         && (job.config.workspaceWorkerEnrollmentId || job.config.workerEnrollmentId),
     );
-    this.reconcileStartupState(userId);
+    await this.reconcileStartupState(userId);
 
     for (const job of interruptedJobs) {
       await this.reconcileDedicatedWorkerJob(userId, job);
@@ -42,7 +42,7 @@ export class ProvisioningReconciler {
 
   private async reconcileDedicatedWorkerJob(
     userId: string,
-    job: ReturnType<typeof listProvisioningJobs>[number],
+    job: Awaited<ReturnType<typeof listProvisioningJobs>>[number],
   ): Promise<void> {
     const claimedEnrollmentId = job.config.workspaceWorkerEnrollmentId;
     const createdEnrollmentId = job.config.workerEnrollmentId;
@@ -124,7 +124,7 @@ export class ProvisioningReconciler {
     }
     if (claimedEnrollmentId) {
       try {
-        releaseProvisioningTargetClaim(
+        await releaseProvisioningTargetClaim(
           userId,
           claimedEnrollmentId,
           job.config.id,
@@ -163,18 +163,18 @@ export class ProvisioningReconciler {
         });
       }
     }
-    this.persistCleanupErrors(userId, job.config.id, cleanupErrors);
+    await this.persistCleanupErrors(userId, job.config.id, cleanupErrors);
   }
 
-  private persistCleanupErrors(
+  private async persistCleanupErrors(
     userId: string,
     jobId: string,
     cleanupErrors: ProvisioningCleanupError[],
-  ): void {
+  ): Promise<void> {
     if (cleanupErrors.length === 0) {
       return;
     }
-    const persisted = loadProvisioningJob(userId, jobId);
+    const persisted = await loadProvisioningJob(userId, jobId);
     if (!persisted) {
       log.error("Unable to persist provisioning cleanup diagnostics", {
         provisioningJobId: jobId,
@@ -185,7 +185,7 @@ export class ProvisioningReconciler {
     }
     const now = new Date().toISOString();
     try {
-      updateProvisioningJob(userId, {
+      await updateProvisioningJob(userId, {
         ...persisted.job,
         state: {
           ...persisted.job.state,
@@ -206,7 +206,7 @@ export class ProvisioningReconciler {
     }
     for (const cleanupError of cleanupErrors) {
       try {
-        appendProvisioningJobLog(userId, jobId, {
+        await appendProvisioningJobLog(userId, jobId, {
           id: crypto.randomUUID(),
           source: "system",
           text: `Cleanup failed for ${cleanupError.resource}: ${cleanupError.message}`,

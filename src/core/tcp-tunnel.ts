@@ -79,11 +79,11 @@ class MeshTcpTunnel extends EventEmitter implements TcpTunnel {
     if (host.kind !== "mesh") {
       throw new DomainError("mesh_tunnel_target_invalid", "A Mesh host is required.");
     }
-    executionHostService.validateBinding(this.binding);
+    await executionHostService.validateBinding(this.binding);
     const userId = requireExecutionOwnerUserId();
     const [identity, registration] = await Promise.all([
       ensureLocalMeshNodeIdentity(),
-      getWorkerRegistration(host.nodeId, userId),
+      await getWorkerRegistration(host.nodeId, userId),
     ]);
     if (!registration || registration.grantStatus !== "active") {
       throw new DomainError("mesh_tunnel_target_unavailable", "The Mesh tunnel target is unavailable.");
@@ -263,7 +263,7 @@ export async function openTcpTunnel(options: {
   remoteHost: "127.0.0.1";
   remotePort: number;
 }): Promise<TcpTunnel> {
-  executionHostService.requireBindingCapability(
+  await executionHostService.requireBindingCapability(
     options.binding,
     "tcpTunnel",
   );

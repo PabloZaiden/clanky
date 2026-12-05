@@ -42,11 +42,11 @@ function isExpired(enrollment: WorkspaceWorkerEnrollment): boolean {
   return Date.parse(enrollment.expiresAt) <= Date.now();
 }
 
-function requireEnrollment(
+async function requireEnrollment(
   userId: string,
   enrollmentId: string,
-): WorkspaceWorkerEnrollment {
-  const enrollment = getWorkspaceWorkerEnrollment(userId, enrollmentId);
+): Promise<WorkspaceWorkerEnrollment> {
+  const enrollment = await getWorkspaceWorkerEnrollment(userId, enrollmentId);
   if (!enrollment) {
     throw new DomainError(
       "workspace_worker_enrollment_not_found",
@@ -70,12 +70,12 @@ function requireRegistration(
   return registration;
 }
 
-function getEnrollmentWorker(
+async function getEnrollmentWorker(
   enrollmentId: string,
   userId: string,
-): MeshWorkerRegistration | null {
+): Promise<MeshWorkerRegistration | null> {
   try {
-    return getWorkerRegistrationByEnrollment(enrollmentId, userId);
+    return await getWorkerRegistrationByEnrollment(enrollmentId, userId);
   } catch (error) {
     if (!(error instanceof InvalidMeshRelayRouteError)) {
       throw error;
@@ -105,56 +105,56 @@ export class WorkspaceWorkerEnrollmentService {
       expiresAt?: string;
       relay?: { relayUrl: string; relayFingerprint: string };
     },
-  ): CreatedWorkspaceWorkerEnrollment {
+  ): Promise<CreatedWorkspaceWorkerEnrollment> {
     return createWorkspaceWorkerEnrollment({
       userId,
       ...input,
     });
   }
 
-  getStatus(
+  async getStatus(
     userId: string,
     enrollmentId: string,
-  ): WorkspaceWorkerEnrollmentStatus {
-    let enrollment = requireEnrollment(userId, enrollmentId);
+  ): Promise<WorkspaceWorkerEnrollmentStatus> {
+    let enrollment = await requireEnrollment(userId, enrollmentId);
     if (
       isExpired(enrollment)
       && ["pending", "connected"].includes(enrollment.status)
     ) {
-      failWorkspaceWorkerEnrollment({
+      await failWorkspaceWorkerEnrollment({
         userId,
         enrollmentId,
         status: "expired",
         errorCode: "enrollment_expired",
         errorMessage: "The workspace worker enrollment expired.",
       });
-      enrollment = requireEnrollment(userId, enrollmentId);
+      enrollment = await requireEnrollment(userId, enrollmentId);
     }
 
     return {
       enrollment,
       worker: enrollment.workerNodeId
-        ? getEnrollmentWorker(enrollmentId, userId)
+        ? await getEnrollmentWorker(enrollmentId, userId)
         : null,
     };
   }
 
-  list(userId: string): WorkspaceWorkerEnrollmentStatus[] {
-    return listWorkspaceWorkerEnrollments(userId).map((enrollment) => ({
+  async list(userId: string): Promise<WorkspaceWorkerEnrollmentStatus[]> {
+    return Promise.all((await listWorkspaceWorkerEnrollments(userId)).map(async (enrollment) => ({
       enrollment,
       worker: enrollment.workerNodeId
-        ? getEnrollmentWorker(enrollment.id, userId)
+        ? await getEnrollmentWorker(enrollment.id, userId)
         : null,
-    }));
+    })));
   }
 
-  markConnected(
+  async markConnected(
     userId: string,
     enrollmentId: string,
     workerNodeId: string,
-  ): WorkspaceWorkerEnrollment {
+  ): Promise<WorkspaceWorkerEnrollment> {
     try {
-      return markWorkspaceWorkerConnected({
+      return await markWorkspaceWorkerConnected({
         userId,
         enrollmentId,
         workerNodeId,
@@ -168,11 +168,11 @@ export class WorkspaceWorkerEnrollmentService {
     }
   }
 
-  getExecutionHostBinding(
+  async getExecutionHostBinding(
     userId: string,
     enrollmentId: string,
-  ): ExecutionHostBinding {
-    const enrollment = requireEnrollment(userId, enrollmentId);
+  ): Promise<ExecutionHostBinding> {
+    const enrollment = await requireEnrollment(userId, enrollmentId);
     if (isExpired(enrollment) && !["claimed", "attached"].includes(enrollment.status)) {
       throw new DomainError(
         "workspace_worker_enrollment_expired",
@@ -188,11 +188,11 @@ export class WorkspaceWorkerEnrollmentService {
     const registration = requireRegistration(
       enrollment,
       enrollment.workerNodeId
-        ? getWorkerRegistrationByEnrollment(enrollmentId, userId)
+        ? await getWorkerRegistrationByEnrollment(enrollmentId, userId)
         : null,
     );
     const hostRef = getWorkerRegistrationExecutionHostRef(registration);
-    const host = getExecutionHostByRef(userId, hostRef);
+    const host = await getExecutionHostByRef(userId, hostRef);
     if (!host || host.revokedAt) {
       throw new DomainError(
         "execution_host_unavailable",
@@ -202,12 +202,12 @@ export class WorkspaceWorkerEnrollmentService {
     return toExecutionHostBinding(host);
   }
 
-  claimForProvisioning(
+  async claimForProvisioning(
     userId: string,
     enrollmentId: string,
     jobId: string,
-  ): ExecutionHostBinding {
-    const enrollment = requireEnrollment(userId, enrollmentId);
+  ): Promise<ExecutionHostBinding> {
+    const enrollment = await requireEnrollment(userId, enrollmentId);
     if (enrollment.workspaceId) {
       throw new DomainError(
         "workspace_worker_already_attached",
@@ -215,7 +215,7 @@ export class WorkspaceWorkerEnrollmentService {
       );
     }
     try {
-      claimWorkspaceWorkerEnrollment({
+      await claimWorkspaceWorkerEnrollment({
         userId,
         enrollmentId,
         claimedBy: jobId,
@@ -234,7 +234,7 @@ export class WorkspaceWorkerEnrollmentService {
     userId: string,
     enrollmentId: string,
     jobId: string,
-  ): boolean {
+  ): Promise<boolean> {
     return releaseWorkspaceWorkerProvisioningClaim({
       userId,
       enrollmentId,
@@ -242,19 +242,19 @@ export class WorkspaceWorkerEnrollmentService {
     });
   }
 
-  claimForWorkspace(
+  async claimForWorkspace(
     userId: string,
     enrollmentId: string,
     workspaceId: string,
     claimId: string = workspaceId,
     previousClaimId?: string,
-  ): ExecutionHostBinding {
-    const enrollment = requireEnrollment(userId, enrollmentId);
+  ): Promise<ExecutionHostBinding> {
+    const enrollment = await requireEnrollment(userId, enrollmentId);
     if (enrollment.status === "attached" && enrollment.workspaceId === workspaceId) {
       return this.getExecutionHostBinding(userId, enrollmentId);
     }
     try {
-      claimWorkspaceWorkerEnrollment({
+      await claimWorkspaceWorkerEnrollment({
         userId,
         enrollmentId,
         claimedBy: claimId,
@@ -268,11 +268,11 @@ export class WorkspaceWorkerEnrollmentService {
         { cause: error },
       );
     }
-    const current = requireEnrollment(userId, enrollmentId);
+    const current = await requireEnrollment(userId, enrollmentId);
     const registration = requireRegistration(
       current,
       current.workerNodeId
-        ? getWorkerRegistrationByEnrollment(enrollmentId, userId)
+        ? await getWorkerRegistrationByEnrollment(enrollmentId, userId)
         : null,
     );
     if (current.workspaceId !== workspaceId) {
@@ -289,14 +289,14 @@ export class WorkspaceWorkerEnrollmentService {
     });
   }
 
-  attach(
+  async attach(
     userId: string,
     enrollmentId: string,
     workspaceId: string,
     claimId: string = workspaceId,
-  ): WorkspaceWorkerEnrollment {
+  ): Promise<WorkspaceWorkerEnrollment> {
     try {
-      return attachWorkspaceWorkerEnrollment({
+      return await attachWorkspaceWorkerEnrollment({
         userId,
         enrollmentId,
         workspaceId,
@@ -311,30 +311,30 @@ export class WorkspaceWorkerEnrollmentService {
     }
   }
 
-  getByWorkspace(
+  async getByWorkspace(
     userId: string,
     workspaceId: string,
-  ): WorkspaceWorkerEnrollmentStatus | null {
-    const enrollment = getWorkspaceWorkerEnrollmentByWorkspace(userId, workspaceId);
+  ): Promise<WorkspaceWorkerEnrollmentStatus | null> {
+    const enrollment = await getWorkspaceWorkerEnrollmentByWorkspace(userId, workspaceId);
     if (!enrollment) {
       return null;
     }
     return {
       enrollment,
-      worker: getWorkerRegistrationByWorkspace(workspaceId, userId),
+      worker: await getWorkerRegistrationByWorkspace(workspaceId, userId),
     };
   }
 
-  updateWorkerEndpoint(
+  async updateWorkerEndpoint(
     userId: string,
     enrollmentId: string,
     workerEndpoint: string,
-  ): { worker: MeshWorkerRegistration; changed: boolean } {
-    const enrollment = requireEnrollment(userId, enrollmentId);
+  ): Promise<{ worker: MeshWorkerRegistration; changed: boolean }> {
+    const enrollment = await requireEnrollment(userId, enrollmentId);
     const registration = requireRegistration(
       enrollment,
       enrollment.workerNodeId
-        ? getWorkerRegistrationByEnrollment(enrollmentId, userId)
+        ? await getWorkerRegistrationByEnrollment(enrollmentId, userId)
         : null,
     );
     if (
@@ -353,7 +353,7 @@ export class WorkspaceWorkerEnrollmentService {
     if (registration.workerEndpoint === endpoint) {
       return { worker: registration, changed: false };
     }
-    const worker = updateWorkerRegistrationEndpoint({
+    const worker = await updateWorkerRegistrationEndpoint({
       workerNodeId: registration.workerNodeId,
       localUserId: userId,
       workerEndpoint: endpoint,
@@ -361,15 +361,15 @@ export class WorkspaceWorkerEnrollmentService {
     return { worker, changed: true };
   }
 
-  markFailed(
+  async markFailed(
     userId: string,
     enrollmentId: string,
     errorCode: string,
     errorMessage: string,
     status: "cancelled" | "expired" | "failed" = "failed",
     allowAttached = false,
-  ): void {
-    failWorkspaceWorkerEnrollment({
+  ): Promise<void> {
+    await failWorkspaceWorkerEnrollment({
       userId,
       enrollmentId,
       status,

@@ -59,10 +59,10 @@ export class HarnessUsageObserver {
     this.closed = true;
   }
 
-  markStale(): void {
+  async markStale(): Promise<void> {
     const { context, binding } = this.options;
     try {
-      this.publish(runWithExecutionOwner(this.owner, () => markHarnessUsageStale(context, binding)));
+      this.publish(await runWithExecutionOwner(this.owner, () => markHarnessUsageStale(context, binding)));
     } catch (error) {
       log.error("Unable to mark token accounting stale", { context, error: String(error) });
     }
@@ -74,7 +74,7 @@ export class HarnessUsageObserver {
       const { context, binding, control } = this.options;
       try {
         const snapshot = await control.getUsage!(binding.nativeId);
-        const change = runWithExecutionOwner(this.owner, () => saveHarnessUsage(context, binding, snapshot));
+        const change = await runWithExecutionOwner(this.owner, () => saveHarnessUsage(context, binding, snapshot));
         if (!change) {
           this.closed = true;
           this.stop();
@@ -83,7 +83,7 @@ export class HarnessUsageObserver {
         this.publish(change);
       } catch (error) {
         log.warn("Native token usage could not be refreshed", { context, adapter: binding.adapter, error: String(error) });
-        this.markStale();
+        await this.markStale();
       }
     }
   }

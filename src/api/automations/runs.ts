@@ -534,7 +534,7 @@ export const runsRoutes = defineRoutes({
         }));
       }
       if (url.searchParams.get("view") === "compact" && !url.searchParams.has("section") && !url.searchParams.has("item")) {
-        return resourcePageResponse(readWorkCollection({
+        return resourcePageResponse(await readWorkCollection({
           resource: "automation_run", automationId: automation.config.id, baseOffset: parsedQuery.data.offset,
           options: CollectionReadOptionsSchema.parse(Object.fromEntries(url.searchParams)),
           scope: readScope(ctx.requireUser().id, url),
@@ -588,7 +588,7 @@ export const runsRoutes = defineRoutes({
       },
     },
     async GET(_req: Request, ctx): Promise<Response> {
-      const compact = workMetadataResponse(_req, { resource: "automation_run", id: ctx.params["id"]!, notFound: { code: "automation_run_not_found", message: "Automation run not found" } });
+      const compact = await workMetadataResponse(_req, { resource: "automation_run", id: ctx.params["id"]!, notFound: { code: "automation_run_not_found", message: "Automation run not found" } });
       if (compact) return compact;
       const run = await automationManager.getRunSummary(ctx.params["id"]!);
       if (!run) {

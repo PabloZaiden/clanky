@@ -143,16 +143,16 @@ function normalizeCreateInput(input: CreateWorkspaceInput): NormalizedCreateWork
   };
 }
 
-function resolveWorkspaceExecutionHostBinding(
+async function resolveWorkspaceExecutionHostBinding(
   workspace: Workspace,
   ref: ExecutionHostRef,
   userId: string,
-): ExecutionHostBinding {
+): Promise<ExecutionHostBinding> {
   if (
     isPrivateMeshExecutionHostRef(ref)
     && executionHostRefsEqual(ref, workspace.executionHostBinding.host)
   ) {
-    executionHostService.validateBinding(workspace.executionHostBinding, userId);
+    await executionHostService.validateBinding(workspace.executionHostBinding, userId);
     return workspace.executionHostBinding;
   }
   return executionHostService.getBinding(ref);
@@ -192,19 +192,19 @@ function getValidationFailure(
   return null;
 }
 
-function requireWorkspaceExecutionCapabilities(
+async function requireWorkspaceExecutionCapabilities(
   binding: ExecutionHostBinding,
   userId: string,
   workspaceType: WorkspaceType,
   allowWorktrees: boolean,
   agent: AgentSettings,
-): void {
-  const persisted = executionHostService.requireBindingCapability(
+): Promise<void> {
+  const persisted = await executionHostService.requireBindingCapability(
     binding,
     "fileOperations",
     userId,
   );
-  executionHostService.requireBindingCapability(
+  await executionHostService.requireBindingCapability(
     binding,
     getAgentExecutionHostCapability(agent.adapter),
     userId,
@@ -242,7 +242,7 @@ async function resolveWorkspaceExecutionBinding(
     targetKey: descriptor.targetKey,
     revision: descriptor.revision,
   };
-  requireWorkspaceExecutionCapabilities(
+  await requireWorkspaceExecutionCapabilities(
     binding,
     userId,
     workspaceType,
@@ -326,7 +326,7 @@ export class WorkspaceManager {
         throw new DomainError("collaboration_operation_forbidden", "Only the configured workspace host is available.");
       }
       const workspace = await this.requireWorkspace(context.workspaceId);
-      const host = executionHostService.validateBinding(workspace.executionHostBinding, userId);
+      const host = await executionHostService.validateBinding(workspace.executionHostBinding, userId);
       return [{
         ref: host.ref, targetKey: host.targetKey, name: workspace.name,
         endpoint: null, meshRouteKind: null, repositoriesBasePath: null, preferredModel: null,
@@ -341,9 +341,9 @@ export class WorkspaceManager {
       additionalHost = (await this.requireWorkspace(context.workspaceId)).executionHostBinding.host;
     }
     if (context.workspaceWorkerEnrollmentId) {
-      const status = workspaceWorkerEnrollmentService.getStatus(userId, context.workspaceWorkerEnrollmentId);
+      const status = await workspaceWorkerEnrollmentService.getStatus(userId, context.workspaceWorkerEnrollmentId);
       if (status.enrollment.status === "connected") {
-        additionalHost = workspaceWorkerEnrollmentService.getExecutionHostBinding(userId, context.workspaceWorkerEnrollmentId).host;
+        additionalHost = (await workspaceWorkerEnrollmentService.getExecutionHostBinding(userId, context.workspaceWorkerEnrollmentId)).host;
       }
     }
     return await executionHostService.listHosts(userId, additionalHost);
@@ -382,7 +382,7 @@ export class WorkspaceManager {
     });
 
     const enrollmentBinding = normalized.workspaceWorkerEnrollmentId
-      ? workspaceWorkerEnrollmentService.getExecutionHostBinding(
+      ? await workspaceWorkerEnrollmentService.getExecutionHostBinding(
           userId,
           normalized.workspaceWorkerEnrollmentId,
         )
@@ -397,7 +397,7 @@ export class WorkspaceManager {
         )
       : undefined;
     if (enrollmentBinding) {
-      requireWorkspaceExecutionCapabilities(
+      await requireWorkspaceExecutionCapabilities(
         enrollmentBinding,
         userId,
         normalized.workspaceType,
@@ -428,7 +428,7 @@ export class WorkspaceManager {
 
     let provisioningHostBinding: Workspace["provisioningHostBinding"];
     if (normalized.provisioningHost && !isPrivateMeshExecutionHostRef(normalized.provisioningHost)) {
-      provisioningHostBinding = executionHostService.getBinding(normalized.provisioningHost);
+      provisioningHostBinding = await executionHostService.getBinding(normalized.provisioningHost);
     }
     const workspaceId = crypto.randomUUID();
     let executionHostBinding: Workspace["executionHostBinding"];
@@ -436,7 +436,7 @@ export class WorkspaceManager {
     let dedicatedWorkerClaimed = false;
     try {
       if (normalized.workspaceWorkerEnrollmentId) {
-        executionHostBinding = workspaceWorkerEnrollmentService.claimForWorkspace(
+        executionHostBinding = await workspaceWorkerEnrollmentService.claimForWorkspace(
           userId,
           normalized.workspaceWorkerEnrollmentId,
           workspaceId,
@@ -448,7 +448,7 @@ export class WorkspaceManager {
         executionHostBinding = registeredBinding!;
       }
       if (!enrollmentBinding) {
-        requireWorkspaceExecutionCapabilities(
+        await requireWorkspaceExecutionCapabilities(
           executionHostBinding,
           userId,
           normalized.workspaceType,
@@ -468,7 +468,7 @@ export class WorkspaceManager {
       await createWorkspaceRecord(workspace);
       workspaceCreated = true;
       if (normalized.workspaceWorkerEnrollmentId && dedicatedWorkerClaimed) {
-        workspaceWorkerEnrollmentService.attach(
+        await workspaceWorkerEnrollmentService.attach(
           userId,
           normalized.workspaceWorkerEnrollmentId,
           workspaceId,
@@ -499,7 +499,7 @@ export class WorkspaceManager {
             userId,
             normalized.workspaceWorkerEnrollmentId,
           );
-          const status = workspaceWorkerEnrollmentService.getStatus(
+          const status = await workspaceWorkerEnrollmentService.getStatus(
             userId,
             normalized.workspaceWorkerEnrollmentId,
           );
@@ -550,7 +550,7 @@ export class WorkspaceManager {
     let nextExecutionHostBinding = current.executionHostBinding;
     let requestedExecutionTargetChange = false;
     if (updates.executionHost !== undefined) {
-      nextExecutionHostBinding = resolveWorkspaceExecutionHostBinding(
+      nextExecutionHostBinding = await resolveWorkspaceExecutionHostBinding(
         current,
         updates.executionHost,
         userId,
@@ -561,7 +561,7 @@ export class WorkspaceManager {
       );
     }
     if (requestedExecutionTargetChange) {
-      if (current.workspaceType === "multi-git" && workspaceHasRepositoryGroups(id, true)) {
+      if (current.workspaceType === "multi-git" && await workspaceHasRepositoryGroups(id, true)) {
         throw new DomainError(
           "workspace_repository_groups_in_use",
           "Permanently remove existing chats and automation runs before changing the execution host.",
@@ -595,7 +595,7 @@ export class WorkspaceManager {
         )
         || serverSettingsChanged
       ) {
-        requireWorkspaceExecutionCapabilities(
+        await requireWorkspaceExecutionCapabilities(
           nextExecutionHostBinding,
           userId,
           current.workspaceType,
@@ -681,7 +681,7 @@ export class WorkspaceManager {
         && current.executionHostBinding?.host.kind === "mesh" && "scope" in current.executionHostBinding.host
         && current.executionHostBinding.host.scope === "workspace") {
         const executor = await backendManager.getCommandExecutorAsync(id, current.directory);
-        const workerDirectory = workspaceWorkerEnrollmentService.getByWorkspace(userId, id)?.worker?.workerDirectory;
+        const workerDirectory = (await workspaceWorkerEnrollmentService.getByWorkspace(userId, id))?.worker?.workerDirectory;
         if (!workerDirectory) throw new DomainError("workspace_runtime_assets_failed", "The managed worker directory is unavailable.");
         const paths = getWorkerPathsForSupervisor("/var/lib/clanky/supervisor.sh");
         const directory = await executor.exec("mkdir", ["-p", paths.hostRoot]);
@@ -729,7 +729,7 @@ export class WorkspaceManager {
     options: DeleteWorkspaceOptions = {},
   ): Promise<DeleteWorkspaceResult> {
     if (getCollaborationActor()?.kind === "guest") {
-      requireWorkspaceAccess(id, "admin");
+      await requireWorkspaceAccess(id, "admin");
     }
     return await runWithExecutionOwner(requireResourceOwnerUser(id), async () => {
       const result = await deleteWorkspaceWithOptions(id, options);
@@ -757,7 +757,7 @@ export class WorkspaceManager {
     try {
       const binding = bindingOverride
         ?? (workspaceWorkerEnrollmentId
-          ? workspaceWorkerEnrollmentService.getExecutionHostBinding(
+          ? await workspaceWorkerEnrollmentService.getExecutionHostBinding(
               requireExecutionOwnerUserId(),
               workspaceWorkerEnrollmentId,
             )

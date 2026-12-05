@@ -8,7 +8,8 @@ import type { CurrentUser } from "@/platform/contracts";
 import type { MeshRelayPeerIdentity } from "@/shared/mesh-relay";
 import { MeshRelayPeerIdentitySchema } from "@/contracts/schemas/mesh-relay";
 import { DomainError } from "../domain/domain-error";
-import { getDatabase } from "./database";
+import { getSqlConnection } from "./database";
+import type { SqlExecutor } from "./sql-connection";
 
 const log = createLogger("persistence:collaboration");
 
@@ -26,19 +27,21 @@ export function parseCollaborationRecord<T>(schema: z.ZodType<T>, value: unknown
   return parsed.data;
 }
 
-export function getCollaborationOwner(userId: string): { id: string; username: string } | undefined {
-  const row = getDatabase().query(`
-    SELECT id, username FROM webapp_users WHERE id = ? AND disabled_at IS NULL
-  `).get(userId);
+export async function getCollaborationOwner(
+  userId: string, db: SqlExecutor = getSqlConnection(),
+): Promise<{ id: string; username: string } | undefined> {
+  const row = await db.get(`
+    SELECT id, username FROM webapp_users WHERE id = $1 AND disabled_at IS NULL
+  `, [userId]);
   return row
     ? parseCollaborationRecord(z.object({ id: z.string().min(1), username: z.string().min(1) }), row)
     : undefined;
 }
 
-export function getCollaborationOwnerUser(userId: string): CurrentUser | undefined {
-  const row = getDatabase().query(`
-    SELECT id, username, role FROM webapp_users WHERE id = ? AND disabled_at IS NULL
-  `).get(userId);
+export async function getCollaborationOwnerUser(userId: string): Promise<CurrentUser | undefined> {
+  const row = await getSqlConnection().get(`
+    SELECT id, username, role FROM webapp_users WHERE id = $1 AND disabled_at IS NULL
+  `, [userId]);
   if (!row) return undefined;
   const user = parseCollaborationRecord(z.object({
     id: z.string().min(1), username: z.string().min(1),
@@ -47,36 +50,45 @@ export function getCollaborationOwnerUser(userId: string): CurrentUser | undefin
   return { ...user, isOwner: user.role === "owner", isAdmin: user.role !== "user" };
 }
 
-export function getCollaborationControllerIdentityInternal(): MeshRelayPeerIdentity | undefined {
-  const row = getDatabase().query(`
-    SELECT node_id AS nodeId, public_key AS publicKey, fingerprint FROM mesh_node_identity WHERE singleton = 1
-  `).get();
+export async function getCollaborationControllerIdentityInternal(
+  db: SqlExecutor = getSqlConnection(),
+): Promise<MeshRelayPeerIdentity | undefined> {
+  const row = await db.get(`
+    SELECT node_id AS "nodeId", public_key AS "publicKey", fingerprint FROM mesh_node_identity WHERE singleton = 1
+  `);
   return row ? parseCollaborationRecord(MeshRelayPeerIdentitySchema, row) : undefined;
 }
 
-export function collaborationWorkspaceExists(ownerUserId: string, workspaceId: string): boolean {
-  return getDatabase().query(`
-    SELECT 1 FROM workspaces WHERE id = ? AND user_id = ?
-  `).get(workspaceId, ownerUserId) !== null;
+export async function collaborationWorkspaceExists(
+  ownerUserId: string, workspaceId: string, db: SqlExecutor = getSqlConnection(),
+): Promise<boolean> {
+  return await db.get(`
+    SELECT 1 FROM workspaces WHERE id = $1 AND user_id = $2
+  `, [workspaceId, ownerUserId]) !== null;
 }
 
-export function requireCollaborationWorkspaces(ownerUserId: string, workspaceIds: readonly string[]): void {
-  if (!getCollaborationOwner(ownerUserId)
-    || workspaceIds.length === 0
-    || workspaceIds.some((id) => !collaborationWorkspaceExists(ownerUserId, id))) {
+export async function requireCollaborationWorkspaces(
+  ownerUserId: string, workspaceIds: readonly string[], db: SqlExecutor = getSqlConnection(),
+): Promise<void> {
+  if (workspaceIds.length === 0 || !await getCollaborationOwner(ownerUserId, db)) {
     throw new DomainError(
       "collaboration_workspace_unavailable",
       "One or more selected workspaces are unavailable.",
     );
   }
+  for (const id of workspaceIds) {
+    if (!await collaborationWorkspaceExists(ownerUserId, id, db)) {
+      throw new DomainError("collaboration_workspace_unavailable", "One or more selected workspaces are unavailable.");
+    }
+  }
 }
 
-export function getCollaborationResourceBinding(
+export async function getCollaborationResourceBinding(
   _kind: "chat",
   resourceId: string,
-): { ownerUserId: string; workspaceId: string | null } | undefined {
-  const db = getDatabase();
-  const row = db.query("SELECT user_id AS ownerUserId, workspace_id AS workspaceId FROM chats WHERE id = ?").get(resourceId);
+  db: SqlExecutor = getSqlConnection(),
+): Promise<{ ownerUserId: string; workspaceId: string | null } | undefined> {
+  const row = await db.get(`SELECT user_id AS "ownerUserId", workspace_id AS "workspaceId" FROM chats WHERE id = $1`, [resourceId]);
   return row ? parseCollaborationRecord(z.object({
     ownerUserId: z.string().min(1),
     workspaceId: z.string().min(1).nullable(),

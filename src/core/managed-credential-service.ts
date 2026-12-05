@@ -133,7 +133,7 @@ export class ManagedCredentialService {
 
       const scopes = ["*"];
       const managedBy = MANAGED_BY;
-      const activeKeys = listManagedApiKeys(store, user.id);
+      const activeKeys = await listManagedApiKeys(store, user.id);
       if (mode === "reuse") {
         const cached = this.activeCredentials.get(cacheKey);
         if (cached && cached.managedBy === managedBy
@@ -154,7 +154,7 @@ export class ManagedCredentialService {
         identity.contextType,
         identity.contextId,
       );
-      const created = createManagedApiKey(store, user, {
+      const created = await createManagedApiKey(store, user, {
         name: "Clanky execution context",
         managedBy,
         scopes,
@@ -171,7 +171,7 @@ export class ManagedCredentialService {
         });
       } catch (error) {
         try {
-          revokeManagedApiKey(store, created.key.id, user.id);
+          await revokeManagedApiKey(store, created.key.id, user.id);
         } catch (cleanupError) {
           throw new ManagedCredentialError(
             "managed_context_setup_failed",
@@ -238,7 +238,7 @@ export class ManagedCredentialService {
     await this.withCredentialLock(credential, async () => {
       const store = this.requireStore();
       try {
-        revokeManagedApiKey(store, credential.apiKeyId, user.id);
+        await revokeManagedApiKey(store, credential.apiKeyId, user.id);
         await revokeContextApiKeyAssociationForUser(user.id, credential.apiKeyId);
       } catch (error) {
         throw new ManagedCredentialError(
@@ -269,7 +269,7 @@ export class ManagedCredentialService {
 
       for (const association of associations) {
         try {
-          revokeManagedApiKey(store, association.apiKeyId, user.id);
+          await revokeManagedApiKey(store, association.apiKeyId, user.id);
           await revokeContextApiKeyAssociationForUser(user.id, association.apiKeyId);
         } catch (error) {
           firstError ??= error;
@@ -328,7 +328,7 @@ export class ManagedCredentialService {
     }
     const user = requireExecutionOwnerUser();
     const associations = await listContextApiKeyAssociationsForUser(user.id);
-    const managedKeys = listManagedApiKeys(this.store, user.id);
+    const managedKeys = await listManagedApiKeys(this.store, user.id);
     const managedKeysById = new Map(managedKeys.map((key) => [key.id, key]));
     const activeAssociationKeyIds = new Set<string>();
     const contextKeys = new Set<string>();
@@ -345,7 +345,7 @@ export class ManagedCredentialService {
       }
       activeAssociationKeyIds.add(association.apiKeyId);
       if (association.contextType !== "terminal_session") {
-        revokeManagedApiKey(this.store, association.apiKeyId, user.id);
+        await revokeManagedApiKey(this.store, association.apiKeyId, user.id);
         await revokeContextApiKeyAssociationForUser(user.id, association.apiKeyId);
         revokedContextCount += 1;
         continue;
@@ -375,7 +375,7 @@ export class ManagedCredentialService {
         RETIRED_RUNTIME_CREDENTIALS.has(managedKey.managedBy ?? "")
         && !activeAssociationKeyIds.has(managedKey.id)
       ) {
-        revokeManagedApiKey(this.store, managedKey.id, user.id);
+        await revokeManagedApiKey(this.store, managedKey.id, user.id);
         revokedContextCount += 1;
       }
     }
@@ -404,7 +404,7 @@ export class ManagedCredentialService {
     throw launchError;
   }
 
-  listManagedKeysForCurrentUser(managedBy?: string): ManagedApiKeySummary[] {
+  listManagedKeysForCurrentUser(managedBy?: string): Promise<ManagedApiKeySummary[]> {
     const user = requireExecutionOwnerUser();
     return listManagedApiKeys(this.requireStore(), user.id, managedBy ?? MANAGED_BY);
   }

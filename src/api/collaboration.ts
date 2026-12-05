@@ -26,8 +26,8 @@ export const collaborationRoutes = defineRoutes({
     description: "Discover effective workspace access on connected controllers.",
     delegation: { resource: "workspace-controller", action: "controller-access", collection: true },
     operations: { GET: { automation: { policy: "read" } } },
-    GET() {
-      return Response.json(collaborationService.getControllerAccess());
+    async GET() {
+      return Response.json(await collaborationService.getControllerAccess());
     },
   },
   "/api/collaboration/relays": {
@@ -51,8 +51,8 @@ export const collaborationRoutes = defineRoutes({
         automation: executionAutomation("confirm", "Creates a private invitation granting workspace access.", { privateResponse: true }),
       },
     },
-    GET() {
-      return Response.json(collaborationService.listInvitations());
+    async GET() {
+      return Response.json(await collaborationService.listInvitations());
     },
     async POST(req, ctx) {
       const parsed = await parseAndValidate(CreateCollaborationInvitationSchema, req);
@@ -71,9 +71,9 @@ export const collaborationRoutes = defineRoutes({
     sameOrigin: "mutations",
     description: "Revoke an unused workspace invitation.",
     operations: { DELETE: { automation: { policy: "write" } } },
-    DELETE(_req, ctx) {
+    async DELETE(_req, ctx) {
       try {
-        collaborationService.revokeInvitation(ctx.params["id"]!);
+        await collaborationService.revokeInvitation(ctx.params["id"]!);
         ctx.userRealtime.publishChanged("workspace-collaboration");
         return successResponse();
       } catch (error) {
@@ -86,8 +86,8 @@ export const collaborationRoutes = defineRoutes({
     sameOrigin: "mutations",
     description: "List collaborators and their current workspace grants.",
     operations: { GET: { automation: { policy: "read" } } },
-    GET() {
-      return Response.json(collaborationService.listGuests());
+    async GET() {
+      return Response.json(await collaborationService.listGuests());
     },
   },
   "/api/collaboration/guests/:id": {
@@ -142,8 +142,8 @@ export const collaborationRoutes = defineRoutes({
       GET: { automation: { policy: "read" } },
       POST: { requestSchema: ConnectWorkspaceControllerSchema, automation: executionAutomation("confirm", "Accepts a private workspace invitation and establishes controller trust.") },
     },
-    GET() {
-      return Response.json(workspaceConnections.list());
+    async GET() {
+      return Response.json(await workspaceConnections.list());
     },
     async POST(req) {
       const parsed = await parseAndValidate(ConnectWorkspaceControllerSchema, req);

@@ -30,7 +30,7 @@ const log = createLogger("api:settings");
  * 
  * Provides endpoints for Clanky-specific management:
  * - POST /api/settings/restart-automatic-workspaces - Restart automatic workspaces
- * - POST /api/settings/reset-all - Delete and reinitialize database
+ * - POST /api/settings/reset-all - Reset application data
  * 
  * Note: Global server settings and connection reset endpoints have been removed.
  * Server settings and connection management are now per-workspace via the workspace API.
@@ -92,21 +92,13 @@ export const settingsRoutes = defineRoutes({
   "/api/settings/reset-all": {
     auth: "owner",
     sameOrigin: "mutations",
-    description: "Reset all persisted settings and recreate the database.",
+    description: "Reset all persisted application data.",
     operations: {
       POST: { requestSchema: undefined, querySchema: undefined, automation: { policy: "confirm", reason: "Permanently deletes all chats, workspaces, settings, and credentials." } },
     },
     /**
-     * POST /api/settings/reset-all - Delete database and reinitialize.
-     * 
-     * This is a DESTRUCTIVE operation that:
-     * 1. Resets all backend connections
-     * 2. Deletes the database file
-     * 3. Recreates the database with all migrations applied
-     * 
-     * All chats, sessions, workspaces, and preferences will be permanently deleted.
-     * 
-     * @returns Success response with message
+     * Permanently deletes chats, sessions, workspaces and preferences, while
+     * preserving the installation ID and listener configuration.
      */
     async POST(_req: Request, _ctx: RouteContext): Promise<Response> {
        log.warn("POST /api/settings/reset-all - Resetting all settings");
@@ -116,7 +108,7 @@ export const settingsRoutes = defineRoutes({
          log.info("All settings have been reset successfully");
         return Response.json({ 
           success: true, 
-          message: "All settings have been reset. Database recreated." 
+          message: "All settings have been reset."
         });
       } catch (error) {
         if (isDomainError(error) && error.code === "reset_failed") {

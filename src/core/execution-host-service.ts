@@ -119,28 +119,28 @@ export class ExecutionHostService {
       });
   }
 
-  validateBinding(
+  async validateBinding(
     binding: ExecutionHostBinding,
     userId: string = requireExecutionOwnerUserId(),
-  ): PersistedExecutionHost {
+  ): Promise<PersistedExecutionHost> {
     assertExecutionHostAllowedInCurrentMode(binding.host);
-    const persisted = getExecutionHostByRef(userId, binding.host);
+    const persisted = await getExecutionHostByRef(userId, binding.host);
     assertCurrentBinding(binding, persisted);
     return persisted!;
   }
 
-  requireBindingCapability(
+  async requireBindingCapability(
     binding: ExecutionHostBinding,
     capability: ExecutionHostCapabilityId,
     userId: string = requireExecutionOwnerUserId(),
     minimumVersion?: number,
-  ): PersistedExecutionHost {
-    let persisted = this.validateBinding(binding, userId);
+  ): Promise<PersistedExecutionHost> {
+    let persisted = await this.validateBinding(binding, userId);
     const runtime = binding.host.kind === "local"
       ? createExecutionHostRuntimeSnapshot(process.platform, process.arch)
       : null;
     if (runtime) {
-      persisted = updateExecutionHostRuntimeSnapshot(
+      persisted = await updateExecutionHostRuntimeSnapshot(
         userId,
         binding.host,
         runtime,
@@ -177,7 +177,7 @@ export class ExecutionHostService {
       process.arch,
     );
     if (!isRemoteOnlyMode() && identity.execution?.acceptRemoteExecution !== false) {
-      const localHost = ensureExecutionHost(
+      const localHost = await ensureExecutionHost(
         userId,
         { kind: "local", nodeId: identity.nodeId },
         buildLocalTargetKey(await ensureLocalInstallationId()),
@@ -205,27 +205,27 @@ export class ExecutionHostService {
       if (worker.workerNodeId === identity.nodeId || !worker.workerAcceptRemoteExecution) {
         continue;
       }
-      descriptors.push(this.describeMeshWorker(worker, userId));
+      descriptors.push(await this.describeMeshWorker(worker, userId));
     }
 
     if (additionalHost?.kind === "mesh" && isPrivateMeshExecutionHostRef(additionalHost)) {
-      const worker = getWorkerRegistration(additionalHost.nodeId, userId);
+      const worker = await getWorkerRegistration(additionalHost.nodeId, userId);
       if (!worker || !executionHostRefsEqual(getWorkerRegistrationExecutionHostRef(worker), additionalHost)) {
         throw new DomainError("execution_host_unavailable", "The workspace worker execution host is unavailable.");
       }
-      descriptors.push(this.describeMeshWorker(worker, userId));
+      descriptors.push(await this.describeMeshWorker(worker, userId));
     }
 
     return descriptors;
   }
 
-  private describeMeshWorker(worker: MeshWorkerRegistration, userId: string): ExecutionHostDescriptor {
+  private async describeMeshWorker(worker: MeshWorkerRegistration, userId: string): Promise<ExecutionHostDescriptor> {
     const ref = getWorkerRegistrationExecutionHostRef(worker);
-    const persisted = getExecutionHostByRef(userId, ref);
+    const persisted = await getExecutionHostByRef(userId, ref);
     if (isPrivateMeshExecutionHostRef(ref) && !persisted) {
       throw new DomainError("execution_host_unavailable", "The workspace worker execution host is unavailable.");
     }
-    const host = ensureExecutionHost(userId, ref, persisted?.targetKey ?? buildMeshTargetKey(worker.workerNodeId), {
+    const host = await ensureExecutionHost(userId, ref, persisted?.targetKey ?? buildMeshTargetKey(worker.workerNodeId), {
       runtime: { platform: worker.workerPlatform, capabilities: worker.workerCapabilities ?? {} },
     });
     const available = !host.revokedAt && worker.grantStatus === "active" && worker.workerAcceptRemoteExecution;
@@ -354,7 +354,7 @@ export class ExecutionHostService {
     return matches[0]!;
   }
 
-  getRegisteredHosts(userId: string = requireExecutionOwnerUserId()): PersistedExecutionHost[] {
+  getRegisteredHosts(userId: string = requireExecutionOwnerUserId()): Promise<PersistedExecutionHost[]> {
     return listExecutionHosts(userId);
   }
 
@@ -421,10 +421,10 @@ export class ExecutionHostService {
     let binding: ExecutionHostBinding;
     if ("targetKey" in target) {
       binding = target;
-      this.requireBindingCapability(binding, "fileOperations", userId);
+      await this.requireBindingCapability(binding, "fileOperations", userId);
     } else {
       await this.requireCapability(target, "fileOperations", userId);
-      binding = this.getBinding(target, userId);
+      binding = await this.getBinding(target, userId);
     }
     const executor = await this.getCommandExecutor(binding, {
       operationId: `validate-directory:${binding.targetKey}`,
@@ -467,10 +467,10 @@ export class ExecutionHostService {
     return getExecutionHostAgentProvider(descriptor);
   }
 
-  getBinding(
+  async getBinding(
     ref: ExecutionHostRef,
     userId: string = requireExecutionOwnerUserId(),
-  ): ExecutionHostBinding {
+  ): Promise<ExecutionHostBinding> {
     assertExecutionHostAllowedInCurrentMode(ref);
     if (isPrivateMeshExecutionHostRef(ref)) {
       throw new DomainError(
@@ -478,7 +478,7 @@ export class ExecutionHostService {
         "This execution host is private to its workspace.",
       );
     }
-    const host = getExecutionHostByRef(userId, ref);
+    const host = await getExecutionHostByRef(userId, ref);
     if (!host || host.revokedAt) {
       throw new DomainError(
         "execution_host_unavailable",
@@ -498,7 +498,7 @@ export class ExecutionHostService {
   ): Promise<Array<{ providerID: AgentProvider; available: boolean }>> {
     const userId = context.localUserId ?? requireExecutionOwnerUserId();
     await this.requireCapability(ref, "commandExecution", userId, 1);
-    const binding = this.getBinding(ref, userId);
+    const binding = await this.getBinding(ref, userId);
     const executor = await this.getCommandExecutor(binding, {
       ...context,
       localUserId: userId,
@@ -520,7 +520,7 @@ export class ExecutionHostService {
     context: ExecutionHostCommandContext,
   ): Promise<CommandExecutor> {
     const userId = context.localUserId ?? requireExecutionOwnerUserId();
-    this.validateBinding(binding, userId);
+    await this.validateBinding(binding, userId);
     return await this.getCommandExecutorForRef(binding.host, {
       ...context,
       localUserId: userId,
@@ -550,7 +550,7 @@ export class ExecutionHostService {
     }
 
     if (host.kind === "mesh") {
-      const runtime = getExecutionHostByRef(userId, host)?.runtime;
+      const runtime = (await getExecutionHostByRef(userId, host))?.runtime;
       const pathStyle = runtime?.platform
         ? executionPathStyleForPlatform(runtime.platform.os)
         : null;

@@ -12,7 +12,7 @@ import type { RuntimeConfig } from "../runtime-config";
 import type { DeviceAuthExchangeCandidate, RefreshSessionRecord, SigningKeyRecord, ClankyAccountStore } from "./store";
 import { addSeconds, hmacSha256, isExpired, nowIso, randomToken, sha256 } from "./crypto";
 import { getRequestBaseUrl } from "@pablozaiden/webapp/server";
-import { AuthError, type AccessTokenClaims } from "./types";
+import { AuthError, type AccessTokenClaims, type AuthenticatedRequestState } from "./types";
 import { toCurrentUser } from "./users";
 
 const ACCESS_TOKEN_TTL_SECONDS = 60 * 10;
@@ -88,12 +88,12 @@ async function importSigningKey(stored: SigningKeyRecord): Promise<SigningKeyPai
 }
 
 async function getSigningKey(store: ClankyAccountStore): Promise<SigningKeyPair> {
-  const existing = store.getSigningKey();
+  const existing = await store.getSigningKey();
   if (existing) {
     return importSigningKey(existing);
   }
   const created = await createSigningKey();
-  const stored = store.getOrCreateSigningKey({
+  const stored = await store.getOrCreateSigningKey({
     alg: created.alg,
     kid: created.kid,
     publicJwk: created.publicJwk as Record<string, unknown>,
@@ -143,17 +143,13 @@ function tokenSet(accessToken: string, refreshToken: string, scope: string): Tok
   };
 }
 
-export function createDeviceAuthorization(req: Request, store: ClankyAccountStore, config: RuntimeConfig, input: { clientId?: string; scope?: string } = {}): DeviceAuthorizationResponse {
-  store.deleteExpiredDeviceAuthRequests(nowIso());
+export async function createDeviceAuthorization(req: Request, store: ClankyAccountStore, config: RuntimeConfig, input: { clientId?: string; scope?: string } = {}): Promise<DeviceAuthorizationResponse> {
+  await store.deleteExpiredDeviceAuthRequests(nowIso());
   const deviceCode = randomToken(32);
-  let userCode = generateUserCode();
-  while (store.getDeviceAuthByUserCode(userCode)) {
-    userCode = generateUserCode();
-  }
   const baseUrl = getPublicBaseUrl(req, config);
   const record = {
     deviceCodeHash: sha256(deviceCode),
-    userCode,
+    userCode: generateUserCode(),
     clientId: input.clientId?.trim() || `${config.envPrefix.toLowerCase()}-cli`,
     scope: input.scope?.trim() || "*",
     status: "pending" as const,
@@ -161,27 +157,29 @@ export function createDeviceAuthorization(req: Request, store: ClankyAccountStor
     updatedAt: nowIso(),
     expiresAt: addSeconds(DEVICE_CODE_TTL_SECONDS),
   };
-  store.saveDeviceAuthRequest(record);
+  while (!await store.saveDeviceAuthRequest(record)) {
+    record.userCode = generateUserCode();
+  }
   return {
     device_code: deviceCode,
-    user_code: userCode,
+    user_code: record.userCode,
     verification_uri: `${baseUrl}/device`,
-    verification_uri_complete: `${baseUrl}/device?user_code=${encodeURIComponent(userCode)}`,
+    verification_uri_complete: `${baseUrl}/device?user_code=${encodeURIComponent(record.userCode)}`,
     expires_in: DEVICE_CODE_TTL_SECONDS,
     interval: DEVICE_POLL_INTERVAL_SECONDS,
   };
 }
 
-export function getDeviceVerificationDetails(store: ClankyAccountStore, userCode: string, passkeyRequired: boolean): DeviceVerificationDetails {
-  const record = store.getDeviceAuthByUserCode(userCode);
+export async function getDeviceVerificationDetails(store: ClankyAccountStore, userCode: string, passkeyRequired: boolean): Promise<DeviceVerificationDetails> {
+  const record = await store.getDeviceAuthByUserCode(userCode);
   if (!record || isExpired(record.expiresAt)) {
     throw new AuthError("invalid_user_code", "Device authorization code is invalid or expired", 404);
   }
   return deviceVerificationDetails(record, passkeyRequired);
 }
 
-export function approveDevice(store: ClankyAccountStore, userCode: string, userId: string): DeviceVerificationDetails {
-  const result = store.approveDeviceAuth(userCode, userId, nowIso());
+export async function approveDevice(store: ClankyAccountStore, userCode: string, userId: string): Promise<DeviceVerificationDetails> {
+  const result = await store.approveDeviceAuth(userCode, userId, nowIso());
   switch (result.kind) {
     case "approved":
     case "already_approved":
@@ -196,8 +194,8 @@ export function approveDevice(store: ClankyAccountStore, userCode: string, userI
   }
 }
 
-export function denyDevice(store: ClankyAccountStore, userCode: string): DeviceVerificationDetails {
-  const result = store.denyDeviceAuth(userCode, nowIso());
+export async function denyDevice(store: ClankyAccountStore, userCode: string): Promise<DeviceVerificationDetails> {
+  const result = await store.denyDeviceAuth(userCode, nowIso());
   switch (result.kind) {
     case "denied":
     case "already_denied":
@@ -239,19 +237,19 @@ function createDeviceRefreshCandidate(clientId: string, scope: string, userId?: 
   };
 }
 
-function activeRefreshSessions(store: ClankyAccountStore, userId: string): RefreshSessionRecord[] {
-  return store.listRefreshSessions(userId)
+async function activeRefreshSessions(store: ClankyAccountStore, userId: string): Promise<RefreshSessionRecord[]> {
+  return (await store.listRefreshSessions(userId))
     .filter((session) => !session.revokedAt && !isExpired(session.expiresAt))
     .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt));
 }
 
-function uniqueActiveClientSessions(store: ClankyAccountStore, userId: string): RefreshSessionRecord[] {
+async function uniqueActiveClientSessions(store: ClankyAccountStore, userId: string): Promise<RefreshSessionRecord[]> {
   const seenClientIds = new Set<string>();
   const sessions: RefreshSessionRecord[] = [];
   const duplicateRevokedAt = nowIso();
-  for (const session of activeRefreshSessions(store, userId)) {
+  for (const session of await activeRefreshSessions(store, userId)) {
     if (seenClientIds.has(session.clientId)) {
-      store.revokeRefreshSession(session.id, duplicateRevokedAt, userId);
+      await store.revokeRefreshSession(session.id, duplicateRevokedAt, userId);
     } else {
       seenClientIds.add(session.clientId);
       sessions.push(session);
@@ -262,12 +260,12 @@ function uniqueActiveClientSessions(store: ClankyAccountStore, userId: string): 
 
 export async function exchangeDeviceCode(store: ClankyAccountStore, config: RuntimeConfig, deviceCode: string, clientId?: string): Promise<TokenResponse> {
   const deviceCodeHash = sha256(deviceCode);
-  const record = store.getDeviceAuthByDeviceCodeHash(deviceCodeHash);
+  const record = await store.getDeviceAuthByDeviceCodeHash(deviceCodeHash);
   if (!record) {
     throw new AuthError("invalid_grant", "Device code is invalid", 400);
   }
   const refresh = createDeviceRefreshCandidate(record.clientId, record.scope, record.approvedByUserId);
-  const result = store.exchangeDeviceAuth(deviceCodeHash, clientId, refresh.record, nowIso());
+  const result = await store.exchangeDeviceAuth(deviceCodeHash, clientId, refresh.record, nowIso());
   switch (result.kind) {
     case "not_found":
       throw new AuthError("invalid_grant", "Device code is invalid", 400);
@@ -306,14 +304,14 @@ function refreshAttemptToken(refreshToken: string, attempt: string): string {
 
 export async function exchangeRefreshToken(store: ClankyAccountStore, config: RuntimeConfig, refreshToken: string, clientId?: string, attempt?: string): Promise<TokenResponse> {
   const hash = sha256(refreshToken);
-  const session = store.getRefreshSessionByHash(hash);
+  const session = await store.getRefreshSessionByHash(hash);
   if (!session) {
     throw new AuthError("invalid_grant", "Refresh token is invalid", 400);
   }
   const resumable = attempt !== undefined && clientId === session.clientId;
   const next = createRefreshRecord(session.userId, session.clientId, session.scope, session.familyId,
     resumable ? refreshAttemptToken(refreshToken, attempt) : undefined);
-  const result = store.rotateRefreshSession(hash, next.record, nowIso(), clientId, resumable);
+  const result = await store.rotateRefreshSession(hash, next.record, nowIso(), clientId, resumable);
   switch (result.kind) {
     case "not_found":
       throw new AuthError("invalid_grant", "Refresh token is invalid", 400);
@@ -341,7 +339,7 @@ export async function exchangeRefreshToken(store: ClankyAccountStore, config: Ru
   }
 }
 
-export async function verifyAccessToken(store: ClankyAccountStore, config: RuntimeConfig, token: string): Promise<AccessTokenClaims> {
+export async function verifyAccessToken(store: ClankyAccountStore, config: RuntimeConfig, token: string): Promise<Extract<AuthenticatedRequestState, { kind: "bearer" }>> {
   const key = await getSigningKey(store);
   const result = await jwtVerify(token, key.publicKey, {
     issuer: issuer(config),
@@ -350,7 +348,9 @@ export async function verifyAccessToken(store: ClankyAccountStore, config: Runti
   const payload = result.payload;
   const userId = payload.sub ?? "";
   const sessionId = typeof payload["sid"] === "string" ? payload["sid"] : "";
-  const session = store.getRefreshSession(sessionId, userId);
+  const user = await store.getUserById(userId);
+  if (!user || user.disabledAt) throw new AuthError("invalid_token", "Invalid authentication token", 401);
+  const session = await store.getRefreshSession(sessionId, userId);
   if (
     !session || session.revokedAt || isExpired(session.expiresAt)
     || session.clientId !== payload["clientId"] || session.scope !== payload["scope"]
@@ -358,25 +358,28 @@ export async function verifyAccessToken(store: ClankyAccountStore, config: Runti
     throw new AuthError("invalid_token", "Authentication session is no longer active", 401);
   }
   return {
-    sub: userId,
-    username: typeof payload["username"] === "string" ? payload["username"] : undefined,
-    role: typeof payload["role"] === "string" ? payload["role"] : undefined,
-    jti: payload.jti ?? "",
-    sid: sessionId,
-    familyId: session.familyId,
-    clientId: String(payload["clientId"] ?? ""),
-    scope: String(payload["scope"] ?? ""),
+    kind: "bearer", user: toCurrentUser(user), authVersion: user.authVersion,
+    claims: {
+      sub: userId,
+      username: typeof payload["username"] === "string" ? payload["username"] : undefined,
+      role: typeof payload["role"] === "string" ? payload["role"] : undefined,
+      jti: payload.jti ?? "",
+      sid: sessionId,
+      familyId: session.familyId,
+      clientId: String(payload["clientId"] ?? ""),
+      scope: String(payload["scope"] ?? ""),
+    },
   };
 }
 
-export function isDeviceSessionActive(store: ClankyAccountStore, claims: AccessTokenClaims): boolean {
-  const user = store.getUserById(claims.sub);
-  return Boolean(user && !user.disabledAt && store.hasActiveRefreshFamily(claims.sub, claims.familyId, nowIso()));
+export async function isDeviceSessionActive(store: ClankyAccountStore, claims: AccessTokenClaims): Promise<boolean> {
+  const user = await store.getUserById(claims.sub);
+  return Boolean(user && !user.disabledAt && await store.hasActiveRefreshFamily(claims.sub, claims.familyId, nowIso()));
 }
 
-export function listAuthSessions(store: ClankyAccountStore, userId: string): AuthSessionSummary[] {
-  store.deleteExpiredRefreshSessions?.(nowIso());
-  return uniqueActiveClientSessions(store, userId)
+export async function listAuthSessions(store: ClankyAccountStore, userId: string): Promise<AuthSessionSummary[]> {
+  await store.deleteExpiredRefreshSessions?.(nowIso());
+  return (await uniqueActiveClientSessions(store, userId))
     .map((session) => ({
       id: session.id,
       clientId: session.clientId,
@@ -390,14 +393,14 @@ export function listAuthSessions(store: ClankyAccountStore, userId: string): Aut
     }));
 }
 
-export function revokeAuthSession(store: ClankyAccountStore, userId: string, id: string): boolean {
+export function revokeAuthSession(store: ClankyAccountStore, userId: string, id: string): Promise<boolean> {
   return store.revokeRefreshSession(id, nowIso(), userId);
 }
 
-export function revokeRefreshToken(store: ClankyAccountStore, refreshToken: string, attempt?: string): boolean {
-  const session = store.getRefreshSessionByHash(sha256(refreshToken));
+export async function revokeRefreshToken(store: ClankyAccountStore, refreshToken: string, attempt?: string): Promise<boolean> {
+  const session = await store.getRefreshSessionByHash(sha256(refreshToken));
   if (!session) return false;
-  const successor = attempt && store.getRefreshSessionByHash(sha256(refreshAttemptToken(refreshToken, attempt)));
+  const successor = attempt && await store.getRefreshSessionByHash(sha256(refreshAttemptToken(refreshToken, attempt)));
   const target = successor && successor.familyId === session.familyId ? successor : session;
   return store.revokeRefreshSession(target.id, nowIso());
 }

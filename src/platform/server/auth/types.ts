@@ -16,9 +16,9 @@ export type AuthenticatedRequestState =
   | { kind: "delegated"; user: CurrentUser }
   | { kind: "server"; user: CurrentUser }
   // Browser identity; passkeyId proves this session completed WebAuthn.
-  | { kind: "passkey"; user: CurrentUser; passkeyId?: string }
-  | { kind: "api-key"; user: CurrentUser; apiKeyId: string; scopes: string[] }
-  | { kind: "bearer"; user: CurrentUser; claims: AccessTokenClaims; clientTicket?: { kind: "websocket" | "resource"; origin: string | null } };
+  | { kind: "passkey"; user: CurrentUser; authVersion: number; passkeyId?: string }
+  | { kind: "api-key"; user: CurrentUser; authVersion: number; apiKeyId: string; scopes: string[] }
+  | { kind: "bearer"; user: CurrentUser; authVersion: number; claims: AccessTokenClaims; clientTicket?: { kind: "websocket" | "resource"; origin: string | null } };
 
 export class AuthError extends Error {
   code: string;

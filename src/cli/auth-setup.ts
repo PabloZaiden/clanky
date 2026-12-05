@@ -51,9 +51,9 @@ async function readPassword(input: CliInput): Promise<string> {
 
 export async function runAuthSetup(args: readonly string[], input: CliInput = Bun.stdin.stream() as unknown as CliInput): Promise<void> {
   const username = setupUsername(args);
-  const accounts = openLocalAccountStore();
+  const accounts = await openLocalAccountStore();
   try {
-    if (accounts.store.countUsers() > 0) throw new Error("Accounts already exist; local setup cannot replace an owner or reset data.");
+    if (await accounts.store.countUsers() > 0) throw new Error("Accounts already exist; local setup cannot replace an owner or reset data.");
     let password = await readPassword(input);
     try {
       await initializeOwnerPassword(accounts.store, username, password);
@@ -61,7 +61,7 @@ export async function runAuthSetup(args: readonly string[], input: CliInput = Bu
       password = "";
     }
   } finally {
-    accounts.close();
+    await accounts.close();
   }
 }
 
@@ -87,7 +87,7 @@ export async function runLocalAuthCommand(
   }
   try {
     if (args[0] === "status" && args.length === 1) {
-      return { exitCode: 0, output: JSON.stringify(readLocalOwnerAuthStatus()) };
+      return { exitCode: 0, output: JSON.stringify(await readLocalOwnerAuthStatus()) };
     }
     if (args[0] !== "setup") return { exitCode: 1, error: `Use ${LOCAL_AUTH_USAGE}.` };
     await runAuthSetup(args.slice(1), input);

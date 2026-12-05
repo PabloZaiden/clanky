@@ -18,7 +18,7 @@ async function getAttachmentMessage(context: TranscriptAttachmentContext, messag
     case "automation-run":
       if (!await loadAutomationRunSummary(context.id)) return null;
       return automationRunner.getLiveTranscript(context.id)?.messages.find((message) => message.id === messageId)
-        ?? automationRunTranscriptStore.getMessageForUser(context.id, requireResourcePersistenceUserId("automation-run", context.id), messageId);
+        ?? automationRunTranscriptStore.getMessageForUser(context.id, await requireResourcePersistenceUserId("automation-run", context.id), messageId);
     case "subagent":
       return getSavedSubagentMessage(context.parent, context.id, messageId);
   }

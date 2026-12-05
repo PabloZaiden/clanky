@@ -141,7 +141,7 @@ export class ProvisioningWorkerLifecycle {
         );
       },
     );
-    updateProvisioningJob(record.owner.id, record.job);
+    await updateProvisioningJob(record.owner.id, record.job);
     return cleanup;
   }
 
@@ -247,7 +247,7 @@ export class ProvisioningWorkerLifecycle {
         streamOutput: true,
       },
     );
-    appendSystemLog(
+    await appendSystemLog(
       record,
       this.maxLogEntries,
       "Workspace worker registration command completed",
@@ -350,10 +350,10 @@ export class ProvisioningWorkerLifecycle {
     }
     if (maintenanceResult.updateOutcome === "cached") {
       if (!maintenanceResult.warning) throw new ProvisioningFailedError("worker_update_result_invalid", options.step, "Cached worker startup did not include its update warning.");
-      record.attempt?.update({ warnings: [...(record.job.state.warnings ?? []), maintenanceResult.warning] });
-      appendSystemLog(record, this.maxLogEntries, maintenanceResult.warning, options.step);
+      await record.attempt?.update({ warnings: [...(record.job.state.warnings ?? []), maintenanceResult.warning] });
+      await appendSystemLog(record, this.maxLogEntries, maintenanceResult.warning, options.step);
     }
-    appendSystemLog(
+    await appendSystemLog(
       record,
       this.maxLogEntries,
       `Workspace worker ${maintenanceResult.releaseChannel} binary resolved: ${maintenanceResult.binaryVersion}`,
@@ -446,7 +446,7 @@ export class ProvisioningWorkerLifecycle {
   ): Promise<void> {
     const timeoutAt = Date.now() + WORKER_READINESS_TIMEOUT_MS;
     let lastHealthError: unknown;
-    setStep(
+    await setStep(
       record,
       this.maxLogEntries,
       "test_connection",
@@ -454,7 +454,7 @@ export class ProvisioningWorkerLifecycle {
     );
     while (Date.now() < timeoutAt) {
       this.throwIfCancelled(record);
-      const status = workspaceWorkerEnrollmentService.getStatus(
+      const status = await workspaceWorkerEnrollmentService.getStatus(
         record.owner.id,
         enrollmentId,
       );
@@ -473,7 +473,7 @@ export class ProvisioningWorkerLifecycle {
             status.worker.workerNodeId,
             { signal: probe.signal, expectedBinaryVersion: expectedVersion },
           );
-          appendSystemLog(
+          await appendSystemLog(
             record,
             this.maxLogEntries,
             "Workspace worker enrollment and health confirmed",

@@ -58,12 +58,12 @@ function createCacheKey(parts: unknown[]): string {
   return JSON.stringify([requireExecutionOwnerUserId(), ...parts]);
 }
 
-function getWorkspaceCatalogCacheKey(
+async function getWorkspaceCatalogCacheKey(
   workspace: Workspace,
   directory: string,
   modelID?: string,
-): string {
-  executionHostService.requireBindingCapability(
+): Promise<string> {
+  await executionHostService.requireBindingCapability(
     workspace.executionHostBinding,
     getAgentExecutionHostCapability(workspace.serverSettings.agent.adapter),
     undefined,
@@ -106,7 +106,7 @@ export async function getModelsForExecutionHost(
   provider: ServerSettings["agent"]["provider"],
 ): Promise<ModelInfo[]> {
   const adapter = getHarnessAdapterForProvider(provider);
-  executionHostService.requireBindingCapability(binding, getAgentExecutionHostCapability(adapter), undefined, 1);
+  await executionHostService.requireBindingCapability(binding, getAgentExecutionHostCapability(adapter), undefined, 1);
   const cacheKey = createCacheKey(["models", "execution-host", binding, createAgentSettings(adapter), directory]);
   const cached = getCacheValue(modelListCache, cacheKey);
   if (cached) {
@@ -126,7 +126,7 @@ export async function getModelsForDirectory(
   workspace: Workspace,
   directory: string,
 ): Promise<ModelInfo[]> {
-  const cacheKey = getWorkspaceCatalogCacheKey(workspace, directory);
+  const cacheKey = await getWorkspaceCatalogCacheKey(workspace, directory);
   const cached = getCacheValue(modelListCache, cacheKey);
   if (cached) {
     return cached;
@@ -160,7 +160,7 @@ export async function getModelVariantsForWorkspace(
   }
 
   const directory = workspace.directory;
-  const cacheKey = getWorkspaceCatalogCacheKey(workspace, directory, modelID);
+  const cacheKey = await getWorkspaceCatalogCacheKey(workspace, directory, modelID);
   const cached = getCacheValue(modelVariantCache, cacheKey);
   if (cached) {
     return cached;

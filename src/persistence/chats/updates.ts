@@ -4,14 +4,14 @@
 
 import type { Chat, ChatConfig, ChatState, ChatStatus, TranscriptChangeSet } from "@/shared";
 import { createLogger } from "@pablozaiden/webapp/server";
-import { getDatabase } from "../database";
+import { getSqlConnection } from "../database";
 import { chatStateToRow, chatToRow, rowToChat, validateChatColumnNames } from "./helpers";
 import type { PersistedChatStateField } from "./helpers";
 import { requireResourcePersistenceUserId } from "../ownership";
 import { syncChatTranscriptEntriesInTransaction } from "./transcript";
 import { chatTranscriptStore } from "../transcripts/chat-store";
-import { CHAT_METADATA_COLUMNS } from "./crud";
-import { beginChatMetadataWrite, cacheChatMetadata, invalidateChatMetadata } from "./metadata-cache";
+import { chatMetadataColumns } from "./crud";
+import { beginChatMetadataWrite, invalidateChatMetadata } from "./metadata-cache";
 import { parseStoredHarnessState } from "../harness-binding";
 
 const log = createLogger("persistence:chats");
@@ -43,59 +43,58 @@ export async function updateChatStreamState(
   lastActivityAt: string | undefined,
   options: Pick<UpdateChatStateOptions, "transcriptChanges" | "expectedStatus"> = {},
 ): Promise<PersistedChatState | null> {
-  const db = getDatabase();
-  const userId = requireResourcePersistenceUserId("chat", chatId);
+  const db = getSqlConnection();
+  const userId = await requireResourcePersistenceUserId("chat", chatId);
   const commitCache = beginChatMetadataWrite(db, userId, chatId);
-  const statusCondition = options.expectedStatus === undefined ? "" : " AND status = ?";
-  const updateStmt = db.query<{ status: ChatStatus; state_revision: number }, (string | null)[]>(`
+  const statusCondition = options.expectedStatus === undefined ? "" : " AND status = $4";
+  const updateSql = `
     UPDATE chats
-    SET last_activity_at = ?, state_revision = state_revision + 1
-    WHERE id = ? AND user_id = ? AND deleted_at IS NULL${statusCondition}
+    SET last_activity_at = $1, state_revision = state_revision + 1
+    WHERE id = $2 AND user_id = $3 AND deleted_at IS NULL${statusCondition}
     RETURNING status, state_revision
-  `);
-  const selectStmt = db.query(
-    `SELECT ${CHAT_METADATA_COLUMNS} FROM chats WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
-  );
+  `;
+  const selectSql = `SELECT ${chatMetadataColumns(db)} FROM chats WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`;
 
-  const saved = db.transaction(() => {
+  const saved = await db.transaction(async (tx) => {
     const values: (string | null)[] = [lastActivityAt ?? null, chatId, userId];
     if (options.expectedStatus !== undefined) {
       values.push(options.expectedStatus);
     }
-    const result = updateStmt.get(...values);
+    const result = await tx.get<{ status: ChatStatus; state_revision: number }>(updateSql, values);
     if (!result) return null;
 
     if (options.transcriptChanges) {
-      chatTranscriptStore.applyChangeSetInTransaction(
-        db,
+      await chatTranscriptStore.applyChangeSetInTransaction(
+        tx,
         chatId,
         userId,
         options.transcriptChanges,
       );
     }
     return {
-      chat: rowToChat(selectStmt.get(chatId, userId) as Record<string, unknown>),
+      chat: rowToChat((await tx.get<Record<string, unknown>>(selectSql, [chatId, userId]))!),
       previousStatus: result.status,
       previousRevision: result.state_revision - 1,
     };
-  })();
+  });
   if (saved) commitCache(saved.chat, saved.previousRevision, STREAM_STATE_FIELDS);
   return saved;
 }
 
 export async function updateChatState(chatId: string, state: ChatState, options: UpdateChatStateOptions = {}): Promise<PersistedChatState | null> {
-  const db = getDatabase();
-  const userId = requireResourcePersistenceUserId("chat", chatId);
+  const db = getSqlConnection();
+  const userId = await requireResourcePersistenceUserId("chat", chatId);
   const writesHarness = !options.preserveHarnessState
     && (!options.previousState || state.harness !== options.previousState.harness);
   const mergeHarness = writesHarness && Boolean(state.harness && options.previousState);
   const needsCurrentState = state.status !== options.previousState?.status || mergeHarness;
   const commitCache = beginChatMetadataWrite(db, userId, chatId);
-  const selectStmt = db.query(`SELECT ${CHAT_METADATA_COLUMNS} FROM chats WHERE id = ? AND user_id = ? AND deleted_at IS NULL`);
-  const saved = db.transaction(() => {
-    const row = needsCurrentState ? db.query<{ status: ChatStatus; harness_state_json?: string | null }, [string, string]>(
-      `SELECT status${mergeHarness ? ", harness_state_json" : ""} FROM chats WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
-    ).get(chatId, userId) : undefined;
+  const selectSql = `SELECT ${chatMetadataColumns(db)} FROM chats WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`;
+  const saved = await db.transaction(async (tx) => {
+    const row = needsCurrentState ? await tx.get<{ status: ChatStatus; harness_state_json?: string | null }>(
+      `SELECT status${mergeHarness ? ", harness_state_json" : ""} FROM chats WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`,
+      [chatId, userId],
+    ) : undefined;
     if (needsCurrentState && !row) return null;
     if (row && options.expectedStatus !== undefined && row.status !== options.expectedStatus) return null;
     let nextState = state;
@@ -122,54 +121,51 @@ export async function updateChatState(chatId: string, state: ChatState, options:
     const write = chatStateToRow(nextState, options);
     const columns = Object.keys(write.row);
     validateChatColumnNames(columns);
-    const assignments = columns.map((column) => `${column} = ?`);
+    const assignments = columns.map((column, index) => `${column} = $${index + 1}`);
     const values = Object.values(write.row);
     if (typeof options.statusChangedAt === "string") {
-      assignments.push("last_status_changed_at = MAX(COALESCE(last_status_changed_at, ''), ?)");
-      values.push(new Date(options.statusChangedAt).toISOString());
+      const timestamp = new Date(options.statusChangedAt).toISOString();
+      assignments.push(`last_status_changed_at = CASE WHEN COALESCE(last_status_changed_at, '') < $${values.length + 1} THEN $${values.length + 1} ELSE last_status_changed_at END`);
+      values.push(timestamp);
     } else if (options.statusChangedAt === undefined && write.fields.has("status")) {
-      assignments.push("last_status_changed_at = CASE WHEN status <> ? THEN ? ELSE last_status_changed_at END");
+      assignments.push(`last_status_changed_at = CASE WHEN status <> $${values.length + 1} THEN $${values.length + 2} ELSE last_status_changed_at END`);
       values.push(nextState.status, new Date().toISOString());
     }
     assignments.push("state_revision = state_revision + 1");
     const setClause = assignments.join(", ");
+    const id = values.length + 1;
     values.push(chatId, userId);
-    const statusCondition = options.expectedStatus === undefined ? "" : " AND status = ?";
+    const statusCondition = options.expectedStatus === undefined ? "" : ` AND status = $${values.length + 1}`;
     if (options.expectedStatus !== undefined) {
       values.push(options.expectedStatus);
     }
 
-    const result = db.query<{ status: ChatStatus; state_revision: number }, (string | number | null)[]>(
-      `UPDATE chats SET ${setClause} WHERE id = ? AND user_id = ? AND deleted_at IS NULL${statusCondition} RETURNING status, state_revision`,
-    ).get(...values);
+    const result = await tx.get<{ status: ChatStatus; state_revision: number }>(
+      `UPDATE chats SET ${setClause} WHERE id = $${id} AND user_id = $${id + 1} AND deleted_at IS NULL${statusCondition} RETURNING status, state_revision`,
+      values,
+    );
     if (!result) return null;
     if (options.transcriptChanges) {
-      chatTranscriptStore.applyChangeSetInTransaction(
-        db,
+      await chatTranscriptStore.applyChangeSetInTransaction(
+        tx,
         chatId,
         userId,
         options.transcriptChanges,
       );
     } else {
-      const previousState = options.previousState ?? (() => {
-        const transcript = chatTranscriptStore.hydrateForUser(chatId, userId);
-        return {
-          ...state,
-          messages: transcript.messages,
-          logs: transcript.logs,
-          toolCalls: transcript.toolCalls,
-        };
-      })();
-      syncChatTranscriptEntriesInTransaction(db, chatId, previousState, state);
+      const previousState = options.previousState ?? {
+        ...state, ...await chatTranscriptStore.hydrateForUser(chatId, userId, tx),
+      };
+      await syncChatTranscriptEntriesInTransaction(tx, chatId, previousState, state);
     }
     log.debug("Chat state updated", { chatId, status: state.status });
     return {
-      chat: rowToChat(selectStmt.get(chatId, userId) as Record<string, unknown>),
+      chat: rowToChat((await tx.get<Record<string, unknown>>(selectSql, [chatId, userId]))!),
       previousStatus: row?.status ?? result.status,
       previousRevision: result.state_revision - 1,
       fields: write.fields,
     };
-  })();
+  });
   if (saved) commitCache(saved.chat, saved.previousRevision, saved.fields);
   return saved;
 }
@@ -179,13 +175,13 @@ export async function updateChatConfig(
   config: ChatConfig,
   options: { expectedName?: string } = {},
 ): Promise<boolean> {
-  const db = getDatabase();
-  const userId = requireResourcePersistenceUserId("chat", chatId, config.workspaceId ?? null);
-  invalidateChatMetadata(db, userId, chatId);
-  const selectStmt = db.prepare(`SELECT ${CHAT_METADATA_COLUMNS} FROM chats WHERE id = ? AND user_id = ? AND deleted_at IS NULL`);
+  const db = getSqlConnection();
+  const userId = await requireResourcePersistenceUserId("chat", chatId, config.workspaceId ?? null);
+  const commitCache = beginChatMetadataWrite(db, userId, chatId);
+  const selectSql = `SELECT ${chatMetadataColumns(db)} FROM chats WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`;
 
-  const saved = db.transaction(() => {
-    const row = selectStmt.get(chatId, userId) as Record<string, unknown> | null;
+  const saved = await db.transaction(async (tx) => {
+    const row = await tx.get<Record<string, unknown>>(selectSql, [chatId, userId]);
     if (!row) {
       return null;
     }
@@ -195,18 +191,19 @@ export async function updateChatConfig(
     config.startWithPlan = chat.config.startWithPlan;
     config.planningKickoffMessageId = chat.config.planningKickoffMessageId;
     chat.config = config;
-    const newRow = chatToRow(chat);
+    const newRow = await chatToRow(chat, tx);
     const columns = Object.keys(newRow).filter((column) => column !== "id" && column !== "state_revision");
     validateChatColumnNames(columns);
-    const setClause = [...columns.map((column) => `${column} = ?`), "state_revision = state_revision + 1"].join(", ");
+    const setClause = [...columns.map((column, index) => `${column} = $${index + 1}`), "state_revision = state_revision + 1"].join(", ");
     const values = columns.map((column) => newRow[column as keyof typeof newRow]) as (string | number | null | Uint8Array)[];
     values.push(chatId, userId);
-    const nameCondition = options.expectedName === undefined ? "" : " AND name = ?";
+    const nameCondition = options.expectedName === undefined ? "" : ` AND name = $${values.length + 1}`;
     if (options.expectedName !== undefined) {
       values.push(options.expectedName);
     }
 
-    const result = db.prepare(`UPDATE chats SET ${setClause} WHERE id = ? AND user_id = ? AND deleted_at IS NULL${nameCondition}`).run(...values);
+    const result = await tx.run(`UPDATE chats SET ${setClause} WHERE id = $${columns.length + 1}
+      AND user_id = $${columns.length + 2} AND deleted_at IS NULL${nameCondition}`, values);
     if (result.changes === 0) {
       log.debug("Chat config update did not modify a row", {
         chatId,
@@ -215,21 +212,21 @@ export async function updateChatConfig(
       return null;
     }
     log.debug("Chat config updated", { chatId, name: config.name });
-    return rowToChat(selectStmt.get(chatId, userId) as Record<string, unknown>);
-  })();
-  if (saved) cacheChatMetadata(db, userId, saved);
+    return rowToChat((await tx.get<Record<string, unknown>>(selectSql, [chatId, userId]))!);
+  });
+  if (saved) commitCache(saved);
   return saved !== null;
 }
 
-export function claimChatPlanningKickoff(chatId: string, messageId: string): boolean {
-  const db = getDatabase();
-  const userId = requireResourcePersistenceUserId("chat", chatId);
-  const result = db.query(`
+export async function claimChatPlanningKickoff(chatId: string, messageId: string): Promise<boolean> {
+  const db = getSqlConnection();
+  const userId = await requireResourcePersistenceUserId("chat", chatId);
+  const result = await db.run(`
     UPDATE chats
-    SET planning_kickoff_message_id = ?, state_revision = state_revision + 1
-    WHERE id = ? AND user_id = ? AND deleted_at IS NULL
+    SET planning_kickoff_message_id = $1, state_revision = state_revision + 1
+    WHERE id = $2 AND user_id = $3 AND deleted_at IS NULL
       AND start_with_plan = 1 AND planning_kickoff_message_id IS NULL
-  `).run(messageId, chatId, userId);
+  `, [messageId, chatId, userId]);
   if (result.changes > 0) invalidateChatMetadata(db, userId, chatId);
   return result.changes > 0;
 }

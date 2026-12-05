@@ -95,7 +95,7 @@ export class ControlServer {
         },
         admitResource: async (request) => {
           const token = bearer(request);
-          if (!token || !authenticateApiKey(options.store, token)) return undefined;
+          if (!token || !await authenticateApiKey(options.store, token)) return undefined;
           try { return await this.handleMcp(request, await this.keyAccess(token)); }
           catch (error) { return controlErrorResponse(error); }
         },
@@ -145,7 +145,7 @@ export class ControlServer {
       }
       let admittedGrant: ControlGrant | undefined;
       const resolve = async (): Promise<ControlGrant> => {
-        const account = this.options.store.getUserById(identity.userId);
+        const account = await this.options.store.getUserById(identity.userId);
         if (!account || account.disabledAt) {
           throw new DomainError("control_context_unavailable", "The execution owner is unavailable.");
         }
@@ -198,7 +198,7 @@ export class ControlServer {
   }
 
   private async keyGrant(token: string): Promise<ControlGrant> {
-    const authenticated = authenticateApiKey(this.options.store, token);
+    const authenticated = await authenticateApiKey(this.options.store, token);
     if (!authenticated) throw new DomainError("control_credential_invalid", "The control credential expired or was revoked.");
     return await runWithAuthenticatedUser(authenticated.user, async () => await resolveControlGrant({
       id: `api-key:${authenticated.apiKeyId}`, scopes: authenticated.scopes,

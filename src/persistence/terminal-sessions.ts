@@ -3,7 +3,8 @@
  */
 
 import type { TerminalSession } from "@/shared";
-import { getDatabase } from "./database";
+import { getSqlConnection } from "./database";
+import type { SqlExecutor, SqlParameter } from "./sql-connection";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { filterWorkspacePersistenceRows, requireResourcePersistenceUserId, workspacePersistenceParameters } from "./ownership";
 import { recordWorkspaceResourceCreation } from "./collaboration-creation";
@@ -16,17 +17,18 @@ import {
 
 const log = createLogger("persistence:terminal-sessions");
 
-export function resetTerminalConnections(): number {
-  return getDatabase().run(
+export async function resetTerminalConnections(): Promise<number> {
+  const result = await getSqlConnection().run(
     `UPDATE terminal_sessions SET status = 'disconnected'
-     WHERE user_id = ? AND (? IS NULL OR workspace_id = ?) AND status IN ('connected', 'connecting')
+     WHERE user_id = $1 AND (CAST($2 AS TEXT) IS NULL OR workspace_id = $3) AND status IN ('connected', 'connecting')
        AND NOT EXISTS (
          SELECT 1 FROM execution_hosts
          WHERE execution_hosts.id = terminal_sessions.execution_host_id
            AND execution_hosts.user_id = terminal_sessions.user_id AND execution_hosts.kind = 'mesh'
        )`,
-    [requireResourcePersistenceUserId("terminal"), ...workspacePersistenceParameters()],
-  ).changes;
+    [await requireResourcePersistenceUserId("terminal"), ...workspacePersistenceParameters()],
+  );
+  return result.changes;
 }
 
 const ALLOWED_TERMINAL_SESSION_COLUMNS = new Set([
@@ -63,10 +65,10 @@ function validateColumnNames(columns: string[]): void {
   }
 }
 
-function terminalSessionToRow(session: TerminalSession): Record<string, unknown> {
-  const userId = requireResourcePersistenceUserId("terminal", session.config.id, session.config.workspaceId ?? null);
-  const existing = getDatabase().query("SELECT collaboration_principal_id FROM terminal_sessions WHERE id = ? AND user_id = ?")
-    .get(session.config.id, userId) as { collaboration_principal_id: string } | null;
+async function terminalSessionToRow(session: TerminalSession, db: SqlExecutor): Promise<Record<string, SqlParameter>> {
+  const userId = await requireResourcePersistenceUserId("terminal", session.config.id, session.config.workspaceId ?? null, db);
+  const existing = await db.get<{ collaboration_principal_id: string }>(
+    "SELECT collaboration_principal_id FROM terminal_sessions WHERE id = $1 AND user_id = $2", [session.config.id, userId]);
   return {
     id: session.config.id,
     user_id: userId,
@@ -82,9 +84,10 @@ function terminalSessionToRow(session: TerminalSession): Record<string, unknown>
     status: session.state.status,
     last_connected_at: session.state.lastConnectedAt ?? null,
     error_message: session.state.error ?? null,
-    execution_host_id: resolveExecutionHostBindingId(
+    execution_host_id: await resolveExecutionHostBindingId(
       userId,
       session.config.executionHostBinding,
+      db,
     ),
     execution_host_revision: session.config.executionHostBinding.revision,
   };
@@ -123,29 +126,23 @@ function requireExecutionHostBinding(
 }
 
 export async function saveTerminalSession(session: TerminalSession): Promise<void> {
-  const db = getDatabase();
-  const row = terminalSessionToRow(session);
-  const columns = Object.keys(row);
-  validateColumnNames(columns);
-
-  const placeholders = columns.map(() => "?").join(", ");
-  const values = Object.values(row) as Array<string | number | null>;
-  const updateClause = columns
-    .filter((column) => column !== "id")
-    .map((column) => `${column} = excluded.${column}`)
-    .join(", ");
-
-  db.transaction(() => {
-      const exists = db.query("SELECT 1 FROM terminal_sessions WHERE id = ?").get(session.config.id);
-      db.run(
+  await getSqlConnection().transaction(async (db) => {
+    const row = await terminalSessionToRow(session, db);
+    const columns = Object.keys(row);
+    validateColumnNames(columns);
+    const placeholders = columns.map((_, index) => `$${index + 1}`).join(", ");
+    const updateClause = columns.filter((column) => column !== "id")
+      .map((column) => `${column} = excluded.${column}`).join(", ");
+    const exists = await db.get("SELECT 1 FROM terminal_sessions WHERE id = $1", [session.config.id]);
+    await db.run(
       `INSERT INTO terminal_sessions (${columns.join(", ")}) VALUES (${placeholders})
        ON CONFLICT(id) DO UPDATE SET ${updateClause}
        WHERE terminal_sessions.user_id = excluded.user_id`,
-      values,
-      );
-      if (!exists) recordWorkspaceResourceCreation({ kind: "terminal", id: session.config.id,
-        ownerUserId: String(row["user_id"]), workspaceId: session.config.workspaceId });
-  })();
+      Object.values(row),
+    );
+    if (!exists) await recordWorkspaceResourceCreation({ kind: "terminal", id: session.config.id,
+      ownerUserId: String(row["user_id"]), workspaceId: session.config.workspaceId }, db);
+  });
   log.debug("Saved terminal session", {
     id: session.config.id,
     workspaceId: session.config.workspaceId,
@@ -154,48 +151,46 @@ export async function saveTerminalSession(session: TerminalSession): Promise<voi
 }
 
 export async function getTerminalSession(id: string): Promise<TerminalSession | null> {
-  const db = getDatabase();
-  const row = db.query(
+  const row = await getSqlConnection().get<Record<string, unknown>>(
     `${TERMINAL_SESSION_SELECT}
-     WHERE terminal_session.id = ? AND terminal_session.user_id = ?`,
-  ).get(id, requireResourcePersistenceUserId("terminal", id)) as Record<string, unknown> | null;
+     WHERE terminal_session.id = $1 AND terminal_session.user_id = $2`,
+    [id, await requireResourcePersistenceUserId("terminal", id)],
+  );
   return row ? rowToTerminalSession(row) : null;
 }
 
 export async function listTerminalSessions(): Promise<TerminalSession[]> {
-  const db = getDatabase();
-  const rows = db.query(
+  const rows = await getSqlConnection().all<Record<string, unknown>>(
     `${TERMINAL_SESSION_SELECT}
-     WHERE terminal_session.user_id = ? AND (? IS NULL OR terminal_session.workspace_id = ?)
+     WHERE terminal_session.user_id = $1 AND (CAST($2 AS TEXT) IS NULL OR terminal_session.workspace_id = $3)
      ORDER BY terminal_session.created_at DESC`,
-  ).all(requireResourcePersistenceUserId("terminal"), ...workspacePersistenceParameters()) as Record<string, unknown>[];
-  return filterWorkspacePersistenceRows(rows, "terminal").map(rowToTerminalSession);
+    [await requireResourcePersistenceUserId("terminal"), ...workspacePersistenceParameters()],
+  );
+  return (await filterWorkspacePersistenceRows(rows, "terminal")).map(rowToTerminalSession);
 }
 
 export async function listTerminalSessionsByWorkspace(workspaceId: string): Promise<TerminalSession[]> {
-  const db = getDatabase();
-  const rows = db.query(
+  const rows = await getSqlConnection().all<Record<string, unknown>>(
     `${TERMINAL_SESSION_SELECT}
-     WHERE terminal_session.workspace_id = ? AND terminal_session.user_id = ?
+     WHERE terminal_session.workspace_id = $1 AND terminal_session.user_id = $2
      ORDER BY terminal_session.created_at DESC`,
-  ).all(workspaceId, requireResourcePersistenceUserId("terminal", undefined, workspaceId)) as Record<string, unknown>[];
-  return filterWorkspacePersistenceRows(rows, "terminal").map(rowToTerminalSession);
+    [workspaceId, await requireResourcePersistenceUserId("terminal", undefined, workspaceId)],
+  );
+  return (await filterWorkspacePersistenceRows(rows, "terminal")).map(rowToTerminalSession);
 }
 
 export async function countTerminalSessionsByWorkspace(workspaceId: string): Promise<number> {
-  const db = getDatabase();
-  const row = db.query(
-    "SELECT COUNT(*) AS count FROM terminal_sessions WHERE workspace_id = ? AND user_id = ?",
-  ).get(workspaceId, requireResourcePersistenceUserId("terminal", undefined, workspaceId)) as { count?: number } | null;
+  const row = await getSqlConnection().get<{ count: number }>(
+    "SELECT COUNT(*) AS count FROM terminal_sessions WHERE workspace_id = $1 AND user_id = $2",
+    [workspaceId, await requireResourcePersistenceUserId("terminal", undefined, workspaceId)],
+  );
   return row?.count ?? 0;
 }
 
 export async function deleteTerminalSession(id: string): Promise<boolean> {
-  const db = getDatabase();
-  const userId = requireResourcePersistenceUserId("terminal", id);
-  const result = db.run(
-    "DELETE FROM terminal_sessions WHERE id = ? AND user_id = ?",
-    [id, userId],
-  );
-  return result.changes > 0;
+  return getSqlConnection().transaction(async (db) => {
+    const userId = await requireResourcePersistenceUserId("terminal", id, undefined, db);
+    const result = await db.run("DELETE FROM terminal_sessions WHERE id = $1 AND user_id = $2", [id, userId]);
+    return result.changes > 0;
+  });
 }

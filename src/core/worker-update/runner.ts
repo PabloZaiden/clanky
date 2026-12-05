@@ -20,6 +20,7 @@ import {
 import { getWorkerRegistrationExecutionHostRef } from "../../persistence/mesh";
 import { closeCommandExecutor, type CommandExecutor, type CommandResult } from "../command-executor";
 import { executionHostService } from "../execution-host-service";
+import { CommandPersistence } from "../command-persistence";
 import { workspaceWorkerEnrollmentService } from "../workspace-worker-enrollment-service";
 import { emitWorkerUpdateJobChanged } from "./job-events";
 import {
@@ -73,8 +74,8 @@ export class WorkerUpdateJobRunner {
     let commandInFlight: WorkerUpdateStep | null = null;
 
     try {
-      job = this.beginJob(userId, job);
-      this.appendLog(userId, job, "system", "Connecting to worker.", "update");
+      job = await this.beginJob(userId, job);
+      await this.appendLog(userId, job, "system", "Connecting to worker.", "update");
       executor = await this.acquireExecutor(userId, job, worker);
       const beforeUpdate = await readWorkerServiceStatus(executor);
       if (!beforeUpdate.installed || !beforeUpdate.running) {
@@ -96,7 +97,7 @@ export class WorkerUpdateJobRunner {
         expectedChannel: job.config.channel === "default" ? undefined : job.config.channel,
       });
     } catch (error) {
-      this.reconcileUnexpectedFailure(userId, job, commandInFlight, error);
+      await this.reconcileUnexpectedFailure(userId, job, commandInFlight, error);
     } finally {
       if (executor) {
         try {
@@ -122,28 +123,28 @@ export class WorkerUpdateJobRunner {
   }): Promise<{ job: WorkerUpdateJob; status: WorkerServiceStatus } | null> {
     let job = initialJob;
     const channel = job.config.channel === "default" ? undefined : job.config.channel;
-    const result = await executor.exec(
-      "clanky",
+    const result = await this.runCommand(
+      executor,
       ["update", ...(channel
         ? ["--channel", channel]
         : beforeUpdate.releaseChannel === "prerelease" ? ["--pre-release"] : [])],
-      this.commandOptions(userId, () => job, "update", (next) => { job = next; }),
+      userId, () => job, "update", (next) => { job = next; },
     );
     if (!result.success) {
-      this.failStep(userId, job, "update", new DomainError(
+      await this.failStep(userId, job, "update", new DomainError(
         "worker_update_command_failed",
         `clanky update exited with code ${String(result.exitCode)}.`,
       ), result.exitCode);
       return null;
     }
     if (channel) {
-      const configured = await executor.exec(
-        "clanky",
+      const configured = await this.runCommand(
+        executor,
         ["worker", "channel", channel],
-        this.commandOptions(userId, () => job, "update", (next) => { job = next; }),
+        userId, () => job, "update", (next) => { job = next; },
       );
       if (!configured.success) {
-        this.failStep(userId, job, "update", new DomainError(
+        await this.failStep(userId, job, "update", new DomainError(
           "worker_release_channel_save_failed",
           "The binary was updated, but its default channel could not be saved. The installed Clanky must support worker channel stable|latest.",
         ), configured.exitCode);
@@ -152,14 +153,14 @@ export class WorkerUpdateJobRunner {
     }
     const status = await readWorkerServiceStatus(executor);
     if (channel && status.releaseChannel !== channel) {
-      this.failStep(userId, job, "update", new DomainError(
+      await this.failStep(userId, job, "update", new DomainError(
         "worker_release_channel_verification_failed",
         "The worker did not report the selected channel after saving its configuration.",
       ));
       return null;
     }
-    job = this.succeedStep(userId, job, "update", result.exitCode);
-    this.appendLog(userId, job, "system", `clanky update succeeded with exit code ${String(result.exitCode)}.`, "update");
+    job = await this.succeedStep(userId, job, "update", result.exitCode);
+    await this.appendLog(userId, job, "system", `clanky update succeeded with exit code ${String(result.exitCode)}.`, "update");
     return { job, status };
   }
 
@@ -180,9 +181,9 @@ export class WorkerUpdateJobRunner {
     expectedVersion?: string;
     expectedChannel?: WorkerReleaseChannel;
   }): Promise<void> {
-    let job = this.beginStep(userId, initialJob, "restart");
+    let job = await this.beginStep(userId, initialJob, "restart");
     const deadline = performance.now() + WORKER_RESTART_TIMEOUT_MS;
-    this.appendLog(userId, job, "system", "Starting clanky worker service restart.", "restart");
+    await this.appendLog(userId, job, "system", "Starting clanky worker service restart.", "restart");
     let result: CommandResult | undefined;
     const responseController = new AbortController();
     const responseTimer = setTimeout(
@@ -190,23 +191,19 @@ export class WorkerUpdateJobRunner {
       Math.max(1, deadline - performance.now()),
     );
     try {
-      result = await executor.exec(
-        "clanky",
+      result = await this.runCommand(
+        executor,
         ["worker", "service", "restart"],
-        {
-          ...this.commandOptions(userId, () => job, "restart", (next) => { job = next; }),
-          // Observe independently so losing the response cannot kill or replay the restart.
-          longRunning: true,
-          preserveOnDisconnect: true,
-          signal: responseController.signal,
-        },
+        userId, () => job, "restart", (next) => { job = next; },
+        // Observe independently so losing the response cannot kill or replay the restart.
+        responseController.signal,
       );
     } catch (error) {
       if (!isWorkerRestartResponseLoss(error)) {
-        this.finalizeCommandError(userId, job, "restart", error);
+        await this.finalizeCommandError(userId, job, "restart", error);
         return;
       }
-      this.appendLog(
+      await this.appendLog(
         userId, job, "system",
         `Restart connection lost; checking worker recovery: ${getErrorMessage(error)}`,
         "restart",
@@ -216,20 +213,20 @@ export class WorkerUpdateJobRunner {
     }
     if (result && !result.success) {
       const reason = result.stderr.trim();
-      this.failStep(userId, job, "restart", new DomainError(
+      await this.failStep(userId, job, "restart", new DomainError(
         "worker_restart_command_failed",
         `clanky worker service restart exited with code ${String(result.exitCode)}.${reason ? ` ${reason}` : ""}`,
       ), result.exitCode);
       return;
     }
-    job = this.persistState(userId, job, {
+    job = await this.persistState(userId, job, {
       status: "verifying",
       steps: {
         ...job.state.steps,
         restart: { ...job.state.steps.restart, status: "verifying" },
       },
     });
-    this.appendLog(
+    await this.appendLog(
       userId, job, "system",
       `Checking Mesh health and the worker service within the ${WORKER_RESTART_TIMEOUT_MS / 1000}-second restart deadline.`,
       "restart",
@@ -251,16 +248,16 @@ export class WorkerUpdateJobRunner {
       });
     } catch (error) {
       // Probe failure cannot establish whether the already-dispatched restart failed.
-      this.markCommandUnconfirmed(userId, job, "restart", error);
+      await this.markCommandUnconfirmed(userId, job, "restart", error);
       return;
     }
-    job = this.succeedStep(userId, job, "restart", result?.exitCode);
-    this.appendLog(
+    job = await this.succeedStep(userId, job, "restart", result?.exitCode);
+    await this.appendLog(
       userId, job, "system",
       "Worker restart confirmed: Mesh health succeeded and Clanky is running under its service or workspace loop.",
       "restart",
     );
-    this.completeJob(userId, job);
+    await this.completeJob(userId, job);
   }
 
   private async acquireExecutor(
@@ -276,9 +273,9 @@ export class WorkerUpdateJobRunner {
     }
     const ref = getWorkerRegistrationExecutionHostRef(worker);
     const binding = worker.registrationScope === "workspace" && worker.workspaceWorkerEnrollmentId
-      ? workspaceWorkerEnrollmentService.getExecutionHostBinding(userId, worker.workspaceWorkerEnrollmentId)
-      : executionHostService.getBinding(ref, userId);
-    executionHostService.requireBindingCapability(
+      ? await workspaceWorkerEnrollmentService.getExecutionHostBinding(userId, worker.workspaceWorkerEnrollmentId)
+      : await executionHostService.getBinding(ref, userId);
+    await executionHostService.requireBindingCapability(
       binding,
       "commandExecution",
       userId,
@@ -291,42 +288,88 @@ export class WorkerUpdateJobRunner {
     });
   }
 
-  private commandOptions(
+  private async runCommand(
+    executor: CommandExecutor,
+    args: string[],
     userId: string,
     getJob: () => WorkerUpdateJob,
     step: WorkerUpdateStep,
     onState: (job: WorkerUpdateJob) => void,
-  ): Parameters<CommandExecutor["exec"]>[2] {
-    return {
-      timeout: null,
-      maxOutputBytes: MAX_COMMAND_OUTPUT_BYTES,
-      longRunning: true,
-      preserveOnDisconnect: true,
-      logFailures: false,
-      onExecutionState: (execution) => {
-        const job = getJob();
-        const now = new Date().toISOString();
-        const previous = job.state.steps[step];
-        onState(this.persistState(userId, job, {
-          status: "running",
-          ...(execution === "started" && !job.state.startedAt ? { startedAt: now } : {}),
-          steps: {
-            ...job.state.steps,
-            [step]: {
-              ...job.state.steps[step],
-              execution: previous.execution === "started" && execution === "dispatched" ? "started" : execution,
-              status: "running",
-              ...(execution === "started" && !previous.startedAt ? { startedAt: now } : {}),
-            },
+    signal?: AbortSignal,
+  ): Promise<CommandResult> {
+    const writes = new CommandPersistence();
+    const before = getJob().state;
+    let dispatchPrepared = false;
+    let dispatched = false;
+    let result: CommandResult | undefined;
+    let executionError: unknown;
+    const persistExecution = async (execution: Exclude<CommandExecutionState, "not_started">, now: string) => {
+      const job = getJob();
+      const previous = job.state.steps[step];
+      onState(await this.persistState(userId, job, {
+        status: "running",
+        ...(execution === "started" && !job.state.startedAt ? { startedAt: now } : {}),
+        steps: {
+          ...job.state.steps,
+          [step]: {
+            ...previous,
+            execution,
+            status: "running",
+            ...(execution === "started" && !previous.startedAt ? { startedAt: now } : {}),
           },
-        }));
-      },
-      onStdoutChunk: (text) => this.appendLog(userId, getJob(), "stdout", text, step),
-      onStderrChunk: (text) => this.appendLog(userId, getJob(), "stderr", text, step),
+        },
+      }));
     };
+    try {
+      result = await executor.exec("clanky", args, {
+        timeout: null,
+        maxOutputBytes: MAX_COMMAND_OUTPUT_BYTES,
+        longRunning: true,
+        preserveOnDisconnect: true,
+        logFailures: false,
+        signal,
+        beforeDispatch: async () => {
+          if (dispatchPrepared) return;
+          const now = new Date().toISOString();
+          writes.enqueue(async () => {
+            await persistExecution("dispatched", now);
+            dispatchPrepared = true;
+          });
+          await writes.flush();
+        },
+        onExecutionState: (execution) => {
+          dispatched = true;
+          if (execution === "dispatched") return;
+          const now = new Date().toISOString();
+          writes.enqueue(() => persistExecution(execution, now));
+        },
+        onStdoutChunk: (text) => {
+          if (text) writes.enqueue(() => this.appendLog(userId, getJob(), "stdout", text, step));
+        },
+        onStderrChunk: (text) => {
+          if (text) writes.enqueue(() => this.appendLog(userId, getJob(), "stderr", text, step));
+        },
+      });
+    } catch (error) {
+      executionError = error;
+    }
+    dispatched ||= executionError instanceof DomainError && executionError.details["executionRequestDispatched"] === true;
+    try {
+      await writes.drain();
+    } catch (error) {
+      throw new DomainError("worker_update_persistence_failed", "Could not persist worker update command progress.", {
+        cause: result ? error : new AggregateError([executionError, error]),
+        details: { executionRequestDispatched: dispatched || result !== undefined },
+      });
+    }
+    if (dispatchPrepared && !dispatched && !result) {
+      onState(await this.persistState(userId, getJob(), { status: before.status, steps: before.steps }));
+    }
+    if (!result) throw executionError;
+    return result;
   }
 
-  private beginJob(userId: string, job: WorkerUpdateJob): WorkerUpdateJob {
+  private beginJob(userId: string, job: WorkerUpdateJob): Promise<WorkerUpdateJob> {
     return this.persistState(userId, job, {
       status: "connecting",
       currentStep: "update",
@@ -345,7 +388,7 @@ export class WorkerUpdateJobRunner {
     userId: string,
     job: WorkerUpdateJob,
     step: WorkerUpdateStep,
-  ): WorkerUpdateJob {
+  ): Promise<WorkerUpdateJob> {
     return this.persistState(userId, job, {
       status: "connecting",
       currentStep: step,
@@ -366,7 +409,7 @@ export class WorkerUpdateJobRunner {
     job: WorkerUpdateJob,
     step: WorkerUpdateStep,
     exitCode?: number,
-  ): WorkerUpdateJob {
+  ): Promise<WorkerUpdateJob> {
     const now = new Date().toISOString();
     return this.persistState(userId, job, {
       currentStep: null,
@@ -384,13 +427,13 @@ export class WorkerUpdateJobRunner {
     });
   }
 
-  private failStep(
+  private async failStep(
     userId: string,
     job: WorkerUpdateJob,
     step: WorkerUpdateStep,
     error: unknown,
     exitCode?: number,
-  ): WorkerUpdateJob {
+  ): Promise<WorkerUpdateJob> {
     const now = new Date().toISOString();
     const jobError = toJobError(error, step, "worker_update_failed");
     const steps = {
@@ -414,14 +457,14 @@ export class WorkerUpdateJobRunner {
           }
         : {}),
     };
-    const failed = this.persistState(userId, job, {
+    const failed = await this.persistState(userId, job, {
       status: "failed",
       currentStep: null,
       steps,
       error: jobError,
       completedAt: now,
     });
-    this.appendLog(
+    await this.appendLog(
       userId,
       failed,
       "system",
@@ -433,7 +476,7 @@ export class WorkerUpdateJobRunner {
     return failed;
   }
 
-  private completeJob(userId: string, job: WorkerUpdateJob): WorkerUpdateJob {
+  private completeJob(userId: string, job: WorkerUpdateJob): Promise<WorkerUpdateJob> {
     const now = new Date().toISOString();
     return this.persistState(userId, job, {
       status: "completed",
@@ -443,11 +486,11 @@ export class WorkerUpdateJobRunner {
     });
   }
 
-  private persistState(
+  private async persistState(
     userId: string,
     job: WorkerUpdateJob,
     updates: Partial<WorkerUpdateJobState>,
-  ): WorkerUpdateJob {
+  ): Promise<WorkerUpdateJob> {
     const next: WorkerUpdateJob = {
       ...job,
       state: {
@@ -456,18 +499,18 @@ export class WorkerUpdateJobRunner {
         updatedAt: new Date().toISOString(),
       },
     };
-    updateWorkerUpdateJob(userId, next);
+    await updateWorkerUpdateJob(userId, next);
     emitWorkerUpdateJobChanged(next, userId);
     return next;
   }
 
-  private appendLog(
+  private async appendLog(
     userId: string,
     job: WorkerUpdateJob,
     source: WorkerUpdateLogEntry["source"],
     text: string,
     step?: WorkerUpdateStep,
-  ): void {
+  ): Promise<void> {
     if (!text) {
       return;
     }
@@ -481,43 +524,35 @@ export class WorkerUpdateJobRunner {
       timestamp: new Date().toISOString(),
       ...(step ? { step } : {}),
     };
-    try {
-      if (!appendWorkerUpdateJobLog(userId, job.config.id, entry)) {
-        log.warn("Worker update log was not attached to its job", {
-          workerNodeId: job.config.workerNodeId,
-          jobId: job.config.id,
-        });
-        return;
-      }
-      emitWorkerUpdateJobChanged(job, userId, entry.timestamp);
-    } catch (error) {
-      log.error("Failed to persist worker update log", {
-        workerNodeId: job.config.workerNodeId,
-        jobId: job.config.id,
-        error: error instanceof Error ? error.message : String(error),
-      });
+    if (!await appendWorkerUpdateJobLog(userId, job.config.id, entry)) {
+      throw new Error(`Could not persist a log for worker update job "${job.config.id}".`);
     }
+    emitWorkerUpdateJobChanged(job, userId, entry.timestamp);
   }
 
-  private reconcileUnexpectedFailure(
+  private async reconcileUnexpectedFailure(
     userId: string,
     job: WorkerUpdateJob,
     commandInFlight: WorkerUpdateStep | null,
     error: unknown,
-  ): void {
+  ): Promise<void> {
     try {
-      const persisted = loadWorkerUpdateJob(userId, job.config.id);
+      const persisted = await loadWorkerUpdateJob(userId, job.config.id);
       const current = persisted?.job ?? job;
       if (isWorkerUpdateJobTerminal(current.state.status)) {
+        log.error("Worker update finalization failed after saving its outcome", {
+          jobId: job.config.id,
+          error: getErrorMessage(error),
+        });
         return;
       }
       if (commandInFlight) {
-        this.finalizeCommandError(userId, current, commandInFlight, error);
+        await this.finalizeCommandError(userId, current, commandInFlight, error);
         return;
       }
       if (current.state.steps.restart.status === "succeeded") {
-        const completed = this.completeJob(userId, current);
-        this.appendLog(
+        const completed = await this.completeJob(userId, current);
+        await this.appendLog(
           userId,
           completed,
           "system",
@@ -526,10 +561,10 @@ export class WorkerUpdateJobRunner {
         return;
       }
       if (current.state.steps.update.status === "succeeded") {
-        this.failPipelineBeforeRestart(userId, current, error);
+        await this.failPipelineBeforeRestart(userId, current, error);
         return;
       }
-      this.finalizeCommandError(userId, current, "update", error);
+      await this.finalizeCommandError(userId, current, "update", error);
     } catch (finalizationError) {
       log.error("Failed to reconcile unexpected worker update failure", {
         workerNodeId: job.config.workerNodeId,
@@ -542,12 +577,12 @@ export class WorkerUpdateJobRunner {
     }
   }
 
-  private markCommandUnconfirmed(
+  private async markCommandUnconfirmed(
     userId: string,
     job: WorkerUpdateJob,
     step: WorkerUpdateStep,
     error: unknown,
-  ): void {
+  ): Promise<void> {
     const now = new Date().toISOString();
     const message = `Could not confirm ${step === "restart" ? "restart" : "update"} outcome: ${getErrorMessage(error)}`;
     const jobError: WorkerUpdateJobError = {
@@ -574,52 +609,52 @@ export class WorkerUpdateJobRunner {
           }
         : {}),
     };
-    const unconfirmed = this.persistState(userId, job, {
+    const unconfirmed = await this.persistState(userId, job, {
       status: "unconfirmed",
       currentStep: null,
       steps,
       error: jobError,
       completedAt: now,
     });
-    this.appendLog(userId, unconfirmed, "system", message, step);
+    await this.appendLog(userId, unconfirmed, "system", message, step);
   }
 
-  private finalizeCommandError(
+  private async finalizeCommandError(
     userId: string,
     job: WorkerUpdateJob,
     step: WorkerUpdateStep,
     error: unknown,
-  ): void {
+  ): Promise<void> {
     const details = error instanceof DomainError ? error.details : {};
     const execution: CommandExecutionState | undefined = job.state.steps[step].execution;
     const started = execution === "started" || details["executionStarted"] === true;
     if (started && details["terminationConfirmed"] === true) {
-      this.stopStep(userId, job, step, "interrupted", error);
+      await this.stopStep(userId, job, step, "interrupted", error);
     } else if (details["executionResultReceived"] === true
       && error instanceof DomainError && error.code !== "mesh_execution_response_invalid"
       && error.code !== "mesh_execution_output_gap"
       && error.code !== "mesh_execution_aborted"
       && error.code !== "mesh_execution_cancel_failed"
       && error.code !== "mesh_execution_result_too_large") {
-      this.failStep(userId, job, step, error);
+      await this.failStep(userId, job, step, error);
     } else if (execution === "not_started"
       && details["executionRequestDispatched"] !== true) {
-      this.stopStep(userId, job, step, "connection_failed", error);
+      await this.stopStep(userId, job, step, "connection_failed", error);
     } else {
-      this.markCommandUnconfirmed(userId, job, step, error);
+      await this.markCommandUnconfirmed(userId, job, step, error);
     }
   }
 
-  private stopStep(
+  private async stopStep(
     userId: string,
     job: WorkerUpdateJob,
     step: WorkerUpdateStep,
     status: "connection_failed" | "interrupted",
     error: unknown,
-  ): void {
+  ): Promise<void> {
     const now = new Date().toISOString();
     const jobError = toJobError(error, step, status);
-    const stopped = this.persistState(userId, job, {
+    const stopped = await this.persistState(userId, job, {
       status,
       currentStep: null,
       completedAt: now,
@@ -642,17 +677,17 @@ export class WorkerUpdateJobRunner {
         } : {}),
       },
     });
-    this.appendLog(userId, stopped, "system", jobError.message, step);
+    await this.appendLog(userId, stopped, "system", jobError.message, step);
   }
 
-  private failPipelineBeforeRestart(
+  private async failPipelineBeforeRestart(
     userId: string,
     job: WorkerUpdateJob,
     error: unknown,
-  ): void {
+  ): Promise<void> {
     const now = new Date().toISOString();
     const message = `The update succeeded, but the restart step could not be started: ${getErrorMessage(error)}`;
-    const failed = this.persistState(userId, job, {
+    const failed = await this.persistState(userId, job, {
       status: "failed",
       currentStep: null,
       steps: {
@@ -671,6 +706,6 @@ export class WorkerUpdateJobRunner {
       },
       completedAt: now,
     });
-    this.appendLog(userId, failed, "system", message, "restart");
+    await this.appendLog(userId, failed, "system", message, "restart");
   }
 }

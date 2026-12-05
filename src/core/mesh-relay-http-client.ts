@@ -333,6 +333,7 @@ export interface MeshRelayHttpRequestInit {
   body?: BodyInit | null;
   signal?: AbortSignal;
   responseHeaderTimeoutMs?: number;
+  beforeDispatch?: () => Promise<void>;
   onDispatch?: () => void;
 }
 
@@ -381,7 +382,7 @@ export async function performMeshRelayHttpRequest(
   // The peer may answer before the request body finishes (for example a
   // validation failure during an upload), so the body pump runs concurrently.
   const source = toBodyStream(init.body);
-  const pump = (async (): Promise<void> => {
+  const pump = async (): Promise<void> => {
     if (!source) {
       stream.send(JSON.stringify({ type: "http.request.end" }));
       init.onDispatch?.();
@@ -406,18 +407,24 @@ export async function performMeshRelayHttpRequest(
       bodyReader.releaseLock();
       bodyReader = undefined;
     }
-  })();
-  void pump.catch((error: unknown) => {
-    log.debug("The outbound Mesh relay request pump stopped", {
-      error: String(error),
-    });
-    stream.close(
-      MESH_RELAY_STREAM_CLOSE_REQUEST_FAILED,
-      "The Mesh relay request body failed",
-    );
-  });
+  };
 
   try {
+    if (init.beforeDispatch && !stream.closed) {
+      await init.beforeDispatch();
+      init.signal?.throwIfAborted();
+    }
+    if (!stream.closed) {
+      void pump().catch((error: unknown) => {
+        log.debug("The outbound Mesh relay request pump stopped", {
+          error: String(error),
+        });
+        stream.close(
+          MESH_RELAY_STREAM_CLOSE_REQUEST_FAILED,
+          "The Mesh relay request body failed",
+        );
+      });
+    }
     const item = await stream.next(
       init.responseHeaderTimeoutMs ?? MESH_RELAY_RESPONSE_HEADER_TIMEOUT_MS,
     );

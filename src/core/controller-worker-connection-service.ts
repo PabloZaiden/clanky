@@ -99,11 +99,13 @@ class ControllerWorkerConnectionService {
     if (!manager || !fingerprint) return;
     this.authorizationUpdate = this.refresh.then(async () => {
       if (this.manager !== manager || manager.status !== "connected") return;
-      await manager.replaceAuthorization(listControllerWorkerTransportIdentities({
+      const workers = await listControllerWorkerTransportIdentities({
         relayUrl: LOCAL_BROKER_ORIGIN,
         relayFingerprint: fingerprint,
         directOutbound: true,
-      }));
+      });
+      if (this.manager !== manager || manager.status !== "connected") return;
+      await manager.replaceAuthorization(workers);
     });
     this.refresh = this.authorizationUpdate.catch((error: unknown) => {
       log.error("Outbound worker authorization could not be synchronized", { error: String(error) });

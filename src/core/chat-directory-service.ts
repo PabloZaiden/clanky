@@ -175,7 +175,7 @@ export class ChatDirectoryService {
     const target = await this.pullRequestTarget(chat, ownerId, true);
     if (!target) return false;
     await chatPullRequestCache.refresh(target, async (repository, freshAfter) => {
-      const account = getAccountStore().getUserById(target.ownerId);
+      const account = await getAccountStore().getUserById(target.ownerId);
       if (!account || account.disabledAt) return null;
       return runWithExecutionOwner(toCurrentUser(account), async () => {
         const isCurrent = async () => {
@@ -187,7 +187,7 @@ export class ChatDirectoryService {
           const { directory } = await selectRepository(work, repository ?? undefined);
           return this.inspectRepository(work, directory, target.ownerId, freshAfter);
         });
-        const currentAccount = getAccountStore().getUserById(target.ownerId);
+        const currentAccount = await getAccountStore().getUserById(target.ownerId);
         return currentAccount && !currentAccount.disabledAt && await isCurrent() ? result : null;
       });
     }, options);
@@ -205,7 +205,7 @@ export class ChatDirectoryService {
       || (!workspace && isPrivateMeshExecutionHostRef(binding.host));
     if (!includePrivate && privateTarget) return null;
     try {
-      executionHostService.validateBinding(binding, ownerId);
+      await executionHostService.validateBinding(binding, ownerId);
     } catch (error) {
       if (isDomainError(error) && (error.code === "execution_host_unavailable" || error.code === "execution_host_binding_stale")) return null;
       throw error;
