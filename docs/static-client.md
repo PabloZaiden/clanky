@@ -46,7 +46,7 @@ Pages publishes two frontend channels together:
 
 | Channel | URL | Source |
 | --- | --- | --- |
-| Stable | https://pablozaiden.github.io/clanky/stable/ | Highest published stable `vX.Y.Z` release |
+| Stable | https://pablozaiden.github.io/clanky/stable/ | Highest published stable release (`vYY.M.N`) |
 | Latest | https://pablozaiden.github.io/clanky/latest/ | Current `main` revision |
 
 Each channel contains both connection modes:
@@ -69,7 +69,7 @@ channel version without clearing web sessions.
 Sidebar and Settings / About show the
 client's own embedded build version, including in collaboration mode without
 a server connection. Stable uses the exact release version and source revision;
-latest uses a main build version based on the selected stable release.
+latest uses the rolling version with its UTC day, time, and short commit.
 Compare the channel and deployed commit when investigating browser behavior
 or API compatibility. Browser clients still require a reload after deployment to pick
 up the new frontend; they do not install the native app's downloaded snapshots.

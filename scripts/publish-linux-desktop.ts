@@ -1,14 +1,14 @@
 import { join } from "node:path";
 import { z } from "zod";
-import { github } from "./release-version";
-import { linuxDesktopUpdateVersion } from "./linux-desktop-version";
+import { github, isRollingVersion, parseVersion } from "./release-version";
+import { linuxDesktopBuildVersion, linuxDesktopUpdateVersion } from "./linux-desktop-version";
 
 const [input, tag, repository, revision, version, ...extra] = Bun.argv.slice(2);
 if (!input || !tag || !repository || !revision || !version || extra.length
   || !/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repository)
   || !/^[a-f0-9]{40}$/.test(revision)
-  || !/^\d+\.\d+\.\d+(?:-main-[0-9A-Za-z.-]+)?$/.test(version)
-  || tag !== (version.includes("-main-") ? "latest" : `v${version}`)) {
+  || !(tag === "latest" ? isRollingVersion(version) && version.endsWith(revision.slice(0, 7))
+    : tag === `v${version}` && parseVersion(tag) !== null)) {
   throw new Error("Usage: publish-linux-desktop <artifacts-dir> <tag> <owner/repo> <revision> <version>");
 }
 
@@ -95,7 +95,7 @@ if (previousBuild && previousVersion !== updateVersion
   && Number(previousBuild) >= Number(build)) {
   throw new Error("The rolling Linux desktop feed already points to an equal or newer build.");
 }
-if (previousVersion?.split("+", 1)[0] === version) {
+if (previousVersion?.split("+", 1)[0] === linuxDesktopBuildVersion(version)) {
   // A retry must not overwrite binaries already referenced by a published feed.
   verifyAssets(expected, previousAssets);
 } else {
@@ -136,10 +136,11 @@ if (tag !== "latest") {
 const published = await releaseAssets();
 verifyAssets(new Map([[feedName, feedDigest]]), published);
 if (tag === "latest") {
-  const obsoleteAppImage = /^Clanky-v\d+\.\d+\.\d+-main-[0-9A-Za-z.-]+-linux-(x64|arm64)\.AppImage(\.sha256|\.sig)?$/;
+  const appImage = /^Clanky-v(.+)-linux-(?:x64|arm64)\.AppImage(?:\.sha256|\.sig)?$/;
   const temporaryFeed = /^clanky-linux-desktop-update\.(pending|previous-\d+)\.json$/;
   for (const { id, name } of published) {
-    if ((obsoleteAppImage.test(name) && !expected.has(name)) || temporaryFeed.test(name)) {
+    const version = appImage.exec(name)?.[1];
+    if ((version && isRollingVersion(version) && !expected.has(name)) || temporaryFeed.test(name)) {
       await github(["api", `repos/${repository}/releases/assets/${id}`, "--method", "DELETE"]);
     }
   }

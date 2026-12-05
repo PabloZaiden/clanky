@@ -52,10 +52,18 @@ jobs:
       - name: Resolve the shared CLI and desktop version
         if: github.event_name == 'release' || steps.publication.outputs.publish == 'true'
         id: version
-        uses: pablozaiden/installer/.github/actions/resolve-version@b47bdc7e7721c12c9b6b8e5e0a97c045bf526a9b
-        with:
-          mode: ${{ github.event_name == 'release' && 'release' || 'main' }}
-          github_token: ${{ github.token }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == release ]]; then
+            version="${RELEASE_TAG#v}"
+          else
+            version="$(bun scripts/release-version.ts "$GITHUB_SHA" "$GITHUB_REPOSITORY")"
+          fi
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Export installer workflow inputs
         if: github.event_name == 'release' || steps.publication.outputs.publish == 'true'
@@ -233,7 +241,7 @@ jobs:
   binaries:
     needs: metadata
     if: needs.metadata.outputs.publish == 'true'
-    uses: pablozaiden/installer/.github/workflows/reusable-binary-release.yml@7a3f3387ca231f12bc06eb726ef3ca969004f59c
+    uses: pablozaiden/installer/.github/workflows/reusable-binary-release.yml@b62ccad51ff0311e3e02b353fcad4fb7228401e0
     permissions:
       contents: write
     secrets:
@@ -245,7 +253,7 @@ jobs:
     with:
       release_channel: ${{ github.event_name == 'release' && 'stable' || 'latest' }}
       build_version: ${{ needs.metadata.outputs.version }}
-      rolling_retained_asset_pattern: '^(clanky-linux-desktop-update(\.(pending|previous-[0-9]+))?\.json|Clanky-v[0-9]+\.[0-9]+\.[0-9]+-main-[0-9A-Za-z.-]+-linux-(x64|arm64)\.AppImage(\.sha256|\.sig)?)$'
+      rolling_retained_asset_pattern: '^(clanky-linux-desktop-update(\.(pending|previous-[0-9]+))?\.json|Clanky-v[0-9]+\.[0-9]+\.[0-9]+-(main-[0-9A-Za-z.-]+|[0-9]{2}-[0-9]{2}-[0-9]{2}-[a-f0-9]{7})-linux-(x64|arm64)\.AppImage(\.sha256|\.sig)?)$'
       install_command: bun install --frozen-lockfile
       prebuild_command: |
         if [[ "$RUNNER_OS" == Linux ]]; then
@@ -424,6 +432,8 @@ jobs:
     needs: metadata
     if: github.event_name != 'release' && needs.metadata.outputs.publish == 'true'
     uses: ./.github/workflows/docker-main.yml
+    with:
+      build_version: ${{ needs.metadata.outputs.version }}
     permissions:
       contents: read
       packages: write
@@ -530,6 +540,7 @@ jobs:
       id-token: write
     with:
       source_revision: ${{ github.sha }}
+      build_version: ${{ needs.metadata.outputs.version }}
 
   complete:
     name: Verify complete main publication

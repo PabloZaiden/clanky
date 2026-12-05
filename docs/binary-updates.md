@@ -12,7 +12,7 @@ curl -fsSL https://raw.githubusercontent.com/pablozaiden/installer/main/install.
 Opt in to the rolling build from main:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/pablozaiden/installer/main/install.sh \
+curl -fsSL https://raw.githubusercontent.com/pablozaiden/installer/b62ccad51ff0311e3e02b353fcad4fb7228401e0/install.sh \
   | sh -s -- pablozaiden/clanky --channel latest
 ```
 
@@ -26,11 +26,14 @@ clanky update --channel latest
 clanky update --channel stable
 ```
 
-Stable builds stay on stable; versions containing `-main-` stay on latest.
+Stable builds (`YY.M.N`) stay on stable. Rolling builds
+(`YY.M.N-DD-HH-MM-<short-sha>`) stay on latest.
 An explicit channel switches tracks, including returning from a main build
 to an older stable release. `--check --channel latest` checks that channel
 without changing the installation. Channel selection cannot be combined with
 `--version` or `--pre-release`; an exact `--version` remains available.
+If an older rolling CLI cannot read the new build version, rerun the rolling
+installer command above once to update it.
 
 Workers can have a persistent default that takes precedence over version-based
 inference. Read or set it with `clanky worker channel [stable|latest]`; this
@@ -69,8 +72,10 @@ The workflow builds the supported Linux and macOS targets from its selected main
 revision, together with the existing Docker images and native apps. Final Pages
 publication waits for Docker and native assets and verifies actual delivery.
 Scheduled/manual main runs serialize; PR checks and explicit versioned releases
-keep their existing triggers. The binary workflow identity and native build
-counter are retained, and names, version formats and Docker tags do not change.
+keep their existing triggers and the native build counter. A rolling
+publication uses one UTC version across the CLI, apps, Docker, and Pages.
+Stable Docker images use `YY.M.N`, `YY.M`, `YY`, and `latest`; rolling
+images use `main`.
 After all target builds succeed, the shared installer workflow replaces assets in
 one prerelease tagged `latest`. A unique version and source revision identify
 each build; `release.json` selects its binaries and checksum files. The workflow

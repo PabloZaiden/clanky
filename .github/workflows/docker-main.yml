@@ -2,6 +2,11 @@ name: Build and Push Docker Image (Main Branch)
 
 on:
   workflow_call:
+    inputs:
+      build_version:
+        description: Exact rolling version selected by the publication workflow.
+        required: true
+        type: string
 
 env:
   REGISTRY: ghcr.io
@@ -28,14 +33,6 @@ jobs:
           set -euo pipefail
           bun run release:metadata:check
           echo "config=$(bun scripts/release-metadata.ts docker-config main)" >> "$GITHUB_OUTPUT"
-
-      - name: Resolve build version
-        id: version
-        uses: pablozaiden/installer/.github/actions/resolve-version@b30e7af9e43cd41f8511d555e06ea60d066c4e9f
-        with:
-          mode: main
-          github_token: ${{ github.token }}
-          update_package_version: false
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -78,7 +75,7 @@ jobs:
           tags: ${{ steps.meta_server.outputs.tags }}
           labels: ${{ steps.meta_server.outputs.labels }}
           build-args: |
-            CLANKY_VERSION=${{ steps.version.outputs.version }}
+            CLANKY_VERSION=${{ inputs.build_version }}
           cache-from: type=gha,scope=clanky
           cache-to: type=gha,mode=max,scope=clanky
           platforms: ${{ fromJSON(steps.release_metadata.outputs.config).platforms }}
@@ -94,7 +91,7 @@ jobs:
           tags: ${{ steps.meta_relay.outputs.tags }}
           labels: ${{ steps.meta_relay.outputs.labels }}
           build-args: |
-            CLANKY_VERSION=${{ steps.version.outputs.version }}
+            CLANKY_VERSION=${{ inputs.build_version }}
           cache-from: type=gha,scope=clanky
           platforms: ${{ fromJSON(steps.release_metadata.outputs.config).platforms }}
 

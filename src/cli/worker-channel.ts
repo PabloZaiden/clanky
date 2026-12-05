@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { defaultUpdateChannel } from "@pablozaiden/installer";
 import { resolveAppDataDir, type RuntimeEnvironment } from "@pablozaiden/webapp/server";
 import type { WebAppCliCommandContext, CliCommandResult } from "@/platform/cli";
 import type { WorkerReleaseChannel } from "@/shared/worker-update";
@@ -12,7 +13,7 @@ import { prepareWorkerRuntimeAssets } from "../core/provisioning/worker-runtime-
 import { CLANKY_VERSION } from "../version";
 import type { ClankyCliContext } from "./mesh";
 
-const binaryChannel: WorkerReleaseChannel = CLANKY_VERSION.includes("-main-") ? "latest" : "stable";
+const binaryChannel: WorkerReleaseChannel = defaultUpdateChannel(CLANKY_VERSION);
 
 function channelFile(environment: RuntimeEnvironment): string {
   const supervisor = environment["CLANKY_WORKER_SUPERVISOR"];

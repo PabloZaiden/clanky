@@ -176,14 +176,13 @@ Always use the release script, not manual tags or `gh release create`:
 bun run release
 ```
 
-Choose a `major`, `minor`, or `patch` increment. The script uses the highest
-published stable `vX.Y.Z`
-release as its baseline, ignoring drafts, prereleases, and other tag formats.
-An existing stable release is required; local tags and the development version
-in `package.json` are not used.
+The script proposes `vYY.M.N` for the current UTC month. The first January
+2026 release is `v26.1.0`, the second is `v26.1.1` regardless of the day,
+and the first February release is `v26.2.0`. The next number comes from
+GitHub tags, not local tags or `package.json`.
 
 For the App Store **What's New**, choose whether to append to the notes from
-the stable release used as the version baseline, reuse them unchanged if
+the latest published stable release, reuse them unchanged if
 they still apply, or write new ones. If that release has no valid dedicated
 App Store notes, write new ones; the GitHub changelog is not a fallback. The
 final text must be in English (1-4000 characters) and cover only changes
@@ -206,12 +205,13 @@ Dispatch uses GitHub's `2026-03-10` API to identify the exact new run.
 If the build or dispatch fails, no tag or release is created; dispatches are
 not automatically retried. If remote main changes while waiting, run the
 release script again to preview and confirm the new commit. The script also
-rechecks that the proposed tag is still available before publishing.
+rechecks that the UTC month and next tag are unchanged before publishing. If
+either changed, run the script again to confirm the new tag.
 
-Only typing `yes` at the final prompt publishes. Enter at the bump or What's
-New prompt, EOF, or any other confirmation cancels without creating a tag or
-release or dispatching a build. The tag and title are identical `vX.Y.Z` strings,
-and existing remote tags are rejected. Publication still triggers the versioned
+Only typing `yes` at the final prompt publishes. Enter at the What's New
+prompt, EOF, or any other confirmation cancels without creating a tag or
+release or dispatching a build. The tag and title are identical, and existing
+remote tags are rejected. Publication still triggers the versioned
 binary and Docker release workflows: rolling artifacts are not promoted into
 stable assets, which need the new version and native Release configuration.
 It does not run public iOS submission.
@@ -219,9 +219,10 @@ It does not run public iOS submission.
 Main merges do not publish distributions. A daily 03:00 `America/New_York`
 publication updates the rolling `latest` binaries, signed apps, Docker images
 and Pages when main has changed or a later publication attempt failed.
-Manual execution forces generation from current main. Existing
-version formats, tags and signing remain unchanged. See
-[Binary installation and update channels](binary-updates.md).
+Manual execution forces generation from current main. The rolling version
+uses `YY.M.N-DD-HH-MM-<short-sha>` (UTC). `N` comes from the last stable
+release published that UTC day, or is `0` if none was published that day.
+See [Binary installation and update channels](binary-updates.md).
 
 ## Release metadata
 
