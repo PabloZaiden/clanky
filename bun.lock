@@ -13,7 +13,7 @@
         "@monaco-editor/react": "4.7.0",
         "@noble/hashes": "2.4.0",
         "@opencode/client": "2.4.3",
-        "@pablozaiden/installer": "github:PabloZaiden/installer#5675c4a3fdecae4361182c4045a66b89bde4f179",
+        "@pablozaiden/installer": "github:PabloZaiden/installer#v0.5.0",
         "@pablozaiden/webapp": "github:PabloZaiden/webapp#eb222fe073abdcc32a8eaa0b8ecf964fc8728471",
         "@peculiar/x509": "2.2.0",
         "@tailwindcss/typography": "0.5.20",
