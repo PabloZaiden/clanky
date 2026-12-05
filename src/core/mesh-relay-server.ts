@@ -99,6 +99,7 @@ function resolveRelayRuntimeConfig(
     appName: "Clanky Relay",
     envPrefix: "CLANKY",
     appDirectoryName: ".clanky",
+    readRelayConfiguration: true,
   });
   if (
     base.appName !== "Clanky Relay"
@@ -263,7 +264,11 @@ export async function createRelayServer(
     options.controllerFingerprint
       ?? process.env["CLANKY_RELAY_CONTROLLER_FINGERPRINT"],
   );
-  const identity = await ensureMeshRelayIdentity(runtimeConfig.dataDir);
+  const identity = await ensureMeshRelayIdentity(
+    runtimeConfig.dataDir,
+    process.env["CLANKY_DATABASE_URL"],
+    process.env["CLANKY_RELAY_IDENTITY_BOOTSTRAP"],
+  );
   const store = new MeshRelayStore();
   const broker = new MeshRelayBroker({
     identity,

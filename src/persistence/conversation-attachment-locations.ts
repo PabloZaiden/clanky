@@ -7,7 +7,8 @@ import type { AttachmentContext } from "@/shared/message-attachments";
 import type { ExecutionHostBinding } from "@/shared/execution-host";
 import { ExecutionHostBindingSchema } from "@/contracts/schemas/execution-host";
 import { DomainError } from "../domain/domain-error";
-import { getDatabase } from "./database";
+import { getSqlConnection } from "./database";
+import type { SqlExecutor } from "./sql-connection";
 import { requireResourcePersistenceUserId } from "./ownership";
 
 const log = createLogger("persistence:attachment-locations");
@@ -18,38 +19,36 @@ export interface AttachmentLocation {
   directory: string;
 }
 
-export function assertAttachmentContextActive(context: AttachmentContext): void {
-  const db = getDatabase();
-  const userId = requireResourcePersistenceUserId(context.kind, context.id);
-  const row = db.query("SELECT id FROM chats WHERE id = ? AND user_id = ? AND deleted_at IS NULL").get(context.id, userId);
+export async function assertAttachmentContextActive(context: AttachmentContext, db: SqlExecutor = getSqlConnection()): Promise<void> {
+  const userId = await requireResourcePersistenceUserId(context.kind, context.id, undefined, db);
+  const row = await db.get("SELECT id FROM chats WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL", [context.id, userId]);
   if (!row) {
     throw new DomainError("attachment_context_unavailable", "The attachment conversation is no longer available.");
   }
 }
 
-export function rememberAttachmentLocation(context: AttachmentContext, location: AttachmentLocation): void {
-  const db = getDatabase();
-  db.transaction(() => {
-    assertAttachmentContextActive(context);
-    db.query(`
+export async function rememberAttachmentLocation(context: AttachmentContext, location: AttachmentLocation): Promise<void> {
+  await getSqlConnection().transaction(async (db) => {
+    await assertAttachmentContextActive(context, db);
+    await db.run(`
       INSERT INTO conversation_attachment_locations
         (user_id, context_kind, context_id, location_id, execution_host_json, directory)
-      VALUES (?, ?, ?, ?, ?, ?)
+      VALUES ($1, $2, $3, $4, $5, $6)
       ON CONFLICT (user_id, context_kind, context_id, location_id) DO NOTHING
-    `).run(requireResourcePersistenceUserId(context.kind, context.id), context.kind, context.id, location.id,
-      JSON.stringify(location.executionHost), location.directory);
-  })();
+    `, [await requireResourcePersistenceUserId(context.kind, context.id, undefined, db), context.kind, context.id, location.id,
+      JSON.stringify(location.executionHost), location.directory]);
+  });
 }
 
-export function listAttachmentLocations(context: AttachmentContext): AttachmentLocation[] {
-  const rows = getDatabase().query<{
+export async function listAttachmentLocations(context: AttachmentContext): Promise<AttachmentLocation[]> {
+  const rows = await getSqlConnection().all<{
     location_id: string;
     execution_host_json: string;
     directory: string;
-  }, [string, string, string]>(`
+  }>(`
     SELECT location_id, execution_host_json, directory FROM conversation_attachment_locations
-    WHERE user_id = ? AND context_kind = ? AND context_id = ?
-  `).all(requireResourcePersistenceUserId(context.kind, context.id), context.kind, context.id);
+    WHERE user_id = $1 AND context_kind = $2 AND context_id = $3
+  `, [await requireResourcePersistenceUserId(context.kind, context.id), context.kind, context.id]);
   return rows.map((row) => {
     try {
       return {
@@ -64,9 +63,9 @@ export function listAttachmentLocations(context: AttachmentContext): AttachmentL
   });
 }
 
-export function forgetAttachmentLocation(context: AttachmentContext, locationId: string): void {
-  getDatabase().query(`
+export async function forgetAttachmentLocation(context: AttachmentContext, locationId: string): Promise<void> {
+  await getSqlConnection().run(`
     DELETE FROM conversation_attachment_locations
-    WHERE user_id = ? AND context_kind = ? AND context_id = ? AND location_id = ?
-  `).run(requireResourcePersistenceUserId(context.kind, context.id), context.kind, context.id, locationId);
+    WHERE user_id = $1 AND context_kind = $2 AND context_id = $3 AND location_id = $4
+  `, [await requireResourcePersistenceUserId(context.kind, context.id), context.kind, context.id, locationId]);
 }

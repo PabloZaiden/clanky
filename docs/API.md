@@ -2059,16 +2059,16 @@ failures are recorded in the provisioning job state.
 
 #### POST /api/settings/reset-all
 
-Delete the database and reinitialize it. This destructive operation deletes all
-chats, workspaces, sessions, and preferences before recreating the current
-schema.
+Delete persisted application data, including chats, workspaces, sessions and
+preferences. This operation preserves the installation ID, listener
+configuration and managed TLS.
 
 **Response**
 
 ```json
 {
   "success": true,
-  "message": "All settings have been reset. Database recreated."
+  "message": "All settings have been reset."
 }
 ```
 

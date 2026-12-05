@@ -102,7 +102,7 @@ export async function resolveExecutionControlGrant(
   const general = workspace.allowClankyContext === true;
   const host = workspace.executionHostBinding.host;
   const htmlArtifacts = host.kind === "local"
-    || (getExecutionHostByRef(user.id, host)?.runtime.capabilities["htmlArtifacts"] ?? 0) >= 1;
+    || ((await getExecutionHostByRef(user.id, host))?.runtime.capabilities["htmlArtifacts"] ?? 0) >= 1;
   // A transport reconnect must not replace domain ownership or broaden its ceiling.
   const id = admitted?.id ?? `execution:${JSON.stringify([
     identity.userId, identity.workspaceId, identity.contextType, identity.contextId,
@@ -257,7 +257,7 @@ export class ControlOperationAuthority implements OperationAuthority {
         if (typeof id !== "string") {
           throw new DomainError("control_reference_invalid", "An operation resource reference is invalid.");
         }
-        requireBoundWorkspaceResource({
+        await requireBoundWorkspaceResource({
           ownerUserId: current.user.id, workspaceId, resource: binding.resource, id,
         });
       }

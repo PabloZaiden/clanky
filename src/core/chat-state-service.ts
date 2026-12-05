@@ -18,12 +18,12 @@ import {
   getChatMessageFromTranscript,
   listChatTranscriptEntriesAfter,
   getChatToolCallFromTranscript,
-  listChatTranscriptEntriesPage,
   saveChat,
   updateChatConfig,
   updateChatState,
   updateChatStreamState,
 } from "../persistence/chats";
+import { chatTranscriptStore } from "../persistence/transcripts/chat-store";
 import type { TranscriptStorageCursor } from "../persistence/transcripts/types";
 import { createTranscriptFromStoragePage } from "./transcript-service";
 import { getWorkspace, touchWorkspace } from "../persistence/workspaces";
@@ -104,12 +104,12 @@ export class ChatStateService implements ChatStatePort {
       return null;
     }
 
-    const meta = getChatTranscriptMeta(chatId);
-    if (!meta) {
+    const stored = await chatTranscriptStore.getSnapshot(chatId, options);
+    if (!stored) {
       throw new Error(`Chat transcript metadata is unavailable: ${chatId}`);
     }
 
-    const page = listChatTranscriptEntriesPage(chatId, options);
+    const { meta, page } = stored;
     const { messages: _messages, logs: _logs, toolCalls: _toolCalls, ...state } = chat.state;
     return {
       config: chat.config,
@@ -127,12 +127,12 @@ export class ChatStateService implements ChatStatePort {
       return null;
     }
 
-    const meta = getChatTranscriptMeta(chatId);
+    const meta = await getChatTranscriptMeta(chatId);
     if (!meta) {
       throw new Error(`Chat transcript metadata is unavailable: ${chatId}`);
     }
 
-    const value = getChatToolCallFromTranscript(chatId, toolCallId);
+    const value = await getChatToolCallFromTranscript(chatId, toolCallId);
     return value && typeof value === "object" && !Array.isArray(value)
       ? value as ToolCallRecord
       : null;
@@ -156,7 +156,7 @@ export class ChatStateService implements ChatStatePort {
     }
     let after: TranscriptStorageCursor | undefined;
     while (true) {
-      const page = listChatTranscriptEntriesAfter(chatId, {
+      const page = await listChatTranscriptEntriesAfter(chatId, {
         ...(after ? { after } : {}),
         limit: CHAT_TRANSCRIPT_EXPORT_PAGE_SIZE,
         includeToolPayload: !options.fileAttachmentsOnly,

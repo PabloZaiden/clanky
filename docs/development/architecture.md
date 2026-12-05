@@ -353,6 +353,35 @@ markers preserve deployed version history. Verify significant upgrade and
 recovery contracts through the compiled application and public boundaries,
 including a second restart when idempotency matters.
 
+### Shared SQL
+
+Write one parameterized SQL statement per application operation where SQLite
+and PostgreSQL can preserve the same behavior. Keep necessary dialect
+differences at the expression or statement boundary, not in duplicated
+repositories. Historical SQLite migrations and engine setup need not be
+portable. Do not equate compatible syntax with compatible behavior: preserve
+result types, null and case semantics, ordering, and the concurrency guarantees
+of each write. In particular, a PostgreSQL transaction at its default
+isolation level does not substitute for SQLite's `BEGIN IMMEDIATE` when an
+operation checks a condition before writing.
+
+Use `$1`, `$2`, etc. for shared SQL bindings. In an async transaction, pass
+its executor through every participating repository call and await those
+calls before returning. Do not use the outer connection or a synchronous
+SQLite handle inside the callback. The outer connection rejects scoped calls,
+and a raw SQLite handle can bypass the queue.
+
+The PostgreSQL Controller holds an exclusive advisory lock from schema
+validation through shutdown. Bootstrap and offline import use that same lock.
+Connect directly or through session pooling, not transaction pooling. All
+protected SQL uses the reserved session; if it is lost, the Controller exits
+instead of reconnecting without its lock.
+
+When evolving the logical schema, keep the SQLite upgrade path, PostgreSQL
+schema and offline import inventory in sync. Preserve imported credentials,
+identities and sequence ordering. This schema is separate from the standalone
+relay identity database.
+
 ### Upgrade and cleanup safety
 
 Upgrades remove retired Task data rather than converting it into chats.
@@ -384,6 +413,10 @@ fields, and replace changed nested values rather than mutating input snapshots.
 Transactional reads must not publish rolled-back cache state. Cache invalidation
 must include deletion, ownership/host changes, and reset; external database
 edits while Clanky runs are not a supported cache-coherent workflow.
+
+For provisioning and worker updates, commit dispatch intent before a command
+can run. After an interruption, a committed intent without a definitive result
+means the outcome is unconfirmed, not that the command should be sent again.
 
 For local profiling, the `clanky.chat-metadata-cache` diagnostics channel
 publishes operation/count observations without retained history. Keep a

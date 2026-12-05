@@ -9,7 +9,8 @@ import {
   type MeshProtocolGeneration,
   type MeshProtocolVersion,
 } from "@/shared/mesh-protocol";
-import { getDatabase } from "./database";
+import { getSqlConnection, getSqlExecutor } from "./database";
+import type { SqlExecutor } from "./sql-connection";
 import { InvalidMeshRelayRouteError } from "./errors";
 import { getMeshNodeFingerprint } from "./mesh-node-identity";
 
@@ -112,102 +113,107 @@ function mapPairing(row: ControllerRelayPairingRow): ControllerRelayPairing {
   };
 }
 
-export function getControllerRelayPairing(name: string): ControllerRelayPairing | null {
-  const row = getDatabase().query(`
-    SELECT * FROM mesh_controller_relays WHERE name = ? COLLATE NOCASE
-  `).get(name) as ControllerRelayPairingRow | null;
+function relayNameMatch(executor: SqlExecutor, parameter: "$1" | "$2"): string {
+  return executor.dialect === "sqlite"
+    ? `name = ${parameter} COLLATE NOCASE`
+    : `lower(name COLLATE "C") = lower(CAST(${parameter} AS TEXT) COLLATE "C")`;
+}
+
+function relayNameConflict(executor: SqlExecutor): string {
+  return executor.dialect === "sqlite" ? "name" : 'lower(name COLLATE "C")';
+}
+
+export async function getControllerRelayPairing(
+  name: string,
+  executor: SqlExecutor = getSqlExecutor(),
+): Promise<ControllerRelayPairing | null> {
+  const row = await executor.get<ControllerRelayPairingRow>(`
+    SELECT * FROM mesh_controller_relays WHERE ${relayNameMatch(executor, "$1")}
+  `, [name]);
   return row ? mapPairing(row) : null;
 }
 
-export function getPrimaryControllerRelayPairing(): ControllerRelayPairing | null {
-  const row = getDatabase().query(`
+export async function getPrimaryControllerRelayPairing(): Promise<ControllerRelayPairing | null> {
+  const row = await getSqlExecutor().get<ControllerRelayPairingRow>(`
     SELECT * FROM mesh_controller_relays WHERE is_primary = 1
-  `).get() as ControllerRelayPairingRow | null;
+  `);
   return row ? mapPairing(row) : null;
 }
 
-export function listControllerRelayPairings(): ControllerRelayPairing[] {
-  const rows = getDatabase().query(`
+export async function listControllerRelayPairings(): Promise<ControllerRelayPairing[]> {
+  const executor = getSqlExecutor();
+  const nameOrder = executor.dialect === "sqlite" ? "name COLLATE NOCASE" : 'lower(name COLLATE "C")';
+  const rows = await executor.all<ControllerRelayPairingRow>(`
     SELECT * FROM mesh_controller_relays
-    ORDER BY is_primary DESC, name COLLATE NOCASE
-  `).all() as ControllerRelayPairingRow[];
+    ORDER BY is_primary DESC, ${nameOrder}
+  `);
   return rows.map(mapPairing);
 }
 
-export function saveControllerRelayPairing(
+export async function saveControllerRelayPairing(
   input: SaveControllerRelayPairingInput,
-): ControllerRelayPairing {
-  const database = getDatabase();
+): Promise<ControllerRelayPairing> {
   const relayUrl = normalizeMeshRelayOrigin(input.relayUrl);
-  const existing = getControllerRelayPairing(input.name);
-  const now = new Date().toISOString();
-  const pairedAt = existing
-    && existing.relayUrl === relayUrl
-    && existing.relayFingerprint === input.relayFingerprint
-    ? existing.pairedAt
-    : now;
-  const isPrimary = existing?.isPrimary
-    ?? listControllerRelayPairings().length === 0;
-  database.query(`
-    INSERT INTO mesh_controller_relays (
-      name, is_primary, relay_url, relay_public_key, relay_fingerprint,
-      controller_node_id, controller_fingerprint, paired_at, updated_at,
-      relay_binary_version, relay_supported_protocol_versions_json,
-      relay_preferred_protocol_version, relay_negotiated_protocol_version,
-      relay_protocol_updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(name) DO UPDATE SET
-      relay_url = excluded.relay_url,
-      relay_public_key = excluded.relay_public_key,
-      relay_fingerprint = excluded.relay_fingerprint,
-      controller_node_id = excluded.controller_node_id,
-      controller_fingerprint = excluded.controller_fingerprint,
-      paired_at = excluded.paired_at,
-      updated_at = excluded.updated_at,
-      relay_binary_version = excluded.relay_binary_version,
-      relay_supported_protocol_versions_json = excluded.relay_supported_protocol_versions_json,
-      relay_preferred_protocol_version = excluded.relay_preferred_protocol_version,
-      relay_negotiated_protocol_version = excluded.relay_negotiated_protocol_version,
-      relay_protocol_updated_at = excluded.relay_protocol_updated_at
-  `).run(
-    input.name,
-    isPrimary ? 1 : 0,
-    relayUrl,
-    input.relayPublicKey,
-    input.relayFingerprint,
-    input.controllerNodeId,
-    input.controllerFingerprint,
-    pairedAt,
-    now,
-    input.relayBinaryVersion ?? null,
-    JSON.stringify(input.relaySupportedProtocolVersions),
-    input.relayPreferredProtocolVersion,
-    input.relayNegotiatedProtocolVersion,
-    now,
-  );
-  return {
-    ...input,
-    isPrimary,
-    relayUrl,
-    pairedAt,
-    updatedAt: now,
-    relayBinaryVersion: input.relayBinaryVersion ?? null,
-    relaySupportedProtocolVersions: [...input.relaySupportedProtocolVersions],
-  };
+  return getSqlConnection().transaction(async (transaction) => {
+    const existing = await getControllerRelayPairing(input.name, transaction);
+    const now = new Date().toISOString();
+    const pairedAt = existing
+      && existing.relayUrl === relayUrl
+      && existing.relayFingerprint === input.relayFingerprint
+      ? existing.pairedAt
+      : now;
+    const isPrimary = existing?.isPrimary
+      ?? !(await transaction.get("SELECT 1 FROM mesh_controller_relays LIMIT 1"));
+    await transaction.run(`
+      INSERT INTO mesh_controller_relays (
+        name, is_primary, relay_url, relay_public_key, relay_fingerprint,
+        controller_node_id, controller_fingerprint, paired_at, updated_at,
+        relay_binary_version, relay_supported_protocol_versions_json,
+        relay_preferred_protocol_version, relay_negotiated_protocol_version,
+        relay_protocol_updated_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $9)
+      ON CONFLICT(${relayNameConflict(transaction)}) DO UPDATE SET
+        relay_url = excluded.relay_url,
+        relay_public_key = excluded.relay_public_key,
+        relay_fingerprint = excluded.relay_fingerprint,
+        controller_node_id = excluded.controller_node_id,
+        controller_fingerprint = excluded.controller_fingerprint,
+        paired_at = excluded.paired_at,
+        updated_at = excluded.updated_at,
+        relay_binary_version = excluded.relay_binary_version,
+        relay_supported_protocol_versions_json = excluded.relay_supported_protocol_versions_json,
+        relay_preferred_protocol_version = excluded.relay_preferred_protocol_version,
+        relay_negotiated_protocol_version = excluded.relay_negotiated_protocol_version,
+        relay_protocol_updated_at = excluded.relay_protocol_updated_at
+    `, [input.name, isPrimary ? 1 : 0, relayUrl, input.relayPublicKey,
+      input.relayFingerprint, input.controllerNodeId, input.controllerFingerprint, pairedAt,
+      now, input.relayBinaryVersion ?? null, JSON.stringify(input.relaySupportedProtocolVersions),
+      input.relayPreferredProtocolVersion, input.relayNegotiatedProtocolVersion]);
+    return {
+      ...input,
+      isPrimary,
+      relayUrl,
+      pairedAt,
+      updatedAt: now,
+      relayBinaryVersion: input.relayBinaryVersion ?? null,
+      relaySupportedProtocolVersions: [...input.relaySupportedProtocolVersions],
+    };
+  });
 }
 
-export function restoreControllerRelayPairing(
+export async function restoreControllerRelayPairing(
   pairing: ControllerRelayPairing,
-): void {
-  getDatabase().query(`
+): Promise<void> {
+  const executor = getSqlExecutor();
+  await executor.run(`
     INSERT INTO mesh_controller_relays (
       name, is_primary, relay_url, relay_public_key, relay_fingerprint,
       controller_node_id, controller_fingerprint, paired_at, updated_at,
       relay_binary_version, relay_supported_protocol_versions_json,
       relay_preferred_protocol_version, relay_negotiated_protocol_version,
       relay_protocol_updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(name) DO UPDATE SET
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $9)
+    ON CONFLICT(${relayNameConflict(executor)}) DO UPDATE SET
       is_primary = excluded.is_primary,
       relay_url = excluded.relay_url,
       relay_public_key = excluded.relay_public_key,
@@ -221,7 +227,7 @@ export function restoreControllerRelayPairing(
       relay_preferred_protocol_version = excluded.relay_preferred_protocol_version,
       relay_negotiated_protocol_version = excluded.relay_negotiated_protocol_version,
       relay_protocol_updated_at = excluded.relay_protocol_updated_at
-  `).run(
+  `, [
     pairing.name,
     pairing.isPrimary ? 1 : 0,
     pairing.relayUrl,
@@ -235,32 +241,28 @@ export function restoreControllerRelayPairing(
     JSON.stringify(pairing.relaySupportedProtocolVersions),
     pairing.relayPreferredProtocolVersion,
     pairing.relayNegotiatedProtocolVersion,
-    pairing.updatedAt,
-  );
+  ]);
 }
 
-export function deleteControllerRelayPairing(name: string): void {
-  getDatabase().query(
-    "DELETE FROM mesh_controller_relays WHERE name = ? COLLATE NOCASE",
-  ).run(name);
+export async function deleteControllerRelayPairing(name: string): Promise<void> {
+  const executor = getSqlExecutor();
+  await executor.run(`DELETE FROM mesh_controller_relays WHERE ${relayNameMatch(executor, "$1")}`, [name]);
 }
 
-export function setPrimaryControllerRelayPairing(
+export async function setPrimaryControllerRelayPairing(
   name: string,
-): ControllerRelayPairing | null {
-  const database = getDatabase();
-  if (!getControllerRelayPairing(name)) {
-    return null;
-  }
-  database.transaction(() => {
-    database.run("UPDATE mesh_controller_relays SET is_primary = 0 WHERE is_primary = 1");
-    database.query(`
+): Promise<ControllerRelayPairing | null> {
+  return getSqlConnection().transaction(async (transaction) => {
+    if (!(await getControllerRelayPairing(name, transaction))) return null;
+    await transaction.run("UPDATE mesh_controller_relays SET is_primary = 0 WHERE is_primary = 1");
+    const row = await transaction.get<ControllerRelayPairingRow>(`
       UPDATE mesh_controller_relays
-      SET is_primary = 1, updated_at = ?
-      WHERE name = ? COLLATE NOCASE
-    `).run(new Date().toISOString(), name);
-  })();
-  return getControllerRelayPairing(name);
+      SET is_primary = 1, updated_at = $1
+      WHERE ${relayNameMatch(transaction, "$2")}
+      RETURNING *
+    `, [new Date().toISOString(), name]);
+    return row ? mapPairing(row) : null;
+  });
 }
 
 /**
@@ -268,24 +270,21 @@ export function setPrimaryControllerRelayPairing(
  * is written. Exact duplicates across owners are valid; reusing a node id,
  * public key, or fingerprint for different identity material is not.
  */
-export function assertActiveControllerWorkerIdentity(
+export async function assertActiveControllerWorkerIdentity(
   identity: MeshRelayPeerIdentity,
-): void {
-  const rows = getDatabase().query(`
+  executor: SqlExecutor = getSqlExecutor(),
+): Promise<void> {
+  const rows = await executor.all<ActiveWorkerIdentityRow>(`
     SELECT worker_node_id, worker_public_key, worker_fingerprint,
       route_kind, relay_url, relay_fingerprint
     FROM mesh_worker_registrations
     WHERE grant_status = 'active'
       AND (
-        worker_node_id = ?
-        OR worker_public_key = ?
-        OR worker_fingerprint = ?
+        worker_node_id = $1
+        OR worker_public_key = $2
+        OR worker_fingerprint = $3
       )
-  `).all(
-    identity.nodeId,
-    identity.publicKey,
-    identity.fingerprint,
-  ) as ActiveWorkerIdentityRow[];
+  `, [identity.nodeId, identity.publicKey, identity.fingerprint]);
   if (rows.some((row) => (
     row.worker_node_id !== identity.nodeId
     || row.worker_public_key !== identity.publicKey
@@ -300,28 +299,33 @@ export function assertActiveControllerWorkerIdentity(
  * identity invariants are checked before non-matching routes are omitted.
  * Pending teardown keeps transport reachability, never an execution grant.
  */
-export function listControllerWorkerTransportIdentities(
+export async function listControllerWorkerTransportIdentities(
   route: ControllerRelayAuthorizationRoute,
-): MeshRelayPeerIdentity[] {
-  const rows = getDatabase().query(`
+): Promise<MeshRelayPeerIdentity[]> {
+  const executor = getSqlExecutor();
+  const pendingIdentity = (field: "worker_public_key" | "worker_fingerprint" | "route_kind" | "relay_url" | "relay_fingerprint") =>
+    executor.dialect === "sqlite"
+      ? `json_extract(registration_json, '$.${field}')`
+      : `CAST(registration_json AS json) ->> '${field}'`;
+  const rows = await executor.all<ActiveWorkerIdentityRow>(`
     SELECT worker_node_id, worker_public_key, worker_fingerprint,
       route_kind, relay_url, relay_fingerprint
     FROM mesh_worker_registrations
     WHERE grant_status = 'active'
     UNION ALL
     SELECT worker_node_id,
-      json_extract(registration_json, '$.worker_public_key'),
-      json_extract(registration_json, '$.worker_fingerprint'),
-      json_extract(registration_json, '$.route_kind'),
-      json_extract(registration_json, '$.relay_url'),
-      json_extract(registration_json, '$.relay_fingerprint')
+      ${pendingIdentity("worker_public_key")},
+      ${pendingIdentity("worker_fingerprint")},
+      ${pendingIdentity("route_kind")},
+      ${pendingIdentity("relay_url")},
+      ${pendingIdentity("relay_fingerprint")}
     FROM mesh_worker_revocations pending
     WHERE NOT EXISTS (
       SELECT 1 FROM mesh_worker_registrations active
       WHERE active.worker_node_id = pending.worker_node_id AND active.grant_status = 'active'
     )
     ORDER BY worker_node_id, worker_fingerprint, worker_public_key
-  `).all() as ActiveWorkerIdentityRow[];
+  `);
   const byNodeId = new Map<string, MeshRelayPeerIdentity>();
   const byFingerprint = new Map<string, MeshRelayPeerIdentity>();
   const matching = new Map<string, MeshRelayPeerIdentity>();

@@ -2,12 +2,12 @@ import { closeSync, existsSync, openSync } from "node:fs";
 import { mkdir, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { getControllerTlsClientOptions } from "../../core/controller-tls";
+import { readStoredServerConfiguration, updateLocalServerConfiguration } from "../../persistence/server-configuration";
 import {
   WEB_APP_CONFIG_VERSION,
   parsePort,
-  parseWebAppPersistedConfig,
   readRuntimeConfig,
-  readWebAppConfig,
+  resolveRuntimeConfig,
   resolveAppDataDir,
   resolveAppDirectoryName,
   safeRuntimeConfig,
@@ -130,23 +130,6 @@ function parseServerPidFile(value: unknown): ServerPidFile {
     host: value["host"],
     port: Number(port),
   };
-}
-
-function configStore(
-  envPrefix: string,
-  appDirectoryName: string,
-  environment: CliEnvironment,
-): JsonFileStore<WebAppPersistedConfig> {
-  const dataDir = resolveAppDataDir({
-    envPrefix,
-    appDirectoryName,
-    environment,
-  });
-  return createJsonFileStore({
-    stateDirectory: () => dataDir,
-    fileName: "config.json",
-    parse: parseWebAppPersistedConfig,
-  });
 }
 
 function pidStore(dataDir: string): JsonFileStore<ServerPidFile> {
@@ -333,14 +316,14 @@ function overrideEnvironment(
   return result;
 }
 
-function resolveServeEnvironment<TAppContext>(
+async function resolveServeEnvironment<TAppContext>(
   input: CreateWebAppCliOptions<TAppContext>,
   context: WebAppCliCommandContext<TAppContext>,
   options: ServeUpOptions,
-): {
+): Promise<{
   environment: Record<string, string | undefined>;
   values: WebAppServeOptionValues;
-} {
+}> {
   const baseEnvironment = overrideEnvironment(
     context.environment,
     input.envPrefix,
@@ -355,7 +338,7 @@ function resolveServeEnvironment<TAppContext>(
     definitions: input.serve?.options,
     envPrefix: input.envPrefix,
     environment: baseEnvironment,
-    persisted: readWebAppConfig(dataDir),
+    persisted: (await readStoredServerConfiguration(dataDir, baseEnvironment[`${input.envPrefix}_DATABASE_URL`] ?? null)).config,
     overrides: options.application,
   });
   return {
@@ -780,12 +763,17 @@ async function runServeConfigCommand<TAppContext>(
 ): Promise<CliCommandResult> {
   const [action = "show", ...args] = context.args;
   const appDirectoryName = resolveAppDirectoryName(input.envPrefix, input.appDirectoryName);
-  const store = configStore(input.envPrefix, appDirectoryName, context.environment);
+  const dataDir = resolveAppDataDir({
+    envPrefix: input.envPrefix,
+    appDirectoryName,
+    environment: context.environment,
+  });
   if (action === "show") {
     if (args.length > 0) {
       return { exitCode: 1, error: "serve config show does not accept arguments" };
     }
-    const config = await store.read() ?? { version: WEB_APP_CONFIG_VERSION };
+    const stored = await readStoredServerConfiguration(dataDir, context.environment[`${input.envPrefix}_DATABASE_URL`] ?? null);
+    const { config, path } = stored;
     const values = resolveServeOptionValues({
       definitions: input.serve?.options,
       envPrefix: input.envPrefix,
@@ -797,11 +785,12 @@ async function runServeConfigCommand<TAppContext>(
       envPrefix: input.envPrefix,
       appDirectoryName,
       environment: context.environment,
+      storedConfiguration: stored,
     });
     return {
       exitCode: 0,
       output: JSON.stringify({
-        path: store.path(),
+        path,
         config,
         effective: {
           ...safeRuntimeConfig(effective),
@@ -822,23 +811,20 @@ async function runServeConfigCommand<TAppContext>(
     };
   }
   const key = args[0]!;
+  const change = (current: WebAppPersistedConfig) => action === "set"
+    ? setConfigValue(current, key, args[1]!, input.serve?.options)
+    : unsetConfigValue(current, key, input.serve?.options);
+  const databaseUrl = context.environment[`${input.envPrefix}_DATABASE_URL`] ?? null;
+  const proposed = change((await readStoredServerConfiguration(dataDir, databaseUrl)).config);
+  if (isCliCommandResult(proposed)) return proposed;
+  if (key === "development.source-path" && action === "set" && proposed.development?.sourcePath) {
+    await assertDirectory(proposed.development.sourcePath);
+  }
   let result: WebAppPersistedConfig | CliCommandResult | undefined;
-  await store.withLock!(async () => {
-    const current = await store.read() ?? { version: WEB_APP_CONFIG_VERSION };
-    result = action === "set"
-      ? setConfigValue(current, key, args[1]!, input.serve?.options)
-      : unsetConfigValue(current, key, input.serve?.options);
-    if (!result || "exitCode" in result) return;
-    if (key === "development.source-path" && action === "set") {
-      const sourcePath = result.development?.sourcePath;
-      if (!sourcePath) {
-        throw new Error("development.source-path must be a non-empty path");
-      }
-      await assertDirectory(sourcePath);
-      result.development = { ...result.development, sourcePath: sourcePath };
-    }
-    await store.write(result);
-  });
+  await updateLocalServerConfiguration(dataDir, (current) => {
+    result = change(current);
+    return isCliCommandResult(result) ? undefined : result;
+  }, databaseUrl);
   if (!result) {
     return { exitCode: 1, error: "Configuration update failed" };
   }
@@ -864,10 +850,10 @@ async function runServeUp<TAppContext>(
   context: WebAppCliCommandContext<TAppContext>,
   options: ServeUpOptions,
 ): Promise<CliCommandResult> {
-  const resolved = resolveServeEnvironment(input, context, options);
+  const resolved = await resolveServeEnvironment(input, context, options);
   const environment = resolved.environment;
   const appDirectoryName = resolveAppDirectoryName(input.envPrefix, input.appDirectoryName);
-  const config = readRuntimeConfig({
+  const config = await resolveRuntimeConfig({
     appName: input.appName,
     envPrefix: input.envPrefix,
     appDirectoryName,
@@ -876,8 +862,7 @@ async function runServeUp<TAppContext>(
   if (config.port === 0) {
     return { exitCode: 1, error: "serve up requires a fixed port; configure a port between 1 and 65535" };
   }
-  const persisted = readWebAppConfig(config.dataDir);
-  const sourcePath = persisted.development?.sourcePath;
+  const sourcePath = config.developmentSourcePath;
   const paths = lifecyclePaths(config);
   const serverPidStore = pidStore(config.dataDir);
   const timeoutMs = readinessTimeout(input);
@@ -942,7 +927,7 @@ async function runServeDown<TAppContext>(
   }
   const environment = overrideEnvironment(context.environment, input.envPrefix, parsed);
   const appDirectoryName = resolveAppDirectoryName(input.envPrefix, input.appDirectoryName);
-  const config = readRuntimeConfig({
+  const config = await resolveRuntimeConfig({
     appName: input.appName,
     envPrefix: input.envPrefix,
     appDirectoryName,
@@ -954,7 +939,7 @@ async function runServeDown<TAppContext>(
   const serverPidStore = pidStore(config.dataDir);
   return await serverPidStore.withLock!(async () => {
     const stored = await serverPidStore.read();
-    const sourcePath = readWebAppConfig(config.dataDir).development?.sourcePath;
+    const sourcePath = config.developmentSourcePath;
     const candidates = await expectedCommands(input, sourcePath);
     await stopExistingServer({
       config,
@@ -977,7 +962,7 @@ async function runServeStatus<TAppContext>(
   }
   const environment = overrideEnvironment(context.environment, input.envPrefix, parsed);
   const appDirectoryName = resolveAppDirectoryName(input.envPrefix, input.appDirectoryName);
-  const config = readRuntimeConfig({
+  const config = await resolveRuntimeConfig({
     appName: input.appName,
     envPrefix: input.envPrefix,
     appDirectoryName,
@@ -991,7 +976,7 @@ async function runServeStatus<TAppContext>(
   return await store.withLock!(async () => {
     const stored = await store.read();
     const inspection = await serverProcessPlatform.inspectPort(config.port);
-    const sourcePath = readWebAppConfig(config.dataDir).development?.sourcePath;
+    const sourcePath = config.developmentSourcePath;
     const candidates = await expectedCommands(input, sourcePath);
     const candidatePids = new Set(inspection.pids);
     const pidFileRunning = stored !== undefined
@@ -1045,7 +1030,10 @@ export async function runServeCommand<TAppContext>(
         error: "Foreground serve accepts only application-defined options",
       };
     }
-    const resolved = resolveServeEnvironment(input, context, parsed);
+    if (context.environment[`${input.envPrefix}_DATABASE_URL`] !== undefined && parsed.application["mesh-worker"] === true) {
+      return { exitCode: 1, error: "Mesh workers require SQLite; unset CLANKY_DATABASE_URL." };
+    }
+    const resolved = await resolveServeEnvironment(input, context, parsed);
     await input.start({
       appContext: input.appContext as TAppContext,
       options: resolved.values,

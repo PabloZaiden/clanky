@@ -11,9 +11,9 @@ import {
 import { listControllerRelayPairings } from "../persistence/controller-relay-pairing";
 import { DomainError } from "../domain/domain-error";
 
-export function meshRouteSupportedProtocolVersions(route: MeshPeerRoute): readonly MeshProtocolVersion[] {
+export async function meshRouteSupportedProtocolVersions(route: MeshPeerRoute): Promise<readonly MeshProtocolVersion[]> {
   if (route.kind === "direct") return meshTransportProtocolVersions(route.endpoint);
-  const relay = listControllerRelayPairings().find((pairing) => pairing.relayUrl === route.relayUrl && pairing.relayFingerprint === route.relayFingerprint);
+  const relay = (await listControllerRelayPairings()).find((pairing) => pairing.relayUrl === route.relayUrl && pairing.relayFingerprint === route.relayFingerprint);
   const relayVersion = relay?.relayNegotiatedProtocolVersion;
   if (
     !isSupportedMeshProtocolVersion(relayVersion)
@@ -24,16 +24,16 @@ export function meshRouteSupportedProtocolVersions(route: MeshPeerRoute): readon
   return meshTransportProtocolVersions(route.relayUrl);
 }
 
-export function meshWorkerRouteVersion(worker: MeshWorkerRegistration): MeshProtocolVersion {
+export async function meshWorkerRouteVersion(worker: MeshWorkerRegistration): Promise<MeshProtocolVersion> {
   const version = negotiateMeshProtocolVersion(
-    meshRouteSupportedProtocolVersions(worker.route),
+    await meshRouteSupportedProtocolVersions(worker.route),
     worker.workerSupportedProtocolVersions ?? [],
   );
   if (!version) throw new DomainError("mesh_execution_protocol_mismatch", "The Mesh route has no mutually supported generation.");
   return version;
 }
 
-export function meshWorkerRouteSecurity(worker: MeshWorkerRegistration): MeshRouteSecurity {
+export async function meshWorkerRouteSecurity(worker: MeshWorkerRegistration): Promise<MeshRouteSecurity> {
   const unavailable = (fallbackReason: MeshRouteSecurity["fallbackReason"]): MeshRouteSecurity => ({
     protocolVersion: null, payloadProtection: "unavailable", fallbackReason,
   });
@@ -42,7 +42,7 @@ export function meshWorkerRouteSecurity(worker: MeshWorkerRegistration): MeshRou
   if (meshTransportProtocolVersions(endpoint).length === 0) return unavailable("tls-unavailable");
   let versions: readonly MeshProtocolVersion[];
   try {
-    versions = meshRouteSupportedProtocolVersions(worker.route);
+    versions = await meshRouteSupportedProtocolVersions(worker.route);
   } catch (error) {
     if (!(error instanceof DomainError) || error.code !== "mesh_execution_protocol_mismatch") throw error;
     return unavailable("protocol-unavailable");

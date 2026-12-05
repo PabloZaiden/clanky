@@ -82,13 +82,18 @@ export class MeshHarnessGateway {
       : id;
   }
 
-  private attachRetained(id: string, config: Host["config"]): Host | undefined {
+  private async attachRetained(id: string, token: string, config: Host["config"], signal?: AbortSignal): Promise<Host | undefined> {
     const key = this.key(config, id);
     const retained = this.retained.get(key);
     if (retained) {
       const binding = config.continuity?.binding;
       if (binding) {
-        requireMeshHarnessConversation(config, binding);
+        await requireMeshHarnessConversation(config, binding);
+        this.leases.getSessionProtocolVersion(id, token);
+        if (signal?.aborted) throw new DomainError("harness_connection_aborted", "The native host request was aborted.");
+        if (this.retained.get(key) !== retained) {
+          throw new DomainError("harness_session_not_found", "The retained native conversation is unavailable.");
+        }
         const conversation = retained.conversations.get(binding.nativeId);
         if (!conversation) throw new DomainError("harness_session_not_owned", "The retained execution has a different native conversation.");
         requireMatchingHarnessBinding(JSON.stringify(conversation.binding), binding);
@@ -117,7 +122,7 @@ export class MeshHarnessGateway {
     if (current) return current;
     const key = this.key(config, id);
     await this.retiring.get(key);
-    const retained = this.attachRetained(id, config);
+    const retained = await this.attachRetained(id, token, config, signal);
     if (retained) return retained;
     this.leaseKeys.set(id, key);
     const pending = this.opening.get(id);
@@ -334,7 +339,7 @@ export class MeshHarnessGateway {
       };
       try {
         const adopted = await this.adopt(host, session, binding);
-        saveMeshHarnessConversation(host.config, binding);
+        await saveMeshHarnessConversation(host.config, binding);
         return adopted;
       } catch (error) {
         if (!session.binding || host.controller.signal.aborted) {
@@ -362,7 +367,7 @@ export class MeshHarnessGateway {
     }
     if (operation.operation === "resume") {
       const native = this.nativeBinding(host, operation.binding);
-      requireMeshHarnessConversation(host.config, operation.binding);
+      await requireMeshHarnessConversation(host.config, operation.binding);
       try {
         if (host.config.continuity && host.conversations.has(operation.binding.nativeId)) {
           const conversation = host.conversations.get(operation.binding.nativeId)!;
@@ -401,7 +406,7 @@ export class MeshHarnessGateway {
         conversation.closing = true;
         try { await backend.deleteSession(operation.sessionId); }
         catch (error) { conversation.closing = false; throw error; }
-        deleteMeshHarnessConversation(host.config, conversation.binding);
+        await deleteMeshHarnessConversation(host.config, conversation.binding);
         conversation.source.close();
         conversation.backlog?.close();
         await conversation.pump;
@@ -521,7 +526,7 @@ export class MeshHarnessGateway {
     this.leases.getSessionProtocolVersion(id, token);
     const key = this.key(config, id);
     await this.retiring.get(key);
-    this.attachRetained(id, config);
+    await this.attachRetained(id, token, config);
     this.leaseKeys.set(id, key);
     if (this.controls.has(key)) {
       if (!config.continuity) throw new DomainError("control_busy", "The execution control channel is already observed.");

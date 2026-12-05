@@ -8,6 +8,11 @@ import { DomainError } from "../domain/domain-error";
 
 const relayRequestSecurity = new WeakMap<Request, { secure: boolean; protocolVersion: MeshProtocolVersion }>();
 const directWorkspaceRequests = new WeakSet<Request>();
+let serverRuntime: RuntimeConfig | undefined;
+
+export function configureMeshRequestTransport(config: RuntimeConfig | undefined): void {
+  serverRuntime = config;
+}
 
 export function markDirectWorkspaceRequest(request: Request): void {
   directWorkspaceRequests.add(request);
@@ -27,7 +32,7 @@ export function markMeshRelayRequestTransport(
 export function isSecureMeshRequest(request: Request, config?: RuntimeConfig): boolean {
   const relaySecurity = relayRequestSecurity.get(request);
   if (relaySecurity !== undefined) return relaySecurity.secure;
-  const runtime = config ?? readRuntimeConfig({ appName: "Clanky", envPrefix: "CLANKY", appDirectoryName: ".clanky" });
+  const runtime = config ?? serverRuntime ?? readRuntimeConfig({ appName: "Clanky", envPrefix: "CLANKY", appDirectoryName: ".clanky" });
   // A configured public URL is not evidence that this particular hop used TLS.
   return getRequestOriginInfo(request, { trustProxy: runtime.trustProxy }).secure;
 }

@@ -6,7 +6,8 @@ import type { Server } from "bun";
 import { writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { CLANKY_WEB_OPTIONS } from "./web-client-options";
-import { createClankyPlatformServer, defineRoutes, getRequestOriginInfo, log, readRuntimeConfig, type WebAppServer, type WebAppWebSocketData } from "@/platform/server";
+import { createClankyPlatformServer, defineRoutes, getRequestOriginInfo, log, type WebAppServer, type WebAppWebSocketData } from "@/platform/server";
+import { resolveRuntimeConfig } from "./platform/server/runtime-config";
 import { apiRoutes } from "./api";
 import {
   meshControllerInternalRoutes,
@@ -14,7 +15,7 @@ import {
 } from "./api/mesh-internal";
 import { authorizedRawWebSocketUpgrade } from "./api/raw-websocket-upgrade";
 import { websocketHandlers } from "./api/websocket";
-import { getAccountStore, initializeDatabase } from "./persistence/database";
+import { closeDatabase, getAccountStore, initializeDatabase } from "./persistence/database";
 import { harnessSecretFiles } from "./core/harness-secret-files";
 import { agentNotificationService } from "./core/agent-notification-service";
 import { ensureLocalMeshNodeIdentity } from "./persistence/mesh-node-identity";
@@ -75,7 +76,7 @@ import {
   getMeshWorkerDirectory,
 } from "./core/mesh-runtime";
 import { getMeshTransport } from "./core/mesh-transport-config";
-import { isSecureMeshRequest } from "./core/mesh-transport-security";
+import { configureMeshRequestTransport, isSecureMeshRequest } from "./core/mesh-transport-security";
 import { MESH_TLS_ROTATION_PATH, type MeshTlsRotation } from "./lib/mesh-tls-rotation";
 import { setLocalMeshExecutionConfiguration } from "./persistence/mesh-node-identity";
 import {
@@ -214,12 +215,12 @@ async function reconcileStartupState(): Promise<void> {
   let staleManagedContextsRevoked = 0;
   await runForEachActiveUser(async (user) => {
     staleChatsReset += await resetStaleChats();
-    const resetTerminals = terminalSessionManager.reconcileStartupState();
+    const resetTerminals = await terminalSessionManager.reconcileStartupState();
     if (resetTerminals > 0) log.info("Reconciled terminal connections during startup", { count: resetTerminals });
     staleManagedContextsRevoked += await managedCredentialService.reconcileCurrentUser();
     await meshManager.reconcileWorkspaceWorkerEnrollments(user.id);
     await provisioningManager.reconcileDedicatedWorkerStartupState();
-    workerUpdateManager.reconcileStartupState();
+    await workerUpdateManager.reconcileStartupState();
     await previewSessionManager.initialize();
   });
   if (staleChatsReset > 0) {
@@ -573,17 +574,19 @@ export function isMeshWorkerRequestAllowed(request: Request): boolean {
   return methods?.some((method) => method === request.method) ?? false;
 }
 
+interface ClankyServerOptions {
+  meshWorker?: boolean;
+  relayOnly?: boolean;
+  workerDirectory?: string;
+  workerExecutionEnabled?: boolean;
+  apiOnly?: boolean;
+  workerEndpoint?: string;
+  rotateWorkerTls?: boolean;
+  managedTls?: boolean;
+}
+
 export async function getWebAppServer(
-  options: {
-    meshWorker?: boolean;
-    relayOnly?: boolean;
-    workerDirectory?: string;
-    workerExecutionEnabled?: boolean;
-    apiOnly?: boolean;
-    workerEndpoint?: string;
-    rotateWorkerTls?: boolean;
-    managedTls?: boolean;
-  } = {},
+  options: ClankyServerOptions = {},
 ): Promise<WebAppServer<ClankyRealtimeEvent>> {
   const meshWorker = options.meshWorker ?? false;
   let stopPullRequestRefresh: (() => Promise<void>) | undefined;
@@ -595,7 +598,17 @@ export async function getWebAppServer(
       environment: { ...process.env, CLANKY_MANAGED_TLS: String(options.managedTls) },
     }),
   };
-  const controlRuntime = readRuntimeConfig(runtimeInput);
+  const postgres = process.env["CLANKY_DATABASE_URL"] !== undefined;
+  if (postgres) {
+    await initializeDatabase(undefined, {
+      meshWorker,
+      onSessionLost: () => {
+        log.error("The exclusive PostgreSQL session was lost. Stopping Clanky to prevent access without the database lock.");
+        process.exit(1);
+      },
+    });
+  }
+  const controlRuntime = await resolveRuntimeConfig(runtimeInput);
   if (meshWorker && controlRuntime.managedTls) {
     throw new Error("Managed controller TLS cannot be combined with Mesh worker mode.");
   }
@@ -607,13 +620,7 @@ export async function getWebAppServer(
   }
   if (
     relayOnly
-    && !["127.0.0.1", "localhost", "::1", "[::1]"].includes(
-      readRuntimeConfig({
-        appName: "Clanky",
-        envPrefix: "CLANKY",
-        appDirectoryName: ".clanky",
-      }).host.trim().toLowerCase(),
-    )
+    && !["127.0.0.1", "localhost", "::1", "[::1]"].includes(controlRuntime.host.trim().toLowerCase())
   ) {
     throw new Error("A relay-only Mesh worker must listen on a loopback host.");
   }
@@ -636,7 +643,8 @@ export async function getWebAppServer(
     workerExecutionEnabled: options.workerExecutionEnabled,
     relayOnly,
   });
-  await initializeDatabase();
+  if (!postgres) await initializeDatabase(undefined, { meshWorker });
+  configureMeshRequestTransport(controlRuntime);
   await harnessSecretFiles.initialize();
   if (meshWorker) {
     process.env["CLANKY_WORKER_INSTANCE_ID"] = crypto.randomUUID();
@@ -689,7 +697,7 @@ export async function getWebAppServer(
     if (controlRuntime.passkeyDisabled || controlRuntime.sameOriginDisabled) {
       throw new Error("Managed controller HTTPS cannot disable authentication or origin protection.");
     }
-    if (!isOwnerInitialized(store)) {
+    if (!await isOwnerInitialized(store)) {
       throw new Error("Initialize the owner locally with clanky auth setup before exposing managed controller HTTPS.");
     }
     const endpoint = controlRuntime.managedTlsEndpoint;
@@ -718,7 +726,7 @@ export async function getWebAppServer(
   const controlServer = meshWorker ? undefined : new ControlServer({
     store, getBaseUrl: () => controlBaseUrl,
   });
-  app = createClankyPlatformServer<ClankyRealtimeEvent>({
+  app = await createClankyPlatformServer<ClankyRealtimeEvent>({
     appName: "Clanky",
     envPrefix: "CLANKY",
     appDirectoryName: ".clanky",
@@ -833,6 +841,10 @@ export async function getWebAppServer(
         await cleanup(() => harnessSecretFiles.close());
         if (errors.length > 0) throw new AggregateError(errors, "Clanky shutdown cleanup failed.");
       },
+      afterStop: async () => {
+        configureMeshRequestTransport(undefined);
+        await closeDatabase();
+      },
     },
     configResponse: (req) => {
       const publicBasePath = app ? getRequestOriginInfo(req, app.config).pathPrefix : "/";
@@ -878,7 +890,16 @@ export async function getWebAppServer(
 }
 
 export async function startServer(
-  options: { meshWorker?: boolean; relayOnly?: boolean; apiOnly?: boolean } = {},
+  options: ClankyServerOptions = {},
 ): Promise<Server<WebAppWebSocketData>> {
-  return await (await getWebAppServer(options)).start();
+  try {
+    return await (await getWebAppServer(options)).start();
+  } catch (error) {
+    try {
+      await closeDatabase();
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], "Clanky startup and database cleanup failed.");
+    }
+    throw error;
+  }
 }

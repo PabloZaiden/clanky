@@ -10,12 +10,10 @@ import {
   type CreateCollaborationConnection,
 } from "@/contracts/schemas/collaboration";
 import { createPendingCollaborationPairing } from "../client-sdk/collaboration/pairing-state";
-import { DomainError } from "../domain/domain-error";
-import { decryptPersistedSecret, encryptPersistedSecret } from "../persistence/encrypted-secret";
 import {
   activateCollaborationConnection,
   deleteCollaborationConnection,
-  getCollaborationConnectionCiphertextInternal,
+  getCollaborationConnectionPrivateKeyInternal,
   insertCollaborationConnection,
   listActiveCollaborationConnectionsInternal,
   listCollaborationConnections,
@@ -32,72 +30,65 @@ import { CollaborationSubscriptions } from "./collaboration-subscriptions";
 
 export interface CollaborationConnectionIdentity {
   connection: CollaborationConnection;
-  sign(payload: string): string;
+  sign(payload: string): Promise<string>;
 }
 
 export class CollaborationConnections {
   private readonly changes = new CollaborationSubscriptions<CollaborationConnectionChange>();
 
   async createPendingConnection(input: CreateCollaborationConnection): Promise<CollaborationConnection> {
-    const localUserId = requireCollaborationLocalUserId();
+    const localUserId = await requireCollaborationLocalUserId();
     const generated = generateCollaborationIdentity();
     const connection = await createPendingCollaborationPairing(input, generated.identity);
-    const encrypted = await encryptPersistedSecret(generated.privateKey);
-    insertCollaborationConnection(localUserId, connection, encrypted);
+    await insertCollaborationConnection(localUserId, connection, generated.privateKey);
     return connection;
   }
 
-  activateConnection(connectionId: string, guestId: string, expectedRevision: string): CollaborationConnection {
-    const localUserId = requireCollaborationLocalUserId();
-    const active = activateCollaborationConnection(localUserId, connectionId, guestId, expectedRevision);
+  async activateConnection(connectionId: string, guestId: string, expectedRevision: string): Promise<CollaborationConnection> {
+    const localUserId = await requireCollaborationLocalUserId();
+    const active = await activateCollaborationConnection(localUserId, connectionId, guestId, expectedRevision);
     this.changes.publish({ localUserId, connectionId, status: "active" });
     return active;
   }
 
-  listConnections(): CollaborationConnection[] {
-    return listCollaborationConnections(requireCollaborationLocalUserId());
+  async listConnections(): Promise<CollaborationConnection[]> {
+    return listCollaborationConnections(await requireCollaborationLocalUserId());
   }
 
-  listActiveConnectionsInternal(): { localUserId: string; connection: CollaborationConnection }[] {
+  listActiveConnectionsInternal(): Promise<{ localUserId: string; connection: CollaborationConnection }[]> {
     return listActiveCollaborationConnectionsInternal();
   }
 
   async loadConnectionIdentity(connectionId: string): Promise<CollaborationConnectionIdentity> {
-    return await this.loadConnectionIdentityInternal(connectionId, requireCollaborationLocalUserId());
+    return await this.loadConnectionIdentityInternal(connectionId, await requireCollaborationLocalUserId());
   }
 
   async loadConnectionIdentityInternal(
     connectionId: string,
     localUserId: string,
   ): Promise<CollaborationConnectionIdentity> {
-    const connection = requireCollaborationConnection(localUserId, connectionId);
+    const connection = await requireCollaborationConnection(localUserId, connectionId);
     validateCollaborationIdentity(connection.controller);
-    const ciphertext = getCollaborationConnectionCiphertextInternal(localUserId, connectionId, new Date().toISOString());
-    let privateKey: string;
-    try {
-      privateKey = await decryptPersistedSecret(ciphertext);
-    } catch (error) {
-      throw new DomainError("collaboration_identity_unavailable", "The pairing key could not be decrypted.", { cause: error });
-    }
+    const privateKey = await getCollaborationConnectionPrivateKeyInternal(localUserId, connectionId, new Date().toISOString());
     const signer = createCollaborationSigner(connection.identity, privateKey);
     return {
       connection,
-      sign(payload: string): string {
-        getCollaborationConnectionCiphertextInternal(localUserId, connectionId, new Date().toISOString());
+      async sign(payload: string): Promise<string> {
+        await getCollaborationConnectionPrivateKeyInternal(localUserId, connectionId, new Date().toISOString());
         return signer(payload);
       },
     };
   }
 
-  revokeConnection(connectionId: string, expectedRevision: string): void {
-    const localUserId = requireCollaborationLocalUserId();
-    revokeCollaborationConnection(localUserId, connectionId, expectedRevision);
+  async revokeConnection(connectionId: string, expectedRevision: string): Promise<void> {
+    const localUserId = await requireCollaborationLocalUserId();
+    await revokeCollaborationConnection(localUserId, connectionId, expectedRevision);
     this.changes.publish({ localUserId, connectionId, status: "revoked" });
   }
 
-  deleteConnection(connectionId: string, expectedRevision: string): void {
-    const localUserId = requireCollaborationLocalUserId();
-    deleteCollaborationConnection(localUserId, connectionId, expectedRevision);
+  async deleteConnection(connectionId: string, expectedRevision: string): Promise<void> {
+    const localUserId = await requireCollaborationLocalUserId();
+    await deleteCollaborationConnection(localUserId, connectionId, expectedRevision);
     this.changes.publish({ localUserId, connectionId, status: "deleted" });
   }
 

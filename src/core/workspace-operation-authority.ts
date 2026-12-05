@@ -21,19 +21,19 @@ async function readOperationBody(operation: DelegatedOperation, request: Request
   }
 }
 
-export function requireBoundWorkspaceResource(input: {
+export async function requireBoundWorkspaceResource(input: {
   ownerUserId: string;
   workspaceId: string;
   resource: string;
   id: string;
-}): void {
+}): Promise<void> {
   if (input.resource === "read-item") return;
-  if (input.resource === "execution-host" && workspaceUsesExecutionHost({
+  if (input.resource === "execution-host" && await workspaceUsesExecutionHost({
     workspaceId: input.workspaceId,
     ownerUserId: input.ownerUserId,
     executionHostId: input.id,
   })) return;
-  const workspaceId = findResourceWorkspace({
+  const workspaceId = await findResourceWorkspace({
     resource: input.resource, id: input.id, ownerUserId: input.ownerUserId,
   });
   if (workspaceId !== input.workspaceId) {
@@ -41,15 +41,15 @@ export function requireBoundWorkspaceResource(input: {
   }
 }
 
-export function requireWorkspaceResource(input: {
+export async function requireWorkspaceResource(input: {
   guest: CollaborationGuestGrant;
   workspaceId: string;
   resource: string;
   id: string;
-}): void {
-  requireBoundWorkspaceResource({ ...input, ownerUserId: input.guest.ownerUserId });
+}): Promise<void> {
+  await requireBoundWorkspaceResource({ ...input, ownerUserId: input.guest.ownerUserId });
   if (input.resource === "terminal" || input.resource === "preview") {
-    collaborationService.authorizeInteractiveResource({
+    await collaborationService.authorizeInteractiveResource({
       kind: input.resource, id: input.id, workspaceId: input.workspaceId,
     });
   }
@@ -73,13 +73,13 @@ export async function authorizeWorkspaceOperation(input: {
     const command = FileSystemCommandSchema.safeParse(body);
     readOnly = command.success && ["info", "stat", "list"].includes(command.data.operation);
   }
-  const authority = collaborationService.requireWorkspaceAccess(input.workspaceId, readOnly ? "read" : "work");
+  const authority = await collaborationService.requireWorkspaceAccess(input.workspaceId, readOnly ? "read" : "work");
   if (operation.delegation.action === "workspace-admin" || operation.delegation.action === "workspace-presentation") {
-    collaborationService.requireWorkspaceAccess(input.workspaceId, "admin");
+    await collaborationService.requireWorkspaceAccess(input.workspaceId, "admin");
   }
   if (operation.delegation.action === "scratchpad") {
     if (isReadRecord(body) && Object.keys(body).some((field) => field !== "scratchpad")) {
-      collaborationService.requireWorkspaceAccess(input.workspaceId, "admin");
+      await collaborationService.requireWorkspaceAccess(input.workspaceId, "admin");
     }
     if ((!isReadRecord(body) || typeof body["scratchpad"] !== "string") && !authority.capabilities.includes("admin")) {
       throw new DomainError("collaboration_request_invalid", "A scratchpad update is required.");
@@ -96,7 +96,7 @@ export async function authorizeWorkspaceOperation(input: {
       if (typeof id !== "string") {
         throw new DomainError("collaboration_reference_invalid", "An operation resource reference is invalid.");
       }
-      requireWorkspaceResource({
+      await requireWorkspaceResource({
         guest: input.guest, workspaceId: input.workspaceId,
         resource: binding.resource, id,
       });
@@ -133,7 +133,7 @@ export async function resolveOperationWorkspaces(input: {
       if (typeof id !== "string") {
         throw new DomainError("collaboration_reference_invalid", "An operation resource reference is invalid.");
       }
-      const workspaceId = findResourceWorkspace({
+      const workspaceId = await findResourceWorkspace({
         resource: binding.resource, id, ownerUserId: input.guest.ownerUserId,
       });
       if (!workspaceId) {

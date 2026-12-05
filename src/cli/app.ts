@@ -77,8 +77,8 @@ export function createClankyCli() {
       },
     },
     start: async ({ options }) => {
-      const { getWebAppServer } = await import("../server");
-      const server = await getWebAppServer({
+      const { startServer } = await import("../server");
+      await startServer({
         apiOnly: options["api-only"] === true,
         meshWorker: options["mesh-worker"] === true,
         relayOnly: options["relay-only"] === true,
@@ -88,7 +88,6 @@ export function createClankyCli() {
         workerExecutionEnabled: options["worker-execution-enabled"] !== false,
         managedTls: options["managed-tls"] === true,
       });
-      await server.start();
     },
     appContext,
     commands: {

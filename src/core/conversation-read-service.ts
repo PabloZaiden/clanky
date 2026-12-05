@@ -5,6 +5,8 @@ import type { ConversationMessage, Page, ResourceReadOptions } from "@/contracts
 import type { PersistedMessage } from "@/shared";
 import { requireExecutionOwnerUserId } from "../context/user-context";
 import { DomainError } from "../domain/domain-error";
+import { getSqlConnection } from "../persistence/database";
+import type { SqlExecutor } from "../persistence/sql-connection";
 import { getConversationMessageWindowForUser, getConversationMessageIdsForUser, getConversationAdmissionsForUser, getTranscriptMetaForUser } from "../persistence/transcripts/sql-store";
 import type { TranscriptResource } from "../persistence/transcripts/types";
 import { DEFAULT_READ_BYTES, decodeReadCursor, encodeReadCursor, fitReadText, readBytes, readRevision } from "../client-sdk/collaboration/resource-read";
@@ -21,56 +23,66 @@ function conversationPart(message: PersistedMessage, offset: number, admission: 
   };
 }
 
-export function readConversationPage(input: {
+type ConversationPageInput = {
   resource: TranscriptResource; id: string; scope: string; options: ResourceReadOptions;
-}): Page<ConversationMessage> | null {
+};
+
+export function readConversationPage(input: ConversationPageInput): Promise<Page<ConversationMessage> | null> {
+  return getSqlConnection().transaction((tx) => readConversationPageInTransaction(input, tx));
+}
+
+async function readConversationPageInTransaction(input: ConversationPageInput, tx: SqlExecutor): Promise<Page<ConversationMessage> | null> {
   const userId = requireExecutionOwnerUserId();
-  const meta = getTranscriptMetaForUser(input.resource, input.id, userId);
+  const meta = await getTranscriptMetaForUser(input.resource, input.id, userId, tx);
   if (!meta) return null;
-  const admissions = getConversationAdmissionsForUser(input.resource, input.id, userId);
+  const admissions = await getConversationAdmissionsForUser(input.resource, input.id, userId, tx);
   const delivery = new Map(admissions.flatMap((entry) => [
     [entry.inputId, entry.status] as const,
     ...(entry.nativeMessageId ? [[entry.nativeMessageId, entry.status] as const] : []),
   ]));
-  const ids = getConversationMessageIdsForUser(input.resource, input.id, userId);
+  const ids = await getConversationMessageIdsForUser(input.resource, input.id, userId, tx);
   const membership = readRevision([ids, admissions]);
   const limit = input.options.limit ?? 20;
-  let window: ReturnType<typeof getConversationMessageWindowForUser> | undefined;
+  let window: PersistedMessage[] | undefined;
   let windowPosition = 0;
-  const messageAt = (position: number) => {
+  const messageAt = async (position: number) => {
     if (!window) {
       windowPosition = position;
-      window = getConversationMessageWindowForUser({
+      window = await getConversationMessageWindowForUser({
         resource: input.resource, resourceId: input.id, userId, position, limit: limit + 1,
-      });
+      }, tx);
     }
     return window[position - windowPosition];
   };
-  const revision = (position: number, offset: number): string => {
+  const revision = async (position: number, offset: number): Promise<string> => {
     if (position > ids.length) throw new DomainError("read_cursor_invalid", "Invalid conversation position.");
     if (!offset) return membership;
-    const message = messageAt(position);
+    const message = await messageAt(position);
     if (!message) throw new DomainError("read_cursor_invalid", "Invalid conversation position.");
     return readRevision([membership, message]);
   };
   const cursor = decodeReadCursor({
     ...input.options,
     scope: input.options.range === "latest" ? readRevision([input.scope, "latest", limit]) : input.scope,
-    revision: (value) => revision(value.position, value.offset),
+    // Validate shape and scope before loading the message for an offset cursor.
+    revision: (value) => value.revision,
   });
+  if (input.options.cursor && cursor.revision !== await revision(cursor.position, cursor.offset)) {
+    throw new DomainError("read_cursor_stale", "The source changed. Restart this read without a cursor.");
+  }
   const start = input.options.range === "latest" ? Math.max(0, ids.length - limit) : 0;
   const items: ConversationMessage[] = [];
   let position = input.options.cursor ? cursor.position : start, offset = cursor.offset;
   const maxBytes = input.options.maxBytes ?? DEFAULT_READ_BYTES;
   const context = input.options.range === "latest"
     ? { range: "latest", omittedEarlierMessages: start } : undefined;
-  const page = (more: boolean): Page<ConversationMessage> => ({
+  const page = async (more: boolean): Promise<Page<ConversationMessage>> => ({
     items,
-    nextCursor: more ? encodeReadCursor({ ...cursor, position, offset, revision: revision(position, offset) }) : null,
+    nextCursor: more ? encodeReadCursor({ ...cursor, position, offset, revision: await revision(position, offset) }) : null,
     ...(context ? { context } : {}),
   });
   while (items.length < limit) {
-    const message = messageAt(position);
+    const message = await messageAt(position);
     if (!message) {
       if (offset) throw new DomainError("read_cursor_invalid", "Invalid conversation position.");
       return page(false);
@@ -113,5 +125,5 @@ export function readConversationPage(input: {
     position++;
     offset = 0;
   }
-  return page(messageAt(position) !== undefined);
+  return page(await messageAt(position) !== undefined);
 }

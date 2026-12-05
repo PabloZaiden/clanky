@@ -4,9 +4,10 @@
 
 import type { Chat, ChatStatus } from "@/shared";
 import { createLogger } from "@pablozaiden/webapp/server";
-import { getDatabase } from "../database";
+import { getSqlConnection } from "../database";
+import type { SqlExecutor } from "../sql-connection";
 import { rowToChat } from "./helpers";
-import { CHAT_METADATA_COLUMNS } from "./crud";
+import { chatMetadataColumns } from "./crud";
 import { requireResourcePersistenceUserId, workspacePersistenceParameters } from "../ownership";
 import { chatTranscriptStore } from "../transcripts/chat-store";
 import { parseStoredHarnessState } from "../harness-binding";
@@ -17,10 +18,13 @@ import { invalidateChatMetadataForUser } from "./metadata-cache";
 
 const log = createLogger("persistence:chats");
 const STALE_CHAT_RESET_MESSAGE = "Forcefully stopped by connection reset";
-const RETAINED_REMOTE = `
+const retainedRemote = (db: SqlExecutor) => db.dialect === "sqlite" ? `
   COALESCE(json_extract(CASE WHEN json_valid(harness_state_json) THEN harness_state_json END, '$.capabilities.remoteContinuity'), 0) = 1
-  AND COALESCE(json_extract(CASE WHEN json_valid(session_binding_json) THEN session_binding_json END, '$.executionHost.host.kind'), '') = 'mesh'`;
-const EXCLUDE_RETAINED_REMOTE = `AND NOT (${RETAINED_REMOTE})`;
+  AND COALESCE(json_extract(CASE WHEN json_valid(session_binding_json) THEN session_binding_json END, '$.executionHost.host.kind'), '') = 'mesh'`
+  : `COALESCE((CASE WHEN pg_input_is_valid(harness_state_json, 'jsonb') THEN CAST(harness_state_json AS jsonb) END)
+      #> '{capabilities,remoteContinuity}' IN ('true'::jsonb, '1'::jsonb), FALSE)
+     AND COALESCE((CASE WHEN pg_input_is_valid(session_binding_json, 'jsonb') THEN CAST(session_binding_json AS jsonb) END)
+      #>> '{executionHost,host,kind}', '') = 'mesh'`;
 
 const ACTIVE_CHAT_STATUSES: ChatStatus[] = [
   "idle",
@@ -40,61 +44,58 @@ const STALE_CHAT_STATUSES: ChatStatus[] = [
 ];
 
 export async function listPendingRemoteInterruptions(): Promise<Chat[]> {
-  const rows = getDatabase().query<Record<string, unknown>, (string | null)[]>(`
-    SELECT ${CHAT_METADATA_COLUMNS} FROM chats
-    WHERE user_id = ? AND (? IS NULL OR workspace_id = ?) AND deleted_at IS NULL
-      AND interrupt_requested = 1 AND ${RETAINED_REMOTE}
-  `).all(requireResourcePersistenceUserId("chat"), ...workspacePersistenceParameters());
+  const db = getSqlConnection();
+  const rows = await db.all<Record<string, unknown>>(`
+    SELECT ${chatMetadataColumns(db)} FROM chats
+    WHERE user_id = $1 AND (CAST($2 AS TEXT) IS NULL OR workspace_id = $3) AND deleted_at IS NULL
+      AND interrupt_requested = 1 AND ${retainedRemote(db)}
+  `, [await requireResourcePersistenceUserId("chat"), ...workspacePersistenceParameters()]);
   return rows.map(rowToChat);
 }
 
 export async function getActiveChatByDirectory(directory: string, workspaceId: string): Promise<Chat | null> {
-  const placeholders = ACTIVE_CHAT_STATUSES.map(() => "?").join(", ");
-  const userId = requireResourcePersistenceUserId("chat", undefined, workspaceId);
-  const row = getDatabase().prepare(`
-    SELECT ${CHAT_METADATA_COLUMNS} FROM chats
-    WHERE directory = ? AND workspace_id = ? AND user_id = ? AND deleted_at IS NULL AND scope = 'workspace' AND status IN (${placeholders})
-    LIMIT 1
-  `).get(directory, workspaceId, userId, ...ACTIVE_CHAT_STATUSES) as Record<string, unknown> | null;
-
-  if (!row) {
-    return null;
-  }
-  const chat = rowToChat(row);
-  const transcript = chatTranscriptStore.hydrateForUser(chat.config.id, userId);
-  chat.state.messages = transcript.messages;
-  chat.state.logs = transcript.logs;
-  chat.state.toolCalls = transcript.toolCalls;
-  return chat;
+  const placeholders = ACTIVE_CHAT_STATUSES.map((_, index) => `$${index + 4}`).join(", ");
+  return getSqlConnection().transaction(async (tx) => {
+    const userId = await requireResourcePersistenceUserId("chat", undefined, workspaceId, tx);
+    const row = await tx.get<Record<string, unknown>>(`
+      SELECT ${chatMetadataColumns(tx)} FROM chats
+      WHERE directory = $1 AND workspace_id = $2 AND user_id = $3 AND deleted_at IS NULL AND scope = 'workspace' AND status IN (${placeholders})
+      LIMIT 1
+    `, [directory, workspaceId, userId, ...ACTIVE_CHAT_STATUSES]);
+    if (!row) return null;
+    const chat = rowToChat(row);
+    const transcript = await chatTranscriptStore.hydrateForUser(chat.config.id, userId, tx);
+    return { ...chat, state: { ...chat.state, ...transcript } };
+  });
 }
 
 export function isStaleChatStatus(status: ChatStatus): boolean {
   return STALE_CHAT_STATUSES.includes(status);
 }
 
-function resetStale(chatId?: string): number {
+async function resetStale(chatId?: string): Promise<number> {
   const now = new Date().toISOString();
-  const placeholders = STALE_CHAT_STATUSES.map(() => "?").join(", ");
-  const userId = requireResourcePersistenceUserId("chat", chatId);
-  const db = getDatabase();
-  invalidateChatMetadataForUser(db, userId, (chat) =>
-    (!chatId || chat.config.id === chatId) && isStaleChatStatus(chat.state.status));
-  return db.transaction(() => {
-    const rows = db.query<{ id: string; harness_state_json: string | null }, (string | null)[]>(`
-      SELECT id, harness_state_json FROM chats WHERE user_id = ? AND (? IS NULL OR workspace_id = ?) AND deleted_at IS NULL AND status IN (${placeholders})
-      ${EXCLUDE_RETAINED_REMOTE}
-      ${chatId ? "AND id = ?" : ""}
-    `).all(userId, ...workspacePersistenceParameters(), ...STALE_CHAT_STATUSES, ...(chatId ? [chatId] : []));
+  const userId = await requireResourcePersistenceUserId("chat", chatId);
+  const db = getSqlConnection();
+  const scope = (offset: number) => `
+    user_id = $${offset + 1} AND (CAST($${offset + 2} AS TEXT) IS NULL OR workspace_id = $${offset + 3})
+    AND deleted_at IS NULL AND status IN (${STALE_CHAT_STATUSES.map((_, index) => `$${offset + index + 4}`).join(", ")})
+    AND NOT (${retainedRemote(db)})
+    ${chatId ? `AND id = $${offset + STALE_CHAT_STATUSES.length + 4}` : ""}`;
+  const values = [userId, ...workspacePersistenceParameters(), ...STALE_CHAT_STATUSES, ...(chatId ? [chatId] : [])];
+  const changed = await db.transaction(async (tx) => {
+    const rows = await tx.all<{ id: string; harness_state_json: string | null }>(
+      `SELECT id, harness_state_json FROM chats WHERE ${scope(0)}`, values);
     for (const row of rows) {
       const harness = parseStoredHarnessState(row.harness_state_json, row.id);
       if (harness?.questions?.length) {
         const questions = closeOpenQuestions(harness.questions, "expired")!;
-        db.query("UPDATE chats SET harness_state_json = ? WHERE id = ? AND user_id = ?")
-          .run(JSON.stringify({ ...harness, questions }), row.id, userId);
+        await tx.run("UPDATE chats SET harness_state_json = $1 WHERE id = $2 AND user_id = $3",
+          [JSON.stringify({ ...harness, questions }), row.id, userId]);
         if (questions.some((request) => request.transcript)) {
-          const transcript = chatTranscriptStore.hydrateForUser(row.id, userId);
+          const transcript = await chatTranscriptStore.hydrateForUser(row.id, userId, tx);
           const updates = projectQuestionMessages(transcript.messages, questions);
-          chatTranscriptStore.applyChangeSetInTransaction(db, row.id, userId, createTranscriptChangeSet(
+          await chatTranscriptStore.applyChangeSetInTransaction(tx, row.id, userId, createTranscriptChangeSet(
             transcript,
             updates.map((message) => ({
               id: message.id, kind: "message", timestamp: message.timestamp, payload: message,
@@ -103,59 +104,62 @@ function resetStale(chatId?: string): number {
         }
       }
     }
-    const result = db.prepare(`
+    const result = await tx.run(`
     UPDATE chats
     SET status = 'stopped',
-        last_status_changed_at = ?,
+        last_status_changed_at = $1,
         state_revision = state_revision + 1,
-        error_message = ?,
-        error_timestamp = ?,
-        completed_at = ?,
+        error_message = $2,
+        error_timestamp = $1,
+        completed_at = $1,
         interrupt_requested = 0,
         active_message_id = NULL,
         pending_permission_requests = '[]',
         connection_status = 'disconnected',
         startup_stage = NULL
-    WHERE user_id = ? AND (? IS NULL OR workspace_id = ?) AND deleted_at IS NULL AND status IN (${placeholders}) ${EXCLUDE_RETAINED_REMOTE} ${chatId ? "AND id = ?" : ""}
-  `).run(now, STALE_CHAT_RESET_MESSAGE, now, now, userId, ...workspacePersistenceParameters(), ...STALE_CHAT_STATUSES, ...(chatId ? [chatId] : []));
+    WHERE ${scope(2)}
+  `, [now, STALE_CHAT_RESET_MESSAGE, ...values]);
     return result.changes;
-  })();
+  });
+  invalidateChatMetadataForUser(db, userId, (chat) =>
+    (!chatId || chat.config.id === chatId) && isStaleChatStatus(chat.state.status));
+  return changed;
 }
 
 export async function resetStaleChat(chatId: string): Promise<boolean> {
-  const changed = resetStale(chatId);
+  const changed = await resetStale(chatId);
   if (changed) log.info("Reset stale chat", { chatId });
   return changed > 0;
 }
 
 export async function resetStaleChats(): Promise<number> {
-  const resetCount = resetStale();
-  const db = getDatabase();
-  const userId = requireResourcePersistenceUserId("chat");
-  invalidateChatMetadataForUser(db, userId);
-  db.transaction(() => {
-    db.run(`UPDATE chats SET status = 'reconnecting', startup_stage = NULL,
+  const resetCount = await resetStale();
+  const db = getSqlConnection();
+  const userId = await requireResourcePersistenceUserId("chat");
+  await db.transaction(async (tx) => {
+    await tx.run(`UPDATE chats SET status = 'reconnecting', startup_stage = NULL,
       state_revision = state_revision + 1
-      WHERE user_id = ? AND (? IS NULL OR workspace_id = ?) AND deleted_at IS NULL
+      WHERE user_id = $1 AND (CAST($2 AS TEXT) IS NULL OR workspace_id = $3) AND deleted_at IS NULL
       AND (status IN ('starting', 'streaming', 'waiting', 'reconnecting')
         OR status = 'idle' AND connection_status IN ('connected', 'connecting'))
-      AND ${RETAINED_REMOTE}`,
+      AND ${retainedRemote(db)}`,
     [userId, ...workspacePersistenceParameters()]);
-    const rows = db.query<{ id: string; harness_state_json: string | null }, (string | null)[]>(
-      "SELECT id, harness_state_json FROM chats WHERE user_id = ? AND (? IS NULL OR workspace_id = ?) AND deleted_at IS NULL",
-    ).all(userId, ...workspacePersistenceParameters());
+    const rows = await tx.all<{ id: string; harness_state_json: string | null }>(
+      "SELECT id, harness_state_json FROM chats WHERE user_id = $1 AND (CAST($2 AS TEXT) IS NULL OR workspace_id = $3) AND deleted_at IS NULL",
+      [userId, ...workspacePersistenceParameters()]);
     for (const row of rows) {
       const harness = parseStoredHarnessState(row.harness_state_json, row.id);
       if (harness?.activity?.observation !== "available") continue;
-      db.run(
-        "UPDATE chats SET harness_state_json = ?, state_revision = state_revision + 1 WHERE id = ? AND user_id = ?",
+      await tx.run(
+        "UPDATE chats SET harness_state_json = $1, state_revision = state_revision + 1 WHERE id = $2 AND user_id = $3",
         [JSON.stringify({ ...harness, activity: { observation: "unavailable", reason: "disconnected" } }), row.id, userId],
       );
     }
-    db.run(
-      "UPDATE chats SET connection_status = 'disconnected', state_revision = state_revision + 1 WHERE user_id = ? AND (? IS NULL OR workspace_id = ?) AND deleted_at IS NULL AND connection_status IN ('connected', 'connecting')",
+    await tx.run(
+      "UPDATE chats SET connection_status = 'disconnected', state_revision = state_revision + 1 WHERE user_id = $1 AND (CAST($2 AS TEXT) IS NULL OR workspace_id = $3) AND deleted_at IS NULL AND connection_status IN ('connected', 'connecting')",
       [userId, ...workspacePersistenceParameters()],
     );
-  })();
+  });
+  invalidateChatMetadataForUser(db, userId);
   return resetCount;
 }

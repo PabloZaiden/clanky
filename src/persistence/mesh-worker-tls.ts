@@ -2,7 +2,7 @@
  * Durable TLS identity for a Mesh worker.
  *
  * The certificate is public and is sent during enrollment. The private key
- * remains in the worker data directory and is only loaded by the worker
+ * remains in the worker database and is only loaded by the worker
  * server.
  */
 
@@ -12,19 +12,16 @@ import {
   createPublicKey,
   X509Certificate as NodeX509Certificate,
 } from "node:crypto";
-import { chmod, mkdir, rename, rm } from "node:fs/promises";
 import { isIP } from "node:net";
-import { dirname, join } from "node:path";
 import { createSelfSignedTlsIdentity } from "../lib/self-signed-tls";
 import { createMeshTlsRotation, MeshTlsRotationSchema, type MeshTlsRotation } from "../lib/mesh-tls-rotation";
 import { assertSelfSignedTlsCertificate } from "../lib/tls-certificate";
 import { DomainError } from "../domain/domain-error";
 import { assertMeshEndpointAllowed } from "../core/mesh-transport-config";
-import { getDataDir } from "./database";
 import { signMeshPayload } from "./mesh-node-identity";
+import { readMeshTlsIdentity, writeMeshTlsIdentity } from "./mesh-tls-store";
 
-const WORKER_TLS_FILE_NAME = "worker-tls.json";
-const WORKER_TLS_FILE_VERSION = 1;
+const WORKER_TLS_IDENTITY_VERSION = 1;
 const WORKER_TLS_VALIDITY_MS = 10 * 365 * 24 * 60 * 60 * 1000;
 const WORKER_TLS_NOT_BEFORE_SKEW_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -55,10 +52,6 @@ async function withTlsIdentityMutation<T>(operation: () => Promise<T>): Promise<
   } finally {
     releaseMutation();
   }
-}
-
-function workerTlsFilePath(): string {
-  return join(getDataDir(), "mesh", WORKER_TLS_FILE_NAME);
 }
 
 export function getMeshWorkerTlsFingerprint(certificate: string): string {
@@ -125,7 +118,7 @@ export function assertMeshWorkerTlsCertificate(
 
 function validateTlsIdentity(identity: StoredMeshWorkerTlsIdentity): StoredMeshWorkerTlsIdentity {
   if (
-    identity.version !== WORKER_TLS_FILE_VERSION
+    identity.version !== WORKER_TLS_IDENTITY_VERSION
     || typeof identity.endpoint !== "string"
     || typeof identity.certificate !== "string"
     || typeof identity.privateKey !== "string"
@@ -188,13 +181,11 @@ function validateTlsIdentity(identity: StoredMeshWorkerTlsIdentity): StoredMeshW
 }
 
 async function readStoredTlsIdentity(): Promise<StoredMeshWorkerTlsIdentity | null> {
-  const file = Bun.file(workerTlsFilePath());
-  if (!(await file.exists())) {
-    return null;
-  }
+  const document = await readMeshTlsIdentity("worker");
+  if (document === null) return null;
   let parsed: unknown;
   try {
-    parsed = JSON.parse(await file.text());
+    parsed = JSON.parse(document);
   } catch (error) {
     throw new DomainError(
       "mesh_worker_tls_identity_invalid",
@@ -211,21 +202,6 @@ async function readStoredTlsIdentity(): Promise<StoredMeshWorkerTlsIdentity | nu
   return validateTlsIdentity(parsed as StoredMeshWorkerTlsIdentity);
 }
 
-async function writeStoredTlsIdentity(identity: StoredMeshWorkerTlsIdentity): Promise<void> {
-  const path = workerTlsFilePath();
-  const directory = dirname(path);
-  await mkdir(directory, { recursive: true, mode: 0o700 });
-  await chmod(directory, 0o700);
-  const temporaryPath = `${path}.tmp-${String(process.pid)}-${crypto.randomUUID()}`;
-  try {
-    await Bun.write(temporaryPath, `${JSON.stringify(identity, null, 2)}\n`);
-    await chmod(temporaryPath, 0o600);
-    await rename(temporaryPath, path);
-  } finally {
-    await rm(temporaryPath, { force: true });
-  }
-}
-
 async function createTlsIdentity(endpoint: string): Promise<StoredMeshWorkerTlsIdentity> {
   const hostname = endpointHostname(endpoint);
   const now = new Date();
@@ -236,7 +212,7 @@ async function createTlsIdentity(endpoint: string): Promise<StoredMeshWorkerTlsI
     notAfter: new Date(now.getTime() + WORKER_TLS_VALIDITY_MS),
   });
   return {
-    version: WORKER_TLS_FILE_VERSION,
+    version: WORKER_TLS_IDENTITY_VERSION,
     endpoint,
     ...identity,
     fingerprint: getMeshWorkerTlsFingerprint(identity.certificate),
@@ -269,14 +245,13 @@ export async function ensureMeshWorkerTlsIdentity(
     if (existing) {
       created.rotation = await createMeshTlsRotation(existing, created, normalizedEndpoint, nodeId, signMeshPayload);
     }
-    await writeStoredTlsIdentity(created);
+    await writeMeshTlsIdentity("worker", JSON.stringify(created), Boolean(existing || options.rotate));
     return created;
   });
 }
 
 export async function getMeshWorkerTlsIdentity(): Promise<MeshWorkerTlsIdentity | null> {
-  const identity = await readStoredTlsIdentity();
-  return identity;
+  return readStoredTlsIdentity();
 }
 
 export function getMeshWorkerServerTls(

@@ -118,7 +118,7 @@ export async function confirmWorkerRestart({
   expectedVersion?: string;
   expectedChannel?: "stable" | "latest";
   createExecutor: () => Promise<CommandExecutor>;
-  onRetry: (error: unknown) => void;
+  onRetry: (error: unknown) => Promise<void>;
 }): Promise<void> {
   let lastError: unknown;
   while (performance.now() < deadline) {
@@ -150,7 +150,7 @@ export async function confirmWorkerRestart({
         throw error;
       }
       lastError = error;
-      onRetry(error);
+      await onRetry(error);
     } finally {
       clearTimeout(timer);
       if (executor) closeCommandExecutor(executor);

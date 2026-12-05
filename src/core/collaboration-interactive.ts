@@ -22,23 +22,23 @@ import {
 import { parseCollaborationInput } from "./collaboration-identity";
 import { requireWorkspaceAccess } from "./collaboration-authority";
 
-export function claimInteractiveResource(
+export async function claimInteractiveResource(
   input: ClaimCollaborationInteractiveResource,
-): CollaborationInteractiveResource {
+): Promise<CollaborationInteractiveResource> {
   const parsed = parseCollaborationInput(ClaimCollaborationInteractiveResourceSchema, input);
-  const authority = requireWorkspaceAccess(parsed.workspaceId);
+  const authority = await requireWorkspaceAccess(parsed.workspaceId);
   if (parsed.membershipId !== authority.guestId) {
     throw new DomainError("collaboration_interactive_forbidden", "Interactive resources must belong to the authenticated participant.");
   }
   return claimCollaborationInteractiveResource({ ...parsed, ownerUserId: authority.ownerUserId });
 }
 
-export function authorizeInteractiveResource(
+export async function authorizeInteractiveResource(
   input: AuthorizeCollaborationInteractiveResource,
-): CollaborationInteractiveResource {
+): Promise<CollaborationInteractiveResource> {
   const parsed = parseCollaborationInput(AuthorizeCollaborationInteractiveResourceSchema, input);
-  const authority = requireWorkspaceAccess(parsed.workspaceId);
-  const resource = getCollaborationInteractiveResource(parsed.kind, parsed.id);
+  const authority = await requireWorkspaceAccess(parsed.workspaceId);
+  const resource = await getCollaborationInteractiveResource(parsed.kind, parsed.id);
   if (!resource || resource.ownerUserId !== authority.ownerUserId || resource.workspaceId !== authority.workspaceId
     || resource.membershipId !== authority.guestId) {
     throw new DomainError("collaboration_interactive_forbidden", "This interactive resource belongs to another participant.");
@@ -46,11 +46,11 @@ export function authorizeInteractiveResource(
   return resource;
 }
 
-export function listInteractiveResources(
+export async function listInteractiveResources(
   input: ListCollaborationInteractiveResources,
-): CollaborationInteractiveResource[] {
+): Promise<CollaborationInteractiveResource[]> {
   const parsed = parseCollaborationInput(ListCollaborationInteractiveResourcesSchema, input);
-  const authority = requireWorkspaceAccess(parsed.workspaceId, "read");
+  const authority = await requireWorkspaceAccess(parsed.workspaceId, "read");
   return listCollaborationInteractiveResourcesForPrincipal({
     ownerUserId: authority.ownerUserId, membershipId: authority.guestId,
     workspaceId: parsed.workspaceId, ...(parsed.kind ? { kind: parsed.kind } : {}),
@@ -58,11 +58,11 @@ export function listInteractiveResources(
 }
 
 /** Cleanup remains available after revocation; this is never request authority. */
-export function listGuestInteractiveResourcesInternal(
+export async function listGuestInteractiveResourcesInternal(
   input: ListGuestCollaborationInteractiveResources,
-): CollaborationInteractiveResource[] {
+): Promise<CollaborationInteractiveResource[]> {
   const parsed = parseCollaborationInput(ListGuestCollaborationInteractiveResourcesSchema, input);
-  const resources = listCollaborationInteractiveResourcesForPrincipal({
+  const resources = await listCollaborationInteractiveResourcesForPrincipal({
     ownerUserId: parsed.ownerUserId, membershipId: parsed.guestId,
   });
   return parsed.workspaceIds
@@ -70,10 +70,10 @@ export function listGuestInteractiveResourcesInternal(
     : resources;
 }
 
-export function getInteractiveResourceInternal(
+export async function getInteractiveResourceInternal(
   input: { kind: "terminal" | "preview"; id: string; workspaceId: string },
-): CollaborationInteractiveResource | undefined {
+): Promise<CollaborationInteractiveResource | undefined> {
   const parsed = parseCollaborationInput(AuthorizeCollaborationInteractiveResourceSchema, input);
-  const resource = getCollaborationInteractiveResource(parsed.kind, parsed.id);
+  const resource = await getCollaborationInteractiveResource(parsed.kind, parsed.id);
   return resource?.workspaceId === parsed.workspaceId ? resource : undefined;
 }

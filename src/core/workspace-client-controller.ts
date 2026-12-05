@@ -75,7 +75,7 @@ class WorkspaceClientController {
 
   async enroll(input: WorkspaceClientEnrollment) {
     validateCollaborationIdentity(input.guest);
-    const previous = collaborationService.getGrantByNodeId(input.guest.nodeId);
+    const previous = await collaborationService.getGrantByNodeId(input.guest.nodeId);
     if (previous) {
       if (previous.revokedAt !== null || previous.identity.publicKey !== input.guest.publicKey
         || previous.identity.fingerprint !== input.guest.fingerprint
@@ -95,10 +95,10 @@ class WorkspaceClientController {
   }
 
   async revoke(guestId: string, workspaceId?: string): Promise<void> {
-    const guest = collaborationService.listGuests().find((item) => item.id === guestId);
+    const guest = (await collaborationService.listGuests()).find((item) => item.id === guestId);
     if (!guest) throw new DomainError("collaboration_guest_not_found", "Collaborator not found.");
-    if (workspaceId) collaborationService.revokeGuestWorkspace(guestId, workspaceId);
-    else collaborationService.revokeGuest(guestId);
+    if (workspaceId) await collaborationService.revokeGuestWorkspace(guestId, workspaceId);
+    else await collaborationService.revokeGuest(guestId);
     const event: CollaborationRevocation = {
       guestId, nodeId: guest.identity.nodeId, ownerUserId: guest.ownerUserId,
       workspaceIds: workspaceId ? [workspaceId] : guest.workspaceIds,
@@ -115,9 +115,9 @@ class WorkspaceClientController {
   }
 
   async updatePermission(guestId: string, workspaceId: string, permission: CollaborationWorkspacePermission): Promise<void> {
-    const guest = collaborationService.listGuests().find((item) => item.id === guestId);
+    const guest = (await collaborationService.listGuests()).find((item) => item.id === guestId);
     if (!guest) throw new DomainError("collaboration_guest_not_found", "Collaborator not found.");
-    collaborationService.updateWorkspacePermission(guestId, workspaceId, permission);
+    await collaborationService.updateWorkspacePermission(guestId, workspaceId, permission);
     this.changed?.(guest.ownerUserId);
     const event: CollaborationRevocation = {
       guestId, nodeId: guest.identity.nodeId, ownerUserId: guest.ownerUserId,
@@ -133,9 +133,9 @@ class WorkspaceClientController {
   }
 
   private async closeInteractiveResources(event: CollaborationRevocation): Promise<void> {
-    const owner = getCollaborationOwnerUser(event.ownerUserId);
+    const owner = await getCollaborationOwnerUser(event.ownerUserId);
     if (!owner) throw new DomainError("collaboration_user_unavailable", "The workspace owner is unavailable.");
-    const resources = collaborationService.listGuestInteractiveResourcesInternal({
+    const resources = await collaborationService.listGuestInteractiveResourcesInternal({
       guestId: event.guestId, ownerUserId: event.ownerUserId, workspaceIds: event.workspaceIds,
     });
     await runWithCurrentUser(owner, async () => await runWithCollaborationActor(

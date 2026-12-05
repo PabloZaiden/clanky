@@ -104,7 +104,10 @@ export const SCHEMA_TABLE_INVENTORY: readonly SchemaTableDefinition[] = [
   resetOnlyTable("mesh_controller_relay_pairing", "clanky"),
   currentTable("mesh_controller_relays", "clanky"),
   currentTable("mesh_protocol_state", "clanky"),
-  currentTable("mesh_node_identity", "clanky"),
+  { ...currentTable("mesh_node_identity", "clanky"), introspectable: false },
+  { ...currentTable("mesh_tls_identities", "clanky"), introspectable: false, resettable: false },
+  { ...currentTable("installation_identity", "clanky"), introspectable: false, resettable: false },
+  { ...currentTable("server_configuration", "clanky"), introspectable: false, resettable: false },
 
   currentTable("workspace_worker_enrollments", "clanky"),
   currentTable("ssh_workspace_key_grants", "clanky"),

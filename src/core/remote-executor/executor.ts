@@ -120,6 +120,9 @@ export class CommandExecutorImpl implements CommandExecutor {
       const timeout = options?.timeout === null
         ? undefined
         : options?.timeout ?? this.defaultTimeoutMs;
+      if (!options?.signal?.aborted && options?.beforeDispatch) {
+        await options.beforeDispatch();
+      }
       let localStarted = false;
       const result = await this.execLocal(
         command,

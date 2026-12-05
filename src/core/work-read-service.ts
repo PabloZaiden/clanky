@@ -11,6 +11,8 @@ import { loadChatMetadata } from "../persistence/chats";
 import { loadAutomationRunSummary } from "../persistence/automations";
 import { DomainError } from "../domain/domain-error";
 import { getExecutionHostRefsByIds } from "../persistence/execution-hosts";
+import { getSqlConnection } from "../persistence/database";
+import type { SqlExecutor } from "../persistence/sql-connection";
 
 const log = createLogger("core:work-reads");
 export type { WorkReadResource } from "../persistence/resource-reads";
@@ -42,40 +44,46 @@ function workMetadata(row: StoredWorkReadRow, resource: WorkReadResource, hosts:
   };
 }
 
-function workMetadataWindow(rows: StoredWorkReadRow[], resource: WorkReadResource): Record<string, unknown>[] {
+async function workMetadataWindow(
+  rows: StoredWorkReadRow[], resource: WorkReadResource, db: SqlExecutor,
+): Promise<Record<string, unknown>[]> {
   const ids = [...new Set(rows.flatMap((row) => row.sourceKind === "execution_host" && row.executionHostId ? [row.executionHostId] : []))];
-  const hosts = getExecutionHostRefsByIds(requireExecutionOwnerUserId(), ids);
+  const hosts = await getExecutionHostRefsByIds(requireExecutionOwnerUserId(), ids, db);
   return rows.map((row) => workMetadata(row, resource, hosts));
 }
 
-export function readWorkMetadata(input: { resource: WorkReadResource; id: string; maxBytes: number }): Record<string, unknown> | null {
-  const rows = listWorkReadWindow({ ...input, userId: requireExecutionOwnerUserId() }, 0, 1);
-  const metadata = workMetadataWindow(rows, input.resource)[0];
-  return metadata ? fitCompactMetadata(metadata, input.maxBytes) : null;
+export async function readWorkMetadata(input: { resource: WorkReadResource; id: string; maxBytes: number }): Promise<Record<string, unknown> | null> {
+  return getSqlConnection().transaction(async (db) => {
+    const rows = await listWorkReadWindow({ ...input, userId: requireExecutionOwnerUserId() }, 0, 1, db);
+    const metadata = (await workMetadataWindow(rows, input.resource, db))[0];
+    return metadata ? fitCompactMetadata(metadata, input.maxBytes) : null;
+  });
 }
 
 export async function readWorkCollectionItem(input: {
   resource: WorkReadResource; options: ResourceReadOptions; workspaceId?: string; automationId?: string;
 }): Promise<unknown> {
-  const id = listWorkReadIds({ ...input, userId: requireExecutionOwnerUserId() })
+  const id = (await listWorkReadIds({ ...input, userId: requireExecutionOwnerUserId() }))
     .find((candidate) => resourceKey({ id: candidate }) === input.options.item);
   if (!id) throw new DomainError("read_item_unavailable", "The selected item is unavailable.");
   return input.resource === "chat" ? await loadChatMetadata(id) : await loadAutomationRunSummary(id);
 }
 
-export function readWorkCollection(input: {
+export async function readWorkCollection(input: {
   resource: WorkReadResource; scope: string; options: ResourceReadOptions;
   workspaceId?: string; automationId?: string; baseOffset?: number;
-}): Page<unknown> {
+}): Promise<Page<unknown>> {
   const source = { ...input, userId: requireExecutionOwnerUserId() };
-  const allIds = listWorkReadIds(source);
-  const ids = allIds.slice(input.baseOffset ?? 0);
-  const revision = readRevision(ids);
-  const cursor = decodeReadCursor({ ...input.options, scope: input.scope, revision });
-  const rows = listWorkReadWindow(source, cursor.position + (input.baseOffset ?? 0), (input.options.limit ?? 20) + 1);
-  const summaries = workMetadataWindow(rows, input.resource);
-  return collectionReadPage({
-    source: summaries, options: input.options, scope: input.scope,
-    revision, startPosition: cursor.position, totalCount: ids.length,
+  return getSqlConnection().transaction(async (db) => {
+    const baseOffset = input.baseOffset ?? 0;
+    const ids = (await listWorkReadIds(source, db)).slice(baseOffset);
+    const revision = readRevision(ids);
+    const cursor = decodeReadCursor({ ...input.options, scope: input.scope, revision });
+    const rows = await listWorkReadWindow(source, cursor.position + baseOffset, (input.options.limit ?? 20) + 1, db);
+    const summaries = await workMetadataWindow(rows, input.resource, db);
+    return collectionReadPage({
+      source: summaries, options: input.options, scope: input.scope,
+      revision, startPosition: cursor.position, totalCount: ids.length,
+    });
   });
 }

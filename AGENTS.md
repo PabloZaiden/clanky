@@ -27,10 +27,20 @@ the relevant guide before changing its area, not every guide for unrelated work.
   patterns and preserve unrelated work. Do not add speculative abstractions,
   coordination, or compatibility layers. Compatibility needs explicit approval
   or an established policy such as Mesh protocol evolution.
+- Before investigating or patching a review finding, identify a concrete
+  trigger in a supported workflow or an expected operational failure, and
+  show the observable impact. Distinguish regressions from pre-existing
+  behavior; a production incident is not required.
+- Skip findings that require unsupported inputs, deliberately broken state or
+  configuration, or authority the documented trust model already grants.
+  Keep plausible failures and operator mistakes within supported workflows
+  in scope.
 - Work directly unless another model is essential or independent parallel
   work offers a clear advantage.
 - Discover APIs and helpers from definitions and callers rather than
   duplicating them.
+- Follow the [shared SQL policy](docs/development/architecture.md#shared-sql)
+  when changing persistence; keep engine-specific SQL narrowly scoped.
 - Never decide behavior from human-readable message or error text. Use
   explicit types, codes, protocol fields, exit statuses, or authoritative
   state; reserve prose for display and diagnostics.

@@ -14,7 +14,8 @@ import {
   WorkerUpdateJobSchema,
   WorkerUpdateLogEntrySchema,
 } from "../contracts/schemas/worker-update";
-import { getDatabase } from "./database";
+import { getSqlConnection } from "./database";
+import type { SqlExecutor } from "./sql-connection";
 
 const log = createLogger("persistence:worker-update-jobs");
 const MAX_WORKER_UPDATE_LOG_ENTRIES = 500;
@@ -178,22 +179,22 @@ function recoverWorkerUpdateJob(job: WorkerUpdateJob): WorkerUpdateJob {
   };
 }
 
-function getJobRow(userId: string, jobId: string): WorkerUpdateJobRow | null {
-  return getDatabase().query(`
+function getJobRow(db: SqlExecutor, userId: string, jobId: string): Promise<WorkerUpdateJobRow | null> {
+  return db.get<WorkerUpdateJobRow>(`
     SELECT id, user_id, config_json, state_json, status, updated_at
     FROM worker_update_jobs
-    WHERE id = ? AND user_id = ?
-  `).get(jobId, userId) as WorkerUpdateJobRow | null;
+    WHERE id = $1 AND user_id = $2
+  `, [jobId, userId]);
 }
 
-function getLogs(userId: string, jobId: string): WorkerUpdateLogEntry[] {
-  const rows = getDatabase().query(`
+async function getLogs(db: SqlExecutor, userId: string, jobId: string): Promise<WorkerUpdateLogEntry[]> {
+  const rows = await db.all<WorkerUpdateLogRow>(`
     SELECT logs.id, logs.source, logs.text, logs.timestamp, logs.step
     FROM worker_update_job_logs logs
     INNER JOIN worker_update_jobs jobs ON jobs.id = logs.job_id
-    WHERE logs.job_id = ? AND jobs.user_id = ?
+    WHERE logs.job_id = $1 AND jobs.user_id = $2
     ORDER BY logs.timestamp ASC, logs.rowid ASC
-  `).all(jobId, userId) as WorkerUpdateLogRow[];
+  `, [jobId, userId]);
 
   return rows.flatMap((row) => {
     const parsed = WorkerUpdateLogEntrySchema.safeParse({
@@ -218,26 +219,28 @@ function getLogs(userId: string, jobId: string): WorkerUpdateLogEntry[] {
 export function admitWorkerUpdateJob(
   userId: string,
   job: WorkerUpdateJob,
-): "admitted" | "already_active" {
-  const db = getDatabase();
-  const admit = db.transaction(() => {
-    const activeJob = db.query(`
+): Promise<"admitted" | "already_active"> {
+  return getSqlConnection().transaction(async (db) => {
+    const workerId = db.dialect === "sqlite"
+      ? "json_extract(config_json, '$.workerNodeId')"
+      : "(config_json::jsonb ->> 'workerNodeId')";
+    const activeJob = await db.get(`
       SELECT 1
       FROM worker_update_jobs
-      WHERE user_id = ?
-        AND json_extract(config_json, '$.workerNodeId') = ?
+      WHERE user_id = $1
+        AND ${workerId} = $2
         AND status IN ('pending', 'connecting', 'running', 'verifying')
       LIMIT 1
-    `).get(userId, job.config.workerNodeId);
+    `, [userId, job.config.workerNodeId]);
     if (activeJob !== null) {
       return "already_active";
     }
 
-    db.query(`
+    await db.run(`
       INSERT INTO worker_update_jobs (
         id, user_id, config_json, state_json, status, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+    `, [
       job.config.id,
       userId,
       JSON.stringify(job.config),
@@ -245,25 +248,24 @@ export function admitWorkerUpdateJob(
       job.state.status,
       job.config.createdAt,
       job.state.updatedAt,
-    );
+    ]);
     return "admitted";
   });
-  return admit.immediate();
 }
 
-export function updateWorkerUpdateJob(userId: string, job: WorkerUpdateJob): void {
-  const result = getDatabase().query(`
+export async function updateWorkerUpdateJob(userId: string, job: WorkerUpdateJob): Promise<void> {
+  const result = await getSqlConnection().run(`
     UPDATE worker_update_jobs
-    SET config_json = ?, state_json = ?, status = ?, updated_at = ?
-    WHERE id = ? AND user_id = ?
-  `).run(
+    SET config_json = $1, state_json = $2, status = $3, updated_at = $4
+    WHERE id = $5 AND user_id = $6
+  `, [
     JSON.stringify(job.config),
     JSON.stringify(job.state),
     job.state.status,
     job.state.updatedAt,
     job.config.id,
     userId,
-  );
+  ]);
   if (result.changes === 0) {
     throw new Error(`Worker update job "${job.config.id}" was not found for this user.`);
   }
@@ -273,66 +275,61 @@ export function appendWorkerUpdateJobLog(
   userId: string,
   jobId: string,
   entry: WorkerUpdateLogEntry,
-): boolean {
-  const db = getDatabase();
-  const result = db.query(`
+): Promise<boolean> {
+  return getSqlConnection().transaction(async (db) => appendLog(db, userId, jobId, entry));
+}
+
+async function appendLog(db: SqlExecutor, userId: string, jobId: string, entry: WorkerUpdateLogEntry): Promise<boolean> {
+  const result = await db.run(`
     INSERT INTO worker_update_job_logs (id, job_id, source, text, timestamp, step)
-    SELECT ?, ?, ?, ?, ?, ?
+    SELECT $1, $2, $3, $4, $5, $6
     WHERE EXISTS (
-      SELECT 1 FROM worker_update_jobs WHERE id = ? AND user_id = ?
+      SELECT 1 FROM worker_update_jobs WHERE id = $2 AND user_id = $7
     )
-  `).run(
+  `, [
     entry.id,
     jobId,
     entry.source,
     entry.text,
     entry.timestamp,
     entry.step ?? null,
-    jobId,
     userId,
-  );
+  ]);
   if (result.changes === 0) {
     return false;
   }
-  db.query(`
+  await db.run(`
     DELETE FROM worker_update_job_logs
-    WHERE job_id = ?
+    WHERE job_id = $1
       AND id NOT IN (
         SELECT id
         FROM worker_update_job_logs
-        WHERE job_id = ?
+        WHERE job_id = $1
         ORDER BY timestamp DESC, rowid DESC
-        LIMIT ?
+        LIMIT $2
       )
-  `).run(jobId, jobId, MAX_WORKER_UPDATE_LOG_ENTRIES);
+  `, [jobId, MAX_WORKER_UPDATE_LOG_ENTRIES]);
   return true;
 }
 
 export function loadWorkerUpdateJob(
   userId: string,
   jobId: string,
-): PersistedWorkerUpdateJob | null {
-  const row = getJobRow(userId, jobId);
-  if (!row) {
-    return null;
-  }
-  const job = parseWorkerUpdateJobRow(row);
-  if (!job) {
-    return null;
-  }
-  return {
-    job,
-    logs: getLogs(userId, jobId),
-  };
+): Promise<PersistedWorkerUpdateJob | null> {
+  return getSqlConnection().transaction(async (db) => {
+    const row = await getJobRow(db, userId, jobId);
+    const job = row && parseWorkerUpdateJobRow(row);
+    return job ? { job, logs: await getLogs(db, userId, jobId) } : null;
+  });
 }
 
-export function listWorkerUpdateJobs(userId: string): WorkerUpdateJob[] {
-  const rows = getDatabase().query(`
+export async function listWorkerUpdateJobs(userId: string): Promise<WorkerUpdateJob[]> {
+  const rows = await getSqlConnection().all<WorkerUpdateJobRow>(`
     SELECT id, user_id, config_json, state_json, status, updated_at
     FROM worker_update_jobs
-    WHERE user_id = ?
+    WHERE user_id = $1
     ORDER BY updated_at DESC, created_at DESC
-  `).all(userId) as WorkerUpdateJobRow[];
+  `, [userId]);
 
   return rows.flatMap((row) => {
     const job = parseWorkerUpdateJobRow(row);
@@ -340,20 +337,23 @@ export function listWorkerUpdateJobs(userId: string): WorkerUpdateJob[] {
   });
 }
 
-export function dismissWorkerUpdateJob(userId: string, jobId: string): boolean {
-  const result = getDatabase().query(
-    "DELETE FROM worker_update_jobs WHERE id = ? AND user_id = ?",
-  ).run(jobId, userId);
+export async function dismissWorkerUpdateJob(userId: string, jobId: string): Promise<boolean> {
+  const result = await getSqlConnection().run(
+    "DELETE FROM worker_update_jobs WHERE id = $1 AND user_id = $2", [jobId, userId],
+  );
   return result.changes > 0;
 }
 
-export function recoverWorkerUpdateJobs(userId: string): number {
-  const db = getDatabase();
-  const rows = db.query(`
+export function recoverWorkerUpdateJobs(userId: string): Promise<number> {
+  return getSqlConnection().transaction(async (db) => recoverJobs(db, userId));
+}
+
+async function recoverJobs(db: SqlExecutor, userId: string): Promise<number> {
+  const rows = await db.all<WorkerUpdateJobRow>(`
     SELECT id, user_id, config_json, state_json, status, updated_at
     FROM worker_update_jobs
-    WHERE user_id = ? AND status IN ('pending', 'connecting', 'running', 'verifying', 'interrupted')
-  `).all(userId) as WorkerUpdateJobRow[];
+    WHERE user_id = $1 AND status IN ('pending', 'connecting', 'running', 'verifying', 'interrupted')
+  `, [userId]);
   let updated = 0;
 
   for (const row of rows) {
@@ -364,18 +364,18 @@ export function recoverWorkerUpdateJobs(userId: string): number {
     if (row.status === "interrupted" && job.state.status === "interrupted") continue;
     const recovered = row.status === "interrupted" ? job : recoverWorkerUpdateJob(job);
     const now = recovered.state.updatedAt;
-    const result = db.query(`
+    const result = await db.run(`
       UPDATE worker_update_jobs
-      SET state_json = ?, status = ?, updated_at = ?
-      WHERE id = ? AND user_id = ? AND status = ?
-    `).run(
+      SET state_json = $1, status = $2, updated_at = $3
+      WHERE id = $4 AND user_id = $5 AND status = $6
+    `, [
       JSON.stringify(recovered.state),
       recovered.state.status,
       now,
       row.id,
       userId,
       row.status,
-    );
+    ]);
     if (result.changes === 0) {
       continue;
     }
@@ -386,11 +386,8 @@ export function recoverWorkerUpdateJobs(userId: string): number {
       timestamp: now,
       ...(recovered.state.error?.step ? { step: recovered.state.error.step } : {}),
     };
-    if (!appendWorkerUpdateJobLog(userId, row.id, entry)) {
-      log.error("Unable to persist worker update recovery log", {
-        jobId: row.id,
-        userId,
-      });
+    if (!await appendLog(db, userId, row.id, entry)) {
+      throw new Error(`Could not persist recovery log for worker update job "${row.id}".`);
     }
     updated += 1;
   }

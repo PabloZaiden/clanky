@@ -132,8 +132,8 @@ export function createAccountEndpointHandler(dependencies: AccountEndpointDepend
   async function configResponse(req: Request, context: RouteContext): Promise<Response> {
     const auth = context.auth;
     if (auth.kind === "api-key") assertScopes(auth.scopes, []);
-    const user = authentication.currentUser(auth) ?? authentication.configUser(req);
-    const passkeyAuth = passkeyStatus(req, store, config, passkeysEnabled, user?.id);
+    const user = authentication.currentUser(auth) ?? await authentication.configUser(req);
+    const passkeyAuth = await passkeyStatus(req, store, config, passkeysEnabled, user?.id);
     if (auth.kind === "bearer" || auth.kind === "api-key" || auth.kind === "server") {
       passkeyAuth.authenticated = true;
       passkeyAuth.passkeyRequired = false;
@@ -153,7 +153,7 @@ export function createAccountEndpointHandler(dependencies: AccountEndpointDepend
         canManageUsers: Boolean(user?.isAdmin),
       },
       logLevel: {
-        level: resolveEffectiveLogLevel(config, store.getLogLevelPreference()),
+        level: resolveEffectiveLogLevel(config, await store.getLogLevelPreference()),
         fromEnv: config.logLevelFromEnv,
       },
       inMemoryLogs: {
@@ -187,12 +187,12 @@ export function createAccountEndpointHandler(dependencies: AccountEndpointDepend
         GET: { automation: { policy: "read" } },
         PUT: { requestSchema: themePreferenceRequestSchema, automation: { policy: "write" } },
       },
-      GET: (_req, context) => jsonResponse({
-        theme: store.getThemePreference(context.requireUser().id) ?? DEFAULT_THEME_PREFERENCE,
+      GET: async (_req, context) => jsonResponse({
+        theme: await store.getThemePreference(context.requireUser().id) ?? DEFAULT_THEME_PREFERENCE,
       }),
       async PUT(req, context) {
         const body = await parseJson(req, themePreferenceRequestSchema);
-        store.setThemePreference(body.theme, context.requireUser().id);
+        await store.setThemePreference(body.theme, context.requireUser().id);
         context.userRealtime.publishChanged(CLANKY_REALTIME_RESOURCES.theme);
         return successResponse({ theme: body.theme });
       },
@@ -204,14 +204,14 @@ export function createAccountEndpointHandler(dependencies: AccountEndpointDepend
         GET: { automation: { policy: "read" } },
         PUT: { requestSchema: AppearancePreferenceSchema, automation: { policy: "write" } },
       },
-      GET: (_req, context) => {
-        const stored = store.getPreference("appearance", context.requireUser().id);
+      GET: async (_req, context) => {
+        const stored = await store.getPreference("appearance", context.requireUser().id);
         return jsonResponse(stored === undefined ? DEFAULT_APPEARANCE : AppearancePreferenceSchema.parse(JSON.parse(stored)));
       },
       async PUT(req, context) {
         // Stylesheets use the HTTP server's body limit, not the default limit for small JSON requests.
         const appearance = await parseJson(req, AppearancePreferenceSchema, { maxBytes: Number.MAX_SAFE_INTEGER });
-        store.setPreference("appearance", JSON.stringify(appearance), context.requireUser().id);
+        await store.setPreference("appearance", JSON.stringify(appearance), context.requireUser().id);
         context.userRealtime.publishChanged(CLANKY_REALTIME_RESOURCES.appearance);
         return successResponse(appearance);
       },
@@ -223,14 +223,14 @@ export function createAccountEndpointHandler(dependencies: AccountEndpointDepend
         GET: { automation: { policy: "read" } },
         PUT: { requestSchema: logLevelPreferenceRequestSchema, automation: { policy: "write" } },
       },
-      GET: () => jsonResponse({
-        level: resolveEffectiveLogLevel(config, store.getLogLevelPreference()),
+      GET: async () => jsonResponse({
+        level: resolveEffectiveLogLevel(config, await store.getLogLevelPreference()),
         fromEnv: config.logLevelFromEnv,
       }),
       async PUT(req) {
         if (config.logLevelFromEnv) return errorResponse(409, "log_level_from_env", "Log level is controlled by environment");
         const body = await parseJson(req, logLevelPreferenceRequestSchema);
-        store.setLogLevelPreference(body.level);
+        await store.setLogLevelPreference(body.level);
         setLogLevel(body.level);
         onLogLevelChange?.(body.level);
         return successResponse({ level: body.level });
@@ -253,8 +253,8 @@ export function createAccountEndpointHandler(dependencies: AccountEndpointDepend
       },
       async PUT(req) {
         const body = await parseJson(req, serverLogSettingsRequestSchema);
-        const previousEnabled = store.getServerLogsEnabledPreference() ?? false;
-        store.setServerLogsEnabledPreference(body.enabled);
+        const previousEnabled = await store.getServerLogsEnabledPreference() ?? false;
+        await store.setServerLogsEnabledPreference(body.enabled);
         try {
           serverLogs.setEnabled(body.enabled);
         } catch (error) {
@@ -265,7 +265,7 @@ export function createAccountEndpointHandler(dependencies: AccountEndpointDepend
             errors.push(restoreError);
           }
           try {
-            store.setServerLogsEnabledPreference(previousEnabled);
+            await store.setServerLogsEnabledPreference(previousEnabled);
           } catch (restoreError) {
             errors.push(restoreError);
           }
@@ -328,36 +328,35 @@ export function createAccountEndpointHandler(dependencies: AccountEndpointDepend
         }, { headers: { "cache-control": "no-store" } });
       }
       if (path === "/api/passkey-auth/status" && req.method === "GET") {
-        return jsonResponse(passkeyStatus(req, store, config, passkeysEnabled));
+        return jsonResponse(await passkeyStatus(req, store, config, passkeysEnabled));
       }
       // Public login only authenticates existing accounts; owner enrollment remains local.
       if (passkeysEnabled && !config.passkeyDisabled && path === "/api/auth/password/login" && req.method === "POST") {
         const body = await parseJson(req, passwordLoginRequestSchema, { maxBytes: MAX_PASSWORD_AUTH_BODY_BYTES });
         const user = await loginWithPassword(req, store, getRequestOriginInfo(req, config).origin, body.username, body.password);
-        return addHeaders(successResponse(undefined, { headers: { "cache-control": "no-store" } }), createBrowserSessionHeaders(req, store, config, user));
+        return addHeaders(successResponse(undefined, { headers: { "cache-control": "no-store" } }), await createBrowserSessionHeaders(req, store, config, user));
       }
       if (passkeysEnabled && !config.passkeyDisabled && path === "/api/auth/password") {
         const auth = await authorize(req, true);
         if (auth instanceof Response) return auth;
         const user = authentication.requireUser(auth);
         if (req.method === "GET") {
-          return jsonResponse({ configured: Boolean(store.getPassword(user.id)) }, { headers: { "cache-control": "no-store" } });
+          return jsonResponse({ configured: Boolean(await store.getPassword(user.id)) }, { headers: { "cache-control": "no-store" } });
         }
         if (req.method === "POST" || req.method === "PUT") {
           const originFailure = checkSameOrigin(req, config, auth, "mutations");
           if (originFailure) return originFailure;
           const origin = getRequestOriginInfo(req, config).origin;
-          const authorizedUser = store.getUserById(user.id);
-          if (!authorizedUser || authorizedUser.disabledAt) return errorResponse(401, "authentication_required", "Authentication is required");
+          if (!("authVersion" in auth)) return errorResponse(401, "authentication_required", "Authentication is required");
           let updated;
           if (req.method === "POST") {
             const body = await parseJson(req, passwordEnrollmentRequestSchema, { maxBytes: MAX_PASSWORD_AUTH_BODY_BYTES });
-            updated = await enrollPassword(req, store, origin, user.id, body.password, authorizedUser.authVersion);
+            updated = await enrollPassword(req, store, origin, user.id, body.password, auth.authVersion);
           } else {
             const body = await parseJson(req, passwordChangeRequestSchema, { maxBytes: MAX_PASSWORD_AUTH_BODY_BYTES });
-            updated = await changePassword(req, store, origin, user.id, body.currentPassword, body.nextPassword, authorizedUser.authVersion);
+            updated = await changePassword(req, store, origin, user.id, body.currentPassword, body.nextPassword, auth.authVersion);
           }
-          return addHeaders(jsonResponse({ configured: true }, { headers: { "cache-control": "no-store" } }), createBrowserSessionHeaders(req, store, config, updated));
+          return addHeaders(jsonResponse({ configured: true }, { headers: { "cache-control": "no-store" } }), await createBrowserSessionHeaders(req, store, config, updated));
         }
       }
       if (passkeysEnabled && path === "/api/passkey-auth/bootstrap/options" && req.method === "POST") {
@@ -398,7 +397,7 @@ export function createAccountEndpointHandler(dependencies: AccountEndpointDepend
       }
       if (passkeysEnabled && path === "/api/user-setup" && req.method === "GET") {
         const token = url.searchParams.get("token") ?? "";
-        return jsonResponse(getSetupDetails(store, token));
+        return jsonResponse(await getSetupDetails(store, token));
       }
       if (passkeysEnabled && path === "/api/user-setup/options" && req.method === "POST") {
         const body = await parseJson(req, setupOptionsSchema);
@@ -427,15 +426,13 @@ export function createAccountEndpointHandler(dependencies: AccountEndpointDepend
         const originFailure = checkSameOrigin(req, config, { kind: "anonymous" }, "mutations");
         if (originFailure) return originFailure;
         const body = await parseJson(req, apiKeyAuthenticationRequestSchema, { maxBytes: MAX_API_KEY_AUTH_BODY_BYTES });
-        const apiKey = authenticateApiKey(store, body.apiKey);
+        const apiKey = await authenticateApiKey(store, body.apiKey);
         if (!apiKey || !apiKey.scopes.includes("*")) {
           return errorResponse(401, "invalid_api_key", "Invalid API key");
         }
-        const user = store.getUserById(apiKey.user.id);
-        if (!user) {
-          return errorResponse(401, "invalid_api_key", "Invalid API key");
-        }
-        return addHeaders(successResponse(), createBrowserSessionHeaders(req, store, config, user));
+        return addHeaders(successResponse(), await createBrowserSessionHeaders(req, store, config, {
+          id: apiKey.user.id, authVersion: apiKey.authVersion,
+        }));
       }
       if (passkeysEnabled && path === "/api/passkey-auth/logout" && req.method === "POST") {
         return addHeaders(successResponse(), logoutHeaders(req, config));
@@ -445,18 +442,18 @@ export function createAccountEndpointHandler(dependencies: AccountEndpointDepend
         if (auth instanceof Response) return auth;
         const originFailure = checkSameOrigin(req, config, auth, "mutations");
         if (originFailure) return originFailure;
-        return addHeaders(successResponse(), deletePasskey(req, store, config, authentication.requireUser(auth).id));
+        return addHeaders(successResponse(), await deletePasskey(req, store, config, authentication.requireUser(auth).id));
       }
       if (deviceAuthEnabled && path === "/api/auth/device" && req.method === "POST") {
         const body = await parseJson(req, deviceAuthorizationRequestSchema);
-        return jsonResponse(createDeviceAuthorization(req, store, config, body));
+        return jsonResponse(await createDeviceAuthorization(req, store, config, body));
       }
       if (deviceAuthEnabled && path === "/api/auth/device/verification" && req.method === "GET") {
         const auth = await authorize(req, true);
         if (auth instanceof Response) return auth;
         const userCode = url.searchParams.get("user_code")?.trim();
         if (!userCode) return errorResponse(400, "invalid_user_code", "user_code is required");
-        return jsonResponse(getDeviceVerificationDetails(store, userCode, passkeysEnabled && isPasskeyAuthRequired(store, config)));
+        return jsonResponse(await getDeviceVerificationDetails(store, userCode, passkeysEnabled && await isPasskeyAuthRequired(store, config)));
       }
       if (deviceAuthEnabled && path === "/api/auth/device/approve" && req.method === "POST") {
         const auth = await authorize(req, true);
@@ -464,7 +461,7 @@ export function createAccountEndpointHandler(dependencies: AccountEndpointDepend
         const originFailure = checkSameOrigin(req, config, auth, "mutations");
         if (originFailure) return originFailure;
         const body = await parseJson(req, deviceCodeActionRequestSchema);
-        return jsonResponse(approveDevice(store, body.userCode, authentication.requireUser(auth).id));
+        return jsonResponse(await approveDevice(store, body.userCode, authentication.requireUser(auth).id));
       }
       if (deviceAuthEnabled && path === "/api/auth/device/deny" && req.method === "POST") {
         const auth = await authorize(req, true);
@@ -472,7 +469,7 @@ export function createAccountEndpointHandler(dependencies: AccountEndpointDepend
         const originFailure = checkSameOrigin(req, config, auth, "mutations");
         if (originFailure) return originFailure;
         const body = await parseJson(req, deviceCodeActionRequestSchema);
-        return jsonResponse(denyDevice(store, body.userCode));
+        return jsonResponse(await denyDevice(store, body.userCode));
       }
       if (deviceAuthEnabled && path === "/api/auth/refresh" && req.method === "POST") {
         const body = await parseJson(req, refreshTokenRequestSchema);
@@ -495,7 +492,7 @@ export function createAccountEndpointHandler(dependencies: AccountEndpointDepend
       }
       if (deviceAuthEnabled && path === "/api/auth/revoke" && req.method === "POST") {
         const body = await parseJson(req, revokeRefreshTokenRequestSchema);
-        revokeRefreshToken(store, body.refreshToken, body.refreshAttempt);
+        await revokeRefreshToken(store, body.refreshToken, body.refreshAttempt);
         return successResponse();
       }
       if (deviceAuthEnabled && path === "/.well-known/jwks.json" && req.method === "GET") {

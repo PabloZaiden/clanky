@@ -25,16 +25,17 @@ export async function getAutomationRunTranscriptSnapshot(
     return null;
   }
 
-  const meta = automationRunTranscriptStore.getMeta(runId);
-  if (!meta) {
+  const stored = await automationRunTranscriptStore.getSnapshot(runId, options);
+  if (!stored) {
     throw new Error(`Automation run transcript metadata is unavailable: ${runId}`);
   }
+  const { meta, page } = stored;
 
   const { messages: _messages, logs: _logs, toolCalls: _toolCalls, ...runWithoutTranscript } = run;
   return {
     run: runWithoutTranscript,
     transcript: includeLiveTranscript(createTranscriptFromStoragePage(
-      automationRunTranscriptStore.listPage(runId, options),
+      page,
       {
         revision: meta.revision,
         totalEntries: meta.entryCount,
@@ -51,7 +52,7 @@ export async function getAutomationRunTranscriptToolCall(
   if (!run) {
     return null;
   }
-  if (!automationRunTranscriptStore.getMeta(runId)) {
+  if (!await automationRunTranscriptStore.getMeta(runId)) {
     throw new Error(`Automation run transcript metadata is unavailable: ${runId}`);
   }
   const tool = automationRunner.getLiveTranscript(runId)?.toolCalls.find((tool) => tool.id === toolCallId);

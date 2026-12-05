@@ -1,6 +1,7 @@
 import type { Automation, AutomationConfig, AutomationConfigSnapshot, AutomationRun, AutomationState } from "@/shared/automation";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { requireResourcePersistenceUserId } from "../ownership";
+import type { SqlExecutor } from "../sql-connection";
 import { parseStoredTokenUsage } from "../harness-usage";
 import { ChatWorktreeGroupSchema, RepositoryBasesSchema } from "@/contracts/schemas/repository-group";
 
@@ -101,12 +102,12 @@ function requireString(row: Record<string, unknown>, columnName: string, rowId: 
   return value;
 }
 
-export function automationToRow(automation: Automation): Record<string, unknown> {
+export async function automationToRow(automation: Automation, db: SqlExecutor): Promise<Record<string, unknown>> {
   const { config, state } = automation;
-  if (config.generationChatId) requireResourcePersistenceUserId("chat", config.generationChatId);
+  if (config.generationChatId) await requireResourcePersistenceUserId("chat", config.generationChatId, undefined, db);
   return {
     id: config.id,
-    user_id: requireResourcePersistenceUserId("automation", config.id, config.workspaceId),
+    user_id: await requireResourcePersistenceUserId("automation", config.id, config.workspaceId, db),
     name: config.name,
     workspace_id: config.workspaceId,
     directory: config.directory,
@@ -195,12 +196,12 @@ export function rowToAutomation(row: Record<string, unknown>): Automation {
   return { config, state };
 }
 
-export function automationRunToRow(run: AutomationRun): Record<string, unknown> {
-  requireResourcePersistenceUserId("automation-run", run.id);
-  if (run.chatId) requireResourcePersistenceUserId("chat", run.chatId);
+export async function automationRunToRow(run: AutomationRun, db: SqlExecutor): Promise<Record<string, unknown>> {
+  await requireResourcePersistenceUserId("automation-run", run.id, undefined, db);
+  if (run.chatId) await requireResourcePersistenceUserId("chat", run.chatId, undefined, db);
   return {
     id: run.id,
-    user_id: requireResourcePersistenceUserId("automation", run.automationId, run.configSnapshot.workspaceId),
+    user_id: await requireResourcePersistenceUserId("automation", run.automationId, run.configSnapshot.workspaceId, db),
     automation_id: run.automationId,
     chat_id: run.chatId ?? null,
     status: run.status,

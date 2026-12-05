@@ -54,9 +54,10 @@ export type DismissWorkerUpdateJobResult =
 
 export class WorkerUpdateManager {
   private readonly runner = new WorkerUpdateJobRunner();
+  private readonly runningJobs = new Set<string>();
 
-  reconcileStartupState(): number {
-    const recovered = recoverWorkerUpdateJobs(requireCurrentUserId());
+  async reconcileStartupState(): Promise<number> {
+    const recovered = await recoverWorkerUpdateJobs(requireCurrentUserId());
     if (recovered > 0) {
       log.info(`Reconciled ${recovered} worker update job outcomes`);
     }
@@ -73,41 +74,40 @@ export class WorkerUpdateManager {
         worker.grantStatus === "active",
     );
     await preferencesManager.rememberWorkerUpdateMode(mode);
-    return {
-      totalWorkers: targets.length,
-      results: targets.map((worker) => this.admitJob(owner, worker, mode)),
-    };
+    const results: WorkerUpdateAdmissionResult[] = [];
+    for (const worker of targets) results.push(await this.admitJob(owner, worker, mode));
+    return { totalWorkers: targets.length, results };
   }
 
-  listJobs(): WorkerUpdateJob[] {
+  listJobs(): Promise<WorkerUpdateJob[]> {
     return listWorkerUpdateJobs(requireCurrentUserId());
   }
 
-  getJobSnapshot(jobId: string): WorkerUpdateJobSnapshot | null {
+  getJobSnapshot(jobId: string): Promise<WorkerUpdateJobSnapshot | null> {
     return loadWorkerUpdateJob(requireCurrentUserId(), jobId);
   }
 
-  dismissJob(jobId: string): DismissWorkerUpdateJobResult {
+  async dismissJob(jobId: string): Promise<DismissWorkerUpdateJobResult> {
     const userId = requireCurrentUserId();
-    const snapshot = loadWorkerUpdateJob(userId, jobId);
+    const snapshot = await loadWorkerUpdateJob(userId, jobId);
     if (!snapshot) {
       return "not_found";
     }
-    if (!isWorkerUpdateJobTerminal(snapshot.job.state.status)) {
+    if (this.runningJobs.has(jobId) || !isWorkerUpdateJobTerminal(snapshot.job.state.status)) {
       return "not_terminal";
     }
-    if (!dismissWorkerUpdateJob(userId, jobId)) {
+    if (!await dismissWorkerUpdateJob(userId, jobId)) {
       return "not_found";
     }
     emitWorkerUpdateJobDeleted(jobId, userId);
     return "dismissed";
   }
 
-  private admitJob(
+  private async admitJob(
     owner: CurrentUser,
     worker: MeshWorkerRegistration,
     channel: WorkerUpdateMode,
-  ): WorkerUpdateAdmissionResult {
+  ): Promise<WorkerUpdateAdmissionResult> {
     const workerName = worker.workerInstanceName?.trim() || "Worker";
     const now = new Date().toISOString();
     const job: WorkerUpdateJob = {
@@ -129,7 +129,7 @@ export class WorkerUpdateManager {
       },
     };
     try {
-      const admission = admitWorkerUpdateJob(owner.id, job);
+      const admission = await admitWorkerUpdateJob(owner.id, job);
       if (admission === "already_active") {
         return {
           workerNodeId: worker.workerNodeId,
@@ -157,6 +157,7 @@ export class WorkerUpdateManager {
       };
     }
 
+    this.runningJobs.add(job.config.id);
     emitWorkerUpdateJobChanged(job, owner.id);
     void runWithCurrentUser(owner, async () => {
       await this.runner.run(owner.id, job, worker);
@@ -166,6 +167,8 @@ export class WorkerUpdateManager {
         jobId: job.config.id,
         error: error instanceof Error ? error.message : String(error),
       });
+    }).finally(() => {
+      this.runningJobs.delete(job.config.id);
     });
     return {
       workerNodeId: worker.workerNodeId,

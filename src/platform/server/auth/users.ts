@@ -54,10 +54,10 @@ export function createUserRecord(input: { username: string; role: WebAppUserRole
   };
 }
 
-export function isOwnerInitialized(store: ClankyAccountStore): boolean {
-  const owner = store.getOwnerUser();
+export async function isOwnerInitialized(store: ClankyAccountStore): Promise<boolean> {
+  const owner = await store.getOwnerUser();
   return Boolean(owner && !owner.disabledAt && owner.authInitialized && (
-    owner.passkeyConfigured || store.getPassword(owner.id) || store.listApiKeys(owner.id).some(
+    owner.passkeyConfigured || await store.getPassword(owner.id) || (await store.listApiKeys(owner.id)).some(
       key => key.scopes.includes("*") && (!key.expiresAt || Date.parse(key.expiresAt) > Date.now()),
     )
   ));
@@ -81,8 +81,8 @@ export function createSetupLinkRecord(input: {
   };
 }
 
-export function audit(store: ClankyAccountStore, input: Omit<AuditEventRecord, "id" | "createdAt" | "metadata"> & { metadata?: Record<string, unknown> }): void {
-  store.saveAuditEvent({
+export function audit(store: ClankyAccountStore, input: Omit<AuditEventRecord, "id" | "createdAt" | "metadata"> & { metadata?: Record<string, unknown> }): Promise<void> {
+  return store.saveAuditEvent({
     id: crypto.randomUUID(),
     eventType: input.eventType,
     actorUserId: input.actorUserId,

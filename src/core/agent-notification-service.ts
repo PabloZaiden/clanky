@@ -45,14 +45,14 @@ class AgentNotificationService {
   async settings(): Promise<AgentNotificationSettings> {
     return {
       configured: await this.webhookUrl() !== null,
-      payload: getNotificationPayload(),
-      ...getNotificationPreferences(),
-      lastDeliveryError: getNotificationDeliveryError(),
+      payload: await getNotificationPayload(),
+      ...await getNotificationPreferences(),
+      lastDeliveryError: await getNotificationDeliveryError(),
     };
   }
 
   async configure(input: unknown): Promise<AgentNotificationSettings> {
-    updateNotificationSettings(SetAgentNotificationSettingsSchema.parse(input));
+    await updateNotificationSettings(SetAgentNotificationSettingsSchema.parse(input));
     this.changed?.(requireCurrentUserId());
     return this.settings();
   }
@@ -118,17 +118,18 @@ class AgentNotificationService {
 
   private async sendAutomatic(event: NotificationEventKind, source: AutomaticNotificationSource, ownerUserId: string,
     signal: AbortSignal): Promise<void> {
-    const generation = getNotificationWebhookGeneration(ownerUserId);
+    const generation = await getNotificationWebhookGeneration(ownerUserId);
     let failure: string | undefined;
     try {
-      const preferences = getNotificationPreferences(ownerUserId);
+      const preferences = await getNotificationPreferences(ownerUserId);
       if (!preferences.enabled || !preferences.events[event]) return;
       const url = await this.webhookUrl(ownerUserId);
-      if (!url || signal.aborted || generation !== getNotificationWebhookGeneration(ownerUserId)) return;
+      if (!url || signal.aborted || generation !== await getNotificationWebhookGeneration(ownerUserId)) return;
       const details = await this.sourceDetails(source);
-      const current = getNotificationPreferences(ownerUserId);
+      const current = await getNotificationPreferences(ownerUserId);
+      const payload = await getNotificationPayload(ownerUserId);
       if (!current.enabled || !current.events[event] || signal.aborted
-        || generation !== getNotificationWebhookGeneration(ownerUserId)) return;
+        || generation !== await getNotificationWebhookGeneration(ownerUserId)) return;
       const descriptions: Record<NotificationEventKind, string> = {
         error: "An error occurred.",
         question: "A question needs your answer.",
@@ -144,22 +145,21 @@ class AgentNotificationService {
         title: `${boundedText(label, 100 - description.length - 2)}: ${description}`,
         shortDescription: boundedText(`${name ? `${label}: ` : ""}${description}${context ? ` ${context}` : ""}`, 500),
         markdownContent: `${markdownText(label)}: ${description}${context ? `\n\n${markdownText(context)}` : ""}\n\nOpen Clanky to view the details.`,
-      }, signal, getNotificationPayload(ownerUserId));
+      }, signal, payload);
       if (!result.ok) failure = result.message;
     } catch {
       failure = "Automatic notification delivery could not be confirmed. Inspect the receiving service before sending again; no automatic retry will occur.";
     }
     if (failure) {
-      if (generation !== getNotificationWebhookGeneration(ownerUserId)) {
-        log.debug("Ignoring a delivery failure for an outdated webhook configuration", { ownerUserId });
-        return;
-      }
-      this.recordFailure(ownerUserId, failure);
+      await this.recordFailure(ownerUserId, failure, generation);
     }
   }
 
-  private recordFailure(ownerUserId: string, message: string): void {
-    setNotificationDeliveryError({ message, timestamp: new Date().toISOString() }, ownerUserId);
+  private async recordFailure(ownerUserId: string, message: string, generation: string | null): Promise<void> {
+    if (!await setNotificationDeliveryError({ message, timestamp: new Date().toISOString() }, ownerUserId, generation)) {
+      log.debug("Ignoring a delivery failure for an outdated webhook configuration", { ownerUserId });
+      return;
+    }
     log.warn("Automatic notification delivery failed", { ownerUserId });
     this.changed?.(ownerUserId);
   }
@@ -184,7 +184,7 @@ class AgentNotificationService {
         message: "Configure a notification webhook in Settings > Agents & integrations before sending notifications.",
       };
     }
-    return this.deliver(url, payload, signal, getNotificationPayload());
+    return this.deliver(url, payload, signal, await getNotificationPayload());
   }
 
   private async deliver(url: string, payload: AgentNotification, signal: AbortSignal, configuration: NotificationPayload) {

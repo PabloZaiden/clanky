@@ -48,7 +48,7 @@ export const chatsTranscriptRoutes = defineRoutes({
     },
     async GET(req: Request, ctx): Promise<Response> {
       if (new URL(req.url).searchParams.get("view") === "conversation") {
-        const page = readConversationPage({
+        const page = await readConversationPage({
           resource: "chat", id: ctx.params["id"]!,
           options: ConversationReadOptionsSchema.parse(Object.fromEntries(new URL(req.url).searchParams)),
           scope: readScope(ctx.requireUser().id, new URL(req.url)),

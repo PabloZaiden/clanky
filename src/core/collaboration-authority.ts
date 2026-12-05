@@ -22,13 +22,14 @@ import {
 } from "../persistence/collaboration-storage";
 import { getCollaborationGuestByNodeInternal } from "../persistence/collaboration-guests";
 import { getCollaborationAuthorship, setCollaborationAuthorshipOnce } from "../persistence/collaboration-authorship";
+import { getSqlConnection } from "../persistence/database";
 import {
   CollaborationAuthorshipResourceKindSchema,
   CollaborationIdSchema,
 } from "@/contracts/schemas/collaboration";
 import { parseCollaborationInput, validateCollaborationIdentity } from "./collaboration-identity";
 
-export function requireCollaborationLocalUserId(): string {
+export async function requireCollaborationLocalUserId(): Promise<string> {
   const actor = requireCollaborationActor();
   if (actor.kind !== "user") {
     throw new DomainError("collaboration_owner_required", "Only a local authenticated user can manage collaboration.");
@@ -37,26 +38,26 @@ export function requireCollaborationLocalUserId(): string {
   if (actor.userId !== userId) {
     throw new DomainError("collaboration_owner_required", "Only a local authenticated user can manage collaboration.");
   }
-  if (!getCollaborationOwner(userId)) {
+  if (!await getCollaborationOwner(userId)) {
     throw new DomainError("collaboration_user_unavailable", "The authenticated user is unavailable.");
   }
   return userId;
 }
 
-export function requireWorkspaceAccess(
+export async function requireWorkspaceAccess(
   workspaceId: string,
   capability: WorkspaceAccessCapability = "work",
-): WorkspaceAccessAuthority {
+): Promise<WorkspaceAccessAuthority> {
   parseCollaborationInput(CollaborationIdSchema, workspaceId);
   const actor = requireCollaborationActor();
   if (actor.kind === "user") {
-    const ownerUserId = requireCollaborationLocalUserId();
-    if (!collaborationWorkspaceExists(ownerUserId, workspaceId)) {
+    const ownerUserId = await requireCollaborationLocalUserId();
+    if (!await collaborationWorkspaceExists(ownerUserId, workspaceId)) {
       throw new DomainError("collaboration_workspace_unavailable", "Workspace not found.");
     }
     return { actor, ownerUserId, workspaceId, guestId: null, capabilities: ["read", "work", "admin"] };
   }
-  const guest = requireCollaborationGuest();
+  const guest = await requireCollaborationGuest();
   if (!guest.workspaceIds.includes(workspaceId)) {
     throw new DomainError("collaboration_access_denied", "Workspace access is no longer available.");
   }
@@ -72,9 +73,9 @@ export function requireWorkspaceAccess(
     capabilities: permission === "work" ? ["read", "work"] : ["read"] };
 }
 
-function requireCollaborationGuest(): CollaborationGuestAccess {
+async function requireCollaborationGuest(): Promise<CollaborationGuestAccess> {
   const actor = requireCollaborationActor();
-  const guest = actor.kind === "guest" ? getCollaborationGuestByNodeInternal(actor.nodeId) : undefined;
+  const guest = actor.kind === "guest" ? await getCollaborationGuestByNodeInternal(actor.nodeId) : undefined;
   if (!guest || actor.kind !== "guest" || guest.id !== actor.guestId || guest.revokedAt !== null) {
     throw new DomainError("collaboration_access_denied", "The collaborator grant is unavailable.");
   }
@@ -82,60 +83,63 @@ function requireCollaborationGuest(): CollaborationGuestAccess {
   return guest;
 }
 
-export function getCollaborationControllerAccess(): CollaborationControllerAccess[] {
+export async function getCollaborationControllerAccess(): Promise<CollaborationControllerAccess[]> {
   if (requireCollaborationActor().kind === "user") return [];
-  const guest = requireCollaborationGuest();
+  const guest = await requireCollaborationGuest();
   return [{ id: guest.ownerUserId, name: guest.ownerUsername, allWorkspacesAdmin: guest.allWorkspacesAdmin,
     capabilities: Object.values(guest.workspacePermissions).includes("work") ? ["read", "work"] : ["read"] }];
 }
 
-export function withWorkspaceAccess<T>(
+export async function withWorkspaceAccess<T>(
   workspaceId: string,
   callback: (authority: WorkspaceAccessAuthority) => T,
   capability: WorkspaceAccessCapability = "work",
-): T {
-  const authority = requireWorkspaceAccess(workspaceId, capability);
-  const owner = getCollaborationOwnerUser(authority.ownerUserId);
+): Promise<Awaited<T>> {
+  const authority = await requireWorkspaceAccess(workspaceId, capability);
+  const owner = await getCollaborationOwnerUser(authority.ownerUserId);
   if (!owner) {
     throw new DomainError("collaboration_user_unavailable", "The workspace owner is unavailable.");
   }
-  return runWithWorkspaceAccessAuthority(authority, () => callback(authority), owner);
+  return await runWithWorkspaceAccessAuthority(authority, () => callback(authority), owner);
 }
 
-export function recordCollaborationCreator(
+export async function recordCollaborationCreator(
   kind: "chat",
   resourceId: string,
   workspaceId: string,
-): CollaborationAuthorship {
+): Promise<CollaborationAuthorship> {
   parseCollaborationInput(CollaborationAuthorshipResourceKindSchema, kind);
-  const authority = requireWorkspaceAccess(workspaceId);
+  const authority = await requireWorkspaceAccess(workspaceId);
   parseCollaborationInput(CollaborationIdSchema, resourceId);
-  let creator: CollaborationAuthorship["creator"];
-  if (authority.actor.kind === "guest") {
-    const guest = getCollaborationGuestByNodeInternal(authority.actor.nodeId);
-    if (!guest || guest.id !== authority.guestId) {
-      throw new DomainError("collaboration_access_denied", "Guest access is no longer available.");
+  return getSqlConnection().transaction(async (db) => {
+    let creator: CollaborationAuthorship["creator"];
+    if (authority.actor.kind === "guest") {
+      const guest = await getCollaborationGuestByNodeInternal(authority.actor.nodeId, db);
+      if (!guest || guest.id !== authority.guestId || guest.ownerUserId !== authority.ownerUserId
+        || guest.revokedAt !== null || guest.workspacePermissions[workspaceId] !== "work") {
+        throw new DomainError("collaboration_access_denied", "Guest access is no longer available.");
+      }
+      creator = { kind: "guest", id: guest.id, name: guest.name ?? "Collaborator" };
+    } else {
+      const owner = await getCollaborationOwner(authority.ownerUserId, db);
+      if (!owner) {
+        throw new DomainError("collaboration_user_unavailable", "The resource owner is unavailable.");
+      }
+      creator = { kind: "user", id: owner.id, name: owner.username };
     }
-    creator = { kind: "guest", id: guest.id, name: guest.name ?? "Collaborator" };
-  } else {
-    const owner = getCollaborationOwner(authority.ownerUserId);
-    if (!owner) {
-      throw new DomainError("collaboration_user_unavailable", "The resource owner is unavailable.");
-    }
-    creator = { kind: "user", id: owner.id, name: owner.username };
-  }
-  return setCollaborationAuthorshipOnce({
-    resourceKind: kind, resourceId, workspaceId, ownerUserId: authority.ownerUserId, creator,
+    return setCollaborationAuthorshipOnce({
+      resourceKind: kind, resourceId, workspaceId, ownerUserId: authority.ownerUserId, creator,
+    }, db);
   });
 }
 
-export function getCollaborationCreator(
+export async function getCollaborationCreator(
   kind: "chat",
   resourceId: string,
   workspaceId: string,
-): CollaborationAuthorship | undefined {
+): Promise<CollaborationAuthorship | undefined> {
   parseCollaborationInput(CollaborationAuthorshipResourceKindSchema, kind);
-  const authority = requireWorkspaceAccess(workspaceId, "read");
+  const authority = await requireWorkspaceAccess(workspaceId, "read");
   parseCollaborationInput(CollaborationIdSchema, resourceId);
   return getCollaborationAuthorship(kind, resourceId, authority.ownerUserId, workspaceId);
 }

@@ -1,14 +1,6 @@
-/**
- * CRUD operations for workspace persistence.
- *
- * Note: Most exported functions are marked `async` despite using synchronous
- * bun:sqlite APIs. This is intentional for interface consistency — callers
- * already `await` these functions, and the persistence layer may switch to
- * async storage in the future.
- */
-
 import type { Workspace } from "@/shared/workspace";
-import { getDatabase } from "../database";
+import { getSqlConnection } from "../database";
+import type { SqlExecutor, SqlParameter } from "../sql-connection";
 import { createLogger } from "@pablozaiden/webapp/server";
 import {
   rowToWorkspace,
@@ -18,11 +10,8 @@ import { requireResourcePersistenceUserId, requireWorkspaceUpdateUserId } from "
 import { getCollaborationActor } from "../../context/user-context";
 import { DomainError } from "../../domain/domain-error";
 import { invalidateChatMetadataForUser } from "../chats/metadata-cache";
-import {
-  EXECUTION_HOST_JOIN_COLUMNS,
-  PROVISIONING_HOST_JOIN_COLUMNS,
-  resolveExecutionHostBindingId,
-} from "../execution-hosts";
+import { resolveExecutionHostBindingId } from "../execution-hosts";
+import { SELECT_WORKSPACES } from "./queries";
 
 const log = createLogger("persistence:workspaces");
 
@@ -31,44 +20,24 @@ const log = createLogger("persistence:workspaces");
  */
 export async function createWorkspace(workspace: Workspace): Promise<void> {
   log.debug("Creating workspace", { id: workspace.id, name: workspace.name, directory: workspace.directory });
-  const db = getDatabase();
-  const row = workspaceToRow(workspace);
-
-  const columns = Object.keys(row);
-  const placeholders = columns.map(() => "?").join(", ");
-  const values = Object.values(row) as (string | number | null)[];
-
-  const sql = `INSERT INTO workspaces (${columns.join(", ")}) VALUES (${placeholders})`;
-  const stmt = db.prepare(sql);
-  stmt.run(...values);
+  await getSqlConnection().transaction(async (db) => {
+    const row = await workspaceToRow(workspace, db);
+    const columns = Object.keys(row);
+    const placeholders = columns.map((_, i) => `$${i + 1}`).join(", ");
+    await db.run(`INSERT INTO workspaces (${columns.join(", ")}) VALUES (${placeholders})`, Object.values(row));
+  });
   log.info("Workspace created", { id: workspace.id, name: workspace.name });
 }
 
 /**
  * Get a workspace by ID.
  */
-export async function getWorkspace(id: string): Promise<Workspace | null> {
+export async function getWorkspace(id: string, db: SqlExecutor = getSqlConnection()): Promise<Workspace | null> {
   log.debug("Getting workspace", { id });
-  const db = getDatabase();
-  const userId = requireResourcePersistenceUserId("workspace", id, id);
-  const stmt = db.prepare(`
-    SELECT workspace.*, ${EXECUTION_HOST_JOIN_COLUMNS},
-      ${PROVISIONING_HOST_JOIN_COLUMNS},
-      workspace_icon.mime_type AS workspace_icon_mime_type,
-      workspace_icon.updated_at AS workspace_icon_updated_at
-    FROM workspaces workspace
-    LEFT JOIN execution_hosts execution_host
-      ON execution_host.id = workspace.execution_host_id
-      AND execution_host.user_id = workspace.user_id
-    LEFT JOIN execution_hosts provisioning_host
-      ON provisioning_host.id = workspace.provisioning_host_id
-      AND provisioning_host.user_id = workspace.user_id
-    LEFT JOIN workspace_icons workspace_icon
-      ON workspace_icon.workspace_id = workspace.id
-      AND workspace_icon.user_id = workspace.user_id
-    WHERE workspace.id = ? AND workspace.user_id = ?
-  `);
-  const row = stmt.get(id, userId) as Record<string, unknown> | null;
+  const userId = await requireResourcePersistenceUserId("workspace", id, id, db);
+  const row = await db.get<Record<string, unknown>>(`
+    ${SELECT_WORKSPACES} WHERE workspace.id = $1 AND workspace.user_id = $2
+  `, [id, userId]);
   if (!row) {
     log.debug("Workspace not found", { id });
     return null;
@@ -101,97 +70,88 @@ export async function updateWorkspace(
     hasClankyContextUpdate: updates.allowClankyContext !== undefined,
     hasWorktreesUpdate: updates.allowWorktrees !== undefined,
   });
-  const db = getDatabase();
-  const userId = requireWorkspaceUpdateUserId(id, updates);
+  return getSqlConnection().transaction(async (db) => {
+    const userId = await requireWorkspaceUpdateUserId(id, updates, db);
+    return updateWorkspaceFields(id, userId, updates, db);
+  });
+}
 
+async function updateWorkspaceFields(
+  id: string, userId: string,
+  updates: Partial<Workspace>, db: SqlExecutor,
+): Promise<Workspace | null> {
   const setClauses: string[] = [];
-  const values: (string | number | null)[] = [];
+  const values: SqlParameter[] = [];
+  const set = (column: string, value: SqlParameter) => {
+    setClauses.push(`${column} = $${values.push(value)}`);
+  };
 
   if (updates.name !== undefined) {
-    setClauses.push("name = ?");
-    values.push(updates.name);
+    set("name", updates.name);
   }
 
   if (updates.directory !== undefined) {
-    setClauses.push("directory = ?");
-    values.push(updates.directory);
+    set("directory", updates.directory);
   }
 
   if (updates.scratchpad !== undefined) {
-    setClauses.push("scratchpad = ?");
-    values.push(updates.scratchpad);
+    set("scratchpad", updates.scratchpad);
   }
   if (updates.repositoryBases !== undefined) {
-    setClauses.push("repository_bases_json = ?");
-    values.push(JSON.stringify(updates.repositoryBases));
+    set("repository_bases_json", JSON.stringify(updates.repositoryBases));
   }
 
   if (updates.serverSettings !== undefined) {
-    setClauses.push("server_settings = ?");
-    values.push(JSON.stringify(updates.serverSettings));
+    set("server_settings", JSON.stringify(updates.serverSettings));
   }
 
   if (updates.executionTargetRevision !== undefined) {
-    setClauses.push("execution_target_revision = ?");
-    values.push(Math.max(1, Math.floor(updates.executionTargetRevision)));
+    set("execution_target_revision", Math.max(1, Math.floor(updates.executionTargetRevision)));
   }
 
   if (updates.executionHostBinding !== undefined) {
-    setClauses.push("execution_host_id = ?");
-    values.push(resolveExecutionHostBindingId(userId, updates.executionHostBinding));
-    setClauses.push("execution_host_revision = ?");
-    values.push(updates.executionHostBinding.revision);
+    set("execution_host_id", await resolveExecutionHostBindingId(userId, updates.executionHostBinding, db));
+    set("execution_host_revision", updates.executionHostBinding.revision);
   }
 
   if (updates.provisioningHostBinding !== undefined) {
-    setClauses.push("provisioning_host_id = ?");
-    values.push(updates.provisioningHostBinding
-      ? resolveExecutionHostBindingId(userId, updates.provisioningHostBinding)
+    set("provisioning_host_id", updates.provisioningHostBinding
+      ? await resolveExecutionHostBindingId(userId, updates.provisioningHostBinding, db)
       : null);
-    setClauses.push("provisioning_host_revision = ?");
-    values.push(updates.provisioningHostBinding?.revision ?? null);
+    set("provisioning_host_revision", updates.provisioningHostBinding?.revision ?? null);
   }
 
   if (updates.devcontainerSubpath !== undefined) {
-    setClauses.push("devcontainer_subpath = ?");
-    values.push(updates.devcontainerSubpath || null);
+    set("devcontainer_subpath", updates.devcontainerSubpath || null);
   }
 
   if (updates.isPrivate !== undefined) {
-    setClauses.push("is_private = ?");
-    values.push(updates.isPrivate ? 1 : 0);
+    set("is_private", updates.isPrivate ? 1 : 0);
   }
 
   if (updates.archived !== undefined) {
-    setClauses.push("archived = ?");
-    values.push(updates.archived ? 1 : 0);
+    set("archived", updates.archived ? 1 : 0);
   }
 
   if (updates.allowClankyContext !== undefined) {
-    setClauses.push("allow_clanky_context = ?");
-    values.push(updates.allowClankyContext ? 1 : 0);
+    set("allow_clanky_context", updates.allowClankyContext ? 1 : 0);
   }
 
   if (updates.allowWorktrees !== undefined) {
-    setClauses.push("allow_worktrees = ?");
-    values.push(updates.allowWorktrees ? 1 : 0);
+    set("allow_worktrees", updates.allowWorktrees ? 1 : 0);
   }
 
   if (setClauses.length === 0) {
     log.debug("No updates provided, returning existing workspace", { id });
-    return getWorkspace(id);
+    return getWorkspace(id, db);
   }
 
-  setClauses.push("updated_at = ?");
-  values.push(new Date().toISOString());
-
+  set("updated_at", new Date().toISOString());
+  const idIndex = values.length + 1;
   values.push(id, userId);
+  await db.run(`UPDATE workspaces SET ${setClauses.join(", ")} WHERE id = $${idIndex} AND user_id = $${idIndex + 1}`, values);
 
-  const sql = `UPDATE workspaces SET ${setClauses.join(", ")} WHERE id = ? AND user_id = ?`;
-  const stmt = db.prepare(sql);
-  stmt.run(...values);
-
-  const updated = await getWorkspace(id);
+  const updated = await getWorkspace(id, db);
   log.info("Workspace updated", { id });
   return updated;
 }
@@ -204,17 +164,13 @@ export async function deleteWorkspace(id: string): Promise<boolean> {
     throw new DomainError("collaboration_admin_forbidden", "Collaborators cannot delete workspaces.");
   }
   log.debug("Deleting workspace", { id });
-  const db = getDatabase();
+  const connection = getSqlConnection();
 
-  const workspace = await getWorkspace(id);
-  if (!workspace) {
-    log.debug("Workspace not found for deletion", { id });
-    return false;
-  }
-
-  const workspaceUserId = requireResourcePersistenceUserId("workspace", id, id);
-  invalidateChatMetadataForUser(db, workspaceUserId, (chat) => chat.config.workspaceId === id);
-  db.run("DELETE FROM workspaces WHERE id = ? AND user_id = ?", [id, workspaceUserId]);
-  log.info("Workspace deleted", { id, name: workspace.name });
-  return true;
+  return connection.transaction(async (db) => {
+    const workspaceUserId = await requireResourcePersistenceUserId("workspace", id, id, db);
+    invalidateChatMetadataForUser(connection, workspaceUserId, (chat) => chat.config.workspaceId === id);
+    const { changes } = await db.run("DELETE FROM workspaces WHERE id = $1 AND user_id = $2", [id, workspaceUserId]);
+    if (changes) log.info("Workspace deleted", { id });
+    return changes > 0;
+  });
 }

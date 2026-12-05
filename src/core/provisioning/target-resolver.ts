@@ -124,7 +124,7 @@ export async function resolveProvisioningTarget(
   );
   const executionHostBinding = executionHostResolution.binding;
   if (mode === "arise") {
-    executionHostService.requireBindingCapability(
+    await executionHostService.requireBindingCapability(
       executionHostBinding,
       "environmentLifecycle",
       userId,
@@ -133,14 +133,14 @@ export async function resolveProvisioningTarget(
 
   const existingWorkerEnrollment = (mode === "rebuild" || mode === "restart")
     && options.workspaceId
-    ? workspaceWorkerEnrollmentService.getByWorkspace(userId, options.workspaceId)
+    ? await workspaceWorkerEnrollmentService.getByWorkspace(userId, options.workspaceId)
     : null;
   const automaticWorker = !options.workspaceWorkerEnrollmentId
     && (mode === "provision" || Boolean(existingWorkerEnrollment));
   const workerEnrollmentRoute = automaticWorker
     ? existingWorkerEnrollment?.worker?.route.kind
       ?? options.workerEnrollmentRoute
-      ?? controllerRelayService.getDedicatedWorkerEnrollmentRoute()
+      ?? await controllerRelayService.getDedicatedWorkerEnrollmentRoute()
     : undefined;
 
   return {
@@ -190,11 +190,11 @@ async function resolveProvisioningExecutionHostBinding(
         "Dedicated worker enrollments can only create a new workspace",
       );
     }
-    const binding = workspaceWorkerEnrollmentService.getExecutionHostBinding(
+    const binding = await workspaceWorkerEnrollmentService.getExecutionHostBinding(
       userId,
       options.workspaceWorkerEnrollmentId,
     );
-    executionHostService.requireBindingCapability(
+    await executionHostService.requireBindingCapability(
       binding,
       "provisioning",
       userId,
@@ -211,7 +211,7 @@ async function resolveProvisioningExecutionHostBinding(
   ) {
     const workspace = await getWorkspace(options.workspaceId);
     if (workspace?.provisioningHostBinding) {
-      executionHostService.requireBindingCapability(
+      await executionHostService.requireBindingCapability(
         workspace.provisioningHostBinding,
         "provisioning",
         userId,
@@ -235,16 +235,16 @@ async function resolveProvisioningExecutionHostBinding(
     userId,
   );
   return {
-    binding: executionHostService.getBinding(options.executionHost, userId),
+    binding: await executionHostService.getBinding(options.executionHost, userId),
     ownership: "external",
   };
 }
 
-export function claimProvisioningTarget(
+export async function claimProvisioningTarget(
   userId: string,
   target: ProvisioningTargetResolution,
   jobId: string,
-): ExecutionHostBinding {
+): Promise<ExecutionHostBinding> {
   if (!target.workspaceWorkerEnrollmentId) {
     return target.executionHostBinding;
   }
@@ -255,11 +255,11 @@ export function claimProvisioningTarget(
   );
 }
 
-export function releaseProvisioningTargetClaim(
+export async function releaseProvisioningTargetClaim(
   userId: string,
   enrollmentId: string,
   jobId: string,
-): boolean {
+): Promise<boolean> {
   return workspaceWorkerEnrollmentService.releaseProvisioningClaim(
     userId,
     enrollmentId,

@@ -4,7 +4,8 @@
 
 import type { Chat, ChatStreamControlState } from "@/shared";
 import { createLogger } from "@pablozaiden/webapp/server";
-import { getDatabase } from "../database";
+import { getSqlConnection } from "../database";
+import type { SqlExecutor, SqlParameter } from "../sql-connection";
 import { chatToRow, hasMessageContent, rowToChat, validateChatColumnNames } from "./helpers";
 import { requireResourcePersistenceUserId, workspacePersistenceParameters } from "../ownership";
 import { recordWorkspaceResourceCreation } from "../collaboration-creation";
@@ -12,7 +13,7 @@ import { collaborationCreatorProjection } from "../collaboration-authorship";
 import { replaceChatTranscriptEntriesForUserInTransaction } from "./transcript";
 import { chatTranscriptStore } from "../transcripts/chat-store";
 import {
-  cacheChatMetadata,
+  beginChatMetadataWrite,
   invalidateChatMetadata,
   readChatMetadata,
   readChatStreamControlState,
@@ -21,8 +22,8 @@ import {
 const log = createLogger("persistence:chats");
 const STANDALONE_CHAT_CONDITION = "scope = 'workspace' AND deleted_at IS NULL";
 
-export const CHAT_METADATA_COLUMNS = [
-  collaborationCreatorProjection("chat"),
+export const chatMetadataColumns = (db: SqlExecutor) => [
+  collaborationCreatorProjection("chat", db.dialect),
   "id",
   "name",
   "source_kind",
@@ -96,90 +97,85 @@ export function createChatListSnapshot(chat: Chat): Chat {
 
 export async function saveChat(chat: Chat): Promise<void> {
   log.debug("Saving chat", { id: chat.config.id, name: chat.config.name, status: chat.state.status });
-  const db = getDatabase();
-  const row = chatToRow(chat);
-  const columns = Object.keys(row);
-  validateChatColumnNames(columns);
-  const placeholders = columns.map(() => "?").join(", ");
-  const values = Object.values(row) as (string | number | null | Uint8Array)[];
-  const updateColumns = columns.filter((column) => column !== "id" && column !== "state_revision");
-  const updateClause = [
-    ...updateColumns.map((column) => column === "planning_kickoff_message_id"
-      ? `${column} = COALESCE(chats.${column}, excluded.${column})`
-      : `${column} = excluded.${column}`),
-    "last_status_changed_at = CASE WHEN chats.status <> excluded.status THEN ? ELSE chats.last_status_changed_at END",
-    "state_revision = chats.state_revision + 1",
-  ].join(", ");
-
-  const userId = String(row["user_id"]);
-  invalidateChatMetadata(db, userId, chat.config.id);
-  const saved = db.transaction(() => {
-    const exists = db.query("SELECT 1 FROM chats WHERE id = ?").get(chat.config.id);
-    db.prepare(`
+  const db = getSqlConnection();
+  const userId = await requireResourcePersistenceUserId("chat", chat.config.id, chat.config.workspaceId ?? null, db);
+  const commitCache = beginChatMetadataWrite(db, userId, chat.config.id);
+  const saved = await db.transaction(async (tx) => {
+    const row = await chatToRow(chat, tx);
+    const columns = Object.keys(row);
+    validateChatColumnNames(columns);
+    const placeholders = columns.map((_, index) => `$${index + 1}`).join(", ");
+    const values = Object.values(row) as SqlParameter[];
+    const updateColumns = columns.filter((column) => column !== "id" && column !== "state_revision");
+    const updateClause = [
+      ...updateColumns.map((column) => column === "planning_kickoff_message_id"
+        ? `${column} = COALESCE(chats.${column}, excluded.${column})`
+        : `${column} = excluded.${column}`),
+      `last_status_changed_at = CASE WHEN chats.status <> excluded.status THEN $${values.length + 1} ELSE chats.last_status_changed_at END`,
+      "state_revision = chats.state_revision + 1",
+    ].join(", ");
+    const exists = await tx.get("SELECT 1 FROM chats WHERE id = $1", [chat.config.id]);
+    await tx.run(`
       INSERT INTO chats (${columns.join(", ")})
       VALUES (${placeholders})
       ON CONFLICT(id) DO UPDATE SET ${updateClause}
       WHERE chats.user_id = excluded.user_id AND chats.deleted_at IS NULL
-    `).run(...values, new Date().toISOString());
-    if (!exists) recordWorkspaceResourceCreation({ kind: "chat", id: chat.config.id,
-      ownerUserId: userId, workspaceId: chat.config.workspaceId });
-    if (!db.query("SELECT 1 FROM chats WHERE id = ? AND user_id = ? AND deleted_at IS NULL")
-      .get(chat.config.id, userId)) {
+    `, [...values, new Date().toISOString()]);
+    if (!exists) await recordWorkspaceResourceCreation({ kind: "chat", id: chat.config.id,
+      ownerUserId: userId, workspaceId: chat.config.workspaceId }, tx);
+    if (!await tx.get("SELECT 1 FROM chats WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL",
+      [chat.config.id, userId])) {
       throw new Error(`Chat ${chat.config.id} is unavailable`);
     }
-    replaceChatTranscriptEntriesForUserInTransaction(db, chat, userId);
-    const saved = db.query<Record<string, unknown>, [string, string]>(
-      `SELECT ${CHAT_METADATA_COLUMNS} FROM chats WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
-    ).get(chat.config.id, userId);
+    await replaceChatTranscriptEntriesForUserInTransaction(tx, chat, userId);
+    const saved = await selectMetadata(chat.config.id, userId, tx);
     if (!saved) throw new Error(`Failed to save chat ${chat.config.id}`);
-    return rowToChat(saved);
-  })();
+    return saved;
+  });
+  commitCache(saved);
   chat.config.creator = saved.config.creator;
   chat.state.revision = saved.state.revision;
   chat.state.lastStatusChangedAt = saved.state.lastStatusChangedAt;
-  cacheChatMetadata(db, userId, saved);
 }
 
 export async function loadChat(chatId: string): Promise<Chat | null> {
-  const chat = loadMetadata(chatId);
-  if (!chat) return null;
-  const transcript = chatTranscriptStore.hydrateForUser(
-    chatId,
-    requireResourcePersistenceUserId("chat", chatId),
-  );
-  chat.state.messages = transcript.messages;
-  chat.state.logs = transcript.logs;
-  chat.state.toolCalls = transcript.toolCalls;
-  return chat;
+  return getSqlConnection().transaction(async (tx) => {
+    const userId = await requireResourcePersistenceUserId("chat", chatId, undefined, tx);
+    const chat = await selectMetadata(chatId, userId, tx);
+    if (!chat) return null;
+    const transcript = await chatTranscriptStore.hydrateForUser(chatId, userId, tx);
+    chat.state.messages = transcript.messages;
+    chat.state.logs = transcript.logs;
+    chat.state.toolCalls = transcript.toolCalls;
+    return chat;
+  });
 }
 
 export async function loadChatMetadata(chatId: string): Promise<Chat | null> {
-  return loadMetadata(chatId);
+  const db = getSqlConnection();
+  const userId = await requireResourcePersistenceUserId("chat", chatId, undefined, db);
+  return readChatMetadata(db, userId, chatId, () => selectMetadata(chatId, userId, db));
 }
 
-function loadMetadata(chatId: string): Chat | null {
-  const db = getDatabase();
-  const userId = requireResourcePersistenceUserId("chat", chatId);
-  return readChatMetadata(db, userId, chatId, () => selectMetadata(chatId));
-}
-
-function selectMetadata(chatId: string): Chat | null {
-  const row = getDatabase().query(`SELECT ${CHAT_METADATA_COLUMNS} FROM chats WHERE id = ? AND user_id = ? AND deleted_at IS NULL`)
-    .get(chatId, requireResourcePersistenceUserId("chat", chatId)) as Record<string, unknown> | null;
+async function selectMetadata(chatId: string, userId: string, db: SqlExecutor): Promise<Chat | null> {
+  const row = await db.get<Record<string, unknown>>(
+    `SELECT ${chatMetadataColumns(db)} FROM chats WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`, [chatId, userId]);
   return row ? rowToChat(row) : null;
 }
 
-export function loadChatStreamControlState(chatId: string): ChatStreamControlState | null {
+export async function loadChatStreamControlState(chatId: string): Promise<ChatStreamControlState | null> {
+  const db = getSqlConnection();
+  const userId = await requireResourcePersistenceUserId("chat", chatId, undefined, db);
   return readChatStreamControlState(
-    getDatabase(), requireResourcePersistenceUserId("chat", chatId), chatId, () => selectMetadata(chatId),
+    db, userId, chatId, () => selectMetadata(chatId, userId, db),
   );
 }
 
 export async function deleteChat(chatId: string): Promise<boolean> {
-  const userId = requireResourcePersistenceUserId("chat", chatId);
-  const db = getDatabase();
+  const userId = await requireResourcePersistenceUserId("chat", chatId);
+  const db = getSqlConnection();
+  const result = await db.run("DELETE FROM chats WHERE id = $1 AND user_id = $2", [chatId, userId]);
   invalidateChatMetadata(db, userId, chatId);
-  const result = db.prepare("DELETE FROM chats WHERE id = ? AND user_id = ?").run(chatId, userId);
   return result.changes > 0;
 }
 
@@ -188,9 +184,11 @@ export async function listChats(): Promise<Chat[]> {
 }
 
 export async function listChatSummaries(): Promise<Chat[]> {
-  const rows = getDatabase()
-    .prepare(`SELECT ${CHAT_METADATA_COLUMNS} FROM chats WHERE ${STANDALONE_CHAT_CONDITION} AND user_id = ? AND (? IS NULL OR workspace_id = ?) ORDER BY created_at DESC`)
-    .all(requireResourcePersistenceUserId("chat"), ...workspacePersistenceParameters()) as Record<string, unknown>[];
+  const db = getSqlConnection();
+  const rows = await db.all<Record<string, unknown>>(
+    `SELECT ${chatMetadataColumns(db)} FROM chats WHERE ${STANDALONE_CHAT_CONDITION} AND user_id = $1 AND (CAST($2 AS TEXT) IS NULL OR workspace_id = $3) ORDER BY created_at DESC`,
+    [await requireResourcePersistenceUserId("chat"), ...workspacePersistenceParameters()],
+  );
   return rows.map((row) => createChatListSnapshot(rowToChat(row)));
 }
 
@@ -198,18 +196,20 @@ export async function listChatsByWorkspace(workspaceId: string): Promise<Chat[]>
   return listChatSummariesByWorkspace(workspaceId);
 }
 
-export function workspaceHasRepositoryGroups(workspaceId: string, includeTrash: boolean): boolean {
-  return getDatabase().prepare(`
+export async function workspaceHasRepositoryGroups(workspaceId: string, includeTrash: boolean): Promise<boolean> {
+  return await getSqlConnection().get(`
     SELECT 1 FROM chats
-    WHERE workspace_id = ? AND user_id = ? AND worktree_group_json IS NOT NULL AND (? OR deleted_at IS NULL)
+    WHERE workspace_id = $1 AND user_id = $2 AND worktree_group_json IS NOT NULL AND ($3 = 1 OR deleted_at IS NULL)
     LIMIT 1
-  `).get(workspaceId, requireResourcePersistenceUserId("chat", undefined, workspaceId), Number(includeTrash)) !== null;
+  `, [workspaceId, await requireResourcePersistenceUserId("chat", undefined, workspaceId), Number(includeTrash)]) !== null;
 }
 
 export async function listChatSummariesByWorkspace(workspaceId: string): Promise<Chat[]> {
-  const rows = getDatabase()
-    .prepare(`SELECT ${CHAT_METADATA_COLUMNS} FROM chats WHERE workspace_id = ? AND ${STANDALONE_CHAT_CONDITION} AND user_id = ? ORDER BY created_at DESC`)
-    .all(workspaceId, requireResourcePersistenceUserId("chat", undefined, workspaceId)) as Record<string, unknown>[];
+  const db = getSqlConnection();
+  const rows = await db.all<Record<string, unknown>>(
+    `SELECT ${chatMetadataColumns(db)} FROM chats WHERE workspace_id = $1 AND ${STANDALONE_CHAT_CONDITION} AND user_id = $2 ORDER BY created_at DESC`,
+    [workspaceId, await requireResourcePersistenceUserId("chat", undefined, workspaceId)],
+  );
   return rows.map((row) => createChatListSnapshot(rowToChat(row)));
 }
 
@@ -218,32 +218,34 @@ export async function getWorkspaceChatNameStats(
   generatedNamePrefix: string,
 ): Promise<{ standaloneChatCount: number; maxGeneratedSuffix: number }> {
   const suffixStart = generatedNamePrefix.length + " - ".length + 1;
-  const row = getDatabase()
-    .prepare(`
+  const db = getSqlConnection();
+  const row = await db.get<{ standalone_chat_count: number; max_generated_suffix: number }>(`
+      WITH generated_names AS (
+        SELECT CASE
+          WHEN substr(name, 1, $1) = $2
+            AND substr(name, $3, 3) = ' - '
+            AND length(name) >= $4
+            AND ltrim(substr(name, $4), '0123456789') = ''
+          THEN CAST(substr(name, $4) AS NUMERIC)
+        END AS suffix
+        FROM chats
+        WHERE workspace_id = $5 AND ${STANDALONE_CHAT_CONDITION} AND user_id = $6
+      )
       SELECT
         COUNT(*) AS standalone_chat_count,
-        COALESCE(MAX(
-          CASE
-            WHEN substr(name, 1, ?) = ?
-              AND substr(name, ?, 3) = ' - '
-              AND length(name) >= ?
-              AND substr(name, ?) NOT GLOB '*[^0-9]*'
-            THEN CAST(substr(name, ?) AS INTEGER)
-          END
-        ), 0) AS max_generated_suffix
-      FROM chats
-      WHERE workspace_id = ? AND ${STANDALONE_CHAT_CONDITION} AND user_id = ?
-    `)
-    .get(
+        CAST(COALESCE(MAX(CASE
+          WHEN suffix > 9223372036854775807 THEN 9223372036854775807
+          ELSE CAST(suffix AS BIGINT)
+        END), 0) AS DOUBLE PRECISION) AS max_generated_suffix
+      FROM generated_names
+    `, [
       generatedNamePrefix.length,
       generatedNamePrefix,
       generatedNamePrefix.length + 1,
       suffixStart,
-      suffixStart,
-      suffixStart,
       workspaceId,
-      requireResourcePersistenceUserId("chat", undefined, workspaceId),
-    ) as { standalone_chat_count: number; max_generated_suffix: number } | null;
+      await requireResourcePersistenceUserId("chat", undefined, workspaceId),
+    ]);
 
   return {
     standaloneChatCount: row?.standalone_chat_count ?? 0,
@@ -252,5 +254,6 @@ export async function getWorkspaceChatNameStats(
 }
 
 export async function chatExists(chatId: string): Promise<boolean> {
-  return getDatabase().prepare("SELECT 1 FROM chats WHERE id = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1").get(chatId, requireResourcePersistenceUserId("chat", chatId)) !== null;
+  return await getSqlConnection().get("SELECT 1 FROM chats WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL LIMIT 1",
+    [chatId, await requireResourcePersistenceUserId("chat", chatId)]) !== null;
 }

@@ -74,6 +74,7 @@ export function createMeshStreamPeerTransport(
       return await performMeshRelayHttpRequest(stream, {
         body: request.body ?? null,
         ...(request.signal ? { signal: request.signal } : {}),
+        beforeDispatch: request.beforeDispatch,
         onDispatch: request.onDispatch,
       });
     },

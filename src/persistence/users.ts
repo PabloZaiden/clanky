@@ -1,5 +1,5 @@
 import type { CurrentUser, WebAppUserRole } from "@/platform/contracts";
-import { getDatabase } from "./database";
+import { getSqlExecutor } from "./database";
 
 export function toCurrentUser(row: { id: string; username: string; role: WebAppUserRole }): CurrentUser {
   return {
@@ -11,14 +11,12 @@ export function toCurrentUser(row: { id: string; username: string; role: WebAppU
   };
 }
 
-export function listActiveUsers(): CurrentUser[] {
-  const rows = getDatabase()
-    .query(`
-      SELECT id, username, role
-      FROM webapp_users
-      WHERE disabled_at IS NULL
-      ORDER BY created_at ASC
-    `)
-    .all() as Array<{ id: string; username: string; role: WebAppUserRole }>;
+export async function listActiveUsers(): Promise<CurrentUser[]> {
+  const rows = await getSqlExecutor().all<{ id: string; username: string; role: WebAppUserRole }>(`
+    SELECT id, username, role
+    FROM webapp_users
+    WHERE disabled_at IS NULL
+    ORDER BY created_at ASC
+  `);
   return rows.map(toCurrentUser);
 }

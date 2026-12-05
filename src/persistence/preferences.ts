@@ -1,17 +1,9 @@
 /**
  * User preferences persistence for Clanky.
- * Stores user preferences in SQLite database using a key-value pattern.
- * 
- * Note: Server settings are now stored per-workspace, not globally.
- * See src/persistence/workspaces.ts for workspace-specific server settings.
- * 
- * Note: Exported functions are marked `async` despite using synchronous
- * bun:sqlite APIs. This is intentional for interface consistency — callers
- * already `await` these functions, and the persistence layer may switch to
- * async storage in the future.
  */
 
-import { getDatabase } from "./database";
+import { getSqlConnection } from "./database";
+import type { SqlExecutor } from "./sql-connection";
 import type { SidebarPin } from "@pablozaiden/webapp/contracts";
 import { SidebarPinsSchema } from "@/contracts/schemas/sidebar-pins";
 import { createLogger } from "@pablozaiden/webapp/server";
@@ -36,7 +28,7 @@ import {
 const log = createLogger("persistence:preferences");
 
 export async function getTranslationSettings(): Promise<TranslationSettings> {
-  const stored = getPreference("translationSettings");
+  const stored = await getPreference("translationSettings");
   if (stored === null) return structuredClone(DEFAULT_TRANSLATION_SETTINGS);
   try {
     return TranslationSettingsSchema.parse(JSON.parse(stored));
@@ -46,38 +38,38 @@ export async function getTranslationSettings(): Promise<TranslationSettings> {
 }
 
 export async function setTranslationSettings(settings: TranslationSettings): Promise<void> {
-  setPreference("translationSettings", JSON.stringify(TranslationSettingsSchema.parse(settings)));
+  await setPreference("translationSettings", JSON.stringify(TranslationSettingsSchema.parse(settings)));
 }
 
-export function getSidebarPins(): SidebarPin[] {
-  const stored = getPreference("sidebarPins");
+export async function getSidebarPins(db?: SqlExecutor): Promise<SidebarPin[]> {
+  const stored = await getPreference("sidebarPins", undefined, db);
   if (stored === null) return [];
   return SidebarPinsSchema.parse(JSON.parse(stored));
 }
 
-export function addSidebarPin(pin: SidebarPin): void {
-  getDatabase().transaction(() => {
-    const pins = [...getSidebarPins().filter((item) => item.id !== pin.id), pin];
-    setPreference("sidebarPins", JSON.stringify(SidebarPinsSchema.parse(pins)));
-  })();
+export async function addSidebarPin(pin: SidebarPin): Promise<void> {
+  await getSqlConnection().transaction(async (db) => {
+    const pins = [...(await getSidebarPins(db)).filter((item) => item.id !== pin.id), pin];
+    await setPreference("sidebarPins", JSON.stringify(SidebarPinsSchema.parse(pins)), undefined, db);
+  });
 }
 
-export function removeSidebarPin(id: string): void {
-  getDatabase().transaction(() => {
-    setPreference("sidebarPins", JSON.stringify(getSidebarPins().filter((pin) => pin.id !== id)));
-  })();
+export async function removeSidebarPin(id: string): Promise<void> {
+  await getSqlConnection().transaction(async (db) => {
+    await setPreference("sidebarPins", JSON.stringify((await getSidebarPins(db)).filter((pin) => pin.id !== id)), undefined, db);
+  });
 }
 
 export async function getNotificationWebhookUrl(ownerUserId?: string): Promise<string | null> {
   return getPreference("notificationWebhookUrl", ownerUserId);
 }
 
-export function getNotificationWebhookGeneration(ownerUserId: string): string | null {
+export function getNotificationWebhookGeneration(ownerUserId: string): Promise<string | null> {
   return getPreference("notificationWebhookGeneration", ownerUserId);
 }
 
-export function getNotificationPayload(ownerUserId?: string): NotificationPayload {
-  const stored = getPreference("notificationPayload", ownerUserId);
+export async function getNotificationPayload(ownerUserId?: string): Promise<NotificationPayload> {
+  const stored = await getPreference("notificationPayload", ownerUserId);
   if (stored === null) return { mode: "listen" };
   try {
     return NotificationPayloadSchema.parse(JSON.parse(stored));
@@ -86,8 +78,8 @@ export function getNotificationPayload(ownerUserId?: string): NotificationPayloa
   }
 }
 
-export function getNotificationPreferences(ownerUserId?: string): NotificationPreferences {
-  const stored = getPreference("notificationEvents", ownerUserId);
+export async function getNotificationPreferences(ownerUserId?: string, db?: SqlExecutor): Promise<NotificationPreferences> {
+  const stored = await getPreference("notificationEvents", ownerUserId, db);
   if (stored === null) return structuredClone(DEFAULT_NOTIFICATION_PREFERENCES);
   try {
     return NotificationPreferencesSchema.parse(JSON.parse(stored));
@@ -96,8 +88,8 @@ export function getNotificationPreferences(ownerUserId?: string): NotificationPr
   }
 }
 
-export function getNotificationDeliveryError(ownerUserId?: string): NotificationDeliveryError | null {
-  const stored = getPreference("notificationDeliveryError", ownerUserId);
+export async function getNotificationDeliveryError(ownerUserId?: string): Promise<NotificationDeliveryError | null> {
+  const stored = await getPreference("notificationDeliveryError", ownerUserId);
   if (stored === null) return null;
   try {
     return NotificationDeliveryErrorSchema.parse(JSON.parse(stored));
@@ -106,42 +98,50 @@ export function getNotificationDeliveryError(ownerUserId?: string): Notification
   }
 }
 
-export function setNotificationDeliveryError(error: NotificationDeliveryError, ownerUserId: string): void {
-  setPreference("notificationDeliveryError", JSON.stringify(NotificationDeliveryErrorSchema.parse(error)), ownerUserId);
+export async function setNotificationDeliveryError(
+  error: NotificationDeliveryError,
+  ownerUserId: string,
+  expectedGeneration: string | null,
+): Promise<boolean> {
+  return getSqlConnection().transaction(async (db) => {
+    if (await getPreference("notificationWebhookGeneration", ownerUserId, db) !== expectedGeneration) return false;
+    await setPreference("notificationDeliveryError", JSON.stringify(NotificationDeliveryErrorSchema.parse(error)), ownerUserId, db);
+    return true;
+  });
 }
 
-export function updateNotificationSettings(input: SetAgentNotificationSettings): void {
-  getDatabase().transaction(() => {
+export async function updateNotificationSettings(input: SetAgentNotificationSettings): Promise<void> {
+  await getSqlConnection().transaction(async (db) => {
     if (input.enabled !== undefined || input.events !== undefined) {
-      const previous = getNotificationPreferences();
-      setPreference("notificationEvents", JSON.stringify({
+      const previous = await getNotificationPreferences(undefined, db);
+      await setPreference("notificationEvents", JSON.stringify({
         enabled: input.enabled ?? previous.enabled,
         events: { ...previous.events, ...input.events },
-      }));
+      }), undefined, db);
     }
     if (input.webhookUrl !== undefined) {
-      if (input.webhookUrl === null) deletePreference("notificationWebhookUrl");
-      else setPreference("notificationWebhookUrl", input.webhookUrl);
+      if (input.webhookUrl === null) await deletePreference("notificationWebhookUrl", db);
+      else await setPreference("notificationWebhookUrl", input.webhookUrl, undefined, db);
     }
     if (input.payload !== undefined) {
-      setPreference("notificationPayload", JSON.stringify(input.payload));
+      await setPreference("notificationPayload", JSON.stringify(input.payload), undefined, db);
     }
     if (input.webhookUrl !== undefined || input.payload !== undefined) {
-      setPreference("notificationWebhookGeneration", crypto.randomUUID());
-      deletePreference("notificationDeliveryError");
+      await setPreference("notificationWebhookGeneration", crypto.randomUUID(), undefined, db);
+      await deletePreference("notificationDeliveryError", db);
     }
-  })();
+  });
 }
 
 export async function getControlApprovalRequired(): Promise<boolean> {
-  const value = getPreference("controlApprovalRequired");
+  const value = await getPreference("controlApprovalRequired");
   if (value === null || value === "true") return true;
   if (value === "false") return false;
   throw new Error("The stored control approval preference is invalid.");
 }
 
 export async function setControlApprovalRequired(required: boolean): Promise<void> {
-  setPreference("controlApprovalRequired", String(required));
+  await setPreference("controlApprovalRequired", String(required));
 }
 
 /**
@@ -179,8 +179,8 @@ export async function getWorkerUpdatePreferences(): Promise<WorkerUpdatePreferen
   return readWorkerUpdatePreferences();
 }
 
-function readWorkerUpdatePreferences(): WorkerUpdatePreferences {
-  const raw = getPreference("workerUpdates");
+async function readWorkerUpdatePreferences(): Promise<WorkerUpdatePreferences> {
+  const raw = await getPreference("workerUpdates");
   if (raw === null) return { mode: "default", defaultChannel: "stable" };
   try {
     return WorkerUpdatePreferencesSchema.parse(JSON.parse(raw));
@@ -190,8 +190,8 @@ function readWorkerUpdatePreferences(): WorkerUpdatePreferences {
 }
 
 export async function rememberWorkerUpdateMode(mode: WorkerUpdateMode): Promise<void> {
-  const previous = readWorkerUpdatePreferences();
-  setPreference("workerUpdates", JSON.stringify({
+  const previous = await readWorkerUpdatePreferences();
+  await setPreference("workerUpdates", JSON.stringify({
     mode,
     defaultChannel: mode === "default" ? previous.defaultChannel : mode,
   }));
@@ -200,11 +200,9 @@ export async function rememberWorkerUpdateMode(mode: WorkerUpdateMode): Promise<
 /**
  * Get a preference value by key.
  */
-function getPreference(key: string, userId = requirePersistenceUserId()): string | null {
+async function getPreference(key: string, userId = requirePersistenceUserId(), db: SqlExecutor = getSqlConnection()): Promise<string | null> {
   log.trace("Getting preference", { key });
-  const db = getDatabase();
-  const stmt = db.prepare("SELECT value FROM preferences WHERE key = ? AND user_id = ?");
-  const row = stmt.get(key, userId) as { value: string } | null;
+  const row = await db.get<{ value: string }>("SELECT value FROM preferences WHERE key = $1 AND user_id = $2", [key, userId]);
   const value = row?.value ?? null;
   log.trace("Preference retrieved", { key, found: value !== null });
   return value;
@@ -213,26 +211,22 @@ function getPreference(key: string, userId = requirePersistenceUserId()): string
 /**
  * Set a preference value by key.
  */
-function setPreference(key: string, value: string, userId = requirePersistenceUserId()): void {
+async function setPreference(key: string, value: string, userId = requirePersistenceUserId(), db: SqlExecutor = getSqlConnection()): Promise<void> {
   log.debug("Setting preference", { key });
-  const db = getDatabase();
-  const stmt = db.prepare(`
+  await db.run(`
     INSERT INTO preferences (key, user_id, value)
-    VALUES (?, ?, ?)
+    VALUES ($1, $2, $3)
     ON CONFLICT(key, user_id) DO UPDATE SET value = excluded.value
-  `);
-  stmt.run(key, userId, value);
+  `, [key, userId, value]);
   log.trace("Preference set", { key });
 }
 
 /**
  * Delete a preference value for the current user.
  */
-function deletePreference(key: string): void {
+async function deletePreference(key: string, db: SqlExecutor = getSqlConnection()): Promise<void> {
   log.debug("Deleting preference", { key });
-  const db = getDatabase();
-  const stmt = db.prepare("DELETE FROM preferences WHERE key = ? AND user_id = ?");
-  stmt.run(key, requirePersistenceUserId());
+  await db.run("DELETE FROM preferences WHERE key = $1 AND user_id = $2", [key, requirePersistenceUserId()]);
   log.trace("Preference deleted", { key });
 }
 
@@ -241,7 +235,7 @@ function deletePreference(key: string): void {
  */
 export async function getLastModel(): Promise<UserPreferences["lastModel"]> {
   log.debug("Getting last model preference");
-  const lastModelJson = getPreference("lastModel");
+  const lastModelJson = await getPreference("lastModel");
   if (!lastModelJson) {
     log.trace("No last model preference found");
     return undefined;
@@ -266,7 +260,7 @@ export async function setLastModel(model: {
   variant?: string;
 }): Promise<void> {
   log.debug("Setting last model preference", { providerID: model.providerID, modelID: model.modelID, variant: model.variant });
-  setPreference("lastModel", JSON.stringify(model));
+  await setPreference("lastModel", JSON.stringify(model));
 }
 
 /**
@@ -274,7 +268,7 @@ export async function setLastModel(model: {
  */
 export async function getLastDirectory(): Promise<string | undefined> {
   log.debug("Getting last directory preference");
-  const dir = getPreference("lastDirectory") ?? undefined;
+  const dir = (await getPreference("lastDirectory")) ?? undefined;
   log.trace("Last directory preference", { found: dir !== undefined });
   return dir;
 }
@@ -284,7 +278,7 @@ export async function getLastDirectory(): Promise<string | undefined> {
  */
 export async function setLastDirectory(directory: string): Promise<void> {
   log.debug("Setting last directory preference", { directory });
-  setPreference("lastDirectory", directory);
+  await setPreference("lastDirectory", directory);
 }
 
 /**
@@ -292,7 +286,7 @@ export async function setLastDirectory(directory: string): Promise<void> {
  */
 export async function getGithubUsername(): Promise<string | undefined> {
   log.debug("Getting GitHub username preference");
-  const username = getPreference("githubUsername")?.trim();
+  const username = (await getPreference("githubUsername"))?.trim();
   if (!username) {
     log.trace("GitHub username preference is not set");
     return undefined;
@@ -307,10 +301,10 @@ export async function setGithubUsername(username: string | null | undefined): Pr
   const normalized = username?.trim() ?? "";
   log.debug("Setting GitHub username preference", { hasUsername: normalized.length > 0 });
   if (!normalized) {
-    deletePreference("githubUsername");
+    await deletePreference("githubUsername");
     return;
   }
-  setPreference("githubUsername", normalized);
+  await setPreference("githubUsername", normalized);
 }
 
 /**
@@ -319,7 +313,7 @@ export async function setGithubUsername(username: string | null | undefined): Pr
  */
 export async function getMarkdownRenderingEnabled(): Promise<boolean> {
   log.debug("Getting markdown rendering preference");
-  const value = getPreference("markdownRenderingEnabled");
+  const value = await getPreference("markdownRenderingEnabled");
   if (value === null) {
     log.trace("Markdown rendering preference not set, using default", { default: true });
     return true; // Default to enabled
@@ -334,7 +328,7 @@ export async function getMarkdownRenderingEnabled(): Promise<boolean> {
  */
 export async function setMarkdownRenderingEnabled(enabled: boolean): Promise<void> {
   log.debug("Setting markdown rendering preference", { enabled });
-  setPreference("markdownRenderingEnabled", String(enabled));
+  await setPreference("markdownRenderingEnabled", String(enabled));
 }
 
 /**
@@ -343,7 +337,7 @@ export async function setMarkdownRenderingEnabled(enabled: boolean): Promise<voi
  */
 export async function getFileExplorerFullTreeEnabled(): Promise<boolean> {
   log.debug("Getting file explorer full-tree preference");
-  const value = getPreference("fileExplorerFullTreeEnabled");
+  const value = await getPreference("fileExplorerFullTreeEnabled");
   if (value === null) {
     log.trace("File explorer full-tree preference not set, using default", {
       default: DEFAULT_FILE_EXPLORER_FULL_TREE,
@@ -360,12 +354,12 @@ export async function getFileExplorerFullTreeEnabled(): Promise<boolean> {
  */
 export async function setFileExplorerFullTreeEnabled(enabled: boolean): Promise<void> {
   log.debug("Setting file explorer full-tree preference", { enabled });
-  setPreference("fileExplorerFullTreeEnabled", String(enabled));
+  await setPreference("fileExplorerFullTreeEnabled", String(enabled));
 }
 
 export async function getQuickChatSettings(): Promise<QuickChatSettings> {
   log.debug("Getting quick chat settings preference");
-  const quickChatSettingsJson = getPreference("quickChatSettings");
+  const quickChatSettingsJson = await getPreference("quickChatSettings");
   if (!quickChatSettingsJson) {
     log.trace("Quick chat settings preference not set, using default");
     return DEFAULT_QUICK_CHAT_SETTINGS;
@@ -387,11 +381,11 @@ export async function setQuickChatSettings(settings: QuickChatSettings): Promise
     workspaceId: normalized.workspaceId,
     hasModel: normalized.model !== null,
   });
-  setPreference("quickChatSettings", JSON.stringify(normalized));
+  await setPreference("quickChatSettings", JSON.stringify(normalized));
 }
 
 export async function getPromptTemplates(): Promise<PromptTemplate[]> {
-  const templatesJson = getPreference("promptTemplates");
+  const templatesJson = await getPreference("promptTemplates");
   if (!templatesJson) {
     return [];
   }
@@ -413,15 +407,15 @@ export async function getPromptTemplates(): Promise<PromptTemplate[]> {
   }
 }
 
-export function getPlanningTemplateEnabled(): boolean {
-  const stored = getPreference("planningTemplateEnabled");
+export async function getPlanningTemplateEnabled(): Promise<boolean> {
+  const stored = await getPreference("planningTemplateEnabled");
   if (stored === null || stored === "true") return true;
   if (stored === "false") return false;
   throw new Error("The stored planning template preference is invalid.");
 }
 
-export function getPlanningTemplateIndex(): number {
-  const stored = getPreference("planningTemplateIndex");
+export async function getPlanningTemplateIndex(db?: SqlExecutor): Promise<number> {
+  const stored = await getPreference("planningTemplateIndex", undefined, db);
   return stored === null ? 0
     : SetPromptTemplatesRequestSchema.shape.planningTemplateIndex.unwrap().parse(JSON.parse(stored));
 }
@@ -432,19 +426,19 @@ export async function setPromptTemplates(
   planningTemplateIndex?: number,
 ): Promise<void> {
   const validated = SetPromptTemplatesRequestSchema.parse({ templates, planningTemplateEnabled, planningTemplateIndex });
-  getDatabase().transaction(() => {
-    const index = Math.min(validated.planningTemplateIndex ?? getPlanningTemplateIndex(), validated.templates.length);
-    setPreference("promptTemplates", JSON.stringify(validated.templates));
-    setPreference("planningTemplateIndex", String(index));
+  await getSqlConnection().transaction(async (db) => {
+    const index = Math.min(validated.planningTemplateIndex ?? await getPlanningTemplateIndex(db), validated.templates.length);
+    await setPreference("promptTemplates", JSON.stringify(validated.templates), undefined, db);
+    await setPreference("planningTemplateIndex", String(index), undefined, db);
     if (validated.planningTemplateEnabled !== undefined) {
-      setPreference("planningTemplateEnabled", String(validated.planningTemplateEnabled));
+      await setPreference("planningTemplateEnabled", String(validated.planningTemplateEnabled), undefined, db);
     }
-  })();
+  });
 }
 
 export async function getSchedulerTimezone(ownerUserId?: string): Promise<string> {
   log.debug("Getting scheduler timezone preference");
-  const value = getPreference("schedulerTimezone", ownerUserId);
+  const value = await getPreference("schedulerTimezone", ownerUserId);
   if (value === null) {
     log.trace("Scheduler timezone preference not set, using default", {
       default: DEFAULT_SCHEDULER_TIMEZONE,
@@ -467,5 +461,5 @@ export async function setSchedulerTimezone(timezone: string): Promise<void> {
     log.error("Invalid scheduler timezone provided", { timezone });
     throw new Error(`Invalid scheduler timezone: ${timezone}`);
   }
-  setPreference("schedulerTimezone", timezone);
+  await setPreference("schedulerTimezone", timezone);
 }

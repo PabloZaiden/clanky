@@ -1,7 +1,7 @@
 /**
  * Local cryptographic identity for server-to-server mesh requests.
  *
- * The private key is kept in the data directory and is never returned by the
+ * The private key is kept in the database and is never returned by the
  * public identity helpers or replicated to another node.
  */
 
@@ -14,7 +14,8 @@ import {
   sign,
   verify,
 } from "node:crypto";
-import { mkdir, rename, rm, unlink, writeFile } from "node:fs/promises";
+import type { Database } from "bun:sqlite";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { DomainError } from "../domain/domain-error";
@@ -32,7 +33,7 @@ import {
   type ExecutionNodeConfiguration,
 } from "@/shared/execution-host";
 import { isAgentProvider } from "@/shared/settings";
-import { getDataDir, getDatabase } from "./database";
+import { getSqlExecutor } from "./database";
 
 const log = createLogger("persistence:mesh-node-identity");
 const IDENTITY_FILE_VERSION = 1;
@@ -83,10 +84,32 @@ interface MeshNodeIdentityRow {
   public_key: string;
   fingerprint: string;
   encryption_public_key: string | null;
-  execution_config_json: string | null;
-  created_at: string;
-  updated_at: string;
+  identity_document: string | null;
 }
+
+const READ_IDENTITY = `
+  SELECT node_id, instance_name, mesh_endpoint, public_key, fingerprint,
+    encryption_public_key, identity_document
+  FROM mesh_node_identity WHERE singleton = 1
+`;
+const INSERT_IDENTITY = `
+  INSERT INTO mesh_node_identity (
+    singleton, node_id, instance_name, mesh_endpoint, public_key, fingerprint,
+    encryption_public_key, execution_config_json, identity_document, created_at, updated_at
+  ) VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+`;
+const UPSERT_IDENTITY = `${INSERT_IDENTITY}
+  ON CONFLICT (singleton) DO UPDATE SET
+    node_id = excluded.node_id,
+    instance_name = excluded.instance_name,
+    mesh_endpoint = excluded.mesh_endpoint,
+    public_key = excluded.public_key,
+    fingerprint = excluded.fingerprint,
+    encryption_public_key = excluded.encryption_public_key,
+    execution_config_json = excluded.execution_config_json,
+    identity_document = excluded.identity_document,
+    updated_at = excluded.updated_at
+`;
 
 function parseExecutionCapabilities(value: unknown): ExecutionHostCapabilities {
   const capabilities = parseExecutionHostCapabilities(value);
@@ -172,10 +195,6 @@ function parseExecutionConfiguration(
     capabilities: parseExecutionCapabilities(record["capabilities"]),
     revision: record["revision"],
   };
-}
-
-function identityFilePath(): string {
-  return join(getDataDir(), "mesh", IDENTITY_FILE_NAME);
 }
 
 function asPem(value: string | Buffer): string {
@@ -379,23 +398,14 @@ function parseStoredIdentity(raw: string): StoredMeshNodeIdentity {
 }
 
 async function readStoredIdentity(): Promise<StoredMeshNodeIdentity | null> {
-  const file = Bun.file(identityFilePath());
-  if (!(await file.exists())) {
-    return null;
+  const row = await getSqlExecutor().get<MeshNodeIdentityRow>(READ_IDENTITY);
+  if (!row) return null;
+  if (!row.identity_document) {
+    throw new DomainError("mesh_node_identity_missing", "The Mesh node private identity is missing from the database.");
   }
-  return parseStoredIdentity(await file.text());
-}
-
-async function writeStoredIdentity(identity: StoredMeshNodeIdentity): Promise<void> {
-  const path = identityFilePath();
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  const temporary = `${path}.${crypto.randomUUID()}.tmp`;
-  try {
-    await writeFile(temporary, JSON.stringify(identity, null, 2), { mode: 0o600, flag: "wx" });
-    await rename(temporary, path);
-  } finally {
-    await rm(temporary, { force: true });
-  }
+  const identity = parseStoredIdentity(row.identity_document);
+  assertMatchingIdentity(row, identity);
+  return identity;
 }
 
 function createStoredIdentity(
@@ -444,24 +454,8 @@ function publicIdentity(identity: StoredMeshNodeIdentity): MeshNodeIdentity {
   };
 }
 
-function upsertIdentityRows(identity: StoredMeshNodeIdentity): void {
-  const db = getDatabase();
-  const now = new Date().toISOString();
-  db.run(`
-    INSERT INTO mesh_node_identity (
-      singleton, node_id, instance_name, mesh_endpoint, public_key, fingerprint,
-      encryption_public_key, execution_config_json, created_at, updated_at
-    ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(singleton) DO UPDATE SET
-      node_id = excluded.node_id,
-      instance_name = excluded.instance_name,
-      mesh_endpoint = excluded.mesh_endpoint,
-      public_key = excluded.public_key,
-      fingerprint = excluded.fingerprint,
-      encryption_public_key = excluded.encryption_public_key,
-      execution_config_json = excluded.execution_config_json,
-      updated_at = excluded.updated_at
-  `, [
+function identityParameters(identity: StoredMeshNodeIdentity) {
+  return [
     identity.nodeId,
     identity.instanceName,
     identity.meshEndpoint,
@@ -469,85 +463,74 @@ function upsertIdentityRows(identity: StoredMeshNodeIdentity): void {
     identity.fingerprint,
     identity.encryptionPublicKey,
     JSON.stringify(identity.execution),
+    JSON.stringify(identity),
     identity.createdAt,
-    now,
-  ]);
+    new Date().toISOString(),
+  ];
 }
 
-/**
- * Ensure that this data directory has a durable node identity.
- *
- * If the database row is missing while the identity file remains, remove the
- * stale file and generate a fresh identity.
- */
-export async function ensureLocalMeshNodeIdentity(): Promise<MeshNodeIdentity> {
-  return await withIdentityMutation(ensureLocalMeshNodeIdentityUnlocked);
+async function upsertIdentity(identity: StoredMeshNodeIdentity): Promise<void> {
+  await getSqlExecutor().run(UPSERT_IDENTITY, identityParameters(identity));
 }
 
-async function ensureLocalMeshNodeIdentityUnlocked(): Promise<MeshNodeIdentity> {
-  const db = getDatabase();
-  const row = db.query(`
-    SELECT node_id, instance_name, mesh_endpoint, public_key, fingerprint,
-      encryption_public_key, execution_config_json, created_at, updated_at
-    FROM mesh_node_identity
-    WHERE singleton = 1
-  `).get() as MeshNodeIdentityRow | null;
-  let stored = await readStoredIdentity();
-
-  if (!row && stored) {
-    // Post-migration cleanup: DB was cleared, delete stale identity file
-    log.info("Clearing stale mesh identity file after migration", {
-      nodeId: stored.nodeId,
-    });
-    try {
-      await unlink(identityFilePath());
-    } catch (error) {
-      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
-        throw new DomainError(
-          "mesh_node_identity_reset_failed",
-          "The stale Mesh identity could not be removed.",
-          { cause: error },
-        );
-      }
-    }
-    stored = null;
-  } else if (row && !stored) {
-    throw new DomainError(
-      "mesh_node_identity_missing",
-      "The mesh node private identity is missing from the data directory.",
-      { details: { nodeId: row.node_id } },
-    );
-  }
-
-  let identity = stored ?? createStoredIdentity();
-  const encryptionAlgorithm = getMeshEncryptionKeyAlgorithm(identity.encryptionPublicKey);
-  // The key file is committed first. A restart can finish projecting it into
-  // SQLite as long as all of the original signing identity still matches.
-  const pendingCurveProjection = encryptionAlgorithm === "p256"
-    && Boolean(row?.encryption_public_key && row.encryption_public_key !== identity.encryptionPublicKey
-      && getMeshEncryptionKeyAlgorithm(row.encryption_public_key) === "rsa");
-  if (row && (
+function assertMatchingIdentity(row: MeshNodeIdentityRow, identity: StoredMeshNodeIdentity, legacy = false): void {
+  const pendingCurveProjection = legacy && row.encryption_public_key !== null
+    && getMeshEncryptionKeyAlgorithm(identity.encryptionPublicKey) === "p256"
+    && getMeshEncryptionKeyAlgorithm(row.encryption_public_key) === "rsa";
+  if (
     row.node_id !== identity.nodeId
     || (row.instance_name ?? null) !== identity.instanceName
     || (row.mesh_endpoint ?? null) !== identity.meshEndpoint
     || row.public_key !== identity.publicKey
     || row.fingerprint !== identity.fingerprint
     || (row.encryption_public_key !== null && row.encryption_public_key !== identity.encryptionPublicKey && !pendingCurveProjection)
-  )) {
+  ) {
     throw new DomainError(
       "mesh_node_identity_mismatch",
       "The mesh node identity in the database does not match the local private identity.",
       { details: { nodeId: row.node_id } },
     );
   }
+}
 
-  if (!stored) {
-    await writeStoredIdentity(identity);
-    log.info("Generated local mesh node identity", {
-      nodeId: identity.nodeId,
-      fingerprint: identity.fingerprint,
-    });
-  } else if (encryptionAlgorithm === "rsa") {
+export function migrateMeshNodeIdentity(db: Database): void {
+  db.exec("ALTER TABLE mesh_node_identity ADD COLUMN identity_document TEXT");
+  const row = db.query<MeshNodeIdentityRow, []>(READ_IDENTITY).get();
+  if (!row) return;
+
+  let legacyDocument: string;
+  try {
+    legacyDocument = readFileSync(join(dirname(db.filename), "mesh", IDENTITY_FILE_NAME), "utf8");
+  } catch (error) {
+    throw new DomainError("mesh_node_identity_missing", "Restore the original mesh/node-identity.json alongside clanky.db to migrate its Mesh identity.", { cause: error });
+  }
+  const identity = parseStoredIdentity(legacyDocument);
+  assertMatchingIdentity(row, identity, true);
+  db.run(UPSERT_IDENTITY, identityParameters(identity));
+}
+
+export async function ensureLocalMeshNodeIdentity(): Promise<MeshNodeIdentity> {
+  return await withIdentityMutation(ensureLocalMeshNodeIdentityUnlocked);
+}
+
+async function ensureLocalMeshNodeIdentityUnlocked(): Promise<MeshNodeIdentity> {
+  let identity = await readStoredIdentity();
+  if (!identity) {
+    const candidate = createStoredIdentity();
+    const inserted = await getSqlExecutor().run(
+      `${INSERT_IDENTITY} ON CONFLICT (singleton) DO NOTHING`, identityParameters(candidate),
+    );
+    if (inserted.changes > 0) {
+      log.info("Generated local mesh node identity", {
+        nodeId: candidate.nodeId,
+        fingerprint: candidate.fingerprint,
+      });
+      return publicIdentity(candidate);
+    }
+    identity = await readStoredIdentity();
+    if (!identity) throw new DomainError("mesh_node_identity_missing", "The local mesh node identity is unavailable.");
+  }
+  if (getMeshEncryptionKeyAlgorithm(identity.encryptionPublicKey) === "rsa") {
     const keys = createMeshEncryptionKeyPair();
     identity = {
       ...identity,
@@ -555,10 +538,9 @@ async function ensureLocalMeshNodeIdentityUnlocked(): Promise<MeshNodeIdentity> 
       encryptionPrivateKey: keys.privateKey,
       updatedAt: new Date().toISOString(),
     };
-    await writeStoredIdentity(identity);
+    await upsertIdentity(identity);
     log.info("Migrated Mesh encryption identity to P-256", { nodeId: identity.nodeId });
   }
-  upsertIdentityRows(identity);
   return publicIdentity(identity);
 }
 
@@ -590,8 +572,7 @@ async function setLocalMeshInstanceNameUnlocked(value: string): Promise<MeshNode
     },
     updatedAt: new Date().toISOString(),
   };
-  await writeStoredIdentity(updated);
-  upsertIdentityRows(updated);
+  await upsertIdentity(updated);
   return publicIdentity(updated);
 }
 
@@ -626,8 +607,7 @@ async function setLocalMeshEndpointUnlocked(meshEndpoint: string | null, managed
     },
     updatedAt: new Date().toISOString(),
   };
-  await writeStoredIdentity(updated);
-  upsertIdentityRows(updated);
+  await upsertIdentity(updated);
   return publicIdentity(updated);
 }
 
@@ -690,8 +670,7 @@ async function setLocalMeshExecutionConfigurationUnlocked(
     },
     updatedAt: new Date().toISOString(),
   };
-  await writeStoredIdentity(updated);
-  upsertIdentityRows(updated);
+  await upsertIdentity(updated);
   return publicIdentity(updated);
 }
 
@@ -758,15 +737,7 @@ export async function requireLocalMeshExecutionAnyCapability(
  * Sign a canonical request payload with the local node private key.
  */
 export async function signMeshPayload(payload: string): Promise<string> {
-  const identity = await readStoredIdentity();
-  if (!identity) {
-    await ensureLocalMeshNodeIdentity();
-  }
-  const resolvedIdentity = identity ?? await readStoredIdentity();
-  if (!resolvedIdentity) {
-    throw new DomainError("mesh_node_identity_missing", "The local mesh node identity is unavailable.");
-  }
-  const privateKey = createPrivateKey(resolvedIdentity.privateKey);
+  const privateKey = await getLocalMeshSigningKey();
   return sign(null, Buffer.from(payload, "utf8"), privateKey).toString("base64url");
 }
 

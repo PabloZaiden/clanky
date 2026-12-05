@@ -2,7 +2,7 @@ import { hostname } from "node:os";
 import { sha256 } from "../server/auth/crypto";
 import type { RouteCatalogEntry } from "../server/route-catalog";
 import {
-  readRuntimeConfig,
+  resolveRuntimeConfig,
   safeRuntimeConfig,
 } from "../server/runtime-config";
 import {
@@ -163,7 +163,7 @@ function configCommand<TAppContext>(
       if (invalid) return invalid;
       const value = input.config
         ? await input.config()
-        : safeRuntimeConfig(readRuntimeConfig({
+        : safeRuntimeConfig(await resolveRuntimeConfig({
             appName: input.appName,
             envPrefix: input.envPrefix,
             appDirectoryName: input.appDirectoryName,

@@ -255,8 +255,8 @@ export interface ChatConversationPort {
   closeActiveStream(chatId: string): void;
   checkpointForDeletion(
     chatId: string,
-    markDeleted: (chatId: string, checkpoint?: TranscriptChangeSet) => Chat | null,
-  ): Chat | null;
+    markDeleted: (chatId: string, checkpoint?: TranscriptChangeSet) => Promise<Chat | null>,
+  ): Promise<Chat | null>;
   stopForDeletion(chatId: string): Promise<void>;
   hasActiveStream(chatId: string): boolean;
   emitChatLog(

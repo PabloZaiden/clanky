@@ -334,7 +334,9 @@ if [ -n "$update_job" ]; then
   trap - EXIT
 fi
 
-if [ ! -f "$data_dir/config.json" ]; then exit 0; fi
+worker_config=$(CLANKY_DATA_DIR="$data_dir" "$binary" serve config show)
+worker_configured=$(printf '%s' "$worker_config" | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).config.serve?.options?.["mesh-worker"] === true')
+if [ "$worker_configured" != true ]; then exit 0; fi
 export CLANKY_WORKER_RELEASE_CHANNEL="$CLANKY_RELEASE_CHANNEL"
 export CLANKY_WORKSPACE_SSH_AGENT=1
 exec sh ${shellQuote(paths.containerSupervisor)} start

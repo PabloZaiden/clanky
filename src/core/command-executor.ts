@@ -55,6 +55,8 @@ export interface CommandOptions {
   onStdoutChunk?: (chunk: string) => void;
   /** Optional callback for incremental stderr chunks */
   onStderrChunk?: (chunk: string) => void;
+  /** Awaited before launch or delivery. Rejection prevents dispatch. */
+  beforeDispatch?: () => Promise<void>;
   /**
    * Transport evidence only: dispatch does not establish remote process start.
    * A started notification requires command output or host process evidence.

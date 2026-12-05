@@ -132,7 +132,7 @@ async function deleteWorkspaceWithOptionsUnlocked(
       );
     }
 
-    if (workspace.workspaceType === "multi-git" && workspaceHasRepositoryGroups(id, false)) {
+    if (workspace.workspaceType === "multi-git" && await workspaceHasRepositoryGroups(id, false)) {
       return deletionFailure(
         "workspace_repository_groups_in_use",
         "Remove existing chats and automation runs before deleting this workspace.",
@@ -159,7 +159,7 @@ async function deleteWorkspaceWithOptionsUnlocked(
     await managedCredentialService.revokeWorkspace(id);
     const { removeWorkspaceSshKeyAccess } = await import("./ssh-key-access-service");
     await removeWorkspaceSshKeyAccess(requireExecutionOwnerUserId(), id);
-    const dedicatedWorker = workspaceWorkerEnrollmentService.getByWorkspace(
+    const dedicatedWorker = await workspaceWorkerEnrollmentService.getByWorkspace(
       requireExecutionOwnerUserId(),
       id,
     );

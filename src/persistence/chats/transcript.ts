@@ -1,4 +1,4 @@
-import type { Database } from "bun:sqlite";
+import type { SqlExecutor } from "../sql-connection";
 import type {
   Chat,
   ChatState,
@@ -7,62 +7,60 @@ import type {
   ToolCallRecord,
 } from "@/shared";
 import type { TranscriptStorageCursor, TranscriptStoragePage } from "../transcripts/types";
-import { getDatabase } from "../database";
-import { assertResourcePersistenceUser, requireResourcePersistenceUserId } from "../ownership";
+import { getSqlConnection } from "../database";
+import { requireResourcePersistenceUserId } from "../ownership";
 import { chatTranscriptStore } from "../transcripts/chat-store";
 import type { TranscriptMeta } from "../transcripts/types";
 
 export type ChatTranscriptMeta = TranscriptMeta;
 
-export function getChatTranscriptMeta(chatId: string): ChatTranscriptMeta | null {
-  return chatTranscriptStore.getMetaForUser(chatId, requireResourcePersistenceUserId("chat", chatId));
+export function getChatTranscriptMeta(chatId: string): Promise<ChatTranscriptMeta | null> {
+  return chatTranscriptStore.getMeta(chatId);
 }
 
-export function hasSingleChatUserMessage(chatId: string): boolean {
-  return getDatabase().prepare(`
+export async function hasSingleChatUserMessage(chatId: string): Promise<boolean> {
+  return (await getSqlConnection().all(`
     SELECT 1
     FROM chat_transcript_entries
-    WHERE user_id = ? AND chat_id = ? AND kind = 'message' AND message_role = 'user'
+    WHERE user_id = $1 AND chat_id = $2 AND kind = 'message' AND message_role = 'user'
     LIMIT 2
-  `).all(requireResourcePersistenceUserId("chat", chatId), chatId).length === 1;
+  `, [await requireResourcePersistenceUserId("chat", chatId), chatId])).length === 1;
 }
 
 export function replaceChatTranscriptEntriesForUserInTransaction(
-  db: Database,
+  db: SqlExecutor,
   chat: Chat,
   userId: string,
-): void {
-  assertResourcePersistenceUser("chat", chat.config.id, userId);
-  chatTranscriptStore.replaceForUserInTransaction(
+): Promise<void> {
+  return chatTranscriptStore.replaceForUserInTransaction(
     db,
     chat.config.id,
     userId,
     chat.state,
   );
 }
-export function replaceChatTranscriptEntriesForUser(chat: Chat, userId: string): void {
-  assertResourcePersistenceUser("chat", chat.config.id, userId);
-  chatTranscriptStore.replaceForUser(
+export function replaceChatTranscriptEntriesForUser(chat: Chat, userId: string): Promise<void> {
+  return chatTranscriptStore.replaceForUser(
     chat.config.id,
     userId,
     chat.state,
   );
 }
 
-export function replaceChatTranscriptEntries(chat: Chat): void {
-  replaceChatTranscriptEntriesForUser(chat, requireResourcePersistenceUserId("chat", chat.config.id));
+export function replaceChatTranscriptEntries(chat: Chat): Promise<void> {
+  return chatTranscriptStore.replace(chat.config.id, chat.state);
 }
 
-export function syncChatTranscriptEntriesInTransaction(
-  db: Database,
+export async function syncChatTranscriptEntriesInTransaction(
+  db: SqlExecutor,
   chatId: string,
   previousState: ChatState,
   nextState: ChatState,
-): void {
-  chatTranscriptStore.syncInTransaction(
+): Promise<void> {
+  return chatTranscriptStore.syncInTransaction(
     db,
     chatId,
-    requireResourcePersistenceUserId("chat", chatId),
+    await requireResourcePersistenceUserId("chat", chatId, undefined, db),
     previousState,
     nextState,
   );
@@ -72,20 +70,15 @@ export function syncChatTranscriptEntries(
   chatId: string,
   previousState: ChatState,
   nextState: ChatState,
-): void {
-  const db = getDatabase();
-  syncChatTranscriptEntriesInTransaction(db, chatId, previousState, nextState);
+): Promise<void> {
+  return chatTranscriptStore.sync(chatId, previousState, nextState);
 }
 
 export function listChatTranscriptEntries(
   chatId: string,
   includeToolPayload = false,
-): ChatTranscriptStorageEntry[] {
-  return chatTranscriptStore.listForUser(
-    chatId,
-    requireResourcePersistenceUserId("chat", chatId),
-    includeToolPayload,
-  );
+): Promise<ChatTranscriptStorageEntry[]> {
+  return chatTranscriptStore.list(chatId, includeToolPayload);
 }
 
 export function listChatTranscriptEntriesPage(
@@ -95,7 +88,7 @@ export function listChatTranscriptEntriesPage(
   return chatTranscriptStore.listPage(chatId, options);
 }
 
-export function listChatTranscriptEntriesAfter(
+export async function listChatTranscriptEntriesAfter(
   chatId: string,
   options: {
     after?: TranscriptStorageCursor;
@@ -103,10 +96,10 @@ export function listChatTranscriptEntriesAfter(
     includeToolPayload?: boolean;
     fileAttachmentsOnly?: boolean;
   },
-): TranscriptStoragePage {
+): Promise<TranscriptStoragePage> {
   return chatTranscriptStore.listEntriesAfterForUser(
     chatId,
-    requireResourcePersistenceUserId("chat", chatId),
+    await requireResourcePersistenceUserId("chat", chatId),
     options,
   );
 }
@@ -114,21 +107,17 @@ export function listChatTranscriptEntriesAfter(
 export function getChatToolCallFromTranscript(
   chatId: string,
   toolCallId: string,
-): ToolCallRecord | null {
-  return chatTranscriptStore.getToolCallForUser(
-    chatId,
-    requireResourcePersistenceUserId("chat", chatId),
-    toolCallId,
-  );
+): Promise<ToolCallRecord | null> {
+  return chatTranscriptStore.getToolCall(chatId, toolCallId);
 }
 
-export function getChatMessageFromTranscript(
+export async function getChatMessageFromTranscript(
   chatId: string,
   messageId: string,
-): PersistedMessage | null {
+): Promise<PersistedMessage | null> {
   return chatTranscriptStore.getMessageForUser(
     chatId,
-    requireResourcePersistenceUserId("chat", chatId),
+    await requireResourcePersistenceUserId("chat", chatId),
     messageId,
   );
 }

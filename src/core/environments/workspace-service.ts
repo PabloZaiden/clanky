@@ -12,7 +12,7 @@ export async function workspaceEnvironmentOperation(
   signal: AbortSignal,
   resetCredentials = false,
 ): Promise<WorkspaceEnvironmentStatus | { success: true }> {
-  requireWorkspaceAccess(workspaceId, "admin");
+  await requireWorkspaceAccess(workspaceId, "admin");
   const userId = requireCurrentUserId();
   const workspace = await workspaceManager.requireWorkspace(workspaceId);
   const run = async () => {

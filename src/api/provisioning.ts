@@ -52,7 +52,7 @@ export const provisioningRoutes = defineRoutes({
     },
     async GET(req: Request): Promise<Response> {
       try {
-        const jobs = provisioningManager.listJobs();
+        const jobs = await provisioningManager.listJobs();
         return Response.json({
           jobs: shouldIncludeSensitiveData(req) ? jobs : jobs.map(sanitizeProvisioningJob),
         });
@@ -203,7 +203,7 @@ export const provisioningRoutes = defineRoutes({
     },
     async GET(_req: Request, ctx): Promise<Response> {
       try {
-        const logs = provisioningManager.getJobLogs(ctx.params["id"]!);
+        const logs = await provisioningManager.getJobLogs(ctx.params["id"]!);
         if (!logs) {
           return errorResponse("not_found", "Provisioning job not found", 404);
         }

@@ -7,19 +7,18 @@ import {
   createPrivateKey,
   createPublicKey,
   generateKeyPairSync,
-  randomUUID,
   sign,
   verify,
   type KeyObject,
 } from "node:crypto";
-import { chmod, link, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createLogger } from "@pablozaiden/webapp/server";
+import { loadRelayIdentityDocument } from "../persistence/relay-identity";
 
 const RELAY_IDENTITY_VERSION = 1;
 const RELAY_IDENTITY_FILE_NAME = "relay-identity.json";
 const log = createLogger("core:mesh-relay-identity");
-let identityMutationTail: Promise<void> = Promise.resolve();
 
 export interface MeshRelayIdentity {
   publicKey: string;
@@ -40,48 +39,23 @@ function asPem(value: string | Buffer): string {
   return typeof value === "string" ? value : value.toString("utf8");
 }
 
-function relayIdentityPath(dataDir: string): string {
-  return join(dataDir, RELAY_IDENTITY_FILE_NAME);
-}
-
-async function withIdentityMutation<T>(operation: () => Promise<T>): Promise<T> {
-  const previous = identityMutationTail;
-  let release: () => void = () => {};
-  identityMutationTail = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  await previous;
+async function readLegacyRelayIdentity(dataDir: string): Promise<string | undefined> {
   try {
-    return await operation();
-  } finally {
-    release();
-  }
-}
-
-function isFileNotFound(error: unknown): boolean {
-  return error instanceof Error
-    && "code" in error
-    && (error as NodeJS.ErrnoException).code === "ENOENT";
-}
-
-async function readStoredRelayIdentity(
-  dataDir: string,
-): Promise<StoredMeshRelayIdentity | undefined> {
-  let raw: string;
-  try {
-    raw = await readFile(relayIdentityPath(dataDir), "utf8");
+    return await readFile(join(dataDir, RELAY_IDENTITY_FILE_NAME), "utf8");
   } catch (error) {
-    if (isFileNotFound(error)) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       return undefined;
     }
-    throw new Error("Failed to read the relay identity.", { cause: error });
+    throw new Error(`Failed to read ${RELAY_IDENTITY_FILE_NAME}.`, { cause: error });
   }
+}
 
+function parseStoredRelayIdentity(raw: string): StoredMeshRelayIdentity {
   let value: unknown;
   try {
     value = JSON.parse(raw);
-  } catch (error) {
-    throw new Error("The stored relay identity is not valid JSON.", { cause: error });
+  } catch {
+    throw new Error("The stored relay identity is not valid JSON.");
   }
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("The stored relay identity has an invalid shape.");
@@ -104,7 +78,6 @@ async function readStoredRelayIdentity(
     createdAt: record["createdAt"],
   };
   validateStoredIdentity(stored);
-  await chmod(relayIdentityPath(dataDir), 0o600);
   return stored;
 }
 
@@ -148,48 +121,6 @@ function createStoredRelayIdentity(): StoredMeshRelayIdentity {
   };
 }
 
-async function writeStoredRelayIdentity(
-  dataDir: string,
-  identity: StoredMeshRelayIdentity,
-): Promise<boolean> {
-  await mkdir(dataDir, { recursive: true, mode: 0o700 });
-  await chmod(dataDir, 0o700);
-  const target = relayIdentityPath(dataDir);
-  const temporary = join(dataDir, `.${RELAY_IDENTITY_FILE_NAME}.${randomUUID()}.tmp`);
-  try {
-    await writeFile(temporary, `${JSON.stringify(identity, null, 2)}\n`, {
-      encoding: "utf8",
-      flag: "wx",
-      mode: 0o600,
-    });
-    await chmod(temporary, 0o600);
-    try {
-      await link(temporary, target);
-    } catch (error) {
-      if (
-        !(error instanceof Error)
-        || !("code" in error)
-        || (error as NodeJS.ErrnoException).code !== "EEXIST"
-      ) {
-        throw error;
-      }
-      return false;
-    }
-    await chmod(target, 0o600);
-    return true;
-  } finally {
-    try {
-      await unlink(temporary);
-    } catch (error) {
-      if (!isFileNotFound(error)) {
-        throw new Error("Failed to clean up a relay identity temporary file.", {
-          cause: error,
-        });
-      }
-    }
-  }
-}
-
 export function getMeshRelayFingerprint(publicKeyPem: string): string {
   const key = createPublicKey(publicKeyPem);
   validateEd25519Key(key, "public key");
@@ -221,28 +152,42 @@ export function verifyMeshRelaySignature(
 
 export async function ensureMeshRelayIdentity(
   dataDir: string,
+  databaseUrl: string | undefined,
+  bootstrap: string | undefined,
 ): Promise<MeshRelaySigningIdentity> {
-  return await withIdentityMutation(async () => {
-    let stored = await readStoredRelayIdentity(dataDir);
-    if (!stored) {
-      const generated = createStoredRelayIdentity();
-      stored = await writeStoredRelayIdentity(dataDir, generated)
-        ? generated
-        : await readStoredRelayIdentity(dataDir);
-      if (!stored) {
-        throw new Error("The relay identity could not be created.");
-      }
+  const expectedFingerprint = bootstrap === "new" ? undefined : bootstrap;
+  if (expectedFingerprint !== undefined && !/^sha256:[a-f0-9]{64}$/.test(expectedFingerprint)) {
+    throw new Error("CLANKY_RELAY_IDENTITY_BOOTSTRAP must be 'new' or the existing relay's sha256 Mesh fingerprint.");
+  }
+  function checkFingerprint(identity: StoredMeshRelayIdentity): void {
+    if (expectedFingerprint !== undefined && identity.fingerprint !== expectedFingerprint) {
+      throw new Error("The relay signing fingerprint does not match CLANKY_RELAY_IDENTITY_BOOTSTRAP; check the database and legacy identity file.");
     }
-    const privateKey = createPrivateKey(stored.privateKey);
-    return {
-      publicKey: stored.publicKey,
-      fingerprint: stored.fingerprint,
-      createdAt: stored.createdAt,
-      sign(payload: string): string {
-        return sign(null, Buffer.from(payload, "utf8"), privateKey).toString(
-          "base64url",
-        );
-      },
-    };
+  }
+  const document = await loadRelayIdentityDocument(dataDir, databaseUrl, async () => {
+    const legacy = await readLegacyRelayIdentity(dataDir);
+    if (legacy !== undefined) {
+      if (bootstrap === "new") {
+        throw new Error(`A legacy ${RELAY_IDENTITY_FILE_NAME} exists; unset CLANKY_RELAY_IDENTITY_BOOTSTRAP or use the existing relay's fingerprint to migrate.`);
+      }
+      const identity = parseStoredRelayIdentity(legacy);
+      checkFingerprint(identity);
+      return JSON.stringify(identity);
+    }
+    if (bootstrap !== "new") {
+      throw new Error(`No relay signing identity was found. Restore the relay database or ${RELAY_IDENTITY_FILE_NAME}; only for a new relay, set CLANKY_RELAY_IDENTITY_BOOTSTRAP=new.`);
+    }
+    return JSON.stringify(createStoredRelayIdentity());
   });
+  const stored = parseStoredRelayIdentity(document);
+  checkFingerprint(stored);
+  const privateKey = createPrivateKey(stored.privateKey);
+  return {
+    publicKey: stored.publicKey,
+    fingerprint: stored.fingerprint,
+    createdAt: stored.createdAt,
+    sign(payload: string): string {
+      return sign(null, Buffer.from(payload, "utf8"), privateKey).toString("base64url");
+    },
+  };
 }

@@ -25,7 +25,7 @@ function selectEntity<T extends { config: { id: string; name: string } }>(
 }
 
 export async function resolveCodePreviewTarget(workspace: Workspace, options: CodePreviewOptions) {
-  executionHostService.requireBindingCapability(workspace.executionHostBinding, "commandExecution");
+  await executionHostService.requireBindingCapability(workspace.executionHostBinding, "commandExecution");
   const executor = await backendManager.getCommandExecutorAsync(workspace.id, workspace.directory);
   let directory = workspace.directory;
   if (options.chat) {

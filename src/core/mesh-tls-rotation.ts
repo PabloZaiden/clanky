@@ -28,7 +28,7 @@ function isProbeConnectionFailure(error: unknown): boolean {
 async function refreshTlsPin(
   route: MeshPeerRoute | null,
   peer: { nodeId: string; publicKey: string },
-  save: (previous: string, certificate: string, fingerprint: string) => boolean,
+  save: (previous: string, certificate: string, fingerprint: string) => Promise<boolean>,
   callerSignal?: AbortSignal,
 ): Promise<void> {
   if (route?.kind !== "direct" || route.tlsTrust !== "pinned" || !route.tlsCertificate || !route.tlsFingerprint) return;
@@ -60,7 +60,7 @@ async function refreshTlsPin(
     const proof = MeshTlsRotationSchema.parse(await readMeshControlResponseJson(response, { signal, maxBytes: 8192 }));
     verifyMeshTlsRotation(proof, { ...peer, endpoint, certificate, fingerprint }, candidate, verifyMeshPayloadSignature);
     signal.throwIfAborted();
-    if (!save(fingerprint, candidatePem, candidateFingerprint)) {
+    if (!(await save(fingerprint, candidatePem, candidateFingerprint))) {
       throw new Error("The active Mesh registration no longer matches the certificate being rotated.");
     }
     route.tlsCertificate = candidatePem;
@@ -85,8 +85,8 @@ export async function refreshPendingWorkerRevocationTlsPin(notice: PendingWorker
 export async function refreshWorkerTlsPin(worker: MeshWorkerRegistration, signal?: AbortSignal): Promise<void> {
   if (worker.grantStatus !== "active") return;
   await refreshTlsPin(worker.route, { nodeId: worker.workerNodeId, publicKey: worker.workerPublicKey },
-    (previous, certificate, fingerprint) => {
-      if (!migrateWorkerTlsPin(worker, previous, certificate, fingerprint)) return false;
+    async (previous, certificate, fingerprint) => {
+      if (!(await migrateWorkerTlsPin(worker, previous, certificate, fingerprint))) return false;
       worker.workerTlsCertificate = certificate;
       worker.workerTlsFingerprint = fingerprint;
       return true;

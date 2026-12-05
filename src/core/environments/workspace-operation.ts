@@ -16,7 +16,7 @@ export async function executeWorkspaceEnvironmentOperation(
     throw new DomainError("environment_not_managed", "This workspace has no Clanky-managed environment.");
   }
   const binding = workspace.provisioningHostBinding;
-  executionHostService.requireBindingCapability(binding, "environmentLifecycle", userId);
+  await executionHostService.requireBindingCapability(binding, "environmentLifecycle", userId);
   const executor = await executionHostService.getCommandExecutor(binding, {
     directory: "/", localUserId: userId, operationId: `environment:${workspace.id}:${crypto.randomUUID()}`,
   });

@@ -1,5 +1,3 @@
-import { chmod, link, mkdir, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
 import { z } from "zod";
 import {
   assertSelfSignedTlsCertificate,
@@ -9,7 +7,8 @@ import {
 import { createSelfSignedTlsIdentity } from "../lib/self-signed-tls";
 import { MeshTlsRotationSchema } from "../lib/mesh-tls-rotation";
 import { DomainError } from "../domain/domain-error";
-import { getDataDir } from "./database";
+import { readMeshTlsIdentity, writeMeshTlsIdentity } from "./mesh-tls-store";
+import type { SqlExecutor } from "./sql-connection";
 
 const identitySchema = z.object({
   version: z.literal(1),
@@ -22,10 +21,6 @@ const identitySchema = z.object({
 });
 
 export type ControllerTlsIdentity = z.infer<typeof identitySchema>;
-
-function identityPath(dataDir = getDataDir()): string {
-  return join(dataDir, "mesh", "controller-tls.json");
-}
 
 export function validateControllerTlsIdentity(identity: ControllerTlsIdentity): void {
   const endpoint = new URL(identity.endpoint);
@@ -40,12 +35,12 @@ export function validateControllerTlsIdentity(identity: ControllerTlsIdentity): 
   }
 }
 
-export async function readControllerTlsIdentity(dataDir = getDataDir()): Promise<ControllerTlsIdentity | null> {
-  const file = Bun.file(identityPath(dataDir));
-  if (!await file.exists()) return null;
+export async function readControllerTlsIdentity(dataDir?: string): Promise<ControllerTlsIdentity | null> {
+  const document = await readMeshTlsIdentity("controller", dataDir);
+  if (document === null) return null;
   let identity: ControllerTlsIdentity;
   try {
-    identity = identitySchema.parse(await file.json());
+    identity = identitySchema.parse(JSON.parse(document));
   } catch (error) {
     throw new DomainError("controller_tls_identity_invalid", "The stored controller TLS identity is malformed.", { cause: error });
   }
@@ -73,17 +68,8 @@ export async function createControllerTlsIdentity(endpoint: string): Promise<Con
 export async function writeControllerTlsIdentity(
   identity: ControllerTlsIdentity,
   options: { replace: boolean },
+  db?: SqlExecutor,
 ): Promise<void> {
   validateControllerTlsIdentity(identity);
-  const path = identityPath();
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  await chmod(dirname(path), 0o700);
-  const temporary = `${path}.tmp-${crypto.randomUUID()}`;
-  try {
-    await writeFile(temporary, `${JSON.stringify(identity, null, 2)}\n`, { mode: 0o600, flag: "wx" });
-    if (options.replace) await rename(temporary, path);
-    else await link(temporary, path);
-  } finally {
-    await rm(temporary, { force: true });
-  }
+  await writeMeshTlsIdentity("controller", JSON.stringify(identity), options.replace, db);
 }

@@ -35,6 +35,7 @@ export interface MeshPeerRequest {
   body?: BodyInit | null;
   signal?: AbortSignal;
   fetch?: typeof globalThis.fetch;
+  beforeDispatch?: () => Promise<void>;
   onDispatch?: () => void;
 }
 
@@ -147,16 +148,21 @@ export function createMeshTlsFetch(target: string, certificate?: string): typeof
 }
 
 const directTransport: MeshPeerTransport = {
-  request(route, path, request): Promise<Response> {
+  async request(route, path, request): Promise<Response> {
     if (route.kind !== "direct") {
       throw new DomainError(
         "mesh_transport_route_invalid",
         "The direct Mesh transport requires a direct route.",
       );
     }
-    const { fetch: fetchImpl = globalThis.fetch, onDispatch, ...init } = request;
+    const { fetch: fetchImpl = globalThis.fetch, beforeDispatch, onDispatch, ...init } = request;
     const url = resolveMeshRoute(route.endpoint, path);
     const tls = getMeshDirectTlsOptions(route);
+    if (beforeDispatch) {
+      init.signal?.throwIfAborted();
+      await beforeDispatch();
+      init.signal?.throwIfAborted();
+    }
     onDispatch?.();
     return fetchImpl(url, {
       ...init,

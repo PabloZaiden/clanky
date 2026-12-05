@@ -2,7 +2,7 @@
  * One-shot cleanup inventory retained until retired resources are confirmed gone.
  */
 import { z } from "zod";
-import { getDatabase } from "./database";
+import { getSqlExecutor } from "./database";
 
 const SessionSchema = z.object({
   contextId: z.string(),
@@ -41,27 +41,29 @@ export const RetiredTaskInventorySchema = z.object({
 
 export type RetiredTaskInventory = z.infer<typeof RetiredTaskInventorySchema>;
 
-export function listRetiredTaskResources(): Array<{ userId: string; inventoryJson: string }> {
-  return getDatabase().query<{ userId: string; inventoryJson: string }, []>(
-    "SELECT user_id AS userId, inventory_json AS inventoryJson FROM retired_task_resources ORDER BY user_id",
-  ).all();
+export function listRetiredTaskResources(): Promise<Array<{ userId: string; inventoryJson: string }>> {
+  return getSqlExecutor().all<{ userId: string; inventoryJson: string }>(
+    `SELECT user_id AS "userId", inventory_json AS "inventoryJson" FROM retired_task_resources ORDER BY user_id`,
+  );
 }
 
-export function saveRetiredTaskResources(userId: string, inventory: RetiredTaskInventory): void {
-  getDatabase().query("UPDATE retired_task_resources SET inventory_json = ?, last_error = NULL WHERE user_id = ?")
-    .run(JSON.stringify(RetiredTaskInventorySchema.parse(inventory)), userId);
+export async function saveRetiredTaskResources(userId: string, inventory: RetiredTaskInventory): Promise<void> {
+  await getSqlExecutor().run(
+    "UPDATE retired_task_resources SET inventory_json = $1, last_error = NULL WHERE user_id = $2",
+    [JSON.stringify(RetiredTaskInventorySchema.parse(inventory)), userId],
+  );
 }
 
-export function recordRetiredTaskCleanupFailure(userId: string, error: string): void {
-  getDatabase().query("UPDATE retired_task_resources SET last_error = ? WHERE user_id = ?").run(error, userId);
+export async function recordRetiredTaskCleanupFailure(userId: string, error: string): Promise<void> {
+  await getSqlExecutor().run("UPDATE retired_task_resources SET last_error = $1 WHERE user_id = $2", [error, userId]);
 }
 
-export function completeRetiredTaskCleanup(userId: string): void {
-  getDatabase().query("DELETE FROM retired_task_resources WHERE user_id = ?").run(userId);
+export async function completeRetiredTaskCleanup(userId: string): Promise<void> {
+  await getSqlExecutor().run("DELETE FROM retired_task_resources WHERE user_id = $1", [userId]);
 }
 
-export function getRetirementProtectedDirectories(targetKey: string): string[] {
-  const rows = getDatabase().query<{ directory: string }, [string]>(`
+export async function getRetirementProtectedDirectories(targetKey: string): Promise<string[]> {
+  const rows = await getSqlExecutor().all<{ directory: string }>(`
     WITH protected AS (
       SELECT directory, execution_host_id FROM workspaces
       UNION SELECT directory, execution_host_id FROM chats
@@ -70,7 +72,7 @@ export function getRetirementProtectedDirectories(targetKey: string): string[] {
     )
     SELECT DISTINCT protected.directory FROM protected
       JOIN execution_hosts host ON host.id = protected.execution_host_id
-    WHERE host.target_key = ?
-  `).all(targetKey);
+    WHERE host.target_key = $1
+  `, [targetKey]);
   return rows.map((row) => row.directory);
 }

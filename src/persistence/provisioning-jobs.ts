@@ -7,7 +7,8 @@
 
 import type { ProvisioningJob, ProvisioningJobStatus, ProvisioningLogEntry } from "@/shared";
 import { createLogger } from "@pablozaiden/webapp/server";
-import { getDatabase } from "./database";
+import { getSqlConnection } from "./database";
+import type { SqlExecutor } from "./sql-connection";
 import {
   executionHostBindingFromRow,
   resolveExecutionHostBindingId,
@@ -181,14 +182,14 @@ function serializeState(state: ProvisioningJob["state"]): string {
   return JSON.stringify(safeState);
 }
 
-function getLogs(userId: string, jobId: string): ProvisioningLogEntry[] {
-  const rows = getDatabase().query(`
+async function getLogs(db: SqlExecutor, userId: string, jobId: string): Promise<ProvisioningLogEntry[]> {
+  const rows = await db.all<ProvisioningLogRow>(`
     SELECT l.id, l.source, l.text, l.timestamp, l.step
     FROM provisioning_job_logs l
     INNER JOIN provisioning_jobs j ON j.id = l.job_id
-    WHERE l.job_id = ? AND j.user_id = ?
+    WHERE l.job_id = $1 AND j.user_id = $2
     ORDER BY l.timestamp ASC, l.rowid ASC
-  `).all(jobId, userId) as ProvisioningLogRow[];
+  `, [jobId, userId]);
 
   return rows.map((row) => ({
     id: row.id,
@@ -199,147 +200,143 @@ function getLogs(userId: string, jobId: string): ProvisioningLogEntry[] {
   }));
 }
 
-function loadJobRow(userId: string, jobId: string): ProvisioningJobRow | null {
-  return getDatabase().query(`
+function loadJobRow(db: SqlExecutor, userId: string, jobId: string): Promise<ProvisioningJobRow | null> {
+  return db.get<ProvisioningJobRow>(`
     SELECT ${PROVISIONING_JOB_COLUMNS}
     FROM provisioning_jobs job
     LEFT JOIN execution_hosts execution_host
       ON execution_host.id = job.execution_host_id
       AND execution_host.user_id = job.user_id
-    WHERE job.id = ? AND job.user_id = ?
-  `).get(jobId, userId) as ProvisioningJobRow | null;
+    WHERE job.id = $1 AND job.user_id = $2
+  `, [jobId, userId]);
 }
 
-function resolveProvisioningHost(
+async function resolveProvisioningHost(
+  db: SqlExecutor,
   userId: string,
   config: ProvisioningJob["config"],
-): { id: string; revision: number } {
+): Promise<{ id: string; revision: number }> {
   return {
-    id: resolveExecutionHostBindingId(userId, config.executionHostBinding),
+    id: await resolveExecutionHostBindingId(userId, config.executionHostBinding, db),
     revision: config.executionHostBinding.revision,
   };
 }
 
-export function createProvisioningJob(userId: string, job: ProvisioningJob): void {
-  const db = getDatabase();
-  const host = resolveProvisioningHost(userId, job.config);
-  db.query(`
-    INSERT INTO provisioning_jobs (
-      id, user_id, config_json, state_json, status, workspace_id,
-      created_at, updated_at, execution_host_id, execution_host_revision
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    job.config.id,
-    userId,
-    JSON.stringify(job.config),
-    serializeState(job.state),
-    job.state.status,
-    job.state.workspaceId ?? null,
-    job.config.createdAt,
-    job.state.updatedAt,
-    host.id,
-    host.revision,
-  );
+export async function createProvisioningJob(userId: string, job: ProvisioningJob): Promise<void> {
+  await getSqlConnection().transaction(async (db) => {
+    const host = await resolveProvisioningHost(db, userId, job.config);
+    await db.run(`
+      INSERT INTO provisioning_jobs (
+        id, user_id, config_json, state_json, status, workspace_id,
+        created_at, updated_at, execution_host_id, execution_host_revision
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+    `, [
+      job.config.id,
+      userId,
+      JSON.stringify(job.config),
+      serializeState(job.state),
+      job.state.status,
+      job.state.workspaceId ?? null,
+      job.config.createdAt,
+      job.state.updatedAt,
+      host.id,
+      host.revision,
+    ]);
+  });
 }
 
-export function updateProvisioningJob(userId: string, job: ProvisioningJob): void {
-  const host = resolveProvisioningHost(userId, job.config);
-  const result = getDatabase().query(`
-    UPDATE provisioning_jobs
-    SET config_json = ?, state_json = ?, status = ?, workspace_id = ?,
-      updated_at = ?, execution_host_id = ?, execution_host_revision = ?
-    WHERE id = ? AND user_id = ?
-  `).run(
-    JSON.stringify(job.config),
-    serializeState(job.state),
-    job.state.status,
-    job.state.workspaceId ?? null,
-    job.state.updatedAt,
-    host.id,
-    host.revision,
-    job.config.id,
-    userId,
-  );
-  if (result.changes === 0) {
-    log.warn("Provisioning job update affected no rows", {
-      jobId: job.config.id,
+export async function updateProvisioningJob(userId: string, job: ProvisioningJob): Promise<void> {
+  const result = await getSqlConnection().transaction(async (db) => {
+    const host = await resolveProvisioningHost(db, userId, job.config);
+    return await db.run(`
+      UPDATE provisioning_jobs
+      SET config_json = $1, state_json = $2, status = $3, workspace_id = $4,
+        updated_at = $5, execution_host_id = $6, execution_host_revision = $7
+      WHERE id = $8 AND user_id = $9
+    `, [
+      JSON.stringify(job.config),
+      serializeState(job.state),
+      job.state.status,
+      job.state.workspaceId ?? null,
+      job.state.updatedAt,
+      host.id,
+      host.revision,
+      job.config.id,
       userId,
-    });
+    ]);
+  });
+  if (result.changes === 0) {
+    throw new Error(`Provisioning job "${job.config.id}" was not found for this user.`);
   }
 }
 
-export function appendProvisioningJobLog(
+export async function appendProvisioningJobLog(
   userId: string,
   jobId: string,
   entry: ProvisioningLogEntry,
-): void {
-  const db = getDatabase();
-  db.query(`
+  db: SqlExecutor = getSqlConnection(),
+): Promise<void> {
+  await db.run(`
     INSERT INTO provisioning_job_logs (id, job_id, source, text, timestamp, step)
-    SELECT ?, ?, ?, ?, ?, ?
+    SELECT $1, $2, $3, $4, $5, $6
     WHERE EXISTS (
-      SELECT 1 FROM provisioning_jobs WHERE id = ? AND user_id = ?
+      SELECT 1 FROM provisioning_jobs WHERE id = $2 AND user_id = $7
     )
-  `).run(
+  `, [
     entry.id,
     jobId,
     entry.source,
     entry.text,
     entry.timestamp,
     entry.step ?? null,
-    jobId,
     userId,
-  );
+  ]);
 }
 
-export function loadProvisioningJob(userId: string, jobId: string): PersistedProvisioningJob | null {
-  const row = loadJobRow(userId, jobId);
-  if (!row) {
-    return null;
-  }
-  const job = parseJobRow(row);
-  if (!job) {
-    return null;
-  }
-  return {
-    job,
-    logs: getLogs(userId, jobId),
-  };
+export function loadProvisioningJob(userId: string, jobId: string): Promise<PersistedProvisioningJob | null> {
+  return getSqlConnection().transaction(async (db) => {
+    const row = await loadJobRow(db, userId, jobId);
+    const job = row && parseJobRow(row);
+    return job ? { job, logs: await getLogs(db, userId, jobId) } : null;
+  });
 }
 
-export function listProvisioningJobs(userId: string): ProvisioningJob[] {
-  const rows = getDatabase().query(`
+export async function listProvisioningJobs(userId: string): Promise<ProvisioningJob[]> {
+  const rows = await getSqlConnection().all<ProvisioningJobRow>(`
     SELECT ${PROVISIONING_JOB_COLUMNS}
     FROM provisioning_jobs job
     LEFT JOIN execution_hosts execution_host
       ON execution_host.id = job.execution_host_id
       AND execution_host.user_id = job.user_id
-    WHERE job.user_id = ?
+    WHERE job.user_id = $1
     ORDER BY job.updated_at DESC, job.created_at DESC
-  `).all(userId) as ProvisioningJobRow[];
+  `, [userId]);
   return rows.flatMap((row) => {
     const job = parseJobRow(row);
     return job ? [job] : [];
   });
 }
 
-export function dismissProvisioningJob(userId: string, jobId: string): boolean {
-  const result = getDatabase().query(
-    "DELETE FROM provisioning_jobs WHERE id = ? AND user_id = ?",
-  ).run(jobId, userId);
+export async function dismissProvisioningJob(userId: string, jobId: string): Promise<boolean> {
+  const result = await getSqlConnection().run(
+    "DELETE FROM provisioning_jobs WHERE id = $1 AND user_id = $2", [jobId, userId],
+  );
   return result.changes > 0;
 }
 
-export function recoverProvisioningJobs(userId: string): number {
-  const db = getDatabase();
-  const rows = db.query(`
+export function recoverProvisioningJobs(userId: string): Promise<number> {
+  return getSqlConnection().transaction(async (db) => recoverJobs(db, userId));
+}
+
+async function recoverJobs(db: SqlExecutor, userId: string): Promise<number> {
+  const rows = await db.all<ProvisioningJobRow>(`
     SELECT ${PROVISIONING_JOB_COLUMNS}
     FROM provisioning_jobs job
     LEFT JOIN execution_hosts execution_host
       ON execution_host.id = job.execution_host_id
       AND execution_host.user_id = job.user_id
-    WHERE job.user_id = ? AND job.status IN ('pending', 'running', 'verifying', 'interrupted')
-  `).all(userId) as ProvisioningJobRow[];
+    WHERE job.user_id = $1 AND job.status IN ('pending', 'running', 'verifying', 'interrupted')
+  `, [userId]);
   let updated = 0;
 
   for (const row of rows) {
@@ -351,18 +348,18 @@ export function recoverProvisioningJobs(userId: string): number {
     const recovered = row.status === "interrupted" ? job : recoverProvisioningJob(job);
     const nextState = recovered.state;
     const now = nextState.updatedAt;
-    const result = db.query(`
+    const result = await db.run(`
       UPDATE provisioning_jobs
-      SET state_json = ?, status = ?, updated_at = ?
-      WHERE id = ? AND user_id = ? AND status = ?
-    `).run(
+      SET state_json = $1, status = $2, updated_at = $3
+      WHERE id = $4 AND user_id = $5 AND status = $6
+    `, [
       serializeState(nextState),
       nextState.status,
       now,
       row.id,
       userId,
       row.status,
-    );
+    ]);
     if (result.changes > 0) {
       const entry: ProvisioningLogEntry = {
         id: crypto.randomUUID(),
@@ -371,7 +368,7 @@ export function recoverProvisioningJobs(userId: string): number {
         timestamp: now,
         ...(nextState.error?.step ? { step: nextState.error.step } : {}),
       };
-      appendProvisioningJobLog(userId, row.id, entry);
+      await appendProvisioningJobLog(userId, row.id, entry, db);
       updated += 1;
     }
   }

@@ -1,17 +1,8 @@
-/**
- * Query operations for workspace persistence.
- *
- * Note: Most exported functions are marked `async` despite using synchronous
- * bun:sqlite APIs. This is intentional for interface consistency — callers
- * already `await` these functions, and the persistence layer may switch to
- * async storage in the future.
- */
-
 import type { Workspace } from "@/shared/workspace";
-import { getDatabase } from "../database";
+import { getSqlExecutor } from "../database";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { rowToWorkspace } from "./helpers";
-import { requireResourcePersistenceUserId, workspacePersistenceParameters } from "../ownership";
+import { getPersistenceWorkspaceId, requireResourcePersistenceUserId } from "../ownership";
 import {
   EXECUTION_HOST_JOIN_COLUMNS,
   PROVISIONING_HOST_JOIN_COLUMNS,
@@ -19,32 +10,35 @@ import {
 
 const log = createLogger("persistence:workspaces");
 
+export const SELECT_WORKSPACES = `
+  SELECT workspace.*, ${EXECUTION_HOST_JOIN_COLUMNS},
+    ${PROVISIONING_HOST_JOIN_COLUMNS},
+    workspace_icon.mime_type AS workspace_icon_mime_type,
+    workspace_icon.updated_at AS workspace_icon_updated_at
+  FROM workspaces workspace
+  LEFT JOIN execution_hosts execution_host
+    ON execution_host.id = workspace.execution_host_id
+    AND execution_host.user_id = workspace.user_id
+  LEFT JOIN execution_hosts provisioning_host
+    ON provisioning_host.id = workspace.provisioning_host_id
+    AND provisioning_host.user_id = workspace.user_id
+  LEFT JOIN workspace_icons workspace_icon
+    ON workspace_icon.workspace_id = workspace.id
+    AND workspace_icon.user_id = workspace.user_id
+`;
+
 /**
  * List all workspaces sorted by name alphabetically.
  */
 export async function listWorkspaces(): Promise<Workspace[]> {
   log.debug("Listing all workspaces");
-  const db = getDatabase();
-  const userId = requireResourcePersistenceUserId("workspace");
-  const stmt = db.prepare(`
-    SELECT workspace.*, ${EXECUTION_HOST_JOIN_COLUMNS},
-      ${PROVISIONING_HOST_JOIN_COLUMNS},
-      workspace_icon.mime_type AS workspace_icon_mime_type,
-      workspace_icon.updated_at AS workspace_icon_updated_at
-    FROM workspaces workspace
-    LEFT JOIN execution_hosts execution_host
-      ON execution_host.id = workspace.execution_host_id
-      AND execution_host.user_id = workspace.user_id
-    LEFT JOIN execution_hosts provisioning_host
-      ON provisioning_host.id = workspace.provisioning_host_id
-      AND provisioning_host.user_id = workspace.user_id
-    LEFT JOIN workspace_icons workspace_icon
-      ON workspace_icon.workspace_id = workspace.id
-      AND workspace_icon.user_id = workspace.user_id
-    WHERE workspace.user_id = ? AND (? IS NULL OR workspace.id = ?)
-    ORDER BY workspace.name COLLATE NOCASE ASC
-  `);
-  const rows = stmt.all(userId, ...workspacePersistenceParameters()) as Array<Record<string, unknown>>;
+  const userId = await requireResourcePersistenceUserId("workspace");
+  const select = `${SELECT_WORKSPACES}
+    WHERE workspace.user_id = $1 AND (CAST($2 AS TEXT) IS NULL OR workspace.id = $2)`;
+  const rows = await getSqlExecutor().all<Record<string, unknown>>({
+    sqlite: `${select} ORDER BY workspace.name COLLATE NOCASE ASC`,
+    postgres: `${select} ORDER BY lower(workspace.name COLLATE "C") ASC`,
+  }, [userId, getPersistenceWorkspaceId() ?? null]);
   const workspaces = rows.map(rowToWorkspace);
   log.debug("Workspaces listed", { count: workspaces.length });
   return workspaces;
@@ -55,10 +49,10 @@ export async function listWorkspaces(): Promise<Workspace[]> {
  */
 export async function touchWorkspace(id: string): Promise<void> {
   log.debug("Touching workspace", { id });
-  const db = getDatabase();
-  db.run("UPDATE workspaces SET updated_at = ? WHERE id = ? AND user_id = ?", [
+  const userId = await requireResourcePersistenceUserId("workspace", id, id);
+  await getSqlExecutor().run("UPDATE workspaces SET updated_at = $1 WHERE id = $2 AND user_id = $3", [
     new Date().toISOString(),
     id,
-    requireResourcePersistenceUserId("workspace", id, id),
+    userId,
   ]);
 }

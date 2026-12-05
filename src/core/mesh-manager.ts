@@ -43,6 +43,7 @@ import {
   type ExecutionHostCapabilities,
 } from "@/shared/execution-host";
 import { createLogger } from "@pablozaiden/webapp/server";
+import { getSqlConnection } from "../persistence/database";
 import {
   InconsistentMeshControllerRelayGrantError,
   getControllerGrant,
@@ -238,13 +239,13 @@ export class MeshManager {
       && meshRoutesEqual(current.route, probed.route);
   }
 
-  private recordWorkerHealth(
+  private async recordWorkerHealth(
     worker: MeshWorkerRegistration,
     startedAt: number,
     status: "connected" | "disconnected",
-  ): boolean {
+  ): Promise<boolean> {
     const key = this.workerHealthKey(worker.localUserId, worker.workerNodeId);
-    const current = getWorkerRegistration(worker.workerNodeId, worker.localUserId);
+    const current = await getWorkerRegistration(worker.workerNodeId, worker.localUserId);
     const previous = this.workerHealth.get(key);
     if (!this.matchesWorkerProbe(current, worker) || previous && previous.startedAt > startedAt) {
       return false;
@@ -276,7 +277,7 @@ export class MeshManager {
       await refreshPendingWorkerRevocationTlsPin(notice, signal);
       const identity = await ensureLocalMeshNodeIdentity();
       const envelope: Omit<MeshRevocationNotice, "signature"> = {
-        protocolVersion: meshWorkerRouteVersion(target),
+        protocolVersion: await meshWorkerRouteVersion(target),
         controllerNodeId: identity.nodeId,
         workerNodeId: target.workerNodeId,
         controllerPublicKey: identity.publicKey,
@@ -286,8 +287,8 @@ export class MeshManager {
       };
       const signature = await signMeshPayload(buildMeshRevocationNoticeSigningPayload(envelope));
       // Re-enrollment cancels an older queued revocation, including after a crash.
-      if (getWorkerRegistration(target.workerNodeId, target.localUserId)?.grantStatus === "active") {
-        acknowledgeWorkerRevocation(notice.id, target.localUserId);
+      if ((await getWorkerRegistration(target.workerNodeId, target.localUserId))?.grantStatus === "active") {
+        await acknowledgeWorkerRevocation(notice.id, target.localUserId);
         return;
       }
       const response = await postMeshControlMessage(target.route, "api/mesh/internal/revocation",
@@ -298,8 +299,8 @@ export class MeshManager {
       if (!result || typeof result !== "object" || !("success" in result) || result.success !== true) {
         throw new DomainError("mesh_revocation_unconfirmed", "The worker did not confirm revocation cleanup.");
       }
-      acknowledgeWorkerRevocation(notice.id, target.localUserId);
-      if (getWorkerRegistration(target.workerNodeId, target.localUserId)?.grantStatus !== "active") {
+      await acknowledgeWorkerRevocation(notice.id, target.localUserId);
+      if ((await getWorkerRegistration(target.workerNodeId, target.localUserId))?.grantStatus !== "active") {
         meshStateEventEmitter.emit({
           type: "mesh.changed", reason: "revoked", impact: "resources",
           scope: { userId: target.localUserId, workerNodeIds: [target.workerNodeId] },
@@ -341,7 +342,7 @@ export class MeshManager {
           expiresAt,
         })
       : undefined;
-    const created = createMeshEnrollmentToken(
+    const created = await createMeshEnrollmentToken(
       userId,
       name,
       ttlSeconds,
@@ -391,7 +392,7 @@ export class MeshManager {
           expiresAt,
         })
       : undefined;
-    const created = workspaceWorkerEnrollmentService.create(userId, {
+    const created = await workspaceWorkerEnrollmentService.create(userId, {
       name,
       ttlSeconds,
       controller: {
@@ -414,7 +415,7 @@ export class MeshManager {
 
   async getWorkspaceWorkerEnrollment(userId: string, enrollmentId: string) {
     requireMeshRuntimeRole("controller");
-    const status = workspaceWorkerEnrollmentService.getStatus(userId, enrollmentId);
+    const status = await workspaceWorkerEnrollmentService.getStatus(userId, enrollmentId);
     if (status.enrollment.status === "expired") {
       await this.cleanupDedicatedWorker(userId, enrollmentId);
       return workspaceWorkerEnrollmentService.getStatus(userId, enrollmentId);
@@ -425,7 +426,7 @@ export class MeshManager {
   async reconcileWorkspaceWorkerEnrollments(userId: string): Promise<void> {
     requireMeshRuntimeRole("controller");
     const now = Date.now();
-    for (const status of workspaceWorkerEnrollmentService.list(userId)) {
+    for (const status of await workspaceWorkerEnrollmentService.list(userId)) {
       if (
         !["pending", "connected"].includes(status.enrollment.status)
         || Date.parse(status.enrollment.expiresAt) > now
@@ -433,7 +434,7 @@ export class MeshManager {
         continue;
       }
       try {
-        workspaceWorkerEnrollmentService.markFailed(
+        await workspaceWorkerEnrollmentService.markFailed(
           userId,
           status.enrollment.id,
           "enrollment_expired",
@@ -462,7 +463,7 @@ export class MeshManager {
     enrollmentId: string,
   ): Promise<void> {
     requireMeshRuntimeRole("controller");
-    const status = workspaceWorkerEnrollmentService.getStatus(userId, enrollmentId);
+    const status = await workspaceWorkerEnrollmentService.getStatus(userId, enrollmentId);
     if (status.enrollment.status === "attached") {
       throw new DomainError(
         "workspace_worker_already_attached",
@@ -562,7 +563,7 @@ export class MeshManager {
         );
       }
     } else if (relayRoute) {
-      const pairing = controllerRelayService.assertEnrollmentRelayRoute(
+      const pairing = await controllerRelayService.assertEnrollmentRelayRoute(
         relayRoute,
       );
       if (
@@ -587,7 +588,7 @@ export class MeshManager {
     }
 
     // Consume the enrollment token atomically
-    const tokenResult = consumeMeshEnrollmentToken(
+    const tokenResult = await consumeMeshEnrollmentToken(
       envelope.enrollmentToken,
       {
         nodeId: identity.nodeId,
@@ -607,7 +608,7 @@ export class MeshManager {
       );
     }
     try {
-      assertActiveControllerWorkerIdentity({
+      await assertActiveControllerWorkerIdentity({
         nodeId: envelope.workerNodeId,
         publicKey: envelope.workerPublicKey,
         fingerprint: envelope.workerFingerprint,
@@ -725,7 +726,7 @@ export class MeshManager {
             : {}),
         });
         if (workspaceWorkerEnrollmentId) {
-          workspaceWorkerEnrollmentService.markConnected(
+          await workspaceWorkerEnrollmentService.markConnected(
             tokenResult.userId,
             workspaceWorkerEnrollmentId,
             envelope.workerNodeId,
@@ -760,7 +761,7 @@ export class MeshManager {
             });
           }
           try {
-            workspaceWorkerEnrollmentService.markFailed(
+            await workspaceWorkerEnrollmentService.markFailed(
               tokenResult.userId,
               workspaceWorkerEnrollmentId,
               "workspace_worker_connection_failed",
@@ -836,16 +837,16 @@ export class MeshManager {
     const workers = await listWorkerRegistrations(userId);
     return {
       node: identity,
-      workers: workers.map((worker) => {
+      workers: await Promise.all(workers.map(async (worker) => {
         const health = this.workerHealth.get(this.workerHealthKey(userId, worker.workerNodeId));
         return {
           ...worker,
-          routeSecurity: meshWorkerRouteSecurity(worker),
+          routeSecurity: await meshWorkerRouteSecurity(worker),
           connectionStatus: worker.grantStatus === "revoked" ? "disconnected"
             : health && this.matchesWorkerProbe(worker, health.worker) ? health.status
             : "checking",
         };
-      }),
+      })),
       protocol: getLocalMeshProtocolMetadata(),
     };
   }
@@ -926,7 +927,7 @@ export class MeshManager {
       Date.now() + MESH_WORKER_KILL_REQUEST_TTL_MS,
     ).toISOString();
     const envelope: Omit<MeshWorkerKillRequest, "signature"> = {
-      protocolVersion: meshWorkerRouteVersion(registration),
+      protocolVersion: await meshWorkerRouteVersion(registration),
       controllerNodeId: identity.nodeId,
       workerNodeId,
       controllerPublicKey: identity.publicKey,
@@ -986,7 +987,7 @@ export class MeshManager {
     workerEndpoint: string,
   ): Promise<void> {
     requireMeshRuntimeRole("controller");
-    const update = workspaceWorkerEnrollmentService.updateWorkerEndpoint(
+    const update = await workspaceWorkerEnrollmentService.updateWorkerEndpoint(
       userId,
       enrollmentId,
       workerEndpoint,
@@ -1039,7 +1040,7 @@ export class MeshManager {
       });
     } finally {
       if (registration.workspaceWorkerEnrollmentId) {
-        workspaceWorkerEnrollmentService.markFailed(
+        await workspaceWorkerEnrollmentService.markFailed(
           userId,
           registration.workspaceWorkerEnrollmentId,
           "workspace_deleted",
@@ -1061,10 +1062,10 @@ export class MeshManager {
     options: { preserveRegistration?: boolean } = {},
   ): Promise<void> {
     requireMeshRuntimeRole("controller");
-    let status = workspaceWorkerEnrollmentService.getStatus(userId, enrollmentId);
+    let status = await workspaceWorkerEnrollmentService.getStatus(userId, enrollmentId);
     const workerNodeId = status.enrollment.workerNodeId;
     if (!workerNodeId) {
-      workspaceWorkerEnrollmentService.markFailed(
+      await workspaceWorkerEnrollmentService.markFailed(
         userId,
         enrollmentId,
         "enrollment_cancelled",
@@ -1076,7 +1077,7 @@ export class MeshManager {
     }
 
     if (!status.worker) {
-      const host = getExecutionHostByRef(userId, {
+      const host = await getExecutionHostByRef(userId, {
         kind: "mesh",
         scope: status.enrollment.workspaceId ? "workspace" : "enrollment",
         ...(status.enrollment.workspaceId
@@ -1085,9 +1086,9 @@ export class MeshManager {
         nodeId: workerNodeId,
       });
       if (host) {
-        deleteExecutionHost(userId, host.id);
+        await deleteExecutionHost(userId, host.id);
       }
-      workspaceWorkerEnrollmentService.markFailed(
+      await workspaceWorkerEnrollmentService.markFailed(
         userId,
         enrollmentId,
         "worker_registration_missing",
@@ -1100,7 +1101,7 @@ export class MeshManager {
 
     if (status.worker?.grantStatus === "active") {
       await this.revokeDedicatedWorker(userId, enrollmentId);
-      status = workspaceWorkerEnrollmentService.getStatus(userId, enrollmentId);
+      status = await workspaceWorkerEnrollmentService.getStatus(userId, enrollmentId);
     }
     if (status.worker?.grantStatus === "revoked" && options.preserveRegistration !== true) {
       await this.removeDedicatedWorker(userId, workerNodeId);
@@ -1201,41 +1202,44 @@ export class MeshManager {
       );
     }
     options.signal?.throwIfAborted();
-    const current = getWorkerRegistration(worker.workerNodeId, worker.localUserId);
-    if (!current || !this.matchesWorkerProbe(current, worker)) {
-      throw new DomainError("mesh_worker_not_found", "The worker registration changed during the health check.");
-    }
-    if (health.workerConfigRevision < current.workerConfigRevision) {
-      throw new DomainError(
-        "mesh_health_check_response_invalid",
-        "The worker health response contains a stale configuration revision.",
-      );
-    }
-    if (
-      health.workerConfigRevision === current.workerConfigRevision
-      && (health.workerDirectory !== current.workerDirectory
-        || health.workerAcceptRemoteExecution !== current.workerAcceptRemoteExecution)
-    ) {
-      throw new DomainError(
-        "mesh_health_check_response_invalid",
-        "The worker changed configuration without advancing its revision.",
-      );
-    }
-    const impact = workerSnapshotImpact(current, { ...health, workerCapabilities });
-    await updateWorkerHealthSnapshot({
-      workerNodeId: worker.workerNodeId,
-      localUserId: worker.localUserId,
-      directory: health.workerDirectory,
-      platform: health.workerPlatform ?? null,
-      capabilities: workerCapabilities,
-      acceptRemoteExecution: health.workerAcceptRemoteExecution,
-      configRevision: health.workerConfigRevision,
-      binaryVersion: health.binaryVersion,
-      supportedProtocolVersions: health.supportedProtocolVersions,
-      preferredProtocolVersion: health.preferredProtocolVersion,
-      negotiatedProtocolVersion: health.protocolVersion,
+    return getSqlConnection().transaction(async (transaction) => {
+      const current = await getWorkerRegistration(worker.workerNodeId, worker.localUserId, transaction);
+      options.signal?.throwIfAborted();
+      if (!current || !this.matchesWorkerProbe(current, worker)) {
+        throw new DomainError("mesh_worker_not_found", "The worker registration changed during the health check.");
+      }
+      if (health.workerConfigRevision < current.workerConfigRevision) {
+        throw new DomainError(
+          "mesh_health_check_response_invalid",
+          "The worker health response contains a stale configuration revision.",
+        );
+      }
+      if (
+        health.workerConfigRevision === current.workerConfigRevision
+        && (health.workerDirectory !== current.workerDirectory
+          || health.workerAcceptRemoteExecution !== current.workerAcceptRemoteExecution)
+      ) {
+        throw new DomainError(
+          "mesh_health_check_response_invalid",
+          "The worker changed configuration without advancing its revision.",
+        );
+      }
+      const impact = workerSnapshotImpact(current, { ...health, workerCapabilities });
+      await updateWorkerHealthSnapshot({
+        workerNodeId: worker.workerNodeId,
+        localUserId: worker.localUserId,
+        directory: health.workerDirectory,
+        platform: health.workerPlatform ?? null,
+        capabilities: workerCapabilities,
+        acceptRemoteExecution: health.workerAcceptRemoteExecution,
+        configRevision: health.workerConfigRevision,
+        binaryVersion: health.binaryVersion,
+        supportedProtocolVersions: health.supportedProtocolVersions,
+        preferredProtocolVersion: health.preferredProtocolVersion,
+        negotiatedProtocolVersion: health.protocolVersion,
+      }, transaction);
+      return impact;
     });
-    return impact;
   }
 
   async checkWorkerReachability(
@@ -1258,12 +1262,12 @@ export class MeshManager {
     } catch (error) {
       if (!options.signal?.aborted
         && !(isDomainError(error) && error.code === "mesh_worker_binary_version_mismatch")
-        && this.recordWorkerHealth(worker, startedAt, "disconnected")) {
+        && await this.recordWorkerHealth(worker, startedAt, "disconnected")) {
         meshStateEventEmitter.emit({ type: "mesh.changed", reason: "health", impact: "inventory" }, { userId });
       }
       throw error;
     }
-    this.recordWorkerHealth(worker, startedAt, "connected");
+    await this.recordWorkerHealth(worker, startedAt, "connected");
     meshStateEventEmitter.emit(
       impact === "inventory"
         ? { type: "mesh.changed", reason: "health", impact }
@@ -1847,7 +1851,7 @@ export class MeshManager {
         "The worker kill sender identity does not match the stored grant.",
       );
     }
-    const nonceClaim = claimMeshWorkerKillNonce(
+    const nonceClaim = await claimMeshWorkerKillNonce(
       envelope.nonce,
       new Date(expiresAt).toISOString(),
     );

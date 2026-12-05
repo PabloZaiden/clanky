@@ -44,7 +44,8 @@ import {
   buildMeshTargetKey,
   buildMeshWorkspaceTargetKey,
 } from "./workspace-target-key";
-import { getDatabase } from "./database";
+import { getSqlConnection, getSqlExecutor } from "./database";
+import type { SqlExecutor } from "./sql-connection";
 import { InvalidMeshRelayRouteError } from "./errors";
 import { assertActiveControllerWorkerIdentity } from "./controller-relay-pairing";
 
@@ -131,7 +132,6 @@ function getWorkerRegistrationTargetKey(
 export async function saveWorkerRegistration(
   input: SaveWorkerRegistrationInput,
 ): Promise<MeshWorkerRegistration> {
-  const db = getDatabase();
   const now = new Date().toISOString();
   const route: MeshPeerRoute = input.route ?? {
     kind: "direct",
@@ -141,14 +141,15 @@ export async function saveWorkerRegistration(
     tlsCertificate: input.workerTlsCertificate,
     tlsFingerprint: input.workerTlsFingerprint,
   };
-  assertActiveControllerWorkerIdentity({
-    nodeId: input.workerNodeId,
-    publicKey: input.workerPublicKey,
-    fingerprint: input.workerFingerprint,
-  });
+  const reg = await getSqlConnection().transaction(async (transaction) => {
+    await assertActiveControllerWorkerIdentity({
+      nodeId: input.workerNodeId,
+      publicKey: input.workerPublicKey,
+      fingerprint: input.workerFingerprint,
+    }, transaction);
 
-  db.run(
-    `INSERT INTO mesh_worker_registrations (
+    const row = await transaction.get<WorkerRegistrationRow>(
+      `INSERT INTO mesh_worker_registrations (
       worker_node_id, local_user_id, worker_instance_name,
       worker_endpoint, worker_transport,
       worker_public_key, worker_fingerprint, worker_encryption_public_key,
@@ -156,13 +157,14 @@ export async function saveWorkerRegistration(
       route_kind, relay_url, relay_fingerprint,
       worker_directory, worker_platform_os, worker_platform_architecture,
       worker_capabilities_json,
-      worker_accept_remote_execution,       worker_config_revision, registration_scope,
+      worker_accept_remote_execution, worker_config_revision, registration_scope,
       workspace_worker_enrollment_id, workspace_id,
       worker_binary_version, worker_supported_protocol_versions_json,
       worker_preferred_protocol_version, worker_negotiated_protocol_version,
       worker_protocol_updated_at, grant_status, created_at, updated_at
     ) VALUES (
-      ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+      $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+      $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, 'active', $27, $27
     )
     ON CONFLICT(local_user_id, worker_node_id) DO UPDATE SET
       worker_instance_name = excluded.worker_instance_name,
@@ -191,72 +193,59 @@ export async function saveWorkerRegistration(
       workspace_worker_enrollment_id = excluded.workspace_worker_enrollment_id,
       workspace_id = excluded.workspace_id,
       grant_status = 'active',
-      updated_at = excluded.updated_at`,
-    [
-      input.workerNodeId,
+      updated_at = excluded.updated_at
+    RETURNING *`,
+      [
+        input.workerNodeId,
+        input.localUserId,
+        input.workerInstanceName,
+        input.workerEndpoint,
+        input.workerTransport,
+        input.workerPublicKey,
+        input.workerFingerprint,
+        input.workerEncryptionPublicKey,
+        input.workerTlsCertificate,
+        input.workerTlsFingerprint,
+        isMeshOutboundRoute(route) ? "direct-outbound" : route.kind,
+        route.kind === "relay" ? route.relayUrl : null,
+        route.kind === "relay" ? route.relayFingerprint : null,
+        input.workerDirectory,
+        input.workerPlatform?.os ?? null,
+        input.workerPlatform?.architecture ?? null,
+        input.workerCapabilities ? JSON.stringify(input.workerCapabilities) : null,
+        input.workerAcceptRemoteExecution ? 1 : 0,
+        input.workerConfigRevision,
+        input.registrationScope ?? "global",
+        input.workspaceWorkerEnrollmentId ?? null,
+        input.workspaceId ?? null,
+        input.workerBinaryVersion ?? null,
+        JSON.stringify(input.workerSupportedProtocolVersions),
+        input.workerPreferredProtocolVersion,
+        input.workerNegotiatedProtocolVersion,
+        now,
+      ],
+    );
+    if (!row) throw new Error("Failed to save worker registration");
+    const registration = mapWorkerRegistrationRow(row);
+
+    await transaction.run("DELETE FROM mesh_worker_revocations WHERE local_user_id = $1 AND worker_node_id = $2",
+      [input.localUserId, input.workerNodeId]);
+
+    // Keep dedicated hosts scoped to their enrollment or workspace.
+    await ensureExecutionHost(
       input.localUserId,
-      input.workerInstanceName,
-      input.workerEndpoint,
-      input.workerTransport,
-      input.workerPublicKey,
-      input.workerFingerprint,
-      input.workerEncryptionPublicKey,
-      input.workerTlsCertificate,
-      input.workerTlsFingerprint,
-      isMeshOutboundRoute(route) ? "direct-outbound" : route.kind,
-      route.kind === "relay" ? route.relayUrl : null,
-      route.kind === "relay" ? route.relayFingerprint : null,
-      input.workerDirectory,
-      input.workerPlatform?.os ?? null,
-      input.workerPlatform?.architecture ?? null,
-      input.workerCapabilities ? JSON.stringify(input.workerCapabilities) : null,
-      input.workerAcceptRemoteExecution ? 1 : 0,
-      input.workerConfigRevision,
-      input.registrationScope ?? "global",
-      input.workspaceWorkerEnrollmentId ?? null,
-      input.workspaceId ?? null,
-      input.workerBinaryVersion ?? null,
-      JSON.stringify(input.workerSupportedProtocolVersions),
-      input.workerPreferredProtocolVersion,
-      input.workerNegotiatedProtocolVersion,
-      now,
-      "active",
-      now,
-      now,
-    ],
-  );
-
-  db.run("DELETE FROM mesh_worker_revocations WHERE local_user_id = ? AND worker_node_id = ?",
-    [input.localUserId, input.workerNodeId]);
-
-  // Ensure the worker's canonical host exists, but keep dedicated hosts
-  // scoped to their enrollment or workspace instead of global discovery.
-  ensureExecutionHost(
-    input.localUserId,
-    getWorkerRegistrationExecutionHostRef({
-      workerNodeId: input.workerNodeId,
-      registrationScope: input.registrationScope ?? "global",
-      workspaceWorkerEnrollmentId: input.workspaceWorkerEnrollmentId ?? null,
-      workspaceId: input.workspaceId ?? null,
-    }),
-    getWorkerRegistrationTargetKey({
-      workerNodeId: input.workerNodeId,
-      registrationScope: input.registrationScope ?? "global",
-      workspaceWorkerEnrollmentId: input.workspaceWorkerEnrollmentId,
-      workspaceId: input.workspaceId,
-    }),
-    {
-      runtime: {
-        platform: input.workerPlatform ?? null,
-        capabilities: input.workerCapabilities ?? {},
+      getWorkerRegistrationExecutionHostRef(registration),
+      getWorkerRegistrationTargetKey(input),
+      {
+        runtime: {
+          platform: input.workerPlatform ?? null,
+          capabilities: input.workerCapabilities ?? {},
+        },
       },
-    },
-  );
-
-  const reg = await getWorkerRegistration(input.workerNodeId, input.localUserId);
-  if (!reg) {
-    throw new Error("Failed to save worker registration");
-  }
+      transaction,
+    );
+    return registration;
+  });
 
   log.info("Saved worker registration", {
     workerNodeId: input.workerNodeId,
@@ -266,73 +255,70 @@ export async function saveWorkerRegistration(
   return reg;
 }
 
-export function getWorkerRegistration(
+export async function getWorkerRegistration(
   workerNodeId: string,
   localUserId: string,
-): MeshWorkerRegistration | null {
-  const db = getDatabase();
-  const row = db
-    .query("SELECT * FROM mesh_worker_registrations WHERE worker_node_id = ? AND local_user_id = ?")
-    .get(workerNodeId, localUserId) as WorkerRegistrationRow | null;
+  executor: SqlExecutor = getSqlExecutor(),
+): Promise<MeshWorkerRegistration | null> {
+  const row = await executor.get<WorkerRegistrationRow>(
+    "SELECT * FROM mesh_worker_registrations WHERE worker_node_id = $1 AND local_user_id = $2",
+    [workerNodeId, localUserId],
+  );
   return row ? mapWorkerRegistrationRow(row) : null;
 }
 
-export function migrateWorkerEncryptionKey(worker: MeshWorkerRegistration, publicKey: string): boolean {
-  return getDatabase().run(
-    `UPDATE mesh_worker_registrations SET worker_encryption_public_key = ?, updated_at = ?
-     WHERE worker_node_id = ? AND local_user_id = ? AND grant_status = 'active'
-       AND worker_public_key = ? AND worker_encryption_public_key IN (?, ?)`,
+export async function migrateWorkerEncryptionKey(worker: MeshWorkerRegistration, publicKey: string): Promise<boolean> {
+  const result = await getSqlExecutor().run(
+    `UPDATE mesh_worker_registrations SET worker_encryption_public_key = $1, updated_at = $2
+     WHERE worker_node_id = $3 AND local_user_id = $4 AND grant_status = 'active'
+       AND worker_public_key = $5 AND worker_encryption_public_key IN ($6, $1)`,
     [publicKey, new Date().toISOString(), worker.workerNodeId, worker.localUserId,
-      worker.workerPublicKey, worker.workerEncryptionPublicKey, publicKey],
-  ).changes === 1;
+      worker.workerPublicKey, worker.workerEncryptionPublicKey],
+  );
+  return result.changes === 1;
 }
 
-export function migrateWorkerTlsPin(
+export async function migrateWorkerTlsPin(
   worker: MeshWorkerRegistration, previous: string, certificate: string, fingerprint: string,
-): boolean {
-  return getDatabase().run(
-    `UPDATE mesh_worker_registrations SET worker_tls_certificate = ?, worker_tls_fingerprint = ?, updated_at = ?
-     WHERE worker_node_id = ? AND local_user_id = ? AND grant_status = 'active'
-       AND route_kind = 'direct' AND worker_endpoint = ? AND worker_public_key = ?
-       AND worker_tls_fingerprint IN (?, ?)`,
+): Promise<boolean> {
+  const result = await getSqlExecutor().run(
+    `UPDATE mesh_worker_registrations SET worker_tls_certificate = $1, worker_tls_fingerprint = $2, updated_at = $3
+     WHERE worker_node_id = $4 AND local_user_id = $5 AND grant_status = 'active'
+       AND route_kind = 'direct' AND worker_endpoint = $6 AND worker_public_key = $7
+       AND worker_tls_fingerprint IN ($8, $2)`,
     [certificate, fingerprint, new Date().toISOString(), worker.workerNodeId, worker.localUserId,
-      worker.workerEndpoint, worker.workerPublicKey, previous, fingerprint],
-  ).changes === 1;
+      worker.workerEndpoint, worker.workerPublicKey, previous],
+  );
+  return result.changes === 1;
 }
 
 export async function listWorkerRegistrations(
   localUserId: string,
 ): Promise<MeshWorkerRegistration[]> {
-  const db = getDatabase();
-  const rows = db
-    .query(
-      "SELECT * FROM mesh_worker_registrations WHERE local_user_id = ? ORDER BY created_at ASC",
-    )
-    .all(localUserId) as WorkerRegistrationRow[];
+  const rows = await getSqlExecutor().all<WorkerRegistrationRow>(
+    "SELECT * FROM mesh_worker_registrations WHERE local_user_id = $1 ORDER BY created_at ASC",
+    [localUserId],
+  );
   return mapValidWorkerRegistrationRows(rows);
 }
 
 export async function listActiveWorkerRegistrations(
   localUserId: string,
 ): Promise<MeshWorkerRegistration[]> {
-  const db = getDatabase();
-  const rows = db
-    .query(
-      "SELECT * FROM mesh_worker_registrations WHERE local_user_id = ? AND grant_status = 'active' ORDER BY created_at ASC",
-    )
-    .all(localUserId) as WorkerRegistrationRow[];
+  const rows = await getSqlExecutor().all<WorkerRegistrationRow>(
+    "SELECT * FROM mesh_worker_registrations WHERE local_user_id = $1 AND grant_status = 'active' ORDER BY created_at ASC",
+    [localUserId],
+  );
   return mapValidWorkerRegistrationRows(rows);
 }
 
 export async function listGloballyDiscoverableWorkerRegistrations(
   localUserId: string,
 ): Promise<MeshWorkerRegistration[]> {
-  const db = getDatabase();
-  const rows = db
-    .query(
-      "SELECT * FROM mesh_worker_registrations WHERE local_user_id = ? AND grant_status = 'active' AND registration_scope = 'global' ORDER BY created_at ASC",
-    )
-    .all(localUserId) as WorkerRegistrationRow[];
+  const rows = await getSqlExecutor().all<WorkerRegistrationRow>(
+    "SELECT * FROM mesh_worker_registrations WHERE local_user_id = $1 AND grant_status = 'active' AND registration_scope = 'global' ORDER BY created_at ASC",
+    [localUserId],
+  );
   return mapValidWorkerRegistrationRows(rows);
 }
 
@@ -341,19 +327,19 @@ export async function revokeWorkerRegistration(
   localUserId: string,
   scope: MeshWorkerRegistrationScope,
 ): Promise<"revoked" | "not-found" | "scope-mismatch"> {
-  const db = getDatabase();
   const now = new Date().toISOString();
 
-  const txn = db.transaction((): "revoked" | "not-found" | "scope-mismatch" => {
-    const row = db
-      .query("SELECT * FROM mesh_worker_registrations WHERE worker_node_id = ? AND local_user_id = ?")
-      .get(workerNodeId, localUserId) as WorkerRegistrationRow | null;
+  const result = await getSqlConnection().transaction(async (transaction) => {
+    const row = await transaction.get<WorkerRegistrationRow>(
+      "SELECT * FROM mesh_worker_registrations WHERE worker_node_id = $1 AND local_user_id = $2",
+      [workerNodeId, localUserId],
+    );
     if (!row) return "not-found";
     if (row.registration_scope !== scope) return "scope-mismatch";
-    db.run(`INSERT INTO mesh_worker_revocations (id, local_user_id, worker_node_id, registration_json)
-      VALUES (?, ?, ?, ?) ON CONFLICT(local_user_id, worker_node_id) DO NOTHING`,
+    await transaction.run(`INSERT INTO mesh_worker_revocations (id, local_user_id, worker_node_id, registration_json)
+      VALUES ($1, $2, $3, $4) ON CONFLICT(local_user_id, worker_node_id) DO NOTHING`,
     [crypto.randomUUID(), localUserId, workerNodeId, JSON.stringify(row)]);
-    const host = getExecutionHostByRef(
+    const host = await getExecutionHostByRef(
       localUserId,
       getWorkerRegistrationExecutionHostRef({
         workerNodeId: row.worker_node_id,
@@ -361,22 +347,22 @@ export async function revokeWorkerRegistration(
         workspaceWorkerEnrollmentId: row.workspace_worker_enrollment_id,
         workspaceId: row.workspace_id,
       }),
+      transaction,
     );
     if (scope === "global") {
-      db.run("DELETE FROM mesh_worker_registrations WHERE worker_node_id = ? AND local_user_id = ?",
+      await transaction.run("DELETE FROM mesh_worker_registrations WHERE worker_node_id = $1 AND local_user_id = $2",
         [workerNodeId, localUserId]);
     } else {
-      db.run("UPDATE mesh_worker_registrations SET grant_status = 'revoked', updated_at = ? WHERE worker_node_id = ? AND local_user_id = ?",
+      await transaction.run("UPDATE mesh_worker_registrations SET grant_status = 'revoked', updated_at = $1 WHERE worker_node_id = $2 AND local_user_id = $3",
         [now, workerNodeId, localUserId]);
     }
 
     if (host) {
-      revokeExecutionHost(localUserId, host.id);
+      await revokeExecutionHost(localUserId, host.id, transaction);
     }
     return "revoked";
   });
 
-  const result = txn();
   if (result === "revoked") log.info("Revoked worker registration", { workerNodeId, scope });
   return result;
 }
@@ -386,26 +372,38 @@ export interface PendingWorkerRevocation {
   registration: MeshWorkerRegistration;
 }
 
-export function migratePendingWorkerRevocationTlsPin(
+export async function migratePendingWorkerRevocationTlsPin(
   notice: PendingWorkerRevocation, previous: string, certificate: string, fingerprint: string,
-): boolean {
+): Promise<boolean> {
   const worker = notice.registration;
-  return getDatabase().run(
+  const executor = getSqlExecutor();
+  const extract = (field: "route_kind" | "worker_endpoint" | "worker_public_key" | "worker_tls_fingerprint") =>
+    executor.dialect === "sqlite"
+      ? `json_extract(registration_json, '$.${field}')`
+      : `(CAST(registration_json AS jsonb) ->> '${field}')`;
+  const update = executor.dialect === "sqlite"
+    ? "json_set(registration_json, '$.worker_tls_certificate', $1, '$.worker_tls_fingerprint', $2)"
+    : `CAST(jsonb_set(
+        jsonb_set(CAST(registration_json AS jsonb), '{worker_tls_certificate}', to_jsonb(CAST($1 AS TEXT))),
+        '{worker_tls_fingerprint}', to_jsonb(CAST($2 AS TEXT))) AS TEXT)`;
+  const result = await executor.run(
     `UPDATE mesh_worker_revocations
-     SET registration_json = json_set(registration_json, '$.worker_tls_certificate', ?, '$.worker_tls_fingerprint', ?)
-     WHERE id = ? AND local_user_id = ? AND worker_node_id = ?
-       AND json_extract(registration_json, '$.route_kind') = 'direct'
-       AND json_extract(registration_json, '$.worker_endpoint') = ?
-       AND json_extract(registration_json, '$.worker_public_key') = ?
-       AND json_extract(registration_json, '$.worker_tls_fingerprint') IN (?, ?)`,
+     SET registration_json = ${update}
+     WHERE id = $3 AND local_user_id = $4 AND worker_node_id = $5
+       AND ${extract("route_kind")} = 'direct'
+       AND ${extract("worker_endpoint")} = $6
+       AND ${extract("worker_public_key")} = $7
+       AND ${extract("worker_tls_fingerprint")} IN ($8, $2)`,
     [certificate, fingerprint, notice.id, worker.localUserId, worker.workerNodeId,
-      worker.workerEndpoint, worker.workerPublicKey, previous, fingerprint],
-  ).changes === 1;
+      worker.workerEndpoint, worker.workerPublicKey, previous],
+  );
+  return result.changes === 1;
 }
 
 export async function listPendingWorkerRevocations(localUserId: string): Promise<PendingWorkerRevocation[]> {
-  const rows = getDatabase().query("SELECT id, registration_json FROM mesh_worker_revocations WHERE local_user_id = ?")
-    .all(localUserId) as Array<{ id: string; registration_json: string }>;
+  const rows = await getSqlExecutor().all<{ id: string; registration_json: string }>(
+    "SELECT id, registration_json FROM mesh_worker_revocations WHERE local_user_id = $1", [localUserId],
+  );
   const pending: PendingWorkerRevocation[] = [];
   for (const row of rows) {
     try {
@@ -418,81 +416,80 @@ export async function listPendingWorkerRevocations(localUserId: string): Promise
   return pending;
 }
 
-export function acknowledgeWorkerRevocation(id: string, localUserId: string): void {
-  getDatabase().run("DELETE FROM mesh_worker_revocations WHERE id = ? AND local_user_id = ?", [id, localUserId]);
+export async function acknowledgeWorkerRevocation(id: string, localUserId: string): Promise<void> {
+  await getSqlExecutor().run(
+    "DELETE FROM mesh_worker_revocations WHERE id = $1 AND local_user_id = $2",
+    [id, localUserId],
+  );
 }
 
 export async function deleteRevokedWorkerRegistration(
   workerNodeId: string,
   localUserId: string,
 ): Promise<void> {
-  const db = getDatabase();
-  const row = db
-    .query(
-      "SELECT * FROM mesh_worker_registrations WHERE worker_node_id = ? AND local_user_id = ? AND grant_status = 'revoked'",
-    )
-    .get(workerNodeId, localUserId) as WorkerRegistrationRow | null;
-  if (!row) {
+  const removed = await getSqlConnection().transaction(async (transaction) => {
+    const row = await transaction.get<WorkerRegistrationRow>(
+      `DELETE FROM mesh_worker_registrations WHERE worker_node_id = $1 AND local_user_id = $2
+       AND grant_status = 'revoked' RETURNING *`,
+      [workerNodeId, localUserId],
+    );
+    if (!row) return false;
+    if (row.registration_scope === "workspace") {
+      const host = await getExecutionHostByRef(
+        localUserId,
+        getWorkerRegistrationExecutionHostRef({
+          workerNodeId: row.worker_node_id,
+          registrationScope: "workspace",
+          workspaceWorkerEnrollmentId: row.workspace_worker_enrollment_id,
+          workspaceId: row.workspace_id,
+        }),
+        transaction,
+      );
+      if (host) await deleteExecutionHost(localUserId, host.id, transaction);
+    }
+    return true;
+  });
+  if (!removed) {
     log.debug("Revoked worker registration was already removed", { workerNodeId });
     return;
-  }
-  const host = getExecutionHostByRef(
-    localUserId,
-    getWorkerRegistrationExecutionHostRef({
-      workerNodeId: row.worker_node_id,
-      registrationScope: row.registration_scope === "workspace"
-        ? "workspace"
-        : "global",
-      workspaceWorkerEnrollmentId: row.workspace_worker_enrollment_id,
-      workspaceId: row.workspace_id,
-    }),
-  );
-  const result = db.run(
-    "DELETE FROM mesh_worker_registrations WHERE worker_node_id = ? AND local_user_id = ? AND grant_status = 'revoked'",
-    [workerNodeId, localUserId],
-  );
-  if (result.changes > 0 && row.registration_scope === "workspace" && host) {
-    deleteExecutionHost(localUserId, host.id);
   }
   log.info("Deleted revoked worker registration", { workerNodeId });
 }
 
-export function getWorkerRegistrationByEnrollment(
+export async function getWorkerRegistrationByEnrollment(
   enrollmentId: string,
   localUserId: string,
-): MeshWorkerRegistration | null {
-  const row = getDatabase()
-    .query(
-      "SELECT * FROM mesh_worker_registrations WHERE workspace_worker_enrollment_id = ? AND local_user_id = ?",
-    )
-    .get(enrollmentId, localUserId) as WorkerRegistrationRow | null;
+): Promise<MeshWorkerRegistration | null> {
+  const row = await getSqlExecutor().get<WorkerRegistrationRow>(
+    "SELECT * FROM mesh_worker_registrations WHERE workspace_worker_enrollment_id = $1 AND local_user_id = $2",
+    [enrollmentId, localUserId],
+  );
   return row ? mapWorkerRegistrationRow(row) : null;
 }
 
-export function getWorkerRegistrationByWorkspace(
+export async function getWorkerRegistrationByWorkspace(
   workspaceId: string,
   localUserId: string,
-): MeshWorkerRegistration | null {
-  const row = getDatabase()
-    .query(
-      "SELECT * FROM mesh_worker_registrations WHERE workspace_id = ? AND local_user_id = ?",
-    )
-    .get(workspaceId, localUserId) as WorkerRegistrationRow | null;
+): Promise<MeshWorkerRegistration | null> {
+  const row = await getSqlExecutor().get<WorkerRegistrationRow>(
+    "SELECT * FROM mesh_worker_registrations WHERE workspace_id = $1 AND local_user_id = $2",
+    [workspaceId, localUserId],
+  );
   return row ? mapWorkerRegistrationRow(row) : null;
 }
 
-export function updateWorkerRegistrationEndpoint(input: {
+export async function updateWorkerRegistrationEndpoint(input: {
   workerNodeId: string;
   localUserId: string;
   workerEndpoint: string;
-}): MeshWorkerRegistration {
-  const db = getDatabase();
+}): Promise<MeshWorkerRegistration> {
   const now = new Date().toISOString();
-  const result = db.run(
+  const row = await getSqlExecutor().get<WorkerRegistrationRow>(
     `UPDATE mesh_worker_registrations
-     SET worker_endpoint = ?, updated_at = ?
-     WHERE worker_node_id = ? AND local_user_id = ?
-       AND registration_scope = 'workspace' AND grant_status = 'active'`,
+     SET worker_endpoint = $1, updated_at = $2
+     WHERE worker_node_id = $3 AND local_user_id = $4
+       AND registration_scope = 'workspace' AND grant_status = 'active'
+     RETURNING *`,
     [
       input.workerEndpoint,
       now,
@@ -500,58 +497,51 @@ export function updateWorkerRegistrationEndpoint(input: {
       input.localUserId,
     ],
   );
-  if (result.changes === 0) {
+  if (!row) {
     throw new Error(`Active workspace worker registration not found: ${input.workerNodeId}`);
   }
-  const registration = getWorkerRegistration(input.workerNodeId, input.localUserId);
-  if (!registration) {
-    throw new Error(`Worker registration not found after endpoint update: ${input.workerNodeId}`);
-  }
-  return registration;
+  return mapWorkerRegistrationRow(row);
 }
 
-export function moveDedicatedWorkerToWorkspace(input: {
+export async function moveDedicatedWorkerToWorkspace(input: {
   workerNodeId: string;
   localUserId: string;
   enrollmentId: string;
   workspaceId: string;
-}): ExecutionHostBinding {
-  const db = getDatabase();
-  const registration = getWorkerRegistration(
-    input.workerNodeId,
-    input.localUserId,
-  );
-  if (!registration
-    || registration.registrationScope !== "workspace"
-    || registration.workspaceWorkerEnrollmentId !== input.enrollmentId
-    || registration.grantStatus !== "active") {
-    throw new Error(`Dedicated worker registration not found: ${input.workerNodeId}`);
-  }
+}): Promise<ExecutionHostBinding> {
+  return getSqlConnection().transaction(async (transaction) => {
+    const registration = await getWorkerRegistration(input.workerNodeId, input.localUserId, transaction);
+    if (!registration
+      || registration.registrationScope !== "workspace"
+      || registration.workspaceWorkerEnrollmentId !== input.enrollmentId
+      || registration.grantStatus !== "active") {
+      throw new Error(`Dedicated worker registration not found: ${input.workerNodeId}`);
+    }
 
-  const enrollmentRef = getWorkerRegistrationExecutionHostRef(registration);
-  const workspaceRef: ExecutionHostRef = {
-    kind: "mesh",
-    scope: "workspace",
-    workspaceId: input.workspaceId,
-    nodeId: input.workerNodeId,
-  };
-  const workspaceHost = ensureExecutionHost(
-    input.localUserId,
-    workspaceRef,
-    buildMeshWorkspaceTargetKey(input.workspaceId, input.workerNodeId),
-    {
-      runtime: {
-        platform: registration.workerPlatform,
-        capabilities: registration.workerCapabilities ?? {},
+    const enrollmentRef = getWorkerRegistrationExecutionHostRef(registration);
+    const workspaceRef: ExecutionHostRef = {
+      kind: "mesh",
+      scope: "workspace",
+      workspaceId: input.workspaceId,
+      nodeId: input.workerNodeId,
+    };
+    const workspaceHost = await ensureExecutionHost(
+      input.localUserId,
+      workspaceRef,
+      buildMeshWorkspaceTargetKey(input.workspaceId, input.workerNodeId),
+      {
+        runtime: {
+          platform: registration.workerPlatform,
+          capabilities: registration.workerCapabilities ?? {},
+        },
       },
-    },
-  );
-  const oldHost = getExecutionHostByRef(input.localUserId, enrollmentRef);
-  const txn = db.transaction(() => {
-    db.run(
+      transaction,
+    );
+    const oldHost = await getExecutionHostByRef(input.localUserId, enrollmentRef, transaction);
+    await transaction.run(
       `UPDATE mesh_worker_registrations
-       SET workspace_id = ?, updated_at = ?
-       WHERE worker_node_id = ? AND local_user_id = ?`,
+       SET workspace_id = $1, updated_at = $2
+       WHERE worker_node_id = $3 AND local_user_id = $4`,
       [
         input.workspaceId,
         new Date().toISOString(),
@@ -560,15 +550,14 @@ export function moveDedicatedWorkerToWorkspace(input: {
       ],
     );
     if (oldHost && oldHost.id !== workspaceHost.id) {
-      revokeExecutionHost(input.localUserId, oldHost.id);
+      await revokeExecutionHost(input.localUserId, oldHost.id, transaction);
     }
+    return {
+      host: workspaceHost.ref,
+      targetKey: workspaceHost.targetKey,
+      revision: workspaceHost.revision,
+    };
   });
-  txn();
-  return {
-    host: workspaceHost.ref,
-    targetKey: workspaceHost.targetKey,
-    revision: workspaceHost.revision,
-  };
 }
 
 export async function updateWorkerHealthSnapshot(input: {
@@ -583,35 +572,35 @@ export async function updateWorkerHealthSnapshot(input: {
   supportedProtocolVersions?: readonly MeshProtocolGeneration[];
   preferredProtocolVersion?: MeshProtocolGeneration;
   negotiatedProtocolVersion?: MeshProtocolVersion | null;
-}): Promise<void> {
-  const db = getDatabase();
+}, executor?: SqlExecutor): Promise<void> {
   const now = new Date().toISOString();
-  const updateSnapshot = db.transaction(() => {
-    db.run(
+  const update = async (transaction: SqlExecutor): Promise<void> => {
+    const row = await transaction.get<WorkerRegistrationRow>(
       `UPDATE mesh_worker_registrations SET
-        worker_directory = ?,
-        worker_platform_os = ?,
-        worker_platform_architecture = ?,
-        worker_capabilities_json = ?,
-        worker_accept_remote_execution = ?,
-        worker_config_revision = ?,
-        worker_binary_version = COALESCE(?, worker_binary_version),
+        worker_directory = $1,
+        worker_platform_os = $2,
+        worker_platform_architecture = $3,
+        worker_capabilities_json = $4,
+        worker_accept_remote_execution = $5,
+        worker_config_revision = $6,
+        worker_binary_version = COALESCE($7, worker_binary_version),
         worker_supported_protocol_versions_json = COALESCE(
-          ?, worker_supported_protocol_versions_json
+          $8, worker_supported_protocol_versions_json
         ),
         worker_preferred_protocol_version = COALESCE(
-          ?, worker_preferred_protocol_version
+          $9, worker_preferred_protocol_version
         ),
         worker_negotiated_protocol_version = COALESCE(
-          ?, worker_negotiated_protocol_version
+          $10, worker_negotiated_protocol_version
         ),
         worker_protocol_updated_at = CASE
-          WHEN ? IS NULL THEN worker_protocol_updated_at
-          ELSE ?
+          WHEN CAST($10 AS INTEGER) IS NULL THEN worker_protocol_updated_at
+          ELSE $11
         END,
-        last_seen_at = ?,
-        updated_at = ?
-      WHERE worker_node_id = ? AND local_user_id = ?`,
+        last_seen_at = $11,
+        updated_at = $11
+      WHERE worker_node_id = $12 AND local_user_id = $13
+      RETURNING *`,
       [
         input.directory,
         input.platform?.os ?? null,
@@ -625,30 +614,26 @@ export async function updateWorkerHealthSnapshot(input: {
           : null,
         input.preferredProtocolVersion ?? null,
         input.negotiatedProtocolVersion ?? null,
-        input.negotiatedProtocolVersion ?? null,
-        input.negotiatedProtocolVersion === undefined ? null : now,
-        now,
         now,
         input.workerNodeId,
         input.localUserId,
       ],
     );
-    const registration = getWorkerRegistration(
-      input.workerNodeId,
-      input.localUserId,
-    );
-    if (registration) {
-      updateExecutionHostRuntimeSnapshot(
+    if (row) {
+      const registration = mapWorkerRegistrationRow(row);
+      await updateExecutionHostRuntimeSnapshot(
         input.localUserId,
         getWorkerRegistrationExecutionHostRef(registration),
         {
           platform: input.platform,
           capabilities: input.capabilities,
         },
+        transaction,
       );
     }
-  });
-  updateSnapshot();
+  };
+  if (executor) await update(executor);
+  else await getSqlConnection().transaction(update);
 }
 
 export async function updateWorkerNegotiatedProtocolVersion(input: {
@@ -659,25 +644,23 @@ export async function updateWorkerNegotiatedProtocolVersion(input: {
   binaryVersion?: string;
   supportedProtocolVersions?: readonly MeshProtocolGeneration[];
 }): Promise<void> {
-  const db = getDatabase();
   const now = new Date().toISOString();
-  db.run(
+  await getSqlExecutor().run(
     `UPDATE mesh_worker_registrations SET
-      worker_negotiated_protocol_version = ?,
-      worker_binary_version = COALESCE(?, worker_binary_version),
-      worker_supported_protocol_versions_json = COALESCE(?, worker_supported_protocol_versions_json),
+      worker_negotiated_protocol_version = $1,
+      worker_binary_version = COALESCE($2, worker_binary_version),
+      worker_supported_protocol_versions_json = COALESCE($3, worker_supported_protocol_versions_json),
       worker_preferred_protocol_version = COALESCE(
-        ?, worker_preferred_protocol_version
+        $4, worker_preferred_protocol_version
       ),
-      worker_protocol_updated_at = ?,
-      updated_at = ?
-    WHERE worker_node_id = ? AND local_user_id = ?`,
+      worker_protocol_updated_at = $5,
+      updated_at = $5
+    WHERE worker_node_id = $6 AND local_user_id = $7`,
     [
       input.negotiatedProtocolVersion,
       input.binaryVersion ?? null,
       input.supportedProtocolVersions ? JSON.stringify(input.supportedProtocolVersions) : null,
       input.preferredProtocolVersion ?? null,
-      now,
       now,
       input.workerNodeId,
       input.localUserId,
@@ -712,26 +695,25 @@ export class InconsistentMeshControllerRelayGrantError extends Error {
 export async function saveControllerGrant(
   input: SaveControllerGrantInput,
 ): Promise<MeshControllerGrant> {
-  const db = getDatabase();
   const now = new Date().toISOString();
 
-  const save = db.transaction(() => {
+  const grant = await getSqlConnection().transaction(async (transaction) => {
     if (input.controllerRoute?.kind === "relay") {
-      const conflicting = db.query(`
+      const conflicting = await transaction.get<{ controller_node_id: string }>(`
         SELECT controller_node_id
         FROM mesh_controller_grants
         WHERE grant_status = 'active'
           AND route_kind = 'relay'
-          AND controller_node_id <> ?
+          AND controller_node_id <> $1
         LIMIT 1
-      `).get(input.controllerNodeId) as { controller_node_id: string } | null;
+      `, [input.controllerNodeId]);
       if (conflicting) {
         throw new InconsistentMeshControllerRelayGrantError(
           conflicting.controller_node_id,
         );
       }
     }
-    db.run(
+    const row = await transaction.get<ControllerGrantRow>(
       `INSERT INTO mesh_controller_grants (
       controller_node_id, controller_instance_name,
       controller_public_key, controller_fingerprint,
@@ -742,7 +724,7 @@ export async function saveControllerGrant(
       controller_preferred_protocol_version, controller_negotiated_protocol_version,
       controller_protocol_updated_at,
       grant_status, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 'active', $16, $16)
     ON CONFLICT(controller_node_id) DO UPDATE SET
       controller_instance_name = excluded.controller_instance_name,
       controller_public_key = excluded.controller_public_key,
@@ -760,7 +742,8 @@ export async function saveControllerGrant(
       controller_negotiated_protocol_version = excluded.controller_negotiated_protocol_version,
       controller_protocol_updated_at = excluded.controller_protocol_updated_at,
       grant_status = 'active',
-      updated_at = excluded.updated_at`,
+      updated_at = excluded.updated_at
+    RETURNING *`,
       [
         input.controllerNodeId,
         input.controllerInstanceName,
@@ -786,17 +769,11 @@ export async function saveControllerGrant(
         input.controllerPreferredProtocolVersion,
         input.controllerNegotiatedProtocolVersion,
         now,
-        now,
-        now,
       ],
     );
+    if (!row) throw new Error("Failed to save controller grant");
+    return mapControllerGrantRow(row);
   });
-  save();
-
-  const grant = await getControllerGrant(input.controllerNodeId);
-  if (!grant) {
-    throw new Error("Failed to save controller grant");
-  }
 
   log.info("Saved controller grant", {
     controllerNodeId: input.controllerNodeId,
@@ -809,56 +786,49 @@ export async function saveControllerGrant(
 export async function getControllerGrant(
   controllerNodeId: string,
 ): Promise<MeshControllerGrant | null> {
-  const db = getDatabase();
-  const row = db
-    .query(
-      "SELECT * FROM mesh_controller_grants WHERE controller_node_id = ?",
-    )
-    .get(controllerNodeId) as ControllerGrantRow | null;
+  const row = await getSqlExecutor().get<ControllerGrantRow>(
+    "SELECT * FROM mesh_controller_grants WHERE controller_node_id = $1", [controllerNodeId],
+  );
   return row ? mapControllerGrantRow(row) : null;
 }
 
-export function migrateControllerEncryptionKey(grant: MeshControllerGrant, publicKey: string): boolean {
-  return getDatabase().run(
-    `UPDATE mesh_controller_grants SET controller_encryption_public_key = ?, updated_at = ?
-     WHERE controller_node_id = ? AND grant_status = 'active' AND controller_public_key = ?
-       AND controller_encryption_public_key IN (?, ?)`,
+export async function migrateControllerEncryptionKey(grant: MeshControllerGrant, publicKey: string): Promise<boolean> {
+  const result = await getSqlExecutor().run(
+    `UPDATE mesh_controller_grants SET controller_encryption_public_key = $1, updated_at = $2
+     WHERE controller_node_id = $3 AND grant_status = 'active' AND controller_public_key = $4
+       AND controller_encryption_public_key IN ($5, $1)`,
     [publicKey, new Date().toISOString(), grant.controllerNodeId, grant.controllerPublicKey,
-      grant.controllerEncryptionPublicKey, publicKey],
-  ).changes === 1;
+      grant.controllerEncryptionPublicKey],
+  );
+  return result.changes === 1;
 }
 
-export function migrateControllerTlsPin(
+export async function migrateControllerTlsPin(
   grant: MeshControllerGrant, endpoint: string, previous: string, certificate: string, fingerprint: string,
-): boolean {
-  return getDatabase().run(
-    `UPDATE mesh_controller_grants SET controller_tls_certificate = ?, controller_tls_fingerprint = ?, updated_at = ?
-     WHERE controller_node_id = ? AND grant_status = 'active' AND route_kind IN ('direct', 'direct-outbound')
-       AND controller_endpoint = ? AND controller_public_key = ? AND controller_tls_fingerprint IN (?, ?)`,
+): Promise<boolean> {
+  const result = await getSqlExecutor().run(
+    `UPDATE mesh_controller_grants SET controller_tls_certificate = $1, controller_tls_fingerprint = $2, updated_at = $3
+     WHERE controller_node_id = $4 AND grant_status = 'active' AND route_kind IN ('direct', 'direct-outbound')
+       AND controller_endpoint = $5 AND controller_public_key = $6 AND controller_tls_fingerprint IN ($7, $2)`,
     [certificate, fingerprint, new Date().toISOString(), grant.controllerNodeId,
-      endpoint, grant.controllerPublicKey, previous, fingerprint],
-  ).changes === 1;
+      endpoint, grant.controllerPublicKey, previous],
+  );
+  return result.changes === 1;
 }
 
 export async function listControllerGrants(): Promise<MeshControllerGrant[]> {
-  const db = getDatabase();
-  const rows = db
-    .query(
-      "SELECT * FROM mesh_controller_grants ORDER BY created_at ASC",
-    )
-    .all() as ControllerGrantRow[];
+  const rows = await getSqlExecutor().all<ControllerGrantRow>(
+    "SELECT * FROM mesh_controller_grants ORDER BY created_at ASC",
+  );
   return rows.map(mapControllerGrantRow);
 }
 
 export async function listActiveControllerGrants(): Promise<
   MeshControllerGrant[]
 > {
-  const db = getDatabase();
-  const rows = db
-    .query(
-      "SELECT * FROM mesh_controller_grants WHERE grant_status = 'active' ORDER BY created_at ASC",
-    )
-    .all() as ControllerGrantRow[];
+  const rows = await getSqlExecutor().all<ControllerGrantRow>(
+    "SELECT * FROM mesh_controller_grants WHERE grant_status = 'active' ORDER BY created_at ASC",
+  );
   return rows.map(mapControllerGrantRow);
 }
 
@@ -869,23 +839,21 @@ export async function updateControllerGrantProtocolMetadata(input: {
   controllerPreferredProtocolVersion: MeshProtocolGeneration;
   controllerNegotiatedProtocolVersion: MeshProtocolVersion;
 }): Promise<void> {
-  const db = getDatabase();
   const now = new Date().toISOString();
-  const result = db.run(
+  const result = await getSqlExecutor().run(
     `UPDATE mesh_controller_grants SET
-      controller_binary_version = ?,
-      controller_supported_protocol_versions_json = ?,
-      controller_preferred_protocol_version = ?,
-      controller_negotiated_protocol_version = ?,
-      controller_protocol_updated_at = ?,
-      updated_at = ?
-    WHERE controller_node_id = ?`,
+      controller_binary_version = $1,
+      controller_supported_protocol_versions_json = $2,
+      controller_preferred_protocol_version = $3,
+      controller_negotiated_protocol_version = $4,
+      controller_protocol_updated_at = $5,
+      updated_at = $5
+    WHERE controller_node_id = $6`,
     [
       input.controllerBinaryVersion ?? null,
       JSON.stringify(input.controllerSupportedProtocolVersions),
       input.controllerPreferredProtocolVersion,
       input.controllerNegotiatedProtocolVersion,
-      now,
       now,
       input.controllerNodeId,
     ],
@@ -898,10 +866,9 @@ export async function updateControllerGrantProtocolMetadata(input: {
 export async function revokeControllerGrant(
   controllerNodeId: string,
 ): Promise<void> {
-  const db = getDatabase();
   const now = new Date().toISOString();
-  const result = db.run(
-    "UPDATE mesh_controller_grants SET grant_status = 'revoked', updated_at = ? WHERE controller_node_id = ?",
+  const result = await getSqlExecutor().run(
+    "UPDATE mesh_controller_grants SET grant_status = 'revoked', updated_at = $1 WHERE controller_node_id = $2",
     [now, controllerNodeId],
   );
   if (result.changes === 0) {
@@ -913,9 +880,8 @@ export async function revokeControllerGrant(
 export async function deleteRevokedControllerGrant(
   controllerNodeId: string,
 ): Promise<void> {
-  const db = getDatabase();
-  const result = db.run(
-    "DELETE FROM mesh_controller_grants WHERE controller_node_id = ? AND grant_status = 'revoked'",
+  const result = await getSqlExecutor().run(
+    "DELETE FROM mesh_controller_grants WHERE controller_node_id = $1 AND grant_status = 'revoked'",
     [controllerNodeId],
   );
   if (result.changes === 0) {
@@ -934,35 +900,31 @@ export async function deleteRevokedControllerGrant(
  */
 export type MeshWorkerKillNonceClaim = "claimed" | "replay" | "capacity";
 
-export function claimMeshWorkerKillNonce(
+export async function claimMeshWorkerKillNonce(
   nonce: string,
   expiresAt: string,
-): MeshWorkerKillNonceClaim {
-  const db = getDatabase();
+): Promise<MeshWorkerKillNonceClaim> {
   const now = new Date().toISOString();
-  const claim = db.transaction(() => {
-    db.run(
-      "DELETE FROM mesh_worker_kill_nonces WHERE expires_at <= ?",
+  return getSqlConnection().transaction(async (transaction) => {
+    await transaction.run(
+      "DELETE FROM mesh_worker_kill_nonces WHERE expires_at <= $1",
       [now],
     );
-    if (db.query("SELECT 1 FROM mesh_worker_kill_nonces WHERE nonce = ?").get(nonce)) {
-      return "replay" as const;
+    if (await transaction.get("SELECT 1 FROM mesh_worker_kill_nonces WHERE nonce = $1", [nonce])) {
+      return "replay";
     }
-    const count = db
-      .query("SELECT COUNT(*) AS count FROM mesh_worker_kill_nonces")
-      .get() as { count: number };
-    if (count.count >= MAX_MESH_WORKER_KILL_NONCES) {
-      return "capacity" as const;
+    const count = await transaction.get<{ count: number }>("SELECT COUNT(*) AS count FROM mesh_worker_kill_nonces");
+    if (count && count.count >= MAX_MESH_WORKER_KILL_NONCES) {
+      return "capacity";
     }
-    const result = db.run(
+    const result = await transaction.run(
       `INSERT INTO mesh_worker_kill_nonces (nonce, expires_at)
-       VALUES (?, ?)
+       VALUES ($1, $2)
        ON CONFLICT(nonce) DO NOTHING`,
       [nonce, expiresAt],
     );
-    return result.changes === 1 ? "claimed" as const : "replay" as const;
+    return result.changes === 1 ? "claimed" : "replay";
   });
-  return claim();
 }
 
 // ---------------------------------------------------------------------------

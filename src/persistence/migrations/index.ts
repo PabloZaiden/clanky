@@ -24,6 +24,11 @@ import { dropLegacyAutomationTables, renameAutomations } from "./rename-automati
 import { dropLegacyTaskTables, retireTasks, retireTaskPreferences } from "./retire-tasks";
 import { migrateSshKeyAccess } from "./ssh-key-access";
 import { removeTerminalBackends } from "./remove-terminal-backends";
+import { removeCredentialEncryption } from "./remove-credential-encryption";
+import { migrateInstallationIdentity } from "../installation-identity";
+import { migrateMeshNodeIdentity } from "../mesh-node-identity";
+import { migrateMeshTlsIdentities } from "../mesh-tls-store";
+import { migrateServerConfiguration } from "../server-configuration";
 
 const log = createLogger("persistence:migrations");
 
@@ -1119,6 +1124,29 @@ export const migrations: Migration[] = [
         [new Date().toISOString()],
       );
     },
+  },
+  {
+    version: 107,
+    name: "remove_credential_encryption",
+    up: removeCredentialEncryption,
+  },
+  {
+    version: 108,
+    name: "persist_installation_and_mesh_identity",
+    up(db) {
+      migrateInstallationIdentity(db);
+      migrateMeshNodeIdentity(db);
+    },
+  },
+  {
+    version: 109,
+    name: "persist_mesh_tls_identities",
+    up: migrateMeshTlsIdentities,
+  },
+  {
+    version: 110,
+    name: "persist_server_configuration",
+    up: migrateServerConfiguration,
   },
 ];
 

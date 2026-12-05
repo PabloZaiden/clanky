@@ -4,7 +4,8 @@ import type { Subagent, SubagentContext, SubagentList } from "@/shared/subagent"
 import { SubagentSchema } from "@/contracts/schemas/subagent";
 import { TRANSCRIPT_PAGE_SIZE } from "@/shared/chat-transcript";
 import { DomainError } from "../domain/domain-error";
-import { getDatabase } from "./database";
+import { getSqlConnection } from "./database";
+import type { SqlExecutor } from "./sql-connection";
 import { requireResourcePersistenceUserId } from "./ownership";
 import { subagentTranscriptStore } from "./transcripts/subagent-store";
 import type { ConversationLogEntry, TranscriptEntryUpsert } from "@/shared";
@@ -24,61 +25,56 @@ function sourceKey(context: SubagentContext, binding: HarnessConversationBinding
   return JSON.stringify([context.kind, context.id, binding.adapter, binding.nativeId, binding.executionHost ?? null, activityId]);
 }
 
-export function getSubagentForContext(context: SubagentContext, id: string): Subagent | null {
-  const userId = requireResourcePersistenceUserId(context.kind, context.id);
-  const row = getDatabase().query<SubagentRow, [string, string, string]>(
-    "SELECT record_json FROM harness_subagents WHERE id = ? AND user_id = ? AND chat_id = ?",
-  ).get(id, userId, context.id);
+export async function getSubagentForContext(context: SubagentContext, id: string): Promise<Subagent | null> {
+  const userId = await requireResourcePersistenceUserId(context.kind, context.id);
+  const row = await getSqlConnection().get<SubagentRow>(
+    "SELECT record_json FROM harness_subagents WHERE id = $1 AND user_id = $2 AND chat_id = $3", [id, userId, context.id]);
   return row ? decode(row) : null;
 }
 
-export function retainSubagent(context: SubagentContext, binding: HarnessConversationBinding, activity: HarnessActivity): Subagent {
-  const db = getDatabase();
-  const userId = requireResourcePersistenceUserId(context.kind, context.id);
+export async function retainSubagent(context: SubagentContext, binding: HarnessConversationBinding, activity: HarnessActivity): Promise<Subagent> {
+  const db = getSqlConnection();
+  const userId = await requireResourcePersistenceUserId(context.kind, context.id);
   if (binding.ownerId !== userId || binding.contextId !== context.id || activity.kind !== "subagent" || activity.ownership !== "owned") {
     throw new DomainError("harness_session_not_owned", "Subagent capture requires an owned parent and child.");
   }
   const key = sourceKey(context, binding, activity.id);
-  const existing = db.query<SubagentRow, [string, string]>(
-    "SELECT record_json FROM harness_subagents WHERE user_id = ? AND source_key = ?",
-  ).get(userId, key);
-  if (existing) return decode(existing);
-  const parent = db.query<{ workspace_id: string | null }, [string, string]>(
-    "SELECT workspace_id FROM chats WHERE id = ? AND user_id = ? AND deleted_at IS NULL",
-  ).get(context.id, userId);
-  if (!parent) throw new DomainError("harness_session_not_found", "The subagent parent is unavailable.");
-  const now = new Date().toISOString();
-  const subagent: Subagent = {
-    id: crypto.randomUUID(),
-    chatId: context.id,
-    workspaceId: parent.workspace_id,
-    binding, activity, coverage: "partial", observation: "connected",
-    createdAt: now, updatedAt: now,
-  };
-  db.transaction(() => {
-    db.query(`INSERT INTO harness_subagents (id, user_id, chat_id, source_key, record_json, created_at)
-      VALUES (?, ?, ?, ?, ?, ?)`).run(
-      subagent.id, userId, context.id, key, JSON.stringify(subagent), now,
-    );
-    subagentTranscriptStore.replaceForUserInTransaction(db, subagent.id, userId, { messages: [], toolCalls: [], logs: [] });
-  })();
-  return subagent;
+  return db.transaction(async (tx) => {
+    const existing = await tx.get<SubagentRow>(
+      "SELECT record_json FROM harness_subagents WHERE user_id = $1 AND source_key = $2", [userId, key]);
+    if (existing) return decode(existing);
+    const parent = await tx.get<{ workspace_id: string | null }>(
+      "SELECT workspace_id FROM chats WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL", [context.id, userId]);
+    if (!parent) throw new DomainError("harness_session_not_found", "The subagent parent is unavailable.");
+    const now = new Date().toISOString();
+    const subagent: Subagent = {
+      id: crypto.randomUUID(),
+      chatId: context.id,
+      workspaceId: parent.workspace_id,
+      binding, activity, coverage: "partial", observation: "connected",
+      createdAt: now, updatedAt: now,
+    };
+    await tx.run(`INSERT INTO harness_subagents (id, user_id, chat_id, source_key, record_json, created_at)
+      VALUES ($1, $2, $3, $4, $5, $6)`, [subagent.id, userId, context.id, key, JSON.stringify(subagent), now]);
+    await subagentTranscriptStore.replaceForUserInTransaction(tx, subagent.id, userId, { messages: [], toolCalls: [], logs: [] });
+    return subagent;
+  });
 }
 
-export function updateSubagent(subagent: Subagent, updates: Partial<Pick<Subagent, "activity" | "coverage" | "observation" | "error" | "unfinishedMessageIds">>): Subagent {
-  const userId = requireResourcePersistenceUserId("subagent", subagent.id);
+export async function updateSubagent(subagent: Subagent, updates: Partial<Pick<Subagent, "activity" | "coverage" | "observation" | "error" | "unfinishedMessageIds">>, db: SqlExecutor = getSqlConnection()): Promise<Subagent> {
+  const userId = await requireResourcePersistenceUserId("subagent", subagent.id, undefined, db);
   const next = SubagentSchema.parse({ ...subagent, ...updates, updatedAt: new Date().toISOString() });
-  const result = getDatabase().query("UPDATE harness_subagents SET record_json = ? WHERE id = ? AND user_id = ?")
-    .run(JSON.stringify(next), subagent.id, userId);
+  const result = await db.run("UPDATE harness_subagents SET record_json = $1 WHERE id = $2 AND user_id = $3",
+    [JSON.stringify(next), subagent.id, userId]);
   if (!result.changes) throw new DomainError("harness_session_not_found", "The saved subagent is unavailable.");
   return next;
 }
 
-export function getSubagentLog(id: string, logId: string): ConversationLogEntry | null {
-  const userId = requireResourcePersistenceUserId("subagent", id);
-  const row = getDatabase().query<{ payload: string }, [string, string, string]>(
-    "SELECT payload FROM subagent_transcript_entries WHERE subagent_id = ? AND user_id = ? AND entry_id = ?",
-  ).get(id, userId, `log:${logId}`);
+export async function getSubagentLog(id: string, logId: string): Promise<ConversationLogEntry | null> {
+  const userId = await requireResourcePersistenceUserId("subagent", id);
+  const row = await getSqlConnection().get<{ payload: string }>(
+    "SELECT payload FROM subagent_transcript_entries WHERE subagent_id = $1 AND user_id = $2 AND entry_id = $3",
+    [id, userId, `log:${logId}`]);
   if (!row) return null;
   try {
     const value: unknown = JSON.parse(row.payload);
@@ -89,19 +85,19 @@ export function getSubagentLog(id: string, logId: string): ConversationLogEntry 
   }
 }
 
-export function writeSubagentEntry(subagent: Subagent, entry: TranscriptEntryUpsert): void {
-  const userId = requireResourcePersistenceUserId("subagent", subagent.id);
-  const db = getDatabase();
-  db.transaction(() => {
-    const meta = subagentTranscriptStore.getMetaForUser(subagent.id, userId);
+export async function writeSubagentEntry(subagent: Subagent, entry: TranscriptEntryUpsert): Promise<void> {
+  const db = getSqlConnection();
+  await db.transaction(async (tx) => {
+    const userId = await requireResourcePersistenceUserId("subagent", subagent.id, undefined, tx);
+    const meta = await subagentTranscriptStore.getMetaForUser(subagent.id, userId, tx);
     if (!meta) throw new DomainError("harness_event_gap", "Subagent transcript metadata is unavailable.");
-    const exists = db.query("SELECT 1 FROM subagent_transcript_entries WHERE subagent_id = ? AND user_id = ? AND entry_id = ?")
-      .get(subagent.id, userId, `${entry.kind}:${entry.id}`);
-    subagentTranscriptStore.applyChangeSetInTransaction(db, subagent.id, userId, {
+    const exists = await tx.get("SELECT 1 FROM subagent_transcript_entries WHERE subagent_id = $1 AND user_id = $2 AND entry_id = $3",
+      [subagent.id, userId, `${entry.kind}:${entry.id}`]);
+    await subagentTranscriptStore.applyChangeSetInTransaction(tx, subagent.id, userId, {
       upserts: [entry], deletes: [], entryCount: meta.entryCount + (exists ? 0 : 1),
     });
-    updateSubagent(subagent, { unfinishedMessageIds: subagent.unfinishedMessageIds });
-  })();
+    await updateSubagent(subagent, { unfinishedMessageIds: subagent.unfinishedMessageIds }, tx);
+  });
 }
 
 const ListCursorSchema = z.object({
@@ -109,8 +105,8 @@ const ListCursorSchema = z.object({
   createdAt: z.iso.datetime(), id: z.string().uuid(),
 });
 
-export function listSubagents(context: SubagentContext, before?: string): SubagentList {
-  const userId = requireResourcePersistenceUserId(context.kind, context.id);
+export async function listSubagents(context: SubagentContext, before?: string): Promise<SubagentList> {
+  const userId = await requireResourcePersistenceUserId(context.kind, context.id);
   let cursor: z.infer<typeof ListCursorSchema> | undefined;
   if (before) {
     try {
@@ -122,11 +118,11 @@ export function listSubagents(context: SubagentContext, before?: string): Subage
       throw new DomainError("transcript_cursor_invalid", "The subagent list cursor is invalid.", { cause });
     }
   }
-  const rows = getDatabase().query<SubagentRow, Array<string | number>>(
-    `SELECT record_json FROM harness_subagents WHERE user_id = ? AND chat_id = ?
-      ${cursor ? "AND (created_at < ? OR (created_at = ? AND id < ?))" : ""}
-      ORDER BY created_at DESC, id DESC LIMIT ?`,
-  ).all(userId, context.id, ...(cursor ? [cursor.createdAt, cursor.createdAt, cursor.id] : []), TRANSCRIPT_PAGE_SIZE + 1);
+  const rows = await getSqlConnection().all<SubagentRow>(
+    `SELECT record_json FROM harness_subagents WHERE user_id = $1 AND chat_id = $2
+      ${cursor ? "AND (created_at, id) < ($3, $4)" : ""}
+      ORDER BY created_at DESC, id DESC LIMIT $${cursor ? 5 : 3}`,
+    [userId, context.id, ...(cursor ? [cursor.createdAt, cursor.id] : []), TRANSCRIPT_PAGE_SIZE + 1]);
   const items = rows.slice(0, TRANSCRIPT_PAGE_SIZE).map(decode);
   const last = items.at(-1);
   return {

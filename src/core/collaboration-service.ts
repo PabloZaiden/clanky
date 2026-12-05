@@ -89,9 +89,9 @@ class CollaborationService {
   readonly onConnectionChanged = this.connections.onConnectionChanged.bind(this.connections);
 
   async createInvitation(input: CreateCollaborationInvitation): Promise<CreatedCollaborationInvitation> {
-    const ownerUserId = requireCollaborationLocalUserId();
+    const ownerUserId = await requireCollaborationLocalUserId();
     const parsed = parseCollaborationInput(CreateCollaborationInvitationSchema, input);
-    if (!parsed.allWorkspacesAdmin) requireCollaborationWorkspaces(ownerUserId, parsed.workspaceIds);
+    if (!parsed.allWorkspacesAdmin) await requireCollaborationWorkspaces(ownerUserId, parsed.workspaceIds);
     const identity = await ensureLocalMeshNodeIdentity();
     let route: CollaborationRoute;
     if (parsed.transport === "direct") {
@@ -121,17 +121,17 @@ class CollaborationService {
       expiresAt: new Date(now.getTime() + parsed.ttlSeconds * 1_000).toISOString(),
       consumedAt: null, revokedAt: null,
     };
-    saveCollaborationInvitation(ownerUserId, hashToken(token), invitation);
+    await saveCollaborationInvitation(ownerUserId, hashToken(token), invitation);
     return { token, invitation, controller, ...route };
   }
 
-  listInvitations(): CollaborationInvitation[] {
-    return listCollaborationInvitations(requireCollaborationLocalUserId());
+  async listInvitations(): Promise<CollaborationInvitation[]> {
+    return listCollaborationInvitations(await requireCollaborationLocalUserId());
   }
 
-  revokeInvitation(id: string): void {
+  async revokeInvitation(id: string): Promise<void> {
     parseCollaborationInput(CollaborationIdSchema, id);
-    revokeCollaborationInvitation(requireCollaborationLocalUserId(), id, new Date().toISOString());
+    await revokeCollaborationInvitation(await requireCollaborationLocalUserId(), id, new Date().toISOString());
   }
 
   /**
@@ -146,63 +146,63 @@ class CollaborationService {
       if (!identity.meshEndpoint || normalizeMeshEnrollmentTarget(identity.meshEndpoint) !== parsed.controllerUrl) {
         throw new DomainError("collaboration_controller_mismatch", "The invitation controller endpoint does not match.");
       }
-    } else controllerRelayService.assertEnrollmentRelayRoute(parsed);
+    } else await controllerRelayService.assertEnrollmentRelayRoute(parsed);
     return consumeCollaborationInvitation({
       ...parsed, tokenHash: hashToken(parsed.token), now: new Date().toISOString(),
     });
   }
 
   /** Internal lookup for a transport that has already verified node possession. */
-  getGrantByNodeId(nodeId: string): CollaborationGuestAccess | undefined {
+  async getGrantByNodeId(nodeId: string): Promise<CollaborationGuestAccess | undefined> {
     parseCollaborationInput(CollaborationIdSchema, nodeId);
-    const guest = getCollaborationGuestByNodeInternal(nodeId);
+    const guest = await getCollaborationGuestByNodeInternal(nodeId);
     if (guest) validateCollaborationIdentity(guest.identity);
     return guest;
   }
 
-  getAuthenticatedGuest(nodeId: string): CollaborationGuestAccess | undefined {
-    const guest = this.getGrantByNodeId(nodeId);
+  async getAuthenticatedGuest(nodeId: string): Promise<CollaborationGuestAccess | undefined> {
+    const guest = await this.getGrantByNodeId(nodeId);
     return guest?.revokedAt === null ? guest : undefined;
   }
 
-  listActiveGuestsInternal(): CollaborationGuestAccess[] {
-    const guests = listActiveCollaborationGuestsInternal();
+  async listActiveGuestsInternal(): Promise<CollaborationGuestAccess[]> {
+    const guests = await listActiveCollaborationGuestsInternal();
     for (const guest of guests) validateCollaborationIdentity(guest.identity);
     return guests;
   }
 
-  listActiveRelayIdentities(route: CollaborationRelayRoute): MeshRelayPeerIdentity[] {
-    return this.listActiveGuestsInternal()
+  async listActiveRelayIdentities(route: CollaborationRelayRoute): Promise<MeshRelayPeerIdentity[]> {
+    return (await this.listActiveGuestsInternal())
       .filter((guest) => guest.relayUrl === route.relayUrl && guest.relayFingerprint === route.relayFingerprint)
       .map((guest) => guest.identity);
   }
 
-  listGuests(): CollaborationGuestAccess[] {
-    return listCollaborationGuests(requireCollaborationLocalUserId());
+  async listGuests(): Promise<CollaborationGuestAccess[]> {
+    return listCollaborationGuests(await requireCollaborationLocalUserId());
   }
 
-  updateWorkspacePermission(id: string, workspaceId: string, permission: CollaborationWorkspacePermission): void {
+  async updateWorkspacePermission(id: string, workspaceId: string, permission: CollaborationWorkspacePermission): Promise<void> {
     parseCollaborationInput(CollaborationIdSchema, id);
     parseCollaborationInput(CollaborationIdSchema, workspaceId);
     parseCollaborationInput(CollaborationWorkspacePermissionSchema, permission);
-    updateCollaborationWorkspacePermission({
-      ownerUserId: requireCollaborationLocalUserId(), guestId: id, workspaceId, permission,
+    await updateCollaborationWorkspacePermission({
+      ownerUserId: await requireCollaborationLocalUserId(), guestId: id, workspaceId, permission,
     });
   }
 
-  revokeGuest(id: string): void {
+  async revokeGuest(id: string): Promise<void> {
     parseCollaborationInput(CollaborationIdSchema, id);
-    const event = revokeCollaborationGuest({
-      ownerUserId: requireCollaborationLocalUserId(), guestId: id, now: new Date().toISOString(),
+    const event = await revokeCollaborationGuest({
+      ownerUserId: await requireCollaborationLocalUserId(), guestId: id, now: new Date().toISOString(),
     });
     if (event) this.revocations.publish(event);
   }
 
-  revokeGuestWorkspace(id: string, workspaceId: string): void {
+  async revokeGuestWorkspace(id: string, workspaceId: string): Promise<void> {
     parseCollaborationInput(CollaborationIdSchema, id);
     parseCollaborationInput(CollaborationIdSchema, workspaceId);
-    const event = revokeCollaborationGuest({
-      ownerUserId: requireCollaborationLocalUserId(), guestId: id, workspaceId, now: new Date().toISOString(),
+    const event = await revokeCollaborationGuest({
+      ownerUserId: await requireCollaborationLocalUserId(), guestId: id, workspaceId, now: new Date().toISOString(),
     });
     if (event) this.revocations.publish(event);
   }

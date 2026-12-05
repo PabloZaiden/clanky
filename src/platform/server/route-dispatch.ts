@@ -99,7 +99,7 @@ export function createRouteDispatcher<TEvent = unknown>(dependencies: RouteDispa
       req: Request,
       server?: Server<WebAppWebSocketData>,
       delegated?: DelegatedDispatchOptions<TAuthorization>,
-      authenticated?: AuthenticatedDispatchOptions<TAuthorization> & { actor: CurrentUser; validateActor: () => boolean },
+      authenticated?: AuthenticatedDispatchOptions<TAuthorization> & { actor: CurrentUser; validateActor: () => Promise<boolean> },
     ): Promise<RouteDispatchResult> {
       const routeMatch = matchCompiledRouteTable(routes, new URL(req.url).pathname);
       if (routeMatch.kind === "no-match") {
@@ -167,7 +167,7 @@ export function createRouteDispatcher<TEvent = unknown>(dependencies: RouteDispa
             throw new AuthError("authorization_forbidden", "Authenticated dispatch requires a private operation", 403);
           }
           const authorization = await authenticated.authorize(operation, req);
-          if (!authenticated.validateActor()) {
+          if (!await authenticated.validateActor()) {
             throw new AuthError("authentication_required", "Account authorization changed", 403);
           }
           if (!authorization || typeof authorization !== "object") {
@@ -220,17 +220,17 @@ export function createRouteDispatcher<TEvent = unknown>(dependencies: RouteDispa
           userRealtime,
           server,
         };
-        const assertActor = () => {
-          if (authenticated && !authenticated.validateActor()) {
+        const assertActor = async () => {
+          if (authenticated && !await authenticated.validateActor()) {
             throw new AuthError("authentication_required", "Account authorization changed", 403);
           }
         };
         const invoke = async () => {
-          assertActor();
+          await assertActor();
           return await handler(req, context);
         };
         const execute = async () => {
-          assertActor();
+          await assertActor();
           return dependencies.middleware
             ? await dependencies.middleware(req, context, operation, invoke)
             : await invoke();
@@ -243,7 +243,7 @@ export function createRouteDispatcher<TEvent = unknown>(dependencies: RouteDispa
         const invalidation = operation.metadata.actorInvalidation;
         const ownInvalidation = response?.ok && authenticated && invalidation
           && operation.params[invalidation.userParameter] === authenticated.actor.id;
-        if (!ownInvalidation) assertActor();
+        if (!ownInvalidation) await assertActor();
         return { matched: true, response: response ? routeResponse(req, response) : undefined };
       } catch (error) {
         const response = admitted

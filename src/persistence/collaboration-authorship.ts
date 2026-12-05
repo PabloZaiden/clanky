@@ -6,22 +6,27 @@ import { z } from "zod";
 import type { CollaborationAuthorship, CollaborationCreator } from "@/shared/collaboration";
 import { CollaborationAuthorshipSchema } from "@/contracts/schemas/collaboration";
 import { DomainError } from "../domain/domain-error";
-import { getDatabase } from "./database";
+import { getSqlConnection } from "./database";
+import type { SqlExecutor } from "./sql-connection";
 import {
   getCollaborationOwner,
   getCollaborationResourceBinding,
   parseCollaborationRecord,
 } from "./collaboration-storage";
 
-export function collaborationCreatorProjection(_kind: "chat"): string {
+export function collaborationCreatorProjection(_kind: "chat", dialect: SqlExecutor["dialect"]): string {
   const table = "chats";
   const resourceKind = "'chat'";
+  const jsonObject = (kind: string, id: string, name: string) => {
+    const args = `'kind', ${kind}, 'id', ${id}, 'name', ${name}`;
+    return dialect === "postgres" ? `CAST(json_build_object(${args}) AS TEXT)` : `json_object(${args})`;
+  };
   return `COALESCE(
-    (SELECT json_object('kind', attribution.creator_kind, 'id', attribution.creator_id, 'name', attribution.creator_name)
+    (SELECT ${jsonObject("attribution.creator_kind", "attribution.creator_id", "attribution.creator_name")}
       FROM collaboration_authorship attribution
       WHERE attribution.resource_kind = ${resourceKind} AND attribution.resource_id = ${table}.id
         AND attribution.owner_user_id = ${table}.user_id AND attribution.workspace_id = ${table}.workspace_id),
-    (SELECT json_object('kind', 'user', 'id', owner.id, 'name', owner.username)
+    (SELECT ${jsonObject("'user'", "owner.id", "owner.username")}
       FROM webapp_users owner WHERE owner.id = ${table}.user_id AND owner.disabled_at IS NULL)
   ) AS collaboration_creator_json`;
 }
@@ -38,21 +43,22 @@ export function collaborationCreatorFromRow(row: Record<string, unknown>): Colla
   return parseCollaborationRecord(CollaborationAuthorshipSchema.shape.creator, value);
 }
 
-export function getCollaborationAuthorship(
+export async function getCollaborationAuthorship(
   kind: "chat",
   resourceId: string,
   ownerUserId: string,
   workspaceId: string,
-): CollaborationAuthorship | undefined {
-  const binding = getCollaborationResourceBinding(kind, resourceId);
+  db: SqlExecutor = getSqlConnection(),
+): Promise<CollaborationAuthorship | undefined> {
+  const binding = await getCollaborationResourceBinding(kind, resourceId, db);
   if (!binding || binding.ownerUserId !== ownerUserId || binding.workspaceId !== workspaceId) {
     throw new DomainError("collaboration_resource_unavailable", "The resource is outside the authorized workspace.");
   }
-  const value = getDatabase().query(`
+  const value = await db.get(`
     SELECT resource_kind, resource_id, owner_user_id, workspace_id, creator_kind, creator_id, creator_name
     FROM collaboration_authorship
-    WHERE resource_kind = ? AND resource_id = ? AND owner_user_id = ? AND workspace_id = ?
-  `).get(kind, resourceId, ownerUserId, workspaceId);
+    WHERE resource_kind = $1 AND resource_id = $2 AND owner_user_id = $3 AND workspace_id = $4
+  `, [kind, resourceId, ownerUserId, workspaceId]);
   if (value) {
     const row = parseCollaborationRecord(z.object({
       resource_kind: z.literal("chat"), resource_id: z.string(),
@@ -65,31 +71,33 @@ export function getCollaborationAuthorship(
       creator: { kind: row.creator_kind, id: row.creator_id, name: row.creator_name },
     });
   }
-  const owner = getCollaborationOwner(ownerUserId);
+  const owner = await getCollaborationOwner(ownerUserId, db);
   return owner ? { resourceKind: kind, resourceId, ownerUserId, workspaceId,
     creator: { kind: "user", id: owner.id, name: owner.username } } : undefined;
 }
 
-export function setCollaborationAuthorshipOnce(authorship: CollaborationAuthorship): CollaborationAuthorship {
+export async function setCollaborationAuthorshipOnce(
+  authorship: CollaborationAuthorship, executor?: SqlExecutor,
+): Promise<CollaborationAuthorship> {
   const validated = parseCollaborationRecord(CollaborationAuthorshipSchema, authorship);
-  const db = getDatabase();
-  return db.transaction(() => {
-    const binding = getCollaborationResourceBinding(validated.resourceKind, validated.resourceId);
+  const write = async (db: SqlExecutor) => {
+    const binding = await getCollaborationResourceBinding(validated.resourceKind, validated.resourceId, db);
     if (!binding || binding.ownerUserId !== validated.ownerUserId || binding.workspaceId !== validated.workspaceId) {
       throw new DomainError("collaboration_resource_unavailable", "The resource is outside the authorized workspace.");
     }
-    db.query(`
+    await db.run(`
       INSERT INTO collaboration_authorship
         (resource_kind, resource_id, owner_user_id, workspace_id, creator_kind, creator_id, creator_name)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      VALUES ($1, $2, $3, $4, $5, $6, $7)
       ON CONFLICT(resource_kind, resource_id) DO NOTHING
-    `).run(validated.resourceKind, validated.resourceId, validated.ownerUserId, validated.workspaceId,
-      validated.creator.kind, validated.creator.id, validated.creator.name);
-    const stored = getCollaborationAuthorship(validated.resourceKind, validated.resourceId,
-      validated.ownerUserId, validated.workspaceId);
+    `, [validated.resourceKind, validated.resourceId, validated.ownerUserId, validated.workspaceId,
+      validated.creator.kind, validated.creator.id, validated.creator.name]);
+    const stored = await getCollaborationAuthorship(validated.resourceKind, validated.resourceId,
+      validated.ownerUserId, validated.workspaceId, db);
     if (!stored) {
       throw new DomainError("collaboration_storage_invalid", "Creator metadata could not be loaded.");
     }
     return stored;
-  }).immediate();
+  };
+  return executor ? write(executor) : getSqlConnection().transaction(write);
 }

@@ -22,7 +22,7 @@ export class ExecutionHostCommandService {
     signal: AbortSignal | undefined,
     userId: string = requireExecutionOwnerUserId(),
   ): Promise<ExecutionHostExecResponse> {
-    const binding = executionHostService.getBinding(ref, userId);
+    const binding = await executionHostService.getBinding(ref, userId);
     const workingDirectory = await executionHostService.resolveWorkingDirectory(ref, {
       userId,
     });

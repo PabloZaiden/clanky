@@ -72,6 +72,8 @@ import type { HarnessAdapter } from "@/shared/settings";
 const log = createLogger("core:mesh-command-executor-client");
 const MAX_QUEUED_EXECUTION_REQUESTS = 1024 * 1024;
 
+type MeshDispatchHooks = Pick<CommandOptions, "beforeDispatch"> & { onDispatch?: () => void };
+
 interface MeshRequestWaiter {
   resolve(release: () => void): void;
   reject(error: DomainError): void;
@@ -787,7 +789,10 @@ export class MeshCommandExecutorClient {
       timeout: options?.timeout,
       maxOutputBytes: options?.maxOutputBytes,
       env: options?.env,
-    }, options?.signal, () => options?.onExecutionState?.("dispatched"));
+    }, options?.signal, {
+      beforeDispatch: options?.beforeDispatch,
+      onDispatch: () => options?.onExecutionState?.("dispatched"),
+    });
     if (result.stdout || result.stderr) options?.onExecutionState?.("started");
     if (result.stdout) options?.onStdoutChunk?.(result.stdout);
     if (result.stderr) options?.onStderrChunk?.(result.stderr);
@@ -871,6 +876,7 @@ export class MeshCommandExecutorClient {
           signal: options.signal,
           requestId: startRequestId,
           retry: options.retryStart !== false && !options.preserveOnDisconnect,
+          beforeDispatch: options.beforeDispatch,
           onDispatch: () => {
             startDispatched = true;
             options.onExecutionState?.("dispatched");
@@ -886,7 +892,10 @@ export class MeshCommandExecutorClient {
           throw error;
         }
         try {
-          started = await this.sendAsyncCommandRequest(startOperation, { requestId: startRequestId });
+          started = await this.sendAsyncCommandRequest(startOperation, {
+            requestId: startRequestId,
+            beforeDispatch: options.beforeDispatch,
+          });
           jobId = started.jobId;
           remoteMayBeRunning = started.status === "running";
           terminationConfirmed = this.isAsyncTerminationConfirmed(started);
@@ -1116,7 +1125,7 @@ export class MeshCommandExecutorClient {
 
   private async sendAsyncCommandRequest(
     operation: Omit<MeshExecutionAsyncCommandRequest, "protocolVersion" | "sessionId" | "sessionToken" | "requestId">,
-    options: { signal?: AbortSignal; requestId?: string; retry?: boolean; onDispatch?: () => void } = {},
+    options: MeshDispatchHooks & { signal?: AbortSignal; requestId?: string; retry?: boolean } = {},
   ): Promise<MeshExecutionAsyncCommandSnapshot> {
     const { signal, requestId: requestIdOverride } = options;
     for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -1152,7 +1161,7 @@ export class MeshCommandExecutorClient {
             MESH_EXECUTION_ASYNC_REQUEST_TIMEOUT_MS,
             "POST",
             this.route,
-            options.onDispatch,
+            options,
           );
           commandDispatched = true;
           const body = parseResponseShape<MeshRpcResponse>(
@@ -1653,7 +1662,7 @@ export class MeshCommandExecutorClient {
     operation: Omit<MeshExecutionRpcRequest, "protocolVersion" | "sessionId" | "sessionToken" | "requestId" | "operation">
       & { operation: MeshExecutionRpcRequest["operation"] },
     signal?: AbortSignal,
-    onDispatch?: () => void,
+    dispatch?: MeshDispatchHooks,
   ): Promise<T> {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       if (signal?.aborted) {
@@ -1699,7 +1708,7 @@ export class MeshCommandExecutorClient {
               : undefined,
             "POST",
             this.route,
-            onDispatch,
+            dispatch,
           );
           commandDispatched = true;
           const body = parseResponseShape<MeshRpcResponse>(
@@ -1807,7 +1816,7 @@ export class MeshCommandExecutorClient {
     requestTimeoutMs?: number,
     method: "POST" | "DELETE" = "POST",
     route: MeshPeerRoute | null = this.route,
-    onDispatch?: () => void,
+    dispatch?: MeshDispatchHooks,
   ): Promise<unknown> {
     if (signal?.aborted) {
       throw new DomainError("mesh_execution_aborted", "The mesh execution request was aborted.");
@@ -1839,9 +1848,10 @@ export class MeshCommandExecutorClient {
         body: JSON.stringify(body),
         signal: controller.signal,
         fetch: this.fetchImpl,
+        beforeDispatch: dispatch?.beforeDispatch,
         onDispatch: () => {
           requestDispatched = true;
-          onDispatch?.();
+          dispatch?.onDispatch?.();
         },
       };
       const response = await requestMeshPeer(route, path, request);

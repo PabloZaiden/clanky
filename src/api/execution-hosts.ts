@@ -327,7 +327,7 @@ export const executionHostRoutes = defineRoutes({
           undefined,
           1,
         );
-        const binding = executionHostService.getBinding(ref);
+        const binding = await executionHostService.getBinding(ref);
         await executionHostService.assertDirectoryExists(
           ref,
           validation.data.directory,
@@ -439,7 +439,7 @@ export const executionHostRoutes = defineRoutes({
           ref,
           "environmentLifecycle",
         );
-        executionHostService.getBinding(ref);
+        await executionHostService.getBinding(ref);
         const templates = await executionHostDiscoveryService.listEnvironmentTemplates(ref, {
           operationId: `environment-templates:${ctx.params["id"]!}`,
           localUserId: ctx.requireUser().id,
@@ -554,7 +554,7 @@ export const executionHostRoutes = defineRoutes({
           undefined,
           1,
         );
-        const binding = executionHostService.getBinding(ref);
+        const binding = await executionHostService.getBinding(ref);
         const models = await getModelsForExecutionHost(
           binding,
           validation.data.directory,

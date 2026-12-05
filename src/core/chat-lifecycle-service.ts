@@ -103,7 +103,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
         "The workspace execution host changed while creating the chat.",
       );
     }
-    executionHostService.requireBindingCapability(
+    await executionHostService.requireBindingCapability(
       workspace.executionHostBinding,
       getAgentExecutionHostCapability(workspace.serverSettings.agent.adapter),
       undefined,
@@ -162,7 +162,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
       );
     }
     if (options.useSelectedBranchForWorktree === true) {
-      executionHostService.requireBindingCapability(
+      await executionHostService.requireBindingCapability(
         workspace.executionHostBinding,
         "managedWorktrees",
         undefined,
@@ -371,7 +371,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
   }
 
   async createExecutionHostChat(options: CreateExecutionHostChatOptions): Promise<Chat> {
-    executionHostService.requireBindingCapability(
+    await executionHostService.requireBindingCapability(
       options.executionHost,
       "commandExecution",
       undefined,
@@ -588,7 +588,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     if (!group) return await remove();
     return await this.repositoryGroupOperations.run(group.ownerChatId, async () => {
       const { id, workspaceId } = chat.config;
-      if (id === group.ownerChatId && workspaceId && hasRepositoryGroupDependents(id, workspaceId)) {
+      if (id === group.ownerChatId && workspaceId && await hasRepositoryGroupDependents(id, workspaceId)) {
         throw new DomainError("repository_group_in_use", "Other chats share this directory. Permanently delete them before deleting this chat.");
       }
       return await remove();

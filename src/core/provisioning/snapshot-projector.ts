@@ -26,11 +26,11 @@ export class ProvisioningSnapshotProjector {
     };
   }
 
-  hydrateRecord(
+  async hydrateRecord(
     owner: CurrentUser,
     jobId: string,
-  ): ProvisioningJobRecord | null {
-    const persisted = loadProvisioningJob(owner.id, jobId);
+  ): Promise<ProvisioningJobRecord | null> {
+    const persisted = await loadProvisioningJob(owner.id, jobId);
     if (!persisted) {
       return null;
     }

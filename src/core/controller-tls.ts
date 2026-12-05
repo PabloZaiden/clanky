@@ -1,6 +1,4 @@
 import { X509Certificate } from "node:crypto";
-import { chmod, mkdir, rename, rm, writeFile } from "node:fs/promises";
-import { readWebAppConfig, webAppConfigPath } from "@pablozaiden/webapp/server";
 import { DomainError } from "../domain/domain-error";
 import { getDataDir } from "../persistence/database";
 import {
@@ -13,6 +11,7 @@ import { normalizeMeshEnrollmentTarget } from "./mesh-target-discovery";
 import { assertSelfSignedTlsCertificate } from "../lib/tls-certificate";
 import { createMeshTlsRotation } from "../lib/mesh-tls-rotation";
 import { signMeshPayload } from "../persistence/mesh-node-identity";
+import { readStoredServerConfiguration, updateLocalServerConfiguration } from "../persistence/server-configuration";
 
 let activeIdentity: ControllerTlsIdentity | undefined;
 
@@ -33,8 +32,9 @@ export async function configureControllerTls(input: {
   rotate?: boolean;
 }): Promise<ControllerTlsIdentity | null> {
   const dataDir = getDataDir();
-  const config = readWebAppConfig(dataDir);
+  const { config } = await readStoredServerConfiguration(dataDir);
   let identity: ControllerTlsIdentity | null = null;
+  let replace = false;
   if (input.enabled) {
     const endpoint = controllerEndpoint(input.endpoint ?? String(config.serve?.options?.["managed-tls-endpoint"] ?? ""));
     // Deliberate rotation can recover a lost, malformed or expired identity.
@@ -46,42 +46,36 @@ export async function configureControllerTls(input: {
       throw new DomainError("controller_tls_endpoint_changed", "Changing the controller hostname requires explicit TLS rotation and fresh worker enrollment.");
     }
     identity = existing ? { ...existing, endpoint } : await createControllerTlsIdentity(endpoint);
-    await writeControllerTlsIdentity(identity, { replace: Boolean(existing || input.rotate) });
+    replace = Boolean(existing || input.rotate);
   }
-  const next = {
-    ...config,
-    ...(identity ? {
-      server: {
-        ...config.server,
-        port: Number(new URL(identity.endpoint).port || "443"),
+  const next = identity;
+  await updateLocalServerConfiguration(dataDir, async (config, db) => {
+    if (next) await writeControllerTlsIdentity(next, { replace }, db);
+    return {
+      ...config,
+      ...(next ? {
+        server: {
+          ...config.server,
+          port: Number(new URL(next.endpoint).port || "443"),
+        },
+      } : {}),
+      serve: {
+        ...config.serve,
+        options: {
+          ...config.serve?.options,
+          "managed-tls": input.enabled,
+          ...(next ? { "managed-tls-endpoint": next.endpoint } : {}),
+        },
       },
-    } : {}),
-    serve: {
-      ...config.serve,
-      options: {
-        ...config.serve?.options,
-        "managed-tls": input.enabled,
-        ...(identity ? { "managed-tls-endpoint": identity.endpoint } : {}),
-      },
-    },
-  };
-  await mkdir(dataDir, { recursive: true, mode: 0o700 });
-  const path = webAppConfigPath(dataDir);
-  const temporary = `${path}.tmp-${crypto.randomUUID()}`;
-  try {
-    await writeFile(temporary, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600, flag: "wx" });
-    await rename(temporary, path);
-    await chmod(path, 0o600);
-  } finally {
-    await rm(temporary, { force: true });
-  }
-  return identity;
+    };
+  });
+  return next;
 }
 
 export async function loadManagedControllerTls(endpoint: string, nodeId: string): Promise<ControllerTlsIdentity> {
   const normalized = controllerEndpoint(endpoint);
   let identity = await readControllerTlsIdentity();
-  if (!identity || readWebAppConfig(getDataDir()).serve?.options?.["managed-tls"] !== true) {
+  if (!identity || (await readStoredServerConfiguration()).config.serve?.options?.["managed-tls"] !== true) {
     const configured = await configureControllerTls({ enabled: true, endpoint: normalized });
     if (!configured) throw new Error("Managed controller TLS initialization did not create an identity.");
     identity = configured;

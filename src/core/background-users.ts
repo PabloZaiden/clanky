@@ -5,7 +5,7 @@ import { runWithExecutionOwner } from "../context/user-context";
 export async function runForEachActiveUser(
   callback: (user: CurrentUser) => Promise<void>,
 ): Promise<void> {
-  for (const user of listActiveUsers()) {
+  for (const user of await listActiveUsers()) {
     await runWithExecutionOwner(user, () => callback(user));
   }
 }

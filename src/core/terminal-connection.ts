@@ -60,7 +60,7 @@ export async function resolveTerminal(
   }
   if (!session.config.workspaceId) {
     const binding = session.config.executionHostBinding;
-    const executionHost = executionHostService.requireBindingCapability(
+    const executionHost = await executionHostService.requireBindingCapability(
       binding,
       "interactiveTerminal",
       undefined,
@@ -74,7 +74,7 @@ export async function resolveTerminal(
   }
   const workspace = await workspaceManager.requireWorkspace(session.config.workspaceId);
   const binding = session.config.executionHostBinding;
-  const executionHost = executionHostService.requireBindingCapability(
+  const executionHost = await executionHostService.requireBindingCapability(
     binding,
     "interactiveTerminal",
     undefined,

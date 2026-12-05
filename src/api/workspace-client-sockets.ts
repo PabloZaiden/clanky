@@ -20,6 +20,8 @@ import { workspaceGuestActor } from "./workspace-client-gateway";
 import { startTerminalBridge, closeTerminalBridge, type TerminalSocket } from "./websocket/terminal";
 
 const log = createLogger("api:workspace-client-sockets");
+const MAX_REALTIME_QUEUE_ITEMS = 256;
+const MAX_REALTIME_QUEUE_BYTES = 1_024 * 1_024;
 type SocketInput = Parameters<NonNullable<MeshRelayInboundOptions["openWorkspaceClientSocket"]>>[0] & {
   directWorkspace?: boolean;
 };
@@ -88,7 +90,7 @@ class WorkspaceClientSockets {
 
   private async openAuthorized(input: SocketInput): Promise<MeshInboundSocketAttachment> {
     try {
-      const guest = collaborationService.getAuthenticatedGuest(input.initiatorNodeId);
+      let guest = await collaborationService.getAuthenticatedGuest(input.initiatorNodeId);
       if (!guest) throw new DomainError("collaboration_access_denied", "The client grant is unavailable.");
       if ((guest.controllerUrl !== undefined) !== (input.directWorkspace === true)) {
         throw new DomainError("collaboration_access_denied", "The guest does not authorize this transport.");
@@ -103,21 +105,34 @@ class WorkspaceClientSockets {
       let attachment: MeshInboundSocketAttachment;
       let workspaceId = proof.workspaceId;
       if (proof.kind === "realtime" && proof.path === "/api/ws" && !workspaceId) {
+        const current = await collaborationService.getAuthenticatedGuest(guest.identity.nodeId);
+        if (current?.id !== guest.id || this.stopping) {
+          throw new DomainError("collaboration_access_denied", "The client grant is unavailable.");
+        }
+        input.signal.throwIfAborted();
+        guest = current;
         attachment = this.openRealtime(input, guest);
       } else if (proof.kind === "terminal") {
         const url = new URL(proof.path, "https://mesh.invalid");
         const id = url.pathname === "/api/terminal" ? url.searchParams.get("terminalSessionId") : null;
-        workspaceId = id ? findGuestResourceWorkspace(guest, "terminal", id) : undefined;
+        workspaceId = id ? await findGuestResourceWorkspace(guest, "terminal", id) : undefined;
         if (!id || !workspaceId) throw new DomainError("collaboration_resource_unavailable", "Terminal unavailable.");
         attachment = await this.openTerminal(input, guest, workspaceId, id, url.searchParams.get("restore") === "1");
       } else if (proof.kind === "preview" && proof.path === "/api/previews/bridge" && workspaceId) {
-        attachment = this.openPreview(input, guest, workspaceId);
+        attachment = await this.openPreview(input, guest, workspaceId);
       } else throw new DomainError("collaboration_operation_denied", "This socket is not available to collaborators.");
-      if (this.stopping || !collaborationService.getAuthenticatedGuest(guest.identity.nodeId)
-        || workspaceId && collaborationService.getGrantByNodeId(guest.identity.nodeId)?.workspacePermissions[workspaceId] !== "work") {
-        await attachment.close();
-        throw new DomainError(this.stopping ? "collaboration_disconnected" : "collaboration_access_denied",
-          "The workspace socket is no longer available.");
+      if (workspaceId) {
+        try {
+          const current = await collaborationService.getAuthenticatedGuest(guest.identity.nodeId);
+          if (this.stopping || current?.id !== guest.id || current.workspacePermissions[workspaceId] !== "work") {
+            throw new DomainError(this.stopping ? "collaboration_disconnected" : "collaboration_access_denied",
+              "The workspace socket is no longer available.");
+          }
+          input.signal.throwIfAborted();
+        } catch (error) {
+          await attachment.close();
+          throw error;
+        }
       }
       let closing: Promise<void> | undefined;
       const active: ActiveSocket = {
@@ -146,7 +161,7 @@ class WorkspaceClientSockets {
     }
   }
 
-  private run<T>(guest: CollaborationGuestGrant, workspaceId: string, operation: () => T): T {
+  private run<T>(guest: CollaborationGuestGrant, workspaceId: string, operation: () => T): Promise<Awaited<T>> {
     return runWithCurrentUser(workspaceGuestActor(guest), () => runWithCollaborationActor(
       { kind: "guest", guestId: guest.id, nodeId: guest.identity.nodeId },
       () => collaborationService.withWorkspaceAccess(workspaceId, operation),
@@ -156,40 +171,87 @@ class WorkspaceClientSockets {
   private openRealtime(input: SocketInput, guest: CollaborationGuestAccess): MeshInboundSocketAttachment {
     const realtime = this.realtime;
     if (!realtime) throw new Error("Workspace realtime is not configured.");
-    let publication: RealtimePublication<unknown> | undefined;
+    let approved: RealtimePublication<ClankyRealtimeEvent> | undefined;
+    let disposed = false;
+    let tail = Promise.resolve();
+    let queueItems = 0;
+    let queueBytes = 0;
+    const isClosed = () => disposed || input.signal.aborted;
     const transport = {
       data: { userId: guest.ownerUserId },
       send: (raw: string): void => {
+        if (input.signal.aborted) return;
         const frame: unknown = JSON.parse(raw);
         if (frame && typeof frame === "object" && "type" in frame && frame.type === "event") {
-          if (!publication) throw new Error("Workspace publication metadata is missing.");
-          input.socket.send(JSON.stringify({ type: "workspace.publication", publication }));
-          publication = undefined;
+          if (disposed) return;
+          if (!approved) throw new Error("Workspace publication metadata is missing.");
+          input.socket.send(JSON.stringify({ type: "workspace.publication", publication: approved }));
         } else input.socket.send(raw);
       },
       close: (code?: number, reason?: string) => input.socket.close(code, reason),
       getBufferedAmount: () => 0,
     };
+    const close = (code: number, reason: string): void => {
+      if (disposed) return;
+      realtime.remove(transport);
+      input.socket.close(code, reason);
+    };
+    // Serialize subscription changes with publications. Only an approved event reenters
+    // the synchronous bus, which matches it against the then-current subscriptions.
+    const enqueue = (bytes: number, operation: () => Promise<void>): Promise<void> => {
+      if (isClosed()) return Promise.resolve();
+      if (queueItems >= MAX_REALTIME_QUEUE_ITEMS || queueBytes + bytes > MAX_REALTIME_QUEUE_BYTES) {
+        close(1013, "Workspace realtime delivery exceeded its buffer");
+        return Promise.resolve();
+      }
+      queueItems++;
+      queueBytes += bytes;
+      const queued = tail.then(async () => {
+        if (!isClosed()) await operation();
+      }).finally(() => {
+        queueItems--;
+        queueBytes -= bytes;
+      });
+      tail = queued.catch(() => {});
+      return queued;
+    };
     realtime.add(transport, {
       authorize: (value) => {
-        if (value.target.userId === guest.ownerUserId && value.target.resource === "workspaces"
-          && isWorkspaceRealtimeEvent(value.event)
-          && (guest.allWorkspacesAdmin
-            || value.target.id && guest.workspaceIds.includes(value.target.id) && value.event.type === "workspaces.deleted")) {
-          input.socket.close(1000, "Workspace grants changed");
-          return false;
+        if (isClosed() || value.target.userId !== guest.ownerUserId || !isWorkspaceRealtimeEvent(value.event)) return false;
+        if (approved && value.event === approved.event && value.target === approved.target && value.kind === approved.kind) {
+          return true;
         }
-        const current = collaborationService.getGrantByNodeId(guest.identity.nodeId);
-        return Boolean(current && !current.revokedAt && isWorkspaceRealtimeEvent(value.event)
-          && resolveWorkspaceEventAuthority(current, value));
+        const encoded = JSON.stringify(value);
+        void enqueue(Buffer.byteLength(encoded), async () => {
+          const publication = JSON.parse(encoded) as RealtimePublication<ClankyRealtimeEvent>;
+          if (publication.target.resource === "workspaces" && (guest.allWorkspacesAdmin
+            || publication.target.id && guest.workspaceIds.includes(publication.target.id) && publication.event.type === "workspaces.deleted")) {
+            close(1000, "Workspace grants changed");
+            return;
+          }
+          const workspaceId = await resolveWorkspaceEventAuthority(guest, publication);
+          if (!workspaceId || isClosed()) return;
+          const current = await collaborationService.getAuthenticatedGuest(guest.identity.nodeId);
+          if (current?.id !== guest.id) {
+            close(1008, "The client grant is unavailable");
+            return;
+          }
+          if (!current.workspaceIds.includes(workspaceId) || isClosed()) return;
+          approved = { ...publication, target: { ...publication.target, workspaceId } };
+          try {
+            realtime.publish(approved.event, {
+              target: approved.target, kind: approved.kind, filter: (socket) => socket === transport,
+            });
+          } finally {
+            approved = undefined;
+          }
+        }).catch((error: unknown) => {
+          log.error("Collaborator realtime admission failed", { error: String(error) });
+          close(1011, "Workspace realtime authorization failed");
+        });
+        return false;
       },
-      transform: (value) => {
-        const current = collaborationService.getAuthenticatedGuest(guest.identity.nodeId);
-        const workspaceId = current ? resolveWorkspaceEventAuthority(current, value) : undefined;
-        if (!workspaceId || !isWorkspaceRealtimeEvent(value.event)) return undefined;
-        publication = { ...value, target: { ...value.target, workspaceId } };
-        return { ...value, event: value.event };
-      },
+      onDispose: () => { disposed = true; },
     });
     try {
       input.socket.send(JSON.stringify({
@@ -202,10 +264,12 @@ class WorkspaceClientSockets {
     }
     return {
       path: "/api/ws", sessionId: guest.id,
-      message: async (data) => {
-        if (!collaborationService.getAuthenticatedGuest(guest.identity.nodeId)) {
+      message: async (data) => await enqueue(Buffer.byteLength(data), async () => {
+        const current = await collaborationService.getAuthenticatedGuest(guest.identity.nodeId);
+        if (current?.id !== guest.id) {
           throw new DomainError("collaboration_access_denied", "The client grant is unavailable.");
         }
+        if (isClosed()) return;
         const raw = typeof data === "string" ? data : new TextDecoder().decode(data);
         const parsed = realtimeClientMessageSchema.safeParse(parseFrame(data, 128 * 1_024));
         if (parsed.success && parsed.data.type === "subscribe") {
@@ -219,8 +283,11 @@ class WorkspaceClientSockets {
           }
         }
         realtime.message(transport, raw);
+      }),
+      close: async () => {
+        realtime.remove(transport);
+        await tail;
       },
-      close: async () => realtime.remove(transport),
     };
   }
 
@@ -239,7 +306,7 @@ class WorkspaceClientSockets {
     input.signal.addEventListener("abort", abort, { once: true });
     try {
       await this.run(guest, workspaceId, async () => {
-        collaborationService.authorizeInteractiveResource({ kind: "terminal", id, workspaceId });
+        await collaborationService.authorizeInteractiveResource({ kind: "terminal", id, workspaceId });
         await startTerminalBridge(terminal);
         if (!terminal.data.terminalBridge) {
           throw new DomainError("collaboration_terminal_failed", "The terminal connection failed.");
@@ -258,7 +325,7 @@ class WorkspaceClientSockets {
     return {
       path: "/api/terminal", sessionId: id,
       message: async (raw) => await this.run(guest, workspaceId, async () => {
-        collaborationService.authorizeInteractiveResource({ kind: "terminal", id, workspaceId });
+        await collaborationService.authorizeInteractiveResource({ kind: "terminal", id, workspaceId });
         const frame = parseFrame(raw, MESH_TERMINAL_MAX_INPUT_BYTES + 4_096);
         if (!frame || typeof frame !== "object" || !("type" in frame)) {
           throw new DomainError("collaboration_request_invalid", "Invalid terminal frame.");
@@ -283,9 +350,8 @@ class WorkspaceClientSockets {
     };
   }
 
-  private openPreview(input: SocketInput, guest: CollaborationGuestGrant, workspaceId: string): MeshInboundSocketAttachment {
-    let owner: CurrentUser | undefined;
-    this.run(guest, workspaceId, () => { owner = requireExecutionOwnerUser(); });
+  private async openPreview(input: SocketInput, guest: CollaborationGuestGrant, workspaceId: string): Promise<MeshInboundSocketAttachment> {
+    const owner: CurrentUser = await this.run(guest, workspaceId, requireExecutionOwnerUser);
     const preview = {
       data: { user: workspaceGuestActor(guest), previewBridgeUserId: `workspace-guest:${guest.id}` },
       send: (data: string | Uint8Array) => input.socket.send(data),
@@ -304,7 +370,6 @@ class WorkspaceClientSockets {
         await previewSessionManager.handleBridgeMessage(preview, typeof raw === "string" ? raw : Buffer.from(raw));
       }),
       close: async () => {
-        if (!owner) throw new Error("Preview execution owner is missing.");
         await runWithExecutionOwner(owner, async () => await previewSessionManager.closeBridgeSession(preview, "Workspace stream disconnected"));
       },
     };

@@ -37,7 +37,7 @@ export const sidebarPinsRoutes = defineRoutes({
     },
     async GET(): Promise<Response> {
       try {
-        return Response.json({ pins: preferencesManager.getSidebarPins() }, { headers: { "Cache-Control": "no-store" } });
+        return Response.json({ pins: await preferencesManager.getSidebarPins() }, { headers: { "Cache-Control": "no-store" } });
       } catch (error) {
         log.error("Failed to load sidebar pins", { error: String(error) });
         return internalErrorResponse(error, { error: "sidebar_pins_failed", message: "Failed to load sidebar pins", status: 500 });
@@ -47,9 +47,9 @@ export const sidebarPinsRoutes = defineRoutes({
       const body = await parseAndValidate(AddSidebarPinRequestSchema, req, { maxBodyBytes: 32_768 });
       if (!body.success) return body.response;
       try {
-        preferencesManager.addSidebarPin(body.data.pin);
+        await preferencesManager.addSidebarPin(body.data.pin);
         ctx.userRealtime.publishChanged(CLANKY_REALTIME_RESOURCES.sidebarPins);
-        return Response.json({ pins: preferencesManager.getSidebarPins() }, { headers: { "Cache-Control": "no-store" } });
+        return Response.json({ pins: await preferencesManager.getSidebarPins() }, { headers: { "Cache-Control": "no-store" } });
       } catch (error) {
         log.error("Failed to add sidebar pin", { error: String(error) });
         return internalErrorResponse(error, { error: "sidebar_pin_save_failed", message: "Failed to add sidebar pin", status: 500 });
@@ -59,9 +59,9 @@ export const sidebarPinsRoutes = defineRoutes({
       const body = await parseAndValidate(RemoveSidebarPinRequestSchema, req, { maxBodyBytes: 32_768 });
       if (!body.success) return body.response;
       try {
-        preferencesManager.removeSidebarPin(body.data.id);
+        await preferencesManager.removeSidebarPin(body.data.id);
         ctx.userRealtime.publishChanged(CLANKY_REALTIME_RESOURCES.sidebarPins);
-        return Response.json({ pins: preferencesManager.getSidebarPins() }, { headers: { "Cache-Control": "no-store" } });
+        return Response.json({ pins: await preferencesManager.getSidebarPins() }, { headers: { "Cache-Control": "no-store" } });
       } catch (error) {
         log.error("Failed to remove sidebar pin", { error: String(error) });
         return internalErrorResponse(error, { error: "sidebar_pin_save_failed", message: "Failed to remove sidebar pin", status: 500 });

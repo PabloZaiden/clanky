@@ -139,78 +139,80 @@ export type AccountDisableResult =
 export interface ClankyAccountStore {
   /** Required when OAuth is enabled; credentials must share account-store durability. */
   oauth?: OAuthStore;
-  initialize(): void;
-  getPreference(key: string, userId?: string): string | undefined;
-  setPreference(key: string, value: string, userId?: string): void;
-  deletePreference(key: string, userId?: string): void;
+  getPreference(key: string, userId?: string): Promise<string | undefined>;
+  getOrCreateGlobalPreference(key: string, candidate: string): Promise<string>;
+  setPreference(key: string, value: string, userId?: string): Promise<void>;
+  deletePreference(key: string, userId?: string): Promise<void>;
 
-  getThemePreference(userId?: string): ThemePreference | undefined;
-  setThemePreference(value: ThemePreference, userId?: string): void;
-  getLogLevelPreference(): LogLevelName | undefined;
-  setLogLevelPreference(value: LogLevelName): void;
-  getServerLogsEnabledPreference(): boolean | undefined;
-  setServerLogsEnabledPreference(value: boolean): void;
+  getThemePreference(userId?: string): Promise<ThemePreference | undefined>;
+  setThemePreference(value: ThemePreference, userId?: string): Promise<void>;
+  getLogLevelPreference(): Promise<LogLevelName | undefined>;
+  setLogLevelPreference(value: LogLevelName): Promise<void>;
+  getServerLogsEnabledPreference(): Promise<boolean | undefined>;
+  setServerLogsEnabledPreference(value: boolean): Promise<void>;
 
-  countUsers(): number;
-  listUsers(): UserRecord[];
-  createUser(user: UserRecord): void;
-  getUserById(id: string): UserRecord | undefined;
-  getUserByUsername(username: string): UserRecord | undefined;
-  getOwnerUser(): UserRecord | undefined;
-  createOwnerWithCredential(user: UserRecord, credential: StoredPassword | StoredPasskey): boolean;
-  setUserRole(id: string, role: WebAppUserRole, updatedAt: string): boolean;
-  markUserLogin(id: string, lastLoginAt: string): void;
-  incrementUserAuthVersion(id: string, updatedAt: string): void;
-  resetUserCredentials(id: string, updatedAt: string): void;
-  deleteUser(id: string): boolean;
+  countUsers(): Promise<number>;
+  listUsers(): Promise<UserRecord[]>;
+  createUser(user: UserRecord): Promise<void>;
+  inviteUser(user: UserRecord, link: UserSetupLinkRecord): Promise<boolean>;
+  getUserById(id: string): Promise<UserRecord | undefined>;
+  getUserByUsername(username: string): Promise<UserRecord | undefined>;
+  getOwnerUser(): Promise<UserRecord | undefined>;
+  getOrCreateDisabledAuthOwner(candidate: UserRecord): Promise<UserRecord>;
+  createOwnerWithCredential(user: UserRecord, credential: StoredPassword | StoredPasskey): Promise<boolean>;
+  setUserRole(id: string, role: WebAppUserRole, updatedAt: string): Promise<boolean>;
+  markUserLogin(id: string, lastLoginAt: string): Promise<void>;
+  incrementUserAuthVersion(id: string, updatedAt: string): Promise<void>;
+  resetUserCredentials(id: string, link: UserSetupLinkRecord): Promise<UserRecord | undefined>;
+  deleteUser(id: string): Promise<boolean>;
 
-  createSetupLink(record: UserSetupLinkRecord): void;
-  getSetupLinkByTokenHash(tokenHash: string): UserSetupLinkRecord | undefined;
-  completeSetupLink(tokenHash: string, userId: string, passkey: StoredPasskey, completedAt: string): SetupLinkCompletionResult;
-  deletePendingSetupLinksForUser(userId: string, nowIso: string): void;
+  getSetupLinkByTokenHash(tokenHash: string): Promise<UserSetupLinkRecord | undefined>;
+  completeSetupLink(tokenHash: string, userId: string, passkey: StoredPasskey, completedAt: string): Promise<SetupLinkCompletionResult>;
+  deletePendingSetupLinksForUser(userId: string, nowIso: string): Promise<void>;
 
-  saveAuditEvent(record: AuditEventRecord): void;
-  listAuditEvents(limit?: number): AuditEventRecord[];
+  saveAuditEvent(record: AuditEventRecord): Promise<void>;
+  listAuditEvents(limit?: number): Promise<AuditEventRecord[]>;
 
-  listPasskeys(userId?: string): StoredPasskey[];
-  getPasskeyByUserId(userId: string): StoredPasskey | undefined;
-  getPasskeyByCredentialId(credentialId: string): StoredPasskey | undefined;
-  savePasskey(passkey: StoredPasskey): void;
-  savePasskeyAndIncrementUserAuthVersion(passkey: StoredPasskey, updatedAt: string, expectedAuthVersion?: number, requireUninitialized?: boolean): PasskeyPersistenceResult;
-  updatePasskeyUsage(credentialId: string, counter: number, lastUsedAt: string): void;
-  deletePasskeysForUser(userId: string): void;
+  listPasskeys(userId?: string): Promise<StoredPasskey[]>;
+  getPasskeyByUserId(userId: string): Promise<StoredPasskey | undefined>;
+  getPasskeyByCredentialId(credentialId: string): Promise<StoredPasskey | undefined>;
+  savePasskey(passkey: StoredPasskey): Promise<void>;
+  savePasskeyAndIncrementUserAuthVersion(passkey: StoredPasskey, updatedAt: string, expectedAuthVersion?: number, requireUninitialized?: boolean): Promise<PasskeyPersistenceResult>;
+  recordPasskeyLogin(passkey: StoredPasskey, expectedAuthVersion: number, counter: number, lastUsedAt: string): Promise<boolean>;
+  deletePasskeysForUser(userId: string): Promise<void>;
+  deletePasskeyAndRevokeSessions(userId: string, timestamp: string): Promise<void>;
 
-  getPassword(userId: string): StoredPassword | undefined;
-  setPassword(userId: string, expectedVersion: number | undefined, credential: Omit<StoredPassword, "identityId">, expectedAuthVersion: number): boolean;
-  listApiKeys(userId?: string): ApiKeyRecord[];
-  getApiKeyByHash(tokenHash: string): ApiKeyRecord | undefined;
-  saveApiKey(record: ApiKeyRecord): void;
-  touchApiKey(id: string, lastUsedAt: string): void;
-  deleteApiKey(id: string, userId?: string): boolean;
-  deleteApiKeysForUser(userId: string): void;
-  deleteExpiredApiKeys?(nowIso: string): void;
+  getPassword(userId: string): Promise<StoredPassword | undefined>;
+  setPassword(userId: string, expectedVersion: number | undefined, credential: Omit<StoredPassword, "identityId">, expectedAuthVersion: number): Promise<boolean>;
+  listApiKeys(userId?: string): Promise<ApiKeyRecord[]>;
+  getApiKeyByHash(tokenHash: string): Promise<ApiKeyRecord | undefined>;
+  saveApiKey(record: ApiKeyRecord, maxActive?: number): Promise<boolean>;
+  touchApiKey(id: string, lastUsedAt: string): Promise<boolean>;
+  deleteApiKey(id: string, userId?: string): Promise<boolean>;
+  deleteApiKeysForUser(userId: string): Promise<void>;
+  deleteExpiredApiKeys?(nowIso: string): Promise<void>;
 
-  saveDeviceAuthRequest(record: DeviceAuthRequestRecord): void;
-  getDeviceAuthByUserCode(userCode: string): DeviceAuthRequestRecord | undefined;
-  getDeviceAuthByDeviceCodeHash(deviceCodeHash: string): DeviceAuthRequestRecord | undefined;
-  approveDeviceAuth(userCode: string, userId: string, updatedAt: string): DeviceAuthApprovalResult;
-  denyDeviceAuth(userCode: string, updatedAt: string): DeviceAuthDenialResult;
-  exchangeDeviceAuth(deviceCodeHash: string, clientId: string | undefined, next: DeviceAuthExchangeCandidate, nowIso: string): DeviceAuthExchangeResult;
-  deleteExpiredDeviceAuthRequests(nowIso: string): void;
+  saveDeviceAuthRequest(record: DeviceAuthRequestRecord): Promise<boolean>;
+  getDeviceAuthByUserCode(userCode: string): Promise<DeviceAuthRequestRecord | undefined>;
+  getDeviceAuthByDeviceCodeHash(deviceCodeHash: string): Promise<DeviceAuthRequestRecord | undefined>;
+  approveDeviceAuth(userCode: string, userId: string, updatedAt: string): Promise<DeviceAuthApprovalResult>;
+  denyDeviceAuth(userCode: string, updatedAt: string): Promise<DeviceAuthDenialResult>;
+  exchangeDeviceAuth(deviceCodeHash: string, clientId: string | undefined, next: DeviceAuthExchangeCandidate, nowIso: string): Promise<DeviceAuthExchangeResult>;
+  deleteExpiredDeviceAuthRequests(nowIso: string): Promise<void>;
 
-  getSigningKey(): SigningKeyRecord | undefined;
-  getOrCreateSigningKey(candidate: SigningKeyRecord): SigningKeyRecord;
+  getSigningKey(): Promise<SigningKeyRecord | undefined>;
+  getOrCreateSigningKey(candidate: SigningKeyRecord): Promise<SigningKeyRecord>;
 
-  saveRefreshSession(record: RefreshSessionRecord): void;
-  getRefreshSession(id: string, userId: string): RefreshSessionRecord | undefined;
-  getRefreshSessionByHash(refreshTokenHash: string): RefreshSessionRecord | undefined;
-  hasActiveRefreshFamily(userId: string, familyId: string, nowIso: string): boolean;
-  listRefreshSessions(userId?: string): RefreshSessionRecord[];
-  rotateRefreshSession(oldHash: string, next: RefreshSessionRecord, nowIso: string, clientId?: string, resumable?: boolean): RefreshSessionRotationResult;
-  revokeRefreshSession(id: string, revokedAt: string, userId?: string): boolean;
-  revokeRefreshFamily(familyId: string, revokedAt: string): void;
-  revokeRefreshSessionsForUser(userId: string, revokedAt: string): void;
-  deleteExpiredRefreshSessions?(nowIso: string): void;
+  saveRefreshSession(record: RefreshSessionRecord): Promise<void>;
+  getRefreshSession(id: string, userId: string): Promise<RefreshSessionRecord | undefined>;
+  getRefreshSessionByHash(refreshTokenHash: string): Promise<RefreshSessionRecord | undefined>;
+  hasActiveRefreshFamily(userId: string, familyId: string, nowIso: string): Promise<boolean>;
+  listRefreshSessions(userId?: string): Promise<RefreshSessionRecord[]>;
+  rotateRefreshSession(oldHash: string, next: RefreshSessionRecord, nowIso: string, clientId?: string, resumable?: boolean): Promise<RefreshSessionRotationResult>;
+  revokeRefreshSession(id: string, revokedAt: string, userId?: string): Promise<boolean>;
+  revokeRefreshFamily(familyId: string, revokedAt: string): Promise<void>;
+  revokeRefreshSessionsForUser(userId: string, revokedAt: string): Promise<void>;
+  deleteExpiredRefreshSessions?(nowIso: string): Promise<void>;
 
-  disableUser(id: string, disabledAt: string): AccountDisableResult;
+  disableUser(id: string, disabledAt: string): Promise<AccountDisableResult>;
 }

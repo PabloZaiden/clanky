@@ -45,7 +45,7 @@ export class WorkspaceCommandService {
       });
     }
 
-    this.executionHostProvider.requireBindingCapability(
+    await this.executionHostProvider.requireBindingCapability(
       workspace.executionHostBinding,
       "commandExecution",
     );

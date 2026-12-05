@@ -34,7 +34,7 @@ interface Observation {
   nextRefreshAt: number;
   usage: HarnessUsageObserver;
   subagents: SubagentTranscriptObserver;
-  publish(projection: Pick<HarnessConversationState, "activity" | "cleanup">): HarnessProjectionUpdate;
+  publish(projection: Pick<HarnessConversationState, "activity" | "cleanup">): Promise<HarnessProjectionUpdate>;
 }
 
 export class HarnessActivityService {
@@ -63,15 +63,15 @@ export class HarnessActivityService {
       usage: new HarnessUsageObserver({ context, binding, control: backend.harness }),
       subagents: new SubagentTranscriptObserver(context, binding, backend),
       onEvent: onEvent ? (event) => runWithExecutionOwner(user, () => onEvent(event)) : undefined,
-      publish: (projection) => runWithExecutionOwner(user, () => {
-        const saved = mergeHarnessProjection(context, binding, projection);
+      publish: (projection) => runWithExecutionOwner(user, async () => {
+        const saved = await mergeHarnessProjection(context, binding, projection);
         if (saved === "changed") harnessEventEmitter.emit({ type: "harness.changed", context }, { userId: user.id });
         return saved;
       }),
     };
     this.observations.set(key, observation);
     try {
-      const saved = runWithExecutionOwner(user, () => mergeHarnessProjection(context, binding, { capabilities: backend.harness.capabilities }));
+      const saved = await runWithExecutionOwner(user, () => mergeHarnessProjection(context, binding, { capabilities: backend.harness.capabilities }));
       if (saved === "invalid") throw new HarnessError("harness_session_not_owned", "The activity conversation is not persisted.");
       // The owned loop has its own visible failure path and remains alive after prompt completion.
       observation.loop = this.consume(observation).catch((error) => {
@@ -114,7 +114,7 @@ export class HarnessActivityService {
         }
       }
       await observation.usage.close();
-      if (!settled) observation.usage.markStale();
+      if (!settled) await observation.usage.markStale();
       if (observation.refresh) {
         try { await observation.refresh; } catch (error) {
           log.warn("Closing a failed activity refresh", { context, error: String(error) });
@@ -138,14 +138,14 @@ export class HarnessActivityService {
   async settle(context: HarnessContext, binding: HarnessConversationBinding, backend: Pick<Backend, "harness">) {
     this.assertOwned(context, binding, backend);
     const cleanup = await backend.harness.settleOwnedWork(binding.nativeId);
-    this.publishCurrent(context, binding, { cleanup });
+    await this.publishCurrent(context, binding, { cleanup });
     return cleanup;
   }
 
   async getActivity(context: HarnessContext, binding: HarnessConversationBinding, backend: Pick<Backend, "harness">): Promise<HarnessActivitySnapshot> {
     this.assertOwned(context, binding, backend);
     const activity = await backend.harness.getActivity(binding.nativeId);
-    this.publishCurrent(context, binding, { activity });
+    await this.publishCurrent(context, binding, { activity });
     return activity;
   }
 
@@ -162,8 +162,8 @@ export class HarnessActivityService {
     }
   }
 
-  private publishCurrent(context: HarnessContext, binding: HarnessConversationBinding, projection: Pick<HarnessConversationState, "activity" | "cleanup">): void {
-    const saved = mergeHarnessProjection(context, binding, projection);
+  private async publishCurrent(context: HarnessContext, binding: HarnessConversationBinding, projection: Pick<HarnessConversationState, "activity" | "cleanup">): Promise<void> {
+    const saved = await mergeHarnessProjection(context, binding, projection);
     if (saved === "invalid") throw new HarnessError("harness_session_not_owned", "The activity conversation was replaced.");
     if (saved === "changed") harnessEventEmitter.emit({ type: "harness.changed", context }, { userId: binding.ownerId });
   }
@@ -187,7 +187,7 @@ export class HarnessActivityService {
           continue;
         }
         if (!observation.stopped) {
-          observation.publish({ activity: { observation: "unavailable", reason: "disconnected" } });
+          await observation.publish({ activity: { observation: "unavailable", reason: "disconnected" } });
           await observation.subagents.reconcile({ observation: "unavailable", reason: "disconnected" });
         }
       } catch (error) {
@@ -196,7 +196,7 @@ export class HarnessActivityService {
           observation.backend.abortAllSubscriptions(error instanceof Error ? error
             : new HarnessError("harness_event_gap", "Native activity recovery failed.", { cause: error }));
         }
-        this.publishUnavailable(observation, error);
+        await this.publishUnavailable(observation, error);
         await observation.subagents.reconcile({ observation: "unavailable", reason: "gap" });
         if (this.isPermanentFailure(error)) {
           this.stop(observation);
@@ -240,7 +240,7 @@ export class HarnessActivityService {
     const operation = (async () => {
       const activity = await observation.backend.harness.getActivity(observation.binding.nativeId);
       await observation.subagents.reconcile(activity);
-      if (!observation.stopped && observation.publish({ activity }) === "invalid") this.stop(observation);
+      if (!observation.stopped && await observation.publish({ activity }) === "invalid") this.stop(observation);
       observation.failures = 0;
       observation.nextRefreshAt = 0;
     })();
@@ -254,7 +254,7 @@ export class HarnessActivityService {
   private async failedRefresh(observation: Observation, error: unknown): Promise<void> {
     const permanent = this.isPermanentFailure(error);
     log[permanent ? "error" : "warn"]("Harness activity refresh failed", { context: observation.context, error: String(error) });
-    this.publishUnavailable(observation, error);
+    await this.publishUnavailable(observation, error);
     await observation.subagents.reconcile({ observation: "unavailable", reason: "gap" });
     if (permanent) this.stop(observation);
     else {
@@ -263,8 +263,8 @@ export class HarnessActivityService {
     }
   }
 
-  private publishUnavailable(observation: Observation, error: unknown): void {
-    if (!observation.stopped) observation.publish({
+  private async publishUnavailable(observation: Observation, error: unknown): Promise<void> {
+    if (!observation.stopped) await observation.publish({
       activity: {
         observation: "unavailable",
         reason: isDomainError(error) && error.code === "harness_transport_closed" ? "disconnected" : "gap",

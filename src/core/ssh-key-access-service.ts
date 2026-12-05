@@ -14,7 +14,7 @@ import { listActiveUsers, toCurrentUser } from "../persistence/users";
 import { getWorkerRegistration, getWorkerRegistrationByWorkspace, getControllerGrant, listActiveControllerGrants, listActiveWorkerRegistrations } from "../persistence/mesh";
 import { ensureLocalMeshNodeIdentity } from "../persistence/mesh-node-identity";
 import {
-  listSshKeySources, saveSshKeySource, deleteSshKeySource, listSshPublicKeys, saveSshPublicKey,
+  listSshKeySources, saveSshKeySource, deleteSshKeySource, listSshPublicKeys, listGrantedSshPublicKeys, saveSshPublicKey,
   listSshKeyGrants, setSshKeyGrant, transferSshKeyGrants, deleteSshScopeGrants, replaceProvisioningSshKeyGrants, type StoredSshKeySource,
 } from "../persistence/ssh-key-access";
 import { runWithAuthenticatedUser } from "../context/user-context";
@@ -71,13 +71,13 @@ function contextSocketKey(controllerNodeId: string, context: SshAgentContext): s
   return `context:${controllerNodeId}:${JSON.stringify(context)}`;
 }
 
-function requireOwner(userId: string) {
-  const owner = getAccountStore().getUserById(userId);
+async function requireOwner(userId: string) {
+  const owner = await getAccountStore().getUserById(userId);
   if (!owner || owner.disabledAt) throw sshAgentError("access_denied", "The SSH-key owner is unavailable.");
   return toCurrentUser(owner);
 }
 async function ownedWorkspace(userId: string, workspaceId: string) {
-  const owner = requireOwner(userId);
+  const owner = await requireOwner(userId);
   const workspace = await runWithAuthenticatedUser(owner, () => getWorkspace(workspaceId));
   if (!workspace) throw sshAgentError("access_denied", "The workspace does not belong to this SSH-key owner.");
   return workspace;
@@ -86,26 +86,26 @@ function publicSource(source: StoredSshKeySource): SshKeySource {
   const { hostFingerprint: _, ...result } = source;
   return result;
 }
-function workerPeer(worker: MeshWorkerRegistration): SshMeshPeer {
+async function workerPeer(worker: MeshWorkerRegistration): Promise<SshMeshPeer> {
   return {
     nodeId: worker.workerNodeId, publicKey: worker.workerPublicKey, route: worker.route,
-    protocolVersion: meshWorkerRouteVersion(worker),
+    protocolVersion: await meshWorkerRouteVersion(worker),
   };
 }
 async function hostIdentity(userId: string, host: ExecutionHostRef): Promise<{ fingerprint: string; peer?: SshMeshPeer }> {
-  requireOwner(userId);
+  await requireOwner(userId);
   if (isPrivateMeshExecutionHostRef(host)) throw sshAgentError("access_denied", "Shared SSH-key sources and direct-server grants require a general execution host.");
   if (host.kind === "local") {
     const local = await ensureLocalMeshNodeIdentity();
     if (host.nodeId !== local.nodeId) throw sshAgentError("access_denied", "The local SSH-agent source identity does not match.");
     return { fingerprint: local.fingerprint };
   }
-  const worker = getWorkerRegistration(host.nodeId, userId);
+  const worker = await getWorkerRegistration(host.nodeId, userId);
   if (!worker || worker.grantStatus !== "active" || worker.registrationScope === "workspace") {
     throw sshAgentError("access_denied", "Select an active owner-authorized general Mesh host as the SSH-key custodian or provisioning host.");
   }
   await refreshWorkerTlsPin(worker);
-  return { fingerprint: worker.workerFingerprint, peer: workerPeer(worker) };
+  return { fingerprint: worker.workerFingerprint, peer: await workerPeer(worker) };
 }
 async function sourceIdentities(userId: string, source: StoredSshKeySource): Promise<SshAgentIdentity[]> {
   const host = await hostIdentity(userId, source.host);
@@ -122,8 +122,8 @@ async function sourceIdentities(userId: string, source: StoredSshKeySource): Pro
     return actual;
   });
 }
-function requireSource(userId: string, sourceId: string): StoredSshKeySource {
-  const source = listSshKeySources(userId).find((candidate) => candidate.id === sourceId);
+async function requireSource(userId: string, sourceId: string): Promise<StoredSshKeySource> {
+  const source = (await listSshKeySources(userId)).find((candidate) => candidate.id === sourceId);
   if (!source) throw sshAgentError("access_denied", "The SSH-key source does not belong to this owner.");
   return source;
 }
@@ -176,12 +176,18 @@ async function workerSocket(controllerNodeId: string, leaseId?: string): Promise
     return decodeSshBase64(z.string().parse(response));
   });
 }
-interface WorkspaceAuthority { userId: string; scopeId: string; validate(): Promise<void>; keyIds?: ReadonlySet<string> }
+interface WorkspaceAuthority {
+  userId: string;
+  scopeId: string;
+  validate(): Promise<void>;
+  keyIds?: ReadonlySet<string>;
+  assertLeaseOpen?(): void;
+}
 async function targetBinding(userId: string, target: SshKeyAccessTarget): Promise<ExecutionHostBinding> {
-  requireOwner(userId);
+  await requireOwner(userId);
   if (target.kind === "workspace") return (await ownedWorkspace(userId, target.id)).executionHostBinding;
   await hostIdentity(userId, target.host);
-  return executionHostService.getBinding(target.host, userId);
+  return await executionHostService.getBinding(target.host, userId);
 }
 async function contextAuthority(context: SshAgentContext): Promise<WorkspaceAuthority> {
   const validate = async (): Promise<void> => {
@@ -190,7 +196,7 @@ async function contextAuthority(context: SshAgentContext): Promise<WorkspaceAuth
       if (!executionHostBindingsEqual(binding, context.binding) || isPrivateMeshExecutionHostRef(binding.host)) {
         throw sshAgentError("access_denied", "The shared SSH-agent execution context changed.");
       }
-      executionHostService.validateBinding(binding, context.userId);
+      await executionHostService.validateBinding(binding, context.userId);
     } catch (error) {
       if (isDomainError(error)) throw new DomainError("ssh_agent_context_invalid", "The shared SSH-agent execution context is no longer authorized.", { cause: error });
       throw error;
@@ -204,7 +210,7 @@ async function contextWorkerAuthority(context: SshAgentContext, workerNodeId: st
   const validateContext = authority.validate;
   authority.validate = async () => {
     await validateContext();
-    const worker = getWorkerRegistration(workerNodeId, context.userId);
+    const worker = await getWorkerRegistration(workerNodeId, context.userId);
     if (context.binding.host.kind !== "mesh" || context.binding.host.nodeId !== workerNodeId
       || !worker || worker.grantStatus !== "active" || worker.registrationScope === "workspace"
       || worker.workerPublicKey !== publicKey) {
@@ -273,32 +279,39 @@ async function generalWorkerSocket(controllerNodeId: string, context: SshAgentCo
 async function workerAuthority(workerNodeId: string, publicKey: string, leaseId?: string): Promise<WorkspaceAuthority> {
   if (leaseId) {
     const lease = leases.get(leaseId);
-    const validate = async (): Promise<void> => {
-      requireOwner(lease?.userId ?? "");
-      if (!lease || leases.get(leaseId) !== lease || Date.now() >= lease.expiresAt || lease.host.kind !== "mesh" || lease.host.nodeId !== workerNodeId) {
-        throw sshAgentError("access_denied", "The provisioning SSH-key lease is missing, expired or bound to another host.");
+    if (!lease || lease.host.kind !== "mesh" || lease.host.nodeId !== workerNodeId) {
+      throw sshAgentError("access_denied", "The provisioning SSH-key lease is missing, expired or bound to another host.");
+    }
+    const assertLeaseOpen = (): void => {
+      if (leases.get(leaseId) !== lease || Date.now() >= lease.expiresAt) {
+        throw sshAgentError("access_denied", "The provisioning SSH-key lease expired or was revoked.");
       }
+    };
+    const validate = async (): Promise<void> => {
+      await requireOwner(lease.userId);
+      assertLeaseOpen();
       const host = await hostIdentity(lease.userId, lease.host);
       if (host.fingerprint !== lease.hostFingerprint || host.peer?.publicKey !== publicKey) throw sshAgentError("access_denied", "The provisioning host binding has changed.");
       await lease.assertActive();
     };
     await validate();
-    return { userId: lease!.userId, scopeId: lease!.scopeId, keyIds: lease!.keyIds, validate };
+    return { userId: lease.userId, scopeId: lease.scopeId, keyIds: lease.keyIds, validate, assertLeaseOpen };
   }
-  const registrations = (await Promise.all(listActiveUsers().map((user) => listActiveWorkerRegistrations(user.id)))).flat()
+  const users = await listActiveUsers();
+  const registrations = (await Promise.all(users.map((user) => listActiveWorkerRegistrations(user.id)))).flat()
     .filter((worker) => worker.workerNodeId === workerNodeId && worker.workerPublicKey === publicKey && worker.registrationScope === "workspace" && worker.workspaceId);
   if (registrations.length !== 1) throw sshAgentError("access_denied", "The SSH-agent requester has no unique active dedicated-workspace binding.");
   const admitted = registrations[0]!;
   const workspaceId = admitted.workspaceId!;
   const validate = async (): Promise<void> => {
-    const current = getWorkerRegistration(workerNodeId, admitted.localUserId);
+    const current = await getWorkerRegistration(workerNodeId, admitted.localUserId);
     const workspace = await ownedWorkspace(admitted.localUserId, workspaceId);
     if (!current || current.grantStatus !== "active" || current.registrationScope !== "workspace" || current.workspaceId !== workspaceId
       || current.workerFingerprint !== admitted.workerFingerprint || current.workerConfigRevision !== admitted.workerConfigRevision
       || workspace.executionHostBinding.host.kind !== "mesh" || workspace.executionHostBinding.host.nodeId !== workerNodeId) {
       throw sshAgentError("access_denied", "The dedicated worker's workspace or registration binding changed.");
     }
-    executionHostService.validateBinding(workspace.executionHostBinding, admitted.localUserId);
+    await executionHostService.validateBinding(workspace.executionHostBinding, admitted.localUserId);
   };
   await validate();
   return { userId: admitted.localUserId, scopeId: workspaceId, validate };
@@ -306,18 +319,19 @@ async function workerAuthority(workerNodeId: string, publicKey: string, leaseId?
 async function scopedRequest(authority: WorkspaceAuthority, frame: Buffer, availableKeysOnly = true): Promise<Buffer> {
   const request = parseSshAgentRequest(frame);
   await authority.validate();
-  const grantedKeys = (): SshPublicKey[] => {
-    requireOwner(authority.userId);
-    const grants = new Set(listSshKeyGrants(authority.userId, authority.scopeId).filter((grant) => grant.enabled).map((grant) => grant.keyId));
-    return listSshPublicKeys(authority.userId).filter((key) => grants.has(key.id) && (!authority.keyIds || authority.keyIds.has(key.id)));
+  const grantedKeys = async (): Promise<SshPublicKey[]> => {
+    await requireOwner(authority.userId);
+    const keys = await listGrantedSshPublicKeys(authority.userId, authority.scopeId);
+    authority.assertLeaseOpen?.();
+    return keys.filter((key) => !authority.keyIds || authority.keyIds.has(key.id));
   };
-  const keys = grantedKeys();
+  const keys = await grantedKeys();
   if (request.kind === "identities") {
     if (keys.length > 256) throw sshAgentError("protocol_invalid", "A workspace can expose at most 256 SSH-agent identities.");
     if (!availableKeysOnly) return sshIdentityResponse(keys.map((key) => ({ ...key, comment: key.alias })));
     const identities: SshAgentIdentity[] = [];
     for (const sourceId of new Set(keys.map((key) => key.sourceId))) {
-      const loaded = await sourceIdentities(authority.userId, requireSource(authority.userId, sourceId));
+      const loaded = await sourceIdentities(authority.userId, await requireSource(authority.userId, sourceId));
       for (const key of keys.filter((candidate) => candidate.sourceId === sourceId)) {
         const identity = loaded.find((candidate) => candidate.publicKey === key.publicKey);
         if (!identity) throw sshAgentError("key_unavailable", "A granted SSH key is not loaded in its custodian agent.");
@@ -325,75 +339,74 @@ async function scopedRequest(authority: WorkspaceAuthority, frame: Buffer, avail
       }
     }
     await authority.validate();
-    const stillGranted = new Set(grantedKeys().map((key) => key.publicKey));
+    const stillGranted = new Set((await grantedKeys()).map((key) => key.publicKey));
     return sshIdentityResponse(identities.filter((identity) => stillGranted.has(identity.publicKey)));
   }
   const key = keys.find((candidate) => candidate.publicKey === request.publicKey);
   if (!key) throw sshAgentError("key_revoked", "This workspace has no active grant for the requested SSH key.");
-  const source = requireSource(authority.userId, key.sourceId);
+  const source = await requireSource(authority.userId, key.sourceId);
   const host = await hostIdentity(authority.userId, source.host);
   if (host.fingerprint !== source.hostFingerprint) throw sshAgentError("source_unavailable", "The SSH-key custodian identity changed.");
   const response = host.peer
     ? decodeSshBase64(z.string().parse(await callSshMeshPeer(host.peer, { ...request, kind: "source-sign" })))
     : await signWithSourceAgent(sourceSocket, request);
-  const currentSource = requireSource(authority.userId, source.id);
+  const currentSource = await requireSource(authority.userId, source.id);
   if ((await hostIdentity(authority.userId, currentSource.host)).fingerprint !== source.hostFingerprint) {
     throw sshAgentError("source_unavailable", "The SSH-key custodian was revoked while signing.");
   }
   await authority.validate();
-  if (!grantedKeys().some((candidate) => candidate.id === key.id)) throw sshAgentError("key_revoked", "The SSH-key grant was revoked while signing.");
+  if (!(await grantedKeys()).some((candidate) => candidate.id === key.id)) throw sshAgentError("key_revoked", "The SSH-key grant was revoked while signing.");
   return response;
 }
 export const sshKeyAccessService = {
-  list(userId: string): { sources: SshKeySource[]; keys: SshPublicKey[] } {
-    requireOwner(userId);
-    return { sources: listSshKeySources(userId).map(publicSource), keys: listSshPublicKeys(userId) };
+  async list(userId: string): Promise<{ sources: SshKeySource[]; keys: SshPublicKey[] }> {
+    await requireOwner(userId);
+    return { sources: (await listSshKeySources(userId)).map(publicSource), keys: await listSshPublicKeys(userId) };
   },
   async registerSource(userId: string, input: { name: string; host: ExecutionHostRef }): Promise<SshKeySource> {
     const identity = await hostIdentity(userId, input.host);
     const source: StoredSshKeySource = { ...input, id: crypto.randomUUID(), createdAt: new Date().toISOString(), hostFingerprint: identity.fingerprint };
     await sourceIdentities(userId, source);
-    saveSshKeySource(userId, source);
+    await saveSshKeySource(userId, source);
     return publicSource(source);
   },
   async discover(userId: string, sourceId: string): Promise<SshAgentIdentity[]> {
-    return await sourceIdentities(userId, requireSource(userId, sourceId));
+    return await sourceIdentities(userId, await requireSource(userId, sourceId));
   },
   async registerKey(userId: string, sourceId: string, input: { publicKey: string; alias: string }): Promise<SshPublicKey> {
     const identities = await this.discover(userId, sourceId);
     const identity = identities.find((key) => key.publicKey === input.publicKey);
     if (!identity) throw sshAgentError("key_unavailable", "Register only a public key currently loaded in the selected source agent.");
     const key: SshPublicKey = { ...identity, ...input, id: crypto.randomUUID(), sourceId, createdAt: new Date().toISOString() };
-    saveSshPublicKey(userId, key);
-    return listSshPublicKeys(userId).find((stored) => stored.sourceId === sourceId && stored.fingerprint === key.fingerprint)!;
+    return await saveSshPublicKey(userId, key);
   },
-  removeSource(userId: string, sourceId: string): void {
-    requireOwner(userId);
-    requireSource(userId, sourceId);
-    deleteSshKeySource(userId, sourceId);
+  async removeSource(userId: string, sourceId: string): Promise<void> {
+    await requireOwner(userId);
+    await requireSource(userId, sourceId);
+    await deleteSshKeySource(userId, sourceId);
   },
   async workspaceAccess(userId: string, workspaceId: string): Promise<WorkspaceSshKeyAccess> {
     await ownedWorkspace(userId, workspaceId);
-    return { ...this.list(userId), grants: listSshKeyGrants(userId, workspaceId) };
+    return { ...await this.list(userId), grants: await listSshKeyGrants(userId, workspaceId) };
   },
   async setGrant(userId: string, workspaceId: string, keyId: string, enabled: boolean): Promise<WorkspaceSshKeyAccess> {
     await ownedWorkspace(userId, workspaceId);
-    if (!listSshPublicKeys(userId).some((key) => key.id === keyId)) throw sshAgentError("access_denied", "The selected SSH key does not belong to this owner.");
-    setSshKeyGrant(userId, workspaceId, keyId, enabled);
+    if (!(await listSshPublicKeys(userId)).some((key) => key.id === keyId)) throw sshAgentError("access_denied", "The selected SSH key does not belong to this owner.");
+    await setSshKeyGrant(userId, workspaceId, keyId, enabled);
     return await this.workspaceAccess(userId, workspaceId);
   },
   async hostAccess(userId: string, host: ExecutionHostRef): Promise<WorkspaceSshKeyAccess> {
     await hostIdentity(userId, host);
-    return { ...this.list(userId), grants: listSshKeyGrants(userId, targetScopeId({ kind: "host", host })) };
+    return { ...await this.list(userId), grants: await listSshKeyGrants(userId, targetScopeId({ kind: "host", host })) };
   },
   async setHostGrant(userId: string, host: ExecutionHostRef, keyId: string, enabled: boolean): Promise<WorkspaceSshKeyAccess> {
     await hostIdentity(userId, host);
-    if (!listSshPublicKeys(userId).some((key) => key.id === keyId)) throw sshAgentError("access_denied", "The selected SSH key does not belong to this owner.");
-    setSshKeyGrant(userId, targetScopeId({ kind: "host", host }), keyId, enabled);
+    if (!(await listSshPublicKeys(userId)).some((key) => key.id === keyId)) throw sshAgentError("access_denied", "The selected SSH key does not belong to this owner.");
+    await setSshKeyGrant(userId, targetScopeId({ kind: "host", host }), keyId, enabled);
     return await this.hostAccess(userId, host);
   },
   async environment(userId: string, target: SshKeyAccessTarget): Promise<Record<string, string> | undefined> {
-    if (!listSshKeyGrants(userId, targetScopeId(target)).length && !generalContexts.has(targetContextKey(userId, target))) return undefined;
+    if (!(await listSshKeyGrants(userId, targetScopeId(target))).length && !generalContexts.has(targetContextKey(userId, target))) return undefined;
     const binding = await targetBinding(userId, target);
     if (isPrivateMeshExecutionHostRef(binding.host)) return undefined;
     return sharedSshAgentEnvironment((await this.ensureContextSocket(userId, target)).socketPath);
@@ -449,8 +462,8 @@ export const sshKeyAccessService = {
   },
   async ensureWorkspaceSocket(userId: string, workspaceId: string): Promise<{ socketPath: string }> {
     const workspace = await ownedWorkspace(userId, workspaceId);
-    executionHostService.validateBinding(workspace.executionHostBinding, userId);
-    const worker = getWorkerRegistrationByWorkspace(workspaceId, userId);
+    await executionHostService.validateBinding(workspace.executionHostBinding, userId);
+    const worker = await getWorkerRegistrationByWorkspace(workspaceId, userId);
     if (!worker) {
       return await this.ensureContextSocket(userId, { kind: "workspace", id: workspaceId });
     }
@@ -459,7 +472,7 @@ export const sshKeyAccessService = {
     }
     await refreshWorkerTlsPin(worker);
     return z.object({ socketPath: z.string().min(1) }).strict().parse(await callSshMeshPeer(
-      workerPeer(worker), { kind: "open-workspace" },
+      await workerPeer(worker), { kind: "open-workspace" },
     ));
   },
 };
@@ -528,22 +541,22 @@ export interface ProvisioningSshKeyLease {
   close(): Promise<void>;
 }
 export async function createProvisioningSshKeyLease(input: ProvisioningSshKeyLeaseOptions): Promise<ProvisioningSshKeyLease> {
-  requireOwner(input.userId);
+  await requireOwner(input.userId);
   await input.assertActive();
   z.string().uuid().parse(input.environmentId);
   z.string().uuid().parse(input.provisioningOperationId);
   const ttl = input.ttlMs ?? 15 * 60_000;
   if (leases.size >= 128) throw sshAgentError("unavailable", "The provisioning SSH-key lease capacity is exhausted.");
   if (!Number.isSafeInteger(ttl) || ttl < 1000 || ttl > 30 * 60_000 || input.keyIds.length > 256) throw sshAgentError("lease_invalid", "The provisioning SSH-key lease limits are invalid.");
-  const keys = listSshPublicKeys(input.userId);
+  const keys = await listSshPublicKeys(input.userId);
   for (const keyId of input.keyIds) if (!keys.some((key) => key.id === keyId)) throw sshAgentError("access_denied", "The provisioning key does not belong to this owner.");
   const host = await hostIdentity(input.userId, input.host);
+  if (leases.size >= 128) throw sshAgentError("unavailable", "The provisioning SSH-key lease capacity is exhausted.");
   if ([...leases.values()].some((lease) => lease.userId === input.userId && lease.environmentId === input.environmentId)) {
     throw sshAgentError("lease_invalid", "This environment already has an active provisioning SSH-key lease.");
   }
   const id = crypto.randomUUID();
   const scopeId = `environment:${input.environmentId}`;
-  replaceProvisioningSshKeyGrants(input.userId, scopeId, input.keyIds);
   const close = async (): Promise<void> => {
     const lease = leases.get(id);
     if (!lease) return;
@@ -560,7 +573,14 @@ export async function createProvisioningSshKeyLease(input: ProvisioningSshKeyLea
     assertActive: input.assertActive,
   };
   leases.set(id, lease);
+  const assertLeaseOpen = (): void => {
+    if (leases.get(id) !== lease || Date.now() >= lease.expiresAt) {
+      throw sshAgentError("access_denied", "The provisioning SSH-key lease expired or was revoked.");
+    }
+  };
   try {
+    await replaceProvisioningSshKeyGrants(input.userId, scopeId, input.keyIds);
+    assertLeaseOpen();
     let socketPath: string;
     if (host.peer) {
       const peer = host.peer;
@@ -569,36 +589,36 @@ export async function createProvisioningSshKeyLease(input: ProvisioningSshKeyLea
       lease.closeRemote = async () => { await callSshMeshPeer(peer, { kind: "close-lease", leaseId: id }); };
     } else {
       socketPath = (await openSocket(id, async (frame) => await scopedRequest({
-        userId: input.userId, scopeId, keyIds: lease.keyIds,
+        userId: input.userId, scopeId, keyIds: lease.keyIds, assertLeaseOpen,
         validate: async () => {
-          requireOwner(input.userId);
-          if (leases.get(id) !== lease || Date.now() >= lease.expiresAt) throw sshAgentError("access_denied", "The provisioning SSH-key lease is expired or revoked.");
+          await requireOwner(input.userId);
+          assertLeaseOpen();
           await lease.assertActive();
         },
       }, frame))).socketPath;
     }
     await input.assertActive();
-    if (leases.get(id) !== lease || Date.now() >= lease.expiresAt) throw sshAgentError("access_denied", "The provisioning SSH-key lease expired before socket admission completed.");
+    assertLeaseOpen();
     return { leaseId: id, socketPath, expiresAt: lease.expiresAt, close };
   } catch (error) { await close().catch(() => {}); throw error; }
 }
 export async function attachProvisioningSshKeyGrants(userId: string, environmentId: string, workspaceId: string): Promise<void> {
   await ownedWorkspace(userId, workspaceId);
-  transferSshKeyGrants(userId, `environment:${environmentId}`, workspaceId);
+  await transferSshKeyGrants(userId, `environment:${environmentId}`, workspaceId);
 }
 export async function revokeProvisioningSshKeyLease(userId: string, leaseId: string): Promise<void> {
-  requireOwner(userId);
+  await requireOwner(userId);
   const lease = leases.get(leaseId);
   if (!lease || lease.userId !== userId) throw sshAgentError("access_denied", "The provisioning SSH-key lease does not belong to this owner.");
   leases.delete(leaseId);
   clearTimeout(lease.timer);
-  deleteSshScopeGrants(userId, lease.scopeId);
-  await lease.closeRemote?.();
-  await closeSocket(leaseId);
+  const results = await Promise.allSettled([deleteSshScopeGrants(userId, lease.scopeId), lease.closeRemote?.(), closeSocket(leaseId)]);
+  const errors = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
+  if (errors.length) throw new AggregateError(errors, "Provisioning SSH-key lease revocation failed.");
 }
 export async function removeWorkspaceSshKeyAccess(userId: string, workspaceId: string): Promise<void> {
   await ownedWorkspace(userId, workspaceId);
-  deleteSshScopeGrants(userId, workspaceId);
+  await deleteSshScopeGrants(userId, workspaceId);
   const key = targetContextKey(userId, { kind: "workspace", id: workspaceId });
   const opening = openingContexts.get(key);
   if (opening) await opening;
@@ -627,11 +647,11 @@ export async function closeSshAgentContextsForController(controllerNodeId: strin
   if (errors.length) throw new AggregateError(errors, "Revoked controller SSH-agent socket cleanup failed.");
 }
 export async function discardProvisioningSshKeyGrants(userId: string, environmentId: string): Promise<void> {
-  requireOwner(userId);
+  await requireOwner(userId);
   for (const lease of [...leases.values()]) {
     if (lease.userId === userId && lease.environmentId === environmentId) await revokeProvisioningSshKeyLease(userId, lease.id);
   }
-  deleteSshScopeGrants(userId, `environment:${environmentId}`);
+  await deleteSshScopeGrants(userId, `environment:${environmentId}`);
 }
 export async function initializeWorkspaceSshAgentSocket(): Promise<void> {
   if (getMeshRuntimeRole() !== "worker" || process.env["CLANKY_WORKSPACE_SSH_AGENT"] !== "1") return;

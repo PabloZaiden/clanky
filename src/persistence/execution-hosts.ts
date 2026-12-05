@@ -14,7 +14,8 @@ import {
   getExecutionHostSourceId,
   parseExecutionHostRuntimeSnapshot,
 } from "@/shared";
-import { getDatabase } from "./database";
+import { getSqlConnection } from "./database";
+import type { SqlExecutor } from "./sql-connection";
 import { invalidateChatMetadataForUser } from "./chats/metadata-cache";
 
 const log = createLogger("persistence:execution-hosts");
@@ -93,11 +94,12 @@ function rowToExecutionHost(row: ExecutionHostRow): PersistedExecutionHost {
   };
 }
 
-function selectExecutionHost(
+async function selectExecutionHost(
   whereClause: string,
   values: Array<string>,
-): PersistedExecutionHost | null {
-  const row = getDatabase().query(`
+  db: SqlExecutor,
+): Promise<PersistedExecutionHost | null> {
+  const row = await db.get<ExecutionHostRow>(`
     SELECT
       id, user_id, kind, source_id, target_key,
       platform_os, platform_architecture, capabilities_json, revision,
@@ -106,60 +108,67 @@ function selectExecutionHost(
     WHERE ${whereClause}
     ORDER BY revoked_at IS NULL DESC, created_at DESC
     LIMIT 1
-  `).get(...values) as ExecutionHostRow | null;
+  `, values);
   return row ? rowToExecutionHost(row) : null;
 }
 
 export function getExecutionHostById(
   userId: string,
   hostId: string,
-): PersistedExecutionHost | null {
-  return selectExecutionHost("id = ? AND user_id = ?", [hostId, userId]);
+  db: SqlExecutor = getSqlConnection(),
+): Promise<PersistedExecutionHost | null> {
+  return selectExecutionHost("id = $1 AND user_id = $2", [hostId, userId], db);
 }
 
-export function getExecutionHostRefsByIds(userId: string, hostIds: readonly string[]): Map<string, ExecutionHostRef> {
+export async function getExecutionHostRefsByIds(
+  userId: string,
+  hostIds: readonly string[],
+  db: SqlExecutor = getSqlConnection(),
+): Promise<Map<string, ExecutionHostRef>> {
   if (!hostIds.length) return new Map();
-  const rows = getDatabase().query(`
+  const rows = await db.all<Pick<ExecutionHostRow, "id" | "kind" | "source_id">>(`
     SELECT id, kind, source_id FROM execution_hosts
-    WHERE user_id = ? AND id IN (${hostIds.map(() => "?").join(", ")})
-  `).all(userId, ...hostIds) as Array<Pick<ExecutionHostRow, "id" | "kind" | "source_id">>;
+    WHERE user_id = $1 AND id IN (${hostIds.map((_, i) => `$${i + 2}`).join(", ")})
+  `, [userId, ...hostIds]);
   return new Map(rows.map((row) => [row.id, refFromParts(row.kind, row.source_id)]));
 }
 
 export function getExecutionHostByRef(
   userId: string,
   ref: ExecutionHostRef,
-): PersistedExecutionHost | null {
+  db: SqlExecutor = getSqlConnection(),
+): Promise<PersistedExecutionHost | null> {
   return selectExecutionHost(
-    "user_id = ? AND kind = ? AND source_id = ?",
-    [userId, ref.kind, getExecutionHostSourceId(ref)],
+    "user_id = $1 AND kind = $2 AND source_id = $3",
+    [userId, ref.kind, getExecutionHostSourceId(ref)], db,
   );
 }
 
 export function getExecutionHostByTargetKey(
   userId: string,
   targetKey: string,
-): PersistedExecutionHost | null {
+  db: SqlExecutor = getSqlConnection(),
+): Promise<PersistedExecutionHost | null> {
   return selectExecutionHost(
-    "user_id = ? AND target_key = ?",
-    [userId, targetKey],
+    "user_id = $1 AND target_key = $2",
+    [userId, targetKey], db,
   );
 }
 
-export function listExecutionHosts(userId: string): PersistedExecutionHost[] {
-  const rows = getDatabase().query(`
+export async function listExecutionHosts(userId: string): Promise<PersistedExecutionHost[]> {
+  const rows = await getSqlConnection().all<ExecutionHostRow>(`
     SELECT
       id, user_id, kind, source_id, target_key,
       platform_os, platform_architecture, capabilities_json, revision,
       revoked_at, created_at, updated_at
     FROM execution_hosts
-    WHERE user_id = ?
+    WHERE user_id = $1
     ORDER BY created_at ASC, id ASC
-  `).all(userId) as ExecutionHostRow[];
+  `, [userId]);
   return rows.map(rowToExecutionHost);
 }
 
-export function ensureExecutionHost(
+export async function ensureExecutionHost(
   userId: string,
   ref: ExecutionHostRef,
   targetKey: string,
@@ -167,10 +176,14 @@ export function ensureExecutionHost(
     forceRevision?: boolean;
     runtime?: ExecutionHostRuntimeSnapshot;
   } = {},
-): PersistedExecutionHost {
-  const db = getDatabase();
+  transaction?: SqlExecutor,
+): Promise<PersistedExecutionHost> {
+  if (!transaction) {
+    return getSqlConnection().transaction((tx) => ensureExecutionHost(userId, ref, targetKey, options, tx));
+  }
+  const db = transaction;
   const sourceId = getExecutionHostSourceId(ref);
-  const existing = getExecutionHostByRef(userId, ref);
+  const existing = await getExecutionHostByRef(userId, ref, db);
   if (existing) {
     const runtimeChanged = options.runtime !== undefined
       && JSON.stringify(existing.runtime) !== JSON.stringify(options.runtime);
@@ -187,19 +200,21 @@ export function ensureExecutionHost(
       existing.targetKey !== targetKey
       || existing.revokedAt !== null
       || options.forceRevision === true;
-    if (targetChanged) invalidateChatMetadataForUser(db, userId);
+    if (targetChanged) invalidateChatMetadataForUser(getSqlConnection(), userId);
+    let updated: ExecutionHostRow | null;
     if (options.runtime) {
-      db.query(`
+      updated = await db.get<ExecutionHostRow>(`
         UPDATE execution_hosts
-        SET target_key = ?,
-            platform_os = ?,
-            platform_architecture = ?,
-            capabilities_json = ?,
+        SET target_key = $1,
+            platform_os = $2,
+            platform_architecture = $3,
+            capabilities_json = $4,
             revoked_at = NULL,
-            revision = revision + ?,
-            updated_at = ?
-        WHERE id = ? AND user_id = ?
-      `).run(
+            revision = revision + $5,
+            updated_at = $6
+        WHERE id = $7 AND user_id = $8
+        RETURNING *
+      `, [
         targetKey,
         options.runtime.platform?.os ?? null,
         options.runtime.platform?.architecture ?? null,
@@ -208,27 +223,30 @@ export function ensureExecutionHost(
         updatedAt,
         existing.id,
         userId,
-      );
+      ]);
     } else {
-      db.query(`
+      updated = await db.get<ExecutionHostRow>(`
         UPDATE execution_hosts
-        SET target_key = ?, revoked_at = NULL, revision = revision + 1, updated_at = ?
-        WHERE id = ? AND user_id = ?
-      `).run(targetKey, updatedAt, existing.id, userId);
+        SET target_key = $1, revoked_at = NULL, revision = revision + 1, updated_at = $2
+        WHERE id = $3 AND user_id = $4
+        RETURNING *
+      `, [targetKey, updatedAt, existing.id, userId]);
     }
-    return getExecutionHostById(userId, existing.id)!;
+    if (!updated) throw new Error("The execution host could not be updated.");
+    return rowToExecutionHost(updated);
   }
 
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
   const runtime = options.runtime ?? { platform: null, capabilities: {} };
-  db.query(`
+  const row = await db.get<ExecutionHostRow>(`
     INSERT INTO execution_hosts (
       id, user_id, kind, source_id, target_key,
       platform_os, platform_architecture, capabilities_json, revision,
       revoked_at, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?)
-  `).run(
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, NULL, $9, $9)
+    RETURNING *
+  `, [
     id,
     userId,
     ref.kind,
@@ -238,44 +256,47 @@ export function ensureExecutionHost(
     runtime.platform?.architecture ?? null,
     JSON.stringify(runtime.capabilities),
     now,
-    now,
-  );
-  return getExecutionHostById(userId, id)!;
+  ]);
+  if (!row) throw new Error("The execution host could not be created.");
+  return rowToExecutionHost(row);
 }
 
-export function updateExecutionHostRuntimeSnapshot(
+export async function updateExecutionHostRuntimeSnapshot(
   userId: string,
   ref: ExecutionHostRef,
   runtime: ExecutionHostRuntimeSnapshot,
-): PersistedExecutionHost | null {
-  const existing = getExecutionHostByRef(userId, ref);
+  db: SqlExecutor = getSqlConnection(),
+): Promise<PersistedExecutionHost | null> {
+  const existing = await getExecutionHostByRef(userId, ref, db);
   if (!existing || JSON.stringify(existing.runtime) === JSON.stringify(runtime)) {
     return existing;
   }
   const now = new Date().toISOString();
-  getDatabase().query(`
+  const row = await db.get<ExecutionHostRow>(`
     UPDATE execution_hosts
-    SET platform_os = ?,
-        platform_architecture = ?,
-        capabilities_json = ?,
-        updated_at = ?
-    WHERE id = ? AND user_id = ?
-  `).run(
+    SET platform_os = $1,
+        platform_architecture = $2,
+        capabilities_json = $3,
+        updated_at = $4
+    WHERE id = $5 AND user_id = $6
+    RETURNING *
+  `, [
     runtime.platform?.os ?? null,
     runtime.platform?.architecture ?? null,
     JSON.stringify(runtime.capabilities),
     now,
     existing.id,
     userId,
-  );
-  return getExecutionHostById(userId, existing.id);
+  ]);
+  return row ? rowToExecutionHost(row) : null;
 }
 
-export function resolveExecutionHostBindingId(
+export async function resolveExecutionHostBindingId(
   userId: string,
   binding: ExecutionHostBinding,
-): string {
-  const host = getExecutionHostByRef(userId, binding.host);
+  db: SqlExecutor = getSqlConnection(),
+): Promise<string> {
+  const host = await getExecutionHostByRef(userId, binding.host, db);
   if (!host) {
     throw new Error(
       `Execution host is not registered: ${binding.host.kind}:${getExecutionHostSourceId(binding.host)}`,
@@ -294,33 +315,33 @@ export function toExecutionHostBinding(
   };
 }
 
-export function revokeExecutionHost(userId: string, hostId: string): boolean {
+export async function revokeExecutionHost(userId: string, hostId: string, db: SqlExecutor = getSqlConnection()): Promise<boolean> {
   const now = new Date().toISOString();
-  invalidateChatMetadataForUser(getDatabase(), userId);
-  const result = getDatabase().query(`
+  invalidateChatMetadataForUser(getSqlConnection(), userId);
+  const result = await db.run(`
     UPDATE execution_hosts
-    SET revoked_at = ?, revision = revision + 1, updated_at = ?
-    WHERE id = ? AND user_id = ? AND revoked_at IS NULL
-  `).run(now, now, hostId, userId);
+    SET revoked_at = $1, revision = revision + 1, updated_at = $1
+    WHERE id = $2 AND user_id = $3 AND revoked_at IS NULL
+  `, [now, hostId, userId]);
   return result.changes > 0;
 }
 
-export function deleteExecutionHost(userId: string, hostId: string): boolean {
-  const db = getDatabase();
-  const hasProvisioningHistory = db.query(
-    "SELECT 1 FROM provisioning_jobs WHERE execution_host_id = ? AND user_id = ? LIMIT 1",
-  ).get(hostId, userId) !== null;
-  const hasOwnedPreviewResources = db.query(
-    "SELECT 1 FROM preview_sessions WHERE execution_host_id = ? AND user_id = ? AND code_cleanup_json IS NOT NULL LIMIT 1",
-  ).get(hostId, userId) !== null;
+export async function deleteExecutionHost(userId: string, hostId: string, transaction?: SqlExecutor): Promise<boolean> {
+  if (!transaction) return getSqlConnection().transaction((tx) => deleteExecutionHost(userId, hostId, tx));
+  const hasProvisioningHistory = await transaction.get(
+    "SELECT 1 FROM provisioning_jobs WHERE execution_host_id = $1 AND user_id = $2 LIMIT 1", [hostId, userId],
+  ) !== null;
+  const hasOwnedPreviewResources = await transaction.get(
+    "SELECT 1 FROM preview_sessions WHERE execution_host_id = $1 AND user_id = $2 AND code_cleanup_json IS NOT NULL LIMIT 1", [hostId, userId],
+  ) !== null;
   if (hasProvisioningHistory || hasOwnedPreviewResources) {
-    revokeExecutionHost(userId, hostId);
+    await revokeExecutionHost(userId, hostId, transaction);
     return false;
   }
-  invalidateChatMetadataForUser(db, userId);
-  const result = db.query(
-    "DELETE FROM execution_hosts WHERE id = ? AND user_id = ?",
-  ).run(hostId, userId);
+  invalidateChatMetadataForUser(getSqlConnection(), userId);
+  const result = await transaction.run(
+    "DELETE FROM execution_hosts WHERE id = $1 AND user_id = $2", [hostId, userId],
+  );
   return result.changes > 0;
 }
 

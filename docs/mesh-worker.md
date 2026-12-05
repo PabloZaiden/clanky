@@ -623,6 +623,7 @@ services:
       - "8080"
     environment:
       CLANKY_RELAY_CONTROLLER_FINGERPRINT: "<controller-fingerprint>"
+      CLANKY_RELAY_IDENTITY_BOOTSTRAP: "new" # For the first start of a new relay only
     volumes:
       - relay-data:/app/data
 
@@ -639,8 +640,11 @@ clanky mesh relay status
 
 The relay URL must be the external HTTPS origin. Its reverse proxy must
 forward HTTP and WebSocket traffic while keeping the relay listener private.
-Persist `/app/data` so the relay signing identity and fingerprint survive
-container recreation.
+By default the relay keeps its signing identity in `relay.sqlite` under
+`CLANKY_DATA_DIR`. Persist `/app/data` for SQLite. After the first successful
+start, remove `CLANKY_RELAY_IDENTITY_BOOTSTRAP` or set it to the relay's
+own fingerprint from `clanky mesh relay status`. Keep
+`CLANKY_RELAY_CONTROLLER_FINGERPRINT` set to the controller's fingerprint.
 
 For TLS termination at a reverse proxy, configure `CLANKY_TRUST_PROXY=true`
 (enabled in the production image), sanitize `X-Forwarded-Proto` and the other
@@ -649,8 +653,9 @@ to clients. `CLANKY_PUBLIC_BASE_URL` alone is not proof that a particular
 connection used TLS. Do not forward caller-supplied forwarding headers
 unchanged or use an HTTP proxy-to-relay link across an untrusted network.
 
-To add another relay, run a separate relay instance with its own data volume,
-URL, and the same controller fingerprint, then pair it under a different name:
+To add another relay, run a separate relay instance with its own data volume
+or PostgreSQL database, its own URL, and the same controller fingerprint,
+then pair it under a different name:
 
 ```bash
 clanky mesh relay pair https://relay-west.example.com --name west
@@ -679,15 +684,48 @@ are reenrolled through another relay. Removing the primary does not promote
 another relay: choose one with `clanky mesh relay primary <name>` before
 creating relay invitations without an explicit relay name.
 
-The relay persists its signing identity in `relay-identity.json` under
-`CLANKY_DATA_DIR`. Controller pairing and the authorized-worker snapshot exist
-only in relay memory. After a relay restart, it accepts the configured
-controller fingerprint, then rebuilds pairing and worker authorization from
-the controller's next connection and full snapshot. Workers remain
-unauthorized until that snapshot arrives. Relay activity is sent through the
-standard WebApp logger to stdout/stderr: routine connection and stream details
-are visible at trace level, and abnormal outcomes remain warnings. The relay
-does not retain a persistent audit history.
+### PostgreSQL, migration and recovery
+
+For a volume-free relay, provision a dedicated PostgreSQL database and login.
+The relay can share the Controller's PostgreSQL server, but must not share its
+database or credentials. The relay login needs permission to create tables
+in its database's default schema and to read and insert the relay identity.
+Supply its PostgreSQL connection URL as a secret in `CLANKY_DATABASE_URL`.
+Use `sslmode=verify-full` and a trusted CA when connecting over an untrusted
+network. An invalid or unreachable database configuration stops startup; it
+does not fall back to SQLite.
+
+To migrate an existing relay that uses `relay-identity.json`:
+
+1. Note the **relay** fingerprint shown by `clanky mesh relay status`.
+   Stop the old relay and keep a private copy of its original JSON file
+   for rollback.
+2. Provide `relay-identity.json` in the new relay's `CLANKY_DATA_DIR` and set
+   `CLANKY_RELAY_IDENTITY_BOOTSTRAP` to the recorded fingerprint, not `new`.
+   Start with the original controller fingerprint and choose the existing
+   SQLite volume or an empty dedicated PostgreSQL database. The relay won't
+   generate a replacement key if the file is absent, invalid or mismatched.
+   An in-place SQLite upgrade with the original file can also import it
+   without setting `CLANKY_RELAY_IDENTITY_BOOTSTRAP`.
+3. Check `clanky mesh relay status` for the same fingerprint and a connected
+   pairing. Move the JSON file out of `CLANKY_DATA_DIR` into private backup
+   storage; restart to verify that the database alone restores the pairing.
+   In PostgreSQL mode the replacement can start with an empty filesystem.
+
+Back up the SQLite file with the relay stopped, or use `pg_dump` for the
+dedicated PostgreSQL database. Both contain the signing private key. Restrict
+access to backups and restore to a stopped relay or to an empty dedicated
+database before starting a replacement. Keep the public HTTPS origin, TLS
+trust, controller fingerprint and pinned relay fingerprint unchanged. A
+rollback to a binary that uses the JSON file requires that binary and the
+original private file.
+
+Stop the old process before starting its replacement. Active streams and
+connections do not survive, and relays sharing one identity are not replicas.
+Controller pairing and worker authorization are rebuilt from the controller's
+next connection and full snapshot. Workers remain unauthorized until the
+snapshot arrives. The relay logs connection and stream activity to stdout and
+stderr; it does not retain a persistent audit history.
 
 Authenticated Mesh channels, execution leases, native runtimes and async
 commands are not subject to fixed aggregate concurrency caps. Size each

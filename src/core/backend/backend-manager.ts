@@ -160,9 +160,9 @@ class BackendManager {
     binding: ExecutionHostBinding,
     agent: AgentSettings,
   ): Promise<RuntimeServerSettings> {
-    executionHostService.validateBinding(binding);
+    await executionHostService.validateBinding(binding);
     assertHarnessHostPolicy(agent, binding.host.kind);
-    executionHostService.requireBindingCapability(
+    await executionHostService.requireBindingCapability(
       binding,
       getAgentExecutionHostCapability(agent.adapter),
       undefined,
@@ -698,7 +698,7 @@ class BackendManager {
   ): Promise<{ success: boolean; error?: string }> {
     const binding = bindingOverride
       ?? (executionHost
-        ? executionHostService.getBinding(executionHost)
+        ? await executionHostService.getBinding(executionHost)
         : undefined);
     if (!binding) {
       return { success: false, error: "An execution host is required" };
@@ -768,7 +768,7 @@ class BackendManager {
     try {
       const binding = bindingOverride
         ?? (executionHost
-          ? executionHostService.getBinding(executionHost)
+          ? await executionHostService.getBinding(executionHost)
           : undefined);
       const executor = binding
         ? await executionHostService.getCommandExecutor(
@@ -808,7 +808,7 @@ class BackendManager {
     directory: string,
     executionHost: ExecutionHostRef,
   ): Promise<CommandExecutor> {
-    const binding = executionHostService.getBinding(executionHost);
+    const binding = await executionHostService.getBinding(executionHost);
     return await executionHostService.getCommandExecutor(
       binding,
       {
@@ -1083,7 +1083,7 @@ class BackendManager {
     const dir = directory ?? state.backend.getDirectory();
     const cacheKey = this.buildCommandExecutorCacheKey(workspaceId, dir);
     const capabilities = state.executionHostBinding?.host.kind === "mesh"
-      ? JSON.stringify(executionHostService.validateBinding(state.executionHostBinding, state.userId).runtime.capabilities)
+      ? JSON.stringify((await executionHostService.validateBinding(state.executionHostBinding, state.userId)).runtime.capabilities)
       : null;
     const sshEnvironment = await sshKeyAccessService.environment(state.userId, { kind: "workspace", id: workspaceId });
     const capabilitySnapshot = JSON.stringify({ capabilities, sshSocket: sshEnvironment?.["SSH_AUTH_SOCK"] ?? null });

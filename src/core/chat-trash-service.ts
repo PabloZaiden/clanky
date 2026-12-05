@@ -36,7 +36,7 @@ export class ChatTrashService {
 
   async move(chatId: string): Promise<void> {
     await this.run(chatId, async () => {
-      if (loadTrashedChat(chatId)) return;
+      if (await loadTrashedChat(chatId)) return;
       const chat = await this.state.getChatSummary(chatId);
       if (!chat || !isStandaloneChat(chat)) throw this.notFound();
       if (chat.state.harness?.providerLimit?.continuation) {
@@ -50,7 +50,7 @@ export class ChatTrashService {
         }));
       }
       if (hasRemoteChatContinuity(chat)) await this.conversation.interruptChat(chatId);
-      const trashed = this.conversation.checkpointForDeletion(chatId, markChatTrashed);
+      const trashed = await this.conversation.checkpointForDeletion(chatId, markChatTrashed);
       if (!trashed) throw this.notFound();
       this.state.emitChatDeleted(chat, createTimestamp());
       this.changed(chatId, chat.config.workspaceId);
@@ -70,14 +70,14 @@ export class ChatTrashService {
 
   async restore(chatId: string): Promise<void> {
     await this.run(chatId, async () => {
-      const chat = loadTrashedChat(chatId);
+      const chat = await loadTrashedChat(chatId);
       if (!chat?.config.deletedAt) throw this.notFound();
       if (chat.config.workspaceId && !await this.state.getWorkspace(chat.config.workspaceId)) {
         throw this.notFound();
       }
       const complete = await this.lifecycle.cleanupTrashResources(chat, { preserveWorktree: true });
       if (!complete) throw new DomainError("trash_cleanup_failed", "The chat could not be safely disconnected. Try restoring it again.");
-      if (!restoreTrashedChat(chatId, chat.config.deletedAt)) throw this.notFound();
+      if (!await restoreTrashedChat(chatId, chat.config.deletedAt)) throw this.notFound();
       this.changed(chatId, chat.config.workspaceId);
       this.state.emitChatUpdated({ ...chat, config: { ...chat.config, deletedAt: undefined } });
       log.info("Chat restored from Trash", { chatId });
@@ -88,7 +88,7 @@ export class ChatTrashService {
     deletedAt?: string; bestEffort?: boolean;
   } = {}): Promise<boolean> {
     return await this.operations.run(chatId, async () => {
-      const chat = loadTrashedChat(chatId);
+      const chat = await loadTrashedChat(chatId);
       const deletedAt = chat?.config.deletedAt;
       if (!chat || !deletedAt || (options.deletedAt && deletedAt !== options.deletedAt)) return false;
       return await this.lifecycle.withPermanentChatRemoval(chat, async () => {
@@ -96,7 +96,7 @@ export class ChatTrashService {
         try {
           complete = await this.lifecycle.cleanupTrashResources(chat, { preserveWorktree: true });
           if (complete) {
-            const latest = loadTrashedChat(chatId);
+            const latest = await loadTrashedChat(chatId);
             if (!latest) return false;
             complete = await this.lifecycle.cleanupTrashResources(latest);
           }
@@ -107,7 +107,7 @@ export class ChatTrashService {
           throw new DomainError("trash_cleanup_failed", "The chat remains in Trash because external cleanup failed. Try again when its host is available.");
         }
         if (!complete) log.warn("Permanently deleting trashed chat with incomplete external cleanup", { chatId });
-        const deleted = deleteTrashedChat(chatId, deletedAt);
+        const deleted = await deleteTrashedChat(chatId, deletedAt);
         if (deleted) this.changed(chatId, chat.config.workspaceId);
         return deleted;
       });
@@ -119,9 +119,9 @@ export class ChatTrashService {
   } = {}): Promise<ChatTrashResult> {
     const cutoff = options.cutoff ?? createTimestamp();
     const result: ChatTrashResult = { deletedCount: 0, failedCount: 0, failures: [] };
-    let after: ReturnType<typeof listTrashCleanupCandidates>[number] | undefined;
+    let after: Awaited<ReturnType<typeof listTrashCleanupCandidates>>[number] | undefined;
     for (;;) {
-      const candidates = listTrashCleanupCandidates({ cutoff, after, workspaceId: options.workspaceId });
+      const candidates = await listTrashCleanupCandidates({ cutoff, after, workspaceId: options.workspaceId });
       if (!candidates.length) return result;
       for (const candidate of candidates) {
         try {
@@ -153,7 +153,7 @@ export class ChatTrashService {
   }
 
   private async run<T>(chatId: string, operation: () => Promise<T>): Promise<T> {
-    const chat = await this.state.getChatSummary(chatId) ?? loadTrashedChat(chatId);
+    const chat = await this.state.getChatSummary(chatId) ?? await loadTrashedChat(chatId);
     const run = () => this.operations.run(chatId, operation);
     return chat?.config.workspaceId ? await withWorkspaceExecutionLock(chat.config.workspaceId, run) : await run();
   }

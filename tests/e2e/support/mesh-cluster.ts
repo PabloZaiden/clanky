@@ -2,7 +2,9 @@
  * Portable process harness for public-boundary Mesh tests.
  */
 
+import { X509Certificate } from "node:crypto";
 import { createServer } from "node:net";
+import { connect } from "node:tls";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -241,25 +243,32 @@ function parseBootstrapApiKey(stdout: string): string {
   return (parsed as Record<string, string>)["apiKey"]!;
 }
 
-async function readWorkerTlsCertificate(dataDir: string): Promise<string> {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(
-      await Bun.file(join(dataDir, "mesh", "worker-tls.json")).text(),
-    );
-  } catch (error) {
-    throw new Error("Worker bootstrap did not create valid TLS configuration", {
-      cause: error,
-    });
-  }
-  if (
-    !parsed
-    || typeof parsed !== "object"
-    || typeof (parsed as Record<string, unknown>)["certificate"] !== "string"
-  ) {
-    throw new Error("Worker TLS configuration does not contain a certificate");
-  }
-  return (parsed as Record<string, string>)["certificate"]!;
+async function readWorkerTlsCertificate(port: number, timeoutMs: number): Promise<string> {
+  const certificate = await pollUntil(
+    () => new Promise<string | undefined>((resolveCertificate, reject) => {
+      const socket = connect({ host: "127.0.0.1", port, rejectUnauthorized: false });
+      socket.setTimeout(MESH_OPERATION_TIMEOUT_MS, () => {
+        socket.destroy(new Error("Timed out reading the disposable worker's TLS certificate."));
+      });
+      socket.once("error", (error: NodeJS.ErrnoException) => {
+        if (error.code === "ECONNREFUSED") resolveCertificate(undefined);
+        else reject(error);
+      });
+      socket.once("secureConnect", () => {
+        try {
+          resolveCertificate(new X509Certificate(socket.getPeerCertificate().raw).toString());
+        } catch (error) {
+          reject(error);
+        } finally {
+          socket.destroy();
+        }
+      });
+    }),
+    (value) => value !== undefined,
+    { description: "worker to present its TLS certificate", timeoutMs },
+  );
+  if (!certificate) throw new Error("Worker did not present a TLS certificate.");
+  return certificate;
 }
 
 export async function startMeshNode(options: {
@@ -291,7 +300,6 @@ export async function startMeshNode(options: {
       CLANKY_LOG_LEVEL: options.environment?.["CLANKY_LOG_LEVEL"] ?? process.env["CLANKY_LOG_LEVEL"] ?? "fatal",
     });
     let apiKey: string | undefined;
-    let tlsCertificate: string | undefined;
 
     if (role === "controller") {
       environment["CLANKY_DISABLE_PASSKEY"] = "true";
@@ -325,7 +333,6 @@ export async function startMeshNode(options: {
         throw new Error(`Worker bootstrap failed (pid=${String(bootstrap.pid)}, exitCode=${String(bootstrap.exitCode)}, signalCode=${String(bootstrap.signalCode)}, timedOut=${String(bootstrap.exitedDueToTimeout)}, maxBuffer=${String(bootstrap.exitedDueToMaxBuffer)}, elapsedMs=${String(Math.round(performance.now() - bootstrapStartedAt))}): ${output}`);
       }
       apiKey = parseBootstrapApiKey(bootstrap.stdout.toString());
-      if (!outboundOnly) tlsCertificate = await readWorkerTlsCertificate(dataDir);
     }
 
     const serveArguments = [
@@ -350,13 +357,15 @@ export async function startMeshNode(options: {
       baseUrl,
       dataDir,
       apiKey,
-      tlsCertificate,
       environment,
       serveArguments,
       child: started.child,
       output: started.output,
     };
 
+    if (role === "worker" && !outboundOnly) {
+      node.tlsCertificate = await readWorkerTlsCertificate(port, options.timeoutMs ?? MESH_STARTUP_TIMEOUT_MS);
+    }
     await waitForNodeHealth(
       node,
       `${role} to become healthy`,

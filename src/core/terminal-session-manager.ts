@@ -58,7 +58,7 @@ async function requireWorkspace(workspaceId: string): Promise<Workspace> {
 }
 
 export class TerminalSessionManager {
-  reconcileStartupState(): number {
+  reconcileStartupState(): Promise<number> {
     return resetTerminalConnections();
   }
   async listSessions(workspaceId?: string): Promise<TerminalSession[]> {
@@ -221,7 +221,7 @@ export class TerminalSessionManager {
       undefined,
       options.host.kind === "mesh" ? INTERACTIVE_TERMINAL_RETENTION_VERSION : undefined,
     );
-    const binding = executionHostService.getBinding(options.host);
+    const binding = await executionHostService.getBinding(options.host);
     const now = new Date().toISOString();
     const sessionId = crypto.randomUUID();
     const session: TerminalSession = {
@@ -259,7 +259,7 @@ export class TerminalSessionManager {
     name: string;
     directory: string;
   }): Promise<TerminalSession> {
-    executionHostService.requireBindingCapability(
+    await executionHostService.requireBindingCapability(
       options.workspace.executionHostBinding,
       "interactiveTerminal",
       undefined,
@@ -320,7 +320,7 @@ export class TerminalSessionManager {
 
     const workspaceId = currentSession.config.workspaceId;
     const membershipId = workspaceId
-      ? getInteractiveResourceInternal({ kind: "terminal", id, workspaceId })?.membershipId ?? null
+      ? (await getInteractiveResourceInternal({ kind: "terminal", id, workspaceId }))?.membershipId ?? null
       : undefined;
     const deleted = await deleteTerminalSession(id);
     if (deleted) {

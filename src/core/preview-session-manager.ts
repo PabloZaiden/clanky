@@ -393,8 +393,8 @@ export class PreviewSessionManager {
     }
 
     const descriptor = await executionHostService.resolveReference(target.reference);
-    const binding = executionHostService.getBinding(descriptor.ref);
-    executionHostService.requireBindingCapability(binding, "tcpTunnel");
+    const binding = await executionHostService.getBinding(descriptor.ref);
+    await executionHostService.requireBindingCapability(binding, "tcpTunnel");
     return {
       kind: "server",
       binding,
@@ -418,7 +418,7 @@ export class PreviewSessionManager {
         : target;
       const registerOnHost = async () => {
         signal?.throwIfAborted();
-        executionHostService.validateBinding(currentTarget.binding);
+        await executionHostService.validateBinding(currentTarget.binding);
         const id = crypto.randomUUID();
         const controller = new AbortController();
         const completion = Promise.withResolvers<void>();
@@ -632,8 +632,8 @@ export class PreviewSessionManager {
 
   async listServerPreviews(executionHostRef: ExecutionHostRef): Promise<PreviewSession[]> {
     await this.initialize();
-    const binding = executionHostService.getBinding(executionHostRef);
-    executionHostService.requireBindingCapability(binding, "tcpTunnel");
+    const binding = await executionHostService.getBinding(executionHostRef);
+    await executionHostService.requireBindingCapability(binding, "tcpTunnel");
     return await listPreviewSessionsByExecutionHostAndStatuses(
       binding,
       ["active", "closing"],
@@ -684,7 +684,7 @@ export class PreviewSessionManager {
     }
     const workspaceId = preview.config.workspaceId;
     const membershipId = workspaceId
-      ? getInteractiveResourceInternal({ kind: "preview", id, workspaceId })?.membershipId ?? null
+      ? (await getInteractiveResourceInternal({ kind: "preview", id, workspaceId }))?.membershipId ?? null
       : undefined;
     const runtime = this.runtimes.get(id);
     await savePreviewSession({ ...preview, state: { ...preview.state, status: "closing" } });
@@ -773,7 +773,7 @@ export class PreviewSessionManager {
     }
     const workspaceId = preview.config.workspaceId;
     const membershipId = workspaceId
-      ? getInteractiveResourceInternal({ kind: "preview", id, workspaceId })?.membershipId ?? null
+      ? (await getInteractiveResourceInternal({ kind: "preview", id, workspaceId }))?.membershipId ?? null
       : undefined;
     const now = new Date().toISOString();
     const failedPreview: PreviewSession = {

@@ -133,6 +133,7 @@ export {
   type OAuthAuthorizationRecord,
   type OAuthSessionRecord,
   type OAuthStore,
+  type OAuthTransaction,
 } from "./auth/oauth-types";
 export { createOAuthClientSecret } from "./auth/oauth-clients";
 export type { WebAppServer, WebAppServerConfig, WebAppWebSocketData } from "./server-types";

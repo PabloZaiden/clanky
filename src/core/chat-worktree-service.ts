@@ -358,7 +358,7 @@ export class ChatWorktreeService implements ChatWorktreePort {
     // Record ownership even if startup was cancelled while Git was creating it.
     const latest = await this.state.getChat(chat.config.id);
     if (!latest) {
-      if (!saveTrashedChatWorktree(chat.config.id, nextWorktreeState)) {
+      if (!await saveTrashedChatWorktree(chat.config.id, nextWorktreeState)) {
         await this.cleanupWorktree({ ...chat, state: { ...chat.state, worktree: nextWorktreeState } });
       }
       return { ...chat, state: { ...chat.state, worktree: nextWorktreeState } };
@@ -386,7 +386,7 @@ export class ChatWorktreeService implements ChatWorktreePort {
         expectedStatus: latest.state.status,
       });
     } catch (error) {
-      if (!saveTrashedChatWorktree(chat.config.id, nextWorktreeState)) throw error;
+      if (!await saveTrashedChatWorktree(chat.config.id, nextWorktreeState)) throw error;
       log.debug("Retained prepared worktree after concurrent chat deletion", { chatId: chat.config.id });
       return { ...chat, state: { ...chat.state, worktree: nextWorktreeState } };
     }

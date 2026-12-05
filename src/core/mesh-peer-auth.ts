@@ -77,7 +77,7 @@ export async function requireTrustedSignedController(options: {
   if (grant.controllerEncryptionPublicKey !== options.encryptionPublicKey) {
     if (getMeshEncryptionKeyAlgorithm(grant.controllerEncryptionPublicKey) !== "rsa"
       || getMeshEncryptionKeyAlgorithm(options.encryptionPublicKey) !== "p256"
-      || !migrateControllerEncryptionKey(grant, options.encryptionPublicKey)) {
+      || !(await migrateControllerEncryptionKey(grant, options.encryptionPublicKey))) {
       throw new DomainError(
         "mesh_peer_not_trusted",
         `The ${context} encryption identity does not match the stored grant.`,

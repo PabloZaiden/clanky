@@ -3,11 +3,10 @@ import { authenticateApiKey, assertScopes } from "./auth/api-keys";
 import {
   getPasskeySessionUser,
   getPasskeySession,
-  isPasskeyAuthRequired,
 } from "./auth/passkeys";
 import { verifyAccessToken } from "./auth/device-auth";
 import { createClientTickets } from "./auth/client-tickets";
-import { createUserRecord } from "./auth/users";
+import { createUserRecord, toCurrentUser } from "./auth/users";
 import type { ClankyAccountStore } from "./auth/store";
 import { AuthError, type AuthenticatedRequestState } from "./auth/types";
 import { errorResponse, jsonResponse, requestBodyErrorResponse } from "@pablozaiden/webapp/server";
@@ -28,7 +27,7 @@ export interface Authentication {
   prepareRequest(req: Request): Promise<Request>;
   issueClientTicket(req: Request, auth: AuthenticatedRequestState, input: ClientTicketRequest): ClientTicketResponse;
   clearClientTickets(): void;
-  configUser(req: Request): CurrentUser | undefined;
+  configUser(req: Request): Promise<CurrentUser | undefined>;
   currentUser(auth: AuthenticatedRequestState): CurrentUser | undefined;
   requireUser(auth: AuthenticatedRequestState): CurrentUser;
   requireAdmin(auth: AuthenticatedRequestState): CurrentUser;
@@ -49,16 +48,6 @@ function bearerToken(req: Request): string | undefined {
 
 export function scopesFromBearer(claims: { scope: string }): string[] {
   return claims.scope.split(/\s+/).filter(Boolean);
-}
-
-function toCurrentUserRecord(user: { id: string; username: string; role: "owner" | "admin" | "user" }): CurrentUser {
-  return {
-    id: user.id,
-    username: user.username,
-    role: user.role,
-    isOwner: user.role === "owner",
-    isAdmin: user.role === "owner" || user.role === "admin",
-  };
 }
 
 function ownedUserId<TResource>(resource: TResource, getUserId?: UserIdSelector<TResource>): string | undefined {
@@ -179,21 +168,14 @@ export function createAuthentication(dependencies: AuthenticationDependencies): 
   const { store, config, passkeysEnabled, apiKeysEnabled, deviceAuthEnabled } = dependencies;
   async function verifyBearer(token: string): Promise<Extract<AuthenticatedRequestState, { kind: "bearer" }>> {
     if (!deviceAuthEnabled) throw new AuthError("invalid_token", "Device authentication is disabled", 401);
-    const claims = await verifyAccessToken(store, config, token);
-    const user = store.getUserById(claims.sub);
-    if (!user || user.disabledAt) throw new AuthError("invalid_token", "Invalid authentication token", 401);
-    return { kind: "bearer", claims, user: toCurrentUserRecord(user) };
+    return verifyAccessToken(store, config, token);
   }
   const clientTickets = createClientTickets(verifyBearer, dependencies.realtimePath);
 
-  function disabledAuthOwner(): CurrentUser {
-    const existing = store.getOwnerUser();
-    if (existing) {
-      return toCurrentUserRecord(existing);
-    }
-    const owner = createUserRecord({ username: "admin", role: "owner" });
-    store.createUser(owner);
-    return toCurrentUserRecord(owner);
+  async function disabledAuthOwner() {
+    const owner = await store.getOwnerUser()
+      ?? await store.getOrCreateDisabledAuthOwner(createUserRecord({ username: "admin", role: "owner" }));
+    return { user: toCurrentUser(owner), authVersion: owner.authVersion };
   }
 
   async function authorize(req: Request, required: boolean): Promise<AuthenticatedRequestState | Response> {
@@ -209,7 +191,7 @@ export function createAuthentication(dependencies: AuthenticationDependencies): 
         }
       }
       if (apiKeysEnabled) {
-        const apiKey = authenticateApiKey(store, token);
+        const apiKey = await authenticateApiKey(store, token);
         if (apiKey) {
           return { kind: "api-key", ...apiKey };
         }
@@ -218,22 +200,14 @@ export function createAuthentication(dependencies: AuthenticationDependencies): 
     }
     if (passkeysEnabled) {
       if (config.passkeyDisabled) {
-        return { kind: "passkey", user: disabledAuthOwner() };
+        return { kind: "passkey", ...await disabledAuthOwner() };
       }
-      const session = getPasskeySession(req, store, config);
+      const session = await getPasskeySession(req, store, config);
       if (session) {
         return { kind: "passkey", ...session };
       }
     }
-    if (passkeysEnabled && isPasskeyAuthRequired(store, config)) {
-      const user = getPasskeySessionUser(req, store, config);
-      if (!user) {
-        return required ? errorResponse(401, "authentication_required", "Authentication is required", undefined, {
-          headers: { "x-webapp-passkey-required": "true" },
-        }) : { kind: "anonymous" };
-      }
-    }
-    if (required && passkeysEnabled && !config.passkeyDisabled && store.countUsers() === 0) {
+    if (required && passkeysEnabled) {
       return errorResponse(401, "authentication_required", "Authentication is required", undefined, {
         headers: { "x-webapp-passkey-required": "true" },
       });
@@ -241,12 +215,12 @@ export function createAuthentication(dependencies: AuthenticationDependencies): 
     return { kind: "anonymous" };
   }
 
-  function configUser(req: Request): CurrentUser | undefined {
+  async function configUser(req: Request): Promise<CurrentUser | undefined> {
     if (!passkeysEnabled) {
       return undefined;
     }
     if (config.passkeyDisabled) {
-      return disabledAuthOwner();
+      return (await disabledAuthOwner()).user;
     }
     return getPasskeySessionUser(req, store, config);
   }

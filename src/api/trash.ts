@@ -57,7 +57,7 @@ export const trashRoutes = defineRoutes({
         return errorResponse("invalid_trash_query", "Use a limit between 1 and 100 and a valid cursor.", 400);
       }
       try {
-        return Response.json(chatManager.listTrash(parsed.data));
+        return Response.json(await chatManager.listTrash(parsed.data));
       } catch (error) {
         return trashError(error);
       }

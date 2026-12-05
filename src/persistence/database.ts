@@ -1,6 +1,5 @@
 /**
- * SQLite database layer for Clanky.
- * Provides centralized database connection and schema management.
+ * Controller and worker database lifecycle.
  */
 
 import { Database } from "bun:sqlite";
@@ -10,20 +9,23 @@ import { join } from "path";
 import { createLogger, ensurePrivateDirectory, securePrivateFile } from "@pablozaiden/webapp/server";
 import { resolveAppDataDir } from "@/platform/server/runtime-config";
 import type { ClankyAccountStore } from "@/platform/server/auth/store";
-import { createAccountStore } from "./accounts/sqlite-store";
-import { assertSchemaBaseline, runMigrations } from "./migrations";
-import { createBaseSchema } from "./base-schema";
+import { createAccountStore } from "./accounts/store";
 import { DatabaseNotInitializedError } from "./errors";
 import { clearChatMetadataCache } from "./chats/metadata-cache";
-import {
-  assertSchemaInventory,
-  getResettableTableNames,
-} from "./schema-inventory";
+import { initializeInstallationIdentityStore, readInstallationId } from "./installation-identity";
+import { initializeMeshTlsStore, readMeshTlsIdentityDocuments } from "./mesh-tls-store";
+import { initializeServerConfiguration, readServerConfiguration } from "./server-configuration";
+import { connectControllerPostgres, initializeControllerPostgres, resetControllerPostgres } from "./controller-postgres";
+import { initializeSqliteSchema } from "./sqlite-schema";
+import { createSqliteConnectionForDatabase, type SqlConnection } from "./sql-connection";
 
 const log = createLogger("database");
 
 let db: Database | null = null;
 let accounts: ClankyAccountStore | undefined;
+let activeDatabaseUrl: string | undefined;
+let executor: SqlConnection | undefined;
+let boot: Promise<void> | undefined;
 
 function currentAccountStore(): ClankyAccountStore {
   if (!accounts) throw new DatabaseNotInitializedError();
@@ -56,8 +58,8 @@ export function getDataDir(): string {
   });
 }
 
-export function getDatabasePath(): string {
-  return join(getDataDir(), "clanky.db");
+export function getDatabasePath(dataDir = getDataDir()): string {
+  return join(dataDir, "clanky.db");
 }
 
 export function getDatabase(): Database {
@@ -67,23 +69,75 @@ export function getDatabase(): Database {
   return db;
 }
 
-export async function initializeDatabase(): Promise<void> {
-  const dbPath = getDatabasePath();
+export function getSqlConnection(): SqlConnection {
+  if (!executor) throw new DatabaseNotInitializedError();
+  return executor;
+}
+export const getSqlExecutor = getSqlConnection;
+
+export function getMatchingSqlConnection(dataDir: string, databaseUrl: string | undefined): SqlConnection | undefined {
+  if (databaseUrl !== undefined) return activeDatabaseUrl === databaseUrl ? executor : undefined;
+  return db?.filename === getDatabasePath(dataDir) ? executor : undefined;
+}
+
+export function readDatabaseIfPresent<T>(dataDir: string | undefined, read: (database: Database) => T): T | undefined {
+  const path = getDatabasePath(dataDir);
+  if (db?.filename === path) return read(db);
+  if (!existsSync(path)) return undefined;
+  const database = new Database(path, { readonly: true });
+  try {
+    database.exec("PRAGMA busy_timeout = 5000");
+    return database.transaction(() => read(database))();
+  } finally {
+    database.close();
+  }
+}
+
+export async function initializeDatabase(dataDir = getDataDir(), options: {
+  meshWorker?: boolean;
+  onSessionLost?: () => void;
+  databaseUrl?: string | null;
+} = {}): Promise<void> {
+  const databaseUrl = options.databaseUrl === undefined ? process.env["CLANKY_DATABASE_URL"] : options.databaseUrl ?? undefined;
+  if (options.meshWorker && databaseUrl !== undefined) {
+    throw new Error("Mesh workers require SQLite; unset CLANKY_DATABASE_URL.");
+  }
+  if (executor) {
+    if (getMatchingSqlConnection(dataDir, databaseUrl)) return;
+    throw new Error("The database is already initialized with different settings.");
+  }
+  if (!boot) {
+    boot = (databaseUrl === undefined ? openDatabase(dataDir) : openPostgres(databaseUrl, options.onSessionLost))
+      .finally(() => { boot = undefined; });
+  }
+  await boot;
+  if (!getMatchingSqlConnection(dataDir, databaseUrl)) throw new Error("The database initialized with different settings.");
+}
+
+async function openPostgres(databaseUrl: string, onSessionLost?: () => void): Promise<void> {
+  const sql = await connectControllerPostgres(databaseUrl, onSessionLost);
+  try {
+    await initializeControllerPostgres(sql);
+    accounts = createAccountStore(sql);
+    activeDatabaseUrl = databaseUrl;
+    executor = sql;
+    log.info("PostgreSQL Controller database initialized");
+  } catch (error) {
+    await sql.close();
+    throw error;
+  }
+}
+
+async function openDatabase(dataDir: string, preserved?: {
+  installationId: string | undefined;
+  tlsIdentities: ReturnType<typeof readMeshTlsIdentityDocuments>;
+  serverConfiguration: ReturnType<typeof readServerConfiguration>;
+}): Promise<void> {
+  const dbPath = getDatabasePath(dataDir);
   log.debug("Initializing database", { path: dbPath });
 
-  if (db) {
-    if (db.filename === dbPath) {
-      log.trace("Database already initialized with same path");
-      return;
-    }
-    clearChatMetadataCache(db);
-    db.close();
-    db = null;
-    accounts = undefined;
-  }
-
-  await mkdir(getDataDir(), { recursive: true });
-  ensurePrivateDirectory(getDataDir());
+  await mkdir(dataDir, { recursive: true });
+  ensurePrivateDirectory(dataDir);
   if (existsSync(dbPath)) securePrivateFile(dbPath);
 
   const nextDatabase = new Database(dbPath);
@@ -95,77 +149,61 @@ export async function initializeDatabase(): Promise<void> {
     nextDatabase.run("PRAGMA foreign_keys = ON");
     nextDatabase.run("PRAGMA journal_mode = WAL");
 
-    assertSchemaBaseline(nextDatabase);
-    createBaseSchema(nextDatabase);
-    runMigrations(nextDatabase);
-    accounts = createAccountStore(nextDatabase);
-    accounts.initialize();
-    assertSchemaInventory(nextDatabase);
+    initializeSqliteSchema(nextDatabase, preserved ? (database) => {
+      initializeInstallationIdentityStore(database, preserved.installationId);
+      initializeMeshTlsStore(database, preserved.tlsIdentities);
+      initializeServerConfiguration(database, preserved.serverConfiguration);
+    } : undefined);
+    executor = createSqliteConnectionForDatabase(nextDatabase);
+    accounts = createAccountStore(executor);
 
     log.info("Database initialized", { path: dbPath });
   } catch (error) {
     nextDatabase.close();
     db = null;
     accounts = undefined;
+    executor = undefined;
     throw error;
   }
 }
 
-export function closeDatabase(): void {
-  if (!db) {
-    return;
-  }
+export async function closeDatabase(): Promise<void> {
+  if (!executor) return;
   log.debug("Closing database connection");
-  clearChatMetadataCache(db);
-  db.close();
+  const sql = executor;
+  clearChatMetadataCache(sql);
   db = null;
+  activeDatabaseUrl = undefined;
   accounts = undefined;
+  executor = undefined;
+  await sql.close();
   log.info("Database connection closed");
 }
 
 export function isDatabaseReady(): boolean {
-  return db !== null;
-}
-
-export function resetDatabase(): void {
-  if (!db) {
-    throw new Error("Database not initialized");
-  }
-
-  log.warn("Resetting database - dropping all tables");
-  const database = db;
-  clearChatMetadataCache(database);
-
-  database.run("PRAGMA foreign_keys = OFF");
-  try {
-    const dropAllTables = database.transaction(() => {
-      for (const tableName of getResettableTableNames()) {
-        database.run(`DROP TABLE IF EXISTS ${tableName}`);
-      }
-    });
-    dropAllTables();
-  } finally {
-    database.run("PRAGMA foreign_keys = ON");
-  }
-
-  createBaseSchema(database);
-  runMigrations(database);
-  getAccountStore().initialize();
-  assertSchemaInventory(database);
-  log.info("Database reset complete");
+  return executor !== undefined;
 }
 
 export async function deleteAndReinitializeDatabase(): Promise<void> {
+  const sql = getSqlConnection();
+  if (sql.dialect === "postgres") {
+    await resetControllerPostgres(sql);
+    clearChatMetadataCache(sql);
+    return;
+  }
   const dbPath = getDatabasePath();
+  const installationId = readInstallationId(getDatabase());
+  const tlsIdentities = readMeshTlsIdentityDocuments(getDatabase());
+  const serverConfiguration = readServerConfiguration(getDatabase());
   log.warn("Deleting database file and reinitializing", { path: dbPath });
 
-  closeDatabase();
+  await closeDatabase();
 
   for (const path of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
     try {
       await unlink(path);
-    } catch {
-      // The database or its journal may not exist yet.
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
     }
   }
 
@@ -177,6 +215,6 @@ export async function deleteAndReinitializeDatabase(): Promise<void> {
     // The workspace target key may not exist on older installations.
   }
 
-  await initializeDatabase();
+  await openDatabase(getDataDir(), { installationId, tlsIdentities, serverConfiguration });
   log.info("Database deleted and reinitialized");
 }

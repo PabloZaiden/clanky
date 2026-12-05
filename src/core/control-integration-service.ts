@@ -34,32 +34,30 @@ export class ControlIntegrationService {
     return selection;
   }
 
-  list(): ControlCredentialSummary[] {
-    return listManagedApiKeys(this.store, requireCurrentUser().id, MANAGED_BY).map((key) => this.summary(key));
+  async list(): Promise<ControlCredentialSummary[]> {
+    return (await listManagedApiKeys(this.store, requireCurrentUser().id, MANAGED_BY)).map((key) => this.summary(key));
   }
 
   async create(input: z.infer<typeof CreateControlCredentialSchema>): Promise<{
     credential: ControlCredentialSummary; token: string;
   }> {
     const grant = await this.selection(input.grant);
-    if (this.list().length >= MAX_CREDENTIALS) {
-      throw new DomainError("control_credential_limit", "Revoke an unused integration before creating another credential.");
-    }
     const expiresAt = new Date(Date.now() + input.expiresInDays * 86_400_000);
     if (!Number.isFinite(expiresAt.getTime())) {
       throw new DomainError("control_credential_expiry_invalid", "Choose a duration with a valid expiration date.");
     }
-    const { key, token } = createManagedApiKey(this.store, requireCurrentUser(), {
+    const created = await createManagedApiKey(this.store, requireCurrentUser(), {
       managedBy: MANAGED_BY, prefix: "clanky_control", name: input.name,
       scopes: controlGrantScopes(grant), expiresAt: expiresAt.toISOString(),
-    });
-    return { credential: this.summary(key), token };
+    }, MAX_CREDENTIALS);
+    if (!created) throw new DomainError("control_credential_limit", "Revoke an unused integration before creating another credential.");
+    return { credential: this.summary(created.key), token: created.token };
   }
 
-  revoke(id: string): void {
+  async revoke(id: string): Promise<void> {
     const user = requireCurrentUser();
-    const key = listManagedApiKeys(this.store, user.id, MANAGED_BY).find((candidate) => candidate.id === id);
-    if (!key || !revokeManagedApiKey(this.store, id, user.id)) {
+    const key = (await listManagedApiKeys(this.store, user.id, MANAGED_BY)).find((candidate) => candidate.id === id);
+    if (!key || !await revokeManagedApiKey(this.store, id, user.id)) {
       throw new DomainError("control_credential_unavailable", "The integration credential is unavailable.");
     }
   }
