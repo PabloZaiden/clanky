@@ -210,6 +210,7 @@ jobs:
             -e CLANKY_DATA_DIR=/app/data \
             "$main_image"
           docker run -d --name "$relay_name" -P \
+            -e CLANKY_RELAY_IDENTITY_BOOTSTRAP=new \
             -e CLANKY_RELAY_CONTROLLER_FINGERPRINT=sha256:0000000000000000000000000000000000000000000000000000000000000000 \
             "$relay_image"
 

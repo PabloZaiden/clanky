@@ -104,6 +104,7 @@ jobs:
           docker run -d --name clanky-test -p 8080:8080 \
             ${{ steps.meta_server.outputs.tags }}
           docker run -d --name clanky-relay-test -p 8081:8080 \
+            -e CLANKY_RELAY_IDENTITY_BOOTSTRAP=new \
             -e CLANKY_RELAY_CONTROLLER_FINGERPRINT=sha256:0000000000000000000000000000000000000000000000000000000000000000 \
             ${{ steps.meta_relay.outputs.tags }}
           trap 'docker rm -f clanky-test clanky-relay-test 2>/dev/null || true' EXIT
