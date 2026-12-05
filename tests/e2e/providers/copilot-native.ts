@@ -541,8 +541,8 @@ async function dispatch(frame: JsonRpcMessage): Promise<void> {
     case "runtime.shutdown":
       await Promise.all([...background.keys()].map(stopBackground));
       await save();
+      // The SDK closes stdin after it receives the shutdown response.
       write({ id: frame.id, result: {} });
-      process.stdin.destroy();
       return;
     default:
       write({ id: frame.id, error: { code: -32601, message: `Unsupported native fixture method ${frame.method}` } });
