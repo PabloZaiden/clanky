@@ -11,11 +11,24 @@ const BaseRefSchema = z.string().max(1024).regex(
 );
 const IdentitySchema = z.string().min(1).max(256);
 const CommitSchema = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
-
-export const RepositoryBasesSchema = z.array(z.object({
+const BranchNameSchema = z.string().min(1).max(1024).refine(
+  (value) => !value.startsWith("-") && !/[\s\x00-\x1f\x7f]/.test(value),
+  "Invalid branch name.",
+);
+const repositoryBaseItemFields = {
   repository: RepositoryNameSchema,
   ref: BaseRefSchema,
   identity: IdentitySchema.optional(),
+};
+
+export const RepositoryBasesSchema = z.array(z.object(repositoryBaseItemFields).strict()).max(512).refine(
+  (values) => new Set(values.map(({ repository }) => repository)).size === values.length,
+  "A repository can have only one base branch.",
+);
+
+export const ChatRepositoryBasesSchema = z.array(z.object({
+  ...repositoryBaseItemFields,
+  useSelectedBranch: z.boolean().optional(),
 }).strict()).max(512).refine(
   (values) => new Set(values.map(({ repository }) => repository)).size === values.length,
   "A repository can have only one base branch.",
@@ -31,6 +44,7 @@ export const ChatWorktreeGroupSchema = z.object({
     identity: IdentitySchema,
     baseRef: BaseRefSchema,
     baseCommit: CommitSchema,
+    branch: BranchNameSchema.optional(),
     baseSyncWarning: z.string().optional(),
   }).strict()),
 }).strict().refine((group) => group.branch === `chat-${group.ownerChatId}`, "Invalid chat worktree branch.");

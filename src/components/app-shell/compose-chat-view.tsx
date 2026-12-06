@@ -18,7 +18,7 @@ import {
 import { getMostRecentChat } from "./shell-types";
 import { BranchSelector } from "../common/branch-selector";
 import { RepositoryBaseFields } from "../common/repository-base-fields";
-import type { RepositoryBaseSelection } from "@/shared/repository-group";
+import type { ChatRepositoryBaseSelection } from "@/shared/repository-group";
 import {
   ErrorState,
   SelectField,
@@ -73,7 +73,7 @@ export function ComposeChatView({
     branch: "",
   });
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [groupBases, setGroupBases] = useState<{ workspaceId: string; value: RepositoryBaseSelection[] }>();
+  const [groupBases, setGroupBases] = useState<{ workspaceId: string; value: ChatRepositoryBaseSelection[] }>();
   const [customizeBases, setCustomizeBases] = useState(false);
   const loadedWorkspaceRef = useRef<string | null>(null);
   const selectedWorkspaceId = composeWorkspace?.id ?? workspaceSelectionId;
@@ -88,6 +88,8 @@ export function ComposeChatView({
     : undefined, [chats, selectedWorkspaceId]);
   const multiGit = selectedWorkspace?.workspaceType === "multi-git";
   const repositoryBases = groupBases && groupBases.workspaceId === selectedWorkspace?.id ? groupBases.value : [];
+  const directRepositoryBranchCount = repositoryBases.filter((base) => base.useSelectedBranch === true).length;
+  const usesDirectRepositoryBranch = multiGit && directRepositoryBranchCount > 0;
   const {
     targets: executionTargets,
     loading: executionTargetsLoading,
@@ -194,6 +196,15 @@ export function ComposeChatView({
   useEffect(() => {
     if (!executionTargetsLoading && !selectedBranchSupported) {
       setUseSelectedBranchForWorktree(false);
+      setGroupBases((current) => {
+        if (!current?.value.some((base) => base.useSelectedBranch)) {
+          return current;
+        }
+        return {
+          ...current,
+          value: current.value.map(({ useSelectedBranch: _, ...rest }) => rest),
+        };
+      });
     }
   }, [executionTargetsLoading, selectedBranchSupported]);
 
@@ -244,7 +255,7 @@ export function ComposeChatView({
       showError("Select a branch first");
       return;
     }
-    if (useSelectedBranchForWorktree && !selectedBranchSupported) {
+    if ((useSelectedBranchForWorktree || usesDirectRepositoryBranch) && !selectedBranchSupported) {
       showError("Using the selected branch directly requires managed worktrees v3 on the execution host");
       return;
     }
@@ -303,7 +314,7 @@ export function ComposeChatView({
     && (!multiGit || selectedWorkspace?.allowWorktrees !== false)
     && (selectedWorkspace?.workspaceType !== "git" || branchDataReady)
     && (!useSelectedBranchForWorktree || Boolean(selectedWorkspaceBaseBranch))
-    && (!useSelectedBranchForWorktree || selectedBranchSupported)
+    && (!(useSelectedBranchForWorktree || usesDirectRepositoryBranch) || selectedBranchSupported)
     && !modelOptionsLoading
     && Boolean(selectedWorkspace)
     && Boolean(effectiveSelectedModel);
@@ -486,10 +497,24 @@ export function ComposeChatView({
           <div className="space-y-3">
             <button type="button" className="text-sm font-medium underline" aria-expanded={customizeBases}
               onClick={() => setCustomizeBases(!customizeBases)}>
-              Base branches: {repositoryBases.length ? `${repositoryBases.length} customized` : "workspace defaults"}
+              Base branches: {repositoryBases.length
+                ? `${repositoryBases.length} customized${directRepositoryBranchCount ? `, ${directRepositoryBranchCount} direct` : ""}`
+                : "workspace defaults"}
             </button>
-            {customizeBases ? <RepositoryBaseFields key={selectedWorkspace.id} workspace={selectedWorkspace}
-              value={repositoryBases} onChange={(value) => setGroupBases({ workspaceId: selectedWorkspace.id, value })} /> : null}
+            {customizeBases ? (
+              <RepositoryBaseFields
+                key={selectedWorkspace.id}
+                workspace={selectedWorkspace}
+                value={repositoryBases}
+                onChange={(value) => setGroupBases({ workspaceId: selectedWorkspace.id, value })}
+                directBranch={{
+                  supported: selectedBranchSupported,
+                  checking: executionTargetsLoading,
+                  hostKnown: Boolean(selectedHost),
+                  onRecheck: () => void refreshExecutionTargets(),
+                }}
+              />
+            ) : null}
             {selectedWorkspace.allowWorktrees === false ? <p role="status">Worktrees are disabled for this workspace.</p> : null}
           </div>
         ) : null}

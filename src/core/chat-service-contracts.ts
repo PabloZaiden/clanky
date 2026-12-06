@@ -40,7 +40,7 @@ import type { ChatTrashService } from "./chat-trash-service";
 import type { LiveTranscriptState } from "./transcript-stream-projection";
 import type { ReplyToChatQuestionRequest } from "@/contracts/api";
 import type { HarnessAdapter } from "@/shared/harness-events";
-import type { RepositoryBaseSelection } from "@/shared/repository-group";
+import type { ChatRepositoryBaseSelection } from "@/shared/repository-group";
 
 export interface CreateChatOptions {
   name?: string;
@@ -54,7 +54,7 @@ export interface CreateChatOptions {
   useChatNameAsBranch?: boolean;
   startWithPlan?: boolean;
   baseBranch?: string;
-  repositoryBases?: RepositoryBaseSelection[];
+  repositoryBases?: ChatRepositoryBaseSelection[];
   sharedGroup?: ChatWorktreeState;
   directory?: string;
   expectedExecutionHostBinding?: ExecutionHostBinding;

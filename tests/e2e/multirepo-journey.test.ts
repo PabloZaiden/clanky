@@ -11,7 +11,7 @@ interface Chat {
     status: string;
     error?: { message: string };
     worktree?: { worktreePath?: string; group?: { branch: string; repositories: Array<{
-      name: string; baseRef: string; baseCommit: string; baseSyncWarning?: string;
+      name: string; baseRef: string; baseCommit: string; branch?: string; baseSyncWarning?: string;
     }> } };
   };
 }
@@ -221,6 +221,55 @@ test("a workspace discovers new repositories and gives each chat its own reposit
       const quickBases = await prepareWithLocalTrunk(true);
       expect(await git(second, "rev-parse", "trunk")).toBe(inactiveRemoteTip);
       expect(quickBases.every(({ baseSyncWarning }) => baseSyncWarning === undefined)).toBe(true);
+
+      await git(join(app.runDirectory, "source-third"), "branch", "remote-direct");
+      await git(third, "fetch", "origin", "remote-direct:refs/remotes/origin/remote-direct");
+      await git(third, "branch", "mismatched-local");
+      await git(join(app.runDirectory, "source-third"), "branch", "mismatched-local");
+      await git(third, "fetch", "origin", "mismatched-local:refs/remotes/origin/mismatched-local");
+      await app.json("/api/chats", {
+        method: "POST",
+        body: JSON.stringify({
+          ...request,
+          repositoryBases: [{ repository: "third", ref: "refs/remotes/origin/mismatched-local", useSelectedBranch: true }],
+        }),
+      }, 409);
+
+      const directChat = (await app.json<Chat>("/api/chats", {
+        method: "POST",
+        body: JSON.stringify({
+          ...request,
+          repositoryBases: [
+            { repository: "second", ref: "refs/heads/feature", useSelectedBranch: true },
+            { repository: "third", ref: "refs/remotes/origin/remote-direct", useSelectedBranch: true },
+          ],
+        }),
+      }, 201)).data;
+      const directPath = `/api/chats/${directChat.config.id}`;
+      const directReady = await pollUntil(async () => (await app.json<Chat>(directPath)).data,
+        (entry) => Boolean(entry.state.worktree?.worktreePath) || entry.state.status === "failed", {
+          description: "direct-branch repository group to be prepared", timeoutMs: 10_000, formatLastObserved: JSON.stringify,
+        });
+      const directWorktree = directReady.state.worktree?.worktreePath;
+      const directGroup = directReady.state.worktree?.group;
+      if (!directWorktree || !directGroup) throw new Error(directReady.state.error?.message ?? "Missing direct repository group");
+      expect(directGroup.repositories.map(({ name, branch }) => ({ name, branch }))).toEqual([
+        { name: "first", branch: undefined },
+        { name: "second", branch: "feature" },
+        { name: "third", branch: "remote-direct" },
+      ]);
+      expect(await git(join(directWorktree, "first"), "branch", "--show-current")).toBe(directGroup.branch);
+      expect(await git(join(directWorktree, "second"), "branch", "--show-current")).toBe("feature");
+      expect(await git(join(directWorktree, "third"), "branch", "--show-current")).toBe("remote-direct");
+      expect(await git(third, "for-each-ref", "--format=%(upstream)", "refs/heads/remote-direct")).toBe("refs/remotes/origin/remote-direct");
+      const directCommit = await commitFile(join(directWorktree, "second"), "direct-commit");
+      expect(await git(second, "rev-parse", "refs/heads/feature")).toBe(directCommit);
+      const directDiff = (await app.json<Array<{ path: string }>>(`${directPath}/diff?repository=second`)).data;
+      expect(directDiff.map(({ path }) => path)).toEqual(["direct-commit"]);
+      await app.json(directPath, { method: "DELETE" });
+      await app.json(`/api/trash/${directChat.config.id}`, { method: "DELETE" });
+      expect(await git(second, "rev-parse", "refs/heads/feature")).toBe(directCommit);
+      expect(await git(third, "rev-parse", "--verify", "refs/heads/remote-direct")).toBeTruthy();
 
     await app.json(`/api/workspaces/${workspace.id}`, { method: "DELETE" });
       expect(await git(second, "branch", "--show-current")).toBe("feature");

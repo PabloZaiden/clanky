@@ -1,4 +1,4 @@
-import type { ChatRepositoryWorktree, ChatWorktreeGroup, RepositoryBaseSelection, WorkspaceRepository } from "@/shared/repository-group";
+import type { ChatRepositoryBaseSelection, ChatRepositoryWorktree, ChatWorktreeGroup, RepositoryBaseSelection, WorkspaceRepository } from "@/shared/repository-group";
 import { RepositoryNameSchema } from "@/contracts/schemas/repository-group";
 import { DomainError } from "../domain/domain-error";
 import type { CommandExecutor } from "./command-executor";
@@ -223,7 +223,7 @@ export async function planRepositoryGroup(
   executor: CommandExecutor,
   directory: string,
   chatId: string,
-  options: { bases?: RepositoryBaseSelection[]; defaults?: RepositoryBaseSelection[]; refresh: boolean },
+  options: { bases?: ChatRepositoryBaseSelection[]; defaults?: RepositoryBaseSelection[]; refresh: boolean },
 ): Promise<ChatWorktreeGroup> {
   const { root, repositories } = await discover(executor, directory);
   for (const base of options.bases ?? []) {
@@ -241,8 +241,10 @@ export async function planRepositoryGroup(
   for (const repository of repositories) {
     try {
       let branches = await readBranches(executor, repository.directory);
-      const selected = options.bases?.find((base) => base.repository === repository.name)
+      const explicit = options.bases?.find((base) => base.repository === repository.name);
+      const selected = explicit
         ?? options.defaults?.find((base) => base.repository === repository.name && base.identity === repository.identity);
+      const useSelectedBranch = explicit?.useSelectedBranch === true;
       let baseRef = selected?.ref ?? branches.defaultRef;
       if (options.refresh && !selected && branches.defaultRemote) {
         const remote = branches.defaultRemote;
@@ -260,7 +262,7 @@ export async function planRepositoryGroup(
         : localUpstream;
       let baseSyncWarning: string | undefined;
       let refreshed = false;
-      if (options.refresh) {
+      if (options.refresh && (!useSelectedBranch || remoteBase)) {
         if (remoteBase && !remote) throw failure("The selected remote is no longer configured.");
         if (remote && upstream) {
           // Ignore configured ref mappings so only the selected remote-tracking ref can move here.
@@ -278,8 +280,28 @@ export async function planRepositoryGroup(
         }
       }
       if (!branches.refs.includes(baseRef)) throw failure(`Base branch "${baseRef}" does not exist.`);
-      let baseCommit = await readBaseCommit(executor, repository.directory, baseRef);
-      if (refreshed) {
+      let directBranch: string | undefined;
+      let baseCommitRef = baseRef;
+      if (useSelectedBranch) {
+        if (remoteBase) {
+          if (!remote) throw failure("The selected remote is no longer configured.");
+          directBranch = baseRef.slice(`refs/remotes/${remote}/`.length);
+          const localRef = `refs/heads/${directBranch}`;
+          if (branches.refs.includes(localRef)) {
+            if (branches.upstreams.get(localRef)?.ref !== baseRef) {
+              throw failure(
+                `Local branch "${directBranch}" does not track selected remote branch "${baseRef.slice("refs/remotes/".length)}".`,
+              );
+            }
+            baseCommitRef = localRef;
+          }
+        } else {
+          directBranch = baseRef.slice("refs/heads/".length);
+        }
+        await GitService.withExecutor(executor).assertValidBranchName(repository.directory, directBranch);
+      }
+      let baseCommit = await readBaseCommit(executor, repository.directory, baseCommitRef);
+      if (refreshed && !useSelectedBranch) {
         if (remoteBase && remote) {
           const matching = [...branches.upstreams].filter(([, upstream]) => upstream.ref === baseRef).map(([ref]) => ref);
           const sameName = `refs/heads/${baseRef.slice(`refs/remotes/${remote}/`.length)}`;
@@ -295,7 +317,14 @@ export async function planRepositoryGroup(
           } else baseSyncWarning = `The upstream for "${baseRef.slice("refs/heads/".length)}" no longer exists.`;
         }
       }
-      group.repositories.push({ name: repository.name, identity: repository.identity, baseCommit, baseRef, ...(baseSyncWarning ? { baseSyncWarning } : {}) });
+      group.repositories.push({
+        name: repository.name,
+        identity: repository.identity,
+        baseCommit,
+        baseRef,
+        ...(directBranch ? { branch: directBranch } : {}),
+        ...(baseSyncWarning ? { baseSyncWarning } : {}),
+      });
     } catch (error) {
       throw failure(`Could not choose a base for "${repository.name}": ${String(error)}`, error);
     }
@@ -399,6 +428,53 @@ export async function cleanRepositoryGroup(executor: CommandExecutor, group: Cha
   }
 }
 
+async function addDirectGroupWorktree(
+  executor: CommandExecutor,
+  git: GitService,
+  source: string,
+  path: string,
+  repo: ChatRepositoryWorktree,
+): Promise<void> {
+  const localBranch = repo.branch!;
+  await git.assertValidBranchName(source, localBranch);
+  const localRef = `refs/heads/${localBranch}`;
+  const localExists = await git.branchExists(source, localRef);
+  if (repo.baseRef.startsWith("refs/heads/")) {
+    if (repo.baseRef !== localRef) {
+      throw failure(`Selected branch "${localBranch}" does not match base "${repo.baseRef}" for "${repo.name}".`);
+    }
+    if (!localExists) {
+      throw failure(`Selected local branch "${localBranch}" in "${repo.name}" does not exist.`);
+    }
+    const args = ["worktree", "add", "--force", path, localBranch];
+    const result = await runGitCommand(executor, source, args, { scope: "managedWorktrees" });
+    if (!result.success) throw gitError(`Could not create the worktree for "${repo.name}"`, result, args);
+    return;
+  }
+
+  const remoteRef = repo.baseRef.slice("refs/remotes/".length);
+  if (!await git.branchExists(source, repo.baseRef)) {
+    throw failure(`Selected remote branch "${remoteRef}" in "${repo.name}" does not exist.`);
+  }
+  if (localExists) {
+    const upstreamResult = await runGitCommand(executor, source, [
+      "for-each-ref", "--format=%(upstream)", localRef,
+    ]);
+    const upstream = upstreamResult.success ? upstreamResult.stdout.trim() : "";
+    if (!upstreamResult.success || upstream !== repo.baseRef) {
+      throw failure(`Local branch "${localBranch}" in "${repo.name}" does not track selected remote branch "${remoteRef}".`);
+    }
+    const args = ["worktree", "add", "--force", path, localBranch];
+    const result = await runGitCommand(executor, source, args, { scope: "managedWorktrees" });
+    if (!result.success) throw gitError(`Could not create the worktree for "${repo.name}"`, result, args);
+    return;
+  }
+
+  const args = ["worktree", "add", "--track", "-b", localBranch, path, repo.baseRef];
+  const result = await runGitCommand(executor, source, args, { scope: "managedWorktrees" });
+  if (!result.success) throw gitError(`Could not create the worktree for "${repo.name}"`, result, args);
+}
+
 export async function prepareRepositoryGroup(
   executor: CommandExecutor,
   group: ChatWorktreeGroup,
@@ -430,6 +506,10 @@ export async function prepareRepositoryGroup(
       signal?.throwIfAborted();
       const { source, path } = await validateSource(executor, group, repo);
       const git = GitService.withExecutor(executor);
+      if (repo.branch) {
+        await addDirectGroupWorktree(executor, git, source, path, repo);
+        continue;
+      }
       const existing = await git.branchExists(source, `refs/heads/${group.branch}`);
       if (existing) {
         const tip = await runGitCommand(executor, source, ["rev-parse", "--verify", `refs/heads/${group.branch}`]);
