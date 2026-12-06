@@ -194,10 +194,11 @@ export function ComposeChatView({
   }, [useWorktree, worktreesAllowed]);
 
   useEffect(() => {
-    if (!executionTargetsLoading && !selectedBranchSupported) {
+    if (!executionTargetsLoading && selectedHost && !selectedBranchSupported) {
       setUseSelectedBranchForWorktree(false);
       setGroupBases((current) => {
-        if (!current?.value.some((base) => base.useSelectedBranch)) {
+        if (!selectedWorkspaceId || current?.workspaceId !== selectedWorkspaceId
+          || !current.value.some((base) => base.useSelectedBranch)) {
           return current;
         }
         return {
@@ -206,7 +207,7 @@ export function ComposeChatView({
         };
       });
     }
-  }, [executionTargetsLoading, selectedBranchSupported]);
+  }, [executionTargetsLoading, selectedBranchSupported, selectedHost, selectedWorkspaceId]);
 
   useEffect(() => {
     if (!worktreesAllowed) {

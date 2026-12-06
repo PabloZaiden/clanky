@@ -49,7 +49,9 @@ export function RepositoryBaseFields({ workspace, value, onChange, preferences =
         const ref = selected?.ref ?? "";
         const effectiveRef = ref || inheritedRef || "";
         const useSelectedBranch = Boolean(directBranch && selected?.useSelectedBranch);
-        const directDisabled = !directBranch || directBranch.checking || !directBranch.supported || !effectiveRef;
+        const directDisabled = !directBranch
+          || directBranch.checking
+          || (!useSelectedBranch && (!directBranch.supported || !effectiveRef));
         return (
           <div key={repository.name} className="space-y-2">
             <SelectField id={`${id}-${index}`} label={repository.name} value={ref}
