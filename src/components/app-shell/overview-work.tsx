@@ -1,6 +1,6 @@
-import { useMemo } from "react";
-import { DataList, ErrorState, LoadingState, Panel, type WebAppRoute } from "@pablozaiden/webapp/web";
-import type { Automation, Workspace } from "@/shared";
+import { useMemo, useState } from "react";
+import { DataList, ErrorState, LoadingState, Panel, type ActionMenuItem, type WebAppRoute } from "@pablozaiden/webapp/web";
+import type { Automation, Chat, Workspace } from "@/shared";
 import {
   buildActiveWorkSidebarItems,
   buildChatHistorySidebarItems,
@@ -17,15 +17,17 @@ import { Button } from "../common";
 const RECENT_ACTIVITY_LIMIT = 10;
 
 export function OverviewWork({
-  sidebarWorkspaceGroups, executionHostNodes, automations, workspaces, onNavigate, showPrivateItems,
+  sidebarWorkspaceGroups, executionHostNodes, automations, workspaces, onNavigate, getChatActions, showPrivateItems,
 }: {
   sidebarWorkspaceGroups: SidebarWorkspaceGroupNode[];
   executionHostNodes: SidebarExecutionHostNode[];
   automations: Automation[];
   workspaces: Workspace[];
   onNavigate: (route: WebAppRoute) => void;
+  getChatActions: (chat: Chat) => ActionMenuItem[];
   showPrivateItems: boolean;
 }) {
+  const [openSwipeId, setOpenSwipeId] = useState<string | null>(null);
   const approvals = usePendingControlRequests();
   const approvalsInitiallyLoading = approvals.loading && approvals.data === undefined;
   const activeItems = useMemo(
@@ -65,7 +67,16 @@ export function OverviewWork({
                 <ControlRequestRow key={request.id} request={request} onNavigate={onNavigate} showPrivateItems={showPrivateItems} />
               ))}
               {attentionItems.map(({ item, attention }) => (
-                <OverviewWorkItem key={item.key} item={item} attention={attention} onNavigate={onNavigate} showPrivateItems={showPrivateItems} />
+                <OverviewWorkItem
+                  key={item.key}
+                  item={item}
+                  attention={attention}
+                  onNavigate={onNavigate}
+                  getChatActions={getChatActions}
+                  swipeOpen={openSwipeId === item.key}
+                  onSwipeOpenChange={(open) => setOpenSwipeId((current) => (open ? item.key : current === item.key ? null : current))}
+                  showPrivateItems={showPrivateItems}
+                />
               ))}
               {attentionAutomations.map((automation) => (
                 <OverviewAutomationRow
@@ -84,7 +95,15 @@ export function OverviewWork({
         <Panel title="Recent activity">
           <DataList>
             {recentItems.map((item) => (
-              <OverviewWorkItem key={item.key} item={item} onNavigate={onNavigate} showPrivateItems={showPrivateItems} />
+              <OverviewWorkItem
+                key={item.key}
+                item={item}
+                onNavigate={onNavigate}
+                getChatActions={getChatActions}
+                swipeOpen={openSwipeId === item.key}
+                onSwipeOpenChange={(open) => setOpenSwipeId((current) => (open ? item.key : current === item.key ? null : current))}
+                showPrivateItems={showPrivateItems}
+              />
             ))}
           </DataList>
         </Panel>

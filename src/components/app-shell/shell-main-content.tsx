@@ -123,6 +123,9 @@ export interface ShellMainContentProps {
   // Toast
   toast: import("@pablozaiden/webapp/web").ToastService;
 
+  // Chat actions
+  getChatActions: (chat: Chat) => import("@pablozaiden/webapp/web").ActionMenuItem[];
+
   // Privacy preference
   showPrivateItems: boolean;
 }
@@ -575,6 +578,7 @@ function renderMainContent(props: ShellMainContentProps) {
         onPullLatestChanges={(repository) => props.pullLatestWorkspaceChanges(selectedWorkspace.id, repository)}
         pullingLatestChanges={props.pullingLatestWorkspaceIds.has(selectedWorkspace.id)}
         onError={props.toast.error}
+        getChatActions={props.getChatActions}
         showPrivateItems={showPrivateItems}
       />
     );
@@ -700,6 +704,8 @@ function renderMainContent(props: ShellMainContentProps) {
         provisioning={props.provisioning}
         onNavigate={navigateWithinShell}
         onRefresh={props.refreshExecutionHosts}
+        getChatActions={props.getChatActions}
+        showPrivateItems={showPrivateItems}
       />
     );
   }
@@ -834,6 +840,7 @@ function renderMainContent(props: ShellMainContentProps) {
       workerUpdateJobs={props.workerUpdates.jobs}
       onDismissAllWorkerUpdateJobs={props.workerUpdates.dismissAllJobs}
       dismissingAllWorkerUpdateJobs={props.workerUpdates.dismissingAllJobs}
+      getChatActions={props.getChatActions}
       showPrivateItems={showPrivateItems}
     />
   );

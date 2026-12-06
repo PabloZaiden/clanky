@@ -293,6 +293,7 @@ export function AppShell() {
     provisioning,
     workerUpdates,
     toast,
+    getChatActions,
     showPrivateItems: privateItemsPreference.showPrivateItems,
   } satisfies ShellRouteCompositionContext), [
     trashActions,
@@ -314,6 +315,7 @@ export function AppShell() {
     deleteWorkspace,
     dialogs.editingAutomationId,
     dialogs.handleAutomationSaved,
+    getChatActions,
     navigateWithinShell,
     privateItemsPreference.showPrivateItems,
     pendingControlFileOpen,

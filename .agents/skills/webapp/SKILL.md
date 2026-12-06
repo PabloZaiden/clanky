@@ -185,10 +185,12 @@ in app-owned adapters, not silently convert/reset them.
   rebuilding badge markup or targeting internal row geometry.
 - Let sidebar defaults reset tree/search scroll on every tab activation, including
   the selected tab, without changing main-content scroll or adding app workarounds.
-- Opt sidebar items into `swipeActions` for a small set of quick actions.
-  Webapp owns gestures and click suppression; callbacks target the item without
-  activating its route. Apps own privacy/access filtering, pending state, errors,
-  and delete confirmation. Reuse descriptors from existing entity actions.
+- Opt sidebar items into `swipeActions`, or wrap list rows outside the sidebar
+  in `SwipeActions`, for a small set of quick actions. Webapp owns gestures and
+  click suppression; callbacks target the item without activating its route.
+  Apps own privacy/access filtering, single-open-tray coordination outside the
+  sidebar, pending state, errors, and delete confirmation. Reuse descriptors
+  from existing entity actions.
 - Review desktop/mobile, Dark/Light, narrow actions, scrolling and touch targets.
   Screenshot capture alone is not review.
 

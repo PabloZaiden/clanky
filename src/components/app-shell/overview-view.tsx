@@ -3,10 +3,19 @@ import { usePerformanceContent } from "@/platform/web/use-performance-content";
 import {
   isProvisioningJobTerminal,
   type Automation,
+  type Chat,
   type PublicProvisioningJob,
   type WorkerUpdateJob,
 } from "@/shared";
-import { ConfirmModal, DataList, EmptyState, Panel, useToast, type WebAppRoute } from "@pablozaiden/webapp/web";
+import {
+  ConfirmModal,
+  DataList,
+  EmptyState,
+  Panel,
+  useToast,
+  type ActionMenuItem,
+  type WebAppRoute,
+} from "@pablozaiden/webapp/web";
 import type {
   DismissAllProvisioningJobsResult,
   UseWorkerUpdateJobsResult,
@@ -72,6 +81,7 @@ export function OverviewView({
   workerUpdateJobs,
   onDismissAllWorkerUpdateJobs,
   dismissingAllWorkerUpdateJobs,
+  getChatActions,
   showPrivateItems = false,
 }: {
   measurePerformance: boolean;
@@ -86,6 +96,7 @@ export function OverviewView({
   workerUpdateJobs: WorkerUpdateJob[];
   onDismissAllWorkerUpdateJobs: UseWorkerUpdateJobsResult["dismissAllJobs"];
   dismissingAllWorkerUpdateJobs: boolean;
+  getChatActions: (chat: Chat) => ActionMenuItem[];
   showPrivateItems?: boolean;
 }) {
   const view = useRef<HTMLDivElement>(null);
@@ -157,6 +168,7 @@ export function OverviewView({
         automations={visibleAutomations}
         workspaces={visibleWorkspaces}
         onNavigate={onNavigate}
+        getChatActions={getChatActions}
         showPrivateItems={showPrivateItems}
       />
 

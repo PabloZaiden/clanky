@@ -11,12 +11,22 @@ import {
   getTerminalSessionStatusBadgeVariant,
   getTerminalSessionStatusLabel,
 } from "../common";
-import { EmptyState, ErrorState, LoadingState, Panel, SelectField, type WebAppRoute } from "@pablozaiden/webapp/web";
+import {
+  EmptyState,
+  ErrorState,
+  LoadingState,
+  Panel,
+  SelectField,
+  SwipeActions,
+  type ActionMenuItem,
+  type WebAppRoute,
+} from "@pablozaiden/webapp/web";
 import { ConfiguredAutomationsSection } from "../ConfiguredAutomationsSection";
 import {
   isEffectivelyPrivate,
   shouldObscurePrivateItem,
 } from "../../lib/private-items";
+import { getChatSwipeActions } from "./shell-sidebar-chat";
 import { WorkItemRow } from "./work-item-row";
 import { apiRequest } from "../../lib/api-client";
 import { MarkdownRenderer } from "../MarkdownRenderer";
@@ -129,6 +139,7 @@ export function WorkspaceView({
   onPullLatestChanges,
   pullingLatestChanges,
   onError,
+  getChatActions,
   showPrivateItems = false,
 }: {
   workspace: Workspace;
@@ -141,8 +152,10 @@ export function WorkspaceView({
   onPullLatestChanges: (repository?: string) => Promise<void>;
   pullingLatestChanges: boolean;
   onError: (message: string) => void;
+  getChatActions: (chat: Chat) => ActionMenuItem[];
   showPrivateItems?: boolean;
 }) {
+  const [openSwipeId, setOpenSwipeId] = useState<string | null>(null);
   const scratchpadPrivateHidden = shouldObscurePrivateItem(isEffectivelyPrivate(workspace), showPrivateItems);
   const repositoryQuery = useWorkspaceRepositories(workspace, !scratchpadPrivateHidden);
   const [selectedRepository, setSelectedRepository] = useState("");
@@ -153,19 +166,36 @@ export function WorkspaceView({
   const hasActivity = activityChats.length > 0 || relatedTerminalSessions.length > 0;
   const historyDescription = "Chats marked as done.";
 
+  useEffect(() => {
+    setOpenSwipeId(null);
+  }, [workspace.id]);
+
   function renderChatRow(chat: Chat) {
     const privateHidden = shouldObscurePrivateItem(isEffectivelyPrivate(chat.config, [workspace]), showPrivateItems);
+    const swipeActions = getChatSwipeActions({
+      chat,
+      getChatActions,
+      privateHidden,
+      workspace,
+    });
     return (
-      <WorkItemRow
+      <SwipeActions
         key={chat.config.id}
         title={chat.config.name}
-        workspace={workspace}
-        itemType="Chat"
-        lastInteractionAt={getWorkItemLastInteractionAt(chat)}
-        badge={<StatusBadge variant={getChatStatusBadgeVariant(chat.state.status)}><StateText>{formatStatusLabel(chat.state.status)}</StateText></StatusBadge>}
-        onClick={() => onNavigate({ view: "chat", chatId: chat.config.id })}
-        privateHidden={privateHidden}
-      />
+        actions={swipeActions}
+        open={openSwipeId === chat.config.id}
+        onOpenChange={(open) => setOpenSwipeId((current) => (open ? chat.config.id : current === chat.config.id ? null : current))}
+      >
+        <WorkItemRow
+          title={chat.config.name}
+          workspace={workspace}
+          itemType="Chat"
+          lastInteractionAt={getWorkItemLastInteractionAt(chat)}
+          badge={<StatusBadge variant={getChatStatusBadgeVariant(chat.state.status)}><StateText>{formatStatusLabel(chat.state.status)}</StateText></StatusBadge>}
+          onClick={() => onNavigate({ view: "chat", chatId: chat.config.id })}
+          privateHidden={privateHidden}
+        />
+      </SwipeActions>
     );
   }
 

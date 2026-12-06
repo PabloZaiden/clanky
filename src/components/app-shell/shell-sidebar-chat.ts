@@ -4,8 +4,12 @@ import type {
   WebAppRoute,
 } from "@pablozaiden/webapp/web";
 import type { ReactNode } from "react";
+import type { Workspace } from "@/shared";
 import type { Chat } from "@/shared/chat";
+import { decodeCollaborationResourceReference } from "@/shared/collaboration-reference";
+import { isWorkspaceReadOnly } from "@/shared/workspace";
 import type { PrivateEntity } from "../../lib/private-items";
+import { isReadOnlyWorkspaceAction } from "../../lib/workspace-access";
 import {
   getPrivateHidden,
   privateActions,
@@ -32,6 +36,34 @@ export interface ChatSidebarNodeOptions {
   badgeAppearance?: SidebarNode["badgeAppearance"];
   itemLayout?: SidebarNode["itemLayout"];
   render?: (context: Parameters<NonNullable<SidebarNode["render"]>>[0], visibleChat?: Chat) => ReactNode;
+}
+
+export function isChatSwipeAction(action: ActionMenuItem): boolean {
+  return action.id === "mark-done" || action.id === "trash-chat";
+}
+
+export function getChatSwipeActions({
+  chat,
+  getChatActions,
+  privateHidden,
+  workspace,
+}: {
+  chat: Chat;
+  getChatActions: (chat: Chat) => ActionMenuItem[];
+  privateHidden: boolean;
+  workspace?: Workspace;
+}): ActionMenuItem[] {
+  if (privateHidden) {
+    return [];
+  }
+  const readOnly = workspace
+    ? isWorkspaceReadOnly(workspace)
+    : Boolean(
+      decodeCollaborationResourceReference(chat.config.id)
+      || (chat.config.workspaceId && decodeCollaborationResourceReference(chat.config.workspaceId)),
+    );
+  const actions = getChatActions(chat).filter(isChatSwipeAction);
+  return readOnly ? actions.filter(isReadOnlyWorkspaceAction) : actions;
 }
 
 function getChatSidebarActions(
@@ -82,7 +114,7 @@ export function createChatSidebarNode(
     render: render && ((row) => render(row, privateHidden ? undefined : chat)),
     route: { view: "chat", chatId: chatNode.chat.config.id },
     actions,
-    swipeActions: privateHidden ? undefined : actions.filter(({ id }) => id === "mark-done" || id === "trash-chat"),
+    swipeActions: privateHidden ? undefined : actions.filter(isChatSwipeAction),
     pinnable: true,
     pinId: pinId ?? `${idPrefix}:${chatNode.chat.config.id}`,
   }, privateHidden);
