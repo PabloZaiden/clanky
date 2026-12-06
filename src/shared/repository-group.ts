@@ -4,6 +4,10 @@ export interface RepositoryBaseSelection {
   identity?: string;
 }
 
+export interface ChatRepositoryBaseSelection extends RepositoryBaseSelection {
+  useSelectedBranch?: boolean;
+}
+
 export interface WorkspaceRepository {
   name: string;
   identity: string;
@@ -16,6 +20,7 @@ export interface ChatRepositoryWorktree {
   identity: string;
   baseRef: string;
   baseCommit: string;
+  branch?: string;
   baseSyncWarning?: string;
 }
 

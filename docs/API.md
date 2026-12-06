@@ -735,7 +735,12 @@ available refs, and default refs. Pass `repositoryBases: [{ repository, ref }]`
 when creating a chat or configuring an automation to override selected bases.
 Use fully qualified refs such as `refs/heads/main` or
 `refs/remotes/origin/main`. Include the identity from discovery to reject a
-selection if the repository has since been replaced.
+selection if the repository has since been replaced. When creating a workspace
+chat, a `repositoryBases` entry may also set `useSelectedBranch: true` to attach
+that repository's worktree directly to the selected branch instead of creating a
+chat-specific branch (requires managed worktrees v3 on the execution host; a
+remote-tracking ref creates or reuses the matching local tracking branch and
+rejects a local branch with a different upstream).
 
 Multirepository chat diff, file patch, and repository-context requests require
 `repository=<name>` from the chat's persisted worktree group. Pass the pinned

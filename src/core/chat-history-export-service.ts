@@ -277,7 +277,7 @@ export class ChatHistoryExportService {
       if (group) {
         await requireRepositoryGroupDirectory(executor, group, directory);
         for (const repository of group.repositories) {
-          await requireGroupRepository(executor, group, repository, chat.config.useWorktree ? group.branch : undefined);
+          await requireGroupRepository(executor, group, repository, chat.config.useWorktree ? (repository.branch ?? group.branch) : undefined);
         }
       } else if (chat.config.useWorktree) {
         let repositoryDirectory = chat.config.directory;

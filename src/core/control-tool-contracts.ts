@@ -4,7 +4,7 @@
 import { z } from "zod";
 import { ModelConfigSchema } from "@/contracts/schemas/model";
 import { AgentSettingsSchema, WorkspaceTypeSchema } from "@/contracts/schemas/workspace";
-import { RepositoryBasesSchema } from "@/contracts/schemas/repository-group";
+import { ChatRepositoryBasesSchema } from "@/contracts/schemas/repository-group";
 import { ControlConfirmationDescriptionSchema } from "@/shared/control-interactions";
 import { ExecuteOperationSchema, type ControlToolDefinition } from "@/contracts/schemas/control";
 import { AgentNotificationSchema } from "@/contracts/schemas/agent-notifications";
@@ -50,7 +50,7 @@ export const controlDirectSchemas = {
     adapter: z.enum(HARNESS_ADAPTER_IDS).nullable().default(null).describe("Direct-host harness selection; null uses the host's preferred harness. Workspace chats use their workspace adapter."),
     directory: z.string().trim().min(1).max(16_384).nullable().default(null),
     model, useWorktree: z.boolean().nullable().default(null), baseBranch: optionalText,
-    repositoryBases: RepositoryBasesSchema.optional(),
+    repositoryBases: ChatRepositoryBasesSchema.optional(),
     startWithPlan: z.boolean().default(false),
     initialMessage: message.nullable().default(null), open: z.boolean().default(false),
     confirmationDescription: confirmation,

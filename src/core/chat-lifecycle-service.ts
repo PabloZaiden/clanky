@@ -114,13 +114,18 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     const groupExecution = multiGit && !options.sharedGroup
       && !(scope === "automation" && options.useWorktree === false && options.prepareWorktreeOnCreate === false);
     if (multiGit && (options.baseBranch !== undefined || options.useSelectedBranchForWorktree || options.useChatNameAsBranch)) {
-      throw new DomainError("repository_group_unavailable", "Choose a base per repository. Multirepository chats use new working branches.");
+      throw new DomainError("repository_group_unavailable", "Choose a base per repository. Top-level branch options apply only to single-repository workspaces.");
     }
     if (groupExecution && ((options.directory !== undefined && options.directory !== workspace.directory) || options.useWorktree === false)) {
       throw new DomainError("repository_group_unavailable", "Multirepository chats use an isolated group at the workspace directory.");
     }
     if (!multiGit && options.repositoryBases !== undefined) {
       throw new DomainError("repository_group_unavailable", "Per-repository bases require a multirepository workspace.");
+    }
+    const usesDirectRepositoryBranch = multiGit
+      && Boolean(options.repositoryBases?.some((base) => base.useSelectedBranch === true));
+    if (usesDirectRepositoryBranch && (scope !== "workspace" || !groupExecution)) {
+      throw new DomainError("repository_group_unavailable", "Using a selected repository branch directly requires a workspace chat with a managed worktree group.");
     }
     if (options.directory !== undefined) {
       await executionHostService.assertDirectoryExists(
@@ -161,7 +166,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
         "Using the selected branch in a worktree requires a workspace chat, an enabled worktree, a selected branch, and no chat-name branch.",
       );
     }
-    if (options.useSelectedBranchForWorktree === true) {
+    if (options.useSelectedBranchForWorktree === true || usesDirectRepositoryBranch) {
       await executionHostService.requireBindingCapability(
         workspace.executionHostBinding,
         "managedWorktrees",
