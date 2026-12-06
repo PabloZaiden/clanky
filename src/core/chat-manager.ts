@@ -276,6 +276,14 @@ export class ChatManager {
       .map((chat) => this.services.conversation.withLiveActivity(chat));
   }
 
+  async getMostRecentWorkspaceChatModel(workspaceId: string) {
+    return this.services.state.getMostRecentWorkspaceChatModel(workspaceId);
+  }
+
+  async getMostRecentExecutionHostChatModel(targetKey: string) {
+    return this.services.state.getMostRecentExecutionHostChatModel(targetKey);
+  }
+
   async getChatSnapshot(
     chatId: string,
     options?: TranscriptSnapshotOptions,

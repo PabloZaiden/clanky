@@ -18,6 +18,7 @@ import {
   ExecutionHostExecRequestSchema,
   ExecutionHostExecResponseSchema,
   GetEnvironmentTemplatesRequestSchema,
+  RecentExecutionHostModelResponseSchema,
   ResolveExecutionHostWorkingDirectoryRequestSchema,
   UpdateExecutionHostConfigurationSchema,
 } from "@/contracts/schemas";
@@ -572,6 +573,47 @@ export const executionHostRoutes = defineRoutes({
           fallback: {
             error: "execution_host_model_discovery_failed",
             message: "Failed to discover execution-host models.",
+            status: 500,
+          },
+        });
+      }
+    },
+  },
+  "/api/execution-hosts/:kind/:id/recent-chat-model": {
+    auth: "user",
+    sameOrigin: "mutations",
+    description: "Get the provider and model from the most recently active direct chat on an execution host, including chats in Trash.",
+    operations: {
+      GET: {
+        requestSchema: undefined,
+        querySchema: undefined,
+        responseSchema: RecentExecutionHostModelResponseSchema,
+        automation: { policy: "read" },
+      },
+    },
+    async GET(_req, ctx): Promise<Response> {
+      const ref = executionHostRefFromParts(ctx.params["kind"]!, ctx.params["id"]!);
+      if (!ref) {
+        return errorResponse(
+          "execution_host_kind_invalid",
+          "Invalid execution host kind.",
+          400,
+        );
+      }
+      try {
+        const binding = await executionHostService.getBinding(ref);
+        const recent = await chatManager.getMostRecentExecutionHostChatModel(binding.targetKey);
+        return Response.json({ recent });
+      } catch (error) {
+        log.error("Failed to resolve recent execution-host chat model", {
+          kind: ref.kind,
+          error: String(error),
+        });
+        return domainErrorResponse(error, {
+          policy: "execution-hosts",
+          fallback: {
+            error: "execution_host_recent_model_failed",
+            message: "Failed to resolve recent execution-host model.",
             status: 500,
           },
         });

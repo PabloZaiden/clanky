@@ -4,6 +4,8 @@
 
 import {
   deleteChat,
+  getMostRecentExecutionHostChatModel,
+  getMostRecentWorkspaceChatModel,
   getWorkspaceChatNameStats,
   listChatSummaries,
   listChatSummariesByWorkspace,
@@ -38,6 +40,8 @@ import type {
   ChatStreamControlState,
   ChatStartupStage,
   MessageData,
+  RecentExecutionHostChatModel,
+  RecentWorkspaceChatModel,
   TranscriptChangeSet,
   Workspace,
   TranscriptSnapshotOptions,
@@ -206,6 +210,18 @@ export class ChatStateService implements ChatStatePort {
     namePrefix: string,
   ): Promise<{ standaloneChatCount: number; maxGeneratedSuffix: number }> {
     return getWorkspaceChatNameStats(workspaceId, namePrefix);
+  }
+
+  async getMostRecentWorkspaceChatModel(
+    workspaceId: string,
+  ): Promise<RecentWorkspaceChatModel | null> {
+    return getMostRecentWorkspaceChatModel(workspaceId);
+  }
+
+  async getMostRecentExecutionHostChatModel(
+    targetKey: string,
+  ): Promise<RecentExecutionHostChatModel | null> {
+    return getMostRecentExecutionHostChatModel(targetKey);
   }
 
   async saveNewChat(chat: Chat): Promise<void> {

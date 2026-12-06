@@ -2,7 +2,18 @@
  * Basic CRUD operations for chats persistence.
  */
 
-import type { Chat, ChatStreamControlState } from "@/shared";
+import type {
+  Chat,
+  ChatStreamControlState,
+  RecentExecutionHostChatModel,
+  RecentWorkspaceChatModel,
+} from "@/shared";
+import {
+  createAgentSettings,
+  HARNESS_ADAPTER_IDS,
+  isAgentProvider,
+  type HarnessAdapter,
+} from "@/shared/settings";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { getSqlConnection } from "../database";
 import type { SqlExecutor, SqlParameter } from "../sql-connection";
@@ -256,4 +267,174 @@ export async function getWorkspaceChatNameStats(
 export async function chatExists(chatId: string): Promise<boolean> {
   return await getSqlConnection().get("SELECT 1 FROM chats WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL LIMIT 1",
     [chatId, await requireResourcePersistenceUserId("chat", chatId)]) !== null;
+}
+
+const RECENT_CHAT_LAST_INTERACTION_SQL = `
+  COALESCE(
+    CASE
+      WHEN last_user_message_at IS NOT NULL AND last_status_changed_at IS NOT NULL THEN
+        CASE
+          WHEN last_user_message_at >= last_status_changed_at THEN last_user_message_at
+          ELSE last_status_changed_at
+        END
+      ELSE COALESCE(last_user_message_at, last_status_changed_at)
+    END,
+    created_at
+  )
+`;
+
+interface RecentChatModelRow {
+  harness_adapter: string | null;
+  model_provider_id: string;
+  model_model_id: string;
+  model_variant: string | null;
+  last_interaction_at: string;
+}
+
+/**
+ * Returns the model of the most recently active standalone workspace chat,
+ * including chats currently in Trash (`deleted_at IS NOT NULL`).
+ */
+export async function getMostRecentWorkspaceChatModel(
+  workspaceId: string,
+): Promise<RecentWorkspaceChatModel | null> {
+  const db = getSqlConnection();
+  const userId = await requireResourcePersistenceUserId("chat", undefined, workspaceId, db);
+  const row = await db.get<RecentChatModelRow>(`
+    WITH candidates AS (
+      SELECT
+        chats.id,
+        chats.created_at,
+        chats.harness_adapter,
+        chats.model_provider_id,
+        chats.model_model_id,
+        chats.model_variant,
+        chats.last_status_changed_at,
+        (
+          SELECT MAX(entry.timestamp)
+          FROM chat_transcript_entries entry
+          WHERE entry.chat_id = chats.id
+            AND entry.user_id = chats.user_id
+            AND entry.kind = 'message'
+            AND entry.message_role = 'user'
+        ) AS last_user_message_at
+      FROM chats
+      WHERE chats.workspace_id = $1
+        AND chats.user_id = $2
+        AND chats.scope = 'workspace'
+        AND chats.source_kind = 'workspace'
+        AND chats.model_provider_id IS NOT NULL
+        AND chats.model_provider_id <> ''
+        AND chats.model_model_id IS NOT NULL
+        AND chats.model_model_id <> ''
+    ),
+    ranked AS (
+      SELECT
+        id,
+        created_at,
+        harness_adapter,
+        model_provider_id,
+        model_model_id,
+        model_variant,
+        ${RECENT_CHAT_LAST_INTERACTION_SQL} AS last_interaction_at
+      FROM candidates
+    )
+    SELECT
+      harness_adapter,
+      model_provider_id,
+      model_model_id,
+      model_variant,
+      last_interaction_at
+    FROM ranked
+    ORDER BY last_interaction_at DESC, created_at DESC, id DESC
+    LIMIT 1
+  `, [workspaceId, userId]);
+
+  if (!row) return null;
+  return {
+    model: {
+      providerID: row.model_provider_id,
+      modelID: row.model_model_id,
+      variant: row.model_variant ?? "",
+    },
+    lastInteractionAt: row.last_interaction_at,
+  };
+}
+
+/**
+ * Returns the provider and model of the most recently active standalone direct
+ * chat on an execution host, including chats currently in Trash.
+ */
+export async function getMostRecentExecutionHostChatModel(
+  targetKey: string,
+): Promise<RecentExecutionHostChatModel | null> {
+  const db = getSqlConnection();
+  const userId = await requireResourcePersistenceUserId("chat", undefined, null, db);
+  const row = await db.get<RecentChatModelRow>(`
+    WITH candidates AS (
+      SELECT
+        chats.id,
+        chats.created_at,
+        chats.harness_adapter,
+        chats.model_provider_id,
+        chats.model_model_id,
+        chats.model_variant,
+        chats.last_status_changed_at,
+        (
+          SELECT MAX(entry.timestamp)
+          FROM chat_transcript_entries entry
+          WHERE entry.chat_id = chats.id
+            AND entry.user_id = chats.user_id
+            AND entry.kind = 'message'
+            AND entry.message_role = 'user'
+        ) AS last_user_message_at
+      FROM chats
+      JOIN execution_hosts host
+        ON host.id = chats.execution_host_id
+       AND host.user_id = chats.user_id
+      WHERE chats.user_id = $1
+        AND chats.scope = 'workspace'
+        AND chats.source_kind = 'execution_host'
+        AND host.target_key = $2
+        AND chats.model_provider_id IS NOT NULL
+        AND chats.model_provider_id <> ''
+        AND chats.model_model_id IS NOT NULL
+        AND chats.model_model_id <> ''
+    ),
+    ranked AS (
+      SELECT
+        id,
+        created_at,
+        harness_adapter,
+        model_provider_id,
+        model_model_id,
+        model_variant,
+        ${RECENT_CHAT_LAST_INTERACTION_SQL} AS last_interaction_at
+      FROM candidates
+    )
+    SELECT
+      harness_adapter,
+      model_provider_id,
+      model_model_id,
+      model_variant,
+      last_interaction_at
+    FROM ranked
+    ORDER BY last_interaction_at DESC, created_at DESC, id DESC
+    LIMIT 1
+  `, [userId, targetKey]);
+
+  if (!row) return null;
+  const provider = row.harness_adapter && HARNESS_ADAPTER_IDS.includes(row.harness_adapter as HarnessAdapter)
+    ? createAgentSettings(row.harness_adapter as HarnessAdapter).provider
+    : row.model_provider_id;
+  if (!isAgentProvider(provider)) return null;
+  return {
+    provider,
+    model: {
+      providerID: row.model_provider_id,
+      modelID: row.model_model_id,
+      variant: row.model_variant ?? "",
+    },
+    lastInteractionAt: row.last_interaction_at,
+  };
 }

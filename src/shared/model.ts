@@ -6,8 +6,21 @@
  * @module shared/model
  */
 
+import type { AgentProvider } from "./settings";
+
 export interface ModelConfig {
   providerID: string;
   modelID: string;
   variant: string;
+}
+
+export interface RecentWorkspaceChatModel {
+  model: ModelConfig;
+  lastInteractionAt: string;
+}
+
+export interface RecentExecutionHostChatModel {
+  provider: AgentProvider;
+  model: ModelConfig;
+  lastInteractionAt: string;
 }
