@@ -115,15 +115,18 @@ Do not add Clanky shell/header menus or hide a single fitting action behind
 ellipsis. Use framework dialogs and menus; they own Enter/Escape behavior,
 red/last destructive items, and compact status-dot sidebar badges.
 
-Chat sidebar entries also expose **Mark as Done** and **Delete** through
-framework `swipeActions`. Drag left to reveal the actions without selecting the
-chat or closing the mobile drawer. Active, workspace, execution-host, and pinned
-entries use the same target-aware lifecycle actions as the chat menu. Mark as
-Done remains unavailable for busy/reconnecting or nonstandalone chats and is
-absent after completion. Delete keeps the existing confirmation and Trash
-behavior; deleting another chat does not leave the current conversation.
-Obscured private entries and read-only workspaces expose no lifecycle swipe
-actions. Keep gesture mechanics in Webapp, not Clanky renderers or CSS.
+Chat sidebar entries and dashboard chat lists (Home **Needs attention** and
+**Recent activity**, workspace **Activity** and **History**, and worker
+**Chats**) expose **Mark as Done** and **Delete** through framework
+`swipeActions` / `SwipeActions`. Drag left to reveal the actions without
+selecting the chat or closing the mobile drawer. Active, workspace,
+execution-host, pinned, and dashboard entries use the same target-aware
+lifecycle actions as the chat menu. Mark as Done remains unavailable for
+busy/reconnecting or nonstandalone chats and is absent after completion. Delete
+keeps the existing confirmation and Trash behavior; deleting another chat does
+not leave the current conversation or dashboard. Obscured private entries and
+read-only workspaces expose no lifecycle swipe actions. Keep gesture mechanics in
+Webapp, not Clanky renderers or CSS.
 
 Declare one primary header action per screen state through a semantic
 `HeaderPrimaryAction` descriptor. Reuse its existing callback or form; leave

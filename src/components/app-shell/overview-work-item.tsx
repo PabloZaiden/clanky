@@ -1,19 +1,33 @@
-import { SidebarItemButton, type SidebarNode, type WebAppRoute } from "@pablozaiden/webapp/web";
+import {
+  SidebarItemButton,
+  SwipeActions,
+  type ActionMenuItem,
+  type SidebarNode,
+  type WebAppRoute,
+} from "@pablozaiden/webapp/web";
+import type { Chat } from "@/shared/chat";
 import { usePrivateItemReveal } from "../../hooks/usePrivateItemReveal";
 import { PRIVATE_SIDEBAR_BADGE } from "../../lib/private-items";
 import { ActiveWorkSidebarItem } from "./active-work-sidebar-item";
 import { getOverviewActivityTimestamp, type OverviewAttention } from "./overview-activity";
+import { getChatSwipeActions } from "./shell-sidebar-chat";
 import type { SidebarActiveWorkItem } from "./shell-types";
 import { ACTIVE_WORK_ITEM_PRESENTATION, getPrivateHidden } from "./shell-sidebar-utils";
 
 export function OverviewWorkItem({
   item,
   onNavigate,
+  getChatActions,
+  swipeOpen,
+  onSwipeOpenChange,
   showPrivateItems,
   attention,
 }: {
   item: SidebarActiveWorkItem;
   onNavigate: (route: WebAppRoute) => void;
+  getChatActions: (chat: Chat) => ActionMenuItem[];
+  swipeOpen: boolean;
+  onSwipeOpenChange: (open: boolean) => void;
   showPrivateItems: boolean;
   attention?: OverviewAttention;
 }) {
@@ -36,6 +50,14 @@ export function OverviewWorkItem({
     badge: privateHidden ? PRIVATE_SIDEBAR_BADGE : attention?.label ?? row.badge,
     badgeVariant: privateHidden ? "disabled" : attention?.variant ?? row.badgeVariant,
   };
+  const swipeActions = isChat
+    ? getChatSwipeActions({
+      chat: item.chatNode.chat,
+      getChatActions,
+      privateHidden,
+      workspace,
+    })
+    : [];
   const button = (
     <SidebarItemButton
       itemLayout={node.itemLayout}
@@ -51,13 +73,25 @@ export function OverviewWorkItem({
       />
     </SidebarItemButton>
   );
-  return privateHidden ? (
-    <div
-      className={`clanky-private-item-event-surface ${reveal.className}`}
-      onPointerEnter={reveal.onPointerEnter}
-      onPointerLeave={reveal.onPointerLeave}
+  if (privateHidden) {
+    return (
+      <div
+        className={`clanky-private-item-event-surface ${reveal.className}`}
+        onPointerEnter={reveal.onPointerEnter}
+        onPointerLeave={reveal.onPointerLeave}
+      >
+        {button}
+      </div>
+    );
+  }
+  return (
+    <SwipeActions
+      title={row.title}
+      actions={swipeActions}
+      open={swipeOpen}
+      onOpenChange={onSwipeOpenChange}
     >
       {button}
-    </div>
-  ) : button;
+    </SwipeActions>
+  );
 }

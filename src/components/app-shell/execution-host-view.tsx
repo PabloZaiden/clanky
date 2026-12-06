@@ -6,6 +6,7 @@ import {
   FormActions,
   Panel,
   SelectField,
+  SwipeActions,
   TextField,
   useHeaderActions,
   type WebAppRoute,
@@ -38,7 +39,9 @@ import { ExecutionHostPrerequisitesSection } from "./execution-host-prerequisite
 import { useExecutionHostPrerequisites } from "./use-execution-host-prerequisites";
 import { ClankyListRow } from "./clanky-list-row";
 import { WorkItemRow } from "./work-item-row";
+import { getChatSwipeActions } from "./shell-sidebar-chat";
 import { getWorkItemLastInteractionAt } from "./shell-types";
+import { isEffectivelyPrivate, shouldObscurePrivateItem } from "../../lib/private-items";
 import { PreviewSessionsView } from "./preview-sessions-view";
 import { SshKeyAccess } from "../SshKeyAccess";
 import { buildPreviewCliCommand } from "../../utils";
@@ -60,6 +63,8 @@ interface ExecutionHostViewProps {
   provisioning: UseProvisioningJobResult;
   onNavigate: (route: WebAppRoute) => void;
   onRefresh: () => Promise<void>;
+  getChatActions: (chat: Chat) => ActionMenuItem[];
+  showPrivateItems?: boolean;
 }
 
 function hostApiPath(host: ExecutionHostDescriptor): string {
@@ -76,8 +81,14 @@ export function ExecutionHostView({
   provisioning,
   onNavigate,
   onRefresh,
+  getChatActions,
+  showPrivateItems = false,
 }: ExecutionHostViewProps) {
   const toast = useToast();
+  const [openSwipeId, setOpenSwipeId] = useState<string | null>(null);
+  useEffect(() => {
+    setOpenSwipeId(null);
+  }, [host.targetKey]);
   const [directory, setDirectory] = useState(host.repositoriesBasePath ?? "");
   const [directoryConfigured, setDirectoryConfigured] = useState(
     host.repositoriesBasePath !== null,
@@ -330,22 +341,43 @@ export function ExecutionHostView({
       {chats.length > 0 ? (
         <Panel title="Chats">
           <div className="space-y-2">
-            {chats.map((chat) => (
-              <WorkItemRow
-                key={chat.config.id}
-                title={chat.config.name}
-                workspace={workspaces.find((workspace) => workspace.id === chat.config.workspaceId)}
-                subtitle={host.name}
-                itemType="Chat"
-                lastInteractionAt={getWorkItemLastInteractionAt(chat)}
-                badge={(
-                  <StatusBadge variant={getChatStatusBadgeVariant(chat.state.status)}>
-                    <StateText>{formatStatusLabel(chat.state.status)}</StateText>
-                  </StatusBadge>
-                )}
-                onClick={() => onNavigate({ view: "chat", chatId: chat.config.id })}
-              />
-            ))}
+            {chats.map((chat) => {
+              const workspace = workspaces.find((entry) => entry.id === chat.config.workspaceId);
+              const privateHidden = shouldObscurePrivateItem(
+                isEffectivelyPrivate(chat.config, workspace ? [workspace, host] : [host]),
+                showPrivateItems,
+              );
+              const swipeActions = getChatSwipeActions({
+                chat,
+                getChatActions,
+                privateHidden,
+                workspace,
+              });
+              return (
+                <SwipeActions
+                  key={chat.config.id}
+                  title={chat.config.name}
+                  actions={swipeActions}
+                  open={openSwipeId === chat.config.id}
+                  onOpenChange={(open) => setOpenSwipeId((current) => (open ? chat.config.id : current === chat.config.id ? null : current))}
+                >
+                  <WorkItemRow
+                    title={chat.config.name}
+                    workspace={workspace}
+                    subtitle={host.name}
+                    itemType="Chat"
+                    lastInteractionAt={getWorkItemLastInteractionAt(chat)}
+                    badge={(
+                      <StatusBadge variant={getChatStatusBadgeVariant(chat.state.status)}>
+                        <StateText>{formatStatusLabel(chat.state.status)}</StateText>
+                      </StatusBadge>
+                    )}
+                    onClick={() => onNavigate({ view: "chat", chatId: chat.config.id })}
+                    privateHidden={privateHidden}
+                  />
+                </SwipeActions>
+              );
+            })}
           </div>
         </Panel>
       ) : null}
