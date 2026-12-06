@@ -113,6 +113,7 @@ export class DemoController {
         case "/api/automations": case "/api/control/requests": return [];
         case "/api/provisioning-jobs": case "/api/worker-update-jobs": return { jobs: [] };
         case "/api/models": this.requireWorkspace(url.searchParams.get("workspaceId")); return DEMO_MODELS;
+        case "/api/models/recent": this.requireWorkspace(url.searchParams.get("workspaceId")); return { recent: null };
         case "/api/git/branches": this.requireWorkspace(url.searchParams.get("workspaceId")); return { currentBranch: "main", branches: [{ name: "main", current: true }, { name: "demo/star-greeting", current: false }] };
         case "/api/git/default-branch": this.requireWorkspace(url.searchParams.get("workspaceId")); return { defaultBranch: "main" };
         case "/api/git/github-repository-url": this.requireWorkspace(url.searchParams.get("workspaceId")); return { githubUrl: null };
@@ -169,6 +170,9 @@ export class DemoController {
       if (method === "POST" && host === "chat-providers") {
         parse(z.object({}).strict(), body);
         return { providers: [{ providerID: DEMO_MODEL.providerID, available: true }] };
+      }
+      if (method === "GET" && host === "recent-chat-model") {
+        return { recent: null };
       }
       if (method === "POST" && host === "chat-models") {
         const input = parse(DiscoverExecutionHostModelsRequestSchema, body);

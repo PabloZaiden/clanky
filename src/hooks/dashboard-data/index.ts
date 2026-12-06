@@ -26,6 +26,7 @@ export interface UseDashboardDataResult {
   // Models
   models: import("@/contracts").ModelInfo[];
   modelsLoading: boolean;
+  recentWorkspaceModel: import("@/shared").RecentWorkspaceChatModel | null;
   lastModel: import("@/shared").ModelConfig | null;
   setLastModel: (model: import("@/shared").ModelConfig | null) => void;
   modelsWorkspaceId: string | null;
@@ -114,6 +115,7 @@ export function useDashboardData(config: WebAppConfigState["config"]): UseDashbo
     version: appConfig.version,
     models: workspaceModels.models,
     modelsLoading: workspaceModels.modelsLoading,
+    recentWorkspaceModel: workspaceModels.recentWorkspaceModel,
     lastModel: workspaceModels.lastModel,
     setLastModel: workspaceModels.setLastModel,
     modelsWorkspaceId: workspaceModels.modelsWorkspaceId,

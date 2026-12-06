@@ -21,7 +21,11 @@ export { TokenCountsSchema, HarnessUsageSnapshotSchema, TokenUsageSummarySchema 
 
 export {
   ModelConfigSchema,
+  RecentWorkspaceChatModelSchema,
+  RecentWorkspaceModelResponseSchema,
   type ModelConfig,
+  type RecentExecutionHostChatModel,
+  type RecentWorkspaceChatModel,
 } from "./model";
 
 export {
@@ -39,6 +43,8 @@ export {
   ExecutionHostWorkingDirectorySchema,
   ResolveExecutionHostWorkingDirectoryRequestSchema,
   DiscoverExecutionHostAddressesRequestSchema,
+  RecentExecutionHostChatModelSchema,
+  RecentExecutionHostModelResponseSchema,
   type ExecutionHostRefInput,
   type ExecutionNodeConfigurationInput,
   type ExecutionHostBindingInput,

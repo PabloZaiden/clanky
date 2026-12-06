@@ -13,6 +13,8 @@ export {
   listChatSummaries,
   listChatSummariesByWorkspace,
   createChatListSnapshot,
+  getMostRecentExecutionHostChatModel,
+  getMostRecentWorkspaceChatModel,
   getWorkspaceChatNameStats,
   chatExists,
 } from "./chats/index";

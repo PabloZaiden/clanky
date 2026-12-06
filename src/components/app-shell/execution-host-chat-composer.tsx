@@ -6,7 +6,11 @@ import {
   useHeaderActions,
   type WebAppRoute,
 } from "@pablozaiden/webapp/web";
-import type { Chat, ExecutionHostDescriptor } from "@/shared";
+import type {
+  Chat,
+  ExecutionHostDescriptor,
+  RecentExecutionHostChatModel,
+} from "@/shared";
 import { getExecutionHostSourceId } from "@/shared";
 import { createAgentSettings, getHarnessAdapterForProvider, isAgentProvider } from "@/shared/settings";
 import type {
@@ -19,7 +23,7 @@ import {
   ModelSelector,
   parseModelKey,
 } from "../ModelSelector";
-import { getMostRecentChat } from "./shell-types";
+import { getMostRecentChat, getWorkItemLastInteractionAt } from "./shell-types";
 import { useExecutionHostModelDiscovery } from "./use-execution-host-model-discovery";
 import type { UseChatsResult } from "../../hooks/useChats";
 
@@ -45,12 +49,25 @@ export function ExecutionHostChatComposer({
     && chat.config.source.executionHost.targetKey === host.targetKey), [chats, host.targetKey]);
   const recentSource = recentChat?.config.source;
   const recentAdapter = recentSource?.kind === "execution_host" ? recentSource.adapter : null;
+  const recentChatId = recentChat?.config.id ?? "";
+  const recentLastInteractionAt = recentChat ? getWorkItemLastInteractionAt(recentChat) : "";
   const { providerID, modelID, variant = "" } = recentChat?.config.model ?? {};
-  const recentSelection = useMemo(() => {
-    if (!providerID || !modelID) return undefined;
-    const provider = recentAdapter ? createAgentSettings(recentAdapter).provider : providerID;
-    return isAgentProvider(provider) ? { provider, model: { providerID, modelID, variant } } : undefined;
-  }, [modelID, providerID, recentAdapter, variant]);
+  const liveRecentModel = useMemo(
+    () => (providerID && modelID ? { providerID, modelID, variant } : undefined),
+    [modelID, providerID, variant],
+  );
+  const liveRecentSelection = useMemo<RecentExecutionHostChatModel | undefined>(() => {
+    if (!recentChatId || !recentLastInteractionAt || !liveRecentModel) return undefined;
+    const provider = recentAdapter ? createAgentSettings(recentAdapter).provider : liveRecentModel.providerID;
+    return isAgentProvider(provider)
+      ? {
+          chatId: recentChatId,
+          provider,
+          model: liveRecentModel,
+          lastInteractionAt: recentLastInteractionAt,
+        }
+      : undefined;
+  }, [liveRecentModel, recentAdapter, recentChatId, recentLastInteractionAt]);
   const [name, setName] = useState("");
   const [startWithPlan, setStartWithPlan] = useState(false);
   const [directory, setDirectory] = useState(host.repositoriesBasePath ?? "");
@@ -62,12 +79,24 @@ export function ExecutionHostChatComposer({
   );
   const [manualModel, setManualModel] = useState<{
     key: string;
-    recent: typeof recentSelection;
+    recent: RecentExecutionHostChatModel | undefined;
   }>();
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const recent = manualModel ? manualModel.recent : recentSelection;
-  const discovery = useExecutionHostModelDiscovery(host, discoveryDirectory, recent);
+  const recentOverride = useMemo(
+    () => (manualModel ? { recent: manualModel.recent } : undefined),
+    [manualModel],
+  );
+  const discovery = useExecutionHostModelDiscovery(
+    host,
+    discoveryDirectory,
+    {
+      useRecentChatHistory: true,
+      liveRecent: liveRecentSelection,
+      recentOverride,
+    },
+  );
+  const recent = manualModel ? manualModel.recent : discovery.recent;
   const preferred = host.preferredModel;
   // The host stores a harness provider; its catalog can use a model provider ID.
   const configuredModel = preferred?.providerID === discovery.provider

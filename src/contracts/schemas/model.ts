@@ -23,8 +23,22 @@ export const ModelConfigSchema = z.object({
   variant: z.string(),
 });
 
+export const RecentWorkspaceChatModelSchema = z.object({
+  chatId: z.string().min(1),
+  model: ModelConfigSchema,
+  lastInteractionAt: z.string().min(1),
+});
+
+export const RecentWorkspaceModelResponseSchema = z.object({
+  recent: RecentWorkspaceChatModelSchema.nullable(),
+});
+
 /**
  * Re-export the shared domain types for contract consumers that need both
  * validators and the corresponding type names.
  */
-export type { ModelConfig } from "@/shared/model";
+export type {
+  ModelConfig,
+  RecentExecutionHostChatModel,
+  RecentWorkspaceChatModel,
+} from "@/shared/model";

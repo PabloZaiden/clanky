@@ -1,15 +1,18 @@
 import { defineRoutes } from "@/platform/server";
+import { RecentWorkspaceModelResponseSchema } from "@/contracts/schemas";
 import { ModelVariantsQuerySchema, WorkspaceQuerySchema } from "../route-schemas";
 /**
  * Models listing API routes.
  *
  * - GET /api/models/variants - Get available variants for one model
+ * - GET /api/models/recent - Get most recently used chat model for a workspace (including Trash)
  * - GET /api/models - Get available AI models for a workspace
  *
  * @module api/models/models-routes
  */
 
 import { createLogger } from "@pablozaiden/webapp/server";
+import { chatManager } from "../../core/chat-manager";
 import {
   getModelVariantsForWorkspace,
   getModelsForWorkspace,
@@ -75,6 +78,49 @@ export const modelsRoutes = defineRoutes({
         return internalErrorResponse(error, {
           error: "model_variants_failed",
           message: "Failed to discover model variants",
+          status: 500,
+        });
+      }
+    },
+  },
+
+  "/api/models/recent": {
+    delegation: workspaceOperation("workspace"),
+    auth: "user",
+    sameOrigin: "mutations",
+    description: "Get the model from the most recently active chat in a workspace, including chats in Trash.",
+    operations: {
+      GET: {
+        requestSchema: undefined,
+        querySchema: WorkspaceQuerySchema,
+        responseSchema: RecentWorkspaceModelResponseSchema,
+        automation: { policy: "read" },
+      },
+    },
+    async GET(req: Request, _ctx): Promise<Response> {
+      const url = new URL(req.url);
+      const workspaceId = url.searchParams.get("workspaceId");
+
+      if (!workspaceId) {
+        return errorResponse("missing_workspace_id", "workspaceId query parameter is required");
+      }
+
+      const workspace = await requireWorkspace(workspaceId);
+      if (workspace instanceof Response) {
+        return workspace;
+      }
+
+      try {
+        const recent = await chatManager.getMostRecentWorkspaceChatModel(workspaceId);
+        return Response.json({ recent });
+      } catch (error) {
+        log.error("Failed to resolve recent workspace chat model", {
+          workspaceId,
+          error: String(error),
+        });
+        return internalErrorResponse(error, {
+          error: "recent_model_failed",
+          message: "Failed to resolve recent workspace model",
           status: 500,
         });
       }

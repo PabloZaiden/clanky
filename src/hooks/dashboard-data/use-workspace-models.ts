@@ -4,7 +4,7 @@
 
 import { useState, useCallback, useEffect, useRef } from "react";
 import { createLogger, type ToastService } from "@pablozaiden/webapp/web";
-import type { ModelConfig } from "@/shared";
+import type { ModelConfig, RecentWorkspaceChatModel } from "@/shared";
 import type { ModelInfo } from "@/contracts";
 import { apiRequest } from "../../lib/api-client";
 import { ModelConfigSchema } from "@/contracts/schemas/model";
@@ -14,6 +14,7 @@ import { isBrowserCollaborationClient } from "../../client-sdk/browser-runtime";
 export interface UseWorkspaceModelsResult {
   models: ModelInfo[];
   modelsLoading: boolean;
+  recentWorkspaceModel: RecentWorkspaceChatModel | null;
   lastModel: ModelConfig | null;
   setLastModel: (model: ModelConfig | null) => void;
   modelsWorkspaceId: string | null;
@@ -47,6 +48,7 @@ export function useWorkspaceModels(): UseWorkspaceModelsResult {
   const log = createLogger("useWorkspaceModels");
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [modelsLoading, setModelsLoading] = useState(false);
+  const [recentWorkspaceModel, setRecentWorkspaceModel] = useState<RecentWorkspaceChatModel | null>(null);
   const [lastModel, setLastModel] = useState<ModelConfig | null>(null);
   const [modelsWorkspaceId, setModelsWorkspaceId] = useState<string | null>(null);
 
@@ -99,6 +101,7 @@ export function useWorkspaceModels(): UseWorkspaceModelsResult {
     modelsAbortControllerRef.current?.abort();
     setModelsWorkspaceId(workspaceId);
     setModels([]);
+    setRecentWorkspaceModel(null);
 
     if (!workspaceId) {
       setModelsLoading(false);
@@ -110,18 +113,37 @@ export function useWorkspaceModels(): UseWorkspaceModelsResult {
 
     setModelsLoading(true);
     try {
-      const data = await apiRequest<ModelInfo[]>(
-        `/api/models?workspaceId=${encodeURIComponent(workspaceId)}`,
-        {
-          signal: controller.signal,
-          action: "Load workspace models",
-          fallbackMessage: "Failed to fetch workspace models",
-        },
-      );
+      const encodedWorkspaceId = encodeURIComponent(workspaceId);
+      const [data, recentResult] = await Promise.all([
+        apiRequest<ModelInfo[]>(
+          `/api/models?workspaceId=${encodedWorkspaceId}`,
+          {
+            signal: controller.signal,
+            action: "Load workspace models",
+            fallbackMessage: "Failed to fetch workspace models",
+          },
+        ),
+        apiRequest<{ recent: RecentWorkspaceChatModel | null }>(
+          `/api/models/recent?workspaceId=${encodedWorkspaceId}`,
+          {
+            signal: controller.signal,
+            action: "Load recent workspace model",
+            fallbackMessage: "Failed to fetch recent workspace model",
+          },
+        ).catch((recentError: unknown) => {
+          if (controller.signal.aborted) return { recent: null };
+          log.warn("Failed to fetch recent workspace model", {
+            workspaceId,
+            error: String(recentError),
+          });
+          return { recent: null };
+        }),
+      ]);
       if (controller.signal.aborted || requestId !== modelsRequestIdRef.current) {
         return;
       }
       setModels(data);
+      setRecentWorkspaceModel(recentResult.recent);
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") {
         return;
@@ -132,6 +154,7 @@ export function useWorkspaceModels(): UseWorkspaceModelsResult {
       });
       if (requestId === modelsRequestIdRef.current) {
         setModels([]);
+        setRecentWorkspaceModel(null);
         if (!controller.signal.aborted) {
           onError?.(String(error));
         }
@@ -148,6 +171,7 @@ export function useWorkspaceModels(): UseWorkspaceModelsResult {
     modelsAbortControllerRef.current?.abort();
     modelsAbortControllerRef.current = null;
     setModels([]);
+    setRecentWorkspaceModel(null);
     setModelsWorkspaceId(null);
     setModelsLoading(false);
   }, []);
@@ -155,6 +179,7 @@ export function useWorkspaceModels(): UseWorkspaceModelsResult {
   return {
     models,
     modelsLoading,
+    recentWorkspaceModel,
     lastModel,
     setLastModel,
     modelsWorkspaceId,

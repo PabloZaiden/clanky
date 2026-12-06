@@ -15,7 +15,7 @@ import {
   ModelSelector,
   parseModelKey,
 } from "../ModelSelector";
-import { getMostRecentChat } from "./shell-types";
+import { getMostRecentChat, getWorkItemLastInteractionAt } from "./shell-types";
 import { BranchSelector } from "../common/branch-selector";
 import { RepositoryBaseFields } from "../common/repository-base-fields";
 import type { ChatRepositoryBaseSelection } from "@/shared/repository-group";
@@ -58,6 +58,7 @@ export function ComposeChatView({
     models,
     modelsLoading,
     modelsWorkspaceId,
+    recentWorkspaceModel,
     resetCreateModalState,
     setLastModel,
   } = dashboardData;
@@ -82,10 +83,23 @@ export function ComposeChatView({
     () => workspaces.find((workspace) => workspace.id === selectedWorkspaceId) ?? null,
     [selectedWorkspaceId, workspaces],
   );
-  const recentModel = useMemo(() => selectedWorkspaceId
-    ? getMostRecentChat(chats, (chat) =>
-      isWorkspaceChat(chat) && getChatWorkspaceId(chat) === selectedWorkspaceId)?.config.model
-    : undefined, [chats, selectedWorkspaceId]);
+  const recentModel = useMemo(() => {
+    if (!selectedWorkspaceId) return undefined;
+    const liveRecent = getMostRecentChat(chats, (chat) =>
+      isWorkspaceChat(chat) && getChatWorkspaceId(chat) === selectedWorkspaceId);
+    const serverRecent = modelsWorkspaceId === selectedWorkspaceId ? recentWorkspaceModel : null;
+    if (
+      liveRecent
+      && (
+        !serverRecent
+        || liveRecent.config.id === serverRecent.chatId
+        || getWorkItemLastInteractionAt(liveRecent) > serverRecent.lastInteractionAt
+      )
+    ) {
+      return liveRecent.config.model;
+    }
+    return serverRecent?.model;
+  }, [chats, modelsWorkspaceId, recentWorkspaceModel, selectedWorkspaceId]);
   const multiGit = selectedWorkspace?.workspaceType === "multi-git";
   const repositoryBases = groupBases && groupBases.workspaceId === selectedWorkspace?.id ? groupBases.value : [];
   const directRepositoryBranchCount = repositoryBases.filter((base) => base.useSelectedBranch === true).length;

@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { createLogger } from "@pablozaiden/webapp/web";
 import type { ModelInfo } from "@/contracts";
-import type { ExecutionHostDescriptor, ModelConfig } from "@/shared";
+import type {
+  ExecutionHostDescriptor,
+  RecentExecutionHostChatModel,
+} from "@/shared";
 import {
   getExecutionHostAgentProvider,
   getExecutionHostSourceId,
@@ -20,11 +23,6 @@ interface ProviderAvailability {
   available: boolean;
 }
 
-interface RecentModelSelection {
-  provider: AgentProvider;
-  model: ModelConfig;
-}
-
 const log = createLogger("executionHostModelDiscovery");
 const EMPTY_MODELS: ModelInfo[] = [];
 
@@ -33,14 +31,24 @@ function executionHostApiPath(host: ExecutionHostDescriptor): string {
   return `/api/execution-hosts/${host.ref.kind}/${encodeURIComponent(id)}`;
 }
 
+export interface UseExecutionHostModelDiscoveryOptions {
+  useRecentChatHistory?: boolean;
+  liveRecent?: RecentExecutionHostChatModel;
+  recentOverride?: { recent: RecentExecutionHostChatModel | undefined };
+}
+
 export function useExecutionHostModelDiscovery(
   host: ExecutionHostDescriptor,
   directory: string,
-  recent?: RecentModelSelection,
+  options?: UseExecutionHostModelDiscoveryOptions,
 ) {
+  const useRecentChatHistory = options?.useRecentChatHistory === true;
+  const liveRecent = options?.liveRecent;
+  const recentOverride = options?.recentOverride;
   const enabled = supportsExecutionHostCapability(host.capabilities, "commandExecution");
   const [providerSelection, setProvider] = useState<AgentProvider | null>(null);
   const [availableProviders, setAvailableProviders] = useState<AgentProvider[]>([]);
+  const [serverRecent, setServerRecent] = useState<RecentExecutionHostChatModel | null>(null);
   const [providersLoading, setProvidersLoading] = useState(enabled);
   const [providersError, setProvidersError] = useState<string | null>(null);
   const apiPath = useMemo(
@@ -55,6 +63,7 @@ export function useExecutionHostModelDiscovery(
     const controller = new AbortController();
     setProvidersLoading(true);
     setAvailableProviders([]);
+    setServerRecent(null);
     setProvider(null);
     setProvidersError(null);
     if (!enabled) {
@@ -63,7 +72,7 @@ export function useExecutionHostModelDiscovery(
     }
     void (async () => {
       try {
-        const result = await apiRequest<{ providers: ProviderAvailability[] }>(
+        const providersPromise = apiRequest<{ providers: ProviderAvailability[] }>(
           `${apiPath}/chat-providers`,
           {
             method: "POST",
@@ -74,12 +83,31 @@ export function useExecutionHostModelDiscovery(
             fallbackMessage: "Failed to discover providers on this server",
           },
         );
+        const recentPromise = useRecentChatHistory
+          ? apiRequest<{ recent: RecentExecutionHostChatModel | null }>(
+              `${apiPath}/recent-chat-model`,
+              {
+                signal: controller.signal,
+                action: "Load recent execution-host model",
+                fallbackMessage: "Failed to resolve recent model on this server",
+              },
+            ).catch((recentError: unknown) => {
+              if (controller.signal.aborted) return { recent: null };
+              log.warn("Failed to load recent execution-host chat model", {
+                apiPath,
+                error: String(recentError),
+              });
+              return { recent: null };
+            })
+          : Promise.resolve({ recent: null });
+        const [result, recentResult] = await Promise.all([providersPromise, recentPromise]);
         if (controller.signal.aborted) {
           return;
         }
         setAvailableProviders(result.providers
           .filter((candidate) => candidate.available && isAgentProvider(candidate.providerID))
           .map((candidate) => candidate.providerID));
+        setServerRecent(recentResult.recent);
       } catch (discoveryError) {
         if (!controller.signal.aborted) {
           setProvidersError(String(discoveryError));
@@ -91,8 +119,23 @@ export function useExecutionHostModelDiscovery(
       }
     })();
     return () => controller.abort();
-  }, [apiPath, enabled]);
+  }, [apiPath, enabled, useRecentChatHistory]);
 
+  const resolvedRecent = useMemo<RecentExecutionHostChatModel | undefined>(() => {
+    if (!useRecentChatHistory) return undefined;
+    if (
+      liveRecent
+      && (
+        !serverRecent
+        || liveRecent.chatId === serverRecent.chatId
+        || liveRecent.lastInteractionAt > serverRecent.lastInteractionAt
+      )
+    ) {
+      return liveRecent;
+    }
+    return serverRecent ?? undefined;
+  }, [liveRecent, serverRecent, useRecentChatHistory]);
+  const recent = recentOverride ? recentOverride.recent : resolvedRecent;
   const configuredProvider = getExecutionHostAgentProvider(host);
   const defaultProvider = availableProviders.includes(configuredProvider)
     ? configuredProvider : availableProviders[0] ?? configuredProvider;
@@ -100,10 +143,24 @@ export function useExecutionHostModelDiscovery(
     ? providerSelection : null;
   const recentAvailable = recent && availableProviders.includes(recent.provider) ? recent : undefined;
   const requestedProvider = manualProvider ?? recentAvailable?.provider ?? defaultProvider;
-  const recentModel = !manualProvider && recentAvailable && requestedProvider !== defaultProvider
+  const recentModelCandidate = !manualProvider && recentAvailable && requestedProvider !== defaultProvider
     ? recentAvailable.model : undefined;
+  const recentModel = useMemo(
+    () => (recentModelCandidate
+      ? {
+          providerID: recentModelCandidate.providerID,
+          modelID: recentModelCandidate.modelID,
+          variant: recentModelCandidate.variant ?? "",
+        }
+      : undefined),
+    [
+      recentModelCandidate?.providerID,
+      recentModelCandidate?.modelID,
+      recentModelCandidate?.variant,
+    ],
+  );
   const resolvedDirectory = directory.trim();
-  const canLoadModels = enabled && resolvedDirectory !== "" && availableProviders.includes(requestedProvider);
+  const canLoadModels = enabled && !providersLoading && resolvedDirectory !== "" && availableProviders.includes(requestedProvider);
   const request = useMemo(() => canLoadModels ? {
     apiPath,
     directory: resolvedDirectory,
@@ -167,6 +224,7 @@ export function useExecutionHostModelDiscovery(
     setProvider,
     providerOptions,
     providersLoading,
+    recent: resolvedRecent,
     models: activeCatalog?.models ?? EMPTY_MODELS,
     modelsLoading: request !== null && activeCatalog === null,
     error: providersError ?? activeCatalog?.error ?? null,

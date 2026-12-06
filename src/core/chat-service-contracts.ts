@@ -28,6 +28,8 @@ import type {
   TranscriptSnapshotOptions,
   ToolCallRecord,
   MessageData,
+  RecentExecutionHostChatModel,
+  RecentWorkspaceChatModel,
 } from "@/shared";
 import type { ChatEvent } from "@/shared/events";
 import type { MessageAttachment } from "@/shared/message-attachments";
@@ -140,6 +142,8 @@ export interface ChatStatePort {
     standaloneChatCount: number;
     maxGeneratedSuffix: number;
   }>;
+  getMostRecentWorkspaceChatModel(workspaceId: string): Promise<RecentWorkspaceChatModel | null>;
+  getMostRecentExecutionHostChatModel(targetKey: string): Promise<RecentExecutionHostChatModel | null>;
   saveNewChat(chat: Chat): Promise<void>;
   updateConfig(chatId: string, config: ChatConfig, options?: { expectedName?: string }): Promise<Chat | null>;
   updateState(
