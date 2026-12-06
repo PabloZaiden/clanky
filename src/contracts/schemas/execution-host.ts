@@ -128,6 +128,7 @@ export type ExecutionNodeConfigurationInput = z.infer<
 >;
 export type ExecutionHostBindingInput = z.infer<typeof ExecutionHostBindingSchema>;
 export const RecentExecutionHostChatModelSchema = z.object({
+  chatId: z.string().min(1),
   provider: z.enum(AGENT_PROVIDER_IDS),
   model: ModelConfigSchema,
   lastInteractionAt: z.string().min(1),

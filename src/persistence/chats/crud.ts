@@ -284,6 +284,7 @@ const RECENT_CHAT_LAST_INTERACTION_SQL = `
 `;
 
 interface RecentChatModelRow {
+  id: string;
   harness_adapter: string | null;
   model_provider_id: string;
   model_model_id: string;
@@ -340,6 +341,7 @@ export async function getMostRecentWorkspaceChatModel(
       FROM candidates
     )
     SELECT
+      id,
       harness_adapter,
       model_provider_id,
       model_model_id,
@@ -352,6 +354,7 @@ export async function getMostRecentWorkspaceChatModel(
 
   if (!row) return null;
   return {
+    chatId: row.id,
     model: {
       providerID: row.model_provider_id,
       modelID: row.model_model_id,
@@ -413,6 +416,7 @@ export async function getMostRecentExecutionHostChatModel(
       FROM candidates
     )
     SELECT
+      id,
       harness_adapter,
       model_provider_id,
       model_model_id,
@@ -429,6 +433,7 @@ export async function getMostRecentExecutionHostChatModel(
     : row.model_provider_id;
   if (!isAgentProvider(provider)) return null;
   return {
+    chatId: row.id,
     provider,
     model: {
       providerID: row.model_provider_id,

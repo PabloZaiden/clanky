@@ -49,19 +49,25 @@ export function ExecutionHostChatComposer({
     && chat.config.source.executionHost.targetKey === host.targetKey), [chats, host.targetKey]);
   const recentSource = recentChat?.config.source;
   const recentAdapter = recentSource?.kind === "execution_host" ? recentSource.adapter : null;
+  const recentChatId = recentChat?.config.id ?? "";
   const recentLastInteractionAt = recentChat ? getWorkItemLastInteractionAt(recentChat) : "";
   const { providerID, modelID, variant = "" } = recentChat?.config.model ?? {};
+  const liveRecentModel = useMemo(
+    () => (providerID && modelID ? { providerID, modelID, variant } : undefined),
+    [modelID, providerID, variant],
+  );
   const liveRecentSelection = useMemo<RecentExecutionHostChatModel | undefined>(() => {
-    if (!recentLastInteractionAt || !providerID || !modelID) return undefined;
-    const provider = recentAdapter ? createAgentSettings(recentAdapter).provider : providerID;
+    if (!recentChatId || !recentLastInteractionAt || !liveRecentModel) return undefined;
+    const provider = recentAdapter ? createAgentSettings(recentAdapter).provider : liveRecentModel.providerID;
     return isAgentProvider(provider)
       ? {
+          chatId: recentChatId,
           provider,
-          model: { providerID, modelID, variant },
+          model: liveRecentModel,
           lastInteractionAt: recentLastInteractionAt,
         }
       : undefined;
-  }, [modelID, providerID, recentAdapter, recentLastInteractionAt, variant]);
+  }, [liveRecentModel, recentAdapter, recentChatId, recentLastInteractionAt]);
   const [name, setName] = useState("");
   const [startWithPlan, setStartWithPlan] = useState(false);
   const [directory, setDirectory] = useState(host.repositoriesBasePath ?? "");
@@ -84,8 +90,11 @@ export function ExecutionHostChatComposer({
   const discovery = useExecutionHostModelDiscovery(
     host,
     discoveryDirectory,
-    liveRecentSelection,
-    recentOverride,
+    {
+      useRecentChatHistory: true,
+      liveRecent: liveRecentSelection,
+      recentOverride,
+    },
   );
   const recent = manualModel ? manualModel.recent : discovery.recent;
   const preferred = host.preferredModel;

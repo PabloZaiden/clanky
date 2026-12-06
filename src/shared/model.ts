@@ -15,11 +15,13 @@ export interface ModelConfig {
 }
 
 export interface RecentWorkspaceChatModel {
+  chatId: string;
   model: ModelConfig;
   lastInteractionAt: string;
 }
 
 export interface RecentExecutionHostChatModel {
+  chatId: string;
   provider: AgentProvider;
   model: ModelConfig;
   lastInteractionAt: string;

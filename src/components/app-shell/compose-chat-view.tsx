@@ -88,7 +88,14 @@ export function ComposeChatView({
     const liveRecent = getMostRecentChat(chats, (chat) =>
       isWorkspaceChat(chat) && getChatWorkspaceId(chat) === selectedWorkspaceId);
     const serverRecent = modelsWorkspaceId === selectedWorkspaceId ? recentWorkspaceModel : null;
-    if (liveRecent && (!serverRecent || getWorkItemLastInteractionAt(liveRecent) > serverRecent.lastInteractionAt)) {
+    if (
+      liveRecent
+      && (
+        !serverRecent
+        || liveRecent.config.id === serverRecent.chatId
+        || getWorkItemLastInteractionAt(liveRecent) > serverRecent.lastInteractionAt
+      )
+    ) {
       return liveRecent.config.model;
     }
     return serverRecent?.model;
