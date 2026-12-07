@@ -87,6 +87,7 @@ export function useFileExplorerDocument(
   const [largeFileWarning, setLargeFileWarning] = useState<WorkspaceLargeFileWarningState | null>(null);
   const [autoReloadedAt, setAutoReloadedAt] = useState<string | null>(null);
   const fileLoadAbortControllerRef = useRef<AbortController | null>(null);
+  const externalChangeCheckAbortControllerRef = useRef<AbortController | null>(null);
   const fileLoadRequestIdRef = useRef(0);
   const currentFileRef = useRef<WorkspaceFileEntry | null>(currentFile);
   const isDirtyRef = useRef(false);
@@ -106,6 +107,8 @@ export function useFileExplorerDocument(
   const invalidateFileLoad = useCallback(() => {
     fileLoadAbortControllerRef.current?.abort();
     fileLoadAbortControllerRef.current = null;
+    externalChangeCheckAbortControllerRef.current?.abort();
+    externalChangeCheckAbortControllerRef.current = null;
     fileLoadRequestIdRef.current += 1;
   }, []);
 
@@ -381,7 +384,8 @@ export function useFileExplorerDocument(
   const checkForExternalChanges = useCallback(async () => {
     const activeFile = currentFileRef.current;
     if (
-      !activeFile
+      externalChangeCheckAbortControllerRef.current !== null
+      || !activeFile
       || loadingFile
       || savingFileRef.current
       || largeFileWarningRef.current
@@ -392,7 +396,9 @@ export function useFileExplorerDocument(
     }
 
     const localRequestId = fileLoadRequestIdRef.current;
-    const operation = scope.createOperation();
+    const abortController = new AbortController();
+    externalChangeCheckAbortControllerRef.current = abortController;
+    const operation = scope.createOperation(abortController.signal);
 
     try {
       const response = await getFileExplorerFileMetadataApi(scope.target, activeFile.path, {
@@ -547,6 +553,11 @@ export function useFileExplorerDocument(
         return;
       }
       onError(requestError);
+    } finally {
+      if (externalChangeCheckAbortControllerRef.current === abortController) {
+        externalChangeCheckAbortControllerRef.current = null;
+      }
+      operation.release();
     }
   }, [
     setConflictState,
