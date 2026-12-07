@@ -21,7 +21,7 @@ import {
 } from "./use-shell-header";
 import { useShellResources } from "./use-shell-resources";
 import { useControlUiActions } from "./use-control-ui-actions";
-import { LiveVoiceContext, useLiveVoice } from "../../hooks/useLiveVoice";
+import { useLiveVoice } from "../../hooks/useLiveVoice";
 import { buildVoiceLauncherActions, LiveVoiceControls } from "./live-voice-controls";
 import { useVoiceClientActions } from "./use-voice-client-actions";
 import { useChatTrash } from "../../hooks/useChatTrash";
@@ -479,32 +479,30 @@ export function AppShell() {
   });
   return (
     <WorkspaceReadOnlyContext.Provider value={readOnly}>
-      <LiveVoiceContext.Provider value={liveVoice}>
-        <WebAppRoot
-          ref={webAppRootRef}
-          appName="Clanky"
-          appIcon={logoPath}
-          homeRoute={HOME_ROUTE}
-          sidebar={sidebarComposition.sidebar}
-          mainOverlay={<>
-            <ShellRuntimeObserver onOwnerChange={setIsOwner} onConfigChange={setFrameworkConfig} />
-            {liveVoice.busy && liveVoiceExpanded
-              ? <LiveVoiceControls voice={liveVoice} expanded onToggleExpanded={() => setLiveVoiceExpanded(false)} />
-              : null}
-          </>}
-          routes={routes}
-          onRouteChange={handleRouteChange}
-          header={{
-            renderTitle: ({ defaultTitle }) => <RouteHeaderTitle key={routeToHash(header.headerOwnerRoute ?? route)} model={header.headerModel} defaultTitle={defaultTitle} />,
-            getHeaderActions: () => ({
-              primary: readOnly ? [] : header.directHeaderActions,
-              overflow: readOnly ? header.headerActions?.filter(isReadOnlyWorkspaceAction) : header.headerActions,
-            }),
-          }}
-          settings={{ sections: settingsSections }}
-          version={dashboardData.version ?? undefined}
-        />
-      </LiveVoiceContext.Provider>
+      <WebAppRoot
+        ref={webAppRootRef}
+        appName="Clanky"
+        appIcon={logoPath}
+        homeRoute={HOME_ROUTE}
+        sidebar={sidebarComposition.sidebar}
+        mainOverlay={<>
+          <ShellRuntimeObserver onOwnerChange={setIsOwner} onConfigChange={setFrameworkConfig} />
+          {liveVoice.busy && liveVoiceExpanded
+            ? <LiveVoiceControls voice={liveVoice} expanded onToggleExpanded={() => setLiveVoiceExpanded(false)} />
+            : null}
+        </>}
+        routes={routes}
+        onRouteChange={handleRouteChange}
+        header={{
+          renderTitle: ({ defaultTitle }) => <RouteHeaderTitle key={routeToHash(header.headerOwnerRoute ?? route)} model={header.headerModel} defaultTitle={defaultTitle} />,
+          getHeaderActions: () => ({
+            primary: readOnly ? [] : header.directHeaderActions,
+            overflow: readOnly ? header.headerActions?.filter(isReadOnlyWorkspaceAction) : header.headerActions,
+          }),
+        }}
+        settings={{ sections: settingsSections }}
+        version={dashboardData.version ?? undefined}
+      />
       {dialogs.modals}
       {trashActions.dialogs}
       {voiceClient.dialogs}

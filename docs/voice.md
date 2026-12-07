@@ -61,8 +61,7 @@ reasoning. This does not change independent workspace agents' model preferences.
 Live has two modes selected automatically from your current view, separate from
 **Talk** (record, transcribe, send), Piper read aloud, Quick Chat and native
 Control chats. Start it with the microphone button immediately left of Quick
-Chat in the sidebar, or by triple-clicking / triple-tapping a non-interactive
-area of a chat transcript.
+Chat in the sidebar.
 
 - **Chat-bound Live voice (`client` delegation):** When started inside an owned,
   writable chat, Live binds directly to that chat and uses the chat's own agent,
