@@ -17,6 +17,7 @@ import { Button, SidebarIcon } from "../common";
 import { WorkspaceFileTree } from "../workspace-files/file-tree";
 import { WorkspaceEditorPanel } from "../workspace-files/editor-panel";
 import { WorkspaceImagePreviewPanel } from "../workspace-files/image-preview-panel";
+import { WorkspacePdfPreviewPanel } from "../workspace-files/pdf-preview-panel";
 import { WorkspaceVideoPreviewPanel } from "../workspace-files/video-preview-panel";
 import { LargeFileWarningPanel } from "../workspace-files/large-file-warning-panel";
 import { WorkspaceFileConflictModal } from "../workspace-files/conflict-modal";
@@ -313,7 +314,8 @@ export function FileExplorerView({
 
   const conflictState = explorer.conflictState;
   const canSaveFile = !readOnly && activePane === "editor" && explorer.currentFile
-    && !explorer.currentFile.isImage && !explorer.currentFile.isVideo && !explorer.largeFileWarning;
+    && !explorer.currentFile.isImage && !explorer.currentFile.isVideo
+    && !explorer.currentFile.isPdf && !explorer.largeFileWarning;
   useHeaderActions({
     primary: canSaveFile && (explorer.isDirty || explorer.savingFile) ? [{
       id: "save-file",
@@ -909,6 +911,15 @@ export function FileExplorerView({
                 filePath={explorer.currentFile.path}
                 pendingFilePath={explorer.pendingFilePath}
                 imagePreviewUrl={explorer.imagePreviewUrl}
+                loading={explorer.loadingFile}
+                autoReloadedAt={explorer.autoReloadedAt}
+                onRefresh={handleRefreshEditor}
+              />
+            ) : explorer.currentFile?.isPdf ? (
+              <WorkspacePdfPreviewPanel
+                filePath={explorer.currentFile.path}
+                pendingFilePath={explorer.pendingFilePath}
+                pdfPreviewUrl={explorer.pdfPreviewUrl}
                 loading={explorer.loadingFile}
                 autoReloadedAt={explorer.autoReloadedAt}
                 onRefresh={handleRefreshEditor}

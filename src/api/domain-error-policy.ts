@@ -454,6 +454,9 @@ function fileConflictDetails(error: DomainError): Record<string, unknown> | unde
       ...(typeof currentFile["isVideo"] === "boolean"
         ? { isVideo: currentFile["isVideo"] }
         : {}),
+      ...(typeof currentFile["isPdf"] === "boolean"
+        ? { isPdf: currentFile["isPdf"] }
+        : {}),
     },
   };
 }

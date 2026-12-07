@@ -117,7 +117,7 @@ export function useFileExplorerMutations(
 
   const saveCurrentFile = useCallback(async (saveOptions?: { overwrite?: boolean }) => {
     const activeFile = document.currentFile;
-    if (!activeFile || activeFile.isImage || !scope.isCurrent()) {
+    if (!activeFile || activeFile.isImage || activeFile.isVideo || activeFile.isPdf || !scope.isCurrent()) {
       return false;
     }
     const owner = beginMutation("save");

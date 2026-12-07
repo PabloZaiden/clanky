@@ -257,6 +257,26 @@ export async function getFileExplorerImagePreviewResource(
   return await appResourceUrl(resource.path, "resource", { signal: options?.signal });
 }
 
+export async function getFileExplorerPdfPreviewResource(
+  target: FileExplorerTarget,
+  path: string,
+  options?: WorkspaceFileRequestOptions,
+): Promise<WebAppResourceUrl> {
+  const blob = await downloadFileExplorerFileApi(target, path, options);
+  options?.signal?.throwIfAborted();
+  const pdfBlob = blob.type === "application/pdf"
+    ? blob
+    : new Blob([blob], { type: "application/pdf" });
+  const url = URL.createObjectURL(pdfBlob);
+  return {
+    url,
+    expiresAt: null,
+    dispose: () => {
+      URL.revokeObjectURL(url);
+    },
+  };
+}
+
 export interface FileExplorerVideoPreviewResource {
   url: string;
   expiresAt: number | null;

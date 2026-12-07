@@ -32,6 +32,7 @@ export interface UseFileExplorerResult {
   editorContent: string;
   imagePreviewUrl: string | null;
   videoPreviewUrl: FileExplorerVideoPreviewResource | null;
+  pdfPreviewUrl: string | null;
   savedContent: string;
   loadingTree: boolean;
   loadingFile: boolean;

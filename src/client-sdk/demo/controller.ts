@@ -313,7 +313,7 @@ export class DemoController {
     const file: WorkspaceFileEntry = {
       name: relative.slice(relative.lastIndexOf("/") + 1), path: relative, kind: "file",
       absolutePath: `${DEMO_DIRECTORY}/${relative}`, size: new TextEncoder().encode(content).length,
-      modifiedAt: this.now, versionToken: "demo:1", mimeType: "text/plain", isImage: false, isVideo: false,
+      modifiedAt: this.now, versionToken: "demo:1", mimeType: "text/plain", isImage: false, isVideo: false, isPdf: false,
     };
     return { ...identity, file, ...(action === "metadata" ? {} : { content }) };
   }

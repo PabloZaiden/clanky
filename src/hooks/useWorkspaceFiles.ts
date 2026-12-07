@@ -105,6 +105,7 @@ export function useFileExplorer(
     editorContent: document.editorContent,
     imagePreviewUrl: document.imagePreviewUrl,
     videoPreviewUrl: document.videoPreviewUrl,
+    pdfPreviewUrl: document.pdfPreviewUrl,
     savedContent: document.savedContent,
     loadingTree: tree.loadingTree,
     loadingFile: document.loadingFile,
