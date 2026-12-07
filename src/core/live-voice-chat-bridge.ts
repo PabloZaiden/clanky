@@ -249,10 +249,26 @@ function hasEvenFenceCount(text: string): boolean {
   return !matches || matches.length % 2 === 0;
 }
 
+export function findSafeStreamingSliceEnd(raw: string, alreadyEmittedRaw: number): number | null {
+  let searchFrom = raw.length - 1;
+  while (searchFrom > alreadyEmittedRaw) {
+    const breakIndex = raw.lastIndexOf("\n\n", searchFrom);
+    if (breakIndex < 0) return null;
+    const candidateEnd = breakIndex + 2;
+    if (candidateEnd <= alreadyEmittedRaw) return null;
+    if (hasEvenFenceCount(raw.slice(0, candidateEnd))) {
+      return candidateEnd;
+    }
+    searchFrom = breakIndex - 1;
+  }
+  return null;
+}
+
 export class LiveVoiceChatBridge {
   private readonly segments: TranscriptSegment[] = [];
   private readonly transcriptEventIds = new Set<string>();
   private readonly sentMessageIds = new Set<string>();
+  private readonly delegationByTranscriptMessageId = new Map<string, string>();
   private readonly assistantRawByMessageId = new Map<string, string>();
   private readonly emittedRawLengthByMessageId = new Map<string, number>();
   private readonly lastToolStatusById = new Map<string, string>();
@@ -412,7 +428,6 @@ export class LiveVoiceChatBridge {
       return;
     }
 
-    this.activeTurnDelegationId = pending.id;
     const operation = runWithCurrentUser(this.options.user, () =>
       this.dispatchSpokenMessage(pending.id, spokenText));
     this.trackOperation(operation);
@@ -426,6 +441,7 @@ export class LiveVoiceChatBridge {
       timestamp: new Date().toISOString(),
     };
     this.sentMessageIds.add(transcriptMessage.id);
+    this.delegationByTranscriptMessageId.set(transcriptMessage.id, delegationId);
 
     try {
       const updated = await chatManager.sendMessage(this.options.chatId, {
@@ -441,22 +457,46 @@ export class LiveVoiceChatBridge {
         if (queuedMessages.length === 1) {
           try {
             const steer = await chatManager.steerQueuedMessage(this.options.chatId, queued.id);
+            if (this.disposed) return;
             if (steer.admission.status === "accepted" || steer.admission.status === "delivered") {
+              this.delegationByTranscriptMessageId.delete(transcriptMessage.id);
+              this.activeTurnDelegationId = delegationId;
               this.enqueueThinking(delegationId, "Sent your follow-up into the running chat turn.");
               return;
             }
+            if (steer.admission.status === "unknown") {
+              this.delegationByTranscriptMessageId.delete(transcriptMessage.id);
+              this.enqueueCommentary(
+                delegationId,
+                "Your follow-up could not be confirmed as delivered into the running turn. Check the chat on screen to resolve it without resending.",
+              );
+              return;
+            }
+            const stillQueuedAfterReject = (steer.chat.state.queuedMessages ?? []).some((item) => item.id === queued.id);
+            if (!stillQueuedAfterReject) {
+              this.enqueueThinking(delegationId, "Sent your follow-up to the chat agent.");
+              return;
+            }
           } catch (error) {
-            log.debug("Native steering unavailable for queued live voice message", {
+            log.debug("Native steering failed for queued live voice message", {
               callId: this.options.callId,
               chatId: this.options.chatId,
               error: String(error),
             });
+            await this.handleSteerException(queued.id, transcriptMessage.id, delegationId);
+            return;
           }
         }
         this.enqueueThinking(delegationId, "The chat is currently busy. Your follow-up was queued and will run next.");
         return;
       }
 
+      if (this.delegationByTranscriptMessageId.has(transcriptMessage.id)) {
+        this.delegationByTranscriptMessageId.delete(transcriptMessage.id);
+        if (updated.state.status === "streaming" || updated.state.status === "starting" || updated.state.status === "waiting") {
+          this.activeTurnDelegationId = delegationId;
+        }
+      }
       if (this.activeTurnDelegationId === delegationId && (updated.state.status === "streaming" || updated.state.status === "starting" || updated.state.status === "waiting")) {
         this.currentIntention = "Thinking";
         this.options.onActivity(true, this.currentIntention);
@@ -464,6 +504,7 @@ export class LiveVoiceChatBridge {
       }
     } catch (error) {
       this.sentMessageIds.delete(transcriptMessage.id);
+      this.delegationByTranscriptMessageId.delete(transcriptMessage.id);
       if (this.disposed) return;
       log.warn("Failed to dispatch live voice message to chat", {
         callId: this.options.callId,
@@ -478,6 +519,50 @@ export class LiveVoiceChatBridge {
         this.options.onActivity(false, null);
       }
     }
+  }
+
+  private async handleSteerException(
+    queuedMessageId: string,
+    transcriptMessageId: string,
+    delegationId: string,
+  ): Promise<void> {
+    if (this.disposed) return;
+    let latest: Chat | null = null;
+    try {
+      latest = await chatManager.getChat(this.options.chatId);
+    } catch (error) {
+      log.warn("Could not inspect chat after steering failure", {
+        callId: this.options.callId,
+        chatId: this.options.chatId,
+        error: String(error),
+      });
+    }
+    if (this.disposed) return;
+
+    const receipt = latest?.state.harness?.inputs?.find((entry) => entry.admission.inputId === queuedMessageId);
+    if (receipt?.admission.status === "accepted" || receipt?.admission.status === "delivered") {
+      this.delegationByTranscriptMessageId.delete(transcriptMessageId);
+      this.activeTurnDelegationId = delegationId;
+      this.enqueueThinking(delegationId, "Sent your follow-up into the running chat turn.");
+      return;
+    }
+
+    if (!latest || (receipt && receipt.admission.status !== "rejected")) {
+      this.delegationByTranscriptMessageId.delete(transcriptMessageId);
+      this.enqueueCommentary(
+        delegationId,
+        "Your follow-up could not be confirmed as delivered into the running turn. Check the chat on screen to resolve it without resending.",
+      );
+      return;
+    }
+
+    const stillQueued = (latest.state.queuedMessages ?? []).some((item) => item.id === queuedMessageId);
+    if (stillQueued) {
+      this.enqueueThinking(delegationId, "The chat is currently busy. Your follow-up was queued and will run next.");
+      return;
+    }
+
+    this.enqueueThinking(delegationId, "Sent your follow-up to the chat agent.");
   }
 
   private handleChatEvent(event: ChatEvent): void {
@@ -529,6 +614,11 @@ export class LiveVoiceChatBridge {
 
   private handleChatMessage(message: PersistedMessage): void {
     if (message.role === "user") {
+      const pendingDelegationId = this.delegationByTranscriptMessageId.get(message.id);
+      if (pendingDelegationId !== undefined) {
+        this.delegationByTranscriptMessageId.delete(message.id);
+        this.activeTurnDelegationId = pendingDelegationId;
+      }
       if (this.sentMessageIds.has(message.id)) return;
       const typed = message.content.trim();
       if (typed) {
@@ -543,15 +633,18 @@ export class LiveVoiceChatBridge {
   }
 
   private handleAssistantDelta(messageId: string, delta: string, baseLength: number): void {
-    const existing = this.assistantRawByMessageId.get(messageId) ?? "";
-    const next = baseLength <= existing.length
-      ? `${existing.slice(0, baseLength)}${delta}`
-      : `${existing}${delta}`;
-    this.assistantRawByMessageId.set(messageId, next);
     if (this.currentIntention !== "Responding") {
       this.currentIntention = "Responding";
       this.options.onActivity(true, this.currentIntention);
     }
+    const existing = this.assistantRawByMessageId.get(messageId) ?? "";
+    if (baseLength > existing.length) {
+      // Missing prefix (for example, Live started mid-stream): wait for the full chat.message
+      // rather than appending a suffix at offset 0 and misaligning offsets or code fences.
+      return;
+    }
+    const next = `${existing.slice(0, baseLength)}${delta}`;
+    this.assistantRawByMessageId.set(messageId, next);
     this.flushAssistantMessageSpeech(messageId, false);
   }
 
@@ -564,11 +657,9 @@ export class LiveVoiceChatBridge {
 
     let sliceEnd = raw.length;
     if (!final) {
-      // Wait for closed code fences and at least one completed paragraph before streaming early.
-      if (!hasEvenFenceCount(raw)) return;
-      const lastParagraphBreak = raw.lastIndexOf("\n\n");
-      if (lastParagraphBreak <= alreadyEmittedRaw) return;
-      sliceEnd = lastParagraphBreak + 2;
+      const safeSliceEnd = findSafeStreamingSliceEnd(raw, alreadyEmittedRaw);
+      if (safeSliceEnd === null) return;
+      sliceEnd = safeSliceEnd;
     }
 
     const unsentRaw = raw.slice(alreadyEmittedRaw, sliceEnd);
@@ -763,6 +854,7 @@ export class LiveVoiceChatBridge {
     this.sidebandQueue.length = 0;
     this.segments.length = 0;
     this.transcriptEventIds.clear();
+    this.delegationByTranscriptMessageId.clear();
     this.assistantRawByMessageId.clear();
     this.emittedRawLengthByMessageId.clear();
     this.lastToolStatusById.clear();
