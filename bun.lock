@@ -7,7 +7,7 @@
       "dependencies": {
         "@anthropic-ai/claude-agent-sdk": "0.3.332",
         "@anthropic-ai/sdk": "1.14.0",
-        "@microsoft/copilot-sdk": "2.0.4",
+        "@microsoft/copilot-sdk": "2.0.7",
         "@modelcontextprotocol/sdk": "1.32.2",
         "@modelcontextprotocol/server": "2.4.0",
         "@monaco-editor/react": "4.7.0",
@@ -63,13 +63,13 @@
 
     "@anthropic-ai/claude-agent-sdk-darwin-x64": ["@anthropic-ai/claude-agent-sdk-darwin-x64@0.3.332", "", { "os": "darwin", "cpu": "x64" }, "sha512-vHanIaflUZ5OGgkefYjLjUBfQfiduETCqFlnpvh3DjelEdpphDkBvVmYnPLgH1Lx/eAQBLbIwR8z0qry30u8Dw=="],
 
-    "@anthropic-ai/claude-agent-sdk-linux-arm64": ["@anthropic-ai/claude-agent-sdk-linux-arm64@0.3.332", "", { "os": "linux", "cpu": "arm64", "libc": "glibc" }, "sha512-sFApHjuWc+1+1cPoEvC9OpSKv+1LxWQJisjgGK2zIVXE+tBGYSodbsVvhLfLHFKc3pWEnqm90QqUqEQ+v+5vWA=="],
+    "@anthropic-ai/claude-agent-sdk-linux-arm64": ["@anthropic-ai/claude-agent-sdk-linux-arm64@0.3.332", "", { "os": "linux", "cpu": "arm64" }, "sha512-sFApHjuWc+1+1cPoEvC9OpSKv+1LxWQJisjgGK2zIVXE+tBGYSodbsVvhLfLHFKc3pWEnqm90QqUqEQ+v+5vWA=="],
 
-    "@anthropic-ai/claude-agent-sdk-linux-arm64-musl": ["@anthropic-ai/claude-agent-sdk-linux-arm64-musl@0.3.332", "", { "os": "linux", "cpu": "arm64", "libc": "musl" }, "sha512-dlt1/pFZ4PNTsmSa/cS3m/DD4D17c5S7LEtlD0I8Ue4jbTIdYaNZOIUOYulhy9iD4Eoa47rWfP9L8MkmCrCMUg=="],
+    "@anthropic-ai/claude-agent-sdk-linux-arm64-musl": ["@anthropic-ai/claude-agent-sdk-linux-arm64-musl@0.3.332", "", { "os": "linux", "cpu": "arm64" }, "sha512-dlt1/pFZ4PNTsmSa/cS3m/DD4D17c5S7LEtlD0I8Ue4jbTIdYaNZOIUOYulhy9iD4Eoa47rWfP9L8MkmCrCMUg=="],
 
-    "@anthropic-ai/claude-agent-sdk-linux-x64": ["@anthropic-ai/claude-agent-sdk-linux-x64@0.3.332", "", { "os": "linux", "cpu": "x64", "libc": "glibc" }, "sha512-jcy9+qHfZp8chlyAzugVCDSVoMv3lNIrDxuWo8ukM2SkZWJn0pr4K8sXhJIKbUIvbGrZhZeY5E68zPHNfpv6Sw=="],
+    "@anthropic-ai/claude-agent-sdk-linux-x64": ["@anthropic-ai/claude-agent-sdk-linux-x64@0.3.332", "", { "os": "linux", "cpu": "x64" }, "sha512-jcy9+qHfZp8chlyAzugVCDSVoMv3lNIrDxuWo8ukM2SkZWJn0pr4K8sXhJIKbUIvbGrZhZeY5E68zPHNfpv6Sw=="],
 
-    "@anthropic-ai/claude-agent-sdk-linux-x64-musl": ["@anthropic-ai/claude-agent-sdk-linux-x64-musl@0.3.332", "", { "os": "linux", "cpu": "x64", "libc": "musl" }, "sha512-weDfrdbgQVDuIKjk4kMoQA2x+/FPCpWno/5a9tDKeYg+jbqjIhlpvfvniteEjViL7GVf/U3SfTrjHljylsvSSg=="],
+    "@anthropic-ai/claude-agent-sdk-linux-x64-musl": ["@anthropic-ai/claude-agent-sdk-linux-x64-musl@0.3.332", "", { "os": "linux", "cpu": "x64" }, "sha512-weDfrdbgQVDuIKjk4kMoQA2x+/FPCpWno/5a9tDKeYg+jbqjIhlpvfvniteEjViL7GVf/U3SfTrjHljylsvSSg=="],
 
     "@anthropic-ai/claude-agent-sdk-win32-arm64": ["@anthropic-ai/claude-agent-sdk-win32-arm64@0.3.332", "", { "os": "win32", "cpu": "arm64" }, "sha512-FWzNarl2AiOzNlF6FQZRFMN1t75elEdDsgVfrB+yIlMZeoMZG9OhFv38oWfgcVbZe4Hv+sR0VEQ5aYRtFDh0AQ=="],
 
@@ -143,23 +143,23 @@
 
     "@mermaid-js/parser": ["@mermaid-js/parser@2.0.1", "", { "dependencies": { "@chevrotain/types": "~13.2.0" } }, "sha512-j37dj/h6p6pots1L7pLPPNuABEEu9WP4OYg9pW1g+nYG331j0+3canE9OagtYdytYvdSAMG+2fKU5cxep6LgjA=="],
 
-    "@microsoft/copilot-sdk": ["@microsoft/copilot-sdk@2.0.4", "", { "dependencies": { "koffi": "3.3.8", "lossless-json": "4.3.3", "vscode-jsonrpc": "10.0.0", "zod": "4.6.7" }, "optionalDependencies": { "@microsoft/copilot-sdk-darwin-arm64": "2.0.4", "@microsoft/copilot-sdk-darwin-x64": "2.0.4", "@microsoft/copilot-sdk-linux-arm64": "2.0.4", "@microsoft/copilot-sdk-linux-x64": "2.0.4", "@microsoft/copilot-sdk-linuxmusl-arm64": "2.0.4", "@microsoft/copilot-sdk-linuxmusl-x64": "2.0.4", "@microsoft/copilot-sdk-win32-arm64": "2.0.4", "@microsoft/copilot-sdk-win32-x64": "2.0.4" } }, "sha512-eDnL2Dxutjsvno13t8i89ShZu3M/hCuyCpzE5j09vJp1rwSkcusMdLUuJhKOyVgJXZwDqoFKrwMmKLtbuUtsxg=="],
+    "@microsoft/copilot-sdk": ["@microsoft/copilot-sdk@2.0.7", "", { "dependencies": { "koffi": "3.3.8", "lossless-json": "4.3.3", "vscode-jsonrpc": "10.0.0", "zod": "4.6.7" }, "optionalDependencies": { "@microsoft/copilot-sdk-darwin-arm64": "2.0.7", "@microsoft/copilot-sdk-darwin-x64": "2.0.7", "@microsoft/copilot-sdk-linux-arm64": "2.0.7", "@microsoft/copilot-sdk-linux-x64": "2.0.7", "@microsoft/copilot-sdk-linuxmusl-arm64": "2.0.7", "@microsoft/copilot-sdk-linuxmusl-x64": "2.0.7", "@microsoft/copilot-sdk-win32-arm64": "2.0.7", "@microsoft/copilot-sdk-win32-x64": "2.0.7" } }, "sha512-/BTQX70x9hir4uhTTVEidzZhm9rg4oicE9WBL+zpNfPU5rJjBzXVehlcada2mkcAEJka0J/rTSY5t6iK3z+aBQ=="],
 
-    "@microsoft/copilot-sdk-darwin-arm64": ["@microsoft/copilot-sdk-darwin-arm64@2.0.4", "", { "os": "darwin", "cpu": "arm64" }, "sha512-8JL/Tb9MI0p6hCr0EhQNQ/MTKeESVMOslnFwD3x7wDJ0GqrvZ+Yj2Yx5T1afkaqN8BrNibhZPteYxq2xX22sAA=="],
+    "@microsoft/copilot-sdk-darwin-arm64": ["@microsoft/copilot-sdk-darwin-arm64@2.0.7", "", { "os": "darwin", "cpu": "arm64" }, "sha512-wxIzdrREgeD0vTeR4gdycaJMgOBqV0hlOY6wnLtj/CiXSvcWKkGKkjIqhVBl1ZtuxS9HNwqvZObOq/v6e0yuhA=="],
 
-    "@microsoft/copilot-sdk-darwin-x64": ["@microsoft/copilot-sdk-darwin-x64@2.0.4", "", { "os": "darwin", "cpu": "x64" }, "sha512-08qHEc6kkHepyjmZalU8Zdo8FQ5QE2dPLTIk6kroEpWSdySlcpQmgw1s/69lqyExQ/lr1pl5hdmj2kvio5gtxg=="],
+    "@microsoft/copilot-sdk-darwin-x64": ["@microsoft/copilot-sdk-darwin-x64@2.0.7", "", { "os": "darwin", "cpu": "x64" }, "sha512-Wb2yEp2znymMJ4xo/pBvzt5pQzFsEtSvUbSAMuAX1mjThOKaeQYzQSy54qgd3g7sNoM97j3JcV3u4olmQEJIAg=="],
 
-    "@microsoft/copilot-sdk-linux-arm64": ["@microsoft/copilot-sdk-linux-arm64@2.0.4", "", { "os": "linux", "cpu": "arm64", "libc": "glibc" }, "sha512-ZpI/UudVEVHqzogozcL4/NjcR+Ow9G/H/j32hnIzVd6oRqMHcvM3uKbBEcE0KgsR7Ds30WRSyQXOz/V3A4rs5g=="],
+    "@microsoft/copilot-sdk-linux-arm64": ["@microsoft/copilot-sdk-linux-arm64@2.0.7", "", { "os": "linux", "cpu": "arm64" }, "sha512-bAzeMbSO2A306IXDlvP6Z2F/ftwniwUMOypdE2Vy9FEqOcDn2uYqmqAU1Kuo6ixi349uh5T01Mg2yea4FocRcA=="],
 
-    "@microsoft/copilot-sdk-linux-x64": ["@microsoft/copilot-sdk-linux-x64@2.0.4", "", { "os": "linux", "cpu": "x64", "libc": "glibc" }, "sha512-/7ZiNXdaYa5NU+KNZdUp7rcwbY3P0tPFJv3U5iJVTln7u7DmphlOddr03a3PnJu34Gg3xTp9cMeP41D9YdUFxw=="],
+    "@microsoft/copilot-sdk-linux-x64": ["@microsoft/copilot-sdk-linux-x64@2.0.7", "", { "os": "linux", "cpu": "x64" }, "sha512-0RqmameeADlt4aU0RsGkZAJgKx7LsKHbezk82ly+XgXL3qqwV+hEl43O80enKdu7DoxF4+VK6dsDeqbQWDYNvA=="],
 
-    "@microsoft/copilot-sdk-linuxmusl-arm64": ["@microsoft/copilot-sdk-linuxmusl-arm64@2.0.4", "", { "os": "linux", "cpu": "arm64", "libc": "musl" }, "sha512-mAloh2pCZ2Q2wXVe0oPwSi8o8JAlhu4dkpvt7y+Xh+pvQv6ssOgI47J/DaUuMeN9rnj92NN0AlYZ5/8ZXCXwfQ=="],
+    "@microsoft/copilot-sdk-linuxmusl-arm64": ["@microsoft/copilot-sdk-linuxmusl-arm64@2.0.7", "", { "os": "linux", "cpu": "arm64" }, "sha512-TBfdMdUoqHtsrXWurr0M/7CklgrpoNUAjZapby1468Kbs6OwVOUIBa21SSwiZ8e70D9oPBXL0FSfRGxn6hAqSw=="],
 
-    "@microsoft/copilot-sdk-linuxmusl-x64": ["@microsoft/copilot-sdk-linuxmusl-x64@2.0.4", "", { "os": "linux", "cpu": "x64", "libc": "musl" }, "sha512-ARoVsgPaDCc3rDHl1T1c5mrPh9oDo9k0hN3stKP5cayqTRt+0IytTbZT3q9KRfAKwjbu6McHZAEmlIZPMi33+g=="],
+    "@microsoft/copilot-sdk-linuxmusl-x64": ["@microsoft/copilot-sdk-linuxmusl-x64@2.0.7", "", { "os": "linux", "cpu": "x64" }, "sha512-oCaLm6ewge+HpZveRGrR9xQO0uWpE/OiHLfsMBzQWeLrotb9OqVfojescTHsY+M0bf8GDxumGIUOYBsA7ji/7w=="],
 
-    "@microsoft/copilot-sdk-win32-arm64": ["@microsoft/copilot-sdk-win32-arm64@2.0.4", "", { "os": "win32", "cpu": "arm64" }, "sha512-LLUH295Dei06NKgEgdeBaT0HRj4jzRO8NgRubINAypGbNrcIAHpCV9OwLBlBDwD7QnEAzBo/RGGQdC9mOO4CUA=="],
+    "@microsoft/copilot-sdk-win32-arm64": ["@microsoft/copilot-sdk-win32-arm64@2.0.7", "", { "os": "win32", "cpu": "arm64" }, "sha512-fVRwXj7b1JEi16b4k7VD8+5vho4qK6Dzp13PgrPMAFOHZdTyrnPVKwx0SrCQHeA9HPxIhgGwBgFoCDP4rs/0iw=="],
 
-    "@microsoft/copilot-sdk-win32-x64": ["@microsoft/copilot-sdk-win32-x64@2.0.4", "", { "os": "win32", "cpu": "x64" }, "sha512-DWAMVGvWznWgEZDyVt3bn/qAnJb/a9W/GCKe6RZgn81+qOGp6OtjJfM2sUOETs7yfEJ53ab/Q+q795mHW3t0Rw=="],
+    "@microsoft/copilot-sdk-win32-x64": ["@microsoft/copilot-sdk-win32-x64@2.0.7", "", { "os": "win32", "cpu": "x64" }, "sha512-QbE3VZ7ElttiUy8bq2qI3Hys7xNxgXV2lZQVjPNr0dBQIlCEAxkffEP6WM3dV24oEiFm1tcgQR2Rnu5X91I8DQ=="],
 
     "@modelcontextprotocol/core": ["@modelcontextprotocol/core@2.4.0", "", { "dependencies": { "zod": "^4.2.0" } }, "sha512-z8QBKqdfXLPzkLQuG4xp8hrVEMm1PZ1IgxMN2sMbJiFiAKOWXnAzogXn2W4aqIBlP1ea6U5yiqVquvUNM1Cj6Q=="],
 
@@ -665,7 +665,7 @@
 
     "khroma": ["khroma@2.1.0", "", {}, "sha512-Ls993zuzfayK269Svk9hzpeGUKob/sIgZzyHYdjQoAdQetRKpOLj+k/QQQ/6Qi0Yz65mlROrfd+Ev+1+7dz9Kw=="],
 
-    "koffi": ["koffi@3.3.8", "", { "optionalDependencies": { "@koromix/koffi-android-arm64": "3.3.8", "@koromix/koffi-android-x64": "3.3.8", "@koromix/koffi-darwin-arm64": "3.3.8", "@koromix/koffi-darwin-x64": "3.3.8", "@koromix/koffi-freebsd-arm64": "3.3.8", "@koromix/koffi-freebsd-ia32": "3.3.8", "@koromix/koffi-freebsd-x64": "3.3.8", "@koromix/koffi-linux-arm": "3.3.8", "@koromix/koffi-linux-arm64": "3.3.8", "@koromix/koffi-linux-ia32": "3.3.8", "@koromix/koffi-linux-loong64": "3.3.8", "@koromix/koffi-linux-ppc64": "3.3.8", "@koromix/koffi-linux-riscv64": "3.3.8", "@koromix/koffi-linux-x64": "3.3.8", "@koromix/koffi-openbsd-arm64": "3.3.8", "@koromix/koffi-openbsd-ia32": "3.3.8", "@koromix/koffi-openbsd-x64": "3.3.8", "@koromix/koffi-win32-arm64": "3.3.8", "@koromix/koffi-win32-ia32": "3.3.8", "@koromix/koffi-win32-x64": "3.3.8" }, "hasInstallScript": true }, "sha512-CTDlV3BDh8LFyCgv9vamD+5eu49HQ5wBetAJ9wxERAoAy6rfodahgo28tqhz010l2OGcZvrnBC6MOTyQUt4EIQ=="],
+    "koffi": ["koffi@3.3.8", "", { "optionalDependencies": { "@koromix/koffi-android-arm64": "3.3.8", "@koromix/koffi-android-x64": "3.3.8", "@koromix/koffi-darwin-arm64": "3.3.8", "@koromix/koffi-darwin-x64": "3.3.8", "@koromix/koffi-freebsd-arm64": "3.3.8", "@koromix/koffi-freebsd-ia32": "3.3.8", "@koromix/koffi-freebsd-x64": "3.3.8", "@koromix/koffi-linux-arm": "3.3.8", "@koromix/koffi-linux-arm64": "3.3.8", "@koromix/koffi-linux-ia32": "3.3.8", "@koromix/koffi-linux-loong64": "3.3.8", "@koromix/koffi-linux-ppc64": "3.3.8", "@koromix/koffi-linux-riscv64": "3.3.8", "@koromix/koffi-linux-x64": "3.3.8", "@koromix/koffi-openbsd-arm64": "3.3.8", "@koromix/koffi-openbsd-ia32": "3.3.8", "@koromix/koffi-openbsd-x64": "3.3.8", "@koromix/koffi-win32-arm64": "3.3.8", "@koromix/koffi-win32-ia32": "3.3.8", "@koromix/koffi-win32-x64": "3.3.8" } }, "sha512-CTDlV3BDh8LFyCgv9vamD+5eu49HQ5wBetAJ9wxERAoAy6rfodahgo28tqhz010l2OGcZvrnBC6MOTyQUt4EIQ=="],
 
     "layout-base": ["layout-base@1.0.2", "", {}, "sha512-8h2oVEZNktL4BH2JCOI90iD1yXwL6iNW7KcCKT2QZgQJR2vbqDsldCTPRU9NifTCqHZci57XvQQ15YTu+sTYPg=="],
 
