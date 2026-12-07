@@ -2,7 +2,7 @@
  * App-shell-owned Live media, lifecycle and revisioned originating UI context.
  */
 
-import { createContext, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useToast, type WebAppRoute } from "@pablozaiden/webapp/web";
 import type { LiveVoiceCallState, LiveVoiceMode } from "@/shared";
 import type { ControlClientContext } from "@/shared/control-interactions";
@@ -51,8 +51,6 @@ export interface UseLiveVoiceResult extends LiveVoiceUiState {
   playAudio: () => Promise<void>;
   getContext: () => ControlClientContext;
 }
-
-export const LiveVoiceContext = createContext<UseLiveVoiceResult | null>(null);
 
 export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }): UseLiveVoiceResult {
   const toast = useToast();
