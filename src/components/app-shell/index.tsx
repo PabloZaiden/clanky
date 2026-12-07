@@ -117,8 +117,16 @@ export function AppShell() {
     if (missingRouteTarget) navigateWithinShell(HOME_ROUTE);
   }, [activityRoute, chatId, chatInspection, missingRouteTarget, navigateWithinShell, route.view]);
 
+  const readOnly = isReadOnlyWorkspaceRoute(route, { workspaces, chats, automations: automations.automations, terminalSessions });
+  const canUseChatLive = route.view === "chat"
+    && Boolean(selectedChat)
+    && !readOnly
+    && selectedChat?.config.scope === "workspace";
   const liveVoiceCall = useLiveVoice({
-    enabled: voiceSettings.settings.live.configured, route,
+    enabled: canUseChatLive
+      ? voiceSettings.settings.live.configured
+      : voiceSettings.settings.live.globalConfigured,
+    route,
   });
   const trash = useChatTrash(privateItemsPreference.showPrivateItems);
   const trashActions = useChatTrashActions(navigateWithinShell, refreshChats, workspaces);
@@ -469,8 +477,6 @@ export function AppShell() {
     editingAutomationId: dialogs.editingAutomationId,
     navigateWithinShell,
   });
-  const readOnly = isReadOnlyWorkspaceRoute(route, { workspaces, chats, automations: automations.automations, terminalSessions });
-
   return (
     <WorkspaceReadOnlyContext.Provider value={readOnly}>
       <LiveVoiceContext.Provider value={liveVoice}>

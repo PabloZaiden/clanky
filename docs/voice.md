@@ -58,12 +58,27 @@ reasoning. This does not change independent workspace agents' model preferences.
 
 ## Live voice
 
-Live is a **global Clanky assistant**, separate from **Talk** (record,
-transcribe, send), Piper read aloud, Quick Chat and native Control chats.
-Start it with the microphone button immediately left of Quick Chat in the
-sidebar, including on Home with no chat selected. No workspace agent or native
-adapter is required. Triple-click or triple-tap a non-interactive area of a chat
-transcript to start Live too. This gesture no longer starts Talk.
+Live has two modes selected automatically from your current view, separate from
+**Talk** (record, transcribe, send), Piper read aloud, Quick Chat and native
+Control chats. Start it with the microphone button immediately left of Quick
+Chat in the sidebar, or by triple-clicking / triple-tapping a non-interactive
+area of a chat transcript.
+
+- **Chat-bound Live voice (`client` delegation):** When started inside an owned,
+  writable chat, Live binds directly to that chat and uses the chat's own agent,
+  model, workspace and tools as its reasoning and action backend. It does not
+  require a separate shared text generation model. Recent chat text seeds the
+  initial voice context, spoken requests are saved cleanly in the chat
+  transcript while the harness receives concise voice-turn guidance (preferring
+  spoken summaries and avoiding blocking interactive prompts), and tool progress
+  plus cleaned assistant replies stream back to GPT-Live via
+  `session.thinking.append` and `session.commentary.append`. Navigating to
+  another view keeps the call bound to that chat; ending the call never cancels
+  running chat work.
+- **Global Live voice (`responses` delegation):** When started outside a chat
+  (such as on Home, a workspace, a server or Settings, or on a read-only chat),
+  Live runs as a global Clanky assistant backed by the configured shared text
+  model. No workspace agent or native adapter is required.
 
 The assistant can discover your chats, workspaces, servers and execution
 hosts; read their state and content; create and manage work; send or queue
@@ -110,14 +125,18 @@ workspace agents, tools, permissions or visual approval requirements. Leave
 it empty to keep the default behavior. The configured Live provider receives
 this text when you start a call; do not include credentials or secrets.
 
-In **Settings → Voice**, configure one transcription model, one shared text
-generation model, and one Live model/deployment. Reuse the existing voice
-provider URL and saved key, or configure an independent HTTPS endpoint and
-encrypted key for Live. When the Live endpoint is independent, both the Live
-model and the shared text model must be accessible from that endpoint.
+In **Settings → Voice**, configure a Live model/deployment (and optionally a
+transcription model and shared text generation model). Chat-bound Live voice
+requires only the Live endpoint, API key and Live model; global Live voice
+outside a chat also requires the shared text generation model. Reuse the
+existing voice provider URL and saved key, or configure an independent HTTPS
+endpoint and encrypted key for Live. When the Live endpoint is independent and
+global Live voice is used, both the Live model and the shared text model must
+be accessible from that endpoint.
 
 The endpoint must implement GPT-Live with WebRTC, authenticated sideband and
-Responses delegation, not merely offer a compatible `/responses` route.
+delegation (`client` for chat-bound calls; `responses` for global calls), not
+merely offer a compatible `/responses` route.
 Compatible URL roots include `https://api.openai.com/v1` and an Azure OpenAI
 resource with `/openai/v1`. There is no Azure-only model or workspace setting.
 For Azure, use the deployment names. Live validation opens a temporary

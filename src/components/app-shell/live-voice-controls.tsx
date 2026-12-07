@@ -56,14 +56,15 @@ export function LiveVoiceControls({ voice, expanded, onToggleExpanded }: {
     : voice.status === "closing" ? "Ending Live voice" : "Stop Live voice";
   const muteLabel = voice.muted ? "Unmute Live microphone" : "Mute Live microphone";
   const placementLabel = expanded ? "Minimize Live voice to sidebar" : "Expand Live voice";
+  const title = voice.mode === "chat" && voice.chatName ? `Live · ${voice.chatName}` : "Live";
   return (
     <div role="group" aria-label="Live voice controls"
       className={`flex min-w-0 items-center ${expanded
         ? "clanky-live-voice-bar absolute inset-x-0 bottom-0 min-h-14 flex-wrap gap-x-1.5 gap-y-1 rounded-none border-t pt-1.5 pb-[max(var(--wapp-safe-area-bottom),0.375rem)] pl-[max(var(--wapp-main-safe-area-left),0.75rem)] pr-[max(var(--wapp-safe-area-right),0.75rem)] sm:min-h-[var(--wapp-sidebar-tabs-height)]"
         : "gap-1.5 p-1.5"}`}>
       <span className="inline-flex shrink-0"><VoiceIndicator voice={voice} /></span>
-      <div className={`min-w-0 flex-1 ${expanded ? "sm:flex-none" : ""}`} role="status">
-        <span className="block truncate text-xs font-semibold">Live</span>
+      <div className={`min-w-0 flex-1 ${expanded ? "sm:flex-none sm:max-w-56" : ""}`} role="status">
+        <span title={title} className="block truncate text-xs font-semibold">{title}</span>
         <span title={status} className="block truncate text-xs text-slate-500 dark:text-slate-400">{status}</span>
       </div>
       {expanded ? <p role="status" title={voice.intention ?? undefined}
@@ -71,7 +72,7 @@ export function LiveVoiceControls({ voice, expanded, onToggleExpanded }: {
         {voice.intention}
       </p> : null}
       <div className="flex shrink-0 items-center gap-1.5">
-        {expanded ? <button type="button" className={CONTROL_BUTTON_CLASS_NAME}
+        {expanded && voice.mode === "global" && voice.status !== "connecting" ? <button type="button" className={CONTROL_BUTTON_CLASS_NAME}
           title="New Live conversation" aria-label="New Live conversation"
           disabled={voice.status !== "active" || voice.restarting} onClick={() => void voice.startNewConversation()}>
           <span aria-hidden="true"><RefreshIcon /></span>

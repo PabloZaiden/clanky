@@ -3,7 +3,7 @@
  */
 
 import { createLogger } from "@pablozaiden/webapp/server";
-import type { LiveVoiceCallState, LiveVoiceSessionResponse } from "@/shared/voice";
+import type { LiveVoiceCallState, LiveVoiceMode, LiveVoiceSessionResponse } from "@/shared/voice";
 import type { ControlClientContext } from "@/shared/control-interactions";
 import { DomainError, isDomainError } from "../domain/domain-error";
 import { requireCurrentUser, runWithCurrentUser } from "../context/user-context";
@@ -11,6 +11,7 @@ import { voiceManager } from "./voice-manager";
 import { createLiveVoiceSession, type LiveVoiceCredentials } from "./live-voice-provider";
 import { LiveVoiceCall } from "./live-voice-call";
 import { LiveVoiceMemory } from "./live-voice-memory";
+import { resolveEligibleLiveVoiceChat } from "./live-voice-chat-bridge";
 import type { ClankyOperationService, OperationAuthority } from "./clanky-operation-service";
 import type { LiveVoiceAvailabilityResponse } from "@/contracts/schemas/voice";
 
@@ -57,10 +58,23 @@ export class LiveVoiceManager {
     let call: LiveVoiceCall | undefined;
     try {
       if (!this.service) throw new DomainError("voice_live_unavailable", "The global operation service is unavailable.");
-      const { credentials, personalInstructions } = await voiceManager.requireLiveConfiguration();
+      const routeChatId = context.route["view"] === "chat" && typeof context.route["chatId"] === "string"
+        ? context.route["chatId"]
+        : null;
+      const eligibleChat = routeChatId ? await resolveEligibleLiveVoiceChat(routeChatId) : null;
+      const mode: LiveVoiceMode = eligibleChat ? "chat" : "global";
+      const { credentials, personalInstructions } = await voiceManager.requireLiveConfiguration({
+        requireTextModel: mode === "global",
+      });
       const limiter = this.admit(credentials);
-      const history = this.memory.get(owner);
-      const started = await createLiveVoiceSession(credentials, sdp, { signal, history, personalInstructions }).catch((error: unknown) => {
+      const history = mode === "chat" ? eligibleChat!.history : this.memory.get(owner);
+      const started = await createLiveVoiceSession(credentials, sdp, {
+        signal,
+        history,
+        personalInstructions,
+        mode,
+        ...(eligibleChat ? { chatTarget: eligibleChat.target } : {}),
+      }).catch((error: unknown) => {
         if (isDomainError(error) && error.code === "voice_provider_rate_limited") {
           const retryAfter = String(error.details["retryAfter"] ?? "");
           const seconds = Number(retryAfter);
@@ -72,7 +86,17 @@ export class LiveVoiceManager {
         throw error;
       });
       const id = crypto.randomUUID();
-      call = new LiveVoiceCall({ id, clientId, user, credentials, authority, context, service: this.service }, () => {
+      call = new LiveVoiceCall({
+        id,
+        mode,
+        ...(eligibleChat ? { chat: { id: eligibleChat.chat.config.id, name: eligibleChat.chat.config.name } } : {}),
+        clientId,
+        user,
+        credentials,
+        authority,
+        context,
+        service: this.service,
+      }, () => {
         // A provider close/error is a long-lived session event. Finalization
         // reports its own failures, independent of HTTP.
         void runWithCurrentUser(user, () => this.closeCall(this.requireCall(id, clientId))).catch(() => {
@@ -87,7 +111,12 @@ export class LiveVoiceManager {
       call.sendContext();
       call.started = true;
       this.startMaintenance();
-      log.info("Global Live call started", { callId: id, clientId });
+      log.info(mode === "chat" ? "Chat-bound Live call started" : "Global Live call started", {
+        callId: id,
+        clientId,
+        mode,
+        ...(eligibleChat ? { chatId: eligibleChat.chat.config.id } : {}),
+      });
       return { call: { ...call.state }, sdp: started.sdp };
     } catch (error) {
       if (call) {
@@ -115,6 +144,9 @@ export class LiveVoiceManager {
   async startNewConversation(id: string, options: LiveVoiceSessionOptions): Promise<LiveVoiceSessionResponse> {
     const call = this.requireCall(id, options.clientId);
     if (call.state.status !== "active") throw new DomainError("voice_live_busy", "A new conversation requires an active Live call.");
+    if (call.state.mode === "chat") {
+      throw new DomainError("voice_live_busy", "New conversation is only available for global Live calls.");
+    }
     if (options.signal.aborted) throw new DomainError("voice_provider_unreachable", "The conversation change was cancelled.");
     const settled = Promise.withResolvers<void>();
     const replacement: NonNullable<LiveVoiceCall["replacement"]> = {
@@ -211,7 +243,7 @@ export class LiveVoiceManager {
     let drainTimer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
-        Promise.allSettled([...call.operations]),
+        Promise.allSettled(call.activeOperations),
         new Promise<never>((_resolve, reject) => {
           drainTimer = setTimeout(() => reject(new Error("Live actions did not drain.")), 10_000);
         }),
@@ -233,7 +265,7 @@ export class LiveVoiceManager {
       call.state.processing = false;
       call.state.intention = null;
       call.lastHeartbeat = Date.now();
-      if (remember) {
+      if (remember && call.state.mode === "global") {
         if (call.state.error) call.conversation.rememberInterruption();
         this.memory.retain(call.scope.user.id, call.conversation.takeHistory());
       }
@@ -241,7 +273,10 @@ export class LiveVoiceManager {
       this.providerSessions.delete(call.scope.id);
       const retained = [...this.calls.values()].filter((entry) => ["closed", "failed"].includes(entry.state.status));
       for (const entry of retained.slice(0, Math.max(0, retained.length - 64))) this.calls.delete(entry.scope.id);
-      log.info("Global Live call ended", { callId: call.scope.id });
+      log.info(call.state.mode === "chat" ? "Chat-bound Live call ended" : "Global Live call ended", {
+        callId: call.scope.id,
+        mode: call.state.mode,
+      });
     }
     return { ...call.state };
   }

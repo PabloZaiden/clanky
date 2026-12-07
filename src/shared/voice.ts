@@ -87,6 +87,7 @@ export interface LiveVoiceSettings {
   model: string;
   personalInstructions: string;
   configured: boolean;
+  globalConfigured: boolean;
 }
 
 export interface LiveVoiceSettingsUpdate {
@@ -98,8 +99,13 @@ export interface LiveVoiceSettingsUpdate {
   personalInstructions?: string;
 }
 
+export type LiveVoiceMode = "global" | "chat";
+
 export interface LiveVoiceCallState {
   id: string;
+  mode: LiveVoiceMode;
+  chatId: string | null;
+  chatName: string | null;
   status: "connecting" | "active" | "closing" | "closed" | "failed";
   error: string | null;
   processing: boolean;
