@@ -180,9 +180,9 @@ function buildPublicSettings(
   const liveConfigured = Boolean(
     (settings.live.useVoiceProvider ? settings.baseUrl : settings.live.baseUrl)
     && liveApiKeyConfigured
-    && settings.live.model
-    && settings.models.text,
+    && settings.live.model,
   );
+  const liveGlobalConfigured = liveConfigured && Boolean(settings.models.text);
   return {
     baseUrl: settings.baseUrl,
     apiKeyConfigured: Boolean(apiKey),
@@ -196,6 +196,7 @@ function buildPublicSettings(
       model: settings.live.model,
       personalInstructions: settings.live.personalInstructions,
       configured: liveConfigured,
+      globalConfigured: liveGlobalConfigured,
     },
     capabilities: {
       transcription: publicCapabilityStatus(
@@ -250,14 +251,20 @@ function shouldPersistInvalidValidation(
 export class VoiceManager {
   constructor(private readonly piper: PiperSpeechService = piperTtsProvider) {}
 
-  async requireLiveConfiguration(): Promise<{
+  async requireLiveConfiguration(options: { requireTextModel?: boolean } = {}): Promise<{
     credentials: LiveVoiceCredentials;
     personalInstructions: string;
   }> {
+    const requireTextModel = options.requireTextModel ?? true;
     const settings = await getPersistedVoiceSettings() ?? emptySettings();
-    const credentials = this.resolveLiveCredentials(settings);
+    const credentials = this.resolveLiveCredentials(settings, { requireTextModel });
     if (!credentials) {
-      throw new DomainError("voice_capability_not_configured", "Configure Live voice and its shared text model first.");
+      throw new DomainError(
+        "voice_capability_not_configured",
+        requireTextModel
+          ? "Configure Live voice and its shared text model first."
+          : "Configure Live voice first.",
+      );
     }
     return { credentials, personalInstructions: settings.live.personalInstructions };
   }
@@ -306,11 +313,11 @@ export class VoiceManager {
           "A browser-generated WebRTC offer is required to validate Live voice.",
         );
       }
-      const credentials = this.resolveLiveCredentials(settings);
+      const credentials = this.resolveLiveCredentials(settings, { requireTextModel: false });
       if (!credentials) {
         throw new DomainError(
           "voice_capability_not_configured",
-          "Configure the Live provider URL, API key, Live model, and shared text model before validating.",
+          "Configure the Live provider URL, API key, and Live model before validating.",
         );
       }
       validationRequest = async () => {
@@ -536,15 +543,23 @@ export class VoiceManager {
     return { settings, apiKey };
   }
 
-  private resolveLiveCredentials(settings: PersistedVoiceSettings): LiveVoiceCredentials | null {
+  private resolveLiveCredentials(
+    settings: PersistedVoiceSettings,
+    options: { requireTextModel?: boolean } = {},
+  ): LiveVoiceCredentials | null {
     const live = settings.live;
     const apiKey = live.useVoiceProvider ? settings.apiKey : live.apiKey;
     const baseUrl = live.useVoiceProvider ? settings.baseUrl : live.baseUrl;
-    const textModel = settings.models.text;
-    if (!apiKey || !baseUrl || !live.model || !textModel) {
+    const textModel = settings.models.text.trim();
+    if (!apiKey || !baseUrl || !live.model || (options.requireTextModel !== false && !textModel)) {
       return null;
     }
-    return { baseUrl, apiKey, model: live.model, textModel };
+    return {
+      baseUrl,
+      apiKey,
+      model: live.model,
+      ...(textModel ? { textModel } : {}),
+    };
   }
 }
 

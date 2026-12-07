@@ -1,0 +1,502 @@
+import { expect, test } from "bun:test";
+import type { ServerWebSocket } from "bun";
+import { E2EApplication } from "./support/application";
+import { getMeshTestTls } from "./support/mesh-tls";
+import { pollUntil } from "./support/polling";
+import { findFreeLoopbackPort } from "./support/process";
+
+interface RecordedCallRequest {
+  callId: string;
+  session: Record<string, unknown>;
+}
+
+interface RecordedSidebandEvent {
+  callId: string;
+  event: Record<string, unknown>;
+}
+
+interface Chat {
+  config: { id: string; name: string };
+  state: { status: string };
+}
+
+interface Snapshot {
+  transcript: { messages: Array<{ id: string; role: string; content: string }> };
+}
+
+interface LiveSessionResponse {
+  call: {
+    id: string;
+    mode: "global" | "chat";
+    chatId: string | null;
+    chatName: string | null;
+    status: string;
+  };
+  sdp: string;
+}
+
+interface FakeLiveVoiceServer {
+  baseUrl: string;
+  calls: RecordedCallRequest[];
+  cancelledCallIds: string[];
+  sidebandEvents: RecordedSidebandEvent[];
+  waitForSideband(callId: string): Promise<ServerWebSocket<{ callId: string }>>;
+  sendToSideband(callId: string, event: Record<string, unknown>): void;
+  close(): void;
+}
+
+const FAKE_ANSWER_SDP = [
+  "v=0",
+  "o=- 0 0 IN IP4 127.0.0.1",
+  "s=-",
+  "t=0 0",
+  "m=audio 9 UDP/TLS/RTP/SAVPF 111",
+  "c=IN IP4 127.0.0.1",
+  "a=rtpmap:111 opus/48000/2",
+  "",
+].join("\r\n");
+
+const FAKE_OFFER_SDP = [
+  "v=0",
+  "o=- 0 0 IN IP4 127.0.0.1",
+  "s=-",
+  "t=0 0",
+  "m=audio 9 UDP/TLS/RTP/SAVPF 111",
+  "c=IN IP4 127.0.0.1",
+  "a=rtpmap:111 opus/48000/2",
+  "",
+].join("\r\n");
+
+async function startFakeLiveVoiceServer(): Promise<FakeLiveVoiceServer> {
+  const tls = await getMeshTestTls();
+  const port = await findFreeLoopbackPort();
+  const baseUrl = `https://127.0.0.1:${String(port)}`;
+  const calls: RecordedCallRequest[] = [];
+  const cancelledCallIds: string[] = [];
+  const injectedCalls = new Set<string>();
+  const sidebandEvents: RecordedSidebandEvent[] = [];
+  const sockets = new Map<string, ServerWebSocket<{ callId: string }>>();
+  let callCounter = 0;
+
+  const server = Bun.serve<{ callId: string }>({
+    hostname: "127.0.0.1",
+    port,
+    tls: {
+      cert: Bun.file(tls.certificatePath),
+      key: Bun.file(tls.privateKeyPath),
+    },
+    async fetch(request, srv) {
+      const url = new URL(request.url);
+      const attachMatch = /^\/v1\/live\/sessions\/([^/]+)\/attach$/u.exec(url.pathname);
+      if (attachMatch && request.headers.get("upgrade")?.toLowerCase() === "websocket") {
+        const callId = decodeURIComponent(attachMatch[1]!);
+        if (srv.upgrade(request, { data: { callId } })) {
+          return undefined;
+        }
+        return new Response("Upgrade failed", { status: 400 });
+      }
+
+      if (url.pathname === "/v1/live/sessions" && request.method === "POST") {
+        const payload = await request.json() as { session?: Record<string, unknown> };
+        callCounter += 1;
+        const callId = `fake-live-session-${String(callCounter)}`;
+        calls.push({ callId, session: payload.session ?? {} });
+        return Response.json({
+          session: { id: callId },
+          transport: { type: "webrtc", sdp: FAKE_ANSWER_SDP },
+        });
+      }
+
+      return new Response("Not found", { status: 404 });
+    },
+    websocket: {
+      open(ws) {
+        sockets.set(ws.data.callId, ws);
+      },
+      message(ws, raw) {
+        const text = typeof raw === "string" ? raw : Buffer.from(raw).toString("utf8");
+        const parsed = JSON.parse(text) as Record<string, unknown>;
+        sidebandEvents.push({ callId: ws.data.callId, event: parsed });
+
+        const type = typeof parsed["type"] === "string" ? parsed["type"] : "";
+        const eventId = typeof parsed["event_id"] === "string" ? parsed["event_id"] : undefined;
+        if (type === "session.thinking.append") {
+          injectedCalls.add(ws.data.callId);
+          ws.send(JSON.stringify({ type: "session.thinking.appended", event_id: eventId }));
+        } else if (type === "session.commentary.append") {
+          injectedCalls.add(ws.data.callId);
+          ws.send(JSON.stringify({ type: "session.commentary.appended", event_id: eventId }));
+        } else if (type === "session.context.append") {
+          ws.send(JSON.stringify({ type: "session.context.appended", event_id: eventId }));
+        } else if (type === "session.close") {
+          cancelledCallIds.push(ws.data.callId);
+          if (injectedCalls.has(ws.data.callId)) {
+            ws.send(JSON.stringify({
+              type: "error",
+              error: {
+                type: "server_error",
+                code: "context_injection_incomplete",
+                message: "The session closed before the estimated context injection completed.",
+              },
+            }));
+          }
+          ws.send(JSON.stringify({ type: "session.closed" }));
+          ws.close(1000, "Session closed");
+          sockets.delete(ws.data.callId);
+        }
+      },
+      close(ws) {
+        if (sockets.get(ws.data.callId) === ws) {
+          sockets.delete(ws.data.callId);
+        }
+      },
+    },
+  });
+
+  return {
+    baseUrl,
+    calls,
+    cancelledCallIds,
+    sidebandEvents,
+    async waitForSideband(callId: string) {
+      return pollUntil(
+        () => sockets.get(callId) ?? null,
+        (socket): socket is ServerWebSocket<{ callId: string }> => socket !== null,
+        { description: `sideband socket for ${callId}`, timeoutMs: 8_000 },
+      );
+    },
+    sendToSideband(callId: string, event: Record<string, unknown>) {
+      const socket = sockets.get(callId);
+      if (!socket) throw new Error(`No active sideband socket for ${callId}`);
+      socket.send(JSON.stringify(event));
+    },
+    close() {
+      for (const socket of sockets.values()) {
+        socket.close(1000, "Shutdown");
+      }
+      sockets.clear();
+      server.stop(true);
+    },
+  };
+}
+
+test("chat-bound Live Voice works without a separate text model, bridges real chat turns, and preserves global Live mode", async () => {
+  const tls = await getMeshTestTls();
+  const fakeLive = await startFakeLiveVoiceServer();
+  const application = await E2EApplication.create();
+
+  try {
+    await application.start({
+      env: {
+        NODE_EXTRA_CA_CERTS: tls.certificatePath,
+      },
+    });
+
+    // Configure Live voice with NO separate text model configured.
+    await application.json("/api/voice/settings", {
+      method: "PUT",
+      body: JSON.stringify({
+        baseUrl: "",
+        models: {
+          transcription: "",
+          text: "",
+        },
+        live: {
+          useVoiceProvider: false,
+          baseUrl: fakeLive.baseUrl,
+          apiKey: "fake-live-key",
+          model: "gpt-live-1",
+          personalInstructions: "Keep replies crisp.",
+        },
+      }),
+    });
+
+    const initialSettings = (await application.json<{
+      live: { configured: boolean; globalConfigured: boolean };
+    }>("/api/voice/settings")).data;
+    expect(initialSettings.live.configured).toBe(true);
+    expect(initialSettings.live.globalConfigured).toBe(false);
+
+    const clientId = crypto.randomUUID();
+
+    // Validating Live capability works without models.text using client delegation.
+    const validation = (await application.json<{
+      success: boolean;
+      settings: { capabilities: { live: { configured: boolean; validated: boolean; state: string } } };
+    }>("/api/voice/validate", {
+      method: "POST",
+      body: JSON.stringify({ capability: "live", sdp: FAKE_OFFER_SDP }),
+    })).data;
+    expect(validation.success).toBe(true);
+    expect(validation.settings.capabilities.live.validated).toBe(true);
+    expect(validation.settings.capabilities.live.state).toBe("valid");
+    expect(fakeLive.calls.length).toBe(1);
+    expect((fakeLive.calls[0]!.session["delegation"] as Record<string, unknown>)["type"]).toBe("client");
+    expect(fakeLive.cancelledCallIds).toContain(fakeLive.calls[0]!.callId);
+
+    // Starting Live Voice outside a chat fails cleanly while models.text is empty.
+    const blockedGlobal = await application.json<{ error: string; message?: string }>("/api/voice/live", {
+      method: "POST",
+      body: JSON.stringify({
+        sdp: FAKE_OFFER_SDP,
+        clientId,
+        context: { revision: 1, route: { view: "home" } },
+      }),
+    }, 409);
+    expect(blockedGlobal.data.error).toBe("voice_capability_not_configured");
+
+    // Create a workspace and chat with an existing turn to seed into Live Voice.
+    const host = (await application.json<Array<{ ref: Record<string, string> }>>("/api/execution-hosts"))
+      .data.find((entry) => entry.ref["kind"] === "local");
+    if (!host) throw new Error("Local execution host unavailable");
+
+    const workspace = (await application.json<{ id: string }>("/api/workspaces", {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Voice project",
+        directory: application.runDirectory,
+        executionHost: host.ref,
+        workspaceType: "directory",
+        allowWorktrees: false,
+        allowClankyContext: true,
+        serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
+      }),
+    }, 201)).data;
+
+    const connected = (await application.json<Array<{
+      providerID: string; modelID: string; connected: boolean;
+    }>>(`/api/models?workspaceId=${workspace.id}`)).data.find((entry) => entry.connected);
+    if (!connected) throw new Error("Copilot model unavailable");
+
+    const chat = (await application.json<Chat>("/api/chats", {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Voice test chat",
+        workspaceId: workspace.id,
+        useWorktree: false,
+        model: { providerID: connected.providerID, modelID: connected.modelID, variant: "" },
+      }),
+    }, 201)).data;
+
+    const waitChatIdle = async () => {
+      const state = await pollUntil(
+        async () => (await application.json<Chat>(`/api/chats/${chat.config.id}`)).data,
+        (value) => ["idle", "failed", "stopped"].includes(value.state.status),
+        { description: "chat idle", timeoutMs: 10_000, formatLastObserved: JSON.stringify },
+      );
+      expect(state.state.status).toBe("idle");
+      return (await application.json<Snapshot>(`/api/chats/${chat.config.id}/snapshot?full=1`)).data;
+    };
+
+    await application.json(`/api/chats/${chat.config.id}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ message: "Initial setup turn before voice." }),
+    });
+    await waitChatIdle();
+
+    // Start chat-bound Live Voice from the chat route (still with blank models.text).
+    const chatSession = (await application.json<LiveSessionResponse>("/api/voice/live", {
+      method: "POST",
+      body: JSON.stringify({
+        sdp: FAKE_OFFER_SDP,
+        clientId,
+        context: { revision: 2, route: { view: "chat", chatId: chat.config.id } },
+      }),
+    }, 201)).data;
+    expect(chatSession.call.mode).toBe("chat");
+    expect(chatSession.call.chatId).toBe(chat.config.id);
+    expect(chatSession.call.chatName).toBe("Voice test chat");
+
+    const createdChatCall = fakeLive.calls[fakeLive.calls.length - 1]!;
+    const providerChatCallId = createdChatCall.callId;
+    expect((createdChatCall.session["delegation"] as Record<string, unknown>)["type"]).toBe("client");
+    expect(String(createdChatCall.session["instructions"] ?? "")).toContain("Voice test chat");
+    expect(String(createdChatCall.session["instructions"] ?? "")).toContain("Keep replies crisp.");
+
+    await fakeLive.waitForSideband(providerChatCallId);
+
+    // Initial chat history was seeded in the session.input array.
+    const seededInput = createdChatCall.session["input"] as Array<{
+      role: string;
+      content: Array<{ type: string; text: string }>;
+    }>;
+    expect(seededInput.some(
+      (item) => item.role === "user"
+        && item.content.some((part) => part.text.includes("Initial setup turn before voice.")),
+    )).toBe(true);
+
+    // New Live conversation reset is rejected in chat mode.
+    await application.json(`/api/voice/live/${chatSession.call.id}/conversation`, {
+      method: "POST",
+      body: JSON.stringify({
+        sdp: FAKE_OFFER_SDP,
+        clientId,
+        context: { revision: 3, route: { view: "chat", chatId: chat.config.id } },
+      }),
+    }, 409);
+
+    // Simulate user speaking and GPT-Live emitting client delegation.
+    fakeLive.sendToSideband(providerChatCallId, {
+      type: "session.input_transcript.delta",
+      event_id: "evt-in-1",
+      delta: "Check our project ",
+      start_ms: 1000,
+      end_ms: 1180,
+    });
+    fakeLive.sendToSideband(providerChatCallId, {
+      type: "session.input_transcript.delta",
+      event_id: "evt-in-2",
+      delta: "workspaces please",
+      start_ms: 1180,
+      end_ms: 1300,
+    });
+    fakeLive.sendToSideband(providerChatCallId, {
+      type: "session.delegation.created",
+      delegation: {
+        id: "del-chat-1",
+        target: "client",
+      },
+      offset_ms: 1300,
+    });
+
+    // Wait for the chat turn to complete and sideband commentary to arrive.
+    await pollUntil(
+      () => fakeLive.sidebandEvents.filter((entry) => entry.callId === providerChatCallId),
+      (events) => events.some(
+        (entry) => entry.event["type"] === "session.commentary.append"
+          && entry.event["delegation_id"] === "del-chat-1",
+      ),
+      { description: "delegated chat commentary over sideband", timeoutMs: 12_000 },
+    );
+    const afterVoiceSnapshot = await waitChatIdle();
+
+    // User transcript message is clean spoken text (no [Voice turn] directive).
+    const spokenUserMessage = afterVoiceSnapshot.transcript.messages.find(
+      (message) => message.role === "user" && message.content === "Check our project workspaces please",
+    );
+    expect(spokenUserMessage).toBeDefined();
+
+    // Harness received the voice turn directive (echoed by fake copilot provider) and ran a real tool.
+    const assistantMessages = afterVoiceSnapshot.transcript.messages.filter((message) => message.role === "assistant");
+    const lastAssistant = assistantMessages[assistantMessages.length - 1]!;
+    expect(lastAssistant.content).toContain("[Live voice mode is active for this turn.]");
+    expect(lastAssistant.content).toContain(workspace.id);
+
+    const chatSidebandEvents = fakeLive.sidebandEvents
+      .filter((entry) => entry.callId === providerChatCallId)
+      .map((entry) => entry.event);
+    expect(chatSidebandEvents.some(
+      (event) => event["type"] === "session.thinking.append"
+        && String(event["content"] ?? "").includes("clanky_list_workspaces"),
+    )).toBe(true);
+    expect(chatSidebandEvents.some(
+      (event) => event["type"] === "session.commentary.append"
+        && event["delegation_id"] === "del-chat-1"
+        && String(event["content"] ?? "").includes(workspace.id),
+    )).toBe(true);
+
+    // If a chat turn triggers a private secret form, voice directs the user to the screen.
+    fakeLive.sendToSideband(providerChatCallId, {
+      type: "session.input_transcript.delta",
+      event_id: "evt-in-3",
+      delta: 'Secret request: {"identifier":"voice-cli-token","label":"CLI token","reason":"Authenticate CLI."}',
+      start_ms: 2500,
+      end_ms: 2800,
+    });
+    fakeLive.sendToSideband(providerChatCallId, {
+      type: "session.delegation.created",
+      delegation: {
+        id: "del-chat-2",
+        target: "client",
+      },
+      offset_ms: 2800,
+    });
+
+    await pollUntil(
+      () => fakeLive.sidebandEvents.filter((entry) => entry.callId === providerChatCallId),
+      (events) => events.some(
+        (entry) => entry.event["type"] === "session.commentary.append"
+          && String(entry.event["content"] ?? "").includes("private form on screen"),
+      ),
+      { description: "on-screen secret form guidance over sideband", timeoutMs: 10_000 },
+    );
+
+    // Closing chat-bound Live Voice does not cancel the waiting chat and ignores
+    // provider shutdown errors such as context_injection_incomplete.
+    const closedCall = (await application.json<{ status: string; error: string | null }>(
+      `/api/voice/live/${chatSession.call.id}/close`,
+      {
+        method: "POST",
+        body: JSON.stringify({ clientId }),
+      },
+    )).data;
+    expect(closedCall.status).toBe("closed");
+    expect(closedCall.error).toBeNull();
+    expect(fakeLive.cancelledCallIds).toContain(providerChatCallId);
+    const chatAfterClose = (await application.json<Chat>(`/api/chats/${chat.config.id}`)).data;
+    expect(chatAfterClose.state.status).toBe("waiting");
+
+    // Configuring models.text restores global Live Voice with responses delegation.
+    await application.json("/api/voice/settings", {
+      method: "PUT",
+      body: JSON.stringify({
+        baseUrl: fakeLive.baseUrl,
+        apiKey: "fake-live-key",
+        models: {
+          transcription: "",
+          text: "gpt-5.4-mini",
+        },
+        live: {
+          useVoiceProvider: false,
+          baseUrl: fakeLive.baseUrl,
+          model: "gpt-live-1",
+          personalInstructions: "Keep replies crisp.",
+        },
+      }),
+    });
+    const updatedSettings = (await application.json<{
+      live: { configured: boolean; globalConfigured: boolean };
+    }>("/api/voice/settings")).data;
+    expect(updatedSettings.live.configured).toBe(true);
+    expect(updatedSettings.live.globalConfigured).toBe(true);
+
+    const globalSession = (await application.json<LiveSessionResponse>("/api/voice/live", {
+      method: "POST",
+      body: JSON.stringify({
+        sdp: FAKE_OFFER_SDP,
+        clientId,
+        context: { revision: 4, route: { view: "home" } },
+      }),
+    }, 201)).data;
+    expect(globalSession.call.mode).toBe("global");
+    expect(globalSession.call.chatId).toBeNull();
+
+    const createdGlobalCall = fakeLive.calls[fakeLive.calls.length - 1]!;
+    const globalDelegation = createdGlobalCall.session["delegation"] as {
+      type: string;
+      responses?: { model?: string };
+    };
+    expect(globalDelegation.type).toBe("responses");
+    expect(globalDelegation.responses?.model).toBe("gpt-5.4-mini");
+
+    await fakeLive.waitForSideband(createdGlobalCall.callId);
+    const resetSession = (await application.json<LiveSessionResponse>(`/api/voice/live/${globalSession.call.id}/conversation`, {
+      method: "POST",
+      body: JSON.stringify({
+        sdp: FAKE_OFFER_SDP,
+        clientId,
+        context: { revision: 5, route: { view: "home" } },
+      }),
+    }, 201)).data;
+    await application.json(`/api/voice/live/${resetSession.call.id}/close`, {
+      method: "POST",
+      body: JSON.stringify({ clientId }),
+    });
+  } catch (error) {
+    console.error(await application.diagnostics());
+    throw error;
+  } finally {
+    fakeLive.close();
+    await application.cleanup();
+  }
+});
