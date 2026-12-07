@@ -30,6 +30,7 @@ import {
   getBrowserVideoMimeType,
   type BrowserRenderableVideoMimeType,
 } from "../utils/workspace-file-videos";
+import { getPdfMimeType } from "../utils/workspace-file-pdfs";
 import {
   basenameExecutionPath,
   executionPathsEqual,
@@ -448,6 +449,7 @@ function toFileEntry(
 ): WorkspaceFileEntry {
   const imageMimeType = metadata.kind === "file" ? getBrowserImageMimeType(absolutePath) : null;
   const videoMimeType = metadata.kind === "file" ? getBrowserVideoMimeType(absolutePath) : null;
+  const pdfMimeType = metadata.kind === "file" ? getPdfMimeType(absolutePath) : null;
   return {
     ...toFileNode(target, absolutePath, metadata.kind),
     absolutePath,
@@ -460,6 +462,7 @@ function toFileEntry(
     ),
     ...(imageMimeType ? { mimeType: imageMimeType, isImage: true } : {}),
     ...(videoMimeType ? { mimeType: videoMimeType, isVideo: true } : {}),
+    ...(pdfMimeType ? { mimeType: pdfMimeType, isPdf: true } : {}),
   };
 }
 
@@ -472,7 +475,9 @@ async function getFileEntry(
   const metadata = await getFileMetadata(target.executor, absolutePath, {
     ...options,
     includeContentHash: options?.includeContentHash
-      ?? (getBrowserVideoMimeType(absolutePath) === null ? undefined : false),
+      ?? (getBrowserVideoMimeType(absolutePath) === null && getPdfMimeType(absolutePath) === null
+        ? undefined
+        : false),
   });
   return metadata ? toFileEntry(target, absolutePath, metadata) : null;
 }

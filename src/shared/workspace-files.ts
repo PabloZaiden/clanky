@@ -19,4 +19,5 @@ export interface WorkspaceFileEntry extends WorkspaceFileNode {
   mimeType?: string;
   isImage?: boolean;
   isVideo?: boolean;
+  isPdf?: boolean;
 }

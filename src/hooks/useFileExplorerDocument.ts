@@ -4,6 +4,7 @@ import type { WorkspaceFileEntry } from "@/shared";
 import {
   WorkspaceFileConflictError,
   getFileExplorerFileMetadataApi,
+  getFileExplorerPdfPreviewResource,
   getFileExplorerVideoPreviewUrl,
   readFileExplorerFileApi,
   getFileExplorerImagePreviewResource,
@@ -39,6 +40,7 @@ export interface UseFileExplorerDocumentResult {
   editorContent: string;
   imagePreviewUrl: string | null;
   videoPreviewUrl: FileExplorerVideoPreviewResource | null;
+  pdfPreviewUrl: string | null;
   savedContent: string;
   loadingFile: boolean;
   isDirty: boolean;
@@ -80,6 +82,7 @@ export function useFileExplorerDocument(
   const [editorContent, setEditorContentState] = useState("");
   const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null);
   const [videoPreviewUrl, setVideoPreviewUrl] = useState<FileExplorerVideoPreviewResource | null>(null);
+  const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null);
   const [savedContent, setSavedContent] = useState("");
   const [largeFileWarning, setLargeFileWarning] = useState<WorkspaceLargeFileWarningState | null>(null);
   const [autoReloadedAt, setAutoReloadedAt] = useState<string | null>(null);
@@ -89,6 +92,7 @@ export function useFileExplorerDocument(
   const isDirtyRef = useRef(false);
   const largeFileWarningRef = useRef<WorkspaceLargeFileWarningState | null>(largeFileWarning);
   const imagePreviewResourceRef = useRef<WebAppResourceUrl | null>(null);
+  const pdfPreviewResourceRef = useRef<WebAppResourceUrl | null>(null);
   const stateTargetKeyRef = useRef(scope.targetKey);
 
   const isDirty = useMemo(() => editorContent !== savedContent, [editorContent, savedContent]);
@@ -110,6 +114,14 @@ export function useFileExplorerDocument(
     imagePreviewResourceRef.current = next;
     if (scope.isCurrent()) {
       setImagePreviewUrl(next?.url ?? null);
+    }
+  }, [scope]);
+
+  const replacePdfPreviewUrl = useCallback((next: WebAppResourceUrl | null) => {
+    pdfPreviewResourceRef.current?.dispose?.();
+    pdfPreviewResourceRef.current = next;
+    if (scope.isCurrent()) {
+      setPdfPreviewUrl(next?.url ?? null);
     }
   }, [scope]);
 
@@ -148,6 +160,7 @@ export function useFileExplorerDocument(
         }
         const metadata = metadataResponse.file;
         if (metadata.isVideo) {
+          replacePdfPreviewUrl(null);
           const nextVideoPreviewUrl = getClankyClientCapabilities().inlineVideo ? await getFileExplorerVideoPreviewUrl(
             scope.target,
             path,
@@ -169,6 +182,26 @@ export function useFileExplorerDocument(
           setLargeFileWarning(null);
           return;
         }
+        if (metadata.isPdf) {
+          const pdfResource = await getFileExplorerPdfPreviewResource(scope.target, path, {
+            startDirectory: scope.target.startDirectory,
+            signal: operation.signal,
+          });
+          if (!operation.isCurrent() || fileLoadRequestIdRef.current !== localRequestId) {
+            pdfResource.dispose?.();
+            return;
+          }
+          tree.setCurrentDirectoryForOperation(getParentDirectory(metadata.path), operation.isCurrent);
+          setCurrentFile(metadata);
+          tree.selectNode(metadata);
+          replacePdfPreviewUrl(pdfResource);
+          setEditorContentState("");
+          setSavedContent("");
+          setAutoReloadedAt(null);
+          setLargeFileWarning(null);
+          return;
+        }
+        replacePdfPreviewUrl(null);
         if (metadata.size > LARGE_FILE_WARNING_THRESHOLD_BYTES && !openOptions?.allowLargeFile) {
           tree.setCurrentDirectoryForOperation(getParentDirectory(metadata.path), operation.isCurrent);
           setCurrentFile(metadata);
@@ -197,6 +230,7 @@ export function useFileExplorerDocument(
         return;
       }
 
+      replacePdfPreviewUrl(null);
       const metadataResponse = await getFileExplorerFileMetadataApi(scope.target, path, {
         startDirectory: scope.target.startDirectory,
         signal: operation.signal,
@@ -231,6 +265,7 @@ export function useFileExplorerDocument(
       }
       replaceImagePreviewUrl(null);
       setVideoPreviewUrl(null);
+      replacePdfPreviewUrl(null);
       setCurrentFile(null);
       tree.clearSelectedFileState(operation.isCurrent);
       setEditorContentState("");
@@ -253,6 +288,7 @@ export function useFileExplorerDocument(
     invalidateFileLoad,
     onError,
     replaceImagePreviewUrl,
+    replacePdfPreviewUrl,
     scope,
     setConflictState,
     tree,
@@ -396,6 +432,7 @@ export function useFileExplorerDocument(
 
         setCurrentFile(metadata);
         setVideoPreviewUrl(null);
+        replacePdfPreviewUrl(null);
         replaceImagePreviewUrl(imageResource);
         setEditorContentState("");
         setSavedContent("");
@@ -425,7 +462,35 @@ export function useFileExplorerDocument(
 
         setCurrentFile(metadata);
         replaceImagePreviewUrl(null);
+        replacePdfPreviewUrl(null);
         setVideoPreviewUrl(nextVideoPreviewUrl);
+        setEditorContentState("");
+        setSavedContent("");
+        tree.updateDirectoryEntry(metadata, operation.isCurrent);
+        setAutoReloadedAt(new Date().toISOString());
+        return;
+      }
+
+      if (metadata.isPdf) {
+        const pdfResource = await getFileExplorerPdfPreviewResource(scope.target, activeFile.path, {
+          startDirectory: scope.target.startDirectory,
+          signal: operation.signal,
+        });
+        const latestFileBeforeApply = currentFileRef.current;
+        if (
+          !operation.isCurrent()
+          || fileLoadRequestIdRef.current !== localRequestId
+          || latestFileBeforeApply?.path !== activeFile.path
+          || latestFileBeforeApply.versionToken !== activeFile.versionToken
+        ) {
+          pdfResource.dispose?.();
+          return;
+        }
+
+        setCurrentFile(metadata);
+        replaceImagePreviewUrl(null);
+        setVideoPreviewUrl(null);
+        replacePdfPreviewUrl(pdfResource);
         setEditorContentState("");
         setSavedContent("");
         tree.updateDirectoryEntry(metadata, operation.isCurrent);
@@ -460,6 +525,7 @@ export function useFileExplorerDocument(
       setCurrentFile(readResponse.file);
       replaceImagePreviewUrl(null);
       setVideoPreviewUrl(null);
+      replacePdfPreviewUrl(null);
       setEditorContentState(readResponse.content);
       setSavedContent(readResponse.content);
       tree.updateDirectoryEntry(readResponse.file, operation.isCurrent);
@@ -487,6 +553,7 @@ export function useFileExplorerDocument(
     loadingFile,
     onError,
     replaceImagePreviewUrl,
+    replacePdfPreviewUrl,
     savingFileRef,
     scope,
     tree,
@@ -510,12 +577,13 @@ export function useFileExplorerDocument(
     tree.clearSelectedFileState();
     replaceImagePreviewUrl(null);
     setVideoPreviewUrl(null);
+    replacePdfPreviewUrl(null);
     setEditorContentState("");
     setSavedContent("");
     setLargeFileWarning(null);
     setAutoReloadedAt(null);
     dismissConflictState();
-  }, [dismissConflictState, invalidateFileLoad, replaceImagePreviewUrl, scope, tree]);
+  }, [dismissConflictState, invalidateFileLoad, replaceImagePreviewUrl, replacePdfPreviewUrl, scope, tree]);
 
   const dismissConflict = useCallback(() => {
     if (scope.isCurrent()) {
@@ -531,17 +599,20 @@ export function useFileExplorerDocument(
     setEditorContentState("");
     replaceImagePreviewUrl(null);
     setVideoPreviewUrl(null);
+    replacePdfPreviewUrl(null);
     setSavedContent("");
     dismissConflictState();
     setLargeFileWarning(null);
     setAutoReloadedAt(null);
-  }, [dismissConflictState, invalidateFileLoad, replaceImagePreviewUrl, scope]);
+  }, [dismissConflictState, invalidateFileLoad, replaceImagePreviewUrl, replacePdfPreviewUrl, scope]);
 
   useEffect(() => {
     return () => {
       invalidateFileLoad();
       imagePreviewResourceRef.current?.dispose?.();
       imagePreviewResourceRef.current = null;
+      pdfPreviewResourceRef.current?.dispose?.();
+      pdfPreviewResourceRef.current = null;
     };
   }, [invalidateFileLoad]);
 
@@ -563,6 +634,7 @@ export function useFileExplorerDocument(
     editorContent: hasCurrentTargetState ? editorContent : "",
     imagePreviewUrl: hasCurrentTargetState ? imagePreviewUrl : null,
     videoPreviewUrl: hasCurrentTargetState ? videoPreviewUrl : null,
+    pdfPreviewUrl: hasCurrentTargetState ? pdfPreviewUrl : null,
     savedContent: hasCurrentTargetState ? savedContent : "",
     loadingFile: hasCurrentTargetState && loadingFile,
     isDirty: hasCurrentTargetState && isDirty,
