@@ -297,8 +297,7 @@ export async function updatePersistedVoiceSettings(
         ? Boolean(
             (live.useVoiceProvider ? update.baseUrl : live.baseUrl)
             && (live.useVoiceProvider ? apiKey : live.apiKey)
-            && live.model
-            && update.models.text,
+            && live.model,
           )
         : Boolean(update.baseUrl && apiKey && update.models[capability]);
       if (changedCapabilities.has(capability) || !configured) {

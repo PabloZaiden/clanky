@@ -52,6 +52,7 @@ function createDefaultSettings(): VoiceSettings {
       model: "",
       personalInstructions: "",
       configured: false,
+      globalConfigured: false,
     },
   };
 }

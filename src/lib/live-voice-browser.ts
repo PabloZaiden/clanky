@@ -2,7 +2,7 @@
  * Browser-owned microphone, WebRTC media and deterministic media disposal.
  */
 
-import type { LiveVoiceSessionResponse } from "@/shared";
+import type { LiveVoiceCallState, LiveVoiceSessionResponse } from "@/shared";
 import { getClankyClientId } from "./clanky-client-id";
 import { parseApiError } from "./api-error";
 import { appFetch } from "./public-path";
@@ -51,6 +51,7 @@ export async function createLiveVoiceValidationOffer(signal: AbortSignal): Promi
 
 export class LiveVoiceBrowser {
   callId?: string;
+  callState?: LiveVoiceCallState;
   private peer = this.createPeer();
   private readonly audio = new Audio();
   private readonly audioContext = new AudioContext();
@@ -153,6 +154,7 @@ export class LiveVoiceBrowser {
     }
     const session: LiveVoiceSessionResponse = await response.json();
     this.callId = session.call.id;
+    this.callState = session.call;
     if (this.stopped || signal.aborted) throw new DOMException("Voice call cancelled.", "AbortError");
     await this.peer.setRemoteDescription({ type: "answer", sdp: session.sdp });
     let timer: ReturnType<typeof setTimeout> | undefined;

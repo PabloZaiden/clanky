@@ -4,7 +4,7 @@
 
 import { createContext, useCallback, useEffect, useRef, useState } from "react";
 import { useToast, type WebAppRoute } from "@pablozaiden/webapp/web";
-import type { LiveVoiceCallState } from "@/shared";
+import type { LiveVoiceCallState, LiveVoiceMode } from "@/shared";
 import type { ControlClientContext } from "@/shared/control-interactions";
 import { apiRequest } from "../lib/api-client";
 import { LiveVoiceBrowser } from "../lib/live-voice-browser";
@@ -14,6 +14,9 @@ import { useRealtime } from "@pablozaiden/webapp/web";
 import type { LiveVoiceActivityEvent } from "@/shared/live-voice";
 
 interface LiveVoiceUiState {
+  mode: LiveVoiceMode;
+  chatId: string | null;
+  chatName: string | null;
   status: "idle" | "connecting" | "active" | "closing";
   restarting: boolean;
   muted: boolean;
@@ -23,6 +26,7 @@ interface LiveVoiceUiState {
   intention: string | null;
 }
 const INITIAL_STATE: LiveVoiceUiState = {
+  mode: "global", chatId: null, chatName: null,
   status: "idle", restarting: false, muted: false, speaking: false, processing: false, playbackBlocked: false, intention: null,
 };
 interface BrowserCall {
@@ -137,7 +141,13 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
       call.starting = undefined;
       if (active.current !== call || call.ending || !mounted.current) return;
       setCallId(browser.callId!);
-      setState((current) => ({ ...current, status: "active" }));
+      setState((current) => ({
+        ...current,
+        status: "active",
+        mode: browser.callState?.mode ?? "global",
+        chatId: browser.callState?.chatId ?? null,
+        chatName: browser.callState?.chatName ?? null,
+      }));
       let heartbeatInFlight = false;
       let heartbeatDirty = false;
       call.heartbeat = async (): Promise<void> => {
@@ -158,7 +168,21 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
             );
             if (call.ending || call.starting || active.current !== call || browser.callId !== heartbeatCallId) return;
             if (call.activityGeneration === activityGeneration) {
-              setState((current) => ({ ...current, processing: result.processing, intention: result.intention }));
+              setState((current) => ({
+                ...current,
+                mode: result.mode,
+                chatId: result.chatId,
+                chatName: result.chatName,
+                processing: result.processing,
+                intention: result.intention,
+              }));
+            } else {
+              setState((current) => ({
+                ...current,
+                mode: result.mode,
+                chatId: result.chatId,
+                chatName: result.chatName,
+              }));
             }
             if (["closed", "failed"].includes(result.status)) {
               call.failed = result.error ?? undefined;
