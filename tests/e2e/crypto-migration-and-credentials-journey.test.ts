@@ -30,7 +30,7 @@ interface CryptoMigrationResponse {
     legacyKeyRetained: boolean;
     legacyFingerprint: string | null;
   };
-  localEncryption: { algorithm: string };
+  localEncryption: { algorithm: string; legacyKeyRetained: boolean };
   deviceAuthJwt: { activeAlgorithm: string | null; migrated: boolean } | null;
   peers: {
     totalActive: number;
@@ -169,6 +169,7 @@ test("saved external credentials remain readable via authenticated APIs across r
     expect(migration.data.localSigning.primaryAlgorithm).toBe("p384");
     expect(migration.data.localSigning.legacyKeyRetained).toBe(false);
     expect(migration.data.localEncryption.algorithm).toBe("p384");
+    expect(migration.data.localEncryption.legacyKeyRetained).toBe(false);
     expect(migration.data.deviceAuthJwt?.activeAlgorithm).toBe("ES384");
     expect(migration.data.deviceAuthJwt?.migrated).toBe(true);
     expect(migration.data.complete).toBe(true);

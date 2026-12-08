@@ -132,7 +132,7 @@ test("users enroll a worker, iterate on a plan and implement it in one chat", as
       role: string;
       complete: boolean;
       localSigning: { primaryAlgorithm: string; legacyKeyRetained: boolean };
-      localEncryption: { algorithm: string };
+      localEncryption: { algorithm: string; legacyKeyRetained: boolean };
       deviceAuthJwt: { activeAlgorithm: string | null; migrated: boolean } | null;
       peers: {
         totalActive: number;
@@ -156,6 +156,7 @@ test("users enroll a worker, iterate on a plan and implement it in one chat", as
     expect(migrationStatus.body.localSigning.primaryAlgorithm).toBe("p384");
     expect(migrationStatus.body.localSigning.legacyKeyRetained).toBe(false);
     expect(migrationStatus.body.localEncryption.algorithm).toBe("p384");
+    expect(migrationStatus.body.localEncryption.legacyKeyRetained).toBe(false);
     expect(migrationStatus.body.deviceAuthJwt?.migrated).toBe(true);
     expect(migrationStatus.body.peers.totalActive).toBe(1);
     expect(migrationStatus.body.peers.migrated).toBe(1);

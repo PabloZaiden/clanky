@@ -108,7 +108,7 @@ class MeshTcpTunnel extends EventEmitter implements TcpTunnel {
         callerNodeId: signing.nodeId,
         callerPublicKey: signing.publicKey,
         callerFingerprint: signing.fingerprint,
-        callerEncryptionPublicKey: identity.encryptionPublicKey,
+        callerEncryptionPublicKey: signing.encryptionPublicKey,
         targetNodeId: host.nodeId,
         remoteHost: this.remoteHost,
         remotePort: this.remotePort,

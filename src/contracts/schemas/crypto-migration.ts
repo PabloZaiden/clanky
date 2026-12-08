@@ -57,6 +57,7 @@ export const MeshCryptoMigrationStatusSchema = z.object({
   }),
   localEncryption: z.object({
     algorithm: EncryptionKeyAlgorithmSchema,
+    legacyKeyRetained: z.boolean(),
   }),
   localTls: z.object({
     configured: z.boolean(),

@@ -1,6 +1,7 @@
 import { X509Certificate } from "node:crypto";
+import { createLogger } from "@pablozaiden/webapp/server";
 import { DomainError } from "../domain/domain-error";
-import { getDataDir } from "../persistence/database";
+import { getDataDir, getSqlExecutor } from "../persistence/database";
 import {
   createControllerTlsIdentity,
   readControllerTlsIdentity,
@@ -11,10 +12,31 @@ import { normalizeMeshEnrollmentTarget } from "./mesh-target-discovery";
 import { isP384Key } from "../lib/key-algorithms";
 import { assertSelfSignedTlsCertificate } from "../lib/tls-certificate";
 import { createMeshTlsRotation } from "../lib/mesh-tls-rotation";
-import { signMeshPayload, signMeshPayloadLegacy } from "../persistence/mesh-node-identity";
+import {
+  ensureLocalMeshNodeIdentity,
+  signMeshPayload,
+  signMeshPayloadLegacy,
+} from "../persistence/mesh-node-identity";
 import { readStoredServerConfiguration, updateLocalServerConfiguration } from "../persistence/server-configuration";
 
+const log = createLogger("core:controller-tls");
 let activeIdentity: ControllerTlsIdentity | undefined;
+
+async function hasUnmigratedDirectOutboundWorkers(primaryFingerprint: string): Promise<boolean> {
+  const row = await getSqlExecutor().get<{ found: number }>(`
+    SELECT 1 AS found FROM mesh_worker_registrations
+    WHERE grant_status = 'active'
+      AND route_kind = 'direct-outbound'
+      AND (
+        controller_key_confirmed_fingerprint IS NULL
+        OR controller_key_confirmed_fingerprint != $1
+        OR worker_negotiated_protocol_version IS NULL
+        OR worker_negotiated_protocol_version < 9
+      )
+    LIMIT 1
+  `, [primaryFingerprint]);
+  return Boolean(row);
+}
 
 function controllerEndpoint(endpoint: string): string {
   const normalized = normalizeMeshEnrollmentTarget(endpoint);
@@ -85,6 +107,14 @@ export async function loadManagedControllerTls(endpoint: string, nodeId: string)
     throw new DomainError("controller_tls_endpoint_changed", "Changing the controller hostname requires explicit TLS rotation.");
   }
   if (!isP384Key(new X509Certificate(identity.certificate).publicKey)) {
+    const localIdentity = await ensureLocalMeshNodeIdentity();
+    if (await hasUnmigratedDirectOutboundWorkers(localIdentity.fingerprint)) {
+      log.info("Deferring managed controller TLS rotation to P-384 until all active direct-outbound workers upgrade to Mesh v9", {
+        nodeId,
+        endpoint: normalized,
+      });
+      return { ...identity, endpoint: normalized };
+    }
     const replacement = await createControllerTlsIdentity(normalized);
     replacement.rotation = await createMeshTlsRotation(
       identity,
