@@ -1167,9 +1167,6 @@ export const migrations: Migration[] = [
       if (tableExists(db, "collaboration_connections") && !getTableColumns(db, "collaboration_connections").includes("local_key_confirmed_fingerprint")) {
         db.run("ALTER TABLE collaboration_connections ADD COLUMN local_key_confirmed_fingerprint TEXT");
       }
-      if (tableExists(db, "webapp_signing_keys") && !getMigrationTableColumns(db, "webapp_signing_keys").includes("retired_at")) {
-        db.run("ALTER TABLE webapp_signing_keys ADD COLUMN retired_at TEXT");
-      }
       if (tableExists(db, "mesh_protocol_state")) {
         db.run(
           "UPDATE mesh_protocol_state SET current_version = 9, updated_at = ? WHERE singleton = 1 AND current_version = 8",

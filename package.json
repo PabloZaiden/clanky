@@ -29,6 +29,7 @@
     "release:metadata:check": "bun scripts/release-metadata.ts check",
     "release:metadata:generate": "bun scripts/release-metadata.ts generate-installer",
     "test": "bun scripts/run-tests.ts all",
+    "test:migrations": "bun scripts/verify-migrations.ts",
     "test:mesh": "bun scripts/run-tests.ts mesh",
     "test:environments": "bun scripts/run-tests.ts environments",
     "test:ssh-keys": "bun scripts/run-tests.ts ssh-keys",
