@@ -70,7 +70,7 @@ Chat in the sidebar.
   initial voice context, spoken requests are saved cleanly in the chat
   transcript while the harness receives concise voice-turn guidance (preferring
   spoken summaries and avoiding blocking interactive prompts), and tool progress
-  plus cleaned assistant replies stream back to GPT-Live via
+  plus completed, cleaned assistant replies are delivered back to GPT-Live via
   `session.thinking.append` and `session.commentary.append`. Navigating to
   another view keeps the call bound to that chat; ending the call never cancels
   running chat work.

@@ -17,7 +17,8 @@ const decoder = new TextDecoder();
 
 // Keep individual sideband append payloads safely below GPT-Live's 500-token event cap.
 const MAX_COMMENTARY_BYTES = 1_100;
-const MAX_THINKING_BYTES = 480;
+const MAX_THINKING_BYTES = 1_100;
+const MULTI_PART_PREFIX_HEADROOM_BYTES = 48;
 const MAX_SEED_MESSAGES = 24;
 const MAX_SEED_MESSAGE_BYTES = 1_200;
 const MAX_SEED_TOTAL_BYTES = 12_000;
@@ -25,7 +26,6 @@ const MAX_BUFFERED_TRANSCRIPT_SEGMENTS = 256;
 const DELEGATION_DEBOUNCE_MS = 220;
 const DELEGATION_MAX_SETTLE_MS = 850;
 const TOOL_THINKING_MIN_INTERVAL_MS = 1_500;
-const STREAMING_PARAGRAPH_MIN_CHARS = 120;
 const APPEND_ACK_TIMEOUT_MS = 5_000;
 
 const VOICE_TURN_DIRECTIVE = [
@@ -244,24 +244,20 @@ function summarizeToolIntention(name: string): string {
   return label.slice(0, 80);
 }
 
-function hasEvenFenceCount(text: string): boolean {
-  const matches = text.match(/```/gu);
-  return !matches || matches.length % 2 === 0;
+function isActiveChatStatus(status: Chat["state"]["status"] | undefined): boolean {
+  return status === "starting" || status === "streaming" || status === "reconnecting";
 }
 
-export function findSafeStreamingSliceEnd(raw: string, alreadyEmittedRaw: number): number | null {
-  let searchFrom = raw.length - 1;
-  while (searchFrom > alreadyEmittedRaw) {
-    const breakIndex = raw.lastIndexOf("\n\n", searchFrom);
-    if (breakIndex < 0) return null;
-    const candidateEnd = breakIndex + 2;
-    if (candidateEnd <= alreadyEmittedRaw) return null;
-    if (hasEvenFenceCount(raw.slice(0, candidateEnd))) {
-      return candidateEnd;
-    }
-    searchFrom = breakIndex - 1;
+function normalizeSpokenAssistantText(raw: string): string {
+  const cleaned = formatAssistantTextForSpeech(raw);
+  if (!cleaned) return "";
+  if (cleaned === "[Code shown in chat.]") {
+    return "The chat posted the code details on screen.";
   }
-  return null;
+  if (cleaned === "[Table shown in chat.]") {
+    return "The chat posted a table with the details on screen.";
+  }
+  return cleaned;
 }
 
 export class LiveVoiceChatBridge {
@@ -269,8 +265,8 @@ export class LiveVoiceChatBridge {
   private readonly transcriptEventIds = new Set<string>();
   private readonly sentMessageIds = new Set<string>();
   private readonly delegationByTranscriptMessageId = new Map<string, string>();
-  private readonly assistantRawByMessageId = new Map<string, string>();
-  private readonly emittedRawLengthByMessageId = new Map<string, number>();
+  private readonly pendingAssistantRawByMessageId = new Map<string, string>();
+  private readonly emittedAssistantRawByMessageId = new Map<string, string>();
   private readonly lastToolStatusById = new Map<string, string>();
   private readonly sidebandQueue: QueuedSidebandEvent[] = [];
   private readonly inFlightOperations = new Set<Promise<unknown>>();
@@ -278,6 +274,7 @@ export class LiveVoiceChatBridge {
   private transcriptSeq = 0;
   private pendingDelegation: PendingDelegation | null = null;
   private activeTurnDelegationId: string | null = null;
+  private chatActive: boolean;
   private currentIntention: string | null = null;
   private lastToolThinkingAt = 0;
   private awaitingAck?: { type: QueuedSidebandEvent["ackType"]; timer: ReturnType<typeof setTimeout> };
@@ -286,6 +283,7 @@ export class LiveVoiceChatBridge {
   constructor(private readonly options: {
     callId: string;
     chatId: string;
+    initialStatus?: Chat["state"]["status"];
     clientId: string;
     user: CurrentUser;
     sendSideband: (event: Record<string, unknown>) => void;
@@ -293,6 +291,7 @@ export class LiveVoiceChatBridge {
     onChatNameChange: (name: string) => void;
     onChatDeleted: () => void;
   }) {
+    this.chatActive = isActiveChatStatus(options.initialStatus);
     this.unsubscribe = chatEventEmitter.subscribe((event, context) => {
       if (this.disposed) return;
       if (event.chatId !== this.options.chatId || context.userId !== this.options.user.id) return;
@@ -497,6 +496,9 @@ export class LiveVoiceChatBridge {
           this.activeTurnDelegationId = delegationId;
         }
       }
+      if (isActiveChatStatus(updated.state.status)) {
+        this.chatActive = true;
+      }
       if (this.activeTurnDelegationId === delegationId && (updated.state.status === "streaming" || updated.state.status === "starting" || updated.state.status === "waiting")) {
         this.currentIntention = "Thinking";
         this.options.onActivity(true, this.currentIntention);
@@ -581,23 +583,29 @@ export class LiveVoiceChatBridge {
       case "chat.status":
         this.handleChatStatus(event.status);
         return;
-      case "chat.error":
-        this.flushAllPendingAssistantSpeech();
+      case "chat.error": {
+        this.chatActive = false;
+        const delegationId = this.activeTurnDelegationId;
+        this.activeTurnDelegationId = null;
+        this.flushPendingAssistantMessages(delegationId, { speakFinal: false });
         this.enqueueCommentary(
-          this.activeTurnDelegationId,
+          delegationId,
           `The chat encountered an error: ${truncateUtf8(event.message, 300)}`,
         );
-        this.activeTurnDelegationId = null;
         this.currentIntention = null;
         this.options.onActivity(false, null);
         return;
-      case "chat.interrupted":
-        this.flushAllPendingAssistantSpeech();
-        this.enqueueCommentary(this.activeTurnDelegationId, "The chat turn was interrupted.");
+      }
+      case "chat.interrupted": {
+        this.chatActive = false;
+        const delegationId = this.activeTurnDelegationId;
         this.activeTurnDelegationId = null;
+        this.flushPendingAssistantMessages(delegationId, { speakFinal: false });
+        this.enqueueCommentary(delegationId, "The chat turn was interrupted.");
         this.currentIntention = null;
         this.options.onActivity(false, null);
         return;
+      }
       case "chat.updated":
         if (event.chat.config.name) {
           this.options.onChatNameChange(event.chat.config.name);
@@ -627,64 +635,95 @@ export class LiveVoiceChatBridge {
       return;
     }
     if (message.role !== "assistant") return;
+    if (this.emittedAssistantRawByMessageId.get(message.id) === message.content) return;
 
-    this.assistantRawByMessageId.set(message.id, message.content);
-    this.flushAssistantMessageSpeech(message.id, true);
+    this.pendingAssistantRawByMessageId.set(message.id, message.content);
+    if (!this.chatActive) {
+      this.flushPendingAssistantMessages(this.activeTurnDelegationId, { speakFinal: true });
+    }
   }
 
   private handleAssistantDelta(messageId: string, delta: string, baseLength: number): void {
+    this.chatActive = true;
     if (this.currentIntention !== "Responding") {
       this.currentIntention = "Responding";
       this.options.onActivity(true, this.currentIntention);
     }
-    const existing = this.assistantRawByMessageId.get(messageId) ?? "";
+    const existing = this.pendingAssistantRawByMessageId.get(messageId) ?? "";
     if (baseLength > existing.length) {
       // Missing prefix (for example, Live started mid-stream): wait for the full chat.message
       // rather than appending a suffix at offset 0 and misaligning offsets or code fences.
       return;
     }
     const next = `${existing.slice(0, baseLength)}${delta}`;
-    this.assistantRawByMessageId.set(messageId, next);
-    this.flushAssistantMessageSpeech(messageId, false);
+    this.pendingAssistantRawByMessageId.set(messageId, next);
   }
 
-  private flushAssistantMessageSpeech(messageId: string, final: boolean): void {
-    const raw = this.assistantRawByMessageId.get(messageId) ?? "";
-    if (!raw.trim()) return;
+  private drainPendingAssistantMessages(): Array<{ id: string; content: string }> {
+    const entries: Array<{ id: string; content: string }> = [];
+    for (const [id, content] of this.pendingAssistantRawByMessageId) {
+      if (this.emittedAssistantRawByMessageId.get(id) === content) continue;
+      this.emittedAssistantRawByMessageId.set(id, content);
+      if (this.emittedAssistantRawByMessageId.size > 256) {
+        this.emittedAssistantRawByMessageId.delete(this.emittedAssistantRawByMessageId.keys().next().value!);
+      }
+      entries.push({ id, content });
+    }
+    this.pendingAssistantRawByMessageId.clear();
+    return entries;
+  }
 
-    const alreadyEmittedRaw = this.emittedRawLengthByMessageId.get(messageId) ?? 0;
-    if (alreadyEmittedRaw >= raw.length) return;
+  private enqueueAssistantTurn(
+    delegationId: string | null,
+    entries: readonly { id: string; content: string }[],
+    options: { speakFinal: boolean },
+  ): void {
+    const cleanedMessages = entries
+      .map((entry) => normalizeSpokenAssistantText(entry.content))
+      .filter((text) => text.length > 0);
+    if (!cleanedMessages.length) return;
 
-    let sliceEnd = raw.length;
-    if (!final) {
-      const safeSliceEnd = findSafeStreamingSliceEnd(raw, alreadyEmittedRaw);
-      if (safeSliceEnd === null) return;
-      sliceEnd = safeSliceEnd;
+    const earlierMessages = options.speakFinal ? cleanedMessages.slice(0, -1) : cleanedMessages;
+    for (const earlier of earlierMessages) {
+      for (const chunk of splitSpeechChunks(earlier, MAX_THINKING_BYTES - MULTI_PART_PREFIX_HEADROOM_BYTES)) {
+        this.enqueueThinking(
+          delegationId,
+          options.speakFinal ? `Chat earlier note: ${chunk}` : `Chat partial reply: ${chunk}`,
+        );
+      }
     }
 
-    const unsentRaw = raw.slice(alreadyEmittedRaw, sliceEnd);
-    const cleaned = formatAssistantTextForSpeech(unsentRaw);
-    if (!cleaned) {
-      if (final) this.emittedRawLengthByMessageId.set(messageId, sliceEnd);
+    if (!options.speakFinal) return;
+
+    const finalMessage = cleanedMessages[cleanedMessages.length - 1]!;
+    if (encoder.encode(finalMessage).length <= MAX_COMMENTARY_BYTES) {
+      this.enqueueCommentary(delegationId, finalMessage);
       return;
     }
-    if (!final && cleaned.length < STREAMING_PARAGRAPH_MIN_CHARS) return;
 
-    this.emittedRawLengthByMessageId.set(messageId, sliceEnd);
-    const normalized = cleaned === "[Code shown in chat.]"
-      ? "The chat posted the code details on screen."
-      : cleaned === "[Table shown in chat.]"
-        ? "The chat posted a table with the details on screen."
-        : cleaned;
-    for (const chunk of splitSpeechChunks(normalized, MAX_COMMENTARY_BYTES)) {
-      this.enqueueCommentary(this.activeTurnDelegationId, chunk);
+    const chunks = splitSpeechChunks(finalMessage, MAX_COMMENTARY_BYTES - MULTI_PART_PREFIX_HEADROOM_BYTES);
+    if (chunks.length <= 1) {
+      this.enqueueCommentary(delegationId, chunks[0] ?? finalMessage);
+      return;
     }
+
+    // Send earlier chunks as silent thinking updates so GPT-Live receives the
+    // full reply before the final commentary chunk triggers speech.
+    for (let index = 0; index < chunks.length - 1; index++) {
+      this.enqueueThinking(delegationId, `Chat reply (part ${index + 1}/${chunks.length}): ${chunks[index]!}`);
+    }
+    this.enqueueCommentary(
+      delegationId,
+      `Chat reply (part ${chunks.length}/${chunks.length} — final): ${chunks[chunks.length - 1]!}`,
+    );
   }
 
-  private flushAllPendingAssistantSpeech(): void {
-    for (const messageId of this.assistantRawByMessageId.keys()) {
-      this.flushAssistantMessageSpeech(messageId, true);
-    }
+  private flushPendingAssistantMessages(
+    delegationId: string | null,
+    options: { speakFinal: boolean },
+  ): void {
+    const entries = this.drainPendingAssistantMessages();
+    this.enqueueAssistantTurn(delegationId, entries, options);
   }
 
   private handleToolCall(toolId: string, name: string, status: string): void {
@@ -696,6 +735,7 @@ export class LiveVoiceChatBridge {
     }
 
     if (status === "running" || status === "pending") {
+      this.chatActive = true;
       const intention = summarizeToolIntention(name);
       this.currentIntention = intention;
       this.options.onActivity(true, intention);
@@ -713,32 +753,39 @@ export class LiveVoiceChatBridge {
   }
 
   private handleChatStatus(status: Chat["state"]["status"]): void {
-    if (status === "starting" || status === "streaming" || status === "reconnecting") {
+    if (isActiveChatStatus(status)) {
+      this.chatActive = true;
       this.currentIntention ??= "Working";
       this.options.onActivity(true, this.currentIntention);
       return;
     }
 
     if (status === "waiting") {
-      this.flushAllPendingAssistantSpeech();
+      this.chatActive = false;
       this.currentIntention = null;
       this.options.onActivity(false, null);
       const delegationId = this.activeTurnDelegationId;
       this.activeTurnDelegationId = null;
+      const bufferedMessages = this.drainPendingAssistantMessages();
       this.trackOperation(runWithCurrentUser(this.options.user, () =>
-        this.reportWaitingInteraction(delegationId)));
+        this.reportWaitingInteraction(delegationId, bufferedMessages)));
       return;
     }
 
     if (status === "idle" || status === "done" || status === "stopped" || status === "blocked" || status === "failed") {
-      this.flushAllPendingAssistantSpeech();
+      this.chatActive = false;
+      const delegationId = this.activeTurnDelegationId;
       this.activeTurnDelegationId = null;
+      this.flushPendingAssistantMessages(delegationId, { speakFinal: true });
       this.currentIntention = null;
       this.options.onActivity(false, null);
     }
   }
 
-  private async reportWaitingInteraction(delegationId: string | null): Promise<void> {
+  private async reportWaitingInteraction(
+    delegationId: string | null,
+    bufferedMessages: readonly { id: string; content: string }[],
+  ): Promise<void> {
     try {
       const chat = await chatManager.getChat(this.options.chatId);
       if (!chat || this.disposed) return;
@@ -746,6 +793,7 @@ export class LiveVoiceChatBridge {
       const pendingPermissions = (chat.state.pendingPermissionRequests ?? []).filter((item) => item.status === "pending");
       if (pendingPermissions.length > 0) {
         const names = pendingPermissions.map((item) => item.permission).slice(0, 3).join(", ");
+        this.enqueueAssistantTurn(delegationId, bufferedMessages, { speakFinal: false });
         this.enqueueCommentary(
           delegationId,
           `The chat is waiting for your on-screen permission approval (${names}).`,
@@ -757,6 +805,7 @@ export class LiveVoiceChatBridge {
       const pendingSecrets = openQuestions.filter((item) => Boolean(item.secretIdentifier));
       if (pendingSecrets.length > 0) {
         const label = pendingSecrets[0]!.questions[0]?.header || pendingSecrets[0]!.questions[0]?.question || "a secret";
+        this.enqueueAssistantTurn(delegationId, bufferedMessages, { speakFinal: false });
         this.enqueueCommentary(
           delegationId,
           `The chat needs a private secret (${truncateUtf8(label, 120)}). Please enter it using the private form on screen.`,
@@ -767,17 +816,24 @@ export class LiveVoiceChatBridge {
       const pendingQuestions = openQuestions.filter((item) => !item.secretIdentifier);
       if (pendingQuestions.length > 0) {
         const firstQuestion = pendingQuestions[0]!.questions[0]?.question ?? "a question";
+        this.enqueueAssistantTurn(delegationId, bufferedMessages, { speakFinal: false });
         this.enqueueCommentary(
           delegationId,
           `The chat is waiting for your answer on screen: ${truncateUtf8(firstQuestion, 300)}`,
         );
+        return;
       }
+
+      this.enqueueAssistantTurn(delegationId, bufferedMessages, { speakFinal: true });
     } catch (error) {
       log.warn("Could not inspect waiting chat interaction for live voice", {
         callId: this.options.callId,
         chatId: this.options.chatId,
         error: String(error),
       });
+      if (!this.disposed) {
+        this.enqueueAssistantTurn(delegationId, bufferedMessages, { speakFinal: true });
+      }
     }
   }
 
@@ -855,8 +911,8 @@ export class LiveVoiceChatBridge {
     this.segments.length = 0;
     this.transcriptEventIds.clear();
     this.delegationByTranscriptMessageId.clear();
-    this.assistantRawByMessageId.clear();
-    this.emittedRawLengthByMessageId.clear();
+    this.pendingAssistantRawByMessageId.clear();
+    this.emittedAssistantRawByMessageId.clear();
     this.lastToolStatusById.clear();
   }
 }

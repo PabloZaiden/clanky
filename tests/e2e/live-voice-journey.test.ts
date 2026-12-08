@@ -336,6 +336,14 @@ test("chat-bound Live Voice works without a separate text model, bridges real ch
     }, 409);
 
     // Simulate user speaking and GPT-Live emitting client delegation.
+    // Include enough spoken detail so the echoed workspace reply exceeds one
+    // 1,100-byte sideband chunk and exercises thinking -> final commentary order.
+    const spokenFollowUpDetail = [
+      "workspaces please, and summarize the active workspace directory, repository layout,",
+      "current execution host configuration, and any notable details we should keep in mind",
+      "before continuing with the next implementation task in this session.",
+    ].join(" ");
+    const expectedSpokenRequest = `Check our project ${spokenFollowUpDetail}`;
     fakeLive.sendToSideband(providerChatCallId, {
       type: "session.input_transcript.delta",
       event_id: "evt-in-1",
@@ -346,7 +354,7 @@ test("chat-bound Live Voice works without a separate text model, bridges real ch
     fakeLive.sendToSideband(providerChatCallId, {
       type: "session.input_transcript.delta",
       event_id: "evt-in-2",
-      delta: "workspaces please",
+      delta: spokenFollowUpDetail,
       start_ms: 1180,
       end_ms: 1300,
     });
@@ -372,7 +380,7 @@ test("chat-bound Live Voice works without a separate text model, bridges real ch
 
     // User transcript message is clean spoken text (no [Voice turn] directive).
     const spokenUserMessage = afterVoiceSnapshot.transcript.messages.find(
-      (message) => message.role === "user" && message.content === "Check our project workspaces please",
+      (message) => message.role === "user" && message.content === expectedSpokenRequest,
     );
     expect(spokenUserMessage).toBeDefined();
 
@@ -382,17 +390,24 @@ test("chat-bound Live Voice works without a separate text model, bridges real ch
     expect(lastAssistant.content).toContain("[Live voice mode is active for this turn.]");
     expect(lastAssistant.content).toContain(workspace.id);
 
-    const chatSidebandEvents = fakeLive.sidebandEvents
-      .filter((entry) => entry.callId === providerChatCallId)
+    const del1SidebandEvents = fakeLive.sidebandEvents
+      .filter((entry) => entry.callId === providerChatCallId && entry.event["delegation_id"] === "del-chat-1")
       .map((entry) => entry.event);
-    expect(chatSidebandEvents.some(
+    const del1CommentaryEvents = del1SidebandEvents.filter((event) => event["type"] === "session.commentary.append");
+    expect(del1SidebandEvents.some(
       (event) => event["type"] === "session.thinking.append"
         && String(event["content"] ?? "").includes("clanky_list_workspaces"),
     )).toBe(true);
-    expect(chatSidebandEvents.some(
-      (event) => event["type"] === "session.commentary.append"
-        && event["delegation_id"] === "del-chat-1"
-        && String(event["content"] ?? "").includes(workspace.id),
+    // Multi-chunk replies send earlier parts via thinking and trigger speech once on the final chunk.
+    expect(del1SidebandEvents.some(
+      (event) => event["type"] === "session.thinking.append"
+        && String(event["content"] ?? "").startsWith("Chat reply (part 1/"),
+    )).toBe(true);
+    expect(del1CommentaryEvents.length).toBe(1);
+    expect(del1SidebandEvents[del1SidebandEvents.length - 1]?.["type"]).toBe("session.commentary.append");
+    expect(String(del1CommentaryEvents[0]?.["content"] ?? "")).toContain("— final):");
+    expect(del1SidebandEvents.some(
+      (event) => String(event["content"] ?? "").includes(workspace.id),
     )).toBe(true);
 
     // If a chat turn triggers a private secret form, voice directs the user to the screen.
