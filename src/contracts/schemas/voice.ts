@@ -6,6 +6,7 @@ import { z } from "zod";
 import { ControlClientContextSchema } from "@/shared/control-interactions";
 import {
   DEFAULT_VOICE_LANGUAGE_HINTS,
+  LIVE_VOICE_IDS,
   LIVE_VOICE_MAX_PERSONAL_INSTRUCTIONS_CHARS,
   VOICE_CAPABILITIES,
   VOICE_LANGUAGE_HINTS,
@@ -32,6 +33,7 @@ export const VoiceSettingsUpdateSchema = z.object({
     apiKey: z.string().trim().max(10_000).optional(),
     clearApiKey: z.boolean().optional(),
     model: z.string().trim().max(200),
+    voice: z.union([z.literal(""), z.enum(LIVE_VOICE_IDS)]).optional(),
     personalInstructions: z.string().max(
       LIVE_VOICE_MAX_PERSONAL_INSTRUCTIONS_CHARS,
       "Personal instructions must be at most 4,000 characters",

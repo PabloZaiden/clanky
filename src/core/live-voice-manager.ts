@@ -63,7 +63,7 @@ export class LiveVoiceManager {
         : null;
       const eligibleChat = routeChatId ? await resolveEligibleLiveVoiceChat(routeChatId) : null;
       const mode: LiveVoiceMode = eligibleChat ? "chat" : "global";
-      const { credentials, personalInstructions } = await voiceManager.requireLiveConfiguration({
+      const { credentials, voice, personalInstructions } = await voiceManager.requireLiveConfiguration({
         requireTextModel: mode === "global",
       });
       const limiter = this.admit(credentials);
@@ -71,6 +71,7 @@ export class LiveVoiceManager {
       const started = await createLiveVoiceSession(credentials, sdp, {
         signal,
         history,
+        voice,
         personalInstructions,
         mode,
         ...(eligibleChat ? { chatTarget: eligibleChat.target } : {}),

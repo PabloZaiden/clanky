@@ -206,16 +206,18 @@ test("chat-bound Live Voice works without a separate text model, bridges real ch
           baseUrl: fakeLive.baseUrl,
           apiKey: "fake-live-key",
           model: "gpt-live-1",
+          voice: "calandria",
           personalInstructions: "Keep replies crisp.",
         },
       }),
     });
 
     const initialSettings = (await application.json<{
-      live: { configured: boolean; globalConfigured: boolean };
+      live: { configured: boolean; globalConfigured: boolean; voice: string };
     }>("/api/voice/settings")).data;
     expect(initialSettings.live.configured).toBe(true);
     expect(initialSettings.live.globalConfigured).toBe(false);
+    expect(initialSettings.live.voice).toBe("calandria");
 
     const clientId = crypto.randomUUID();
 
@@ -232,6 +234,7 @@ test("chat-bound Live Voice works without a separate text model, bridges real ch
     expect(validation.settings.capabilities.live.state).toBe("valid");
     expect(fakeLive.calls.length).toBe(1);
     expect((fakeLive.calls[0]!.session["delegation"] as Record<string, unknown>)["type"]).toBe("client");
+    expect(fakeLive.calls[0]!.session["audio"]).toEqual({ output: { voice: "calandria" } });
     expect(fakeLive.cancelledCallIds).toContain(fakeLive.calls[0]!.callId);
 
     // Starting Live Voice outside a chat fails cleanly while models.text is empty.
@@ -310,6 +313,7 @@ test("chat-bound Live Voice works without a separate text model, bridges real ch
     const createdChatCall = fakeLive.calls[fakeLive.calls.length - 1]!;
     const providerChatCallId = createdChatCall.callId;
     expect((createdChatCall.session["delegation"] as Record<string, unknown>)["type"]).toBe("client");
+    expect(createdChatCall.session["audio"]).toEqual({ output: { voice: "calandria" } });
     expect(String(createdChatCall.session["instructions"] ?? "")).toContain("Voice test chat");
     expect(String(createdChatCall.session["instructions"] ?? "")).toContain("Keep replies crisp.");
 
@@ -465,15 +469,17 @@ test("chat-bound Live Voice works without a separate text model, bridges real ch
           useVoiceProvider: false,
           baseUrl: fakeLive.baseUrl,
           model: "gpt-live-1",
+          voice: "",
           personalInstructions: "Keep replies crisp.",
         },
       }),
     });
     const updatedSettings = (await application.json<{
-      live: { configured: boolean; globalConfigured: boolean };
+      live: { configured: boolean; globalConfigured: boolean; voice: string };
     }>("/api/voice/settings")).data;
     expect(updatedSettings.live.configured).toBe(true);
     expect(updatedSettings.live.globalConfigured).toBe(true);
+    expect(updatedSettings.live.voice).toBe("");
 
     const globalSession = (await application.json<LiveSessionResponse>("/api/voice/live", {
       method: "POST",
@@ -493,6 +499,7 @@ test("chat-bound Live Voice works without a separate text model, bridges real ch
     };
     expect(globalDelegation.type).toBe("responses");
     expect(globalDelegation.responses?.model).toBe("gpt-5.4-mini");
+    expect(createdGlobalCall.session["audio"]).toBeUndefined();
 
     await fakeLive.waitForSideband(createdGlobalCall.callId);
     const resetSession = (await application.json<LiveSessionResponse>(`/api/voice/live/${globalSession.call.id}/conversation`, {

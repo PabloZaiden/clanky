@@ -52,6 +52,7 @@ function createDefaultSettings(): VoiceSettings {
       apiKey: "",
       apiKeyConfigured: false,
       model: "",
+      voice: "",
       personalInstructions: "",
       configured: false,
       globalConfigured: false,

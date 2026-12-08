@@ -106,6 +106,12 @@ requirements or commitments. Reported speech is reserved for an explicitly
 requested quotation, summary or relay of another person's words. Approval
 requirements and confirmed-result reporting are unchanged.
 
+In **Settings → Voice → Live Voice**, **Voice** selects the GPT-Live output
+voice (by name, language/region, and presentation) sent in
+`session.audio.output.voice` for your next call and Live validation. Leave it on
+**Provider default** to omit `session.audio` and let the provider pick its
+default voice (`marin`).
+
 In **Settings → Voice → Live Voice**, **Personal instructions** stores up to
 **4,000 characters** privately for your user. Use it for language, tone, form
 of address, speaking pace, pronunciation, response length and listening style.

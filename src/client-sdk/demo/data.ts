@@ -143,7 +143,7 @@ export const DEMO_VOICE: VoiceSettings = {
   baseUrl: "", apiKey: null, apiKeyConfigured: false, models: { transcription: "", text: "" }, languageHints: [],
   capabilities: { transcription: unconfiguredVoice, text: unconfiguredVoice, live: unconfiguredVoice },
   piper: { available: false },
-  live: { useVoiceProvider: true, baseUrl: "", apiKey: null, apiKeyConfigured: false, model: "", personalInstructions: "", configured: false, globalConfigured: false },
+  live: { useVoiceProvider: true, baseUrl: "", apiKey: null, apiKeyConfigured: false, model: "", voice: "", personalInstructions: "", configured: false, globalConfigured: false },
 };
 
 export const DEMO_DIFF_BASE = "0123456789abcdef0123456789abcdef01234567";

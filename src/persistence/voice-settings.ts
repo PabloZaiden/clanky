@@ -7,8 +7,10 @@ import { getSqlExecutor } from "./database";
 import { requirePersistenceUserId } from "./ownership";
 import {
   DEFAULT_VOICE_LANGUAGE_HINTS,
+  isLiveVoiceSelection,
   LIVE_VOICE_MAX_PERSONAL_INSTRUCTIONS_CHARS,
   VOICE_CAPABILITIES,
+  type LiveVoiceSelection,
   type VoiceCapability,
   type VoiceLanguageHint,
   type VoiceSettingsUpdate,
@@ -39,12 +41,20 @@ export interface PersistedVoiceSettings {
     baseUrl: string;
     apiKey: string | null;
     model: string;
+    voice: LiveVoiceSelection;
     personalInstructions: string;
   };
 }
 
 export function getDefaultLiveVoiceSettings(): PersistedVoiceSettings["live"] {
-  return { useVoiceProvider: true, baseUrl: "", apiKey: null, model: "", personalInstructions: "" };
+  return {
+    useVoiceProvider: true,
+    baseUrl: "",
+    apiKey: null,
+    model: "",
+    voice: "",
+    personalInstructions: "",
+  };
 }
 
 function defaultValidation(): Record<VoiceCapability, PersistedVoiceValidation> {
@@ -178,14 +188,15 @@ function parseLiveSettings(value: unknown): PersistedVoiceSettings["live"] {
   if (value === undefined) return getDefaultLiveVoiceSettings();
   if (!value || typeof value !== "object") throw new Error("Persisted Live voice settings are invalid.");
   const record = value as Record<string, unknown>;
-  const { useVoiceProvider, baseUrl, apiKey, model, personalInstructions = "" } = record;
+  const { useVoiceProvider, baseUrl, apiKey, model, voice = "", personalInstructions = "" } = record;
   if (typeof useVoiceProvider !== "boolean" || typeof baseUrl !== "string" || typeof model !== "string"
+    || !isLiveVoiceSelection(voice)
     || typeof personalInstructions !== "string" || personalInstructions.length > LIVE_VOICE_MAX_PERSONAL_INSTRUCTIONS_CHARS
     || (apiKey !== null && typeof apiKey !== "string")) {
     throw new Error("Persisted Live voice settings are invalid.");
   }
   validatePersistedBaseUrl(baseUrl);
-  return { useVoiceProvider, baseUrl, apiKey, model, personalInstructions };
+  return { useVoiceProvider, baseUrl, apiKey, model, voice, personalInstructions };
 }
 
 export async function getPersistedVoiceSettings(): Promise<PersistedVoiceSettings | null> {
@@ -250,6 +261,7 @@ export async function updatePersistedVoiceSettings(
         useVoiceProvider: update.live.useVoiceProvider,
         baseUrl: update.live.baseUrl,
         model: update.live.model,
+        voice: update.live.voice ?? live.voice,
         personalInstructions: update.live.personalInstructions ?? live.personalInstructions,
         apiKey: update.live.clearApiKey ? null : update.live.apiKey?.trim() || live.apiKey || null,
       };
@@ -285,6 +297,7 @@ export async function updatePersistedVoiceSettings(
       || previousLive.baseUrl !== live.baseUrl
       || previousLive.apiKey !== live.apiKey
       || previousLive.model !== live.model
+      || previousLive.voice !== live.voice
     ) {
       changedCapabilities.add("live");
     }
@@ -325,6 +338,7 @@ export interface VoiceValidationIdentity {
   baseUrl: string;
   apiKey: string | null;
   model: string;
+  liveVoice: LiveVoiceSelection | null;
   languageHints: VoiceLanguageHint[] | null;
   delegatedModel: string | null;
   useVoiceProvider: boolean | null;
@@ -342,6 +356,7 @@ export function getVoiceValidationIdentity(
       : settings.baseUrl,
     apiKey: isLive && !usesVoiceProvider ? settings.live.apiKey : settings.apiKey,
     model: isLive ? settings.live.model : settings.models[capability],
+    liveVoice: isLive ? settings.live.voice : null,
     languageHints: capability === "transcription"
       ? [...settings.languageHints]
       : null,
@@ -359,6 +374,7 @@ function validationIdentityMatches(
   return actual.baseUrl === expected.baseUrl
     && actual.apiKey === expected.apiKey
     && actual.model === expected.model
+    && actual.liveVoice === expected.liveVoice
     && JSON.stringify(actual.languageHints) === JSON.stringify(expected.languageHints)
     && actual.delegatedModel === expected.delegatedModel
     && actual.useVoiceProvider === expected.useVoiceProvider;

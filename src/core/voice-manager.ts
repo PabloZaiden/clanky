@@ -9,6 +9,7 @@ import {
   VOICE_TRANSLATION_LANGUAGE_NAMES,
 } from "@/shared";
 import type {
+  LiveVoiceSelection,
   VoiceCapability,
   VoiceCapabilityStatus,
   VoiceSettings,
@@ -198,6 +199,7 @@ function buildPublicSettings(
       apiKey: includeSecrets ? (settings.live.apiKey ?? null) : null,
       apiKeyConfigured: liveApiKeyConfigured,
       model: settings.live.model,
+      voice: settings.live.voice,
       personalInstructions: settings.live.personalInstructions,
       configured: liveConfigured,
       globalConfigured: liveGlobalConfigured,
@@ -257,6 +259,7 @@ export class VoiceManager {
 
   async requireLiveConfiguration(options: { requireTextModel?: boolean } = {}): Promise<{
     credentials: LiveVoiceCredentials;
+    voice: LiveVoiceSelection;
     personalInstructions: string;
   }> {
     const requireTextModel = options.requireTextModel ?? true;
@@ -270,7 +273,11 @@ export class VoiceManager {
           : "Configure Live voice first.",
       );
     }
-    return { credentials, personalInstructions: settings.live.personalInstructions };
+    return {
+      credentials,
+      voice: settings.live.voice,
+      personalInstructions: settings.live.personalInstructions,
+    };
   }
 
   async getSettings(): Promise<VoiceSettings> {
@@ -325,7 +332,10 @@ export class VoiceManager {
         );
       }
       validationRequest = async () => {
-        await validateLiveVoiceConfiguration(credentials, sdp, signal);
+        await validateLiveVoiceConfiguration(credentials, sdp, {
+          signal,
+          voice: settings.live.voice,
+        });
       };
     } else {
       if (!apiKey || !capabilityConfigured(settings, capability, apiKey)) {
