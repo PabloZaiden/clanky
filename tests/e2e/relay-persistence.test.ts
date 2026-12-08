@@ -276,32 +276,56 @@ test("relay preserves migrated P-384 worker across stale Ed25519 authorization s
   }
 
   function openControl(port: number): ControlPeer {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/api/mesh/relay/control?protocolVersion=9`);
+    const BunWebSocket = WebSocket as unknown as new (
+      url: string,
+      options?: { headers?: Record<string, string> },
+    ) => WebSocket;
+    const ws = new BunWebSocket(
+      `ws://127.0.0.1:${port}/api/mesh/relay/control?protocolVersion=9`,
+      { headers: { "x-forwarded-proto": "https" } },
+    );
     sockets.push(ws);
     const queue: RelayControlFrame[] = [];
-    const waiters: Array<(frame: RelayControlFrame) => void> = [];
+    const waiters: Array<{ resolve: (frame: RelayControlFrame) => void; reject: (error: Error) => void }> = [];
     let closedEvent: { code: number; reason: string } | undefined;
     const closeWaiters: Array<(event: { code: number; reason: string }) => void> = [];
     ws.addEventListener("message", (event) => {
       const frame = JSON.parse(String(event.data)) as RelayControlFrame;
       const waiter = waiters.shift();
-      if (waiter) waiter(frame);
+      if (waiter) waiter.resolve(frame);
       else queue.push(frame);
     });
     ws.addEventListener("close", (event) => {
       closedEvent = { code: event.code, reason: event.reason };
+      while (waiters.length > 0) {
+        waiters.shift()!.reject(new Error(`Relay socket closed (${event.code}: ${event.reason})`));
+      }
       while (closeWaiters.length > 0) closeWaiters.shift()!(closedEvent);
     });
     return {
       ws,
       nextFrame(timeoutMs = 5_000) {
         if (queue.length > 0) return Promise.resolve(queue.shift()!);
+        if (closedEvent) {
+          return Promise.reject(new Error(`Relay socket already closed (${closedEvent.code}: ${closedEvent.reason})`));
+        }
         return new Promise((resolve, reject) => {
-          const timer = setTimeout(() => reject(new Error("Timed out waiting for relay frame")), timeoutMs);
-          waiters.push((frame) => {
-            clearTimeout(timer);
-            resolve(frame);
-          });
+          const waiter = {
+            resolve(frame: RelayControlFrame) {
+              clearTimeout(timer);
+              resolve(frame);
+            },
+            reject(error: Error) {
+              clearTimeout(timer);
+              reject(error);
+            },
+          };
+          const timer = setTimeout(() => {
+            const index = waiters.indexOf(waiter);
+            if (index >= 0) waiters.splice(index, 1);
+            reject(new Error("Timed out waiting for relay frame"));
+          }, timeoutMs);
+          waiters.push(waiter);
         });
       },
       waitForClose(timeoutMs = 5_000) {
