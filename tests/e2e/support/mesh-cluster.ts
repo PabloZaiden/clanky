@@ -418,6 +418,7 @@ export async function meshJsonRequest<T>(
   path: string,
   options: {
     method?: string;
+    headers?: Record<string, string>;
     body?: unknown;
     rawBody?: BodyInit;
     responseType?: "json" | "text";
@@ -438,6 +439,7 @@ export async function meshJsonRequest<T>(
         ...(node.apiKey ? { authorization: `Bearer ${node.apiKey}` } : {}),
         ...(method === "GET" ? {} : { origin: node.baseUrl }),
         ...(options.body === undefined ? {} : { "content-type": "application/json" }),
+        ...options.headers,
       },
       body: options.rawBody
         ?? (options.body === undefined ? undefined : JSON.stringify(options.body)),

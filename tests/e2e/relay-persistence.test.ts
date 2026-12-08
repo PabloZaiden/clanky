@@ -155,6 +155,24 @@ test("an upgraded relay reconnects to its paired controller without the legacy i
     expect(relayHealth.cryptoMigration?.controllerMigrated).toBe(true);
     await waitForConnection(true);
 
+    // A v8 worker discovering the upgraded relay must see generation 8 advertised
+    // for both the relay and the connected v9 controller.
+    const v8Descriptor = await meshJsonRequest<{
+      protocolVersion: number;
+      negotiatedProtocolVersion: number | null;
+      supportedProtocolVersions: number[];
+      controllerSupportedProtocolVersions?: number[];
+    }>(
+      { baseUrl: relayUrl, dataDir, tlsCertificate: tls.certificate },
+      "/.well-known/clanky-mesh",
+      { headers: { "x-clanky-mesh-protocol-versions": "8" } },
+    );
+    expect(v8Descriptor.status).toBe(200);
+    expect(v8Descriptor.body.protocolVersion).toBe(8);
+    expect(v8Descriptor.body.negotiatedProtocolVersion).toBe(8);
+    expect(v8Descriptor.body.supportedProtocolVersions).toEqual([9, 8]);
+    expect(v8Descriptor.body.controllerSupportedProtocolVersions).toEqual([9, 8]);
+
     // Restarting with the original pre-migration bootstrap env vars still set also succeeds.
     await stopRelay();
     await waitForConnection(false);
