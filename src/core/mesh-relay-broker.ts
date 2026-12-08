@@ -224,6 +224,7 @@ interface RelayControlConnection {
   authenticating?: boolean;
   role?: MeshRelayPeerRole;
   identity?: MeshRelayPeerIdentity;
+  signingKeyMigration?: SigningKeyMigrationProof;
   workerStatus?: MeshRelayWorkerStatus;
   pendingAdmissionNonce?: string;
   pendingAdmissionTimer?: ReturnType<typeof setTimeout>;
@@ -1102,6 +1103,9 @@ export class MeshRelayBroker {
         });
       }
     }
+    if (authorized && connection.protocolVersion >= 9 && auth.signingKeyMigration) {
+      connection.signingKeyMigration = auth.signingKeyMigration;
+    }
     const admission = authorized
       ? undefined
       : verifyMeshRelayEnrollmentAdmission(
@@ -1413,10 +1417,52 @@ export class MeshRelayBroker {
     const clients = transaction.clients;
     const clientCount = transaction.clientCount;
     this.discardAuthorizationTransaction(controller);
-    this.options.store.replaceAuthorizedWorkers(workers);
-    this.options.store.replaceAuthorizedClients(clients);
     const workerByNodeId = new Map(workers.map((worker) => [worker.nodeId, worker]));
     const clientByNodeId = new Map(clients.map((client) => [client.nodeId, client]));
+    const allFingerprints = new Set<string>([
+      ...workers.map((worker) => worker.fingerprint),
+      ...clients.map((client) => client.fingerprint),
+    ]);
+    for (const connection of this.controls.values()) {
+      if (
+        (connection.role !== "worker" && connection.role !== "client")
+        || !connection.identity
+        || connection.workerStatus !== "authorized"
+      ) {
+        continue;
+      }
+      const authorizedByNodeId = connection.role === "client" ? clientByNodeId : workerByNodeId;
+      const authorized = authorizedByNodeId.get(connection.identity.nodeId);
+      if (!authorized) {
+        continue;
+      }
+      if (identitiesMatch(authorized, connection.identity)) {
+        connection.signingKeyMigration = undefined;
+        continue;
+      }
+      const expectedScope = connection.role === "client" ? "collaboration-client" : "mesh-node";
+      const preservedMigration = connection.protocolVersion >= 9
+        && connection.signingKeyMigration !== undefined
+        && !allFingerprints.has(connection.identity.fingerprint)
+        && isValidSigningKeyMigrationProof(connection.signingKeyMigration, {
+          scope: expectedScope,
+          nodeId: connection.identity.nodeId,
+          previousPublicKey: authorized.publicKey,
+          previousFingerprint: authorized.fingerprint,
+          nextPublicKey: connection.identity.publicKey,
+          nextFingerprint: connection.identity.fingerprint,
+        });
+      if (!preservedMigration) {
+        continue;
+      }
+      // Preserve a peer's cryptographically proven P-384 migration across stale
+      // controller snapshots until controller-side key discovery catches up.
+      allFingerprints.delete(authorized.fingerprint);
+      allFingerprints.add(connection.identity.fingerprint);
+      authorizedByNodeId.set(connection.identity.nodeId, connection.identity);
+    }
+    this.options.store.replaceAuthorizedWorkers([...workerByNodeId.values()]);
+    this.options.store.replaceAuthorizedClients([...clientByNodeId.values()]);
     for (const connection of [...this.controls.values()]) {
       if ((connection.role !== "worker" && connection.role !== "client") || !connection.identity) {
         continue;
