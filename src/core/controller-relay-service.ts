@@ -472,7 +472,10 @@ export class ControllerRelayService {
       this.onAuthenticated = options.onAuthenticated;
       this.onReady = options.onReady;
       this.openWorkspaceClientSocket = options.openWorkspaceClientSocket;
-      this.unsubscribeMesh ??= meshStateEventEmitter.subscribe(() => {
+      this.unsubscribeMesh ??= meshStateEventEmitter.subscribe((event) => {
+        if (event.reason === "health") {
+          return;
+        }
         this.requestRuntimeRefresh();
       });
       setMeshRelayTransport(createMeshRelayPeerTransport(
