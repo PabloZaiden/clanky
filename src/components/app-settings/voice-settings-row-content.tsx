@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import {
   Button,
   CheckboxField,
   FormActions,
   FormGroup,
+  IconButton,
   Input,
   LoadingState,
   SelectField,
@@ -25,6 +26,8 @@ import {
   type VoiceSettings,
 } from "@/shared";
 import type { UseVoiceSettingsResult } from "../../hooks";
+import { PASSWORD_INPUT_PROPS } from "../common";
+import { EyeIcon, EyeOffIcon } from "../server-settings-form/icons";
 import { SettingsError } from "./settings-row-controls";
 
 const LIVE_VOICE_GROUPS: ReadonlyArray<{ language: string; options: readonly LiveVoiceOption[] }> = (() => {
@@ -40,8 +43,7 @@ const LIVE_VOICE_GROUPS: ReadonlyArray<{ language: string; options: readonly Liv
 function toDraft(settings: VoiceSettings) {
   return {
     baseUrl: settings.baseUrl,
-    apiKey: "",
-    clearApiKey: false,
+    apiKey: settings.apiKey ?? "",
     transcription: settings.models.transcription,
     text: settings.models.text,
     languageHints: settings.languageHints,
@@ -50,9 +52,57 @@ function toDraft(settings: VoiceSettings) {
     livePersonalInstructions: settings.live.personalInstructions,
     liveUseVoiceProvider: settings.live.useVoiceProvider,
     liveBaseUrl: settings.live.baseUrl,
-    liveApiKey: "",
-    clearLiveApiKey: false,
+    liveApiKey: settings.live.apiKey ?? "",
   };
+}
+
+function ApiKeyField({
+  label,
+  value,
+  revealed,
+  disabled,
+  onChange,
+  onToggleReveal,
+}: {
+  label: string;
+  value: string;
+  revealed: boolean;
+  disabled: boolean;
+  onChange: (value: string) => void;
+  onToggleReveal: () => void;
+}) {
+  const inputId = useId();
+  const toggleLabel = revealed ? `Hide ${label}` : `Show ${label}`;
+  return (
+    <div className="wapp-field wapp-field-full">
+      <label htmlFor={inputId} className="mb-1.5 block text-[0.8125rem] font-medium">
+        {label}
+      </label>
+      <div className="flex items-center gap-2">
+        <Input
+          {...PASSWORD_INPUT_PROPS}
+          id={inputId}
+          type={revealed ? "text" : "password"}
+          fieldWidth="full"
+          className="min-w-0 flex-1"
+          value={value}
+          disabled={disabled}
+          placeholder="API key"
+          onChange={(event) => onChange(event.currentTarget.value)}
+        />
+        <IconButton
+          active={revealed}
+          disabled={disabled}
+          aria-label={toggleLabel}
+          aria-pressed={revealed}
+          title={toggleLabel}
+          onClick={onToggleReveal}
+        >
+          {revealed ? <EyeOffIcon className="h-4 w-4" /> : <EyeIcon className="h-4 w-4" />}
+        </IconButton>
+      </div>
+    </div>
+  );
 }
 
 const CAPABILITY_LABELS: Record<VoiceCapability, string> = {
@@ -64,6 +114,8 @@ const CAPABILITY_LABELS: Record<VoiceCapability, string> = {
 export function VoiceSettingsRowContent({ voiceSettings }: { voiceSettings: UseVoiceSettingsResult }) {
   const { settings, loading, saving, validating, error } = voiceSettings;
   const [draft, setDraft] = useState(() => toDraft(settings));
+  const [showApiKey, setShowApiKey] = useState(false);
+  const [showLiveApiKey, setShowLiveApiKey] = useState(false);
   const current = useRef(draft);
   const synced = useRef(JSON.stringify(toDraft(settings)));
   current.current = draft;
@@ -76,6 +128,8 @@ export function VoiceSettingsRowContent({ voiceSettings }: { voiceSettings: UseV
     const next = toDraft(settings);
     synced.current = JSON.stringify(next);
     setDraft(next);
+    setShowApiKey(false);
+    setShowLiveApiKey(false);
   }
   useUnsavedChanges(dirty, resetDraft);
 
@@ -88,17 +142,19 @@ export function VoiceSettingsRowContent({ voiceSettings }: { voiceSettings: UseV
   async function save(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     try {
+      const trimmedApiKey = draft.apiKey.trim();
+      const trimmedLiveApiKey = draft.liveApiKey.trim();
       const saved = await voiceSettings.updateSettings({
         baseUrl: draft.baseUrl,
-        apiKey: draft.apiKey || undefined,
-        clearApiKey: draft.clearApiKey,
+        apiKey: trimmedApiKey || undefined,
+        clearApiKey: !trimmedApiKey,
         models: { transcription: draft.transcription, text: draft.text },
         languageHints: draft.languageHints,
         live: {
           useVoiceProvider: draft.liveUseVoiceProvider,
           baseUrl: draft.liveBaseUrl,
-          apiKey: draft.liveApiKey || undefined,
-          clearApiKey: draft.clearLiveApiKey,
+          apiKey: trimmedLiveApiKey || undefined,
+          clearApiKey: !trimmedLiveApiKey,
           model: draft.liveModel,
           voice: draft.liveVoice,
           personalInstructions: draft.livePersonalInstructions,
@@ -107,6 +163,8 @@ export function VoiceSettingsRowContent({ voiceSettings }: { voiceSettings: UseV
       const next = toDraft(saved);
       synced.current = JSON.stringify(next);
       setDraft(next);
+      setShowApiKey(false);
+      setShowLiveApiKey(false);
     } catch {
       // The shared hook exposes the failure inline and retains this draft.
     }
@@ -137,11 +195,14 @@ export function VoiceSettingsRowContent({ voiceSettings }: { voiceSettings: UseV
         <TextField label="Base URL" type="url" fieldWidth="full" value={draft.baseUrl} disabled={busy}
           placeholder="https://api.openai.com/v1"
           onChange={(event) => updateDraft({ baseUrl: event.currentTarget.value })} />
-        <TextField label="API key" type="password" fieldWidth="full" autoComplete="new-password" value={draft.apiKey} disabled={busy}
-          placeholder={settings.apiKeyConfigured ? "Saved key; leave blank to keep" : "API key"}
-          onChange={(event) => updateDraft({ apiKey: event.currentTarget.value, clearApiKey: false })} />
-        {settings.apiKeyConfigured ? <CheckboxField label="Remove saved key" checked={draft.clearApiKey} disabled={busy}
-          onChange={(event) => updateDraft({ apiKey: "", clearApiKey: event.currentTarget.checked })} /> : null}
+        <ApiKeyField
+          label="API key"
+          value={draft.apiKey}
+          revealed={showApiKey}
+          disabled={busy}
+          onChange={(apiKey) => updateDraft({ apiKey })}
+          onToggleReveal={() => setShowApiKey((visible) => !visible)}
+        />
       </FormGroup>
 
       <FormGroup title="Models">
@@ -165,15 +226,22 @@ export function VoiceSettingsRowContent({ voiceSettings }: { voiceSettings: UseV
 
       <FormGroup title="Live Voice connection">
         <CheckboxField label="Use provider URL and key" checked={draft.liveUseVoiceProvider} disabled={busy}
-          onChange={(event) => updateDraft({ liveUseVoiceProvider: event.currentTarget.checked })} />
+          onChange={(event) => {
+            const useProvider = event.currentTarget.checked;
+            updateDraft({ liveUseVoiceProvider: useProvider });
+            if (useProvider) setShowLiveApiKey(false);
+          }} />
         {!draft.liveUseVoiceProvider ? <>
           <TextField label="Live URL" type="url" fieldWidth="full" value={draft.liveBaseUrl} disabled={busy}
             onChange={(event) => updateDraft({ liveBaseUrl: event.currentTarget.value })} />
-          <TextField label="Live API key" type="password" fieldWidth="full" autoComplete="new-password" value={draft.liveApiKey} disabled={busy}
-            placeholder={settings.live.apiKeyConfigured ? "Saved key; leave blank to keep" : "API key"}
-            onChange={(event) => updateDraft({ liveApiKey: event.currentTarget.value, clearLiveApiKey: false })} />
-          {settings.live.apiKeyConfigured ? <CheckboxField label="Remove saved Live key" checked={draft.clearLiveApiKey} disabled={busy}
-            onChange={(event) => updateDraft({ liveApiKey: "", clearLiveApiKey: event.currentTarget.checked })} /> : null}
+          <ApiKeyField
+            label="Live API key"
+            value={draft.liveApiKey}
+            revealed={showLiveApiKey}
+            disabled={busy}
+            onChange={(liveApiKey) => updateDraft({ liveApiKey })}
+            onToggleReveal={() => setShowLiveApiKey((visible) => !visible)}
+          />
         </> : null}
       </FormGroup>
 
