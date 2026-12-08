@@ -413,6 +413,7 @@ test("relay preserves migrated P-384 worker across stale Ed25519 authorization s
         CLANKY_PORT: String(port),
         CLANKY_TRUST_PROXY: "true",
         CLANKY_RELAY_CONTROLLER_FINGERPRINT: controllerKey.fingerprint,
+        CLANKY_RELAY_IDENTITY_BOOTSTRAP: "new",
         CLANKY_DATABASE_URL: undefined,
       }),
       stdin: "ignore",
