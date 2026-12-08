@@ -11,7 +11,7 @@ import {
   type MeshRelayConnectorManagerOptions as PortableManagerOptions,
 } from "../client-sdk/collaboration/relay-manager";
 import {
-  createMeshNodeRelayConnector, loadMeshNodeRelayIdentity,
+  createMeshNodeRelayConnector,
 } from "./mesh-relay-node-connector";
 import { createMeshRelayInboundHandler, type MeshRelayInboundOptions } from "./mesh-relay-inbound";
 import { setMeshRelayTransport } from "./mesh-peer-transport";
@@ -36,7 +36,7 @@ export class MeshRelayConnectorManager {
   constructor(private readonly options: MeshRelayConnectorManagerOptions = {}) {
     this.lifecycle = new PortableRelayManager({
       ...options,
-      identity: options.identity ?? loadMeshNodeRelayIdentity,
+      ...(options.identity ? { identity: options.identity } : {}),
       logger: options.logger ?? log,
       createConnector: options.createConnector ?? createMeshNodeRelayConnector,
     });

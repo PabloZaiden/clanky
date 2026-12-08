@@ -32,6 +32,7 @@ export const meshWorkerInternalRoutes = defineRoutes({
   ...meshSshAgentRoutes,
   ...meshHarnessRoutes,
   "/api/mesh/internal/protocol": meshControlRoutes["/api/mesh/internal/protocol"]!,
+  "/api/mesh/internal/identity-migration": meshControlRoutes["/api/mesh/internal/identity-migration"]!,
   "/api/mesh/internal/revocation": meshInternalRoutes["/api/mesh/internal/revocation"]!,
   "/api/mesh/internal/kill": meshInternalRoutes["/api/mesh/internal/kill"]!,
   "/api/mesh/internal/health": meshInternalRoutes["/api/mesh/internal/health"]!,

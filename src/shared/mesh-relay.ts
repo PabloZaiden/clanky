@@ -7,6 +7,7 @@ import {
   type MeshProtocolVersion,
   type MeshProtocolMetadata,
 } from "./mesh-protocol";
+import type { SigningKeyMigrationProof } from "@/contracts/schemas/crypto-migration";
 
 // Admission token versioning is independent of the Mesh wire generation.
 export const MESH_RELAY_ENROLLMENT_ADMISSION_VERSION = 1 as const;
@@ -58,6 +59,8 @@ export interface MeshRelayWellKnownDescriptor extends MeshProtocolMetadata {
   controllerNodeId: string | null;
   controllerSupportedProtocolVersions?: MeshProtocolGeneration[];
   workspaceClientVersion: typeof MESH_RELAY_WORKSPACE_CLIENT_VERSION;
+  signingKeyMigration?: SigningKeyMigrationProof;
+  controllerSigningKeyMigration?: SigningKeyMigrationProof;
 }
 
 export interface MeshControllerWellKnownDescriptor extends MeshProtocolMetadata {
@@ -67,6 +70,7 @@ export interface MeshControllerWellKnownDescriptor extends MeshProtocolMetadata 
   publicKey: string;
   fingerprint: string;
   outboundWorker: typeof MESH_OUTBOUND_WORKER_VERSION;
+  signingKeyMigration?: SigningKeyMigrationProof;
 }
 
 export type MeshWellKnownDescriptor =
@@ -121,6 +125,7 @@ export interface MeshRelayAuthFrame {
   relayFingerprint: string;
   expiresAt: string;
   enrollmentAdmission?: string;
+  signingKeyMigration?: SigningKeyMigrationProof;
   signature: string;
 }
 

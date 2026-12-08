@@ -54,6 +54,7 @@ export const SetAgentNotificationSettingsSchema = z.object({
 
 export const AgentNotificationSettingsSchema = z.object({
   configured: z.boolean(),
+  webhookUrl: z.string().nullable(),
   payload: NotificationPayloadSchema,
   ...NotificationPreferencesSchema.shape,
   lastDeliveryError: NotificationDeliveryErrorSchema.nullable(),

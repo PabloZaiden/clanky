@@ -67,6 +67,7 @@ export interface VoiceCapabilityStatus {
 
 export interface VoiceSettings {
   baseUrl: string;
+  apiKey: string | null;
   apiKeyConfigured: boolean;
   models: {
     transcription: string;
@@ -83,6 +84,7 @@ export interface VoiceSettings {
 export interface LiveVoiceSettings {
   useVoiceProvider: boolean;
   baseUrl: string;
+  apiKey: string | null;
   apiKeyConfigured: boolean;
   model: string;
   personalInstructions: string;

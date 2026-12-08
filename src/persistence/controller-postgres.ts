@@ -1,5 +1,9 @@
 import { MESH_PROTOCOL_VERSION } from "@/shared/mesh-protocol";
-import { applyControllerPostgresSchema, CONTROLLER_POSTGRES_SCHEMA_VERSION } from "./postgres-schema";
+import {
+  applyControllerPostgresSchema,
+  CONTROLLER_POSTGRES_SCHEMA_VERSION,
+  upgradeControllerPostgresFrom110,
+} from "./postgres-schema";
 import { getFreshSchemaTableNames, getResettableTableNames } from "./schema-inventory";
 import {
   createSqlConnection, openExclusivePostgresConnection, parsePostgresDatabaseUrl, type SqlConnection, type SqlExecutor,
@@ -80,7 +84,9 @@ export async function initializeControllerPostgres(connection: SqlConnection): P
     const marker = await transaction.get<{ version: number; name: string }>(`
       SELECT version, name FROM schema_migrations ORDER BY version DESC LIMIT 1
     `);
-    if (marker?.version !== CONTROLLER_POSTGRES_SCHEMA_VERSION || marker.name !== "controller_postgres_baseline") {
+    if (marker?.version === 110 && marker.name === "controller_postgres_baseline") {
+      await upgradeControllerPostgresFrom110(transaction);
+    } else if (marker?.version !== CONTROLLER_POSTGRES_SCHEMA_VERSION || marker.name !== "controller_postgres_baseline") {
       throw new Error("The PostgreSQL Controller schema version is unsupported.");
     }
     const expected = getFreshSchemaTableNames();

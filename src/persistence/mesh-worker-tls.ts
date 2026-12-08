@@ -14,11 +14,12 @@ import {
 } from "node:crypto";
 import { isIP } from "node:net";
 import { createSelfSignedTlsIdentity } from "../lib/self-signed-tls";
+import { isP384Key } from "../lib/key-algorithms";
 import { createMeshTlsRotation, MeshTlsRotationSchema, type MeshTlsRotation } from "../lib/mesh-tls-rotation";
 import { assertSelfSignedTlsCertificate } from "../lib/tls-certificate";
 import { DomainError } from "../domain/domain-error";
 import { assertMeshEndpointAllowed } from "../core/mesh-transport-config";
-import { signMeshPayload } from "./mesh-node-identity";
+import { signMeshPayload, signMeshPayloadLegacy } from "./mesh-node-identity";
 import { readMeshTlsIdentity, writeMeshTlsIdentity } from "./mesh-tls-store";
 
 const WORKER_TLS_IDENTITY_VERSION = 1;
@@ -239,11 +240,18 @@ export async function ensureMeshWorkerTlsIdentity(
           "The Mesh worker endpoint hostname changed; rotate the worker TLS identity before restarting.",
         );
       }
-      if (new NodeX509Certificate(existing.certificate).publicKey.asymmetricKeyType !== "rsa") return existing;
+      if (isP384Key(new NodeX509Certificate(existing.certificate).publicKey)) return existing;
     }
     const created = await createTlsIdentity(normalizedEndpoint);
     if (existing) {
-      created.rotation = await createMeshTlsRotation(existing, created, normalizedEndpoint, nodeId, signMeshPayload);
+      created.rotation = await createMeshTlsRotation(
+        existing,
+        created,
+        normalizedEndpoint,
+        nodeId,
+        signMeshPayload,
+        signMeshPayloadLegacy,
+      );
     }
     await writeMeshTlsIdentity("worker", JSON.stringify(created), Boolean(existing || options.rotate));
     return created;

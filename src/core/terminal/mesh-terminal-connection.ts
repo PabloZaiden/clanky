@@ -23,8 +23,7 @@ import type { MeshPeerRoute } from "@/shared/mesh";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { getWorkerRegistration } from "../../persistence/mesh";
 import {
-  ensureLocalMeshNodeIdentity,
-  signMeshPayload,
+  resolveMeshSigningCredentials,
 } from "../../persistence/mesh-node-identity";
 import { readMeshPayload, type MeshPayloadFields } from "../mesh-payload";
 import { buildMeshTerminalSessionSigningPayload, buildMeshTerminalStopSigningPayload, type UnsignedMeshTerminalSessionRequest } from "../mesh-terminal-protocol";
@@ -102,22 +101,23 @@ async function prepareTerminalRequest(
   ownerId: string,
   fetchImpl?: typeof globalThis.fetch,
 ) {
-  const identity = await ensureLocalMeshNodeIdentity();
   const registration = await getWorkerRegistration(nodeId, ownerId);
   if (!registration || registration.grantStatus !== "active") {
     throw new DomainError("mesh_terminal_target_unavailable", "The selected Mesh worker cannot accept terminal sessions.");
   }
   const protocolVersion = await discoverMeshWorkerGeneration(registration, undefined, fetchImpl);
+  const signing = await resolveMeshSigningCredentials(registration.controllerKeyConfirmedFingerprint);
   return {
     route: registration.route,
+    sign: signing.sign,
     envelope: {
       protocolVersion,
       capability: MESH_RETAINED_TERMINAL_CAPABILITY,
       requestId: crypto.randomUUID(),
-      callerNodeId: identity.nodeId,
-      callerPublicKey: identity.publicKey,
-      callerFingerprint: identity.fingerprint,
-      callerEncryptionPublicKey: identity.encryptionPublicKey,
+      callerNodeId: signing.nodeId,
+      callerPublicKey: signing.publicKey,
+      callerFingerprint: signing.fingerprint,
+      callerEncryptionPublicKey: signing.encryptionPublicKey,
       targetNodeId: nodeId,
       terminalSessionId,
       nonce: crypto.randomUUID(),
@@ -147,9 +147,9 @@ async function decodeTerminalResponse(response: Response): Promise<Record<string
 }
 
 export async function stopMeshTerminalRuntime(nodeId: string, terminalSessionId: string): Promise<void> {
-  const { route, envelope } = await prepareTerminalRequest(nodeId, terminalSessionId, requireExecutionOwnerUserId());
+  const { route, sign, envelope } = await prepareTerminalRequest(nodeId, terminalSessionId, requireExecutionOwnerUserId());
   const unsigned: Omit<MeshTerminalStopRequest, "signature"> = { ...envelope, intent: "stop" };
-  const request: MeshTerminalStopRequest = { ...unsigned, signature: await signMeshPayload(buildMeshTerminalStopSigningPayload(unsigned)) };
+  const request: MeshTerminalStopRequest = { ...unsigned, signature: await sign(buildMeshTerminalStopSigningPayload(unsigned)) };
   const response = await requestMeshPeer(route, "api/mesh/internal/terminal/session", {
     method: "POST",
     headers: terminalRequestHeaders(request),
@@ -451,7 +451,7 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
     launch?: MeshTerminalLaunch,
   ): Promise<OpenMeshTerminalSession> {
     const localUserId = this.config.localUserId ?? requireExecutionOwnerUserId();
-    const { route, envelope } = await prepareTerminalRequest(
+    const { route, sign, envelope } = await prepareTerminalRequest(
       this.config.executionNodeId, this.config.terminalSessionId, localUserId, this.fetchImpl,
     );
     if (this.disposed) {
@@ -466,7 +466,7 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
       directory: this.config.directory,
       environment: launch?.environment,
     };
-    const request = { ...unsigned, signature: await signMeshPayload(buildMeshTerminalSessionSigningPayload(unsigned)) };
+    const request = { ...unsigned, signature: await sign(buildMeshTerminalSessionSigningPayload(unsigned)) };
     const response = await this.post(route, request);
     const { protocolVersion } = envelope;
     if (response.protocolVersion !== protocolVersion) {

@@ -8,9 +8,10 @@ import {
   type ControllerTlsIdentity,
 } from "../persistence/controller-tls";
 import { normalizeMeshEnrollmentTarget } from "./mesh-target-discovery";
+import { isP384Key } from "../lib/key-algorithms";
 import { assertSelfSignedTlsCertificate } from "../lib/tls-certificate";
 import { createMeshTlsRotation } from "../lib/mesh-tls-rotation";
-import { signMeshPayload } from "../persistence/mesh-node-identity";
+import { signMeshPayload, signMeshPayloadLegacy } from "../persistence/mesh-node-identity";
 import { readStoredServerConfiguration, updateLocalServerConfiguration } from "../persistence/server-configuration";
 
 let activeIdentity: ControllerTlsIdentity | undefined;
@@ -83,9 +84,16 @@ export async function loadManagedControllerTls(endpoint: string, nodeId: string)
   if (new URL(identity.endpoint).hostname !== new URL(normalized).hostname) {
     throw new DomainError("controller_tls_endpoint_changed", "Changing the controller hostname requires explicit TLS rotation.");
   }
-  if (new X509Certificate(identity.certificate).publicKey.asymmetricKeyType === "rsa") {
+  if (!isP384Key(new X509Certificate(identity.certificate).publicKey)) {
     const replacement = await createControllerTlsIdentity(normalized);
-    replacement.rotation = await createMeshTlsRotation(identity, replacement, normalized, nodeId, signMeshPayload);
+    replacement.rotation = await createMeshTlsRotation(
+      identity,
+      replacement,
+      normalized,
+      nodeId,
+      signMeshPayload,
+      signMeshPayloadLegacy,
+    );
     await writeControllerTlsIdentity(replacement, { replace: true });
     return replacement;
   }

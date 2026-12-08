@@ -118,22 +118,27 @@ loss of that identity requires re-enrollment with a fresh command; workers do
 not silently accept a replacement certificate. Re-pairing updates the live
 connection's trust. Dispatched commands or prompts are never replayed.
 
-When upgrading from RSA, update and restart workers before updating the
-controller. On upgrade, Clanky switches its managed TLS certificates to
-ECDSA P-256 after a local TLS check. An enrolled peer with a valid RSA pin
-automatically verifies the replacement over TLS at the same HTTPS origin,
-using a proof signed by both the old TLS key and the existing Mesh signing
-key. It replaces its pin only after both checks succeed. The proof remains
-usable until the earlier of the two certificate expirations. Both peers must
-run the updated build; an older peer can be temporarily unavailable during
+When upgrading from RSA or ECDSA P-256, update and restart workers before
+updating the controller. On upgrade, Clanky switches its managed TLS
+certificates to ECDSA P-384 after a local TLS check. An enrolled peer with a
+valid RSA or P-256 pin automatically verifies the replacement over TLS at the
+same HTTPS origin, using a proof signed by both the old TLS key and the Mesh
+signing key. It replaces its pin only after both checks succeed. The proof
+remains usable until the earlier of the two certificate expirations. Both peers
+must run the updated build; an older peer can be temporarily unavailable during
 the upgrade. Unexpired, enrolled peers do not need to be re-enrolled.
 Re-enroll explicitly if the old pin expired or the prior key was lost.
 Browser trust and certificates managed outside Clanky are not migrated by Mesh.
 
-The required Mesh encryption key field also switches to P-256 on startup.
-An upgraded peer learns the new key from a verified request using the
-existing Ed25519 signing identity. Node IDs, signing fingerprints, and
-enrollment remain unchanged.
+The Mesh signing identity, encryption key field, and Device Auth JWT signing
+key also upgrade to ECDSA P-384 (`ES384`) on startup while retaining the legacy
+Ed25519 signing key during dual-support (Mesh v8/v9). Updated peers verify a
+dual-signed migration proof over Mesh v9 and persist the new P-384 identity
+without re-enrollment. A controller discards its legacy Ed25519 signing key
+automatically once all active workers (manual and automatic workspace workers),
+relays, collaboration guests, pending revocations, and legacy invitations have
+confirmed P-384. Inspect migration progress with `GET /api/mesh/crypto-migration`
+(and relay `/api/health`).
 
 ### Protocol evolution
 
@@ -640,11 +645,14 @@ clanky mesh relay status
 
 The relay URL must be the external HTTPS origin. Its reverse proxy must
 forward HTTP and WebSocket traffic while keeping the relay listener private.
-By default the relay keeps its signing identity in `relay.sqlite` under
-`CLANKY_DATA_DIR`. Persist `/app/data` for SQLite. After the first successful
-start, remove `CLANKY_RELAY_IDENTITY_BOOTSTRAP` or set it to the relay's
-own fingerprint from `clanky mesh relay status`. Keep
-`CLANKY_RELAY_CONTROLLER_FINGERPRINT` set to the controller's fingerprint.
+By default the relay keeps both its signing identity and its trusted controller
+pairing in `relay.sqlite` under `CLANKY_DATA_DIR` (or PostgreSQL when
+`CLANKY_DATABASE_URL` is configured). Persist `/app/data` for SQLite.
+`CLANKY_RELAY_CONTROLLER_FINGERPRINT` and `CLANKY_RELAY_IDENTITY_BOOTSTRAP` are
+required only for initial bootstrap/pairing; once persisted, the relay restores
+both across restarts even when those environment variables are removed or retain
+the original pre-migration bootstrap fingerprint during a P-384 upgrade. Providing
+an unrelated fingerprint fails closed.
 
 For TLS termination at a reverse proxy, configure `CLANKY_TRUST_PROXY=true`
 (enabled in the production image), sanitize `X-Forwarded-Proto` and the other

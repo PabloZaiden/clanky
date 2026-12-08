@@ -12,6 +12,7 @@ import {
   UpdateMeshInstanceNameSchema,
 } from "@/contracts/schemas/mesh";
 import { meshManager } from "../core/mesh-manager";
+import { getMeshCryptoMigrationStatus } from "../core/mesh-crypto-migration-status";
 import { domainErrorResponse, successResponse } from "./helpers";
 import { parseAndValidate } from "./validation";
 
@@ -38,6 +39,23 @@ export const meshRoutes = defineRoutes({
     async GET(_req, ctx): Promise<Response> {
       try {
         return Response.json(await meshManager.getStatus(ctx.requireUser().id));
+      } catch (error) {
+        return meshErrorResponse(error);
+      }
+    },
+  },
+  "/api/mesh/crypto-migration": {
+    auth: "owner",
+    sameOrigin: "mutations",
+    description: "Inspect the P-384 cryptographic migration status across local keys, workers, relays, and collaborators.",
+    operations: {
+      GET: { requestSchema: undefined, querySchema: undefined, automation: { policy: "read" } },
+    },
+    tags: ["mesh"],
+    async GET(_req, ctx): Promise<Response> {
+      ctx.requireOwner();
+      try {
+        return Response.json(await getMeshCryptoMigrationStatus());
       } catch (error) {
         return meshErrorResponse(error);
       }

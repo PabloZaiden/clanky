@@ -5,7 +5,11 @@ import type { MeshRelayPeerIdentity } from "@/shared/mesh-relay";
 import { DomainError } from "../../domain/domain-error";
 import { openMeshDataStream } from "../../core/mesh-relay-data-stream";
 import { normalizeMeshEnrollmentTarget } from "../../core/mesh-target-discovery";
-import { getClientKeyFingerprint, verifyClientSignature } from "./crypto";
+import {
+  getClientKeyFingerprint,
+  verifyClientSignature,
+  verifyClientSigningKeyMigrationProof,
+} from "./crypto";
 import { readWorkspaceClientProof } from "./proof";
 import type { CollaborationClientLogger } from "./types";
 
@@ -17,6 +21,7 @@ export async function openWorkspaceDirectStream(input: {
   headers: Record<string, string>;
   signal?: AbortSignal;
   logger?: CollaborationClientLogger;
+  onControllerIdentityMigrated?(next: { publicKey: string; fingerprint: string }): Promise<void> | void;
 }) {
   const url = new URL(WORKSPACE_DIRECT_PATH, normalizeMeshEnrollmentTarget(input.controllerUrl));
   url.protocol = "wss:";
@@ -32,15 +37,38 @@ export async function openWorkspaceDirectStream(input: {
         nodeId: input.identity.nodeId, publicKey: input.identity.publicKey,
         fingerprint: input.identity.fingerprint,
       },
+      expectedControllerFingerprint: input.controller.fingerprint,
       headers: input.headers,
     }),
     signal: input.signal, logger: input.logger,
     verifyReady: async (raw) => {
       const ready = WorkspaceDirectReadySchema.parse(raw);
-      if (await getClientKeyFingerprint(input.controller.publicKey) !== input.controller.fingerprint
-        || !await verifyClientSignature(workspaceDirectReadyPayload(ready), ready.signature, input.controller.publicKey)) {
+      if (await getClientKeyFingerprint(input.controller.publicKey) !== input.controller.fingerprint) {
         throw new DomainError("collaboration_controller_mismatch", "The direct controller identity does not match the invitation.");
       }
+      const payload = workspaceDirectReadyPayload(ready);
+      if (await verifyClientSignature(payload, ready.signature, input.controller.publicKey)) {
+        return;
+      }
+      if (
+        ready.protocolVersion >= 9
+        && ready.signingKeyMigration
+        && ready.signingKeyMigration.previousFingerprint === input.controller.fingerprint
+        && await verifyClientSigningKeyMigrationProof(ready.signingKeyMigration, {
+          scope: "mesh-node",
+          nodeId: input.controller.nodeId,
+          previousPublicKey: input.controller.publicKey,
+          previousFingerprint: input.controller.fingerprint,
+        })
+        && await verifyClientSignature(payload, ready.signature, ready.signingKeyMigration.nextPublicKey)
+      ) {
+        await input.onControllerIdentityMigrated?.({
+          publicKey: ready.signingKeyMigration.nextPublicKey,
+          fingerprint: ready.signingKeyMigration.nextFingerprint,
+        });
+        return;
+      }
+      throw new DomainError("collaboration_controller_mismatch", "The direct controller identity does not match the invitation.");
     },
   });
 }

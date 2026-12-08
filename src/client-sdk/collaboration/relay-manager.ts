@@ -32,16 +32,20 @@ export interface MeshRelayConnectionRequest {
   onAuthenticated?(frame: MeshRelayAuthOkFrame): void;
   onStatusChange?(status: MeshRelayConnectorStatus): void;
   shouldMaintain?(): boolean | Promise<boolean>;
-  refreshProtocol?(): Promise<MeshProtocolVersion>;
+  refreshProtocol?(): Promise<
+    MeshProtocolVersion | { protocolVersion: MeshProtocolVersion; relayFingerprint?: string }
+  >;
   onStopped?(): void;
 }
 
 export interface MeshRelayConnectorManagerOptions {
   socketFactory?: MeshRelayClientSocketFactory;
-  identity: MeshRelayConnectorOptions["identity"];
+  identity?: MeshRelayConnectorOptions["identity"];
   logger?: CollaborationClientLogger;
   /** Host-specific connector adaptation, without importing host services. */
-  createConnector?(options: MeshRelayConnectorOptions): MeshRelayConnector;
+  createConnector?(options: Omit<MeshRelayConnectorOptions, "identity"> & {
+    identity?: MeshRelayConnectorOptions["identity"];
+  }): MeshRelayConnector;
   baseDelayMs?: number;
   maxDelayMs?: number;
 }
@@ -251,17 +255,35 @@ export class MeshRelayConnectorManager {
         resolveClosed = resolve;
       });
       const create = this.options.createConnector
-        ?? ((options: MeshRelayConnectorOptions) => new MeshRelayConnector(options));
+        ?? ((options: Omit<MeshRelayConnectorOptions, "identity"> & {
+          identity?: MeshRelayConnectorOptions["identity"];
+        }) => {
+          if (!options.identity) {
+            throw new DomainError("mesh_relay_identity_missing", "A relay connector identity is required.");
+          }
+          return new MeshRelayConnector({ ...options, identity: options.identity });
+        });
       let connector: MeshRelayConnector | undefined;
       try {
         if (request.refreshProtocol) {
-          request.config = { ...request.config, protocolVersion: await request.refreshProtocol() };
+          const refreshed = await request.refreshProtocol();
+          if (typeof refreshed === "number") {
+            request.config = { ...request.config, protocolVersion: refreshed };
+          } else {
+            request.config = {
+              ...request.config,
+              protocolVersion: refreshed.protocolVersion,
+              ...(refreshed.relayFingerprint
+                ? { relayFingerprint: refreshed.relayFingerprint }
+                : {}),
+            };
+          }
         }
         if (!this.running) return;
         connector = create({
           config: request.config,
           inbound: request.inbound,
-          identity: this.options.identity,
+          ...(this.options.identity ? { identity: this.options.identity } : {}),
           logger: this.log,
           ...(this.options.socketFactory ? { socketFactory: this.options.socketFactory } : {}),
           onStatusChange: (status) => {

@@ -17,9 +17,17 @@ import {
   insertCollaborationConnection,
   listActiveCollaborationConnectionsInternal,
   listCollaborationConnections,
+  migrateCollaborationConnectionIdentity,
   requireCollaborationConnection,
   revokeCollaborationConnection,
+  updateCollaborationConnectionPeerIdentities,
 } from "../persistence/collaboration-connections";
+import {
+  createP384KeyPair,
+  createSigningKeyMigrationProof,
+  getSigningKeyAlgorithm,
+} from "../lib/key-algorithms";
+import type { SigningKeyMigrationProof } from "@/contracts/schemas/crypto-migration";
 import { requireCollaborationLocalUserId } from "./collaboration-authority";
 import {
   createCollaborationSigner,
@@ -78,6 +86,78 @@ export class CollaborationConnections {
         return signer(payload);
       },
     };
+  }
+
+  async updateConnectionPeerIdentities(
+    connectionId: string,
+    expectedRevision: string,
+    update: {
+      controller?: { publicKey: string; fingerprint: string };
+      relayFingerprint?: string;
+    },
+  ): Promise<CollaborationConnection> {
+    const localUserId = await requireCollaborationLocalUserId();
+    return await updateCollaborationConnectionPeerIdentities(
+      localUserId,
+      connectionId,
+      expectedRevision,
+      update,
+    );
+  }
+
+  async prepareConnectionIdentityMigrationInternal(
+    connectionId: string,
+    localUserId: string,
+  ): Promise<{
+    nextIdentity: { nodeId: string; publicKey: string; fingerprint: string };
+    nextPrivateKey: string;
+    sign(payload: string): Promise<string>;
+    proof: SigningKeyMigrationProof;
+  } | null> {
+    const connection = await requireCollaborationConnection(localUserId, connectionId);
+    if (getSigningKeyAlgorithm(connection.identity.publicKey) !== "ed25519") {
+      return null;
+    }
+    const previousPrivateKey = await getCollaborationConnectionPrivateKeyInternal(
+      localUserId,
+      connectionId,
+      new Date().toISOString(),
+    );
+    const next = createP384KeyPair();
+    const nextIdentity = {
+      nodeId: connection.identity.nodeId,
+      publicKey: next.publicKey,
+      fingerprint: next.fingerprint,
+    };
+    const proof = createSigningKeyMigrationProof({
+      scope: "collaboration-client",
+      nodeId: connection.identity.nodeId,
+      previousPublicKey: connection.identity.publicKey,
+      previousPrivateKey,
+      nextPublicKey: next.publicKey,
+      nextPrivateKey: next.privateKey,
+    });
+    const signer = createCollaborationSigner(nextIdentity, next.privateKey);
+    return {
+      nextIdentity,
+      nextPrivateKey: next.privateKey,
+      sign: async (payload: string) => signer(payload),
+      proof,
+    };
+  }
+
+  async commitConnectionIdentityMigration(
+    connectionId: string,
+    expectedRevision: string,
+    next: { publicKey: string; fingerprint: string; privateKey: string },
+  ): Promise<CollaborationConnection> {
+    const localUserId = await requireCollaborationLocalUserId();
+    return await migrateCollaborationConnectionIdentity(
+      localUserId,
+      connectionId,
+      expectedRevision,
+      next,
+    );
   }
 
   async revokeConnection(connectionId: string, expectedRevision: string): Promise<void> {

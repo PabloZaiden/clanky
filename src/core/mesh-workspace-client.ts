@@ -17,6 +17,7 @@ import type { MeshRelayDataStream } from "./mesh-relay-data-stream";
 import { performMeshRelayHttpRequest } from "./mesh-relay-http-client";
 import { MESH_RELAY_RESPONSE_FLOW_HEADER } from "./mesh-relay-http-response-flow";
 import { createWorkspaceClientProof, readWorkspaceClientProof } from "../client-sdk/collaboration/proof";
+import { verifyClientSigningKeyMigrationProof } from "../client-sdk/collaboration/crypto";
 import { discoverMeshEnrollmentTarget } from "./mesh-target-discovery";
 import { MESH_PROTOCOL_VERSION } from "@/shared/mesh-protocol";
 import { MeshRelayStreamError } from "./mesh-relay-errors";
@@ -31,12 +32,17 @@ export type MeshWorkspaceClientOptions = CollaborationRoute & {
   enrollmentAdmission?: string;
   logger?: CollaborationClientLogger;
   onStatusChange?(status: MeshRelayConnectorStatus): void;
+  onControllerIdentityMigrated?(next: { publicKey: string; fingerprint: string }): Promise<void> | void;
+  onRelayIdentityMigrated?(next: { relayUrl: string; previousFingerprint: string; nextFingerprint: string }): Promise<void> | void;
 }
 
 export class MeshWorkspaceClient {
   private readonly manager: MeshRelayConnectorManager;
   private readonly streams = new Set<MeshRelayDataStream>();
   private readonly opening = new Set<Promise<MeshRelayDataStream>>();
+  private controllerPublicKey: string;
+  private controllerFingerprint: string;
+  private relayFingerprint?: string;
   private started = false;
   private stopping?: Promise<void>;
   private lifetime = new AbortController();
@@ -44,6 +50,11 @@ export class MeshWorkspaceClient {
   private directStatus: MeshRelayConnectorStatus = "idle";
 
   constructor(private readonly options: MeshWorkspaceClientOptions) {
+    this.controllerPublicKey = options.controllerPublicKey;
+    this.controllerFingerprint = options.controllerFingerprint;
+    if (options.controllerUrl === undefined) {
+      this.relayFingerprint = options.relayFingerprint;
+    }
     this.manager = new MeshRelayConnectorManager({
       identity: options.identity,
       logger: options.logger,
@@ -89,21 +100,68 @@ export class MeshWorkspaceClient {
     const refreshProtocol = async () => {
       const discovered = await discoverMeshEnrollmentTarget(relayUrl);
       const descriptor = discovered.descriptor;
-      if (descriptor.role !== "relay"
+      if (
+        descriptor.role !== "relay"
         || descriptor.workspaceClientVersion !== MESH_RELAY_WORKSPACE_CLIENT_VERSION
-        || descriptor.fingerprint !== this.options.relayFingerprint
         || descriptor.controllerNodeId !== this.options.controllerNodeId
-        || descriptor.controllerFingerprint !== this.options.controllerFingerprint) {
+      ) {
         throw new DomainError("collaboration_relay_incompatible", "The relay does not support the invited controller and workspace client protocol.");
       }
-      return discovered.negotiatedProtocolVersion;
+      if (descriptor.fingerprint !== this.relayFingerprint) {
+        const previousRelayFingerprint = this.relayFingerprint;
+        if (
+          !previousRelayFingerprint
+          || discovered.negotiatedProtocolVersion < 9
+          || !descriptor.signingKeyMigration
+          || !await verifyClientSigningKeyMigrationProof(descriptor.signingKeyMigration, {
+            scope: "mesh-relay",
+            previousFingerprint: previousRelayFingerprint,
+            nextPublicKey: descriptor.publicKey,
+            nextFingerprint: descriptor.fingerprint,
+          })
+        ) {
+          throw new DomainError("collaboration_relay_incompatible", "The relay does not support the invited controller and workspace client protocol.");
+        }
+        await this.options.onRelayIdentityMigrated?.({
+          relayUrl,
+          previousFingerprint: previousRelayFingerprint,
+          nextFingerprint: descriptor.fingerprint,
+        });
+        this.relayFingerprint = descriptor.fingerprint;
+      }
+      if (descriptor.controllerFingerprint !== this.controllerFingerprint) {
+        if (
+          discovered.negotiatedProtocolVersion < 9
+          || !descriptor.controllerSigningKeyMigration
+          || !await verifyClientSigningKeyMigrationProof(descriptor.controllerSigningKeyMigration, {
+            scope: "mesh-node",
+            nodeId: this.options.controllerNodeId,
+            previousPublicKey: this.controllerPublicKey,
+            previousFingerprint: this.controllerFingerprint,
+            nextFingerprint: descriptor.controllerFingerprint,
+          })
+        ) {
+          throw new DomainError("collaboration_relay_incompatible", "The relay does not support the invited controller and workspace client protocol.");
+        }
+        const nextController = {
+          publicKey: descriptor.controllerSigningKeyMigration.nextPublicKey,
+          fingerprint: descriptor.controllerSigningKeyMigration.nextFingerprint,
+        };
+        await this.options.onControllerIdentityMigrated?.(nextController);
+        this.controllerPublicKey = nextController.publicKey;
+        this.controllerFingerprint = nextController.fingerprint;
+      }
+      return {
+        protocolVersion: discovered.negotiatedProtocolVersion,
+        ...(this.relayFingerprint ? { relayFingerprint: this.relayFingerprint } : {}),
+      };
     };
     this.lifetime = new AbortController();
     this.started = true;
     this.manager.start({
       config: {
         relayUrl,
-        relayFingerprint: this.options.relayFingerprint,
+        relayFingerprint: this.relayFingerprint!,
         role: "client",
         targetNodeId: this.options.controllerNodeId,
         protocolVersion: MESH_PROTOCOL_VERSION,
@@ -128,9 +186,11 @@ export class MeshWorkspaceClient {
       headers?: HeadersInit;
       body?: BodyInit | null;
       signal?: AbortSignal;
+      identity?: MeshRelayConnectorIdentity;
     },
   ): Promise<Response> {
-    const headers = await createWorkspaceClientProof(this.options.identity, {
+    const signingIdentity = input.identity ?? this.options.identity;
+    const headers = await createWorkspaceClientProof(signingIdentity, {
       controllerNodeId: this.options.controllerNodeId,
       kind: input.kind,
       method: input.method,
@@ -146,6 +206,7 @@ export class MeshWorkspaceClient {
       path: input.kind === "enrollment" ? MESH_RELAY_CLIENT_ENROLLMENT_PATH : MESH_RELAY_CLIENT_OPERATION_PATH,
       headers,
       signal: input.signal,
+      identity: signingIdentity,
     });
     return await performMeshRelayHttpRequest(stream, {
       body: input.body,
@@ -180,6 +241,7 @@ export class MeshWorkspaceClient {
     path: string;
     headers: Record<string, string>;
     signal?: AbortSignal;
+    identity?: MeshRelayConnectorIdentity;
   }): Promise<MeshRelayDataStream> {
     if (!this.started) {
       throw new DomainError("collaboration_disconnected", "The workspace controller is disconnected.");
@@ -202,6 +264,7 @@ export class MeshWorkspaceClient {
     path: string;
     headers: Record<string, string>;
     signal?: AbortSignal;
+    identity?: MeshRelayConnectorIdentity;
   }): Promise<MeshRelayDataStream> {
     try {
       const signal = input.signal
@@ -211,16 +274,25 @@ export class MeshWorkspaceClient {
       const stream = this.options.controllerUrl !== undefined
         ? await openWorkspaceDirectStream({
           controllerUrl: this.options.controllerUrl,
-          controller: { nodeId: this.options.controllerNodeId, publicKey: this.options.controllerPublicKey,
-            fingerprint: this.options.controllerFingerprint },
-          identity: this.options.identity, kind: input.kind, headers: input.headers,
+          controller: {
+            nodeId: this.options.controllerNodeId,
+            publicKey: this.controllerPublicKey,
+            fingerprint: this.controllerFingerprint,
+          },
+          identity: input.identity ?? this.options.identity,
+          kind: input.kind, headers: input.headers,
           signal, logger: this.options.logger,
+          onControllerIdentityMigrated: async (next) => {
+            await this.options.onControllerIdentityMigrated?.(next);
+            this.controllerPublicKey = next.publicKey;
+            this.controllerFingerprint = next.fingerprint;
+          },
         })
         : await this.manager.resolveConnector({
         kind: "relay",
         targetNodeId: this.options.controllerNodeId,
         relayUrl: this.options.relayUrl,
-        relayFingerprint: this.options.relayFingerprint,
+        relayFingerprint: this.relayFingerprint!,
       }).openStream({
         ...input,
         kind: input.kind === "probe" ? "http" : input.kind,

@@ -15,7 +15,7 @@ import type { MeshTcpTunnelSessionRequest } from "@/contracts/schemas/mesh-tcp-t
 import { getWorkerRegistration } from "../persistence/mesh";
 import {
   ensureLocalMeshNodeIdentity,
-  signMeshPayload,
+  resolveMeshSigningCredentials,
 } from "../persistence/mesh-node-identity";
 import { readMeshPayload, type MeshPayloadFields } from "./mesh-payload";
 import { buildMeshTcpTunnelSigningPayload } from "./mesh-tcp-tunnel-protocol";
@@ -100,13 +100,14 @@ class MeshTcpTunnel extends EventEmitter implements TcpTunnel {
       Date.now() + MESH_TCP_TUNNEL_SESSION_REQUEST_TTL_MS,
     ).toISOString();
     const buildRequest = async (): Promise<MeshTcpTunnelSessionRequest> => {
+      const signing = await resolveMeshSigningCredentials(registration.controllerKeyConfirmedFingerprint);
       const unsigned: Omit<MeshTcpTunnelSessionRequest, "signature"> = {
         protocolVersion,
         capability: MESH_TCP_TUNNEL_CAPABILITY,
         requestId: crypto.randomUUID(),
-        callerNodeId: identity.nodeId,
-        callerPublicKey: identity.publicKey,
-        callerFingerprint: identity.fingerprint,
+        callerNodeId: signing.nodeId,
+        callerPublicKey: signing.publicKey,
+        callerFingerprint: signing.fingerprint,
         callerEncryptionPublicKey: identity.encryptionPublicKey,
         targetNodeId: host.nodeId,
         remoteHost: this.remoteHost,
@@ -116,7 +117,7 @@ class MeshTcpTunnel extends EventEmitter implements TcpTunnel {
       };
       return {
         ...unsigned,
-        signature: await signMeshPayload(buildMeshTcpTunnelSigningPayload(unsigned)),
+        signature: await signing.sign(buildMeshTcpTunnelSigningPayload(unsigned)),
       };
     };
     const request = await buildRequest();

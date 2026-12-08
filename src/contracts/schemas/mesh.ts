@@ -16,6 +16,7 @@ import {
   ExecutionHostPlatformSchema,
 } from "./execution-host";
 import { ControllerRelayNameSchema, ControllerRelayUrlSchema } from "./mesh-relay";
+import { SigningKeyMigrationProofSchema } from "./crypto-migration";
 import {
   assertMeshProtocolMetadata,
   MeshProtocolGenerationSchema,
@@ -72,9 +73,50 @@ export const MeshWorkerProtocolDescriptorSchema = z.object({
   controlTools: z.literal(MESH_EXECUTION_CONTROL_VERSION),
   continuity: z.literal(1),
   encryptionPublicKey: z.string().min(1).max(2048),
+  signingKeyMigration: SigningKeyMigrationProofSchema.optional(),
   signature: z.string().min(1).max(16_384),
-}).strict().superRefine(assertMeshProtocolMetadata);
+}).strict().superRefine((value, context) => {
+  assertMeshProtocolMetadata(value, context);
+  if (value.protocolVersion < 9 && value.signingKeyMigration !== undefined) {
+    context.addIssue({
+      code: "custom",
+      path: ["signingKeyMigration"],
+      message: "signingKeyMigration is only supported on Mesh protocol v9 or newer",
+    });
+  }
+});
 export type MeshWorkerProtocolDescriptor = z.infer<typeof MeshWorkerProtocolDescriptorSchema>;
+
+export const MeshIdentityMigrationRequestSchema = z.object({
+  protocolVersion: z.literal(9),
+  controllerNodeId: z.string().trim().min(1),
+  controllerPublicKey: z.string().min(1),
+  controllerFingerprint: z.string().trim().min(1),
+  controllerEncryptionPublicKey: z.string().min(1),
+  confirmedWorkerFingerprint: z.string().trim().min(1),
+  controllerSigningKeyMigration: SigningKeyMigrationProofSchema.optional(),
+  nonce: z.string().trim().min(1).max(200),
+  sentAt: z.string().datetime(),
+  signature: z.string().trim().min(1),
+  legacySignature: z.string().trim().min(1).optional(),
+}).strict();
+
+export const MeshIdentityMigrationResponseSchema = z.object({
+  protocolVersion: z.literal(9),
+  workerNodeId: z.string().trim().min(1),
+  controllerNodeId: z.string().trim().min(1),
+  requestNonce: z.string().trim().min(1).max(200),
+  workerPublicKey: z.string().min(1),
+  workerFingerprint: z.string().trim().min(1),
+  workerEncryptionPublicKey: z.string().min(1),
+  confirmedControllerFingerprint: z.string().trim().min(1),
+  workerSigningKeyMigration: SigningKeyMigrationProofSchema.optional(),
+  workerLegacyRetired: z.boolean(),
+  signature: z.string().trim().min(1),
+}).strict();
+
+export type MeshIdentityMigrationRequest = z.infer<typeof MeshIdentityMigrationRequestSchema>;
+export type MeshIdentityMigrationResponse = z.infer<typeof MeshIdentityMigrationResponseSchema>;
 
 // --- Controller-side enrollment token ---
 

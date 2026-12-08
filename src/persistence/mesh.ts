@@ -77,6 +77,7 @@ export interface SaveWorkerRegistrationInput {
   workerSupportedProtocolVersions: readonly MeshProtocolGeneration[];
   workerPreferredProtocolVersion: MeshProtocolGeneration;
   workerNegotiatedProtocolVersion: MeshProtocolVersion;
+  controllerKeyConfirmedFingerprint?: string | null;
   registrationScope?: "global" | "workspace";
   workspaceWorkerEnrollmentId?: string;
   workspaceId?: string;
@@ -161,10 +162,10 @@ export async function saveWorkerRegistration(
       workspace_worker_enrollment_id, workspace_id,
       worker_binary_version, worker_supported_protocol_versions_json,
       worker_preferred_protocol_version, worker_negotiated_protocol_version,
-      worker_protocol_updated_at, grant_status, created_at, updated_at
+      worker_protocol_updated_at, controller_key_confirmed_fingerprint, grant_status, created_at, updated_at
     ) VALUES (
       $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-      $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, 'active', $27, $27
+      $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, 'active', $27, $27
     )
     ON CONFLICT(local_user_id, worker_node_id) DO UPDATE SET
       worker_instance_name = excluded.worker_instance_name,
@@ -189,6 +190,7 @@ export async function saveWorkerRegistration(
       worker_preferred_protocol_version = excluded.worker_preferred_protocol_version,
       worker_negotiated_protocol_version = excluded.worker_negotiated_protocol_version,
       worker_protocol_updated_at = excluded.worker_protocol_updated_at,
+      controller_key_confirmed_fingerprint = excluded.controller_key_confirmed_fingerprint,
       registration_scope = excluded.registration_scope,
       workspace_worker_enrollment_id = excluded.workspace_worker_enrollment_id,
       workspace_id = excluded.workspace_id,
@@ -223,6 +225,7 @@ export async function saveWorkerRegistration(
         input.workerPreferredProtocolVersion,
         input.workerNegotiatedProtocolVersion,
         now,
+        input.controllerKeyConfirmedFingerprint ?? null,
       ],
     );
     if (!row) throw new Error("Failed to save worker registration");
@@ -276,6 +279,69 @@ export async function migrateWorkerEncryptionKey(worker: MeshWorkerRegistration,
       worker.workerPublicKey, worker.workerEncryptionPublicKey],
   );
   return result.changes === 1;
+}
+
+export async function migrateWorkerSigningKey(
+  worker: MeshWorkerRegistration,
+  next: {
+    publicKey: string;
+    fingerprint: string;
+    encryptionPublicKey?: string;
+  },
+): Promise<boolean> {
+  return await getSqlConnection().transaction(async (transaction) => {
+    const result = await transaction.run(
+      `UPDATE mesh_worker_registrations
+       SET worker_public_key = $1,
+           worker_fingerprint = $2,
+           worker_encryption_public_key = COALESCE($3, worker_encryption_public_key),
+           updated_at = $4
+       WHERE worker_node_id = $5 AND local_user_id = $6 AND grant_status = 'active'
+         AND worker_public_key IN ($7, $1)`,
+      [
+        next.publicKey,
+        next.fingerprint,
+        next.encryptionPublicKey ?? null,
+        new Date().toISOString(),
+        worker.workerNodeId,
+        worker.localUserId,
+        worker.workerPublicKey,
+      ],
+    );
+    if (result.changes !== 1) return false;
+    await transaction.run(
+      "UPDATE ssh_key_sources SET host_fingerprint = $1 WHERE user_id = $2 AND host_fingerprint = $3",
+      [next.fingerprint, worker.localUserId, worker.workerFingerprint],
+    );
+    return true;
+  });
+}
+
+export async function confirmWorkerControllerSigningKey(
+  worker: Pick<MeshWorkerRegistration, "workerNodeId" | "localUserId">,
+  controllerFingerprint: string,
+): Promise<boolean> {
+  const result = await getSqlExecutor().run(
+    `UPDATE mesh_worker_registrations
+     SET controller_key_confirmed_fingerprint = $1, updated_at = $2
+     WHERE worker_node_id = $3 AND local_user_id = $4 AND grant_status = 'active'`,
+    [controllerFingerprint, new Date().toISOString(), worker.workerNodeId, worker.localUserId],
+  );
+  return result.changes === 1;
+}
+
+export async function listAllActiveWorkerRegistrations(): Promise<MeshWorkerRegistration[]> {
+  const rows = await getSqlExecutor().all<WorkerRegistrationRow>(
+    "SELECT * FROM mesh_worker_registrations WHERE grant_status = 'active' ORDER BY created_at ASC",
+  );
+  return mapValidWorkerRegistrationRows(rows);
+}
+
+export async function countAllPendingWorkerRevocations(): Promise<number> {
+  const row = await getSqlExecutor().get<{ count: number }>(
+    "SELECT COUNT(*) AS count FROM mesh_worker_revocations",
+  );
+  return Number(row?.count ?? 0);
 }
 
 export async function migrateWorkerTlsPin(
@@ -683,6 +749,7 @@ export interface SaveControllerGrantInput {
   controllerSupportedProtocolVersions: readonly MeshProtocolGeneration[];
   controllerPreferredProtocolVersion: MeshProtocolGeneration;
   controllerNegotiatedProtocolVersion: MeshProtocolVersion;
+  workerKeyConfirmedFingerprint?: string | null;
 }
 
 export class InconsistentMeshControllerRelayGrantError extends Error {
@@ -722,9 +789,9 @@ export async function saveControllerGrant(
       controller_tls_certificate, controller_tls_fingerprint,
       controller_binary_version, controller_supported_protocol_versions_json,
       controller_preferred_protocol_version, controller_negotiated_protocol_version,
-      controller_protocol_updated_at,
+      controller_protocol_updated_at, worker_key_confirmed_fingerprint,
       grant_status, created_at, updated_at
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 'active', $16, $16)
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, 'active', $16, $16)
     ON CONFLICT(controller_node_id) DO UPDATE SET
       controller_instance_name = excluded.controller_instance_name,
       controller_public_key = excluded.controller_public_key,
@@ -741,6 +808,7 @@ export async function saveControllerGrant(
       controller_preferred_protocol_version = excluded.controller_preferred_protocol_version,
       controller_negotiated_protocol_version = excluded.controller_negotiated_protocol_version,
       controller_protocol_updated_at = excluded.controller_protocol_updated_at,
+      worker_key_confirmed_fingerprint = excluded.worker_key_confirmed_fingerprint,
       grant_status = 'active',
       updated_at = excluded.updated_at
     RETURNING *`,
@@ -769,6 +837,7 @@ export async function saveControllerGrant(
         input.controllerPreferredProtocolVersion,
         input.controllerNegotiatedProtocolVersion,
         now,
+        input.workerKeyConfirmedFingerprint ?? null,
       ],
     );
     if (!row) throw new Error("Failed to save controller grant");
@@ -799,6 +868,65 @@ export async function migrateControllerEncryptionKey(grant: MeshControllerGrant,
        AND controller_encryption_public_key IN ($5, $1)`,
     [publicKey, new Date().toISOString(), grant.controllerNodeId, grant.controllerPublicKey,
       grant.controllerEncryptionPublicKey],
+  );
+  return result.changes === 1;
+}
+
+export async function migrateControllerGrantSigningKey(
+  grant: MeshControllerGrant,
+  next: {
+    publicKey: string;
+    fingerprint: string;
+    encryptionPublicKey?: string;
+    workerKeyConfirmedFingerprint?: string;
+  },
+): Promise<boolean> {
+  const result = await getSqlExecutor().run(
+    `UPDATE mesh_controller_grants
+     SET controller_public_key = $1,
+         controller_fingerprint = $2,
+         controller_encryption_public_key = COALESCE($3, controller_encryption_public_key),
+         worker_key_confirmed_fingerprint = COALESCE($4, worker_key_confirmed_fingerprint),
+         updated_at = $5
+     WHERE controller_node_id = $6 AND grant_status = 'active'
+       AND controller_public_key IN ($7, $1)`,
+    [
+      next.publicKey,
+      next.fingerprint,
+      next.encryptionPublicKey ?? null,
+      next.workerKeyConfirmedFingerprint ?? null,
+      new Date().toISOString(),
+      grant.controllerNodeId,
+      grant.controllerPublicKey,
+    ],
+  );
+  return result.changes === 1;
+}
+
+export async function confirmControllerGrantWorkerSigningKey(
+  grant: Pick<MeshControllerGrant, "controllerNodeId">,
+  workerFingerprint: string,
+): Promise<boolean> {
+  const result = await getSqlExecutor().run(
+    `UPDATE mesh_controller_grants
+     SET worker_key_confirmed_fingerprint = $1, updated_at = $2
+     WHERE controller_node_id = $3 AND grant_status = 'active'`,
+    [workerFingerprint, new Date().toISOString(), grant.controllerNodeId],
+  );
+  return result.changes === 1;
+}
+
+export async function migrateControllerGrantRelayFingerprint(
+  controllerNodeId: string,
+  oldRelayFingerprint: string,
+  newRelayFingerprint: string,
+): Promise<boolean> {
+  const result = await getSqlExecutor().run(
+    `UPDATE mesh_controller_grants
+     SET relay_fingerprint = $1, updated_at = $2
+     WHERE controller_node_id = $3 AND grant_status = 'active'
+       AND route_kind = 'relay' AND relay_fingerprint IN ($4, $1)`,
+    [newRelayFingerprint, new Date().toISOString(), controllerNodeId, oldRelayFingerprint],
   );
   return result.changes === 1;
 }
@@ -960,6 +1088,7 @@ interface WorkerRegistrationRow {
   worker_preferred_protocol_version: number | null;
   worker_negotiated_protocol_version: number | null;
   worker_protocol_updated_at: string | null;
+  controller_key_confirmed_fingerprint: string | null;
   last_seen_at: string | null;
   created_at: string;
   updated_at: string;
@@ -1126,6 +1255,7 @@ function mapWorkerRegistrationRow(
       row.worker_negotiated_protocol_version,
       row.worker_node_id,
     ),
+    controllerKeyConfirmedFingerprint: row.controller_key_confirmed_fingerprint ?? null,
   };
 }
 
@@ -1166,6 +1296,7 @@ interface ControllerGrantRow {
   controller_preferred_protocol_version: number | null;
   controller_negotiated_protocol_version: number | null;
   controller_protocol_updated_at: string | null;
+  worker_key_confirmed_fingerprint: string | null;
   grant_status: string;
   created_at: string;
   updated_at: string;
@@ -1235,5 +1366,6 @@ function mapControllerGrantRow(
       row.controller_negotiated_protocol_version,
       row.controller_node_id,
     ),
+    workerKeyConfirmedFingerprint: row.worker_key_confirmed_fingerprint ?? null,
   };
 }

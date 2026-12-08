@@ -24,9 +24,9 @@ export function countMeshProtocolSessions<T>(
   sessions: Iterable<T>,
   describe: (session: T) => { protocolVersion: MeshProtocolVersion; expiresAt: number },
 ): Record<MeshProtocolVersion, number> {
-  const counts: Record<MeshProtocolVersion, number> = {
-    [MESH_PROTOCOL_PREFERRED_VERSION]: 0,
-  };
+  const counts = Object.fromEntries(
+    MESH_SUPPORTED_PROTOCOL_VERSIONS.map((version) => [version, 0]),
+  ) as Record<MeshProtocolVersion, number>;
   const now = Date.now();
   for (const session of sessions) {
     const descriptor = describe(session);

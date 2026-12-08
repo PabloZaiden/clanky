@@ -2,7 +2,7 @@ import { createPrivateKey, createPublicKey, sign, verify, X509Certificate } from
 import { isIP } from "node:net";
 import { checkServerIdentity, connect } from "node:tls";
 import { z } from "zod";
-import { isP256Key } from "./p256";
+import { getSigningKeyAlgorithm, getTlsKeyAlgorithm, isP384Key } from "./key-algorithms";
 import { assertSelfSignedTlsCertificate } from "./tls-certificate";
 
 export const MESH_TLS_ROTATION_PATH = "/api/mesh/internal/tls-rotation";
@@ -19,11 +19,30 @@ export const MeshTlsRotationSchema = z.object({
   expiresAt: z.int(),
   tlsSignature: SignatureSchema,
   meshSignature: SignatureSchema,
+  legacyMeshSignature: SignatureSchema.optional(),
 }).strict();
 export type MeshTlsRotation = z.infer<typeof MeshTlsRotationSchema>;
 
-type RotationPayload = Omit<MeshTlsRotation, "tlsSignature" | "meshSignature">;
+type RotationPayload = Omit<MeshTlsRotation, "tlsSignature" | "meshSignature" | "legacyMeshSignature">;
 type TlsKeyPair = { certificate: string; privateKey: string };
+
+function isSupportedPreviousTlsAlgorithm(key: ReturnType<typeof createPublicKey>): boolean {
+  try {
+    const alg = getTlsKeyAlgorithm(key);
+    return alg === "rsa" || alg === "p256";
+  } catch {
+    return false;
+  }
+}
+
+function isSupportedMeshSigningKey(publicKey: string): boolean {
+  try {
+    const alg = getSigningKeyAlgorithm(publicKey);
+    return alg === "ed25519" || alg === "p384";
+  } catch {
+    return false;
+  }
+}
 
 function signingPayload(proof: RotationPayload): string {
   return JSON.stringify(["clanky-mesh-tls-rotation-v1", proof.nodeId, proof.endpoint,
@@ -83,14 +102,15 @@ export async function createMeshTlsRotation(
   endpoint: string,
   nodeId: string,
   signMeshPayload: (payload: string) => Promise<string>,
+  signLegacyMeshPayload?: (payload: string) => Promise<string | null>,
 ): Promise<MeshTlsRotation> {
   const url = new URL(endpoint);
   const previousFingerprint = assertSelfSignedTlsCertificate(previous.certificate, hostname(url));
   const nextFingerprint = assertSelfSignedTlsCertificate(next.certificate, hostname(url));
   const previousCertificate = new X509Certificate(previous.certificate);
   const nextCertificate = new X509Certificate(next.certificate);
-  if (previousCertificate.publicKey.asymmetricKeyType !== "rsa" || !isP256Key(nextCertificate.publicKey)) {
-    throw new Error("Only migration from an RSA TLS certificate to P-256 is supported.");
+  if (!isSupportedPreviousTlsAlgorithm(previousCertificate.publicKey) || !isP384Key(nextCertificate.publicKey)) {
+    throw new Error("Only migration from an RSA or P-256 TLS certificate to P-384 is supported.");
   }
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -111,10 +131,12 @@ export async function createMeshTlsRotation(
     expiresAt: Math.min(Date.parse(previousCertificate.validTo), Date.parse(nextCertificate.validTo)),
   };
   const payload = signingPayload(unsigned);
+  const legacyMeshSignature = signLegacyMeshPayload ? await signLegacyMeshPayload(payload) : null;
   return MeshTlsRotationSchema.parse({
     ...unsigned,
     tlsSignature: sign("sha256", Buffer.from(payload), createPrivateKey(previous.privateKey)).toString("base64url"),
     meshSignature: await signMeshPayload(payload),
+    ...(legacyMeshSignature ? { legacyMeshSignature } : {}),
   });
 }
 
@@ -130,15 +152,18 @@ export function verifyMeshTlsRotation(
   assertSelfSignedTlsCertificate(candidate.toString(), name, proof.nextFingerprint);
   const now = Date.now();
   const payload = signingPayload(proof);
+  const meshVerified = verifyMeshPayloadSignature(payload, proof.meshSignature, peer.publicKey)
+    || (proof.legacyMeshSignature !== undefined
+      && verifyMeshPayloadSignature(payload, proof.legacyMeshSignature, peer.publicKey));
   if (proof.nodeId !== peer.nodeId || proof.endpoint !== peer.endpoint.origin
     || proof.previousFingerprint !== peer.fingerprint
-    || previous.publicKey.asymmetricKeyType !== "rsa" || !isP256Key(candidate.publicKey)
-    || createPublicKey(peer.publicKey).asymmetricKeyType !== "ed25519"
+    || !isSupportedPreviousTlsAlgorithm(previous.publicKey) || !isP384Key(candidate.publicKey)
+    || !isSupportedMeshSigningKey(peer.publicKey)
     || proof.issuedAt > now + 5 * 60_000 || proof.expiresAt <= Math.max(now, proof.issuedAt)
     || proof.issuedAt < Math.max(Date.parse(previous.validFrom), Date.parse(candidate.validFrom))
     || proof.expiresAt > Math.min(Date.parse(previous.validTo), Date.parse(candidate.validTo))
     || !verify("sha256", Buffer.from(payload), previous.publicKey, Buffer.from(proof.tlsSignature, "base64url"))
-    || !verifyMeshPayloadSignature(payload, proof.meshSignature, peer.publicKey)) {
+    || !meshVerified) {
     throw new Error("The certificate rotation does not match the previously trusted Mesh identity.");
   }
 }

@@ -12,6 +12,7 @@ import type {
   RefreshSessionRecord,
   RefreshSessionRotationResult,
   SetupLinkCompletionResult,
+  SigningKeyRecord,
   StoredPasskey,
   StoredPassword,
   UserRecord,
@@ -190,13 +191,15 @@ export function createAccountStore(connection: SqlConnection): ClankyAccountStor
     };
   }
 
-  function mapSigningKey(row: Row) {
+  function mapSigningKey(row: Row): SigningKeyRecord {
     return {
       alg: text(row["alg"]),
       kid: text(row["kid"]),
       publicJwk: json<Record<string, unknown>>(row["public_jwk"], {}),
       privateJwk: json<Record<string, unknown>>(row["private_jwk"], {}),
       createdAt: text(row["created_at"]),
+      active: Number(row["active"] ?? 1) === 1,
+      retiredAt: optionalText(row["retired_at"]),
     };
   }
 
@@ -861,14 +864,18 @@ export function createAccountStore(connection: SqlConnection): ClankyAccountStor
       const row = await db.get<Row>("SELECT * FROM webapp_signing_keys WHERE active = 1 ORDER BY created_at DESC, rowid ASC LIMIT 1");
       return row ? mapSigningKey(row) : undefined;
     },
+    listSigningKeys: async () => {
+      const rows = await db.all<Row>("SELECT * FROM webapp_signing_keys ORDER BY active DESC, created_at DESC, rowid ASC");
+      return rows.map(mapSigningKey);
+    },
     getOrCreateSigningKey: (candidate) => transaction(async (db) => {
       const existing = await db.get<Row>("SELECT * FROM webapp_signing_keys WHERE active = 1 ORDER BY created_at DESC, rowid ASC LIMIT 1");
       if (existing) {
         return mapSigningKey(existing);
       }
       await db.run(`
-        INSERT INTO webapp_signing_keys (kid, alg, public_jwk, private_jwk, created_at, active)
-        VALUES ($1, $2, $3, $4, $5, 1)
+        INSERT INTO webapp_signing_keys (kid, alg, public_jwk, private_jwk, created_at, active, retired_at)
+        VALUES ($1, $2, $3, $4, $5, 1, NULL)
         ON CONFLICT DO NOTHING
       `, [candidate.kid, candidate.alg, JSON.stringify(candidate.publicJwk), JSON.stringify(candidate.privateJwk), candidate.createdAt]);
       const winner = await db.get<Row>("SELECT * FROM webapp_signing_keys WHERE active = 1 ORDER BY created_at DESC, rowid ASC LIMIT 1");
@@ -877,6 +884,47 @@ export function createAccountStore(connection: SqlConnection): ClankyAccountStor
       }
       return mapSigningKey(winner);
     }),
+    rotateSigningKey: (expectedActiveKid, candidate, retiredAt) => transaction(async (db) => {
+      const existing = await db.get<Row>("SELECT * FROM webapp_signing_keys WHERE active = 1 ORDER BY created_at DESC, rowid ASC LIMIT 1");
+      if (!existing) {
+        await db.run(`
+          INSERT INTO webapp_signing_keys (kid, alg, public_jwk, private_jwk, created_at, active, retired_at)
+          VALUES ($1, $2, $3, $4, $5, 1, NULL)
+          ON CONFLICT DO NOTHING
+        `, [candidate.kid, candidate.alg, JSON.stringify(candidate.publicJwk), JSON.stringify(candidate.privateJwk), candidate.createdAt]);
+      } else if (text(existing["kid"]) === expectedActiveKid) {
+        await db.run(
+          "UPDATE webapp_signing_keys SET active = 0, retired_at = $1 WHERE kid = $2 AND active = 1",
+          [retiredAt, expectedActiveKid],
+        );
+        await db.run(`
+          INSERT INTO webapp_signing_keys (kid, alg, public_jwk, private_jwk, created_at, active, retired_at)
+          VALUES ($1, $2, $3, $4, $5, 1, NULL)
+          ON CONFLICT DO NOTHING
+        `, [candidate.kid, candidate.alg, JSON.stringify(candidate.publicJwk), JSON.stringify(candidate.privateJwk), candidate.createdAt]);
+      }
+      const winner = await db.get<Row>("SELECT * FROM webapp_signing_keys WHERE active = 1 ORDER BY created_at DESC, rowid ASC LIMIT 1");
+      if (!winner) {
+        throw new Error("Signing-key rotation did not produce an active key");
+      }
+      return mapSigningKey(winner);
+    }),
+    pruneRetiredSigningKeys: async (retiredBeforeIso) => {
+      const cutoff = Date.parse(retiredBeforeIso);
+      return await transaction(async (db) => {
+        const rows = await db.all<{ kid: string; retired_at: string | null }>(
+          "SELECT kid, retired_at FROM webapp_signing_keys WHERE active = 0",
+        );
+        let removed = 0;
+        for (const row of rows) {
+          if (!row.retired_at || Date.parse(row.retired_at) <= cutoff) {
+            const result = await db.run("DELETE FROM webapp_signing_keys WHERE kid = $1 AND active = 0", [row.kid]);
+            removed += result.changes;
+          }
+        }
+        return removed;
+      });
+    },
 
     saveRefreshSession: (record) => saveRefreshSession(db, record),
     getRefreshSession: async (id, userId) => {

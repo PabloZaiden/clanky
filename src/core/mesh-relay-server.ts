@@ -43,6 +43,7 @@ import {
 } from "./mesh-relay-broker";
 import {
   ensureMeshRelayIdentity,
+  ensureRelayControllerTrust,
   type MeshRelaySigningIdentity,
 } from "./mesh-relay-identity";
 import { MeshRelayStore } from "./mesh-relay-store";
@@ -77,19 +78,6 @@ export interface RelayServer {
 
 export interface StartedRelayServer extends RelayServer {
   server: Server<WebAppWebSocketData>;
-}
-
-function requireControllerFingerprint(value: string | undefined): string {
-  const fingerprint = value?.trim();
-  if (!fingerprint) {
-    throw new Error("CLANKY_RELAY_CONTROLLER_FINGERPRINT is required.");
-  }
-  if (!/^sha256:[a-f0-9]{64}$/.test(fingerprint)) {
-    throw new Error(
-      "CLANKY_RELAY_CONTROLLER_FINGERPRINT must be a sha256 Mesh fingerprint.",
-    );
-  }
-  return fingerprint;
 }
 
 function resolveRelayRuntimeConfig(
@@ -260,20 +248,24 @@ export async function createRelayServer(
   options: CreateRelayServerOptions = {},
 ): Promise<RelayServer> {
   const runtimeConfig = resolveRelayRuntimeConfig(options);
-  const controllerFingerprint = requireControllerFingerprint(
+  const databaseUrl = process.env["CLANKY_DATABASE_URL"];
+  const controllerTrust = await ensureRelayControllerTrust(
+    runtimeConfig.dataDir,
+    databaseUrl,
     options.controllerFingerprint
       ?? process.env["CLANKY_RELAY_CONTROLLER_FINGERPRINT"],
   );
   const identity = await ensureMeshRelayIdentity(
     runtimeConfig.dataDir,
-    process.env["CLANKY_DATABASE_URL"],
+    databaseUrl,
     process.env["CLANKY_RELAY_IDENTITY_BOOTSTRAP"],
   );
   const store = new MeshRelayStore();
   const broker = new MeshRelayBroker({
     identity,
     store,
-    controllerFingerprint,
+    controllerFingerprint: controllerTrust.get().controllerFingerprint,
+    controllerTrust,
   });
   const descriptor = (
     request?: Request,
@@ -285,19 +277,33 @@ export async function createRelayServer(
         request?.headers.get(MESH_PROTOCOL_VERSIONS_HEADER) ?? null,
       ),
     );
+    const effectiveProtocol = negotiatedProtocolVersion ?? MESH_PROTOCOL_VERSION;
+    const useLegacy = effectiveProtocol < 9 && Boolean(identity.legacy?.sign);
+    const trust = controllerTrust.get();
+    const publicKey = useLegacy ? identity.legacy!.publicKey : identity.publicKey;
+    const fingerprint = useLegacy ? identity.legacy!.fingerprint : identity.fingerprint;
+    const controllerFingerprint = useLegacy
+      ? trust.bootstrapControllerFingerprint
+      : trust.controllerFingerprint;
     return {
       role: "relay",
-      ...meshProtocolProjection(negotiatedProtocolVersion ?? MESH_PROTOCOL_VERSION),
-      publicKey: identity.publicKey,
-      fingerprint: identity.fingerprint,
+      ...meshProtocolProjection(effectiveProtocol),
+      publicKey,
+      fingerprint,
       controllerFingerprint,
-      controllerNodeId: store.getController()?.nodeId ?? null,
+      controllerNodeId: store.getController()?.nodeId ?? trust.controllerNodeId,
       ...(controllerProtocolVersion ? {
         controllerSupportedProtocolVersions: broker.getControllerSupportedProtocolVersions(),
       } : {}),
       binaryVersion: CLANKY_VERSION,
       negotiatedProtocolVersion,
       workspaceClientVersion: MESH_RELAY_WORKSPACE_CLIENT_VERSION,
+      ...(effectiveProtocol >= 9 && identity.legacy
+        ? { signingKeyMigration: identity.legacy.proof }
+        : {}),
+      ...(effectiveProtocol >= 9 && trust.migrationProof
+        ? { controllerSigningKeyMigration: trust.migrationProof }
+        : {}),
     };
   };
   const routes = defineRoutes({
@@ -422,7 +428,18 @@ export async function createRelayServer(
       },
       web: false,
       version: options.version ?? CLANKY_VERSION,
-      request: req => relayRequestFilter(req) ? undefined : notFound(),
+      request: (req) => {
+        if (!relayRequestFilter(req)) return notFound();
+        const url = new URL(req.url);
+        if (url.pathname === "/api/health") {
+          return Response.json({
+            ok: true,
+            version: options.version ?? CLANKY_VERSION,
+            cryptoMigration: broker.getMigrationStatus(),
+          });
+        }
+        return undefined;
+      },
       routes,
       websockets: {
         [RELAY_WEBSOCKET_HANDLER]: createRelayWebSocketHandler(broker),

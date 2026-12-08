@@ -54,6 +54,7 @@ export const MESH_RELAY_CONTROLLER_HTTP_ROUTES: ReadonlyMap<string, ReadonlySet<
     ["/api/mesh/internal/kill", new Set(["POST"])],
     ["/api/mesh/internal/health", new Set(["POST"])],
     ["/api/mesh/internal/protocol", new Set(["GET"])],
+    ["/api/mesh/internal/identity-migration", new Set(["POST"])],
     ["/api/mesh/internal/ssh-agent", new Set(["POST"])],
     ["/api/mesh/internal/execution/session", new Set(["POST", "DELETE"])],
     ["/api/mesh/internal/execution/rpc", new Set(["POST"])],

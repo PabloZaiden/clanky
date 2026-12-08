@@ -4,8 +4,14 @@
  * stream routing, limits, and deterministic cleanup.
  */
 
-import { randomBytes, randomUUID } from "node:crypto";
+import { createPublicKey, randomBytes, randomUUID } from "node:crypto";
 import { createLogger } from "@pablozaiden/webapp/server";
+import type { SigningKeyMigrationProof } from "@/contracts/schemas/crypto-migration";
+import {
+  getSigningKeyAlgorithm,
+  isP384Key,
+  isValidSigningKeyMigrationProof,
+} from "../lib/key-algorithms";
 import {
   MeshRelayAuthFrameSchema,
   MeshRelayAuthorizationBeginFrameSchema,
@@ -46,6 +52,7 @@ import {
   getMeshRelayFingerprint,
   verifyMeshRelaySignature,
   type MeshRelaySigningIdentity,
+  type RelayControllerTrustStore,
 } from "./mesh-relay-identity";
 import {
   buildMeshRelayAuthSigningPayload,
@@ -211,7 +218,9 @@ interface RelayControlConnection {
   id: string;
   socket: MeshRelaySocket;
   challenge: RelayChallengeState;
+  challengeRelayFingerprint: string;
   authTimer: ReturnType<typeof setTimeout>;
+  authenticating?: boolean;
   role?: MeshRelayPeerRole;
   identity?: MeshRelayPeerIdentity;
   workerStatus?: MeshRelayWorkerStatus;
@@ -583,6 +592,8 @@ export class MeshRelayBroker {
   }>();
   private readonly heartbeatTimer: ReturnType<typeof setInterval>;
   private controllerConnectionId?: string;
+  private controllerConfirmedRelayP384 = false;
+  private authorizationCommittedOnce = false;
   private stopped = false;
 
   constructor(
@@ -590,6 +601,17 @@ export class MeshRelayBroker {
       identity: MeshRelaySigningIdentity;
       store: MeshRelayStore;
       controllerFingerprint: string;
+      controllerTrust?: RelayControllerTrustStore;
+      onPeerIdentityMigrated?: (
+        role: "worker" | "client",
+        identity: MeshRelayPeerIdentity,
+        proof: SigningKeyMigrationProof,
+      ) => Promise<void> | void;
+      onPeerAuthenticated?: (
+        role: "worker" | "client",
+        identity: MeshRelayPeerIdentity,
+        protocolVersion: number,
+      ) => Promise<void> | void;
       authorizationTransactionTimeoutMs?: number;
     },
   ) {
@@ -597,6 +619,52 @@ export class MeshRelayBroker {
       () => this.heartbeat(),
       RELAY_HEARTBEAT_INTERVAL_MS,
     );
+  }
+
+  clearLegacyIdentity(): void {
+    delete this.options.identity.legacy;
+  }
+
+  getTrustedControllerFingerprint(): string {
+    return this.options.controllerTrust?.get().controllerFingerprint
+      ?? this.options.controllerFingerprint;
+  }
+
+  getBootstrapControllerFingerprint(): string {
+    return this.options.controllerTrust?.get().bootstrapControllerFingerprint
+      ?? this.options.controllerFingerprint;
+  }
+
+  getControllerMigrationProof(): SigningKeyMigrationProof | null {
+    return this.options.controllerTrust?.get().migrationProof ?? null;
+  }
+
+  getMigrationStatus(): {
+    relaySigningAlgorithm: "p384" | "ed25519";
+    relayLegacyKeyRetained: boolean;
+    relayLegacyKeyRetiredAt: string | null;
+    controllerMigrated: boolean;
+    controllerKeyAlgorithm: "p384" | "ed25519" | null;
+  } {
+    const relayAlg = this.options.identity.algorithm
+      ?? getSigningKeyAlgorithm(createPublicKey(this.options.identity.publicKey))
+      ?? "p384";
+    const trust = this.options.controllerTrust?.get();
+    const controllerPubKey = this.options.store.getController()?.publicKey
+      ?? trust?.controllerPublicKey
+      ?? null;
+    const controllerKeyAlgorithm = controllerPubKey
+      ? getSigningKeyAlgorithm(createPublicKey(controllerPubKey))
+      : null;
+    return {
+      relaySigningAlgorithm: relayAlg,
+      relayLegacyKeyRetained: Boolean(this.options.identity.legacy?.sign),
+      relayLegacyKeyRetiredAt: this.options.identity.legacy?.retiredAt ?? null,
+      controllerMigrated: trust
+        ? trust.migratedAt !== null || controllerKeyAlgorithm === "p384"
+        : controllerKeyAlgorithm === "p384",
+      controllerKeyAlgorithm,
+    };
   }
 
   getControllerProtocolVersion(): MeshProtocolVersion | null {
@@ -629,10 +697,18 @@ export class MeshRelayBroker {
     const authTimer = setTimeout(() => {
       this.closeControl(id, CONTROL_CLOSE_TIMEOUT, "Relay authentication timed out");
     }, RELAY_AUTH_TIMEOUT_MS);
+    const useLegacyChallenge = protocolVersion === 8 && Boolean(this.options.identity.legacy?.sign);
+    const challengePublicKey = useLegacyChallenge
+      ? this.options.identity.legacy!.publicKey
+      : this.options.identity.publicKey;
+    const challengeFingerprint = useLegacyChallenge
+      ? this.options.identity.legacy!.fingerprint
+      : this.options.identity.fingerprint;
     const connection: RelayControlConnection = {
       id,
       socket,
       challenge,
+      challengeRelayFingerprint: challengeFingerprint,
       authTimer,
       lastHeartbeatAt: Date.now(),
       protocolVersion,
@@ -645,16 +721,17 @@ export class MeshRelayBroker {
       type: "challenge",
       challengeId: challenge.challengeId,
       nonce: challenge.nonce,
-      relayPublicKey: this.options.identity.publicKey,
-      relayFingerprint: this.options.identity.fingerprint,
+      relayPublicKey: challengePublicKey,
+      relayFingerprint: challengeFingerprint,
       issuedAt: issuedAt.toISOString(),
       expiresAt,
     } as const;
+    const challengePayload = buildMeshRelayChallengeSigningPayload(unsignedChallenge);
     const frame: MeshRelayChallengeFrame = {
       ...unsignedChallenge,
-      signature: this.options.identity.sign(
-        buildMeshRelayChallengeSigningPayload(unsignedChallenge),
-      ),
+      signature: useLegacyChallenge
+        ? this.options.identity.legacy!.sign!(challengePayload)
+        : this.options.identity.sign(challengePayload),
     };
     try {
       this.sendControl(connection, frame);
@@ -807,7 +884,7 @@ export class MeshRelayBroker {
     connection: RelayControlConnection,
     auth: MeshRelayAuthFrame,
   ): void {
-    if (connection.identity) {
+    if (connection.identity || connection.authenticating) {
       throw new RelayRequestError(
         "relay_already_authenticated",
         "The relay control connection is already authenticated.",
@@ -819,7 +896,7 @@ export class MeshRelayBroker {
       auth.challengeId !== connection.challenge.challengeId
       || auth.nonce !== connection.challenge.nonce
       || auth.expiresAt !== connection.challenge.expiresAt
-      || auth.relayFingerprint !== this.options.identity.fingerprint
+      || auth.relayFingerprint !== connection.challengeRelayFingerprint
       || now > Date.parse(auth.expiresAt)
     ) {
       this.auditAuthFailure(connection, auth, "relay_challenge_invalid");
@@ -867,10 +944,6 @@ export class MeshRelayBroker {
       publicKey: auth.publicKey,
       fingerprint: auth.fingerprint,
     };
-    clearTimeout(connection.authTimer);
-    connection.role = auth.role;
-    connection.identity = identity;
-    connection.lastHeartbeatAt = now;
 
     if (auth.role === "controller") {
       if (auth.enrollmentAdmission) {
@@ -882,7 +955,19 @@ export class MeshRelayBroker {
         );
         return;
       }
-      if (auth.fingerprint !== this.options.controllerFingerprint) {
+      const trustedFingerprint = this.getTrustedControllerFingerprint();
+      const isDirectMatch = auth.fingerprint === trustedFingerprint;
+      const isValidMigration = !isDirectMatch
+        && connection.protocolVersion >= 9
+        && auth.signingKeyMigration !== undefined
+        && isValidSigningKeyMigrationProof(auth.signingKeyMigration, {
+          scope: "mesh-node",
+          nodeId: auth.nodeId,
+          previousFingerprint: trustedFingerprint,
+          nextFingerprint: auth.fingerprint,
+          nextPublicKey: auth.publicKey,
+        });
+      if (!isDirectMatch && !isValidMigration) {
         this.auditAuthFailure(connection, auth, "relay_controller_untrusted");
         this.closeControl(
           connection.id,
@@ -891,30 +976,102 @@ export class MeshRelayBroker {
         );
         return;
       }
-      this.options.store.pairController(identity);
-      const previousId = this.controllerConnectionId;
-      this.controllerConnectionId = connection.id;
-      if (previousId && previousId !== connection.id) {
-        this.closeControl(
-          previousId,
-          MESH_RELAY_CONTROL_CLOSE_REPLACED,
-          "Controller connection replaced",
+      const finishControllerAuth = () => {
+        if (!this.controls.has(connection.id)) return;
+        connection.authenticating = false;
+        clearTimeout(connection.authTimer);
+        connection.role = auth.role;
+        connection.identity = identity;
+        connection.lastHeartbeatAt = now;
+        if (isValidMigration) {
+          this.options.store.migrateController(identity);
+        } else {
+          this.options.store.pairController(identity);
+        }
+        const previousId = this.controllerConnectionId;
+        this.controllerConnectionId = connection.id;
+        if (previousId && previousId !== connection.id) {
+          this.closeControl(
+            previousId,
+            MESH_RELAY_CONTROL_CLOSE_REPLACED,
+            "Controller connection replaced",
+          );
+        }
+        if (
+          connection.protocolVersion >= 9
+          && connection.challengeRelayFingerprint === this.options.identity.fingerprint
+          && isP384Key(createPublicKey(this.options.identity.publicKey))
+        ) {
+          this.controllerConfirmedRelayP384 = true;
+        }
+        this.sendAuthOk(connection, auth);
+        this.maybeRetireRelayLegacyKey();
+      };
+      if (isValidMigration && this.options.controllerTrust) {
+        connection.authenticating = true;
+        void this.options.controllerTrust.migrate({
+          nodeId: auth.nodeId,
+          publicKey: auth.publicKey,
+          fingerprint: auth.fingerprint,
+          proof: auth.signingKeyMigration!,
+        }).then(
+          () => finishControllerAuth(),
+          (error: unknown) => {
+            connection.authenticating = false;
+            log.warn("Relay controller migration persistence failed", {
+              connectionId: connection.id,
+              error: String(error),
+            });
+            this.auditAuthFailure(connection, auth, "relay_controller_migration_failed");
+            this.closeControl(
+              connection.id,
+              CONTROL_CLOSE_UNAUTHORIZED,
+              "Controller key migration could not be persisted",
+            );
+          },
         );
-      }
-    } else {
-      const client = auth.role === "client";
-      const foreignRole = client
-        ? this.options.store.getAuthorizedWorker(identity.nodeId)
-        : this.options.store.getAuthorizedClient(identity.nodeId);
-      if (foreignRole) {
-        this.auditAuthFailure(connection, auth, "relay_peer_role_mismatch");
-        this.closeControl(connection.id, CONTROL_CLOSE_UNAUTHORIZED, "Peer role does not match its authorization");
         return;
       }
-      const authorized = client
-        ? this.options.store.getAuthorizedClient(identity.nodeId)
-        : this.options.store.getAuthorizedWorker(identity.nodeId);
-      if (authorized && !identitiesMatch(authorized, identity)) {
+      if (isDirectMatch && this.options.controllerTrust) {
+        void this.options.controllerTrust.recordControllerIdentity(identity).catch((error: unknown) => {
+          log.warn("Relay controller identity persistence failed", { error: String(error) });
+        });
+      }
+      finishControllerAuth();
+      return;
+    }
+
+    clearTimeout(connection.authTimer);
+    connection.role = auth.role;
+    connection.identity = identity;
+    connection.lastHeartbeatAt = now;
+
+    const client = auth.role === "client";
+    const foreignRole = client
+      ? this.options.store.getAuthorizedWorker(identity.nodeId)
+      : this.options.store.getAuthorizedClient(identity.nodeId);
+    if (foreignRole) {
+      this.auditAuthFailure(connection, auth, "relay_peer_role_mismatch");
+      this.closeControl(connection.id, CONTROL_CLOSE_UNAUTHORIZED, "Peer role does not match its authorization");
+      return;
+    }
+    let authorized = client
+      ? this.options.store.getAuthorizedClient(identity.nodeId)
+      : this.options.store.getAuthorizedWorker(identity.nodeId);
+    let peerMigrationPending: Promise<void> | undefined;
+    if (authorized && !identitiesMatch(authorized, identity)) {
+      const expectedScope = client ? "collaboration-client" : "mesh-node";
+      const migrated = connection.protocolVersion >= 9
+        && auth.signingKeyMigration !== undefined
+        && isValidSigningKeyMigrationProof(auth.signingKeyMigration, {
+          scope: expectedScope,
+          nodeId: identity.nodeId,
+          previousPublicKey: authorized.publicKey,
+          previousFingerprint: authorized.fingerprint,
+          nextFingerprint: identity.fingerprint,
+          nextPublicKey: identity.publicKey,
+        });
+      if (!migrated) {
         this.auditAuthFailure(connection, auth, "relay_worker_identity_mismatch");
         this.closeControl(
           connection.id,
@@ -923,80 +1080,118 @@ export class MeshRelayBroker {
         );
         return;
       }
-      const admission = authorized
-        ? undefined
-        : verifyMeshRelayEnrollmentAdmission(
-          auth.enrollmentAdmission,
-          this.options.store.getController(),
-          now,
-        );
-      if (!authorized && (!admission || (admission.peerRole ?? "worker") !== auth.role)) {
-        this.auditAuthFailure(connection, auth, "relay_worker_admission_invalid");
+      this.options.store.migrateAuthorizedPeer(client ? "client" : "worker", identity);
+      authorized = identity;
+      if (this.options.onPeerIdentityMigrated) {
+        peerMigrationPending = Promise.resolve(
+          this.options.onPeerIdentityMigrated(
+            client ? "client" : "worker",
+            identity,
+            auth.signingKeyMigration!,
+          ),
+        ).catch((error: unknown) => {
+          log.warn("Peer identity migration callback failed", {
+            role: auth.role,
+            nodeId: identity.nodeId,
+            error: String(error),
+          });
+        });
+      }
+    }
+    const admission = authorized
+      ? undefined
+      : verifyMeshRelayEnrollmentAdmission(
+        auth.enrollmentAdmission,
+        this.options.store.getController(),
+        now,
+      );
+    if (!authorized && (!admission || (admission.peerRole ?? "worker") !== auth.role)) {
+      this.auditAuthFailure(connection, auth, "relay_worker_admission_invalid");
+      this.closeControl(
+        connection.id,
+        CONTROL_CLOSE_UNAUTHORIZED,
+        "Worker enrollment admission is invalid or expired",
+      );
+      return;
+    }
+    if (admission) {
+      const claim = this.pendingAdmissions.get(admission.nonce);
+      if (claim && !identitiesMatch(claim.identity, identity)) {
+        this.auditAuthFailure(connection, auth, "relay_worker_admission_in_use");
         this.closeControl(
           connection.id,
           CONTROL_CLOSE_UNAUTHORIZED,
-          "Worker enrollment admission is invalid or expired",
+          "Worker enrollment admission is already in use",
         );
         return;
       }
-      if (admission) {
-        const claim = this.pendingAdmissions.get(admission.nonce);
-        if (claim && !identitiesMatch(claim.identity, identity)) {
-          this.auditAuthFailure(connection, auth, "relay_worker_admission_in_use");
+      if (!claim) {
+        const claimTimer = setTimeout(() => {
+          this.pendingAdmissions.delete(admission.nonce);
+        }, Math.max(0, Date.parse(admission.expiresAt) - now));
+        claimTimer.unref?.();
+        this.pendingAdmissions.set(admission.nonce, {
+          identity,
+          timer: claimTimer,
+        });
+      }
+      connection.pendingAdmissionNonce = admission.nonce;
+      connection.pendingAdmissionTimer = setTimeout(() => {
+        const current = this.controls.get(connection.id);
+        if (current?.workerStatus === "pending") {
           this.closeControl(
             connection.id,
-            CONTROL_CLOSE_UNAUTHORIZED,
-            "Worker enrollment admission is already in use",
+            CONTROL_CLOSE_TIMEOUT,
+            "Worker enrollment admission expired",
           );
-          return;
         }
-        if (!claim) {
-          const claimTimer = setTimeout(() => {
-            this.pendingAdmissions.delete(admission.nonce);
-          }, Math.max(0, Date.parse(admission.expiresAt) - now));
-          claimTimer.unref?.();
-          this.pendingAdmissions.set(admission.nonce, {
-            identity,
-            timer: claimTimer,
-          });
-        }
-        connection.pendingAdmissionNonce = admission.nonce;
-        connection.pendingAdmissionTimer = setTimeout(() => {
-          const current = this.controls.get(connection.id);
-          if (current?.workerStatus === "pending") {
-            this.closeControl(
-              connection.id,
-              CONTROL_CLOSE_TIMEOUT,
-              "Worker enrollment admission expired",
-            );
-          }
-        }, Math.max(0, Date.parse(admission.expiresAt) - now));
-        connection.pendingAdmissionTimer.unref?.();
-      }
-      connection.workerStatus = authorized ? "authorized" : "pending";
-      if (
-        connection.workerStatus === "pending"
-        && this.pendingWorkerCount() > RELAY_MAX_PENDING_WORKERS
-      ) {
-        this.closeControl(
-          connection.id,
-          CONTROL_CLOSE_CAPACITY,
-          "Pending worker capacity exceeded",
-        );
-        return;
-      }
-      const connections = client ? this.clientConnections : this.workerConnections;
-      const previousId = connections.get(identity.nodeId);
-      connections.set(identity.nodeId, connection.id);
-      if (previousId && previousId !== connection.id) {
-        this.closeControl(
-          previousId,
-          MESH_RELAY_CONTROL_CLOSE_REPLACED,
-          "Worker connection replaced",
-        );
-      }
+      }, Math.max(0, Date.parse(admission.expiresAt) - now));
+      connection.pendingAdmissionTimer.unref?.();
+    }
+    connection.workerStatus = authorized ? "authorized" : "pending";
+    if (
+      connection.workerStatus === "pending"
+      && this.pendingWorkerCount() > RELAY_MAX_PENDING_WORKERS
+    ) {
+      this.closeControl(
+        connection.id,
+        CONTROL_CLOSE_CAPACITY,
+        "Pending worker capacity exceeded",
+      );
+      return;
+    }
+    const connections = client ? this.clientConnections : this.workerConnections;
+    const previousId = connections.get(identity.nodeId);
+    connections.set(identity.nodeId, connection.id);
+    if (previousId && previousId !== connection.id) {
+      this.closeControl(
+        previousId,
+        MESH_RELAY_CONTROL_CLOSE_REPLACED,
+        "Worker connection replaced",
+      );
     }
 
+    this.sendAuthOk(connection, auth);
+    if (connection.workerStatus === "authorized" && this.options.onPeerAuthenticated) {
+      const notifyAuthenticated = this.options.onPeerAuthenticated;
+      const role = client ? "client" : "worker";
+      const protocolVersion = connection.protocolVersion;
+      void (peerMigrationPending ?? Promise.resolve())
+        .then(() => notifyAuthenticated(role, identity, protocolVersion))
+        .catch((error: unknown) => {
+          log.warn("Peer authenticated callback failed", {
+            role,
+            nodeId: identity.nodeId,
+            error: String(error),
+          });
+        });
+    }
+  }
+
+  private sendAuthOk(
+    connection: RelayControlConnection,
+    auth: MeshRelayAuthFrame,
+  ): void {
     const frame: MeshRelayAuthOkFrame = {
       protocolVersion: connection.protocolVersion,
       type: "auth.ok",
@@ -1014,6 +1209,38 @@ export class MeshRelayBroker {
       role: auth.role,
       nodeId: auth.nodeId,
       outcome: connection.workerStatus ?? "authorized",
+    });
+  }
+
+  private maybeRetireRelayLegacyKey(): void {
+    if (
+      !this.controllerConfirmedRelayP384
+      || !this.authorizationCommittedOnce
+      || !this.options.identity.legacy?.sign
+      || !this.options.identity.retireLegacyKey
+    ) {
+      return;
+    }
+    for (const connection of this.controls.values()) {
+      if (connection.protocolVersion < 9) {
+        return;
+      }
+    }
+    const peers = [
+      ...this.options.store.listAuthorizedWorkers(),
+      ...this.options.store.listAuthorizedClients(),
+    ];
+    for (const peer of peers) {
+      try {
+        if (!isP384Key(createPublicKey(peer.publicKey))) {
+          return;
+        }
+      } catch {
+        return;
+      }
+    }
+    void this.options.identity.retireLegacyKey().catch((error: unknown) => {
+      log.warn("Failed to retire legacy relay Ed25519 key", { error: String(error) });
     });
   }
 
@@ -1224,6 +1451,8 @@ export class MeshRelayBroker {
       workerCount: workers.length,
       ...(clientCount !== undefined ? { clientCount: clients.length } : {}),
     });
+    this.authorizationCommittedOnce = true;
+    this.maybeRetireRelayLegacyKey();
     logRelayAudit({
       eventType: "authorization.replace",
       role: "controller",

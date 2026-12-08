@@ -2,11 +2,16 @@
  * Pairing-key generation and public identity validation.
  */
 
-import { createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import { createPrivateKey, createPublicKey, randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { MeshRelayPeerIdentity } from "@/shared/mesh-relay";
 import { MeshRelayPeerIdentitySchema } from "@/contracts/schemas/mesh-relay";
 import { DomainError } from "../domain/domain-error";
+import {
+  createP384KeyPair,
+  getSigningKeyAlgorithm,
+  signPayloadWithKey,
+} from "../lib/key-algorithms";
 import { getMeshRelayFingerprint } from "./mesh-relay-identity";
 
 export function parseCollaborationInput<T>(schema: z.ZodType<T>, input: unknown): T {
@@ -34,12 +39,9 @@ export function validateCollaborationIdentity(input: MeshRelayPeerIdentity): Mes
 }
 
 export function generateCollaborationIdentity(): { identity: MeshRelayPeerIdentity; privateKey: string } {
-  const keys = generateKeyPairSync("ed25519", {
-    publicKeyEncoding: { format: "pem", type: "spki" },
-    privateKeyEncoding: { format: "pem", type: "pkcs8" },
-  });
+  const keys = createP384KeyPair();
   return {
-    identity: { nodeId: randomUUID(), publicKey: keys.publicKey, fingerprint: getMeshRelayFingerprint(keys.publicKey) },
+    identity: { nodeId: randomUUID(), publicKey: keys.publicKey, fingerprint: keys.fingerprint },
     privateKey: keys.privateKey,
   };
 }
@@ -52,10 +54,11 @@ export function createCollaborationSigner(
     validateCollaborationIdentity(identity);
     const privateKey = createPrivateKey(privateKeyPem);
     const derived = createPublicKey(privateKey).export({ format: "pem", type: "spki" }).toString();
-    if (privateKey.asymmetricKeyType !== "ed25519" || derived !== identity.publicKey) {
+    getSigningKeyAlgorithm(privateKey);
+    if (derived !== identity.publicKey) {
       throw new Error("The stored pairing key does not match its public identity.");
     }
-    return (payload: string) => sign(null, Buffer.from(payload, "utf8"), privateKey).toString("base64url");
+    return (payload: string) => signPayloadWithKey(payload, privateKey);
   } catch (error) {
     throw new DomainError("collaboration_identity_invalid", "The stored pairing identity is invalid.", { cause: error });
   }

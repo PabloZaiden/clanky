@@ -52,11 +52,48 @@ export async function getCollaborationOwnerUser(userId: string): Promise<Current
 
 export async function getCollaborationControllerIdentityInternal(
   db: SqlExecutor = getSqlConnection(),
-): Promise<MeshRelayPeerIdentity | undefined> {
+): Promise<(MeshRelayPeerIdentity & { legacy?: MeshRelayPeerIdentity }) | undefined> {
   const row = await db.get(`
-    SELECT node_id AS "nodeId", public_key AS "publicKey", fingerprint FROM mesh_node_identity WHERE singleton = 1
+    SELECT
+      node_id AS "nodeId",
+      public_key AS "publicKey",
+      fingerprint,
+      identity_document AS "identityDocument"
+    FROM mesh_node_identity WHERE singleton = 1
   `);
-  return row ? parseCollaborationRecord(MeshRelayPeerIdentitySchema, row) : undefined;
+  if (!row) return undefined;
+  const parsed = parseCollaborationRecord(
+    MeshRelayPeerIdentitySchema.extend({
+      identityDocument: z.string().nullable().optional(),
+    }),
+    row,
+  );
+  let legacy: MeshRelayPeerIdentity | undefined;
+  if (parsed.identityDocument) {
+    try {
+      const doc = JSON.parse(parsed.identityDocument) as {
+        legacySigning?: { publicKey?: unknown; fingerprint?: unknown };
+      };
+      if (
+        typeof doc?.legacySigning?.publicKey === "string"
+        && typeof doc?.legacySigning?.fingerprint === "string"
+      ) {
+        legacy = parseCollaborationRecord(MeshRelayPeerIdentitySchema, {
+          nodeId: parsed.nodeId,
+          publicKey: doc.legacySigning.publicKey,
+          fingerprint: doc.legacySigning.fingerprint,
+        });
+      }
+    } catch {
+      // Ignore malformed legacySigning metadata and return the primary identity only.
+    }
+  }
+  return {
+    nodeId: parsed.nodeId,
+    publicKey: parsed.publicKey,
+    fingerprint: parsed.fingerprint,
+    ...(legacy ? { legacy } : {}),
+  };
 }
 
 export async function collaborationWorkspaceExists(

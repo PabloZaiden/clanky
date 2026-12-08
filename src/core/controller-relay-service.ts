@@ -23,13 +23,16 @@ import {
 import { normalizeMeshEnrollmentTarget } from "./mesh-target-discovery";
 import type { MeshEnrollmentRoute } from "@/contracts/schemas/mesh";
 import type { MeshRelayPeerRoute } from "@/shared/mesh";
+import { listAllActiveWorkerRegistrations } from "../persistence/mesh";
 import {
+  confirmControllerRelayControllerKey,
   deleteControllerRelayPairing,
   getControllerRelayPairing,
   getPrimaryControllerRelayPairing,
   InconsistentMeshWorkerIdentityError,
   listControllerWorkerTransportIdentities,
   listControllerRelayPairings,
+  migrateControllerRelaySigningKey,
   restoreControllerRelayPairing,
   saveControllerRelayPairing,
   setPrimaryControllerRelayPairing,
@@ -37,7 +40,10 @@ import {
 } from "../persistence/controller-relay-pairing";
 import {
   ensureLocalMeshNodeIdentity,
+  getLocalMeshSigningMigrationState,
+  maybeDiscardLocalLegacyMeshSigningKey,
 } from "../persistence/mesh-node-identity";
+import { isValidSigningKeyMigrationProof } from "../lib/key-algorithms";
 import { DomainError } from "../domain/domain-error";
 import { meshStateEventEmitter } from "./event-emitter";
 import {
@@ -56,6 +62,8 @@ import { setMeshRelayTransport } from "./mesh-peer-transport";
 import { createMeshRelayPeerTransport } from "./mesh-relay-transport";
 import { requireMeshRuntimeRole } from "./mesh-runtime";
 import { negotiateMeshDescriptorGeneration } from "./mesh-protocol-version";
+import { needsMeshWorkerMigrationSync } from "./mesh-identity-migration";
+import { discoverMeshWorkerGeneration } from "./mesh-worker-generation";
 import type { MeshRelayInboundOptions } from "./mesh-relay-inbound";
 
 const log = createLogger("core:controller-relay-service");
@@ -213,9 +221,14 @@ export class ControllerRelayService {
     relayFingerprint: string;
   }): Promise<void> {
     const descriptor = await this.fetchDescriptor(route.relayUrl);
-    const identity = await ensureLocalMeshNodeIdentity();
+    const [identity, signingState] = await Promise.all([
+      ensureLocalMeshNodeIdentity(),
+      getLocalMeshSigningMigrationState(),
+    ]);
+    const controllerMatches = descriptor.controllerFingerprint === identity.fingerprint
+      || (signingState.legacy !== null && descriptor.controllerFingerprint === signingState.legacy.fingerprint);
     if (descriptor.fingerprint !== route.relayFingerprint
-      || descriptor.controllerFingerprint !== identity.fingerprint
+      || !controllerMatches
       || descriptor.controllerNodeId !== identity.nodeId
       || descriptor.workspaceClientVersion !== MESH_RELAY_WORKSPACE_CLIENT_VERSION) {
       throw new DomainError(
@@ -271,10 +284,15 @@ export class ControllerRelayService {
           : "The selected controller relay is not paired.",
       );
     }
-    const identity = await ensureLocalMeshNodeIdentity();
+    const [identity, signingState] = await Promise.all([
+      ensureLocalMeshNodeIdentity(),
+      getLocalMeshSigningMigrationState(),
+    ]);
+    const validControllerFingerprint = pairing.controllerFingerprint === identity.fingerprint
+      || (signingState.legacy !== null && pairing.controllerFingerprint === signingState.legacy.fingerprint);
     if (
       pairing.controllerNodeId !== identity.nodeId
-      || pairing.controllerFingerprint !== identity.fingerprint
+      || !validControllerFingerprint
     ) {
       throw new DomainError(
         "mesh_relay_controller_identity_changed",
@@ -319,9 +337,14 @@ export class ControllerRelayService {
       requireMeshRuntimeRole("controller");
       name = this.normalizeRelayName(name);
       const normalizedRelayUrl = this.normalizeRelayUrl(relayUrl);
-      const identity = await ensureLocalMeshNodeIdentity();
+      const [identity, signingState] = await Promise.all([
+        ensureLocalMeshNodeIdentity(),
+        getLocalMeshSigningMigrationState(),
+      ]);
       const descriptor = await this.fetchDescriptor(normalizedRelayUrl);
-      if (descriptor.controllerFingerprint !== identity.fingerprint) {
+      const validController = descriptor.controllerFingerprint === identity.fingerprint
+        || (signingState.legacy !== null && descriptor.controllerFingerprint === signingState.legacy.fingerprint);
+      if (!validController) {
         throw new DomainError(
           "mesh_relay_controller_mismatch",
           "The relay is configured for a different controller fingerprint.",
@@ -363,13 +386,17 @@ export class ControllerRelayService {
       }
 
       const previousPairing = await getControllerRelayPairing(name);
+      const confirmedFingerprint = descriptor.negotiatedProtocolVersion >= 9
+        ? identity.fingerprint
+        : descriptor.controllerFingerprint;
       const pairing = await saveControllerRelayPairing({
         name,
         relayUrl: normalizedRelayUrl,
         relayPublicKey: descriptor.publicKey,
         relayFingerprint: descriptor.fingerprint,
         controllerNodeId: identity.nodeId,
-        controllerFingerprint: identity.fingerprint,
+        controllerFingerprint: confirmedFingerprint,
+        controllerKeyConfirmedFingerprint: confirmedFingerprint,
         relayBinaryVersion: descriptor.binaryVersion,
         relaySupportedProtocolVersions: descriptor.supportedProtocolVersions,
         relayPreferredProtocolVersion: descriptor.preferredProtocolVersion,
@@ -419,6 +446,7 @@ export class ControllerRelayService {
         this.runtimes.delete(name);
       }
       await deleteControllerRelayPairing(name);
+      await maybeDiscardLocalLegacyMeshSigningKey();
       return await this.getStatus();
     });
   }
@@ -641,11 +669,45 @@ export class ControllerRelayService {
   private async refreshPairingProtocol(
     pairing: ControllerRelayPairing,
   ): Promise<ControllerRelayPairing> {
-    const descriptor = await this.fetchDescriptor(pairing.relayUrl);
-    if (
-      descriptor.fingerprint !== pairing.relayFingerprint
-      || descriptor.controllerFingerprint !== pairing.controllerFingerprint
-    ) {
+    const [descriptor, identity, signingState] = await Promise.all([
+      this.fetchDescriptor(pairing.relayUrl),
+      ensureLocalMeshNodeIdentity(),
+      getLocalMeshSigningMigrationState(),
+    ]);
+    let currentPairing = pairing;
+    if (descriptor.fingerprint !== currentPairing.relayFingerprint) {
+      const migrated = descriptor.negotiatedProtocolVersion >= 9
+        && descriptor.signingKeyMigration !== undefined
+        && isValidSigningKeyMigrationProof(descriptor.signingKeyMigration, {
+          scope: "mesh-relay",
+          nodeId: "relay",
+          previousFingerprint: currentPairing.relayFingerprint,
+          nextFingerprint: descriptor.fingerprint,
+          nextPublicKey: descriptor.publicKey,
+        });
+      if (!migrated) {
+        throw new DomainError(
+          "mesh_relay_descriptor_invalid",
+          "The discovered Mesh relay does not match the persisted pairing.",
+        );
+      }
+      const updated = await migrateControllerRelaySigningKey(currentPairing.name, {
+        relayPublicKey: descriptor.publicKey,
+        relayFingerprint: descriptor.fingerprint,
+      });
+      if (!updated) {
+        throw new DomainError("mesh_relay_not_found", "The controller relay is not paired.");
+      }
+      currentPairing = updated;
+      log.info("Migrated paired Mesh relay signing key to P-384", {
+        relayName: currentPairing.name,
+        newRelayFingerprint: descriptor.fingerprint,
+      });
+    }
+    const validController = descriptor.controllerFingerprint === currentPairing.controllerFingerprint
+      || descriptor.controllerFingerprint === identity.fingerprint
+      || (signingState.legacy !== null && descriptor.controllerFingerprint === signingState.legacy.fingerprint);
+    if (!validController) {
       throw new DomainError(
         "mesh_relay_descriptor_invalid",
         "The discovered Mesh relay does not match the persisted pairing.",
@@ -658,23 +720,24 @@ export class ControllerRelayService {
       relayNegotiatedProtocolVersion: descriptor.negotiatedProtocolVersion,
     };
     if (
-      pairing.relayBinaryVersion === metadata.relayBinaryVersion
-      && JSON.stringify(pairing.relaySupportedProtocolVersions)
+      currentPairing.relayBinaryVersion === metadata.relayBinaryVersion
+      && JSON.stringify(currentPairing.relaySupportedProtocolVersions)
         === JSON.stringify(metadata.relaySupportedProtocolVersions)
-      && pairing.relayPreferredProtocolVersion
+      && currentPairing.relayPreferredProtocolVersion
         === metadata.relayPreferredProtocolVersion
-      && pairing.relayNegotiatedProtocolVersion
+      && currentPairing.relayNegotiatedProtocolVersion
         === metadata.relayNegotiatedProtocolVersion
     ) {
-      return pairing;
+      return currentPairing;
     }
     return saveControllerRelayPairing({
-      name: pairing.name,
-      relayUrl: pairing.relayUrl,
-      relayPublicKey: pairing.relayPublicKey,
-      relayFingerprint: pairing.relayFingerprint,
-      controllerNodeId: pairing.controllerNodeId,
-      controllerFingerprint: pairing.controllerFingerprint,
+      name: currentPairing.name,
+      relayUrl: currentPairing.relayUrl,
+      relayPublicKey: currentPairing.relayPublicKey,
+      relayFingerprint: currentPairing.relayFingerprint,
+      controllerNodeId: currentPairing.controllerNodeId,
+      controllerFingerprint: currentPairing.controllerFingerprint,
+      controllerKeyConfirmedFingerprint: currentPairing.controllerKeyConfirmedFingerprint,
       ...metadata,
     });
   }
@@ -690,10 +753,15 @@ export class ControllerRelayService {
     if (!dispatch) {
       return;
     }
-    const identity = await ensureLocalMeshNodeIdentity();
+    const [identity, signingState] = await Promise.all([
+      ensureLocalMeshNodeIdentity(),
+      getLocalMeshSigningMigrationState(),
+    ]);
+    const validController = pairing.controllerFingerprint === identity.fingerprint
+      || (signingState.legacy !== null && pairing.controllerFingerprint === signingState.legacy.fingerprint);
     if (
       pairing.controllerNodeId !== identity.nodeId
-      || pairing.controllerFingerprint !== identity.fingerprint
+      || !validController
     ) {
       throw new DomainError(
         "mesh_relay_controller_identity_changed",
@@ -708,20 +776,42 @@ export class ControllerRelayService {
     });
     runtime.runtimeError = null;
     runtime.authorizationDirty = true;
+    const initialProtocol: MeshProtocolVersion = isSupportedMeshProtocolVersion(
+      pairing.relayNegotiatedProtocolVersion,
+    ) ? pairing.relayNegotiatedProtocolVersion : MESH_PROTOCOL_VERSION;
     runtime.manager.start({
       config: {
         relayUrl,
         relayFingerprint: pairing.relayFingerprint,
         role: "controller",
-        protocolVersion: MESH_PROTOCOL_VERSION,
+        protocolVersion: initialProtocol,
       },
       dispatch,
       openWorkspaceClientSocket: this.openWorkspaceClientSocket,
       refreshProtocol: async () => {
         pairing = await this.refreshPairingProtocol(pairing);
-        return MESH_PROTOCOL_VERSION;
+        const protocolVersion: MeshProtocolVersion = isSupportedMeshProtocolVersion(
+          pairing.relayNegotiatedProtocolVersion,
+        ) ? pairing.relayNegotiatedProtocolVersion : MESH_PROTOCOL_VERSION;
+        return {
+          protocolVersion,
+          relayFingerprint: pairing.relayFingerprint,
+        };
       },
       onAuthenticated: () => {
+        if ((runtime.manager.activeConfig?.protocolVersion ?? MESH_PROTOCOL_VERSION) >= 9) {
+          void confirmControllerRelayControllerKey(pairing.name, identity.fingerprint)
+            .then((updated) => {
+              if (updated) pairing = updated;
+              return maybeDiscardLocalLegacyMeshSigningKey();
+            })
+            .catch((error: unknown) => {
+              log.warn("Failed to confirm controller signing key with relay", {
+                relayName: pairing.name,
+                error: String(error),
+              });
+            });
+        }
         runtime.authorizationDirty = true;
         this.requestAuthorizationRefresh(runtime);
         try {
@@ -859,6 +949,10 @@ export class ControllerRelayService {
         return;
       }
       if (runtime.manager.status === "connected") {
+        const config = runtime.manager.activeConfig;
+        if (config && (config.protocolVersion ?? 8) >= 9) {
+          this.scheduleRelayedWorkerMigrationSync(config.relayUrl, config.relayFingerprint);
+        }
         try {
           await this.onReady?.();
         } catch (error) {
@@ -866,6 +960,31 @@ export class ControllerRelayService {
         }
       }
     }
+  }
+
+  private scheduleRelayedWorkerMigrationSync(relayUrl: string, relayFingerprint: string): void {
+    void (async () => {
+      const localState = await getLocalMeshSigningMigrationState();
+      const workers = (await listAllActiveWorkerRegistrations()).filter(
+        (worker) =>
+          worker.route.kind === "relay"
+          && worker.route.relayUrl === relayUrl
+          && worker.route.relayFingerprint === relayFingerprint
+          && needsMeshWorkerMigrationSync(worker, localState.primary.fingerprint),
+      );
+      for (const worker of workers) {
+        try {
+          await discoverMeshWorkerGeneration(worker);
+        } catch (error) {
+          log.debug("Deferred relayed worker P-384 migration sync", {
+            workerNodeId: worker.workerNodeId,
+            error: String(error),
+          });
+        }
+      }
+    })().catch((error: unknown) => {
+      log.debug("Relayed worker migration sync sweep failed", { error: String(error) });
+    });
   }
 
   private async stopManager(runtime: ControllerRelayRuntime): Promise<void> {

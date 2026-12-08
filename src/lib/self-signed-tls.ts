@@ -23,13 +23,13 @@ export async function createSelfSignedTlsIdentity(options: {
 }): Promise<{ certificate: string; privateKey: string }> {
   const algorithm = {
     name: "ECDSA",
-    namedCurve: "P-256",
+    namedCurve: "P-384",
   } as const;
   const keys = await crypto.subtle.generateKey(algorithm, true, ["sign", "verify"]);
   const certificate = await X509CertificateGenerator.createSelfSigned({
     name: options.name,
     keys,
-    signingAlgorithm: { ...algorithm, hash: "SHA-256" },
+    signingAlgorithm: { ...algorithm, hash: "SHA-384" },
     notBefore: options.notBefore,
     notAfter: options.notAfter,
     extensions: [

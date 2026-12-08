@@ -4,9 +4,11 @@ import { assertMeshRequestTransport, meshRequestProtocolVersions } from "../../c
 import {
   MeshEnrollmentRequestSchema,
   MeshHealthCheckSchema,
+  MeshIdentityMigrationRequestSchema,
   MeshRevocationNoticeSchema,
   MeshWorkerKillRequestSchema,
 } from "@/contracts/schemas/mesh";
+import { receiveMeshIdentityMigration } from "../../core/mesh-identity-migration";
 import {
   MESH_RUNTIME_SNAPSHOT_HEADER,
   MESH_RUNTIME_SNAPSHOT_VERSION,
@@ -50,6 +52,37 @@ export const meshControlRoutes = defineRoutes({
           [MESH_PROTOCOL_VERSIONS_HEADER]: serializeMeshProtocolVersions(),
         } });
       } catch (error) { return internalMeshErrorResponse(error); }
+    },
+  },
+  "/api/mesh/internal/identity-migration": {
+    auth: "public",
+    sameOrigin: "never",
+    description: "Exchange signed P-384 signing-key migration proofs between an enrolled controller and worker.",
+    operations: {
+      POST: {
+        requestSchema: undefined,
+        querySchema: undefined,
+        automation: { policy: "excluded", reason: "Signed internal Mesh cryptographic identity migration protocol." },
+      },
+    },
+    tags: ["mesh", "internal", "migration"],
+    async POST(req): Promise<Response> {
+      const parsed = await parseAndValidate(MeshIdentityMigrationRequestSchema, req);
+      if (!parsed.success) return parsed.response;
+      const headerError = validateMeshIdentityHeaders(
+        req,
+        parsed.data.controllerNodeId,
+        parsed.data.nonce,
+        "Mesh identity headers do not match the identity migration request.",
+      );
+      if (headerError) return headerError;
+      try {
+        assertMeshRequestTransport(req, parsed.data.protocolVersion);
+        requireMeshRuntimeRole("worker");
+        return Response.json(await receiveMeshIdentityMigration(parsed.data));
+      } catch (error) {
+        return internalMeshErrorResponse(error);
+      }
     },
   },
   "/api/mesh/internal/enrollment": {

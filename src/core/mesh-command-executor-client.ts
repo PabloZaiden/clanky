@@ -42,7 +42,7 @@ import type { MeshPeerRoute } from "@/shared/mesh";
 import { getWorkerRegistration } from "../persistence/mesh";
 import {
   ensureLocalMeshNodeIdentity,
-  signMeshPayload,
+  resolveMeshSigningCredentials,
 } from "../persistence/mesh-node-identity";
 import { readMeshPayload, type MeshPayloadFields } from "./mesh-payload";
 import { buildMeshExecutionSessionSigningPayload } from "./mesh-protocol";
@@ -470,12 +470,13 @@ export class MeshCommandExecutorClient {
     const buildSessionRequest = async (
       sessionTtlMs: number,
     ): Promise<MeshExecutionSessionRequest> => {
+      const signing = await resolveMeshSigningCredentials(registration.controllerKeyConfirmedFingerprint);
       const unsigned: Omit<MeshExecutionSessionRequest, "signature"> = {
         protocolVersion,
         requestId: crypto.randomUUID(),
-        callerNodeId: identity.nodeId,
-        callerPublicKey: identity.publicKey,
-        callerFingerprint: identity.fingerprint,
+        callerNodeId: signing.nodeId,
+        callerPublicKey: signing.publicKey,
+        callerFingerprint: signing.fingerprint,
         callerEncryptionPublicKey,
         targetNodeId: this.executionNodeId,
         workspaceId: this.workspaceId,
@@ -492,7 +493,7 @@ export class MeshCommandExecutorClient {
       };
       return {
         ...unsigned,
-        signature: await signMeshPayload(buildMeshExecutionSessionSigningPayload(unsigned)),
+        signature: await signing.sign(buildMeshExecutionSessionSigningPayload(unsigned)),
       };
     };
     const postSessionRequest = async (

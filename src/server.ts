@@ -18,7 +18,10 @@ import { websocketHandlers } from "./api/websocket";
 import { closeDatabase, getAccountStore, initializeDatabase } from "./persistence/database";
 import { harnessSecretFiles } from "./core/harness-secret-files";
 import { agentNotificationService } from "./core/agent-notification-service";
-import { ensureLocalMeshNodeIdentity } from "./persistence/mesh-node-identity";
+import {
+  ensureLocalMeshNodeIdentity,
+  getLocalMeshSigningMigrationState,
+} from "./persistence/mesh-node-identity";
 import { resetStaleChats } from "./persistence/chats";
 import { runForEachActiveUser } from "./core/background-users";
 import { backendManager } from "./core/backend-manager";
@@ -427,6 +430,7 @@ export const routes = defineRoutes<ClankyRealtimeEvent>({
         return new Response("Mesh requires HTTPS", { status: 406 });
       }
       const identity = await ensureLocalMeshNodeIdentity();
+      const signingState = await getLocalMeshSigningMigrationState();
       const protocol = getLocalMeshProtocolMetadata();
       const requestedVersions = parseMeshProtocolVersionsHeader(
         req.headers.get(MESH_PROTOCOL_VERSIONS_HEADER),
@@ -435,15 +439,19 @@ export const routes = defineRoutes<ClankyRealtimeEvent>({
         [...MESH_SUPPORTED_PROTOCOL_VERSIONS],
         requestedVersions,
       );
+      const useLegacyIdentity = negotiatedVersion === 8 && signingState.legacy !== null;
       const descriptor: MeshControllerWellKnownDescriptor = {
         role: "controller",
         ...meshProtocolProjection(negotiatedVersion ?? MESH_PROTOCOL_VERSION),
         nodeId: identity.nodeId,
-        publicKey: identity.publicKey,
-        fingerprint: identity.fingerprint,
+        publicKey: useLegacyIdentity ? signingState.legacy!.publicKey : identity.publicKey,
+        fingerprint: useLegacyIdentity ? signingState.legacy!.fingerprint : identity.fingerprint,
         binaryVersion: protocol.binaryVersion!,
         negotiatedProtocolVersion: negotiatedVersion,
         outboundWorker: MESH_OUTBOUND_WORKER_VERSION,
+        ...(!useLegacyIdentity && signingState.legacy
+          ? { signingKeyMigration: signingState.legacy.migrationProof }
+          : {}),
       };
       return Response.json(descriptor, {
         headers: {

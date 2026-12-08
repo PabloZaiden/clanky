@@ -128,7 +128,8 @@ export function initializeSqliteAccounts(db: Database): void {
         public_jwk TEXT NOT NULL,
         private_jwk TEXT NOT NULL,
         created_at TEXT NOT NULL,
-        active INTEGER NOT NULL DEFAULT 1
+        active INTEGER NOT NULL DEFAULT 1,
+        retired_at TEXT
       );
       CREATE TABLE IF NOT EXISTS webapp_refresh_sessions (
         id TEXT PRIMARY KEY,
@@ -169,19 +170,25 @@ export function initializeSqliteAccounts(db: Database): void {
     if (!tableExists("webapp_signing_keys")) {
       return;
     }
-  immediateTransaction(() => {
+    immediateTransaction(() => {
       if (!hasColumn("webapp_signing_keys", "active")) {
         db.exec("ALTER TABLE webapp_signing_keys ADD COLUMN active INTEGER NOT NULL DEFAULT 1;");
       }
-      db.query("UPDATE webapp_signing_keys SET active = 0").run();
-      const winner = db.query(`
-        SELECT kid
-        FROM webapp_signing_keys
-        ORDER BY created_at DESC, rowid ASC
-        LIMIT 1
-      `).get() as Row | null;
-      if (winner) {
-        db.query("UPDATE webapp_signing_keys SET active = 1 WHERE kid = ?").run(text(winner["kid"]));
+      if (!hasColumn("webapp_signing_keys", "retired_at")) {
+        db.exec("ALTER TABLE webapp_signing_keys ADD COLUMN retired_at TEXT;");
+      }
+      const activeRows = db.query("SELECT kid FROM webapp_signing_keys WHERE active = 1").all() as Row[];
+      if (activeRows.length !== 1) {
+        db.query("UPDATE webapp_signing_keys SET active = 0").run();
+        const winner = db.query(`
+          SELECT kid
+          FROM webapp_signing_keys
+          ORDER BY created_at DESC, rowid ASC
+          LIMIT 1
+        `).get() as Row | null;
+        if (winner) {
+          db.query("UPDATE webapp_signing_keys SET active = 1 WHERE kid = ?").run(text(winner["kid"]));
+        }
       }
       db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_webapp_signing_keys_active ON webapp_signing_keys(active) WHERE active = 1;");
     });
