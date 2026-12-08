@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -201,6 +201,315 @@ test("an upgraded relay reconnects to its paired controller without the legacy i
     expect(exitCode).not.toBe(0);
   } finally {
     await Promise.all([stopTlsProxy(proxy), stopRelay(), controller && stopMeshNode(controller)]);
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("relay preserves migrated P-384 worker across stale Ed25519 authorization snapshots while enforcing revocation and rotation", async () => {
+  const directory = join(process.cwd(), ".cache", `relay-migration-auth-${randomUUID()}`);
+  const dataDir = join(directory, "relay-data");
+  const relayHome = join(directory, "relay-home");
+  let relay: { child: Bun.Subprocess; stderr: Promise<string> } | undefined;
+  const sockets: WebSocket[] = [];
+
+  function makeSigningKey(algorithm: "ed25519" | "p384") {
+    const pair = algorithm === "ed25519"
+      ? generateKeyPairSync("ed25519")
+      : generateKeyPairSync("ec", { namedCurve: "secp384r1" });
+    const publicKey = pair.publicKey.export({ format: "pem", type: "spki" }).toString();
+    const der = pair.publicKey.export({ format: "der", type: "spki" });
+    const fingerprint = `sha256:${createHash("sha256").update(der).digest("hex")}`;
+    return {
+      publicKey,
+      fingerprint,
+      signPayload(payload: string): string {
+        const data = Buffer.from(payload, "utf8");
+        const signature = algorithm === "ed25519"
+          ? sign(null, data, pair.privateKey)
+          : sign("sha384", data, { key: pair.privateKey, dsaEncoding: "ieee-p1363" });
+        return signature.toString("base64url");
+      },
+    };
+  }
+
+  function createMigrationProof(
+    nodeId: string,
+    previous: ReturnType<typeof makeSigningKey>,
+    next: ReturnType<typeof makeSigningKey>,
+  ) {
+    const issuedAt = Date.now();
+    const payload = JSON.stringify([
+      "clanky-signing-key-migration-v1",
+      "mesh-node",
+      nodeId,
+      previous.fingerprint,
+      next.fingerprint,
+      issuedAt,
+    ]);
+    return {
+      version: 1 as const,
+      scope: "mesh-node" as const,
+      nodeId,
+      previousPublicKey: previous.publicKey,
+      previousFingerprint: previous.fingerprint,
+      nextPublicKey: next.publicKey,
+      nextFingerprint: next.fingerprint,
+      issuedAt,
+      previousSignature: previous.signPayload(payload),
+      nextSignature: next.signPayload(payload),
+    };
+  }
+
+  interface RelayControlFrame {
+    type?: string;
+    challengeId?: string;
+    nonce?: string;
+    relayFingerprint?: string;
+    expiresAt?: string;
+    path?: string;
+  }
+
+  interface ControlPeer {
+    ws: WebSocket;
+    nextFrame(timeoutMs?: number): Promise<RelayControlFrame>;
+    waitForClose(timeoutMs?: number): Promise<{ code: number; reason: string }>;
+  }
+
+  function openControl(port: number): ControlPeer {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/api/mesh/relay/control?protocolVersion=9`);
+    sockets.push(ws);
+    const queue: RelayControlFrame[] = [];
+    const waiters: Array<(frame: RelayControlFrame) => void> = [];
+    let closedEvent: { code: number; reason: string } | undefined;
+    const closeWaiters: Array<(event: { code: number; reason: string }) => void> = [];
+    ws.addEventListener("message", (event) => {
+      const frame = JSON.parse(String(event.data)) as RelayControlFrame;
+      const waiter = waiters.shift();
+      if (waiter) waiter(frame);
+      else queue.push(frame);
+    });
+    ws.addEventListener("close", (event) => {
+      closedEvent = { code: event.code, reason: event.reason };
+      while (closeWaiters.length > 0) closeWaiters.shift()!(closedEvent);
+    });
+    return {
+      ws,
+      nextFrame(timeoutMs = 5_000) {
+        if (queue.length > 0) return Promise.resolve(queue.shift()!);
+        return new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error("Timed out waiting for relay frame")), timeoutMs);
+          waiters.push((frame) => {
+            clearTimeout(timer);
+            resolve(frame);
+          });
+        });
+      },
+      waitForClose(timeoutMs = 5_000) {
+        if (closedEvent) return Promise.resolve(closedEvent);
+        return new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error("Timed out waiting for relay close")), timeoutMs);
+          closeWaiters.push((event) => {
+            clearTimeout(timer);
+            resolve(event);
+          });
+        });
+      },
+    };
+  }
+
+  async function authenticatePeer(
+    peer: ControlPeer,
+    role: "controller" | "worker",
+    nodeId: string,
+    key: ReturnType<typeof makeSigningKey>,
+    signingKeyMigration?: ReturnType<typeof createMigrationProof>,
+  ): Promise<void> {
+    const challenge = await peer.nextFrame();
+    expect(challenge.type).toBe("challenge");
+    const unsigned = {
+      protocolVersion: 9 as const,
+      type: "auth" as const,
+      role,
+      nodeId,
+      publicKey: key.publicKey,
+      fingerprint: key.fingerprint,
+      challengeId: String(challenge.challengeId),
+      nonce: String(challenge.nonce),
+      relayFingerprint: String(challenge.relayFingerprint),
+      expiresAt: String(challenge.expiresAt),
+      ...(signingKeyMigration ? { signingKeyMigration } : {}),
+    };
+    const payload = JSON.stringify([
+      "clanky-mesh-relay-auth-v9",
+      9,
+      role,
+      nodeId,
+      key.publicKey,
+      key.fingerprint,
+      unsigned.challengeId,
+      unsigned.nonce,
+      unsigned.relayFingerprint,
+      unsigned.expiresAt,
+      null,
+    ]);
+    peer.ws.send(JSON.stringify({
+      ...unsigned,
+      signature: key.signPayload(payload),
+    }));
+    const ack = await peer.nextFrame();
+    expect(ack.type, JSON.stringify(ack)).toBe("auth.ok");
+  }
+
+  async function replaceAuthorization(
+    controllerPeer: ControlPeer,
+    workers: Array<{ nodeId: string; publicKey: string; fingerprint: string }>,
+  ): Promise<void> {
+    const transactionId = randomUUID();
+    const identityBytes = workers.reduce((sum, entry) => sum + Buffer.byteLength(JSON.stringify(entry), "utf8"), 0);
+    controllerPeer.ws.send(JSON.stringify({
+      protocolVersion: 9,
+      type: "authorization.begin",
+      transactionId,
+      workerCount: workers.length,
+      clientCount: 0,
+      identityBytes,
+    }));
+    if (workers.length > 0) {
+      controllerPeer.ws.send(JSON.stringify({
+        protocolVersion: 9,
+        type: "authorization.chunk",
+        transactionId,
+        workers,
+      }));
+    }
+    controllerPeer.ws.send(JSON.stringify({
+      protocolVersion: 9,
+      type: "authorization.commit",
+      transactionId,
+    }));
+    const ack = await controllerPeer.nextFrame();
+    expect(ack.type, JSON.stringify(ack)).toBe("authorization.ack");
+  }
+
+  try {
+    await Promise.all([dataDir, relayHome].map((path) => mkdir(path, { recursive: true, mode: 0o700 })));
+    const controllerKey = makeSigningKey("p384");
+    const controllerNodeId = randomUUID();
+    const worker1NodeId = randomUUID();
+    const worker2NodeId = randomUUID();
+    const worker1Old = makeSigningKey("ed25519");
+    const worker1New = makeSigningKey("p384");
+    const worker1Other = makeSigningKey("p384");
+    const worker2Old = makeSigningKey("ed25519");
+    const worker2New = makeSigningKey("p384");
+
+    const port = await availablePort();
+    const command = await compiledClankyCommand();
+    const child = Bun.spawn([...command, "relay"], {
+      env: currentEnvironment({
+        HOME: relayHome,
+        CLANKY_DATA_DIR: dataDir,
+        CLANKY_HOST: "127.0.0.1",
+        CLANKY_PORT: String(port),
+        CLANKY_TRUST_PROXY: "true",
+        CLANKY_RELAY_CONTROLLER_FINGERPRINT: controllerKey.fingerprint,
+        CLANKY_DATABASE_URL: undefined,
+      }),
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "pipe",
+    });
+    relay = { child, stderr: new Response(child.stderr).text() };
+    await pollUntil(async () => {
+      if (child.exitCode !== null) throw new Error(`Relay startup failed: ${await relay!.stderr}`);
+      const response = await fetch(`http://127.0.0.1:${port}/api/health`, {
+        signal: AbortSignal.timeout(1_000),
+      }).catch(() => undefined);
+      await response?.body?.cancel();
+      return response?.ok === true;
+    }, Boolean, { description: "relay to listen" });
+
+    const controllerPeer = openControl(port);
+    await authenticatePeer(controllerPeer, "controller", controllerNodeId, controllerKey);
+    await replaceAuthorization(controllerPeer, [
+      { nodeId: worker1NodeId, publicKey: worker1Old.publicKey, fingerprint: worker1Old.fingerprint },
+      { nodeId: worker2NodeId, publicKey: worker2Old.publicKey, fingerprint: worker2Old.fingerprint },
+    ]);
+
+    const worker1Peer = openControl(port);
+    await authenticatePeer(
+      worker1Peer,
+      "worker",
+      worker1NodeId,
+      worker1New,
+      createMigrationProof(worker1NodeId, worker1Old, worker1New),
+    );
+    const worker2Peer = openControl(port);
+    await authenticatePeer(
+      worker2Peer,
+      "worker",
+      worker2NodeId,
+      worker2New,
+      createMigrationProof(worker2NodeId, worker2Old, worker2New),
+    );
+
+    // Controller pushes a stale Ed25519 snapshot before finishing worker key discovery.
+    // Both migrated P-384 workers must stay connected and routable.
+    await replaceAuthorization(controllerPeer, [
+      { nodeId: worker1NodeId, publicKey: worker1Old.publicKey, fingerprint: worker1Old.fingerprint },
+      { nodeId: worker2NodeId, publicKey: worker2Old.publicKey, fingerprint: worker2Old.fingerprint },
+    ]);
+    const requestId = randomUUID();
+    controllerPeer.ws.send(JSON.stringify({
+      protocolVersion: 9,
+      type: "stream.request",
+      requestId,
+      targetNodeId: worker1NodeId,
+      kind: "http",
+      method: "GET",
+      path: "/api/mesh/internal/protocol",
+      headers: {},
+    }));
+    const offer = await worker1Peer.nextFrame();
+    expect(offer.type).toBe("stream.offer");
+    expect(offer.path).toBe("/api/mesh/internal/protocol");
+    const ticket = await controllerPeer.nextFrame();
+    expect(ticket.type).toBe("stream.ticket");
+
+    // Revoking worker2 while still sending stale Ed25519 for worker1 disconnects worker2 only.
+    const worker2Close = worker2Peer.waitForClose();
+    await replaceAuthorization(controllerPeer, [
+      { nodeId: worker1NodeId, publicKey: worker1Old.publicKey, fingerprint: worker1Old.fingerprint },
+    ]);
+    expect(await worker2Close).toEqual({ code: 4401, reason: "Worker authorization revoked" });
+
+    // Controller catches up to worker1's P-384 key; worker1 remains open.
+    await replaceAuthorization(controllerPeer, [
+      { nodeId: worker1NodeId, publicKey: worker1New.publicKey, fingerprint: worker1New.fingerprint },
+    ]);
+    expect(worker1Peer.ws.readyState).toBe(WebSocket.OPEN);
+
+    // Rotating worker1 to an unrelated key still disconnects it with 4401.
+    const worker1Close = worker1Peer.waitForClose();
+    await replaceAuthorization(controllerPeer, [
+      { nodeId: worker1NodeId, publicKey: worker1Other.publicKey, fingerprint: worker1Other.fingerprint },
+    ]);
+    expect(await worker1Close).toEqual({ code: 4401, reason: "Worker identity changed" });
+  } finally {
+    for (const ws of sockets) {
+      try {
+        ws.close();
+      } catch {
+        // Ignore already-closed test sockets.
+      }
+    }
+    if (relay) {
+      if (relay.child.exitCode === null) {
+        relay.child.kill();
+        if (!await waitForExit(relay.child, 3_000)) relay.child.kill("SIGKILL");
+      }
+      await relay.child.exited;
+    }
     await rm(directory, { recursive: true, force: true });
   }
 });
