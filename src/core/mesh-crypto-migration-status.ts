@@ -275,6 +275,7 @@ export async function getMeshCryptoMigrationStatus(): Promise<MeshCryptoMigratio
   const complete = primaryAlgorithm === "p384"
     && signingState.legacy === null
     && encryptionAlgorithm === "p384"
+    && signingState.legacyEncryption === null
     && (!localTls.configured || localTls.algorithm === "p384")
     && (deviceAuthJwt === null || deviceAuthJwt.migrated)
     && pendingCount === 0
@@ -294,6 +295,7 @@ export async function getMeshCryptoMigrationStatus(): Promise<MeshCryptoMigratio
     },
     localEncryption: {
       algorithm: encryptionAlgorithm,
+      legacyKeyRetained: signingState.legacyEncryption !== null,
     },
     localTls,
     deviceAuthJwt,

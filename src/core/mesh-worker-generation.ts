@@ -19,6 +19,7 @@ import { requireMeshRuntimeRole } from "./mesh-runtime";
 import { getLocalMeshProtocolMetadata } from "./mesh-protocol-version";
 import { readMeshControlResponseJson } from "./mesh-control-client";
 import {
+  getWorkerRegistration,
   migrateWorkerEncryptionKey,
   migrateWorkerSigningKey,
   updateWorkerNegotiatedProtocolVersion,
@@ -51,6 +52,9 @@ export async function describeMeshWorkerGeneration(
   const identity = await ensureLocalMeshNodeIdentity();
   const signingState = await getLocalMeshSigningMigrationState();
   const useLegacy = selected < 9 && signingState.legacy !== null;
+  const encryptionPublicKey = selected < 9 && signingState.legacyEncryption
+    ? signingState.legacyEncryption.publicKey
+    : identity.encryptionPublicKey;
   const descriptor: Omit<MeshWorkerProtocolDescriptor, "signature"> = {
     ...meshProtocolProjection(selected),
     supportedProtocolVersions: [...localVersions],
@@ -61,7 +65,7 @@ export async function describeMeshWorkerGeneration(
     binaryVersion: getLocalMeshProtocolMetadata().binaryVersion!,
     controlTools: MESH_EXECUTION_CONTROL_VERSION,
     continuity: 1,
-    encryptionPublicKey: identity.encryptionPublicKey,
+    encryptionPublicKey,
     ...(selected >= 9 && signingState.legacy
       ? { signingKeyMigration: signingState.legacy.migrationProof }
       : {}),
@@ -160,20 +164,38 @@ export async function discoverMeshWorkerGeneration(worker: MeshWorkerRegistratio
         fingerprint: migration.nextFingerprint,
         encryptionPublicKey: nextEncryptionKey,
       }))) {
-        throw new DomainError("mesh_peer_not_trusted", "The worker registration changed during signing-key migration.");
-      }
-      worker.workerPublicKey = migration.nextPublicKey;
-      worker.workerFingerprint = migration.nextFingerprint;
-      if (nextEncryptionKey) {
-        worker.workerEncryptionPublicKey = nextEncryptionKey;
+        const refreshed = await getWorkerRegistration(worker.workerNodeId, worker.localUserId);
+        if (
+          !refreshed
+          || refreshed.grantStatus !== "active"
+          || refreshed.workerPublicKey !== migration.nextPublicKey
+          || refreshed.workerFingerprint !== migration.nextFingerprint
+        ) {
+          throw new DomainError("mesh_peer_not_trusted", "The worker registration changed during signing-key migration.");
+        }
+        worker.workerPublicKey = refreshed.workerPublicKey;
+        worker.workerFingerprint = refreshed.workerFingerprint;
+        worker.workerEncryptionPublicKey = refreshed.workerEncryptionPublicKey;
+        worker.controllerKeyConfirmedFingerprint = refreshed.controllerKeyConfirmedFingerprint;
+      } else {
+        worker.workerPublicKey = migration.nextPublicKey;
+        worker.workerFingerprint = migration.nextFingerprint;
+        if (nextEncryptionKey) {
+          worker.workerEncryptionPublicKey = nextEncryptionKey;
+        }
       }
     } else if (!verifyMeshPayloadSignature(meshWorkerGenerationSigningPayload(unsigned), signature, worker.workerPublicKey)) {
       throw new DomainError("mesh_execution_protocol_mismatch", "The worker generation descriptor is invalid.");
     }
     if (descriptor.encryptionPublicKey !== worker.workerEncryptionPublicKey) {
-      if (!isAllowedMeshEncryptionKeyUpgrade(worker.workerEncryptionPublicKey, descriptor.encryptionPublicKey)
-        || !(await migrateWorkerEncryptionKey(worker, descriptor.encryptionPublicKey))) {
+      if (!isAllowedMeshEncryptionKeyUpgrade(worker.workerEncryptionPublicKey, descriptor.encryptionPublicKey)) {
         throw new DomainError("mesh_peer_not_trusted", "The worker encryption identity does not match its registration.");
+      }
+      if (!(await migrateWorkerEncryptionKey(worker, descriptor.encryptionPublicKey))) {
+        const refreshed = await getWorkerRegistration(worker.workerNodeId, worker.localUserId);
+        if (!refreshed || refreshed.grantStatus !== "active" || refreshed.workerEncryptionPublicKey !== descriptor.encryptionPublicKey) {
+          throw new DomainError("mesh_peer_not_trusted", "The worker encryption identity does not match its registration.");
+        }
       }
       worker.workerEncryptionPublicKey = descriptor.encryptionPublicKey;
     }

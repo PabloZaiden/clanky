@@ -77,6 +77,11 @@ interface StoredLegacyMeshSigningIdentity {
   migrationProof: SigningKeyMigrationProof;
 }
 
+interface StoredLegacyMeshEncryptionIdentity {
+  publicKey: string;
+  privateKey: string;
+}
+
 export interface LocalMeshSigningMigrationState {
   nodeId: string;
   primary: {
@@ -91,6 +96,10 @@ export interface LocalMeshSigningMigrationState {
     migrationProof: SigningKeyMigrationProof;
   } | null;
   encryptionAlgorithm: EncryptionKeyAlgorithm;
+  legacyEncryption: {
+    publicKey: string;
+    algorithm: EncryptionKeyAlgorithm;
+  } | null;
 }
 
 interface StoredMeshNodeIdentity {
@@ -105,6 +114,7 @@ interface StoredMeshNodeIdentity {
   legacySigning?: StoredLegacyMeshSigningIdentity;
   encryptionPublicKey: string;
   encryptionPrivateKey: string;
+  legacyEncryption?: StoredLegacyMeshEncryptionIdentity;
   execution: ExecutionNodeConfiguration;
   createdAt: string;
   updatedAt: string;
@@ -488,6 +498,38 @@ function parseStoredIdentity(raw: string): StoredMeshNodeIdentity {
     );
   }
 
+  if (record["legacyEncryption"] !== undefined && record["legacyEncryption"] !== null) {
+    if (typeof record["legacyEncryption"] !== "object" || Array.isArray(record["legacyEncryption"])) {
+      throw new DomainError("mesh_node_identity_invalid", "The stored legacy mesh encryption identity is invalid.");
+    }
+    const legacyEnc = record["legacyEncryption"] as Record<string, unknown>;
+    if (typeof legacyEnc["publicKey"] !== "string" || typeof legacyEnc["privateKey"] !== "string") {
+      throw new DomainError("mesh_node_identity_invalid", "The stored legacy mesh encryption identity has an invalid shape.");
+    }
+    try {
+      const legacyAlg = getMeshEncryptionKeyAlgorithm(legacyEnc["publicKey"]);
+      if (legacyAlg === "p384" || getMeshEncryptionKeyAlgorithm(identity.encryptionPublicKey) !== "p384") {
+        throw new Error("legacy mesh encryption algorithm mismatch");
+      }
+      const legacyPriv = createPrivateKey(legacyEnc["privateKey"]);
+      const derivedPub = createPublicKey(legacyPriv).export({ format: "der", type: "spki" });
+      const expectedPub = createPublicKey(legacyEnc["publicKey"]).export({ format: "der", type: "spki" });
+      if (!Buffer.from(derivedPub).equals(Buffer.from(expectedPub))) {
+        throw new Error("legacy mesh encryption private and public keys do not match");
+      }
+    } catch (error) {
+      throw new DomainError(
+        "mesh_node_identity_invalid",
+        "The stored legacy mesh encryption keys are invalid.",
+        { cause: error },
+      );
+    }
+    identity.legacyEncryption = {
+      publicKey: legacyEnc["publicKey"],
+      privateKey: legacyEnc["privateKey"],
+    };
+  }
+
   return identity;
 }
 
@@ -717,15 +759,25 @@ async function ensureLocalMeshNodeIdentityUnlocked(): Promise<MeshNodeIdentity> 
     });
   }
   if (getMeshEncryptionKeyAlgorithm(identity.encryptionPublicKey) !== "p384") {
+    const keepLegacyEncryption = await hasAnyActivePeersForLegacyRetention(identity.fingerprint);
     const keys = createMeshEncryptionKeyPair();
     identity = {
       ...identity,
       encryptionPublicKey: keys.publicKey,
       encryptionPrivateKey: keys.privateKey,
+      ...(keepLegacyEncryption ? {
+        legacyEncryption: {
+          publicKey: identity.encryptionPublicKey,
+          privateKey: identity.encryptionPrivateKey,
+        },
+      } : {}),
       updatedAt: new Date().toISOString(),
     };
     changed = true;
-    log.info("Migrated Mesh encryption identity to P-384", { nodeId: identity.nodeId });
+    log.info("Migrated Mesh encryption identity to P-384", {
+      nodeId: identity.nodeId,
+      retainedLegacyEncryptionKey: keepLegacyEncryption,
+    });
   }
   if (changed) {
     await upsertIdentity(identity);
@@ -944,27 +996,37 @@ export async function getLocalMeshSigningMigrationState(): Promise<LocalMeshSign
         }
       : null,
     encryptionAlgorithm: getMeshEncryptionKeyAlgorithm(identity.encryptionPublicKey),
+    legacyEncryption: identity.legacyEncryption
+      ? {
+          publicKey: identity.legacyEncryption.publicKey,
+          algorithm: getMeshEncryptionKeyAlgorithm(identity.legacyEncryption.publicKey),
+        }
+      : null,
   };
 }
 
 /**
- * Retire the retained legacy Ed25519 private key once every active peer has
- * confirmed the node's P-384 signing key (or been revoked).
+ * Retire the retained legacy Ed25519 signing and legacy encryption private keys
+ * once every active peer has confirmed the node's P-384 key (or been revoked).
  */
 export async function maybeDiscardLocalLegacyMeshSigningKey(): Promise<boolean> {
   return await withIdentityMutation(async () => {
     const identity = await readStoredIdentity();
-    if (!identity?.legacySigning) return false;
+    if (!identity?.legacySigning && !identity?.legacyEncryption) return false;
     if (await hasAnyActivePeersForLegacyRetention(identity.fingerprint)) {
       return false;
     }
-    const { legacySigning: _removed, ...next } = identity;
+    const {
+      legacySigning: _removedSigning,
+      legacyEncryption: _removedEncryption,
+      ...next
+    } = identity;
     const updated: StoredMeshNodeIdentity = {
       ...next,
       updatedAt: new Date().toISOString(),
     };
     await upsertIdentity(updated);
-    log.info("Discarded legacy Ed25519 Mesh signing key after all active peers confirmed P-384", {
+    log.info("Discarded legacy Mesh keys after all active peers confirmed P-384", {
       nodeId: identity.nodeId,
       fingerprint: identity.fingerprint,
     });
@@ -982,8 +1044,8 @@ export interface ResolvedMeshSigningCredentials {
 }
 
 /**
- * Choose primary (P-384) vs retained legacy (Ed25519) signing credentials for
- * a peer based on whether that peer has confirmed our current primary key.
+ * Choose primary (P-384) vs retained legacy (Ed25519 / legacy encryption)
+ * credentials for a peer based on whether that peer has confirmed our primary key.
  */
 export async function resolveMeshSigningCredentials(
   confirmedFingerprint?: string | null,
@@ -993,17 +1055,19 @@ export async function resolveMeshSigningCredentials(
   if (!identity) {
     throw new DomainError("mesh_node_identity_missing", "The local mesh node identity is unavailable.");
   }
-  const useLegacy = Boolean(
-    identity.legacySigning
-    && confirmedFingerprint !== identity.fingerprint,
-  );
+  const peerUnconfirmed = confirmedFingerprint !== identity.fingerprint;
+  const useLegacy = Boolean(identity.legacySigning && peerUnconfirmed);
+  const useLegacyEncryption = Boolean(identity.legacyEncryption && peerUnconfirmed);
   const publicKey = useLegacy ? identity.legacySigning!.publicKey : identity.publicKey;
   const fingerprint = useLegacy ? identity.legacySigning!.fingerprint : identity.fingerprint;
+  const encryptionPublicKey = useLegacyEncryption
+    ? identity.legacyEncryption!.publicKey
+    : identity.encryptionPublicKey;
   return {
     nodeId: identity.nodeId,
     publicKey,
     fingerprint,
-    encryptionPublicKey: identity.encryptionPublicKey,
+    encryptionPublicKey,
     useLegacy,
     sign: (payload: string) => signMeshPayload(payload, { useLegacy }),
   };

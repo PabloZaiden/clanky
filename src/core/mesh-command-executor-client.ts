@@ -444,7 +444,6 @@ export class MeshCommandExecutorClient {
       );
     }
     throwIfMeshSessionOpeningAborted(signal);
-    const callerEncryptionPublicKey = identity.encryptionPublicKey;
     const localUserId = this.localUserId ?? requireExecutionOwnerUserId();
     const registration = await getWorkerRegistration(this.executionNodeId, localUserId);
     throwIfMeshSessionOpeningAborted(signal);
@@ -477,7 +476,7 @@ export class MeshCommandExecutorClient {
         callerNodeId: signing.nodeId,
         callerPublicKey: signing.publicKey,
         callerFingerprint: signing.fingerprint,
-        callerEncryptionPublicKey,
+        callerEncryptionPublicKey: signing.encryptionPublicKey,
         targetNodeId: this.executionNodeId,
         workspaceId: this.workspaceId,
         directory: this.directory,
