@@ -126,6 +126,9 @@ jobs:
       - name: Run tests
         run: bun run test
 
+      - name: Verify SQLite migrations on populated databases
+        run: bun run test:migrations
+
   mesh-e2e:
     name: Mesh E2E (${{ matrix.expected_os }})
     runs-on: ${{ matrix.runner }}

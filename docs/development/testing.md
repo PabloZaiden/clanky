@@ -25,6 +25,7 @@ Useful narrower checks during development:
 bun run typecheck
 CLANKY_TEST_MAX_WORKERS=1 bun run test
 CLANKY_TEST_MAX_WORKERS=4 bun run test
+bun run test:migrations
 bun run test:mesh
 CLANKY_LOG_LEVEL=info bun run test:mesh
 ```
