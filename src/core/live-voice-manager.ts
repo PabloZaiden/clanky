@@ -89,7 +89,13 @@ export class LiveVoiceManager {
       call = new LiveVoiceCall({
         id,
         mode,
-        ...(eligibleChat ? { chat: { id: eligibleChat.chat.config.id, name: eligibleChat.chat.config.name } } : {}),
+        ...(eligibleChat ? {
+          chat: {
+            id: eligibleChat.chat.config.id,
+            name: eligibleChat.chat.config.name,
+            status: eligibleChat.chat.state.status,
+          },
+        } : {}),
         clientId,
         user,
         credentials,

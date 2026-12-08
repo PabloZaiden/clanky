@@ -4,7 +4,7 @@
 
 import { createLogger } from "@pablozaiden/webapp/server";
 import type { CurrentUser } from "@/platform/contracts";
-import type { LiveVoiceCallState, LiveVoiceMode } from "@/shared";
+import type { Chat, LiveVoiceCallState, LiveVoiceMode } from "@/shared";
 import type { ControlClientContext } from "@/shared/control-interactions";
 import { runWithCurrentUser } from "../context/user-context";
 import { executeLiveVoiceTool, liveVoiceToolDefinitions, LIVE_VOICE_SESSION_END_REQUEST } from "./live-voice-tools";
@@ -78,7 +78,7 @@ export class LiveVoiceCall {
   constructor(readonly scope: {
     id: string;
     mode: LiveVoiceMode;
-    chat?: { id: string; name: string };
+    chat?: { id: string; name: string; status?: Chat["state"]["status"] };
     clientId: string;
     user: CurrentUser;
     credentials: LiveVoiceCredentials;
@@ -131,6 +131,7 @@ export class LiveVoiceCall {
       this.chatBridge = new LiveVoiceChatBridge({
         callId: scope.id,
         chatId: scope.chat.id,
+        initialStatus: scope.chat.status,
         clientId: scope.clientId,
         user: scope.user,
         sendSideband: (event) => this.connection.send(event),
