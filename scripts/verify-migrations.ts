@@ -984,13 +984,13 @@ async function runPopulatedV110Scenario(): Promise<void> {
     await bootBinaryAndVerify(dataDir, homeDir, logsDir, "v110-second-boot");
 
     // Verify in-place relay signing-key rotation updates all dependent tables cleanly.
+    // Pass dataDir and databaseUrl: null explicitly so inherited CLANKY_DATA_DIR or
+    // CLANKY_DATABASE_URL cannot redirect this fixture away from the isolated SQLite DB.
     const nextRelayKey = generateKeyPairSync("ec", { namedCurve: "P-384" });
     const nextRelayPublicKey = nextRelayKey.publicKey.export({ format: "pem", type: "spki" }).toString();
     const nextRelayFingerprint = getMeshNodeFingerprint(nextRelayPublicKey);
-    const previousDataDir = process.env["CLANKY_DATA_DIR"];
-    process.env["CLANKY_DATA_DIR"] = dataDir;
     try {
-      await initializeDatabase();
+      await initializeDatabase(dataDir, { databaseUrl: null });
       const migratedRelay = await migrateControllerRelaySigningKey("primary", {
         relayPublicKey: nextRelayPublicKey,
         relayFingerprint: nextRelayFingerprint,
@@ -1001,11 +1001,6 @@ async function runPopulatedV110Scenario(): Promise<void> {
       );
     } finally {
       await closeDatabase().catch(() => {});
-      if (previousDataDir === undefined) {
-        delete process.env["CLANKY_DATA_DIR"];
-      } else {
-        process.env["CLANKY_DATA_DIR"] = previousDataDir;
-      }
     }
 
     const rotated = new Database(dbPath, { readonly: true });
