@@ -46,6 +46,7 @@ import {
 } from "@/shared/mesh-relay";
 import {
   MESH_PROTOCOL_VERSION,
+  MESH_SUPPORTED_PROTOCOL_VERSIONS,
   type MeshProtocolVersion,
 } from "@/shared/mesh-protocol";
 import {
@@ -676,7 +677,10 @@ export class MeshRelayBroker {
 
   getControllerSupportedProtocolVersions(): MeshProtocolVersion[] {
     const version = this.getControllerProtocolVersion();
-    return version ? [version] : [];
+    if (!version) return [];
+    return MESH_SUPPORTED_PROTOCOL_VERSIONS.filter(
+      (candidate) => candidate <= version,
+    );
   }
 
   openControl(
