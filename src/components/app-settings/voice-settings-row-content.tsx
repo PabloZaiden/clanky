@@ -6,21 +6,36 @@ import {
   FormGroup,
   Input,
   LoadingState,
+  SelectField,
   SettingsFieldRow,
   TextAreaField,
   TextField,
   useUnsavedChanges,
 } from "@pablozaiden/webapp/web";
 import {
-  VOICE_CAPABILITIES,
+  formatLiveVoiceLabel,
   LIVE_VOICE_MAX_PERSONAL_INSTRUCTIONS_CHARS,
+  LIVE_VOICE_OPTIONS,
+  VOICE_CAPABILITIES,
   VOICE_LANGUAGE_HINTS,
+  type LiveVoiceOption,
+  type LiveVoiceSelection,
   type VoiceCapability,
   type VoiceLanguageHint,
   type VoiceSettings,
 } from "@/shared";
 import type { UseVoiceSettingsResult } from "../../hooks";
 import { SettingsError } from "./settings-row-controls";
+
+const LIVE_VOICE_GROUPS: ReadonlyArray<{ language: string; options: readonly LiveVoiceOption[] }> = (() => {
+  const groups = new Map<string, LiveVoiceOption[]>();
+  for (const option of LIVE_VOICE_OPTIONS) {
+    const existing = groups.get(option.language);
+    if (existing) existing.push(option);
+    else groups.set(option.language, [option]);
+  }
+  return Array.from(groups, ([language, options]) => ({ language, options }));
+})();
 
 function toDraft(settings: VoiceSettings) {
   return {
@@ -31,6 +46,7 @@ function toDraft(settings: VoiceSettings) {
     text: settings.models.text,
     languageHints: settings.languageHints,
     liveModel: settings.live.model,
+    liveVoice: settings.live.voice,
     livePersonalInstructions: settings.live.personalInstructions,
     liveUseVoiceProvider: settings.live.useVoiceProvider,
     liveBaseUrl: settings.live.baseUrl,
@@ -84,6 +100,7 @@ export function VoiceSettingsRowContent({ voiceSettings }: { voiceSettings: UseV
           apiKey: draft.liveApiKey || undefined,
           clearApiKey: draft.clearLiveApiKey,
           model: draft.liveModel,
+          voice: draft.liveVoice,
           personalInstructions: draft.livePersonalInstructions,
         },
       });
@@ -161,6 +178,17 @@ export function VoiceSettingsRowContent({ voiceSettings }: { voiceSettings: UseV
       </FormGroup>
 
       <FormGroup title="Live Voice">
+        <SelectField id="voice-live-voice" label="Voice" value={draft.liveVoice} disabled={busy}
+          onChange={(event) => updateDraft({ liveVoice: event.currentTarget.value as LiveVoiceSelection })}>
+          <option value="">Provider default (Marin — English, US)</option>
+          {LIVE_VOICE_GROUPS.map((group) => (
+            <optgroup key={group.language} label={group.language}>
+              {group.options.map((option) => (
+                <option key={option.id} value={option.id}>{formatLiveVoiceLabel(option)}</option>
+              ))}
+            </optgroup>
+          ))}
+        </SelectField>
         <TextAreaField label="Personal instructions" rows={6}
           value={draft.livePersonalInstructions} disabled={busy}
           maxLength={LIVE_VOICE_MAX_PERSONAL_INSTRUCTIONS_CHARS}

@@ -97,6 +97,7 @@ export async function createLiveVoiceSession(
   options: {
     signal: AbortSignal;
     history?: readonly LiveVoiceHistoryMessage[];
+    voice?: string;
     personalInstructions?: string;
     mode?: "global" | "chat";
     chatTarget?: LiveVoiceChatSessionTarget;
@@ -163,6 +164,7 @@ export async function createLiveVoiceSession(
         store: false,
         input: options.history ?? [],
         instructions,
+        ...(options.voice ? { audio: { output: { voice: options.voice } } } : {}),
         delegation,
       },
       transport: { type: "webrtc", sdp },
@@ -323,14 +325,15 @@ async function closeValidationSession(
 export async function validateLiveVoiceConfiguration(
   credentials: LiveVoiceCredentials,
   sdp: string,
-  signal?: AbortSignal,
+  options: { signal?: AbortSignal; voice?: string } = {},
 ): Promise<void> {
-  const validationSignal = signal ?? new AbortController().signal;
+  const validationSignal = options.signal ?? new AbortController().signal;
   const session = await createLiveVoiceSession(
     credentials,
     sdp,
     {
       signal: validationSignal,
+      voice: options.voice,
       mode: credentials.textModel ? "global" : "chat",
     },
   );
