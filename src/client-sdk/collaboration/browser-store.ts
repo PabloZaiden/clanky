@@ -24,6 +24,16 @@ interface BrowserPairingRecord {
   privateKey: CryptoKey | null;
 }
 
+function isSupportedBrowserSigningKey(key: CryptoKey): boolean {
+  if (key.type !== "private" || key.extractable || !key.usages.includes("sign")) {
+    return false;
+  }
+  if (key.algorithm.name === "ECDSA") {
+    return (key.algorithm as EcKeyAlgorithm).namedCurve === "P-384";
+  }
+  return key.algorithm.name === "Ed25519";
+}
+
 function decodeRecord(value: unknown): BrowserPairingRecord {
   if (typeof value !== "object" || value === null || !("connection" in value) || !("privateKey" in value)) {
     throw new DomainError("collaboration_storage_failed", "The stored browser pairing is invalid.");
@@ -33,9 +43,8 @@ function decodeRecord(value: unknown): BrowserPairingRecord {
     throw new DomainError("collaboration_storage_failed", "The stored browser pairing metadata is invalid.", { cause: parsed.error });
   }
   const key = value.privateKey;
-  if (key !== null && (!(key instanceof CryptoKey) || key.type !== "private" || key.extractable
-    || key.algorithm.name !== "Ed25519" || !key.usages.includes("sign"))) {
-    throw new DomainError("collaboration_identity_unavailable", "The stored pairing key is not a nonextractable Ed25519 key.");
+  if (key !== null && (!(key instanceof CryptoKey) || !isSupportedBrowserSigningKey(key))) {
+    throw new DomainError("collaboration_identity_unavailable", "The stored pairing key is not a supported nonextractable signing key.");
   }
   if (parsed.data.status !== "revoked" && key === null) {
     throw new DomainError("collaboration_identity_unavailable", "The stored pairing key is missing. Forget this pairing and accept a new invitation.");
@@ -51,16 +60,16 @@ export async function requireBrowserCollaborationSupport(): Promise<void> {
   if (!globalThis.isSecureContext || !globalThis.crypto?.subtle || !globalThis.indexedDB
     || !globalThis.navigator?.locks?.request) {
     throw new DomainError("collaboration_browser_unsupported",
-      "Use a browser with IndexedDB, Web Locks and Ed25519 Web Crypto on HTTPS or localhost.");
+      "Use a browser with IndexedDB, Web Locks and P-384 Web Crypto on HTTPS or localhost.");
   }
   try {
     const key = await generateClientSigningKey();
     const payload = "clanky-browser-key-capability-v1";
     if (!await verifyClientSignature(payload, await signClientPayload(key.privateKey, payload), key.publicKey)) {
-      throw new Error("The browser could not verify its own Ed25519 signature.");
+      throw new Error("The browser could not verify its own P-384 signature.");
     }
   } catch (error) {
-    throw new DomainError("collaboration_browser_unsupported", "This browser does not support the required Ed25519 keys.", {
+    throw new DomainError("collaboration_browser_unsupported", "This browser does not support the required P-384 keys.", {
       cause: error,
     });
   }

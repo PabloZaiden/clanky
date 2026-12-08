@@ -10,6 +10,7 @@ import { DomainError } from "../domain/domain-error";
 import { getSqlConnection } from "./database";
 import type { SqlExecutor } from "./sql-connection";
 import { parseCollaborationRecord } from "./collaboration-storage";
+import { maybeDiscardLocalLegacyMeshSigningKey } from "./mesh-node-identity";
 
 const GuestRowSchema = z.object({
   id: z.string(),
@@ -120,10 +121,70 @@ async function assertSelectiveGrant(ownerUserId: string, guestId: string, db: Sq
   }
 }
 
+export async function getCollaborationGuestControllerKeyConfirmedFingerprint(
+  nodeId: string,
+): Promise<string | null> {
+  const row = await getSqlConnection().get(
+    "SELECT controller_key_confirmed_fingerprint FROM collaboration_guests WHERE node_id = $1",
+    [nodeId],
+  ) as { controller_key_confirmed_fingerprint: string | null } | null;
+  return row?.controller_key_confirmed_fingerprint ?? null;
+}
+
+export async function confirmCollaborationGuestControllerKey(
+  nodeId: string,
+  controllerFingerprint: string,
+): Promise<void> {
+  const result = await getSqlConnection().run(
+    `UPDATE collaboration_guests
+     SET controller_key_confirmed_fingerprint = $1
+     WHERE node_id = $2
+       AND revoked_at IS NULL
+       AND (controller_key_confirmed_fingerprint IS NULL OR controller_key_confirmed_fingerprint != $1)`,
+    [controllerFingerprint, nodeId],
+  );
+  if (result.changes > 0) {
+    await maybeDiscardLocalLegacyMeshSigningKey();
+  }
+}
+
+export async function migrateCollaborationGuestSigningKey(
+  nodeId: string,
+  input: {
+    oldFingerprint: string;
+    newPublicKey: string;
+    newFingerprint: string;
+    controllerKeyConfirmedFingerprint?: string;
+  },
+): Promise<CollaborationGuestAccess | undefined> {
+  const updated = await getSqlConnection().transaction(async (db) => {
+    const result = await db.run(
+      `UPDATE collaboration_guests
+       SET public_key = $1,
+           fingerprint = $2,
+           controller_key_confirmed_fingerprint = COALESCE($3, controller_key_confirmed_fingerprint)
+       WHERE node_id = $4 AND fingerprint = $5 AND revoked_at IS NULL`,
+      [
+        input.newPublicKey,
+        input.newFingerprint,
+        input.controllerKeyConfirmedFingerprint ?? null,
+        nodeId,
+        input.oldFingerprint,
+      ],
+    );
+    if (result.changes === 0) return undefined;
+    return getCollaborationGuestByNodeInternal(nodeId, db);
+  });
+  if (updated && input.controllerKeyConfirmedFingerprint) {
+    await maybeDiscardLocalLegacyMeshSigningKey();
+  }
+  return updated;
+}
+
 export async function revokeCollaborationGuest(
   input: { ownerUserId: string; guestId: string; workspaceId?: string; now: string },
 ): Promise<CollaborationRevocation | undefined> {
-  return getSqlConnection().transaction(async (db) => {
+  const revocation = await getSqlConnection().transaction(async (db) => {
     const row = await db.get(`
       SELECT guest.*, owner.username AS owner_username FROM collaboration_guests guest
       JOIN webapp_users owner ON owner.id = guest.owner_user_id AND owner.disabled_at IS NULL
@@ -156,4 +217,8 @@ export async function revokeCollaborationGuest(
     return { guestId: guest.id, nodeId: guest.identity.nodeId,
       ownerUserId: guest.ownerUserId, workspaceIds, wholeGuest };
   });
+  if (revocation) {
+    await maybeDiscardLocalLegacyMeshSigningKey();
+  }
+  return revocation;
 }

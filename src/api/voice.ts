@@ -95,17 +95,17 @@ const voiceBaseRoutes = defineRoutes({
       GET: {
         requestSchema: undefined,
         querySchema: undefined,
-        automation: { policy: "read" },
+        automation: executionAutomation("read", "Reads voice provider configuration including saved API keys.", { privateResponse: true }),
       },
       PUT: {
         requestSchema: VoiceSettingsUpdateSchema,
         querySchema: undefined,
-        automation: executionAutomation("confirm", "Changes voice provider configuration or private credentials."),
+        automation: executionAutomation("confirm", "Changes voice provider configuration or private credentials.", { privateResponse: true }),
       },
     },
     async GET(_req: Request, _ctx: RouteContext): Promise<Response> {
       try {
-        return Response.json(await voiceManager.getSettings());
+        return Response.json(await voiceManager.getSettings(), { headers: { "Cache-Control": "no-store" } });
       } catch (error) {
         return voiceErrorResponse(error);
       }
@@ -116,7 +116,7 @@ const voiceBaseRoutes = defineRoutes({
         return result.response;
       }
       try {
-        return Response.json(await voiceManager.updateSettings(result.data));
+        return Response.json(await voiceManager.updateSettings(result.data), { headers: { "Cache-Control": "no-store" } });
       } catch (error) {
         return voiceErrorResponse(error);
       }

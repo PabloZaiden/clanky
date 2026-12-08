@@ -90,6 +90,7 @@ async function workerPeer(worker: MeshWorkerRegistration): Promise<SshMeshPeer> 
   return {
     nodeId: worker.workerNodeId, publicKey: worker.workerPublicKey, route: worker.route,
     protocolVersion: await meshWorkerRouteVersion(worker),
+    confirmedLocalFingerprint: worker.controllerKeyConfirmedFingerprint,
   };
 }
 async function hostIdentity(userId: string, host: ExecutionHostRef): Promise<{ fingerprint: string; peer?: SshMeshPeer }> {
@@ -157,6 +158,7 @@ async function controllerPeer(controllerNodeId: string): Promise<SshMeshPeer> {
   return {
     nodeId: controllerNodeId, publicKey: grant.controllerPublicKey, route: grant.controllerRoute,
     protocolVersion: MESH_PROTOCOL_VERSION,
+    confirmedLocalFingerprint: grant.workerKeyConfirmedFingerprint,
   };
 }
 async function workerSocket(controllerNodeId: string, leaseId?: string): Promise<ScopedSshAgentSocket> {

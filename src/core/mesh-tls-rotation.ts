@@ -3,7 +3,7 @@ import { createLogger } from "@pablozaiden/webapp/server";
 import type { MeshControllerGrant, MeshPeerRoute, MeshWorkerRegistration } from "@/shared/mesh";
 import { DomainError } from "../domain/domain-error";
 import { assertSelfSignedTlsCertificate, getTlsCertificateFingerprint } from "../lib/tls-certificate";
-import { isP256Key } from "../lib/p256";
+import { isP384Key } from "../lib/key-algorithms";
 import {
   MESH_TLS_ROTATION_PATH, MeshTlsRotationSchema, readTlsPeerCertificate, verifyMeshTlsRotation,
 } from "../lib/mesh-tls-rotation";
@@ -37,7 +37,7 @@ async function refreshTlsPin(
   const deadline = AbortSignal.timeout(5000);
   try {
     const previous = new X509Certificate(certificate);
-    if (previous.publicKey.asymmetricKeyType !== "rsa") return;
+    if (isP384Key(previous.publicKey)) return;
     const endpoint = assertMeshEndpointAllowed(route.endpoint, "https");
     const hostname = endpoint.hostname.replace(/^\[|\]$/g, "");
     assertSelfSignedTlsCertificate(certificate, hostname, fingerprint);
@@ -45,7 +45,7 @@ async function refreshTlsPin(
     // This first connection only reads the public certificate, not HTTP or credentials.
     const candidate = await readTlsPeerCertificate(endpoint, signal);
     if (candidate.raw.equals(previous.raw)) return;
-    if (!isP256Key(candidate.publicKey)) throw new Error("The new Mesh TLS certificate is not P-256.");
+    if (!isP384Key(candidate.publicKey)) throw new Error("The new Mesh TLS certificate is not P-384.");
     const candidatePem = candidate.toString();
     const candidateFingerprint = getTlsCertificateFingerprint(candidatePem);
     assertSelfSignedTlsCertificate(candidatePem, hostname, candidateFingerprint);
@@ -65,7 +65,7 @@ async function refreshTlsPin(
     }
     route.tlsCertificate = candidatePem;
     route.tlsFingerprint = candidateFingerprint;
-    log.info("Rotated a trusted Mesh TLS certificate to P-256", { nodeId: peer.nodeId });
+    log.info("Rotated a trusted Mesh TLS certificate to P-384", { nodeId: peer.nodeId });
   } catch (error) {
     callerSignal?.throwIfAborted();
     if (deadline.aborted || isProbeConnectionFailure(error)) {

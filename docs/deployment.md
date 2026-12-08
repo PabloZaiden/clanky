@@ -214,10 +214,11 @@ Generated certificates last one year to satisfy native TLS validity policies.
 Renewal is not automatic: explicitly rotate before expiration and replace
 worker/browser trust.
 
-Upgrading from an existing managed RSA certificate replaces it with ECDSA
-P-256. Updated enrolled workers can verify the replacement automatically
-while their old pin remains valid; export and trust the new certificate in
-each browser or OS separately. See [Mesh certificate trust](mesh-worker.md#managed-controller-certificates).
+Upgrading from an existing managed RSA or ECDSA P-256 certificate replaces it
+with ECDSA P-384. Updated enrolled workers can verify the replacement
+automatically while their old pin remains valid; export and trust the new
+certificate in each browser or OS separately. See
+[Mesh certificate trust](mesh-worker.md#managed-controller-certificates).
 
 Configuration changes take effect on the next explicit restart, which
 interrupts active connections. Normal restart preserves the certificate and

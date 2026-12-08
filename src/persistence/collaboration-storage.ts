@@ -52,11 +52,37 @@ export async function getCollaborationOwnerUser(userId: string): Promise<Current
 
 export async function getCollaborationControllerIdentityInternal(
   db: SqlExecutor = getSqlConnection(),
-): Promise<MeshRelayPeerIdentity | undefined> {
+): Promise<(MeshRelayPeerIdentity & { legacy?: MeshRelayPeerIdentity }) | undefined> {
   const row = await db.get(`
-    SELECT node_id AS "nodeId", public_key AS "publicKey", fingerprint FROM mesh_node_identity WHERE singleton = 1
+    SELECT
+      node_id AS "nodeId",
+      public_key AS "publicKey",
+      fingerprint,
+      legacy_signing_public_key AS "legacyPublicKey",
+      legacy_signing_fingerprint AS "legacyFingerprint"
+    FROM mesh_node_identity WHERE singleton = 1
   `);
-  return row ? parseCollaborationRecord(MeshRelayPeerIdentitySchema, row) : undefined;
+  if (!row) return undefined;
+  const parsed = parseCollaborationRecord(
+    MeshRelayPeerIdentitySchema.extend({
+      legacyPublicKey: z.string().nullable().optional(),
+      legacyFingerprint: z.string().nullable().optional(),
+    }),
+    row,
+  );
+  const legacy = parsed.legacyPublicKey && parsed.legacyFingerprint
+    ? {
+        nodeId: parsed.nodeId,
+        publicKey: parsed.legacyPublicKey,
+        fingerprint: parsed.legacyFingerprint,
+      }
+    : undefined;
+  return {
+    nodeId: parsed.nodeId,
+    publicKey: parsed.publicKey,
+    fingerprint: parsed.fingerprint,
+    ...(legacy ? { legacy } : {}),
+  };
 }
 
 export async function collaborationWorkspaceExists(

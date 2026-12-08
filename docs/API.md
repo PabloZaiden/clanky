@@ -530,8 +530,8 @@ permissions under `preview-tls/` in the **CLI machine's** Clanky data directory
 same identity for the same hostnames. An expired or damaged saved identity fails
 explicitly; remove that identity file to generate a replacement, or supply a
 valid certificate/key pair. Replacing it requires trusting the new certificate
-again. On first use after upgrading from RSA, the CLI replaces the saved
-certificate with an ECDSA P-256 certificate.
+again. On first use after upgrading from RSA or ECDSA P-256, the CLI replaces
+the saved certificate with an ECDSA P-384 certificate.
 
 The browser must accept the local self-signed certificate before navigation and
 secure WebSockets can work. Clanky does not modify browser or operating-system

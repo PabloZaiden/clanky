@@ -6,7 +6,11 @@ import {
 import { MESH_SSH_AGENT_HEADER, MESH_SSH_AGENT_PATH, MESH_SSH_AGENT_VERSION } from "@/shared/ssh-key-access";
 import { MESH_PROTOCOL_VERSION_HEADER, type MeshProtocolVersion } from "@/shared/mesh-protocol";
 import type { MeshPeerRoute } from "@/shared/mesh";
-import { ensureLocalMeshNodeIdentity, signMeshPayload, verifyMeshPayloadSignature } from "../persistence/mesh-node-identity";
+import {
+  ensureLocalMeshNodeIdentity,
+  resolveMeshSigningCredentials,
+  verifyMeshPayloadSignature,
+} from "../persistence/mesh-node-identity";
 import { getControllerGrant, listActiveWorkerRegistrations } from "../persistence/mesh";
 import { listActiveUsers } from "../persistence/users";
 import { getMeshRuntimeRole } from "./mesh-runtime";
@@ -29,14 +33,15 @@ export interface SshMeshPeer {
   publicKey: string;
   route: MeshPeerRoute;
   protocolVersion: MeshProtocolVersion;
+  confirmedLocalFingerprint?: string | null;
 }
 export async function callSshMeshPeer(peer: SshMeshPeer, operation: SshAgentOperation): Promise<unknown> {
-  const identity = await ensureLocalMeshNodeIdentity();
+  const signing = await resolveMeshSigningCredentials(peer.confirmedLocalFingerprint);
   const unsigned: Omit<MeshSshAgentRequest, "signature"> = {
-    protocolVersion: peer.protocolVersion, sshAgent: MESH_SSH_AGENT_VERSION, senderNodeId: identity.nodeId,
+    protocolVersion: peer.protocolVersion, sshAgent: MESH_SSH_AGENT_VERSION, senderNodeId: signing.nodeId,
     recipientNodeId: peer.nodeId, requestId: crypto.randomUUID(), issuedAt: Date.now(), operation: SshAgentOperationSchema.parse(operation),
   };
-  const body: MeshSshAgentRequest = { ...unsigned, signature: await signMeshPayload(requestSigningPayload(unsigned)) };
+  const body: MeshSshAgentRequest = { ...unsigned, signature: await signing.sign(requestSigningPayload(unsigned)) };
   const signal = AbortSignal.timeout(10_000);
   let response: Response;
   try {
@@ -46,7 +51,7 @@ export async function callSshMeshPeer(peer: SshMeshPeer, operation: SshAgentOper
         "content-type": "application/json",
         [MESH_PROTOCOL_VERSION_HEADER]: String(body.protocolVersion),
         [MESH_SSH_AGENT_HEADER]: String(MESH_SSH_AGENT_VERSION),
-        "x-clanky-mesh-node-id": identity.nodeId,
+        "x-clanky-mesh-node-id": signing.nodeId,
         "x-clanky-mesh-request-id": body.requestId,
       },
       body: JSON.stringify(body),
@@ -76,7 +81,7 @@ export async function callSshMeshPeer(peer: SshMeshPeer, operation: SshAgentOper
   if (!parsed.success) throw sshAgentError("protocol_invalid", "The Mesh SSH-agent response is invalid.");
   const { signature, ...reply } = parsed.data;
   if (reply.protocolVersion !== body.protocolVersion
-    || reply.senderNodeId !== peer.nodeId || reply.recipientNodeId !== identity.nodeId || reply.requestId !== body.requestId
+    || reply.senderNodeId !== peer.nodeId || reply.recipientNodeId !== signing.nodeId || reply.requestId !== body.requestId
     || !verifyMeshPayloadSignature(responseSigningPayload(reply), signature, peer.publicKey)) {
     throw sshAgentError("access_denied", "The Mesh SSH-agent response identity or signature is invalid.");
   }
@@ -111,11 +116,21 @@ export async function verifySshMeshRequest(body: MeshSshAgentRequest): Promise<s
   return verifiedPublicKey;
 }
 export async function signSshMeshResponse(request: MeshSshAgentRequest, payload: unknown): Promise<ResponseEnvelope> {
+  let confirmedFingerprint: string | null | undefined;
+  if (getMeshRuntimeRole() === "worker") {
+    confirmedFingerprint = (await getControllerGrant(request.senderNodeId))?.workerKeyConfirmedFingerprint;
+  } else {
+    const users = await listActiveUsers();
+    const registrations = (await Promise.all(users.map((user) => listActiveWorkerRegistrations(user.id)))).flat();
+    confirmedFingerprint = registrations.find((worker) => worker.workerNodeId === request.senderNodeId)
+      ?.controllerKeyConfirmedFingerprint;
+  }
+  const signing = await resolveMeshSigningCredentials(confirmedFingerprint);
   const reply: Omit<ResponseEnvelope, "signature"> = {
     protocolVersion: request.protocolVersion, sshAgent: MESH_SSH_AGENT_VERSION, senderNodeId: request.recipientNodeId,
     recipientNodeId: request.senderNodeId, requestId: request.requestId, payload,
   };
-  return { ...reply, signature: await signMeshPayload(responseSigningPayload(reply)) };
+  return { ...reply, signature: await signing.sign(responseSigningPayload(reply)) };
 }
 export async function parseSshMeshRequest(request: Request): Promise<MeshSshAgentRequest> {
   if (request.headers.get(MESH_SSH_AGENT_HEADER) !== String(MESH_SSH_AGENT_VERSION)) {

@@ -5,8 +5,9 @@
  */
 import type { HarnessAdapter } from "./harness-events";
 
-export const MESH_PROTOCOL_VERSION = 8 as const;
-export const MESH_SUPPORTED_PROTOCOL_VERSIONS = [MESH_PROTOCOL_VERSION] as const;
+export const MESH_PROTOCOL_VERSION = 9 as const;
+export const MESH_LEGACY_PROTOCOL_VERSION = 8 as const;
+export const MESH_SUPPORTED_PROTOCOL_VERSIONS = [9, 8] as const;
 export const MESH_PROTOCOL_PREFERRED_VERSION = MESH_PROTOCOL_VERSION;
 
 export type MeshProtocolGeneration = number;

@@ -14,6 +14,7 @@ import { DomainError } from "../domain/domain-error";
 import { getSqlConnection } from "./database";
 import type { SqlExecutor } from "./sql-connection";
 import { getCollaborationGuestByNodeInternal } from "./collaboration-guests";
+import { maybeDiscardLocalLegacyMeshSigningKey } from "./mesh-node-identity";
 import {
   getCollaborationControllerIdentityInternal,
   parseCollaborationRecord,
@@ -115,6 +116,7 @@ export async function revokeCollaborationInvitation(ownerUserId: string, id: str
   if (result.changes === 0) {
     throw new DomainError("collaboration_invitation_not_found", "Invitation not found.");
   }
+  await maybeDiscardLocalLegacyMeshSigningKey();
 }
 
 export async function consumeCollaborationInvitation(
@@ -135,9 +137,15 @@ export async function consumeCollaborationInvitation(
       throw new DomainError("collaboration_relay_mismatch", "The invitation route does not match.");
     }
     const controller = await getCollaborationControllerIdentityInternal(db);
-    if (!controller || controller.nodeId !== invitation.controller.nodeId
-      || controller.publicKey !== invitation.controller.publicKey
-      || controller.fingerprint !== invitation.controller.fingerprint) {
+    const matchesCurrent = controller !== undefined
+      && controller.nodeId === invitation.controller.nodeId
+      && controller.publicKey === invitation.controller.publicKey
+      && controller.fingerprint === invitation.controller.fingerprint;
+    const matchesLegacy = controller?.legacy !== undefined
+      && controller.legacy.nodeId === invitation.controller.nodeId
+      && controller.legacy.publicKey === invitation.controller.publicKey
+      && controller.legacy.fingerprint === invitation.controller.fingerprint;
+    if (!matchesCurrent && !matchesLegacy) {
       throw new DomainError("collaboration_controller_mismatch", "The invitation controller identity has changed.");
     }
     if (invitation.workspaceIds.length !== row.workspace_count) {
@@ -158,12 +166,13 @@ export async function consumeCollaborationInvitation(
     await db.run(`
       INSERT INTO collaboration_guests
         (id, owner_user_id, node_id, public_key, fingerprint, name,
-         controller_url, relay_url, relay_fingerprint, created_at, revoked_at, all_workspaces_admin)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULL, $11)
+         controller_url, relay_url, relay_fingerprint, created_at, revoked_at, all_workspaces_admin,
+         controller_key_confirmed_fingerprint)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULL, $11, $12)
     `, [guestId, row.owner_user_id, input.guest.nodeId, input.guest.publicKey,
       input.guest.fingerprint, input.name ?? invitation.name,
       route.controllerUrl ?? null, route.relayUrl ?? null, route.relayFingerprint ?? null,
-      input.now, invitation.allWorkspacesAdmin ? 1 : 0]);
+      input.now, invitation.allWorkspacesAdmin ? 1 : 0, invitation.controller.fingerprint]);
     const insert = `
       INSERT INTO collaboration_memberships (guest_id, owner_user_id, workspace_id, permission, revoked_at)
       VALUES ($1, $2, $3, $4, NULL)

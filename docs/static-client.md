@@ -254,11 +254,13 @@ The route is selected by the invitation, with no automatic fallback. Multiple
 controller connections can coexist; an unavailable controller does not replace
 other available sources with an offline copy.
 
-The browser needs a secure context with Ed25519 Web Crypto, IndexedDB and Web
-Locks. HTTP localhost is supported for hosting the client; collaboration routes
-still require trusted HTTPS/WSS. A Direct controller's advertised HTTPS URL must
-be reachable from the browser, and its proxy must forward WebSockets. A Relay
-route needs the same reachability and trusted certificate for the relay.
+The browser needs a secure context with P-384 Web Crypto (ECDSA), IndexedDB and
+Web Locks. Existing Ed25519 browser pairings continue working during the
+dual-support migration window. HTTP localhost is supported for hosting the
+client; collaboration routes still require trusted HTTPS/WSS. A Direct
+controller's advertised HTTPS URL must be reachable from the browser, and its
+proxy must forward WebSockets. A Relay route needs the same reachability and
+trusted certificate for the relay.
 No client-origin registration is needed. Private signing keys
 are nonextractable and remain in this site's IndexedDB; reconnect/reload reuses
 the saved identity. Only one document may own a pairing at a time. Close the

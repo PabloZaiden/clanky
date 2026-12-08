@@ -140,6 +140,7 @@ export interface MeshWorkerRegistration {
   workerSupportedProtocolVersions?: MeshProtocolGeneration[];
   workerPreferredProtocolVersion?: MeshProtocolGeneration;
   workerNegotiatedProtocolVersion?: MeshProtocolVersion | null;
+  controllerKeyConfirmedFingerprint?: string | null;
 }
 
 /**
@@ -161,6 +162,7 @@ export interface MeshControllerGrant {
   controllerSupportedProtocolVersions?: MeshProtocolGeneration[];
   controllerPreferredProtocolVersion?: MeshProtocolGeneration;
   controllerNegotiatedProtocolVersion?: MeshProtocolVersion | null;
+  workerKeyConfirmedFingerprint?: string | null;
 }
 
 export interface MeshRouteSecurity {

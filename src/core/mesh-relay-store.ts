@@ -58,6 +58,33 @@ export class MeshRelayStore {
     return { ...pairing };
   }
 
+  migrateController(identity: MeshRelayPeerIdentity): RelayControllerPairing {
+    const existing = this.controller;
+    if (existing && existing.nodeId !== identity.nodeId) {
+      throw new Error("The relay is already paired with a different controller node.");
+    }
+    const now = new Date().toISOString();
+    const pairing: RelayControllerPairing = {
+      ...copyIdentity(identity),
+      pairedAt: existing?.pairedAt ?? now,
+      updatedAt: now,
+    };
+    this.controller = pairing;
+    return { ...pairing };
+  }
+
+  migrateAuthorizedPeer(role: "worker" | "client", identity: MeshRelayPeerIdentity): void {
+    const target = role === "client" ? this.authorizedClients : this.authorizedWorkers;
+    if (!target.has(identity.nodeId)) return;
+    target.set(identity.nodeId, copyIdentity(identity));
+  }
+
+  listAuthorizedClients(): MeshRelayPeerIdentity[] {
+    return [...this.authorizedClients.values()]
+      .sort((left, right) => compareNodeIds(left.nodeId, right.nodeId))
+      .map(copyIdentity);
+  }
+
   getAuthorizedWorker(nodeId: string): MeshRelayPeerIdentity | undefined {
     const worker = this.authorizedWorkers.get(nodeId);
     return worker ? copyIdentity(worker) : undefined;

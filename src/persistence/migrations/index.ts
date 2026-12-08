@@ -1148,6 +1148,36 @@ export const migrations: Migration[] = [
     name: "persist_server_configuration",
     up: migrateServerConfiguration,
   },
+  {
+    version: 111,
+    name: "add_p384_crypto_migration_columns",
+    up(db) {
+      if (tableExists(db, "mesh_worker_registrations") && !getTableColumns(db, "mesh_worker_registrations").includes("controller_key_confirmed_fingerprint")) {
+        db.run("ALTER TABLE mesh_worker_registrations ADD COLUMN controller_key_confirmed_fingerprint TEXT");
+      }
+      if (tableExists(db, "mesh_controller_grants") && !getTableColumns(db, "mesh_controller_grants").includes("worker_key_confirmed_fingerprint")) {
+        db.run("ALTER TABLE mesh_controller_grants ADD COLUMN worker_key_confirmed_fingerprint TEXT");
+      }
+      if (tableExists(db, "mesh_controller_relays") && !getTableColumns(db, "mesh_controller_relays").includes("controller_key_confirmed_fingerprint")) {
+        db.run("ALTER TABLE mesh_controller_relays ADD COLUMN controller_key_confirmed_fingerprint TEXT");
+      }
+      if (tableExists(db, "collaboration_guests") && !getTableColumns(db, "collaboration_guests").includes("controller_key_confirmed_fingerprint")) {
+        db.run("ALTER TABLE collaboration_guests ADD COLUMN controller_key_confirmed_fingerprint TEXT");
+      }
+      if (tableExists(db, "collaboration_connections") && !getTableColumns(db, "collaboration_connections").includes("local_key_confirmed_fingerprint")) {
+        db.run("ALTER TABLE collaboration_connections ADD COLUMN local_key_confirmed_fingerprint TEXT");
+      }
+      if (tableExists(db, "webapp_signing_keys") && !getMigrationTableColumns(db, "webapp_signing_keys").includes("retired_at")) {
+        db.run("ALTER TABLE webapp_signing_keys ADD COLUMN retired_at TEXT");
+      }
+      if (tableExists(db, "mesh_protocol_state")) {
+        db.run(
+          "UPDATE mesh_protocol_state SET current_version = 9, updated_at = ? WHERE singleton = 1 AND current_version = 8",
+          [new Date().toISOString()],
+        );
+      }
+    },
+  },
 ];
 
 function getMigrationTableColumns(db: Database, tableName: string): string[] {

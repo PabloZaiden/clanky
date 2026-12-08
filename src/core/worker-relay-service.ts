@@ -5,7 +5,12 @@
 import { createLogger } from "@pablozaiden/webapp/server";
 import { isMeshOutboundRoute, type MeshControllerGrant, type MeshOutboundPeerRoute, type MeshRelayPeerRoute } from "@/shared/mesh";
 import { normalizeMeshRelayOrigin } from "@/shared/mesh-relay";
-import { listControllerGrants } from "../persistence/mesh";
+import {
+  listControllerGrants,
+  migrateControllerGrantRelayFingerprint,
+  migrateControllerGrantSigningKey,
+} from "../persistence/mesh";
+import { isValidSigningKeyMigrationProof } from "../lib/key-algorithms";
 import { DomainError } from "../domain/domain-error";
 import { MeshRelayConnectorManager } from "./mesh-relay-connector-manager";
 import { requireMeshRuntimeRole } from "./mesh-runtime";
@@ -170,20 +175,69 @@ export class WorkerRelayService {
       await this.manager.stop();
       return;
     }
+    let currentRelayFingerprint = selected.route.relayFingerprint;
+    let currentControllerFingerprint = selected.grant.controllerFingerprint;
     const refreshProtocol = async () => {
       const discovered = await discoverMeshEnrollmentTarget(selected.route.relayUrl);
-      if (discovered.descriptor.role !== "relay"
-        || discovered.descriptor.fingerprint !== selected.route.relayFingerprint
-        || discovered.descriptor.controllerNodeId !== selected.grant.controllerNodeId
-        || discovered.descriptor.controllerFingerprint !== selected.grant.controllerFingerprint
-      ) throw new DomainError("mesh_worker_relay_grants_inconsistent", "Relay discovery does not match the enrolled controller route.");
+      if (discovered.descriptor.role !== "relay") {
+        throw new DomainError("mesh_worker_relay_grants_inconsistent", "Relay discovery does not match the enrolled controller route.");
+      }
       const version = negotiateMeshDescriptorGeneration(discovered.descriptor, meshTransportProtocolVersions(selected.route.relayUrl));
       if (!version) throw new DomainError("mesh_execution_protocol_mismatch", "The worker and relay have no supported generation.");
-      return version;
+      if (discovered.descriptor.fingerprint !== currentRelayFingerprint) {
+        const relayMigrated = version >= 9
+          && discovered.descriptor.signingKeyMigration !== undefined
+          && isValidSigningKeyMigrationProof(discovered.descriptor.signingKeyMigration, {
+            scope: "mesh-relay",
+            nodeId: "relay",
+            previousFingerprint: currentRelayFingerprint,
+            nextFingerprint: discovered.descriptor.fingerprint,
+            nextPublicKey: discovered.descriptor.publicKey,
+          });
+        if (!relayMigrated) {
+          throw new DomainError("mesh_worker_relay_grants_inconsistent", "Relay discovery does not match the enrolled controller route.");
+        }
+        await migrateControllerGrantRelayFingerprint(
+          selected.grant.controllerNodeId,
+          currentRelayFingerprint,
+          discovered.descriptor.fingerprint,
+        );
+        currentRelayFingerprint = discovered.descriptor.fingerprint;
+        selected.route.relayFingerprint = currentRelayFingerprint;
+      }
+      if (discovered.descriptor.controllerFingerprint !== currentControllerFingerprint) {
+        const controllerProof = discovered.descriptor.controllerSigningKeyMigration;
+        const controllerMigrated = version >= 9
+          && controllerProof !== undefined
+          && isValidSigningKeyMigrationProof(controllerProof, {
+            scope: "mesh-node",
+            nodeId: selected.grant.controllerNodeId,
+            previousPublicKey: selected.grant.controllerPublicKey,
+            previousFingerprint: currentControllerFingerprint,
+            nextFingerprint: discovered.descriptor.controllerFingerprint,
+          });
+        if (!controllerMigrated) {
+          throw new DomainError("mesh_worker_relay_grants_inconsistent", "Relay discovery does not match the enrolled controller route.");
+        }
+        await migrateControllerGrantSigningKey(selected.grant, {
+          publicKey: controllerProof.nextPublicKey,
+          fingerprint: discovered.descriptor.controllerFingerprint,
+        });
+        currentControllerFingerprint = discovered.descriptor.controllerFingerprint;
+        selected.grant.controllerFingerprint = currentControllerFingerprint;
+        selected.grant.controllerPublicKey = controllerProof.nextPublicKey;
+      }
+      if (
+        discovered.descriptor.controllerNodeId !== null
+        && discovered.descriptor.controllerNodeId !== selected.grant.controllerNodeId
+      ) {
+        throw new DomainError("mesh_worker_relay_grants_inconsistent", "Relay discovery does not match the enrolled controller route.");
+      }
+      return { protocolVersion: version, relayFingerprint: currentRelayFingerprint };
     };
     const expected = {
       relayUrl: selected.route.relayUrl,
-      relayFingerprint: selected.route.relayFingerprint,
+      relayFingerprint: currentRelayFingerprint,
       role: "worker" as const,
       targetNodeId: selected.grant.controllerNodeId,
       // Only a seed: the manager discovers the version before opening a socket.
@@ -209,7 +263,7 @@ export class WorkerRelayService {
         return current !== null
           && current.grant.controllerNodeId === selected.grant.controllerNodeId
           && current.route.relayUrl === selected.route.relayUrl
-          && current.route.relayFingerprint === selected.route.relayFingerprint
+          && current.route.relayFingerprint === currentRelayFingerprint
           && current.route.targetNodeId === expected.targetNodeId;
       },
     });
@@ -238,9 +292,10 @@ export class WorkerRelayService {
         manageTransport: false,
         socketFactory: (url) => openMeshDirectSocket(route, url),
       });
-      this.directManagers.set(grant.controllerNodeId, {
+      const runtimeEntry = {
         manager, endpoint: route.endpoint, fingerprint: grant.controllerFingerprint, route,
-      });
+      };
+      this.directManagers.set(grant.controllerNodeId, runtimeEntry);
       manager.start({
         config: {
           relayUrl: route.endpoint, relayFingerprint: grant.controllerFingerprint,
@@ -255,16 +310,42 @@ export class WorkerRelayService {
           });
           if (discovered.descriptor.role !== "controller"
             || discovered.descriptor.outboundWorker !== 1
-            || discovered.descriptor.nodeId !== grant.controllerNodeId
-            || discovered.descriptor.fingerprint !== grant.controllerFingerprint
-            || discovered.descriptor.publicKey !== grant.controllerPublicKey) {
+            || discovered.descriptor.nodeId !== grant.controllerNodeId) {
             throw new DomainError("mesh_enrollment_controller_mismatch", "Controller discovery does not match the outbound worker grant.");
           }
-          return discovered.negotiatedProtocolVersion;
+          if (
+            discovered.descriptor.fingerprint !== grant.controllerFingerprint
+            || discovered.descriptor.publicKey !== grant.controllerPublicKey
+          ) {
+            const migrated = discovered.negotiatedProtocolVersion >= 9
+              && discovered.descriptor.signingKeyMigration !== undefined
+              && isValidSigningKeyMigrationProof(discovered.descriptor.signingKeyMigration, {
+                scope: "mesh-node",
+                nodeId: grant.controllerNodeId,
+                previousPublicKey: grant.controllerPublicKey,
+                previousFingerprint: grant.controllerFingerprint,
+                nextFingerprint: discovered.descriptor.fingerprint,
+                nextPublicKey: discovered.descriptor.publicKey,
+              });
+            if (!migrated) {
+              throw new DomainError("mesh_enrollment_controller_mismatch", "Controller discovery does not match the outbound worker grant.");
+            }
+            await migrateControllerGrantSigningKey(grant, {
+              publicKey: discovered.descriptor.publicKey,
+              fingerprint: discovered.descriptor.fingerprint,
+            });
+            grant.controllerPublicKey = discovered.descriptor.publicKey;
+            grant.controllerFingerprint = discovered.descriptor.fingerprint;
+            runtimeEntry.fingerprint = discovered.descriptor.fingerprint;
+          }
+          return {
+            protocolVersion: discovered.negotiatedProtocolVersion,
+            relayFingerprint: grant.controllerFingerprint,
+          };
         },
         shouldMaintain: async () => (await listControllerGrants()).some((candidate) => (
           candidate.grantStatus === "active" && candidate.controllerNodeId === grant.controllerNodeId
-          && candidate.controllerFingerprint === grant.controllerFingerprint
+          && candidate.controllerFingerprint === runtimeEntry.fingerprint
           && isMeshOutboundRoute(candidate.controllerRoute)
           && candidate.controllerRoute.endpoint === route.endpoint
           && sameMeshTlsTrust(candidate.controllerRoute, route)

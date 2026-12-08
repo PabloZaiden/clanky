@@ -1,4 +1,5 @@
 import {
+  decodeProtectedHeader,
   exportJWK,
   generateKeyPair,
   importJWK,
@@ -16,6 +17,8 @@ import { AuthError, type AccessTokenClaims, type AuthenticatedRequestState } fro
 import { toCurrentUser } from "./users";
 
 const ACCESS_TOKEN_TTL_SECONDS = 60 * 10;
+const RETIRED_SIGNING_KEY_RETENTION_SECONDS = ACCESS_TOKEN_TTL_SECONDS + 120;
+const TARGET_JWT_SIGNING_ALG = "ES384";
 const REFRESH_TOKEN_TTL_SECONDS = 60 * 60 * 24 * 30;
 const DEVICE_CODE_TTL_SECONDS = 60 * 10;
 const DEVICE_POLL_INTERVAL_SECONDS = 5;
@@ -61,19 +64,11 @@ function deviceVerificationDetails(record: {
 }
 
 async function createSigningKey(): Promise<SigningKeyPair> {
-  try {
-    const pair = await generateKeyPair("EdDSA", { extractable: true });
-    const publicJwk = await exportJWK(pair.publicKey);
-    const privateJwk = await exportJWK(pair.privateKey);
-    const kid = crypto.randomUUID();
-    return { alg: "EdDSA", kid, publicJwk, privateJwk, publicKey: pair.publicKey, privateKey: pair.privateKey };
-  } catch {
-    const pair = await generateKeyPair("ES256", { extractable: true });
-    const publicJwk = await exportJWK(pair.publicKey);
-    const privateJwk = await exportJWK(pair.privateKey);
-    const kid = crypto.randomUUID();
-    return { alg: "ES256", kid, publicJwk, privateJwk, publicKey: pair.publicKey, privateKey: pair.privateKey };
-  }
+  const pair = await generateKeyPair(TARGET_JWT_SIGNING_ALG, { extractable: true });
+  const publicJwk = await exportJWK(pair.publicKey);
+  const privateJwk = await exportJWK(pair.privateKey);
+  const kid = crypto.randomUUID();
+  return { alg: TARGET_JWT_SIGNING_ALG, kid, publicJwk, privateJwk, publicKey: pair.publicKey, privateKey: pair.privateKey };
 }
 
 async function importSigningKey(stored: SigningKeyRecord): Promise<SigningKeyPair> {
@@ -87,10 +82,29 @@ async function importSigningKey(stored: SigningKeyRecord): Promise<SigningKeyPai
   };
 }
 
+async function pruneExpiredRetiredSigningKeys(store: ClankyAccountStore): Promise<void> {
+  if (!store.pruneRetiredSigningKeys) return;
+  const cutoff = new Date(Date.now() - RETIRED_SIGNING_KEY_RETENTION_SECONDS * 1000).toISOString();
+  await store.pruneRetiredSigningKeys(cutoff);
+}
+
 async function getSigningKey(store: ClankyAccountStore): Promise<SigningKeyPair> {
+  await pruneExpiredRetiredSigningKeys(store);
   const existing = await store.getSigningKey();
   if (existing) {
-    return importSigningKey(existing);
+    if (existing.alg === TARGET_JWT_SIGNING_ALG || !store.rotateSigningKey) {
+      return importSigningKey(existing);
+    }
+    const created = await createSigningKey();
+    const now = nowIso();
+    const rotated = await store.rotateSigningKey(existing.kid, {
+      alg: created.alg,
+      kid: created.kid,
+      publicJwk: created.publicJwk as Record<string, unknown>,
+      privateJwk: created.privateJwk as Record<string, unknown>,
+      createdAt: now,
+    }, now);
+    return importSigningKey(rotated);
   }
   const created = await createSigningKey();
   const stored = await store.getOrCreateSigningKey({
@@ -101,6 +115,34 @@ async function getSigningKey(store: ClankyAccountStore): Promise<SigningKeyPair>
     createdAt: nowIso(),
   });
   return importSigningKey(stored);
+}
+
+async function listVerificationSigningKeys(store: ClankyAccountStore): Promise<SigningKeyPair[]> {
+  const active = await getSigningKey(store);
+  if (!store.listSigningKeys) return [active];
+  const storedKeys = await store.listSigningKeys();
+  const pairs: SigningKeyPair[] = [];
+  for (const record of storedKeys) {
+    pairs.push(await importSigningKey(record));
+  }
+  return pairs.length > 0 ? pairs : [active];
+}
+
+export async function getDeviceAuthSigningKeyStatus(store: ClankyAccountStore): Promise<{
+  activeAlgorithm: string | null;
+  legacyKeyRetained: boolean;
+}> {
+  await pruneExpiredRetiredSigningKeys(store);
+  const existing = await store.getSigningKey();
+  if (!existing) {
+    return { activeAlgorithm: null, legacyKeyRetained: false };
+  }
+  const active = existing.alg === TARGET_JWT_SIGNING_ALG ? existing : await getSigningKey(store);
+  const keys = store.listSigningKeys ? await store.listSigningKeys() : [existing];
+  return {
+    activeAlgorithm: active.alg,
+    legacyKeyRetained: keys.some((key) => key.alg !== TARGET_JWT_SIGNING_ALG),
+  };
 }
 
 function issuer(config: RuntimeConfig): string {
@@ -340,12 +382,40 @@ export async function exchangeRefreshToken(store: ClankyAccountStore, config: Ru
 }
 
 export async function verifyAccessToken(store: ClankyAccountStore, config: RuntimeConfig, token: string): Promise<Extract<AuthenticatedRequestState, { kind: "bearer" }>> {
-  const key = await getSigningKey(store);
-  const result = await jwtVerify(token, key.publicKey, {
-    issuer: issuer(config),
-    audience: `${config.envPrefix.toLowerCase()}-api`,
-  });
-  const payload = result.payload;
+  const keys = await listVerificationSigningKeys(store);
+  let requestedKid: string | undefined;
+  try {
+    const header = decodeProtectedHeader(token);
+    if (typeof header.kid === "string" && header.kid.length > 0) {
+      requestedKid = header.kid;
+    }
+  } catch {
+    throw new AuthError("invalid_token", "Invalid authentication token", 401);
+  }
+  const candidates = requestedKid
+    ? keys.filter((entry) => entry.kid === requestedKid)
+    : keys;
+  if (candidates.length === 0) {
+    throw new AuthError("invalid_token", "Invalid authentication token", 401);
+  }
+  let verified: Awaited<ReturnType<typeof jwtVerify>> | undefined;
+  let lastError: unknown;
+  for (const key of candidates) {
+    try {
+      verified = await jwtVerify(token, key.publicKey, {
+        issuer: issuer(config),
+        audience: `${config.envPrefix.toLowerCase()}-api`,
+        algorithms: [key.alg],
+      });
+      break;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  if (!verified) {
+    throw lastError ?? new AuthError("invalid_token", "Invalid authentication token", 401);
+  }
+  const payload = verified.payload;
   const userId = payload.sub ?? "";
   const sessionId = typeof payload["sid"] === "string" ? payload["sid"] : "";
   const user = await store.getUserById(userId);
@@ -406,14 +476,14 @@ export async function revokeRefreshToken(store: ClankyAccountStore, refreshToken
 }
 
 export async function jwks(store: ClankyAccountStore) {
-  const key = await getSigningKey(store);
+  const keys = await listVerificationSigningKeys(store);
   return {
-    keys: [{
+    keys: keys.map((key) => ({
       ...key.publicJwk,
       kid: key.kid,
       alg: key.alg,
       use: "sig",
-    }],
+    })),
   };
 }
 

@@ -123,10 +123,52 @@ test("users enroll a worker, iterate on a plan and implement it in one chat", as
       workers: Array<{ workerNodeId: string; workerEncryptionPublicKey: string; workerNegotiatedProtocolVersion: number }>;
     }>(controller, "/api/mesh/status");
     const enrolledWorker = meshStatus.body.workers.find((entry) => entry.workerNodeId === host.ref.nodeId)!;
-    expect(enrolledWorker.workerNegotiatedProtocolVersion).toBe(8);
+    expect(enrolledWorker.workerNegotiatedProtocolVersion).toBe(9);
     for (const publicKey of [meshStatus.body.node.encryptionPublicKey, enrolledWorker.workerEncryptionPublicKey]) {
-      expect(createPublicKey(publicKey).asymmetricKeyDetails?.namedCurve).toBe("prime256v1");
+      expect(createPublicKey(publicKey).asymmetricKeyDetails?.namedCurve).toBe("secp384r1");
     }
+    const migrationStatus = await meshJsonRequest<{
+      targetAlgorithm: string;
+      role: string;
+      complete: boolean;
+      localSigning: { primaryAlgorithm: string; legacyKeyRetained: boolean };
+      localEncryption: { algorithm: string };
+      deviceAuthJwt: { activeAlgorithm: string | null; migrated: boolean } | null;
+      peers: {
+        totalActive: number;
+        migrated: number;
+        pending: number;
+        items: Array<{
+          id: string;
+          kind: string;
+          peerSigningAlgorithm: string;
+          peerEncryptionAlgorithm: string | null;
+          localKeyConfirmed: boolean;
+          protocolVersion: number | null;
+          migrated: boolean;
+        }>;
+      };
+    }>(controller, "/api/mesh/crypto-migration");
+    expect(migrationStatus.status, JSON.stringify(migrationStatus.body)).toBe(200);
+    expect(migrationStatus.body.targetAlgorithm).toBe("p384");
+    expect(migrationStatus.body.role).toBe("controller");
+    expect(migrationStatus.body.complete).toBe(true);
+    expect(migrationStatus.body.localSigning.primaryAlgorithm).toBe("p384");
+    expect(migrationStatus.body.localSigning.legacyKeyRetained).toBe(false);
+    expect(migrationStatus.body.localEncryption.algorithm).toBe("p384");
+    expect(migrationStatus.body.deviceAuthJwt?.migrated).toBe(true);
+    expect(migrationStatus.body.peers.totalActive).toBe(1);
+    expect(migrationStatus.body.peers.migrated).toBe(1);
+    expect(migrationStatus.body.peers.pending).toBe(0);
+    expect(migrationStatus.body.peers.items).toContainEqual(expect.objectContaining({
+      id: host.ref.nodeId,
+      kind: "worker",
+      peerSigningAlgorithm: "p384",
+      peerEncryptionAlgorithm: "p384",
+      localKeyConfirmed: true,
+      protocolVersion: 9,
+      migrated: true,
+    }));
 
     const workspace = await meshJsonRequest<{ id: string }>(controller, "/api/workspaces", {
       method: "POST",

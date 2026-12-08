@@ -12,7 +12,10 @@ import {
   getWorkerRegistration,
   migrateControllerEncryptionKey,
 } from "../persistence/mesh";
-import { getMeshEncryptionKeyAlgorithm, getMeshNodeFingerprint } from "../persistence/mesh-node-identity";
+import {
+  getMeshNodeFingerprint,
+  isAllowedMeshEncryptionKeyUpgrade,
+} from "../persistence/mesh-node-identity";
 import { DomainError } from "../domain/domain-error";
 
 export interface TrustedController {
@@ -75,8 +78,7 @@ export async function requireTrustedSignedController(options: {
     );
   }
   if (grant.controllerEncryptionPublicKey !== options.encryptionPublicKey) {
-    if (getMeshEncryptionKeyAlgorithm(grant.controllerEncryptionPublicKey) !== "rsa"
-      || getMeshEncryptionKeyAlgorithm(options.encryptionPublicKey) !== "p256"
+    if (!isAllowedMeshEncryptionKeyUpgrade(grant.controllerEncryptionPublicKey, options.encryptionPublicKey)
       || !(await migrateControllerEncryptionKey(grant, options.encryptionPublicKey))) {
       throw new DomainError(
         "mesh_peer_not_trusted",

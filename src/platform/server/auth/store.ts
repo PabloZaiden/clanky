@@ -82,6 +82,8 @@ export interface SigningKeyRecord {
   publicJwk: Record<string, unknown>;
   privateJwk: Record<string, unknown>;
   createdAt: string;
+  active?: boolean;
+  retiredAt?: string;
 }
 
 export type DeviceAuthApprovalResult =
@@ -201,7 +203,10 @@ export interface ClankyAccountStore {
   deleteExpiredDeviceAuthRequests(nowIso: string): Promise<void>;
 
   getSigningKey(): Promise<SigningKeyRecord | undefined>;
+  listSigningKeys?(): Promise<SigningKeyRecord[]>;
   getOrCreateSigningKey(candidate: SigningKeyRecord): Promise<SigningKeyRecord>;
+  rotateSigningKey?(expectedActiveKid: string, candidate: SigningKeyRecord, retiredAt: string): Promise<SigningKeyRecord>;
+  pruneRetiredSigningKeys?(retiredBeforeIso: string): Promise<number>;
 
   saveRefreshSession(record: RefreshSessionRecord): Promise<void>;
   getRefreshSession(id: string, userId: string): Promise<RefreshSessionRecord | undefined>;

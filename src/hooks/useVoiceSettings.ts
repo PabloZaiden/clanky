@@ -15,6 +15,7 @@ import type {
 function createDefaultSettings(): VoiceSettings {
   return {
     baseUrl: "",
+    apiKey: "",
     apiKeyConfigured: false,
     models: {
       transcription: "",
@@ -48,6 +49,7 @@ function createDefaultSettings(): VoiceSettings {
     live: {
       useVoiceProvider: true,
       baseUrl: "",
+      apiKey: "",
       apiKeyConfigured: false,
       model: "",
       personalInstructions: "",

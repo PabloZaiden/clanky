@@ -97,17 +97,17 @@ export const preferencesRoutes = defineRoutes({
     auth: "user",
     sameOrigin: "mutations",
     tags: ["preferences"],
-    description: "Configure the user's private notification webhook, Listen or custom JSON payload, and opt-in event notifications. Reads never disclose the saved webhook URL.",
+    description: "Configure and read the user's notification webhook, Listen or custom JSON payload, and opt-in event notifications.",
     operations: {
       GET: {
         requestSchema: undefined, querySchema: undefined,
         responseSchema: AgentNotificationSettingsSchema,
-        automation: executionAutomation("read", "Reads notification preferences without the webhook credential."),
+        automation: executionAutomation("read", "Reads notification preferences including the saved webhook URL.", { privateResponse: true }),
       },
       PUT: {
         requestSchema: SetAgentNotificationSettingsSchema, querySchema: undefined,
         responseSchema: AgentNotificationSettingsSchema,
-        automation: executionAutomation("confirm", "Changes notification delivery preferences or the private webhook."),
+        automation: executionAutomation("confirm", "Changes notification delivery preferences or the private webhook.", { privateResponse: true }),
       },
     },
     async GET(): Promise<Response> {

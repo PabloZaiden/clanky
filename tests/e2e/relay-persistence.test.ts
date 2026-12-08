@@ -65,7 +65,7 @@ test("an upgraded relay reconnects to its paired controller without the legacy i
     const port = await availablePort();
     const status = await meshJsonRequest<PairingStatus>(controller, "/api/mesh/relay");
     expect(status.status).toBe(200);
-    async function startRelay(): Promise<void> {
+    async function startRelay(includeBootstrapEnv = true): Promise<void> {
       const child = Bun.spawn([...command, "relay"], {
         env: currentEnvironment({
           HOME: relayHome,
@@ -73,8 +73,8 @@ test("an upgraded relay reconnects to its paired controller without the legacy i
           CLANKY_HOST: "127.0.0.1",
           CLANKY_PORT: String(port),
           CLANKY_TRUST_PROXY: "true",
-          CLANKY_RELAY_CONTROLLER_FINGERPRINT: status.body.controllerFingerprint,
-          CLANKY_RELAY_IDENTITY_BOOTSTRAP: fingerprint,
+          CLANKY_RELAY_CONTROLLER_FINGERPRINT: includeBootstrapEnv ? status.body.controllerFingerprint : undefined,
+          CLANKY_RELAY_IDENTITY_BOOTSTRAP: includeBootstrapEnv ? fingerprint : undefined,
           CLANKY_DATABASE_URL: undefined,
         }),
         stdin: "ignore",
@@ -91,21 +91,26 @@ test("an upgraded relay reconnects to its paired controller without the legacy i
         return response?.ok === true;
       }, Boolean, { description: "relay to listen" });
     }
-    await startRelay();
+    await startRelay(true);
     await startTlsProxy(proxy, port);
     const relayUrl = proxy.meshEndpoint!;
     const paired = await meshJsonRequest<PairingStatus>(controller, "/api/mesh/relay", {
       body: { name: "test-relay", relayUrl },
     });
     expect(paired.status, JSON.stringify(paired.body)).toBe(201);
-    expect(paired.body.relays[0]?.relayFingerprint).toBe(fingerprint);
+    const migratedRelayFingerprint = paired.body.relays[0]?.relayFingerprint;
+    if (!migratedRelayFingerprint) {
+      throw new Error(`Missing relay fingerprint after pairing: ${JSON.stringify(paired.body)}`);
+    }
+    expect(migratedRelayFingerprint).toMatch(/^sha256:[a-f0-9]{64}$/);
+    expect(migratedRelayFingerprint).not.toBe(fingerprint);
 
     const pairedController = controller;
     async function waitForConnection(connected: boolean): Promise<void> {
       await pollUntil(
         () => meshJsonRequest<PairingStatus>(pairedController, "/api/mesh/relay"),
         ({ status, body }) => status === 200 && body.relays.some((entry) =>
-          entry.name === "test-relay" && entry.relayFingerprint === fingerprint
+          entry.name === "test-relay" && entry.relayFingerprint === migratedRelayFingerprint
           && entry.connected === connected),
         {
           description: `existing relay pairing to be ${connected ? "connected" : "disconnected"}`,
@@ -121,14 +126,61 @@ test("an upgraded relay reconnects to its paired controller without the legacy i
     await rename(legacyFile, backup);
     expect(await Bun.file(backup).text() === legacy).toBe(true);
 
-    await startRelay();
+    // After initial pairing is persisted in the relay DB, restarting without the legacy
+    // file or bootstrap env vars keeps the migrated P-384 identity and reconnects.
+    await startRelay(false);
     const tls = await getMeshTestTls();
-    const descriptor = await meshJsonRequest<{ fingerprint: string }>(
+    const descriptor = await meshJsonRequest<{
+      fingerprint: string;
+      signingKeyMigration?: { previousFingerprint: string; nextFingerprint: string };
+    }>(
       { baseUrl: relayUrl, dataDir, tlsCertificate: tls.certificate }, "/.well-known/clanky-mesh",
     );
     expect(descriptor.status).toBe(200);
-    expect(descriptor.body.fingerprint).toBe(fingerprint);
+    expect(descriptor.body.fingerprint).toBe(migratedRelayFingerprint);
+    expect(descriptor.body.signingKeyMigration?.previousFingerprint).toBe(fingerprint);
+    expect(descriptor.body.signingKeyMigration?.nextFingerprint).toBe(migratedRelayFingerprint);
+    const relayHealth = await fetch(`http://127.0.0.1:${port}/api/health`).then((res) => res.json()) as {
+      ok: boolean;
+      cryptoMigration?: {
+        relaySigningAlgorithm: string;
+        relayLegacyKeyRetained: boolean;
+        controllerMigrated: boolean;
+        controllerKeyAlgorithm: string | null;
+      };
+    };
+    expect(relayHealth.ok).toBe(true);
+    expect(relayHealth.cryptoMigration?.relaySigningAlgorithm).toBe("p384");
+    expect(relayHealth.cryptoMigration?.controllerKeyAlgorithm).toBe("p384");
+    expect(relayHealth.cryptoMigration?.controllerMigrated).toBe(true);
     await waitForConnection(true);
+
+    // Restarting with the original pre-migration bootstrap env vars still set also succeeds.
+    await stopRelay();
+    await waitForConnection(false);
+    await startRelay(true);
+    await waitForConnection(true);
+
+    // Starting with an unrelated third controller fingerprint fails closed.
+    await stopRelay();
+    const mismatch = Bun.spawn([...command, "relay"], {
+      env: currentEnvironment({
+        HOME: relayHome,
+        CLANKY_DATA_DIR: dataDir,
+        CLANKY_HOST: "127.0.0.1",
+        CLANKY_PORT: String(port),
+        CLANKY_TRUST_PROXY: "true",
+        CLANKY_RELAY_CONTROLLER_FINGERPRINT: `sha256:${"0".repeat(64)}`,
+        CLANKY_DATABASE_URL: undefined,
+      }),
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "pipe",
+    });
+    const exited = await waitForExit(mismatch, 5_000);
+    if (!exited) mismatch.kill("SIGKILL");
+    const exitCode = await mismatch.exited;
+    expect(exitCode).not.toBe(0);
   } finally {
     await Promise.all([stopTlsProxy(proxy), stopRelay(), controller && stopMeshNode(controller)]);
     await rm(directory, { recursive: true, force: true });

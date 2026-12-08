@@ -22,6 +22,7 @@ export interface ControllerRelayPairing {
   relayFingerprint: string;
   controllerNodeId: string;
   controllerFingerprint: string;
+  controllerKeyConfirmedFingerprint: string | null;
   pairedAt: string;
   updatedAt: string;
   relayBinaryVersion: string | null;
@@ -37,6 +38,7 @@ export interface SaveControllerRelayPairingInput {
   relayFingerprint: string;
   controllerNodeId: string;
   controllerFingerprint: string;
+  controllerKeyConfirmedFingerprint?: string | null;
   relayBinaryVersion?: string | null;
   relaySupportedProtocolVersions: readonly MeshProtocolGeneration[];
   relayPreferredProtocolVersion: MeshProtocolGeneration;
@@ -51,6 +53,7 @@ interface ControllerRelayPairingRow {
   relay_fingerprint: string;
   controller_node_id: string;
   controller_fingerprint: string;
+  controller_key_confirmed_fingerprint: string | null;
   paired_at: string;
   updated_at: string;
   relay_binary_version: string | null;
@@ -104,6 +107,7 @@ function mapPairing(row: ControllerRelayPairingRow): ControllerRelayPairing {
     relayFingerprint: row.relay_fingerprint,
     controllerNodeId: row.controller_node_id,
     controllerFingerprint: row.controller_fingerprint,
+    controllerKeyConfirmedFingerprint: row.controller_key_confirmed_fingerprint ?? null,
     pairedAt: row.paired_at,
     updatedAt: row.updated_at,
     relayBinaryVersion: row.relay_binary_version,
@@ -113,7 +117,7 @@ function mapPairing(row: ControllerRelayPairingRow): ControllerRelayPairing {
   };
 }
 
-function relayNameMatch(executor: SqlExecutor, parameter: "$1" | "$2"): string {
+function relayNameMatch(executor: SqlExecutor, parameter: `$${number}`): string {
   return executor.dialect === "sqlite"
     ? `name = ${parameter} COLLATE NOCASE`
     : `lower(name COLLATE "C") = lower(CAST(${parameter} AS TEXT) COLLATE "C")`;
@@ -164,20 +168,25 @@ export async function saveControllerRelayPairing(
       : now;
     const isPrimary = existing?.isPrimary
       ?? !(await transaction.get("SELECT 1 FROM mesh_controller_relays LIMIT 1"));
+    const confirmedFingerprint = input.controllerKeyConfirmedFingerprint !== undefined
+      ? input.controllerKeyConfirmedFingerprint
+      : existing?.controllerKeyConfirmedFingerprint ?? input.controllerFingerprint;
     await transaction.run(`
       INSERT INTO mesh_controller_relays (
         name, is_primary, relay_url, relay_public_key, relay_fingerprint,
-        controller_node_id, controller_fingerprint, paired_at, updated_at,
+        controller_node_id, controller_fingerprint, controller_key_confirmed_fingerprint,
+        paired_at, updated_at,
         relay_binary_version, relay_supported_protocol_versions_json,
         relay_preferred_protocol_version, relay_negotiated_protocol_version,
         relay_protocol_updated_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $9)
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $10)
       ON CONFLICT(${relayNameConflict(transaction)}) DO UPDATE SET
         relay_url = excluded.relay_url,
         relay_public_key = excluded.relay_public_key,
         relay_fingerprint = excluded.relay_fingerprint,
         controller_node_id = excluded.controller_node_id,
         controller_fingerprint = excluded.controller_fingerprint,
+        controller_key_confirmed_fingerprint = excluded.controller_key_confirmed_fingerprint,
         paired_at = excluded.paired_at,
         updated_at = excluded.updated_at,
         relay_binary_version = excluded.relay_binary_version,
@@ -186,11 +195,12 @@ export async function saveControllerRelayPairing(
         relay_negotiated_protocol_version = excluded.relay_negotiated_protocol_version,
         relay_protocol_updated_at = excluded.relay_protocol_updated_at
     `, [input.name, isPrimary ? 1 : 0, relayUrl, input.relayPublicKey,
-      input.relayFingerprint, input.controllerNodeId, input.controllerFingerprint, pairedAt,
+      input.relayFingerprint, input.controllerNodeId, input.controllerFingerprint, confirmedFingerprint, pairedAt,
       now, input.relayBinaryVersion ?? null, JSON.stringify(input.relaySupportedProtocolVersions),
       input.relayPreferredProtocolVersion, input.relayNegotiatedProtocolVersion]);
     return {
       ...input,
+      controllerKeyConfirmedFingerprint: confirmedFingerprint,
       isPrimary,
       relayUrl,
       pairedAt,
@@ -201,6 +211,72 @@ export async function saveControllerRelayPairing(
   });
 }
 
+export async function migrateControllerRelaySigningKey(
+  name: string,
+  input: {
+    relayPublicKey: string;
+    relayFingerprint: string;
+  },
+): Promise<ControllerRelayPairing | null> {
+  return getSqlConnection().transaction(async (transaction) => {
+    const existing = await getControllerRelayPairing(name, transaction);
+    if (!existing) return null;
+    if (
+      existing.relayPublicKey === input.relayPublicKey
+      && existing.relayFingerprint === input.relayFingerprint
+    ) {
+      return existing;
+    }
+    const oldFingerprint = existing.relayFingerprint;
+    const now = new Date().toISOString();
+    await transaction.run(`
+      UPDATE mesh_controller_relays
+      SET relay_public_key = $1,
+          relay_fingerprint = $2,
+          updated_at = $3
+      WHERE ${relayNameMatch(transaction, "$4")}
+    `, [input.relayPublicKey, input.relayFingerprint, now, name]);
+    await transaction.run(`
+      UPDATE mesh_worker_registrations
+      SET relay_fingerprint = $1, updated_at = $2
+      WHERE route_kind = 'relay' AND relay_url = $3 AND relay_fingerprint = $4
+    `, [input.relayFingerprint, now, existing.relayUrl, oldFingerprint]);
+    await transaction.run(`
+      UPDATE collaboration_invitations
+      SET relay_fingerprint = $1
+      WHERE relay_url = $2 AND relay_fingerprint = $3
+    `, [input.relayFingerprint, existing.relayUrl, oldFingerprint]);
+    await transaction.run(`
+      UPDATE collaboration_guests
+      SET relay_fingerprint = $1
+      WHERE relay_url = $2 AND relay_fingerprint = $3
+    `, [input.relayFingerprint, existing.relayUrl, oldFingerprint]);
+    await transaction.run(`
+      UPDATE collaboration_connections
+      SET relay_fingerprint = $1, updated_at = $2
+      WHERE relay_url = $3 AND relay_fingerprint = $4
+    `, [input.relayFingerprint, now, existing.relayUrl, oldFingerprint]);
+    return await getControllerRelayPairing(name, transaction);
+  });
+}
+
+export async function confirmControllerRelayControllerKey(
+  name: string,
+  controllerFingerprint: string,
+): Promise<ControllerRelayPairing | null> {
+  const executor = getSqlExecutor();
+  const now = new Date().toISOString();
+  const row = await executor.get<ControllerRelayPairingRow>(`
+    UPDATE mesh_controller_relays
+    SET controller_fingerprint = $1,
+        controller_key_confirmed_fingerprint = $1,
+        updated_at = $2
+    WHERE ${relayNameMatch(executor, "$3")}
+    RETURNING *
+  `, [controllerFingerprint, now, name]);
+  return row ? mapPairing(row) : null;
+}
+
 export async function restoreControllerRelayPairing(
   pairing: ControllerRelayPairing,
 ): Promise<void> {
@@ -208,11 +284,12 @@ export async function restoreControllerRelayPairing(
   await executor.run(`
     INSERT INTO mesh_controller_relays (
       name, is_primary, relay_url, relay_public_key, relay_fingerprint,
-      controller_node_id, controller_fingerprint, paired_at, updated_at,
+      controller_node_id, controller_fingerprint, controller_key_confirmed_fingerprint,
+      paired_at, updated_at,
       relay_binary_version, relay_supported_protocol_versions_json,
       relay_preferred_protocol_version, relay_negotiated_protocol_version,
       relay_protocol_updated_at
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $9)
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $10)
     ON CONFLICT(${relayNameConflict(executor)}) DO UPDATE SET
       is_primary = excluded.is_primary,
       relay_url = excluded.relay_url,
@@ -220,6 +297,7 @@ export async function restoreControllerRelayPairing(
       relay_fingerprint = excluded.relay_fingerprint,
       controller_node_id = excluded.controller_node_id,
       controller_fingerprint = excluded.controller_fingerprint,
+      controller_key_confirmed_fingerprint = excluded.controller_key_confirmed_fingerprint,
       paired_at = excluded.paired_at,
       updated_at = excluded.updated_at,
       relay_binary_version = excluded.relay_binary_version,
@@ -235,6 +313,7 @@ export async function restoreControllerRelayPairing(
     pairing.relayFingerprint,
     pairing.controllerNodeId,
     pairing.controllerFingerprint,
+    pairing.controllerKeyConfirmedFingerprint,
     pairing.pairedAt,
     pairing.updatedAt,
     pairing.relayBinaryVersion,

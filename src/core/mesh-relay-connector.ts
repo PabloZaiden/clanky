@@ -888,8 +888,9 @@ export class MeshRelayConnector {
       return;
     }
 
+    const protocolVersion = this.getRelayProtocolVersion();
     const unsigned: Omit<MeshRelayAuthFrame, "signature"> = {
-      protocolVersion: this.getRelayProtocolVersion(),
+      protocolVersion,
       type: "auth",
       role: this.options.config.role,
       nodeId: identity.nodeId,
@@ -901,6 +902,9 @@ export class MeshRelayConnector {
       expiresAt: challenge.expiresAt,
       ...(this.options.config.enrollmentAdmission
         ? { enrollmentAdmission: this.options.config.enrollmentAdmission }
+        : {}),
+      ...(protocolVersion >= 9 && identity.signingKeyMigration
+        ? { signingKeyMigration: identity.signingKeyMigration }
         : {}),
     };
     let signature: string;

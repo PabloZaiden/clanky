@@ -6,14 +6,26 @@ import type { MeshWorkerRegistration } from "@/shared/mesh";
 import { MESH_PROTOCOL_VERSION_HEADER, MESH_PROTOCOL_VERSIONS_HEADER, MESH_SUPPORTED_PROTOCOL_VERSIONS, isSupportedMeshProtocolVersion, negotiateMeshProtocolVersion, serializeMeshProtocolVersions, parseMeshProtocolVersionsHeader, meshProtocolProjection, type MeshProtocolVersion } from "@/shared/mesh-protocol";
 import { describeMeshTransportFailure, requestMeshPeer } from "./mesh-peer-transport";
 import { meshRouteSupportedProtocolVersions } from "./mesh-route-version";
-import { getMeshEncryptionKeyAlgorithm, verifyMeshPayloadSignature, ensureLocalMeshNodeIdentity, signMeshPayload } from "../persistence/mesh-node-identity";
+import {
+  ensureLocalMeshNodeIdentity,
+  getLocalMeshSigningMigrationState,
+  isAllowedMeshEncryptionKeyUpgrade,
+  signMeshPayload,
+  verifyMeshPayloadSignature,
+} from "../persistence/mesh-node-identity";
+import { verifySigningKeyMigrationProof } from "../lib/key-algorithms";
 import { DomainError } from "../domain/domain-error";
 import { requireMeshRuntimeRole } from "./mesh-runtime";
 import { getLocalMeshProtocolMetadata } from "./mesh-protocol-version";
 import { readMeshControlResponseJson } from "./mesh-control-client";
-import { migrateWorkerEncryptionKey, updateWorkerNegotiatedProtocolVersion } from "../persistence/mesh";
+import {
+  migrateWorkerEncryptionKey,
+  migrateWorkerSigningKey,
+  updateWorkerNegotiatedProtocolVersion,
+} from "../persistence/mesh";
 import { MESH_EXECUTION_CONTROL_VERSION } from "@/shared/mesh-execution";
 import { refreshWorkerTlsPin } from "./mesh-tls-rotation";
+import { syncMeshWorkerIdentityMigration } from "./mesh-identity-migration";
 
 export function meshWorkerGenerationSigningPayload(input: Omit<MeshWorkerProtocolDescriptor, "signature">): string {
   return JSON.stringify([
@@ -21,6 +33,7 @@ export function meshWorkerGenerationSigningPayload(input: Omit<MeshWorkerProtoco
     ["control-tools", input.controlTools],
     ["continuity", input.continuity],
     ["encryption-key", input.encryptionPublicKey],
+    ...(input.signingKeyMigration ? [["signing-key-migration", input.signingKeyMigration]] : []),
   ]);
 }
 
@@ -36,17 +49,27 @@ export async function describeMeshWorkerGeneration(
   );
   if (!selected || !nonce || nonce.length > 200) throw new DomainError("mesh_execution_protocol_mismatch", "Supported generations and a request nonce are required.");
   const identity = await ensureLocalMeshNodeIdentity();
+  const signingState = await getLocalMeshSigningMigrationState();
+  const useLegacy = selected < 9 && signingState.legacy !== null;
   const descriptor: Omit<MeshWorkerProtocolDescriptor, "signature"> = {
     ...meshProtocolProjection(selected),
     supportedProtocolVersions: [...localVersions],
     preferredProtocolVersion: localVersions[0]!,
-    nodeId: identity.nodeId, fingerprint: identity.fingerprint, requestNonce: nonce,
+    nodeId: identity.nodeId,
+    fingerprint: useLegacy ? signingState.legacy!.fingerprint : signingState.primary.fingerprint,
+    requestNonce: nonce,
     binaryVersion: getLocalMeshProtocolMetadata().binaryVersion!,
     controlTools: MESH_EXECUTION_CONTROL_VERSION,
     continuity: 1,
     encryptionPublicKey: identity.encryptionPublicKey,
+    ...(selected >= 9 && signingState.legacy
+      ? { signingKeyMigration: signingState.legacy.migrationProof }
+      : {}),
   };
-  return { ...descriptor, signature: await signMeshPayload(meshWorkerGenerationSigningPayload(descriptor)) };
+  return {
+    ...descriptor,
+    signature: await signMeshPayload(meshWorkerGenerationSigningPayload(descriptor), { useLegacy }),
+  };
 }
 
 export async function discoverMeshWorkerGeneration(worker: MeshWorkerRegistration, signal?: AbortSignal, fetch?: typeof globalThis.fetch): Promise<MeshProtocolVersion> {
@@ -94,14 +117,61 @@ export async function discoverMeshWorkerGeneration(worker: MeshWorkerRegistratio
     }
     const descriptor = parsed.data;
     const { signature, ...unsigned } = descriptor;
-    if (descriptor.protocolVersion !== selected || descriptor.nodeId !== worker.workerNodeId
-      || descriptor.requestNonce !== nonce || descriptor.fingerprint !== worker.workerFingerprint
+    if (
+      descriptor.protocolVersion !== selected
+      || descriptor.nodeId !== worker.workerNodeId
+      || descriptor.requestNonce !== nonce
       || selected !== negotiateMeshProtocolVersion(versions, descriptor.supportedProtocolVersions)
-      || !verifyMeshPayloadSignature(meshWorkerGenerationSigningPayload(unsigned), signature, worker.workerPublicKey)
-    ) throw new DomainError("mesh_execution_protocol_mismatch", "The worker generation descriptor is invalid.");
+    ) {
+      throw new DomainError("mesh_execution_protocol_mismatch", "The worker generation descriptor is invalid.");
+    }
+    if (descriptor.fingerprint !== worker.workerFingerprint) {
+      const migration = descriptor.protocolVersion >= 9 ? descriptor.signingKeyMigration : undefined;
+      if (
+        !migration
+        || migration.previousFingerprint !== worker.workerFingerprint
+        || migration.nextFingerprint !== descriptor.fingerprint
+      ) {
+        throw new DomainError("mesh_execution_protocol_mismatch", "The worker generation descriptor is invalid.");
+      }
+      try {
+        verifySigningKeyMigrationProof(migration, {
+          scope: "mesh-node",
+          nodeId: worker.workerNodeId,
+          previousPublicKey: worker.workerPublicKey,
+          previousFingerprint: worker.workerFingerprint,
+        });
+      } catch (error) {
+        throw new DomainError("mesh_peer_not_trusted", "The worker signing-key migration proof is invalid.", { cause: error });
+      }
+      if (!verifyMeshPayloadSignature(meshWorkerGenerationSigningPayload(unsigned), signature, migration.nextPublicKey)) {
+        throw new DomainError("mesh_execution_protocol_mismatch", "The worker generation descriptor signature is invalid.");
+      }
+      const nextEncryptionKey = descriptor.encryptionPublicKey !== worker.workerEncryptionPublicKey
+        ? (isAllowedMeshEncryptionKeyUpgrade(worker.workerEncryptionPublicKey, descriptor.encryptionPublicKey)
+            ? descriptor.encryptionPublicKey
+            : null)
+        : undefined;
+      if (nextEncryptionKey === null) {
+        throw new DomainError("mesh_peer_not_trusted", "The worker encryption identity does not match its registration.");
+      }
+      if (!(await migrateWorkerSigningKey(worker, {
+        publicKey: migration.nextPublicKey,
+        fingerprint: migration.nextFingerprint,
+        encryptionPublicKey: nextEncryptionKey,
+      }))) {
+        throw new DomainError("mesh_peer_not_trusted", "The worker registration changed during signing-key migration.");
+      }
+      worker.workerPublicKey = migration.nextPublicKey;
+      worker.workerFingerprint = migration.nextFingerprint;
+      if (nextEncryptionKey) {
+        worker.workerEncryptionPublicKey = nextEncryptionKey;
+      }
+    } else if (!verifyMeshPayloadSignature(meshWorkerGenerationSigningPayload(unsigned), signature, worker.workerPublicKey)) {
+      throw new DomainError("mesh_execution_protocol_mismatch", "The worker generation descriptor is invalid.");
+    }
     if (descriptor.encryptionPublicKey !== worker.workerEncryptionPublicKey) {
-      if (getMeshEncryptionKeyAlgorithm(worker.workerEncryptionPublicKey) !== "rsa"
-        || getMeshEncryptionKeyAlgorithm(descriptor.encryptionPublicKey) !== "p256"
+      if (!isAllowedMeshEncryptionKeyUpgrade(worker.workerEncryptionPublicKey, descriptor.encryptionPublicKey)
         || !(await migrateWorkerEncryptionKey(worker, descriptor.encryptionPublicKey))) {
         throw new DomainError("mesh_peer_not_trusted", "The worker encryption identity does not match its registration.");
       }
@@ -115,6 +185,15 @@ export async function discoverMeshWorkerGeneration(worker: MeshWorkerRegistratio
       supportedProtocolVersions: descriptor.supportedProtocolVersions,
       binaryVersion: descriptor.binaryVersion,
     });
+    if (descriptor.protocolVersion >= 9) {
+      const localState = await getLocalMeshSigningMigrationState();
+      if (
+        worker.controllerKeyConfirmedFingerprint !== localState.primary.fingerprint
+        || descriptor.signingKeyMigration !== undefined
+      ) {
+        await syncMeshWorkerIdentityMigration(worker, controller.signal);
+      }
+    }
     return descriptor.protocolVersion;
   } catch (error) {
     if (signal?.aborted) {

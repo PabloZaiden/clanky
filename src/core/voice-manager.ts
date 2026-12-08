@@ -185,6 +185,7 @@ function buildPublicSettings(
   const liveGlobalConfigured = liveConfigured && Boolean(settings.models.text);
   return {
     baseUrl: settings.baseUrl,
+    apiKey: apiKey ?? null,
     apiKeyConfigured: Boolean(apiKey),
     models: settings.models,
     languageHints: settings.languageHints,
@@ -192,6 +193,7 @@ function buildPublicSettings(
     live: {
       useVoiceProvider: settings.live.useVoiceProvider,
       baseUrl: settings.live.baseUrl,
+      apiKey: settings.live.apiKey ?? null,
       apiKeyConfigured: liveApiKeyConfigured,
       model: settings.live.model,
       personalInstructions: settings.live.personalInstructions,

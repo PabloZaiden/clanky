@@ -75,3 +75,76 @@ export async function loadRelayIdentityDocument(
     await relayDatabaseOperation(databaseUrl, () => sql.close());
   }
 }
+
+export async function saveRelayIdentityDocument(
+  dataDir: string,
+  databaseUrl: string | undefined,
+  document: string,
+): Promise<void> {
+  const sql = await openRelayIdentityDatabase(dataDir, databaseUrl);
+  try {
+    await relayDatabaseOperation(databaseUrl, async () => {
+      await sql.run(`
+        CREATE TABLE IF NOT EXISTS clanky_relay_identity (
+          singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+          document TEXT NOT NULL
+        )
+      `);
+      await sql.run(`
+        INSERT INTO clanky_relay_identity (singleton, document)
+        VALUES (1, $1)
+        ON CONFLICT (singleton) DO UPDATE SET document = excluded.document
+      `, [document]);
+    });
+  } finally {
+    await relayDatabaseOperation(databaseUrl, () => sql.close());
+  }
+}
+
+export async function loadRelayControllerTrustDocument(
+  dataDir: string,
+  databaseUrl: string | undefined,
+): Promise<string | undefined> {
+  const sql = await openRelayIdentityDatabase(dataDir, databaseUrl);
+  try {
+    return await relayDatabaseOperation(databaseUrl, async () => {
+      await sql.run(`
+        CREATE TABLE IF NOT EXISTS clanky_relay_controller_trust (
+          singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+          document TEXT NOT NULL
+        )
+      `);
+      const row = await sql.get<{ document: string }>(
+        "SELECT document FROM clanky_relay_controller_trust WHERE singleton = 1",
+      );
+      return row?.document;
+    });
+  } finally {
+    await relayDatabaseOperation(databaseUrl, () => sql.close());
+  }
+}
+
+export async function saveRelayControllerTrustDocument(
+  dataDir: string,
+  databaseUrl: string | undefined,
+  document: string,
+): Promise<void> {
+  const sql = await openRelayIdentityDatabase(dataDir, databaseUrl);
+  try {
+    await relayDatabaseOperation(databaseUrl, async () => {
+      await sql.run(`
+        CREATE TABLE IF NOT EXISTS clanky_relay_controller_trust (
+          singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+          document TEXT NOT NULL
+        )
+      `);
+      await sql.run(`
+        INSERT INTO clanky_relay_controller_trust (singleton, document)
+        VALUES (1, $1)
+        ON CONFLICT (singleton) DO UPDATE SET document = excluded.document
+      `, [document]);
+    });
+  } finally {
+    await relayDatabaseOperation(databaseUrl, () => sql.close());
+  }
+}

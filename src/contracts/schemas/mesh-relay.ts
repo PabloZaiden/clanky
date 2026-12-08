@@ -11,6 +11,7 @@ import {
   MeshProtocolVersionsSchema,
   MeshProtocolVersionSchema,
 } from "./mesh-protocol";
+import { SigningKeyMigrationProofSchema } from "./crypto-migration";
 
 const RelayIdSchema = z.string().trim().min(1).max(200);
 const RelayPublicKeySchema = z.string().min(1).max(16_384);
@@ -47,7 +48,20 @@ export const MeshRelayWellKnownDescriptorSchema = z.object({
   binaryVersion: z.string().trim().min(1).max(200),
   controllerSupportedProtocolVersions: MeshProtocolVersionsSchema.optional(),
   workspaceClientVersion: z.literal(1),
-}).strict().superRefine(assertMeshProtocolMetadata);
+  signingKeyMigration: SigningKeyMigrationProofSchema.optional(),
+  controllerSigningKeyMigration: SigningKeyMigrationProofSchema.optional(),
+}).strict().superRefine((value, ctx) => {
+  assertMeshProtocolMetadata(value, ctx);
+  if (
+    value.protocolVersion < 9
+    && (value.signingKeyMigration !== undefined || value.controllerSigningKeyMigration !== undefined)
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      message: "Signing-key migration proofs require Mesh protocol v9.",
+    });
+  }
+});
 
 export const MeshControllerWellKnownDescriptorSchema = z.object({
   ...VersionMetadata,
@@ -57,7 +71,16 @@ export const MeshControllerWellKnownDescriptorSchema = z.object({
   fingerprint: RelayFingerprintSchema,
   binaryVersion: z.string().trim().min(1).max(200),
   outboundWorker: z.literal(1),
-}).strict().superRefine(assertMeshProtocolMetadata);
+  signingKeyMigration: SigningKeyMigrationProofSchema.optional(),
+}).strict().superRefine((value, ctx) => {
+  assertMeshProtocolMetadata(value, ctx);
+  if (value.protocolVersion < 9 && value.signingKeyMigration !== undefined) {
+    ctx.addIssue({
+      code: "custom",
+      message: "Signing-key migration proof requires Mesh protocol v9.",
+    });
+  }
+});
 
 export const MeshWellKnownDescriptorSchema = z.union([
   MeshRelayWellKnownDescriptorSchema,
@@ -142,8 +165,16 @@ export const MeshRelayAuthFrameSchema = z.object({
   relayFingerprint: RelayFingerprintSchema,
   expiresAt: RelayTimestampSchema,
   enrollmentAdmission: z.string().min(1).max(16_384).optional(),
+  signingKeyMigration: SigningKeyMigrationProofSchema.optional(),
   signature: RelaySignatureSchema,
-}).strict();
+}).strict().superRefine((value, ctx) => {
+  if (value.protocolVersion < 9 && value.signingKeyMigration !== undefined) {
+    ctx.addIssue({
+      code: "custom",
+      message: "Signing-key migration proof requires Mesh protocol v9.",
+    });
+  }
+});
 
 export const MeshRelayEnrollmentAdmissionSchema = z.object({
   version: z.literal(MESH_RELAY_ENROLLMENT_ADMISSION_VERSION),

@@ -27,7 +27,7 @@ export const DEMO_WORKER: ExecutionHostDescriptor = {
 };
 
 export const DEMO_NOTIFICATIONS: AgentNotificationSettings = {
-  ...DEFAULT_NOTIFICATION_PREFERENCES, configured: false, payload: { mode: "listen" }, lastDeliveryError: null,
+  ...DEFAULT_NOTIFICATION_PREFERENCES, configured: false, webhookUrl: null, payload: { mode: "listen" }, lastDeliveryError: null,
 };
 export const DEMO_RELAYS: ControllerRelayPairingStatus = {
   controllerFingerprint: "Demo fictional fingerprint", bootstrapEnvironment: "Demo simulation",
@@ -140,10 +140,10 @@ const unconfiguredVoice = {
   configured: false, validated: false, state: "unconfigured", checkedAt: null, error: null,
 } as const;
 export const DEMO_VOICE: VoiceSettings = {
-  baseUrl: "", apiKeyConfigured: false, models: { transcription: "", text: "" }, languageHints: [],
+  baseUrl: "", apiKey: null, apiKeyConfigured: false, models: { transcription: "", text: "" }, languageHints: [],
   capabilities: { transcription: unconfiguredVoice, text: unconfiguredVoice, live: unconfiguredVoice },
   piper: { available: false },
-  live: { useVoiceProvider: true, baseUrl: "", apiKeyConfigured: false, model: "", personalInstructions: "", configured: false, globalConfigured: false },
+  live: { useVoiceProvider: true, baseUrl: "", apiKey: null, apiKeyConfigured: false, model: "", personalInstructions: "", configured: false, globalConfigured: false },
 };
 
 export const DEMO_DIFF_BASE = "0123456789abcdef0123456789abcdef01234567";

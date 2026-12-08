@@ -81,7 +81,10 @@ import {
 import { workspaceWorkerEnrollmentService } from "./workspace-worker-enrollment-service";
 import {
   ensureLocalMeshNodeIdentity,
+  getLocalMeshSigningMigrationState,
+  maybeDiscardLocalLegacyMeshSigningKey,
   requireMeshInstanceName,
+  resolveMeshSigningCredentials,
   setLocalMeshEndpoint,
   reconcileLocalMeshEndpoint,
   setLocalMeshInstanceName,
@@ -275,31 +278,33 @@ export class MeshManager {
     const delivery = (async () => {
       signal?.throwIfAborted();
       await refreshPendingWorkerRevocationTlsPin(notice, signal);
-      const identity = await ensureLocalMeshNodeIdentity();
+      const signing = await resolveMeshSigningCredentials(target.controllerKeyConfirmedFingerprint);
       const envelope: Omit<MeshRevocationNotice, "signature"> = {
         protocolVersion: await meshWorkerRouteVersion(target),
-        controllerNodeId: identity.nodeId,
+        controllerNodeId: signing.nodeId,
         workerNodeId: target.workerNodeId,
-        controllerPublicKey: identity.publicKey,
-        controllerFingerprint: identity.fingerprint,
+        controllerPublicKey: signing.publicKey,
+        controllerFingerprint: signing.fingerprint,
         nonce: crypto.randomUUID(),
         expiresAt: new Date(Date.now() + 60_000).toISOString(),
       };
-      const signature = await signMeshPayload(buildMeshRevocationNoticeSigningPayload(envelope));
+      const signature = await signing.sign(buildMeshRevocationNoticeSigningPayload(envelope));
       // Re-enrollment cancels an older queued revocation, including after a crash.
       if ((await getWorkerRegistration(target.workerNodeId, target.localUserId))?.grantStatus === "active") {
         await acknowledgeWorkerRevocation(notice.id, target.localUserId);
+        await maybeDiscardLocalLegacyMeshSigningKey();
         return;
       }
       const response = await postMeshControlMessage(target.route, "api/mesh/internal/revocation",
-        { ...envelope, signature }, identity.nodeId, {
-          signal, headers: { "x-clanky-mesh-node-id": identity.nodeId },
+        { ...envelope, signature }, signing.nodeId, {
+          signal, headers: { "x-clanky-mesh-node-id": signing.nodeId },
         });
       const result = await readMeshControlResponseJson(response, { signal });
       if (!result || typeof result !== "object" || !("success" in result) || result.success !== true) {
         throw new DomainError("mesh_revocation_unconfirmed", "The worker did not confirm revocation cleanup.");
       }
       await acknowledgeWorkerRevocation(notice.id, target.localUserId);
+      await maybeDiscardLocalLegacyMeshSigningKey();
       if ((await getWorkerRegistration(target.workerNodeId, target.localUserId))?.grantStatus !== "active") {
         meshStateEventEmitter.emit({
           type: "mesh.changed", reason: "revoked", impact: "resources",
@@ -517,7 +522,17 @@ export class MeshManager {
     assertWorkerV8Capabilities(workerCapabilities);
 
     // Verify the worker is enrolling against the correct controller
-    if (envelope.expectedControllerFingerprint !== identity.fingerprint) {
+    const signingState = await getLocalMeshSigningMigrationState();
+    const useLegacyEnrollment = envelope.protocolVersion === 8
+      && signingState.legacy !== null
+      && envelope.expectedControllerFingerprint === signingState.legacy.fingerprint;
+    const expectedControllerPublicKey = useLegacyEnrollment
+      ? signingState.legacy!.publicKey
+      : identity.publicKey;
+    const expectedControllerFingerprint = useLegacyEnrollment
+      ? signingState.legacy!.fingerprint
+      : identity.fingerprint;
+    if (envelope.expectedControllerFingerprint !== expectedControllerFingerprint) {
       throw new DomainError(
         "mesh_enrollment_controller_mismatch",
         "The expected controller fingerprint does not match this node.",
@@ -568,7 +583,10 @@ export class MeshManager {
       );
       if (
         pairing.controllerNodeId !== identity.nodeId
-        || pairing.controllerFingerprint !== identity.fingerprint
+        || (
+          pairing.controllerFingerprint !== identity.fingerprint
+          && pairing.controllerFingerprint !== signingState.legacy?.fingerprint
+        )
       ) {
         throw new DomainError(
           "mesh_relay_controller_identity_changed",
@@ -592,7 +610,7 @@ export class MeshManager {
       envelope.enrollmentToken,
       {
         nodeId: identity.nodeId,
-        fingerprint: identity.fingerprint,
+        fingerprint: expectedControllerFingerprint,
       },
       relayRoute
         ? {
@@ -718,6 +736,7 @@ export class MeshManager {
           workerSupportedProtocolVersions: envelope.supportedProtocolVersions,
           workerPreferredProtocolVersion: envelope.preferredProtocolVersion,
           workerNegotiatedProtocolVersion: envelope.protocolVersion,
+          controllerKeyConfirmedFingerprint: useLegacyEnrollment ? null : identity.fingerprint,
           ...(workspaceWorkerEnrollmentId
             ? {
                 registrationScope: "workspace" as const,
@@ -814,8 +833,8 @@ export class MeshManager {
       workerNodeId: envelope.workerNodeId,
       controllerNodeId: identity.nodeId,
       controllerInstanceName: identity.instanceName,
-      controllerPublicKey: identity.publicKey,
-      controllerFingerprint: identity.fingerprint,
+      controllerPublicKey: expectedControllerPublicKey,
+      controllerFingerprint: expectedControllerFingerprint,
       controllerEncryptionPublicKey,
       binaryVersion: getLocalMeshProtocolMetadata().binaryVersion!,
     } satisfies Omit<MeshEnrollmentResponse, "signature">;
@@ -823,6 +842,7 @@ export class MeshManager {
       ...response,
       signature: await signMeshPayload(
         buildMeshEnrollmentResponseSigningPayload(response),
+        { useLegacy: useLegacyEnrollment },
       ),
     };
   }
@@ -921,17 +941,17 @@ export class MeshManager {
     }
 
     await refreshWorkerTlsPin(registration);
-    const identity = await ensureLocalMeshNodeIdentity();
+    const signing = await resolveMeshSigningCredentials(registration.controllerKeyConfirmedFingerprint);
     const nonce = crypto.randomUUID();
     const expiresAt = new Date(
       Date.now() + MESH_WORKER_KILL_REQUEST_TTL_MS,
     ).toISOString();
     const envelope: Omit<MeshWorkerKillRequest, "signature"> = {
       protocolVersion: await meshWorkerRouteVersion(registration),
-      controllerNodeId: identity.nodeId,
+      controllerNodeId: signing.nodeId,
       workerNodeId,
-      controllerPublicKey: identity.publicKey,
-      controllerFingerprint: identity.fingerprint,
+      controllerPublicKey: signing.publicKey,
+      controllerFingerprint: signing.fingerprint,
       nonce,
       expiresAt,
     };
@@ -940,14 +960,14 @@ export class MeshManager {
       "api/mesh/internal/kill",
       {
         ...envelope,
-        signature: await signMeshPayload(
+        signature: await signing.sign(
           buildMeshWorkerKillRequestSigningPayload(envelope),
         ),
       },
       nonce,
       {
         headers: {
-          "x-clanky-mesh-node-id": identity.nodeId,
+          "x-clanky-mesh-node-id": signing.nodeId,
         },
       },
     );
@@ -1121,19 +1141,20 @@ export class MeshManager {
     const identity = await ensureLocalMeshIdentityWithEndpoint();
     const localProtocol = getLocalMeshProtocolMetadata();
     const negotiated = await discoverMeshWorkerGeneration(worker, options.signal);
+    const signing = await resolveMeshSigningCredentials(worker.controllerKeyConfirmedFingerprint);
     const buildHealthRequest = async (): Promise<MeshHealthCheck> => {
       const envelope: Omit<MeshHealthCheck, "signature"> = {
         ...meshProtocolProjection(negotiated),
-        senderNodeId: identity.nodeId,
-        senderPublicKey: identity.publicKey,
-        senderFingerprint: identity.fingerprint,
+        senderNodeId: signing.nodeId,
+        senderPublicKey: signing.publicKey,
+        senderFingerprint: signing.fingerprint,
         binaryVersion: localProtocol.binaryVersion!,
         nonce: crypto.randomUUID(),
         sentAt: new Date().toISOString(),
       };
       return {
         ...envelope,
-        signature: await signMeshPayload(
+        signature: await signing.sign(
           buildMeshHealthCheckSigningPayload(envelope),
         ),
       };
@@ -1352,11 +1373,11 @@ export class MeshManager {
     log.debug("Received valid health check", {
       senderNodeId: envelope.senderNodeId,
     });
-    const identity = await ensureLocalMeshNodeIdentity();
+    const signing = await resolveMeshSigningCredentials(grant.workerKeyConfirmedFingerprint);
     const execution = await getWorkerExecutionConfig();
     const response = {
       ...meshProtocolProjection(envelope.protocolVersion),
-      workerNodeId: identity.nodeId,
+      workerNodeId: signing.nodeId,
       controllerNodeId: envelope.senderNodeId,
       requestNonce: envelope.nonce,
       workerDirectory: execution.directory,
@@ -1368,7 +1389,7 @@ export class MeshManager {
     } satisfies Omit<MeshHealthCheckResponse, "signature">;
     return {
       ...response,
-      signature: await signMeshPayload(
+      signature: await signing.sign(
         buildMeshHealthCheckResponseSigningPayload(response),
       ),
     };
@@ -1677,6 +1698,7 @@ export class MeshManager {
           controllerSupportedProtocolVersions: body.supportedProtocolVersions,
           controllerPreferredProtocolVersion: body.preferredProtocolVersion,
           controllerNegotiatedProtocolVersion: body.protocolVersion,
+          workerKeyConfirmedFingerprint: identity.fingerprint,
         });
       } catch (error) {
         if (error instanceof InconsistentMeshControllerRelayGrantError) {
@@ -1764,6 +1786,7 @@ export class MeshManager {
 
     if (grant.grantStatus === "active") {
       await revokeControllerGrant(envelope.controllerNodeId);
+      await maybeDiscardLocalLegacyMeshSigningKey();
       log.info("Controller revoked this worker's grant", {
         controllerNodeId: envelope.controllerNodeId,
       });
