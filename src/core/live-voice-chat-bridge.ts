@@ -260,6 +260,22 @@ function normalizeSpokenAssistantText(raw: string): string {
   return cleaned;
 }
 
+interface PendingTurnSettlement {
+  delegationId: string | null;
+  entries: Array<{ id: string; content: string }>;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+function mergeSettlementEntries(
+  earlier: readonly { id: string; content: string }[],
+  later: readonly { id: string; content: string }[],
+): Array<{ id: string; content: string }> {
+  const merged = new Map<string, string>();
+  for (const entry of earlier) merged.set(entry.id, entry.content);
+  for (const entry of later) merged.set(entry.id, entry.content);
+  return Array.from(merged, ([id, content]) => ({ id, content }));
+}
+
 export class LiveVoiceChatBridge {
   private readonly segments: TranscriptSegment[] = [];
   private readonly transcriptEventIds = new Set<string>();
@@ -273,6 +289,7 @@ export class LiveVoiceChatBridge {
   private unsubscribe?: () => void;
   private transcriptSeq = 0;
   private pendingDelegation: PendingDelegation | null = null;
+  private pendingSettlement: PendingTurnSettlement | null = null;
   private activeTurnDelegationId: string | null = null;
   private chatActive: boolean;
   private currentIntention: string | null = null;
@@ -585,11 +602,10 @@ export class LiveVoiceChatBridge {
         return;
       case "chat.error": {
         this.chatActive = false;
-        const delegationId = this.activeTurnDelegationId;
-        this.activeTurnDelegationId = null;
-        this.flushPendingAssistantMessages(delegationId, { speakFinal: false });
+        const settled = this.consumePendingSettlement();
+        this.enqueueAssistantTurn(settled.delegationId, settled.entries, { speakFinal: false });
         this.enqueueCommentary(
-          delegationId,
+          settled.delegationId,
           `The chat encountered an error: ${truncateUtf8(event.message, 300)}`,
         );
         this.currentIntention = null;
@@ -598,10 +614,9 @@ export class LiveVoiceChatBridge {
       }
       case "chat.interrupted": {
         this.chatActive = false;
-        const delegationId = this.activeTurnDelegationId;
-        this.activeTurnDelegationId = null;
-        this.flushPendingAssistantMessages(delegationId, { speakFinal: false });
-        this.enqueueCommentary(delegationId, "The chat turn was interrupted.");
+        const settled = this.consumePendingSettlement();
+        this.enqueueAssistantTurn(settled.delegationId, settled.entries, { speakFinal: false });
+        this.enqueueCommentary(settled.delegationId, "The chat turn was interrupted.");
         this.currentIntention = null;
         this.options.onActivity(false, null);
         return;
@@ -612,6 +627,10 @@ export class LiveVoiceChatBridge {
         }
         return;
       case "chat.deleted":
+        if (this.pendingSettlement) {
+          clearTimeout(this.pendingSettlement.timer);
+          this.pendingSettlement = null;
+        }
         this.enqueueCommentary(null, "This chat was moved to Trash or deleted. Ending voice.");
         this.options.onChatDeleted();
         return;
@@ -622,6 +641,7 @@ export class LiveVoiceChatBridge {
 
   private handleChatMessage(message: PersistedMessage): void {
     if (message.role === "user") {
+      this.commitPendingSettlement();
       const pendingDelegationId = this.delegationByTranscriptMessageId.get(message.id);
       if (pendingDelegationId !== undefined) {
         this.delegationByTranscriptMessageId.delete(message.id);
@@ -638,14 +658,15 @@ export class LiveVoiceChatBridge {
     if (this.emittedAssistantRawByMessageId.get(message.id) === message.content) return;
 
     this.pendingAssistantRawByMessageId.set(message.id, message.content);
-    if (!this.chatActive) {
+    if (!this.chatActive && !this.pendingSettlement) {
       this.flushPendingAssistantMessages(this.activeTurnDelegationId, { speakFinal: true });
     }
   }
 
   private handleAssistantDelta(messageId: string, delta: string, baseLength: number): void {
-    this.chatActive = true;
-    if (this.currentIntention !== "Responding") {
+    // Do not reopen chatActive here: retained native messages can emit passive
+    // deltas after prompt.complete has already settled the chat to idle.
+    if (this.chatActive && this.currentIntention !== "Responding") {
       this.currentIntention = "Responding";
       this.options.onActivity(true, this.currentIntention);
     }
@@ -657,6 +678,56 @@ export class LiveVoiceChatBridge {
     }
     const next = `${existing.slice(0, baseLength)}${delta}`;
     this.pendingAssistantRawByMessageId.set(messageId, next);
+  }
+
+  private schedulePendingSettlement(): void {
+    const previous = this.pendingSettlement;
+    if (previous) {
+      clearTimeout(previous.timer);
+      this.pendingSettlement = null;
+    }
+    const delegationId = previous?.delegationId ?? this.activeTurnDelegationId;
+    this.activeTurnDelegationId = null;
+    const entries = mergeSettlementEntries(
+      previous?.entries ?? [],
+      this.drainPendingAssistantMessages(),
+    );
+    // Defer normal completion flush by one event-loop turn so synchronous
+    // follow-up chat.error / chat.interrupted events emitted right after
+    // updateState() can cancel commentary and keep the delegation ID.
+    const settlement: PendingTurnSettlement = {
+      delegationId,
+      entries,
+      timer: setTimeout(() => {
+        if (this.disposed || this.pendingSettlement !== settlement) return;
+        this.commitPendingSettlement();
+      }, 0),
+    };
+    this.pendingSettlement = settlement;
+  }
+
+  private consumePendingSettlement(): {
+    delegationId: string | null;
+    entries: Array<{ id: string; content: string }>;
+  } {
+    const previous = this.pendingSettlement;
+    if (previous) {
+      clearTimeout(previous.timer);
+      this.pendingSettlement = null;
+    }
+    const delegationId = previous?.delegationId ?? this.activeTurnDelegationId;
+    this.activeTurnDelegationId = null;
+    const entries = mergeSettlementEntries(
+      previous?.entries ?? [],
+      this.drainPendingAssistantMessages(),
+    );
+    return { delegationId, entries };
+  }
+
+  private commitPendingSettlement(): void {
+    if (!this.pendingSettlement) return;
+    const settled = this.consumePendingSettlement();
+    this.enqueueAssistantTurn(settled.delegationId, settled.entries, { speakFinal: true });
   }
 
   private drainPendingAssistantMessages(): Array<{ id: string; content: string }> {
@@ -735,10 +806,11 @@ export class LiveVoiceChatBridge {
     }
 
     if (status === "running" || status === "pending") {
-      this.chatActive = true;
-      const intention = summarizeToolIntention(name);
-      this.currentIntention = intention;
-      this.options.onActivity(true, intention);
+      if (this.chatActive) {
+        const intention = summarizeToolIntention(name);
+        this.currentIntention = intention;
+        this.options.onActivity(true, intention);
+      }
       const now = Date.now();
       if (now - this.lastToolThinkingAt >= TOOL_THINKING_MIN_INTERVAL_MS) {
         this.lastToolThinkingAt = now;
@@ -754,6 +826,7 @@ export class LiveVoiceChatBridge {
 
   private handleChatStatus(status: Chat["state"]["status"]): void {
     if (isActiveChatStatus(status)) {
+      this.commitPendingSettlement();
       this.chatActive = true;
       this.currentIntention ??= "Working";
       this.options.onActivity(true, this.currentIntention);
@@ -764,21 +837,17 @@ export class LiveVoiceChatBridge {
       this.chatActive = false;
       this.currentIntention = null;
       this.options.onActivity(false, null);
-      const delegationId = this.activeTurnDelegationId;
-      this.activeTurnDelegationId = null;
-      const bufferedMessages = this.drainPendingAssistantMessages();
+      const settled = this.consumePendingSettlement();
       this.trackOperation(runWithCurrentUser(this.options.user, () =>
-        this.reportWaitingInteraction(delegationId, bufferedMessages)));
+        this.reportWaitingInteraction(settled.delegationId, settled.entries)));
       return;
     }
 
     if (status === "idle" || status === "done" || status === "stopped" || status === "blocked" || status === "failed") {
       this.chatActive = false;
-      const delegationId = this.activeTurnDelegationId;
-      this.activeTurnDelegationId = null;
-      this.flushPendingAssistantMessages(delegationId, { speakFinal: true });
       this.currentIntention = null;
       this.options.onActivity(false, null);
+      this.schedulePendingSettlement();
     }
   }
 
@@ -902,6 +971,10 @@ export class LiveVoiceChatBridge {
     if (this.pendingDelegation) {
       clearTimeout(this.pendingDelegation.timer);
       this.pendingDelegation = null;
+    }
+    if (this.pendingSettlement) {
+      clearTimeout(this.pendingSettlement.timer);
+      this.pendingSettlement = null;
     }
     if (this.awaitingAck) {
       clearTimeout(this.awaitingAck.timer);
