@@ -20,6 +20,8 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createBaseSchema } from "../src/persistence/base-schema";
+import { migrateControllerRelaySigningKey } from "../src/persistence/controller-relay-pairing";
+import { closeDatabase, initializeDatabase } from "../src/persistence/database";
 import { getMeshNodeFingerprint } from "../src/persistence/mesh-node-identity";
 import {
   BASELINE_SCHEMA_VERSION,
@@ -857,17 +859,18 @@ async function runPopulatedV110Scenario(): Promise<void> {
       db.run(
         `INSERT INTO collaboration_connections (
            id, local_user_id, protocol_version, name, controller_node_id,
-           controller_public_key, controller_fingerprint, controller_url,
+           controller_public_key, controller_fingerprint, relay_url, relay_fingerprint,
            node_id, public_key, fingerprint, private_key, guest_id, status,
            created_at, pending_expires_at
          ) VALUES (
            'conn-1', 'owner-1', 1, 'Remote Collab', 'remote-controller-1',
-           ?, ?, 'https://remote.example.test',
+           ?, ?, 'https://relay.example.test', ?,
            'local-collab-node-1', ?, ?, ?, 'remote-guest-1', 'active', ?, ?
          )`,
         [
           remoteCollabController.publicKey,
           remoteCollabController.fingerprint,
+          relaySigning.fingerprint,
           localCollabClient.publicKey,
           localCollabClient.fingerprint,
           localCollabClient.privateKey,
@@ -979,6 +982,47 @@ async function runPopulatedV110Scenario(): Promise<void> {
     }
 
     await bootBinaryAndVerify(dataDir, homeDir, logsDir, "v110-second-boot");
+
+    // Verify in-place relay signing-key rotation updates all dependent tables cleanly.
+    const nextRelayKey = generateKeyPairSync("ec", { namedCurve: "P-384" });
+    const nextRelayPublicKey = nextRelayKey.publicKey.export({ format: "pem", type: "spki" }).toString();
+    const nextRelayFingerprint = getMeshNodeFingerprint(nextRelayPublicKey);
+    const previousDataDir = process.env["CLANKY_DATA_DIR"];
+    process.env["CLANKY_DATA_DIR"] = dataDir;
+    try {
+      await initializeDatabase();
+      const migratedRelay = await migrateControllerRelaySigningKey("primary", {
+        relayPublicKey: nextRelayPublicKey,
+        relayFingerprint: nextRelayFingerprint,
+      });
+      assert(
+        migratedRelay !== null && migratedRelay.relayFingerprint === nextRelayFingerprint,
+        "[v110->latest] migrateControllerRelaySigningKey did not persist the new relay fingerprint",
+      );
+    } finally {
+      await closeDatabase().catch(() => {});
+      if (previousDataDir === undefined) {
+        delete process.env["CLANKY_DATA_DIR"];
+      } else {
+        process.env["CLANKY_DATA_DIR"] = previousDataDir;
+      }
+    }
+
+    const rotated = new Database(dbPath, { readonly: true });
+    try {
+      const connRow = rotated
+        .query<{ relay_fingerprint: string | null }, []>(
+          "SELECT relay_fingerprint FROM collaboration_connections WHERE id = 'conn-1'",
+        )
+        .get();
+      assert(
+        connRow?.relay_fingerprint === nextRelayFingerprint,
+        `[v110->latest] collaboration_connections.relay_fingerprint was not rotated (got ${connRow?.relay_fingerprint})`,
+      );
+    } finally {
+      rotated.close();
+    }
+
     const elapsedMs = Math.round(performance.now() - startedAt);
     console.log(`PASS populated v${FROZEN_MODERN_VERSION} -> v${LATEST_VERSION} (including restart) in ${elapsedMs}ms`);
   } finally {

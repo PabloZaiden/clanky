@@ -253,9 +253,9 @@ export async function migrateControllerRelaySigningKey(
     `, [input.relayFingerprint, existing.relayUrl, oldFingerprint]);
     await transaction.run(`
       UPDATE collaboration_connections
-      SET relay_fingerprint = $1, updated_at = $2
-      WHERE relay_url = $3 AND relay_fingerprint = $4
-    `, [input.relayFingerprint, now, existing.relayUrl, oldFingerprint]);
+      SET relay_fingerprint = $1
+      WHERE relay_url = $2 AND relay_fingerprint = $3
+    `, [input.relayFingerprint, existing.relayUrl, oldFingerprint]);
     return await getControllerRelayPairing(name, transaction);
   });
 }
