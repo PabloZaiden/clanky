@@ -87,6 +87,7 @@ export async function getMeshCryptoMigrationStatus(): Promise<MeshCryptoMigratio
   const items: MeshPeerMigrationItem[] = [];
   let pendingRevocations = 0;
   let pendingCollaborationInvitations = 0;
+  let pendingEnrollmentTokens = 0;
 
   if (role === "controller") {
     const workers = await db.all<{
@@ -213,6 +214,16 @@ export async function getMeshCryptoMigrationStatus(): Promise<MeshCryptoMigratio
       [new Date().toISOString(), identity.fingerprint],
     );
     pendingCollaborationInvitations = Number(invRow?.count ?? 0);
+
+    const tokenRow = await db.get<{ count: number }>(
+      `SELECT COUNT(*) AS count
+       FROM mesh_enrollment_tokens
+       WHERE consumed_at IS NULL
+         AND expires_at > $1
+         AND controller_fingerprint != $2`,
+      [new Date().toISOString(), identity.fingerprint],
+    );
+    pendingEnrollmentTokens = Number(tokenRow?.count ?? 0);
   } else {
     const controllers = await db.all<{
       controller_node_id: string;
@@ -268,7 +279,8 @@ export async function getMeshCryptoMigrationStatus(): Promise<MeshCryptoMigratio
     && (deviceAuthJwt === null || deviceAuthJwt.migrated)
     && pendingCount === 0
     && pendingRevocations === 0
-    && pendingCollaborationInvitations === 0;
+    && pendingCollaborationInvitations === 0
+    && pendingEnrollmentTokens === 0;
 
   return {
     targetAlgorithm: "p384",
@@ -291,6 +303,7 @@ export async function getMeshCryptoMigrationStatus(): Promise<MeshCryptoMigratio
       pending: pendingCount,
       pendingRevocations,
       pendingCollaborationInvitations,
+      pendingEnrollmentTokens,
       items,
     },
   };

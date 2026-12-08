@@ -9,7 +9,7 @@ import { MESH_RELAY_CLIENT_ENROLLMENT_PATH } from "@/shared/mesh-relay";
 import { DomainError, isDomainError } from "../../domain/domain-error";
 import { MeshWorkspaceClient } from "../../core/mesh-workspace-client";
 import { readWorkspaceRequestBytes } from "./bodies";
-import { sha256Hex } from "./crypto";
+import { getClientKeyAlgorithm, sha256Hex } from "./crypto";
 import { utf8Bytes } from "@/shared/encoding";
 import { assertCollaborationPairingUsable, validateCollaborationPairingGrant } from "./pairing-state";
 import { decodeWorkspaceInvitation } from "./proof";
@@ -48,6 +48,7 @@ export class CollaborationClientEngine {
   private readonly cleanupFailures = new Map<string, unknown>();
   private readonly startupErrors = new Map<string, string>();
   private readonly invalidations = new Map<string, number>();
+  private readonly identityMigrations = new Set<string>();
   private readonly flights = new Map<string, Promise<CollaborationConnection>>();
   private readonly lifetime = new AbortController();
   private lifecycleTail: Promise<void> = Promise.resolve();
@@ -254,7 +255,7 @@ export class CollaborationClientEngine {
 
   private async openRuntime(
     connectionId: string,
-    options: { admission?: string; waitForConnection: boolean },
+    options: { admission?: string; waitForConnection: boolean; forceReconnect?: boolean },
   ): Promise<CollaborationClientRuntime> {
     this.assertActive(connectionId);
     if (this.cleanupFailures.has(connectionId)) {
@@ -270,7 +271,7 @@ export class CollaborationClientEngine {
       await this.ensureOwnership(connectionId);
       this.assertActive(connectionId);
       assertCollaborationPairingUsable(snapshot.connection);
-      if (runtime?.client.status === "connected") return runtime;
+      if (!options.forceReconnect && runtime?.client.status === "connected") return runtime;
       if (runtime) {
         this.runtimes.delete(connectionId);
         await this.closeRuntime(runtime);
@@ -285,12 +286,35 @@ export class CollaborationClientEngine {
         controllerPublicKey: snapshot.connection.controller.publicKey,
         ...collaborationRoute(snapshot.connection),
         enrollmentAdmission: options.admission,
+        onControllerIdentityMigrated: async (next) => {
+          if (!this.options.store.updatePeerIdentities) return;
+          const current = await this.options.store.get(connectionId);
+          const updated = await this.options.store.updatePeerIdentities(current, { controller: next });
+          if (runtime && this.runtimes.get(connectionId) === runtime) {
+            runtime.connection = updated.connection;
+            this.options.changed?.();
+          }
+        },
+        onRelayIdentityMigrated: async (next) => {
+          if (!this.options.store.updatePeerIdentities) return;
+          const current = await this.options.store.get(connectionId);
+          const updated = await this.options.store.updatePeerIdentities(current, {
+            relayFingerprint: next.nextFingerprint,
+          });
+          if (runtime && this.runtimes.get(connectionId) === runtime) {
+            runtime.connection = updated.connection;
+            this.options.changed?.();
+          }
+        },
         onStatusChange: () => {
           if (!runtime || this.disposed || this.runtimes.get(connectionId) !== runtime
             || this.invalidations.has(connectionId)) return;
           runtime.realtime = client.status === "connected" ? "connecting" : "disconnected";
           this.options.changed?.();
           this.options.runtimeChanged?.(runtime);
+          if (client.status === "connected") {
+            void this.maybeMigrateClientSigningKey(runtime);
+          }
         },
       });
       runtime = {
@@ -301,7 +325,12 @@ export class CollaborationClientEngine {
       this.startupErrors.delete(connectionId);
       await client.start({ waitForConnection: options.waitForConnection });
       this.assertRuntime(runtime);
+      const latest = await this.options.store.get(connectionId);
+      runtime.connection = latest.connection;
       this.options.runtimeChanged?.(runtime);
+      if (client.status === "connected") {
+        void this.maybeMigrateClientSigningKey(runtime);
+      }
       return runtime;
     } catch (error) {
       if (this.runtimes.get(connectionId) === runtime) this.runtimes.delete(connectionId);
@@ -317,6 +346,92 @@ export class CollaborationClientEngine {
         this.options.changed?.();
       }
       throw error;
+    }
+  }
+
+  private async maybeMigrateClientSigningKey(runtime: CollaborationClientRuntime): Promise<void> {
+    const connectionId = runtime.connection.id;
+    if (
+      this.disposed
+      || this.runtimes.get(connectionId) !== runtime
+      || runtime.connection.status !== "active"
+      || this.identityMigrations.has(connectionId)
+      || !this.options.store.prepareSigningKeyMigration
+      || !this.options.store.commitSigningKeyMigration
+    ) {
+      return;
+    }
+    try {
+      if (await getClientKeyAlgorithm(runtime.connection.identity.publicKey) !== "ed25519") {
+        return;
+      }
+    } catch {
+      return;
+    }
+    this.identityMigrations.add(connectionId);
+    try {
+      const snapshot = await this.options.store.get(connectionId);
+      if (this.disposed || this.runtimes.get(connectionId) !== runtime || snapshot.connection.status !== "active") {
+        return;
+      }
+      const prepared = await this.options.store.prepareSigningKeyMigration(snapshot);
+      if (!prepared) return;
+      const nextPublicIdentity = {
+        nodeId: prepared.nextIdentity.nodeId,
+        publicKey: prepared.nextIdentity.publicKey,
+        fingerprint: prepared.nextIdentity.fingerprint,
+      };
+      const body = JSON.stringify({
+        guest: nextPublicIdentity,
+        signingKeyMigration: prepared.proof,
+        ...collaborationRoute(snapshot.connection),
+      });
+      const bodySha256 = await sha256Hex(utf8Bytes(body));
+      const response = await runtime.client.request({
+        kind: "enrollment",
+        method: "POST",
+        path: MESH_RELAY_CLIENT_ENROLLMENT_PATH,
+        body,
+        bodySha256,
+        headers: { "content-type": "application/json" },
+        identity: prepared.nextIdentity,
+        signal: AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(20_000)]),
+      });
+      if (!response.ok) {
+        await response.body?.cancel();
+        this.log.warn("Collaboration signing key migration was not accepted by the controller", {
+          connectionId,
+          status: response.status,
+        });
+        return;
+      }
+      const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(
+        await readWorkspaceRequestBytes(response, MAX_GRANT_BYTES),
+      ));
+      await validateCollaborationPairingGrant(
+        { ...snapshot.connection, identity: nextPublicIdentity },
+        value,
+      );
+      if (this.disposed || this.runtimes.get(connectionId) !== runtime) return;
+      const latest = await this.options.store.get(connectionId);
+      if (latest.connection.identity.fingerprint !== snapshot.connection.identity.fingerprint) return;
+      const migrated = await this.options.store.commitSigningKeyMigration(latest, nextPublicIdentity.fingerprint);
+      if (this.disposed || this.runtimes.get(connectionId) !== runtime) return;
+      runtime.connection = migrated.connection;
+      this.options.changed?.();
+      await this.enqueue(() => this.openRuntime(connectionId, {
+        waitForConnection: false,
+        forceReconnect: true,
+      }));
+    } catch (error) {
+      if (!this.disposed) {
+        this.log.warn("Collaboration signing key migration deferred", {
+          connectionId,
+          error: String(error),
+        });
+      }
+    } finally {
+      this.identityMigrations.delete(connectionId);
     }
   }
 

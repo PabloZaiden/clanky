@@ -204,7 +204,19 @@ export function useVoiceSettings({ enabled = true }: { enabled?: boolean } = {})
         action: `Validate ${capability} voice capability`,
         fallbackMessage: `Failed to validate ${capability} voice capability`,
       });
-      if (generation === getClientSession().generation) updateState({ settings: result.settings, error: null });
+      if (generation === getClientSession().generation) {
+        updateState({
+          settings: {
+            ...result.settings,
+            apiKey: result.settings.apiKey ?? (result.settings.apiKeyConfigured ? state.settings.apiKey : null),
+            live: {
+              ...result.settings.live,
+              apiKey: result.settings.live.apiKey ?? (result.settings.live.apiKeyConfigured ? state.settings.live.apiKey : null),
+            },
+          },
+          error: null,
+        });
+      }
       return result.settings;
     } catch (validationError) {
       if (generation === getClientSession().generation) {

@@ -23,7 +23,7 @@ import { getMeshRuntimeRole } from "./mesh-runtime";
 import { callSshMeshPeer, type SshMeshPeer } from "./ssh-agent-mesh";
 import { refreshControllerTlsPin, refreshWorkerTlsPin } from "./mesh-tls-rotation";
 import { isMeshOutboundRoute, type MeshWorkerRegistration } from "@/shared/mesh";
-import { MESH_PROTOCOL_VERSION } from "@/shared/mesh-protocol";
+import { meshTransportProtocolVersions, negotiateMeshProtocolVersion } from "@/shared/mesh-protocol";
 import { meshWorkerRouteVersion } from "./mesh-route-version";
 import {
   decodeSshBase64, listSourceAgentIdentities, parseSshAgentIdentities, parseSshAgentRequest, signWithSourceAgent, sshAgentError,
@@ -155,9 +155,24 @@ async function controllerPeer(controllerNodeId: string): Promise<SshMeshPeer> {
   const grant = await getControllerGrant(controllerNodeId);
   if (grant?.grantStatus !== "active" || !grant.controllerRoute) throw sshAgentError("access_denied", "The scoped SSH-agent controller is disconnected or revoked.");
   if (!isMeshOutboundRoute(grant.controllerRoute)) await refreshControllerTlsPin(grant);
+  const endpoint = grant.controllerRoute.kind === "direct"
+    ? grant.controllerRoute.endpoint
+    : grant.controllerRoute.relayUrl;
+  const controllerVersions = grant.controllerNegotiatedProtocolVersion
+    ? [grant.controllerNegotiatedProtocolVersion]
+    : (grant.controllerSupportedProtocolVersions?.length
+        ? grant.controllerSupportedProtocolVersions
+        : [8 as const]);
+  const protocolVersion = negotiateMeshProtocolVersion(
+    meshTransportProtocolVersions(endpoint),
+    controllerVersions,
+  );
+  if (!protocolVersion) {
+    throw sshAgentError("unavailable", "The scoped SSH-agent controller has no mutually supported Mesh protocol version.");
+  }
   return {
     nodeId: controllerNodeId, publicKey: grant.controllerPublicKey, route: grant.controllerRoute,
-    protocolVersion: MESH_PROTOCOL_VERSION,
+    protocolVersion,
     confirmedLocalFingerprint: grant.workerKeyConfirmedFingerprint,
   };
 }

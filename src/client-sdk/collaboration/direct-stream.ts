@@ -21,6 +21,7 @@ export async function openWorkspaceDirectStream(input: {
   headers: Record<string, string>;
   signal?: AbortSignal;
   logger?: CollaborationClientLogger;
+  onControllerIdentityMigrated?(next: { publicKey: string; fingerprint: string }): Promise<void> | void;
 }) {
   const url = new URL(WORKSPACE_DIRECT_PATH, normalizeMeshEnrollmentTarget(input.controllerUrl));
   url.protocol = "wss:";
@@ -36,6 +37,7 @@ export async function openWorkspaceDirectStream(input: {
         nodeId: input.identity.nodeId, publicKey: input.identity.publicKey,
         fingerprint: input.identity.fingerprint,
       },
+      expectedControllerFingerprint: input.controller.fingerprint,
       headers: input.headers,
     }),
     signal: input.signal, logger: input.logger,
@@ -60,6 +62,10 @@ export async function openWorkspaceDirectStream(input: {
         })
         && await verifyClientSignature(payload, ready.signature, ready.signingKeyMigration.nextPublicKey)
       ) {
+        await input.onControllerIdentityMigrated?.({
+          publicKey: ready.signingKeyMigration.nextPublicKey,
+          fingerprint: ready.signingKeyMigration.nextFingerprint,
+        });
         return;
       }
       throw new DomainError("collaboration_controller_mismatch", "The direct controller identity does not match the invitation.");

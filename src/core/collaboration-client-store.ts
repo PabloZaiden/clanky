@@ -8,7 +8,10 @@ import {
   assertCollaborationPairingRevision, collaborationPairingRevision,
 } from "../client-sdk/collaboration/pairing-state";
 import type {
-  CollaborationPairingSnapshot, CollaborationPairingStore,
+  CollaborationPairingSnapshot,
+  CollaborationPairingStore,
+  CollaborationPeerIdentityUpdate,
+  PreparedCollaborationSigningKeyMigration,
 } from "../client-sdk/collaboration/store";
 import type { CollaborationSigningIdentity } from "../client-sdk/collaboration/types";
 import { runWithCurrentUser } from "../context/user-context";
@@ -17,6 +20,13 @@ import { getCollaborationOwnerUser } from "../persistence/collaboration-storage"
 import { collaborationService } from "./collaboration-service";
 
 export class BunCollaborationPairingStore implements CollaborationPairingStore {
+  private readonly pendingMigrations = new Map<string, {
+    publicKey: string;
+    fingerprint: string;
+    privateKey: string;
+    prepared: PreparedCollaborationSigningKeyMigration;
+  }>();
+
   constructor(readonly scope: string) {}
 
   private async withUser<T>(operation: () => T): Promise<Awaited<T>> {
@@ -57,6 +67,62 @@ export class BunCollaborationPairingStore implements CollaborationPairingStore {
     const connection = await this.withUser(() => collaborationService.activateConnection(
       snapshot.connection.id, grant.id, snapshot.revision,
     ));
+    return { connection, revision: collaborationPairingRevision(connection) };
+  }
+
+  async updatePeerIdentities(
+    snapshot: CollaborationPairingSnapshot,
+    update: CollaborationPeerIdentityUpdate,
+  ): Promise<CollaborationPairingSnapshot> {
+    const connection = await this.withUser(() => collaborationService.updateConnectionPeerIdentities(
+      snapshot.connection.id, snapshot.revision, update,
+    ));
+    return { connection, revision: collaborationPairingRevision(connection) };
+  }
+
+  async prepareSigningKeyMigration(
+    snapshot: CollaborationPairingSnapshot,
+  ): Promise<PreparedCollaborationSigningKeyMigration | null> {
+    const existing = this.pendingMigrations.get(snapshot.connection.id);
+    if (existing && existing.prepared.proof.previousFingerprint === snapshot.connection.identity.fingerprint) {
+      return existing.prepared;
+    }
+    const migration = await collaborationService.prepareConnectionIdentityMigrationInternal(
+      snapshot.connection.id,
+      this.scope,
+    );
+    if (!migration) return null;
+    const prepared: PreparedCollaborationSigningKeyMigration = {
+      nextIdentity: { ...migration.nextIdentity, sign: migration.sign },
+      proof: migration.proof,
+    };
+    this.pendingMigrations.set(snapshot.connection.id, {
+      publicKey: migration.nextIdentity.publicKey,
+      fingerprint: migration.nextIdentity.fingerprint,
+      privateKey: migration.nextPrivateKey,
+      prepared,
+    });
+    return prepared;
+  }
+
+  async commitSigningKeyMigration(
+    snapshot: CollaborationPairingSnapshot,
+    nextFingerprint: string,
+  ): Promise<CollaborationPairingSnapshot> {
+    const pending = this.pendingMigrations.get(snapshot.connection.id);
+    if (!pending || pending.fingerprint !== nextFingerprint) {
+      throw new DomainError("collaboration_identity_unavailable", "The pending signing key migration is unavailable.");
+    }
+    const connection = await this.withUser(() => collaborationService.commitConnectionIdentityMigration(
+      snapshot.connection.id,
+      snapshot.revision,
+      {
+        publicKey: pending.publicKey,
+        fingerprint: pending.fingerprint,
+        privateKey: pending.privateKey,
+      },
+    ));
+    this.pendingMigrations.delete(snapshot.connection.id);
     return { connection, revision: collaborationPairingRevision(connection) };
   }
 

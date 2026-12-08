@@ -58,25 +58,36 @@ export async function getCollaborationControllerIdentityInternal(
       node_id AS "nodeId",
       public_key AS "publicKey",
       fingerprint,
-      legacy_signing_public_key AS "legacyPublicKey",
-      legacy_signing_fingerprint AS "legacyFingerprint"
+      identity_document AS "identityDocument"
     FROM mesh_node_identity WHERE singleton = 1
   `);
   if (!row) return undefined;
   const parsed = parseCollaborationRecord(
     MeshRelayPeerIdentitySchema.extend({
-      legacyPublicKey: z.string().nullable().optional(),
-      legacyFingerprint: z.string().nullable().optional(),
+      identityDocument: z.string().nullable().optional(),
     }),
     row,
   );
-  const legacy = parsed.legacyPublicKey && parsed.legacyFingerprint
-    ? {
-        nodeId: parsed.nodeId,
-        publicKey: parsed.legacyPublicKey,
-        fingerprint: parsed.legacyFingerprint,
+  let legacy: MeshRelayPeerIdentity | undefined;
+  if (parsed.identityDocument) {
+    try {
+      const doc = JSON.parse(parsed.identityDocument) as {
+        legacySigning?: { publicKey?: unknown; fingerprint?: unknown };
+      };
+      if (
+        typeof doc?.legacySigning?.publicKey === "string"
+        && typeof doc?.legacySigning?.fingerprint === "string"
+      ) {
+        legacy = parseCollaborationRecord(MeshRelayPeerIdentitySchema, {
+          nodeId: parsed.nodeId,
+          publicKey: doc.legacySigning.publicKey,
+          fingerprint: doc.legacySigning.fingerprint,
+        });
       }
-    : undefined;
+    } catch {
+      // Ignore malformed legacySigning metadata and return the primary identity only.
+    }
+  }
   return {
     nodeId: parsed.nodeId,
     publicKey: parsed.publicKey,

@@ -74,6 +74,7 @@ export const MeshCryptoMigrationStatusSchema = z.object({
     pending: z.number().int().min(0),
     pendingRevocations: z.number().int().min(0),
     pendingCollaborationInvitations: z.number().int().min(0),
+    pendingEnrollmentTokens: z.number().int().min(0),
     items: z.array(MeshPeerMigrationItemSchema),
   }),
 });

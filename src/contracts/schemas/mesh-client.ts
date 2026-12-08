@@ -96,6 +96,7 @@ export const WorkspaceDirectOpenSchema = z.object({
   streamId: z.uuid(),
   kind: z.enum(["http", "socket", "probe"]),
   identity: MeshRelayPeerIdentitySchema,
+  expectedControllerFingerprint: z.string().regex(/^sha256:[a-f0-9]{64}$/).optional(),
   headers: z.record(z.string().max(200), z.string().max(24 * 1_024))
     .refine((value) => Object.keys(value).length <= 4),
 }).strict();

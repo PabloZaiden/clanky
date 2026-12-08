@@ -76,28 +76,42 @@ class WorkspaceClientController {
       || opening.kind === "socket" && !["realtime", "terminal", "preview"].includes(metadata.kind)) {
       throw new DomainError("collaboration_operation_forbidden", "This direct workspace operation is unavailable.");
     }
+    const guest = await collaborationService.getAuthenticatedGuest(opening.identity.nodeId);
+    const matchesStoredGuest = guest !== undefined
+      && guest.identity.publicKey === opening.identity.publicKey
+      && guest.identity.fingerprint === opening.identity.fingerprint;
+    if (!enrollment && !matchesStoredGuest) {
+      throw new DomainError("collaboration_access_denied", "The client grant is unavailable.");
+    }
     const ready = {
       type: "stream.ready" as const, protocolVersion: opening.protocolVersion,
       requestId: opening.requestId, streamId: opening.streamId,
     };
     const [confirmedFingerprint, signingState] = await Promise.all([
-      getCollaborationGuestControllerKeyConfirmedFingerprint(opening.identity.nodeId),
+      matchesStoredGuest
+        ? getCollaborationGuestControllerKeyConfirmedFingerprint(guest.identity.nodeId)
+        : Promise.resolve(null),
       getLocalMeshSigningMigrationState(),
     ]);
     const useLegacy = opening.protocolVersion < 9
       && signingState.legacy !== null
       && confirmedFingerprint !== identity.fingerprint;
     const signer = useLegacy
-      ? await resolveMeshSigningCredentials(confirmedFingerprint)
+      ? await resolveMeshSigningCredentials(signingState.legacy!.fingerprint)
       : await resolveMeshSigningCredentials(identity.fingerprint);
-    if (opening.protocolVersion >= 9 && confirmedFingerprint !== identity.fingerprint) {
-      await confirmCollaborationGuestControllerKey(opening.identity.nodeId, identity.fingerprint);
+    if (
+      matchesStoredGuest
+      && opening.protocolVersion >= 9
+      && opening.expectedControllerFingerprint === identity.fingerprint
+      && confirmedFingerprint !== identity.fingerprint
+    ) {
+      await confirmCollaborationGuestControllerKey(guest.identity.nodeId, identity.fingerprint);
     }
     return {
       enrollment,
       ready: {
         ...ready,
-        signature: signer.sign(workspaceDirectReadyPayload(ready)),
+        signature: await signer.sign(workspaceDirectReadyPayload(ready)),
         ...(opening.protocolVersion >= 9 && signingState.legacy
           ? { signingKeyMigration: signingState.legacy.migrationProof }
           : {}),

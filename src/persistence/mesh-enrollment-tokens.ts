@@ -123,8 +123,9 @@ export async function consumeMeshEnrollmentToken(
   expectedController: {
     nodeId: string;
     fingerprint: string;
+    legacyFingerprint?: string | null;
   },
-  relay?: { relayUrl: string; relayFingerprint: string },
+  relay?: { relayUrl: string; relayFingerprint: string; legacyRelayFingerprint?: string | null },
 ): Promise<{
   userId: string;
   controllerNodeId: string;
@@ -145,9 +146,9 @@ export async function consumeMeshEnrollmentToken(
      WHERE token_hash = $2
        AND consumed_at IS NULL
        AND controller_node_id = $3
-       AND controller_fingerprint = $4
+       AND (controller_fingerprint = $4 OR controller_fingerprint = $7)
        AND (relay_url IS NULL OR
-         (relay_url = $5 AND relay_fingerprint = $6))
+         (relay_url = $5 AND (relay_fingerprint = $6 OR relay_fingerprint = $8)))
        AND expires_at > $1
      RETURNING user_id, controller_node_id, controller_fingerprint,
                purpose, workspace_worker_enrollment_id`,
@@ -158,6 +159,8 @@ export async function consumeMeshEnrollmentToken(
       expectedController.fingerprint,
       relay?.relayUrl ?? null,
       relay?.relayFingerprint ?? null,
+      expectedController.legacyFingerprint ?? expectedController.fingerprint,
+      relay?.legacyRelayFingerprint ?? relay?.relayFingerprint ?? null,
     ],
   );
   return row

@@ -172,6 +172,54 @@ export async function getCollaborationConnectionPrivateKeyInternal(
   });
 }
 
+export async function updateCollaborationConnectionPeerIdentities(
+  localUserId: string,
+  connectionId: string,
+  expectedRevision: string,
+  update: {
+    controller?: { publicKey: string; fingerprint: string };
+    relayFingerprint?: string;
+  },
+): Promise<CollaborationConnection> {
+  return getSqlConnection().transaction(async (db) => {
+    const connection = await requireCollaborationConnection(localUserId, connectionId, db);
+    assertCollaborationPairingRevision(connection, expectedRevision);
+    const nextControllerPublicKey = update.controller?.publicKey ?? connection.controller.publicKey;
+    const nextControllerFingerprint = update.controller?.fingerprint ?? connection.controller.fingerprint;
+    const nextRelayFingerprint = connection.controllerUrl === undefined
+      ? (update.relayFingerprint ?? connection.relayFingerprint)
+      : null;
+    await db.run(`
+      UPDATE collaboration_connections
+      SET controller_public_key = $1,
+          controller_fingerprint = $2,
+          relay_fingerprint = $3
+      WHERE id = $4 AND local_user_id = $5
+    `, [nextControllerPublicKey, nextControllerFingerprint, nextRelayFingerprint, connectionId, localUserId]);
+    return requireCollaborationConnection(localUserId, connectionId, db);
+  });
+}
+
+export async function migrateCollaborationConnectionIdentity(
+  localUserId: string,
+  connectionId: string,
+  expectedRevision: string,
+  next: { publicKey: string; fingerprint: string; privateKey: string },
+): Promise<CollaborationConnection> {
+  return getSqlConnection().transaction(async (db) => {
+    const connection = await requireCollaborationConnection(localUserId, connectionId, db);
+    assertCollaborationPairingRevision(connection, expectedRevision);
+    await db.run(`
+      UPDATE collaboration_connections
+      SET public_key = $1,
+          fingerprint = $2,
+          private_key = $3
+      WHERE id = $4 AND local_user_id = $5
+    `, [next.publicKey, next.fingerprint, next.privateKey, connectionId, localUserId]);
+    return requireCollaborationConnection(localUserId, connectionId, db);
+  });
+}
+
 export async function revokeCollaborationConnection(localUserId: string, connectionId: string, expectedRevision: string): Promise<void> {
   await getSqlConnection().transaction(async (db) => {
     assertCollaborationPairingRevision(await requireCollaborationConnection(localUserId, connectionId, db), expectedRevision);

@@ -80,6 +80,9 @@ class CollaborationService {
   readonly getInteractiveResourceInternal = getInteractiveResourceInternal;
   readonly createPendingConnection = this.connections.createPendingConnection.bind(this.connections);
   readonly activateConnection = this.connections.activateConnection.bind(this.connections);
+  readonly updateConnectionPeerIdentities = this.connections.updateConnectionPeerIdentities.bind(this.connections);
+  readonly prepareConnectionIdentityMigrationInternal = this.connections.prepareConnectionIdentityMigrationInternal.bind(this.connections);
+  readonly commitConnectionIdentityMigration = this.connections.commitConnectionIdentityMigration.bind(this.connections);
   readonly listConnections = this.connections.listConnections.bind(this.connections);
   readonly listActiveConnectionsInternal = this.connections.listActiveConnectionsInternal.bind(this.connections);
   readonly loadConnectionIdentity = this.connections.loadConnectionIdentity.bind(this.connections);

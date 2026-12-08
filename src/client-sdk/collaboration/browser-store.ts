@@ -5,23 +5,43 @@
 import {
   CollaborationConnectionSchema, type CreateCollaborationConnection,
 } from "@/contracts/schemas/collaboration";
+import {
+  SigningKeyMigrationProofSchema, type SigningKeyMigrationProof,
+} from "@/contracts/schemas/crypto-migration";
 import type { CollaborationConnection, CollaborationGuestGrant } from "@/shared/collaboration";
 import { COLLABORATION_MAX_CONNECTIONS, sameCollaborationRoute } from "@/shared/collaboration";
 import { DomainError } from "../../domain/domain-error";
 import {
-  generateClientSigningKey, signClientPayload, verifyClientSignature,
+  createClientSigningKeyMigrationProof,
+  generateClientSigningKey,
+  getClientKeyAlgorithm,
+  signClientPayload,
+  verifyClientSignature,
 } from "./crypto";
 import {
   activateCollaborationPairing, assertCollaborationPairingRevision, assertCollaborationPairingUsable,
   collaborationPairingRevision, createPendingCollaborationPairing,
 } from "./pairing-state";
-import type { CollaborationPairingSnapshot, CollaborationPairingStore } from "./store";
+import type {
+  CollaborationPairingSnapshot,
+  CollaborationPairingStore,
+  CollaborationPeerIdentityUpdate,
+  PreparedCollaborationSigningKeyMigration,
+} from "./store";
 import type { CollaborationSigningIdentity } from "./types";
 import { browserStorageTransaction, openBrowserPairingDatabase } from "./browser-storage";
+
+interface PendingBrowserIdentityMigration {
+  publicKey: string;
+  fingerprint: string;
+  privateKey: CryptoKey;
+  proof: SigningKeyMigrationProof;
+}
 
 interface BrowserPairingRecord {
   connection: CollaborationConnection;
   privateKey: CryptoKey | null;
+  pendingIdentityMigration?: PendingBrowserIdentityMigration;
 }
 
 function isSupportedBrowserSigningKey(key: CryptoKey): boolean {
@@ -32,6 +52,44 @@ function isSupportedBrowserSigningKey(key: CryptoKey): boolean {
     return (key.algorithm as EcKeyAlgorithm).namedCurve === "P-384";
   }
   return key.algorithm.name === "Ed25519";
+}
+
+function isP384BrowserSigningKey(key: CryptoKey): boolean {
+  return key.type === "private"
+    && !key.extractable
+    && key.usages.includes("sign")
+    && key.algorithm.name === "ECDSA"
+    && (key.algorithm as EcKeyAlgorithm).namedCurve === "P-384";
+}
+
+function decodePendingMigration(value: unknown): PendingBrowserIdentityMigration | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (
+    typeof value !== "object"
+    || !("publicKey" in value)
+    || !("fingerprint" in value)
+    || !("privateKey" in value)
+    || !("proof" in value)
+  ) {
+    return undefined;
+  }
+  const key = value.privateKey;
+  const parsedProof = SigningKeyMigrationProofSchema.safeParse(value.proof);
+  if (
+    typeof value.publicKey !== "string"
+    || typeof value.fingerprint !== "string"
+    || !(key instanceof CryptoKey)
+    || !isP384BrowserSigningKey(key)
+    || !parsedProof.success
+  ) {
+    return undefined;
+  }
+  return {
+    publicKey: value.publicKey,
+    fingerprint: value.fingerprint,
+    privateKey: key,
+    proof: parsedProof.data,
+  };
 }
 
 function decodeRecord(value: unknown): BrowserPairingRecord {
@@ -49,7 +107,14 @@ function decodeRecord(value: unknown): BrowserPairingRecord {
   if (parsed.data.status !== "revoked" && key === null) {
     throw new DomainError("collaboration_identity_unavailable", "The stored pairing key is missing. Forget this pairing and accept a new invitation.");
   }
-  return { connection: parsed.data, privateKey: key };
+  const pendingIdentityMigration = "pendingIdentityMigration" in value
+    ? decodePendingMigration(value.pendingIdentityMigration)
+    : undefined;
+  return {
+    connection: parsed.data,
+    privateKey: key,
+    ...(pendingIdentityMigration ? { pendingIdentityMigration } : {}),
+  };
 }
 
 function snapshot(connection: CollaborationConnection): CollaborationPairingSnapshot {
@@ -235,7 +300,126 @@ export class BrowserCollaborationPairingStore implements CollaborationPairingSto
   async activate(expected: CollaborationPairingSnapshot, grant: CollaborationGuestGrant): Promise<CollaborationPairingSnapshot> {
     return await this.update(expected, (record, pairings) => {
       const connection = activateCollaborationPairing(record.connection, grant.id, expected.revision);
-      pairings.put({ connection, privateKey: record.privateKey } satisfies BrowserPairingRecord);
+      pairings.put({
+        connection,
+        privateKey: record.privateKey,
+        ...(record.pendingIdentityMigration
+          ? { pendingIdentityMigration: record.pendingIdentityMigration }
+          : {}),
+      } satisfies BrowserPairingRecord);
+      return snapshot(connection);
+    });
+  }
+
+  async updatePeerIdentities(
+    expected: CollaborationPairingSnapshot,
+    update: CollaborationPeerIdentityUpdate,
+  ): Promise<CollaborationPairingSnapshot> {
+    return await this.update(expected, (record, pairings) => {
+      assertCollaborationPairingUsable(record.connection);
+      let connection = record.connection;
+      if (update.controller) {
+        connection = {
+          ...connection,
+          controller: {
+            ...connection.controller,
+            publicKey: update.controller.publicKey,
+            fingerprint: update.controller.fingerprint,
+          },
+        };
+      }
+      if (update.relayFingerprint && connection.controllerUrl === undefined) {
+        connection = {
+          ...connection,
+          relayFingerprint: update.relayFingerprint,
+        };
+      }
+      pairings.put({
+        connection,
+        privateKey: record.privateKey,
+        ...(record.pendingIdentityMigration
+          ? { pendingIdentityMigration: record.pendingIdentityMigration }
+          : {}),
+      } satisfies BrowserPairingRecord);
+      return snapshot(connection);
+    });
+  }
+
+  async prepareSigningKeyMigration(
+    expected: CollaborationPairingSnapshot,
+  ): Promise<PreparedCollaborationSigningKeyMigration | null> {
+    const record = await this.read(expected.connection.id);
+    assertCollaborationPairingRevision(record.connection, expected.revision);
+    assertCollaborationPairingUsable(record.connection);
+    if (!record.privateKey) {
+      throw new DomainError("collaboration_identity_unavailable", "The stored pairing key is unavailable.");
+    }
+    if (await getClientKeyAlgorithm(record.connection.identity.publicKey) !== "ed25519") {
+      return null;
+    }
+    let pending = record.pendingIdentityMigration;
+    if (!pending || pending.proof.previousFingerprint !== record.connection.identity.fingerprint) {
+      const next = await generateClientSigningKey();
+      const proof = await createClientSigningKeyMigrationProof({
+        scope: "collaboration-client",
+        nodeId: record.connection.identity.nodeId,
+        previousPublicKey: record.connection.identity.publicKey,
+        previousFingerprint: record.connection.identity.fingerprint,
+        previousPrivateKey: record.privateKey,
+        nextPublicKey: next.publicKey,
+        nextFingerprint: next.fingerprint,
+        nextPrivateKey: next.privateKey,
+      });
+      pending = {
+        publicKey: next.publicKey,
+        fingerprint: next.fingerprint,
+        privateKey: next.privateKey,
+        proof,
+      };
+      await this.update(expected, (current, pairings) => {
+        assertCollaborationPairingUsable(current.connection);
+        pairings.put({
+          connection: current.connection,
+          privateKey: current.privateKey,
+          pendingIdentityMigration: pending,
+        } satisfies BrowserPairingRecord);
+      });
+    }
+    const target = pending;
+    const nodeId = record.connection.identity.nodeId;
+    return {
+      nextIdentity: {
+        nodeId,
+        publicKey: target.publicKey,
+        fingerprint: target.fingerprint,
+        sign: async (payload: string) => await signClientPayload(target.privateKey, payload),
+      },
+      proof: target.proof,
+    };
+  }
+
+  async commitSigningKeyMigration(
+    expected: CollaborationPairingSnapshot,
+    nextFingerprint: string,
+  ): Promise<CollaborationPairingSnapshot> {
+    return await this.update(expected, (record, pairings) => {
+      assertCollaborationPairingUsable(record.connection);
+      const pending = record.pendingIdentityMigration;
+      if (!pending || pending.fingerprint !== nextFingerprint) {
+        throw new DomainError("collaboration_identity_unavailable", "The pending signing key migration is unavailable.");
+      }
+      const connection: CollaborationConnection = {
+        ...record.connection,
+        identity: {
+          nodeId: record.connection.identity.nodeId,
+          publicKey: pending.publicKey,
+          fingerprint: pending.fingerprint,
+        },
+      };
+      pairings.put({
+        connection,
+        privateKey: pending.privateKey,
+      } satisfies BrowserPairingRecord);
       return snapshot(connection);
     });
   }

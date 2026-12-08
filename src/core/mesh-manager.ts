@@ -115,6 +115,7 @@ import {
   buildMeshRevocationNoticeSigningPayload,
   buildMeshWorkerKillRequestSigningPayload,
 } from "./mesh-protocol";
+import { isValidSigningKeyMigrationProof } from "../lib/key-algorithms";
 import {
   assertMeshEndpointAllowed,
   getMeshTransport,
@@ -611,6 +612,9 @@ export class MeshManager {
       {
         nodeId: identity.nodeId,
         fingerprint: expectedControllerFingerprint,
+        legacyFingerprint: useLegacyEnrollment
+          ? null
+          : (signingState.legacy?.fingerprint ?? null),
       },
       relayRoute
         ? {
@@ -838,13 +842,17 @@ export class MeshManager {
       controllerEncryptionPublicKey,
       binaryVersion: getLocalMeshProtocolMetadata().binaryVersion!,
     } satisfies Omit<MeshEnrollmentResponse, "signature">;
-    return {
+    const signedResponse = {
       ...response,
       signature: await signMeshPayload(
         buildMeshEnrollmentResponseSigningPayload(response),
         { useLegacy: useLegacyEnrollment },
       ),
     };
+    if (!useLegacyEnrollment && signingState.legacy) {
+      await maybeDiscardLocalLegacyMeshSigningKey();
+    }
+    return signedResponse;
   }
 
   // --- Controller: worker management ---
@@ -1445,10 +1453,10 @@ export class MeshManager {
       workerAcceptRemoteExecution: execution.acceptRemoteExecution,
       workerConfigRevision: execution.revision,
       enrollmentToken: input.enrollmentToken,
-      expectedControllerFingerprint: input.expectedFingerprint,
       nonce,
       expiresAt,
     };
+    let effectiveControllerFingerprint = input.expectedFingerprint;
     let controllerRoute: MeshPeerRoute;
     let workerTlsIdentity: Awaited<ReturnType<typeof getMeshWorkerTlsIdentity>> =
       null;
@@ -1461,10 +1469,25 @@ export class MeshManager {
         );
       }
       if (discovered.descriptor.fingerprint !== input.expectedFingerprint) {
-        throw new DomainError(
-          "mesh_enrollment_controller_mismatch",
-          "The discovered controller fingerprint does not match the expected value.",
-        );
+        const migrationProof = discovered.negotiatedProtocolVersion >= 9
+          ? discovered.descriptor.signingKeyMigration
+          : undefined;
+        if (
+          !migrationProof
+          || !isValidSigningKeyMigrationProof(migrationProof, {
+            scope: "mesh-node",
+            nodeId: discovered.descriptor.nodeId,
+            previousFingerprint: input.expectedFingerprint,
+            nextPublicKey: discovered.descriptor.publicKey,
+            nextFingerprint: discovered.descriptor.fingerprint,
+          })
+        ) {
+          throw new DomainError(
+            "mesh_enrollment_controller_mismatch",
+            "The discovered controller fingerprint does not match the expected value.",
+          );
+        }
+        effectiveControllerFingerprint = discovered.descriptor.fingerprint;
       }
       assertMeshPeerIdentity(
         discovered.descriptor.publicKey,
@@ -1503,10 +1526,26 @@ export class MeshManager {
         discovered.descriptor.controllerFingerprint
           !== input.expectedFingerprint
       ) {
-        throw new DomainError(
-          "mesh_enrollment_controller_mismatch",
-          "The relay's controller fingerprint does not match the expected value.",
-        );
+        const migrationProof = discovered.negotiatedProtocolVersion >= 9
+          ? discovered.descriptor.controllerSigningKeyMigration
+          : undefined;
+        if (
+          !migrationProof
+          || !isValidSigningKeyMigrationProof(migrationProof, {
+            scope: "mesh-node",
+            ...(discovered.descriptor.controllerNodeId
+              ? { nodeId: discovered.descriptor.controllerNodeId }
+              : {}),
+            previousFingerprint: input.expectedFingerprint,
+            nextFingerprint: discovered.descriptor.controllerFingerprint,
+          })
+        ) {
+          throw new DomainError(
+            "mesh_enrollment_controller_mismatch",
+            "The relay's controller fingerprint does not match the expected value.",
+          );
+        }
+        effectiveControllerFingerprint = discovered.descriptor.controllerFingerprint;
       }
       if (!discovered.descriptor.controllerNodeId) {
         throw new DomainError(
@@ -1551,6 +1590,7 @@ export class MeshManager {
       const unsignedEnvelope: Omit<MeshEnrollmentRequest, "signature"> = {
         ...meshProtocolProjection(discovered.negotiatedProtocolVersion),
         ...common,
+        expectedControllerFingerprint: effectiveControllerFingerprint,
         binaryVersion: localProtocol.binaryVersion!,
         route: isMeshOutboundRoute(controllerRoute)
           ? {
@@ -1639,7 +1679,7 @@ export class MeshManager {
     if (
       body.protocolVersion !== enrollmentAttempt.envelope.protocolVersion
       || body.workerNodeId !== identity.nodeId
-      || body.controllerFingerprint !== input.expectedFingerprint
+      || body.controllerFingerprint !== effectiveControllerFingerprint
       || (
         controllerRoute.kind === "relay"
         && body.controllerNodeId !== controllerRoute.targetNodeId

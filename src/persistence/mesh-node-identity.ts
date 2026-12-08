@@ -640,8 +640,16 @@ async function hasAnyActivePeersForLegacyRetention(primaryFingerprint: string): 
     {
       sql: `SELECT 1 AS found FROM collaboration_invitations
         WHERE consumed_at IS NULL AND revoked_at IS NULL AND expires_at > $1
+          AND controller_fingerprint != $2
         LIMIT 1`,
-      params: [new Date().toISOString()],
+      params: [new Date().toISOString(), primaryFingerprint],
+    },
+    {
+      sql: `SELECT 1 AS found FROM mesh_enrollment_tokens
+        WHERE consumed_at IS NULL AND expires_at > $1
+          AND controller_fingerprint != $2
+        LIMIT 1`,
+      params: [new Date().toISOString(), primaryFingerprint],
     },
   ];
   for (const check of checks) {
