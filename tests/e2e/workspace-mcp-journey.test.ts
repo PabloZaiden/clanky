@@ -1,13 +1,23 @@
 import { createHash } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
 import { McpServer, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { E2EApplication } from "./support/application";
 import { createGitFixture } from "./support/git";
+import {
+  compiledClankyCommand,
+  meshJsonRequest,
+  meshNodeDiagnostics,
+  startMeshNode,
+  stopMeshNode,
+  type ManagedMeshNode,
+} from "./support/mesh-cluster";
 import { bootstrapOwner, CookieJar, requestWithCookies } from "./support/passkey";
-import { findFreeLoopbackPort } from "./support/process";
-import { OPERATION_TIMEOUT_MS, operationSignal } from "./support/timeouts";
+import { currentEnvironment, findFreeLoopbackPort, requireCommand } from "./support/process";
+import { MESH_OPERATION_TIMEOUT_MS, OPERATION_TIMEOUT_MS, operationSignal } from "./support/timeouts";
 
 interface McpServerView {
   id: string;
@@ -735,6 +745,135 @@ test("workspace MCP supports discovery, PAT, PKCE callbacks, device code flow, r
       await application.cleanup();
     } finally {
       await mock.stop();
+    }
+  }
+}, 60_000);
+
+test("private workspace-scoped Mesh execution hosts report available MCP support and run discovery", async () => {
+  const mock = startMockRemoteMcpAndIdp();
+  const directory = await mkdtemp(join(tmpdir(), "clanky-private-mesh-mcp-"));
+  const home = join(directory, "home");
+  const nodes: ManagedMeshNode[] = [];
+  let failure: unknown;
+  try {
+    const command = await compiledClankyCommand();
+    const controller = await startMeshNode({
+      role: "controller",
+      command,
+      environment: { HOME: home, BASH_ENV: undefined, ENV: undefined },
+    });
+    nodes.push(controller);
+
+    const reservation = await meshJsonRequest<{
+      enrollment: { id: string };
+      token: string;
+    }>(controller, "/api/workspace-worker-enrollments", {
+      method: "POST",
+      body: { name: "Dedicated MCP workspace worker", ttlSeconds: 900, route: "direct" },
+    });
+    expect(reservation.status, JSON.stringify(reservation.body)).toBe(201);
+
+    const controllerStatus = await meshJsonRequest<{
+      node: { fingerprint: string };
+    }>(controller, "/api/mesh/status");
+    expect(controllerStatus.status, JSON.stringify(controllerStatus.body)).toBe(200);
+
+    const worker = await startMeshNode({
+      role: "worker",
+      command,
+      instanceName: "Dedicated MCP worker",
+      environment: { HOME: home, BASH_ENV: undefined, ENV: undefined },
+    });
+    nodes.push(worker);
+
+    await requireCommand(
+      [
+        ...command,
+        "worker",
+        "join",
+        controller.meshEndpoint!,
+        "--token",
+        reservation.body.token,
+        "--fingerprint",
+        controllerStatus.body.node.fingerprint,
+      ],
+      {
+        cwd: directory,
+        env: currentEnvironment(worker.environment),
+        timeoutMs: MESH_OPERATION_TIMEOUT_MS,
+      },
+    );
+
+    const workspace = await meshJsonRequest<{ id: string }>(controller, "/api/workspaces", {
+      method: "POST",
+      body: {
+        name: "Private MCP Workspace",
+        directory: worker.dataDir,
+        workspaceWorkerEnrollmentId: reservation.body.enrollment.id,
+        workspaceType: "directory",
+        serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
+      },
+    });
+    expect(workspace.status, JSON.stringify(workspace.body)).toBe(201);
+
+    const listing = await meshJsonRequest<{
+      servers: McpServerView[];
+      hostStatus: {
+        available: boolean;
+        supportsWorkspaceMcp: boolean;
+        reason: string | null;
+      };
+    }>(controller, `/api/workspaces/${workspace.body.id}/mcp-servers`);
+    expect(listing.status, JSON.stringify(listing.body)).toBe(200);
+    expect(listing.body.hostStatus).toEqual({
+      available: true,
+      supportsWorkspaceMcp: true,
+      reason: null,
+    });
+
+    const discovery = await meshJsonRequest<{
+      discovery: {
+        reachable: boolean;
+        authRequired: boolean;
+        recommendedAuthMode: string;
+        authorizationEndpoint?: string;
+        tokenEndpoint?: string;
+      };
+    }>(controller, `/api/workspaces/${workspace.body.id}/mcp-servers/discover`, {
+      method: "POST",
+      body: { url: `${mock.baseUrl}/mcp` },
+    });
+    expect(discovery.status, JSON.stringify(discovery.body)).toBe(200);
+    expect(discovery.body.discovery.reachable).toBe(true);
+    expect(discovery.body.discovery.authRequired).toBe(true);
+    expect(discovery.body.discovery.recommendedAuthMode).toBe("oauth");
+    expect(discovery.body.discovery.authorizationEndpoint).toBe(`${mock.baseUrl}/oauth/authorize`);
+    expect(discovery.body.discovery.tokenEndpoint).toBe(`${mock.baseUrl}/oauth/token`);
+  } catch (error) {
+    failure = error;
+    for (const node of nodes) console.error(meshNodeDiagnostics(node));
+    throw error;
+  } finally {
+    const cleanupFailures: unknown[] = [];
+    for (const node of nodes.reverse()) {
+      try {
+        await stopMeshNode(node);
+      } catch (error) {
+        cleanupFailures.push(error);
+      }
+    }
+    try {
+      await mock.stop();
+    } catch (error) {
+      cleanupFailures.push(error);
+    }
+    try {
+      await rm(directory, { recursive: true, force: true });
+    } catch (error) {
+      cleanupFailures.push(error);
+    }
+    if (!failure && cleanupFailures.length > 0) {
+      throw cleanupFailures[0];
     }
   }
 }, 60_000);
