@@ -142,6 +142,7 @@ export type WorkspaceMcpStoredCredentials =
   | { kind: "custom_headers"; headers: Record<string, string> }
   | {
       kind: "oauth";
+      grantId?: string;
       accessToken?: string;
       refreshToken?: string;
       tokenType?: string;

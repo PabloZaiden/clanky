@@ -145,27 +145,71 @@ export class WorkerMcpProxy {
     return endpoints;
   }
 
+  invalidateTarget(serverId: string): void {
+    const target = this.targets.get(serverId);
+    if (!target) return;
+    target.headers = {};
+    target.status = "auth_required";
+    target.tokenExpiresAt = null;
+  }
+
+  invalidateAll(): void {
+    for (const target of this.targets.values()) {
+      target.headers = {};
+      target.status = "auth_required";
+      target.tokenExpiresAt = null;
+    }
+  }
+
   private async refreshTarget(
     target: WorkspaceMcpProxyTarget,
     forceRefresh: boolean,
+    expectedTokenVersion = target.tokenVersion,
   ): Promise<WorkspaceMcpProxyRefreshResult> {
-    const key = `${target.serverId}:${forceRefresh ? "force" : "soft"}`;
-    const pending = this.inFlightRefreshes.get(key);
-    if (pending) return await pending;
+    const existing = this.inFlightRefreshes.get(target.serverId);
+    if (existing) {
+      const prior = await existing;
+      if (target.tokenVersion > expectedTokenVersion && target.status !== "auth_required") {
+        return {
+          ok: true,
+          headers: { ...target.headers },
+          tokenVersion: target.tokenVersion,
+          tokenExpiresAt: target.tokenExpiresAt,
+          canRefresh: target.canRefresh,
+        };
+      }
+      if (!forceRefresh || !prior.ok) {
+        return prior;
+      }
+    }
+
+    if (target.tokenVersion > expectedTokenVersion && target.status !== "auth_required") {
+      return {
+        ok: true,
+        headers: { ...target.headers },
+        tokenVersion: target.tokenVersion,
+        tokenExpiresAt: target.tokenExpiresAt,
+        canRefresh: target.canRefresh,
+      };
+    }
 
     const promise = (async () => {
       try {
         const result = await this.bridge.refreshTarget(
           target.serverId,
-          target.tokenVersion,
+          expectedTokenVersion,
           forceRefresh,
         );
         if (result.ok) {
           target.headers = { ...result.headers };
           target.tokenVersion = result.tokenVersion;
           target.tokenExpiresAt = result.tokenExpiresAt;
+          if (result.canRefresh !== undefined) {
+            target.canRefresh = result.canRefresh;
+          }
           target.status = "connected";
         } else if (result.authRequired) {
+          target.headers = {};
           target.status = "auth_required";
         }
         return result;
@@ -177,12 +221,12 @@ export class WorkerMcpProxy {
         };
       }
     })().finally(() => {
-      if (this.inFlightRefreshes.get(key) === promise) {
-        this.inFlightRefreshes.delete(key);
+      if (this.inFlightRefreshes.get(target.serverId) === promise) {
+        this.inFlightRefreshes.delete(target.serverId);
       }
     });
 
-    this.inFlightRefreshes.set(key, promise);
+    this.inFlightRefreshes.set(target.serverId, promise);
     return await promise;
   }
 
@@ -195,8 +239,14 @@ export class WorkerMcpProxy {
     }
     if (target.tokenExpiresAt) {
       const expiresMs = Date.parse(target.tokenExpiresAt);
-      if (Number.isFinite(expiresMs) && expiresMs - Date.now() < PROACTIVE_REFRESH_MARGIN_MS) {
-        return true;
+      if (Number.isFinite(expiresMs)) {
+        const remainingMs = expiresMs - Date.now();
+        if (remainingMs <= 0) {
+          return true;
+        }
+        if (remainingMs < PROACTIVE_REFRESH_MARGIN_MS) {
+          return target.canRefresh !== false;
+        }
       }
     }
     return false;
@@ -232,7 +282,7 @@ export class WorkerMcpProxy {
     const jsonRpcId = method === "POST" ? extractJsonRpcId(bodyBytes) : null;
 
     if (this.needsProactiveRefresh(target)) {
-      const refreshed = await this.refreshTarget(target, false);
+      const refreshed = await this.refreshTarget(target, false, target.tokenVersion);
       if (!refreshed.ok) {
         if (method === "POST") {
           return jsonRpcErrorResponse(jsonRpcId, -32001, refreshed.error, 200);
@@ -241,13 +291,13 @@ export class WorkerMcpProxy {
       }
     }
 
-    const forwardOnce = async (): Promise<Response> => {
+    const forwardOnce = async (authHeaders: Record<string, string>): Promise<Response> => {
       const upstreamHeaders = new Headers();
       for (const name of FORWARDED_REQUEST_HEADERS) {
         const value = request.headers.get(name);
         if (value) upstreamHeaders.set(name, value);
       }
-      for (const [k, v] of Object.entries(target.headers)) {
+      for (const [k, v] of Object.entries(authHeaders)) {
         upstreamHeaders.set(k, v);
       }
       const targetUrl = new URL(target.url);
@@ -266,16 +316,30 @@ export class WorkerMcpProxy {
     };
 
     try {
-      let upstream = await forwardOnce();
+      let attemptedVersion = target.tokenVersion;
+      let upstream = await forwardOnce({ ...target.headers });
       if (upstream.status === 401) {
         try {
           await upstream.body?.cancel();
         } catch {
           // ignore
         }
-        const refreshed = await this.refreshTarget(target, true);
+        // If another concurrent request already rotated credentials while this request
+        // was in flight, retry with the newer token first without triggering another refresh.
+        if (target.tokenVersion > attemptedVersion && target.status !== "auth_required") {
+          attemptedVersion = target.tokenVersion;
+          upstream = await forwardOnce({ ...target.headers });
+        }
+      }
+      if (upstream.status === 401) {
+        try {
+          await upstream.body?.cancel();
+        } catch {
+          // ignore
+        }
+        const refreshed = await this.refreshTarget(target, true, attemptedVersion);
         if (refreshed.ok) {
-          upstream = await forwardOnce();
+          upstream = await forwardOnce({ ...refreshed.headers });
         } else {
           if (method === "POST") {
             return jsonRpcErrorResponse(jsonRpcId, -32001, refreshed.error, 200);

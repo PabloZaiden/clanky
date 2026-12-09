@@ -11,7 +11,7 @@ import type {
   WorkspaceMcpToolSummary,
 } from "@/shared/workspace-mcp";
 import { getSqlConnection } from "./database";
-import type { SqlExecutor } from "./sql-connection";
+import type { SqlExecutor, SqlParameter } from "./sql-connection";
 
 export interface StoredWorkspaceMcpServer {
   id: string;
@@ -204,8 +204,126 @@ export async function createWorkspaceMcpServer(
   return rowToStored(row);
 }
 
-export async function saveWorkspaceMcpServer(
+/**
+ * Update non-credential server metadata without touching stored credentials,
+ * token_version, or token_expires_at.
+ */
+export async function updateWorkspaceMcpServerMetadata(params: {
+  userId: string;
+  workspaceId: string;
+  serverId: string;
+  name: string;
+  url: string;
+  enabled: boolean;
+  oauthConfig?: WorkspaceMcpOAuthConfig;
+  updatedAt: string;
+}, db: SqlExecutor = getSqlConnection()): Promise<StoredWorkspaceMcpServer | null> {
+  const row = await db.get<WorkspaceMcpRow>(
+    `UPDATE workspace_mcp_servers SET
+      name = $1,
+      url = $2,
+      enabled = $3,
+      oauth_config_json = $4,
+      updated_at = $5
+     WHERE id = $6 AND workspace_id = $7 AND user_id = $8
+     RETURNING *`,
+    [
+      params.name,
+      params.url,
+      params.enabled ? 1 : 0,
+      params.oauthConfig ? JSON.stringify(params.oauthConfig) : null,
+      params.updatedAt,
+      params.serverId,
+      params.workspaceId,
+      params.userId,
+    ],
+  );
+  return row ? rowToStored(row) : null;
+}
+
+/**
+ * Update only the OAuth discovery/configuration JSON without touching credentials or token_version.
+ */
+export async function updateWorkspaceMcpServerOAuthConfig(params: {
+  userId: string;
+  workspaceId: string;
+  serverId: string;
+  oauthConfig?: WorkspaceMcpOAuthConfig;
+  updatedAt: string;
+}, db: SqlExecutor = getSqlConnection()): Promise<StoredWorkspaceMcpServer | null> {
+  const row = await db.get<WorkspaceMcpRow>(
+    `UPDATE workspace_mcp_servers SET
+      oauth_config_json = $1,
+      updated_at = $2
+     WHERE id = $3 AND workspace_id = $4 AND user_id = $5
+     RETURNING *`,
+    [
+      params.oauthConfig ? JSON.stringify(params.oauthConfig) : null,
+      params.updatedAt,
+      params.serverId,
+      params.workspaceId,
+      params.userId,
+    ],
+  );
+  return row ? rowToStored(row) : null;
+}
+
+/**
+ * Update verification/connection status and tools without touching stored credentials
+ * or token_version. When expectedTokenVersion is supplied, the update is skipped if
+ * credentials have concurrently advanced.
+ */
+export async function updateWorkspaceMcpServerStatus(params: {
+  userId: string;
+  workspaceId: string;
+  serverId: string;
+  status: WorkspaceMcpStatus;
+  lastError?: string;
+  lastVerifiedAt?: string;
+  tools?: WorkspaceMcpToolSummary[];
+  expectedTokenVersion?: number;
+  updatedAt: string;
+}, db: SqlExecutor = getSqlConnection()): Promise<StoredWorkspaceMcpServer | null> {
+  const setClauses = [
+    "status = $1",
+    "last_error = $2",
+    "updated_at = $3",
+  ];
+  const values: SqlParameter[] = [
+    params.status,
+    params.lastError ?? null,
+    params.updatedAt,
+  ];
+  if (params.lastVerifiedAt !== undefined) {
+    values.push(params.lastVerifiedAt);
+    setClauses.push(`last_verified_at = $${values.length}`);
+  }
+  if (params.tools !== undefined) {
+    values.push(JSON.stringify(params.tools));
+    setClauses.push(`tools_json = $${values.length}`);
+  }
+  values.push(params.serverId, params.workspaceId, params.userId);
+  const idParam = values.length - 2;
+  const wsParam = values.length - 1;
+  const userParam = values.length;
+  let where = `id = $${idParam} AND workspace_id = $${wsParam} AND user_id = $${userParam}`;
+  if (params.expectedTokenVersion !== undefined) {
+    values.push(params.expectedTokenVersion);
+    where += ` AND token_version = $${values.length}`;
+  }
+  const row = await db.get<WorkspaceMcpRow>(
+    `UPDATE workspace_mcp_servers SET ${setClauses.join(", ")} WHERE ${where} RETURNING *`,
+    values,
+  );
+  return row ? rowToStored(row) : null;
+}
+
+/**
+ * Optimistically persist a credential-bearing server update only if token_version still matches.
+ */
+export async function saveWorkspaceMcpServerWithVersionCheck(
   record: StoredWorkspaceMcpServer,
+  expectedTokenVersion: number,
   db: SqlExecutor = getSqlConnection(),
 ): Promise<StoredWorkspaceMcpServer | null> {
   const row = await db.get<WorkspaceMcpRow>(
@@ -223,7 +341,7 @@ export async function saveWorkspaceMcpServer(
       last_verified_at = $11,
       tools_json = $12,
       updated_at = $13
-     WHERE id = $14 AND workspace_id = $15 AND user_id = $16
+     WHERE id = $14 AND workspace_id = $15 AND user_id = $16 AND token_version = $17
      RETURNING *`,
     [
       record.name,
@@ -242,6 +360,7 @@ export async function saveWorkspaceMcpServer(
       record.id,
       record.workspaceId,
       record.userId,
+      expectedTokenVersion,
     ],
   );
   return row ? rowToStored(row) : null;

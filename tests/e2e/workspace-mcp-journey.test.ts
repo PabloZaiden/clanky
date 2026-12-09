@@ -17,11 +17,14 @@ interface McpServerView {
   enabled: boolean;
   authMode: string;
   hasCredentials: boolean;
+  basicUsername?: string;
+  customHeaderNames?: string[];
   status: string;
   lastError?: string;
   tools: Array<{ name: string; description?: string }>;
   oauth?: {
     clientId?: string;
+    redirectUri?: string;
     supportsDeviceCode?: boolean;
     supportsDynamicRegistration?: boolean;
     authorizationEndpoint?: string;
@@ -221,11 +224,46 @@ function startMockRemoteMcpAndIdp(): MockOAuthMcpState {
         return Response.json({ error: "unsupported_grant_type" }, { status: 400 });
       }
 
+      if (url.pathname === "/html-200") {
+        return new Response("<html><body>Not an MCP server</body></html>", {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        });
+      }
+
+      if (url.pathname === "/mcp-custom-headers") {
+        const headerA = request.headers.get("x-header-a");
+        const headerB = request.headers.get("x-header-b");
+        const headerC = request.headers.get("x-header-c");
+        if (headerA !== "alpha-v2" || headerB !== "beta-1" || headerC !== null) {
+          return new Response(JSON.stringify({ error: "header_mismatch", headerA, headerB, headerC }), {
+            status: 401,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        const sessionId = request.headers.get("mcp-session-id");
+        let session = sessionId ? mcpSessions.get(sessionId) : undefined;
+        if (!session) {
+          const transport = new WebStandardStreamableHTTPServerTransport({
+            sessionIdGenerator: () => crypto.randomUUID(),
+            onsessioninitialized: (sid) => {
+              mcpSessions.set(sid, { transport, server: mcp });
+            },
+          });
+          const mcp = createRealMcpServer();
+          await mcp.connect(transport);
+          session = { transport, server: mcp };
+        }
+        return await session.transport.handleRequest(request);
+      }
+
       if (url.pathname === "/mcp") {
         const authHeader = request.headers.get("authorization") ?? "";
         const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+        const expectedUpdatedBasic = `Basic ${Buffer.from(`bob:${expectedPat}`).toString("base64")}`;
         const authorized =
           authHeader === expectedPatBasic
+          || authHeader === expectedUpdatedBasic
           || (bearerMatch !== null && activeAccessTokens.has(bearerMatch[1]!));
 
         if (!authorized) {
@@ -545,23 +583,113 @@ test("workspace MCP supports discovery, PAT, PKCE callbacks, device code flow, r
     }
     expect(deviceDone).toBe(true);
 
-    // 5. Serialized concurrent rotating refresh token
+    // 5. Serialized concurrent rotating refresh token + concurrent metadata update
     mock.expireAccessTokensOnly();
     const refreshesBefore = mock.refreshCallCount;
 
-    const concurrentVerifications = await Promise.all([
+    const [v1, v2, v3, metadataPatch] = await Promise.all([
       authedJson<{ server: McpServerView }>(`/api/workspaces/${workspaceA.id}/mcp-servers/${oauthServerId}/verify`, "POST"),
       authedJson<{ server: McpServerView }>(`/api/workspaces/${workspaceA.id}/mcp-servers/${oauthServerId}/verify`, "POST"),
       authedJson<{ server: McpServerView }>(`/api/workspaces/${workspaceA.id}/mcp-servers/${oauthServerId}/verify`, "POST"),
-      authedJson<{ server: McpServerView }>(`/api/workspaces/${workspaceA.id}/mcp-servers/${oauthServerId}/verify`, "POST"),
+      authedJson<{ server: McpServerView }>(`/api/workspaces/${workspaceA.id}/mcp-servers/${oauthServerId}`, "PATCH", {
+        name: "Mock OAuth MCP Renamed",
+        oauth: {
+          redirectUri: "https://override.example.test/callback",
+        },
+      }),
     ]);
 
-    for (const result of concurrentVerifications) {
+    for (const result of [v1, v2, v3]) {
       expect(result.server.status).toBe("connected");
       expect(result.server.tools).toHaveLength(2);
     }
+    expect(metadataPatch.server.name).toBe("Mock OAuth MCP Renamed");
+    expect(metadataPatch.server.oauth?.redirectUri).toBe("https://override.example.test/callback");
     // Single-flight refresh lock ensures the rotating refresh token is consumed only once!
     expect(mock.refreshCallCount - refreshesBefore).toBe(1);
+
+    // Clearing OAuth override via explicit null removes it rather than retaining old value
+    const clearedOAuth = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${oauthServerId}`,
+      "PATCH",
+      { oauth: { redirectUri: null } },
+    );
+    expect(clearedOAuth.server.oauth?.redirectUri).toBeUndefined();
+
+    // Subsequent refresh still succeeds because concurrent PATCH did not clobber the rotated refresh token
+    mock.expireAccessTokensOnly();
+    const postPatchVerify = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${oauthServerId}/verify`,
+      "POST",
+    );
+    expect(postPatchVerify.server.status).toBe("connected");
+
+    // 5b. Basic-auth username edit without re-sending PAT preserves stored PAT
+    const updatedPatUser = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${patCreated.server.id}`,
+      "PATCH",
+      { credentials: { basicUsername: "bob" } },
+    );
+    expect(updatedPatUser.server.basicUsername).toBe("bob");
+    const patAfterRename = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${patCreated.server.id}/verify`,
+      "POST",
+    );
+    expect(patAfterRename.server.status).toBe("connected");
+
+    // 5c. Partial custom header update preserves untouched headers and removes only removeHeaderNames
+    const customCreate = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers`,
+      "POST",
+      {
+        name: "Custom Headers MCP",
+        url: `${mock.baseUrl}/mcp-custom-headers`,
+        authMode: "custom_headers",
+        credentials: {
+          headers: {
+            "x-header-a": "alpha-v1",
+            "x-header-b": "beta-1",
+            "x-header-c": "gamma-remove",
+          },
+        },
+      },
+      201,
+    );
+    const customUpdate = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${customCreate.server.id}`,
+      "PATCH",
+      {
+        credentials: {
+          headers: { "x-header-a": "alpha-v2" },
+          removeHeaderNames: ["x-header-c"],
+        },
+      },
+    );
+    expect((customUpdate.server.customHeaderNames ?? []).sort()).toEqual(["x-header-a", "x-header-b"]);
+    const customVerify = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${customCreate.server.id}/verify`,
+      "POST",
+    );
+    expect(customVerify.server.status).toBe("connected");
+    expect(customVerify.server.tools).toHaveLength(2);
+
+    // 5d. Non-MCP HTTP 200 HTML endpoint must fail verify instead of passing with 0 tools
+    const htmlCreate = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers`,
+      "POST",
+      {
+        name: "Invalid HTML Endpoint",
+        url: `${mock.baseUrl}/html-200`,
+        authMode: "none",
+      },
+      201,
+    );
+    const htmlVerify = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${htmlCreate.server.id}/verify`,
+      "POST",
+    );
+    expect(htmlVerify.server.status).toBe("error");
+    expect(htmlVerify.server.lastError).toBeTruthy();
 
     // 6. Revoked refresh token -> auth_required -> disconnect
     mock.revokeAllTokens();
@@ -587,7 +715,7 @@ test("workspace MCP supports discovery, PAT, PKCE callbacks, device code flow, r
     const listA = await authedJson<{ servers: McpServerView[] }>(
       `/api/workspaces/${workspaceA.id}/mcp-servers`,
     );
-    expect(listA.servers).toHaveLength(2);
+    expect(listA.servers).toHaveLength(4);
 
     await authedJson(`/api/workspaces/${workspaceA.id}`, "DELETE", {
       deleteServerDirectory: false,

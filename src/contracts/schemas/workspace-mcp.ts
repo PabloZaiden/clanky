@@ -11,8 +11,13 @@ const HttpUrlSchema = z.string().trim().url().refine(
   "Use an http:// or https:// URL.",
 );
 
+const HeaderNameSchema = z.string().trim().min(1).max(128).regex(
+  /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/,
+  "Invalid HTTP header name.",
+);
+
 const HeaderMapSchema = z.record(
-  z.string().trim().min(1).max(128).regex(/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/, "Invalid HTTP header name."),
+  HeaderNameSchema,
   z.string().max(8192),
 );
 
@@ -32,11 +37,28 @@ export const WorkspaceMcpOAuthConfigInputSchema = z.object({
   supportsDynamicRegistration: z.boolean().optional(),
 }).strict();
 
+export const WorkspaceMcpOAuthConfigUpdateSchema = z.object({
+  issuer: HttpUrlSchema.nullable().optional(),
+  tenantId: z.string().trim().min(1).max(200).nullable().optional(),
+  authorizationEndpoint: HttpUrlSchema.nullable().optional(),
+  tokenEndpoint: HttpUrlSchema.nullable().optional(),
+  deviceAuthorizationEndpoint: HttpUrlSchema.nullable().optional(),
+  registrationEndpoint: HttpUrlSchema.nullable().optional(),
+  resource: HttpUrlSchema.nullable().optional(),
+  clientId: z.string().trim().min(1).max(500).nullable().optional(),
+  clientSecret: z.string().max(4096).nullable().optional(),
+  scopes: z.array(z.string().trim().min(1).max(256)).max(64).nullable().optional(),
+  redirectUri: HttpUrlSchema.nullable().optional(),
+  supportsDeviceCode: z.boolean().nullable().optional(),
+  supportsDynamicRegistration: z.boolean().nullable().optional(),
+}).strict();
+
 export const WorkspaceMcpCredentialsInputSchema = z.object({
   bearerToken: z.string().min(1).max(8192).optional(),
   basicUsername: z.string().max(256).optional(),
   pat: z.string().min(1).max(8192).optional(),
   headers: HeaderMapSchema.optional(),
+  removeHeaderNames: z.array(HeaderNameSchema).max(64).optional(),
 }).strict();
 
 export const CreateWorkspaceMcpServerRequestSchema = z.object({
@@ -53,7 +75,7 @@ export const UpdateWorkspaceMcpServerRequestSchema = z.object({
   url: HttpUrlSchema.optional(),
   enabled: z.boolean().optional(),
   authMode: z.enum(WORKSPACE_MCP_AUTH_MODES).optional(),
-  oauth: WorkspaceMcpOAuthConfigInputSchema.nullable().optional(),
+  oauth: WorkspaceMcpOAuthConfigUpdateSchema.nullable().optional(),
   credentials: WorkspaceMcpCredentialsInputSchema.optional(),
   clearCredentials: z.boolean().optional(),
 }).strict();
@@ -184,6 +206,8 @@ export const WorkerMcpProxyTargetSchema = z.object({
   headers: z.record(z.string(), z.string()),
   tokenVersion: z.number().int().nonnegative(),
   tokenExpiresAt: z.string().nullable(),
+  authEpoch: z.string().optional(),
+  canRefresh: z.boolean().optional(),
 });
 
 export const WorkerMcpProxyRefreshResultSchema = z.discriminatedUnion("ok", [
@@ -192,6 +216,7 @@ export const WorkerMcpProxyRefreshResultSchema = z.discriminatedUnion("ok", [
     headers: z.record(z.string(), z.string()),
     tokenVersion: z.number().int().nonnegative(),
     tokenExpiresAt: z.string().nullable(),
+    canRefresh: z.boolean().optional(),
   }),
   z.object({
     ok: z.literal(false),

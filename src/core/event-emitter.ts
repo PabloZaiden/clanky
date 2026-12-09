@@ -139,6 +139,7 @@ export interface WorkspaceMcpStateEvent {
   type: "workspace-mcp.changed";
   workspaceId: string;
   serverId?: string;
+  credentialInvalidated?: boolean;
   timestamp: string;
 }
 

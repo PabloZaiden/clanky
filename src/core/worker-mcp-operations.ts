@@ -344,8 +344,16 @@ async function verifyTools(
       };
     }
 
-    const initMsg = initResponse.messages.find((m) => m["id"] === 1) ?? initResponse.messages[0];
-    if (initMsg?.["error"] && typeof initMsg["error"] === "object") {
+    const initMsg = initResponse.messages.find((m) => m["id"] === 1);
+    if (!initMsg) {
+      return {
+        ok: false,
+        authRequired: false,
+        statusCode: initResponse.status,
+        error: "Endpoint did not return a valid MCP initialize JSON-RPC response.",
+      };
+    }
+    if (initMsg["error"] && typeof initMsg["error"] === "object") {
       const errObj = initMsg["error"] as Record<string, unknown>;
       return {
         ok: false,
@@ -354,10 +362,18 @@ async function verifyTools(
         error: asNonEmptyString(errObj["message"]) ?? "MCP initialize failed.",
       };
     }
-    const initResult = (initMsg?.["result"] && typeof initMsg["result"] === "object")
+    const initResult = (initMsg["result"] && typeof initMsg["result"] === "object" && !Array.isArray(initMsg["result"]))
       ? (initMsg["result"] as Record<string, unknown>)
       : null;
-    const serverInfo = (initResult?.["serverInfo"] && typeof initResult["serverInfo"] === "object")
+    if (!initResult) {
+      return {
+        ok: false,
+        authRequired: false,
+        statusCode: initResponse.status,
+        error: "MCP initialize response is missing a valid result object.",
+      };
+    }
+    const serverInfo = (initResult["serverInfo"] && typeof initResult["serverInfo"] === "object")
       ? (initResult["serverInfo"] as Record<string, unknown>)
       : null;
 
@@ -400,8 +416,16 @@ async function verifyTools(
         error: `MCP tools/list failed with HTTP ${listResponse.status}.`,
       };
     }
-    const listMsg = listResponse.messages.find((m) => m["id"] === 2) ?? listResponse.messages[0];
-    if (listMsg?.["error"] && typeof listMsg["error"] === "object") {
+    const listMsg = listResponse.messages.find((m) => m["id"] === 2);
+    if (!listMsg) {
+      return {
+        ok: false,
+        authRequired: false,
+        statusCode: listResponse.status,
+        error: "Endpoint did not return a valid MCP tools/list JSON-RPC response.",
+      };
+    }
+    if (listMsg["error"] && typeof listMsg["error"] === "object") {
       const errObj = listMsg["error"] as Record<string, unknown>;
       return {
         ok: false,
@@ -410,10 +434,18 @@ async function verifyTools(
         error: asNonEmptyString(errObj["message"]) ?? "MCP tools/list returned an error.",
       };
     }
-    const listResult = (listMsg?.["result"] && typeof listMsg["result"] === "object")
+    const listResult = (listMsg["result"] && typeof listMsg["result"] === "object" && !Array.isArray(listMsg["result"]))
       ? (listMsg["result"] as Record<string, unknown>)
       : null;
-    const rawTools = Array.isArray(listResult?.["tools"]) ? listResult["tools"] : [];
+    if (!listResult || !Array.isArray(listResult["tools"])) {
+      return {
+        ok: false,
+        authRequired: false,
+        statusCode: listResponse.status,
+        error: "MCP tools/list response is missing a valid tools array.",
+      };
+    }
+    const rawTools = listResult["tools"];
     const tools: WorkspaceMcpToolSummary[] = [];
     for (const item of rawTools) {
       if (tools.length >= MAX_TOOL_COUNT) break;

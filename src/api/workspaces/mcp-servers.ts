@@ -165,11 +165,11 @@ export const workspaceMcpRoutes = defineRoutes({
     tags: ["workspaces", "mcp"],
     operations: {
       GET: {
-        ...workspaceOperation("read"),
+        delegation: workspaceOperation("workspace"),
         automation: { policy: "read" },
       },
       POST: {
-        ...workspaceAdministrationOperation("write"),
+        delegation: workspaceAdministrationOperation("workspace"),
         requestSchema: CreateWorkspaceMcpServerRequestSchema,
         automation: { policy: "excluded", reason: "Configures workspace MCP servers and credentials." },
       },
@@ -214,7 +214,7 @@ export const workspaceMcpRoutes = defineRoutes({
     tags: ["workspaces", "mcp"],
     operations: {
       POST: {
-        ...workspaceAdministrationOperation("write"),
+        delegation: workspaceAdministrationOperation("workspace"),
         requestSchema: DiscoverWorkspaceMcpRequestSchema,
         automation: { policy: "excluded", reason: "Performs outbound network discovery from the workspace worker." },
       },
@@ -245,16 +245,16 @@ export const workspaceMcpRoutes = defineRoutes({
     tags: ["workspaces", "mcp"],
     operations: {
       GET: {
-        ...workspaceOperation("read"),
+        delegation: workspaceOperation("workspace"),
         automation: { policy: "read" },
       },
       PATCH: {
-        ...workspaceAdministrationOperation("write"),
+        delegation: workspaceAdministrationOperation("workspace"),
         requestSchema: UpdateWorkspaceMcpServerRequestSchema,
         automation: { policy: "excluded", reason: "Modifies workspace MCP server settings and credentials." },
       },
       DELETE: {
-        ...workspaceAdministrationOperation("write"),
+        delegation: workspaceAdministrationOperation("workspace"),
         automation: { policy: "excluded", reason: "Deletes a workspace MCP server configuration." },
       },
     },
@@ -316,7 +316,7 @@ export const workspaceMcpRoutes = defineRoutes({
     tags: ["workspaces", "mcp"],
     operations: {
       POST: {
-        ...workspaceAdministrationOperation("write"),
+        delegation: workspaceAdministrationOperation("workspace"),
         automation: { policy: "excluded", reason: "Tests workspace MCP credentials from the execution host." },
       },
     },
@@ -345,7 +345,7 @@ export const workspaceMcpRoutes = defineRoutes({
     tags: ["workspaces", "mcp"],
     operations: {
       POST: {
-        ...workspaceAdministrationOperation("write"),
+        delegation: workspaceAdministrationOperation("workspace"),
         requestSchema: StartWorkspaceMcpOAuthRequestSchema,
         automation: { policy: "excluded", reason: "Initiates an interactive user OAuth flow." },
       },
@@ -397,7 +397,7 @@ export const workspaceMcpRoutes = defineRoutes({
     tags: ["workspaces", "mcp"],
     operations: {
       POST: {
-        ...workspaceAdministrationOperation("write"),
+        delegation: workspaceAdministrationOperation("workspace"),
         requestSchema: CompleteWorkspaceMcpOAuthRequestSchema,
         automation: { policy: "excluded", reason: "Exchanges interactive OAuth authorization codes." },
       },
@@ -431,11 +431,11 @@ export const workspaceMcpRoutes = defineRoutes({
     tags: ["workspaces", "mcp"],
     operations: {
       GET: {
-        ...workspaceOperation("read"),
+        delegation: workspaceOperation("workspace"),
         automation: { policy: "excluded", reason: "Interactive OAuth transaction polling." },
       },
       DELETE: {
-        ...workspaceAdministrationOperation("write"),
+        delegation: workspaceAdministrationOperation("workspace"),
         automation: { policy: "excluded", reason: "Cancels an interactive OAuth transaction." },
       },
     },
@@ -477,7 +477,7 @@ export const workspaceMcpRoutes = defineRoutes({
     tags: ["workspaces", "mcp"],
     operations: {
       POST: {
-        ...workspaceAdministrationOperation("write"),
+        delegation: workspaceAdministrationOperation("workspace"),
         automation: { policy: "excluded", reason: "Clears stored workspace MCP OAuth credentials." },
       },
     },

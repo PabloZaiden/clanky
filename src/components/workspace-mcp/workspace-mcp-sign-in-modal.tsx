@@ -78,6 +78,7 @@ export function WorkspaceMcpSignInModal({
   const [manualInput, setManualInput] = useState("");
   const activeTxRef = useRef<{ serverId: string; transactionId: string } | null>(null);
   const completedRef = useRef(false);
+  const startSeqRef = useRef(0);
 
   const canUseDeviceCode = server ? supportsDeviceCodeFlow(server) : false;
 
@@ -93,7 +94,9 @@ export function WorkspaceMcpSignInModal({
   }
 
   async function beginFlow(targetServer: WorkspaceMcpServer, nextMode: WorkspaceMcpOAuthMode): Promise<void> {
+    const seq = ++startSeqRef.current;
     await cancelActiveTransaction();
+    if (startSeqRef.current !== seq) return;
     completedRef.current = false;
     setMode(nextMode);
     setStarting(true);
@@ -103,6 +106,10 @@ export function WorkspaceMcpSignInModal({
     setManualInput("");
     try {
       const started = await startWorkspaceMcpOAuth(workspaceId, targetServer.id, { mode: nextMode });
+      if (startSeqRef.current !== seq) {
+        void cancelWorkspaceMcpOAuthTransaction(workspaceId, targetServer.id, started.transactionId).catch(() => {});
+        return;
+      }
       activeTxRef.current = { serverId: targetServer.id, transactionId: started.transactionId };
       setSession(started);
       setStatus({
@@ -114,14 +121,18 @@ export function WorkspaceMcpSignInModal({
         expiresAt: started.expiresAt,
       });
     } catch (failure) {
+      if (startSeqRef.current !== seq) return;
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally {
-      setStarting(false);
+      if (startSeqRef.current === seq) {
+        setStarting(false);
+      }
     }
   }
 
   useEffect(() => {
     if (!server) {
+      startSeqRef.current += 1;
       void cancelActiveTransaction();
       setSession(null);
       setStatus(null);
@@ -131,6 +142,7 @@ export function WorkspaceMcpSignInModal({
     }
     void beginFlow(server, "authorization_code");
     return () => {
+      startSeqRef.current += 1;
       void cancelActiveTransaction();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -209,6 +221,7 @@ export function WorkspaceMcpSignInModal({
   }
 
   function handleClose(): void {
+    startSeqRef.current += 1;
     void cancelActiveTransaction();
     onClose();
   }

@@ -217,7 +217,7 @@ export function WorkspaceMcpServerEditorModal({
     setSupportsDeviceCode(true);
   }
 
-  function buildOAuthPayload(): CreateWorkspaceMcpServerRequest["oauth"] {
+  function buildCreateOAuthPayload(): CreateWorkspaceMcpServerRequest["oauth"] {
     if (authMode !== "oauth") return undefined;
     const oauth: NonNullable<CreateWorkspaceMcpServerRequest["oauth"]> = {};
     if (tenantId.trim()) oauth.tenantId = tenantId.trim();
@@ -241,27 +241,72 @@ export function WorkspaceMcpServerEditorModal({
     return oauth;
   }
 
-  function buildCredentialsPayload(): CreateWorkspaceMcpServerRequest["credentials"] {
+  function buildUpdateOAuthPayload(): UpdateWorkspaceMcpServerRequest["oauth"] {
+    if (authMode !== "oauth") return null;
+    const oauth: NonNullable<UpdateWorkspaceMcpServerRequest["oauth"]> = {
+      tenantId: tenantId.trim() || null,
+      clientId: clientId.trim() || null,
+      scopes: parseScopes(scopesText) ?? null,
+      issuer: issuer.trim() || null,
+      authorizationEndpoint: authorizationEndpoint.trim() || null,
+      tokenEndpoint: tokenEndpoint.trim() || null,
+      deviceAuthorizationEndpoint: deviceAuthorizationEndpoint.trim() || null,
+      registrationEndpoint: registrationEndpoint.trim() || null,
+      resource: resource.trim() || null,
+      redirectUri: redirectUriOverride.trim() || null,
+      supportsDeviceCode: Boolean(supportsDeviceCode || tenantId.trim()),
+      supportsDynamicRegistration: Boolean(supportsDynamicRegistration),
+    };
+    if (clearClientSecret) {
+      oauth.clientSecret = null;
+    } else if (clientSecret.length > 0) {
+      oauth.clientSecret = clientSecret;
+    }
+    return oauth;
+  }
+
+  function buildCredentialsPayload(): UpdateWorkspaceMcpServerRequest["credentials"] {
     if (authMode === "bearer") {
       if (!bearerToken.trim()) return undefined;
       return { bearerToken: bearerToken.trim() };
     }
     if (authMode === "basic_pat") {
-      if (!pat.trim()) return undefined;
-      return {
-        basicUsername: basicUsername.trim(),
-        pat: pat.trim(),
-      };
+      const trimmedUsername = basicUsername.trim();
+      const trimmedPat = pat.trim();
+      if (trimmedPat) {
+        return {
+          basicUsername: trimmedUsername,
+          pat: trimmedPat,
+        };
+      }
+      if (isEditing && server.authMode === "basic_pat" && trimmedUsername !== (server.basicUsername ?? "")) {
+        return {
+          basicUsername: trimmedUsername,
+        };
+      }
+      return undefined;
     }
     if (authMode === "custom_headers") {
       const headers: Record<string, string> = {};
+      const keptNames = new Set<string>();
       for (const row of headerRows) {
         const key = row.name.trim();
-        if (key && row.value.length > 0) {
+        if (!key) continue;
+        keptNames.add(key);
+        if (row.value.length > 0) {
           headers[key] = row.value;
         }
       }
-      return Object.keys(headers).length > 0 ? { headers } : undefined;
+      const removeHeaderNames = isEditing && server.authMode === "custom_headers"
+        ? (server.customHeaderNames ?? []).filter((existingName) => !keptNames.has(existingName))
+        : [];
+      const hasHeaders = Object.keys(headers).length > 0;
+      const hasRemovals = removeHeaderNames.length > 0;
+      if (!hasHeaders && !hasRemovals) return undefined;
+      return {
+        ...(hasHeaders ? { headers } : {}),
+        ...(hasRemovals ? { removeHeaderNames } : {}),
+      };
     }
     return undefined;
   }
@@ -276,7 +321,8 @@ export function WorkspaceMcpServerEditorModal({
     }
 
     const credentials = buildCredentialsPayload();
-    if (!isEditing) {
+    const requiresFreshCredentials = !isEditing || server.authMode !== authMode;
+    if (requiresFreshCredentials) {
       if (authMode === "bearer" && !credentials?.bearerToken) {
         setError("Enter a bearer token.");
         return;
@@ -294,7 +340,6 @@ export function WorkspaceMcpServerEditorModal({
     setSaving(true);
     setError(null);
     try {
-      const oauth = buildOAuthPayload();
       let saved: WorkspaceMcpServer;
       if (server) {
         const updatePayload: UpdateWorkspaceMcpServerRequest = {
@@ -302,12 +347,13 @@ export function WorkspaceMcpServerEditorModal({
           url: trimmedUrl,
           enabled,
           authMode,
-          ...(authMode === "oauth" ? { oauth } : { oauth: null }),
+          oauth: buildUpdateOAuthPayload(),
           ...(credentials ? { credentials } : {}),
         };
         saved = await updateWorkspaceMcpServer(workspaceId, server.id, updatePayload);
         toast.success("MCP server updated.");
       } else {
+        const oauth = buildCreateOAuthPayload();
         const createPayload: CreateWorkspaceMcpServerRequest = {
           name: trimmedName,
           url: trimmedUrl,

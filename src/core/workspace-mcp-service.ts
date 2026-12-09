@@ -36,7 +36,10 @@ import {
   getWorkspaceMcpServer,
   listWorkspaceMcpServers,
   projectWorkspaceMcpServer,
-  saveWorkspaceMcpServer,
+  saveWorkspaceMcpServerWithVersionCheck,
+  updateWorkspaceMcpServerMetadata,
+  updateWorkspaceMcpServerOAuthConfig,
+  updateWorkspaceMcpServerStatus,
   type StoredWorkspaceMcpServer,
 } from "@/persistence/workspace-mcp-servers";
 import { getWorkspace } from "@/persistence/workspaces";
@@ -74,6 +77,8 @@ export interface WorkspaceMcpProxyTarget {
   headers: Record<string, string>;
   tokenVersion: number;
   tokenExpiresAt: string | null;
+  authEpoch?: string;
+  canRefresh?: boolean;
   status: WorkspaceMcpServer["status"];
 }
 
@@ -83,6 +88,7 @@ export type WorkspaceMcpProxyRefreshResult =
       headers: Record<string, string>;
       tokenVersion: number;
       tokenExpiresAt: string | null;
+      canRefresh?: boolean;
     }
   | {
       ok: false;
@@ -281,12 +287,44 @@ function buildCredentialsFromCreateInput(
   }
 }
 
-function stripClientSecretFromOAuthConfig(
-  oauthInput: CreateWorkspaceMcpServerRequest["oauth"] | UpdateWorkspaceMcpServerRequest["oauth"],
+function stripClientSecretFromCreateOAuthConfig(
+  oauthInput: CreateWorkspaceMcpServerRequest["oauth"],
 ): WorkspaceMcpOAuthConfig | undefined {
   if (!oauthInput) return undefined;
   const { clientSecret: _ignored, ...rest } = oauthInput;
   return rest;
+}
+
+function mergeOAuthConfigOnUpdate(
+  existing: WorkspaceMcpOAuthConfig | undefined,
+  oauthInput: UpdateWorkspaceMcpServerRequest["oauth"],
+): WorkspaceMcpOAuthConfig | undefined {
+  if (oauthInput === undefined) return existing;
+  if (oauthInput === null) return undefined;
+  const next: WorkspaceMcpOAuthConfig = { ...(existing ?? {}) };
+  const assignField = <K extends keyof WorkspaceMcpOAuthConfig>(
+    key: K,
+    value: WorkspaceMcpOAuthConfig[K] | null | undefined,
+  ): void => {
+    if (value === null) {
+      delete next[key];
+    } else if (value !== undefined) {
+      next[key] = value;
+    }
+  };
+  assignField("issuer", oauthInput.issuer);
+  assignField("tenantId", oauthInput.tenantId);
+  assignField("authorizationEndpoint", oauthInput.authorizationEndpoint);
+  assignField("tokenEndpoint", oauthInput.tokenEndpoint);
+  assignField("deviceAuthorizationEndpoint", oauthInput.deviceAuthorizationEndpoint);
+  assignField("registrationEndpoint", oauthInput.registrationEndpoint);
+  assignField("resource", oauthInput.resource);
+  assignField("clientId", oauthInput.clientId);
+  assignField("scopes", oauthInput.scopes);
+  assignField("redirectUri", oauthInput.redirectUri);
+  assignField("supportsDeviceCode", oauthInput.supportsDeviceCode);
+  assignField("supportsDynamicRegistration", oauthInput.supportsDynamicRegistration);
+  return Object.keys(next).length > 0 ? next : undefined;
 }
 
 function mergeCredentialsOnUpdate(
@@ -320,10 +358,25 @@ function mergeCredentialsOnUpdate(
       };
     }
     case "custom_headers": {
-      const prevHeaders = !authModeChanged && existing?.kind === "custom_headers" ? existing.headers : {};
+      const nextHeaders: Record<string, string> = !authModeChanged && existing?.kind === "custom_headers"
+        ? { ...existing.headers }
+        : {};
+      if (credentialsInput?.removeHeaderNames) {
+        for (const name of credentialsInput.removeHeaderNames) {
+          delete nextHeaders[name];
+        }
+      }
+      if (credentialsInput?.headers) {
+        for (const [key, value] of Object.entries(credentialsInput.headers)) {
+          const trimmedKey = key.trim();
+          if (trimmedKey.length > 0 && value.length > 0) {
+            nextHeaders[trimmedKey] = value;
+          }
+        }
+      }
       return {
         kind: "custom_headers",
-        headers: credentialsInput?.headers !== undefined ? credentialsInput.headers : prevHeaders,
+        headers: nextHeaders,
       };
     }
     case "oauth": {
@@ -346,13 +399,67 @@ class WorkspaceMcpService {
   private readonly transactions = new Map<string, OAuthTransaction>();
   private readonly stateIndex = new Map<string, string>();
   private readonly refreshLocks = new Map<string, Promise<WorkspaceMcpProxyRefreshResult>>();
+  private readonly serverLocks = new Map<string, Promise<void>>();
 
-  private emitChanged(workspaceId: string, serverId: string | undefined, userId: string): void {
+  private async withServerLock<T>(
+    workspaceId: string,
+    serverId: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const key = `${workspaceId}:${serverId}`;
+    const prev = this.serverLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = prev.then(() => current);
+    this.serverLocks.set(key, tail);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.serverLocks.get(key) === tail) {
+        this.serverLocks.delete(key);
+      }
+    }
+  }
+
+  private async mutateWithVersionRetry(
+    userId: string,
+    workspaceId: string,
+    serverId: string,
+    buildNext: (existing: StoredWorkspaceMcpServer) => StoredWorkspaceMcpServer,
+  ): Promise<StoredWorkspaceMcpServer> {
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const existing = await getWorkspaceMcpServer(userId, workspaceId, serverId);
+      if (!existing) {
+        throw new DomainError("mcp_server_not_found", "MCP server not found.");
+      }
+      const next = buildNext(existing);
+      const saved = await saveWorkspaceMcpServerWithVersionCheck(next, existing.tokenVersion);
+      if (saved) {
+        return saved;
+      }
+    }
+    throw new DomainError(
+      "mcp_server_conflict",
+      "MCP server credentials changed concurrently. Retry the operation.",
+    );
+  }
+
+  private emitChanged(
+    workspaceId: string,
+    serverId: string | undefined,
+    userId: string,
+    options?: { credentialInvalidated?: boolean },
+  ): void {
     workspaceMcpEventEmitter.emit(
       {
         type: "workspace-mcp.changed",
         workspaceId,
         ...(serverId ? { serverId } : {}),
+        ...(options?.credentialInvalidated ? { credentialInvalidated: true } : {}),
         timestamp: new Date().toISOString(),
       },
       { userId },
@@ -495,7 +602,7 @@ class WorkspaceMcpService {
       url: input.url,
       enabled: input.enabled ?? true,
       authMode: input.authMode,
-      oauthConfig: input.authMode === "oauth" ? stripClientSecretFromOAuthConfig(input.oauth) : undefined,
+      oauthConfig: input.authMode === "oauth" ? stripClientSecretFromCreateOAuthConfig(input.oauth) : undefined,
       credentials,
       tokenVersion: 1,
       tokenExpiresAt: undefined,
@@ -517,62 +624,75 @@ class WorkspaceMcpService {
     ownerUserId?: string,
   ): Promise<WorkspaceMcpServer> {
     const userId = ownerUserId ?? requireResourceOwnerUserId(workspaceId);
-    const existing = await getWorkspaceMcpServer(userId, workspaceId, serverId);
-    if (!existing) {
+    const initial = await getWorkspaceMcpServer(userId, workspaceId, serverId);
+    if (!initial) {
       throw new DomainError("mcp_server_not_found", "MCP server not found.");
     }
 
-    const nextAuthMode = input.authMode ?? existing.authMode;
-    const authModeChanged = nextAuthMode !== existing.authMode;
-    const nextCredentials = mergeCredentialsOnUpdate(
-      existing.credentials,
-      input.credentials,
-      input.oauth,
-      nextAuthMode,
-      authModeChanged,
-      input.clearCredentials,
-    );
-    const nextOAuth = nextAuthMode === "oauth"
-      ? (input.oauth === undefined
-          ? existing.oauthConfig
-          : input.oauth === null
-            ? undefined
-            : { ...(existing.oauthConfig ?? {}), ...stripClientSecretFromOAuthConfig(input.oauth) })
-      : undefined;
-
-    let nextStatus = existing.status;
-    let nextTokenExpiresAt = existing.tokenExpiresAt;
-    let nextLastError = existing.lastError;
+    const nextAuthMode = input.authMode ?? initial.authMode;
+    const authModeChanged = nextAuthMode !== initial.authMode;
     const credentialsMutated = authModeChanged
       || input.credentials !== undefined
       || Boolean(input.clearCredentials)
       || Boolean(input.oauth && "clientSecret" in input.oauth);
-    if (credentialsMutated) {
-      nextStatus = computeInitialStatus(nextAuthMode, nextCredentials);
-      nextLastError = undefined;
-      if (authModeChanged || input.clearCredentials) {
-        nextTokenExpiresAt = undefined;
+
+    if (!credentialsMutated) {
+      const nextOAuth = nextAuthMode === "oauth"
+        ? mergeOAuthConfigOnUpdate(initial.oauthConfig, input.oauth)
+        : undefined;
+      const updated = await updateWorkspaceMcpServerMetadata({
+        userId,
+        workspaceId,
+        serverId,
+        name: input.name ?? initial.name,
+        url: input.url ?? initial.url,
+        enabled: input.enabled ?? initial.enabled,
+        oauthConfig: nextOAuth,
+        updatedAt: new Date().toISOString(),
+      });
+      if (!updated) {
+        throw new DomainError("mcp_server_not_found", "MCP server not found.");
       }
+      this.emitChanged(workspaceId, serverId, userId);
+      return projectWorkspaceMcpServer(updated);
     }
 
-    const updated = await saveWorkspaceMcpServer({
-      ...existing,
-      name: input.name ?? existing.name,
-      url: input.url ?? existing.url,
-      enabled: input.enabled ?? existing.enabled,
-      authMode: nextAuthMode,
-      oauthConfig: nextOAuth,
-      credentials: nextCredentials,
-      status: nextStatus,
-      lastError: nextLastError,
-      tokenExpiresAt: nextTokenExpiresAt,
-      tokenVersion: credentialsMutated ? existing.tokenVersion + 1 : existing.tokenVersion,
-      updatedAt: new Date().toISOString(),
-    });
-    if (!updated) {
-      throw new DomainError("mcp_server_not_found", "MCP server not found.");
-    }
-    this.emitChanged(workspaceId, serverId, userId);
+    const updated = await this.withServerLock(workspaceId, serverId, () =>
+      this.mutateWithVersionRetry(userId, workspaceId, serverId, (existing) => {
+        const resolvedAuthMode = input.authMode ?? existing.authMode;
+        const resolvedAuthModeChanged = resolvedAuthMode !== existing.authMode;
+        const nextCredentials = mergeCredentialsOnUpdate(
+          existing.credentials,
+          input.credentials,
+          input.oauth,
+          resolvedAuthMode,
+          resolvedAuthModeChanged,
+          input.clearCredentials,
+        );
+        const nextOAuth = resolvedAuthMode === "oauth"
+          ? mergeOAuthConfigOnUpdate(existing.oauthConfig, input.oauth)
+          : undefined;
+        const nextStatus = computeInitialStatus(resolvedAuthMode, nextCredentials);
+        const nextTokenExpiresAt = resolvedAuthModeChanged || input.clearCredentials
+          ? undefined
+          : existing.tokenExpiresAt;
+        return {
+          ...existing,
+          name: input.name ?? existing.name,
+          url: input.url ?? existing.url,
+          enabled: input.enabled ?? existing.enabled,
+          authMode: resolvedAuthMode,
+          oauthConfig: nextOAuth,
+          credentials: nextCredentials,
+          status: nextStatus,
+          lastError: undefined,
+          tokenExpiresAt: nextTokenExpiresAt,
+          tokenVersion: existing.tokenVersion + 1,
+          updatedAt: new Date().toISOString(),
+        };
+      }),
+    );
+    this.emitChanged(workspaceId, serverId, userId, { credentialInvalidated: true });
     return projectWorkspaceMcpServer(updated);
   }
 
@@ -591,7 +711,7 @@ class WorkspaceMcpService {
     }
     const deleted = await deleteWorkspaceMcpServer(userId, workspaceId, serverId);
     if (deleted) {
-      this.emitChanged(workspaceId, serverId, userId);
+      this.emitChanged(workspaceId, serverId, userId, { credentialInvalidated: true });
     }
     return deleted;
   }
@@ -629,14 +749,18 @@ class WorkspaceMcpService {
 
     const freshOAuthCreds = record.credentials?.kind === "oauth" ? record.credentials : undefined;
     if (record.authMode === "oauth" && !freshOAuthCreds?.accessToken) {
-      const updated = await saveWorkspaceMcpServer({
-        ...record,
+      const updated = await updateWorkspaceMcpServerStatus({
+        userId,
+        workspaceId,
+        serverId,
         status: "auth_required",
         lastError: "Sign in required before verifying tools.",
+        expectedTokenVersion: record.tokenVersion,
         updatedAt: new Date().toISOString(),
       });
       this.emitChanged(workspaceId, serverId, userId);
-      return projectWorkspaceMcpServer(updated ?? record);
+      const latest = updated ?? (await getWorkspaceMcpServer(userId, workspaceId, serverId)) ?? record;
+      return projectWorkspaceMcpServer(latest);
     }
 
     const headers = buildUpstreamAuthHeaders(record);
@@ -673,12 +797,12 @@ class WorkspaceMcpService {
       }
     }
 
-    // Re-read the latest persisted record so concurrent refreshes never lose rotated credentials.
-    const latest = (await getWorkspaceMcpServer(userId, workspaceId, serverId)) ?? record;
     const nowIso = new Date().toISOString();
     if (result.ok) {
-      const updated = await saveWorkspaceMcpServer({
-        ...latest,
+      const updated = await updateWorkspaceMcpServerStatus({
+        userId,
+        workspaceId,
+        serverId,
         status: "connected",
         tools: result.tools,
         lastError: undefined,
@@ -686,17 +810,22 @@ class WorkspaceMcpService {
         updatedAt: nowIso,
       });
       this.emitChanged(workspaceId, serverId, userId);
-      return projectWorkspaceMcpServer(updated ?? latest);
+      const latest = updated ?? (await getWorkspaceMcpServer(userId, workspaceId, serverId)) ?? record;
+      return projectWorkspaceMcpServer(latest);
     }
 
-    const updated = await saveWorkspaceMcpServer({
-      ...latest,
+    const updated = await updateWorkspaceMcpServerStatus({
+      userId,
+      workspaceId,
+      serverId,
       status: result.authRequired ? "auth_required" : "error",
       lastError: result.error,
+      expectedTokenVersion: result.authRequired ? record.tokenVersion : undefined,
       updatedAt: nowIso,
     });
     this.emitChanged(workspaceId, serverId, userId);
-    return projectWorkspaceMcpServer(updated ?? latest);
+    const latest = updated ?? (await getWorkspaceMcpServer(userId, workspaceId, serverId)) ?? record;
+    return projectWorkspaceMcpServer(latest);
   }
 
   async disconnectOAuth(
@@ -705,28 +834,25 @@ class WorkspaceMcpService {
     ownerUserId?: string,
   ): Promise<WorkspaceMcpServer> {
     const userId = ownerUserId ?? requireResourceOwnerUserId(workspaceId);
-    const record = await getWorkspaceMcpServer(userId, workspaceId, serverId);
-    if (!record) {
-      throw new DomainError("mcp_server_not_found", "MCP server not found.");
-    }
-    const clientSecret = record.credentials?.kind === "oauth" ? record.credentials.clientSecret : undefined;
-    const nextCreds: WorkspaceMcpStoredCredentials = {
-      kind: "oauth",
-      ...(clientSecret ? { clientSecret } : {}),
-    };
-    const updated = await saveWorkspaceMcpServer({
-      ...record,
-      credentials: nextCreds,
-      tokenExpiresAt: undefined,
-      tokenVersion: record.tokenVersion + 1,
-      status: "disconnected",
-      lastError: undefined,
-      updatedAt: new Date().toISOString(),
-    });
-    if (!updated) {
-      throw new DomainError("mcp_server_not_found", "MCP server not found.");
-    }
-    this.emitChanged(workspaceId, serverId, userId);
+    const updated = await this.withServerLock(workspaceId, serverId, () =>
+      this.mutateWithVersionRetry(userId, workspaceId, serverId, (record) => {
+        const clientSecret = record.credentials?.kind === "oauth" ? record.credentials.clientSecret : undefined;
+        const nextCreds: WorkspaceMcpStoredCredentials = {
+          kind: "oauth",
+          ...(clientSecret ? { clientSecret } : {}),
+        };
+        return {
+          ...record,
+          credentials: nextCreds,
+          tokenExpiresAt: undefined,
+          tokenVersion: record.tokenVersion + 1,
+          status: "disconnected",
+          lastError: undefined,
+          updatedAt: new Date().toISOString(),
+        };
+      }),
+    );
+    this.emitChanged(workspaceId, serverId, userId, { credentialInvalidated: true });
     return projectWorkspaceMcpServer(updated);
   }
 
@@ -775,8 +901,10 @@ class WorkspaceMcpService {
         supportsDynamicRegistration: oauth.supportsDynamicRegistration ?? discovery.supportsDynamicRegistration,
       };
       endpoints = resolveEffectiveOAuthEndpoints(oauth);
-      await saveWorkspaceMcpServer({
-        ...record,
+      await updateWorkspaceMcpServerOAuthConfig({
+        userId,
+        workspaceId,
+        serverId,
         oauthConfig: oauth,
         updatedAt: new Date().toISOString(),
       });
@@ -811,16 +939,34 @@ class WorkspaceMcpService {
         clientSecret = regResult.clientSecret;
       }
       oauth = { ...oauth, clientId };
-      const updatedCreds: WorkspaceMcpStoredCredentials = {
-        ...existingOAuthCreds,
-        ...(clientSecret ? { clientSecret } : {}),
-      };
-      await saveWorkspaceMcpServer({
-        ...record,
-        oauthConfig: oauth,
-        credentials: updatedCreds,
-        updatedAt: new Date().toISOString(),
-      });
+      const registeredClientSecret = regResult.clientSecret;
+      if (registeredClientSecret) {
+        await this.withServerLock(workspaceId, serverId, () =>
+          this.mutateWithVersionRetry(userId, workspaceId, serverId, (latest) => {
+            const latestOAuthCreds = latest.credentials?.kind === "oauth"
+              ? latest.credentials
+              : { kind: "oauth" as const };
+            return {
+              ...latest,
+              oauthConfig: { ...(latest.oauthConfig ?? {}), ...oauth },
+              credentials: {
+                ...latestOAuthCreds,
+                clientSecret: registeredClientSecret,
+              },
+              tokenVersion: latest.tokenVersion + 1,
+              updatedAt: new Date().toISOString(),
+            };
+          }),
+        );
+      } else {
+        await updateWorkspaceMcpServerOAuthConfig({
+          userId,
+          workspaceId,
+          serverId,
+          oauthConfig: oauth,
+          updatedAt: new Date().toISOString(),
+        });
+      }
     }
 
     if (!clientId) {
@@ -1042,35 +1188,45 @@ class WorkspaceMcpService {
     token: WorkerMcpTokenResponse,
   ): Promise<WorkspaceMcpServer> {
     return await runWithExecutionOwner(buildOwnerContextUser(tx.userId), async () => {
-      const existing = await getWorkspaceMcpServer(tx.userId, tx.workspaceId, tx.serverId);
-      if (!existing) {
-        tx.state = "failed";
-        tx.error = "MCP server was deleted during sign-in.";
-        throw new DomainError("mcp_server_not_found", tx.error);
-      }
-
-      const prevOAuth = existing.credentials?.kind === "oauth"
-        ? existing.credentials
-        : { kind: "oauth" as const };
       const expiresAt = token.expiresIn
         ? new Date(Date.now() + token.expiresIn * 1000).toISOString()
         : undefined;
-      const nextCredentials: WorkspaceMcpStoredCredentials = {
-        ...prevOAuth,
-        accessToken: token.accessToken,
-        refreshToken: token.refreshToken ?? prevOAuth.refreshToken,
-        tokenType: token.tokenType ?? "Bearer",
-        scope: token.scope ?? prevOAuth.scope,
-      };
-      await saveWorkspaceMcpServer({
-        ...existing,
-        credentials: nextCredentials,
-        tokenExpiresAt: expiresAt,
-        tokenVersion: existing.tokenVersion + 1,
-        status: "connected",
-        lastError: undefined,
-        updatedAt: new Date().toISOString(),
-      });
+      const grantId = crypto.randomUUID();
+      let savedRecord: StoredWorkspaceMcpServer;
+      try {
+        savedRecord = await this.withServerLock(tx.workspaceId, tx.serverId, () =>
+          this.mutateWithVersionRetry(tx.userId, tx.workspaceId, tx.serverId, (existing) => {
+            const prevOAuth = existing.credentials?.kind === "oauth"
+              ? existing.credentials
+              : { kind: "oauth" as const };
+            const nextCredentials: WorkspaceMcpStoredCredentials = {
+              kind: "oauth",
+              grantId,
+              accessToken: token.accessToken,
+              ...(token.refreshToken ? { refreshToken: token.refreshToken } : {}),
+              tokenType: token.tokenType ?? "Bearer",
+              ...(token.scope ? { scope: token.scope } : {}),
+              ...(prevOAuth.clientSecret ? { clientSecret: prevOAuth.clientSecret } : {}),
+            };
+            return {
+              ...existing,
+              credentials: nextCredentials,
+              tokenExpiresAt: expiresAt,
+              tokenVersion: existing.tokenVersion + 1,
+              status: "connected",
+              lastError: undefined,
+              updatedAt: new Date().toISOString(),
+            };
+          }),
+        );
+      } catch (error) {
+        if (error instanceof DomainError && error.code === "mcp_server_not_found") {
+          tx.state = "failed";
+          tx.error = "MCP server was deleted during sign-in.";
+          throw new DomainError("mcp_server_not_found", tx.error);
+        }
+        throw error;
+      }
 
       let server: WorkspaceMcpServer;
       try {
@@ -1084,7 +1240,7 @@ class WorkspaceMcpService {
         const refreshedRecord = await getWorkspaceMcpServer(tx.userId, tx.workspaceId, tx.serverId);
         server = refreshedRecord
           ? projectWorkspaceMcpServer(refreshedRecord)
-          : projectWorkspaceMcpServer(existing);
+          : projectWorkspaceMcpServer(savedRecord);
       }
 
       tx.state = "completed";
@@ -1093,7 +1249,7 @@ class WorkspaceMcpService {
       tx.confirmationCode = null;
       tx.error = null;
       this.stopDevicePoll(tx);
-      this.emitChanged(tx.workspaceId, tx.serverId, tx.userId);
+      this.emitChanged(tx.workspaceId, tx.serverId, tx.userId, { credentialInvalidated: true });
       return server;
     });
   }
@@ -1339,6 +1495,10 @@ class WorkspaceMcpService {
         serverKey = `${serverKey}_${record.id.slice(0, 6)}`;
       }
       usedKeys.add(serverKey);
+      const oauthCreds = record.credentials?.kind === "oauth" ? record.credentials : undefined;
+      const authEpoch = record.authMode === "oauth"
+        ? (oauthCreds?.grantId ?? (oauthCreds?.accessToken ? "legacy" : "disconnected"))
+        : String(record.tokenVersion);
       targets.push({
         serverId: record.id,
         serverKey,
@@ -1348,6 +1508,8 @@ class WorkspaceMcpService {
         headers: buildUpstreamAuthHeaders(record),
         tokenVersion: record.tokenVersion,
         tokenExpiresAt: record.tokenExpiresAt ?? null,
+        authEpoch,
+        canRefresh: record.authMode === "oauth" ? Boolean(oauthCreds?.refreshToken) : false,
         status: record.status,
       });
     }
@@ -1388,12 +1550,14 @@ class WorkspaceMcpService {
     if (existing) {
       return await existing;
     }
-    const promise = this.performSerializedRefresh(
-      workspaceId,
-      serverId,
-      expectedTokenVersion,
-      forceRefresh,
-      ownerUserId,
+    const promise = this.withServerLock(workspaceId, serverId, () =>
+      this.performSerializedRefresh(
+        workspaceId,
+        serverId,
+        expectedTokenVersion,
+        forceRefresh,
+        ownerUserId,
+      ),
     ).finally(() => {
       if (this.refreshLocks.get(lockKey) === promise) {
         this.refreshLocks.delete(lockKey);
@@ -1426,16 +1590,20 @@ class WorkspaceMcpService {
           headers,
           tokenVersion: record.tokenVersion,
           tokenExpiresAt: record.tokenExpiresAt ?? null,
+          canRefresh: record.authMode === "oauth" ? Boolean(oauthCreds?.refreshToken) : false,
         };
       }
     }
 
     if (record.authMode !== "oauth") {
       if (forceRefresh) {
-        await saveWorkspaceMcpServer({
-          ...record,
+        await updateWorkspaceMcpServerStatus({
+          userId,
+          workspaceId,
+          serverId,
           status: "auth_required",
           lastError: `MCP server "${record.name}" rejected the configured credentials (HTTP 401).`,
+          expectedTokenVersion: record.tokenVersion,
           updatedAt: new Date().toISOString(),
         });
         this.emitChanged(workspaceId, serverId, userId);
@@ -1450,30 +1618,45 @@ class WorkspaceMcpService {
         headers: buildUpstreamAuthHeaders(record),
         tokenVersion: record.tokenVersion,
         tokenExpiresAt: record.tokenExpiresAt ?? null,
+        canRefresh: false,
       };
     }
 
-    if (
-      !forceRefresh
-      && oauthCreds?.accessToken
-      && record.tokenExpiresAt
-      && Date.parse(record.tokenExpiresAt) - Date.now() > 90_000
-    ) {
+    const expiresMs = record.tokenExpiresAt ? Date.parse(record.tokenExpiresAt) : NaN;
+    const isUnexpired = !Number.isFinite(expiresMs) || expiresMs > Date.now();
+    const outsideProactiveWindow = !Number.isFinite(expiresMs) || expiresMs - Date.now() > 90_000;
+
+    if (!forceRefresh && oauthCreds?.accessToken && outsideProactiveWindow) {
       return {
         ok: true,
         headers: buildUpstreamAuthHeaders(record),
         tokenVersion: record.tokenVersion,
         tokenExpiresAt: record.tokenExpiresAt ?? null,
+        canRefresh: Boolean(oauthCreds.refreshToken),
       };
     }
 
     const oauth = record.oauthConfig;
     const endpoints = oauth ? resolveEffectiveOAuthEndpoints(oauth) : null;
     if (!oauthCreds?.refreshToken || !oauth?.clientId || !endpoints?.tokenEndpoint) {
-      await saveWorkspaceMcpServer({
-        ...record,
+      // If a soft/proactive refresh was requested while an access token without a refresh
+      // token is still unexpired, keep using the valid access token until it actually expires.
+      if (!forceRefresh && oauthCreds?.accessToken && isUnexpired) {
+        return {
+          ok: true,
+          headers: buildUpstreamAuthHeaders(record),
+          tokenVersion: record.tokenVersion,
+          tokenExpiresAt: record.tokenExpiresAt ?? null,
+          canRefresh: false,
+        };
+      }
+      await updateWorkspaceMcpServerStatus({
+        userId,
+        workspaceId,
+        serverId,
         status: "auth_required",
         lastError: `Sign in required for MCP server "${record.name}".`,
+        expectedTokenVersion: record.tokenVersion,
         updatedAt: new Date().toISOString(),
       });
       this.emitChanged(workspaceId, serverId, userId);
@@ -1499,10 +1682,13 @@ class WorkspaceMcpService {
 
     if (!refreshRes.ok) {
       if (refreshRes.authRequired) {
-        await saveWorkspaceMcpServer({
-          ...record,
+        await updateWorkspaceMcpServerStatus({
+          userId,
+          workspaceId,
+          serverId,
           status: "auth_required",
           lastError: `Session expired for "${record.name}": ${refreshRes.errorDescription}`,
+          expectedTokenVersion: record.tokenVersion,
           updatedAt: new Date().toISOString(),
         });
         this.emitChanged(workspaceId, serverId, userId);
@@ -1542,12 +1728,14 @@ class WorkspaceMcpService {
     if (!finalRecord) {
       return { ok: false, authRequired: false, error: "MCP server no longer exists." };
     }
+    const finalOAuth = finalRecord.credentials?.kind === "oauth" ? finalRecord.credentials : undefined;
     this.emitChanged(workspaceId, serverId, userId);
     return {
       ok: true,
       headers: buildUpstreamAuthHeaders(finalRecord),
       tokenVersion: finalRecord.tokenVersion,
       tokenExpiresAt: finalRecord.tokenExpiresAt ?? null,
+      canRefresh: finalRecord.authMode === "oauth" ? Boolean(finalOAuth?.refreshToken) : false,
     };
   }
 }

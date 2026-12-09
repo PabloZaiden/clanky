@@ -19,6 +19,7 @@ import { sshKeyAccessService } from "./ssh-key-access-service";
 import { managedContextIdentityResolver } from "./managed-context-identity";
 import { createExecutionControlConnection } from "./control-tool-transport";
 import { workspaceMcpService } from "./workspace-mcp-service";
+import { workspaceMcpEventEmitter } from "./event-emitter";
 import { WorkerMcpProxy } from "./worker-mcp-proxy";
 import { MeshHarnessBackend } from "../backends/mesh-harness-backend";
 import { createLogger } from "@pablozaiden/webapp/server";
@@ -68,7 +69,7 @@ export class ChatSessionService implements ChatSessionPort {
   private readonly directChatBackends = new Map<string, Backend>();
   private readonly connectedControlStates = new WeakMap<Backend, boolean>();
   private readonly connectedMcpSignatures = new WeakMap<Backend, string>();
-  private readonly localMcpProxies = new Map<string, WorkerMcpProxy>();
+  private readonly localMcpProxies = new Map<string, { workspaceId: string; proxy: WorkerMcpProxy }>();
   private readonly onHarnessEvent: ChatSessionServiceDependencies["onHarnessEvent"];
   private readonly onNativeSession: ChatSessionServiceDependencies["onNativeSession"];
   private readonly onNativeDisconnect: ChatSessionServiceDependencies["onNativeDisconnect"];
@@ -81,6 +82,17 @@ export class ChatSessionService implements ChatSessionPort {
     this.onHarnessEvent = dependencies.onHarnessEvent;
     this.onNativeSession = dependencies.onNativeSession;
     this.onNativeDisconnect = dependencies.onNativeDisconnect;
+    workspaceMcpEventEmitter.subscribe((event) => {
+      if (!event.credentialInvalidated) return;
+      for (const entry of this.localMcpProxies.values()) {
+        if (entry.workspaceId !== event.workspaceId) continue;
+        if (event.serverId) {
+          entry.proxy.invalidateTarget(event.serverId);
+        } else {
+          entry.proxy.invalidateAll();
+        }
+      }
+    });
   }
 
   async getChatAdapter(chat: Chat): Promise<HarnessCapabilities["adapter"]> {
@@ -166,7 +178,7 @@ export class ChatSessionService implements ChatSessionPort {
       ? []
       : await workspaceMcpService.getProxyTargetsForWorkspace(workspaceId);
     const mcpSignature = mcpTargets
-      .map((target) => `${target.serverId}:${target.serverKey}:${target.url}:${target.authMode === "oauth" ? "oauth" : target.tokenVersion}`)
+      .map((target) => `${target.serverId}:${target.serverKey}:${target.url}:${target.authEpoch}`)
       .join("|");
     const backendConnected = backend.isConnected();
     const controlModeChanged = backendConnected
@@ -200,7 +212,7 @@ export class ChatSessionService implements ChatSessionPort {
               }),
           });
           await localProxy.start();
-          this.localMcpProxies.set(chat.config.id, localProxy);
+          this.localMcpProxies.set(chat.config.id, { workspaceId, proxy: localProxy });
           mcpServers = localProxy.getEndpoints();
         }
       }
@@ -589,11 +601,11 @@ export class ChatSessionService implements ChatSessionPort {
   }
 
   private async stopLocalMcpProxy(chatId: string): Promise<void> {
-    const proxy = this.localMcpProxies.get(chatId);
-    if (!proxy) return;
+    const entry = this.localMcpProxies.get(chatId);
+    if (!entry) return;
     this.localMcpProxies.delete(chatId);
     try {
-      await proxy.stop();
+      await entry.proxy.stop();
     } catch (error) {
       log.warn("Failed to stop local MCP proxy", { chatId, error: String(error) });
     }
