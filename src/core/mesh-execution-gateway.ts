@@ -41,6 +41,7 @@ import type {
   MeshExecutionAsyncCommandSnapshot,
   MeshExecutionAsyncCommandStatus,
 } from "@/shared/mesh-execution";
+import type { WorkerMcpOperationResult } from "./worker-mcp-operations";
 import { getControllerGrant } from "../persistence/mesh";
 import {
   ensureLocalMeshNodeIdentity,
@@ -201,6 +202,7 @@ interface MeshExecutionSession {
   expiresAt: number;
   environment?: Record<string, string>;
   controlTools?: typeof MESH_EXECUTION_CONTROL_VERSION;
+  workspaceMcp?: 1;
   continuity?: MeshExecutionSessionRequest["continuity"];
   executor: CommandExecutor;
   requestIds: Set<string>;
@@ -241,6 +243,7 @@ type MeshExecutionRpcResult =
   | FileSystemDirectoryEntry[]
   | FileSystemTreeEntry[]
   | FileMoveResult
+  | WorkerMcpOperationResult
   | null;
 
 interface MeshExecutionAsyncCommand {
@@ -350,6 +353,12 @@ export function getMeshExecutionOperationCapability(
     return {
       id: "commandExecution",
       minimumVersion: EXECUTION_HOST_CAPABILITY_VERSIONS.commandExecution,
+    };
+  }
+  if (operation === "mcp") {
+    return {
+      id: "workspaceMcp",
+      minimumVersion: EXECUTION_HOST_CAPABILITY_VERSIONS.workspaceMcp,
     };
   }
   return {
@@ -632,6 +641,7 @@ export class MeshExecutionGateway {
       expiresAt,
       environment,
       controlTools: request.controlTools,
+      workspaceMcp: request.workspaceMcp,
       continuity: request.continuity,
       executor: new CommandExecutorImpl({
         directory: executionRoot,
@@ -709,6 +719,7 @@ export class MeshExecutionGateway {
     callerNodeId: string; workspaceId: string; ownerId: string;
     executionNodeId: string;
     adapter: HarnessAdapter; directory: string; bindingDirectory: string; environment?: Record<string, string>; controlTools?: typeof MESH_EXECUTION_CONTROL_VERSION;
+    workspaceMcp?: 1;
     continuity?: MeshExecutionSessionRequest["continuity"];
   }> {
     const { session } = await this.requireValidatedSession(sessionId, sessionToken, {
@@ -728,6 +739,7 @@ export class MeshExecutionGateway {
       adapter: session.adapter, directory: session.directory, bindingDirectory: session.bindingDirectory, environment,
       continuity: session.continuity,
       controlTools: session.controlTools,
+      workspaceMcp: session.workspaceMcp,
     };
   }
 
@@ -1228,6 +1240,19 @@ export class MeshExecutionGateway {
           }
           return await executor.isAgentProviderAvailable(
             request.agentProvider,
+          );
+        }
+
+        case "mcp": {
+          if (!request.mcpOperation) {
+            throw new DomainError(
+              "mesh_execution_request_invalid",
+              "mcp requires mcpOperation.",
+            );
+          }
+          return await executor.executeWorkspaceMcpOperation(
+            request.mcpOperation,
+            operation.signal,
           );
         }
 

@@ -1175,6 +1175,36 @@ export const migrations: Migration[] = [
       }
     },
   },
+  {
+    version: 112,
+    name: "add_workspace_mcp_servers",
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS workspace_mcp_servers (
+          id TEXT PRIMARY KEY,
+          workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+          user_id TEXT NOT NULL REFERENCES webapp_users(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          url TEXT NOT NULL,
+          enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+          auth_mode TEXT NOT NULL CHECK (auth_mode IN ('none', 'bearer', 'basic_pat', 'custom_headers', 'oauth')),
+          oauth_config_json TEXT,
+          credentials_json TEXT,
+          token_version INTEGER NOT NULL DEFAULT 0,
+          token_expires_at TEXT,
+          status TEXT NOT NULL DEFAULT 'disconnected' CHECK (status IN ('disconnected', 'pending_auth', 'connected', 'auth_required', 'error')),
+          last_error TEXT,
+          last_verified_at TEXT,
+          tools_json TEXT NOT NULL DEFAULT '[]',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE(workspace_id, name)
+        );
+        CREATE INDEX IF NOT EXISTS idx_workspace_mcp_servers_workspace
+          ON workspace_mcp_servers(workspace_id, user_id, created_at ASC, id ASC);
+      `);
+    },
+  },
 ];
 
 function getMigrationTableColumns(db: Database, tableName: string): string[] {

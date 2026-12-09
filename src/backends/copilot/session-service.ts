@@ -22,6 +22,7 @@ import { settleCopilotWork } from "./work-service";
 import { SecretCoordinator, secretToolDefinition } from "../secret-coordinator";
 import { buildAgentInstructions } from "@/shared/agent-instructions";
 import { controlResultContent, readControlImageResult } from "@/shared/control-tool-result";
+import type { HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
 
 const log = createLogger("backend:copilot:sessions");
 
@@ -40,6 +41,7 @@ interface SessionServiceDependencies {
   events: HarnessEventHub;
   questions: CopilotQuestionCoordinator;
   control?: ControlToolConnection;
+  mcpServers?: readonly HarnessMcpProxyEndpoint[];
 }
 
 export class CopilotSessionService {
@@ -52,6 +54,7 @@ export class CopilotSessionService {
   private readonly events: HarnessEventHub;
   private readonly questions: CopilotQuestionCoordinator;
   private readonly control?: ControlToolConnection;
+  private readonly mcpServers: readonly HarnessMcpProxyEndpoint[];
   private controlTools?: ClankyControlToolService;
   readonly secrets: SecretCoordinator;
 
@@ -61,7 +64,25 @@ export class CopilotSessionService {
     this.events = dependencies.events;
     this.questions = dependencies.questions;
     this.control = dependencies.control;
+    this.mcpServers = dependencies.mcpServers ?? [];
     this.secrets = new SecretCoordinator(this.events);
+  }
+
+  private buildMcpOptions() {
+    if (this.mcpServers.length === 0) return undefined;
+    return {
+      servers: Object.fromEntries(
+        this.mcpServers.map((endpoint) => [
+          endpoint.serverKey,
+          {
+            type: "http" as const,
+            url: endpoint.url,
+            headers: endpoint.headers,
+            tools: ["*"],
+          },
+        ]),
+      ),
+    };
   }
 
   create(options: CreateSessionOptions): Promise<AgentSession> {
@@ -88,6 +109,7 @@ export class CopilotSessionService {
         definitions: tools,
         excludedTools: options.ownership.questionPolicy === "interactive" ? [] : ["ask_user"],
       },
+      ...(this.buildMcpOptions() ? { mcp: this.buildMcpOptions() } : {}),
       interaction: {
         askUserVariant: "legacy",
         onUserInputRequest: this.questions.handler(options.ownership.questionPolicy),
@@ -150,6 +172,7 @@ export class CopilotSessionService {
         definitions: tools,
         excludedTools: binding.questionPolicy === "interactive" ? [] : ["ask_user"],
       },
+      ...(this.buildMcpOptions() ? { mcp: this.buildMcpOptions() } : {}),
       interaction: {
         askUserVariant: "legacy",
         onUserInputRequest: this.questions.handler(binding.questionPolicy),

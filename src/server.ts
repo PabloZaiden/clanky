@@ -56,6 +56,7 @@ import {
   subagentEventEmitter,
   clientActionEventEmitter,
   workerUpdateEventEmitter,
+  workspaceMcpEventEmitter,
 } from "./core/event-emitter";
 import type { EventContext } from "./core/event-emitter";
 import {
@@ -127,6 +128,7 @@ import { remoteTerminalProxy } from "./api/workspace-socket-proxy";
 import { workspaceRealtimeSources } from "./api/workspace-realtime-source";
 import { ControlServer } from "./server/control-server";
 import { mcpRoutes } from "./api/control";
+import { workspaceMcpOAuthCallbackRoutes } from "./api/workspaces/mcp-servers";
 import { loadManagedControllerTls, setActiveControllerTls } from "./core/controller-tls";
 import { reconcileLocalMeshEndpoint } from "./persistence/mesh-node-identity";
 import { isOwnerInitialized } from "./platform/server/auth/users";
@@ -208,6 +210,7 @@ function registerClankyRealtimeBridge(appServer: WebAppServer<ClankyRealtimeEven
     subagentEventEmitter.subscribe(publishEvent),
     clientActionEventEmitter.subscribe(publishEvent),
     workerUpdateEventEmitter.subscribe(publishEvent),
+    workspaceMcpEventEmitter.subscribe(publishEvent),
   ];
 }
 
@@ -418,6 +421,7 @@ const meshTlsRotationRoutes = defineRoutes<ClankyRealtimeEvent>({
 export const routes = defineRoutes<ClankyRealtimeEvent>({
   ...meshTlsRotationRoutes,
   ...mcpRoutes,
+  ...workspaceMcpOAuthCallbackRoutes,
   ...meshOutboundRoutes,
   [MESH_RELAY_DESCRIPTOR_PATH]: {
     auth: "public",

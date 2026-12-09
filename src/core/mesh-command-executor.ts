@@ -25,6 +25,8 @@ import type { FileSystemTreeEntry } from "@/shared/file-system";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { MeshCommandExecutorClient } from "./mesh-command-executor-client";
 import type { AgentProvider } from "@/shared/settings";
+import type { WorkerMcpOperation } from "@/contracts/schemas/workspace-mcp";
+import type { WorkerMcpOperationResult } from "./worker-mcp-operations";
 import {
   inferExecutionPathStyle,
   isAbsoluteExecutionPath,
@@ -136,6 +138,20 @@ export class MeshCommandExecutor implements CommandExecutor {
       "execution_host_capability_unavailable",
       "The selected Mesh execution host does not support commandExecution.",
       { details: { capability: "commandExecution" } },
+    );
+  }
+
+  async executeWorkspaceMcpOperation(
+    operation: WorkerMcpOperation,
+    signal?: AbortSignal,
+  ): Promise<WorkerMcpOperationResult> {
+    if (supportsExecutionHostCapability(this.capabilities, "workspaceMcp")) {
+      return await this.client.executeWorkspaceMcpOperation(operation, signal);
+    }
+    throw new DomainError(
+      "execution_host_capability_unavailable",
+      "The selected Mesh execution host does not support workspaceMcp. Update the worker to enable workspace MCP servers.",
+      { details: { capability: "workspaceMcp" } },
     );
   }
 

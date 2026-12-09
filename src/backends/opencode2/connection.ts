@@ -47,7 +47,7 @@ export class OpenCodeConnection {
     this.opening = (async () => {
       await this.closing;
       const secrets = new SecretCoordinator(this.events);
-      const controlTools = new OpenCodeControlTools(secrets, config.control);
+      const controlTools = new OpenCodeControlTools(secrets, config.control, config.mcpServers);
       let runtime: OpenCodeRuntime;
       try {
         const env = await controlTools.open({ ...config.env, ...config.managedEnvironment }, this.startupAbort?.signal);

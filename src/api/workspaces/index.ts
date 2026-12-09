@@ -14,6 +14,7 @@ import { workspaceFilesRoutes } from "./files";
 import { workspaceMaintenanceRoutes } from "./maintenance";
 import { workspaceExecRoutes } from "./exec";
 import { workspaceIconRoutes } from "./icons";
+import { workspaceMcpRoutes } from "./mcp-servers";
 
 export const workspacesRoutes = defineRoutes({
   ...workspaceFilesRoutes,
@@ -22,4 +23,5 @@ export const workspacesRoutes = defineRoutes({
   ...crudRoutes,
   ...workspaceExecRoutes,
   ...workspaceIconRoutes,
+  ...workspaceMcpRoutes,
 });

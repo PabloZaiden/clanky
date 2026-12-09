@@ -21,6 +21,8 @@ import type { AgentProvider } from "../shared/settings";
 import type { ByteRange } from "../shared/byte-range";
 import type { FileSystemTreeEntry } from "../shared/file-system";
 import type { CommandExecutionState } from "../shared/job-execution";
+import type { WorkerMcpOperation } from "../contracts/schemas/workspace-mcp";
+import type { WorkerMcpOperationResult } from "./worker-mcp-operations";
 
 export type {
   GitCommandScope,
@@ -241,6 +243,15 @@ export interface CommandExecutor {
    * Check whether a native provider executable is installed on the execution host.
    */
   isAgentProviderAvailable(provider: AgentProvider): Promise<boolean>;
+
+  /**
+   * Execute an outbound HTTP/MCP discovery, OAuth, or tool-verification
+   * operation from this execution host's network context.
+   */
+  executeWorkspaceMcpOperation(
+    operation: WorkerMcpOperation,
+    signal?: AbortSignal,
+  ): Promise<WorkerMcpOperationResult>;
 
   /**
    * Execute a shell command.

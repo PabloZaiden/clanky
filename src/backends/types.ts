@@ -11,6 +11,7 @@ import type { HarnessControl, HarnessConversationBinding } from "@/shared/harnes
 import type { PromptInput } from "@/shared/harness-input";
 import type { HarnessSubagentHistory } from "@/shared/subagent";
 import type { ControlToolConnection } from "../core/control-tool-transport";
+import type { HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
 export type { HarnessEvent, QuestionInfo, QuestionOption } from "@/shared/harness-events";
 export type {
   PromptInput,
@@ -46,6 +47,10 @@ export interface BackendConnectionConfig {
   control?: ControlToolConnection;
   /** Enable Clanky control tools for a normal chat in the designated workspace. */
   controlTools?: boolean;
+  /** Worker-local HTTP MCP proxy endpoints exposed to the native harness runtime. */
+  mcpServers?: readonly HarnessMcpProxyEndpoint[];
+  /** Controller-side workspace MCP metadata enabling worker proxy negotiation over Mesh. */
+  workspaceMcp?: { workspaceId: string; ownerUserId: string };
   continuity?: { contextId: string; binding?: HarnessConversationBinding };
   /** Working directory for the backend */
   directory: string;

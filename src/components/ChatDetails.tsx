@@ -15,6 +15,7 @@ import {
   ChatPermissionPanel,
   ChatQueuedMessagesPanel,
 } from "./chat-details/chat-support-panels";
+import { ChatMcpAuthBanner } from "./chat-details/chat-mcp-auth-banner";
 import { ChatTranscript } from "./chat-details/chat-transcript";
 import { getChatPreviewScope } from "./chat-details/chat-preview-links";
 import { ChatHistoryRecoveryAction } from "./chat-details/chat-history-recovery-action";
@@ -282,6 +283,10 @@ export function ChatDetails({
       onOpenActivity={isEmbedded || onOpenActivity ? openActivity : undefined}
       footer={<>
         <fieldset disabled={readOnly} className="min-w-0 shrink-0">
+          <ChatMcpAuthBanner
+            workspaceId={getChatWorkspaceId(chat) ?? null}
+            readOnly={readOnly}
+          />
           <ChatPermissionPanel
             chatId={chatId}
             requests={chat.state.pendingPermissionRequests ?? []}

@@ -12,6 +12,7 @@ import { AgentProviderSchema } from "./workspace";
 import { GIT_COMMAND_SCOPES } from "@/shared/execution-host";
 import { HARNESS_ADAPTER_IDS } from "@/shared/harness-events";
 import { HarnessConversationBindingSchema } from "./harness";
+import { WorkerMcpOperationSchema } from "./workspace-mcp";
 
 const MeshExecutionPathSchema = z.string().min(1).max(16_384);
 const MeshExecutionProtocolVersionSchema = MeshProtocolVersionSchema;
@@ -38,6 +39,7 @@ export const MeshExecutionSessionRequestSchema = z.object({
   ownerId: z.string().min(1).max(200).optional(),
   environment: z.record(z.string(), z.string()).optional(),
   controlTools: z.literal(MESH_EXECUTION_CONTROL_VERSION).optional(),
+  workspaceMcp: z.literal(1).optional(),
   continuity: z.object({
     version: z.literal(1),
     contextId: z.string().min(1).max(500),
@@ -52,6 +54,9 @@ export const MeshExecutionSessionRequestSchema = z.object({
   }
   if (value.controlTools !== undefined && value.channel !== MESH_HARNESS_CHANNEL) {
     ctx.addIssue({ code: "custom", path: ["controlTools"], message: "Execution control requires a native harness lease." });
+  }
+  if (value.workspaceMcp !== undefined && value.channel !== MESH_HARNESS_CHANNEL) {
+    ctx.addIssue({ code: "custom", path: ["workspaceMcp"], message: "Workspace MCP proxy requires a native harness lease." });
   }
   if (value.continuity && (value.channel !== MESH_HARNESS_CHANNEL
     || value.continuity.binding && (
@@ -95,6 +100,7 @@ export const MeshExecutionRpcRequestSchema = z.object({
   gitScope: z.enum(GIT_COMMAND_SCOPES).optional(),
   gitEnvironmentName: z.literal("GIT_SSH_COMMAND").optional(),
   agentProvider: AgentProviderSchema.optional(),
+  mcpOperation: WorkerMcpOperationSchema.optional(),
   path: MeshExecutionPathSchema.optional(),
   sourcePath: MeshExecutionPathSchema.optional(),
   destinationPath: MeshExecutionPathSchema.optional(),
@@ -163,6 +169,27 @@ export const MeshExecutionRpcRequestSchema = z.object({
       code: z.ZodIssueCode.custom,
       path: ["operation"],
       message: "Agent provider availability does not accept command inputs.",
+    });
+  }
+  if (value.operation === "mcp" && !value.mcpOperation) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["mcpOperation"],
+      message: "MCP operations require mcpOperation.",
+    });
+  }
+  if (
+    value.operation === "mcp"
+    && (
+      value.command !== undefined
+      || value.args !== undefined
+      || value.env !== undefined
+    )
+  ) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["operation"],
+      message: "MCP operations do not accept command inputs.",
     });
   }
 });

@@ -308,3 +308,4 @@ export {
 export * from "./resource-read";
 export * from "./chat-trash";
 export * from "./collaboration";
+export * from "./workspace-mcp";

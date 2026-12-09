@@ -8,6 +8,7 @@ import {
   useHeaderActions, useToast, type SettingsCategory,
 } from "@pablozaiden/webapp/web";
 import { ServerSettingsForm } from "../server-settings-form";
+import { WorkspaceMcpSection } from "../workspace-mcp";
 import { DeleteWorkspaceSection } from "./delete-workspace-section";
 import { GeneralSettingsSection } from "./general-settings-section";
 import { useWorkspaceSettingsDraft } from "./use-workspace-settings-draft";
@@ -17,6 +18,7 @@ import type { WorkspaceSettingsFormProps } from "./types";
 const CATEGORIES: SettingsCategory[] = [
   { id: "general", title: "General" },
   { id: "execution", title: "Execution" },
+  { id: "mcp", title: "MCP Servers" },
   { id: "maintenance", title: "Maintenance" },
 ];
 
@@ -160,6 +162,9 @@ export function WorkspaceSettingsForm({
           </div>
         </fieldset>
       </form>
+      <div hidden={category !== "mcp"}>
+        {category === "mcp" ? <WorkspaceMcpSection workspaceId={workspace.id} /> : null}
+      </div>
       <div hidden={category !== "maintenance"}>
         <FormSection title="Maintenance">
           {onDeleteWorkspace ? <DeleteWorkspaceSection workspace={workspace} onDeleteWorkspace={onDeleteWorkspace}

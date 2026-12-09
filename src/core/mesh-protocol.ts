@@ -161,6 +161,7 @@ export function buildMeshExecutionSessionSigningPayload(
   payload.push(envelope.adapter ?? null, envelope.ownerId ?? null);
   payload.push(envelope.nonce, envelope.expiresAt);
   if (envelope.controlTools !== undefined) payload.push(["control-tools", envelope.controlTools]);
+  if (envelope.workspaceMcp !== undefined) payload.push(["workspace-mcp", envelope.workspaceMcp]);
   if (envelope.continuity !== undefined) payload.push(["continuity", envelope.continuity]);
   return JSON.stringify(payload);
 }
