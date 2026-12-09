@@ -11,6 +11,8 @@ import type {
   MeshExecutionSessionRenewalRequest,
 } from "@/contracts/schemas/mesh-execution";
 import { MeshDirectoryTreeResultSchema } from "@/contracts/schemas/mesh-execution";
+import type { WorkerMcpOperation } from "@/contracts/schemas/workspace-mcp";
+import type { WorkerMcpOperationResult } from "./worker-mcp-operations";
 import type { FileSystemTreeEntry } from "@/shared/file-system";
 import {
   MESH_EXECUTION_ASYNC_POLL_INTERVAL_MS,
@@ -94,6 +96,7 @@ export interface MeshCommandExecutorClientConfig {
   sessionTtlMs?: number;
   managedEnvironment?: Record<string, string>;
   controlTools?: boolean;
+  workspaceMcp?: boolean;
   continuity?: { contextId: string; binding?: import("@/shared/harness-control").HarnessConversationBinding };
 }
 
@@ -289,6 +292,7 @@ export class MeshCommandExecutorClient {
   private readonly sessionTtlMs: number;
   private readonly managedEnvironment?: Record<string, string>;
   private readonly controlTools: boolean;
+  private readonly workspaceMcp: boolean;
   private readonly continuity: MeshCommandExecutorClientConfig["continuity"];
 
   private session: MeshExecutionSession | null = null;
@@ -325,6 +329,7 @@ export class MeshCommandExecutorClient {
         : MESH_EXECUTION_SESSION_REQUEST_TTL_MS);
     this.managedEnvironment = config.managedEnvironment;
     this.controlTools = config.controlTools === true;
+    this.workspaceMcp = config.workspaceMcp === true;
     this.continuity = config.continuity;
   }
 
@@ -485,6 +490,7 @@ export class MeshCommandExecutorClient {
         ...(channel === MESH_HARNESS_CHANNEL ? { adapter: this.adapter, ownerId: localUserId } : {}),
         environment: this.managedEnvironment,
         ...(this.controlTools ? { controlTools: MESH_EXECUTION_CONTROL_VERSION } : {}),
+        ...(this.workspaceMcp ? { workspaceMcp: 1 as const } : {}),
         ...(this.continuity
           ? { continuity: { version: 1 as const, ...this.continuity } } : {}),
         nonce: crypto.randomUUID(),
@@ -833,6 +839,19 @@ export class MeshCommandExecutorClient {
       operation: "agentProviderAvailability",
       agentProvider: provider,
     });
+  }
+
+  async executeWorkspaceMcpOperation(
+    operation: WorkerMcpOperation,
+    signal?: AbortSignal,
+  ): Promise<WorkerMcpOperationResult> {
+    return await this.execute<WorkerMcpOperationResult>(
+      {
+        operation: "mcp",
+        mcpOperation: operation,
+      },
+      signal,
+    );
   }
 
   private async execLongRunning(

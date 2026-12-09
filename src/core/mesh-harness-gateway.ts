@@ -22,7 +22,10 @@ import { MeshControlToolChannel } from "./mesh-control-tool-transport";
 import type { MeshHarnessControlEvent } from "@/contracts/schemas/mesh-harness";
 import { MeshHarnessBacklog } from "./mesh-harness-backlog";
 import { createHash } from "node:crypto";
+import { z } from "zod";
 import { withHarnessDiagnostic } from "../backends/harness-diagnostics";
+import { WorkerMcpProxy } from "./worker-mcp-proxy";
+import { WorkerMcpProxyRefreshResultSchema, WorkerMcpProxyTargetSchema } from "@/contracts/schemas/workspace-mcp";
 
 const log = createLogger("core:mesh-harness-gateway");
 const MAX_SUBSCRIBERS = 8;
@@ -42,6 +45,7 @@ interface Conversation {
 interface Host {
   id: string;
   backend: Backend;
+  mcpProxy?: WorkerMcpProxy;
   config: Awaited<ReturnType<MeshExecutionGateway["getHarnessSessionConfig"]>>;
   conversations: Map<string, Conversation>;
   controller: AbortController;
@@ -131,20 +135,45 @@ export class MeshHarnessGateway {
     const abort = (): void => controller.abort(signal?.reason);
     signal?.addEventListener("abort", abort, { once: true });
     const backend = createLocalHarnessBackend(config.adapter);
+    let mcpProxy: WorkerMcpProxy | undefined;
     const promise = (async (): Promise<Host> => {
       try {
-        const control = config.controlTools ? this.controls.get(key)?.connection : undefined;
-        if (config.controlTools && !control) {
+        const needsControlChannel = Boolean(config.controlTools || config.workspaceMcp === 1);
+        const controlChannel = needsControlChannel ? this.controls.get(key)?.connection : undefined;
+        if (needsControlChannel && !controlChannel) {
           throw new DomainError("control_unavailable", "The execution control channel must be ready before provider connection.");
+        }
+        const control = config.controlTools ? controlChannel : undefined;
+        let mcpServers = undefined;
+        if (config.workspaceMcp === 1 && controlChannel) {
+          const response = z.object({ targets: z.array(WorkerMcpProxyTargetSchema) }).parse(
+            await controlChannel.request({ operation: "mcp.targets" }, controller.signal),
+          );
+          if (response.targets.length > 0) {
+            mcpProxy = new WorkerMcpProxy(response.targets, {
+              refreshTarget: async (serverId, expectedTokenVersion, forceRefresh) => {
+                const refreshed = await controlChannel.request({
+                  operation: "mcp.refresh",
+                  serverId,
+                  expectedTokenVersion,
+                  forceRefresh,
+                }, controller.signal);
+                return WorkerMcpProxyRefreshResultSchema.parse(refreshed);
+              },
+            });
+            await mcpProxy.start();
+            mcpServers = mcpProxy.getEndpoints();
+          }
         }
         await backend.connect({
           directory: config.directory,
           env: config.environment, managedEnvironment: config.environment,
           control,
+          mcpServers,
         }, controller.signal);
         await this.leases.getHarnessSessionConfig(id, token);
         if (controller.signal.aborted) throw new DomainError("harness_connection_aborted", "The native host connection was aborted.");
-        const host: Host = { id, key, backend, config, conversations: new Map(), controller, inFlight: 0, detached: false };
+        const host: Host = { id, key, backend, mcpProxy, config, conversations: new Map(), controller, inFlight: 0, detached: false };
         this.hosts.set(id, host);
         if (config.continuity) this.retained.set(key, host);
         return host;
@@ -152,6 +181,7 @@ export class MeshHarnessGateway {
         const failure = withHarnessDiagnostic(error, {
           adapter: config.adapter, operation: "connect", leaseSessionId: id, executionNodeId: config.executionNodeId,
         });
+        try { await mcpProxy?.stop(); } catch { /* ignore cleanup failure */ }
         try { await backend.disconnect(); } catch (cleanupError) {
           withHarnessDiagnostic(cleanupError, { adapter: config.adapter, operation: "disconnect" });
         }
@@ -271,7 +301,7 @@ export class MeshHarnessGateway {
   async execute(id: string, token: string, operation: MeshHarnessOperation, signal?: AbortSignal): Promise<unknown> {
     if (operation.operation === "control.result" || operation.operation === "control.dispatch") {
       const config = await this.leases.getHarnessSessionConfig(id, token);
-      if (!config.controlTools) throw new DomainError("control_scope_required", "This execution lease has no control channel.");
+      if (!config.controlTools && config.workspaceMcp !== 1) throw new DomainError("control_scope_required", "This execution lease has no control channel.");
       const key = this.key(config, id);
       if (this.leaseKeys.get(id) !== key) throw new DomainError("control_unavailable", "The execution control channel has not been attached.");
       const control = this.controls.get(key);
@@ -522,7 +552,7 @@ export class MeshHarnessGateway {
 
   async subscribeControl(id: string, token: string): Promise<EventStream<MeshHarnessControlEvent>> {
     const config = await this.leases.getHarnessSessionConfig(id, token);
-    if (!config.controlTools) throw new DomainError("control_scope_required", "This execution lease has no control channel.");
+    if (!config.controlTools && config.workspaceMcp !== 1) throw new DomainError("control_scope_required", "This execution lease has no control channel.");
     this.leases.getSessionProtocolVersion(id, token);
     const key = this.key(config, id);
     await this.retiring.get(key);
@@ -565,6 +595,7 @@ export class MeshHarnessGateway {
         for (const subscriber of conversation.subscribers) subscriber.end();
       }
       try { await owned.backend.disconnect(); } catch (error) { errors.push(error); }
+      try { await owned.mcpProxy?.stop(); } catch (error) { errors.push(error); }
       await Promise.all([...owned.conversations.values()].map((conversation) => conversation.pump));
       owned.conversations.clear();
       if (errors.length) throw new AggregateError(errors, "The native Mesh runtime could not be completely cleaned up.");

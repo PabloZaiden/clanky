@@ -14,6 +14,7 @@ import type { MeshHarnessOperation, MeshHarnessControlEvent } from "@/contracts/
 import { MeshHarnessEventSchema, MeshHarnessControlEventSchema, MeshHarnessSessionHistorySchema, MeshHarnessSubagentHistorySchema, MeshHarnessInteractionSnapshotSchema } from "@/contracts/schemas/mesh-harness";
 import type { ControlToolReply } from "@/contracts/schemas/control-tool-transport";
 import { requestControlTool, controlToolTransportFailure, type ControlToolConnection } from "../core/control-tool-transport";
+import { workspaceMcpService } from "../core/workspace-mcp-service";
 import { HarnessConversationBindingSchema, HarnessConversationStateSchema } from "@/contracts/schemas/harness";
 import { HarnessUsageSnapshotSchema } from "@/contracts/schemas/harness-usage";
 import {
@@ -134,13 +135,16 @@ export class MeshHarnessBackend implements Backend {
       localUserId: requireExecutionOwnerUserId(), channel: MESH_HARNESS_CHANNEL,
       managedEnvironment: config.managedEnvironment,
       controlTools: config.control !== undefined,
+      workspaceMcp: config.workspaceMcp !== undefined,
       continuity: config.continuity,
     });
     this.client = client;
     try {
       await client.openSession(signal);
       client.startSessionRenewal();
-      if (config.control) await this.observeControl(config.control, signal);
+      if (config.control || config.workspaceMcp) {
+        await this.observeControl({ connection: config.control, workspaceMcp: config.workspaceMcp }, signal);
+      }
       this.capabilities = Capabilities.parse(await this.rpc({ operation: "capabilities" }, signal));
       if (client.usesContinuity) this.capabilities = { ...this.capabilities, remoteContinuity: 1 };
       if (this.capabilities.adapter !== this.options.adapter) throw new HarnessError("harness_runtime_unavailable", "The worker returned a different native adapter.");
@@ -309,7 +313,10 @@ export class MeshHarnessBackend implements Backend {
     return session;
   }
 
-  private async observeControl(connection: ControlToolConnection, signal?: AbortSignal): Promise<void> {
+  private async observeControl(
+    handlers: { connection?: ControlToolConnection; workspaceMcp?: BackendConnectionConfig["workspaceMcp"] },
+    signal?: AbortSignal,
+  ): Promise<void> {
     const controller = new AbortController();
     const admitted = Promise.withResolvers<void>();
     const abort = (): void => controller.abort(signal?.reason);
@@ -320,7 +327,7 @@ export class MeshHarnessBackend implements Backend {
       controller.abort();
     }, 15_000);
     const promise = this.observe(undefined, controller.signal, admitted.resolve,
-      (event) => this.controlEvent(connection, controller.signal, event)).catch((error: unknown) => {
+      (event) => this.controlEvent(handlers, controller.signal, event)).catch((error: unknown) => {
       admitted.reject(error);
       if (!controller.signal.aborted) this.observationFailed(error);
     });
@@ -329,7 +336,11 @@ export class MeshHarnessBackend implements Backend {
     finally { clearTimeout(timer); signal?.removeEventListener("abort", abort); }
   }
 
-  private controlEvent(connection: ControlToolConnection, signal: AbortSignal, event: MeshHarnessControlEvent): void {
+  private controlEvent(
+    handlers: { connection?: ControlToolConnection; workspaceMcp?: BackendConnectionConfig["workspaceMcp"] },
+    signal: AbortSignal,
+    event: MeshHarnessControlEvent,
+  ): void {
     if (event.type === "cancel") {
       this.controlCalls.delete(event.requestId);
       this.controlRequests.get(event.requestId)?.controller.abort();
@@ -355,7 +366,33 @@ export class MeshHarnessBackend implements Backend {
           }
           await this.rpc({ operation: "control.dispatch", controlRequestId: event.requestId }, requestSignal);
         }
-        reply = { ok: true, result: await requestControlTool(connection, event.request, requestSignal, this.options.executionNodeId) };
+        if (event.request.operation === "mcp.targets") {
+          if (!handlers.workspaceMcp) {
+            throw new DomainError("control_scope_required", "This execution lease has no workspace MCP scope.");
+          }
+          const targets = await workspaceMcpService.getProxyTargetsForWorkspace(
+            handlers.workspaceMcp.workspaceId,
+            handlers.workspaceMcp.ownerUserId,
+          );
+          reply = { ok: true, result: { targets } };
+        } else if (event.request.operation === "mcp.refresh") {
+          if (!handlers.workspaceMcp) {
+            throw new DomainError("control_scope_required", "This execution lease has no workspace MCP scope.");
+          }
+          const refreshed = await workspaceMcpService.refreshProxyTarget({
+            workspaceId: handlers.workspaceMcp.workspaceId,
+            ownerUserId: handlers.workspaceMcp.ownerUserId,
+            serverId: event.request.serverId,
+            expectedTokenVersion: event.request.expectedTokenVersion,
+            forceRefresh: event.request.forceRefresh,
+          });
+          reply = { ok: true, result: refreshed };
+        } else {
+          if (!handlers.connection) {
+            throw new DomainError("control_scope_required", "This execution lease has no control tools.");
+          }
+          reply = { ok: true, result: await requestControlTool(handlers.connection, event.request, requestSignal, this.options.executionNodeId) };
+        }
       } catch (error) {
         reply = controlToolTransportFailure(error);
       }

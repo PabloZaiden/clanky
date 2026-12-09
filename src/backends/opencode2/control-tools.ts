@@ -15,6 +15,7 @@ import { OPENCODE_CONTROL_PLUGIN_ID, OPENCODE_CONTROL_PLUGIN_SOURCE } from "./co
 import type { ControlToolConnection } from "../../core/control-tool-transport";
 import { SecretCoordinator, secretToolDefinition } from "../secret-coordinator";
 import { SECRET_TOOL_NAME } from "@/shared/harness-secrets";
+import type { HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
 
 const log = createLogger("opencode2-control-tools");
 const SessionInputSchema = z.object({ sessionId: z.string().min(1).max(500) }).strict();
@@ -44,7 +45,11 @@ export class OpenCodeControlTools {
   private closing?: Promise<void>;
   private definitions: readonly ClankyControlToolDefinition[] = [];
 
-  constructor(private readonly secrets: SecretCoordinator, private readonly control?: ControlToolConnection) {}
+  constructor(
+    private readonly secrets: SecretCoordinator,
+    private readonly control?: ControlToolConnection,
+    private readonly mcpServers: readonly HarnessMcpProxyEndpoint[] = [],
+  ) {}
 
   async open(environment: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<NodeJS.ProcessEnv> {
     this.definitions = [
@@ -84,9 +89,27 @@ export class OpenCodeControlTools {
           return operation;
         },
       });
+      const existingMcp = (config["mcp"] && typeof config["mcp"] === "object" && !Array.isArray(config["mcp"]))
+        ? (config["mcp"] as Record<string, unknown>)
+        : {};
+      const workspaceMcpEntries = Object.fromEntries(
+        this.mcpServers.map((endpoint) => [
+          endpoint.serverKey,
+          {
+            type: "remote",
+            url: endpoint.url,
+            headers: endpoint.headers,
+            enabled: true,
+          },
+        ]),
+      );
       return {
         ...environment,
-        OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...config, plugins: [...(config.plugins ?? []), this.pluginDirectory] }),
+        OPENCODE_CONFIG_CONTENT: JSON.stringify({
+          ...config,
+          plugins: [...(config.plugins ?? []), this.pluginDirectory],
+          ...(this.mcpServers.length > 0 ? { mcp: { ...existingMcp, ...workspaceMcpEntries } } : {}),
+        }),
         CLANKY_OPENCODE_CONTROL_URL: this.server.url.origin,
         CLANKY_OPENCODE_CONTROL_TOKEN: token,
       };

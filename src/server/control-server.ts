@@ -166,11 +166,17 @@ export class ControlServer {
           };
           const current = await revalidate();
           const bound = { grant: access.grant, revalidate };
-          return await runWithAuthenticatedUser(current.user, async () => request.operation === "list"
-            ? { tools: await this.sessions.tools(bound, request.chatId) }
-            : await this.sessions.call(bound, {
-              name: request.name, input: request.input, browser: request.context, signal,
-            }));
+          return await runWithAuthenticatedUser(current.user, async () => {
+            if (request.operation === "list") {
+              return { tools: await this.sessions.tools(bound, request.chatId) };
+            }
+            if (request.operation === "call") {
+              return await this.sessions.call(bound, {
+                name: request.name, input: request.input, browser: request.context, signal,
+              });
+            }
+            throw new DomainError("control_request_invalid", "Unsupported control tool operation.");
+          });
         },
       };
     });

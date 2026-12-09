@@ -1,0 +1,740 @@
+import { createHash } from "node:crypto";
+import { join } from "node:path";
+import { expect, test } from "bun:test";
+import { McpServer, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
+import { z } from "zod";
+import { E2EApplication } from "./support/application";
+import { createGitFixture } from "./support/git";
+import { bootstrapOwner, CookieJar, requestWithCookies } from "./support/passkey";
+import { findFreeLoopbackPort } from "./support/process";
+import { OPERATION_TIMEOUT_MS, operationSignal } from "./support/timeouts";
+
+interface McpServerView {
+  id: string;
+  workspaceId: string;
+  name: string;
+  url: string;
+  enabled: boolean;
+  authMode: string;
+  hasCredentials: boolean;
+  basicUsername?: string;
+  customHeaderNames?: string[];
+  status: string;
+  lastError?: string;
+  tools: Array<{ name: string; description?: string }>;
+  oauth?: {
+    clientId?: string;
+    redirectUri?: string;
+    supportsDeviceCode?: boolean;
+    supportsDynamicRegistration?: boolean;
+    authorizationEndpoint?: string;
+    tokenEndpoint?: string;
+    deviceAuthorizationEndpoint?: string;
+  };
+}
+
+interface MockOAuthMcpState {
+  baseUrl: string;
+  expectedPatBasic: string;
+  activeAccessTokens: Set<string>;
+  activeRefreshTokens: Set<string>;
+  refreshCallCount: number;
+  issuedCodes: Map<string, { codeChallenge: string; redirectUri: string; clientId: string }>;
+  deviceCodes: Map<string, { userCode: string; approved: boolean; clientId: string }>;
+  revokeAllTokens(): void;
+  expireAccessTokensOnly(): void;
+  approveDeviceCode(userCode: string): void;
+  stop(): Promise<void>;
+}
+
+function sha256Base64Url(input: string): string {
+  return createHash("sha256").update(input, "utf8").digest("base64url");
+}
+
+function startMockRemoteMcpAndIdp(): MockOAuthMcpState {
+  const expectedPat = "azdo-pat-test-secret-123";
+  const expectedPatBasic = `Basic ${Buffer.from(`:${expectedPat}`).toString("base64")}`;
+  const activeAccessTokens = new Set<string>();
+  const activeRefreshTokens = new Set<string>();
+  const issuedCodes = new Map<string, { codeChallenge: string; redirectUri: string; clientId: string }>();
+  const deviceCodes = new Map<string, { userCode: string; approved: boolean; clientId: string }>();
+  const mcpSessions = new Map<string, { transport: WebStandardStreamableHTTPServerTransport; server: McpServer }>();
+  let tokenCounter = 0;
+  let refreshCallCount = 0;
+
+  function createRealMcpServer(): McpServer {
+    const mcp = new McpServer({ name: "real-azdo-mcp", version: "1.0.0" });
+    mcp.registerTool(
+      "wit_get_work_item",
+      {
+        title: "Get Work Item",
+        description: "Fetch an Azure DevOps work item",
+        inputSchema: { id: z.number().int().positive() },
+      },
+      async ({ id }) => ({
+        content: [{ type: "text", text: JSON.stringify({ id, state: "Active" }) }],
+      }),
+    );
+    mcp.registerTool(
+      "git_list_pull_requests",
+      {
+        title: "List Pull Requests",
+        description: "List pull requests",
+        inputSchema: { repo: z.string().optional() },
+      },
+      async ({ repo }) => ({
+        content: [{ type: "text", text: JSON.stringify({ repo: repo ?? "default", pullRequests: [] }) }],
+      }),
+    );
+    return mcp;
+  }
+
+  function issueTokenPair(): { access_token: string; refresh_token: string; token_type: string; expires_in: number; scope: string } {
+    tokenCounter += 1;
+    const accessToken = `access-token-${tokenCounter}`;
+    const refreshToken = `refresh-token-${tokenCounter}`;
+    activeAccessTokens.add(accessToken);
+    activeRefreshTokens.add(refreshToken);
+    return {
+      access_token: accessToken,
+      refresh_token: refreshToken,
+      token_type: "Bearer",
+      expires_in: 3600,
+      scope: "vso.work offline_access",
+    };
+  }
+
+  let baseUrl = "";
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const url = new URL(request.url);
+
+      if (url.pathname === "/.well-known/oauth-protected-resource") {
+        return Response.json({
+          resource: `${baseUrl}/mcp`,
+          authorization_servers: [baseUrl],
+          scopes_supported: ["vso.work", "offline_access"],
+        });
+      }
+
+      if (url.pathname === "/.well-known/oauth-authorization-server") {
+        return Response.json({
+          issuer: baseUrl,
+          authorization_endpoint: `${baseUrl}/oauth/authorize`,
+          token_endpoint: `${baseUrl}/oauth/token`,
+          device_authorization_endpoint: `${baseUrl}/oauth/devicecode`,
+          registration_endpoint: `${baseUrl}/oauth/register`,
+          scopes_supported: ["vso.work", "offline_access"],
+          response_types_supported: ["code"],
+          grant_types_supported: [
+            "authorization_code",
+            "refresh_token",
+            "urn:ietf:params:oauth:grant-type:device_code",
+          ],
+          code_challenge_methods_supported: ["S256"],
+        });
+      }
+
+      if (url.pathname === "/oauth/register" && request.method === "POST") {
+        return Response.json({
+          client_id: "dynamic-client-id-1",
+          token_endpoint_auth_method: "none",
+        }, { status: 201 });
+      }
+
+      if (url.pathname === "/oauth/authorize" && request.method === "GET") {
+        const redirectUri = url.searchParams.get("redirect_uri") ?? "";
+        const state = url.searchParams.get("state") ?? "";
+        const codeChallenge = url.searchParams.get("code_challenge") ?? "";
+        const clientId = url.searchParams.get("client_id") ?? "";
+        const code = `auth-code-${crypto.randomUUID()}`;
+        issuedCodes.set(code, { codeChallenge, redirectUri, clientId });
+        const target = new URL(redirectUri);
+        target.searchParams.set("code", code);
+        target.searchParams.set("state", state);
+        return Response.redirect(target.toString(), 302);
+      }
+
+      if (url.pathname === "/oauth/devicecode" && request.method === "POST") {
+        const body = new URLSearchParams(await request.text());
+        const clientId = body.get("client_id") ?? "";
+        const deviceCode = `device-${crypto.randomUUID()}`;
+        const userCode = "WXYZ-1234";
+        deviceCodes.set(deviceCode, { userCode, approved: false, clientId });
+        return Response.json({
+          device_code: deviceCode,
+          user_code: userCode,
+          verification_uri: `${baseUrl}/device`,
+          verification_uri_complete: `${baseUrl}/device?user_code=${userCode}`,
+          expires_in: 600,
+          interval: 1,
+        });
+      }
+
+      if (url.pathname === "/oauth/token" && request.method === "POST") {
+        const body = new URLSearchParams(await request.text());
+        const grantType = body.get("grant_type");
+
+        if (grantType === "authorization_code") {
+          const code = body.get("code") ?? "";
+          const codeVerifier = body.get("code_verifier") ?? "";
+          const redirectUri = body.get("redirect_uri") ?? "";
+          const record = issuedCodes.get(code);
+          if (!record) {
+            return Response.json({ error: "invalid_grant", error_description: "Unknown code" }, { status: 400 });
+          }
+          if (record.redirectUri !== redirectUri) {
+            return Response.json({ error: "invalid_grant", error_description: "Redirect URI mismatch" }, { status: 400 });
+          }
+          if (sha256Base64Url(codeVerifier) !== record.codeChallenge) {
+            return Response.json({ error: "invalid_grant", error_description: "PKCE verification failed" }, { status: 400 });
+          }
+          issuedCodes.delete(code);
+          return Response.json(issueTokenPair());
+        }
+
+        if (grantType === "urn:ietf:params:oauth:grant-type:device_code") {
+          const deviceCode = body.get("device_code") ?? "";
+          const entry = deviceCodes.get(deviceCode);
+          if (!entry) {
+            return Response.json({ error: "expired_token" }, { status: 400 });
+          }
+          if (!entry.approved) {
+            return Response.json({ error: "authorization_pending" }, { status: 400 });
+          }
+          deviceCodes.delete(deviceCode);
+          return Response.json(issueTokenPair());
+        }
+
+        if (grantType === "refresh_token") {
+          refreshCallCount += 1;
+          const refreshToken = body.get("refresh_token") ?? "";
+          // Simulate brief latency to exercise concurrent single-flight locking.
+          await Bun.sleep(60);
+          if (!activeRefreshTokens.has(refreshToken)) {
+            return Response.json({ error: "invalid_grant", error_description: "Refresh token already used or revoked" }, { status: 400 });
+          }
+          // Single-use rotating refresh token: invalidate old one immediately.
+          activeRefreshTokens.delete(refreshToken);
+          return Response.json(issueTokenPair());
+        }
+
+        return Response.json({ error: "unsupported_grant_type" }, { status: 400 });
+      }
+
+      if (url.pathname === "/html-200") {
+        return new Response("<html><body>Not an MCP server</body></html>", {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        });
+      }
+
+      if (url.pathname === "/mcp-custom-headers") {
+        const headerA = request.headers.get("x-header-a");
+        const headerB = request.headers.get("x-header-b");
+        const headerC = request.headers.get("x-header-c");
+        if (headerA !== "alpha-v2" || headerB !== "beta-1" || headerC !== null) {
+          return new Response(JSON.stringify({ error: "header_mismatch", headerA, headerB, headerC }), {
+            status: 401,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        const sessionId = request.headers.get("mcp-session-id");
+        let session = sessionId ? mcpSessions.get(sessionId) : undefined;
+        if (!session) {
+          const transport = new WebStandardStreamableHTTPServerTransport({
+            sessionIdGenerator: () => crypto.randomUUID(),
+            onsessioninitialized: (sid) => {
+              mcpSessions.set(sid, { transport, server: mcp });
+            },
+          });
+          const mcp = createRealMcpServer();
+          await mcp.connect(transport);
+          session = { transport, server: mcp };
+        }
+        return await session.transport.handleRequest(request);
+      }
+
+      if (url.pathname === "/mcp") {
+        const authHeader = request.headers.get("authorization") ?? "";
+        const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+        const expectedUpdatedBasic = `Basic ${Buffer.from(`bob:${expectedPat}`).toString("base64")}`;
+        const authorized =
+          authHeader === expectedPatBasic
+          || authHeader === expectedUpdatedBasic
+          || (bearerMatch !== null && activeAccessTokens.has(bearerMatch[1]!));
+
+        if (!authorized) {
+          return new Response(JSON.stringify({ error: "unauthorized" }), {
+            status: 401,
+            headers: {
+              "Content-Type": "application/json",
+              "WWW-Authenticate": `Bearer resource_metadata="${baseUrl}/.well-known/oauth-protected-resource"`,
+            },
+          });
+        }
+
+        const sessionId = request.headers.get("mcp-session-id");
+        let session = sessionId ? mcpSessions.get(sessionId) : undefined;
+        if (!session) {
+          const transport = new WebStandardStreamableHTTPServerTransport({
+            sessionIdGenerator: () => crypto.randomUUID(),
+            onsessioninitialized: (sid) => {
+              mcpSessions.set(sid, { transport, server: mcp });
+            },
+          });
+          const mcp = createRealMcpServer();
+          await mcp.connect(transport);
+          session = { transport, server: mcp };
+        }
+        return await session.transport.handleRequest(request);
+      }
+
+      return new Response("Not found", { status: 404 });
+    },
+  });
+
+  baseUrl = `http://127.0.0.1:${server.port}`;
+
+  return {
+    baseUrl,
+    expectedPatBasic,
+    activeAccessTokens,
+    activeRefreshTokens,
+    get refreshCallCount() {
+      return refreshCallCount;
+    },
+    issuedCodes,
+    deviceCodes,
+    revokeAllTokens() {
+      activeAccessTokens.clear();
+      activeRefreshTokens.clear();
+    },
+    expireAccessTokensOnly() {
+      activeAccessTokens.clear();
+    },
+    approveDeviceCode(userCode: string) {
+      for (const entry of deviceCodes.values()) {
+        if (entry.userCode === userCode) {
+          entry.approved = true;
+        }
+      }
+    },
+    async stop() {
+      await server.stop(true);
+    },
+  };
+}
+
+test("workspace MCP supports discovery, PAT, PKCE callbacks, device code flow, rotating refresh, and workspace isolation", async () => {
+  const application = await E2EApplication.create();
+  const mock = startMockRemoteMcpAndIdp();
+
+  try {
+    const port = await findFreeLoopbackPort();
+    const env = { CLANKY_PUBLIC_BASE_URL: `http://localhost:${port}` };
+    await application.start({ disablePasskey: false, requestHostname: "localhost", port, env });
+
+    const cookies = new CookieJar();
+    await bootstrapOwner(application, cookies);
+
+    async function authedJson<T>(path: string, method = "GET", body?: unknown, expected = 200): Promise<T> {
+      const response = await requestWithCookies(application, cookies, path, {
+        method,
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      if (response.status !== expected) {
+        const text = await response.text().catch(() => "");
+        throw new Error(`${method} ${path}: HTTP ${response.status} ${text}`);
+      }
+      return await response.json() as T;
+    }
+
+    const gitA = await createGitFixture(join(application.runDirectory, "mcp-workspace-a"));
+    const gitB = await createGitFixture(join(application.runDirectory, "mcp-workspace-b"));
+    const host = (await authedJson<Array<{ ref: Record<string, string> }>>("/api/execution-hosts"))
+      .find((entry) => entry.ref["kind"] === "local");
+    if (!host) throw new Error("Local execution host unavailable");
+
+    const workspaceA = await authedJson<{ id: string }>("/api/workspaces", "POST", {
+      name: "MCP Workspace A",
+      directory: gitA.repositoryDirectory,
+      executionHost: host.ref,
+      serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
+    }, 201);
+
+    const workspaceB = await authedJson<{ id: string }>("/api/workspaces", "POST", {
+      name: "MCP Workspace B",
+      directory: gitB.repositoryDirectory,
+      executionHost: host.ref,
+      serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
+    }, 201);
+
+    // 1. Worker-side discovery
+    const discovered = await authedJson<{
+      discovery: {
+        reachable: boolean;
+        authRequired: boolean;
+        recommendedAuthMode: string;
+        authorizationEndpoint?: string;
+        tokenEndpoint?: string;
+        deviceAuthorizationEndpoint?: string;
+        supportsDynamicRegistration: boolean;
+        supportsDeviceCode: boolean;
+      };
+    }>(`/api/workspaces/${workspaceA.id}/mcp-servers/discover`, "POST", {
+      url: `${mock.baseUrl}/mcp`,
+    });
+
+    expect(discovered.discovery.reachable).toBe(true);
+    expect(discovered.discovery.authRequired).toBe(true);
+    expect(discovered.discovery.recommendedAuthMode).toBe("oauth");
+    expect(discovered.discovery.authorizationEndpoint).toBe(`${mock.baseUrl}/oauth/authorize`);
+    expect(discovered.discovery.tokenEndpoint).toBe(`${mock.baseUrl}/oauth/token`);
+    expect(discovered.discovery.deviceAuthorizationEndpoint).toBe(`${mock.baseUrl}/oauth/devicecode`);
+    expect(discovered.discovery.supportsDynamicRegistration).toBe(true);
+    expect(discovered.discovery.supportsDeviceCode).toBe(true);
+
+    // 2. Azure DevOps PAT (basic_pat): create, never leak secret, verify tools
+    const patCreated = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers`,
+      "POST",
+      {
+        name: "AzDO PAT",
+        url: `${mock.baseUrl}/mcp`,
+        authMode: "basic_pat",
+        credentials: {
+          basicUsername: "",
+          pat: "azdo-pat-test-secret-123",
+        },
+      },
+      201,
+    );
+    expect(patCreated.server.hasCredentials).toBe(true);
+    expect(JSON.stringify(patCreated)).not.toContain("azdo-pat-test-secret-123");
+
+    const patVerified = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${patCreated.server.id}/verify`,
+      "POST",
+    );
+    expect(patVerified.server.status).toBe("connected");
+    expect(patVerified.server.tools.map((t) => t.name)).toEqual([
+      "wit_get_work_item",
+      "git_list_pull_requests",
+    ]);
+
+    // 3. Create OAuth MCP server (using discovered endpoints + DCR)
+    const oauthCreated = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers`,
+      "POST",
+      {
+        name: "AzDO OAuth",
+        url: `${mock.baseUrl}/mcp`,
+        authMode: "oauth",
+        oauth: {
+          authorizationEndpoint: discovered.discovery.authorizationEndpoint,
+          tokenEndpoint: discovered.discovery.tokenEndpoint,
+          deviceAuthorizationEndpoint: discovered.discovery.deviceAuthorizationEndpoint,
+          registrationEndpoint: `${mock.baseUrl}/oauth/register`,
+          supportsDeviceCode: true,
+          supportsDynamicRegistration: true,
+          scopes: ["vso.work", "offline_access"],
+        },
+      },
+      201,
+    );
+    const oauthServerId = oauthCreated.server.id;
+
+    // 3a. PKCE Flow — Same-session browser callback auto-completes immediately
+    const sameSessionStart = await authedJson<{
+      transactionId: string;
+      mode: string;
+      authorizationUrl: string;
+    }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${oauthServerId}/oauth/start`,
+      "POST",
+      { mode: "authorization_code" },
+    );
+    expect(sameSessionStart.mode).toBe("authorization_code");
+
+    const idpRedirect1 = await fetch(sameSessionStart.authorizationUrl, {
+      redirect: "manual",
+      signal: operationSignal(),
+    });
+    expect(idpRedirect1.status).toBe(302);
+    const callbackUrl1 = new URL(idpRedirect1.headers.get("location")!);
+
+    const callbackResponse1 = await requestWithCookies(
+      application,
+      cookies,
+      `${callbackUrl1.pathname}${callbackUrl1.search}`,
+      { method: "GET" },
+    );
+    expect(callbackResponse1.status).toBe(200);
+    const callbackHtml1 = await callbackResponse1.text();
+    expect(callbackHtml1).toContain("Connected");
+
+    const txStatus1 = await authedJson<{ transaction: { state: string; server?: McpServerView } }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${oauthServerId}/oauth/transactions/${sameSessionStart.transactionId}`,
+    );
+    expect(txStatus1.transaction.state).toBe("completed");
+    expect(txStatus1.transaction.server?.status).toBe("connected");
+    expect(txStatus1.transaction.server?.tools).toHaveLength(2);
+
+    // 3b. PKCE Flow — Unauthenticated browser callback -> 8-char confirmation code -> complete
+    const unauthStart = await authedJson<{
+      transactionId: string;
+      authorizationUrl: string;
+    }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${oauthServerId}/oauth/start`,
+      "POST",
+      { mode: "authorization_code" },
+    );
+    const idpRedirect2 = await fetch(unauthStart.authorizationUrl, {
+      redirect: "manual",
+      signal: operationSignal(),
+    });
+    expect(idpRedirect2.status).toBe(302);
+    const callbackUrl2 = new URL(idpRedirect2.headers.get("location")!);
+
+    // Hit callback WITHOUT Clanky session cookies (simulates another browser profile/machine)
+    const callbackResponse2 = await application.request(
+      `${callbackUrl2.pathname}${callbackUrl2.search}`,
+      { method: "GET" },
+    );
+    expect(callbackResponse2.status).toBe(200);
+    const callbackHtml2 = await callbackResponse2.text();
+    const codeMatch = callbackHtml2.match(/<div class="code">([A-Z0-9-]+)<\/div>/);
+    expect(codeMatch).not.toBeNull();
+    const confirmationCode = codeMatch![1]!;
+
+    const txStatus2 = await authedJson<{ transaction: { state: string } }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${oauthServerId}/oauth/transactions/${unauthStart.transactionId}`,
+    );
+    expect(txStatus2.transaction.state).toBe("awaiting_confirmation");
+
+    const confirmed = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${oauthServerId}/oauth/complete`,
+      "POST",
+      {
+        transactionId: unauthStart.transactionId,
+        confirmationCode,
+      },
+    );
+    expect(confirmed.server.status).toBe("connected");
+
+    // 3c. PKCE Flow — Manual redirect URL paste-back (other machine never contacts Clanky)
+    const manualStart = await authedJson<{
+      transactionId: string;
+      authorizationUrl: string;
+    }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${oauthServerId}/oauth/start`,
+      "POST",
+      { mode: "authorization_code" },
+    );
+    const idpRedirect3 = await fetch(manualStart.authorizationUrl, {
+      redirect: "manual",
+      signal: operationSignal(),
+    });
+    expect(idpRedirect3.status).toBe(302);
+    const pastedCallbackUrl = idpRedirect3.headers.get("location")!;
+
+    const manualCompleted = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${oauthServerId}/oauth/complete`,
+      "POST",
+      {
+        transactionId: manualStart.transactionId,
+        pastedCallbackUrl,
+      },
+    );
+    expect(manualCompleted.server.status).toBe("connected");
+
+    // 4. Device Code Flow (RFC 8628)
+    const deviceStart = await authedJson<{
+      transactionId: string;
+      mode: string;
+      userCode: string;
+      verificationUri: string;
+    }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${oauthServerId}/oauth/start`,
+      "POST",
+      { mode: "device_code" },
+    );
+    expect(deviceStart.mode).toBe("device_code");
+    expect(deviceStart.userCode).toBe("WXYZ-1234");
+    expect(deviceStart.verificationUri).toBe(`${mock.baseUrl}/device`);
+
+    mock.approveDeviceCode(deviceStart.userCode);
+
+    const deadline = Date.now() + OPERATION_TIMEOUT_MS;
+    let deviceDone = false;
+    while (Date.now() < deadline) {
+      const poll = await authedJson<{ transaction: { state: string; server?: McpServerView } }>(
+        `/api/workspaces/${workspaceA.id}/mcp-servers/${oauthServerId}/oauth/transactions/${deviceStart.transactionId}`,
+      );
+      if (poll.transaction.state === "completed") {
+        expect(poll.transaction.server?.status).toBe("connected");
+        deviceDone = true;
+        break;
+      }
+      await Bun.sleep(250);
+    }
+    expect(deviceDone).toBe(true);
+
+    // 5. Serialized concurrent rotating refresh token + concurrent metadata update
+    mock.expireAccessTokensOnly();
+    const refreshesBefore = mock.refreshCallCount;
+
+    const [v1, v2, v3, metadataPatch] = await Promise.all([
+      authedJson<{ server: McpServerView }>(`/api/workspaces/${workspaceA.id}/mcp-servers/${oauthServerId}/verify`, "POST"),
+      authedJson<{ server: McpServerView }>(`/api/workspaces/${workspaceA.id}/mcp-servers/${oauthServerId}/verify`, "POST"),
+      authedJson<{ server: McpServerView }>(`/api/workspaces/${workspaceA.id}/mcp-servers/${oauthServerId}/verify`, "POST"),
+      authedJson<{ server: McpServerView }>(`/api/workspaces/${workspaceA.id}/mcp-servers/${oauthServerId}`, "PATCH", {
+        name: "Mock OAuth MCP Renamed",
+        oauth: {
+          redirectUri: "https://override.example.test/callback",
+        },
+      }),
+    ]);
+
+    for (const result of [v1, v2, v3]) {
+      expect(result.server.status).toBe("connected");
+      expect(result.server.tools).toHaveLength(2);
+    }
+    expect(metadataPatch.server.name).toBe("Mock OAuth MCP Renamed");
+    expect(metadataPatch.server.oauth?.redirectUri).toBe("https://override.example.test/callback");
+    // Single-flight refresh lock ensures the rotating refresh token is consumed only once!
+    expect(mock.refreshCallCount - refreshesBefore).toBe(1);
+
+    // Clearing OAuth override via explicit null removes it rather than retaining old value
+    const clearedOAuth = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${oauthServerId}`,
+      "PATCH",
+      { oauth: { redirectUri: null } },
+    );
+    expect(clearedOAuth.server.oauth?.redirectUri).toBeUndefined();
+
+    // Subsequent refresh still succeeds because concurrent PATCH did not clobber the rotated refresh token
+    mock.expireAccessTokensOnly();
+    const postPatchVerify = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${oauthServerId}/verify`,
+      "POST",
+    );
+    expect(postPatchVerify.server.status).toBe("connected");
+
+    // 5b. Basic-auth username edit without re-sending PAT preserves stored PAT
+    const updatedPatUser = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${patCreated.server.id}`,
+      "PATCH",
+      { credentials: { basicUsername: "bob" } },
+    );
+    expect(updatedPatUser.server.basicUsername).toBe("bob");
+    const patAfterRename = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${patCreated.server.id}/verify`,
+      "POST",
+    );
+    expect(patAfterRename.server.status).toBe("connected");
+
+    // 5c. Partial custom header update preserves untouched headers and removes only removeHeaderNames
+    const customCreate = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers`,
+      "POST",
+      {
+        name: "Custom Headers MCP",
+        url: `${mock.baseUrl}/mcp-custom-headers`,
+        authMode: "custom_headers",
+        credentials: {
+          headers: {
+            "x-header-a": "alpha-v1",
+            "x-header-b": "beta-1",
+            "x-header-c": "gamma-remove",
+          },
+        },
+      },
+      201,
+    );
+    const customUpdate = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${customCreate.server.id}`,
+      "PATCH",
+      {
+        credentials: {
+          headers: { "x-header-a": "alpha-v2" },
+          removeHeaderNames: ["x-header-c"],
+        },
+      },
+    );
+    expect((customUpdate.server.customHeaderNames ?? []).sort()).toEqual(["x-header-a", "x-header-b"]);
+    const customVerify = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${customCreate.server.id}/verify`,
+      "POST",
+    );
+    expect(customVerify.server.status).toBe("connected");
+    expect(customVerify.server.tools).toHaveLength(2);
+
+    // 5d. Non-MCP HTTP 200 HTML endpoint must fail verify instead of passing with 0 tools
+    const htmlCreate = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers`,
+      "POST",
+      {
+        name: "Invalid HTML Endpoint",
+        url: `${mock.baseUrl}/html-200`,
+        authMode: "none",
+      },
+      201,
+    );
+    const htmlVerify = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${htmlCreate.server.id}/verify`,
+      "POST",
+    );
+    expect(htmlVerify.server.status).toBe("error");
+    expect(htmlVerify.server.lastError).toBeTruthy();
+
+    // 6. Revoked refresh token -> auth_required -> disconnect
+    mock.revokeAllTokens();
+    const expiredVerify = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${oauthServerId}/verify`,
+      "POST",
+    );
+    expect(expiredVerify.server.status).toBe("auth_required");
+
+    const disconnected = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${oauthServerId}/oauth/disconnect`,
+      "POST",
+    );
+    expect(disconnected.server.status).toBe("disconnected");
+    expect(disconnected.server.hasCredentials).toBe(false);
+
+    // 7. Workspace isolation & delete cascade
+    const listB = await authedJson<{ servers: McpServerView[] }>(
+      `/api/workspaces/${workspaceB.id}/mcp-servers`,
+    );
+    expect(listB.servers).toEqual([]);
+
+    const listA = await authedJson<{ servers: McpServerView[] }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers`,
+    );
+    expect(listA.servers).toHaveLength(4);
+
+    await authedJson(`/api/workspaces/${workspaceA.id}`, "DELETE", {
+      deleteServerDirectory: false,
+    });
+    const afterDelete = await requestWithCookies(
+      application,
+      cookies,
+      `/api/workspaces/${workspaceA.id}/mcp-servers`,
+      { method: "GET" },
+    );
+    expect(afterDelete.status).toBe(404);
+  } catch (error) {
+    console.error(await application.diagnostics());
+    throw error;
+  } finally {
+    try {
+      await application.cleanup();
+    } finally {
+      await mock.stop();
+    }
+  }
+}, 60_000);

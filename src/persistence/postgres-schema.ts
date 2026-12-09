@@ -1,8 +1,8 @@
 import type { SqlExecutor } from "./sql-connection";
 
-export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 111;
+export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 112;
 
-// Captured from an empty SQLite Controller database upgraded through version 111
+// Captured from an empty SQLite Controller database upgraded through version 112
 // and initialized by the account store. No historical SQLite DDL runs here.
 // Binary text collation keeps SQLite's ordinary comparisons and ordering;
 // timestamps and JSON stay text, and flags remain integer 0/1.
@@ -823,6 +823,29 @@ const schema = [
     updated_at TEXT COLLATE "C" NOT NULL
   )`,
 
+  `CREATE TABLE workspace_mcp_servers (
+    id TEXT COLLATE "C" PRIMARY KEY,
+    workspace_id TEXT COLLATE "C" NOT NULL
+      REFERENCES workspaces(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
+    user_id TEXT COLLATE "C" NOT NULL
+      REFERENCES webapp_users(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
+    name TEXT COLLATE "C" NOT NULL,
+    url TEXT COLLATE "C" NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    auth_mode TEXT COLLATE "C" NOT NULL CHECK (auth_mode IN ('none', 'bearer', 'basic_pat', 'custom_headers', 'oauth')),
+    oauth_config_json TEXT COLLATE "C",
+    credentials_json TEXT COLLATE "C",
+    token_version BIGINT NOT NULL DEFAULT 0,
+    token_expires_at TEXT COLLATE "C",
+    status TEXT COLLATE "C" NOT NULL DEFAULT 'disconnected' CHECK (status IN ('disconnected', 'pending_auth', 'connected', 'auth_required', 'error')),
+    last_error TEXT COLLATE "C",
+    last_verified_at TEXT COLLATE "C",
+    tools_json TEXT COLLATE "C" NOT NULL DEFAULT '[]',
+    created_at TEXT COLLATE "C" NOT NULL,
+    updated_at TEXT COLLATE "C" NOT NULL,
+    UNIQUE(workspace_id, name)
+  )`,
+
   `CREATE TABLE collaboration_invitation_workspaces (
     invitation_id TEXT COLLATE "C" NOT NULL,
     owner_user_id TEXT COLLATE "C" NOT NULL,
@@ -1036,6 +1059,9 @@ const schema = [
   `CREATE INDEX idx_workspace_icons_user_id
     ON workspace_icons(user_id)`,
 
+  `CREATE INDEX idx_workspace_mcp_servers_workspace
+    ON workspace_mcp_servers(workspace_id, user_id, created_at ASC, id ASC)`,
+
   `CREATE INDEX idx_chats_trash
     ON chats(user_id, deleted_at DESC, id DESC) WHERE deleted_at IS NOT NULL`,
 
@@ -1228,6 +1254,45 @@ export async function upgradeControllerPostgresFrom110(transaction: SqlExecutor)
     "UPDATE mesh_protocol_state SET current_version = 9, updated_at = $1 WHERE singleton = 1 AND current_version = 8",
     [now],
   );
+  await transaction.run(
+    `INSERT INTO schema_migrations (version, name, applied_at)
+     VALUES (111, 'controller_postgres_baseline', $1)
+     ON CONFLICT(version) DO NOTHING`,
+    [now],
+  );
+}
+
+export async function upgradeControllerPostgresFrom111(transaction: SqlExecutor): Promise<void> {
+  if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
+  await transaction.run(`
+    CREATE TABLE IF NOT EXISTS workspace_mcp_servers (
+      id TEXT COLLATE "C" PRIMARY KEY,
+      workspace_id TEXT COLLATE "C" NOT NULL
+        REFERENCES workspaces(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
+      user_id TEXT COLLATE "C" NOT NULL
+        REFERENCES webapp_users(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
+      name TEXT COLLATE "C" NOT NULL,
+      url TEXT COLLATE "C" NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+      auth_mode TEXT COLLATE "C" NOT NULL CHECK (auth_mode IN ('none', 'bearer', 'basic_pat', 'custom_headers', 'oauth')),
+      oauth_config_json TEXT COLLATE "C",
+      credentials_json TEXT COLLATE "C",
+      token_version BIGINT NOT NULL DEFAULT 0,
+      token_expires_at TEXT COLLATE "C",
+      status TEXT COLLATE "C" NOT NULL DEFAULT 'disconnected' CHECK (status IN ('disconnected', 'pending_auth', 'connected', 'auth_required', 'error')),
+      last_error TEXT COLLATE "C",
+      last_verified_at TEXT COLLATE "C",
+      tools_json TEXT COLLATE "C" NOT NULL DEFAULT '[]',
+      created_at TEXT COLLATE "C" NOT NULL,
+      updated_at TEXT COLLATE "C" NOT NULL,
+      UNIQUE(workspace_id, name)
+    )
+  `);
+  await transaction.run(`
+    CREATE INDEX IF NOT EXISTS idx_workspace_mcp_servers_workspace
+      ON workspace_mcp_servers(workspace_id, user_id, created_at ASC, id ASC)
+  `);
+  const now = new Date().toISOString();
   await transaction.run(
     `INSERT INTO schema_migrations (version, name, applied_at)
      VALUES ($1, 'controller_postgres_baseline', $2)

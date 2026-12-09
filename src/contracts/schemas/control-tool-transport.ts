@@ -6,6 +6,13 @@ export const ControlToolRequestSchema = z.discriminatedUnion("operation", [
   ControlToolInvocationSchema.extend({
     operation: z.literal("call"), name: z.string().regex(/^[A-Za-z0-9_-]+$/).max(128),
   }).strict(),
+  z.object({ operation: z.literal("mcp.targets") }).strict(),
+  z.object({
+    operation: z.literal("mcp.refresh"),
+    serverId: z.string().min(1).max(200),
+    expectedTokenVersion: z.number().int().nonnegative(),
+    forceRefresh: z.boolean().optional(),
+  }).strict(),
 ]);
 export type ControlToolRequest = z.infer<typeof ControlToolRequestSchema>;
 

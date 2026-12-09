@@ -18,7 +18,7 @@ import {
   CLANKY_REALTIME_RESOURCES, type ClankyRealtimeResource, type ClankyStreamEvent,
   type ClankyRealtimeEvent, type RetainedChatEvent, type TranscriptResourceChange,
 } from "@/shared/realtime";
-import type { MeshStateEvent, HarnessStateEvent } from "./core/event-emitter";
+import type { MeshStateEvent, HarnessStateEvent, WorkspaceMcpStateEvent } from "./core/event-emitter";
 import type { ChatPullRequestChange } from "./core/chat-pull-request-cache";
 import { createToolCallSummary, projectTranscriptMessage, serializeExecutionHostRef } from "@/shared";
 import type { ControlUiActionEvent } from "@/shared/clanky-control";
@@ -44,7 +44,8 @@ export type ClankyDomainEvent =
   | MeshStateEvent
   | ControlUiActionEvent
   | LiveVoiceActivityEvent
-  | SubagentEvent;
+  | SubagentEvent
+  | WorkspaceMcpStateEvent;
 
 type ResourceAction = Extract<RealtimeAction, "changed" | "deleted">;
 
@@ -377,6 +378,14 @@ export function publishClankyDomainEvent(
         owner,
         CLANKY_REALTIME_RESOURCES.workerUpdateJobs,
         event.workerUpdateJobId,
+      );
+      return;
+    case "workspace-mcp.changed":
+      publishChanged(
+        publisher,
+        owner,
+        CLANKY_REALTIME_RESOURCES.workspaces,
+        event.workspaceId,
       );
       return;
     case "worker-update.deleted":

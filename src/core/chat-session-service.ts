@@ -18,6 +18,10 @@ import { backendManager, buildConnectionConfig } from "./backend";
 import { sshKeyAccessService } from "./ssh-key-access-service";
 import { managedContextIdentityResolver } from "./managed-context-identity";
 import { createExecutionControlConnection } from "./control-tool-transport";
+import { workspaceMcpService } from "./workspace-mcp-service";
+import { workspaceMcpEventEmitter } from "./event-emitter";
+import { WorkerMcpProxy } from "./worker-mcp-proxy";
+import { MeshHarnessBackend } from "../backends/mesh-harness-backend";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { requireExecutionOwnerUserId } from "../context/user-context";
 import { createOwnedHarnessSession, resumeOwnedHarnessSession } from "./harness-session";
@@ -64,6 +68,8 @@ export class ChatSessionService implements ChatSessionPort {
   private readonly hasActiveStream: (chatId: string) => boolean;
   private readonly directChatBackends = new Map<string, Backend>();
   private readonly connectedControlStates = new WeakMap<Backend, boolean>();
+  private readonly connectedMcpSignatures = new WeakMap<Backend, string>();
+  private readonly localMcpProxies = new Map<string, { workspaceId: string; proxy: WorkerMcpProxy }>();
   private readonly onHarnessEvent: ChatSessionServiceDependencies["onHarnessEvent"];
   private readonly onNativeSession: ChatSessionServiceDependencies["onNativeSession"];
   private readonly onNativeDisconnect: ChatSessionServiceDependencies["onNativeDisconnect"];
@@ -76,6 +82,17 @@ export class ChatSessionService implements ChatSessionPort {
     this.onHarnessEvent = dependencies.onHarnessEvent;
     this.onNativeSession = dependencies.onNativeSession;
     this.onNativeDisconnect = dependencies.onNativeDisconnect;
+    workspaceMcpEventEmitter.subscribe((event) => {
+      if (!event.credentialInvalidated) return;
+      for (const entry of this.localMcpProxies.values()) {
+        if (entry.workspaceId !== event.workspaceId) continue;
+        if (event.serverId) {
+          entry.proxy.invalidateTarget(event.serverId);
+        } else {
+          entry.proxy.invalidateAll();
+        }
+      }
+    });
   }
 
   async getChatAdapter(chat: Chat): Promise<HarnessCapabilities["adapter"]> {
@@ -156,27 +173,70 @@ export class ChatSessionService implements ChatSessionPort {
     await this.backendManager.getBackendAsync(workspaceId);
     const backend = this.getChatBackend(stagedWorking.chat.config.id, workspaceId);
     const controlTools = !options.releaseOnly && isClankyControlChat(stagedWorking.chat, backend.harness.capabilities.adapter);
+    const ownerUserId = requireExecutionOwnerUserId();
+    const mcpTargets = options.releaseOnly
+      ? []
+      : await workspaceMcpService.getProxyTargetsForWorkspace(workspaceId);
+    const mcpSignature = mcpTargets
+      .map((target) => `${target.serverId}:${target.serverKey}:${target.url}:${target.authEpoch}`)
+      .join("|");
     const backendConnected = backend.isConnected();
     const controlModeChanged = backendConnected
       && this.connectedControlStates.get(backend) !== controlTools;
-    if (!backendConnected || backend.getDirectory() !== stagedWorking.directory || controlModeChanged) {
+    const mcpModeChanged = backendConnected
+      && (this.connectedMcpSignatures.get(backend) ?? "") !== mcpSignature;
+    if (!backendConnected || backend.getDirectory() !== stagedWorking.directory || controlModeChanged || mcpModeChanged) {
       await this.onNativeDisconnect?.(chat.config.id);
       await harnessActivityService.close({ kind: "chat", id: chat.config.id });
+      await this.stopLocalMcpProxy(chat.config.id);
       await backend.disconnect();
       const control = controlTools ? await createExecutionControlConnection(
         await managedContextIdentityResolver.forChat(stagedWorking.chat.config.id, workspaceId),
       ) : undefined;
-      await runHarnessOperation({ adapter: backend.harness.capabilities.adapter, operation: "connect", chatId: chat.config.id }, async () => backend.connect({
-        ...buildConnectionConfig(
-          await this.backendManager.getWorkspaceSettings(workspaceId),
-          stagedWorking.directory,
-          await sshKeyAccessService.environment(requireExecutionOwnerUserId(), { kind: "workspace", id: workspaceId }),
-        ),
-        control,
-        controlTools,
-        continuity: await this.continuityConfig(chat, options.releaseOnly),
-      }, options.signal));
+      const workspaceSettings = await this.backendManager.getWorkspaceSettings(workspaceId);
+      let localProxy: WorkerMcpProxy | undefined;
+      let mcpServers: ReturnType<WorkerMcpProxy["getEndpoints"]> | undefined;
+      let workspaceMcp: { workspaceId: string; ownerUserId: string } | undefined;
+      if (mcpTargets.length > 0) {
+        if (backend instanceof MeshHarnessBackend) {
+          workspaceMcp = { workspaceId, ownerUserId };
+        } else {
+          localProxy = new WorkerMcpProxy(mcpTargets, {
+            refreshTarget: (serverId, expectedTokenVersion, forceRefresh) =>
+              workspaceMcpService.refreshProxyTarget({
+                workspaceId,
+                ownerUserId,
+                serverId,
+                expectedTokenVersion,
+                forceRefresh,
+              }),
+          });
+          await localProxy.start();
+          this.localMcpProxies.set(chat.config.id, { workspaceId, proxy: localProxy });
+          mcpServers = localProxy.getEndpoints();
+        }
+      }
+      try {
+        await runHarnessOperation({ adapter: backend.harness.capabilities.adapter, operation: "connect", chatId: chat.config.id }, async () => backend.connect({
+          ...buildConnectionConfig(
+            workspaceSettings,
+            stagedWorking.directory,
+            await sshKeyAccessService.environment(ownerUserId, { kind: "workspace", id: workspaceId }),
+          ),
+          control,
+          controlTools,
+          mcpServers,
+          workspaceMcp,
+          continuity: await this.continuityConfig(chat, options.releaseOnly),
+        }, options.signal));
+      } catch (error) {
+        if (localProxy) {
+          await this.stopLocalMcpProxy(chat.config.id);
+        }
+        throw error;
+      }
       this.connectedControlStates.set(backend, controlTools);
+      this.connectedMcpSignatures.set(backend, mcpSignature);
     }
 
     return backend;
@@ -531,12 +591,24 @@ export class ChatSessionService implements ChatSessionPort {
         log.error("Failed to disconnect execution-host chat backend", { chatId, error: String(error) });
       }
     }
+    await this.stopLocalMcpProxy(chatId);
     const backendDisconnected = await this.backendManager.disconnectChat(chatId);
     if (releaseError) throw releaseError;
     if (directDisconnectError) {
       throw directDisconnectError;
     }
     return backendDisconnected;
+  }
+
+  private async stopLocalMcpProxy(chatId: string): Promise<void> {
+    const entry = this.localMcpProxies.get(chatId);
+    if (!entry) return;
+    this.localMcpProxies.delete(chatId);
+    try {
+      await entry.proxy.stop();
+    } catch (error) {
+      log.warn("Failed to stop local MCP proxy", { chatId, error: String(error) });
+    }
   }
 
   private async sessionContext(chat: Chat, backend: Backend): Promise<Omit<HarnessConversationBinding, "adapter" | "nativeId">> {

@@ -64,6 +64,7 @@ export const EXECUTION_HOST_CAPABILITY_IDS = [
   "environmentLifecycle",
   "tcpTunnel",
   "serverHealth",
+  "workspaceMcp",
 ] as const;
 export type ExecutionHostCapabilityId = typeof EXECUTION_HOST_CAPABILITY_IDS[number];
 
@@ -94,6 +95,7 @@ export const EXECUTION_HOST_CAPABILITY_VERSIONS = {
   environmentLifecycle: 1,
   tcpTunnel: 1,
   serverHealth: 1,
+  workspaceMcp: 1,
 } as const satisfies Record<ExecutionHostCapabilityId, number>;
 
 export const WORKSPACE_EXECUTION_HOST_CAPABILITIES = [
@@ -172,6 +174,7 @@ export const POSIX_EXECUTION_HOST_CAPABILITIES: ExecutionHostCapabilities = {
   environmentLifecycle: 1,
   tcpTunnel: 1,
   serverHealth: 1,
+  workspaceMcp: 1,
 };
 
 export function normalizeExecutionHostPlatform(

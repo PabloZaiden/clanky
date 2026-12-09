@@ -162,6 +162,7 @@ export const SCHEMA_TABLE_INVENTORY: readonly SchemaTableDefinition[] = [
   currentTable("chats", "clanky"),
   resetOnlyTable("ssh_servers", "clanky"),
   currentTable("workspace_icons", "clanky"),
+  currentTable("workspace_mcp_servers", "clanky"),
   currentTable("workspaces", "clanky"),
   currentTable("execution_hosts", "clanky"),
   currentTable("preferences", "clanky"),

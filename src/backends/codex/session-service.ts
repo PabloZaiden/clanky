@@ -26,6 +26,7 @@ import { z } from "zod";
 import type { HarnessUsageSnapshot, TokenCounts } from "@/shared/harness-usage";
 import { buildAgentInstructions } from "@/shared/agent-instructions";
 import { controlResultContent } from "@/shared/control-tool-result";
+import type { HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
 
 const DynamicToolCallParamsSchema = z.object({
   threadId: z.string().min(1),
@@ -80,6 +81,7 @@ export class CodexSessionService {
     catalog: CodexModelCatalog;
     events: HarnessEventHub;
     control?: ControlToolConnection;
+    mcpServers?: readonly HarnessMcpProxyEndpoint[];
   }) {
     this.secrets = new SecretCoordinator(dependencies.events);
     this.unsubscribe = dependencies.runtime.rpc.onNotification((event) => {
@@ -116,10 +118,11 @@ export class CodexSessionService {
       description: secretToolDefinition.description,
       inputSchema: secretToolDefinition.inputSchema,
     });
+    const threadConfig = await this.buildThreadConfig(options.ownership.questionPolicy);
     const result = await this.dependencies.runtime.rpc.request("thread/start", {
       cwd: options.directory, model: options.model, ephemeral: false,
       approvalPolicy: "never", sandbox: "danger-full-access", allowProviderModelFallback: false,
-      config: await codexQuestionConfig(this.dependencies.runtime, options.ownership.questionPolicy),
+      config: threadConfig,
       developerInstructions: await this.instructions({
         ...options.ownership,
         htmlArtifacts: dynamicTools.some((tool) => tool.name === "clanky_html_render") ? 1 : undefined,
@@ -165,10 +168,11 @@ export class CodexSessionService {
   private async resumeNative(binding: HarnessConversationBinding): Promise<AgentSession> {
     if (binding.controlTools) await this.nativeControlTools(binding.controlChatId);
     // Core supplies only its persisted owned binding; no native directory/session import.
+    const threadConfig = await this.buildThreadConfig(binding.questionPolicy);
     const result = await this.dependencies.runtime.rpc.request("thread/resume", {
       threadId: binding.nativeId, excludeTurns: true, cwd: binding.directory,
       approvalPolicy: "never", sandbox: "danger-full-access",
-      config: await codexQuestionConfig(this.dependencies.runtime, binding.questionPolicy),
+      config: threadConfig,
       developerInstructions: await this.instructions(binding),
     });
     if (result.thread.cwd !== binding.directory || result.thread.parentThreadId !== null) {
@@ -176,6 +180,25 @@ export class CodexSessionService {
     }
 
     return this.attach(result.thread, binding);
+  }
+
+  private async buildThreadConfig(questionPolicy: HarnessConversationBinding["questionPolicy"]) {
+    const base = (await codexQuestionConfig(this.dependencies.runtime, questionPolicy)) ?? {};
+    const mcpServers = this.dependencies.mcpServers;
+    if (!mcpServers || mcpServers.length === 0) {
+      return base;
+    }
+    const mcpConfig: Record<string, { url: string; http_headers: Record<string, string> }> = {};
+    for (const endpoint of mcpServers) {
+      mcpConfig[endpoint.serverKey] = {
+        url: endpoint.url,
+        http_headers: endpoint.headers,
+      };
+    }
+    return {
+      ...base,
+      mcp_servers: mcpConfig,
+    };
   }
 
   private async instructions(binding: Pick<HarnessConversationBinding, "controlTools" | "htmlArtifacts" | "questionPolicy" | "secretFiles">): Promise<string | undefined> {

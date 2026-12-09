@@ -32,6 +32,8 @@ import {
 import type { AgentProvider } from "@/shared/settings";
 import { terminateSubprocessTree } from "../subprocess-termination";
 import { assertGitCommand } from "../git-command-policy";
+import type { WorkerMcpOperation } from "@/contracts/schemas/workspace-mcp";
+import { executeWorkerMcpOperation, type WorkerMcpOperationResult } from "../worker-mcp-operations";
 
 const LOG_PREFIX = "[CommandExecutor]";
 const DEFAULT_TIMEOUT_MS = 30 * 60 * 1000;
@@ -111,6 +113,13 @@ export class CommandExecutorImpl implements CommandExecutor {
 
   async isAgentProviderAvailable(provider: AgentProvider): Promise<boolean> {
     return Bun.which(provider === "opencode" ? "opencode2" : provider) !== null;
+  }
+
+  async executeWorkspaceMcpOperation(
+    operation: WorkerMcpOperation,
+    signal?: AbortSignal,
+  ): Promise<WorkerMcpOperationResult> {
+    return await executeWorkerMcpOperation(operation, signal);
   }
 
   async exec(command: string, args: string[], options?: CommandOptions): Promise<CommandResult> {

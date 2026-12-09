@@ -19,6 +19,7 @@ import type {
   HarnessActivityStopResult, HarnessCleanupResult, HarnessSteerRequest, HarnessInputAdmission,
   HarnessInputRecoveryRequest,
 } from "@/shared/harness-control";
+import type { HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
 import type { HarnessEvent, HarnessEventScope } from "@/shared/harness-events";
 import type { HarnessUsageSnapshot, TokenCounts } from "@/shared/harness-usage";
 import type { ClankyControlContext } from "@/shared/clanky-control";
@@ -87,6 +88,7 @@ export class ClaudeBackend implements Backend {
   private directory = "";
   private control?: ControlToolConnection;
   private controlTools?: ClankyControlToolService;
+  private mcpServers: readonly HarnessMcpProxyEndpoint[] = [];
   private opening?: Promise<void>;
   private closing?: Promise<void>;
   private startupAbort?: AbortController;
@@ -111,6 +113,7 @@ export class ClaudeBackend implements Backend {
     if (config.mesh) throw new HarnessError("harness_unsupported_feature", "Claude must run on the selected execution host.");
     this.directory = config.directory;
     this.control = config.control;
+    this.mcpServers = config.mcpServers ?? [];
     this.startupAbort = new AbortController();
     const abort = () => this.startupAbort?.abort();
     signal?.addEventListener("abort", abort, { once: true });
@@ -372,7 +375,17 @@ export class ClaudeBackend implements Backend {
         return { behavior: "allow", updatedInput: input };
       },
       disallowedTools: binding.questionPolicy === "interactive" ? [] : ["AskUserQuestion"],
-      ...(mcp ? { mcpServers: { clanky: mcp.server } } : {}),
+      ...(mcp || this.mcpServers.length > 0 ? {
+        mcpServers: {
+          ...Object.fromEntries(
+            this.mcpServers.map((endpoint) => [
+              endpoint.serverKey,
+              { type: "http" as const, url: endpoint.url, headers: endpoint.headers },
+            ]),
+          ),
+          ...(mcp ? { clanky: mcp.server } : {}),
+        },
+      } : {}),
       hooks: {
         PreToolUse: [{ matcher: "^(mcp__clanky__.*|AskUserQuestion)$", hooks: [guard], onFailure: "block" }],
       },
