@@ -553,33 +553,9 @@ class WorkspaceMcpService {
     const hostRef = workspace.executionHostBinding.host;
     try {
       await executionHostService.validateBinding(workspace.executionHostBinding, userId);
-      let descriptor = (await executionHostService.listHosts(userId, hostRef)).find((host) =>
+      const descriptor = (await executionHostService.listHosts(userId, hostRef)).find((host) =>
         executionHostRefsEqual(host.ref, hostRef),
       );
-      if (!descriptor || !descriptor.acceptRemoteExecution) {
-        return {
-          available: false,
-          supportsWorkspaceMcp: false,
-          reason: "The workspace execution host is offline. Connect the worker to discover, test, or authenticate MCP servers.",
-        };
-      }
-      if (
-        !supportsExecutionHostCapability(descriptor.capabilities, "workspaceMcp")
-        && hostRef.kind === "mesh"
-      ) {
-        try {
-          await meshHealthService.refreshWorker(userId, hostRef.nodeId);
-          descriptor = (await executionHostService.listHosts(userId, hostRef)).find((host) =>
-            executionHostRefsEqual(host.ref, hostRef),
-          );
-        } catch (error) {
-          log.warn("Mesh worker capability refresh failed", {
-            workspaceId,
-            workerNodeId: hostRef.nodeId,
-            error: String(error),
-          });
-        }
-      }
       if (!descriptor || !descriptor.acceptRemoteExecution) {
         return {
           available: false,
