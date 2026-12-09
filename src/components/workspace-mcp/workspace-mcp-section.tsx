@@ -21,6 +21,7 @@ import type {
   WorkspaceMcpAuthMode,
   WorkspaceMcpServer,
   WorkspaceMcpStatus,
+  WorkspaceMcpTransport,
 } from "@/shared/workspace-mcp";
 import {
   deleteWorkspaceMcpServer,
@@ -49,10 +50,13 @@ function getMcpStatusVariant(status: WorkspaceMcpStatus): BadgeVariant {
   }
 }
 
-function getMcpStatusLabel(status: WorkspaceMcpStatus): string {
+function getMcpStatusLabel(
+  status: WorkspaceMcpStatus,
+  transport: WorkspaceMcpTransport = "http",
+): string {
   switch (status) {
     case "connected":
-      return "Connected";
+      return transport === "stdio" ? "Ready" : "Connected";
     case "pending_auth":
       return "Pending sign-in";
     case "auth_required":
@@ -61,8 +65,14 @@ function getMcpStatusLabel(status: WorkspaceMcpStatus): string {
       return "Error";
     case "disconnected":
     default:
-      return "Not connected";
+      return transport === "stdio" ? "Configured" : "Not connected";
   }
+}
+
+function formatStdioCommandSummary(server: WorkspaceMcpServer): string {
+  const command = server.stdio?.command ?? "";
+  const args = server.stdio?.args ?? [];
+  return [command, ...args].filter(Boolean).join(" ");
 }
 
 function getAuthModeLabel(mode: WorkspaceMcpAuthMode): string {
@@ -70,7 +80,7 @@ function getAuthModeLabel(mode: WorkspaceMcpAuthMode): string {
     case "oauth":
       return "OAuth";
     case "basic_pat":
-      return "PAT";
+      return "Basic";
     case "bearer":
       return "Bearer";
     case "custom_headers":
@@ -180,11 +190,18 @@ export function WorkspaceMcpSection({ workspaceId }: { workspaceId: string }) {
           <DataList>
             {servers.length > 0 ? servers.map((server) => {
               const rowBusy = busyServerId === server.id;
-              const metaParts = [
-                server.url,
-                getAuthModeLabel(server.authMode),
-                `${server.tools.length} ${server.tools.length === 1 ? "tool" : "tools"}`,
-              ];
+              const isStdio = server.transport === "stdio";
+              const metaParts = isStdio
+                ? [
+                    formatStdioCommandSummary(server),
+                    "Local",
+                    `${server.tools.length} ${server.tools.length === 1 ? "tool" : "tools"}`,
+                  ].filter(Boolean)
+                : [
+                    server.url,
+                    getAuthModeLabel(server.authMode),
+                    `${server.tools.length} ${server.tools.length === 1 ? "tool" : "tools"}`,
+                  ];
               return (
                 <DataListRow
                   key={server.id}
@@ -194,14 +211,14 @@ export function WorkspaceMcpSection({ workspaceId }: { workspaceId: string }) {
                   badge={
                     <div className="flex items-center gap-1.5">
                       <StatusBadge variant={getMcpStatusVariant(server.status)} className="normal-case">
-                        {getMcpStatusLabel(server.status)}
+                        {getMcpStatusLabel(server.status, server.transport)}
                       </StatusBadge>
                       {!server.enabled ? <Badge variant="default" appearance="text">Disabled</Badge> : null}
                     </div>
                   }
                   actions={
                     <div className="flex flex-wrap items-center justify-end gap-1">
-                      {server.authMode === "oauth" ? (
+                      {!isStdio && server.authMode === "oauth" ? (
                         <Button
                           type="button"
                           size="sm"
@@ -211,7 +228,7 @@ export function WorkspaceMcpSection({ workspaceId }: { workspaceId: string }) {
                           {server.status === "connected" ? "Reconnect" : "Sign In"}
                         </Button>
                       ) : null}
-                      {server.authMode === "oauth" && server.hasCredentials ? (
+                      {!isStdio && server.authMode === "oauth" && server.hasCredentials ? (
                         <Button
                           type="button"
                           size="sm"
@@ -277,7 +294,7 @@ export function WorkspaceMcpSection({ workspaceId }: { workspaceId: string }) {
           setEditorOpen(false);
           setEditingServer(null);
           void query.refresh();
-          if (options.startSignIn && saved.authMode === "oauth") {
+          if (options.startSignIn && saved.transport === "http" && saved.authMode === "oauth") {
             setSignInServer(saved);
           }
         }}
@@ -316,7 +333,11 @@ export function WorkspaceMcpSection({ workspaceId }: { workspaceId: string }) {
         onClose={() => setDeleteTarget(null)}
         onConfirm={() => void handleConfirmDelete()}
         title={deleteTarget ? `Delete ${deleteTarget.name}?` : "Delete MCP server?"}
-        message="Stored credentials and OAuth tokens for this MCP server will be permanently removed from this workspace."
+        message={
+          deleteTarget?.transport === "stdio"
+            ? "Configuration and stored environment variables for this MCP server will be permanently removed from this workspace."
+            : "Stored credentials and OAuth tokens for this MCP server will be permanently removed from this workspace."
+        }
         confirmLabel="Delete"
         variant="danger"
         loading={deleting}

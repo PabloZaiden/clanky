@@ -1,6 +1,6 @@
 import type { SqlExecutor } from "./sql-connection";
 
-export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 112;
+export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 113;
 
 // Captured from an empty SQLite Controller database upgraded through version 112
 // and initialized by the account store. No historical SQLite DDL runs here.
@@ -830,7 +830,9 @@ const schema = [
     user_id TEXT COLLATE "C" NOT NULL
       REFERENCES webapp_users(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
     name TEXT COLLATE "C" NOT NULL,
+    transport TEXT COLLATE "C" NOT NULL DEFAULT 'http' CHECK (transport IN ('http', 'stdio')),
     url TEXT COLLATE "C" NOT NULL,
+    stdio_config_json TEXT COLLATE "C",
     enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
     auth_mode TEXT COLLATE "C" NOT NULL CHECK (auth_mode IN ('none', 'bearer', 'basic_pat', 'custom_headers', 'oauth')),
     oauth_config_json TEXT COLLATE "C",
@@ -1291,6 +1293,25 @@ export async function upgradeControllerPostgresFrom111(transaction: SqlExecutor)
   await transaction.run(`
     CREATE INDEX IF NOT EXISTS idx_workspace_mcp_servers_workspace
       ON workspace_mcp_servers(workspace_id, user_id, created_at ASC, id ASC)
+  `);
+  const now = new Date().toISOString();
+  await transaction.run(
+    `INSERT INTO schema_migrations (version, name, applied_at)
+     VALUES (112, 'controller_postgres_baseline', $1)
+     ON CONFLICT(version) DO NOTHING`,
+    [now],
+  );
+}
+
+export async function upgradeControllerPostgresFrom112(transaction: SqlExecutor): Promise<void> {
+  if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
+  await transaction.run(`
+    ALTER TABLE workspace_mcp_servers
+      ADD COLUMN IF NOT EXISTS transport TEXT COLLATE "C" NOT NULL DEFAULT 'http' CHECK (transport IN ('http', 'stdio'))
+  `);
+  await transaction.run(`
+    ALTER TABLE workspace_mcp_servers
+      ADD COLUMN IF NOT EXISTS stdio_config_json TEXT COLLATE "C"
   `);
   const now = new Date().toISOString();
   await transaction.run(

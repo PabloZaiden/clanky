@@ -188,12 +188,25 @@ export class CodexSessionService {
     if (!mcpServers || mcpServers.length === 0) {
       return base;
     }
-    const mcpConfig: Record<string, { url: string; http_headers: Record<string, string> }> = {};
+    const mcpConfig: Record<
+      string,
+      | { url: string; http_headers: Record<string, string> }
+      | { command: string; args: string[]; env?: Record<string, string>; cwd?: string }
+    > = {};
     for (const endpoint of mcpServers) {
-      mcpConfig[endpoint.serverKey] = {
-        url: endpoint.url,
-        http_headers: endpoint.headers,
-      };
+      if (endpoint.transport === "stdio") {
+        mcpConfig[endpoint.serverKey] = {
+          command: endpoint.command,
+          args: [...endpoint.args],
+          ...(endpoint.env && Object.keys(endpoint.env).length > 0 ? { env: endpoint.env } : {}),
+          ...(endpoint.cwd ? { cwd: endpoint.cwd } : {}),
+        };
+      } else {
+        mcpConfig[endpoint.serverKey] = {
+          url: endpoint.url,
+          http_headers: endpoint.headers,
+        };
+      }
     }
     return {
       ...base,

@@ -11,6 +11,8 @@ import { createLogger } from "@pablozaiden/webapp/server";
 const log = createLogger("worker-mcp-ops");
 
 const DEFAULT_TIMEOUT_MS = 15_000;
+const STDIO_VERIFY_TIMEOUT_MS = 30_000;
+const MAX_STDIO_STDERR_BYTES = 4096;
 const MAX_METADATA_BYTES = 256 * 1024;
 const MAX_TOOL_COUNT = 256;
 const MCP_PROTOCOL_VERSION = "2025-03-26";
@@ -445,20 +447,7 @@ async function verifyTools(
         error: "MCP tools/list response is missing a valid tools array.",
       };
     }
-    const rawTools = listResult["tools"];
-    const tools: WorkspaceMcpToolSummary[] = [];
-    for (const item of rawTools) {
-      if (tools.length >= MAX_TOOL_COUNT) break;
-      if (!item || typeof item !== "object") continue;
-      const record = item as Record<string, unknown>;
-      const name = asNonEmptyString(record["name"]);
-      if (!name) continue;
-      const description = asNonEmptyString(record["description"]);
-      tools.push({
-        name,
-        ...(description ? { description } : {}),
-      });
-    }
+    const tools = parseToolSummaries(listResult["tools"]);
     return {
       ok: true,
       tools,
@@ -472,6 +461,265 @@ async function verifyTools(
       authRequired: false,
       error: `Failed to reach MCP server: ${message}`,
     };
+  }
+}
+
+function parseToolSummaries(rawTools: unknown[]): WorkspaceMcpToolSummary[] {
+  const tools: WorkspaceMcpToolSummary[] = [];
+  for (const item of rawTools) {
+    if (tools.length >= MAX_TOOL_COUNT) break;
+    if (!item || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    const name = asNonEmptyString(record["name"]);
+    if (!name) continue;
+    const description = asNonEmptyString(record["description"]);
+    tools.push({
+      name,
+      ...(description ? { description } : {}),
+    });
+  }
+  return tools;
+}
+
+function resolveStdioSpawnCommand(command: string, args: readonly string[]): { ok: true; argv: string[] } | { ok: false; error: string } {
+  const trimmed = command.trim();
+  if (!trimmed) {
+    return { ok: false, error: "Local MCP command is empty." };
+  }
+  const hasPathSeparator = trimmed.includes("/") || trimmed.includes("\\");
+  const resolved = hasPathSeparator ? trimmed : Bun.which(trimmed);
+  if (!resolved) {
+    return { ok: false, error: `Command not found on execution host: ${trimmed}` };
+  }
+  if (process.platform === "win32" && /\.(cmd|bat)$/i.test(resolved)) {
+    return { ok: true, argv: ["cmd.exe", "/d", "/c", resolved, ...args] };
+  }
+  return { ok: true, argv: [resolved, ...args] };
+}
+
+async function verifyStdioTools(
+  params: {
+    command: string;
+    args: readonly string[];
+    cwd?: string;
+    env: Record<string, string>;
+  },
+  signal?: AbortSignal,
+): Promise<WorkerMcpVerifyToolsResult | WorkerMcpVerifyToolsError> {
+  const spawnSpec = resolveStdioSpawnCommand(params.command, params.args);
+  if (!spawnSpec.ok) {
+    return { ok: false, authRequired: false, error: spawnSpec.error };
+  }
+
+  let proc: Bun.Subprocess<"pipe", "pipe", "pipe">;
+  try {
+    proc = Bun.spawn(spawnSpec.argv, {
+      cwd: params.cwd,
+      env: { ...process.env, ...params.env },
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      ok: false,
+      authRequired: false,
+      error: `Failed to start local MCP server: ${message}`,
+    };
+  }
+
+  const stderrChunks: Uint8Array[] = [];
+  let stderrBytes = 0;
+  const stderrReaderPromise = (async () => {
+    const reader = proc.stderr.getReader();
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && stderrBytes < MAX_STDIO_STDERR_BYTES) {
+          const remaining = MAX_STDIO_STDERR_BYTES - stderrBytes;
+          const slice = value.byteLength <= remaining ? value : value.subarray(0, remaining);
+          stderrChunks.push(slice);
+          stderrBytes += slice.byteLength;
+        }
+      }
+    } catch {
+      // ignore stream close errors
+    } finally {
+      reader.releaseLock();
+    }
+  })();
+
+  const getStderrSnippet = (): string => {
+    if (stderrChunks.length === 0) return "";
+    return Buffer.concat(stderrChunks).toString("utf8").trim().replace(/\s+/g, " ").slice(0, 400);
+  };
+
+  const stdoutReader = proc.stdout.getReader();
+  const decoder = new TextDecoder();
+  let stdoutBuffer = "";
+  const pendingMessages: Record<string, unknown>[] = [];
+  const merged = mergeAbortSignal(signal, STDIO_VERIFY_TIMEOUT_MS);
+
+  const onAbort = () => {
+    try { proc.kill(); } catch { /* ignore */ }
+  };
+  merged.signal.addEventListener("abort", onAbort, { once: true });
+
+  async function readNextJsonRpcResponse(expectedId: number): Promise<Record<string, unknown> | null> {
+    while (true) {
+      const queuedIdx = pendingMessages.findIndex((msg) => msg["id"] === expectedId);
+      if (queuedIdx >= 0) {
+        return pendingMessages.splice(queuedIdx, 1)[0] ?? null;
+      }
+      if (merged.signal.aborted) {
+        throw new Error("Timed out waiting for local MCP server response.");
+      }
+      const { done, value } = await stdoutReader.read();
+      if (done) {
+        if (stdoutBuffer.trim().length > 0) {
+          try {
+            const parsed = JSON.parse(stdoutBuffer.trim());
+            stdoutBuffer = "";
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              const rec = parsed as Record<string, unknown>;
+              if (rec["id"] === expectedId) return rec;
+              pendingMessages.push(rec);
+            }
+          } catch {
+            stdoutBuffer = "";
+          }
+        }
+        return null;
+      }
+      stdoutBuffer += decoder.decode(value, { stream: true });
+      let newlineIdx = stdoutBuffer.indexOf("\n");
+      while (newlineIdx !== -1) {
+        const line = stdoutBuffer.slice(0, newlineIdx).trim();
+        stdoutBuffer = stdoutBuffer.slice(newlineIdx + 1);
+        newlineIdx = stdoutBuffer.indexOf("\n");
+        if (!line) continue;
+        try {
+          const parsed = JSON.parse(line);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            pendingMessages.push(parsed as Record<string, unknown>);
+          }
+        } catch {
+          // Ignore non-JSON startup banners written to stdout.
+        }
+      }
+    }
+  }
+
+  function writeJsonRpc(payload: Record<string, unknown>): void {
+    proc.stdin.write(`${JSON.stringify(payload)}\n`);
+    void proc.stdin.flush();
+  }
+
+  try {
+    writeJsonRpc({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: MCP_PROTOCOL_VERSION,
+        capabilities: {},
+        clientInfo: { name: "clanky", version: "1.0.0" },
+      },
+    });
+    const initMsg = await readNextJsonRpcResponse(1);
+    if (!initMsg) {
+      await proc.exited.catch(() => -1);
+      await stderrReaderPromise.catch(() => undefined);
+      const stderrText = getStderrSnippet();
+      return {
+        ok: false,
+        authRequired: false,
+        error: stderrText
+          ? `Local MCP server exited before responding to initialize: ${stderrText}`
+          : "Local MCP server exited before responding to initialize.",
+      };
+    }
+    if (initMsg["error"] && typeof initMsg["error"] === "object") {
+      const errObj = initMsg["error"] as Record<string, unknown>;
+      return {
+        ok: false,
+        authRequired: false,
+        error: asNonEmptyString(errObj["message"]) ?? "Local MCP initialize returned an error.",
+      };
+    }
+    const initResult = (initMsg["result"] && typeof initMsg["result"] === "object" && !Array.isArray(initMsg["result"]))
+      ? (initMsg["result"] as Record<string, unknown>)
+      : null;
+    const serverInfo = (initResult?.["serverInfo"] && typeof initResult["serverInfo"] === "object")
+      ? (initResult["serverInfo"] as Record<string, unknown>)
+      : null;
+
+    writeJsonRpc({ jsonrpc: "2.0", method: "notifications/initialized" });
+    writeJsonRpc({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
+
+    const listMsg = await readNextJsonRpcResponse(2);
+    if (!listMsg) {
+      await proc.exited.catch(() => -1);
+      await stderrReaderPromise.catch(() => undefined);
+      const stderrText = getStderrSnippet();
+      return {
+        ok: false,
+        authRequired: false,
+        error: stderrText
+          ? `Local MCP server exited before responding to tools/list: ${stderrText}`
+          : "Local MCP server exited before responding to tools/list.",
+      };
+    }
+    if (listMsg["error"] && typeof listMsg["error"] === "object") {
+      const errObj = listMsg["error"] as Record<string, unknown>;
+      return {
+        ok: false,
+        authRequired: false,
+        error: asNonEmptyString(errObj["message"]) ?? "Local MCP tools/list returned an error.",
+      };
+    }
+    const listResult = (listMsg["result"] && typeof listMsg["result"] === "object" && !Array.isArray(listMsg["result"]))
+      ? (listMsg["result"] as Record<string, unknown>)
+      : null;
+    if (!listResult || !Array.isArray(listResult["tools"])) {
+      return {
+        ok: false,
+        authRequired: false,
+        error: "Local MCP tools/list response is missing a valid tools array.",
+      };
+    }
+
+    return {
+      ok: true,
+      tools: parseToolSummaries(listResult["tools"]),
+      serverName: asNonEmptyString(serverInfo?.["name"]),
+      serverVersion: asNonEmptyString(serverInfo?.["version"]),
+    };
+  } catch (error) {
+    const stderrText = getStderrSnippet();
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      ok: false,
+      authRequired: false,
+      error: stderrText ? `${message} (${stderrText})` : message,
+    };
+  } finally {
+    merged.signal.removeEventListener("abort", onAbort);
+    merged.cleanup();
+    try { stdoutReader.releaseLock(); } catch { /* ignore */ }
+    try { proc.stdin.end(); } catch { /* ignore */ }
+    try { proc.kill(); } catch { /* ignore */ }
+    await Promise.race([
+      proc.exited.catch(() => undefined),
+      new Promise<void>((resolve) => setTimeout(resolve, 500)),
+    ]);
+    try { proc.kill("SIGKILL"); } catch { /* ignore */ }
+    await Promise.race([
+      stderrReaderPromise.catch(() => undefined),
+      new Promise<void>((resolve) => setTimeout(resolve, 200)),
+    ]);
   }
 }
 
@@ -572,7 +820,15 @@ async function discoverMcpServer(
     const registrationEndpoint = asNonEmptyString(asMeta?.["registration_endpoint"]) ?? undefined;
     const asScopes = asStringArray(asMeta?.["scopes_supported"]);
     const challengeScopes = wwwAuth.scope ? wwwAuth.scope.split(/\s+/).filter(Boolean) : [];
-    const scopesSupported = [...new Set([...challengeScopes, ...prmScopes, ...asScopes])];
+    const baseScopes = challengeScopes.length > 0
+      ? challengeScopes
+      : prmScopes.length > 0
+        ? prmScopes
+        : asScopes;
+    const advertisedOfflineAccess = prmScopes.includes("offline_access") || asScopes.includes("offline_access");
+    const scopesSupported = advertisedOfflineAccess && baseScopes.length > 0 && !baseScopes.includes("offline_access")
+      ? [...new Set([...baseScopes, "offline_access"])]
+      : [...new Set(baseScopes)];
 
     const hasOAuth = Boolean(authorizationEndpoint && tokenEndpoint);
     const recommendedAuthMode = hasOAuth
@@ -872,5 +1128,16 @@ export async function executeWorkerMcpOperation(
 
     case "verifyTools":
       return await verifyTools(operation.url, operation.headers, signal);
+
+    case "verifyStdioTools":
+      return await verifyStdioTools(
+        {
+          command: operation.command,
+          args: operation.args,
+          cwd: operation.cwd,
+          env: operation.env,
+        },
+        signal,
+      );
   }
 }

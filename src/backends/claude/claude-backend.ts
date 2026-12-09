@@ -380,7 +380,14 @@ export class ClaudeBackend implements Backend {
           ...Object.fromEntries(
             this.mcpServers.map((endpoint) => [
               endpoint.serverKey,
-              { type: "http" as const, url: endpoint.url, headers: endpoint.headers },
+              endpoint.transport === "stdio"
+                ? {
+                    type: "stdio" as const,
+                    command: endpoint.command,
+                    args: [...endpoint.args],
+                    ...(endpoint.env && Object.keys(endpoint.env).length > 0 ? { env: endpoint.env } : {}),
+                  }
+                : { type: "http" as const, url: endpoint.url, headers: endpoint.headers },
             ]),
           ),
           ...(mcp ? { clanky: mcp.server } : {}),

@@ -95,12 +95,19 @@ export class OpenCodeControlTools {
       const workspaceMcpEntries = Object.fromEntries(
         this.mcpServers.map((endpoint) => [
           endpoint.serverKey,
-          {
-            type: "remote",
-            url: endpoint.url,
-            headers: endpoint.headers,
-            enabled: true,
-          },
+          endpoint.transport === "stdio"
+            ? {
+                type: "local",
+                command: [endpoint.command, ...endpoint.args],
+                ...(endpoint.env && Object.keys(endpoint.env).length > 0 ? { environment: endpoint.env } : {}),
+                enabled: true,
+              }
+            : {
+                type: "remote",
+                url: endpoint.url,
+                headers: endpoint.headers,
+                enabled: true,
+              },
         ]),
       );
       return {

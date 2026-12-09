@@ -1205,6 +1205,19 @@ export const migrations: Migration[] = [
       `);
     },
   },
+  {
+    version: 113,
+    name: "add_workspace_mcp_stdio",
+    up(db) {
+      const columns = getTableColumns(db, "workspace_mcp_servers");
+      if (!columns.includes("transport")) {
+        db.run("ALTER TABLE workspace_mcp_servers ADD COLUMN transport TEXT NOT NULL DEFAULT 'http' CHECK (transport IN ('http', 'stdio'))");
+      }
+      if (!columns.includes("stdio_config_json")) {
+        db.run("ALTER TABLE workspace_mcp_servers ADD COLUMN stdio_config_json TEXT");
+      }
+    },
+  },
 ];
 
 function getMigrationTableColumns(db: Database, tableName: string): string[] {
