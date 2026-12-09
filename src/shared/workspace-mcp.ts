@@ -1,6 +1,12 @@
 /**
- * Workspace-scoped remote MCP server types and shared helpers.
+ * Workspace-scoped remote (HTTP) and local (stdio) MCP server types and shared helpers.
  */
+
+export const WORKSPACE_MCP_TRANSPORTS = [
+  "http",
+  "stdio",
+] as const;
+export type WorkspaceMcpTransport = typeof WORKSPACE_MCP_TRANSPORTS[number];
 
 export const WORKSPACE_MCP_AUTH_MODES = [
   "none",
@@ -57,11 +63,20 @@ export interface WorkspaceMcpOAuthConfig {
   supportsDynamicRegistration?: boolean;
 }
 
+export interface WorkspaceMcpStdioConfig {
+  command: string;
+  args?: string[];
+  cwd?: string;
+  envVarNames?: string[];
+}
+
 export interface WorkspaceMcpServer {
   id: string;
   workspaceId: string;
   name: string;
+  transport: WorkspaceMcpTransport;
   url: string;
+  stdio?: WorkspaceMcpStdioConfig;
   enabled: boolean;
   authMode: WorkspaceMcpAuthMode;
   oauth?: WorkspaceMcpOAuthConfig;
@@ -105,6 +120,7 @@ export interface WorkspaceMcpOAuthStartResult {
   verificationUriComplete?: string;
   userCode?: string;
   intervalSeconds?: number;
+  supportsDeviceCode?: boolean;
   expiresAt: string;
 }
 
@@ -121,16 +137,31 @@ export interface WorkspaceMcpOAuthTransactionStatus {
 }
 
 /**
- * Runtime-only proxy endpoint specification handed to a harness backend inside the worker.
- * Never carries upstream OAuth tokens or PATs.
+ * Runtime-only MCP server specification handed to a harness backend inside the worker.
+ * Remote HTTP servers go through the ephemeral worker proxy (never carrying upstream tokens/PATs);
+ * local stdio servers are launched directly by the harness on the workspace execution host.
  */
-export interface HarnessMcpProxyEndpoint {
+export interface HarnessMcpHttpEndpoint {
+  transport?: "http";
   serverId: string;
   serverKey: string;
   name: string;
   url: string;
   headers: Record<string, string>;
 }
+
+export interface HarnessMcpStdioEndpoint {
+  transport: "stdio";
+  serverId: string;
+  serverKey: string;
+  name: string;
+  command: string;
+  args: string[];
+  cwd?: string;
+  env: Record<string, string>;
+}
+
+export type HarnessMcpProxyEndpoint = HarnessMcpHttpEndpoint | HarnessMcpStdioEndpoint;
 
 /**
  * Internal credentials payload persisted in controller storage (never serialized to UI responses).
@@ -140,6 +171,7 @@ export type WorkspaceMcpStoredCredentials =
   | { kind: "bearer"; token: string }
   | { kind: "basic_pat"; username: string; pat: string }
   | { kind: "custom_headers"; headers: Record<string, string> }
+  | { kind: "stdio_env"; env: Record<string, string> }
   | {
       kind: "oauth";
       grantId?: string;
@@ -206,4 +238,38 @@ export function normalizeMcpServerKey(name: string, fallbackId: string): string 
     return `mcp-${fallbackId.slice(0, 8)}`;
   }
   return slug;
+}
+
+/**
+ * Wrap a stdio MCP command so harnesses without a native per-server `cwd`
+ * option still launch the server from its configured working directory.
+ * All arguments are passed positionally without shell interpolation.
+ */
+export function resolveStdioCommandWithCwd(
+  command: string,
+  args: readonly string[],
+  cwd?: string,
+  platform: NodeJS.Platform = typeof process !== "undefined" ? process.platform : "linux",
+  bunExecPath: string = typeof process !== "undefined" ? process.execPath : "bun",
+): { command: string; args: string[] } {
+  const trimmedCwd = cwd?.trim();
+  if (!trimmedCwd) {
+    return { command, args: [...args] };
+  }
+  if (platform === "win32") {
+    return {
+      command: bunExecPath,
+      args: [
+        "-e",
+        'const [cwd, cmd, ...rest] = process.argv.slice(1); const child = Bun.spawn([cmd, ...rest], { cwd, stdin: "inherit", stdout: "inherit", stderr: "inherit" }); process.exit(await child.exited);',
+        trimmedCwd,
+        command,
+        ...args,
+      ],
+    };
+  }
+  return {
+    command: "/bin/sh",
+    args: ["-c", 'cd -- "$1" && shift && exec "$@"', "_", trimmedCwd, command, ...args],
+  };
 }

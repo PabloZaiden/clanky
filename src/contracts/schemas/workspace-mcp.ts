@@ -4,6 +4,7 @@ import {
   WORKSPACE_MCP_OAUTH_MODES,
   WORKSPACE_MCP_STATUSES,
   WORKSPACE_MCP_TRANSACTION_STATES,
+  WORKSPACE_MCP_TRANSPORTS,
 } from "@/shared/workspace-mcp";
 
 const HttpUrlSchema = z.string().trim().url().refine(
@@ -20,6 +21,28 @@ const HeaderMapSchema = z.record(
   HeaderNameSchema,
   z.string().max(8192),
 );
+
+const EnvVarNameSchema = z.string().trim().min(1).max(128).regex(
+  /^[A-Za-z_][A-Za-z0-9_]*$/,
+  "Invalid environment variable name.",
+);
+
+const EnvMapSchema = z.record(
+  EnvVarNameSchema,
+  z.string().max(8192),
+);
+
+export const WorkspaceMcpStdioConfigInputSchema = z.object({
+  command: z.string().trim().min(1).max(1024),
+  args: z.array(z.string().max(4096)).max(128).optional(),
+  cwd: z.string().trim().min(1).max(4096).optional(),
+}).strict();
+
+export const WorkspaceMcpStdioConfigUpdateSchema = z.object({
+  command: z.string().trim().min(1).max(1024).optional(),
+  args: z.array(z.string().max(4096)).max(128).nullable().optional(),
+  cwd: z.string().trim().min(1).max(4096).nullable().optional(),
+}).strict();
 
 export const WorkspaceMcpOAuthConfigInputSchema = z.object({
   issuer: HttpUrlSchema.optional(),
@@ -59,20 +82,80 @@ export const WorkspaceMcpCredentialsInputSchema = z.object({
   pat: z.string().min(1).max(8192).optional(),
   headers: HeaderMapSchema.optional(),
   removeHeaderNames: z.array(HeaderNameSchema).max(64).optional(),
+  env: EnvMapSchema.optional(),
+  removeEnvVarNames: z.array(EnvVarNameSchema).max(64).optional(),
 }).strict();
 
 export const CreateWorkspaceMcpServerRequestSchema = z.object({
   name: z.string().trim().min(1).max(100),
-  url: HttpUrlSchema,
+  transport: z.enum(WORKSPACE_MCP_TRANSPORTS).optional(),
+  url: HttpUrlSchema.optional(),
+  stdio: WorkspaceMcpStdioConfigInputSchema.optional(),
   enabled: z.boolean().optional(),
-  authMode: z.enum(WORKSPACE_MCP_AUTH_MODES),
+  authMode: z.enum(WORKSPACE_MCP_AUTH_MODES).optional(),
   oauth: WorkspaceMcpOAuthConfigInputSchema.optional(),
   credentials: WorkspaceMcpCredentialsInputSchema.optional(),
-}).strict();
+}).strict().superRefine((value, ctx) => {
+  const transport = value.transport ?? "http";
+  if (transport === "http") {
+    if (!value.url) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["url"],
+        message: "Server URL is required for remote HTTP MCP servers.",
+      });
+    }
+    if (!value.authMode) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["authMode"],
+        message: "Authentication mode is required for remote HTTP MCP servers.",
+      });
+    }
+    if (value.stdio) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["stdio"],
+        message: "Local stdio configuration is only valid for local stdio MCP servers.",
+      });
+    }
+  } else {
+    if (!value.stdio?.command) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["stdio", "command"],
+        message: "Command is required for local stdio MCP servers.",
+      });
+    }
+    if (value.url) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["url"],
+        message: "Server URL is not used for local stdio MCP servers.",
+      });
+    }
+    if (value.authMode && value.authMode !== "none") {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["authMode"],
+        message: "Local stdio MCP servers do not use HTTP authentication.",
+      });
+    }
+    if (value.oauth) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["oauth"],
+        message: "OAuth configuration is not used for local stdio MCP servers.",
+      });
+    }
+  }
+});
 
 export const UpdateWorkspaceMcpServerRequestSchema = z.object({
   name: z.string().trim().min(1).max(100).optional(),
+  transport: z.enum(WORKSPACE_MCP_TRANSPORTS).optional(),
   url: HttpUrlSchema.optional(),
+  stdio: WorkspaceMcpStdioConfigUpdateSchema.nullable().optional(),
   enabled: z.boolean().optional(),
   authMode: z.enum(WORKSPACE_MCP_AUTH_MODES).optional(),
   oauth: WorkspaceMcpOAuthConfigUpdateSchema.nullable().optional(),
@@ -192,6 +275,13 @@ export const WorkerMcpOperationSchema = z.discriminatedUnion("operation", [
     url: HttpUrlSchema,
     headers: z.record(z.string(), z.string()),
   }).strict(),
+  z.object({
+    operation: z.literal("verifyStdioTools"),
+    command: z.string().min(1).max(1024),
+    args: z.array(z.string().max(4096)).max(128),
+    cwd: z.string().max(4096).optional(),
+    env: z.record(z.string(), z.string()),
+  }).strict(),
 ]);
 
 export type WorkerMcpOperation = z.infer<typeof WorkerMcpOperationSchema>;
@@ -209,6 +299,19 @@ export const WorkerMcpProxyTargetSchema = z.object({
   authEpoch: z.string().optional(),
   canRefresh: z.boolean().optional(),
 });
+
+export const WorkerMcpStdioTargetSchema = z.object({
+  serverId: z.string().min(1),
+  serverKey: z.string().min(1),
+  name: z.string().min(1),
+  command: z.string().min(1).max(1024),
+  args: z.array(z.string().max(4096)).max(128),
+  cwd: z.string().max(4096).optional(),
+  env: z.record(z.string(), z.string()),
+  authEpoch: z.string().optional(),
+});
+
+export type WorkerMcpStdioTarget = z.infer<typeof WorkerMcpStdioTargetSchema>;
 
 export const WorkerMcpProxyRefreshResultSchema = z.discriminatedUnion("ok", [
   z.object({

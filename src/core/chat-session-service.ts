@@ -21,6 +21,7 @@ import { createExecutionControlConnection } from "./control-tool-transport";
 import { workspaceMcpService } from "./workspace-mcp-service";
 import { workspaceMcpEventEmitter } from "./event-emitter";
 import { WorkerMcpProxy } from "./worker-mcp-proxy";
+import type { HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
 import { MeshHarnessBackend } from "../backends/mesh-harness-backend";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { requireExecutionOwnerUserId } from "../context/user-context";
@@ -174,12 +175,15 @@ export class ChatSessionService implements ChatSessionPort {
     const backend = this.getChatBackend(stagedWorking.chat.config.id, workspaceId);
     const controlTools = !options.releaseOnly && isClankyControlChat(stagedWorking.chat, backend.harness.capabilities.adapter);
     const ownerUserId = requireExecutionOwnerUserId();
-    const mcpTargets = options.releaseOnly
-      ? []
-      : await workspaceMcpService.getProxyTargetsForWorkspace(workspaceId);
-    const mcpSignature = mcpTargets
-      .map((target) => `${target.serverId}:${target.serverKey}:${target.url}:${target.authEpoch}`)
-      .join("|");
+    const runtimeMcp = options.releaseOnly
+      ? { targets: [], stdioTargets: [] }
+      : await workspaceMcpService.getRuntimeTargetsForWorkspace(workspaceId);
+    const mcpTargets = runtimeMcp.targets;
+    const stdioTargets = runtimeMcp.stdioTargets;
+    const mcpSignature = [
+      ...mcpTargets.map((target) => `http:${target.serverId}:${target.serverKey}:${target.url}:${target.authEpoch}`),
+      ...stdioTargets.map((target) => `stdio:${target.serverId}:${target.serverKey}:${target.command}:${JSON.stringify(target.args)}:${target.cwd ?? ""}:${target.authEpoch}`),
+    ].join("|");
     const backendConnected = backend.isConnected();
     const controlModeChanged = backendConnected
       && this.connectedControlStates.get(backend) !== controlTools;
@@ -195,25 +199,44 @@ export class ChatSessionService implements ChatSessionPort {
       ) : undefined;
       const workspaceSettings = await this.backendManager.getWorkspaceSettings(workspaceId);
       let localProxy: WorkerMcpProxy | undefined;
-      let mcpServers: ReturnType<WorkerMcpProxy["getEndpoints"]> | undefined;
+      let mcpServers: HarnessMcpProxyEndpoint[] | undefined;
       let workspaceMcp: { workspaceId: string; ownerUserId: string } | undefined;
-      if (mcpTargets.length > 0) {
+      if (mcpTargets.length > 0 || stdioTargets.length > 0) {
         if (backend instanceof MeshHarnessBackend) {
+          if (stdioTargets.length > 0) {
+            await workspaceMcpService.assertExecutionHostSupportsStdio(workspaceId, ownerUserId, options.signal);
+          }
           workspaceMcp = { workspaceId, ownerUserId };
         } else {
-          localProxy = new WorkerMcpProxy(mcpTargets, {
-            refreshTarget: (serverId, expectedTokenVersion, forceRefresh) =>
-              workspaceMcpService.refreshProxyTarget({
-                workspaceId,
-                ownerUserId,
-                serverId,
-                expectedTokenVersion,
-                forceRefresh,
-              }),
-          });
-          await localProxy.start();
-          this.localMcpProxies.set(chat.config.id, { workspaceId, proxy: localProxy });
-          mcpServers = localProxy.getEndpoints();
+          const endpoints: HarnessMcpProxyEndpoint[] = [];
+          if (mcpTargets.length > 0) {
+            localProxy = new WorkerMcpProxy(mcpTargets, {
+              refreshTarget: (serverId, expectedTokenVersion, forceRefresh) =>
+                workspaceMcpService.refreshProxyTarget({
+                  workspaceId,
+                  ownerUserId,
+                  serverId,
+                  expectedTokenVersion,
+                  forceRefresh,
+                }),
+            });
+            await localProxy.start();
+            this.localMcpProxies.set(chat.config.id, { workspaceId, proxy: localProxy });
+            endpoints.push(...localProxy.getEndpoints());
+          }
+          for (const target of stdioTargets) {
+            endpoints.push({
+              transport: "stdio",
+              serverId: target.serverId,
+              serverKey: target.serverKey,
+              name: target.name,
+              command: target.command,
+              args: target.args,
+              ...(target.cwd ? { cwd: target.cwd } : {}),
+              env: target.env,
+            });
+          }
+          mcpServers = endpoints;
         }
       }
       try {

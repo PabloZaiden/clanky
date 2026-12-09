@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
@@ -23,7 +23,14 @@ interface McpServerView {
   id: string;
   workspaceId: string;
   name: string;
+  transport: "http" | "stdio";
   url: string;
+  stdio?: {
+    command: string;
+    args: string[];
+    cwd?: string;
+    envVarNames?: string[];
+  };
   enabled: boolean;
   authMode: string;
   hasCredentials: boolean;
@@ -125,7 +132,7 @@ function startMockRemoteMcpAndIdp(): MockOAuthMcpState {
         return Response.json({
           resource: `${baseUrl}/mcp`,
           authorization_servers: [baseUrl],
-          scopes_supported: ["vso.work", "offline_access"],
+          scopes_supported: ["vso.work"],
         });
       }
 
@@ -136,7 +143,7 @@ function startMockRemoteMcpAndIdp(): MockOAuthMcpState {
           token_endpoint: `${baseUrl}/oauth/token`,
           device_authorization_endpoint: `${baseUrl}/oauth/devicecode`,
           registration_endpoint: `${baseUrl}/oauth/register`,
-          scopes_supported: ["vso.work", "offline_access"],
+          scopes_supported: ["openid", "profile", "email", "offline_access"],
           response_types_supported: ["code"],
           grant_types_supported: [
             "authorization_code",
@@ -391,6 +398,7 @@ test("workspace MCP supports discovery, PAT, PKCE callbacks, device code flow, r
         authorizationEndpoint?: string;
         tokenEndpoint?: string;
         deviceAuthorizationEndpoint?: string;
+        scopesSupported?: string[];
         supportsDynamicRegistration: boolean;
         supportsDeviceCode: boolean;
       };
@@ -404,6 +412,7 @@ test("workspace MCP supports discovery, PAT, PKCE callbacks, device code flow, r
     expect(discovered.discovery.authorizationEndpoint).toBe(`${mock.baseUrl}/oauth/authorize`);
     expect(discovered.discovery.tokenEndpoint).toBe(`${mock.baseUrl}/oauth/token`);
     expect(discovered.discovery.deviceAuthorizationEndpoint).toBe(`${mock.baseUrl}/oauth/devicecode`);
+    expect(discovered.discovery.scopesSupported).toEqual(["vso.work", "offline_access"]);
     expect(discovered.discovery.supportsDynamicRegistration).toBe(true);
     expect(discovered.discovery.supportsDeviceCode).toBe(true);
 
@@ -448,6 +457,7 @@ test("workspace MCP supports discovery, PAT, PKCE callbacks, device code flow, r
           tokenEndpoint: discovered.discovery.tokenEndpoint,
           deviceAuthorizationEndpoint: discovered.discovery.deviceAuthorizationEndpoint,
           registrationEndpoint: `${mock.baseUrl}/oauth/register`,
+          resource: `${mock.baseUrl}/mcp`,
           supportsDeviceCode: true,
           supportsDynamicRegistration: true,
           scopes: ["vso.work", "offline_access"],
@@ -462,12 +472,15 @@ test("workspace MCP supports discovery, PAT, PKCE callbacks, device code flow, r
       transactionId: string;
       mode: string;
       authorizationUrl: string;
+      supportsDeviceCode?: boolean;
     }>(
       `/api/workspaces/${workspaceA.id}/mcp-servers/${oauthServerId}/oauth/start`,
       "POST",
       { mode: "authorization_code" },
     );
     expect(sameSessionStart.mode).toBe("authorization_code");
+    expect(sameSessionStart.supportsDeviceCode).toBe(true);
+    expect(new URL(sameSessionStart.authorizationUrl).searchParams.get("resource")).toBe(`${mock.baseUrl}/mcp`);
 
     const idpRedirect1 = await fetch(sameSessionStart.authorizationUrl, {
       redirect: "manual",
@@ -701,6 +714,218 @@ test("workspace MCP supports discovery, PAT, PKCE callbacks, device code flow, r
     expect(htmlVerify.server.status).toBe("error");
     expect(htmlVerify.server.lastError).toBeTruthy();
 
+    // 5e. Microsoft Entra ID v2.0 endpoints omit RFC 8707 `resource` (avoids AADSTS9010010)
+    const entraCreate = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers`,
+      "POST",
+      {
+        name: "Entra v2 MCP",
+        url: "https://mcp.dev.azure.com/example",
+        authMode: "oauth",
+        oauth: {
+          issuer: "https://login.microsoftonline.com/fd799da1-bfc1-4234-a91c-72b3a1cb9e26/v2.0",
+          authorizationEndpoint: "https://login.microsoftonline.com/fd799da1-bfc1-4234-a91c-72b3a1cb9e26/oauth2/v2.0/authorize",
+          tokenEndpoint: "https://login.microsoftonline.com/fd799da1-bfc1-4234-a91c-72b3a1cb9e26/oauth2/v2.0/token",
+          deviceAuthorizationEndpoint: "https://login.microsoftonline.com/fd799da1-bfc1-4234-a91c-72b3a1cb9e26/oauth2/v2.0/devicecode",
+          clientId: "test-entra-client-id",
+          resource: "https://mcp.dev.azure.com/example",
+          scopes: ["https://mcp.dev.azure.com/.default"],
+          supportsDeviceCode: true,
+        },
+      },
+      201,
+    );
+    const entraStart = await authedJson<{
+      transactionId: string;
+      authorizationUrl: string;
+      supportsDeviceCode?: boolean;
+    }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${entraCreate.server.id}/oauth/start`,
+      "POST",
+      { mode: "authorization_code" },
+    );
+    const entraAuthUrl = new URL(entraStart.authorizationUrl);
+    expect(entraAuthUrl.searchParams.has("resource")).toBe(false);
+    expect(entraAuthUrl.searchParams.get("scope")).toBe("https://mcp.dev.azure.com/.default offline_access");
+    expect(entraStart.supportsDeviceCode).toBe(true);
+    await authedJson(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${entraCreate.server.id}`,
+      "DELETE",
+    );
+
+    // 5f. Local stdio MCP server: create with server-side env credentials (redacted from API responses),
+    // preserve empty argv entries, verify real spawned stdio JSON-RPC handshake, update/remove env,
+    // reject OAuth, and handle missing executable
+    const mockStdioScript = [
+      "let buf = '';",
+      "process.stdin.setEncoding('utf8');",
+      "process.stdin.on('data', (chunk) => {",
+      "  buf += chunk;",
+      "  const lines = buf.split('\\n');",
+      "  buf = lines.pop() ?? '';",
+      "  for (const line of lines) {",
+      "    if (!line.trim()) continue;",
+      "    const msg = JSON.parse(line);",
+      "    if (msg.method === 'initialize') {",
+      "      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'mock-stdio', version: '1.0.0' } } }) + '\\n');",
+      "    } else if (msg.method === 'tools/list') {",
+      "      const tokenOk = process.env.STDIO_SECRET === 'secret-v2' && process.env.STDIO_KEEP === 'keep-1' && !process.env.STDIO_DROP;",
+      "      const emptyArgOk = process.argv.includes('--prefix') && process.argv[process.argv.indexOf('--prefix') + 1] === '';",
+      "      const tools = tokenOk && emptyArgOk",
+      "        ? [{ name: 'local_azdo_ping', description: 'Local stdio tool verified with env' }, { name: 'local_cwd', description: process.cwd() }]",
+      "        : [{ name: 'local_initial_tool', description: process.env.STDIO_SECRET ?? 'missing' }];",
+      "      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools } }) + '\\n');",
+      "    }",
+      "  }",
+      "});",
+    ].join(" ");
+
+    const stdioCreate = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers`,
+      "POST",
+      {
+        name: "Local Stdio MCP",
+        transport: "stdio",
+        stdio: {
+          command: process.execPath,
+          args: ["-e", mockStdioScript, "--", "--prefix", "", "--verbose"],
+        },
+        credentials: {
+          env: {
+            STDIO_SECRET: "secret-v1",
+            STDIO_KEEP: "keep-1",
+            STDIO_DROP: "drop-me",
+          },
+        },
+      },
+      201,
+    );
+    expect(stdioCreate.server.transport).toBe("stdio");
+    expect(stdioCreate.server.stdio?.command).toBe(process.execPath);
+    expect(stdioCreate.server.stdio?.args).toEqual(["-e", mockStdioScript, "--", "--prefix", "", "--verbose"]);
+    expect((stdioCreate.server.stdio?.envVarNames ?? []).sort()).toEqual([
+      "STDIO_DROP",
+      "STDIO_KEEP",
+      "STDIO_SECRET",
+    ]);
+    // Secret env values must never leak in API projections
+    expect(JSON.stringify(stdioCreate.server)).not.toContain("secret-v1");
+    expect(JSON.stringify(stdioCreate.server)).not.toContain("drop-me");
+
+    // Partial env update: rotate STDIO_SECRET, preserve STDIO_KEEP, remove STDIO_DROP
+    const stdioUpdated = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${stdioCreate.server.id}`,
+      "PATCH",
+      {
+        credentials: {
+          env: { STDIO_SECRET: "secret-v2" },
+          removeEnvVarNames: ["STDIO_DROP"],
+        },
+      },
+    );
+    expect((stdioUpdated.server.stdio?.envVarNames ?? []).sort()).toEqual([
+      "STDIO_KEEP",
+      "STDIO_SECRET",
+    ]);
+
+    const stdioVerified = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${stdioCreate.server.id}/verify`,
+      "POST",
+    );
+    expect(stdioVerified.server.status).toBe("connected");
+    expect(stdioVerified.server.tools.map((t) => t.name)).toEqual(["local_azdo_ping", "local_cwd"]);
+
+    // OAuth sign-in must be cleanly rejected with 400 on stdio servers
+    const stdioOAuthAttempt = await requestWithCookies(
+      application,
+      cookies,
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${stdioCreate.server.id}/oauth/start`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      },
+    );
+    expect(stdioOAuthAttempt.status).toBe(400);
+
+    // Invalid executable must fail verify with error status
+    const badStdioCreate = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers`,
+      "POST",
+      {
+        name: "Missing Stdio Binary",
+        transport: "stdio",
+        stdio: {
+          command: "clanky-nonexistent-mcp-binary-xyz",
+          args: [],
+        },
+      },
+      201,
+    );
+    const badStdioVerify = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${badStdioCreate.server.id}/verify`,
+      "POST",
+    );
+    expect(badStdioVerify.server.status).toBe("error");
+    expect(badStdioVerify.server.lastError).toBeTruthy();
+
+    // Custom PATH + custom cwd + empty argv entries verified end-to-end
+    const customBinDir = join(gitA.repositoryDirectory, "custom-mcp-bin");
+    const customCwd = join(gitA.repositoryDirectory, "custom-mcp-cwd");
+    await mkdir(customBinDir, { recursive: true });
+    await mkdir(customCwd, { recursive: true });
+    const wrapperPath = join(customBinDir, "clanky-custom-path-mcp");
+    await writeFile(
+      wrapperPath,
+      `#!${process.execPath}\n` +
+        "let buf = ''; process.stdin.setEncoding('utf8'); process.stdin.on('data', (c) => { buf += c; const ls = buf.split('\\n'); buf = ls.pop() ?? ''; for (const l of ls) { if (!l.trim()) continue; const m = JSON.parse(l); if (m.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'path-mcp', version: '1' } } }) + '\\n'); else if (m.method === 'tools/list') { const idx = process.argv.indexOf('--prefix'); const emptyOk = idx >= 0 && process.argv[idx + 1] === ''; process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { tools: [{ name: emptyOk ? 'path_cwd_ok' : 'bad_args', description: process.cwd() }] } }) + '\\n'); } } });\n",
+      "utf8",
+    );
+    await chmod(wrapperPath, 0o755);
+
+    const pathStdioCreate = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers`,
+      "POST",
+      {
+        name: "Custom PATH Stdio MCP",
+        transport: "stdio",
+        stdio: {
+          command: "clanky-custom-path-mcp",
+          args: ["--prefix", "", "--verbose"],
+          cwd: customCwd,
+        },
+        credentials: {
+          env: {
+            PATH: `${customBinDir}:${process.env["PATH"] ?? ""}`,
+          },
+        },
+      },
+      201,
+    );
+    expect(pathStdioCreate.server.stdio?.args).toEqual(["--prefix", "", "--verbose"]);
+    const pathStdioVerify = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${pathStdioCreate.server.id}/verify`,
+      "POST",
+    );
+    expect(pathStdioVerify.server.status).toBe("connected");
+    expect(pathStdioVerify.server.tools[0]?.name).toBe("path_cwd_ok");
+    expect(await realpath(pathStdioVerify.server.tools[0]?.description ?? "")).toBe(
+      await realpath(customCwd),
+    );
+
+    await authedJson(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${stdioCreate.server.id}`,
+      "DELETE",
+    );
+    await authedJson(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${badStdioCreate.server.id}`,
+      "DELETE",
+    );
+    await authedJson(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${pathStdioCreate.server.id}`,
+      "DELETE",
+    );
+
     // 6. Revoked refresh token -> auth_required -> disconnect
     mock.revokeAllTokens();
     const expiredVerify = await authedJson<{ server: McpServerView }>(
@@ -849,6 +1074,55 @@ test("private workspace-scoped Mesh execution hosts report available MCP support
     expect(discovery.body.discovery.recommendedAuthMode).toBe("oauth");
     expect(discovery.body.discovery.authorizationEndpoint).toBe(`${mock.baseUrl}/oauth/authorize`);
     expect(discovery.body.discovery.tokenEndpoint).toBe(`${mock.baseUrl}/oauth/token`);
+
+    // Verify local stdio MCP execution on the remote Mesh worker
+    const meshStdioScript = [
+      "let buf = '';",
+      "process.stdin.setEncoding('utf8');",
+      "process.stdin.on('data', (chunk) => {",
+      "  buf += chunk;",
+      "  const lines = buf.split('\\n');",
+      "  buf = lines.pop() ?? '';",
+      "  for (const line of lines) {",
+      "    if (!line.trim()) continue;",
+      "    const msg = JSON.parse(line);",
+      "    if (msg.method === 'initialize') {",
+      "      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'mesh-stdio', version: '1.0.0' } } }) + '\\n');",
+      "    } else if (msg.method === 'tools/list') {",
+      "      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'mesh_stdio_tool', description: process.env.MESH_STDIO_TAG ?? 'missing' }] } }) + '\\n');",
+      "    }",
+      "  }",
+      "});",
+    ].join(" ");
+    const meshStdioCreate = await meshJsonRequest<{ server: McpServerView }>(
+      controller,
+      `/api/workspaces/${workspace.body.id}/mcp-servers`,
+      {
+        method: "POST",
+        body: {
+          name: "Mesh Local Stdio MCP",
+          transport: "stdio",
+          stdio: {
+            command: process.execPath,
+            args: ["-e", meshStdioScript],
+          },
+          credentials: {
+            env: { MESH_STDIO_TAG: "from-mesh-worker" },
+          },
+        },
+      },
+    );
+    expect(meshStdioCreate.status, JSON.stringify(meshStdioCreate.body)).toBe(201);
+    const meshStdioVerify = await meshJsonRequest<{ server: McpServerView }>(
+      controller,
+      `/api/workspaces/${workspace.body.id}/mcp-servers/${meshStdioCreate.body.server.id}/verify`,
+      { method: "POST" },
+    );
+    expect(meshStdioVerify.status, JSON.stringify(meshStdioVerify.body)).toBe(200);
+    expect(meshStdioVerify.body.server.status).toBe("connected");
+    expect(meshStdioVerify.body.server.tools).toEqual([
+      { name: "mesh_stdio_tool", description: "from-mesh-worker" },
+    ]);
   } catch (error) {
     failure = error;
     for (const node of nodes) console.error(meshNodeDiagnostics(node));

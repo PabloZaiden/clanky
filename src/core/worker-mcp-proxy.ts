@@ -133,6 +133,7 @@ export class WorkerMcpProxy {
     const endpoints: HarnessMcpProxyEndpoint[] = [];
     for (const target of this.targets.values()) {
       endpoints.push({
+        transport: "http",
         serverId: target.serverId,
         serverKey: target.serverKey,
         name: target.name,
