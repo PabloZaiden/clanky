@@ -1,10 +1,25 @@
 name: Build and Release Binaries
 
+run-name: >-
+  ${{
+    github.event_name == 'release' && format('Build and Release Binaries ({0})', github.event.release.tag_name)
+    || format('Build and Release Binaries ({0})', inputs.scope || 'full')
+  }}
+
 on:
   schedule:
     - cron: '0 3 * * *'
       timezone: America/New_York
   workflow_dispatch:
+    inputs:
+      scope:
+        description: Build scope (full includes macOS and desktop apps; linux builds server Docker images, Linux CLIs, and Pages)
+        required: false
+        type: choice
+        default: full
+        options:
+          - full
+          - linux
   release:
     types:
       - published
@@ -23,6 +38,7 @@ jobs:
       actions: read
     outputs:
       publish: ${{ github.event_name == 'release' && 'true' || steps.publication.outputs.publish }}
+      scope: ${{ github.event_name == 'workflow_dispatch' && inputs.scope == 'linux' && 'linux' || 'full' }}
       apple_configuration: ${{ github.event_name == 'release' && 'Release' || 'Debug' }}
       version: ${{ steps.version.outputs.version }}
       targets: ${{ steps.release_metadata.outputs.targets }}
@@ -68,9 +84,15 @@ jobs:
       - name: Export installer workflow inputs
         if: github.event_name == 'release' || steps.publication.outputs.publish == 'true'
         id: release_metadata
+        env:
+          BUILD_SCOPE: ${{ github.event_name == 'workflow_dispatch' && inputs.scope == 'linux' && 'linux' || 'full' }}
         run: |
           {
-            echo "targets=$(bun scripts/release-metadata.ts installer-targets)"
+            if [[ "$BUILD_SCOPE" == linux ]]; then
+              echo "targets=$(bun scripts/release-metadata.ts installer-targets --os linux)"
+            else
+              echo "targets=$(bun scripts/release-metadata.ts installer-targets)"
+            fi
             echo "binaries=$(bun scripts/release-metadata.ts installer-binaries)"
             echo "generate_checksums=$(bun scripts/release-metadata.ts installer-checksums)"
           } >> "$GITHUB_OUTPUT"
@@ -100,7 +122,7 @@ jobs:
   apple-apps:
     name: Build macOS app
     needs: metadata
-    if: needs.metadata.outputs.publish == 'true'
+    if: needs.metadata.outputs.publish == 'true' && needs.metadata.outputs.scope == 'full'
     runs-on: xcode-27
     timeout-minutes: 30
     permissions:
@@ -241,7 +263,7 @@ jobs:
   binaries:
     needs: metadata
     if: needs.metadata.outputs.publish == 'true'
-    uses: pablozaiden/installer/.github/workflows/reusable-binary-release.yml@v0.5.0
+    uses: pablozaiden/installer/.github/workflows/reusable-binary-release.yml@v0.6.1
     permissions:
       contents: write
     secrets:
@@ -253,7 +275,12 @@ jobs:
     with:
       release_channel: ${{ github.event_name == 'release' && 'stable' || 'latest' }}
       build_version: ${{ needs.metadata.outputs.version }}
-      rolling_retained_asset_pattern: '^(clanky-linux-desktop-update(\.(pending|previous-[0-9]+))?\.json|Clanky-v[0-9]+\.[0-9]+\.[0-9]+-(main-[0-9A-Za-z.-]+|[0-9]{2}-[0-9]{2}-[0-9]{2}-[a-f0-9]{7})-linux-(x64|arm64)\.AppImage(\.sha256|\.sig)?)$'
+      rolling_retained_asset_pattern: >-
+        ${{
+          needs.metadata.outputs.scope == 'linux'
+          && '^(clanky-linux-desktop-update(\.(pending|previous-[0-9]+))?\.json|Clanky-v[0-9]+\.[0-9]+\.[0-9]+-(main-[0-9A-Za-z.-]+|[0-9]{2}-[0-9]{2}-[0-9]{2}-[a-f0-9]{7})-(linux-(x64|arm64)\.AppImage(\.sha256|\.sig)?|macos-arm64-(notarized\.zip(\.sha256)?|build\.json|appcast\.xml|update\.json)))$'
+          || '^(clanky-linux-desktop-update(\.(pending|previous-[0-9]+))?\.json|Clanky-v[0-9]+\.[0-9]+\.[0-9]+-(main-[0-9A-Za-z.-]+|[0-9]{2}-[0-9]{2}-[0-9]{2}-[a-f0-9]{7})-linux-(x64|arm64)\.AppImage(\.sha256|\.sig)?)$'
+        }}
       install_command: bun install --frozen-lockfile
       prebuild_command: |
         if [[ "$RUNNER_OS" == Linux ]]; then
@@ -442,7 +469,7 @@ jobs:
   linux-desktop:
     name: Build Linux desktop (${{ matrix.target }})
     needs: metadata
-    if: needs.metadata.outputs.publish == 'true'
+    if: needs.metadata.outputs.publish == 'true' && needs.metadata.outputs.scope == 'full'
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -530,8 +557,15 @@ jobs:
 
   pages:
     name: Publish completed main site and feeds
-    needs: [metadata, docker, publish-apple-apps]
-    if: github.event_name != 'release' && needs.metadata.outputs.publish == 'true'
+    needs: [metadata, binaries, docker, publish-apple-apps]
+    if: >-
+      always()
+      && github.event_name != 'release'
+      && needs.metadata.result == 'success'
+      && needs.metadata.outputs.publish == 'true'
+      && needs.binaries.result == 'success'
+      && needs.docker.result == 'success'
+      && (needs.metadata.outputs.scope == 'linux' || needs.publish-apple-apps.result == 'success')
     uses: ./.github/workflows/pages.yml
     permissions:
       contents: read
@@ -544,13 +578,15 @@ jobs:
 
   complete:
     name: Verify complete main publication
-    needs: [metadata, docker, publish-apple-apps, publish-linux-desktop, pages]
+    needs: [metadata, binaries, docker, publish-apple-apps, publish-linux-desktop, pages]
     if: always() && github.event_name != 'release' && needs.metadata.outputs.publish == 'true'
     runs-on: ubuntu-latest
     permissions: {}
     steps:
-      - name: Require all main distributions and verified Pages
+      - name: Require selected main distributions and Pages
         env:
+          BUILD_SCOPE: ${{ needs.metadata.outputs.scope }}
+          BINARIES_RESULT: ${{ needs.binaries.result }}
           DOCKER_RESULT: ${{ needs.docker.result }}
           APPLE_RESULT: ${{ needs.publish-apple-apps.result }}
           APPLE_PUBLISHED: ${{ needs.publish-apple-apps.outputs.published }}
@@ -558,9 +594,13 @@ jobs:
           PAGES_RESULT: ${{ needs.pages.result }}
           PAGES_PUBLISHED: ${{ needs.pages.outputs.published }}
         run: |
-          if [[ "$DOCKER_RESULT" != success || "$APPLE_RESULT" != success \
-            || "$APPLE_PUBLISHED" != true || "$PAGES_RESULT" != success \
-            || "$PAGES_PUBLISHED" != true || "$LINUX_DESKTOP_RESULT" != success ]]; then
+          if [[ "$BINARIES_RESULT" != success || "$DOCKER_RESULT" != success \
+            || "$PAGES_RESULT" != success || "$PAGES_PUBLISHED" != true ]]; then
             echo "::error::Main publication is incomplete; pending commits must be retried."
+            exit 1
+          fi
+          if [[ "$BUILD_SCOPE" != linux ]] && [[ "$APPLE_RESULT" != success \
+            || "$APPLE_PUBLISHED" != true || "$LINUX_DESKTOP_RESULT" != success ]]; then
+            echo "::error::Full main publication is incomplete; pending commits must be retried."
             exit 1
           fi

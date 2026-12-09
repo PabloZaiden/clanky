@@ -197,10 +197,12 @@ or unpushed changes. Do not publish merely to validate the script.
 
 After confirmation, the script first requires a successful complete main
 publication for the previewed commit. It reuses a successful scheduled/manual
-`binary-release.yml` run unless a later attempt failed or another run is active.
+full `binary-release.yml` run (ignoring fast `scope=linux` runs) unless a later
+full attempt failed or another full run is active.
 It waits for an active run rather than starting a duplicate, or dispatches the
 complete main workflow once if needed. This includes binaries, Docker images,
-Apple apps, and verified Pages publication, not just PR checks or CLI compilation.
+Apple apps, Linux desktop apps, and Pages publication, not just PR checks or
+CLI compilation.
 Dispatch uses GitHub's `2026-03-10` API to identify the exact new run.
 If the build or dispatch fails, no tag or release is created; dispatches are
 not automatically retried. If remote main changes while waiting, run the
@@ -218,8 +220,10 @@ It does not run public iOS submission.
 
 Main merges do not publish distributions. A daily 03:00 `America/New_York`
 publication updates the rolling `latest` binaries, signed apps, Docker images
-and Pages when main has changed or a later publication attempt failed.
-Manual execution forces generation from current main. The rolling version
+and Pages when main has changed or a later full publication attempt failed.
+Manual execution forces generation from current main and supports `scope=full`
+(default) or `scope=linux` (server Docker, Linux CLIs, and Pages only). The
+rolling version
 uses `YY.M.N-DD-HH-MM-<short-sha>` (UTC). `N` comes from the last stable
 release published that UTC day, or is `0` if none was published that day.
 See [Binary installation and update channels](binary-updates.md).
