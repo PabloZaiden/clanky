@@ -47,6 +47,7 @@ import { DomainError } from "@/domain/domain-error";
 import { getCurrentUser, runWithExecutionOwner, requireResourceOwnerUserId } from "@/context/user-context";
 import type { CurrentUser } from "@/platform/contracts";
 import { executionHostService } from "./execution-host-service";
+import { meshHealthService } from "./mesh-health-service";
 import { closeCommandExecutor } from "./command-executor";
 import { workspaceMcpEventEmitter } from "./event-emitter";
 import { createLogger } from "@pablozaiden/webapp/server";
@@ -501,6 +502,29 @@ class WorkspaceMcpService {
       if (!workspace) {
         throw new DomainError("workspace_not_found", "Workspace not found.");
       }
+      const persisted = await executionHostService.validateBinding(
+        workspace.executionHostBinding,
+        ownerUserId,
+      );
+      if (
+        workspace.executionHostBinding.host.kind === "mesh"
+        && !supportsExecutionHostCapability(persisted.runtime.capabilities, "workspaceMcp")
+      ) {
+        try {
+          await meshHealthService.refreshWorker(
+            ownerUserId,
+            workspace.executionHostBinding.host.nodeId,
+            signal,
+          );
+        } catch (error) {
+          log.warn("Mesh worker capability refresh failed before MCP operation", {
+            workspaceId,
+            workerNodeId: workspace.executionHostBinding.host.nodeId,
+            operation: operation.operation,
+            error: String(error),
+          });
+        }
+      }
       const executor = await executionHostService.getCommandExecutor(
         workspace.executionHostBinding,
         {
@@ -526,10 +550,11 @@ class WorkspaceMcpService {
     if (!workspace) {
       throw new DomainError("workspace_not_found", "Workspace not found.");
     }
+    const hostRef = workspace.executionHostBinding.host;
     try {
-      const hosts = await executionHostService.listHosts(userId);
-      const descriptor = hosts.find((host) =>
-        executionHostRefsEqual(host.ref, workspace.executionHostBinding.host),
+      await executionHostService.validateBinding(workspace.executionHostBinding, userId);
+      const descriptor = (await executionHostService.listHosts(userId, hostRef)).find((host) =>
+        executionHostRefsEqual(host.ref, hostRef),
       );
       if (!descriptor || !descriptor.acceptRemoteExecution) {
         return {
