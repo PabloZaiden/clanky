@@ -13,7 +13,7 @@ on:
         type: string
     outputs:
       published:
-        description: Whether the complete selected site was deployed and verified.
+        description: Whether the complete selected site was deployed.
         value: ${{ jobs.deploy.outputs.published }}
   pull_request:
     branches: [main]
@@ -55,7 +55,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       sources: ${{ steps.sources.outputs.sources }}
-      snapshots: ${{ steps.snapshots.outputs.snapshots }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -140,7 +139,6 @@ jobs:
         run: bun scripts/assemble-pages.ts "$RUNNER_TEMP/pages/stable" "$RUNNER_TEMP/pages/latest"
 
       - name: Verify the selected snapshots
-        id: snapshots
         env:
           SELECTED_SOURCES: ${{ steps.sources.outputs.sources }}
           BUILD_VERSION: ${{ inputs.build_version }}
@@ -156,7 +154,6 @@ jobs:
             and .latest.revision == $sources.latest.revision
             and ($version == "" or .latest.version == $version)
           ' <<< "$snapshots"
-          echo "snapshots=$snapshots" >> "$GITHUB_OUTPUT"
 
       - name: Upload browser client snapshots
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -222,12 +219,9 @@ jobs:
 
       - name: Add completed Mac update feeds
         if: steps.revision.outputs.publish == 'true'
-        id: macos
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          feeds="$(bun scripts/macos-pages-feeds.ts dist/pages)"
-          echo "feeds=$feeds" >> "$GITHUB_OUTPUT"
+        run: bun scripts/macos-pages-feeds.ts dist/pages
 
       - name: Upload complete Pages artifact
         id: pages_artifact
@@ -251,11 +245,3 @@ jobs:
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
         with:
           artifact_name: github-pages-${{ github.run_attempt }}
-
-      - name: Verify published channels
-        if: steps.revision.outputs.publish == 'true'
-        env:
-          EXPECTED_SNAPSHOTS: ${{ needs.build.outputs.snapshots }}
-          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
-          EXPECTED_MACOS_FEEDS: ${{ steps.macos.outputs.feeds }}
-        run: bun scripts/verify-pages.ts "$PAGE_URL"

@@ -505,12 +505,14 @@ export async function loadReleaseMetadata(path = canonicalMetadataPath): Promise
   return validateReleaseMetadata(parsed);
 }
 
-export function installerTargets(metadata: ReleaseMetadata): InstallerTarget[] {
-  return metadata.targets.map((target) => ({
-    os: target.runner,
-    target: target.id,
-    bun_target: target.bunTarget,
-  }));
+export function installerTargets(metadata: ReleaseMetadata, os?: ReleaseOs): InstallerTarget[] {
+  return metadata.targets
+    .filter((target) => os === undefined || target.os === os)
+    .map((target) => ({
+      os: target.runner,
+      target: target.id,
+      bun_target: target.bunTarget,
+    }));
 }
 
 export function installerBinaries(metadata: ReleaseMetadata): InstallerBinary[] {
@@ -676,9 +678,20 @@ export async function runReleaseMetadataCommand(args: string[]): Promise<void> {
       await generateInstallerManifest(metadata);
       console.log(`Generated ${installerManifestPath}.`);
       return;
-    case "installer-targets":
-      process.stdout.write(JSON.stringify(installerTargets(metadata)));
+    case "installer-targets": {
+      let os: ReleaseOs | undefined;
+      if (args.length === 3 && args[1] === "--os") {
+        const value = args[2];
+        if (!releaseOsValues.includes(value as ReleaseOs)) {
+          throw new Error(`Unknown release OS: ${value}`);
+        }
+        os = value as ReleaseOs;
+      } else if (args.length > 1) {
+        throw new Error("Usage: bun scripts/release-metadata.ts installer-targets [--os <linux|darwin>]");
+      }
+      process.stdout.write(JSON.stringify(installerTargets(metadata, os)));
       return;
+    }
     case "installer-binaries":
       process.stdout.write(JSON.stringify(installerBinaries(metadata)));
       return;

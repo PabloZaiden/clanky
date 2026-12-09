@@ -12,7 +12,7 @@ curl -fsSL https://raw.githubusercontent.com/pablozaiden/installer/main/install.
 Opt in to the rolling build from main:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/pablozaiden/installer/v0.5.0/install.sh \
+curl -fsSL https://raw.githubusercontent.com/pablozaiden/installer/v0.6.0/install.sh \
   | sh -s -- pablozaiden/clanky --channel latest
 ```
 
@@ -50,37 +50,49 @@ when the previous binary already used that channel. See
 
 Main merges do not publish distributions. The **Build and Release Binaries**
 workflow runs daily at 03:00 `America/New_York`, following Eastern daylight
-saving changes. Scheduled runs skip only when the most recently completed main
-publication attempt succeeded for the current main revision, including manual
-runs. A later failed or partial attempt forces recovery on the next nightly
-even if the revision is unchanged.
-Use **Run workflow** on `main` to force a complete rolling publication even
-without new commits, or run:
+saving changes. Scheduled runs skip only when the most recently completed full
+main publication attempt succeeded for the current main revision, including
+manual full runs. A later failed full attempt forces recovery on the next
+nightly even if the revision is unchanged; fast Linux-only runs do not satisfy
+the nightly or stable-release complete-publication check.
+Use **Run workflow** on `main` to force a rolling publication even without new
+commits, choosing `scope=full` (default) or `scope=linux` (server Docker
+images, Linux CLIs, and Pages only, skipping macOS and desktop apps):
 
 ```bash
+# Full build (server Docker, Linux/macOS CLIs, macOS/Linux desktop apps, Pages)
 gh workflow run binary-release.yml --repo pablozaiden/clanky --ref main
+
+# Fast Linux-only build (server Docker, Linux CLIs, Pages)
+gh workflow run binary-release.yml --repo pablozaiden/clanky --ref main -f scope=linux
 ```
 
 `bun run release` also checks this complete main publication after the user
-confirms a stable release. It reuses a successful run for the confirmed commit,
-waits for an active run, or starts the complete workflow if the build is missing
-or the latest attempt failed. A failed build or a changed main commit prevents
-release creation. Stable publication still builds versioned artifacts; it does
-not reuse rolling Debug app archives as Release assets.
+confirms a stable release. It reuses a successful full run for the confirmed
+commit, waits for an active full run, or starts the complete workflow
+(`scope=full`) if the build is missing or the latest attempt failed. A failed
+build or a changed main commit prevents release creation. Stable publication
+still builds versioned artifacts; it does not reuse rolling Debug app archives
+as Release assets.
 
-The workflow builds the supported Linux and macOS targets from its selected main
-revision, together with the existing Docker images and native apps. Final Pages
-publication waits for Docker and native assets and verifies actual delivery.
+Full main runs build the supported Linux and macOS targets from the selected
+main revision, together with the Docker images and native desktop apps. Fast
+`scope=linux` runs build only the Linux CLI targets, server Docker images, and
+Pages, leaving previously published macOS CLIs and desktop apps intact on the
+`latest` prerelease via per-target entries in `release.json`. Final Pages
+publication waits for Docker (and macOS assets on full runs) and deploys
+without post-deploy HTTP verification.
 Scheduled/manual main runs serialize; PR checks and explicit versioned releases
 keep their existing triggers and the native build counter. A rolling
-publication uses one UTC version across the CLI, apps, Docker, and Pages.
+publication uses one UTC version across the artifacts built in that run.
 Stable Docker images use `YY.M.N`, `YY.M`, `YY`, and `latest`; rolling
 images use `main`.
-After all target builds succeed, the shared installer workflow replaces assets in
-one prerelease tagged `latest`. A unique version and source revision identify
-each build; `release.json` selects its binaries and checksum files. The workflow
-skips superseded main commits, preserves macOS signing, and removes obsolete
-rolling assets without deleting versioned releases.
+After all selected target builds succeed, the shared installer workflow updates
+the prerelease tagged `latest`. Each target in `release.json` records its
+version and revision so partial Linux-only builds preserve prior macOS CLI
+assets and checksums while replacing only obsolete assets for rebuilt targets.
+The workflow skips superseded main commits, preserves macOS signing, and
+removes obsolete rolling assets without deleting versioned releases.
 After CLI publication and the native Mac build succeed, the same release
 receives the Mac archive, checksum and build metadata. Their filenames use
 that release's exact version; rolling publication shares the CLI publisher's

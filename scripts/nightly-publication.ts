@@ -29,7 +29,7 @@ if (event === "schedule") {
     `repos/${repository}/actions/workflows/${workflow}/runs?branch=main&status=completed&per_page=100`,
     "--paginate",
     "--jq",
-    '.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch") | [.id, .head_sha, .updated_at, .conclusion] | @tsv',
+    '.workflow_runs[] | select((.event == "schedule" or .event == "workflow_dispatch") and ((.display_title // "") | endswith("(linux)") | not)) | [.id, .head_sha, .updated_at, .conclusion] | @tsv',
   ]);
   const runs = history.split("\n").filter(Boolean).map(line => {
     const [id, sha, updated, conclusion, ...extra] = line.split("\t");
