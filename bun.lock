@@ -13,7 +13,7 @@
         "@monaco-editor/react": "4.7.0",
         "@noble/hashes": "2.4.0",
         "@opencode/client": "2.4.4",
-        "@pablozaiden/installer": "github:PabloZaiden/installer#v0.6.0",
+        "@pablozaiden/installer": "github:PabloZaiden/installer#v0.6.1",
         "@pablozaiden/webapp": "github:PabloZaiden/webapp#210c168eef230d219787e90003157782bc641674",
         "@peculiar/x509": "2.2.0",
         "@tailwindcss/typography": "0.5.20",
@@ -205,7 +205,7 @@
 
     "@oven/bun-windows-x64": ["@oven/bun-windows-x64@1.4.4", "", { "os": "win32", "cpu": "x64" }, "sha512-a3LNctBVO8PjePsFZfwDleF2JXYf2BfQ1u/PLRnBDLnC2Riml+4+LgJpKj4xRGhB92KweGyQI5PXaTkP9qypMQ=="],
 
-    "@pablozaiden/installer": ["@pablozaiden/installer@github:PabloZaiden/installer#c1a7b4b", { "peerDependencies": { "typescript": "^7.0.0" } }, "PabloZaiden-installer-c1a7b4b", "sha512-YlvKx5ye8qesA4CEVbH+oHsCUjSE82J80345yjIMdJyasS2ODOqon5KYhoYEOWVwYYowaXDN8fsefM2D6FSOWQ=="],
+    "@pablozaiden/installer": ["@pablozaiden/installer@github:PabloZaiden/installer#383b2ff", { "peerDependencies": { "typescript": "^7.0.0" } }, "PabloZaiden-installer-383b2ff", "sha512-aIVEJ/fK67WrM+ywQ0jn1Im7tFy3tQ+Ph4zkrexEdbGZEQQfvP8QQH9fyTY31oYeZIz9iHm8CH2ZW1WnlPtYVQ=="],
 
     "@pablozaiden/webapp": ["@pablozaiden/webapp@github:PabloZaiden/webapp#210c168", { "dependencies": { "@simplewebauthn/browser": "14.0.0", "@simplewebauthn/server": "14.1.0", "bun-plugin-tailwind": "0.1.2", "css-tree": "3.2.1", "jose": "6.2.19", "tailwindcss": "4.3.5", "tslog": "5.5.0", "zod": "4.6.7" }, "peerDependencies": { "react": "^19.3.0", "react-dom": "^19.3.0" } }, "PabloZaiden-webapp-210c168", "sha512-m3eIbIzLRT+xiS726yiSRvMU7GUnG1fFAb89HQdZWKVCrhxz/fYaRudLQKUjBduy/Exvb0tNBkLKMhLCmM7CJQ=="],
 

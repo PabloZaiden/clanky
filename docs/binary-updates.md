@@ -12,7 +12,7 @@ curl -fsSL https://raw.githubusercontent.com/pablozaiden/installer/main/install.
 Opt in to the rolling build from main:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/pablozaiden/installer/v0.6.0/install.sh \
+curl -fsSL https://raw.githubusercontent.com/pablozaiden/installer/v0.6.1/install.sh \
   | sh -s -- pablozaiden/clanky --channel latest
 ```
 
@@ -32,8 +32,9 @@ An explicit channel switches tracks, including returning from a main build
 to an older stable release. `--check --channel latest` checks that channel
 without changing the installation. Channel selection cannot be combined with
 `--version` or `--pre-release`; an exact `--version` remains available.
-If an older rolling CLI cannot read the new build version, rerun the rolling
-installer command above once to update it.
+If an older rolling CLI cannot read the new build version (or a pre-`v0.6.0`
+macOS CLI checks `latest` after a Linux-only build), rerun the rolling
+installer command above once or update after the next full build.
 
 Workers can have a persistent default that takes precedence over version-based
 inference. Read or set it with `clanky worker channel [stable|latest]`; this
