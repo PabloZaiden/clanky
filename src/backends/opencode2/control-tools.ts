@@ -15,7 +15,7 @@ import { OPENCODE_CONTROL_PLUGIN_ID, OPENCODE_CONTROL_PLUGIN_SOURCE } from "./co
 import type { ControlToolConnection } from "../../core/control-tool-transport";
 import { SecretCoordinator, secretToolDefinition } from "../secret-coordinator";
 import { SECRET_TOOL_NAME } from "@/shared/harness-secrets";
-import type { HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
+import { resolveStdioCommandWithCwd, type HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
 
 const log = createLogger("opencode2-control-tools");
 const SessionInputSchema = z.object({ sessionId: z.string().min(1).max(500) }).strict();
@@ -93,22 +93,29 @@ export class OpenCodeControlTools {
         ? (config["mcp"] as Record<string, unknown>)
         : {};
       const workspaceMcpEntries = Object.fromEntries(
-        this.mcpServers.map((endpoint) => [
-          endpoint.serverKey,
-          endpoint.transport === "stdio"
-            ? {
+        this.mcpServers.map((endpoint) => {
+          if (endpoint.transport === "stdio") {
+            const launched = resolveStdioCommandWithCwd(endpoint.command, endpoint.args, endpoint.cwd);
+            return [
+              endpoint.serverKey,
+              {
                 type: "local",
-                command: [endpoint.command, ...endpoint.args],
+                command: [launched.command, ...launched.args],
                 ...(endpoint.env && Object.keys(endpoint.env).length > 0 ? { environment: endpoint.env } : {}),
                 enabled: true,
-              }
-            : {
-                type: "remote",
-                url: endpoint.url,
-                headers: endpoint.headers,
-                enabled: true,
               },
-        ]),
+            ];
+          }
+          return [
+            endpoint.serverKey,
+            {
+              type: "remote",
+              url: endpoint.url,
+              headers: endpoint.headers,
+              enabled: true,
+            },
+          ];
+        }),
       );
       return {
         ...environment,

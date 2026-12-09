@@ -203,6 +203,9 @@ export class ChatSessionService implements ChatSessionPort {
       let workspaceMcp: { workspaceId: string; ownerUserId: string } | undefined;
       if (mcpTargets.length > 0 || stdioTargets.length > 0) {
         if (backend instanceof MeshHarnessBackend) {
+          if (stdioTargets.length > 0) {
+            await workspaceMcpService.assertExecutionHostSupportsStdio(workspaceId, ownerUserId, options.signal);
+          }
           workspaceMcp = { workspaceId, ownerUserId };
         } else {
           const endpoints: HarnessMcpProxyEndpoint[] = [];

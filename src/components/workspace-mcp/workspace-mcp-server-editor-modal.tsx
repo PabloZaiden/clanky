@@ -118,7 +118,7 @@ function parseCommandArgs(raw: string): string[] {
 function formatCommandArgs(args: readonly string[] | undefined): string {
   if (!args || args.length === 0) return "";
   return args
-    .map((arg) => (/[\s"']/.test(arg) ? `"${arg.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"` : arg))
+    .map((arg) => (arg.length === 0 || /[\s"']/.test(arg) ? `"${arg.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"` : arg))
     .join(" ");
 }
 
@@ -326,8 +326,7 @@ export function WorkspaceMcpServerEditorModal({
 
   function buildUpdateOAuthPayload(): UpdateWorkspaceMcpServerRequest["oauth"] {
     if (authMode !== "oauth") return null;
-    const hasExplicitEndpoints = Boolean(authorizationEndpoint.trim() || tokenEndpoint.trim());
-    const preservedTenantId = hasExplicitEndpoints ? null : (legacyTenantId.trim() || null);
+    const preservedTenantId = legacyTenantId.trim() || null;
     const oauth: NonNullable<UpdateWorkspaceMcpServerRequest["oauth"]> = {
       tenantId: preservedTenantId,
       clientId: clientId.trim() || null,

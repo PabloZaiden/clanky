@@ -29,6 +29,8 @@ import {
 import {
   executionHostRefsEqual,
   supportsExecutionHostCapability,
+  WORKSPACE_MCP_BASE_VERSION,
+  WORKSPACE_MCP_STDIO_VERSION,
 } from "@/shared/execution-host";
 import {
   compareAndSwapWorkspaceMcpTokens,
@@ -312,7 +314,7 @@ function normalizeStdioConfig(
   stdio: CreateWorkspaceMcpServerRequest["stdio"],
 ): StoredWorkspaceMcpStdioConfig | undefined {
   if (!stdio?.command) return undefined;
-  const args = stdio.args?.filter((arg) => arg.length > 0);
+  const args = stdio.args ? [...stdio.args] : undefined;
   const cwd = stdio.cwd?.trim();
   return {
     command: stdio.command.trim(),
@@ -332,7 +334,7 @@ function mergeStdioConfigOnUpdate(
   const nextArgs = stdioInput.args === null
     ? undefined
     : stdioInput.args !== undefined
-      ? stdioInput.args.filter((arg) => arg.length > 0)
+      ? [...stdioInput.args]
       : existing?.args;
   const nextCwd = stdioInput.cwd === null
     ? undefined
@@ -633,9 +635,12 @@ class WorkspaceMcpService {
         workspace.executionHostBinding,
         ownerUserId,
       );
+      const minimumVersion = operation.operation === "verifyStdioTools"
+        ? WORKSPACE_MCP_STDIO_VERSION
+        : WORKSPACE_MCP_BASE_VERSION;
       if (
         workspace.executionHostBinding.host.kind === "mesh"
-        && !supportsExecutionHostCapability(persisted.runtime.capabilities, "workspaceMcp")
+        && !supportsExecutionHostCapability(persisted.runtime.capabilities, "workspaceMcp", minimumVersion)
       ) {
         try {
           await meshHealthService.refreshWorker(
@@ -690,7 +695,11 @@ class WorkspaceMcpService {
           reason: "The workspace execution host is offline. Connect the worker to discover, test, or authenticate MCP servers.",
         };
       }
-      const supports = supportsExecutionHostCapability(descriptor.capabilities, "workspaceMcp");
+      const supports = supportsExecutionHostCapability(
+        descriptor.capabilities,
+        "workspaceMcp",
+        WORKSPACE_MCP_BASE_VERSION,
+      );
       if (!supports) {
         return {
           available: true,
@@ -705,6 +714,52 @@ class WorkspaceMcpService {
         supportsWorkspaceMcp: false,
         reason: error instanceof Error ? error.message : "Execution host is unavailable.",
       };
+    }
+  }
+
+  /**
+   * Ensure a Mesh workspace's execution host advertises stdio MCP support
+   * (`workspaceMcp >= 2`) before opening a chat session with local stdio targets.
+   */
+  async assertExecutionHostSupportsStdio(
+    workspaceId: string,
+    ownerUserId?: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const userId = ownerUserId ?? requireResourceOwnerUserId(workspaceId);
+    const workspace = await getWorkspace(workspaceId);
+    if (!workspace || workspace.executionHostBinding.host.kind !== "mesh") {
+      return;
+    }
+    let persisted = await executionHostService.validateBinding(
+      workspace.executionHostBinding,
+      userId,
+    );
+    if (!supportsExecutionHostCapability(persisted.runtime.capabilities, "workspaceMcp", WORKSPACE_MCP_STDIO_VERSION)) {
+      try {
+        await meshHealthService.refreshWorker(
+          userId,
+          workspace.executionHostBinding.host.nodeId,
+          signal,
+        );
+        persisted = await executionHostService.validateBinding(
+          workspace.executionHostBinding,
+          userId,
+        );
+      } catch (error) {
+        log.warn("Mesh worker capability refresh failed before stdio MCP session", {
+          workspaceId,
+          workerNodeId: workspace.executionHostBinding.host.nodeId,
+          error: String(error),
+        });
+      }
+    }
+    if (!supportsExecutionHostCapability(persisted.runtime.capabilities, "workspaceMcp", WORKSPACE_MCP_STDIO_VERSION)) {
+      throw new DomainError(
+        "execution_host_capability_unavailable",
+        "The selected Mesh execution host does not support local (stdio) MCP servers. Update the worker to enable local MCP servers.",
+        { details: { capability: "workspaceMcp", minimumVersion: WORKSPACE_MCP_STDIO_VERSION } },
+      );
     }
   }
 

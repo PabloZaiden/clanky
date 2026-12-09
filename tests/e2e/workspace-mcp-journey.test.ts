@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
@@ -753,7 +753,9 @@ test("workspace MCP supports discovery, PAT, PKCE callbacks, device code flow, r
       "DELETE",
     );
 
-    // 5f. Local stdio MCP server: create with encrypted env, verify real spawned stdio JSON-RPC handshake, update/remove env, reject OAuth, and handle missing executable
+    // 5f. Local stdio MCP server: create with server-side env credentials (redacted from API responses),
+    // preserve empty argv entries, verify real spawned stdio JSON-RPC handshake, update/remove env,
+    // reject OAuth, and handle missing executable
     const mockStdioScript = [
       "let buf = '';",
       "process.stdin.setEncoding('utf8');",
@@ -768,7 +770,8 @@ test("workspace MCP supports discovery, PAT, PKCE callbacks, device code flow, r
       "      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'mock-stdio', version: '1.0.0' } } }) + '\\n');",
       "    } else if (msg.method === 'tools/list') {",
       "      const tokenOk = process.env.STDIO_SECRET === 'secret-v2' && process.env.STDIO_KEEP === 'keep-1' && !process.env.STDIO_DROP;",
-      "      const tools = tokenOk",
+      "      const emptyArgOk = process.argv.includes('--prefix') && process.argv[process.argv.indexOf('--prefix') + 1] === '';",
+      "      const tools = tokenOk && emptyArgOk",
       "        ? [{ name: 'local_azdo_ping', description: 'Local stdio tool verified with env' }, { name: 'local_cwd', description: process.cwd() }]",
       "        : [{ name: 'local_initial_tool', description: process.env.STDIO_SECRET ?? 'missing' }];",
       "      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools } }) + '\\n');",
@@ -785,7 +788,7 @@ test("workspace MCP supports discovery, PAT, PKCE callbacks, device code flow, r
         transport: "stdio",
         stdio: {
           command: process.execPath,
-          args: ["-e", mockStdioScript],
+          args: ["-e", mockStdioScript, "--", "--prefix", "", "--verbose"],
         },
         credentials: {
           env: {
@@ -799,6 +802,7 @@ test("workspace MCP supports discovery, PAT, PKCE callbacks, device code flow, r
     );
     expect(stdioCreate.server.transport).toBe("stdio");
     expect(stdioCreate.server.stdio?.command).toBe(process.execPath);
+    expect(stdioCreate.server.stdio?.args).toEqual(["-e", mockStdioScript, "--", "--prefix", "", "--verbose"]);
     expect((stdioCreate.server.stdio?.envVarNames ?? []).sort()).toEqual([
       "STDIO_DROP",
       "STDIO_KEEP",
@@ -865,12 +869,60 @@ test("workspace MCP supports discovery, PAT, PKCE callbacks, device code flow, r
     expect(badStdioVerify.server.status).toBe("error");
     expect(badStdioVerify.server.lastError).toBeTruthy();
 
+    // Custom PATH + custom cwd + empty argv entries verified end-to-end
+    const customBinDir = join(gitA.repositoryDirectory, "custom-mcp-bin");
+    const customCwd = join(gitA.repositoryDirectory, "custom-mcp-cwd");
+    await mkdir(customBinDir, { recursive: true });
+    await mkdir(customCwd, { recursive: true });
+    const wrapperPath = join(customBinDir, "clanky-custom-path-mcp");
+    await writeFile(
+      wrapperPath,
+      `#!${process.execPath}\n` +
+        "let buf = ''; process.stdin.setEncoding('utf8'); process.stdin.on('data', (c) => { buf += c; const ls = buf.split('\\n'); buf = ls.pop() ?? ''; for (const l of ls) { if (!l.trim()) continue; const m = JSON.parse(l); if (m.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'path-mcp', version: '1' } } }) + '\\n'); else if (m.method === 'tools/list') { const idx = process.argv.indexOf('--prefix'); const emptyOk = idx >= 0 && process.argv[idx + 1] === ''; process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { tools: [{ name: emptyOk ? 'path_cwd_ok' : 'bad_args', description: process.cwd() }] } }) + '\\n'); } } });\n",
+      "utf8",
+    );
+    await chmod(wrapperPath, 0o755);
+
+    const pathStdioCreate = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers`,
+      "POST",
+      {
+        name: "Custom PATH Stdio MCP",
+        transport: "stdio",
+        stdio: {
+          command: "clanky-custom-path-mcp",
+          args: ["--prefix", "", "--verbose"],
+          cwd: customCwd,
+        },
+        credentials: {
+          env: {
+            PATH: `${customBinDir}:${process.env["PATH"] ?? ""}`,
+          },
+        },
+      },
+      201,
+    );
+    expect(pathStdioCreate.server.stdio?.args).toEqual(["--prefix", "", "--verbose"]);
+    const pathStdioVerify = await authedJson<{ server: McpServerView }>(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${pathStdioCreate.server.id}/verify`,
+      "POST",
+    );
+    expect(pathStdioVerify.server.status).toBe("connected");
+    expect(pathStdioVerify.server.tools[0]?.name).toBe("path_cwd_ok");
+    expect(await realpath(pathStdioVerify.server.tools[0]?.description ?? "")).toBe(
+      await realpath(customCwd),
+    );
+
     await authedJson(
       `/api/workspaces/${workspaceA.id}/mcp-servers/${stdioCreate.server.id}`,
       "DELETE",
     );
     await authedJson(
       `/api/workspaces/${workspaceA.id}/mcp-servers/${badStdioCreate.server.id}`,
+      "DELETE",
+    );
+    await authedJson(
+      `/api/workspaces/${workspaceA.id}/mcp-servers/${pathStdioCreate.server.id}`,
       "DELETE",
     );
 

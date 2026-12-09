@@ -239,3 +239,37 @@ export function normalizeMcpServerKey(name: string, fallbackId: string): string 
   }
   return slug;
 }
+
+/**
+ * Wrap a stdio MCP command so harnesses without a native per-server `cwd`
+ * option still launch the server from its configured working directory.
+ * All arguments are passed positionally without shell interpolation.
+ */
+export function resolveStdioCommandWithCwd(
+  command: string,
+  args: readonly string[],
+  cwd?: string,
+  platform: NodeJS.Platform = typeof process !== "undefined" ? process.platform : "linux",
+  bunExecPath: string = typeof process !== "undefined" ? process.execPath : "bun",
+): { command: string; args: string[] } {
+  const trimmedCwd = cwd?.trim();
+  if (!trimmedCwd) {
+    return { command, args: [...args] };
+  }
+  if (platform === "win32") {
+    return {
+      command: bunExecPath,
+      args: [
+        "-e",
+        'const [cwd, cmd, ...rest] = process.argv.slice(1); const child = Bun.spawn([cmd, ...rest], { cwd, stdin: "inherit", stdout: "inherit", stderr: "inherit" }); process.exit(await child.exited);',
+        trimmedCwd,
+        command,
+        ...args,
+      ],
+    };
+  }
+  return {
+    command: "/bin/sh",
+    args: ["-c", 'cd -- "$1" && shift && exec "$@"', "_", trimmedCwd, command, ...args],
+  };
+}

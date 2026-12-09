@@ -4,6 +4,7 @@
  * endpoints are reached from the worker's network context.
  */
 
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import type { WorkerMcpOperation } from "@/contracts/schemas/workspace-mcp";
 import type { WorkspaceMcpDiscoveryResult, WorkspaceMcpToolSummary } from "@/shared/workspace-mcp";
 import { createLogger } from "@pablozaiden/webapp/server";
@@ -481,13 +482,24 @@ function parseToolSummaries(rawTools: unknown[]): WorkspaceMcpToolSummary[] {
   return tools;
 }
 
-function resolveStdioSpawnCommand(command: string, args: readonly string[]): { ok: true; argv: string[] } | { ok: false; error: string } {
+function resolveStdioSpawnCommand(
+  command: string,
+  args: readonly string[],
+  cwd: string | undefined,
+  env: Record<string, string | undefined>,
+): { ok: true; argv: string[] } | { ok: false; error: string } {
   const trimmed = command.trim();
   if (!trimmed) {
     return { ok: false, error: "Local MCP command is empty." };
   }
   const hasPathSeparator = trimmed.includes("/") || trimmed.includes("\\");
-  const resolved = hasPathSeparator ? trimmed : Bun.which(trimmed);
+  const effectivePath = env["PATH"] ?? env["Path"];
+  const resolved = hasPathSeparator
+    ? trimmed
+    : Bun.which(trimmed, {
+        ...(cwd ? { cwd } : {}),
+        ...(effectivePath !== undefined ? { PATH: effectivePath } : {}),
+      });
   if (!resolved) {
     return { ok: false, error: `Command not found on execution host: ${trimmed}` };
   }
@@ -506,19 +518,19 @@ async function verifyStdioTools(
   },
   signal?: AbortSignal,
 ): Promise<WorkerMcpVerifyToolsResult | WorkerMcpVerifyToolsError> {
-  const spawnSpec = resolveStdioSpawnCommand(params.command, params.args);
+  const effectiveEnv: Record<string, string | undefined> = { ...process.env, ...params.env };
+  const spawnSpec = resolveStdioSpawnCommand(params.command, params.args, params.cwd, effectiveEnv);
   if (!spawnSpec.ok) {
     return { ok: false, authRequired: false, error: spawnSpec.error };
   }
 
-  let proc: Bun.Subprocess<"pipe", "pipe", "pipe">;
+  let proc: ChildProcessWithoutNullStreams;
   try {
-    proc = Bun.spawn(spawnSpec.argv, {
+    proc = spawn(spawnSpec.argv[0]!, spawnSpec.argv.slice(1), {
       cwd: params.cwd,
-      env: { ...process.env, ...params.env },
-      stdin: "pipe",
-      stdout: "pipe",
-      stderr: "pipe",
+      env: effectiveEnv,
+      stdio: ["pipe", "pipe", "pipe"],
+      detached: process.platform !== "win32",
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -529,92 +541,178 @@ async function verifyStdioTools(
     };
   }
 
-  const stderrChunks: Uint8Array[] = [];
-  let stderrBytes = 0;
-  const stderrReaderPromise = (async () => {
-    const reader = proc.stderr.getReader();
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value && stderrBytes < MAX_STDIO_STDERR_BYTES) {
-          const remaining = MAX_STDIO_STDERR_BYTES - stderrBytes;
-          const slice = value.byteLength <= remaining ? value : value.subarray(0, remaining);
-          stderrChunks.push(slice);
-          stderrBytes += slice.byteLength;
-        }
+  const signalProcessTree = (force: boolean): void => {
+    const sig: NodeJS.Signals = force ? "SIGKILL" : "SIGTERM";
+    const pid = proc.pid;
+    if (process.platform !== "win32" && typeof pid === "number" && pid > 0) {
+      try {
+        process.kill(-pid, sig);
+        return;
+      } catch {
+        // Process group may already have exited; fall back to direct child kill.
       }
-    } catch {
-      // ignore stream close errors
-    } finally {
-      reader.releaseLock();
     }
-  })();
+    if (process.platform === "win32" && force && typeof pid === "number" && pid > 0) {
+      try {
+        Bun.spawnSync(["taskkill", "/PID", String(pid), "/T", "/F"], {
+          stdout: "ignore",
+          stderr: "ignore",
+        });
+      } catch {
+        // Fall through to proc.kill below.
+      }
+    }
+    try {
+      proc.kill(sig);
+    } catch {
+      // ignore if already exited
+    }
+  };
+
+  let exited = false;
+  let spawnError: Error | null = null;
+  let resolveExited: (() => void) | null = null;
+  const exitedPromise = new Promise<void>((resolve) => {
+    resolveExited = resolve;
+  });
+
+  const stderrChunks: Buffer[] = [];
+  let stderrBytes = 0;
+  proc.stderr.on("data", (chunk: Buffer) => {
+    if (stderrBytes < MAX_STDIO_STDERR_BYTES) {
+      const remaining = MAX_STDIO_STDERR_BYTES - stderrBytes;
+      const slice = chunk.byteLength <= remaining ? chunk : chunk.subarray(0, remaining);
+      stderrChunks.push(slice);
+      stderrBytes += slice.byteLength;
+    }
+  });
+  proc.stderr.on("error", () => undefined);
 
   const getStderrSnippet = (): string => {
     if (stderrChunks.length === 0) return "";
     return Buffer.concat(stderrChunks).toString("utf8").trim().replace(/\s+/g, " ").slice(0, 400);
   };
 
-  const stdoutReader = proc.stdout.getReader();
-  const decoder = new TextDecoder();
-  let stdoutBuffer = "";
-  const pendingMessages: Record<string, unknown>[] = [];
   const merged = mergeAbortSignal(signal, STDIO_VERIFY_TIMEOUT_MS);
+  const abortError = (): Error =>
+    signal?.aborted
+      ? new Error("Local MCP server verification was cancelled.")
+      : new Error("Timed out waiting for local MCP server response.");
+
+  let stdoutBuffer = "";
+  let stdoutEnded = false;
+  const pendingMessages: Record<string, unknown>[] = [];
+  let activeWaiter: {
+    expectedId: number;
+    resolve: (msg: Record<string, unknown> | null) => void;
+    reject: (err: Error) => void;
+  } | null = null;
+
+  const flushStdoutLine = (rawLine: string): void => {
+    const line = rawLine.trim();
+    if (!line) return;
+    try {
+      const parsed = JSON.parse(line);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const rec = parsed as Record<string, unknown>;
+        if (activeWaiter && rec["id"] === activeWaiter.expectedId) {
+          const waiter = activeWaiter;
+          activeWaiter = null;
+          waiter.resolve(rec);
+        } else {
+          pendingMessages.push(rec);
+        }
+      }
+    } catch {
+      // Ignore non-JSON startup banners written to stdout.
+    }
+  };
+
+  proc.stdout.setEncoding("utf8");
+  proc.stdout.on("data", (chunk: string) => {
+    stdoutBuffer += chunk;
+    let newlineIdx = stdoutBuffer.indexOf("\n");
+    while (newlineIdx !== -1) {
+      const line = stdoutBuffer.slice(0, newlineIdx);
+      stdoutBuffer = stdoutBuffer.slice(newlineIdx + 1);
+      newlineIdx = stdoutBuffer.indexOf("\n");
+      flushStdoutLine(line);
+    }
+  });
+  proc.stdout.on("end", () => {
+    stdoutEnded = true;
+    if (stdoutBuffer.trim().length > 0) {
+      const remaining = stdoutBuffer;
+      stdoutBuffer = "";
+      flushStdoutLine(remaining);
+    }
+    if (activeWaiter) {
+      const waiter = activeWaiter;
+      activeWaiter = null;
+      waiter.resolve(null);
+    }
+  });
+  proc.stdout.on("error", () => undefined);
+  proc.stdin.on("error", () => undefined);
+
+  proc.once("error", (err) => {
+    spawnError = err;
+    exited = true;
+    resolveExited?.();
+    if (activeWaiter) {
+      const waiter = activeWaiter;
+      activeWaiter = null;
+      waiter.reject(new Error(`Failed to start local MCP server: ${err.message}`));
+    }
+  });
+  proc.once("close", () => {
+    exited = true;
+    stdoutEnded = true;
+    resolveExited?.();
+    if (activeWaiter) {
+      const waiter = activeWaiter;
+      activeWaiter = null;
+      waiter.resolve(null);
+    }
+  });
 
   const onAbort = () => {
-    try { proc.kill(); } catch { /* ignore */ }
-  };
-  merged.signal.addEventListener("abort", onAbort, { once: true });
-
-  async function readNextJsonRpcResponse(expectedId: number): Promise<Record<string, unknown> | null> {
-    while (true) {
-      const queuedIdx = pendingMessages.findIndex((msg) => msg["id"] === expectedId);
-      if (queuedIdx >= 0) {
-        return pendingMessages.splice(queuedIdx, 1)[0] ?? null;
-      }
-      if (merged.signal.aborted) {
-        throw new Error("Timed out waiting for local MCP server response.");
-      }
-      const { done, value } = await stdoutReader.read();
-      if (done) {
-        if (stdoutBuffer.trim().length > 0) {
-          try {
-            const parsed = JSON.parse(stdoutBuffer.trim());
-            stdoutBuffer = "";
-            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-              const rec = parsed as Record<string, unknown>;
-              if (rec["id"] === expectedId) return rec;
-              pendingMessages.push(rec);
-            }
-          } catch {
-            stdoutBuffer = "";
-          }
-        }
-        return null;
-      }
-      stdoutBuffer += decoder.decode(value, { stream: true });
-      let newlineIdx = stdoutBuffer.indexOf("\n");
-      while (newlineIdx !== -1) {
-        const line = stdoutBuffer.slice(0, newlineIdx).trim();
-        stdoutBuffer = stdoutBuffer.slice(newlineIdx + 1);
-        newlineIdx = stdoutBuffer.indexOf("\n");
-        if (!line) continue;
-        try {
-          const parsed = JSON.parse(line);
-          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-            pendingMessages.push(parsed as Record<string, unknown>);
-          }
-        } catch {
-          // Ignore non-JSON startup banners written to stdout.
-        }
-      }
+    signalProcessTree(false);
+    try { proc.stdout.destroy(); } catch { /* ignore */ }
+    try { proc.stderr.destroy(); } catch { /* ignore */ }
+    if (activeWaiter) {
+      const waiter = activeWaiter;
+      activeWaiter = null;
+      waiter.reject(abortError());
     }
+  };
+  if (merged.signal.aborted) {
+    onAbort();
+  } else {
+    merged.signal.addEventListener("abort", onAbort, { once: true });
+  }
+
+  function readNextJsonRpcResponse(expectedId: number): Promise<Record<string, unknown> | null> {
+    const queuedIdx = pendingMessages.findIndex((msg) => msg["id"] === expectedId);
+    if (queuedIdx >= 0) {
+      return Promise.resolve(pendingMessages.splice(queuedIdx, 1)[0] ?? null);
+    }
+    if (spawnError) {
+      return Promise.reject(new Error(`Failed to start local MCP server: ${spawnError.message}`));
+    }
+    if (merged.signal.aborted) {
+      return Promise.reject(abortError());
+    }
+    if (stdoutEnded) {
+      return Promise.resolve(null);
+    }
+    return new Promise<Record<string, unknown> | null>((resolve, reject) => {
+      activeWaiter = { expectedId, resolve, reject };
+    });
   }
 
   function writeJsonRpc(payload: Record<string, unknown>): void {
     proc.stdin.write(`${JSON.stringify(payload)}\n`);
-    void proc.stdin.flush();
   }
 
   try {
@@ -630,8 +728,7 @@ async function verifyStdioTools(
     });
     const initMsg = await readNextJsonRpcResponse(1);
     if (!initMsg) {
-      await proc.exited.catch(() => -1);
-      await stderrReaderPromise.catch(() => undefined);
+      await Promise.race([exitedPromise, new Promise<void>((r) => setTimeout(r, 200))]);
       const stderrText = getStderrSnippet();
       return {
         ok: false,
@@ -661,8 +758,7 @@ async function verifyStdioTools(
 
     const listMsg = await readNextJsonRpcResponse(2);
     if (!listMsg) {
-      await proc.exited.catch(() => -1);
-      await stderrReaderPromise.catch(() => undefined);
+      await Promise.race([exitedPromise, new Promise<void>((r) => setTimeout(r, 200))]);
       const stderrText = getStderrSnippet();
       return {
         ok: false,
@@ -708,18 +804,27 @@ async function verifyStdioTools(
   } finally {
     merged.signal.removeEventListener("abort", onAbort);
     merged.cleanup();
-    try { stdoutReader.releaseLock(); } catch { /* ignore */ }
+    activeWaiter = null;
     try { proc.stdin.end(); } catch { /* ignore */ }
-    try { proc.kill(); } catch { /* ignore */ }
-    await Promise.race([
-      proc.exited.catch(() => undefined),
-      new Promise<void>((resolve) => setTimeout(resolve, 500)),
-    ]);
-    try { proc.kill("SIGKILL"); } catch { /* ignore */ }
-    await Promise.race([
-      stderrReaderPromise.catch(() => undefined),
-      new Promise<void>((resolve) => setTimeout(resolve, 200)),
-    ]);
+    try { proc.stdin.destroy(); } catch { /* ignore */ }
+    try { proc.stdout.destroy(); } catch { /* ignore */ }
+    try { proc.stderr.destroy(); } catch { /* ignore */ }
+    signalProcessTree(false);
+    if (!exited) {
+      await Promise.race([
+        exitedPromise,
+        new Promise<void>((resolve) => setTimeout(resolve, merged.signal.aborted ? 150 : 500)),
+      ]);
+    }
+    if (!exited || merged.signal.aborted) {
+      signalProcessTree(true);
+      if (!exited) {
+        await Promise.race([
+          exitedPromise,
+          new Promise<void>((resolve) => setTimeout(resolve, 200)),
+        ]);
+      }
+    }
   }
 }
 
