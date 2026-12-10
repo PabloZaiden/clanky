@@ -433,7 +433,8 @@ export class ClaudeBackend implements Backend {
       }
       const state = initialized["session_state"];
       if (state === "idle" || state === "running" || state === "requires_action") attached.initialState = state;
-      if (attached.initialState === "running" && !attached.active && !attached.faulted && !attached.translator.interrupted) {
+      const effectiveState = attached.native.state ?? attached.initialState;
+      if (effectiveState === "running" && !attached.active && !attached.faulted && !attached.translator.interrupted) {
         this.beginTurn(attached, undefined);
       }
       this.models = await native.query.supportedModels();

@@ -34,7 +34,8 @@ interface ControlConversation {
   binding: HarnessConversationBinding;
   definitions: readonly ClankyControlToolDefinition[];
   active?: { context?: ClankyControlContext; abort: AbortController };
-  interrupting?: boolean;
+  interrupting: boolean;
+  generation: number;
 }
 
 export class OpenCodeControlTools {
@@ -162,7 +163,7 @@ export class OpenCodeControlTools {
         ...(binding.controlTools ? await this.getToolService().listTools({ chatId: binding.controlChatId }) : []),
         ...(binding.questionPolicy === "interactive" && binding.secretFiles === 1 ? [secretToolDefinition] : []),
       ];
-      this.conversations.set(binding.nativeId, { binding, definitions });
+      this.conversations.set(binding.nativeId, { binding, definitions, interrupting: false, generation: 0 });
     } else {
       this.conversations.delete(binding.nativeId);
     }
@@ -184,21 +185,31 @@ export class OpenCodeControlTools {
     )) throw new HarnessError("harness_session_not_owned", "The active Clanky control turn does not match its native conversation.");
     if (conversation.active) throw new HarnessError("harness_request_failed", "A Clanky control turn is already active in this conversation.");
     conversation.interrupting = false;
+    conversation.generation++;
     conversation.active = { context, abort: new AbortController() };
   }
 
-  beginContinuation(id: string, options?: { fromExecutionStart?: boolean }): void {
+  beginContinuation(id: string): void {
     const conversation = this.conversations.get(id);
-    if (!conversation || conversation.active || this.closing) return;
-    if (options?.fromExecutionStart) conversation.interrupting = false;
-    else if (conversation.interrupting) return;
+    if (!conversation || conversation.active || conversation.interrupting || this.closing) return;
+    conversation.generation++;
     conversation.active = { context: undefined, abort: new AbortController() };
   }
 
-  interrupt(id: string): void {
+  interrupt(id: string): number {
     const conversation = this.conversations.get(id);
     this.end(id);
-    if (conversation) conversation.interrupting = true;
+    if (!conversation) return 0;
+    conversation.interrupting = true;
+    conversation.generation++;
+    return conversation.generation;
+  }
+
+  clearInterrupting(id: string, generation: number): void {
+    const conversation = this.conversations.get(id);
+    if (!conversation || conversation.generation !== generation) return;
+    conversation.interrupting = false;
+    conversation.generation++;
   }
 
   hasHtmlTools(id: string): boolean {
@@ -218,6 +229,7 @@ export class OpenCodeControlTools {
     if (conversation) {
       conversation.active = undefined;
       conversation.interrupting = false;
+      conversation.generation++;
     }
     this.secrets.cancel(id);
   }
@@ -295,8 +307,11 @@ export class OpenCodeControlTools {
     if (!parsed.success) return Response.json({ error: "invalid_bridge_input" }, { status: 400 });
     const conversation = this.conversations.get(parsed.data.sessionId);
     if (conversation && !conversation.active && !conversation.interrupting && !this.closing && this.isSessionActive) {
+      const generation = conversation.generation;
       try {
-        if (await this.isSessionActive(parsed.data.sessionId)) {
+        if (await this.isSessionActive(parsed.data.sessionId)
+          && this.conversations.get(parsed.data.sessionId) === conversation
+          && conversation.generation === generation) {
           this.beginContinuation(parsed.data.sessionId);
         }
       } catch (error) {

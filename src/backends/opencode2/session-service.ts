@@ -318,7 +318,7 @@ export class OpenCodeSessionService {
     const tracked = this.tracked.get(sessionID);
     if (!tracked) return;
     if (tracked.rootId === sessionID && event.type === "session.execution.started" && !this.closing) {
-      this.dependencies.controlTools.beginContinuation(sessionID, { fromExecutionStart: true });
+      this.dependencies.controlTools.beginContinuation(sessionID);
     }
     if (tracked.rootId === sessionID && (
       event.type === "session.execution.succeeded" || event.type === "session.execution.interrupted"

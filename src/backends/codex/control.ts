@@ -81,9 +81,15 @@ export class CodexControl implements HarnessControl {
     const { runtime, sessions } = this.resolve();
     sessions.get(rootId);
     sessions.cancelControlTurn(rootId);
-    const turns = await runtime.rpc.request("thread/turns/list", { threadId: rootId, limit: 20, sortDirection: "desc" });
-    const active = turns.data.find((turn) => turn.status === "inProgress");
-    if (active) await runtime.rpc.request("turn/interrupt", { threadId: rootId, turnId: active.id });
+    let interruptedTurnId: string | undefined;
+    try {
+      const turns = await runtime.rpc.request("thread/turns/list", { threadId: rootId, limit: 20, sortDirection: "desc" });
+      const active = turns.data.find((turn) => turn.status === "inProgress");
+      interruptedTurnId = active?.id;
+      if (active) await runtime.rpc.request("turn/interrupt", { threadId: rootId, turnId: active.id });
+    } finally {
+      sessions.finishInterrupt(rootId, interruptedTurnId);
+    }
   }
 
   async stopActivity(rootId: string, activityId: string): Promise<HarnessActivityStopResult> {
