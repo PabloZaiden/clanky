@@ -12,7 +12,7 @@ import { createPng } from "../support/png-fixtures";
 import { inspectAttachedFiles } from "./file-input";
 import { SECRET_TOOL, consumeSecretFile, secretRequest, secretUnavailable } from "./secret-file";
 import {
-  BACKGROUND_DELEGATED, backgroundFollowUp, backgroundWork, readBackgroundFile, type BackgroundWork,
+  BACKGROUND_DELEGATED, backgroundControlRequests, backgroundFollowUp, backgroundWork, readBackgroundFile, type BackgroundWork,
 } from "./background-work";
 
 const TOOL_NAME = "clanky_list_workspaces";
@@ -214,7 +214,7 @@ export async function runCodexTurn(
     emitAssistantMessage(active, BACKGROUND_DELEGATED, rpc);
     await store.completeTurn(active);
     notifyCodexTurnCompleted(active, rpc);
-    await continueCodexBackground(thread.id, delegated, store, rpc, child);
+    await continueCodexBackground(thread.id, prompt, delegated, store, rpc, child);
     return;
   }
   if (thread.backgroundResult) {
@@ -257,6 +257,7 @@ export async function runCodexTurn(
 
 async function continueCodexBackground(
   threadId: string,
+  prompt: string,
   work: BackgroundWork,
   store: CodexFixtureStore,
   rpc: CodexJsonRpcSession,
@@ -302,7 +303,19 @@ async function continueCodexBackground(
     rpc.notify("item/completed", {
       threadId, turnId: active.turn.id, item: completed, completedAtMs: Date.now(),
     });
-    emitAssistantMessage(active, `Background report: ${report}`, rpc);
+    const requests = backgroundControlRequests(prompt);
+    const results: unknown[] = [];
+    for (const request of requests) {
+      if (controller.signal.aborted || active.turn.status !== "inProgress") return;
+      const response = await rpc.requestClient("item/tool/call", {
+        threadId, turnId: active.turn.id, callId: randomUUID(), namespace: null,
+        tool: request.name, arguments: request.input,
+      });
+      const text = readToolText(response.result).text;
+      try { results.push(JSON.parse(text)); } catch { results.push(text); }
+    }
+    const controlLine = requests.length ? `\nBackground control results: ${JSON.stringify(results)}` : "";
+    emitAssistantMessage(active, `Background report: ${report}${controlLine}`, rpc);
     await store.persist();
     if (await readBackgroundFile(work.releasePath, controller.signal) === undefined) return;
     if (active.turn.status !== "inProgress") return;

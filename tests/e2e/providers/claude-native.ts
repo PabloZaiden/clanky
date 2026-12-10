@@ -5,6 +5,9 @@ import { createInterface } from "node:readline";
 import { appendFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { SECRET_TOOL, consumeSecretFile, secretRequest } from "./secret-file";
+import {
+  BACKGROUND_DELEGATED, backgroundControlRequests, backgroundWork, readBackgroundFile, type BackgroundWork,
+} from "./background-work";
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -30,6 +33,7 @@ let tools: Array<{ name: string }> = [];
 let parentUuid: string | null = null;
 let processing = false;
 let tokens = 0;
+let backgroundController: AbortController | undefined;
 
 function send(value: Record<string, unknown>): void { process.stdout.write(`${JSON.stringify(value)}\n`); }
 
@@ -56,7 +60,7 @@ async function request(value: Record<string, unknown>): Promise<Record<string, u
   return await response.promise;
 }
 
-async function call(name: string, input: Record<string, unknown>): Promise<unknown> {
+async function call(name: string, input: Record<string, unknown>, options?: { allowDenied?: boolean }): Promise<unknown> {
   if (!tools.some((tool) => tool.name === name)) throw new Error(`Claude native tool ${name} is unavailable. Advertised tools: ${tools.map((tool) => tool.name).join(", ")}.`);
   const id = crypto.randomUUID();
   const nativeName = `mcp__clanky__${name}`;
@@ -76,7 +80,12 @@ async function call(name: string, input: Record<string, unknown>): Promise<unkno
       },
     });
     const output = response["hookSpecificOutput"];
-    if (record(output) && output["permissionDecision"] === "deny") throw new Error(String(output["permissionDecisionReason"]));
+    if (record(output) && output["permissionDecision"] === "deny") {
+      if (options?.allowDenied) {
+        return { ok: false, error: { code: "pre_tool_use_denied", message: String(output["permissionDecisionReason"]) } };
+      }
+      throw new Error(String(output["permissionDecisionReason"]));
+    }
   }
   const response = await request({
     subtype: "mcp_message", server_name: "clanky", message: {
@@ -123,6 +132,30 @@ async function execute(frame: Record<string, unknown>): Promise<void> {
     await event({ type: "system", subtype: "session_state_changed", state: "idle", sdk_host_only: true });
     return;
   }
+  const delegated = backgroundWork(prompt);
+  if (delegated) {
+    await event({
+      type: "assistant", message: { id: crypto.randomUUID(), role: "assistant", model, content: [{ type: "text", text: BACKGROUND_DELEGATED }] },
+    }, true);
+    tokens += 10;
+    processing = false;
+    await event({
+      type: "result", subtype: "success", is_error: false, result: BACKGROUND_DELEGATED,
+      queued_turn_count: 0, user_message_uuid: frame["uuid"],
+      modelUsage: { [model]: { inputTokens: tokens, outputTokens: tokens, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } },
+    });
+    await event({ type: "system", subtype: "session_state_changed", state: "idle", sdk_host_only: true });
+    backgroundController?.abort();
+    const controller = new AbortController();
+    backgroundController = controller;
+    void continueBackground(prompt, delegated, controller.signal).catch(async (error: unknown) => {
+      if (controller.signal.aborted) return;
+      processing = false;
+      await event({ type: "result", subtype: "error_during_execution", is_error: true, errors: [error instanceof Error ? error.message : String(error)], modelUsage: {} });
+      await event({ type: "system", subtype: "session_state_changed", state: "idle", sdk_host_only: true });
+    });
+    return;
+  }
   let answer: string;
   const secret = secretRequest(prompt);
   if (secret) answer = await consumeSecretFile(await call(SECRET_TOOL, secret));
@@ -142,6 +175,33 @@ async function execute(frame: Record<string, unknown>): Promise<void> {
   await event({
     type: "result", subtype: "success", is_error: false, result: answer,
     queued_turn_count: 0, user_message_uuid: frame["uuid"],
+    modelUsage: { [model]: { inputTokens: tokens, outputTokens: tokens, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } },
+  });
+  await event({ type: "system", subtype: "session_state_changed", state: "idle", sdk_host_only: true });
+}
+
+async function continueBackground(prompt: string, work: BackgroundWork, signal: AbortSignal): Promise<void> {
+  const report = await readBackgroundFile(work.resultPath, signal);
+  if (report === undefined || signal.aborted) return;
+  processing = true;
+  await event({ type: "system", subtype: "session_state_changed", state: "running", sdk_host_only: true });
+  const requests = backgroundControlRequests(prompt);
+  const outputs: unknown[] = [];
+  for (const entry of requests) {
+    if (signal.aborted) return;
+    outputs.push(await call(entry.name, entry.input, { allowDenied: true }));
+  }
+  const controlLine = requests.length ? `\nBackground control results: ${JSON.stringify(outputs)}` : "";
+  const answer = `Background report: ${report}${controlLine}`;
+  await event({
+    type: "assistant", message: { id: crypto.randomUUID(), role: "assistant", model, content: [{ type: "text", text: answer }] },
+  }, true);
+  if (await readBackgroundFile(work.releasePath, signal) === undefined || signal.aborted) return;
+  tokens += 10;
+  processing = false;
+  await event({
+    type: "result", subtype: "success", is_error: false, result: answer,
+    queued_turn_count: 0,
     modelUsage: { [model]: { inputTokens: tokens, outputTokens: tokens, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } },
   });
   await event({ type: "system", subtype: "session_state_changed", state: "idle", sdk_host_only: true });
@@ -207,3 +267,4 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
   if (!record(frame)) throw new Error("Invalid Claude stream-json frame.");
   await dispatch(frame);
 }
+backgroundController?.abort();

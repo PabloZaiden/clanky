@@ -498,7 +498,15 @@ export class CodexSessionService {
       }
 
     }
-    if (event.method === "turn/started") entry.turnId = event.params.turn.id;
+    if (event.method === "turn/started") {
+      entry.turnId = event.params.turn.id;
+      if (entry.rootId === entry.thread.id && !this.closing) {
+        const conversation = this.conversations.get(entry.rootId);
+        if (conversation && !conversation.activeControlTurn) {
+          this.beginControlTurn(conversation, undefined);
+        }
+      }
+    }
     if (event.method === "thread/status/changed") entry.thread.status = event.params.status;
     const scope = this.getScope(entry.thread.id)!;
     for (const translated of entry.translator.translate(event, scope)) {

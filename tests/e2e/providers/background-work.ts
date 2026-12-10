@@ -9,10 +9,21 @@ export interface BackgroundWork {
   releasePath: string;
 }
 
+export interface BackgroundControlRequest {
+  name: string;
+  input: Record<string, unknown>;
+}
+
 export function backgroundWork(prompt: string): BackgroundWork | undefined {
   const resultPath = /\[background-result:([^\]\r\n]+)\]/.exec(prompt)?.[1];
   const releasePath = /\[continuation-release:([^\]\r\n]+)\]/.exec(prompt)?.[1];
   return resultPath && releasePath ? { resultPath, releasePath } : undefined;
+}
+
+export function backgroundControlRequests(prompt: string): BackgroundControlRequest[] {
+  return prompt.split("\n")
+    .filter((line) => line.startsWith("Background control request: "))
+    .flatMap((line) => JSON.parse(line.slice("Background control request: ".length)) as BackgroundControlRequest[]);
 }
 
 export async function readBackgroundFile(path: string, signal: AbortSignal): Promise<string | undefined> {
