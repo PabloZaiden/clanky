@@ -11,7 +11,7 @@ import { inspectAttachedFiles } from "./file-input";
 import { createPng } from "../support/png-fixtures";
 import { SECRET_TOOL, consumeSecretFile, secretRequest, secretUnavailable } from "./secret-file";
 import {
-  BACKGROUND_DELEGATED, backgroundFollowUp, backgroundWork, readBackgroundFile, type BackgroundWork,
+  BACKGROUND_DELEGATED, backgroundControlRequests, backgroundFollowUp, backgroundWork, readBackgroundFile, type BackgroundWork,
 } from "./background-work";
 
 const MAX_FRAME_BYTES = 96 * 1024 * 1024;
@@ -38,7 +38,9 @@ interface Session {
 }
 
 const sessions = new Map<string, Session>();
-const pending = new Map<string, { session: Session; name: string; timer?: ReturnType<typeof setTimeout> }>();
+const pending = new Map<string, {
+  session: Session; name: string; timer?: ReturnType<typeof setTimeout>; resolve?: (value: unknown) => void;
+}>();
 const waiting = new Map<string, AbortController>();
 const userQuestions = new Map<JsonRpcId, Session>();
 const background = new Map<string, { controller: AbortController; operation: Promise<void> }>();
@@ -98,16 +100,29 @@ function finish(session: Session, content: string): void {
   idle(session);
 }
 
-function requestTool(session: Session, name: string, args: Record<string, unknown>): void {
+function requestTool(
+  session: Session,
+  name: string,
+  args: Record<string, unknown>,
+  resolve?: (value: unknown) => void,
+): void {
   const id = crypto.randomUUID();
   const timer = name === SECRET_TOOL ? undefined : setTimeout(() => {
     pending.delete(id);
+    if (resolve) {
+      resolve({ ok: false, error: { code: "tool_timeout", message: `Timed out waiting for ${name}.` } });
+      return;
+    }
     event(session, "session.error", { errorType: "protocol", message: `Timed out waiting for ${name}.` });
     idle(session);
   }, 5_000);
-  pending.set(id, { session, name, timer });
+  pending.set(id, { session, name, timer, resolve });
   event(session, "tool.execution_start", { toolCallId: id, toolName: name, arguments: args });
   event(session, "external_tool.requested", { requestId: id, toolCallId: id, toolName: name, arguments: args });
+}
+
+function requestToolAsync(session: Session, name: string, args: Record<string, unknown>): Promise<unknown> {
+  return new Promise((resolve) => { requestTool(session, name, args, resolve); });
 }
 
 function execute(session: Session): void {
@@ -156,6 +171,10 @@ async function toolResult(params: Record<string, unknown>): Promise<void> {
   const result = typeof raw === "string" ? JSON.parse(raw) : raw;
   event(session, "tool.execution_complete", { toolCallId: id, result, success: !params["error"] });
   event(session, "external_tool.completed", { requestId: id });
+  if (request.resolve) {
+    request.resolve(params["error"] ? { ok: false, error: params["error"], result } : result);
+    return;
+  }
   if (name === SECRET_TOOL) {
     if (params["error"]) {
       idle(session, { aborted: true });
@@ -335,7 +354,14 @@ async function continueBackground(session: Session, work: BackgroundWork, signal
   const toolCallId = crypto.randomUUID();
   event(session, "tool.execution_start", { toolCallId, toolName: "read_file", arguments: { path: work.resultPath } });
   event(session, "tool.execution_complete", { toolCallId, result: { contents: report }, success: true });
-  event(session, "assistant.message", { messageId: crypto.randomUUID(), content: `Background report: ${report}` });
+  const requests = backgroundControlRequests(session.prompt);
+  const results: unknown[] = [];
+  for (const request of requests) {
+    if (signal.aborted) return;
+    results.push(await requestToolAsync(session, request.name, request.input));
+  }
+  const controlLine = requests.length ? `\nBackground control results: ${JSON.stringify(results)}` : "";
+  event(session, "assistant.message", { messageId: crypto.randomUUID(), content: `Background report: ${report}${controlLine}` });
   await save();
   if (await readBackgroundFile(work.releasePath, signal) === undefined) return;
   if (session.prompt.includes("<promise>PLAN_READY</promise>")) {

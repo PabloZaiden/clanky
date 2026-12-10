@@ -9,7 +9,7 @@ import { inspectAttachedFiles } from "./file-input";
 import { createPng } from "../support/png-fixtures";
 import { SECRET_TOOL, consumeSecretFile, secretRequest, secretUnavailable } from "./secret-file";
 import {
-  BACKGROUND_DELEGATED, backgroundFollowUp, backgroundWork, readBackgroundFile, type BackgroundWork,
+  BACKGROUND_DELEGATED, backgroundControlRequests, backgroundFollowUp, backgroundWork, readBackgroundFile, type BackgroundWork,
 } from "./background-work";
 
 interface Session {
@@ -28,6 +28,7 @@ interface Session {
   messages: Array<{ id: string; type: string }>;
   events: Array<Record<string, unknown>>;
   backgroundResult?: string;
+  backgroundPrompt?: string;
   cost: number;
   tokens: { input: number; output: number; reasoning: number; cache: { read: number; write: number } };
 }
@@ -160,7 +161,34 @@ async function reviewBackground(options: {
   emit(session, "session.tool.input.started", { id, name: "read_file" });
   emit(session, "session.tool.called", { id, input: { path: work.resultPath } });
   emit(session, "session.tool.success", { id, content: [{ type: "text", text: report }] });
-  emit(session, "session.text.ended", { assistantMessageID: messageID, ordinal: 0, text: `Background report: ${report}` });
+  const requests = backgroundControlRequests(session.backgroundPrompt ?? "");
+  const results: unknown[] = [];
+  if (requests.length) {
+    for (const hook of promptHooks) await hook({ sessionID: session.id });
+    const event: ContextEvent = {
+      sessionID: session.id,
+      tools: Object.fromEntries([...tools].map(([name, tool]) => [name, { description: tool.description, input: tool.input }])),
+    };
+    for (const hook of contextHooks) await hook(event);
+    for (const request of requests) {
+      if (signal.aborted) return;
+      const tool = tools.get(request.name);
+      if (!event.tools[request.name] || !tool) {
+        results.push({ ok: false, error: { code: "tool_unavailable", message: `Tool ${request.name} is unavailable in continuation context.` } });
+        continue;
+      }
+      const callId = crypto.randomUUID();
+      emit(session, "session.tool.input.started", { id: callId, name: request.name });
+      emit(session, "session.tool.called", { id: callId, input: request.input });
+      const result = await tool.execute(request.input, { sessionID: session.id, messageID, signal });
+      results.push(result.output);
+      emit(session, "session.tool.success", {
+        id: callId, content: typeof result.content === "string" ? [{ type: "text", text: result.content }] : result.content,
+      });
+    }
+  }
+  const controlLine = requests.length ? `\nBackground control results: ${JSON.stringify(results)}` : "";
+  emit(session, "session.text.ended", { assistantMessageID: messageID, ordinal: 0, text: `Background report: ${report}${controlLine}` });
   emit(session, "session.step.ended", { assistantMessageID: messageID });
   await save(session);
   if (await readBackgroundFile(work.releasePath, signal) === undefined) return;
@@ -176,6 +204,7 @@ async function execute(session: Session): Promise<void> {
   try {
     const delegated = backgroundWork(execution.prompt);
     if (delegated) {
+      session.backgroundPrompt = execution.prompt;
       emit(session, "session.text.ended", { assistantMessageID: messageID, ordinal: 0, text: BACKGROUND_DELEGATED });
       emit(session, "session.step.ended", { assistantMessageID: messageID });
       active.delete(session.id);

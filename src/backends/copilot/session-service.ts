@@ -298,6 +298,14 @@ export class CopilotSessionService {
         try {
           for (const translated of translator.translate(event)) {
             if (translated.scope.kind === "principal"
+              && translated.type === "session.status"
+              && translated.status === "busy"
+              && !conversation.activeControlTurn
+              && !this.closing
+              && !conversation.translator.interrupted) {
+              this.beginControlTurn(conversation, undefined);
+            }
+            if (translated.scope.kind === "principal"
               && (translated.type === "prompt.complete" || translated.type === "error")) {
               this.endControlTurn(conversation);
             }

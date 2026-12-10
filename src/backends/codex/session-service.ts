@@ -51,6 +51,7 @@ interface Conversation {
   model?: string;
   effort?: ReasoningEffort;
   activeControlTurn?: { context?: ClankyControlContext; abort: AbortController };
+  interrupting?: boolean;
   admitting?: boolean;
 }
 
@@ -301,6 +302,7 @@ export class CodexSessionService {
       const choice = prompt.model ? await this.dependencies.catalog.requireModel(prompt.model.modelID, prompt.model.variant) : undefined;
       const input = toCodexInput(prompt);
       await this.requireIdle(id);
+      conversation.interrupting = false;
       this.beginControlTurn(conversation, prompt.controlContext);
       try {
         const result = await this.dependencies.runtime.rpc.request("turn/start", {
@@ -498,13 +500,24 @@ export class CodexSessionService {
       }
 
     }
-    if (event.method === "turn/started") entry.turnId = event.params.turn.id;
+    if (event.method === "turn/started") {
+      entry.turnId = event.params.turn.id;
+      if (entry.rootId === entry.thread.id && !this.closing) {
+        const conversation = this.conversations.get(entry.rootId);
+        if (conversation && !conversation.activeControlTurn && !conversation.interrupting) {
+          this.beginControlTurn(conversation, undefined);
+        }
+      }
+    }
     if (event.method === "thread/status/changed") entry.thread.status = event.params.status;
     const scope = this.getScope(entry.thread.id)!;
     for (const translated of entry.translator.translate(event, scope)) {
       if (translated.scope.kind === "principal" && translated.type === "error") {
         const conversation = this.conversations.get(entry.rootId);
-        if (conversation) this.endControlTurn(conversation);
+        if (conversation) {
+          conversation.interrupting = false;
+          this.endControlTurn(conversation);
+        }
       }
       this.dependencies.events.publish(entry.rootId, translated);
     }
@@ -512,6 +525,7 @@ export class CodexSessionService {
       entry.completedTurnId = event.params.turn.id;
       if (entry.rootId === entry.thread.id) {
         const conversation = this.conversations.get(entry.rootId);
+        if (conversation) conversation.interrupting = false;
         if (conversation?.activeControlTurn && entry.turnId === event.params.turn.id) {
           this.endControlTurn(conversation);
         }
@@ -542,7 +556,18 @@ export class CodexSessionService {
   }
 
   cancelControlTurn(id: string): void {
-    this.endControlTurn(this.get(id));
+    const conversation = this.get(id);
+    conversation.interrupting = true;
+    this.endControlTurn(conversation);
+  }
+
+  finishInterrupt(id: string, interruptedTurnId?: string): void {
+    const conversation = this.conversations.get(id);
+    if (!conversation) return;
+    const tracked = this.threads.get(id);
+    if (!interruptedTurnId || !tracked?.turnId || tracked.completedTurnId === interruptedTurnId) {
+      conversation.interrupting = false;
+    }
   }
 
   private async nativeControlTools(chatId?: string): Promise<DynamicToolSpec[]> {
