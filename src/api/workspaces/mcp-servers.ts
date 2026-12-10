@@ -7,7 +7,7 @@
  */
 
 import { defineRoutes, readRuntimeConfig } from "@/platform/server";
-import { getRequestOriginInfo } from "@pablozaiden/webapp/server";
+import { createLogger, getRequestOriginInfo } from "@pablozaiden/webapp/server";
 import {
   CompleteWorkspaceMcpOAuthRequestSchema,
   CreateWorkspaceMcpServerRequestSchema,
@@ -26,33 +26,53 @@ import {
 import { parseAndValidate } from "../validation";
 import { workspaceAdministrationOperation, workspaceOperation } from "../workspace-delegation";
 
-function mapMcpError(error: unknown, fallbackError: string, fallbackMessage: string): Response {
+const log = createLogger("api:workspace-mcp");
+
+function mapMcpError(
+  error: unknown,
+  fallbackError: string,
+  fallbackMessage: string,
+  context?: { workspaceId?: string; serverId?: string; action?: string },
+): Response {
   if (isDomainError(error)) {
-    switch (error.code) {
-      case "mcp_server_not_found":
-      case "mcp_oauth_transaction_not_found":
-        return errorResponse(error.code, error.message, 404);
-      case "mcp_oauth_not_configured":
-      case "mcp_oauth_client_id_required":
-      case "mcp_oauth_endpoints_missing":
-      case "mcp_device_code_unsupported":
-      case "mcp_oauth_invalid_transaction":
-      case "mcp_oauth_confirmation_not_ready":
-      case "mcp_oauth_confirmation_mismatch":
-      case "mcp_oauth_state_mismatch":
-      case "mcp_oauth_code_missing":
-      case "mcp_oauth_provider_error":
-      case "mcp_oauth_transaction_expired":
-        return errorResponse(error.code, error.message, 400);
-      case "mcp_discovery_failed":
-      case "mcp_oauth_registration_failed":
-      case "mcp_device_code_failed":
-      case "mcp_oauth_exchange_failed":
-        return errorResponse(error.code, error.message, 502);
-      case "execution_host_capability_unavailable":
-        return errorResponse(error.code, error.message, 422);
+    const statusByCode: Record<string, number> = {
+      mcp_server_not_found: 404,
+      mcp_oauth_transaction_not_found: 404,
+      mcp_stdio_invalid: 400,
+      mcp_url_required: 400,
+      mcp_oauth_not_configured: 400,
+      mcp_oauth_client_id_required: 400,
+      mcp_oauth_endpoints_missing: 400,
+      mcp_device_code_unsupported: 400,
+      mcp_oauth_invalid_transaction: 400,
+      mcp_oauth_confirmation_not_ready: 400,
+      mcp_oauth_confirmation_mismatch: 400,
+      mcp_oauth_state_mismatch: 400,
+      mcp_oauth_code_missing: 400,
+      mcp_oauth_provider_error: 400,
+      mcp_oauth_transaction_expired: 400,
+      mcp_discovery_failed: 502,
+      mcp_oauth_registration_failed: 502,
+      mcp_device_code_failed: 502,
+      mcp_oauth_exchange_failed: 502,
+      execution_host_capability_unavailable: 422,
+    };
+    const status = statusByCode[error.code];
+    if (status !== undefined) {
+      log.warn("Workspace MCP request failed", {
+        ...context,
+        code: error.code,
+        status,
+        message: error.message,
+      });
+      return errorResponse(error.code, error.message, status);
     }
   }
+  log.error("Workspace MCP request failed unexpectedly", {
+    ...context,
+    fallbackError,
+    error: error instanceof Error ? error.message : String(error),
+  });
   return domainErrorResponse(error, {
     policy: "workspaces",
     fallback: {
@@ -185,7 +205,10 @@ export const workspaceMcpRoutes = defineRoutes({
         ]);
         return Response.json({ servers, hostStatus });
       } catch (error) {
-        return mapMcpError(error, "list_mcp_servers_failed", "Failed to list workspace MCP servers.");
+        return mapMcpError(error, "list_mcp_servers_failed", "Failed to list workspace MCP servers.", {
+          action: "list",
+          workspaceId,
+        });
       }
     },
     async POST(req, ctx): Promise<Response> {
@@ -202,7 +225,10 @@ export const workspaceMcpRoutes = defineRoutes({
         );
         return Response.json({ server }, { status: 201 });
       } catch (error) {
-        return mapMcpError(error, "create_mcp_server_failed", "Failed to create MCP server.");
+        return mapMcpError(error, "create_mcp_server_failed", "Failed to create MCP server.", {
+          action: "create",
+          workspaceId,
+        });
       }
     },
   },
@@ -233,7 +259,10 @@ export const workspaceMcpRoutes = defineRoutes({
         );
         return Response.json({ discovery });
       } catch (error) {
-        return mapMcpError(error, "discover_mcp_server_failed", "Failed to discover MCP server.");
+        return mapMcpError(error, "discover_mcp_server_failed", "Failed to discover MCP server.", {
+          action: "discover",
+          workspaceId,
+        });
       }
     },
   },
@@ -285,7 +314,11 @@ export const workspaceMcpRoutes = defineRoutes({
         );
         return Response.json({ server });
       } catch (error) {
-        return mapMcpError(error, "update_mcp_server_failed", "Failed to update MCP server.");
+        return mapMcpError(error, "update_mcp_server_failed", "Failed to update MCP server.", {
+          action: "update",
+          workspaceId,
+          serverId,
+        });
       }
     },
     async DELETE(_req, ctx): Promise<Response> {
@@ -304,7 +337,11 @@ export const workspaceMcpRoutes = defineRoutes({
         }
         return Response.json({ deleted: true });
       } catch (error) {
-        return mapMcpError(error, "delete_mcp_server_failed", "Failed to delete MCP server.");
+        return mapMcpError(error, "delete_mcp_server_failed", "Failed to delete MCP server.", {
+          action: "delete",
+          workspaceId,
+          serverId,
+        });
       }
     },
   },
@@ -333,7 +370,11 @@ export const workspaceMcpRoutes = defineRoutes({
         );
         return Response.json({ server });
       } catch (error) {
-        return mapMcpError(error, "verify_mcp_server_failed", "Failed to verify MCP server.");
+        return mapMcpError(error, "verify_mcp_server_failed", "Failed to verify MCP server.", {
+          action: "verify",
+          workspaceId,
+          serverId,
+        });
       }
     },
   },
@@ -385,7 +426,11 @@ export const workspaceMcpRoutes = defineRoutes({
         );
         return Response.json(result);
       } catch (error) {
-        return mapMcpError(error, "start_mcp_oauth_failed", "Failed to start MCP OAuth sign-in.");
+        return mapMcpError(error, "start_mcp_oauth_failed", "Failed to start MCP OAuth sign-in.", {
+          action: "oauth_start",
+          workspaceId,
+          serverId,
+        });
       }
     },
   },
@@ -419,7 +464,11 @@ export const workspaceMcpRoutes = defineRoutes({
         );
         return Response.json({ server });
       } catch (error) {
-        return mapMcpError(error, "complete_mcp_oauth_failed", "Failed to complete MCP OAuth sign-in.");
+        return mapMcpError(error, "complete_mcp_oauth_failed", "Failed to complete MCP OAuth sign-in.", {
+          action: "oauth_complete",
+          workspaceId,
+          serverId,
+        });
       }
     },
   },
@@ -455,7 +504,11 @@ export const workspaceMcpRoutes = defineRoutes({
         );
         return Response.json({ transaction: status });
       } catch (error) {
-        return mapMcpError(error, "mcp_oauth_status_failed", "Failed to read OAuth transaction status.");
+        return mapMcpError(error, "mcp_oauth_status_failed", "Failed to read OAuth transaction status.", {
+          action: "oauth_status",
+          workspaceId,
+          serverId,
+        });
       }
     },
     async DELETE(_req, ctx): Promise<Response> {
@@ -494,7 +547,11 @@ export const workspaceMcpRoutes = defineRoutes({
         );
         return Response.json({ server });
       } catch (error) {
-        return mapMcpError(error, "disconnect_mcp_oauth_failed", "Failed to disconnect MCP OAuth session.");
+        return mapMcpError(error, "disconnect_mcp_oauth_failed", "Failed to disconnect MCP OAuth session.", {
+          action: "oauth_disconnect",
+          workspaceId,
+          serverId,
+        });
       }
     },
   },

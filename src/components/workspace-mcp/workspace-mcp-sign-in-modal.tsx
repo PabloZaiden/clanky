@@ -80,7 +80,10 @@ export function WorkspaceMcpSignInModal({
   const completedRef = useRef(false);
   const startSeqRef = useRef(0);
 
-  const canUseDeviceCode = server ? supportsDeviceCodeFlow(server) : false;
+  const canUseDeviceCode = Boolean(
+    session?.supportsDeviceCode
+    || (server ? supportsDeviceCodeFlow(server) : false),
+  );
 
   async function cancelActiveTransaction(): Promise<void> {
     const active = activeTxRef.current;

@@ -74,12 +74,21 @@ export class CopilotSessionService {
       servers: Object.fromEntries(
         this.mcpServers.map((endpoint) => [
           endpoint.serverKey,
-          {
-            type: "http" as const,
-            url: endpoint.url,
-            headers: endpoint.headers,
-            tools: ["*"],
-          },
+          endpoint.transport === "stdio"
+            ? {
+                type: "stdio" as const,
+                command: endpoint.command,
+                args: [...endpoint.args],
+                ...(endpoint.env && Object.keys(endpoint.env).length > 0 ? { env: endpoint.env } : {}),
+                ...(endpoint.cwd ? { workingDirectory: endpoint.cwd } : {}),
+                tools: ["*"],
+              }
+            : {
+                type: "http" as const,
+                url: endpoint.url,
+                headers: endpoint.headers,
+                tools: ["*"],
+              },
         ]),
       ),
     };
@@ -288,6 +297,14 @@ export class CopilotSessionService {
       unsubscribe: session.on((event) => {
         try {
           for (const translated of translator.translate(event)) {
+            if (translated.scope.kind === "principal"
+              && translated.type === "session.status"
+              && translated.status === "busy"
+              && !conversation.activeControlTurn
+              && !this.closing
+              && !conversation.translator.interrupted) {
+              this.beginControlTurn(conversation, undefined);
+            }
             if (translated.scope.kind === "principal"
               && (translated.type === "prompt.complete" || translated.type === "error")) {
               this.endControlTurn(conversation);

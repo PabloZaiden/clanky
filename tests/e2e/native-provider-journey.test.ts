@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { join } from "node:path";
 import { E2EApplication } from "./support/application";
 import { pollUntil } from "./support/polling";
 import {
@@ -7,6 +8,7 @@ import {
   installExternalNativeOpenCodeProvider,
   installExternalNativeClaudeProvider,
 } from "./support/provider";
+import { BACKGROUND_DELEGATED } from "./providers/background-work";
 
 interface Chat {
   config: { id: string };
@@ -30,9 +32,20 @@ const providers = [
 for (const provider of providers) {
   test(`${provider.adapter} users chat with their native provider and read their project`, async () => {
     const application = await E2EApplication.create();
+    const receivedNotifications: Array<{ contentType: string | null; body: unknown }> = [];
+    const receiver = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      async fetch(request) {
+        receivedNotifications.push({ contentType: request.headers.get("content-type"), body: await request.json() });
+        return new Response(null, { status: 204 });
+      },
+    });
     try {
       await provider.install(application.providerBinDirectory);
       await application.start();
+      await application.json("/api/preferences/notifications", {
+        method: "PUT", body: JSON.stringify({ webhookUrl: `http://127.0.0.1:${receiver.port}/webhook` }),
+      });
       const host = (await application.json<Array<{ ref: Record<string, string> }>>("/api/execution-hosts"))
         .data.find((entry) => entry.ref["kind"] === "local");
       if (!host) throw new Error("Local execution host unavailable");
@@ -72,6 +85,49 @@ for (const provider of providers) {
       expect((await idle()).transcript.messages.some((message) =>
         message.role === "assistant" && message.content.includes(workspace.id))).toBe(true);
 
+      const resultPath = join(application.runDirectory, `${provider.adapter}-background-result.txt`);
+      const releasePath = join(application.runDirectory, `${provider.adapter}-continuation-release.txt`);
+      const notificationPayload = {
+        title: `${provider.adapter} build finished`,
+        shortDescription: "Background monitor completed.",
+        markdownContent: "Pipeline **10701150** succeeded.",
+      };
+      await application.json(`/api/chats/${chat.config.id}/messages`, {
+        method: "POST",
+        body: JSON.stringify({
+          message: [
+            `Monitor the background task. [background-result:${resultPath}] [continuation-release:${releasePath}]`,
+            `Background control request: ${JSON.stringify([
+              { name: "clanky_send_notification", input: notificationPayload },
+              { name: "clanky_get_ui_state", input: { section: null, cursor: null } },
+            ])}`,
+          ].join("\n"),
+        }),
+      });
+      expect((await idle()).transcript.messages.some((message) =>
+        message.role === "assistant" && message.content.includes(BACKGROUND_DELEGATED))).toBe(true);
+      await Bun.write(resultPath, "Pipeline 10701150 succeeded.");
+      await Bun.write(releasePath, "release");
+      const continuationSnapshot = await pollUntil(
+        async () => {
+          const current = await readChat();
+          const snapshot = (await application.json<Snapshot>(`/api/chats/${chat.config.id}/snapshot?full=1`)).data;
+          return { status: current.state.status, snapshot };
+        },
+        (observed) => observed.status === "idle" && observed.snapshot.transcript.messages.some((message) =>
+          message.role === "assistant" && message.content.includes("Background control results: ")),
+        { description: `${provider.adapter} background continuation control tools`, timeoutMs: 10_000, formatLastObserved: JSON.stringify },
+      );
+      const reportMessage = continuationSnapshot.snapshot.transcript.messages.find((message) =>
+        message.role === "assistant" && message.content.includes("Background control results: "))!;
+      const controlResults = JSON.parse(reportMessage.content.split("Background control results: ")[1]!) as Array<Record<string, unknown>>;
+      expect(controlResults[0]).toMatchObject({ ok: true, completion: "completed", status: "accepted" });
+      expect(controlResults[1]).toMatchObject({
+        ok: false,
+        error: expect.objectContaining({ code: "control_client_unavailable" }),
+      });
+      expect(receivedNotifications).toEqual([{ contentType: "application/json", body: notificationPayload }]);
+
       if (provider.adapter === "copilot" || provider.adapter === "claude") {
         const identifier = "project-cli-token";
         await application.json(`/api/chats/${chat.config.id}/messages`, {
@@ -102,7 +158,11 @@ for (const provider of providers) {
       console.error(await application.diagnostics());
       throw error;
     } finally {
-      await application.cleanup();
+      try {
+        await application.cleanup();
+      } finally {
+        await receiver.stop(true);
+      }
     }
   });
 }

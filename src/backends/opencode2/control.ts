@@ -83,8 +83,15 @@ export class OpenCodeControl implements HarnessControl {
   async abort(rootId: string): Promise<void> {
     const { client, sessions, controlTools } = this.resolve();
     sessions.get(rootId);
-    controlTools.end(rootId);
-    await client.session.interrupt({ sessionID: rootId });
+    const generation = controlTools.interrupt(rootId);
+    try {
+      await client.session.interrupt({ sessionID: rootId });
+    } finally {
+      const active = await client.session.active().catch(() => undefined);
+      if (active && active[rootId] === undefined) {
+        controlTools.clearInterrupting(rootId, generation);
+      }
+    }
   }
   async stopActivity(rootId: string, activityId: string): Promise<HarnessActivityStopResult> {
     const snapshot = await this.getActivity(rootId);

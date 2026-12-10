@@ -15,7 +15,7 @@ import { OPENCODE_CONTROL_PLUGIN_ID, OPENCODE_CONTROL_PLUGIN_SOURCE } from "./co
 import type { ControlToolConnection } from "../../core/control-tool-transport";
 import { SecretCoordinator, secretToolDefinition } from "../secret-coordinator";
 import { SECRET_TOOL_NAME } from "@/shared/harness-secrets";
-import type { HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
+import { resolveStdioCommandWithCwd, type HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
 
 const log = createLogger("opencode2-control-tools");
 const SessionInputSchema = z.object({ sessionId: z.string().min(1).max(500) }).strict();
@@ -34,6 +34,8 @@ interface ControlConversation {
   binding: HarnessConversationBinding;
   definitions: readonly ClankyControlToolDefinition[];
   active?: { context?: ClankyControlContext; abort: AbortController };
+  interrupting: boolean;
+  generation: number;
 }
 
 export class OpenCodeControlTools {
@@ -44,6 +46,7 @@ export class OpenCodeControlTools {
   private pluginDirectory?: string;
   private closing?: Promise<void>;
   private definitions: readonly ClankyControlToolDefinition[] = [];
+  private isSessionActive?: (id: string) => Promise<boolean>;
 
   constructor(
     private readonly secrets: SecretCoordinator,
@@ -93,15 +96,29 @@ export class OpenCodeControlTools {
         ? (config["mcp"] as Record<string, unknown>)
         : {};
       const workspaceMcpEntries = Object.fromEntries(
-        this.mcpServers.map((endpoint) => [
-          endpoint.serverKey,
-          {
-            type: "remote",
-            url: endpoint.url,
-            headers: endpoint.headers,
-            enabled: true,
-          },
-        ]),
+        this.mcpServers.map((endpoint) => {
+          if (endpoint.transport === "stdio") {
+            const launched = resolveStdioCommandWithCwd(endpoint.command, endpoint.args, endpoint.cwd);
+            return [
+              endpoint.serverKey,
+              {
+                type: "local",
+                command: [launched.command, ...launched.args],
+                ...(endpoint.env && Object.keys(endpoint.env).length > 0 ? { environment: endpoint.env } : {}),
+                enabled: true,
+              },
+            ];
+          }
+          return [
+            endpoint.serverKey,
+            {
+              type: "remote",
+              url: endpoint.url,
+              headers: endpoint.headers,
+              enabled: true,
+            },
+          ];
+        }),
       );
       return {
         ...environment,
@@ -146,10 +163,14 @@ export class OpenCodeControlTools {
         ...(binding.controlTools ? await this.getToolService().listTools({ chatId: binding.controlChatId }) : []),
         ...(binding.questionPolicy === "interactive" && binding.secretFiles === 1 ? [secretToolDefinition] : []),
       ];
-      this.conversations.set(binding.nativeId, { binding, definitions });
+      this.conversations.set(binding.nativeId, { binding, definitions, interrupting: false, generation: 0 });
     } else {
       this.conversations.delete(binding.nativeId);
     }
+  }
+
+  attachActiveCheck(check: (id: string) => Promise<boolean>): void {
+    this.isSessionActive = check;
   }
 
   begin(id: string, context: ClankyControlContext | undefined): void {
@@ -163,7 +184,32 @@ export class OpenCodeControlTools {
       || !context.workspaceId || !context.turnId
     )) throw new HarnessError("harness_session_not_owned", "The active Clanky control turn does not match its native conversation.");
     if (conversation.active) throw new HarnessError("harness_request_failed", "A Clanky control turn is already active in this conversation.");
+    conversation.interrupting = false;
+    conversation.generation++;
     conversation.active = { context, abort: new AbortController() };
+  }
+
+  beginContinuation(id: string): void {
+    const conversation = this.conversations.get(id);
+    if (!conversation || conversation.active || conversation.interrupting || this.closing) return;
+    conversation.generation++;
+    conversation.active = { context: undefined, abort: new AbortController() };
+  }
+
+  interrupt(id: string): number {
+    const conversation = this.conversations.get(id);
+    this.end(id);
+    if (!conversation) return 0;
+    conversation.interrupting = true;
+    conversation.generation++;
+    return conversation.generation;
+  }
+
+  clearInterrupting(id: string, generation: number): void {
+    const conversation = this.conversations.get(id);
+    if (!conversation || conversation.generation !== generation) return;
+    conversation.interrupting = false;
+    conversation.generation++;
   }
 
   hasHtmlTools(id: string): boolean {
@@ -180,7 +226,11 @@ export class OpenCodeControlTools {
   end(id: string): void {
     const conversation = this.conversations.get(id);
     conversation?.active?.abort.abort();
-    if (conversation) conversation.active = undefined;
+    if (conversation) {
+      conversation.active = undefined;
+      conversation.interrupting = false;
+      conversation.generation++;
+    }
     this.secrets.cancel(id);
   }
 
@@ -256,6 +306,21 @@ export class OpenCodeControlTools {
     const parsed = (path === "/invoke" ? InvocationSchema : SessionInputSchema).safeParse(input);
     if (!parsed.success) return Response.json({ error: "invalid_bridge_input" }, { status: 400 });
     const conversation = this.conversations.get(parsed.data.sessionId);
+    if (conversation && !conversation.active && !conversation.interrupting && !this.closing && this.isSessionActive) {
+      const generation = conversation.generation;
+      try {
+        if (await this.isSessionActive(parsed.data.sessionId)
+          && this.conversations.get(parsed.data.sessionId) === conversation
+          && conversation.generation === generation) {
+          this.beginContinuation(parsed.data.sessionId);
+        }
+      } catch (error) {
+        log.warn("OpenCode continuation activity check failed", {
+          sessionId: parsed.data.sessionId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
     const active = conversation?.active;
     if (path === "/context") return Response.json({
       enabled: active !== undefined,

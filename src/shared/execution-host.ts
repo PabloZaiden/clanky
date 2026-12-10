@@ -81,6 +81,8 @@ export const DIRECTORY_TREE_DOT_DIRECTORIES_VERSION = 2;
 export const MANAGED_WORKTREES_BASE_VERSION = 2;
 export const MANAGED_WORKTREES_SELECTED_BRANCH_VERSION = 3;
 export const INTERACTIVE_TERMINAL_RETENTION_VERSION = 3;
+export const WORKSPACE_MCP_BASE_VERSION = 1;
+export const WORKSPACE_MCP_STDIO_VERSION = 2;
 
 export const EXECUTION_HOST_CAPABILITY_VERSIONS = {
   commandExecution: 1,
@@ -95,7 +97,7 @@ export const EXECUTION_HOST_CAPABILITY_VERSIONS = {
   environmentLifecycle: 1,
   tcpTunnel: 1,
   serverHealth: 1,
-  workspaceMcp: 1,
+  workspaceMcp: WORKSPACE_MCP_STDIO_VERSION,
 } as const satisfies Record<ExecutionHostCapabilityId, number>;
 
 export const WORKSPACE_EXECUTION_HOST_CAPABILITIES = [
@@ -174,7 +176,7 @@ export const POSIX_EXECUTION_HOST_CAPABILITIES: ExecutionHostCapabilities = {
   environmentLifecycle: 1,
   tcpTunnel: 1,
   serverHealth: 1,
-  workspaceMcp: 1,
+  workspaceMcp: WORKSPACE_MCP_STDIO_VERSION,
 };
 
 export function normalizeExecutionHostPlatform(

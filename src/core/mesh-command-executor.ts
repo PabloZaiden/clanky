@@ -43,6 +43,8 @@ import {
   getManagedWorktreesCommandMinimumVersion,
   getUnavailableGitCommandCapability,
   MANAGED_WORKTREES_BASE_VERSION,
+  WORKSPACE_MCP_BASE_VERSION,
+  WORKSPACE_MCP_STDIO_VERSION,
   supportsExecutionHostCapability,
   type ExecutionHostCapabilities,
 } from "@/shared/execution-host";
@@ -145,13 +147,18 @@ export class MeshCommandExecutor implements CommandExecutor {
     operation: WorkerMcpOperation,
     signal?: AbortSignal,
   ): Promise<WorkerMcpOperationResult> {
-    if (supportsExecutionHostCapability(this.capabilities, "workspaceMcp")) {
+    const minimumVersion = operation.operation === "verifyStdioTools"
+      ? WORKSPACE_MCP_STDIO_VERSION
+      : WORKSPACE_MCP_BASE_VERSION;
+    if (supportsExecutionHostCapability(this.capabilities, "workspaceMcp", minimumVersion)) {
       return await this.client.executeWorkspaceMcpOperation(operation, signal);
     }
     throw new DomainError(
       "execution_host_capability_unavailable",
-      "The selected Mesh execution host does not support workspaceMcp. Update the worker to enable workspace MCP servers.",
-      { details: { capability: "workspaceMcp" } },
+      minimumVersion >= WORKSPACE_MCP_STDIO_VERSION
+        ? "The selected Mesh execution host does not support local (stdio) MCP servers. Update the worker to enable local MCP servers."
+        : "The selected Mesh execution host does not support workspaceMcp. Update the worker to enable workspace MCP servers.",
+      { details: { capability: "workspaceMcp", minimumVersion } },
     );
   }
 

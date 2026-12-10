@@ -7,18 +7,28 @@ import type {
   WorkspaceMcpOAuthConfig,
   WorkspaceMcpServer,
   WorkspaceMcpStatus,
+  WorkspaceMcpStdioConfig,
   WorkspaceMcpStoredCredentials,
   WorkspaceMcpToolSummary,
+  WorkspaceMcpTransport,
 } from "@/shared/workspace-mcp";
 import { getSqlConnection } from "./database";
 import type { SqlExecutor, SqlParameter } from "./sql-connection";
+
+export interface StoredWorkspaceMcpStdioConfig {
+  command: string;
+  args?: string[];
+  cwd?: string;
+}
 
 export interface StoredWorkspaceMcpServer {
   id: string;
   workspaceId: string;
   userId: string;
   name: string;
+  transport: WorkspaceMcpTransport;
   url: string;
+  stdioConfig?: StoredWorkspaceMcpStdioConfig;
   enabled: boolean;
   authMode: WorkspaceMcpAuthMode;
   oauthConfig?: WorkspaceMcpOAuthConfig;
@@ -38,7 +48,9 @@ interface WorkspaceMcpRow {
   workspace_id: string;
   user_id: string;
   name: string;
+  transport: WorkspaceMcpTransport | null;
   url: string;
+  stdio_config_json: string | null;
   enabled: number;
   auth_mode: WorkspaceMcpAuthMode;
   oauth_config_json: string | null;
@@ -64,6 +76,7 @@ function parseJson<T>(raw: string | null, fallback: T): T {
 
 function rowToStored(row: WorkspaceMcpRow): StoredWorkspaceMcpServer {
   const oauthConfig = parseJson<WorkspaceMcpOAuthConfig | undefined>(row.oauth_config_json, undefined);
+  const stdioConfig = parseJson<StoredWorkspaceMcpStdioConfig | undefined>(row.stdio_config_json, undefined);
   const credentials = parseJson<WorkspaceMcpStoredCredentials | undefined>(row.credentials_json, undefined);
   const tools = parseJson<WorkspaceMcpToolSummary[]>(row.tools_json, []);
   return {
@@ -71,7 +84,9 @@ function rowToStored(row: WorkspaceMcpRow): StoredWorkspaceMcpServer {
     workspaceId: row.workspace_id,
     userId: row.user_id,
     name: row.name,
+    transport: row.transport === "stdio" ? "stdio" : "http",
     url: row.url,
+    stdioConfig,
     enabled: Number(row.enabled) === 1,
     authMode: row.auth_mode,
     oauthConfig,
@@ -91,6 +106,7 @@ export function projectWorkspaceMcpServer(stored: StoredWorkspaceMcpServer): Wor
   const creds = stored.credentials;
   let hasCredentials = false;
   let customHeaderNames: string[] | undefined;
+  let envVarNames: string[] | undefined;
   let basicUsername: string | undefined;
   let hasClientSecret: boolean | undefined;
 
@@ -104,6 +120,10 @@ export function projectWorkspaceMcpServer(stored: StoredWorkspaceMcpServer): Wor
       const names = Object.keys(creds.headers);
       hasCredentials = names.length > 0;
       customHeaderNames = names;
+    } else if (creds.kind === "stdio_env") {
+      const names = Object.keys(creds.env);
+      hasCredentials = names.length > 0;
+      envVarNames = names;
     } else if (creds.kind === "oauth") {
       hasCredentials = Boolean(creds.accessToken || creds.refreshToken);
       hasClientSecret = Boolean(creds.clientSecret);
@@ -117,11 +137,22 @@ export function projectWorkspaceMcpServer(stored: StoredWorkspaceMcpServer): Wor
       }
     : undefined;
 
+  const stdio: WorkspaceMcpStdioConfig | undefined = stored.transport === "stdio" && stored.stdioConfig
+    ? {
+        command: stored.stdioConfig.command,
+        ...(stored.stdioConfig.args && stored.stdioConfig.args.length > 0 ? { args: stored.stdioConfig.args } : {}),
+        ...(stored.stdioConfig.cwd ? { cwd: stored.stdioConfig.cwd } : {}),
+        ...(envVarNames && envVarNames.length > 0 ? { envVarNames } : {}),
+      }
+    : undefined;
+
   return {
     id: stored.id,
     workspaceId: stored.workspaceId,
     name: stored.name,
+    transport: stored.transport,
     url: stored.url,
+    ...(stdio ? { stdio } : {}),
     enabled: stored.enabled,
     authMode: stored.authMode,
     ...(oauth ? { oauth } : {}),
@@ -172,20 +203,22 @@ export async function createWorkspaceMcpServer(
 ): Promise<StoredWorkspaceMcpServer> {
   const row = await db.get<WorkspaceMcpRow>(
     `INSERT INTO workspace_mcp_servers (
-      id, workspace_id, user_id, name, url, enabled, auth_mode,
+      id, workspace_id, user_id, name, transport, url, stdio_config_json, enabled, auth_mode,
       oauth_config_json, credentials_json, token_version, token_expires_at,
       status, last_error, last_verified_at, tools_json, created_at, updated_at
     ) VALUES (
-      $1, $2, $3, $4, $5, $6, $7,
-      $8, $9, $10, $11,
-      $12, $13, $14, $15, $16, $17
+      $1, $2, $3, $4, $5, $6, $7, $8, $9,
+      $10, $11, $12, $13,
+      $14, $15, $16, $17, $18, $19
     ) RETURNING *`,
     [
       record.id,
       record.workspaceId,
       record.userId,
       record.name,
+      record.transport,
       record.url,
+      record.stdioConfig ? JSON.stringify(record.stdioConfig) : null,
       record.enabled ? 1 : 0,
       record.authMode,
       record.oauthConfig ? JSON.stringify(record.oauthConfig) : null,
@@ -213,7 +246,9 @@ export async function updateWorkspaceMcpServerMetadata(params: {
   workspaceId: string;
   serverId: string;
   name: string;
+  transport: WorkspaceMcpTransport;
   url: string;
+  stdioConfig?: StoredWorkspaceMcpStdioConfig;
   enabled: boolean;
   oauthConfig?: WorkspaceMcpOAuthConfig;
   updatedAt: string;
@@ -221,15 +256,19 @@ export async function updateWorkspaceMcpServerMetadata(params: {
   const row = await db.get<WorkspaceMcpRow>(
     `UPDATE workspace_mcp_servers SET
       name = $1,
-      url = $2,
-      enabled = $3,
-      oauth_config_json = $4,
-      updated_at = $5
-     WHERE id = $6 AND workspace_id = $7 AND user_id = $8
+      transport = $2,
+      url = $3,
+      stdio_config_json = $4,
+      enabled = $5,
+      oauth_config_json = $6,
+      updated_at = $7
+     WHERE id = $8 AND workspace_id = $9 AND user_id = $10
      RETURNING *`,
     [
       params.name,
+      params.transport,
       params.url,
+      params.stdioConfig ? JSON.stringify(params.stdioConfig) : null,
       params.enabled ? 1 : 0,
       params.oauthConfig ? JSON.stringify(params.oauthConfig) : null,
       params.updatedAt,
@@ -329,23 +368,27 @@ export async function saveWorkspaceMcpServerWithVersionCheck(
   const row = await db.get<WorkspaceMcpRow>(
     `UPDATE workspace_mcp_servers SET
       name = $1,
-      url = $2,
-      enabled = $3,
-      auth_mode = $4,
-      oauth_config_json = $5,
-      credentials_json = $6,
-      token_version = $7,
-      token_expires_at = $8,
-      status = $9,
-      last_error = $10,
-      last_verified_at = $11,
-      tools_json = $12,
-      updated_at = $13
-     WHERE id = $14 AND workspace_id = $15 AND user_id = $16 AND token_version = $17
+      transport = $2,
+      url = $3,
+      stdio_config_json = $4,
+      enabled = $5,
+      auth_mode = $6,
+      oauth_config_json = $7,
+      credentials_json = $8,
+      token_version = $9,
+      token_expires_at = $10,
+      status = $11,
+      last_error = $12,
+      last_verified_at = $13,
+      tools_json = $14,
+      updated_at = $15
+     WHERE id = $16 AND workspace_id = $17 AND user_id = $18 AND token_version = $19
      RETURNING *`,
     [
       record.name,
+      record.transport,
       record.url,
+      record.stdioConfig ? JSON.stringify(record.stdioConfig) : null,
       record.enabled ? 1 : 0,
       record.authMode,
       record.oauthConfig ? JSON.stringify(record.oauthConfig) : null,

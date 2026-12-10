@@ -370,11 +370,11 @@ export class MeshHarnessBackend implements Backend {
           if (!handlers.workspaceMcp) {
             throw new DomainError("control_scope_required", "This execution lease has no workspace MCP scope.");
           }
-          const targets = await workspaceMcpService.getProxyTargetsForWorkspace(
+          const { targets, stdioTargets } = await workspaceMcpService.getRuntimeTargetsForWorkspace(
             handlers.workspaceMcp.workspaceId,
             handlers.workspaceMcp.ownerUserId,
           );
-          reply = { ok: true, result: { targets } };
+          reply = { ok: true, result: { targets, stdioTargets } };
         } else if (event.request.operation === "mcp.refresh") {
           if (!handlers.workspaceMcp) {
             throw new DomainError("control_scope_required", "This execution lease has no workspace MCP scope.");

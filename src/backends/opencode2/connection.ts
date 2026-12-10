@@ -59,6 +59,7 @@ export class OpenCodeConnection {
         throw error;
       }
       const { client, directory } = runtime;
+      controlTools.attachActiveCheck(async (id) => (await client.session.active())[id] !== undefined);
       const catalog = new OpenCodeModelCatalog({ client, directory });
       const sessions = new OpenCodeSessionService({ client, directory, catalog, events: this.events, controlTools });
       const questions = new OpenCodeQuestionCoordinator({ client, sessions, events: this.events });

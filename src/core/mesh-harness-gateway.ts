@@ -25,7 +25,12 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { withHarnessDiagnostic } from "../backends/harness-diagnostics";
 import { WorkerMcpProxy } from "./worker-mcp-proxy";
-import { WorkerMcpProxyRefreshResultSchema, WorkerMcpProxyTargetSchema } from "@/contracts/schemas/workspace-mcp";
+import {
+  WorkerMcpProxyRefreshResultSchema,
+  WorkerMcpProxyTargetSchema,
+  WorkerMcpStdioTargetSchema,
+} from "@/contracts/schemas/workspace-mcp";
+import type { HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
 
 const log = createLogger("core:mesh-harness-gateway");
 const MAX_SUBSCRIBERS = 8;
@@ -144,11 +149,15 @@ export class MeshHarnessGateway {
           throw new DomainError("control_unavailable", "The execution control channel must be ready before provider connection.");
         }
         const control = config.controlTools ? controlChannel : undefined;
-        let mcpServers = undefined;
+        let mcpServers: HarnessMcpProxyEndpoint[] | undefined = undefined;
         if (config.workspaceMcp === 1 && controlChannel) {
-          const response = z.object({ targets: z.array(WorkerMcpProxyTargetSchema) }).parse(
+          const response = z.object({
+            targets: z.array(WorkerMcpProxyTargetSchema),
+            stdioTargets: z.array(WorkerMcpStdioTargetSchema).optional(),
+          }).parse(
             await controlChannel.request({ operation: "mcp.targets" }, controller.signal),
           );
+          const endpoints: HarnessMcpProxyEndpoint[] = [];
           if (response.targets.length > 0) {
             mcpProxy = new WorkerMcpProxy(response.targets, {
               refreshTarget: async (serverId, expectedTokenVersion, forceRefresh) => {
@@ -162,7 +171,22 @@ export class MeshHarnessGateway {
               },
             });
             await mcpProxy.start();
-            mcpServers = mcpProxy.getEndpoints();
+            endpoints.push(...mcpProxy.getEndpoints());
+          }
+          for (const target of response.stdioTargets ?? []) {
+            endpoints.push({
+              transport: "stdio",
+              serverId: target.serverId,
+              serverKey: target.serverKey,
+              name: target.name,
+              command: target.command,
+              args: target.args,
+              ...(target.cwd ? { cwd: target.cwd } : {}),
+              env: target.env,
+            });
+          }
+          if (endpoints.length > 0) {
+            mcpServers = endpoints;
           }
         }
         await backend.connect({

@@ -10,6 +10,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { createLogger } from "@pablozaiden/webapp/server";
+import { resolveStdioCommandWithCwd } from "../../shared/workspace-mcp";
 import type {
   Backend, BackendConnectionConfig, AgentSession, CreateSessionOptions, ConfigOption,
   PromptInput, AgentResponse,
@@ -378,10 +379,24 @@ export class ClaudeBackend implements Backend {
       ...(mcp || this.mcpServers.length > 0 ? {
         mcpServers: {
           ...Object.fromEntries(
-            this.mcpServers.map((endpoint) => [
-              endpoint.serverKey,
-              { type: "http" as const, url: endpoint.url, headers: endpoint.headers },
-            ]),
+            this.mcpServers.map((endpoint) => {
+              if (endpoint.transport === "stdio") {
+                const launched = resolveStdioCommandWithCwd(endpoint.command, endpoint.args, endpoint.cwd);
+                return [
+                  endpoint.serverKey,
+                  {
+                    type: "stdio" as const,
+                    command: launched.command,
+                    args: launched.args,
+                    ...(endpoint.env && Object.keys(endpoint.env).length > 0 ? { env: endpoint.env } : {}),
+                  },
+                ];
+              }
+              return [
+                endpoint.serverKey,
+                { type: "http" as const, url: endpoint.url, headers: endpoint.headers },
+              ];
+            }),
           ),
           ...(mcp ? { clanky: mcp.server } : {}),
         },
@@ -390,9 +405,16 @@ export class ClaudeBackend implements Backend {
         PreToolUse: [{ matcher: "^(mcp__clanky__.*|AskUserQuestion)$", hooks: [guard], onFailure: "block" }],
       },
     };
-    const native = runtime.open(options, (_state, sessionId) => {
+    const native = runtime.open(options, (state, sessionId) => {
       if (!conversation || sessionId !== binding.nativeId || conversation.closing) return;
+      if (state === "running" && !conversation.active && !conversation.faulted && !conversation.translator.interrupted) {
+        this.beginTurn(conversation, undefined);
+      }
       this.finishIdleTurn(conversation);
+      if (state === "idle" && !conversation.pendingTerminal && !conversation.admitting
+        && !conversation.translator.processing && conversation.active && !conversation.active.context) {
+        this.endTurn(conversation);
+      }
       this.events.publish(binding.nativeId, { type: "activity.changed", scope: { kind: "principal" } });
       for (const changed of conversation.activityChanged) changed();
     });
@@ -411,6 +433,10 @@ export class ClaudeBackend implements Backend {
       }
       const state = initialized["session_state"];
       if (state === "idle" || state === "running" || state === "requires_action") attached.initialState = state;
+      const effectiveState = attached.native.state ?? attached.initialState;
+      if (effectiveState === "running" && !attached.active && !attached.faulted && !attached.translator.interrupted) {
+        this.beginTurn(attached, undefined);
+      }
       this.models = await native.query.supportedModels();
       if (mcp) {
         const status = (await native.query.mcpServerStatus()).find((server) => server.name === "clanky");
