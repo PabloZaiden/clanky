@@ -508,6 +508,7 @@ export function renderSystemdUnit(configuration: WorkerServiceConfiguration): st
     "RestartSec=5",
     "KillSignal=SIGTERM",
     "TimeoutStopSec=30",
+    "OOMPolicy=continue",
     "",
     "[Install]",
     "WantedBy=multi-user.target",

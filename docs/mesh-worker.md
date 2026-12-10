@@ -850,6 +850,12 @@ authorization. A failed or unconfirmed restart is not retried with `sudo`. For
 unattended maintenance, grant only the needed restart permission to the worker
 account; the job cannot answer password prompts.
 
+The Linux worker unit sets `OOMPolicy=continue` so a kernel OOM kill in a child
+command or workload terminates only that child instead of stopping
+`clanky-worker.service` and unrelated sessions. If the worker's own main
+process is killed, `Restart=on-failure` still restarts it. Existing Linux
+workers pick up unit changes when you re-run `clanky worker service install`.
+
 The Linux installation loads default SSH private keys if present, but starts
 the worker even when the SSH agent has no keys.
 On macOS, it installs a per-user LaunchAgent; the worker can request
