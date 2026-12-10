@@ -282,7 +282,6 @@ const API_DOMAIN_ERROR_CODES = {
   mesh_terminal_capability_unavailable: true,
   mesh_terminal_session_expired: true,
   mesh_terminal_session_invalid: true,
-  mesh_terminal_stop_unconfirmed: true,
   mesh_terminal_target_invalid: true,
   mesh_tunnel_target_invalid: true,
   mesh_worker_kill_expired: true,
@@ -1414,10 +1413,6 @@ const POLICY_PROFILES = {
         status: 404,
         error: "not_found",
         message: "Terminal session not found",
-      },
-      mesh_terminal_stop_unconfirmed: {
-        status: 503,
-        message: "The Mesh worker did not confirm the terminal stopped. The terminal was not deleted.",
       },
     },
   },

@@ -100,12 +100,13 @@ async function prepareTerminalRequest(
   terminalSessionId: string,
   ownerId: string,
   fetchImpl?: typeof globalThis.fetch,
+  signal?: AbortSignal,
 ) {
   const registration = await getWorkerRegistration(nodeId, ownerId);
   if (!registration || registration.grantStatus !== "active") {
     throw new DomainError("mesh_terminal_target_unavailable", "The selected Mesh worker cannot accept terminal sessions.");
   }
-  const protocolVersion = await discoverMeshWorkerGeneration(registration, undefined, fetchImpl);
+  const protocolVersion = await discoverMeshWorkerGeneration(registration, signal, fetchImpl);
   const signing = await resolveMeshSigningCredentials(registration.controllerKeyConfirmedFingerprint);
   return {
     route: registration.route,
@@ -146,15 +147,27 @@ async function decodeTerminalResponse(response: Response): Promise<Record<string
   return asRecord(payload);
 }
 
-export async function stopMeshTerminalRuntime(nodeId: string, terminalSessionId: string): Promise<void> {
-  const { route, sign, envelope } = await prepareTerminalRequest(nodeId, terminalSessionId, requireExecutionOwnerUserId());
+export async function stopMeshTerminalRuntime(
+  nodeId: string,
+  terminalSessionId: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  const { route, sign, envelope } = await prepareTerminalRequest(
+    nodeId,
+    terminalSessionId,
+    requireExecutionOwnerUserId(),
+    undefined,
+    signal,
+  );
   const unsigned: Omit<MeshTerminalStopRequest, "signature"> = { ...envelope, intent: "stop" };
   const request: MeshTerminalStopRequest = { ...unsigned, signature: await sign(buildMeshTerminalStopSigningPayload(unsigned)) };
+  const timeoutSignal = AbortSignal.timeout(MESH_TERMINAL_SESSION_REQUEST_TIMEOUT_MS);
+  const requestSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
   const response = await requestMeshPeer(route, "api/mesh/internal/terminal/session", {
     method: "POST",
     headers: terminalRequestHeaders(request),
     body: JSON.stringify(request),
-    signal: AbortSignal.timeout(MESH_TERMINAL_SESSION_REQUEST_TIMEOUT_MS),
+    signal: requestSignal,
   });
   if ((await decodeTerminalResponse(response))["success"] !== true) {
     throw new DomainError("mesh_terminal_response_invalid", "The Mesh worker did not confirm the terminal stopped.");

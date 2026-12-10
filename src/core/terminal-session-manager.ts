@@ -8,6 +8,8 @@
  * Direct host sessions use the same lifecycle as workspace sessions.
  */
 
+import type { CurrentUser } from "@/platform/contracts";
+import { createLogger } from "@pablozaiden/webapp/server";
 import {
   type ExecutionHostRef,
   type TerminalSession,
@@ -38,8 +40,10 @@ import {
 import { executionHostService } from "./execution-host-service";
 import { getInteractiveResourceInternal } from "./collaboration-interactive";
 import { getWorkerRegistration } from "../persistence/mesh";
-import { requireExecutionOwnerUserId } from "../context/user-context";
+import { requireExecutionOwnerUser, requireExecutionOwnerUserId, runWithExecutionOwner } from "../context/user-context";
 import { stopMeshTerminalRuntime } from "./terminal/mesh-terminal-connection";
+
+const log = createLogger("core:terminal-session-manager");
 
 function buildDefaultTerminalSessionName(workspaceName: string, existingSessionCount: number): string {
   const normalizedWorkspaceName = workspaceName.trim() || "Terminal";
@@ -58,9 +62,23 @@ async function requireWorkspace(workspaceId: string): Promise<Workspace> {
 }
 
 export class TerminalSessionManager {
+  private readonly pendingWorkerStops = new Set<{
+    controller: AbortController;
+    promise: Promise<void>;
+  }>();
+
   reconcileStartupState(): Promise<number> {
     return resetTerminalConnections();
   }
+
+  async stopPendingWorkerStops(): Promise<void> {
+    const entries = [...this.pendingWorkerStops];
+    for (const entry of entries) {
+      entry.controller.abort();
+    }
+    await Promise.allSettled(entries.map((entry) => entry.promise));
+  }
+
   async listSessions(workspaceId?: string): Promise<TerminalSession[]> {
     if (workspaceId) {
       return await listTerminalSessionsByWorkspace(workspaceId);
@@ -75,7 +93,7 @@ export class TerminalSessionManager {
   async disposeSessionRuntime(session: TerminalSession): Promise<void> {
     try {
       await blockAndCloseTerminalAttachment(session.config.id);
-      await this.stopWorkerRuntime(session);
+      await this.stopWorkerRuntimeBestEffort(session);
     } finally {
       unblockTerminalAttachment(session.config.id);
     }
@@ -309,7 +327,9 @@ export class TerminalSessionManager {
     if (!currentSession) {
       return false;
     }
-    await this.stopWorkerRuntime(currentSession);
+    const owner = currentSession.config.executionHostBinding.host.kind === "mesh"
+      ? requireExecutionOwnerUser()
+      : undefined;
     if (currentSession.config.workspaceId) {
       const identity = await managedContextIdentityResolver.forTerminalSession(
         currentSession.config.id,
@@ -331,21 +351,56 @@ export class TerminalSessionManager {
         membershipId,
         timestamp: new Date().toISOString(),
       });
+      if (owner) {
+        // The persisted terminal session is already deleted; stop the Mesh worker runtime best-effort without blocking or failing deletion.
+        this.scheduleWorkerRuntimeStop(currentSession, owner);
+      }
     }
     return deleted;
   }
 
-  private async stopWorkerRuntime(session: TerminalSession): Promise<void> {
+  private scheduleWorkerRuntimeStop(session: TerminalSession, owner: CurrentUser): void {
+    const controller = new AbortController();
+    const entry: { controller: AbortController; promise: Promise<void> } = {
+      controller,
+      promise: Promise.resolve(),
+    };
+    entry.promise = runWithExecutionOwner(owner, async () => {
+      await this.stopWorkerRuntimeBestEffort(session, controller.signal);
+    }).catch((error: unknown) => {
+      if (controller.signal.aborted) return;
+      log.warn("Failed to confirm Mesh terminal runtime stop after deletion", {
+        terminalSessionId: session.config.id,
+        nodeId: session.config.executionHostBinding.host.kind === "mesh"
+          ? session.config.executionHostBinding.host.nodeId
+          : undefined,
+        error: String(error),
+      });
+    }).finally(() => {
+      this.pendingWorkerStops.delete(entry);
+    });
+    this.pendingWorkerStops.add(entry);
+  }
+
+  private async stopWorkerRuntimeBestEffort(
+    session: TerminalSession,
+    signal?: AbortSignal,
+  ): Promise<void> {
     const host = session.config.executionHostBinding.host;
     if (host.kind !== "mesh") return;
-    const registration = await getWorkerRegistration(host.nodeId, requireExecutionOwnerUserId());
-    if (!registration || registration.grantStatus !== "active" || !supportsExecutionHostCapability(
-      registration.workerCapabilities ?? {}, "interactiveTerminal", INTERACTIVE_TERMINAL_RETENTION_VERSION,
-    )) return;
     try {
-      await stopMeshTerminalRuntime(host.nodeId, session.config.id);
+      const registration = await getWorkerRegistration(host.nodeId, requireExecutionOwnerUserId());
+      if (!registration || registration.grantStatus !== "active" || !supportsExecutionHostCapability(
+        registration.workerCapabilities ?? {}, "interactiveTerminal", INTERACTIVE_TERMINAL_RETENTION_VERSION,
+      )) return;
+      await stopMeshTerminalRuntime(host.nodeId, session.config.id, signal);
     } catch (error) {
-      throw new DomainError("mesh_terminal_stop_unconfirmed", "The Mesh worker did not confirm the terminal stopped.", { cause: error });
+      if (signal?.aborted) return;
+      log.warn("Failed to confirm Mesh terminal runtime stop after deletion", {
+        terminalSessionId: session.config.id,
+        nodeId: host.nodeId,
+        error: String(error),
+      });
     }
   }
 }

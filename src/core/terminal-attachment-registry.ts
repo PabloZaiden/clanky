@@ -1,7 +1,9 @@
 import { TerminalRuntime } from "./terminal/terminal-runtime";
 import { DomainError } from "../domain/domain-error";
 import { requireExecutionOwnerUserId } from "../context/user-context";
+import { createLogger } from "@pablozaiden/webapp/server";
 
+const log = createLogger("core:terminal-attachment-registry");
 const MAX_ACTIVE_TERMINALS = 64;
 const runtimes = new Map<string, TerminalRuntime>();
 const meshAttachments = new Map<string, { close: () => Promise<void>; ownerId: string; nodeId: string }>();
@@ -43,7 +45,26 @@ function assertTerminalAttachmentAvailable(sessionId: string): void {
 export async function blockAndCloseTerminalAttachment(sessionId: string): Promise<void> {
   blockedSessions.add(sessionId);
   await runtimes.get(sessionId)?.dispose();
-  await meshAttachments.get(sessionId)?.close();
+  const meshAttachment = meshAttachments.get(sessionId);
+  if (meshAttachment) {
+    meshAttachments.delete(sessionId);
+    // Close the browser socket synchronously; remote Mesh lease release is best-effort and tracked on the connection.
+    try {
+      void meshAttachment.close().catch((error: unknown) => {
+        log.warn("Failed to close Mesh terminal attachment during session cleanup", {
+          terminalSessionId: sessionId,
+          nodeId: meshAttachment.nodeId,
+          error: String(error),
+        });
+      });
+    } catch (error) {
+      log.warn("Failed to close Mesh terminal attachment during session cleanup", {
+        terminalSessionId: sessionId,
+        nodeId: meshAttachment.nodeId,
+        error: String(error),
+      });
+    }
+  }
 }
 
 export function unblockTerminalAttachment(sessionId: string): void {
