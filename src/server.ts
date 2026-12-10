@@ -828,6 +828,7 @@ export async function getWebAppServer(
         await cleanup(() => workspaceClientSockets.stop());
         await cleanup(closeAllTerminalRuntimes);
         await cleanup(closeAllMeshTerminalConnections);
+        await cleanup(() => terminalSessionManager.stopPendingWorkerStops());
         await cleanup(stopWorkspaceDirect);
         workspaceClientController.stop();
         await cleanup(stopBackgroundWorkers);
