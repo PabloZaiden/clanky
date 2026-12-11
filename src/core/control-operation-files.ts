@@ -1,4 +1,4 @@
-import type { RouteAutomationMetadata } from "@/platform/server";
+import type { EffectiveRouteAutomationMetadata } from "@/platform/server";
 import { z } from "zod";
 import {
   CONTROL_PRIVATE_HEADERS_MAX_BYTES, CONTROL_PRIVATE_JSON_MAX_BYTES, type ExecuteOperationInput,
@@ -11,7 +11,7 @@ import type { ControlGrant } from "./control-authority";
 import type { OperationFiles } from "./clanky-operation-service";
 
 export async function prepareControlOperationFiles(
-  grant: ControlGrant, input: ExecuteOperationInput, automation: RouteAutomationMetadata, signal: AbortSignal,
+  grant: ControlGrant, input: ExecuteOperationInput, automation: EffectiveRouteAutomationMetadata, signal: AbortSignal,
 ): Promise<OperationFiles> {
   const binding = grant.executionHostBinding;
   if (!binding) throw new DomainError("control_files_unavailable", "The admitted execution host is unavailable.");

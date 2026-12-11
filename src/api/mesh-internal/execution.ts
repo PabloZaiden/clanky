@@ -14,6 +14,7 @@ import { DomainError } from "../../domain/domain-error";
 import { requireMeshRuntimeRole } from "../../core/mesh-runtime";
 import { errorResponse } from "../helpers";
 import { parseAndValidate, validateRequest } from "../validation";
+import { excludeFromAllAutomation } from "../execution-automation";
 import {
   internalMeshErrorResponse,
   validateMeshIdentityHeaders,
@@ -27,8 +28,8 @@ export const meshExecutionRoutes = defineRoutes({
     sameOrigin: "never",
     description: "Establish a signed Mesh CommandExecutor session or renew its authenticated execution lease.",
     operations: {
-      POST: { requestSchema: undefined, querySchema: undefined, automation: { policy: "excluded", reason: "Signed internal Mesh command-session admission." } },
-      DELETE: { requestSchema: undefined, querySchema: undefined, automation: { policy: "excluded", reason: "Signed internal Mesh command-session teardown." } },
+      POST: { requestSchema: undefined, querySchema: undefined, automation: excludeFromAllAutomation("infrastructure", "Signed internal Mesh command-session admission.") },
+      DELETE: { requestSchema: undefined, querySchema: undefined, automation: excludeFromAllAutomation("infrastructure", "Signed internal Mesh command-session teardown.") },
     },
     tags: ["mesh", "internal", "execution"],
     async POST(req): Promise<Response> {
@@ -132,7 +133,7 @@ export const meshExecutionRoutes = defineRoutes({
     sameOrigin: "never",
     description: "Execute a bounded CommandExecutor operation in a mesh session.",
     operations: {
-      POST: { requestSchema: undefined, querySchema: undefined, automation: { policy: "excluded", reason: "Internal authenticated Mesh executor RPC bridge." } },
+      POST: { requestSchema: undefined, querySchema: undefined, automation: excludeFromAllAutomation("infrastructure", "Internal authenticated Mesh executor RPC bridge.") },
     },
     tags: ["mesh", "internal", "execution"],
     async POST(req): Promise<Response> {
@@ -163,7 +164,7 @@ export const meshExecutionRoutes = defineRoutes({
     sameOrigin: "never",
     description: "Start, inspect, or cancel a long-running mesh command.",
     operations: {
-      POST: { requestSchema: undefined, querySchema: undefined, automation: { policy: "excluded", reason: "Internal authenticated Mesh executor lifecycle bridge." } },
+      POST: { requestSchema: undefined, querySchema: undefined, automation: excludeFromAllAutomation("infrastructure", "Internal authenticated Mesh executor lifecycle bridge.") },
     },
     tags: ["mesh", "internal", "execution"],
     async POST(req): Promise<Response> {
@@ -215,8 +216,8 @@ export const meshExecutionRoutes = defineRoutes({
     sameOrigin: "never",
     description: "Stream a file from an authenticated Mesh CommandExecutor session.",
     operations: {
-      GET: { requestSchema: undefined, querySchema: undefined, automation: { policy: "excluded", reason: "Raw authenticated internal Mesh file stream." } },
-      POST: { requestSchema: undefined, querySchema: undefined, automation: { policy: "excluded", reason: "Raw authenticated internal Mesh file upload." } },
+      GET: { requestSchema: undefined, querySchema: undefined, automation: excludeFromAllAutomation("infrastructure", "Raw authenticated internal Mesh file stream.") },
+      POST: { requestSchema: undefined, querySchema: undefined, automation: excludeFromAllAutomation("infrastructure", "Raw authenticated internal Mesh file upload.") },
     },
     tags: ["mesh", "internal", "execution"],
     async GET(req, ctx): Promise<Response> {

@@ -1,4 +1,5 @@
 import { defineRoutes } from "@/platform/server";
+import { excludeFromAllAutomation } from "../execution-automation";
 import { describeMeshWorkerGeneration } from "../../core/mesh-worker-generation";
 import { assertMeshRequestTransport, meshRequestProtocolVersions } from "../../core/mesh-transport-security";
 import {
@@ -37,7 +38,7 @@ export const meshControlRoutes = defineRoutes({
     auth: "public", sameOrigin: "never",
     description: "Negotiate the worker generation before sending a Mesh contract.",
     operations: {
-      GET: { requestSchema: undefined, querySchema: undefined, automation: { policy: "excluded", reason: "Internal Mesh wire-generation negotiation, not user automation." } },
+      GET: { requestSchema: undefined, querySchema: undefined, automation: excludeFromAllAutomation("infrastructure", "Internal Mesh wire-generation negotiation, not user automation.") },
     },
     tags: ["mesh", "internal", "discovery"],
     async GET(req): Promise<Response> {
@@ -62,7 +63,7 @@ export const meshControlRoutes = defineRoutes({
       POST: {
         requestSchema: undefined,
         querySchema: undefined,
-        automation: { policy: "excluded", reason: "Signed internal Mesh cryptographic identity migration protocol." },
+        automation: excludeFromAllAutomation("infrastructure", "Signed internal Mesh cryptographic identity migration protocol."),
       },
     },
     tags: ["mesh", "internal", "migration"],
@@ -90,7 +91,7 @@ export const meshControlRoutes = defineRoutes({
     sameOrigin: "never",
     description: "Receive a signed worker enrollment request.",
     operations: {
-      POST: { requestSchema: undefined, querySchema: undefined, automation: { policy: "excluded", reason: "Signed internal Mesh enrollment and trust protocol." } },
+      POST: { requestSchema: undefined, querySchema: undefined, automation: excludeFromAllAutomation("infrastructure", "Signed internal Mesh enrollment and trust protocol.") },
     },
     tags: ["mesh", "internal"],
     async POST(req): Promise<Response> {
@@ -138,7 +139,7 @@ export const meshControlRoutes = defineRoutes({
     sameOrigin: "never",
     description: "Receive a signed revocation from an enrolled controller.",
     operations: {
-      POST: { requestSchema: undefined, querySchema: undefined, automation: { policy: "excluded", reason: "Signed internal Mesh trust-revocation protocol." } },
+      POST: { requestSchema: undefined, querySchema: undefined, automation: excludeFromAllAutomation("infrastructure", "Signed internal Mesh trust-revocation protocol.") },
     },
     tags: ["mesh", "internal"],
     async POST(req): Promise<Response> {
@@ -166,7 +167,7 @@ export const meshControlRoutes = defineRoutes({
     sameOrigin: "never",
     description: "Receive a signed worker termination request from an enrolled controller.",
     operations: {
-      POST: { requestSchema: undefined, querySchema: undefined, automation: { policy: "excluded", reason: "Signed internal Mesh worker-lifecycle protocol." } },
+      POST: { requestSchema: undefined, querySchema: undefined, automation: excludeFromAllAutomation("infrastructure", "Signed internal Mesh worker-lifecycle protocol.") },
     },
     tags: ["mesh", "internal", "lifecycle"],
     async POST(req): Promise<Response> {
@@ -194,7 +195,7 @@ export const meshControlRoutes = defineRoutes({
     sameOrigin: "never",
     description: "Receive a signed mesh transport health check from another node.",
     operations: {
-      POST: { requestSchema: undefined, querySchema: undefined, automation: { policy: "excluded", reason: "Signed internal Mesh transport-health protocol." } },
+      POST: { requestSchema: undefined, querySchema: undefined, automation: excludeFromAllAutomation("infrastructure", "Signed internal Mesh transport-health protocol.") },
     },
     tags: ["mesh", "internal", "health"],
     async POST(req): Promise<Response> {

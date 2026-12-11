@@ -13,6 +13,7 @@ import type { OperationAuthority } from "../core/clanky-operation-service";
 import { DomainError, isDomainError } from "../domain/domain-error";
 import { domainErrorResponse, successResponse } from "./helpers";
 import { parseAndValidate } from "./validation";
+import { excludeFromAllAutomation } from "./execution-automation";
 
 const log = createLogger("api:live-voice");
 let authorityFactory: ((req: Request, ctx: RouteContext) => OperationAuthority) | undefined;
@@ -38,8 +39,8 @@ export const liveVoiceRoutes = defineRoutes({
     auth: "user", sameOrigin: "mutations",
     description: "Read global Live availability or create an originating-tab-owned voice session.",
     operations: {
-      GET: { automation: { policy: "excluded", reason: "Voice lifecycle is not a model tool." } },
-      POST: { requestSchema: LiveVoiceSessionRequestSchema, automation: { policy: "excluded", reason: "Private SDP and call admission." } },
+      GET: { automation: excludeFromAllAutomation("infrastructure", "Voice lifecycle is not a model tool.") },
+      POST: { requestSchema: LiveVoiceSessionRequestSchema, automation: excludeFromAllAutomation("infrastructure", "Private SDP and call admission.") },
     },
     async GET() {
       return Response.json(liveVoiceManager.getAvailability(), { headers: NO_STORE });
@@ -59,7 +60,7 @@ export const liveVoiceRoutes = defineRoutes({
   "/api/voice/live/:callId": {
     auth: "user", sameOrigin: "mutations",
     description: "Read an owned global Live call lifecycle without transcript or provider identifiers.",
-    operations: { GET: { automation: { policy: "excluded", reason: "Voice lifecycle is not a model tool." } } },
+    operations: { GET: { automation: excludeFromAllAutomation("infrastructure", "Voice lifecycle is not a model tool.") } },
     async GET(_req, ctx) {
       try { return Response.json(liveVoiceManager.getState(ctx.params["callId"]!), { headers: NO_STORE }); }
       catch (error) { return liveErrorResponse(error); }
@@ -69,7 +70,7 @@ export const liveVoiceRoutes = defineRoutes({
     auth: "user", sameOrigin: "mutations",
     description: "Start a fresh originating-client conversation and renegotiate audio without replacing its microphone.",
     requestSchema: LiveVoiceSessionRequestSchema,
-    operations: { POST: { automation: { policy: "excluded", reason: "Private SDP and originating-client conversation change." } } },
+    operations: { POST: { automation: excludeFromAllAutomation("infrastructure", "Private SDP and originating-client conversation change.") } },
     async POST(req, ctx) {
       const validation = await parseAndValidate(LiveVoiceSessionRequestSchema, req);
       if (!validation.success) return validation.response;
@@ -86,7 +87,7 @@ export const liveVoiceRoutes = defineRoutes({
     auth: "user", sameOrigin: "mutations",
     description: "Renew the originating client's Live lease, authorization and revisioned UI context.",
     requestSchema: LiveVoiceHeartbeatSchema,
-    operations: { POST: { automation: { policy: "excluded", reason: "Private originating-client lease." } } },
+    operations: { POST: { automation: excludeFromAllAutomation("infrastructure", "Private originating-client lease.") } },
     async POST(req, ctx) {
       const validation = await parseAndValidate(LiveVoiceHeartbeatSchema, req);
       if (!validation.success) return validation.response;
@@ -101,7 +102,7 @@ export const liveVoiceRoutes = defineRoutes({
     auth: "user", sameOrigin: "mutations",
     description: "End the originating client's global Live call without stopping delegated work.",
     requestSchema: LiveVoiceCloseSchema,
-    operations: { POST: { automation: { policy: "excluded", reason: "Voice lifecycle is not a model tool." } } },
+    operations: { POST: { automation: excludeFromAllAutomation("infrastructure", "Voice lifecycle is not a model tool.") } },
     async POST(req, ctx) {
       const validation = await parseAndValidate(LiveVoiceCloseSchema, req);
       if (!validation.success) return validation.response;
@@ -114,7 +115,7 @@ export const liveVoiceRoutes = defineRoutes({
     auth: "user", sameOrigin: "mutations",
     description: "Approve or reject a frozen high-risk operation from the real originating client's dialog.",
     requestSchema: LiveVoiceConfirmationResponseSchema,
-    operations: { POST: { automation: { policy: "excluded", reason: "Models cannot approve operations." } } },
+    operations: { POST: { automation: excludeFromAllAutomation("human-only", "Models cannot approve operations.") } },
     async POST(req, ctx) {
       const validation = await parseAndValidate(LiveVoiceConfirmationResponseSchema, req);
       if (!validation.success) return validation.response;

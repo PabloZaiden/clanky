@@ -12,6 +12,7 @@ import { chatActionErrorResponse, toLightweightChat } from "./helpers";
 import { ReplyToChatQuestionRequestSchema } from "@/contracts/schemas/harness";
 import { ReplyToSecretSchema } from "@/contracts/schemas/harness-secret";
 import { isDomainError } from "../../domain/domain-error";
+import { excludeFromAllAutomation } from "../execution-automation";
 
 const log = createLogger("api:chats");
 
@@ -32,7 +33,7 @@ export const chatsMessagingRoutes = defineRoutes({
       POST: {
         requestSchema: ReplyToSecretSchema,
         querySchema: undefined,
-        automation: { policy: "excluded", reason: "Private user input is not an agent operation." },
+        automation: excludeFromAllAutomation("human-only", "Private user input is not an agent operation."),
       },
     },
     async POST(req, ctx): Promise<Response> {

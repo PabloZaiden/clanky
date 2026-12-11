@@ -216,6 +216,10 @@ export class OpenCodeControlTools {
     return this.conversations.get(id)?.definitions.some((tool) => tool.name === "clanky_html_render") === true;
   }
 
+  hasOperationTools(id: string): boolean {
+    return this.conversations.get(id)?.definitions.some((tool) => tool.name === "clanky_list_operations") === true;
+  }
+
   prepareSteering(id: string, clientId: string | undefined): void {
     const active = this.conversations.get(id)?.active;
     if (active?.context?.clientId && active.context.clientId !== clientId) {

@@ -362,7 +362,12 @@ export class ClaudeBackend implements Backend {
     const options: Options = {
       systemPrompt: {
         type: "preset", preset: "claude_code",
-        append: buildAgentInstructions({ controlTools: binding.controlTools, htmlArtifacts: mcp?.htmlArtifacts === true }),
+        append: buildAgentInstructions({
+          controlTools: binding.controlTools,
+          operationTools: mcp?.operationTools === true,
+          htmlArtifacts: mcp?.htmlArtifacts === true,
+          chatId: binding.controlChatId,
+        }),
       },
       ...(model ? { model } : {}),
       ...(resume ? { resume: binding.nativeId } : { sessionId: binding.nativeId }),
@@ -504,7 +509,11 @@ export class ClaudeBackend implements Backend {
         : await this.getControlTools().invoke(request.params.name, request.params.arguments, active.context, active.abort.signal);
       return { content: controlResultContent(value), isError: isRecord(value) && value["ok"] === false };
     });
-    return { server, htmlArtifacts: definitions.some((tool) => tool.name === "clanky_html_render") };
+    return {
+      server,
+      htmlArtifacts: definitions.some((tool) => tool.name === "clanky_html_render"),
+      operationTools: definitions.some((tool) => tool.name === "clanky_list_operations"),
+    };
   }
 
   private getControlTools(): ClankyControlToolService {

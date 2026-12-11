@@ -136,7 +136,12 @@ export class OpenCodeSessionService {
   private async instructions(sessionID: string, binding: HarnessConversationBinding): Promise<void> {
     const entries = this.dependencies.client.experimental.session.instructions.entry;
     const key = "clanky.guidance";
-    const value = buildAgentInstructions({ controlTools: binding.controlTools, htmlArtifacts: this.dependencies.controlTools.hasHtmlTools(sessionID) });
+    const value = buildAgentInstructions({
+      controlTools: binding.controlTools,
+      operationTools: this.dependencies.controlTools.hasOperationTools(sessionID),
+      htmlArtifacts: this.dependencies.controlTools.hasHtmlTools(sessionID),
+      chatId: binding.controlChatId,
+    });
     const current = (await entries.list({ sessionID })).find((entry) => entry.key === key);
     if (value) {
       if (current?.value !== value) await entries.put({ sessionID, key, value });

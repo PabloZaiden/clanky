@@ -132,16 +132,21 @@ not wildcard scopes or a fabricated owner. Enforce the immutable grant ceiling
 and current source authorization for discovery, referenced resources and every
 dispatch, including after approval or private credential entry.
 General control uses canonical automation policies, not a second module/tag
-allowlist. Only verified, currently general-access managed workspace executions
-may select a route's execution policy. They can administer the real user's
-accounts, integrations, configuration and transfers, but cannot approve requests
-or change approval policy. External integrations and Live Voice keep the default
-policy. Every catalogued method must declare a
-read/write/confirmation policy or an exclusion reason; missing classification
-fails initialization instead of silently hiding a new operation. The running
-application's operational catalog is shared with control, including health,
-configuration and account administration; private authentication protocols
-remain outside it.
+allowlist. General-access managed workspace executions are default-allow for
+user-facing operations: only verified, currently general-access managed
+workspace executions may select a route's execution policy. They can administer
+the real user's accounts, integrations, workspace MCP servers, configuration and
+transfers, but cannot approve requests, supply private user secrets, or change
+approval policy. External integrations and Live Voice keep the default policy.
+Every catalogued method must declare a read/write/confirmation policy or an
+exclusion reason; missing classification fails initialization instead of
+silently hiding a new operation. At the TypeScript level, `policy: "excluded"`
+requires an explicit execution decision: either `executionAutomation(...)` to
+allow general-access workspace executions or `excludeFromAllAutomation(category,
+reason)` with `"infrastructure"`, `"human-only"`, or `"deprecated"` to keep the
+route excluded from general-access workspaces too. The running application's
+operational catalog is shared with control, including health, configuration and
+account administration; private authentication protocols remain outside it.
 The compact single-call index uses the same authority as filtered discovery
 and execution; abbreviated descriptions never replace exact input contracts.
 Internal admission identity stays stable across transport reconnects only for

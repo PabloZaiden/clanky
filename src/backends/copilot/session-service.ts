@@ -108,7 +108,12 @@ export class CopilotSessionService {
       enableConfigDiscovery: true,
       systemMessage: {
         mode: "append",
-        content: buildAgentInstructions({ controlTools: options.ownership.controlTools, htmlArtifacts: tools.some((tool) => tool.name === "clanky_html_render") }),
+        content: buildAgentInstructions({
+          controlTools: options.ownership.controlTools,
+          operationTools: tools.some((tool) => tool.name === "clanky_list_operations"),
+          htmlArtifacts: tools.some((tool) => tool.name === "clanky_html_render"),
+          chatId: options.ownership.controlChatId,
+        }),
       },
       model: choice?.model.id,
       inference: { reasoningEffort: choice?.reasoningEffort },
@@ -172,7 +177,12 @@ export class CopilotSessionService {
       enableConfigDiscovery: true,
       systemMessage: {
         mode: "append",
-        content: buildAgentInstructions({ controlTools: binding.controlTools, htmlArtifacts: tools.some((tool) => tool.name === "clanky_html_render") }),
+        content: buildAgentInstructions({
+          controlTools: binding.controlTools,
+          operationTools: tools.some((tool) => tool.name === "clanky_list_operations"),
+          htmlArtifacts: tools.some((tool) => tool.name === "clanky_html_render"),
+          chatId: binding.controlChatId,
+        }),
       },
       events: { streaming: true },
       continuePendingWork: false,

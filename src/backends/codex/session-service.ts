@@ -127,7 +127,7 @@ export class CodexSessionService {
       developerInstructions: await this.instructions({
         ...options.ownership,
         htmlArtifacts: dynamicTools.some((tool) => tool.name === "clanky_html_render") ? 1 : undefined,
-      }),
+      }, dynamicTools.some((tool) => tool.name === "clanky_list_operations")),
       ...(dynamicTools ? { dynamicTools } : {}),
     });
     const binding: HarnessConversationBinding = {
@@ -167,14 +167,17 @@ export class CodexSessionService {
   }
 
   private async resumeNative(binding: HarnessConversationBinding): Promise<AgentSession> {
-    if (binding.controlTools) await this.nativeControlTools(binding.controlChatId);
+    const dynamicTools = binding.controlTools ? await this.nativeControlTools(binding.controlChatId) : [];
     // Core supplies only its persisted owned binding; no native directory/session import.
     const threadConfig = await this.buildThreadConfig(binding.questionPolicy);
     const result = await this.dependencies.runtime.rpc.request("thread/resume", {
       threadId: binding.nativeId, excludeTurns: true, cwd: binding.directory,
       approvalPolicy: "never", sandbox: "danger-full-access",
       config: threadConfig,
-      developerInstructions: await this.instructions(binding),
+      developerInstructions: await this.instructions(
+        binding,
+        dynamicTools.some((tool) => tool.name === "clanky_list_operations"),
+      ),
     });
     if (result.thread.cwd !== binding.directory || result.thread.parentThreadId !== null) {
       throw new HarnessError("harness_session_not_owned", "The native root thread does not match its persisted binding.");
@@ -215,9 +218,17 @@ export class CodexSessionService {
     };
   }
 
-  private async instructions(binding: Pick<HarnessConversationBinding, "controlTools" | "htmlArtifacts" | "questionPolicy" | "secretFiles">): Promise<string | undefined> {
+  private async instructions(
+    binding: Pick<HarnessConversationBinding, "controlTools" | "controlChatId" | "htmlArtifacts" | "questionPolicy" | "secretFiles">,
+    operationTools = false,
+  ): Promise<string | undefined> {
     const guidance = [
-      buildAgentInstructions({ controlTools: binding.controlTools, htmlArtifacts: binding.htmlArtifacts === 1 }),
+      buildAgentInstructions({
+        controlTools: binding.controlTools,
+        operationTools,
+        htmlArtifacts: binding.htmlArtifacts === 1,
+        chatId: binding.controlChatId,
+      }),
       binding.questionPolicy === "interactive" ? [
         "## Questions in Clanky",
         "When you need a decision or clarification, call request_user_input and wait for the answer. Put the question only in the tool arguments, not in an assistant message before or after the call. Use request_user_input_async only when the user explicitly asks you to continue while waiting for the answer.",

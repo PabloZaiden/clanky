@@ -7,6 +7,7 @@ import { getMeshRelayRequestInitiatorNodeId } from "../../core/mesh-relay-http";
 import { sshAgentError } from "../../core/ssh-agent-protocol";
 import { validateMeshIdentityHeaders } from "./shared";
 import { sshKeyAccessErrorResponse } from "../ssh-key-access";
+import { excludeFromAllAutomation } from "../execution-automation";
 
 export const meshSshAgentRoutes = defineRoutes({
   "/api/mesh/internal/ssh-agent": {
@@ -16,7 +17,7 @@ export const meshSshAgentRoutes = defineRoutes({
     description: "Exchange capability-negotiated, signed scoped SSH-agent requests.",
     tags: ["mesh", "internal", "ssh-key-access"],
     operations: { POST: { requestSchema: undefined, querySchema: undefined,
-      automation: { policy: "excluded", reason: "Signed internal scoped SSH-agent protocol; not a user API or generic forwarding route." } } },
+      automation: excludeFromAllAutomation("infrastructure", "Signed internal scoped SSH-agent protocol; not a user API or generic forwarding route.") } },
     async POST(req) {
       try {
         const protocolVersion = Number(req.headers.get(MESH_PROTOCOL_VERSION_HEADER));

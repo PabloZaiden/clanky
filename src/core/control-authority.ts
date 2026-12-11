@@ -3,7 +3,7 @@
  */
 import type { CurrentUser } from "@/platform/contracts";
 import type { ControlGrantSelection } from "@/contracts/schemas/control";
-import { findRouteCatalogEntry, resolveRouteOperation, type RouteCatalogEntry, type RouteAutomationMetadata } from "@/platform/server";
+import { findRouteCatalogEntry, resolveRouteOperation, type RouteCatalogEntry, type EffectiveRouteAutomationMetadata } from "@/platform/server";
 import { type HttpMethod } from "@pablozaiden/webapp/server";
 import {
   CLANKY_CONTROL_SCOPE, CLANKY_CONTROL_GENERAL_SCOPE,
@@ -151,13 +151,16 @@ export class ControlOperationAuthority implements OperationAuthority {
     return this.general && !!this.options.grant.managedContext && !!this.current.managedContext;
   }
 
-  automationFor = (entry: RouteCatalogEntry, method: HttpMethod): RouteAutomationMetadata => {
+  automationFor = (entry: RouteCatalogEntry, method: HttpMethod): EffectiveRouteAutomationMetadata => {
     const automation = resolveRouteOperation(entry, method).automation;
     if (!this.executionAccess) return { ...automation, execution: undefined };
-    return automation.execution ? { ...automation, policy: automation.execution.policy } : automation;
+    if (automation.execution?.policy === "excluded") return { ...automation, execution: undefined };
+    return automation.execution
+      ? { ...automation, policy: automation.execution.policy, execution: automation.execution }
+      : { ...automation, execution: undefined };
   };
 
-  async prepareFiles(input: ExecuteOperationInput, automation: RouteAutomationMetadata, signal: AbortSignal) {
+  async prepareFiles(input: ExecuteOperationInput, automation: EffectiveRouteAutomationMetadata, signal: AbortSignal) {
     await this.revalidate();
     if (!this.executionAccess || !this.options.grant.executionHostBinding) {
       throw new DomainError("control_files_unavailable", "File operations require an active general-access workspace execution.");
