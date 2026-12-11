@@ -56,16 +56,17 @@ main publication attempt succeeded for the current main revision, including
 manual full runs. A later failed full attempt forces recovery on the next
 nightly even if the revision is unchanged; fast Linux-only runs do not satisfy
 the nightly or stable-release complete-publication check.
-Use **Run workflow** on `main` to force a rolling publication even without new
-commits, choosing `scope=full` (default) or `scope=linux` (server Docker
-images, Linux CLIs, and Pages only, skipping macOS and desktop apps):
+Use **Run workflow** on `main` or `bun run build:github <linux|full>` to force
+a rolling publication even without new commits, explicitly choosing `full` or
+`linux` (server Docker images, Linux CLIs, and Pages only, skipping macOS and
+desktop apps):
 
 ```bash
 # Full build (server Docker, Linux/macOS CLIs, macOS/Linux desktop apps, Pages)
-gh workflow run binary-release.yml --repo pablozaiden/clanky --ref main
+bun run build:github full
 
 # Fast Linux-only build (server Docker, Linux CLIs, Pages)
-gh workflow run binary-release.yml --repo pablozaiden/clanky --ref main -f scope=linux
+bun run build:github linux
 ```
 
 `bun run release` also checks this complete main publication after the user
