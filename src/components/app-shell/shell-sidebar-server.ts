@@ -4,10 +4,10 @@ import type {
   ExecutionHostDescriptor,
   TerminalSession,
 } from "@/shared";
-import { getExecutionHostSourceId } from "@/shared";
+import { getChatDisplayStatus, getExecutionHostSourceId } from "@/shared";
 import {
-  formatStatusLabel,
   getChatStatusBadgeVariant,
+  getChatStatusLabel,
   getTerminalSessionStatusBadgeVariant,
   getTerminalSessionStatusLabel,
 } from "../common";
@@ -134,8 +134,8 @@ export function buildServerSidebarNodes({
               chatNode: {
                 chat,
                 title: chat.config.name,
-                badge: formatStatusLabel(chat.state.status),
-                badgeVariant: getChatStatusBadgeVariant(chat.state.status),
+                badge: getChatStatusLabel(chat.state),
+                badgeVariant: getChatStatusBadgeVariant(getChatDisplayStatus(chat.state)),
               },
               subtitle: host.name,
               badgeAppearance: "text",

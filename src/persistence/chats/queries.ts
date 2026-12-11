@@ -2,7 +2,7 @@
  * Specialized query operations for chats persistence.
  */
 
-import type { Chat, ChatStatus } from "@/shared";
+import { isChatActiveForWorkerUpdate, type Chat, type ChatStatus } from "@/shared";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { getSqlConnection } from "../database";
 import type { SqlExecutor } from "../sql-connection";
@@ -51,6 +51,49 @@ export async function listPendingRemoteInterruptions(): Promise<Chat[]> {
       AND interrupt_requested = 1 AND ${retainedRemote(db)}
   `, [await requireResourcePersistenceUserId("chat"), ...workspacePersistenceParameters()]);
   return rows.map(rowToChat);
+}
+
+export async function listActiveChatsByMeshWorkerForUser(
+  userId: string,
+): Promise<Map<string, Chat[]>> {
+  const db = getSqlConnection();
+  const rows = await db.all<Record<string, unknown>>(`
+    SELECT ${chatMetadataColumns(db)} FROM chats
+    WHERE user_id = $1 AND deleted_at IS NULL
+    ORDER BY updated_at DESC
+  `, [userId]);
+
+  const activeByWorker = new Map<string, Chat[]>();
+  for (const row of rows) {
+    const chat = rowToChat(row);
+    if (!isChatActiveForWorkerUpdate(chat.state)) {
+      continue;
+    }
+    const workerNodeIds = new Set<string>();
+    const sourceHost = chat.config.source?.kind === "execution_host"
+      ? chat.config.source.executionHost.host
+      : undefined;
+    if (sourceHost?.kind === "mesh") {
+      workerNodeIds.add(sourceHost.nodeId);
+    }
+    const configHost = chat.config.executionHostBinding?.host;
+    if (configHost?.kind === "mesh") {
+      workerNodeIds.add(configHost.nodeId);
+    }
+    const sessionHost = chat.state.session?.binding?.executionHost?.host;
+    if (sessionHost?.kind === "mesh") {
+      workerNodeIds.add(sessionHost.nodeId);
+    }
+    for (const workerNodeId of workerNodeIds) {
+      const existing = activeByWorker.get(workerNodeId);
+      if (existing) {
+        existing.push(chat);
+      } else {
+        activeByWorker.set(workerNodeId, [chat]);
+      }
+    }
+  }
+  return activeByWorker;
 }
 
 export async function getActiveChatByDirectory(directory: string, workspaceId: string): Promise<Chat | null> {

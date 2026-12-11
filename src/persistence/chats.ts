@@ -38,6 +38,7 @@ export {
 export {
   getActiveChatByDirectory,
   isStaleChatStatus,
+  listActiveChatsByMeshWorkerForUser,
   resetStaleChat,
   resetStaleChats,
 } from "./chats/index";

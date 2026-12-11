@@ -26,6 +26,7 @@ const WORKER_UPDATE_STATUSES = new Set<WorkerUpdateJobStatus>([
   "verifying",
   "completed",
   "not_started",
+  "skipped_active",
   "connection_failed",
   "failed",
   "interrupted",

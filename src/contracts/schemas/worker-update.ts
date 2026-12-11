@@ -22,6 +22,7 @@ export const WorkerUpdateJobStatusSchema = z.enum([
   "verifying",
   "completed",
   "not_started",
+  "skipped_active",
   "connection_failed",
   "failed",
   "interrupted",
@@ -120,6 +121,15 @@ const WorkerUpdateJobAlreadyActiveSchema = z.object({
   message: z.literal("An update job is already pending or running for this worker."),
 });
 
+const WorkerUpdateJobSkippedActiveSchema = z.object({
+  workerNodeId: RequiredStringSchema,
+  workerName: RequiredStringSchema,
+  status: z.literal("skipped"),
+  reason: z.literal("worker_active"),
+  jobId: RequiredStringSchema,
+  message: RequiredStringSchema,
+});
+
 export const StartWorkerUpdatesResponseSchema = z.object({
   success: z.literal(true),
   totalWorkers: z.number().int().nonnegative(),
@@ -127,6 +137,7 @@ export const StartWorkerUpdatesResponseSchema = z.object({
     WorkerUpdateJobStartedSchema,
     WorkerUpdateJobAdmissionFailureSchema,
     WorkerUpdateJobAlreadyActiveSchema,
+    WorkerUpdateJobSkippedActiveSchema,
   ])),
 });
 

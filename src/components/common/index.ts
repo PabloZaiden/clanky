@@ -15,6 +15,7 @@ export {
 export {
   getAutomationStatusBadgeVariant,
   getChatStatusBadgeVariant,
+  getChatStatusLabel,
   getTerminalSessionStatusBadgeVariant,
   getTerminalSessionStatusLabel,
   getProvisioningStatusBadgeVariant,

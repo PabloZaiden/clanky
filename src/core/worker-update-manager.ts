@@ -1,14 +1,17 @@
 import type { CurrentUser } from "@/platform/contracts";
 import { createLogger } from "@pablozaiden/webapp/server";
+import type { Chat } from "@/shared/chat";
 import type { MeshWorkerRegistration } from "@/shared/mesh";
 import type { WorkerUpdateJob, WorkerUpdateJobSnapshot, WorkerUpdateMode } from "@/shared/worker-update";
 import {
   admitWorkerUpdateJob,
+  appendWorkerUpdateJobLog,
   dismissWorkerUpdateJob,
   listWorkerUpdateJobs,
   loadWorkerUpdateJob,
   recoverWorkerUpdateJobs,
 } from "../persistence/worker-update-jobs";
+import { listActiveChatsByMeshWorkerForUser } from "../persistence/chats";
 import { requireCurrentUser, requireCurrentUserId, runWithCurrentUser } from "../context/user-context";
 import { meshManager } from "./mesh-manager";
 import { isWorkerUpdateJobTerminal } from "@/shared/worker-update";
@@ -20,6 +23,16 @@ import {
 } from "./worker-update/job-events";
 
 const log = createLogger("core:worker-update-manager");
+const MAX_SKIPPED_CHAT_NAMES = 3;
+
+function formatSkippedActiveWorkerMessage(activeChats: Chat[]): string {
+  const names = activeChats
+    .slice(0, MAX_SKIPPED_CHAT_NAMES)
+    .map((chat) => chat.config.name.trim() || chat.config.id);
+  const remaining = activeChats.length - names.length;
+  const suffix = remaining > 0 ? `, and ${remaining} more` : "";
+  return `Skipped update because this worker has active chat work: ${names.join(", ")}${suffix}.`;
+}
 
 export type WorkerUpdateAdmissionResult =
   | {
@@ -39,6 +52,14 @@ export type WorkerUpdateAdmissionResult =
       workerName: string;
       status: "not_started";
       reason: "already_active";
+      message: string;
+    }
+  | {
+      workerNodeId: string;
+      workerName: string;
+      status: "skipped";
+      reason: "worker_active";
+      jobId: string;
       message: string;
     };
 
@@ -74,8 +95,12 @@ export class WorkerUpdateManager {
         worker.grantStatus === "active",
     );
     await preferencesManager.rememberWorkerUpdateMode(mode);
+    const activeChatsByWorker = await listActiveChatsByMeshWorkerForUser(owner.id);
     const results: WorkerUpdateAdmissionResult[] = [];
-    for (const worker of targets) results.push(await this.admitJob(owner, worker, mode));
+    for (const worker of targets) {
+      const activeChats = activeChatsByWorker.get(worker.workerNodeId) ?? [];
+      results.push(await this.admitJob(owner, worker, mode, activeChats));
+    }
     return { totalWorkers: targets.length, results };
   }
 
@@ -107,9 +132,11 @@ export class WorkerUpdateManager {
     owner: CurrentUser,
     worker: MeshWorkerRegistration,
     channel: WorkerUpdateMode,
+    activeChats: Chat[],
   ): Promise<WorkerUpdateAdmissionResult> {
     const workerName = worker.workerInstanceName?.trim() || "Worker";
     const now = new Date().toISOString();
+    const skippedForActivity = activeChats.length > 0;
     const job: WorkerUpdateJob = {
       config: {
         id: crypto.randomUUID(),
@@ -118,15 +145,26 @@ export class WorkerUpdateManager {
         channel,
         createdAt: now,
       },
-      state: {
-        status: "pending",
-        currentStep: null,
-        steps: {
-          update: { status: "pending", execution: "not_started" },
-          restart: { status: "pending", execution: "not_started" },
-        },
-        updatedAt: now,
-      },
+      state: skippedForActivity
+        ? {
+            status: "skipped_active",
+            currentStep: null,
+            steps: {
+              update: { status: "skipped", execution: "not_started", completedAt: now },
+              restart: { status: "skipped", execution: "not_started", completedAt: now },
+            },
+            completedAt: now,
+            updatedAt: now,
+          }
+        : {
+            status: "pending",
+            currentStep: null,
+            steps: {
+              update: { status: "pending", execution: "not_started" },
+              restart: { status: "pending", execution: "not_started" },
+            },
+            updatedAt: now,
+          },
     };
     try {
       const admission = await admitWorkerUpdateJob(owner.id, job);
@@ -137,6 +175,24 @@ export class WorkerUpdateManager {
           status: "not_started",
           reason: "already_active",
           message: "An update job is already pending or running for this worker.",
+        };
+      }
+      if (skippedForActivity) {
+        const message = formatSkippedActiveWorkerMessage(activeChats);
+        await appendWorkerUpdateJobLog(owner.id, job.config.id, {
+          id: crypto.randomUUID(),
+          source: "system",
+          text: message,
+          timestamp: now,
+        });
+        emitWorkerUpdateJobChanged(job, owner.id);
+        return {
+          workerNodeId: worker.workerNodeId,
+          workerName,
+          status: "skipped",
+          reason: "worker_active",
+          jobId: job.config.id,
+          message,
         };
       }
     } catch (error) {
