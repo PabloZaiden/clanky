@@ -10,6 +10,7 @@
     "start": "bun src/index.ts serve",
     "start:server": "bun run start",
     "build": "bun scripts/run-build.ts",
+    "build:github": "bun scripts/build-github.ts",
     "build:client": "bun src/build-client.ts",
     "build:client-sdk": "bun src/build-client-sdk.ts",
     "build:pages": "bun src/build-pages.ts",
