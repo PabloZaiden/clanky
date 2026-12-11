@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  TRANSCRIPT_PAGE_SIZE,
   createToolCallSummary,
   isCountedAssistantResponse,
   mergeTranscriptIncomingRecords,
@@ -22,6 +23,53 @@ export function withLiveToolCallRevision(tool: ToolCallRecord): ToolCallRecord {
     detailRevision: createHash("sha256")
       .update(JSON.stringify({ id, name, status, timestamp, input, output, extras }))
       .digest("hex"),
+  };
+}
+
+export function canServeLiveTranscriptWithoutStorageRead(
+  live: LiveTranscriptState,
+  window: TranscriptSnapshotOptions = {},
+): boolean {
+  if (window.before || window.since) {
+    return false;
+  }
+  if (live.truncated?.messages || live.truncated?.logs || live.truncated?.toolCalls) {
+    return false;
+  }
+  if (window.full) {
+    return true;
+  }
+  return live.messages.filter(isCountedAssistantResponse).length <= TRANSCRIPT_PAGE_SIZE;
+}
+
+export function createTranscriptFromLiveState(
+  live: LiveTranscriptState,
+  options: {
+    persistedRevision: string;
+    shouldIncludeLog?: (entry: ConversationLogEntry) => boolean;
+  },
+): ChatTranscript {
+  const messages = mergeTranscriptIncomingRecords([], live.messages);
+  const logs = mergeTranscriptIncomingRecords(
+    [],
+    options.shouldIncludeLog ? live.logs.filter(options.shouldIncludeLog) : live.logs,
+  );
+  const toolCalls = mergeTranscriptIncomingRecords(
+    [],
+    live.toolCalls.map((tool) => createToolCallSummary(withLiveToolCallRevision(tool))),
+  );
+  const totalResponses = messages.filter(isCountedAssistantResponse).length;
+  return {
+    messages,
+    logs,
+    toolCalls,
+    position: live.position,
+    revision: `${options.persistedRevision}:${live.position.epoch}:${String(live.position.revision)}`,
+    loadedResponses: totalResponses,
+    totalResponses,
+    totalEntries: live.messages.length + live.logs.length + live.toolCalls.length,
+    isPartial: false,
+    hasOlder: false,
   };
 }
 
@@ -53,17 +101,61 @@ export function includeLiveTranscript(
     )
     : undefined;
   const inWindow = (entry: { timestamp: string }) => !boundary || entry.timestamp >= boundary;
-  const messages = mergeTranscriptIncomingRecords([], live.messages.filter(inWindow));
+  const liveMessagesInWindow = live.messages.filter(inWindow);
+  const liveLogsInWindow = live.logs.filter((entry) =>
+    inWindow(entry) && (!options.shouldIncludeLog || options.shouldIncludeLog(entry)),
+  );
+  const liveToolsInWindow = live.toolCalls
+    .filter(inWindow)
+    .map((tool) => createToolCallSummary(withLiveToolCallRevision(tool)));
+
+  const messages = mergeTranscriptIncomingRecords(
+    live.truncated?.messages ? persisted.messages : [],
+    liveMessagesInWindow,
+  );
   const logs = mergeTranscriptIncomingRecords(
-    [],
-    live.logs.filter((entry) => inWindow(entry) && (!options.shouldIncludeLog || options.shouldIncludeLog(entry))),
+    live.truncated?.logs ? persisted.logs : [],
+    liveLogsInWindow,
   );
   const toolCalls = mergeTranscriptIncomingRecords(
-    [],
-    live.toolCalls.filter(inWindow).map((tool) => createToolCallSummary(withLiveToolCallRevision(tool))),
+    live.truncated?.toolCalls ? persisted.toolCalls : [],
+    liveToolsInWindow,
   );
+
   const loadedResponses = messages.filter(isCountedAssistantResponse).length;
-  const totalResponses = live.messages.filter(isCountedAssistantResponse).length;
+  let totalResponses: number;
+  if (live.truncated?.messages) {
+    const persistedCountedIds = new Set(
+      persisted.messages.filter(isCountedAssistantResponse).map((message) => message.id),
+    );
+    const newLiveResponsesInWindow = liveMessagesInWindow.filter(
+      (message) => isCountedAssistantResponse(message) && !persistedCountedIds.has(message.id),
+    ).length;
+    totalResponses = Math.max(persisted.totalResponses + newLiveResponsesInWindow, loadedResponses);
+  } else {
+    totalResponses = live.messages.filter(isCountedAssistantResponse).length;
+  }
+
+  const anyTruncated = Boolean(
+    live.truncated?.messages || live.truncated?.logs || live.truncated?.toolCalls,
+  );
+  let totalEntries: number;
+  if (anyTruncated) {
+    const persistedMessageIds = new Set(persisted.messages.map((message) => message.id));
+    const persistedLogIds = new Set(persisted.logs.map((entry) => entry.id));
+    const persistedToolIds = new Set(persisted.toolCalls.map((tool) => tool.id));
+    const newLiveEntriesInWindow =
+      liveMessagesInWindow.filter((message) => !persistedMessageIds.has(message.id)).length
+      + liveLogsInWindow.filter((entry) => !persistedLogIds.has(entry.id)).length
+      + liveToolsInWindow.filter((tool) => !persistedToolIds.has(tool.id)).length;
+    totalEntries = Math.max(
+      persisted.totalEntries + newLiveEntriesInWindow,
+      messages.length + logs.length + toolCalls.length,
+    );
+  } else {
+    totalEntries = live.messages.length + live.logs.length + live.toolCalls.length;
+  }
+
   const isPartial = loadedResponses < totalResponses;
   const { nextCursor, ...storedWindow } = persisted;
   return {
@@ -75,7 +167,7 @@ export function includeLiveTranscript(
     revision,
     loadedResponses,
     totalResponses,
-    totalEntries: live.messages.length + live.logs.length + live.toolCalls.length,
+    totalEntries,
     isPartial,
     hasOlder: isPartial && persisted.hasOlder,
     ...(isPartial && nextCursor ? { nextCursor } : {}),

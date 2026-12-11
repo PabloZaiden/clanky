@@ -124,6 +124,13 @@ export interface ChatStatePort {
     chatId: string,
     options?: TranscriptSnapshotOptions,
   ): Promise<ChatSnapshot | null>;
+  getChatSnapshotHeader(
+    chatId: string,
+  ): Promise<{
+    config: ChatSnapshot["config"];
+    state: ChatSnapshot["state"];
+    transcriptMeta: { revision: string; entryCount: number };
+  } | null>;
   getChatTranscriptExportMeta(
     chatId: string,
   ): Promise<{ revision: string; entryCount: number } | null>;

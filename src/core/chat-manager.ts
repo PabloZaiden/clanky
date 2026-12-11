@@ -40,7 +40,12 @@ import type {
   ReconnectChatOptions,
 } from "./chat-service-contracts";
 import type { Backend } from "../backends/types";
-import { includeLiveTranscript, withLiveToolCallRevision } from "./transcript-service";
+import {
+  canServeLiveTranscriptWithoutStorageRead,
+  createTranscriptFromLiveState,
+  includeLiveTranscript,
+  withLiveToolCallRevision,
+} from "./transcript-service";
 import type { ReplyToChatQuestionRequest } from "@/contracts/api";
 
 export type {
@@ -288,10 +293,23 @@ export class ChatManager {
     chatId: string,
     options?: TranscriptSnapshotOptions,
   ): Promise<ChatSnapshot | null> {
+    const live = this.services.conversation.getLiveTranscript(chatId);
+    if (live && canServeLiveTranscriptWithoutStorageRead(live, options)) {
+      const header = await this.services.state.getChatSnapshotHeader(chatId);
+      if (!header) return null;
+      const latestLive = this.services.conversation.getLiveTranscript(chatId);
+      if (latestLive && canServeLiveTranscriptWithoutStorageRead(latestLive, options)) {
+        const transcript = createTranscriptFromLiveState(latestLive, {
+          persistedRevision: header.transcriptMeta.revision,
+          shouldIncludeLog: shouldIncludeConversationTranscriptLog,
+        });
+        return { config: header.config, state: header.state, transcript };
+      }
+    }
     const snapshot = await this.services.state.getChatSnapshot(chatId, options);
     if (!snapshot) return null;
-    const live = this.services.conversation.getLiveTranscript(chatId);
-    const transcript = includeLiveTranscript(snapshot.transcript, live,
+    const currentLive = this.services.conversation.getLiveTranscript(chatId);
+    const transcript = includeLiveTranscript(snapshot.transcript, currentLive,
       { window: options ?? {}, shouldIncludeLog: shouldIncludeConversationTranscriptLog });
     if (!options?.before && transcript.isPartial) {
       const loaded = new Set(transcript.messages.map((message) => message.id));
@@ -301,7 +319,7 @@ export class ChatManager {
       const outsideWindow = [...pending].filter((id) => !loaded.has(id));
       if (outsideWindow.length) {
         const messages = await Promise.all(outsideWindow.map((id) =>
-          live?.messages.find((message) => message.id === id) ?? this.services.state.getChatMessage(chatId, id)));
+          currentLive?.messages.find((message) => message.id === id) ?? this.services.state.getChatMessage(chatId, id)));
         const openQuestionMessages = messages.filter((message) => message !== null);
         if (openQuestionMessages.length) return { ...snapshot, transcript: { ...transcript, openQuestionMessages } };
       }

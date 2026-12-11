@@ -125,6 +125,31 @@ export class ChatStateService implements ChatStatePort {
     };
   }
 
+  async getChatSnapshotHeader(
+    chatId: string,
+  ): Promise<{
+    config: ChatSnapshot["config"];
+    state: ChatSnapshot["state"];
+    transcriptMeta: { revision: string; entryCount: number };
+  } | null> {
+    const chat = await loadChatMetadata(chatId);
+    if (!chat) {
+      return null;
+    }
+
+    const transcriptMeta = await getChatTranscriptMeta(chatId);
+    if (!transcriptMeta) {
+      throw new Error(`Chat transcript metadata is unavailable: ${chatId}`);
+    }
+
+    const { messages: _messages, logs: _logs, toolCalls: _toolCalls, ...state } = chat.state;
+    return {
+      config: chat.config,
+      state,
+      transcriptMeta,
+    };
+  }
+
   async getChatToolCall(chatId: string, toolCallId: string): Promise<ToolCallRecord | null> {
     const chatMeta = await loadChatMetadata(chatId);
     if (!chatMeta) {
