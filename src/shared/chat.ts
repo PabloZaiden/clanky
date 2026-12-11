@@ -275,6 +275,14 @@ export function isChatActiveForWorkerUpdate(
   if (hasActiveChatBackgroundWork(state)) {
     return true;
   }
+  if (
+    state.status !== "done"
+    && state.harness?.integrity !== "invalid"
+    && state.harness?.activity?.observation === "unavailable"
+    && state.harness.activity.reason === "gap"
+  ) {
+    return true;
+  }
   if (state.pendingPermissionRequests?.some((request) => request.status === "pending")) {
     return true;
   }

@@ -55,6 +55,7 @@ export async function listPendingRemoteInterruptions(): Promise<Chat[]> {
 
 export async function listActiveChatsByMeshWorkerForUser(
   userId: string,
+  hasActiveObservation?: (chatId: string) => boolean,
 ): Promise<Map<string, Chat[]>> {
   const db = getSqlConnection();
   const rows = await db.all<Record<string, unknown>>(`
@@ -66,7 +67,11 @@ export async function listActiveChatsByMeshWorkerForUser(
   const activeByWorker = new Map<string, Chat[]>();
   for (const row of rows) {
     const chat = rowToChat(row);
-    if (!isChatActiveForWorkerUpdate(chat.state)) {
+    const hasUnconfirmedLiveObservation = Boolean(
+      hasActiveObservation?.(chat.config.id)
+      && chat.state.harness?.activity?.observation === "unavailable",
+    );
+    if (!isChatActiveForWorkerUpdate(chat.state) && !hasUnconfirmedLiveObservation) {
       continue;
     }
     const workerNodeIds = new Set<string>();

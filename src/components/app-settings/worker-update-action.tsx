@@ -57,7 +57,7 @@ export function WorkerUpdateAction({
       );
     } else if (skippedCount > 0) {
       toast.info(
-        `Skipped ${skippedCount} ${skippedCount === 1 ? "worker" : "workers"} with active chats.${alreadyActiveSummary}`,
+        `Skipped ${skippedCount} ${skippedCount === 1 ? "worker" : "workers"} with active work.${alreadyActiveSummary}`,
       );
     } else {
       toast.info(
@@ -99,8 +99,8 @@ export function WorkerUpdateAction({
         onConfirm={() => void startUpdates()}
         title="Update Clanky on all workers?"
         message={confirmedChannel === "default"
-          ? "Update all enrolled server and automatic workspace workers using each worker's saved channel. Idle workers restart after successful updates; workers with active chats are skipped."
-          : `Permanently switch all enrolled workers to ${confirmedChannel === "latest" ? "Latest" : "Stable"} and use it by default for new automatic workspaces. ${confirmedChannel === "stable" ? "Latest builds may be downgraded. " : ""}Idle workers restart after successful updates; workers with active chats are skipped.`}
+          ? "Update all enrolled server and automatic workspace workers using each worker's saved channel. Idle workers restart after successful updates; workers with active work are skipped."
+          : `Permanently switch all enrolled workers to ${confirmedChannel === "latest" ? "Latest" : "Stable"} and use it by default for new automatic workspaces. ${confirmedChannel === "stable" ? "Latest builds may be downgraded. " : ""}Idle workers restart after successful updates; workers with active work are skipped.`}
         confirmLabel="Update workers"
         loading={workerUpdates.starting}
       />

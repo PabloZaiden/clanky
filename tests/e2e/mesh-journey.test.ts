@@ -607,6 +607,72 @@ test("worker updates skip workers with streaming or background chat work while u
     );
     expect(hasRunningOwnedBackgroundActivity(settledChat.entry)).toBe(false);
 
+    // 3. Running code automation keeps busy-worker skipped even while its chat stays idle.
+    const autoReleasePath = join(fixtureDirectory, "automation-release.txt");
+    const automation = await meshJsonRequest<{ config: { id: string } }>(controller, "/api/automations", {
+      method: "POST",
+      body: {
+        name: "Deterministic Sync",
+        workspaceId: workspace.body.id,
+        prompt: "Hold deterministic automation open",
+        code: `import { existsSync } from "node:fs";
+export default async function run() {
+  while (!existsSync(${JSON.stringify(autoReleasePath)})) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}`,
+        model: { providerID: connected.providerID, modelID: connected.modelID, variant: "" },
+        useWorktree: false,
+        enabled: false,
+        schedule: { startAtLocal: "2025-01-01T00:00", timezone: "UTC", interval: { value: 1, unit: "days" } },
+      },
+    });
+    expect(automation.status, JSON.stringify(automation.body)).toBe(201);
+    const automationRun = await meshJsonRequest<{ id: string }>(
+      controller,
+      `/api/automations/${encodeURIComponent(automation.body.config.id)}/run`,
+      { method: "POST" },
+    );
+    expect(automationRun.status, JSON.stringify(automationRun.body)).toBe(202);
+    const runPath = `/api/automation-runs/${encodeURIComponent(automationRun.body.id)}`;
+    await pollUntil(
+      async () => await meshJsonRequest<{ status: string }>(controller, runPath),
+      (response) => response.status === 200 && response.body.status === "running",
+      { description: "code automation run to enter running state", timeoutMs: 15_000 },
+    );
+
+    const autoUpdate = await meshJsonRequest<StartWorkerUpdatesResponse>(controller, "/api/worker-update-jobs", {
+      method: "POST",
+      body: { channel: "default" },
+    });
+    expect(autoUpdate.status, JSON.stringify(autoUpdate.body)).toBe(202);
+    const autoBusyResult = autoUpdate.body.results.find((entry) => entry.workerNodeId === busyNodeId);
+    expect(autoBusyResult).toMatchObject({
+      workerNodeId: busyNodeId,
+      workerName: "busy-worker",
+      status: "skipped",
+      reason: "worker_active",
+    });
+    if (!autoBusyResult || autoBusyResult.status !== "skipped") {
+      throw new Error(`Expected busy-worker to be skipped during code automation, got: ${JSON.stringify(autoBusyResult)}`);
+    }
+    expect(autoBusyResult.message).toContain("Deterministic Sync");
+
+    await Bun.write(autoReleasePath, "release");
+    const completedRun = await pollUntil(
+      async () => await meshJsonRequest<{ status: string }>(controller, runPath),
+      (response) => response.status === 200 && ["completed", "failed", "interrupted"].includes(response.body.status),
+      { description: "code automation run to complete", timeoutMs: 15_000 },
+    );
+    expect(completedRun.body.status).toBe("completed");
+    await meshJsonRequest(controller, `/api/worker-update-jobs/${encodeURIComponent(autoBusyResult.jobId)}/dismiss`, {
+      method: "POST",
+    });
+    await meshJsonRequest(controller, `/api/automations/${encodeURIComponent(automation.body.config.id)}`, {
+      method: "DELETE",
+    });
+
+    // 4. Once all work completes, busy-worker is admitted normally.
     const idleUpdate = await meshJsonRequest<StartWorkerUpdatesResponse>(controller, "/api/worker-update-jobs", {
       method: "POST",
       body: { channel: "default" },

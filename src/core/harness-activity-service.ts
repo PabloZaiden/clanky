@@ -156,6 +156,22 @@ export class HarnessActivityService {
     return result;
   }
 
+  async refreshObservedForUser(userId: string): Promise<void> {
+    const matching = [...this.observations.values()].filter(
+      (observation) => !observation.stopped && observation.binding.ownerId === userId,
+    );
+    await Promise.allSettled(
+      matching.map((observation) =>
+        this.refresh(observation).catch((error: unknown) => this.failedRefresh(observation, error)),
+      ),
+    );
+  }
+
+  hasActiveObservation(context: HarnessContext, userId: string): boolean {
+    const observation = this.observations.get(this.key(context));
+    return Boolean(observation && !observation.stopped && observation.binding.ownerId === userId);
+  }
+
   private assertOwned(context: HarnessContext, binding: HarnessConversationBinding, backend: Pick<Backend, "harness">): void {
     if (binding.ownerId !== requireExecutionOwnerUser().id || binding.contextId !== context.id || binding.adapter !== backend.harness.capabilities.adapter) {
       throw new HarnessError("harness_session_not_owned", "Activity control requires the current owned conversation.");
@@ -264,12 +280,26 @@ export class HarnessActivityService {
   }
 
   private async publishUnavailable(observation: Observation, error: unknown): Promise<void> {
-    if (!observation.stopped) await observation.publish({
-      activity: {
-        observation: "unavailable",
-        reason: isDomainError(error) && error.code === "harness_transport_closed" ? "disconnected" : "gap",
-      },
-    });
+    if (!observation.stopped) {
+      let reason: "unsupported" | "disconnected" | "gap" = "gap";
+      if (isDomainError(error)) {
+        if (error.code === "harness_unsupported_feature") {
+          reason = "unsupported";
+        } else if (
+          error.code === "harness_transport_closed"
+          || error.code === "harness_session_not_found"
+          || error.code === "harness_session_not_owned"
+        ) {
+          reason = "disconnected";
+        }
+      }
+      await observation.publish({
+        activity: {
+          observation: "unavailable",
+          reason,
+        },
+      });
+    }
   }
 
   private stop(observation: Observation): void {

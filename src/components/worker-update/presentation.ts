@@ -14,7 +14,7 @@ export function getWorkerUpdateWorkerName(job: WorkerUpdateJob): string {
 export function getWorkerUpdateProgressLabel(job: WorkerUpdateJob): string {
   switch (job.state.status) {
     case "not_started": return "Not started";
-    case "skipped_active": return "Skipped due to active chat work";
+    case "skipped_active": return "Skipped due to active work";
     case "connection_failed": return "Could not connect";
     case "unconfirmed": return "Outcome unconfirmed";
     case "interrupted": return "Execution interrupted";

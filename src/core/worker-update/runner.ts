@@ -68,6 +68,7 @@ export class WorkerUpdateJobRunner {
     userId: string,
     initialJob: WorkerUpdateJob,
     worker: MeshWorkerRegistration,
+    checkActiveWork?: (step: WorkerUpdateStep) => Promise<string | null>,
   ): Promise<void> {
     let job = initialJob;
     let executor: CommandExecutor | undefined;
@@ -85,11 +86,23 @@ export class WorkerUpdateJobRunner {
         );
       }
 
+      const activeBeforeUpdate = await checkActiveWork?.("update");
+      if (activeBeforeUpdate) {
+        await this.skipForActiveWork(userId, job, "update", activeBeforeUpdate);
+        return;
+      }
+
       commandInFlight = "update";
       const updated = await this.updateWorker({ userId, initialJob: job, executor, beforeUpdate });
       commandInFlight = null;
       if (!updated) return;
       job = updated.job;
+
+      const activeBeforeRestart = await checkActiveWork?.("restart");
+      if (activeBeforeRestart) {
+        await this.skipForActiveWork(userId, job, "restart", activeBeforeRestart);
+        return;
+      }
 
       await this.restartWorker({
         userId, initialJob: job, worker, executor, beforeUpdate,
@@ -425,6 +438,31 @@ export class WorkerUpdateJobRunner {
         },
       },
     });
+  }
+
+  private async skipForActiveWork(
+    userId: string,
+    job: WorkerUpdateJob,
+    step: WorkerUpdateStep,
+    message: string,
+  ): Promise<void> {
+    const now = new Date().toISOString();
+    const steps = step === "update"
+      ? {
+          update: { status: "skipped" as const, execution: "not_started" as const, completedAt: now },
+          restart: { status: "skipped" as const, execution: "not_started" as const, completedAt: now },
+        }
+      : {
+          ...job.state.steps,
+          restart: { status: "skipped" as const, execution: "not_started" as const, completedAt: now },
+        };
+    const skipped = await this.persistState(userId, job, {
+      status: "skipped_active",
+      currentStep: null,
+      steps,
+      completedAt: now,
+    });
+    await this.appendLog(userId, skipped, "system", message, step);
   }
 
   private async failStep(

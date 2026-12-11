@@ -1,8 +1,7 @@
 import type { CurrentUser } from "@/platform/contracts";
 import { createLogger } from "@pablozaiden/webapp/server";
-import type { Chat } from "@/shared/chat";
 import type { MeshWorkerRegistration } from "@/shared/mesh";
-import type { WorkerUpdateJob, WorkerUpdateJobSnapshot, WorkerUpdateMode } from "@/shared/worker-update";
+import type { WorkerUpdateJob, WorkerUpdateJobSnapshot, WorkerUpdateMode, WorkerUpdateStep } from "@/shared/worker-update";
 import {
   admitWorkerUpdateJob,
   appendWorkerUpdateJobLog,
@@ -12,7 +11,9 @@ import {
   recoverWorkerUpdateJobs,
 } from "../persistence/worker-update-jobs";
 import { listActiveChatsByMeshWorkerForUser } from "../persistence/chats";
+import { listActiveAutomationRunsByMeshWorkerForUser } from "../persistence/automations";
 import { requireCurrentUser, requireCurrentUserId, runWithCurrentUser } from "../context/user-context";
+import { harnessActivityService } from "./harness-activity-service";
 import { meshManager } from "./mesh-manager";
 import { isWorkerUpdateJobTerminal } from "@/shared/worker-update";
 import { WorkerUpdateJobRunner } from "./worker-update/runner";
@@ -23,15 +24,23 @@ import {
 } from "./worker-update/job-events";
 
 const log = createLogger("core:worker-update-manager");
-const MAX_SKIPPED_CHAT_NAMES = 3;
+const MAX_SKIPPED_WORK_NAMES = 3;
 
-function formatSkippedActiveWorkerMessage(activeChats: Chat[]): string {
-  const names = activeChats
-    .slice(0, MAX_SKIPPED_CHAT_NAMES)
-    .map((chat) => chat.config.name.trim() || chat.config.id);
-  const remaining = activeChats.length - names.length;
+interface ActiveWorkerWorkItem {
+  name: string;
+}
+
+function formatSkippedActiveWorkerMessage(
+  activeItems: ActiveWorkerWorkItem[],
+  step: WorkerUpdateStep = "update",
+): string {
+  const names = activeItems
+    .slice(0, MAX_SKIPPED_WORK_NAMES)
+    .map((item) => item.name);
+  const remaining = activeItems.length - names.length;
   const suffix = remaining > 0 ? `, and ${remaining} more` : "";
-  return `Skipped update because this worker has active chat work: ${names.join(", ")}${suffix}.`;
+  const action = step === "restart" ? "worker service restart" : "update";
+  return `Skipped ${action} because this worker has active work: ${names.join(", ")}${suffix}.`;
 }
 
 export type WorkerUpdateAdmissionResult =
@@ -95,13 +104,69 @@ export class WorkerUpdateManager {
         worker.grantStatus === "active",
     );
     await preferencesManager.rememberWorkerUpdateMode(mode);
-    const activeChatsByWorker = await listActiveChatsByMeshWorkerForUser(owner.id);
+    const activeWorkByWorker = await this.collectActiveWorkByMeshWorker(owner.id);
     const results: WorkerUpdateAdmissionResult[] = [];
     for (const worker of targets) {
-      const activeChats = activeChatsByWorker.get(worker.workerNodeId) ?? [];
-      results.push(await this.admitJob(owner, worker, mode, activeChats));
+      const activeWork = activeWorkByWorker.get(worker.workerNodeId) ?? [];
+      results.push(await this.admitJob(owner, worker, mode, activeWork));
     }
     return { totalWorkers: targets.length, results };
+  }
+
+  private async collectActiveWorkByMeshWorker(
+    userId: string,
+  ): Promise<Map<string, ActiveWorkerWorkItem[]>> {
+    await harnessActivityService.refreshObservedForUser(userId);
+    const [activeChatsByWorker, activeRunsByWorker] = await Promise.all([
+      listActiveChatsByMeshWorkerForUser(
+        userId,
+        (chatId) => harnessActivityService.hasActiveObservation({ kind: "chat", id: chatId }, userId),
+      ),
+      listActiveAutomationRunsByMeshWorkerForUser(userId),
+    ]);
+
+    const activeWorkByWorker = new Map<string, ActiveWorkerWorkItem[]>();
+    const activeChatIdsByWorker = new Map<string, Set<string>>();
+
+    for (const [workerNodeId, chats] of activeChatsByWorker) {
+      const items: ActiveWorkerWorkItem[] = [];
+      const chatIds = new Set<string>();
+      for (const chat of chats) {
+        chatIds.add(chat.config.id);
+        items.push({ name: chat.config.name.trim() || chat.config.id });
+      }
+      activeWorkByWorker.set(workerNodeId, items);
+      activeChatIdsByWorker.set(workerNodeId, chatIds);
+    }
+
+    for (const [workerNodeId, runs] of activeRunsByWorker) {
+      const existingItems = activeWorkByWorker.get(workerNodeId) ?? [];
+      const chatIds = activeChatIdsByWorker.get(workerNodeId);
+      for (const run of runs) {
+        if (run.chatId && chatIds?.has(run.chatId)) {
+          continue;
+        }
+        existingItems.push({ name: run.name.trim() || run.automationId });
+      }
+      if (existingItems.length > 0) {
+        activeWorkByWorker.set(workerNodeId, existingItems);
+      }
+    }
+
+    return activeWorkByWorker;
+  }
+
+  private async getActiveWorkSkipMessage(
+    userId: string,
+    workerNodeId: string,
+    step: WorkerUpdateStep,
+  ): Promise<string | null> {
+    const activeWorkByWorker = await this.collectActiveWorkByMeshWorker(userId);
+    const activeWork = activeWorkByWorker.get(workerNodeId) ?? [];
+    if (activeWork.length === 0) {
+      return null;
+    }
+    return formatSkippedActiveWorkerMessage(activeWork, step);
   }
 
   listJobs(): Promise<WorkerUpdateJob[]> {
@@ -132,11 +197,11 @@ export class WorkerUpdateManager {
     owner: CurrentUser,
     worker: MeshWorkerRegistration,
     channel: WorkerUpdateMode,
-    activeChats: Chat[],
+    activeWork: ActiveWorkerWorkItem[],
   ): Promise<WorkerUpdateAdmissionResult> {
     const workerName = worker.workerInstanceName?.trim() || "Worker";
     const now = new Date().toISOString();
-    const skippedForActivity = activeChats.length > 0;
+    const skippedForActivity = activeWork.length > 0;
     const job: WorkerUpdateJob = {
       config: {
         id: crypto.randomUUID(),
@@ -178,7 +243,7 @@ export class WorkerUpdateManager {
         };
       }
       if (skippedForActivity) {
-        const message = formatSkippedActiveWorkerMessage(activeChats);
+        const message = formatSkippedActiveWorkerMessage(activeWork);
         await appendWorkerUpdateJobLog(owner.id, job.config.id, {
           id: crypto.randomUUID(),
           source: "system",
@@ -216,7 +281,12 @@ export class WorkerUpdateManager {
     this.runningJobs.add(job.config.id);
     emitWorkerUpdateJobChanged(job, owner.id);
     void runWithCurrentUser(owner, async () => {
-      await this.runner.run(owner.id, job, worker);
+      await this.runner.run(
+        owner.id,
+        job,
+        worker,
+        (step) => this.getActiveWorkSkipMessage(owner.id, worker.workerNodeId, step),
+      );
     }).catch((error) => {
       log.error("Worker update runner rejected unexpectedly", {
         workerNodeId: worker.workerNodeId,
