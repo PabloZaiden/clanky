@@ -1,5 +1,4 @@
-import { getChatWorkspaceId, isStandaloneChat, isWorkspaceChat } from "@/shared/chat";
-import { providerLimitLabel } from "@/shared/provider-limit";
+import { getChatDisplayStatus, getChatWorkspaceId, isStandaloneChat, isWorkspaceChat } from "@/shared/chat";
 import {
   executionHostRefsEqual,
   type Automation,
@@ -10,9 +9,9 @@ import {
 } from "@/shared";
 import {
   getChatStatusBadgeVariant,
+  getChatStatusLabel,
   getTerminalSessionStatusBadgeVariant,
   getTerminalSessionStatusLabel,
-  formatStatusLabel,
   type BadgeVariant,
 } from "../common";
 
@@ -214,9 +213,8 @@ export function buildWorkspaceSidebarGroups({
     const chatNodes = workspaceChats.map((chat) => ({
       chat,
       title: chat.config.name,
-      badge: chat.state.status === "blocked" && chat.state.harness?.providerLimit
-        ? providerLimitLabel(chat.state.harness.providerLimit) : formatStatusLabel(chat.state.status),
-      badgeVariant: getChatStatusBadgeVariant(chat.state.status),
+      badge: getChatStatusLabel(chat.state),
+      badgeVariant: getChatStatusBadgeVariant(getChatDisplayStatus(chat.state)),
     }));
     const activeChatNodes = chatNodes.filter((chatNode) => chatNode.chat.state.status !== "done");
     const historyChatNodes = chatNodes.filter((chatNode) => chatNode.chat.state.status === "done");
@@ -418,18 +416,16 @@ export function buildExecutionHostSidebarNodes({
         .map((chat) => ({
           chat,
           title: chat.config.name,
-          badge: chat.state.status === "blocked" && chat.state.harness?.providerLimit
-            ? providerLimitLabel(chat.state.harness.providerLimit) : formatStatusLabel(chat.state.status),
-          badgeVariant: getChatStatusBadgeVariant(chat.state.status),
+          badge: getChatStatusLabel(chat.state),
+          badgeVariant: getChatStatusBadgeVariant(getChatDisplayStatus(chat.state)),
         })),
       historyChats: sortByDesc(hostChats, (chat) => chat.config.updatedAt)
         .filter((chat) => chat.state.status === "done")
         .map((chat) => ({
           chat,
           title: chat.config.name,
-          badge: chat.state.status === "blocked" && chat.state.harness?.providerLimit
-            ? providerLimitLabel(chat.state.harness.providerLimit) : formatStatusLabel(chat.state.status),
-          badgeVariant: getChatStatusBadgeVariant(chat.state.status),
+          badge: getChatStatusLabel(chat.state),
+          badgeVariant: getChatStatusBadgeVariant(getChatDisplayStatus(chat.state)),
         })),
     };
   });

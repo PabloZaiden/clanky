@@ -1,6 +1,6 @@
 import type { SqlExecutor } from "./sql-connection";
 
-export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 113;
+export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 114;
 
 // Captured from an empty SQLite Controller database upgraded through version 112
 // and initialized by the account store. No historical SQLite DDL runs here.
@@ -262,7 +262,7 @@ const schema = [
     state_json TEXT COLLATE "C" NOT NULL,
     status TEXT COLLATE "C" NOT NULL CHECK (
       status IN ('pending', 'connecting', 'running', 'verifying', 'completed', 'not_started',
-        'connection_failed', 'failed', 'interrupted', 'unconfirmed')
+        'skipped_active', 'connection_failed', 'failed', 'interrupted', 'unconfirmed')
     ),
     created_at TEXT COLLATE "C" NOT NULL,
     updated_at TEXT COLLATE "C" NOT NULL
@@ -1312,6 +1312,28 @@ export async function upgradeControllerPostgresFrom112(transaction: SqlExecutor)
   await transaction.run(`
     ALTER TABLE workspace_mcp_servers
       ADD COLUMN IF NOT EXISTS stdio_config_json TEXT COLLATE "C"
+  `);
+  const now = new Date().toISOString();
+  await transaction.run(
+    `INSERT INTO schema_migrations (version, name, applied_at)
+     VALUES (113, 'controller_postgres_baseline', $1)
+     ON CONFLICT(version) DO NOTHING`,
+    [now],
+  );
+}
+
+export async function upgradeControllerPostgresFrom113(transaction: SqlExecutor): Promise<void> {
+  if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
+  await transaction.run(`
+    ALTER TABLE worker_update_jobs
+      DROP CONSTRAINT IF EXISTS worker_update_jobs_status_check
+  `);
+  await transaction.run(`
+    ALTER TABLE worker_update_jobs
+      ADD CONSTRAINT worker_update_jobs_status_check CHECK (
+        status IN ('pending', 'connecting', 'running', 'verifying', 'completed', 'not_started',
+          'skipped_active', 'connection_failed', 'failed', 'interrupted', 'unconfirmed')
+      )
   `);
   const now = new Date().toISOString();
   await transaction.run(

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { Automation, Chat, PublicWorkspace, Workspace } from "@/shared";
+import { getChatDisplayStatus, type Automation, type Chat, type PublicWorkspace, type Workspace } from "@/shared";
 import type { useChats } from "../../hooks";
 import type { UseTerminalSessionsResult } from "../../hooks/useTerminalSessions";
 import {
@@ -7,7 +7,7 @@ import {
   Button,
   StateText,
   getChatStatusBadgeVariant,
-  formatStatusLabel,
+  getChatStatusLabel,
   getTerminalSessionStatusBadgeVariant,
   getTerminalSessionStatusLabel,
 } from "../common";
@@ -191,7 +191,11 @@ export function WorkspaceView({
           workspace={workspace}
           itemType="Chat"
           lastInteractionAt={getWorkItemLastInteractionAt(chat)}
-          badge={<StatusBadge variant={getChatStatusBadgeVariant(chat.state.status)}><StateText>{formatStatusLabel(chat.state.status)}</StateText></StatusBadge>}
+          badge={(
+            <StatusBadge variant={getChatStatusBadgeVariant(getChatDisplayStatus(chat.state))}>
+              <StateText>{getChatStatusLabel(chat.state)}</StateText>
+            </StatusBadge>
+          )}
           onClick={() => onNavigate({ view: "chat", chatId: chat.config.id })}
           privateHidden={privateHidden}
         />

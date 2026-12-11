@@ -1,7 +1,8 @@
 import type { Automation, AutomationRun, AutomationRunStatus } from "@/shared/automation";
-import type { TranscriptChangeSet } from "@/shared";
+import { executionHostRefFromParts, type TranscriptChangeSet } from "@/shared";
 import { getSqlConnection } from "../database";
 import type { SqlExecutor } from "../sql-connection";
+import { parseStoredHarnessBinding } from "../harness-binding";
 import {
   automationRunToRow,
   automationToRow,
@@ -206,6 +207,89 @@ export async function listAutomationRuns(
       LIMIT $3 OFFSET $4
     `, [automationId, userId, limit, offset]);
   return rows.map(rowToAutomationRun);
+}
+
+export interface ActiveMeshAutomationRun {
+  runId: string;
+  automationId: string;
+  chatId?: string;
+  name: string;
+}
+
+export async function listActiveAutomationRunsByMeshWorkerForUser(
+  userId: string,
+): Promise<Map<string, ActiveMeshAutomationRun[]>> {
+  const rows = await getSqlConnection().all<{
+    run_id: string;
+    automation_id: string;
+    chat_id: string | null;
+    automation_name: string;
+    workspace_host_kind: string | null;
+    workspace_host_source_id: string | null;
+    chat_host_kind: string | null;
+    chat_host_source_id: string | null;
+    chat_session_binding_json: string | null;
+  }>(`
+    SELECT
+      r.id AS run_id,
+      r.automation_id,
+      r.chat_id,
+      a.name AS automation_name,
+      w_eh.kind AS workspace_host_kind,
+      w_eh.source_id AS workspace_host_source_id,
+      c_eh.kind AS chat_host_kind,
+      c_eh.source_id AS chat_host_source_id,
+      c.session_binding_json AS chat_session_binding_json
+    FROM automation_runs r
+    JOIN automations a ON a.id = r.automation_id AND a.user_id = r.user_id
+    LEFT JOIN workspaces w ON w.id = a.workspace_id AND w.user_id = r.user_id
+    LEFT JOIN execution_hosts w_eh ON w_eh.id = w.execution_host_id
+    LEFT JOIN chats c ON c.id = r.chat_id AND c.user_id = r.user_id AND c.deleted_at IS NULL
+    LEFT JOIN execution_hosts c_eh ON c_eh.id = c.execution_host_id
+    WHERE r.user_id = $1 AND r.status IN ('scheduled', 'starting', 'running')
+    ORDER BY r.created_at DESC
+  `, [userId]);
+
+  const byWorker = new Map<string, ActiveMeshAutomationRun[]>();
+  for (const row of rows) {
+    const workerNodeIds = new Set<string>();
+    const workspaceHost = row.workspace_host_kind && row.workspace_host_source_id
+      ? executionHostRefFromParts(row.workspace_host_kind, row.workspace_host_source_id)
+      : null;
+    if (workspaceHost?.kind === "mesh") {
+      workerNodeIds.add(workspaceHost.nodeId);
+    }
+    const chatHost = row.chat_host_kind && row.chat_host_source_id
+      ? executionHostRefFromParts(row.chat_host_kind, row.chat_host_source_id)
+      : null;
+    if (chatHost?.kind === "mesh") {
+      workerNodeIds.add(chatHost.nodeId);
+    }
+    if (row.chat_session_binding_json) {
+      const binding = parseStoredHarnessBinding(row.chat_session_binding_json, row.chat_id ?? row.run_id);
+      if (binding?.executionHost?.host.kind === "mesh") {
+        workerNodeIds.add(binding.executionHost.host.nodeId);
+      }
+    }
+    if (workerNodeIds.size === 0) {
+      continue;
+    }
+    const item: ActiveMeshAutomationRun = {
+      runId: row.run_id,
+      automationId: row.automation_id,
+      chatId: row.chat_id ?? undefined,
+      name: row.automation_name,
+    };
+    for (const workerNodeId of workerNodeIds) {
+      const existing = byWorker.get(workerNodeId);
+      if (existing) {
+        existing.push(item);
+      } else {
+        byWorker.set(workerNodeId, [item]);
+      }
+    }
+  }
+  return byWorker;
 }
 
 export async function listActiveAutomationRuns(automationId: string): Promise<AutomationRun[]> {

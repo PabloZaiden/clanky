@@ -17,7 +17,8 @@ import type {
 } from "./conversation";
 import type { MessageAttachment } from "./message-attachments";
 import type { ExecutionHostBinding } from "./execution-host";
-import type { HarnessConversationBinding, HarnessConversationState } from "./harness-control";
+import type { HarnessActivity, HarnessConversationBinding, HarnessConversationState } from "./harness-control";
+import { isQuestionOpen } from "./harness-questions";
 import type { TokenUsageSummary } from "./harness-usage";
 import type { CollaborationCreator } from "./collaboration";
 import type { HarnessAdapter } from "./harness-events";
@@ -230,6 +231,65 @@ export function createInitialChatState(id: string): ChatState {
     pendingPermissionRequests: [],
     queuedMessages: [],
   };
+}
+
+export type ChatDisplayStatus = ChatStatus | "background";
+
+const ACTIVE_HARNESS_ACTIVITY_STATUSES = new Set<HarnessActivity["status"]>([
+  "queued",
+  "running",
+  "waiting",
+  "stopping",
+]);
+
+export function isActiveOwnedHarnessActivity(
+  activity: Pick<HarnessActivity, "ownership" | "status">,
+): boolean {
+  return activity.ownership === "owned" && ACTIVE_HARNESS_ACTIVITY_STATUSES.has(activity.status);
+}
+
+export function hasActiveChatBackgroundWork(state: Pick<ChatState, "harness">): boolean {
+  const activity = state.harness?.activity;
+  if (!activity || activity.observation !== "available") {
+    return false;
+  }
+  return activity.principalProcessing
+    || activity.activities.some(isActiveOwnedHarnessActivity);
+}
+
+export function getChatDisplayStatus(
+  state: Pick<ChatState, "status" | "harness">,
+): ChatDisplayStatus {
+  if (state.status === "idle" && hasActiveChatBackgroundWork(state)) {
+    return "background";
+  }
+  return state.status;
+}
+
+export function isChatActiveForWorkerUpdate(
+  state: Pick<ChatState, "status" | "harness" | "pendingPermissionRequests">,
+): boolean {
+  if (isChatBusyStatus(state.status) || state.status === "reconnecting") {
+    return true;
+  }
+  if (hasActiveChatBackgroundWork(state)) {
+    return true;
+  }
+  if (
+    state.status !== "done"
+    && state.harness?.integrity !== "invalid"
+    && state.harness?.activity?.observation === "unavailable"
+    && state.harness.activity.reason === "gap"
+  ) {
+    return true;
+  }
+  if (state.pendingPermissionRequests?.some((request) => request.status === "pending")) {
+    return true;
+  }
+  if (state.harness?.questions?.some(isQuestionOpen)) {
+    return true;
+  }
+  return false;
 }
 
 export function isChatBusyStatus(status: ChatStatus): boolean {

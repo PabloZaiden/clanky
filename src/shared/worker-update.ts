@@ -14,6 +14,7 @@ export type WorkerUpdateJobStatus =
   | "verifying"
   | "completed"
   | "not_started"
+  | "skipped_active"
   | "connection_failed"
   | "failed"
   | "interrupted"
@@ -104,6 +105,7 @@ export function isWorkerUpdateJobTerminal(
 ): boolean {
   return status === "completed"
     || status === "not_started"
+    || status === "skipped_active"
     || status === "connection_failed"
     || status === "failed"
     || status === "interrupted"

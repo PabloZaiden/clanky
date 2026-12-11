@@ -30,29 +30,34 @@ export function WorkerUpdateAction({
     setChannel(undefined);
 
     const startedCount = response.results.filter((item) => item.status === "started").length;
+    const skippedCount = response.results.filter((item) => item.status === "skipped").length;
     const alreadyActiveCount = response.results.filter((item) => item.status === "not_started").length;
     const failedResults = response.results.filter((item) => item.status === "failed");
     const failedCount = failedResults.length;
+    const skippedSummary = skippedCount > 0
+      ? ` ${skippedCount} skipped (active).`
+      : "";
+    const alreadyActiveSummary = alreadyActiveCount > 0
+      ? ` ${alreadyActiveCount} already have an active job.`
+      : "";
 
     if (response.totalWorkers === 0) {
       toast.info("No active Mesh workers were found.");
     } else if (failedCount > 0) {
-      const alreadyActiveSummary = alreadyActiveCount > 0
-        ? ` ${alreadyActiveCount} already have an active job.`
-        : "";
       const failureDetails = failedResults
         .map(({ workerName, error }) => `${workerName}: ${error}`)
         .join("; ");
       toast.error(
-        `Started update jobs for ${startedCount} of ${response.totalWorkers} workers.${alreadyActiveSummary} Failed workers (${failedCount}): ${failureDetails}`,
+        `Started update jobs for ${startedCount} of ${response.totalWorkers} workers.${skippedSummary}${alreadyActiveSummary} Failed workers (${failedCount}): ${failureDetails}`,
         { duration: 0 },
       );
     } else if (startedCount > 0) {
-      const alreadyActiveSummary = alreadyActiveCount > 0
-        ? ` ${alreadyActiveCount} already have an active job.`
-        : "";
       toast.success(
-        `Started update jobs for ${startedCount} workers.${alreadyActiveSummary}`,
+        `Started update jobs for ${startedCount} ${startedCount === 1 ? "worker" : "workers"}.${skippedSummary}${alreadyActiveSummary}`,
+      );
+    } else if (skippedCount > 0) {
+      toast.info(
+        `Skipped ${skippedCount} ${skippedCount === 1 ? "worker" : "workers"} with active work.${alreadyActiveSummary}`,
       );
     } else {
       toast.info(
@@ -94,8 +99,8 @@ export function WorkerUpdateAction({
         onConfirm={() => void startUpdates()}
         title="Update Clanky on all workers?"
         message={confirmedChannel === "default"
-          ? "Update all enrolled server and automatic workspace workers using each worker's saved channel. Workers restart after successful updates; active connections may close."
-          : `Permanently switch all enrolled workers to ${confirmedChannel === "latest" ? "Latest" : "Stable"} and use it by default for new automatic workspaces. ${confirmedChannel === "stable" ? "Latest builds may be downgraded. " : ""}Workers restart after successful updates; active connections may close.`}
+          ? "Update all enrolled server and automatic workspace workers using each worker's saved channel. Idle workers restart after successful updates; workers with active work are skipped."
+          : `Permanently switch all enrolled workers to ${confirmedChannel === "latest" ? "Latest" : "Stable"} and use it by default for new automatic workspaces. ${confirmedChannel === "stable" ? "Latest builds may be downgraded. " : ""}Idle workers restart after successful updates; workers with active work are skipped.`}
         confirmLabel="Update workers"
         loading={workerUpdates.starting}
       />

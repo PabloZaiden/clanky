@@ -19,6 +19,7 @@ import type {
   Workspace,
 } from "@/shared";
 import {
+  getChatDisplayStatus,
   getExecutionHostAgentProvider,
   getExecutionHostDefaultDirectory,
   getExecutionHostSourceId,
@@ -46,8 +47,8 @@ import { PreviewSessionsView } from "./preview-sessions-view";
 import { SshKeyAccess } from "../SshKeyAccess";
 import { buildPreviewCliCommand } from "../../utils";
 import {
-  formatStatusLabel,
   getChatStatusBadgeVariant,
+  getChatStatusLabel,
   getTerminalSessionStatusBadgeVariant,
   getTerminalSessionStatusLabel,
   StatusBadge,
@@ -368,8 +369,8 @@ export function ExecutionHostView({
                     itemType="Chat"
                     lastInteractionAt={getWorkItemLastInteractionAt(chat)}
                     badge={(
-                      <StatusBadge variant={getChatStatusBadgeVariant(chat.state.status)}>
-                        <StateText>{formatStatusLabel(chat.state.status)}</StateText>
+                      <StatusBadge variant={getChatStatusBadgeVariant(getChatDisplayStatus(chat.state))}>
+                        <StateText>{getChatStatusLabel(chat.state)}</StateText>
                       </StatusBadge>
                     )}
                     onClick={() => onNavigate({ view: "chat", chatId: chat.config.id })}

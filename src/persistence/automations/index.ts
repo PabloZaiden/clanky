@@ -11,8 +11,10 @@ export {
   loadAutomationRunSummaryByChatId,
   listAutomationRuns,
   listActiveAutomationRuns,
+  listActiveAutomationRunsByMeshWorkerForUser,
   deleteAutomationRun,
   deleteAutomationRuns,
+  type ActiveMeshAutomationRun,
   type AutomationRunListOptions,
   type AutomationRunPurgeOptions,
 } from "./crud";

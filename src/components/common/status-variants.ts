@@ -1,15 +1,20 @@
-import type {
-  AutomationStatus,
-  ChatStatus,
-  ProvisioningJobStatus,
-  TerminalSessionStatus,
-  WorkerUpdateJobStatus,
-  WorkerUpdateStepStatus,
+import {
+  getChatDisplayStatus,
+  type AutomationStatus,
+  type ChatDisplayStatus,
+  type ChatState,
+  type ProvisioningJobStatus,
+  type TerminalSessionStatus,
+  type WorkerUpdateJobStatus,
+  type WorkerUpdateStepStatus,
 } from "@/shared";
-import type { BadgeVariant } from "@pablozaiden/webapp/web";
+import { providerLimitLabel } from "@/shared/provider-limit";
+import { formatStatusLabel, type BadgeVariant } from "@pablozaiden/webapp/web";
 
-export function getChatStatusBadgeVariant(status: ChatStatus): BadgeVariant {
+export function getChatStatusBadgeVariant(status: ChatDisplayStatus): BadgeVariant {
   switch (status) {
+    case "background":
+      return "planning";
     case "starting":
     case "streaming":
     case "reconnecting":
@@ -28,6 +33,17 @@ export function getChatStatusBadgeVariant(status: ChatStatus): BadgeVariant {
     default:
       return "success";
   }
+}
+
+export function getChatStatusLabel(state: Pick<ChatState, "status" | "harness">): string {
+  if (state.status === "blocked" && state.harness?.providerLimit) {
+    return providerLimitLabel(state.harness.providerLimit);
+  }
+  const displayStatus = getChatDisplayStatus(state);
+  if (displayStatus === "background") {
+    return "Background";
+  }
+  return formatStatusLabel(displayStatus);
 }
 
 export function getAutomationStatusBadgeVariant(status: AutomationStatus | string): BadgeVariant {
@@ -122,6 +138,7 @@ export function getWorkerUpdateStatusBadgeVariant(status: WorkerUpdateJobStatus)
       return "failed";
     case "interrupted":
     case "not_started":
+    case "skipped_active":
     case "unconfirmed":
       return "warning";
   }
@@ -135,6 +152,7 @@ export function getWorkerUpdateStatusLabel(status: WorkerUpdateJobStatus): strin
     case "verifying": return "Verifying restart";
     case "completed": return "Completed";
     case "not_started": return "Not started";
+    case "skipped_active": return "Skipped (active)";
     case "connection_failed": return "Could not connect";
     case "failed": return "Failed";
     case "interrupted": return "Interrupted";

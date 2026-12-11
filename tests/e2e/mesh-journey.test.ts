@@ -25,13 +25,20 @@ interface ExecutionHost {
 }
 
 interface Chat {
-  config: { id: string };
+  config: { id: string; name?: string };
   state: {
-    status: string;
+    status: "idle" | "blocked" | "starting" | "streaming" | "waiting" | "interrupting" | "reconnecting" | "stopped" | "failed" | "done";
     worktree?: { workingBranch: string };
     error?: { message: string };
     connectionStatus?: string;
-    harness?: { questions?: Array<{ requestId: string; status: string }> };
+    harness?: {
+      questions?: Array<{ requestId: string; status: string }>;
+      activity?: {
+        observation: "available" | "unavailable";
+        principalProcessing?: boolean;
+        activities?: Array<{ id: string; ownership: "owned" | "unverified"; status: "queued" | "running" | "waiting" | "stopping" | "completed" | "idle" | "stopped" | "failed" | "unknown" }>;
+      };
+    };
   };
 }
 
@@ -329,6 +336,379 @@ test("users enroll a worker, iterate on a plan and implement it in one chat", as
       throw new AggregateError(
         failure === undefined ? cleanupFailures : [failure, ...cleanupFailures],
         "Failed to clean up Mesh chat fixtures",
+      );
+    }
+  }
+}, 120_000);
+
+interface StartWorkerUpdatesResponse {
+  success: boolean;
+  totalWorkers: number;
+  results: Array<
+    | { workerNodeId: string; workerName: string; status: "started"; jobId: string }
+    | { workerNodeId: string; workerName: string; status: "failed"; error: string }
+    | { workerNodeId: string; workerName: string; status: "not_started"; reason: "already_active"; message: string }
+    | { workerNodeId: string; workerName: string; status: "skipped"; reason: "worker_active"; jobId: string; message: string }
+  >;
+}
+
+interface WorkerUpdateJobSnapshot {
+  job: {
+    config: { id: string; workerNodeId: string; workerName: string };
+    state: {
+      status: string;
+      steps: { update: { status: string }; restart: { status: string } };
+      error?: { code: string; message: string };
+    };
+  };
+  logs: Array<{ source: string; text: string }>;
+}
+
+test("worker updates skip workers with streaming or background chat work while updating idle workers", async () => {
+  const fixtureDirectory = await mkdtemp(join(tmpdir(), "clanky-mesh-worker-update-e2e-"));
+  const bin = join(fixtureDirectory, "bin");
+  const controllerHome = join(fixtureDirectory, "controller-home");
+  const busyWorkerHome = join(fixtureDirectory, "busy-worker-home");
+  const idleWorkerHome = join(fixtureDirectory, "idle-worker-home");
+  const nodes: ManagedMeshNode[] = [];
+  let failure: unknown;
+  try {
+    await Promise.all([
+      installExternalNativeCopilotProvider(bin),
+      installExternalGitHubProvider(bin),
+      mkdir(controllerHome, { mode: 0o700 }),
+      mkdir(busyWorkerHome, { mode: 0o700 }),
+      mkdir(idleWorkerHome, { mode: 0o700 }),
+    ]);
+    const git = await createGitFixture(fixtureDirectory);
+    const command = await compiledClankyCommand();
+    const controller = await startMeshNode({
+      role: "controller",
+      command,
+      environment: { HOME: controllerHome, BASH_ENV: undefined, ENV: undefined },
+    });
+    nodes.push(controller);
+    const workerEnv = (home: string) => ({
+      HOME: home,
+      PATH: `${bin}${delimiter}${process.env["PATH"] ?? ""}`,
+      BASH_ENV: undefined,
+      ENV: undefined,
+    });
+    const busyWorker = await startMeshNode({
+      role: "worker",
+      command,
+      outboundOnly: true,
+      instanceName: "busy-worker",
+      environment: workerEnv(busyWorkerHome),
+    });
+    nodes.push(busyWorker);
+    const idleWorker = await startMeshNode({
+      role: "worker",
+      command,
+      outboundOnly: true,
+      instanceName: "idle-worker",
+      environment: workerEnv(idleWorkerHome),
+    });
+    nodes.push(idleWorker);
+    await enrollMeshWorker(controller, busyWorker);
+    await enrollMeshWorker(controller, idleWorker);
+
+    const meshStatus = await pollUntil(
+      async () => await meshJsonRequest<{
+        workers: Array<{ workerNodeId: string; workerInstanceName: string | null }>;
+      }>(controller, "/api/mesh/status"),
+      (response) => response.status === 200 && response.body.workers.length === 2,
+      { description: "both enrolled workers in mesh status", timeoutMs: 10_000 },
+    );
+    const busyNodeId = meshStatus.body.workers.find((entry) => entry.workerInstanceName === "busy-worker")!.workerNodeId;
+    const idleNodeId = meshStatus.body.workers.find((entry) => entry.workerInstanceName === "idle-worker")!.workerNodeId;
+
+    const hosts = await pollUntil(
+      async () => await meshJsonRequest<ExecutionHost[]>(controller, "/api/execution-hosts"),
+      (response) => response.status === 200
+        && response.body.some((entry) => entry.ref.kind === "mesh" && entry.ref.nodeId === busyNodeId),
+      { description: "busy worker execution host", timeoutMs: 10_000 },
+    );
+    const busyHost = hosts.body.find((entry) => entry.ref.kind === "mesh" && entry.ref.nodeId === busyNodeId)!;
+    await pollUntil(
+      async () => await meshJsonRequest<{ success: boolean }>(
+        controller,
+        `/api/execution-hosts/mesh/${encodeURIComponent(busyNodeId)}/exec`,
+        {
+          method: "POST",
+          body: {
+            command: "git",
+            args: ["branch", "--show-current"],
+            cwd: git.repositoryDirectory,
+            timeoutMs: MESH_OPERATION_TIMEOUT_MS,
+          },
+        },
+      ),
+      (response) => response.status === 200 && response.body.success,
+      { description: "busy-worker outbound connection readiness", timeoutMs: MESH_OPERATION_TIMEOUT_MS },
+    );
+    const workspace = await meshJsonRequest<{ id: string }>(controller, "/api/workspaces", {
+      method: "POST",
+      body: {
+        name: "Worker Update Guard",
+        directory: git.repositoryDirectory,
+        executionHost: busyHost.ref,
+        allowClankyContext: false,
+        serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
+      },
+    });
+    expect(workspace.status, JSON.stringify(workspace.body)).toBe(201);
+    const models = await meshJsonRequest<Array<{
+      providerID: string; modelID: string; connected: boolean;
+    }>>(controller, `/api/models?workspaceId=${workspace.body.id}`);
+    expect(models.status).toBe(200);
+    const connected = models.body.find((entry) => entry.connected && entry.providerID === "copilot");
+    if (!connected) throw new Error("Deterministic Copilot model unavailable");
+
+    const chat = await meshJsonRequest<Chat>(controller, "/api/chats", {
+      method: "POST",
+      body: {
+        name: "Background Monitor",
+        workspaceId: workspace.body.id,
+        model: { providerID: connected.providerID, modelID: connected.modelID, variant: "" },
+        useWorktree: false,
+      },
+    });
+    expect(chat.status, JSON.stringify(chat.body)).toBe(201);
+    const chatId = chat.body.config.id;
+    const chatPath = `/api/chats/${encodeURIComponent(chatId)}`;
+
+    // 1. Streaming chat blocks updates on busy-worker while idle-worker still starts.
+    const waitPath = join(fixtureDirectory, "stream-release.txt");
+    const streamSent = await meshJsonRequest(controller, `${chatPath}/messages`, {
+      method: "POST",
+      body: { message: `Hold stream open. [wait-for-file:${waitPath}]` },
+    });
+    expect(streamSent.status, JSON.stringify(streamSent.body)).toBe(200);
+    await pollUntil(
+      async () => await meshJsonRequest<Chat>(controller, chatPath),
+      (response) => response.status === 200 && response.body.state.status === "streaming",
+      { description: "chat to enter streaming status", timeoutMs: 10_000 },
+    );
+    const streamingUpdate = await meshJsonRequest<StartWorkerUpdatesResponse>(controller, "/api/worker-update-jobs", {
+      method: "POST",
+      body: { channel: "default" },
+    });
+    expect(streamingUpdate.status, JSON.stringify(streamingUpdate.body)).toBe(202);
+    expect(streamingUpdate.body.totalWorkers).toBe(2);
+    const streamingBusyResult = streamingUpdate.body.results.find((entry) => entry.workerNodeId === busyNodeId);
+    const streamingIdleResult = streamingUpdate.body.results.find((entry) => entry.workerNodeId === idleNodeId);
+    expect(streamingBusyResult).toMatchObject({
+      workerNodeId: busyNodeId,
+      status: "skipped",
+      reason: "worker_active",
+    });
+    expect(streamingIdleResult?.status).toBe("started");
+
+    await Bun.write(waitPath, "release");
+    await pollUntil(
+      async () => await meshJsonRequest<Chat>(controller, chatPath),
+      (response) => response.status === 200 && response.body.state.status === "idle",
+      { description: "streaming chat to return to idle", timeoutMs: 10_000 },
+    );
+
+    // 2. Idle chat with owned running background subagent displays as "background" and still blocks worker updates.
+    const resultPath = join(fixtureDirectory, "background-result.txt");
+    const releasePath = join(fixtureDirectory, "background-release.txt");
+    const bgSent = await meshJsonRequest(controller, `${chatPath}/messages`, {
+      method: "POST",
+      body: { message: `Monitor the background task. [background-result:${resultPath}] [continuation-release:${releasePath}]` },
+    });
+    expect(bgSent.status, JSON.stringify(bgSent.body)).toBe(200);
+    const hasRunningOwnedBackgroundActivity = (entry: Chat | null): boolean => Boolean(
+      entry
+      && entry.state.harness?.activity?.observation === "available"
+      && entry.state.harness.activity.activities?.some(
+        (activity) => activity.ownership === "owned" && activity.status === "running",
+      ),
+    );
+    const backgroundChat = await pollUntil(
+      async () => {
+        const response = await meshJsonRequest<Chat[]>(controller, "/api/chats");
+        return response.status === 200
+          ? response.body.find((entry) => entry.config.id === chatId) ?? null
+          : null;
+      },
+      (entry) => entry !== null
+        && entry.state.status === "idle"
+        && hasRunningOwnedBackgroundActivity(entry),
+      { description: "idle chat with running owned background work", timeoutMs: 10_000 },
+    );
+    expect(backgroundChat!.state.status).toBe("idle");
+    expect(hasRunningOwnedBackgroundActivity(backgroundChat)).toBe(true);
+
+    const bgUpdate = await meshJsonRequest<StartWorkerUpdatesResponse>(controller, "/api/worker-update-jobs", {
+      method: "POST",
+      body: { channel: "default" },
+    });
+    expect(bgUpdate.status, JSON.stringify(bgUpdate.body)).toBe(202);
+    const bgBusyResult = bgUpdate.body.results.find((entry) => entry.workerNodeId === busyNodeId);
+    expect(bgBusyResult).toMatchObject({
+      workerNodeId: busyNodeId,
+      workerName: "busy-worker",
+      status: "skipped",
+      reason: "worker_active",
+    });
+    if (!bgBusyResult || bgBusyResult.status !== "skipped") {
+      throw new Error(`Expected busy-worker to be skipped, got: ${JSON.stringify(bgBusyResult)}`);
+    }
+    expect(bgBusyResult.message).toContain("Background Monitor");
+
+    const skippedSnapshot = await meshJsonRequest<WorkerUpdateJobSnapshot>(
+      controller,
+      `/api/worker-update-jobs/${encodeURIComponent(bgBusyResult.jobId)}`,
+    );
+    expect(skippedSnapshot.status, JSON.stringify(skippedSnapshot.body)).toBe(200);
+    expect(skippedSnapshot.body.job.state.status).toBe("skipped_active");
+    expect(skippedSnapshot.body.job.state.steps.update.status).toBe("skipped");
+    expect(skippedSnapshot.body.job.state.steps.restart.status).toBe("skipped");
+    expect(skippedSnapshot.body.job.state.error).toBeUndefined();
+    expect(skippedSnapshot.body.logs.some(
+      (entry) => entry.source === "system" && entry.text.includes("Background Monitor"),
+    )).toBe(true);
+
+    const dismissed = await meshJsonRequest<{ success: boolean; dismissed: boolean }>(
+      controller,
+      `/api/worker-update-jobs/${encodeURIComponent(bgBusyResult.jobId)}/dismiss`,
+      { method: "POST" },
+    );
+    expect(dismissed.status, JSON.stringify(dismissed.body)).toBe(200);
+    expect(dismissed.body).toEqual({ success: true, dismissed: true });
+
+    // 3. Once background work completes, the chat returns to "idle" and worker updates admit busy-worker.
+    await Bun.write(resultPath, "Pipeline complete.");
+    await Bun.write(releasePath, "release");
+    const settledChat = await pollUntil(
+      async () => {
+        const list = await meshJsonRequest<Chat[]>(controller, "/api/chats");
+        const snapshot = await meshJsonRequest<{
+          transcript: { messages: Array<{ role: string; content: string }> };
+        }>(controller, `${chatPath}/snapshot?full=1`);
+        const entry = list.status === 200
+          ? list.body.find((candidate) => candidate.config.id === chatId) ?? null
+          : null;
+        return {
+          entry,
+          hasReport: snapshot.status === 200 && snapshot.body.transcript.messages.some(
+            (message) => message.role === "assistant" && message.content.includes("Background report: Pipeline complete."),
+          ),
+        };
+      },
+      (observed) => observed.entry !== null
+        && observed.hasReport
+        && observed.entry.state.status === "idle"
+        && !hasRunningOwnedBackgroundActivity(observed.entry),
+      { description: "background work to settle and chat to return to truly idle", timeoutMs: 10_000 },
+    );
+    expect(hasRunningOwnedBackgroundActivity(settledChat.entry)).toBe(false);
+
+    // 3. Running code automation keeps busy-worker skipped even while its chat stays idle.
+    const autoStartedPath = join(fixtureDirectory, "automation-started.txt");
+    const autoReleasePath = join(fixtureDirectory, "automation-release.txt");
+    const automation = await meshJsonRequest<{ config: { id: string } }>(controller, "/api/automations", {
+      method: "POST",
+      body: {
+        name: "Deterministic Sync",
+        workspaceId: workspace.body.id,
+        prompt: "Hold deterministic automation open",
+        code: `import { existsSync, writeFileSync } from "node:fs";
+export default async function run() {
+  writeFileSync(${JSON.stringify(autoStartedPath)}, "started");
+  while (!existsSync(${JSON.stringify(autoReleasePath)})) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}`,
+        model: { providerID: connected.providerID, modelID: connected.modelID, variant: "" },
+        useWorktree: false,
+        enabled: false,
+        schedule: { startAtLocal: "2025-01-01T00:00", timezone: "UTC", interval: { value: 1, unit: "days" } },
+      },
+    });
+    expect(automation.status, JSON.stringify(automation.body)).toBe(201);
+    const automationRun = await meshJsonRequest<{ id: string }>(
+      controller,
+      `/api/automations/${encodeURIComponent(automation.body.config.id)}/run`,
+      { method: "POST" },
+    );
+    expect(automationRun.status, JSON.stringify(automationRun.body)).toBe(202);
+    const runPath = `/api/automation-runs/${encodeURIComponent(automationRun.body.id)}`;
+    const activeRun = await pollUntil(
+      async () => ({
+        run: await meshJsonRequest<{ status: string; error?: string }>(controller, runPath),
+        started: await Bun.file(autoStartedPath).exists(),
+      }),
+      (observed) => observed.run.status === 200
+        && (observed.run.body.status === "failed" || (observed.run.body.status === "running" && observed.started)),
+      { description: "code automation run to enter running state", timeoutMs: 15_000 },
+    );
+    expect(activeRun.run.body.status, activeRun.run.body.error).toBe("running");
+
+    const autoUpdate = await meshJsonRequest<StartWorkerUpdatesResponse>(controller, "/api/worker-update-jobs", {
+      method: "POST",
+      body: { channel: "default" },
+    });
+    expect(autoUpdate.status, JSON.stringify(autoUpdate.body)).toBe(202);
+    const autoBusyResult = autoUpdate.body.results.find((entry) => entry.workerNodeId === busyNodeId);
+    expect(autoBusyResult).toMatchObject({
+      workerNodeId: busyNodeId,
+      workerName: "busy-worker",
+      status: "skipped",
+      reason: "worker_active",
+    });
+    if (!autoBusyResult || autoBusyResult.status !== "skipped") {
+      throw new Error(`Expected busy-worker to be skipped during code automation, got: ${JSON.stringify(autoBusyResult)}`);
+    }
+    expect(autoBusyResult.message).toContain("Deterministic Sync");
+
+    await Bun.write(autoReleasePath, "release");
+    const completedRun = await pollUntil(
+      async () => await meshJsonRequest<{ status: string }>(controller, runPath),
+      (response) => response.status === 200 && ["completed", "failed", "interrupted"].includes(response.body.status),
+      { description: "code automation run to complete", timeoutMs: 15_000 },
+    );
+    expect(completedRun.body.status).toBe("completed");
+    await meshJsonRequest(controller, `/api/worker-update-jobs/${encodeURIComponent(autoBusyResult.jobId)}/dismiss`, {
+      method: "POST",
+    });
+    await meshJsonRequest(controller, `/api/automations/${encodeURIComponent(automation.body.config.id)}`, {
+      method: "DELETE",
+    });
+
+    // 4. Once all work completes, busy-worker is admitted normally.
+    const idleUpdate = await meshJsonRequest<StartWorkerUpdatesResponse>(controller, "/api/worker-update-jobs", {
+      method: "POST",
+      body: { channel: "default" },
+    });
+    expect(idleUpdate.status, JSON.stringify(idleUpdate.body)).toBe(202);
+    const idleBusyResult = idleUpdate.body.results.find((entry) => entry.workerNodeId === busyNodeId);
+    expect(idleBusyResult?.status).toBe("started");
+  } catch (error) {
+    failure = error;
+    for (const node of nodes) console.error(meshNodeDiagnostics(node));
+    throw error;
+  } finally {
+    const cleanupFailures: unknown[] = [];
+    for (const node of nodes.reverse()) {
+      try {
+        await stopMeshNode(node);
+      } catch (error) {
+        cleanupFailures.push(error);
+      }
+    }
+    try {
+      await rm(fixtureDirectory, { recursive: true, force: true });
+    } catch (error) {
+      cleanupFailures.push(error);
+    }
+    if (cleanupFailures.length > 0) {
+      throw new AggregateError(
+        failure === undefined ? cleanupFailures : [failure, ...cleanupFailures],
+        "Failed to clean up Mesh worker update fixtures",
       );
     }
   }

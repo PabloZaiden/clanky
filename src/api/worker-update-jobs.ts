@@ -41,13 +41,13 @@ export const workerUpdateRoutes = defineRoutes({
         automation: { policy: "read" },
       },
       POST: {
-        description: "Update active Mesh workers using their defaults or persistently force stable/latest; remember the selected mode and automatic-workspace default.",
+        description: "Update idle Mesh workers using their defaults or persistently force stable/latest; skip workers with active chat work and remember the selected mode and automatic-workspace default.",
         requestSchema: StartWorkerUpdatesRequestSchema,
         querySchema: undefined,
         responseSchema: StartWorkerUpdatesResponseSchema,
         automation: {
           policy: "confirm",
-          reason: "Runs clanky update and, only after success, restarts Clanky on every active server and automatic workspace Mesh worker.",
+          reason: "Runs clanky update and, only after success, restarts Clanky on idle server and automatic workspace Mesh workers while skipping workers with active chats.",
           completion: "admission",
         },
       },
@@ -77,6 +77,7 @@ export const workerUpdateRoutes = defineRoutes({
           userId: ctx.requireOwner().id,
           totalWorkers: result.totalWorkers,
           startedCount: result.results.filter((item) => item.status === "started").length,
+          skippedCount: result.results.filter((item) => item.status === "skipped").length,
           failureCount: result.results.filter((item) => item.status === "failed").length,
         });
         return Response.json({ success: true, ...result }, { status: 202 });
