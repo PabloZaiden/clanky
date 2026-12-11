@@ -80,6 +80,7 @@ async function runWorkspaceListTool(
     startedAtMs,
   });
   const response = await rpc.requestClient("item/tool/call", {
+    supportedResultFormat: "structuredContent",
     threadId: thread.id,
     turnId: turn.id,
     callId,
@@ -308,6 +309,7 @@ async function continueCodexBackground(
     for (const request of requests) {
       if (controller.signal.aborted || active.turn.status !== "inProgress") return;
       const response = await rpc.requestClient("item/tool/call", {
+        supportedResultFormat: "structuredContent",
         threadId, turnId: active.turn.id, callId: randomUUID(), namespace: null,
         tool: request.name, arguments: request.input,
       });

@@ -32,10 +32,10 @@ const DynamicToolCallParamsSchema = z.object({
   threadId: z.string().min(1),
   turnId: z.string().min(1),
   callId: z.string().min(1),
-  namespace: z.string().nullable(),
+  namespace: z.string().nullable().optional(),
   tool: z.string().min(1),
   arguments: z.unknown(),
-}).strict();
+});
 
 function dynamicToolResponse(result: unknown) {
   return {
@@ -357,7 +357,7 @@ export class CodexSessionService {
       || !conversation?.info.binding
       || !active
       || tracked.turnId !== params.turnId
-      || params.namespace !== null
+      || (params.namespace ?? null) !== null
     ) {
       return dynamicToolResponse({
         ok: false,
