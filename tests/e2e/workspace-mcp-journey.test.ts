@@ -1252,6 +1252,73 @@ test("private workspace-scoped Mesh execution hosts report available MCP support
     const afterRestartDisableCheck = await readMcpCheck();
     expect(afterRestartDisableCheck.pid).not.toBe(afterVerifyCheck.pid);
     expect(afterRestartDisableCheck.mcpServerKeys).toEqual([]);
+
+    // Active background work must defer MCP runtime reloads instead of killing
+    // running subagents, then reload automatically on the next idle turn.
+    const bgResultPath = join(directory, "bg-result.txt");
+    const bgReleasePath = join(directory, "bg-release.txt");
+    const bgSent = await meshJsonRequest(controller, `${chatPath}/messages`, {
+      method: "POST",
+      body: {
+        message: `[background-result:${bgResultPath}] [continuation-release:${bgReleasePath}] Delegate background work`,
+      },
+    });
+    expect(bgSent.status, JSON.stringify(bgSent.body)).toBe(200);
+    await pollUntil(
+      async () => await meshJsonRequest<{
+        state: {
+          status: string;
+          harness?: { activity?: { activities?: Array<{ status: string }> } };
+        };
+      }>(controller, chatPath),
+      (response) => response.status === 200
+        && response.body.state.status === "idle"
+        && (response.body.state.harness?.activity?.activities?.some((entry) => entry.status === "running") ?? false),
+      {
+        description: "background work running on Mesh worker",
+        timeoutMs: 15_000,
+        formatLastObserved: (response) => JSON.stringify(response),
+      },
+    );
+
+    const meshStdioReenable = await meshJsonRequest<{ server: McpServerView }>(
+      controller,
+      `/api/workspaces/${workspace.body.id}/mcp-servers/${meshStdioCreate.body.server.id}`,
+      {
+        method: "PATCH",
+        body: { enabled: true },
+      },
+    );
+    expect(meshStdioReenable.status, JSON.stringify(meshStdioReenable.body)).toBe(200);
+
+    const whileBackgroundBusyCheck = await readMcpCheck();
+    expect(whileBackgroundBusyCheck.pid).toBe(afterRestartDisableCheck.pid);
+    expect(whileBackgroundBusyCheck.mcpServerKeys).toEqual([]);
+
+    await writeFile(bgResultPath, "background-report-ready", "utf8");
+    await writeFile(bgReleasePath, "release", "utf8");
+    await pollUntil(
+      async () => await meshJsonRequest<{
+        state: {
+          status: string;
+          harness?: { activity?: { activities?: Array<{ status: string }> } };
+        };
+      }>(controller, chatPath),
+      (response) => response.status === 200
+        && response.body.state.status === "idle"
+        && !(response.body.state.harness?.activity?.activities?.some(
+          (entry) => !["stopped", "completed", "failed", "idle"].includes(entry.status),
+        ) ?? false),
+      {
+        description: "background work settled on Mesh worker",
+        timeoutMs: 15_000,
+        formatLastObserved: (response) => JSON.stringify(response),
+      },
+    );
+
+    const afterBackgroundIdleCheck = await readMcpCheck();
+    expect(afterBackgroundIdleCheck.pid).not.toBe(afterRestartDisableCheck.pid);
+    expect(afterBackgroundIdleCheck.mcpServerKeys).toEqual(["mesh-local-stdio-mcp"]);
   } catch (error) {
     failure = error;
     for (const node of nodes) console.error(meshNodeDiagnostics(node));

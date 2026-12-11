@@ -182,14 +182,16 @@ export class ChatSessionService implements ChatSessionPort {
     const stdioTargets = runtimeMcp.stdioTargets;
     const mcpSignature = computeWorkspaceMcpSignature(mcpTargets, stdioTargets);
     const backendConnected = backend.isConnected();
-    const canReloadConnectedBackend = !this.hasActiveStream(chat.config.id);
     const directoryChanged = backendConnected && backend.getDirectory() !== stagedWorking.directory;
-    const controlModeChanged = backendConnected
-      && canReloadConnectedBackend
+    const controlModeDiffers = backendConnected
       && this.connectedControlStates.get(backend) !== controlTools;
-    const mcpModeChanged = backendConnected
-      && canReloadConnectedBackend
+    const mcpModeDiffers = backendConnected
       && (this.connectedMcpSignatures.get(backend) ?? "") !== mcpSignature;
+    const canReloadConnectedBackend = (controlModeDiffers || mcpModeDiffers)
+      ? await this.canSafelyReloadConnectedBackend(stagedWorking.chat, backend)
+      : false;
+    const controlModeChanged = controlModeDiffers && canReloadConnectedBackend;
+    const mcpModeChanged = mcpModeDiffers && canReloadConnectedBackend;
     if (!backendConnected || directoryChanged || controlModeChanged || mcpModeChanged) {
       await this.onNativeDisconnect?.(chat.config.id);
       await harnessActivityService.close({ kind: "chat", id: chat.config.id });
@@ -321,19 +323,9 @@ export class ChatSessionService implements ChatSessionPort {
       if (existing.continuity === "live" && existing.configStale) {
         this.connectedMcpSignatures.set(backend, "\0stale");
         if (!options?.skipStaleReload
-          && !this.hasActiveStream(updated.config.id)
-          && !["streaming", "waiting"].includes(updated.state.status)) {
-          let remoteIdle = false;
-          try {
-            const activity = await backend.harness.getActivity(existing.id);
-            remoteIdle = activity.observation === "available"
-              && !activity.principalProcessing
-              && !activity.activities.some((entry) => !["stopped", "completed", "failed", "idle"].includes(entry.status));
-          } catch {
-            remoteIdle = false;
-          }
-          if (remoteIdle) {
-            const freshBackend = await this.ensureBackendConnected(updated, { signal: options?.signal });
+          && await this.canSafelyReloadConnectedBackend(updated, backend)) {
+          const freshBackend = await this.ensureBackendConnected(updated, { signal: options?.signal });
+          if (this.connectedMcpSignatures.get(freshBackend) !== "\0stale") {
             return await this.ensureSession(updated, freshBackend, { ...options, skipStaleReload: true });
           }
         }
@@ -767,6 +759,26 @@ export class ChatSessionService implements ChatSessionPort {
       adapter: chat.state.session?.binding?.adapter, operation: "resume", chatId: chat.config.id, details,
     });
     return this.state.markChatError(chat, message, errorCode, { ...details, diagnostic });
+  }
+
+  private async canSafelyReloadConnectedBackend(chat: Chat, backend: Backend): Promise<boolean> {
+    const latest = await this.state.getChat(chat.config.id) ?? chat;
+    if (this.hasActiveStream(latest.config.id)) return false;
+    if (["streaming", "waiting"].includes(latest.state.status)) return false;
+    if (latest.state.pendingPermissionRequests?.length) return false;
+    if (latest.state.harness?.questions?.some(isQuestionOpen)) return false;
+    const sessionId = latest.state.session?.id;
+    if (!sessionId) return true;
+    if (backend.isObservationRecovering?.(sessionId)) return false;
+    if (backend.harness.capabilities.activity === "unavailable") return true;
+    try {
+      const activity = await backend.harness.getActivity(sessionId);
+      return activity.observation === "available"
+        && !activity.principalProcessing
+        && !activity.activities.some((entry) => !["stopped", "completed", "failed", "idle"].includes(entry.status));
+    } catch {
+      return false;
+    }
   }
 
   private async continuityConfig(chat: Chat, releaseOnly = false) {
