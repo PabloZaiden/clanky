@@ -112,6 +112,7 @@ export interface ConfigOption {
 export interface AgentSession {
   binding?: HarnessConversationBinding;
   continuity?: "live" | "cold";
+  configStale?: boolean;
   pendingInteractions?: {
     questions: string[];
     permissions: string[];

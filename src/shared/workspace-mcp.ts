@@ -225,6 +225,33 @@ export function resolveEffectiveOAuthEndpoints(
 }
 
 /**
+ * Compute a deterministic runtime signature for enabled workspace MCP targets.
+ * Used by both controller and Mesh worker runtimes to detect when an idle chat
+ * runtime must be recycled to load updated MCP servers or verification state.
+ */
+export function computeWorkspaceMcpSignature(
+  targets: ReadonlyArray<{
+    serverId: string;
+    serverKey: string;
+    url: string;
+    authEpoch?: string;
+  }>,
+  stdioTargets: ReadonlyArray<{
+    serverId: string;
+    serverKey: string;
+    command: string;
+    args: readonly string[];
+    cwd?: string;
+    authEpoch?: string;
+  }>,
+): string {
+  return [
+    ...targets.map((target) => `http:${target.serverId}:${target.serverKey}:${target.url}:${target.authEpoch ?? ""}`),
+    ...stdioTargets.map((target) => `stdio:${target.serverId}:${target.serverKey}:${target.command}:${JSON.stringify(target.args)}:${target.cwd ?? ""}:${target.authEpoch ?? ""}`),
+  ].join("|");
+}
+
+/**
  * Normalize a workspace MCP server name to a safe harness server key.
  */
 export function normalizeMcpServerKey(name: string, fallbackId: string): string {
