@@ -62,6 +62,7 @@ const Models = z.array(z.object({
 const Session = z.object({
   id: z.string().min(1), binding: HarnessConversationBindingSchema,
   continuity: z.enum(["live", "cold"]).optional(),
+  configStale: z.boolean().optional(),
   title: z.string().optional(), createdAt: z.string(), model: z.string().optional(),
   configOptions: z.array(z.object({
     id: z.string(), name: z.string(), description: z.string().optional(), category: z.string().optional(),

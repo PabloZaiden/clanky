@@ -11,12 +11,15 @@ import {
   compiledClankyCommand,
   meshJsonRequest,
   meshNodeDiagnostics,
+  restartMeshNode,
   startMeshNode,
   stopMeshNode,
   type ManagedMeshNode,
 } from "./support/mesh-cluster";
 import { bootstrapOwner, CookieJar, requestWithCookies } from "./support/passkey";
+import { pollUntil } from "./support/polling";
 import { currentEnvironment, findFreeLoopbackPort, requireCommand } from "./support/process";
+import { installExternalNativeCopilotProvider } from "./support/provider";
 import { MESH_OPERATION_TIMEOUT_MS, OPERATION_TIMEOUT_MS, operationSignal } from "./support/timeouts";
 
 interface McpServerView {
@@ -978,6 +981,14 @@ test("private workspace-scoped Mesh execution hosts report available MCP support
   const mock = startMockRemoteMcpAndIdp();
   const directory = await mkdtemp(join(tmpdir(), "clanky-private-mesh-mcp-"));
   const home = join(directory, "home");
+  const providerBin = join(directory, "bin");
+  await installExternalNativeCopilotProvider(providerBin);
+  const workerEnv = {
+    HOME: home,
+    PATH: `${providerBin}:${process.env["PATH"] ?? ""}`,
+    BASH_ENV: undefined,
+    ENV: undefined,
+  };
   const nodes: ManagedMeshNode[] = [];
   let failure: unknown;
   try {
@@ -1007,7 +1018,7 @@ test("private workspace-scoped Mesh execution hosts report available MCP support
       role: "worker",
       command,
       instanceName: "Dedicated MCP worker",
-      environment: { HOME: home, BASH_ENV: undefined, ENV: undefined },
+      environment: workerEnv,
     });
     nodes.push(worker);
 
@@ -1075,6 +1086,89 @@ test("private workspace-scoped Mesh execution hosts report available MCP support
     expect(discovery.body.discovery.authorizationEndpoint).toBe(`${mock.baseUrl}/oauth/authorize`);
     expect(discovery.body.discovery.tokenEndpoint).toBe(`${mock.baseUrl}/oauth/token`);
 
+    // Start an existing chat before adding any workspace MCP servers so we can
+    // verify that subsequent turns automatically reload MCP tools on Mesh workers.
+    const models = await meshJsonRequest<Array<{
+      providerID: string;
+      modelID: string;
+      connected: boolean;
+    }>>(controller, `/api/models?workspaceId=${workspace.body.id}`);
+    expect(models.status, JSON.stringify(models.body)).toBe(200);
+    const connectedModel = models.body.find((entry) => entry.connected && entry.providerID === "copilot");
+    if (!connectedModel) throw new Error(`Copilot model unavailable: ${JSON.stringify(models.body)}`);
+
+    const chat = await meshJsonRequest<{ config: { id: string }; state: { status: string } }>(
+      controller,
+      "/api/chats",
+      {
+        method: "POST",
+        body: {
+          name: "Existing Mesh MCP Chat",
+          workspaceId: workspace.body.id,
+          model: { providerID: connectedModel.providerID, modelID: connectedModel.modelID, variant: "" },
+          useWorktree: false,
+        },
+      },
+    );
+    expect(chat.status, JSON.stringify(chat.body)).toBe(201);
+    const chatPath = `/api/chats/${encodeURIComponent(chat.body.config.id)}`;
+    const readMcpCheck = async (): Promise<{ pid: number; mcpServerKeys: string[] }> => {
+      const beforeSnapshot = await meshJsonRequest<{
+        transcript: { messages: Array<{ role: string; content: string }> };
+      }>(controller, `${chatPath}/snapshot?full=1`);
+      expect(beforeSnapshot.status, JSON.stringify(beforeSnapshot.body)).toBe(200);
+      const previousCount = beforeSnapshot.body.transcript.messages.filter(
+        (entry) => entry.role === "assistant" && entry.content.includes("MCP state: "),
+      ).length;
+      const sent = await meshJsonRequest(controller, `${chatPath}/messages`, {
+        method: "POST",
+        body: { message: "[mcp-check]" },
+      });
+      expect(sent.status, JSON.stringify(sent.body)).toBe(200);
+      const latest = await pollUntil(
+        async () => {
+          const [chatState, snapshot] = await Promise.all([
+            meshJsonRequest<{ state: { status: string } }>(controller, chatPath),
+            meshJsonRequest<{
+              transcript: { messages: Array<{ role: string; content: string }> };
+            }>(controller, `${chatPath}/snapshot?full=1`),
+          ]);
+          return { chatState, snapshot };
+        },
+        ({ chatState, snapshot }) => {
+          if (chatState.status !== 200 || snapshot.status !== 200) return false;
+          if (chatState.body.state.status === "failed") return true;
+          if (chatState.body.state.status !== "idle") return false;
+          const matches = snapshot.body.transcript.messages.filter(
+            (entry) => entry.role === "assistant" && entry.content.includes("MCP state: "),
+          );
+          return matches.length > previousCount;
+        },
+        {
+          description: "Mesh MCP check turn",
+          timeoutMs: 15_000,
+          formatLastObserved: (observed) => JSON.stringify(observed),
+        },
+      );
+      expect(latest.chatState.body.state.status).toBe("idle");
+      const assistantMessages = latest.snapshot.body.transcript.messages.filter(
+        (entry) => entry.role === "assistant" && entry.content.includes("MCP state: "),
+      );
+      const content = assistantMessages.at(-1)?.content ?? "";
+      const jsonStart = content.indexOf("MCP state: ");
+      expect(jsonStart, content).toBeGreaterThanOrEqual(0);
+      return JSON.parse(content.slice(jsonStart + "MCP state: ".length)) as {
+        pid: number;
+        mcpServerKeys: string[];
+      };
+    };
+
+    const initialCheck = await readMcpCheck();
+    expect(initialCheck.mcpServerKeys).toEqual([]);
+    const steadyCheck = await readMcpCheck();
+    expect(steadyCheck.pid).toBe(initialCheck.pid);
+    expect(steadyCheck.mcpServerKeys).toEqual([]);
+
     // Verify local stdio MCP execution on the remote Mesh worker
     const meshStdioScript = [
       "let buf = '';",
@@ -1113,6 +1207,13 @@ test("private workspace-scoped Mesh execution hosts report available MCP support
       },
     );
     expect(meshStdioCreate.status, JSON.stringify(meshStdioCreate.body)).toBe(201);
+
+    // Next turn on the existing Mesh chat must release the retained runtime and
+    // pick up the newly registered stdio MCP server.
+    const afterAddCheck = await readMcpCheck();
+    expect(afterAddCheck.pid).not.toBe(initialCheck.pid);
+    expect(afterAddCheck.mcpServerKeys).toEqual(["mesh-local-stdio-mcp"]);
+
     const meshStdioVerify = await meshJsonRequest<{ server: McpServerView }>(
       controller,
       `/api/workspaces/${workspace.body.id}/mcp-servers/${meshStdioCreate.body.server.id}/verify`,
@@ -1123,6 +1224,101 @@ test("private workspace-scoped Mesh execution hosts report available MCP support
     expect(meshStdioVerify.body.server.tools).toEqual([
       { name: "mesh_stdio_tool", description: "from-mesh-worker" },
     ]);
+
+    // Verifying the MCP server updates status/lastVerifiedAt, which must also
+    // reload the existing Mesh chat on its next turn (e.g. after logging in).
+    const afterVerifyCheck = await readMcpCheck();
+    expect(afterVerifyCheck.pid).not.toBe(afterAddCheck.pid);
+    expect(afterVerifyCheck.mcpServerKeys).toEqual(["mesh-local-stdio-mcp"]);
+
+    // Subsequent turns with no further MCP changes keep reusing the runtime.
+    const afterVerifySteadyCheck = await readMcpCheck();
+    expect(afterVerifySteadyCheck.pid).toBe(afterVerifyCheck.pid);
+    expect(afterVerifySteadyCheck.mcpServerKeys).toEqual(["mesh-local-stdio-mcp"]);
+
+    // Even after a controller restart (when the worker still holds an idle
+    // retained host), updating workspace MCP servers must retire that stale
+    // retained host on reconnect instead of reusing outdated MCP tools.
+    await restartMeshNode(controller);
+    const meshStdioDisable = await meshJsonRequest<{ server: McpServerView }>(
+      controller,
+      `/api/workspaces/${workspace.body.id}/mcp-servers/${meshStdioCreate.body.server.id}`,
+      {
+        method: "PATCH",
+        body: { enabled: false },
+      },
+    );
+    expect(meshStdioDisable.status, JSON.stringify(meshStdioDisable.body)).toBe(200);
+    const afterRestartDisableCheck = await readMcpCheck();
+    expect(afterRestartDisableCheck.pid).not.toBe(afterVerifyCheck.pid);
+    expect(afterRestartDisableCheck.mcpServerKeys).toEqual([]);
+
+    // Active background work must defer MCP runtime reloads instead of killing
+    // running subagents, then reload automatically on the next idle turn.
+    const bgResultPath = join(directory, "bg-result.txt");
+    const bgReleasePath = join(directory, "bg-release.txt");
+    const bgSent = await meshJsonRequest(controller, `${chatPath}/messages`, {
+      method: "POST",
+      body: {
+        message: `[background-result:${bgResultPath}] [continuation-release:${bgReleasePath}] Delegate background work`,
+      },
+    });
+    expect(bgSent.status, JSON.stringify(bgSent.body)).toBe(200);
+    await pollUntil(
+      async () => await meshJsonRequest<{
+        state: {
+          status: string;
+          harness?: { activity?: { activities?: Array<{ status: string }> } };
+        };
+      }>(controller, chatPath),
+      (response) => response.status === 200
+        && response.body.state.status === "idle"
+        && (response.body.state.harness?.activity?.activities?.some((entry) => entry.status === "running") ?? false),
+      {
+        description: "background work running on Mesh worker",
+        timeoutMs: 15_000,
+        formatLastObserved: (response) => JSON.stringify(response),
+      },
+    );
+
+    const meshStdioReenable = await meshJsonRequest<{ server: McpServerView }>(
+      controller,
+      `/api/workspaces/${workspace.body.id}/mcp-servers/${meshStdioCreate.body.server.id}`,
+      {
+        method: "PATCH",
+        body: { enabled: true },
+      },
+    );
+    expect(meshStdioReenable.status, JSON.stringify(meshStdioReenable.body)).toBe(200);
+
+    const whileBackgroundBusyCheck = await readMcpCheck();
+    expect(whileBackgroundBusyCheck.pid).toBe(afterRestartDisableCheck.pid);
+    expect(whileBackgroundBusyCheck.mcpServerKeys).toEqual([]);
+
+    await writeFile(bgResultPath, "background-report-ready", "utf8");
+    await writeFile(bgReleasePath, "release", "utf8");
+    await pollUntil(
+      async () => await meshJsonRequest<{
+        state: {
+          status: string;
+          harness?: { activity?: { activities?: Array<{ status: string }> } };
+        };
+      }>(controller, chatPath),
+      (response) => response.status === 200
+        && response.body.state.status === "idle"
+        && !(response.body.state.harness?.activity?.activities?.some(
+          (entry) => !["stopped", "completed", "failed", "idle"].includes(entry.status),
+        ) ?? false),
+      {
+        description: "background work settled on Mesh worker",
+        timeoutMs: 15_000,
+        formatLastObserved: (response) => JSON.stringify(response),
+      },
+    );
+
+    const afterBackgroundIdleCheck = await readMcpCheck();
+    expect(afterBackgroundIdleCheck.pid).not.toBe(afterRestartDisableCheck.pid);
+    expect(afterBackgroundIdleCheck.mcpServerKeys).toEqual(["mesh-local-stdio-mcp"]);
   } catch (error) {
     failure = error;
     for (const node of nodes) console.error(meshNodeDiagnostics(node));

@@ -21,6 +21,7 @@ interface Session {
   directory: string;
   model: string;
   tools: Array<{ name: string }>;
+  mcpServerKeys: string[];
   metadata: Record<string, string>;
   processing: boolean;
   prompt: string;
@@ -125,7 +126,22 @@ function requestToolAsync(session: Session, name: string, args: Record<string, u
   return new Promise((resolve) => { requestTool(session, name, args, resolve); });
 }
 
+function extractMcpServerKeys(params: Record<string, unknown>): string[] {
+  const direct = params["mcpServers"];
+  const nested = (params["mcp"] as { servers?: unknown } | undefined)?.servers;
+  const candidate = direct && typeof direct === "object"
+    ? direct
+    : nested && typeof nested === "object"
+      ? nested
+      : undefined;
+  return candidate ? Object.keys(candidate as Record<string, unknown>).sort() : [];
+}
+
 function execute(session: Session): void {
+  if (session.prompt.includes("[mcp-check]")) {
+    finish(session, `MCP state: ${JSON.stringify({ pid: process.pid, mcpServerKeys: session.mcpServerKeys })}`);
+    return;
+  }
   const sshKey = /\[ssh-key-check:([^\]\r\n]+)\]/.exec(session.prompt)?.[1];
   if (sshKey) {
     const signed = Bun.spawnSync(["ssh-add", "-T", sshKey], { cwd: session.directory });
@@ -441,6 +457,7 @@ async function dispatch(frame: JsonRpcMessage): Promise<void> {
         id, directory: String(params["workingDirectory"] ?? process.cwd()),
         model: String(params["model"] ?? "e2e-copilot-model"),
         tools: tools?.definitions ?? [],
+        mcpServerKeys: extractMcpServerKeys(params),
         metadata: {}, processing: false, prompt: "", events: [], usage: {},
       });
       event(sessions.get(id)!, "session.start", {});
@@ -452,6 +469,7 @@ async function dispatch(frame: JsonRpcMessage): Promise<void> {
       if (!session) throw new Error("Copilot session unavailable.");
       const tools = params["tools"] as { definitions?: Session["tools"] } | undefined;
       session.tools = tools?.definitions ?? session.tools;
+      session.mcpServerKeys = extractMcpServerKeys(params);
       result = { sessionId: session.id, capabilities: {} };
       break;
     }

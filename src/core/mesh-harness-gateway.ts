@@ -30,7 +30,7 @@ import {
   WorkerMcpProxyTargetSchema,
   WorkerMcpStdioTargetSchema,
 } from "@/contracts/schemas/workspace-mcp";
-import type { HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
+import { computeWorkspaceMcpSignature, type HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
 
 const log = createLogger("core:mesh-harness-gateway");
 const MAX_SUBSCRIBERS = 8;
@@ -52,12 +52,23 @@ interface Host {
   backend: Backend;
   mcpProxy?: WorkerMcpProxy;
   config: Awaited<ReturnType<MeshExecutionGateway["getHarnessSessionConfig"]>>;
+  readonly launchControlTools: boolean;
+  readonly launchWorkspaceMcp: boolean;
+  readonly mcpSignature: string;
+  mcpCheckedLeaseId: string;
+  configStale: boolean;
   conversations: Map<string, Conversation>;
   controller: AbortController;
   inFlight: number;
   key: string;
   detached: boolean;
 }
+
+const WorkerMcpTargetsResponseSchema = z.object({
+  targets: z.array(WorkerMcpProxyTargetSchema),
+  stdioTargets: z.array(WorkerMcpStdioTargetSchema).optional(),
+});
+type WorkerMcpTargetsResponse = z.infer<typeof WorkerMcpTargetsResponseSchema>;
 
 export class MeshHarnessGateway {
   private readonly hosts = new Map<string, Host>();
@@ -124,15 +135,97 @@ export class MeshHarnessGateway {
     }
   }
 
+  private async isHostIdle(host: Host): Promise<boolean> {
+    if (host.inFlight) return false;
+    if (this.controls.get(host.key)?.hasPending) return false;
+    for (const conversation of host.conversations.values()) {
+      if (conversation.interactions.size || conversation.backlog?.hasPending) return false;
+      try {
+        const activity = await host.backend.harness.getActivity(conversation.binding.nativeId);
+        if (activity.observation === "unavailable" || activity.principalProcessing
+          || activity.activities.some((entry) => !["stopped", "completed", "failed", "idle"].includes(entry.status))) {
+          return false;
+        }
+      } catch (error) {
+        log.warn("Retaining remote execution because activity could not be established", {
+          conversationId: conversation.binding.nativeId, error: String(error),
+        });
+        return false;
+      }
+    }
+    // Activity reads yield; new output or requests must prevent retirement.
+    if (host.inFlight || this.controls.get(host.key)?.hasPending) return false;
+    for (const conversation of host.conversations.values()) {
+      if (conversation.interactions.size || conversation.backlog?.hasPending) return false;
+    }
+    return true;
+  }
+
+  private async maybeRetireStaleIdleHost(
+    host: Host,
+    id: string,
+    config: Host["config"],
+    signal?: AbortSignal,
+  ): Promise<{ retired: boolean; prefetchedMcp?: WorkerMcpTargetsResponse }> {
+    if (host.mcpCheckedLeaseId === id) {
+      return { retired: false };
+    }
+    const desiredControlTools = Boolean(config.controlTools);
+    const desiredWorkspaceMcp = config.workspaceMcp === 1;
+    let stale = host.launchControlTools !== desiredControlTools || host.launchWorkspaceMcp !== desiredWorkspaceMcp;
+    let prefetchedMcp: WorkerMcpTargetsResponse | undefined;
+    if (!stale && desiredWorkspaceMcp) {
+      const controlChannel = this.controls.get(host.key)?.connection;
+      if (controlChannel) {
+        prefetchedMcp = WorkerMcpTargetsResponseSchema.parse(
+          await controlChannel.request({ operation: "mcp.targets" }, signal ?? new AbortController().signal),
+        );
+        const nextSignature = computeWorkspaceMcpSignature(prefetchedMcp.targets, prefetchedMcp.stdioTargets ?? []);
+        stale = nextSignature !== host.mcpSignature;
+      }
+    }
+    if (!stale) {
+      host.configStale = false;
+      host.mcpCheckedLeaseId = id;
+      return { retired: false };
+    }
+    if (this.hosts.get(id) !== host) {
+      await this.retiring.get(host.key);
+      return { retired: true };
+    }
+    if (!await this.isHostIdle(host)) {
+      host.configStale = true;
+      host.mcpCheckedLeaseId = id;
+      return { retired: false };
+    }
+    if (this.hosts.get(id) !== host) {
+      await this.retiring.get(host.key);
+      return { retired: true };
+    }
+    await this.close(id, { preserveControl: desiredControlTools || desiredWorkspaceMcp });
+    return { retired: true, prefetchedMcp };
+  }
+
   private async host(id: string, token: string, signal?: AbortSignal): Promise<Host> {
     const config = await this.leases.getHarnessSessionConfig(id, token);
     if (signal?.aborted) throw new DomainError("harness_connection_aborted", "The native host request was aborted.");
-    const current = this.hosts.get(id);
-    if (current) return current;
     const key = this.key(config, id);
-    await this.retiring.get(key);
-    const retained = await this.attachRetained(id, token, config, signal);
-    if (retained) return retained;
+    let prefetchedMcp: WorkerMcpTargetsResponse | undefined;
+    const current = this.hosts.get(id);
+    if (current) {
+      if (current.mcpCheckedLeaseId === id) return current;
+      const check = await this.maybeRetireStaleIdleHost(current, id, config, signal);
+      if (!check.retired) return current;
+      prefetchedMcp = check.prefetchedMcp;
+    } else {
+      await this.retiring.get(key);
+      const retained = await this.attachRetained(id, token, config, signal);
+      if (retained) {
+        const check = await this.maybeRetireStaleIdleHost(retained, id, config, signal);
+        if (!check.retired) return retained;
+        prefetchedMcp = check.prefetchedMcp;
+      }
+    }
     this.leaseKeys.set(id, key);
     const pending = this.opening.get(id);
     if (pending) return await pending.promise;
@@ -150,13 +243,12 @@ export class MeshHarnessGateway {
         }
         const control = config.controlTools ? controlChannel : undefined;
         let mcpServers: HarnessMcpProxyEndpoint[] | undefined = undefined;
+        let mcpSignature = "";
         if (config.workspaceMcp === 1 && controlChannel) {
-          const response = z.object({
-            targets: z.array(WorkerMcpProxyTargetSchema),
-            stdioTargets: z.array(WorkerMcpStdioTargetSchema).optional(),
-          }).parse(
+          const response = prefetchedMcp ?? WorkerMcpTargetsResponseSchema.parse(
             await controlChannel.request({ operation: "mcp.targets" }, controller.signal),
           );
+          mcpSignature = computeWorkspaceMcpSignature(response.targets, response.stdioTargets ?? []);
           const endpoints: HarnessMcpProxyEndpoint[] = [];
           if (response.targets.length > 0) {
             mcpProxy = new WorkerMcpProxy(response.targets, {
@@ -197,7 +289,22 @@ export class MeshHarnessGateway {
         }, controller.signal);
         await this.leases.getHarnessSessionConfig(id, token);
         if (controller.signal.aborted) throw new DomainError("harness_connection_aborted", "The native host connection was aborted.");
-        const host: Host = { id, key, backend, mcpProxy, config, conversations: new Map(), controller, inFlight: 0, detached: false };
+        const host: Host = {
+          id,
+          key,
+          backend,
+          mcpProxy,
+          config,
+          launchControlTools: Boolean(config.controlTools),
+          launchWorkspaceMcp: config.workspaceMcp === 1,
+          mcpSignature,
+          mcpCheckedLeaseId: id,
+          configStale: false,
+          conversations: new Map(),
+          controller,
+          inFlight: 0,
+          detached: false,
+        };
         this.hosts.set(id, host);
         if (config.continuity) this.retained.set(key, host);
         return host;
@@ -428,7 +535,12 @@ export class MeshHarnessGateway {
           requireMatchingHarnessBinding(JSON.stringify(conversation.binding), operation.binding);
           const session = await backend.getSession(operation.binding.nativeId);
           if (!session) throw new DomainError("harness_session_not_found", "The retained native conversation is unavailable.");
-          return { ...session, binding: conversation.binding, continuity: "live" };
+          return {
+            ...session,
+            binding: conversation.binding,
+            continuity: "live",
+            ...(host.configStale ? { configStale: true } : {}),
+          };
         }
         const session = await backend.resumeSession(native);
         const adopted = await this.adopt(host, session, operation.binding);
@@ -591,13 +703,15 @@ export class MeshHarnessGateway {
     return control.events;
   }
 
-  async close(id: string): Promise<void> {
+  async close(id: string, options: { preserveControl?: boolean } = {}): Promise<void> {
     const stopping = this.stopping.get(id);
     if (stopping) return await stopping;
     const key = this.hosts.get(id)?.key ?? this.leaseKeys.get(id) ?? id;
-    this.leaseKeys.delete(id);
-    this.controls.get(key)?.close();
-    this.controls.delete(key);
+    if (!options.preserveControl) {
+      this.leaseKeys.delete(id);
+      this.controls.get(key)?.close();
+      this.controls.delete(key);
+    }
     const opening = this.opening.get(id);
     opening?.controller.abort();
     const host = this.hosts.get(id);
@@ -654,26 +768,7 @@ export class MeshHarnessGateway {
       await this.close(id);
       throw error;
     }
-    if (host.inFlight) return;
-    if (this.controls.get(host.key)?.hasPending) return;
-    for (const conversation of host.conversations.values()) {
-      if (conversation.interactions.size || conversation.backlog?.hasPending) return;
-      try {
-        const activity = await host.backend.harness.getActivity(conversation.binding.nativeId);
-        if (activity.observation === "unavailable" || activity.principalProcessing
-          || activity.activities.some((activity) => !["stopped", "completed", "failed", "idle"].includes(activity.status))) return;
-      } catch (error) {
-        log.warn("Retaining remote execution because activity could not be established", {
-          conversationId: conversation.binding.nativeId, error: String(error),
-        });
-        return;
-      }
-    }
-    // Activity reads yield; new output or requests must prevent retirement.
-    if (host.inFlight || this.controls.get(host.key)?.hasPending) return;
-    for (const conversation of host.conversations.values()) {
-      if (conversation.interactions.size || conversation.backlog?.hasPending) return;
-    }
+    if (!await this.isHostIdle(host)) return;
     if (host.id === id && host.detached) await this.close(id);
   }
 

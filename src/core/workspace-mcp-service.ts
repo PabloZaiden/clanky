@@ -1881,6 +1881,9 @@ class WorkspaceMcpService {
       if (record.transport === "stdio") {
         if (!record.stdioConfig?.command) continue;
         const env = record.credentials?.kind === "stdio_env" ? { ...record.credentials.env } : {};
+        const authEpoch = record.lastVerifiedAt
+          ? `${record.tokenVersion}:${record.status}:${record.lastVerifiedAt}`
+          : `${record.tokenVersion}:${record.status}`;
         stdioTargets.push({
           serverId: record.id,
           serverKey,
@@ -1889,14 +1892,17 @@ class WorkspaceMcpService {
           args: record.stdioConfig.args ?? [],
           ...(record.stdioConfig.cwd ? { cwd: record.stdioConfig.cwd } : {}),
           env,
-          authEpoch: String(record.tokenVersion),
+          authEpoch,
         });
         continue;
       }
       const oauthCreds = record.credentials?.kind === "oauth" ? record.credentials : undefined;
-      const authEpoch = record.authMode === "oauth"
+      const baseAuthEpoch = record.authMode === "oauth"
         ? (oauthCreds?.grantId ?? (oauthCreds?.accessToken ? "legacy" : "disconnected"))
         : String(record.tokenVersion);
+      const authEpoch = record.lastVerifiedAt
+        ? `${baseAuthEpoch}:${record.status}:${record.lastVerifiedAt}`
+        : `${baseAuthEpoch}:${record.status}`;
       targets.push({
         serverId: record.id,
         serverKey,

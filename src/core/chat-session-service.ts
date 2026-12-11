@@ -21,7 +21,7 @@ import { createExecutionControlConnection } from "./control-tool-transport";
 import { workspaceMcpService } from "./workspace-mcp-service";
 import { workspaceMcpEventEmitter } from "./event-emitter";
 import { WorkerMcpProxy } from "./worker-mcp-proxy";
-import type { HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
+import { computeWorkspaceMcpSignature, type HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
 import { MeshHarnessBackend } from "../backends/mesh-harness-backend";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { requireExecutionOwnerUserId } from "../context/user-context";
@@ -180,20 +180,36 @@ export class ChatSessionService implements ChatSessionPort {
       : await workspaceMcpService.getRuntimeTargetsForWorkspace(workspaceId);
     const mcpTargets = runtimeMcp.targets;
     const stdioTargets = runtimeMcp.stdioTargets;
-    const mcpSignature = [
-      ...mcpTargets.map((target) => `http:${target.serverId}:${target.serverKey}:${target.url}:${target.authEpoch}`),
-      ...stdioTargets.map((target) => `stdio:${target.serverId}:${target.serverKey}:${target.command}:${JSON.stringify(target.args)}:${target.cwd ?? ""}:${target.authEpoch}`),
-    ].join("|");
+    const mcpSignature = computeWorkspaceMcpSignature(mcpTargets, stdioTargets);
     const backendConnected = backend.isConnected();
-    const controlModeChanged = backendConnected
+    const directoryChanged = backendConnected && backend.getDirectory() !== stagedWorking.directory;
+    const controlModeDiffers = backendConnected
       && this.connectedControlStates.get(backend) !== controlTools;
-    const mcpModeChanged = backendConnected
+    const mcpModeDiffers = backendConnected
       && (this.connectedMcpSignatures.get(backend) ?? "") !== mcpSignature;
-    if (!backendConnected || backend.getDirectory() !== stagedWorking.directory || controlModeChanged || mcpModeChanged) {
+    const canReloadConnectedBackend = (controlModeDiffers || mcpModeDiffers)
+      ? await this.canSafelyReloadConnectedBackend(stagedWorking.chat, backend)
+      : false;
+    const controlModeChanged = controlModeDiffers && canReloadConnectedBackend;
+    const mcpModeChanged = mcpModeDiffers && canReloadConnectedBackend;
+    if (!backendConnected || directoryChanged || controlModeChanged || mcpModeChanged) {
       await this.onNativeDisconnect?.(chat.config.id);
       await harnessActivityService.close({ kind: "chat", id: chat.config.id });
       await this.stopLocalMcpProxy(chat.config.id);
-      await backend.disconnect();
+      const requiresRemoteReset = backendConnected
+        && (directoryChanged || controlModeChanged || mcpModeChanged);
+      if (requiresRemoteReset && backend.harness.capabilities.remoteContinuity === 1) {
+        if (!backend.releaseRemoteExecution) {
+          throw new HarnessError("harness_unsupported_feature", "The retained remote runtime cannot be explicitly released.");
+        }
+        try {
+          await backend.releaseRemoteExecution(options.signal);
+        } finally {
+          await backend.disconnect();
+        }
+      } else {
+        await backend.disconnect();
+      }
       const control = controlTools ? await createExecutionControlConnection(
         await managedContextIdentityResolver.forChat(stagedWorking.chat.config.id, workspaceId),
       ) : undefined;
@@ -271,6 +287,7 @@ export class ChatSessionService implements ChatSessionPort {
     options?: {
       workingDirectory?: ChatDirectoryResolution;
       signal?: AbortSignal;
+      skipStaleReload?: boolean;
     },
   ): Promise<Chat> {
     throwIfAborted(options?.signal);
@@ -302,7 +319,18 @@ export class ChatSessionService implements ChatSessionPort {
         } : {}),
       });
       if (existing.binding) await this.observe(chat.config.id, existing.binding, backend, existing.continuity === "live" ? "live" : true, options?.signal);
-      return await this.state.getChat(chat.config.id) ?? chat;
+      const updated = await this.state.getChat(chat.config.id) ?? chat;
+      if (existing.continuity === "live" && existing.configStale) {
+        this.connectedMcpSignatures.set(backend, "\0stale");
+        if (!options?.skipStaleReload
+          && await this.canSafelyReloadConnectedBackend(updated, backend)) {
+          const freshBackend = await this.ensureBackendConnected(updated, { signal: options?.signal });
+          if (this.connectedMcpSignatures.get(freshBackend) !== "\0stale") {
+            return await this.ensureSession(updated, freshBackend, { ...options, skipStaleReload: true });
+          }
+        }
+      }
+      return updated;
     }
 
     return this.createSession(chat, backend, {
@@ -454,6 +482,9 @@ export class ChatSessionService implements ChatSessionPort {
         ...current.state, session: { id: existing.id, binding: existing.binding },
       }));
       if (existing.binding) await this.observe(chat.config.id, existing.binding, backend, existing.continuity === "live" ? "live" : true, options.signal);
+      if (existing.continuity === "live" && existing.configStale) {
+        this.connectedMcpSignatures.set(backend, "\0stale");
+      }
       return await this.finishReconnect(reconnectingChat);
     } catch (error) {
       if (options.signal?.aborted) throw error;
@@ -728,6 +759,26 @@ export class ChatSessionService implements ChatSessionPort {
       adapter: chat.state.session?.binding?.adapter, operation: "resume", chatId: chat.config.id, details,
     });
     return this.state.markChatError(chat, message, errorCode, { ...details, diagnostic });
+  }
+
+  private async canSafelyReloadConnectedBackend(chat: Chat, backend: Backend): Promise<boolean> {
+    const latest = await this.state.getChat(chat.config.id) ?? chat;
+    if (this.hasActiveStream(latest.config.id)) return false;
+    if (["streaming", "waiting"].includes(latest.state.status)) return false;
+    if (latest.state.pendingPermissionRequests?.length) return false;
+    if (latest.state.harness?.questions?.some(isQuestionOpen)) return false;
+    const sessionId = latest.state.session?.id;
+    if (!sessionId) return true;
+    if (backend.isObservationRecovering?.(sessionId)) return false;
+    if (backend.harness.capabilities.activity === "unavailable") return true;
+    try {
+      const activity = await backend.harness.getActivity(sessionId);
+      return activity.observation === "available"
+        && !activity.principalProcessing
+        && !activity.activities.some((entry) => !["stopped", "completed", "failed", "idle"].includes(entry.status));
+    } catch {
+      return false;
+    }
   }
 
   private async continuityConfig(chat: Chat, releaseOnly = false) {
