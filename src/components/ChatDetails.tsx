@@ -292,15 +292,16 @@ export function ChatDetails({
             requests={chat.state.pendingPermissionRequests ?? []}
             onChatSnapshot={applyChatSnapshot}
           />
-          <ChatQueuedMessagesPanel
-            chatId={chatId}
-            messages={chat.state.queuedMessages ?? []}
-            harness={chat.state.harness}
-            canSteer={chat.state.status === "streaming"}
-            onRefresh={refreshInput}
-            onChatSnapshot={applyChatSnapshot}
-          />
         </fieldset>
+        <ChatQueuedMessagesPanel
+          chatId={chatId}
+          messages={chat.state.queuedMessages ?? []}
+          harness={chat.state.harness}
+          canSteer={!readOnly && chat.state.status === "streaming"}
+          onRefresh={refreshInput}
+          onChatSnapshot={applyChatSnapshot}
+          readOnly={readOnly}
+        />
         {!readOnly && composerProps && (
           <ConversationComposer
             {...composerProps}

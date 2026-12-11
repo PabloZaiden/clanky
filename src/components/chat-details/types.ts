@@ -63,6 +63,7 @@ export interface ChatQueuedMessagesPanelProps {
   harness?: Chat["state"]["harness"];
   canSteer: boolean;
   onRefresh: () => Promise<void>;
+  readOnly?: boolean;
 }
 
 export type ChatSendMessageHandler = (options: {
