@@ -123,14 +123,20 @@ export function includeLiveTranscript(
   );
 
   const loadedResponses = messages.filter(isCountedAssistantResponse).length;
+  const unpersistedMessages = live.unpersisted?.messages;
   let totalResponses: number;
   if (live.truncated?.messages) {
     const persistedCountedIds = new Set(
       persisted.messages.filter(isCountedAssistantResponse).map((message) => message.id),
     );
-    const newLiveResponsesInWindow = liveMessagesInWindow.filter(
-      (message) => isCountedAssistantResponse(message) && !persistedCountedIds.has(message.id),
-    ).length;
+    const newLiveResponsesInWindow = unpersistedMessages
+      ? liveMessagesInWindow.filter(
+        (message) =>
+          unpersistedMessages.has(message.id)
+          && isCountedAssistantResponse(message)
+          && !persistedCountedIds.has(message.id),
+      ).length
+      : 0;
     totalResponses = Math.max(persisted.totalResponses + newLiveResponsesInWindow, loadedResponses);
   } else {
     totalResponses = live.messages.filter(isCountedAssistantResponse).length;
@@ -144,10 +150,18 @@ export function includeLiveTranscript(
     const persistedMessageIds = new Set(persisted.messages.map((message) => message.id));
     const persistedLogIds = new Set(persisted.logs.map((entry) => entry.id));
     const persistedToolIds = new Set(persisted.toolCalls.map((tool) => tool.id));
+    const unpersistedLogs = live.unpersisted?.logs;
+    const unpersistedToolCalls = live.unpersisted?.toolCalls;
     const newLiveEntriesInWindow =
-      liveMessagesInWindow.filter((message) => !persistedMessageIds.has(message.id)).length
-      + liveLogsInWindow.filter((entry) => !persistedLogIds.has(entry.id)).length
-      + liveToolsInWindow.filter((tool) => !persistedToolIds.has(tool.id)).length;
+      (unpersistedMessages
+        ? liveMessagesInWindow.filter((message) => unpersistedMessages.has(message.id) && !persistedMessageIds.has(message.id)).length
+        : 0)
+      + (unpersistedLogs
+        ? liveLogsInWindow.filter((entry) => unpersistedLogs.has(entry.id) && !persistedLogIds.has(entry.id)).length
+        : 0)
+      + (unpersistedToolCalls
+        ? liveToolsInWindow.filter((tool) => unpersistedToolCalls.has(tool.id) && !persistedToolIds.has(tool.id)).length
+        : 0);
     totalEntries = Math.max(
       persisted.totalEntries + newLiveEntriesInWindow,
       messages.length + logs.length + toolCalls.length,

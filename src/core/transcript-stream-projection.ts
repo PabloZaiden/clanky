@@ -23,10 +23,17 @@ export interface LiveTranscriptTruncation {
   toolCalls: boolean;
 }
 
+export interface LiveTranscriptUnpersistedIds {
+  messages: ReadonlySet<string>;
+  logs: ReadonlySet<string>;
+  toolCalls: ReadonlySet<string>;
+}
+
 /** In-memory transcript projection; `truncated` marks collections that do not cover full persisted history. */
 export interface LiveTranscriptState extends TranscriptStreamState {
   position: StreamPosition;
   truncated?: LiveTranscriptTruncation;
+  unpersisted?: LiveTranscriptUnpersistedIds;
 }
 
 export interface TranscriptStreamProjectionLimits {

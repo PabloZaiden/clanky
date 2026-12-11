@@ -131,6 +131,11 @@ interface ChatTranscriptMemory {
   messages: TranscriptMemoryIndex<PersistedMessage>;
   logs: TranscriptMemoryIndex<ConversationLogEntry>;
   toolCalls: TranscriptMemoryIndex<PersistedToolCall>;
+  unpersisted: {
+    messages: Set<string>;
+    logs: Set<string>;
+    toolCalls: Set<string>;
+  };
 }
 
 function createChatTranscriptMemory(
@@ -162,6 +167,11 @@ function createChatTranscriptMemory(
       () => version.advance(),
       previous?.toolCalls.truncated ?? false,
     ),
+    unpersisted: {
+      messages: new Set(previous?.unpersisted.messages),
+      logs: new Set(previous?.unpersisted.logs),
+      toolCalls: new Set(previous?.unpersisted.toolCalls),
+    },
   };
 }
 
@@ -246,6 +256,11 @@ export class ChatConversationService implements ChatConversationPort {
         messages: memory.messages.truncated,
         logs: memory.logs.truncated,
         toolCalls: memory.toolCalls.truncated,
+      },
+      unpersisted: {
+        messages: new Set(memory.unpersisted.messages),
+        logs: new Set(memory.unpersisted.logs),
+        toolCalls: new Set(memory.unpersisted.toolCalls),
       },
     };
   }
@@ -1409,6 +1424,8 @@ export class ChatConversationService implements ChatConversationPort {
         id: message.id, kind: "message", timestamp: message.timestamp, payload: message,
       }], segments.slice(1).map((segment) => ({ id: segment.id, kind: "message" as const }))),
     });
+    streamState.transcriptMemory.unpersisted.messages.delete(message.id);
+    for (const id of segmentIds) streamState.transcriptMemory.unpersisted.messages.delete(id);
     streamState.transcriptMemory.messages = new TranscriptMemoryIndex(
       nextState.messages,
       1000,
@@ -2175,6 +2192,9 @@ export class ChatConversationService implements ChatConversationPort {
         ? { attachments: attachments ?? existingMessage?.attachments }
         : {}),
     };
+    if (memory && (!shouldPersist || !memory.messages.has(assistantMessage.id))) {
+      memory.unpersisted.messages.add(assistantMessage.id);
+    }
     const nextMessages = memory
       ? (memory.messages.upsert(assistantMessage), memory.messages.values)
       : chat.state.messages.some((existing) => existing.id === assistantMessage.id)
@@ -2198,6 +2218,9 @@ export class ChatConversationService implements ChatConversationPort {
         transcriptChanges: createTranscriptChangeSet(nextState, transcriptUpserts),
       })
       : { config: chat.config, state: nextState };
+    if (shouldPersist) {
+      memory?.unpersisted.messages.delete(assistantMessage.id);
+    }
     if (shouldEmitDelta && delta !== undefined) {
       this.emitter.emit({
         type: "chat.message.delta",
@@ -2270,6 +2293,9 @@ export class ChatConversationService implements ChatConversationPort {
       details,
       timestamp: existing?.timestamp ?? activityTimestamp,
     };
+    if (options.memory && (!shouldPersist || !options.memory.logs.has(entry.id))) {
+      options.memory.unpersisted.logs.add(entry.id);
+    }
     const logs = options.memory
       ? (options.memory.logs.upsert(entry), options.memory.logs.values)
       : chat.state.logs.findIndex((logEntry) => logEntry.id === entry.id) >= 0
@@ -2291,6 +2317,9 @@ export class ChatConversationService implements ChatConversationPort {
         }]),
       })
       : { config: chat.config, state: nextState };
+    if (shouldPersist) {
+      options.memory?.unpersisted.logs.delete(entry.id);
+    }
     if (options.delta !== undefined && id) {
       const responseContent = details?.["responseContent"];
       if (typeof responseContent === "string") {
@@ -2333,6 +2362,9 @@ export class ChatConversationService implements ChatConversationPort {
     tool: PersistedToolCall,
     memory?: ChatTranscriptMemory,
   ): Promise<Chat> {
+    if (memory && !memory.toolCalls.has(tool.id)) {
+      memory.unpersisted.toolCalls.add(tool.id);
+    }
     const toolCalls = memory
       ? (
         memory.toolCalls.upsert(tool),
@@ -2354,6 +2386,7 @@ export class ChatConversationService implements ChatConversationPort {
       }]),
       streaming: true,
     });
+    memory?.unpersisted.toolCalls.delete(tool.id);
     this.emitter.emit({
       type: "chat.tool_call",
       streamPosition,
@@ -2376,6 +2409,9 @@ export class ChatConversationService implements ChatConversationPort {
     const persistedTool = existing
       ? mergeToolCallRecord(existing, tool)
       : tool;
+    if (memory && !existing) {
+      memory.unpersisted.toolCalls.add(persistedTool.id);
+    }
     const toolCalls = memory
       ? (memory.toolCalls.upsert(persistedTool), memory.toolCalls.values)
       : existing
@@ -2396,6 +2432,7 @@ export class ChatConversationService implements ChatConversationPort {
       }]),
       streaming: true,
     });
+    memory?.unpersisted.toolCalls.delete(persistedTool.id);
     this.emitter.emit({
       type: "chat.tool_call",
       streamPosition,
