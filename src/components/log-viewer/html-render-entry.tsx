@@ -11,7 +11,7 @@ export function HtmlRenderEntry({ reference }: { reference: HtmlRenderReference 
   const [html, setHtml] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [height, setHeight] = useState(reference.height);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(true);
   const sendTheme = useCallback(() => {
     frame.current?.contentWindow?.postMessage({
       type: "clanky-html-theme", appearance: resolvedTheme, variables: htmlThemeVariables(resolvedTheme),
