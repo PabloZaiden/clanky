@@ -1,5 +1,6 @@
-import { useMemo, useRef, useState } from "react";
-import type { Chat } from "@/shared";
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { Chat, QueuedChatMessage } from "@/shared";
+import type { HarnessInputReceipt } from "@/shared/harness-control";
 import { useToast } from "@pablozaiden/webapp/web";
 import { apiRequest } from "../../lib/api-client";
 import { Button } from "../common";
@@ -104,6 +105,146 @@ export function ChatPermissionPanel({
   );
 }
 
+const QUEUED_MESSAGE_COLLAPSED_LINES = 3;
+
+function isElementOverflowingLines(element: HTMLElement, maxLines: number, expanded: boolean): boolean {
+  if (!expanded) {
+    return element.scrollHeight > element.clientHeight + 1;
+  }
+
+  const lineHeight = Number.parseFloat(window.getComputedStyle(element).lineHeight);
+  if (!Number.isFinite(lineHeight) || lineHeight <= 0) {
+    return true;
+  }
+
+  return element.getBoundingClientRect().height > lineHeight * maxLines + 2;
+}
+
+function QueuedMessageCard({
+  chatId,
+  queuedMessage,
+  index,
+  receipt,
+  canSteer,
+  readOnly,
+  isRemoving,
+  onRemove,
+  onRefresh,
+  onChatSnapshot,
+}: {
+  chatId: string;
+  queuedMessage: QueuedChatMessage;
+  index: number;
+  receipt?: HarnessInputReceipt;
+  canSteer: boolean;
+  readOnly: boolean;
+  isRemoving: boolean;
+  onRemove: (queuedMessageId: string) => void;
+  onRefresh: () => Promise<void>;
+  onChatSnapshot: (nextChat: Chat) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [isCollapsible, setIsCollapsible] = useState(false);
+  const contentRef = useRef<HTMLParagraphElement>(null);
+  const contentId = useId();
+  const hasText = queuedMessage.content.trim().length > 0;
+  const attachmentCount = queuedMessage.attachments?.length ?? 0;
+  const claimed = receipt !== undefined && receipt.admission.status !== "rejected";
+
+  useLayoutEffect(() => {
+    const element = contentRef.current;
+    if (!element || !hasText) {
+      setIsCollapsible(false);
+      setExpanded(false);
+      return;
+    }
+
+    const updateOverflow = () => {
+      const overflowing = isElementOverflowingLines(element, QUEUED_MESSAGE_COLLAPSED_LINES, expanded);
+      setIsCollapsible((current) => (current === overflowing ? current : overflowing));
+      if (!overflowing) {
+        setExpanded(false);
+      }
+    };
+
+    updateOverflow();
+    if (typeof ResizeObserver === "undefined") {
+      return;
+    }
+
+    const observer = new ResizeObserver(updateOverflow);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [expanded, hasText, queuedMessage.content]);
+
+  function handleContentClick(): void {
+    if (!isCollapsible) {
+      return;
+    }
+    const selection = window.getSelection?.();
+    if (selection && !selection.isCollapsed && selection.toString().length > 0) {
+      return;
+    }
+    setExpanded((current) => !current);
+  }
+
+  return (
+    <div className="relative rounded-md border border-dashed border-amber-300 bg-white px-3 py-2 pr-10 text-sm shadow-sm dark:border-amber-800/80 dark:bg-neutral-900">
+      <div className="mb-1 flex items-center gap-2 text-xs text-amber-700 dark:text-amber-300">
+        <span>Queue #{index + 1}</span>
+        {attachmentCount > 0 && (
+          <span>{attachmentCount} image{attachmentCount === 1 ? "" : "s"}</span>
+        )}
+      </div>
+      {hasText && (
+        <p
+          id={contentId}
+          ref={contentRef}
+          onClick={isCollapsible ? handleContentClick : undefined}
+          className={`whitespace-pre-wrap break-words text-gray-900 dark:text-gray-100${!expanded ? " line-clamp-3" : ""}${isCollapsible ? " cursor-pointer" : ""}`}
+        >
+          {queuedMessage.content}
+        </p>
+      )}
+      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs empty:hidden">
+        <HarnessInputActions
+          kind="chat"
+          entityId={chatId}
+          inputId={queuedMessage.id}
+          receipt={receipt}
+          canSteer={canSteer}
+          onUpdated={onRefresh}
+          onChatSnapshot={onChatSnapshot}
+          className="flex flex-wrap items-center gap-2"
+        />
+        {isCollapsible && (
+          <button
+            type="button"
+            onClick={() => setExpanded((current) => !current)}
+            aria-expanded={expanded}
+            aria-controls={contentId}
+            className="font-medium text-gray-500 underline decoration-dotted underline-offset-2 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100"
+          >
+            {expanded ? "Show less" : "Show more"}
+          </button>
+        )}
+      </div>
+      {!claimed && (
+        <button
+          type="button"
+          onClick={() => onRemove(queuedMessage.id)}
+          disabled={readOnly || isRemoving}
+          className="absolute right-2 top-2 inline-flex h-6 w-6 items-center justify-center rounded-md text-gray-500 hover:bg-gray-100 hover:text-gray-900 disabled:cursor-not-allowed disabled:opacity-50 dark:text-gray-400 dark:hover:bg-neutral-800 dark:hover:text-gray-100"
+          aria-label="Remove queued message"
+          title="Remove queued message"
+        >
+          <span className="text-base leading-none">×</span>
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function ChatQueuedMessagesPanel({
   chatId,
   messages,
@@ -111,6 +252,7 @@ export function ChatQueuedMessagesPanel({
   harness,
   canSteer,
   onRefresh,
+  readOnly = false,
 }: ChatQueuedMessagesPanelProps) {
   const toast = useToast();
   const [removingIds, setRemovingIds] = useState<string[]>([]);
@@ -122,7 +264,7 @@ export function ChatQueuedMessagesPanel({
   }), [harness?.inputs, messages, reconciliationStatuses]);
 
   async function handleRemove(queuedMessageId: string): Promise<void> {
-    if (removingIds.includes(queuedMessageId)) {
+    if (readOnly || removingIds.includes(queuedMessageId)) {
       return;
     }
 
@@ -145,52 +287,26 @@ export function ChatQueuedMessagesPanel({
     return null;
   }
 
+  const steeringAvailable = !readOnly && canSteer && harness?.capabilities !== undefined && harness.capabilities.steering !== "unsupported";
+
   return (
-    <div className="px-4 py-3">
+    <div className="min-w-0 shrink-0 max-h-[40dvh] overflow-y-auto px-4 py-3">
       <div className="mx-auto max-w-4xl space-y-2">
-        {visibleMessages.map((queuedMessage, index) => {
-          const isRemoving = removingIds.includes(queuedMessage.id);
-          const attachmentCount = queuedMessage.attachments?.length ?? 0;
-          const receipt = harness?.inputs?.find((input) => input.admission.inputId === queuedMessage.id);
-          const claimed = receipt !== undefined && receipt.admission.status !== "rejected";
-          return (
-            <div
-              key={queuedMessage.id}
-              className="relative rounded-md border border-dashed border-amber-300 bg-white px-3 py-2 pr-10 text-sm shadow-sm dark:border-amber-800/80 dark:bg-neutral-900"
-            >
-              <div className="mb-1 flex items-center gap-2 text-xs text-amber-700 dark:text-amber-300">
-                <span>Queue #{index + 1}</span>
-                {attachmentCount > 0 && (
-                  <span>{attachmentCount} image{attachmentCount === 1 ? "" : "s"}</span>
-                )}
-              </div>
-              {queuedMessage.content.trim().length > 0 && (
-                <p className="whitespace-pre-wrap break-words text-gray-900 dark:text-gray-100">
-                  {queuedMessage.content}
-                </p>
-              )}
-              <HarnessInputActions
-                kind="chat"
-                entityId={chatId}
-                inputId={queuedMessage.id}
-                receipt={receipt}
-                canSteer={canSteer && harness?.capabilities !== undefined && harness.capabilities.steering !== "unsupported"}
-                onUpdated={onRefresh}
-                onChatSnapshot={onChatSnapshot}
-              />
-              {!claimed && <button
-                type="button"
-                onClick={() => void handleRemove(queuedMessage.id)}
-                disabled={isRemoving}
-                className="absolute right-2 top-2 inline-flex h-6 w-6 items-center justify-center rounded-md text-gray-500 hover:bg-gray-100 hover:text-gray-900 disabled:cursor-not-allowed disabled:opacity-50 dark:text-gray-400 dark:hover:bg-neutral-800 dark:hover:text-gray-100"
-                aria-label="Remove queued message"
-                title="Remove queued message"
-              >
-                <span className="text-base leading-none">×</span>
-              </button>}
-            </div>
-          );
-        })}
+        {visibleMessages.map((queuedMessage, index) => (
+          <QueuedMessageCard
+            key={queuedMessage.id}
+            chatId={chatId}
+            queuedMessage={queuedMessage}
+            index={index}
+            receipt={harness?.inputs?.find((input) => input.admission.inputId === queuedMessage.id)}
+            canSteer={steeringAvailable}
+            readOnly={readOnly}
+            isRemoving={removingIds.includes(queuedMessage.id)}
+            onRemove={(id) => void handleRemove(id)}
+            onRefresh={onRefresh}
+            onChatSnapshot={onChatSnapshot}
+          />
+        ))}
       </div>
     </div>
   );

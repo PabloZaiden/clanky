@@ -18,6 +18,7 @@ export function HarnessInputActions({
   receipt,
   onUpdated,
   onChatSnapshot,
+  className = "mt-1 flex flex-wrap items-center gap-2 text-xs",
 }: {
   kind: "chat";
   entityId: string;
@@ -26,6 +27,7 @@ export function HarnessInputActions({
   receipt?: HarnessInputReceipt;
   onUpdated: () => Promise<void>;
   onChatSnapshot?: (chat: Chat) => void;
+  className?: string;
 }) {
   const toast = useToast();
   const [pending, setPending] = useState(false);
@@ -68,7 +70,7 @@ export function HarnessInputActions({
   }
 
   return (
-    <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
+    <div className={className}>
       {reconciliation?.error && (
         <span
           role="status"
