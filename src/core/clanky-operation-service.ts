@@ -75,6 +75,7 @@ const SECRET_INPUTS = new Set([
   "apikey", "apikeys", "password", "credentialtoken", "encryptedcredential",
   "privatekey", "authorization", "cookie", "accesstoken", "refreshtoken",
   "bearertoken", "clientsecret", "pat", "authorizationcode",
+  "credentials", "pastedcallbackurl", "confirmationcode",
   "token", "secret", "webhookurl", "enrollmenttoken", "invitationtoken", "invitation", "locktoken",
 ]);
 

@@ -127,12 +127,27 @@ test("a general-access workspace chat discovers and creates a stdio MCP server w
           query: [],
           bodyJson: JSON.stringify({
             name: "Inline Secret Server",
-            transport: "http",
-            url: "https://mcp.example.com",
-            authMode: "bearer",
-            bearerToken: "inline-secret-must-fail",
+            transport: "stdio",
+            stdio: { command: "npx", args: ["-y", "@example/mcp"] },
+            credentials: { env: { GITHUB_TOKEN: "inline-secret-must-fail" } },
           }),
-          confirmationDescription: "Attempt to add an MCP server with an inline bearer token.",
+          confirmationDescription: "Attempt to add an MCP server with inline environment credentials.",
+        },
+      },
+      {
+        name: "clanky_execute_operation",
+        input: {
+          operationId: "POST /api/workspaces/:id/mcp-servers/:serverId/oauth/complete",
+          parameters: [
+            { name: "id", value: workspace.id },
+            { name: "serverId", value: "server-1" },
+          ],
+          query: [],
+          bodyJson: JSON.stringify({
+            transactionId: "tx-1",
+            pastedCallbackUrl: "https://clanky.example/api/mcp/oauth/callback?code=inline-code&state=abc",
+          }),
+          confirmationDescription: "Attempt to complete OAuth with an inline callback URL.",
         },
       },
       {
@@ -175,7 +190,7 @@ test("a general-access workspace chat discovers and creates a stdio MCP server w
       if (typeof entry["textResultForLlm"] === "string") return JSON.parse(entry["textResultForLlm"]) as Record<string, unknown>;
       return entry;
     });
-    expect(results).toHaveLength(5);
+    expect(results).toHaveLength(6);
 
     const index = results[0] as { operations: Array<[string, string, string]> };
     const opIds = index.operations.map(([id]) => id);
@@ -198,12 +213,17 @@ test("a general-access workspace chat discovers and creates a stdio MCP server w
     expect(excluded.message).toContain("excluded from this control context");
     expect(excluded.message).not.toContain("through voice");
 
-    const inlineSecret = results[3] as { ok: boolean; code: string; message: string };
-    expect(inlineSecret.ok).toBe(false);
-    expect(inlineSecret.code).toBe("voice_operation_invalid");
-    expect(inlineSecret.message).toContain("private input file");
+    const inlineCredentials = results[3] as { ok: boolean; code: string; message: string };
+    expect(inlineCredentials.ok).toBe(false);
+    expect(inlineCredentials.code).toBe("voice_operation_invalid");
+    expect(inlineCredentials.message).toContain("private input file");
 
-    const pendingCreate = results[4] as { ok: boolean; code: string; requestId: string };
+    const inlineOAuthCallback = results[4] as { ok: boolean; code: string; message: string };
+    expect(inlineOAuthCallback.ok).toBe(false);
+    expect(inlineOAuthCallback.code).toBe("voice_operation_invalid");
+    expect(inlineOAuthCallback.message).toContain("private input file");
+
+    const pendingCreate = results[5] as { ok: boolean; code: string; requestId: string };
     expect(pendingCreate.ok).toBe(true);
     expect(pendingCreate.code).toBe("confirmation_required");
     expect(typeof pendingCreate.requestId).toBe("string");
