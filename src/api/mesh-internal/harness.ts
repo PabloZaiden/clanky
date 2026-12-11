@@ -16,6 +16,7 @@ import { parseAndValidate } from "../validation";
 import { assertMeshExecutionTransport, internalMeshErrorResponse, validateMeshSessionHeaders } from "./shared";
 import { createHarnessEventStream } from "./harness-events";
 import { errorResponse } from "../helpers";
+import { excludeFromAllAutomation } from "../execution-automation";
 import { logHarnessFailure, withHarnessDiagnostic } from "../../backends/harness-diagnostics";
 
 export const meshHarnessRoutes = defineRoutes({
@@ -23,7 +24,7 @@ export const meshHarnessRoutes = defineRoutes({
     auth: "public", sameOrigin: "never",
     description: "Operate an owned native harness on a supported Mesh execution host.",
     operations: {
-      POST: { requestSchema: undefined, querySchema: undefined, automation: { policy: "excluded", reason: "Internal authenticated native-harness RPC transport." } },
+      POST: { requestSchema: undefined, querySchema: undefined, automation: excludeFromAllAutomation("infrastructure", "Internal authenticated native-harness RPC transport.") },
     },
     tags: ["mesh", "internal", "harness"],
     async POST(req, ctx): Promise<Response> {
@@ -62,7 +63,7 @@ export const meshHarnessRoutes = defineRoutes({
     auth: "public", sameOrigin: "never",
     description: "Observe an owned native conversation for its whole lifetime.",
     operations: {
-      POST: { requestSchema: undefined, querySchema: undefined, automation: { policy: "excluded", reason: "Internal long-lived native-harness event stream." } },
+      POST: { requestSchema: undefined, querySchema: undefined, automation: excludeFromAllAutomation("infrastructure", "Internal long-lived native-harness event stream.") },
     },
     tags: ["mesh", "internal", "harness"],
     async POST(req, ctx): Promise<Response> {
@@ -107,7 +108,7 @@ export const meshHarnessRoutes = defineRoutes({
     auth: "public", sameOrigin: "never",
     description: "Renew a native Mesh execution lease without replacing its binding.",
     operations: {
-      POST: { requestSchema: undefined, querySchema: undefined, automation: { policy: "excluded", reason: "Internal authenticated native-harness execution-lease protocol." } },
+      POST: { requestSchema: undefined, querySchema: undefined, automation: excludeFromAllAutomation("infrastructure", "Internal authenticated native-harness execution-lease protocol.") },
     },
     tags: ["mesh", "internal", "harness"],
     async POST(req): Promise<Response> {

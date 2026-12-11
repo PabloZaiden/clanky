@@ -9,6 +9,7 @@ import { DomainError } from "../../domain/domain-error";
 import { requireMeshRuntimeRole } from "../../core/mesh-runtime";
 import { errorResponse } from "../helpers";
 import { parseAndValidate } from "../validation";
+import { excludeFromAllAutomation } from "../execution-automation";
 import {
   internalMeshErrorResponse,
   validateMeshIdentityHeaders,
@@ -21,8 +22,8 @@ export const meshTerminalRoutes = defineRoutes({
     sameOrigin: "never",
     description: "Establish a signed, encrypted Mesh interactive terminal session.",
     operations: {
-      POST: { requestSchema: undefined, querySchema: undefined, automation: { policy: "excluded", reason: "Signed internal Mesh interactive-terminal admission protocol." } },
-      DELETE: { requestSchema: undefined, querySchema: undefined, automation: { policy: "excluded", reason: "Signed internal Mesh interactive-terminal teardown protocol." } },
+      POST: { requestSchema: undefined, querySchema: undefined, automation: excludeFromAllAutomation("infrastructure", "Signed internal Mesh interactive-terminal admission protocol.") },
+      DELETE: { requestSchema: undefined, querySchema: undefined, automation: excludeFromAllAutomation("infrastructure", "Signed internal Mesh interactive-terminal teardown protocol.") },
     },
     tags: ["mesh", "internal", "terminal"],
     async POST(req): Promise<Response> {
@@ -89,7 +90,7 @@ export const meshTerminalRoutes = defineRoutes({
     sameOrigin: "never",
     description: "Open an authenticated Mesh interactive terminal stream.",
     operations: {
-      GET: { requestSchema: undefined, querySchema: undefined, automation: { policy: "excluded", reason: "Raw authenticated internal Mesh terminal WebSocket transport." } },
+      GET: { requestSchema: undefined, querySchema: undefined, automation: excludeFromAllAutomation("infrastructure", "Raw authenticated internal Mesh terminal WebSocket transport.") },
     },
     tags: ["mesh", "internal", "terminal"],
     async GET(req, ctx): Promise<Response | undefined> {

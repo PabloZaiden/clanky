@@ -17,7 +17,7 @@ import { DomainError, isDomainError } from "../domain/domain-error";
 import { parseAndValidate } from "./validation";
 import { errorResponse } from "./helpers";
 import { preferencesManager } from "../core/preferences-manager";
-import { executionAutomation } from "./execution-automation";
+import { excludeFromAllAutomation, executionAutomation } from "./execution-automation";
 
 const log = createLogger("api:control");
 const NO_STORE = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" };
@@ -71,7 +71,14 @@ function requireAccountOrExecution(context: RouteContext): void {
   if (context.auth.kind === "server") control().sessions.requireGeneralExecution();
 }
 
-const EXCLUDED = { policy: "excluded", reason: "Private control admission or account interaction, never an executable agent operation." } as const;
+const EXCLUDED_INFRASTRUCTURE = excludeFromAllAutomation(
+  "infrastructure",
+  "Private control admission or transport endpoint, never an executable agent operation.",
+);
+const EXCLUDED_HUMAN_ONLY = excludeFromAllAutomation(
+  "human-only",
+  "Account-only approval interaction; workspace executions cannot approve operations or change approval policy.",
+);
 
 export const controlRoutes = defineRoutes({
   "/api/control/approval-policy": {
@@ -79,7 +86,7 @@ export const controlRoutes = defineRoutes({
     description: "Read the per-user nonvoice approval policy; workspace executions cannot change it. Voice always requires confirmation.",
     operations: {
       GET: { responseSchema: ControlApprovalPolicySchema, automation: executionAutomation("read", "Approval policy is readable by admitted general executions.") },
-      PUT: { requestSchema: ControlApprovalPolicySchema, responseSchema: ControlApprovalPolicySchema, automation: EXCLUDED },
+      PUT: { requestSchema: ControlApprovalPolicySchema, responseSchema: ControlApprovalPolicySchema, automation: EXCLUDED_HUMAN_ONLY },
     },
     async GET(_req, ctx) {
       try {
@@ -101,7 +108,7 @@ export const controlRoutes = defineRoutes({
   "/api/control/tools": {
     auth: "user", sameOrigin: "mutations", scopes: [CLANKY_CONTROL_SCOPE], tags: ["control"],
     description: "Discover the scoped control catalog. Real managed-chat provenance may additionally enable optional browser tools.",
-    operations: { GET: { querySchema: ControlToolsQuerySchema, responseSchema: ControlToolsResponseSchema, automation: EXCLUDED } },
+    operations: { GET: { querySchema: ControlToolsQuerySchema, responseSchema: ControlToolsResponseSchema, automation: EXCLUDED_INFRASTRUCTURE } },
     async GET(req, ctx) {
       try {
         const api = control();
@@ -113,7 +120,7 @@ export const controlRoutes = defineRoutes({
   "/api/control/tools/:name": {
     auth: "user", sameOrigin: "mutations", scopes: [CLANKY_CONTROL_SCOPE], tags: ["control"],
     description: "Invoke one authorized shared control tool. Browser context is provenance, not authority.",
-    operations: { POST: { requestSchema: ControlToolInvocationSchema, automation: EXCLUDED } },
+    operations: { POST: { requestSchema: ControlToolInvocationSchema, automation: EXCLUDED_INFRASTRUCTURE } },
     async POST(req, ctx) {
       const body = await parseAndValidate(ControlToolInvocationSchema, req, { maxBodyBytes: CONTROL_REQUEST_MAX_BYTES });
       if (!body.success) return body.response;
@@ -158,7 +165,7 @@ export const controlRoutes = defineRoutes({
   "/api/control/requests/:id/decision": {
     auth: "user", sameOrigin: "always", tags: ["control"],
     description: "Account approval or rejection of an exact frozen control operation, excluded from workspace execution tools.",
-    operations: { POST: { requestSchema: ControlDecisionSchema, automation: EXCLUDED } },
+    operations: { POST: { requestSchema: ControlDecisionSchema, automation: EXCLUDED_HUMAN_ONLY } },
     async POST(req, ctx) {
       try {
         const api = control();
@@ -228,7 +235,7 @@ export const mcpRoutes = defineRoutes({
     auth: "user", sameOrigin: "never", scopes: [CLANKY_CONTROL_SCOPE], tags: ["control"],
     description: "Scoped MCP HTTP service admission. Configured OAuth mounts reserve this exact resource before application routing.",
     operations: {
-      GET: { automation: EXCLUDED }, POST: { automation: EXCLUDED }, DELETE: { automation: EXCLUDED },
+      GET: { automation: EXCLUDED_INFRASTRUCTURE }, POST: { automation: EXCLUDED_INFRASTRUCTURE }, DELETE: { automation: EXCLUDED_INFRASTRUCTURE },
     },
     async GET(req, ctx) { try { return await control().mcp(req, ctx); } catch (error) { return controlErrorResponse(error); } },
     async POST(req, ctx) { try { return await control().mcp(req, ctx); } catch (error) { return controlErrorResponse(error); } },

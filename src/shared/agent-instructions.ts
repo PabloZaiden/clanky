@@ -2,11 +2,20 @@ import { AGENT_NOTIFICATION_INSTRUCTIONS } from "./agent-notifications";
 
 export function buildAgentInstructions(options: {
   controlTools?: boolean;
+  operationTools?: boolean;
   htmlArtifacts?: boolean;
+  chatId?: string;
 }): string | undefined {
   if (!options.controlTools) return undefined;
   return [
     "## Clanky tools",
+    ...(options.operationTools ? [
+      ...(options.chatId ? [`Current Clanky chat ID: \`${options.chatId}\`.`] : []),
+      "This chat has direct `clanky_*` tools for common chat, workspace, server, and UI actions, plus catalog-backed tools (`clanky_list_operations`, `clanky_describe_operation`, `clanky_execute_operation`) for the rest of Clanky's authorized API (such as workspace MCP servers, settings, automations, and files).",
+      "For any Clanky action not covered by a direct tool, call `clanky_list_operations` once to see every authorized operation and its policy (`read`, `write`, `confirm`), then call `clanky_describe_operation` for the exact parameters, query schema, and body schema (reading `section: \"query\"` or `\"body\"` when `contractSections` is returned) before calling `clanky_execute_operation`.",
+      "Treat `clanky_list_operations` and `clanky_describe_operation` as authoritative for what this Clanky instance supports and permits; do not guess API shapes or read Clanky source code to discover control-tool usage.",
+      "Never place secrets or credentials inline in `bodyJson`; write sensitive payloads or raw binary bodies to a file on this execution host and pass `bodyFile` (and pass `responseFile` whenever `responseFileRequired` is true). For `confirm` operations, provide a short plain-language `confirmationDescription` in the user's language.",
+    ] : []),
     AGENT_NOTIFICATION_INSTRUCTIONS,
     ...(options.htmlArtifacts ? [
       "## Visual replies",

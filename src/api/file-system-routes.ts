@@ -101,7 +101,7 @@ export function createFileSystemRoutes(config: FileExplorerRouteConfig): RouteTa
       sameOrigin: "mutations",
       delegation: config.workspaceCollaboration ? workspaceOperation("workspace") : false,
       scopes: ["clanky:files"],
-      description: `GET/HEAD stream an exact-path file; PUT stages and replaces its binary content on the ${config.resourceLabel} host.`,
+      description: `GET/HEAD stream an exact-path file; PUT stages and replaces its binary content on the ${config.resourceLabel.endsWith("host") ? config.resourceLabel : `${config.resourceLabel} host`}.`,
       tags: ["files"],
       querySchema: FileSystemReadQuerySchema,
       operations: {

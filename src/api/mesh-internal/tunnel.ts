@@ -8,6 +8,7 @@ import {
   internalMeshErrorResponse,
   validateMeshIdentityHeaders,
 } from "./shared";
+import { excludeFromAllAutomation } from "../execution-automation";
 
 export const meshTunnelRoutes = defineRoutes({
   "/api/mesh/internal/tcp-tunnel/session": {
@@ -15,7 +16,7 @@ export const meshTunnelRoutes = defineRoutes({
     sameOrigin: "never",
     description: "Establish a signed Mesh TCP tunnel session.",
     operations: {
-      POST: { requestSchema: undefined, querySchema: undefined, automation: { policy: "excluded", reason: "Signed internal Mesh TCP tunnel admission protocol." } },
+      POST: { requestSchema: undefined, querySchema: undefined, automation: excludeFromAllAutomation("infrastructure", "Signed internal Mesh TCP tunnel admission protocol.") },
     },
     tags: ["mesh", "internal", "tcp-tunnel"],
     async POST(req): Promise<Response> {
@@ -48,7 +49,7 @@ export const meshTunnelRoutes = defineRoutes({
     sameOrigin: "never",
     description: "Open an authenticated Mesh TCP tunnel stream.",
     operations: {
-      GET: { requestSchema: undefined, querySchema: undefined, automation: { policy: "excluded", reason: "Raw authenticated internal Mesh tunnel WebSocket transport." } },
+      GET: { requestSchema: undefined, querySchema: undefined, automation: excludeFromAllAutomation("infrastructure", "Raw authenticated internal Mesh tunnel WebSocket transport.") },
     },
     tags: ["mesh", "internal", "tcp-tunnel"],
     async GET(req, ctx): Promise<Response | undefined> {

@@ -82,21 +82,53 @@ export type RouteAutomationCredential = {
     }
 );
 
-export interface RouteAutomationMetadata {
-  policy: "read" | "write" | "confirm" | "excluded";
-  /** Optional policy for an application-admitted execution, never a credential grant. */
-  execution?: {
-    policy: "read" | "write" | "confirm";
-    requestFormat?: "raw";
-    responseFormat?: "file";
-    privateResponse?: boolean;
-    requestHeaders?: readonly string[];
-  };
-  reason?: string;
+export type RouteAutomationExclusionCategory = "infrastructure" | "human-only" | "deprecated";
+
+export interface RouteAutomationExecutionPolicy {
+  policy: "read" | "write" | "confirm";
+  requestFormat?: "raw";
+  responseFormat?: "file";
+  privateResponse?: boolean;
+  requestHeaders?: readonly string[];
+}
+
+export interface RouteAutomationExecutionExclusion {
+  policy: "excluded";
+  category: RouteAutomationExclusionCategory;
+}
+
+interface RouteAutomationMetadataBase {
   hiddenInputs?: readonly string[];
   hiddenQuery?: readonly string[];
   completion?: "admission" | "completed";
   credential?: RouteAutomationCredential;
+}
+
+/**
+ * Authored route automation policy.
+ *
+ * Operations excluded from default (Voice / external MCP) control must
+ * explicitly choose either a general-access workspace execution policy
+ * (`executionAutomation(...)`) or an explicit exclusion category
+ * (`excludeFromAllAutomation(...)`).
+ */
+export type RouteAutomationMetadata =
+  | (RouteAutomationMetadataBase & {
+      policy: "read" | "write" | "confirm";
+      execution?: RouteAutomationExecutionPolicy;
+      reason?: string;
+    })
+  | (RouteAutomationMetadataBase & {
+      policy: "excluded";
+      reason: string;
+      execution: RouteAutomationExecutionPolicy | RouteAutomationExecutionExclusion;
+    });
+
+/** Resolved automation policy after applying an authority's execution access. */
+export interface EffectiveRouteAutomationMetadata extends RouteAutomationMetadataBase {
+  policy: "read" | "write" | "confirm" | "excluded";
+  reason?: string;
+  execution?: RouteAutomationExecutionPolicy;
 }
 
 export interface RouteOperationMetadata {
@@ -199,7 +231,10 @@ function validatePolicy<TEvent>(compiled: CompiledRoute<TEvent>): void {
     if (invalidation && !patterns.api.captures.some((capture) => capture.name === invalidation.userParameter)) {
       invalidRouteDefinition(pattern, `actorInvalidation userParameter "${invalidation.userParameter}" is not declared in the API path`);
     }
-    for (const header of metadata.automation?.execution?.requestHeaders ?? []) {
+    const executionHeaders = metadata.automation?.execution && metadata.automation.execution.policy !== "excluded"
+      ? metadata.automation.execution.requestHeaders ?? []
+      : [];
+    for (const header of executionHeaders) {
       if (header !== header.toLowerCase() || !/^[!#$%&'*+.^_`|~0-9a-z-]+$/.test(header)
         || ["authorization", "proxy-authorization", "cookie", "host", "origin", "referer",
           "content-type", "content-length", "connection", "forwarded"].includes(header)

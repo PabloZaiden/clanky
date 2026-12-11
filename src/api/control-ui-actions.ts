@@ -12,6 +12,7 @@ import { getChatWorkspaceId } from "@/shared/chat";
 import { isClankyControlChat } from "@/shared/clanky-control";
 import { errorResponse, internalErrorResponse, requireWorkspace, successResponse } from "./helpers";
 import { parseAndValidate } from "./validation";
+import { excludeFromAllAutomation } from "./execution-automation";
 
 const log = createLogger("api:control-ui-actions");
 
@@ -42,7 +43,7 @@ export const controlUiActionRoutes = defineRoutes({
     tags: ["control"],
     cliPath: "control/ui-actions",
     requestSchema: RequestControlUiActionSchema,
-    operations: { POST: { automation: { policy: "excluded", reason: "Native Control chat provenance; voice uses its call-owned UI tool." } } },
+    operations: { POST: { automation: excludeFromAllAutomation("infrastructure", "Native Control chat provenance; voice uses its call-owned UI tool.") } },
     async POST(req: Request, ctx): Promise<Response> {
       const validation = await parseAndValidate(RequestControlUiActionSchema, req);
       if (!validation.success) return validation.response;
@@ -107,7 +108,7 @@ export const controlUiActionRoutes = defineRoutes({
     tags: ["control"],
     cliPath: "control/ui-actions/:actionId/ack",
     requestSchema: AcknowledgeControlUiActionSchema,
-    operations: { POST: { automation: { policy: "excluded", reason: "Only the real originating client may acknowledge commands." } } },
+    operations: { POST: { automation: excludeFromAllAutomation("infrastructure", "Only the real originating client may acknowledge commands.") } },
     async POST(req: Request, ctx): Promise<Response> {
       const validation = await parseAndValidate(AcknowledgeControlUiActionSchema, req);
       if (!validation.success) return validation.response;

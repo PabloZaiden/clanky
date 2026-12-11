@@ -128,6 +128,7 @@ import { remoteTerminalProxy } from "./api/workspace-socket-proxy";
 import { workspaceRealtimeSources } from "./api/workspace-realtime-source";
 import { ControlServer } from "./server/control-server";
 import { mcpRoutes } from "./api/control";
+import { excludeFromAllAutomation } from "./api/execution-automation";
 import { workspaceMcpOAuthCallbackRoutes } from "./api/workspaces/mcp-servers";
 import { loadManagedControllerTls, setActiveControllerTls } from "./core/controller-tls";
 import { reconcileLocalMeshEndpoint } from "./persistence/mesh-node-identity";
@@ -406,7 +407,7 @@ const meshTlsRotationRoutes = defineRoutes<ClankyRealtimeEvent>({
   [MESH_TLS_ROTATION_PATH]: {
     auth: "public", sameOrigin: "never",
     description: "Retrieve public proof of a managed Mesh certificate rotation.",
-    operations: { GET: { automation: { policy: "excluded", reason: "Internal certificate trust bootstrap, not user automation." } } },
+    operations: { GET: { automation: excludeFromAllAutomation("infrastructure", "Internal certificate trust bootstrap, not user automation.") } },
     tags: ["mesh", "internal", "discovery"],
     GET(req): Response {
       const proof = activeMeshTlsRotation;
@@ -428,7 +429,7 @@ export const routes = defineRoutes<ClankyRealtimeEvent>({
     sameOrigin: "never",
     description: "Describe this Clanky Mesh controller and its public identity.",
     tags: ["mesh", "discovery"],
-    operations: { GET: { automation: { policy: "excluded", reason: "Mesh wire-protocol discovery, not an app operation." } } },
+    operations: { GET: { automation: excludeFromAllAutomation("infrastructure", "Mesh wire-protocol discovery, not an app operation.") } },
     async GET(req): Promise<Response> {
       if (!isSecureMeshRequest(req)) {
         return new Response("Mesh requires HTTPS", { status: 406 });
@@ -477,7 +478,7 @@ export const routes = defineRoutes<ClankyRealtimeEvent>({
     auth: "user",
     sameOrigin: "always",
     description: "Open the raw websocket bridge for a workspace or direct server preview.",
-    operations: { GET: { automation: { policy: "excluded", reason: "Raw websocket transport." } } },
+    operations: { GET: { automation: excludeFromAllAutomation("infrastructure", "Raw websocket transport.") } },
     GET: (req, ctx) => {
       const user = ctx.requireUser();
       const auth = ctx.auth;
@@ -508,7 +509,7 @@ export const routes = defineRoutes<ClankyRealtimeEvent>({
     auth: "user",
     sameOrigin: "always",
     description: "Open the raw websocket bridge for a terminal session.",
-    operations: { GET: { automation: { policy: "excluded", reason: "Raw terminal websocket transport." } } },
+    operations: { GET: { automation: excludeFromAllAutomation("infrastructure", "Raw terminal websocket transport.") } },
     async GET(req, ctx): Promise<Response | undefined> {
       const user = ctx.requireUser();
       const { searchParams } = new URL(req.url);

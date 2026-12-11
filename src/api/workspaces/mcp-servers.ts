@@ -1,5 +1,5 @@
 /**
- * Workspace-scoped remote MCP server management and OAuth routes.
+ * Workspace-scoped MCP server (remote HTTP and local stdio) management and OAuth routes.
  *
  * All configuration, credentials, and OAuth transactions are strictly scoped
  * to a single workspace. Outbound discovery, token exchange, and verification
@@ -25,6 +25,7 @@ import {
 } from "../helpers";
 import { parseAndValidate } from "../validation";
 import { workspaceAdministrationOperation, workspaceOperation } from "../workspace-delegation";
+import { excludeFromAllAutomation, executionAutomation } from "../execution-automation";
 
 const log = createLogger("api:workspace-mcp");
 
@@ -181,7 +182,7 @@ export const workspaceMcpRoutes = defineRoutes({
   "/api/workspaces/:id/mcp-servers": {
     auth: "user",
     sameOrigin: "mutations",
-    description: "List or create workspace-scoped remote MCP servers.",
+    description: "List or create workspace-scoped MCP servers (remote HTTP or local stdio).",
     tags: ["workspaces", "mcp"],
     operations: {
       GET: {
@@ -191,7 +192,7 @@ export const workspaceMcpRoutes = defineRoutes({
       POST: {
         delegation: workspaceAdministrationOperation("workspace"),
         requestSchema: CreateWorkspaceMcpServerRequestSchema,
-        automation: { policy: "excluded", reason: "Configures workspace MCP servers and credentials." },
+        automation: executionAutomation("confirm", "Creates a workspace MCP server (remote HTTP or local stdio) and optional credentials."),
       },
     },
     async GET(_req, ctx): Promise<Response> {
@@ -242,7 +243,7 @@ export const workspaceMcpRoutes = defineRoutes({
       POST: {
         delegation: workspaceAdministrationOperation("workspace"),
         requestSchema: DiscoverWorkspaceMcpRequestSchema,
-        automation: { policy: "excluded", reason: "Performs outbound network discovery from the workspace worker." },
+        automation: executionAutomation("read", "Performs outbound MCP discovery from the workspace execution host."),
       },
     },
     async POST(req, ctx): Promise<Response> {
@@ -280,11 +281,11 @@ export const workspaceMcpRoutes = defineRoutes({
       PATCH: {
         delegation: workspaceAdministrationOperation("workspace"),
         requestSchema: UpdateWorkspaceMcpServerRequestSchema,
-        automation: { policy: "excluded", reason: "Modifies workspace MCP server settings and credentials." },
+        automation: executionAutomation("confirm", "Modifies workspace MCP server settings and credentials."),
       },
       DELETE: {
         delegation: workspaceAdministrationOperation("workspace"),
-        automation: { policy: "excluded", reason: "Deletes a workspace MCP server configuration." },
+        automation: executionAutomation("confirm", "Deletes a workspace MCP server configuration."),
       },
     },
     async GET(_req, ctx): Promise<Response> {
@@ -354,7 +355,7 @@ export const workspaceMcpRoutes = defineRoutes({
     operations: {
       POST: {
         delegation: workspaceAdministrationOperation("workspace"),
-        automation: { policy: "excluded", reason: "Tests workspace MCP credentials from the execution host." },
+        automation: executionAutomation("confirm", "Verifies a workspace MCP server and tests its credentials from the execution host."),
       },
     },
     async POST(_req, ctx): Promise<Response> {
@@ -388,7 +389,7 @@ export const workspaceMcpRoutes = defineRoutes({
       POST: {
         delegation: workspaceAdministrationOperation("workspace"),
         requestSchema: StartWorkspaceMcpOAuthRequestSchema,
-        automation: { policy: "excluded", reason: "Initiates an interactive user OAuth flow." },
+        automation: executionAutomation("confirm", "Starts an OAuth sign-in transaction for a workspace MCP server."),
       },
     },
     async POST(req, ctx): Promise<Response> {
@@ -444,7 +445,7 @@ export const workspaceMcpRoutes = defineRoutes({
       POST: {
         delegation: workspaceAdministrationOperation("workspace"),
         requestSchema: CompleteWorkspaceMcpOAuthRequestSchema,
-        automation: { policy: "excluded", reason: "Exchanges interactive OAuth authorization codes." },
+        automation: executionAutomation("confirm", "Completes an OAuth sign-in transaction for a workspace MCP server."),
       },
     },
     async POST(req, ctx): Promise<Response> {
@@ -481,11 +482,11 @@ export const workspaceMcpRoutes = defineRoutes({
     operations: {
       GET: {
         delegation: workspaceOperation("workspace"),
-        automation: { policy: "excluded", reason: "Interactive OAuth transaction polling." },
+        automation: executionAutomation("read", "Reads workspace MCP OAuth transaction status."),
       },
       DELETE: {
         delegation: workspaceAdministrationOperation("workspace"),
-        automation: { policy: "excluded", reason: "Cancels an interactive OAuth transaction." },
+        automation: executionAutomation("write", "Cancels an in-progress workspace MCP OAuth transaction."),
       },
     },
     async GET(_req, ctx): Promise<Response> {
@@ -531,7 +532,7 @@ export const workspaceMcpRoutes = defineRoutes({
     operations: {
       POST: {
         delegation: workspaceAdministrationOperation("workspace"),
-        automation: { policy: "excluded", reason: "Clears stored workspace MCP OAuth credentials." },
+        automation: executionAutomation("confirm", "Clears stored workspace MCP OAuth credentials."),
       },
     },
     async POST(_req, ctx): Promise<Response> {
@@ -565,10 +566,10 @@ export const workspaceMcpOAuthCallbackRoutes = defineRoutes({
     tags: ["workspaces", "mcp", "oauth"],
     operations: {
       GET: {
-        automation: {
-          policy: "excluded",
-          reason: "Browser OAuth redirect callback, not an API automation operation.",
-        },
+        automation: excludeFromAllAutomation(
+          "infrastructure",
+          "Browser OAuth redirect callback, not an API automation operation.",
+        ),
       },
     },
     async GET(req, ctx): Promise<Response> {

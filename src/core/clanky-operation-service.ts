@@ -3,7 +3,7 @@
  */
 
 import { z } from "zod";
-import { findRouteCatalogEntry, resolveRouteOperation, type RouteCatalogEntry, type RouteAutomationMetadata } from "@/platform/server";
+import { findRouteCatalogEntry, resolveRouteOperation, type RouteCatalogEntry, type EffectiveRouteAutomationMetadata } from "@/platform/server";
 import { buildCompiledRoutePath, compileRoutePatterns, routeSchemaToJsonSchema, type HttpMethod } from "@pablozaiden/webapp/server";
 import { DomainError } from "../domain/domain-error";
 import { contentReadPage, readBytes, readRevision, DEFAULT_READ_BYTES } from "../client-sdk/collaboration/resource-read";
@@ -52,11 +52,13 @@ export interface OperationAuthority {
   refresh: (next: OperationAuthority) => void;
   release: () => void;
   validate?: (operation: PreparedOperation, signal: AbortSignal) => Promise<void>;
-  automationFor?: (entry: RouteCatalogEntry, method: HttpMethod) => RouteAutomationMetadata;
-  prepareFiles?: (input: ExecuteOperationInput, automation: RouteAutomationMetadata, signal: AbortSignal) => Promise<OperationFiles>;
+  automationFor?: (entry: RouteCatalogEntry, method: HttpMethod) => EffectiveRouteAutomationMetadata;
+  prepareFiles?: (input: ExecuteOperationInput, automation: EffectiveRouteAutomationMetadata, signal: AbortSignal) => Promise<OperationFiles>;
 }
 
-type OperationMetadata = ReturnType<typeof resolveRouteOperation>;
+type OperationMetadata = Omit<ReturnType<typeof resolveRouteOperation>, "automation"> & {
+  automation: EffectiveRouteAutomationMetadata;
+};
 export interface PreparedOperation {
   id: string;
   entry: RouteCatalogEntry;
@@ -72,6 +74,7 @@ export interface PreparedOperation {
 const SECRET_INPUTS = new Set([
   "apikey", "apikeys", "password", "credentialtoken", "encryptedcredential",
   "privatekey", "authorization", "cookie", "accesstoken", "refreshtoken",
+  "bearertoken", "clientsecret", "pat", "authorizationcode",
   "token", "secret", "webhookurl", "enrollmenttoken", "invitationtoken", "invitation", "locktoken",
 ]);
 
@@ -151,19 +154,35 @@ export class ClankyOperationService {
 
   private requireOperation(id: string, authority: OperationAuthority) {
     const operation = this.operations.get(id);
-    if (!operation || !authority.allows(operation.entry, operation.method)) {
-      throw new DomainError("voice_operation_unavailable", "The operation is unavailable to this call.");
+    if (!operation) {
+      throw new DomainError(
+        "voice_operation_unavailable",
+        `Unknown operation: ${id}. Use clanky_list_operations to inspect available operations.`,
+      );
     }
     const metadata = this.metadata(authority, operation.entry, operation.method);
-    if (!metadata.automation || metadata.automation.policy === "excluded") {
-      throw new DomainError("voice_operation_unavailable", "This operation is not available through voice.");
+    if (metadata.automation.policy === "excluded") {
+      const reason = metadata.automation.reason ? ` ${metadata.automation.reason}` : "";
+      throw new DomainError(
+        "voice_operation_unavailable",
+        `This operation is excluded from this control context.${reason}`,
+      );
+    }
+    if (!authority.allows(operation.entry, operation.method)) {
+      throw new DomainError(
+        "voice_operation_unavailable",
+        "This operation is not authorized for the current control grant.",
+      );
     }
     return { ...operation, metadata };
   }
 
   private metadata(authority: OperationAuthority, entry: RouteCatalogEntry, method: HttpMethod): OperationMetadata {
     const metadata = resolveRouteOperation(entry, method);
-    return { ...metadata, automation: authority.automationFor?.(entry, method) ?? metadata.automation };
+    if (authority.automationFor) {
+      return { ...metadata, automation: authority.automationFor(entry, method) };
+    }
+    return { ...metadata, automation: { ...metadata.automation, execution: undefined } };
   }
 
   private *authorizedOperations(authority: OperationAuthority) {
@@ -316,7 +335,7 @@ export class ClankyOperationService {
     const query = namedValues(input.query);
     assertSafeInputs(query);
     if (automation.hiddenQuery?.some((name) => Object.hasOwn(query, name))) {
-      throw new DomainError("voice_operation_invalid", "This query input is not available through voice.");
+      throw new DomainError("voice_operation_invalid", "This query input is not available for control operations.");
     }
     const querySchema = executableSchema(metadata.querySchema);
     if (options.bounded && querySchema instanceof z.ZodObject && Object.hasOwn(querySchema.shape, "view")) {

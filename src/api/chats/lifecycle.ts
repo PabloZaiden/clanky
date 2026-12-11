@@ -11,6 +11,7 @@ import { errorResponse, internalErrorResponse } from "../helpers";
 import { parseAndValidate } from "../validation";
 import { chatActionErrorResponse, toLightweightChat } from "./helpers";
 import { RecoverChatProviderLimitRequestSchema } from "@/contracts/schemas/chat";
+import { excludeFromAllAutomation } from "../execution-automation";
 
 const log = createLogger("api:chats");
 
@@ -24,7 +25,7 @@ export const chatsLifecycleRoutes = defineRoutes({
       POST: {
         requestSchema: RecoverChatProviderLimitRequestSchema,
         querySchema: undefined,
-        automation: { policy: "excluded", reason: "Automatic continuation requires explicit user authorization; executions cannot enable it." },
+        automation: excludeFromAllAutomation("human-only", "Automatic continuation requires explicit user authorization; executions cannot enable it."),
       },
     },
     async POST(req: Request, ctx): Promise<Response> {

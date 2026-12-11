@@ -25,7 +25,11 @@ export function resolveRouteOperation(entry: RouteCatalogEntry, method: HttpMeth
   return {
     ...metadata,
     method,
-    automation: metadata.automation ?? { policy: "excluded" },
+    automation: metadata.automation ?? {
+      policy: "excluded",
+      reason: "",
+      execution: { policy: "excluded", category: "infrastructure" },
+    },
   };
 }
 

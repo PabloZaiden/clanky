@@ -17,6 +17,7 @@ import { domainErrorResponse, errorResponse, requireWorkspace } from "../helpers
 import { resolveDomainErrorHttpMapping } from "../domain-error-policy";
 import { parseAndValidate } from "../validation";
 import { validateAutomationModel } from "./helpers";
+import { excludeFromAllAutomation } from "../execution-automation";
 
 const log = createLogger("api:automations");
 const GENERATE_CODE_HEARTBEAT_INTERVAL_MS = 4_000;
@@ -350,7 +351,7 @@ export const generationRoutes = defineRoutes({
       POST: {
         requestSchema: GenerateAutomationCodeRequestSchema,
         querySchema: undefined,
-        automation: { policy: "excluded", reason: "Unsaved-automation compatibility endpoint always rejects generation; use a saved automation." },
+        automation: excludeFromAllAutomation("deprecated", "Unsaved-automation compatibility endpoint always rejects generation; use a saved automation."),
       },
     },
     async POST(req: Request, ctx): Promise<Response> {

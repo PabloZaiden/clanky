@@ -4,6 +4,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { E2EApplication } from "./support/application";
 import { createGitFixture } from "./support/git";
 import { bootstrapOwner, CookieJar, requestWithCookies } from "./support/passkey";
+import { pollUntil } from "./support/polling";
 import { OPERATION_TIMEOUT_MS, operationSignal } from "./support/timeouts";
 
 test("an MCP client reads its project and a user approves a requested change", async () => {
@@ -77,5 +78,156 @@ test("an MCP client reads its project and a user approves a requested change", a
     } finally {
       await application.cleanup();
     }
+  }
+});
+
+test("a general-access workspace chat discovers and creates a stdio MCP server while respecting explicit exclusions and credential safety", async () => {
+  const application = await E2EApplication.create();
+  try {
+    await application.start();
+    const host = (await application.json<Array<{ ref: Record<string, string> }>>("/api/execution-hosts"))
+      .data.find((entry) => entry.ref["kind"] === "local");
+    if (!host) throw new Error("Local execution host unavailable");
+    const workspace = (await application.json<{ id: string }>("/api/workspaces", {
+      method: "POST", body: JSON.stringify({
+        name: "General control project", directory: application.runDirectory, executionHost: host.ref,
+        workspaceType: "directory", allowWorktrees: false, allowClankyContext: true,
+        serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
+      }),
+    }, 201)).data;
+    const model = (await application.json<Array<{ connected: boolean; providerID: string; modelID: string }>>(
+      `/api/models?workspaceId=${workspace.id}`,
+    )).data.find((entry) => entry.connected && entry.providerID === "copilot");
+    if (!model) throw new Error("Deterministic Copilot model unavailable");
+    const chat = (await application.json<{ config: { id: string } }>("/api/chats", {
+      method: "POST", body: JSON.stringify({
+        name: "Configure MCP", workspaceId: workspace.id, useWorktree: false,
+        model: { providerID: model.providerID, modelID: model.modelID, variant: "" },
+      }),
+    }, 201)).data;
+
+    const requests = [
+      { name: "clanky_list_operations", input: {} },
+      { name: "clanky_describe_operation", input: { operationId: "POST /api/workspaces/:id/mcp-servers", section: null, cursor: null } },
+      {
+        name: "clanky_execute_operation",
+        input: {
+          operationId: "PUT /api/control/approval-policy",
+          parameters: [],
+          query: [],
+          bodyJson: JSON.stringify({ requireApproval: false }),
+          confirmationDescription: null,
+        },
+      },
+      {
+        name: "clanky_execute_operation",
+        input: {
+          operationId: "POST /api/workspaces/:id/mcp-servers",
+          parameters: [{ name: "id", value: workspace.id }],
+          query: [],
+          bodyJson: JSON.stringify({
+            name: "Inline Secret Server",
+            transport: "http",
+            url: "https://mcp.example.com",
+            authMode: "bearer",
+            bearerToken: "inline-secret-must-fail",
+          }),
+          confirmationDescription: "Attempt to add an MCP server with an inline bearer token.",
+        },
+      },
+      {
+        name: "clanky_execute_operation",
+        input: {
+          operationId: "POST /api/workspaces/:id/mcp-servers",
+          parameters: [{ name: "id", value: workspace.id }],
+          query: [],
+          bodyJson: JSON.stringify({
+            name: "WorkIQ",
+            transport: "stdio",
+            stdio: { command: "npx", args: ["-y", "@microsoft/workiq", "mcp"] },
+          }),
+          confirmationDescription: 'Add the local stdio MCP server "WorkIQ" to workspace "General control project".',
+        },
+      },
+    ];
+
+    await application.json(`/api/chats/${chat.config.id}/messages`, {
+      method: "POST",
+      body: JSON.stringify({
+        message: `Configure workspace MCP.\nControl request: ${JSON.stringify(requests)}`,
+      }),
+    });
+
+    type ChatStatus = { state: { status: string } };
+    await pollUntil(
+      async () => (await application.json<ChatStatus>(`/api/chats/${chat.config.id}`)).data,
+      (entry) => entry.state.status === "idle",
+      { description: "general-access control turn to finish", timeoutMs: OPERATION_TIMEOUT_MS, formatLastObserved: JSON.stringify },
+    );
+
+    type Snapshot = { transcript: { messages: Array<{ role: string; content: string }> } };
+    const snapshot = (await application.json<Snapshot>(`/api/chats/${chat.config.id}/snapshot?full=1`)).data;
+    const reply = snapshot.transcript.messages.findLast((message) => message.role === "assistant")?.content;
+    if (!reply?.startsWith("Control results: ")) throw new Error(`Unexpected assistant reply: ${reply}`);
+    const rawResults = JSON.parse(reply.slice("Control results: ".length)) as Array<string | Record<string, unknown>>;
+    const results = rawResults.map((entry) => {
+      if (typeof entry === "string") return JSON.parse(entry) as Record<string, unknown>;
+      if (typeof entry["textResultForLlm"] === "string") return JSON.parse(entry["textResultForLlm"]) as Record<string, unknown>;
+      return entry;
+    });
+    expect(results).toHaveLength(5);
+
+    const index = results[0] as { operations: Array<[string, string, string]> };
+    const opIds = index.operations.map(([id]) => id);
+    expect(opIds).toContain("POST /api/workspaces/:id/mcp-servers");
+    expect(opIds).toContain("PATCH /api/workspaces/:id/mcp-servers/:serverId");
+    expect(opIds).toContain("DELETE /api/workspaces/:id/mcp-servers/:serverId");
+    expect(opIds).toContain("POST /api/workspaces/:id/mcp-servers/:serverId/verify");
+    expect(opIds).toContain("POST /api/workspaces/:id/mcp-servers/:serverId/oauth/start");
+    expect(opIds).not.toContain("PUT /api/control/approval-policy");
+    expect(opIds).not.toContain("GET /api/mcp/oauth/callback");
+
+    const described = results[1] as { description: string; policy: string };
+    expect(described.policy).toBe("confirm");
+    expect(described.description).toContain("stdio");
+    expect(described.description).toContain("HTTP");
+
+    const excluded = results[2] as { ok: boolean; code: string; message: string };
+    expect(excluded.ok).toBe(false);
+    expect(excluded.code).toBe("voice_operation_unavailable");
+    expect(excluded.message).toContain("excluded from this control context");
+    expect(excluded.message).not.toContain("through voice");
+
+    const inlineSecret = results[3] as { ok: boolean; code: string; message: string };
+    expect(inlineSecret.ok).toBe(false);
+    expect(inlineSecret.code).toBe("voice_operation_invalid");
+    expect(inlineSecret.message).toContain("private input file");
+
+    const pendingCreate = results[4] as { ok: boolean; code: string; requestId: string };
+    expect(pendingCreate.ok).toBe(true);
+    expect(pendingCreate.code).toBe("confirmation_required");
+    expect(typeof pendingCreate.requestId).toBe("string");
+
+    const decided = (await application.json<{ ok: boolean; completion: string }>(
+      `/api/control/requests/${pendingCreate.requestId}/decision`,
+      { method: "POST", body: JSON.stringify({ approved: true }) },
+    )).data;
+    expect(decided).toMatchObject({ ok: true, completion: "completed" });
+
+    const listed = (await application.json<{
+      servers: Array<{ name: string; transport: string; stdio?: { command: string; args: string[] } }>;
+    }>(`/api/workspaces/${workspace.id}/mcp-servers`)).data;
+    expect(listed.servers).toEqual([
+      expect.objectContaining({
+        name: "WorkIQ",
+        transport: "stdio",
+        stdio: expect.objectContaining({ command: "npx", args: ["-y", "@microsoft/workiq", "mcp"] }),
+      }),
+    ]);
+  } catch (error) {
+    console.error(await application.diagnostics());
+    throw error;
+  } finally {
+    await application.cleanup();
   }
 });
