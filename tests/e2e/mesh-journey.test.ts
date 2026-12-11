@@ -608,6 +608,7 @@ test("worker updates skip workers with streaming or background chat work while u
     expect(hasRunningOwnedBackgroundActivity(settledChat.entry)).toBe(false);
 
     // 3. Running code automation keeps busy-worker skipped even while its chat stays idle.
+    const autoStartedPath = join(fixtureDirectory, "automation-started.txt");
     const autoReleasePath = join(fixtureDirectory, "automation-release.txt");
     const automation = await meshJsonRequest<{ config: { id: string } }>(controller, "/api/automations", {
       method: "POST",
@@ -615,8 +616,9 @@ test("worker updates skip workers with streaming or background chat work while u
         name: "Deterministic Sync",
         workspaceId: workspace.body.id,
         prompt: "Hold deterministic automation open",
-        code: `import { existsSync } from "node:fs";
+        code: `import { existsSync, writeFileSync } from "node:fs";
 export default async function run() {
+  writeFileSync(${JSON.stringify(autoStartedPath)}, "started");
   while (!existsSync(${JSON.stringify(autoReleasePath)})) {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
@@ -635,11 +637,16 @@ export default async function run() {
     );
     expect(automationRun.status, JSON.stringify(automationRun.body)).toBe(202);
     const runPath = `/api/automation-runs/${encodeURIComponent(automationRun.body.id)}`;
-    await pollUntil(
-      async () => await meshJsonRequest<{ status: string }>(controller, runPath),
-      (response) => response.status === 200 && response.body.status === "running",
+    const activeRun = await pollUntil(
+      async () => ({
+        run: await meshJsonRequest<{ status: string; error?: string }>(controller, runPath),
+        started: await Bun.file(autoStartedPath).exists(),
+      }),
+      (observed) => observed.run.status === 200
+        && (observed.run.body.status === "failed" || (observed.run.body.status === "running" && observed.started)),
       { description: "code automation run to enter running state", timeoutMs: 15_000 },
     );
+    expect(activeRun.run.body.status, activeRun.run.body.error).toBe("running");
 
     const autoUpdate = await meshJsonRequest<StartWorkerUpdatesResponse>(controller, "/api/worker-update-jobs", {
       method: "POST",
