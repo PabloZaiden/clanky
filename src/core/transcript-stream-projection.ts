@@ -17,9 +17,23 @@ export interface TranscriptStreamState {
   toolCalls: PersistedToolCall[];
 }
 
-/** The owner's complete retained transcript, not just mutations awaiting a checkpoint. */
+export interface LiveTranscriptTruncation {
+  messages: boolean;
+  logs: boolean;
+  toolCalls: boolean;
+}
+
+export interface LiveTranscriptUnpersistedIds {
+  messages: ReadonlySet<string>;
+  logs: ReadonlySet<string>;
+  toolCalls: ReadonlySet<string>;
+}
+
+/** In-memory transcript projection; `truncated` marks collections that do not cover full persisted history. */
 export interface LiveTranscriptState extends TranscriptStreamState {
   position: StreamPosition;
+  truncated?: LiveTranscriptTruncation;
+  unpersisted?: LiveTranscriptUnpersistedIds;
 }
 
 export interface TranscriptStreamProjectionLimits {

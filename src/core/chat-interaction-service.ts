@@ -263,12 +263,6 @@ export class ChatInteractionService implements ChatInteractionPort {
       error: undefined,
     });
     this.state.emitChatUpdated(updated);
-    await this.conversation.emitChatLog(
-      updated,
-      "info",
-      decision === "allow" ? "Permission request approved" : "Permission request denied",
-      { requestId, permission: request.permission, patterns: request.patterns },
-    );
     return await this.state.getChat(chatId) ?? updated;
   }
 
@@ -278,38 +272,25 @@ export class ChatInteractionService implements ChatInteractionPort {
     request: ChatPermissionRequest,
   ): Promise<Chat> {
     if (chat.config.autoApprovePermissions !== false) {
-      const logged = await this.conversation.emitChatLog(
-        chat,
-        "info",
-        `Auto-approving permission request: ${request.permission}`,
-        {
-          requestId: request.requestId,
-          patterns: request.patterns,
-        },
-      );
+      log.debug("Auto-approving permission request", {
+        chatId: chat.config.id,
+        requestId: request.requestId,
+        permission: request.permission,
+        patterns: request.patterns,
+      });
       try {
         await backend.replyToPermission(request.requestId, "always");
       } catch (error) {
         const message = `Failed to approve permission request ${request.permission}: ${String(error)}`;
         log.error(message, { chatId: chat.config.id, requestId: request.requestId });
-        return this.state.markChatError(logged, message);
+        return this.state.markChatError(chat, message);
       }
-      return this.conversation.emitChatLog(logged, "info", "Permission approved successfully", {
-        requestId: request.requestId,
-      });
+      return chat;
     }
 
     const updated = await this.upsertPermissionRequest(chat, request);
     this.state.emitChatUpdated(updated);
-    return this.conversation.emitChatLog(
-      updated,
-      "info",
-      `Permission approval required: ${request.permission}`,
-      {
-        requestId: request.requestId,
-        patterns: request.patterns,
-      },
-    );
+    return updated;
   }
 
   scheduleQueuedMessageDrain(chatId: string): void {

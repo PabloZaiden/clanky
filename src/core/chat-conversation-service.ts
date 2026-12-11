@@ -20,7 +20,7 @@ import type {
   ConversationLogEntry,
   TranscriptChangeSet,
 } from "@/shared";
-import { createTranscriptChangeSet } from "@/shared";
+import { createTranscriptChangeSet, shouldIncludeConversationTranscriptLog } from "@/shared";
 import { getMessageAttachmentByteLength } from "@/shared/message-attachments";
 import {
   ChatBusyError,
@@ -131,18 +131,47 @@ interface ChatTranscriptMemory {
   messages: TranscriptMemoryIndex<PersistedMessage>;
   logs: TranscriptMemoryIndex<ConversationLogEntry>;
   toolCalls: TranscriptMemoryIndex<PersistedToolCall>;
+  unpersisted: {
+    messages: Set<string>;
+    logs: Set<string>;
+    toolCalls: Set<string>;
+  };
 }
 
-function createChatTranscriptMemory(state: ChatState, maxEntries = Number.POSITIVE_INFINITY): ChatTranscriptMemory {
+function createChatTranscriptMemory(
+  state: ChatState,
+  maxEntries = Number.POSITIVE_INFINITY,
+  previous?: ChatTranscriptMemory,
+): ChatTranscriptMemory {
   const messages = state.messages ?? [];
-  const logs = state.logs ?? [];
+  const logs = (state.logs ?? []).filter(shouldIncludeConversationTranscriptLog);
   const toolCalls = state.toolCalls ?? [];
   const version = new StreamVersion();
   return {
     version,
-    messages: new TranscriptMemoryIndex(messages, maxEntries, () => version.advance()),
-    logs: new TranscriptMemoryIndex(logs, maxEntries, () => version.advance()),
-    toolCalls: new TranscriptMemoryIndex(toolCalls, maxEntries, () => version.advance()),
+    messages: new TranscriptMemoryIndex(
+      messages,
+      maxEntries,
+      () => version.advance(),
+      previous?.messages.truncated ?? false,
+    ),
+    logs: new TranscriptMemoryIndex(
+      logs,
+      maxEntries,
+      () => version.advance(),
+      previous?.logs.truncated ?? false,
+    ),
+    toolCalls: new TranscriptMemoryIndex(
+      toolCalls,
+      maxEntries,
+      () => version.advance(),
+      previous?.toolCalls.truncated ?? false,
+    ),
+    unpersisted: {
+      messages: new Set(previous?.unpersisted.messages),
+      logs: new Set(previous?.unpersisted.logs),
+      toolCalls: new Set(previous?.unpersisted.toolCalls),
+    },
   };
 }
 
@@ -223,6 +252,16 @@ export class ChatConversationService implements ChatConversationPort {
       logs: [...memory.logs.values],
       toolCalls: [...memory.toolCalls.values],
       position: memory.version.position,
+      truncated: {
+        messages: memory.messages.truncated,
+        logs: memory.logs.truncated,
+        toolCalls: memory.toolCalls.truncated,
+      },
+      unpersisted: {
+        messages: new Set(memory.unpersisted.messages),
+        logs: new Set(memory.unpersisted.logs),
+        toolCalls: new Set(memory.unpersisted.toolCalls),
+      },
     };
   }
 
@@ -1073,7 +1112,7 @@ export class ChatConversationService implements ChatConversationPort {
       }
     }
     if (event.type !== "message.start") {
-      await this.handleChatStreamEvent(chatId, native.backend, entry.generation, streamState, event);
+      await this.handleChatStreamEvent(chatId, native.backend, entry.generation, streamState, event, recovered);
     }
     if (event.type === "message.complete") {
       await this.completeNativeMessage(chatId, entry, event, recovered);
@@ -1108,7 +1147,7 @@ export class ChatConversationService implements ChatConversationPort {
       native.currentMessageId = undefined;
       const completedResponse = streamState.completedResponse;
       entry.stopTranscriptSynchronization?.();
-      entry.streamState = this.createChatStreamState(streamState.chat, 1000);
+      entry.streamState = this.createChatStreamState(streamState.chat, 1000, streamState.transcriptMemory);
       entry.streamState.completedResponse = completedResponse;
       entry.stopTranscriptSynchronization = this.synchronizePersistedMessages(chatId, entry.streamState);
       this.scheduleQueuedMessageDrain(chatId);
@@ -1207,7 +1246,7 @@ export class ChatConversationService implements ChatConversationPort {
     const segments = event.delivery || native.unfinishedMessageIds.has(event.messageId)
       ? await this.getNativeMessageSegments(chatId, event.messageId) : [];
     if (event.delivery && segments.length > 0) interpreter.handle(start);
-    else await this.handleChatStreamEvent(chatId, native.backend, entry.generation, streamState, start);
+    else await this.handleChatStreamEvent(chatId, native.backend, entry.generation, streamState, start, recovered);
     if (segments.length > 0) {
       interpreter.state.responseContent = segments.map((message) => message.content).join("");
       interpreter.state.totalResponseLength = interpreter.state.responseContent.length;
@@ -1255,7 +1294,8 @@ export class ChatConversationService implements ChatConversationPort {
       for (const event of history.events) {
         if (event.scope.kind !== "principal") continue;
         if (event.type === "message.start") messageId = event.messageId;
-        if (event.type === "message.complete" && messageId) finalMessages.set(messageId, event);
+        const currentId = ("messageId" in event ? event.messageId : undefined) ?? messageId;
+        if (event.type === "message.complete" && currentId) finalMessages.set(currentId, event);
       }
       for (const [index, event] of history.events.entries()) {
         // Resolved persistence promises alone do not let socket I/O progress.
@@ -1265,8 +1305,12 @@ export class ChatConversationService implements ChatConversationPort {
         if (event.type === "message.start") {
           const persisted = await this.state.getChatMessage(chatId, event.messageId);
           const final = finalMessages.get(event.messageId);
-          if (persisted && final) {
-            await this.reconcileNativeMessage({ chatId, entry, persisted, final });
+          const completedEmptyTurn = final !== undefined
+            && final.content.length === 0
+            && (final.attachments?.length ?? 0) === 0
+            && !native.unfinishedMessageIds.has(event.messageId);
+          if (final && (persisted || completedEmptyTurn)) {
+            if (persisted) await this.reconcileNativeMessage({ chatId, entry, persisted, final });
             native.unfinishedMessageIds.delete(event.messageId);
             native.retainedMessages.delete(event.messageId);
             this.rememberNativeCompletion(native.completedMessages, event.messageId);
@@ -1380,8 +1424,13 @@ export class ChatConversationService implements ChatConversationPort {
         id: message.id, kind: "message", timestamp: message.timestamp, payload: message,
       }], segments.slice(1).map((segment) => ({ id: segment.id, kind: "message" as const }))),
     });
+    streamState.transcriptMemory.unpersisted.messages.delete(message.id);
+    for (const id of segmentIds) streamState.transcriptMemory.unpersisted.messages.delete(id);
     streamState.transcriptMemory.messages = new TranscriptMemoryIndex(
-      nextState.messages, 1000, () => streamState.transcriptMemory.version.advance(),
+      nextState.messages,
+      1000,
+      () => streamState.transcriptMemory.version.advance(),
+      streamState.transcriptMemory.messages.truncated,
     );
     streamState.chat = { ...updated, state: { ...updated.state, messages: streamState.transcriptMemory.messages.values } };
     this.emitMessage(updated, message);
@@ -1484,10 +1533,22 @@ export class ChatConversationService implements ChatConversationPort {
     return this.startNativePrompt(options);
   }
 
-  private createChatStreamState(initialChat: Chat, maxEntries = Number.POSITIVE_INFINITY): ChatStreamConsumptionState {
-    const transcriptMemory = createChatTranscriptMemory(initialChat.state, maxEntries);
+  private createChatStreamState(
+    initialChat: Chat,
+    maxEntries = Number.POSITIVE_INFINITY,
+    previousMemory?: ChatTranscriptMemory,
+  ): ChatStreamConsumptionState {
+    const transcriptMemory = createChatTranscriptMemory(initialChat.state, maxEntries, previousMemory);
     return {
-      chat: initialChat,
+      chat: {
+        ...initialChat,
+        state: {
+          ...initialChat.state,
+          messages: transcriptMemory.messages.values,
+          logs: transcriptMemory.logs.values,
+          toolCalls: transcriptMemory.toolCalls.values,
+        },
+      },
       transcriptMemory,
       interpreter: this.createChatTranscriptInterpreter(transcriptMemory.toolCalls.values),
       lastStatusReloadAt: 0,
@@ -1612,6 +1673,7 @@ export class ChatConversationService implements ChatConversationPort {
     generation: number,
     streamState: ChatStreamConsumptionState,
     event: AgentEvent,
+    recovered = false,
   ): Promise<AgentStreamEventResult | void> {
     const forceMetadataReload =
       event.type !== "message.delta"
@@ -1628,8 +1690,6 @@ export class ChatConversationService implements ChatConversationPort {
     if (streamState.deletionCheckpointed) return { stop: true };
 
     const now = createTimestamp();
-    const eventLogId = event.delivery
-      ? `mesh-event:${event.delivery.executionId}:${event.delivery.sequence}:${event.type}` : undefined;
     const isInterrupted = !streamState.passiveMessage
       && (streamState.chat.state.status === "interrupting" || streamState.chat.state.interruptRequested);
 
@@ -1646,20 +1706,13 @@ export class ChatConversationService implements ChatConversationPort {
         return;
       }
       streamState.completedResponse = undefined;
-      streamState.chat = await this.emitChatLog(
-        streamState.chat,
-        "agent",
-        "AI started generating response",
-        { logKind: "system" },
-        eventLogId,
-        undefined,
-        { memory: streamState.transcriptMemory },
-      );
-      streamState.chat = await this.updateState(streamState.chat, {
-        ...streamState.chat.state,
-        activeMessageId: undefined,
-        lastActivityAt: now,
-      });
+      if (!recovered || streamState.chat.state.activeMessageId !== undefined) {
+        streamState.chat = await this.updateState(streamState.chat, {
+          ...streamState.chat.state,
+          activeMessageId: undefined,
+          ...(recovered ? {} : { lastActivityAt: now }),
+        });
+      }
       if (transcriptResult.checkpointRequested) {
         streamState.interpreter.acknowledgeCheckpoint();
       }
@@ -1811,20 +1864,6 @@ export class ChatConversationService implements ChatConversationPort {
             }, streamState.transcriptMemory)
           ).chat;
         }
-        if (completedMessage && (completedMessage.responseLength > 0 || completedMessage.hadResponseBlock)) {
-          streamState.chat = await this.emitChatLog(
-            streamState.chat,
-            "agent",
-            "AI finished generating response",
-            {
-              logKind: "system",
-              responseLength: completedMessage.responseLength,
-            },
-            eventLogId,
-            undefined,
-            { memory: streamState.transcriptMemory },
-          );
-        }
         streamState.interpreter.acknowledgeCheckpoint();
         streamState.completedResponse = completedMessage && completedMessage.responseLength > 0 ? {
           nativeMessageId: streamState.interpreter.state.currentMessageId,
@@ -1886,11 +1925,6 @@ export class ChatConversationService implements ChatConversationPort {
           adapter: event.scope.native?.adapter, operation: "observe", chatId,
           conversationId: event.scope.native?.conversationId,
         }, "warn");
-        streamState.chat = await this.emitChatLog(
-          streamState.chat, "warn", event.message,
-          { code: event.code, ...event.details },
-          eventLogId, now, { memory: streamState.transcriptMemory },
-        );
         streamState.chat = await this.updateState(streamState.chat, {
           ...streamState.chat.state,
           error: { message: event.message, code: event.code, timestamp: now },
@@ -2158,6 +2192,9 @@ export class ChatConversationService implements ChatConversationPort {
         ? { attachments: attachments ?? existingMessage?.attachments }
         : {}),
     };
+    if (memory && (!shouldPersist || !memory.messages.has(assistantMessage.id))) {
+      memory.unpersisted.messages.add(assistantMessage.id);
+    }
     const nextMessages = memory
       ? (memory.messages.upsert(assistantMessage), memory.messages.values)
       : chat.state.messages.some((existing) => existing.id === assistantMessage.id)
@@ -2181,6 +2218,9 @@ export class ChatConversationService implements ChatConversationPort {
         transcriptChanges: createTranscriptChangeSet(nextState, transcriptUpserts),
       })
       : { config: chat.config, state: nextState };
+    if (shouldPersist) {
+      memory?.unpersisted.messages.delete(assistantMessage.id);
+    }
     if (shouldEmitDelta && delta !== undefined) {
       this.emitter.emit({
         type: "chat.message.delta",
@@ -2253,6 +2293,9 @@ export class ChatConversationService implements ChatConversationPort {
       details,
       timestamp: existing?.timestamp ?? activityTimestamp,
     };
+    if (options.memory && (!shouldPersist || !options.memory.logs.has(entry.id))) {
+      options.memory.unpersisted.logs.add(entry.id);
+    }
     const logs = options.memory
       ? (options.memory.logs.upsert(entry), options.memory.logs.values)
       : chat.state.logs.findIndex((logEntry) => logEntry.id === entry.id) >= 0
@@ -2274,6 +2317,9 @@ export class ChatConversationService implements ChatConversationPort {
         }]),
       })
       : { config: chat.config, state: nextState };
+    if (shouldPersist) {
+      options.memory?.unpersisted.logs.delete(entry.id);
+    }
     if (options.delta !== undefined && id) {
       const responseContent = details?.["responseContent"];
       if (typeof responseContent === "string") {
@@ -2316,6 +2362,9 @@ export class ChatConversationService implements ChatConversationPort {
     tool: PersistedToolCall,
     memory?: ChatTranscriptMemory,
   ): Promise<Chat> {
+    if (memory && !memory.toolCalls.has(tool.id)) {
+      memory.unpersisted.toolCalls.add(tool.id);
+    }
     const toolCalls = memory
       ? (
         memory.toolCalls.upsert(tool),
@@ -2337,6 +2386,7 @@ export class ChatConversationService implements ChatConversationPort {
       }]),
       streaming: true,
     });
+    memory?.unpersisted.toolCalls.delete(tool.id);
     this.emitter.emit({
       type: "chat.tool_call",
       streamPosition,
@@ -2359,6 +2409,9 @@ export class ChatConversationService implements ChatConversationPort {
     const persistedTool = existing
       ? mergeToolCallRecord(existing, tool)
       : tool;
+    if (memory && !existing) {
+      memory.unpersisted.toolCalls.add(persistedTool.id);
+    }
     const toolCalls = memory
       ? (memory.toolCalls.upsert(persistedTool), memory.toolCalls.values)
       : existing
@@ -2379,6 +2432,7 @@ export class ChatConversationService implements ChatConversationPort {
       }]),
       streaming: true,
     });
+    memory?.unpersisted.toolCalls.delete(persistedTool.id);
     this.emitter.emit({
       type: "chat.tool_call",
       streamPosition,
