@@ -156,6 +156,15 @@ export function getProvisioningStatusBadgeVariant(status: string | undefined): B
   }
 }
 
+function createSidebarChatNode(chat: Chat): SidebarChatNode {
+  return {
+    chat,
+    title: chat.config.name,
+    badge: getChatStatusLabel(chat.state),
+    badgeVariant: getChatStatusBadgeVariant(getChatDisplayStatus(chat.state)),
+  };
+}
+
 function createWorkspaceTerminalNode(
   session: TerminalSession,
 ): SidebarWorkspaceTerminalNode {
@@ -170,6 +179,86 @@ function createWorkspaceTerminalNode(
 
 function sortByDesc<T>(items: T[], getValue: (item: T) => string): T[] {
   return [...items].sort((left, right) => getValue(right).localeCompare(getValue(left)));
+}
+
+function sortActiveWorkItems(items: SidebarActiveWorkItem[]): SidebarActiveWorkItem[] {
+  return [...items].sort((left, right) => {
+    const timestampComparison = getActiveWorkItemTimestamp(right).localeCompare(
+      getActiveWorkItemTimestamp(left),
+    );
+    return timestampComparison !== 0
+      ? timestampComparison
+      : left.key.localeCompare(right.key);
+  });
+}
+
+export function buildWorkspaceWorkItems(
+  workspace: Workspace,
+  chats: readonly Chat[],
+  terminalSessions: readonly TerminalSession[],
+): {
+  activityItems: SidebarActiveWorkItem[];
+  historyItems: SidebarActiveWorkItem[];
+} {
+  const activityItems: SidebarActiveWorkItem[] = [];
+  const historyItems: SidebarActiveWorkItem[] = [];
+
+  for (const chat of chats) {
+    const item: SidebarActiveWorkItem = {
+      kind: "chat",
+      key: `chat:${chat.config.id}`,
+      workspace,
+      workspaceName: workspace.name,
+      chatNode: createSidebarChatNode(chat),
+    };
+    if (chat.state.status === "done") {
+      historyItems.push(item);
+    } else {
+      activityItems.push(item);
+    }
+  }
+
+  for (const session of terminalSessions) {
+    activityItems.push({
+      kind: "terminal-session",
+      key: `terminal-session:${session.config.id}`,
+      workspace,
+      workspaceName: workspace.name,
+      sessionNode: createWorkspaceTerminalNode(session),
+    });
+  }
+
+  return {
+    activityItems: sortActiveWorkItems(activityItems),
+    historyItems: sortActiveWorkItems(historyItems),
+  };
+}
+
+export function buildExecutionHostWorkItems(
+  host: ExecutionHostDescriptor,
+  chats: readonly Chat[],
+  terminalSessions: readonly TerminalSession[],
+): {
+  terminalItems: SidebarActiveWorkItem[];
+  chatItems: SidebarActiveWorkItem[];
+} {
+  const terminalItems: SidebarActiveWorkItem[] = terminalSessions.map((session) => ({
+    kind: "execution-host-terminal",
+    key: `execution-host-terminal:${session.config.id}`,
+    host,
+    sessionNode: createExecutionHostTerminalNode(session),
+  }));
+  const chatItems: SidebarActiveWorkItem[] = chats.map((chat) => ({
+    kind: "execution-host-chat",
+    key: `execution-host-chat:${chat.config.id}`,
+    host,
+    chatNode: createSidebarChatNode(chat),
+  }));
+
+  return {
+    terminalItems: sortActiveWorkItems(terminalItems),
+    chatItems: sortActiveWorkItems(chatItems),
+  };
 }
 
 export function buildWorkspaceSidebarGroups({
@@ -210,12 +299,7 @@ export function buildWorkspaceSidebarGroups({
       (terminal) => terminal.config.createdAt,
     )
       .map(createWorkspaceTerminalNode);
-    const chatNodes = workspaceChats.map((chat) => ({
-      chat,
-      title: chat.config.name,
-      badge: getChatStatusLabel(chat.state),
-      badgeVariant: getChatStatusBadgeVariant(getChatDisplayStatus(chat.state)),
-    }));
+    const chatNodes = workspaceChats.map(createSidebarChatNode);
     const activeChatNodes = chatNodes.filter((chatNode) => chatNode.chat.state.status !== "done");
     const historyChatNodes = chatNodes.filter((chatNode) => chatNode.chat.state.status === "done");
 
@@ -294,14 +378,7 @@ export function buildActiveWorkSidebarItems(
     }
   }
 
-  return items.sort((left, right) => {
-    const timestampComparison = getActiveWorkItemTimestamp(right).localeCompare(
-      getActiveWorkItemTimestamp(left),
-    );
-    return timestampComparison !== 0
-      ? timestampComparison
-      : left.key.localeCompare(right.key);
-  });
+  return sortActiveWorkItems(items);
 }
 
 export function getActiveWorkItemTimestamp(item: SidebarActiveWorkItem): string {
@@ -413,20 +490,10 @@ export function buildExecutionHostSidebarNodes({
       terminalSessions: sortByDesc(hostTerminalSessions, (session) => session.createdAt),
       chats: sortByDesc(hostChats, (chat) => chat.config.updatedAt)
         .filter((chat) => chat.state.status !== "done")
-        .map((chat) => ({
-          chat,
-          title: chat.config.name,
-          badge: getChatStatusLabel(chat.state),
-          badgeVariant: getChatStatusBadgeVariant(getChatDisplayStatus(chat.state)),
-        })),
+        .map(createSidebarChatNode),
       historyChats: sortByDesc(hostChats, (chat) => chat.config.updatedAt)
         .filter((chat) => chat.state.status === "done")
-        .map((chat) => ({
-          chat,
-          title: chat.config.name,
-          badge: getChatStatusLabel(chat.state),
-          badgeVariant: getChatStatusBadgeVariant(getChatDisplayStatus(chat.state)),
-        })),
+        .map(createSidebarChatNode),
     };
   });
 }
