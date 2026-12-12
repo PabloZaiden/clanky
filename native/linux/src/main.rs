@@ -1,9 +1,14 @@
 mod assets;
 mod controller;
+mod frontend_alignment;
 mod network;
 mod updates;
 
 use controller::Controller;
+use frontend_alignment::{
+    AssetSource, FrontendAlignmentCoordinator, FrontendRootState, SharedFrontendRoot,
+    TauriBundledAssets,
+};
 use network::NetworkMode;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -455,7 +460,33 @@ fn setup(app: &mut tauri::App) -> DesktopResult<()> {
     }
     let endpoint = SharedEndpoint::default();
     let controller = Controller::new(root.join("Controller"), endpoint.clone())?;
-    let origin = assets::serve(app.handle().clone(), listener, endpoint.clone())?;
+    let roots: SharedFrontendRoot = Arc::new(RwLock::new(FrontendRootState::new(
+        AssetSource::Embedded,
+    )));
+    let notify_app = app.handle().clone();
+    let alignment = Arc::new(FrontendAlignmentCoordinator::new(
+        root.join("FrontendAlignment"),
+        Arc::new(TauriBundledAssets::new(app.handle().clone())),
+        roots.clone(),
+        Arc::new(move |ready| {
+            let handle = notify_app.clone();
+            let _ = notify_app.run_on_main_thread(move || {
+                if let Some(window) = handle.get_webview_window("main") {
+                    let _ = window.eval(&format!(
+                        "window.clankySetFrontendAlignmentReady?.({});",
+                        if ready { "true" } else { "false" }
+                    ));
+                }
+            });
+        }),
+    ));
+    let origin = assets::serve(
+        app.handle().clone(),
+        listener,
+        endpoint.clone(),
+        roots,
+        alignment.clone(),
+    )?;
     let automatic = preferences.settings.automatic;
     let direct_https = matches!(preferences.settings.network, NetworkMode::Direct(_));
     let initial_path = match preferences.settings.connection {
@@ -558,10 +589,25 @@ fn setup(app: &mut tauri::App) -> DesktopResult<()> {
     let navigation_origin = origin.origin();
     let script_origin = serde_json::to_string(origin.origin().ascii_serialization().as_str())
         .map_err(|e| e.to_string())?;
+    let script_token = serde_json::to_string(alignment.token()).map_err(|e| e.to_string())?;
     let script = format!(
         r#"if (location.origin === {script_origin}) {{
           window.clankyLocalController = location.pathname.startsWith("/local/");
           window.clankyOpenAuthorizationUrl = url => {{ location.assign(url); }};
+          window.clankyFrontendAlignment = {{
+            setEndpoint: endpoint => fetch("/__clanky_frontend_alignment/endpoint", {{
+              method: "POST",
+              headers: {{
+                "Content-Type": "application/json",
+                "X-Clanky-Alignment-Token": {script_token}
+              }},
+              body: JSON.stringify({{ endpoint: typeof endpoint === "string" ? endpoint : null }})
+            }}).then(() => undefined),
+            isReady: () => fetch("/__clanky_frontend_alignment/status", {{
+              headers: {{ "X-Clanky-Alignment-Token": {script_token} }}
+            }}).then(response => response.ok ? response.json() : {{ ready: false }})
+              .then(data => Boolean(data && data.ready))
+          }};
         }}"#
     );
     let window = WebviewWindowBuilder::new(
@@ -602,8 +648,12 @@ fn setup(app: &mut tauri::App) -> DesktopResult<()> {
     .map_err(|e| e.to_string())?;
 
     let window_app = app.handle().clone();
-    window.on_window_event(move |event| {
-        if let WindowEvent::CloseRequested { api, .. } = event {
+    let window_alignment = alignment.clone();
+    window.on_window_event(move |event| match event {
+        WindowEvent::Focused(true) => {
+            window_alignment.recheck();
+        }
+        WindowEvent::CloseRequested { api, .. } => {
             if !window_app
                 .state::<Desktop>()
                 .quitting
@@ -613,6 +663,7 @@ fn setup(app: &mut tauri::App) -> DesktopResult<()> {
                 do_menu(&window_app, "quit");
             }
         }
+        _ => {}
     });
     let supervisor = app.handle().clone();
     std::thread::Builder::new()

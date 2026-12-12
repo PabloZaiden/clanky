@@ -64,6 +64,7 @@ final class NativeToolbar: NSObject, ObservableObject, WKScriptMessageHandlerWit
     private var generation = 0
     private weak var webView: WKWebView?
     private var onError: ((String) -> Void)?
+    var onHomeActivated: (() -> Bool)?
     private var layout: NativeToolbarLayout?
     private let origin: URL
 
@@ -247,6 +248,9 @@ final class NativeToolbar: NSObject, ObservableObject, WKScriptMessageHandlerWit
     func activate(_ id: String, scope: String) {
         guard let item = item(id, scope: scope), !item.disabled, !item.busy, let webView else {
             onError?("This toolbar action is no longer available.")
+            return
+        }
+        if id == "sidebar:home", onHomeActivated?() == true {
             return
         }
         let onError = onError

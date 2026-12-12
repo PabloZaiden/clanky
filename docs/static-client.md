@@ -57,22 +57,20 @@ Each channel contains both connection modes:
 | `collaboration/` | Upload an invitation file for Direct or Relay collaboration |
 
 Use the [site root](https://pablozaiden.github.io/clanky/) to choose a channel.
-Each channel also links to its deployed commit. `build-info.json` identifies
-the client version and source; `frontend-update.json` verifies the exact
-frontend snapshot. Its digest is an integrity identifier, not an ordered
-release version. Publish metadata and assets together.
-Update-enabled [iPhone/iPad apps](apple-apps.md#frontend-updates-on-iphone-and-ipad)
-use this metadata for frontend-only updates; public App Store builds do not.
-The update-enabled app's native iOS Settings toggle
-selects stable by default or latest; an explicit change can install an older
-channel version without clearing web sessions.
+Each channel also links to its deployed commit. `build-info.json` identifies the client version and source;
+`frontend-update.json` verifies the exact frontend snapshot. Its digest is an
+integrity identifier, not an ordered release version. Publish metadata and
+assets together. Every Clanky controller also serves this same complete frontend
+package publicly at `GET`/`HEAD /api/frontend/*` (including in `--api-only`
+mode) with `Cache-Control: no-store` so native Linux, macOS, and iOS apps can
+silently align their UI with whichever controller version they connect to.
 Sidebar and Settings / About show the
 client's own embedded build version, including in collaboration mode without
 a server connection. Stable uses the exact release version and source revision;
 latest uses the rolling version with its UTC day, time, and short commit.
 Compare the channel and deployed commit when investigating browser behavior
 or API compatibility. Browser clients still require a reload after deployment to pick
-up the new frontend; they do not install the native app's downloaded snapshots.
+up the new frontend; they do not install the native app's aligned snapshots.
 
 The [Pages workflow](../.github/workflows/pages.yml) builds PRs without
 publishing. Main merges do not deploy: the

@@ -63,6 +63,24 @@ the app-owned controller, replaces the AppImage, and restarts.
 Keep the AppImage in a location you can write to. The update replaces both
 the shell and the controller, not your data or a standalone Clanky install.
 
+### Controller frontend alignment
+
+When connected to a Clanky controller (remote HTTPS, loopback HTTP, or Direct
+collaboration targeting a single active controller URL, excluding
+the built-in offline demo), the desktop app silently checks
+`<controller>/api/frontend/build-info.json` in the background. If the controller
+serves a different frontend version or revision than the active UI, the app
+downloads and verifies the full frontend snapshot with SHA-256 integrity checks
+under `$XDG_DATA_HOME/com.clanky.desktop/FrontendAlignment/` and stages it
+without interrupting the active session.
+
+While an aligned frontend is staged, the sidebar's **Reload** button glows
+subtly. The aligned UI activates automatically on the next launch, when clicking
+**Reload**, or when navigating to **Home**. If the controller does not expose
+`/api/frontend/*` or is unreachable, alignment stays silent and the current UI
+continues running. Installing a newer AppImage with a different bundled frontend
+supersedes older saved alignment selections on launch.
+
 ## Build and sign
 
 On native x64 or ARM64 Linux, use Bun, Rust 1.94.1 or later, a C compiler and

@@ -28,7 +28,6 @@
 				A00000000000000000000004,
 				A00000000000000000000005,
 				A00000000000000000000006,
-				A00000000000000000000007,
 				A00000000000000000000040,
 				A00000000000000000000045,
 				A00000000000000000000003,
@@ -56,12 +55,6 @@
 			lastKnownFileType = folder;
 			name = Web;
 			path = ../dist/apple/Web;
-			sourceTree = "<group>";
-		};
-		A00000000000000000000007 = {
-			isa = PBXFileReference;
-			lastKnownFileType = "wrapper.plug-in";
-			path = Configuration/Settings.bundle;
 			sourceTree = "<group>";
 		};
 		A00000000000000000000010 = {
@@ -214,12 +207,8 @@
 		A00000000000000000000032 = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = (A00000000000000000000038, A00000000000000000000039);
+			files = (A00000000000000000000038);
 			runOnlyForDeploymentPostprocessing = 0;
-		};
-		A00000000000000000000039 = {
-			isa = PBXBuildFile;
-			fileRef = A00000000000000000000007;
 		};
 		A00000000000000000000034 = {
 			isa = PBXFileReference;
@@ -237,7 +226,6 @@
 		A00000000000000000000036 = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CLANKY_FRONTEND_UPDATES = enabled;
 				CODE_SIGN_STYLE = Automatic;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Configuration/iOS.plist;
@@ -254,7 +242,6 @@
 		A00000000000000000000037 = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CLANKY_FRONTEND_UPDATES = enabled;
 				CODE_SIGN_STYLE = Automatic;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Configuration/iOS.plist;

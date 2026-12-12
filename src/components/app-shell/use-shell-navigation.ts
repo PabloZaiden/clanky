@@ -8,6 +8,7 @@ import {
 import { getShellShortcutForKeyboardEvent, isEditableShortcutTarget } from "./shell-shortcuts";
 import { getClankyRouteUnavailableReason } from "../../client-sdk/capabilities";
 import { isPerformanceCaptureEnabled, notePerformanceChatNavigation } from "@/platform/web/performance-stats";
+import { activatePendingFrontendAlignment } from "@/platform/web/frontend-alignment";
 import { getRouteString } from "./route-fields";
 
 export const HOME_ROUTE: WebAppRoute = { view: "home" };
@@ -27,8 +28,16 @@ export function useShellNavigation({
 }: UseShellNavigationOptions) {
   const webAppRootRef = useRef<WebAppRootController>(null);
   const currentChatId = useRef<string | undefined>(undefined);
+  const previousViewRef = useRef<string | undefined>(undefined);
   const navigation = useRef<{ hash: string; start: number } | undefined>(undefined);
   const handleWebRouteChange = useCallback((nextRoute: WebAppRoute) => {
+    const previousView = previousViewRef.current;
+    previousViewRef.current = nextRoute.view;
+    if (previousView !== undefined && previousView !== "home" && nextRoute.view === "home") {
+      if (activatePendingFrontendAlignment({ navigateHome: true })) {
+        return;
+      }
+    }
     const chatId = nextRoute.view === "chat" ? getRouteString(nextRoute, "chatId") : undefined;
     if (chatId !== currentChatId.current) {
       const opening = navigation.current;
@@ -44,6 +53,19 @@ export function useShellNavigation({
   }, []);
   const focusSidebarSearch = useCallback(() => {
     webAppRootRef.current?.sidebar.focusSearch();
+  }, []);
+
+  useEffect(() => {
+    // Activate a staged controller-aligned frontend even when Home is clicked while already on Home.
+    const handleHomeBrandClick = (event: MouseEvent) => {
+      if (!(event.target instanceof Element)) return;
+      if (!event.target.closest(".wapp-sidebar-header .wapp-brand")) return;
+      if (activatePendingFrontendAlignment({ navigateHome: true })) {
+        event.preventDefault();
+      }
+    };
+    document.addEventListener("click", handleHomeBrandClick, true);
+    return () => document.removeEventListener("click", handleHomeBrandClick, true);
   }, []);
 
   useEffect(() => {
@@ -79,6 +101,9 @@ export function useShellNavigation({
         return;
       }
       if (shortcut.route) {
+        if (shortcut.route.view === "home" && activatePendingFrontendAlignment({ navigateHome: true })) {
+          return;
+        }
         navigateWithinShell(shortcut.route);
       }
     };

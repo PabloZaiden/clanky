@@ -16,7 +16,6 @@ enum ClankyEntry {
 struct ClankyApp: App {
     @StateObject private var model = AppModel()
     #if os(iOS)
-    @Environment(\.scenePhase) private var scenePhase
     @UIApplicationDelegateAdaptor(ClankyApplicationDelegate.self) private var appDelegate
     #endif
     #if os(macOS)
@@ -37,11 +36,6 @@ struct ClankyApp: App {
                     #endif
                     await model.start()
                 }
-                #if os(iOS)
-                .onChange(of: scenePhase) { _, phase in
-                    if phase == .active { model.frontendSettingsChanged() }
-                }
-                #endif
         }
         #if os(macOS)
         .defaultSize(width: 1200, height: 800)
@@ -147,35 +141,10 @@ struct BrowserWindow: View {
                     Button("Retry") { Task { await app.start() } }
                 }
             } else {
-                #if os(iOS)
-                if let offer = app.updateOffer {
-                    ContentUnavailableView {
-                        Label("Development frontend", systemImage: "hammer")
-                    } description: {
-                        Text("Replace \(offer.currentVersion) with \(offer.version) (\(offer.revision.prefix(7)))?")
-                    } actions: {
-                        Button("Update") { app.answerUpdate(true) }
-                        Button("Keep Current") { app.answerUpdate(false) }
-                    }
-                } else {
-                    ProgressView(app.startupMessage)
-                }
-                #else
                 ProgressView("Opening Clanky…")
-                #endif
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        #if os(iOS)
-        .alert("Frontend Update", isPresented: Binding(
-            get: { app.origin != nil && app.updateWarning != nil },
-            set: { if !$0 { app.updateWarning = nil } }
-        )) {
-            Button("OK") { app.updateWarning = nil }
-        } message: {
-            Text(app.updateWarning ?? "")
-        }
-        #endif
         #if os(macOS)
         .alert("Local Controller", isPresented: Binding(
             get: { controller.error != nil },
@@ -208,9 +177,23 @@ private struct BrowserSession: View {
         let initialURL: URL? = nil
         let controllerTrust: (@MainActor (URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?)?)? = nil
         #endif
-        _browser = StateObject(wrappedValue: BrowserModel(origin: origin, initialURL: initialURL, controllerTrust: controllerTrust, ensureAssets: {
-            try await app.ensureAssets()
-        }))
+        _browser = StateObject(wrappedValue: BrowserModel(
+            origin: origin,
+            initialURL: initialURL,
+            controllerTrust: controllerTrust,
+            onEndpointChanged: { [weak app] endpoint in
+                app?.setConnectedEndpoint(endpoint)
+            },
+            isFrontendAlignmentReady: { [weak app] in
+                app?.frontendAlignmentReady ?? false
+            },
+            currentAssetRoot: { [weak app] in
+                app?.activeAssetRoot
+            },
+            ensureAssets: {
+                try await app.ensureAssets()
+            }
+        ))
     }
 
     var body: some View {
@@ -221,17 +204,21 @@ private struct BrowserSession: View {
             #endif
             app.setScenePhase(scenePhase, for: sceneID)
             browser.setScenePhase(scenePhase)
+            browser.setFrontendAlignmentReady(app.frontendAlignmentReady)
         }
         .onChange(of: scenePhase) { _, phase in
             app.setScenePhase(phase, for: sceneID)
             browser.setScenePhase(phase)
         }
+        .onChange(of: app.frontendAlignmentReady) { _, ready in
+            browser.setFrontendAlignmentReady(ready)
+        }
+        .onChange(of: app.activeAssetRoot) { _, _ in
+            browser.activeAssetRootChanged()
+        }
         #if os(iOS)
         .onChange(of: sceneDelegate.safeThemeRequested) { _, requested in
             if requested, sceneDelegate.takeSafeThemeRequest() { browser.openWithoutTheme() }
-        }
-        .onChange(of: app.frontendRevision) { _, _ in
-            browser.frontendChanged()
         }
         #endif
         #if os(macOS)

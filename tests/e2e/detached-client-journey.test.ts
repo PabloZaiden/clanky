@@ -27,6 +27,88 @@ async function verifyStaticArtifacts(origin: string): Promise<void> {
   }
 }
 
+async function verifyControllerFrontendPackage(
+  remote: (path: string, options?: RequestInit) => Promise<Response>,
+): Promise<void> {
+  const buildInfoHead = await remote("/api/frontend/build-info.json", { method: "HEAD" });
+  expect(buildInfoHead.status).toBe(200);
+  expect(buildInfoHead.headers.get("cache-control")).toContain("no-store");
+  await buildInfoHead.body?.cancel();
+
+  const buildInfoResponse = await remote("/api/frontend/build-info.json");
+  expect(buildInfoResponse.status).toBe(200);
+  expect(buildInfoResponse.headers.get("content-type")).toContain("application/json");
+  expect(buildInfoResponse.headers.get("cache-control")).toContain("no-store");
+  expect(buildInfoResponse.headers.get("access-control-allow-origin")).toBe("*");
+  const buildInfo = await buildInfoResponse.json() as {
+    revision: string;
+    version: string;
+    builtAt: string;
+    update: { manifest: string; bytes: number; sha256: string };
+  };
+  expect(buildInfo.revision).toMatch(/^[a-f0-9]{40}$/);
+  expect(buildInfo.version.length).toBeGreaterThan(0);
+  expect(buildInfo.update.manifest).toBe("frontend-update.json");
+
+  const manifestResponse = await remote(`/api/frontend/${buildInfo.update.manifest}`);
+  expect(manifestResponse.status).toBe(200);
+  expect(manifestResponse.headers.get("cache-control")).toContain("no-store");
+  const manifestBytes = new Uint8Array(await manifestResponse.arrayBuffer());
+  expect(manifestBytes.byteLength).toBe(buildInfo.update.bytes);
+  expect(new Bun.CryptoHasher("sha256").update(manifestBytes).digest("hex")).toBe(buildInfo.update.sha256);
+
+  const manifest = JSON.parse(new TextDecoder().decode(manifestBytes)) as {
+    revision: string;
+    version: string;
+    files: Array<{ path: string; bytes: number; sha256: string }>;
+  };
+  expect(manifest.revision).toBe(buildInfo.revision);
+  expect(manifest.version).toBe(buildInfo.version);
+
+  const paths = new Set(manifest.files.map(file => file.path));
+  for (const required of [
+    "index.html",
+    "favicon.svg",
+    "privacy/index.html",
+    "api/index.html",
+    "api/webapp-client.json",
+    "collaboration/index.html",
+    "collaboration/webapp-client.json",
+  ]) {
+    expect(paths.has(required)).toBe(true);
+  }
+
+  for (const entry of manifest.files) {
+    const response = await remote(`/api/frontend/${entry.path}`);
+    expect(response.status).toBe(200);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    expect(bytes.byteLength).toBe(entry.bytes);
+    expect(new Bun.CryptoHasher("sha256").update(bytes).digest("hex")).toBe(entry.sha256);
+    if (entry.path === "api/webapp-client.json") {
+      expect(JSON.parse(new TextDecoder().decode(bytes))).toEqual({
+        mode: "remote",
+        version: buildInfo.version,
+      });
+    } else if (entry.path === "collaboration/webapp-client.json") {
+      expect(JSON.parse(new TextDecoder().decode(bytes))).toEqual({
+        mode: "external",
+        version: buildInfo.version,
+      });
+    }
+  }
+
+  for (const rejected of [
+    "/api/frontend/",
+    "/api/frontend/missing-file.txt",
+    "/api/frontend/..%2Fpackage.json",
+    "/api/frontend/api/..%2F..%2Fpackage.json",
+  ]) {
+    const response = await remote(rejected);
+    expect(response.status).toBe(404);
+    await response.body?.cancel();
+  }
+}
+
 test("a statically hosted client authorizes, works with private files and retires its own session", async () => {
   const application = await E2EApplication.create();
   let staticHost: ReturnType<typeof Bun.serve> | undefined;
@@ -60,6 +142,7 @@ test("a statically hosted client authorizes, works with private files and retire
       requestHostname: "localhost",
       env: { CLANKY_API_ONLY: "true" },
     });
+    await verifyControllerFrontendPackage(remote);
     const cookies = new CookieJar();
     await bootstrapOwner(application, cookies);
     const clientId = `detached-${crypto.randomUUID()}`;

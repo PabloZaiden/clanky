@@ -189,7 +189,6 @@ if (linux) {
       /\$\(([^)]+)\)/g,
       (_, name: string) => Bun.escapeHTML(name === "EXECUTABLE_NAME" ? product : setting(name)),
     );
-    await cp(resolve("native/Configuration/Settings.bundle"), `${staging}/Settings.bundle`, { recursive: true });
     await Bun.write(`${staging}/Info.plist`, plist);
     // Preserve linked-SDK behavior: xtool otherwise uses the deployment target as the SDK version.
     await Bun.write(`${staging}/Package.swift`, `// swift-tools-version: 6.4
@@ -215,7 +214,6 @@ infoPath: Info.plist
 iconPath: Shared/Assets.xcassets/AppIcon.appiconset/ios-1024.png
 resources:
   - ../Web
-  - Settings.bundle
   - Shared/PrivacyInfo.xcprivacy
 skipLSP: true
 `);
