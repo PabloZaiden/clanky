@@ -68,8 +68,10 @@ credentials, real account information, or unsupported capabilities.
 > includes microphone permission, file selection/export, and platform-specific
 > navigation controls.
 >
-> The App Store build uses the frontend packaged in the signed app and does
-> not download frontend updates. Frontend changes require an app update.
+> The app packages its own bundled frontend and, when connected to a user-chosen
+> Clanky controller, can silently align its static web assets with that
+> controller's `/api/frontend/*` package to keep UI and API versions compatible.
+> The built-in offline demonstration uses only the bundled frontend.
 >
 > For an isolated demonstration, choose "Connect to an API" and enter
 > `https://demo-controller` in the existing server-address field. This is a
@@ -188,10 +190,10 @@ are preserved. Inherited metadata and screenshots must pass preflight, and
 changed behavior still needs updated store/reviewer information. The workflow
 must not be run just to validate tooling.
 
-Public App Store builds must use the bundled frontend and omit the frontend
-Settings bundle, regardless of saved channels or downloaded snapshots from an
-earlier installation. Ordinary internal TestFlight builds keep their existing
-frontend updates and Settings toggle.
+All iOS builds (both TestFlight and public App Store) omit the obsolete
+frontend `Settings.bundle`, package their bundled frontend, and silently align
+their static frontend assets with the connected Clanky controller's
+`/api/frontend/*` package when versions differ.
 
 Before marking a version ready to submit:
 
@@ -202,7 +204,7 @@ Before marking a version ready to submit:
 - Validate the shipping iPhone/iPad app, microphone denial, file selection/export,
   layout/keyboard behavior, and foreground recovery on supported devices.
 - Inspect the signed archive and exported app for `PrivacyInfo.xcprivacy`,
-  the bundled-only frontend policy and absence of the frontend Settings bundle,
+  absence of the obsolete frontend `Settings.bundle`,
   declared permissions, signing, version, architecture, and
   accurate encryption/export declarations. Source files alone are not evidence
   that an exported app includes the correct resources.

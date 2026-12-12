@@ -63,15 +63,14 @@ jobs:
           path: publication-tooling
           persist-credentials: false
 
-      - name: Require release containing bundled-only App Store tooling
+      - name: Require release containing App Store tooling
         if: inputs.app_store
         working-directory: release-source
         shell: bash
         run: |
           set -euo pipefail
-          if [[ ! -f scripts/ios-app-store.ts ]] \
-            || ! grep -q '<key>ClankyFrontendUpdates</key>' native/Configuration/iOS.plist; then
-            echo "The latest release predates bundled-only App Store builds. Create a normal release after merging this tooling first." >&2
+          if [[ ! -f scripts/ios-app-store.ts ]] || [[ -d native/Configuration/Settings.bundle ]]; then
+            echo "The latest release predates current App Store distribution tooling. Create a normal release after merging this tooling first." >&2
             exit 1
           fi
 

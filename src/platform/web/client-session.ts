@@ -7,6 +7,7 @@ import {
 import { readStorage, writeStorage } from "./storage";
 import { recordClientSessionDiagnostic, startClientSessionDiagnostics } from "./client-session-diagnostics";
 import { beginPerformanceSpan, performanceFailure } from "./performance-stats";
+import { initializeFrontendAlignment, reportFrontendAlignmentEndpoint } from "./frontend-alignment";
 import { DEMO_CONTROLLER_ENDPOINT, isDemoControllerEndpoint, startDemoStorage } from "@/client-sdk/demo/storage";
 import { startDemoController, stopDemoController } from "@/client-sdk/demo/controller";
 
@@ -44,6 +45,9 @@ const listeners = new Set<() => void>();
 
 function update(change: Partial<WebAppClientSession>): void {
   state = { ...state, ...change };
+  if (state.enabled) {
+    reportFrontendAlignmentEndpoint(state.endpoint, { demo: state.demo });
+  }
   for (const listener of listeners) listener();
 }
 
@@ -64,6 +68,7 @@ export function normalizeClientEndpoint(value: string): string {
 
 export function configureRemoteClient(defaultEndpoint?: string, options: WebAppRemoteClientOptions = {}): void {
   startClientSessionDiagnostics();
+  initializeFrontendAlignment();
   if (options.credentialStore) {
     if (hydration) throw new Error("Configure native credential storage before rendering the application.");
     store = options.credentialStore;

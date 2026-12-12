@@ -1,13 +1,29 @@
-use crate::{DesktopResult, SharedEndpoint};
+use crate::{
+    frontend_alignment::{AssetSource, FrontendAlignmentCoordinator, SharedFrontendRoot},
+    DesktopResult, SharedEndpoint,
+};
 use percent_encoding::percent_decode_str;
+use serde::Deserialize;
 use serde_json::Value;
 use socket2::{Domain, Socket, Type};
 use std::{
     collections::HashSet,
+    fs,
+    io::Read,
     net::{Ipv4Addr, SocketAddrV4, TcpListener},
+    path::Path,
+    sync::Arc,
 };
 use tauri::{AppHandle, Url};
 use tiny_http::{Header, Method, Request, Response, Server};
+
+const ALIGNMENT_ENDPOINT_PATH: &str = "/__clanky_frontend_alignment/endpoint";
+const ALIGNMENT_STATUS_PATH: &str = "/__clanky_frontend_alignment/status";
+
+#[derive(Deserialize)]
+struct AlignmentEndpointPayload {
+    endpoint: Option<String>,
+}
 
 pub fn bind(port: u16) -> DesktopResult<TcpListener> {
     let bind = || -> std::io::Result<TcpListener> {
@@ -20,15 +36,18 @@ pub fn bind(port: u16) -> DesktopResult<TcpListener> {
     bind()
         .map_err(|error| format!("Cannot open the local Clanky interface on port {port}: {error}"))
 }
+
 pub fn serve(
     app: AppHandle,
     listener: TcpListener,
     endpoint: SharedEndpoint,
+    roots: SharedFrontendRoot,
+    alignment: Arc<FrontendAlignmentCoordinator>,
 ) -> DesktopResult<Url> {
     let address = listener.local_addr().map_err(|error| error.to_string())?;
     let origin = Url::parse(&format!("http://{address}/")).map_err(|error| error.to_string())?;
     let server = Server::from_listener(listener, None).map_err(|error| error.to_string())?;
-    let paths = app
+    let paths: HashSet<String> = app
         .asset_resolver()
         .iter()
         .map(|(path, _)| path.trim_start_matches('/').to_owned())
@@ -38,7 +57,8 @@ pub fn serve(
         .spawn(move || {
             let host = address.to_string();
             for request in server.incoming_requests() {
-                if let Err(error) = respond(request, &app, &host, &endpoint, &paths) {
+                if let Err(error) = respond(request, &app, &host, &endpoint, &paths, &roots, &alignment)
+                {
                     if error.kind() != std::io::ErrorKind::BrokenPipe {
                         eprintln!("Clanky UI response failed: {error}");
                     }
@@ -67,16 +87,74 @@ fn asset_path(target: &str) -> Option<String> {
     }
 }
 
+fn is_document_entry_path(relative: &str) -> bool {
+    matches!(
+        relative,
+        "index.html" | "api/index.html" | "local/index.html" | "collaboration/index.html"
+    )
+}
+
+fn has_valid_alignment_token(request: &Request, expected: &str) -> bool {
+    let mut headers = request
+        .headers()
+        .iter()
+        .filter(|header| header.field.equiv("X-Clanky-Alignment-Token"));
+    headers.next().map(|header| header.value.as_str()) == Some(expected) && headers.next().is_none()
+}
+
+fn json_response(status: u16, body: &str) -> Response<std::io::Cursor<Vec<u8>>> {
+    let mut response = Response::from_data(body.as_bytes().to_vec()).with_status_code(status);
+    for (name, value) in [
+        ("Content-Type", "application/json; charset=utf-8"),
+        ("Cache-Control", "no-store"),
+        ("X-Content-Type-Options", "nosniff"),
+    ] {
+        response.add_header(Header::from_bytes(name, value).expect("valid json response header"));
+    }
+    response
+}
+
+fn respond_alignment(
+    mut request: Request,
+    url_path: &str,
+    alignment: &Arc<FrontendAlignmentCoordinator>,
+) -> std::io::Result<()> {
+    if !has_valid_alignment_token(&request, alignment.token()) {
+        return request.respond(Response::empty(403));
+    }
+    match (request.method(), url_path) {
+        (Method::Get, ALIGNMENT_STATUS_PATH) => {
+            let body = if alignment.is_ready() {
+                r#"{"ready":true}"#
+            } else {
+                r#"{"ready":false}"#
+            };
+            request.respond(json_response(200, body))
+        }
+        (Method::Post, ALIGNMENT_ENDPOINT_PATH) => {
+            let mut body = Vec::new();
+            if request.as_reader().take(4097).read_to_end(&mut body).is_err() || body.len() > 4096 {
+                return request.respond(Response::empty(400));
+            }
+            let Ok(payload) = serde_json::from_slice::<AlignmentEndpointPayload>(&body) else {
+                return request.respond(Response::empty(400));
+            };
+            alignment.set_endpoint(payload.endpoint.as_deref());
+            request.respond(json_response(200, "{}"))
+        }
+        _ => request.respond(Response::empty(405)),
+    }
+}
+
 fn respond(
     request: Request,
     app: &AppHandle,
     host: &str,
     endpoint: &SharedEndpoint,
     paths: &HashSet<String>,
+    roots: &SharedFrontendRoot,
+    alignment: &Arc<FrontendAlignmentCoordinator>,
 ) -> std::io::Result<()> {
-    if !matches!(request.method(), Method::Get | Method::Head) {
-        return request.respond(Response::empty(405));
-    }
     let mut hosts = request
         .headers()
         .iter()
@@ -84,9 +162,30 @@ fn respond(
     if hosts.next().map(|header| header.value.as_str()) != Some(host) || hosts.next().is_some() {
         return request.respond(Response::empty(400));
     }
+    let url_path = request.url().split('?').next().unwrap_or("").to_owned();
+    if url_path == ALIGNMENT_ENDPOINT_PATH || url_path == ALIGNMENT_STATUS_PATH {
+        return respond_alignment(request, &url_path, alignment);
+    }
+    if !matches!(request.method(), Method::Get | Method::Head) {
+        return request.respond(Response::empty(405));
+    }
     let Some(relative) = asset_path(request.url()) else {
         return request.respond(Response::empty(400));
     };
+    if request.method() == &Method::Get && is_document_entry_path(&relative) {
+        let promoted = {
+            let mut guard = roots.write().expect("frontend root lock");
+            if let Some(pending) = guard.pending.take() {
+                guard.active = pending;
+                true
+            } else {
+                false
+            }
+        };
+        if promoted {
+            alignment.on_root_promoted();
+        }
+    }
     let local = relative.strip_prefix("local/");
     let local_endpoint =
         local.and_then(|_| endpoint.read().expect("controller endpoint lock").clone());
@@ -94,29 +193,43 @@ fn respond(
         return request.respond(Response::empty(404));
     }
     let path = local.map_or_else(|| relative.clone(), |path| format!("api/{path}"));
-    if !paths.contains(&path) {
-        return request.respond(Response::empty(404));
-    }
-    let Some(asset) = app.asset_resolver().get(path.clone()) else {
-        return request.respond(Response::empty(404));
+    let active_source = roots.read().expect("frontend root lock").active.clone();
+
+    let (raw_bytes, mime_type, csp_header) = match active_source {
+        AssetSource::Embedded => {
+            if !paths.contains(&path) {
+                return request.respond(Response::empty(404));
+            }
+            let Some(asset) = app.asset_resolver().get(path.clone()) else {
+                return request.respond(Response::empty(404));
+            };
+            (asset.bytes, asset.mime_type, asset.csp_header)
+        }
+        AssetSource::Directory(dir) => {
+            let Some(bytes) = read_directory_asset(&dir, &path) else {
+                return request.respond(Response::empty(404));
+            };
+            (bytes, content_type_for_path(&path).to_owned(), None)
+        }
     };
+
     let body = if matches!(
         path.as_str(),
         "api/webapp-client.json" | "collaboration/webapp-client.json"
     ) {
-        match bootstrap(&asset.bytes, local_endpoint.as_deref()) {
+        match bootstrap(&raw_bytes, local_endpoint.as_deref()) {
             Ok(body) => body,
             Err(error) => {
-                eprintln!("Invalid bundled client bootstrap: {error}");
+                eprintln!("Invalid client bootstrap: {error}");
                 return request.respond(Response::empty(500));
             }
         }
     } else {
-        asset.bytes
+        raw_bytes
     };
     let mut response = Response::from_data(body);
     for (name, value) in [
-        ("Content-Type", asset.mime_type.as_str()),
+        ("Content-Type", mime_type.as_str()),
         ("Cache-Control", "no-store"),
         ("X-Content-Type-Options", "nosniff"),
         ("X-Frame-Options", "DENY"),
@@ -124,12 +237,52 @@ fn respond(
     ] {
         response.add_header(Header::from_bytes(name, value).expect("valid asset response header"));
     }
-    if let Some(csp) = asset.csp_header {
+    if let Some(csp) = csp_header {
         response.add_header(
             Header::from_bytes("Content-Security-Policy", csp).expect("valid bundled CSP"),
         );
     }
     request.respond(response)
+}
+
+fn read_directory_asset(root: &Path, relative: &str) -> Option<Vec<u8>> {
+    let candidate = root.join(relative);
+    let meta = fs::symlink_metadata(&candidate).ok()?;
+    if !meta.file_type().is_file() {
+        return None;
+    }
+    let canonical_root = fs::canonicalize(root).ok()?;
+    let canonical_file = fs::canonicalize(&candidate).ok()?;
+    if !canonical_file.starts_with(&canonical_root) {
+        return None;
+    }
+    fs::read(&canonical_file).ok()
+}
+
+fn content_type_for_path(path: &str) -> &'static str {
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("html") => "text/html; charset=utf-8",
+        Some("js" | "mjs") => "application/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("json" | "map") => "application/json; charset=utf-8",
+        Some("webmanifest") => "application/manifest+json; charset=utf-8",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("ico") => "image/x-icon",
+        Some("woff2") => "font/woff2",
+        Some("woff") => "font/woff",
+        Some("ttf") => "font/ttf",
+        Some("wasm") => "application/wasm",
+        Some("txt") => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
 }
 
 fn bootstrap(bytes: &[u8], endpoint: Option<&str>) -> DesktopResult<Vec<u8>> {

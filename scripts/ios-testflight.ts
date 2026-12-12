@@ -179,9 +179,7 @@ print(json.dumps({k: p[k] for k in keys if k in p}))
     `DEVELOPMENT_TEAM=${team}`, `CODE_SIGN_IDENTITY=${identity}`,
     `PROVISIONING_PROFILE_SPECIFIER=${profile.UUID}`, `OTHER_CODE_SIGN_FLAGS=--keychain ${keychain}`,
     `MARKETING_VERSION=${version}`, `CURRENT_PROJECT_VERSION=${buildNumber}`,
-    "GENERATE_INFOPLIST_FILE=YES", "INFOPLIST_KEY_ITSAppUsesNonExemptEncryption=NO",
-    `CLANKY_FRONTEND_UPDATES=${appStore ? "disabled" : "enabled"}`,
-    ...(appStore ? ["EXCLUDED_SOURCE_FILE_NAMES=$(inherited) Settings.bundle"] : []), "archive"]);
+    "GENERATE_INFOPLIST_FILE=YES", "INFOPLIST_KEY_ITSAppUsesNonExemptEncryption=NO", "archive"]);
 
   async function verify(appPath: string) {
     await run(["codesign", "--verify", "--deep", "--strict", appPath]);
@@ -190,7 +188,7 @@ print(json.dumps({k: p[k] for k in keys if k in p}))
       CFBundleVersion: z.literal(buildNumber), CFBundleExecutable: z.string().regex(/^[A-Za-z0-9._-]+$/),
       CFBundleSupportedPlatforms: z.tuple([z.literal("iPhoneOS")]), ITSAppUsesNonExemptEncryption: z.literal(false),
     }).parse(JSON.parse(await run(["plutil", "-convert", "json", "-o", "-", join(appPath, "Info.plist")], true)));
-    await run([process.execPath, "scripts/verify-ios-settings.ts", appPath, ...(appStore ? ["--app-store"] : [])]);
+    await run([process.execPath, "scripts/verify-ios-settings.ts", appPath]);
     await verifyAppleFrontend(join(appPath, "Web"), sourceRevision, frontendVersion);
     if ((await run(["lipo", "-archs", join(appPath, info.CFBundleExecutable)], true)).trim() !== "arm64") {
       throw new Error("The distribution app must contain exactly the arm64 device architecture.");

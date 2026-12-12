@@ -9,6 +9,7 @@ import { CLANKY_WEB_OPTIONS } from "./web-client-options";
 import { createClankyPlatformServer, defineRoutes, getRequestOriginInfo, log, type WebAppServer, type WebAppWebSocketData } from "@/platform/server";
 import { resolveRuntimeConfig } from "./platform/server/runtime-config";
 import { apiRoutes } from "./api";
+import { frontendRoutes } from "./api/frontend";
 import {
   meshControllerInternalRoutes,
   meshWorkerInternalRoutes,
@@ -424,6 +425,7 @@ export const routes = defineRoutes<ClankyRealtimeEvent>({
   ...mcpRoutes,
   ...workspaceMcpOAuthCallbackRoutes,
   ...meshOutboundRoutes,
+  ...frontendRoutes,
   [MESH_RELAY_DESCRIPTOR_PATH]: {
     auth: "public",
     sameOrigin: "never",

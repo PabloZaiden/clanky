@@ -76,6 +76,7 @@ jobs:
           labels: ${{ steps.meta_server.outputs.labels }}
           build-args: |
             CLANKY_VERSION=${{ inputs.build_version }}
+            CLANKY_REVISION=${{ github.sha }}
           cache-from: type=gha,scope=clanky
           cache-to: type=gha,mode=max,scope=clanky
           platforms: ${{ fromJSON(steps.release_metadata.outputs.config).platforms }}
@@ -92,6 +93,7 @@ jobs:
           labels: ${{ steps.meta_relay.outputs.labels }}
           build-args: |
             CLANKY_VERSION=${{ inputs.build_version }}
+            CLANKY_REVISION=${{ github.sha }}
           cache-from: type=gha,scope=clanky
           platforms: ${{ fromJSON(steps.release_metadata.outputs.config).platforms }}
 

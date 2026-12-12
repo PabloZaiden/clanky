@@ -249,8 +249,8 @@ and authorized non-development entitlements. Their bundled frontend metadata,
 integrity manifest and both connection bootstraps must match the checked-out
 source and full release version, including any prerelease suffix. TestFlight
 never ships the default development frontend merely because the checked-in
-package version has that marker. Both apps must contain the checked-out iOS
-Settings bundle with stable as the default frontend channel. The exported app declares no
+package version has that marker. Neither TestFlight nor App Store builds ship
+the obsolete frontend `Settings.bundle`. The exported app declares no
 non-exempt encryption: native hashing, client signing and transport use
 CryptoKit/Web Crypto/system networking. Reassess this declaration before adding
 cryptography not provided by the operating system.
@@ -279,17 +279,14 @@ It never creates a GitHub release or bypasses Apple's review.
 See [App Review preparation](app-store-review.md) for the privacy-policy
 publication, local demonstration, review notes, and remaining readiness gates.
 
-Public App Store builds use only the frontend packaged in the signed app.
-They do not check or download Pages frontend updates, restore downloaded
-snapshots, or read saved frontend channel choices. The frontend Settings bundle
-is excluded. The public distribution path embeds this policy in native bundle
-metadata and verifies it, together with the absence of the Settings bundle,
-in both the archive and extracted IPA before upload. Ordinary internal
-TestFlight builds retain their existing frontend updates and Settings toggle.
-This distinction is independent of their shared Release configuration.
+All iOS and macOS builds—including public App Store builds—package the signed
+app's bundled frontend and align their UI silently with the connected Clanky
+controller's `/api/frontend/*` package when versions differ (see
+[Controller frontend alignment](#controller-frontend-alignment)). The obsolete
+GitHub Pages frontend updater and `Settings.bundle` channel toggle are removed.
 
 Run it from the default branch only after the tooling has been merged and a
-normal versioned release containing the bundled-only App Store policy has been
+normal versioned release containing the current App Store tooling has been
 published. The workflow rejects older release sources before building or
 uploading. It pins that latest release's exact tag and commit, excludes
 prereleases and the rolling `latest` channel, and shares the existing iOS
@@ -352,9 +349,9 @@ there first. No upload or publication is needed merely to validate the tooling.
 The native shell includes `PrivacyInfo.xcprivacy`, declaring its own-container
 UserDefaults use with reason `CA92.1`. Xcode includes the shared resource;
 Linux builds explicitly package it. The existing iOS resource verifier checks
-the exact manifest and frontend update policy in built, archived, and exported
-apps. Update-enabled builds must contain the checked-out Settings bundle;
-public App Store builds must omit it.
+the exact privacy manifest and confirms that the obsolete `Settings.bundle` and
+`ClankyFrontendUpdates` Info.plist key are absent in built, archived, and
+exported apps.
 Reassess the declaration when native APIs or data handling change.
 
 The same valid Apple Distribution certificate **and private key**, matching
@@ -499,7 +496,8 @@ share a monotonic native sequence derived from its GitHub run number; rerunning
 the same run does not create a new native version. Preserve that sequence if
 the workflow is replaced or its counter is reset.
 
-Mac feeds are separate from iOS frontend updates:
+Mac Sparkle appcasts update the native app binary and are separate from
+controller frontend alignment:
 
 | Channel | Appcast |
 | --- | --- |
@@ -1330,9 +1328,9 @@ web form. Validation, pairing, grants and Direct/Relay routing are unchanged.
 See [static clients](static-client.md#browser-only-collaboration) for their
 capabilities and limitations.
 
-All UI assets, including fonts, Monaco and its workers, are bundled. In
-update-enabled iOS builds, a verified downloaded frontend can replace that
-bundled UI as described below. Public App Store builds remain bundle-only.
+All UI assets, including fonts, Monaco and its workers, are bundled. Both macOS
+and iOS builds (including App Store builds) can silently align the locally
+served frontend with the connected controller's version as described below.
 A small Swift HTTP listener serves only the selected frontend on `127.0.0.1` using the
 installation's saved port. This is not
 a local Clanky controller, proxy or API. Both platforms need this loopback web
@@ -1434,8 +1432,8 @@ embedded frames, other origins, camera capture and combined camera/microphone
 requests are not authorized by this policy. The system permission dialog and
 privacy indicators still apply.
 On iPhone/iPad, camera attachments continue to use the native file picker.
-This native permission policy requires an updated app binary; downloaded
-frontend updates cannot change it. Ordinary browser permission behavior is
+This native permission policy requires an updated app binary; aligned
+frontend snapshots cannot change it. Ordinary browser permission behavior is
 unchanged.
 
 API resource downloads use the framework's explicit native-save handoff after
@@ -1488,105 +1486,34 @@ the window leaves the proxy running, including when no Clanky windows remain.
 Signing out, losing session authorization, or quitting Clanky stops the proxy.
 On iPhone/iPad, closing the owning window or document still stops its previews.
 
-### Frontend updates on iPhone and iPad
+### Controller frontend alignment
 
-Public App Store builds are bundle-only: the frontend changes only when the
-app itself is updated. They never check or download frontend updates from
-Pages and do not expose the frontend channel setting. Previously saved
-channels and downloaded snapshots are ignored, not deleted; connection
-settings, sessions and local UI recovery are unchanged.
+When a macOS or iOS Clanky app connects to a Clanky controller (remote HTTPS or
+loopback HTTP, excluding the built-in offline demo), the native shell silently
+checks `<controller>/api/frontend/build-info.json` in the background. It never
+blocks startup, shows modal dialogs, or prompts for confirmation.
 
-The update behavior below applies to ordinary internal TestFlight, local
-and unsigned iOS builds.
-
-In **iOS Settings > Apps > Clanky**, **Use latest frontend** chooses the
-frontend update channel. The toggle is off by default for every update-enabled
-iOS build, including main, local, prerelease and TestFlight builds:
-
-| Setting | Update metadata |
-| --- | --- |
-| Off: stable (default) | `https://pablozaiden.github.io/clanky/stable/build-info.json` |
-| On: latest | `https://pablozaiden.github.io/clanky/latest/build-info.json` |
-
-The preference is stored by iOS, independently of native build origin,
-Debug/Release configuration and frontend version. The same Settings bundle
-is packaged and verified in Xcode, Linux/xtool, CI and signed/exported TestFlight
-apps. It requires an updated native shell; a Pages frontend update cannot add
-the system setting to an older installed app.
-Saved snapshots and selections are kept separately for each channel.
-Invalid saved preference data is reported explicitly.
-The old root update URL is not retained; older app builds need replacement.
-
-Before opening the WebView on a cold launch, the app checks the selected channel.
-Changing the toggle takes effect on returning to Clanky, without force-quitting.
-It always requests that channel's metadata and applies its verified frontend,
-even for an older version or the same source revision. This explicit choice is
-automatic, including from a development frontend. An already cached target is
-verified and reused, not accepted without checking its public metadata.
-There is no downloading while Settings has suspended Clanky; only the final
-selection is observed when returning. If preparation fails, the running frontend
-stays selected and an informational warning is shown; the pending switch is
-retried on a later activation. Concurrent scenes share one update operation;
-every scene activation checks the preference. Obsolete checks and their
-development prompts are cancelled.
-
-An unchanged frontend manifest digest needs no asset download, installation
-or confirmation during ordinary updates.
-A published frontend also skips rebuilds of its already installed source
-revision when the stable release version has not advanced, even if bundler
-details or the latest/main version timestamp change. A newer stable release
-version updates even at the same source revision; an old saved release cannot
-block that upgrade merely because the commit matches.
-Development frontends do not use that shortcut because they may include
-uncommitted changes. `builtAt` alone never triggers an update. With an unchanged
-channel and no pending switch, returning from the background, reloading the
-web page, opening another scene and retrying the local asset server do not
-initiate another update check in that process.
-
-When a different frontend is available, the app prepares it during that same
-startup and opens the updated UI. The version used to detect development
-builds is the frontend version shown in the sidebar, not the backend or native
-bundle version. By default it originates in `package.json.version`, is passed
-through `CLANKY_VERSION`, and is embedded in each mode's `webapp-client.json` and the
-site's build metadata. The checked-in `0.0.0-development` version retains its
-`-development` marker in default local builds; Pages CI resolves a published
-version before packaging, and TestFlight passes its release version explicitly.
-Apple asset/native builds can set `--frontend-version` without changing the
-package version; this build parameter does not select or change update channels.
-During an ordinary non-switch update, an active version with the development marker offers
-**Update** or **Keep Current** before downloading the update. Keeping it asks
-again on a later cold launch if a different deployment is still available.
-Once the active frontend is a published version, updates are automatic.
-Xcode's Debug configuration is not the development-build confirmation
-criterion either; a local development frontend still asks before its first
-channel update.
-
-Downloads use the existing Pages assets and their manifest's byte sizes and
-SHA-256 hashes. Identical verified local assets are reused, including assets
-shared between connection modes. The complete snapshot is prepared in private
-Application Support storage and selected atomically, never written into the
-signed app bundle. The active snapshot stays fixed unless the user changes
-channels. The target is prepared before the existing listener switches roots
-at the same origin; the existing WebViews reload without replacing their
-persistent website data stores. Unsaved in-memory page state can be lost on
-that deliberate reload.
-The selection retains the previous downloaded snapshot as well as the bundled
-frontend. A newly installed app with a different bundled frontend starts from
-that bundle rather than an older app's downloaded selection.
-
-The initial metadata check has a five-second deadline; preparing an update
-has a two-minute deadline. An interrupted or invalid download leaves the
-installed frontend selected. Startup and cleanup errors are logged and shown
-explicitly; inability to reach Pages does not prevent opening a usable local
-frontend. Before restoring a saved snapshot, the app verifies every
-manifest-listed asset's type, byte size and SHA-256, including when Pages has
-not changed. A missing or invalid saved snapshot falls back to a verified
-previous snapshot when available, otherwise to the bundle. Sessions and invitation
-identities remain in the same WebKit storage because the saved loopback origin
-and client paths do not change.
-
-The app trusts the published Pages frontend as application code. It currently
-does not check compatibility with the native shell or connected backend.
-Native-code/permission changes and expired development provisioning still
-require installing/signing the app again. macOS remains bundle-only and its
-embedded CLI/controller update behavior is unchanged.
+- **Version comparison**: For published builds, alignment is skipped when the
+  controller reports the same `version` and `revision` as the active frontend.
+  For `-development` builds, the manifest SHA-256 digest is compared instead.
+  If the controller matches the app's bundled frontend, the bundled snapshot is
+  staged without downloading.
+- **Verification and storage**: When alignment is needed, the shell fetches
+  `frontend-update.json` and only changed assets (reusing identical SHA-256
+  files from the bundled or active snapshots), verifies every file's size and
+  SHA-256 digest, and stores the verified snapshot atomically under
+  `Application Support/Clanky/FrontendAlignment/<sha256>/` without modifying
+  the signed app bundle. Older controllers that do not expose `/api/frontend/*`
+  or unreachable endpoints are ignored silently.
+- **Activation**: While an aligned frontend is staged, the only visual indicator
+  is a subtle glow on the sidebar's **Reload** button. The running session keeps
+  serving its existing chunks until activation. Activating occurs automatically
+  on the next app launch, when clicking **Reload**, or when navigating to
+  **Home** (including tapping the sidebar logo or the native iOS Home button),
+  at which point the local loopback asset server promotes the staged snapshot
+  atomically on the next top-level HTML load.
+- **Recovery and upgrades**: Saved snapshots are re-verified on cold launch,
+  falling back to the previous verified snapshot or the bundled frontend if
+  corrupted. Installing a newer app binary with a different bundled frontend
+  automatically supersedes prior saved selections on launch. Native shell
+  changes still require updating the installed app binary.

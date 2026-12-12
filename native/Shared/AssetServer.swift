@@ -4,7 +4,11 @@ import UniformTypeIdentifiers
 
 /// A loopback origin keeps bundled content eligible for Web Crypto, Web Locks and workers.
 final class AssetServer: @unchecked Sendable {
+    private static let documentEntryPaths: Set<String> = [
+        "index.html", "api/index.html", "local/index.html", "collaboration/index.html",
+    ]
     private var root: URL
+    private var pendingRoot: URL?
     private var localAPI: URL?
     private let requestedPort: UInt16?
     private let queue = DispatchQueue(label: "clanky.assets")
@@ -14,13 +18,24 @@ final class AssetServer: @unchecked Sendable {
     private let healthToken = UUID().uuidString
     // Set before start; all listener/connection state is confined to queue.
     let onFailure: @Sendable (Error) -> Void
+    let onRootPromoted: (@Sendable (URL) -> Void)?
 
-    init(root: URL, port: UInt16? = nil, localAPI: URL? = nil, onFailure: @escaping @Sendable (Error) -> Void = { error in
-        NSLog("Clanky asset server failed: %@", error.localizedDescription)
-    }) {
+    init(
+        root: URL,
+        pendingRoot: URL? = nil,
+        port: UInt16? = nil,
+        localAPI: URL? = nil,
+        onRootPromoted: (@Sendable (URL) -> Void)? = nil,
+        onFailure: @escaping @Sendable (Error) -> Void = { error in
+            NSLog("Clanky asset server failed: %@", error.localizedDescription)
+        }
+    ) {
         self.root = root.resolvingSymlinksInPath()
+        let resolvedPending = pendingRoot?.resolvingSymlinksInPath()
+        self.pendingRoot = resolvedPending == self.root ? nil : resolvedPending
         self.localAPI = localAPI
         self.requestedPort = port
+        self.onRootPromoted = onRootPromoted
         self.onFailure = onFailure
     }
 
@@ -138,6 +153,18 @@ final class AssetServer: @unchecked Sendable {
         await withCheckedContinuation { continuation in
             queue.async {
                 self.root = root.resolvingSymlinksInPath()
+                self.pendingRoot = nil
+                continuation.resume()
+            }
+        }
+    }
+
+    /// Stages a controller-aligned frontend root so the next top-level HTML load promotes it atomically.
+    func stageRoot(_ nextRoot: URL?) async {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                let resolved = nextRoot?.resolvingSymlinksInPath()
+                self.pendingRoot = resolved == self.root ? nil : resolved
                 continuation.resume()
             }
         }
@@ -240,6 +267,11 @@ final class AssetServer: @unchecked Sendable {
             return
         }
         do {
+            if request[0] == "GET", Self.documentEntryPaths.contains(relative), let pending = self.pendingRoot {
+                self.root = pending
+                self.pendingRoot = nil
+                self.onRootPromoted?(pending)
+            }
             let body: Data
             let type: String
             if localAPI != nil && relative.hasPrefix("local/") {

@@ -7,28 +7,21 @@ import WebKit
 final class AppModel: ObservableObject {
     @Published private(set) var origin: URL?
     @Published var error: String?
+    @Published private(set) var frontendAlignmentReady = false
     private var assets: AssetServer?
+    private var bundledRoot: URL?
     private var assetRoot: URL?
+    private var pendingAlignmentRoot: URL?
+    private var aligner: FrontendAligner?
+    private var connectedEndpoint: URL?
+    private var alignmentTask: Task<Void, Never>?
+    private var alignmentGeneration = 0
     private var assetID = UUID()
     private var assetRecovery: Task<Void, Error>?
     private var recoveryID = UUID()
     private var assetRecoveryAttempts = 0
     private var lastAssetRecovery: ContinuousClock.Instant?
     private var activeScenes: Set<UUID> = []
-    #if os(iOS)
-    @Published private(set) var startupMessage = "Opening Clanky..."
-    @Published private(set) var updateOffer: FrontendUpdateOffer?
-    @Published var updateWarning: String?
-    @Published private(set) var frontendRevision = 0
-    private var updateAnswer: CheckedContinuation<Bool, Never>?
-    private var preparedRoot: URL?
-    private var startup: Task<PreparedFrontend, Error>?
-    private var startupChannel: FrontendChannel?
-    private var activeChannel: FrontendChannel?
-    private var channelUpdate: Task<Void, Never>?
-    private var requestedChannel: FrontendChannel?
-    private var channelSwitchPending = false
-    #endif
     private var starting = false
     #if os(macOS)
     let controller = LocalController()
@@ -57,58 +50,30 @@ final class AppModel: ObservableObject {
             } else {
                 port = nil
             }
-            guard var root = Bundle.main.resourceURL?.appendingPathComponent("Web"),
-                  FileManager.default.fileExists(atPath: root.appendingPathComponent("index.html").path),
-                  FileManager.default.fileExists(atPath: root.appendingPathComponent("api/index.html").path),
-                  FileManager.default.fileExists(atPath: root.appendingPathComponent("collaboration/index.html").path) else {
+            guard let bundled = Bundle.main.resourceURL?.appendingPathComponent("Web"),
+                  FileManager.default.fileExists(atPath: bundled.appendingPathComponent("index.html").path),
+                  FileManager.default.fileExists(atPath: bundled.appendingPathComponent("api/index.html").path),
+                  FileManager.default.fileExists(atPath: bundled.appendingPathComponent("collaboration/index.html").path) else {
                 throw NSError(domain: "Clanky", code: 1, userInfo: [
                     NSLocalizedDescriptionKey: "Bundled web assets are missing. Run the Apple assets build before building the app."
                 ])
             }
-            #if os(iOS)
-            if try FrontendChannel.updatesEnabled() {
-                if let preparedRoot {
-                    root = preparedRoot
-                } else {
-                    while preparedRoot == nil {
-                        let bundledRoot = root
-                        let channel = try FrontendChannel.selected()
-                        let previous = try FrontendChannel.applied()
-                        let explicitChoice = previous != nil || channel == .latest
-                        if startup == nil {
-                            startupChannel = channel
-                            startup = Task {
-                                try await self.prepareFrontend(
-                                    channel, bundledRoot: bundledRoot,
-                                    fallbackChannel: previous != channel ? previous : nil,
-                                    force: previous != channel,
-                                    confirmDevelopment: previous == channel || (previous == nil && !explicitChoice)
-                                )
-                            }
-                        }
-                        guard let startup else { throw CancellationError() }
-                        let prepared: PreparedFrontend
-                        do {
-                            prepared = try await startup.value
-                        } catch is CancellationError {
-                            self.startup = nil
-                            guard try FrontendChannel.selected() != channel else { throw CancellationError() }
-                            continue
-                        }
-                        self.startup = nil
-                        guard try FrontendChannel.selected() == channel else { continue }
-                        preparedRoot = prepared.root
-                        updateWarning = prepared.warning
-                        activeChannel = prepared.resolved ? channel : (previous ?? channel)
-                        channelSwitchPending = !prepared.resolved && previous != channel && explicitChoice
-                        if prepared.resolved { channel.recordApplied() }
-                        root = prepared.root
-                    }
+            bundledRoot = bundled.resolvingSymlinksInPath()
+            if aligner == nil {
+                do {
+                    aligner = FrontendAligner(storage: try FrontendAligner.defaultStorageDirectory())
+                } catch {
+                    NSLog("Clanky could not initialize frontend alignment storage: %@", error.localizedDescription)
                 }
             }
-            #endif
-            assetRoot = root
-            let server = makeAssetServer(root: root, port: port)
+            let initialRoot: URL
+            if let aligner {
+                initialRoot = await aligner.restoreInitialRoot(bundledRoot: bundled).resolvingSymlinksInPath()
+            } else {
+                initialRoot = bundled.resolvingSymlinksInPath()
+            }
+            assetRoot = initialRoot
+            let server = makeAssetServer(root: initialRoot, port: port)
             assets = server
             let origin = try await server.start()
             guard assets === server else { throw CancellationError() }
@@ -124,9 +89,6 @@ final class AppModel: ObservableObject {
             self.origin = origin
             #if os(iOS)
             if UIDevice.current.userInterfaceIdiom == .phone { NativeDiagnostics.record("app-started") }
-            if try FrontendChannel.updatesEnabled(), try FrontendChannel.selected() != startupChannel {
-                frontendSettingsChanged()
-            }
             #endif
         } catch {
             await assets?.stop()
@@ -138,6 +100,12 @@ final class AppModel: ObservableObject {
     private func makeAssetServer(root: URL, port: UInt16?) -> AssetServer {
         let id = UUID()
         assetID = id
+        let promotedHandler: @Sendable (URL) -> Void = { [weak self] promotedRoot in
+            Task { @MainActor in
+                guard let self, self.assetID == id else { return }
+                self.handleRootPromoted(promotedRoot)
+            }
+        }
         let failureHandler: @Sendable (Error) -> Void = { [weak self] failure in
             Task { @MainActor in
                 guard let self, self.assetID == id else { return }
@@ -147,19 +115,25 @@ final class AppModel: ObservableObject {
             }
         }
         #if os(macOS)
-        return AssetServer(root: root, port: port, localAPI: controller.endpoint, onFailure: failureHandler)
+        return AssetServer(
+            root: root, pendingRoot: pendingAlignmentRoot, port: port,
+            localAPI: controller.endpoint, onRootPromoted: promotedHandler, onFailure: failureHandler
+        )
         #else
-        return AssetServer(root: root, port: port, onFailure: failureHandler)
+        return AssetServer(
+            root: root, pendingRoot: pendingAlignmentRoot, port: port,
+            onRootPromoted: promotedHandler, onFailure: failureHandler
+        )
         #endif
     }
 
     func setScenePhase(_ phase: ScenePhase, for scene: UUID) {
         if phase == .active {
             activeScenes.insert(scene)
-            #if os(iOS)
-            frontendSettingsChanged()
-            #endif
             recoverAssetsIfActive()
+            if alignmentTask == nil, connectedEndpoint != nil {
+                checkFrontendAlignment()
+            }
         } else {
             activeScenes.remove(scene)
             if activeScenes.isEmpty {
@@ -260,118 +234,112 @@ final class AppModel: ObservableObject {
         try await recovery.value
     }
 
-    #if os(iOS)
-    private func prepareFrontend(
-        _ channel: FrontendChannel, bundledRoot: URL, installedRoot: URL? = nil,
-        fallbackChannel: FrontendChannel? = nil, force: Bool, confirmDevelopment: Bool
-    ) async throws -> PreparedFrontend {
-        try await FrontendUpdater(storage: channel.storageDirectory(), source: channel.source).prepare(
-            bundledRoot: bundledRoot, installedRoot: installedRoot,
-            fallbackStorage: fallbackChannel?.storageDirectory(),
-            force: force, confirmDevelopment: confirmDevelopment,
-            progress: { [weak self] message in self?.startupMessage = message },
-            confirm: { [weak self] offer in
-                guard let self else { return false }
-                return await self.confirmUpdate(offer)
+    func setConnectedEndpoint(_ rawEndpoint: String?) {
+        let parsed = Self.normalizeControllerEndpoint(rawEndpoint)
+        if parsed == connectedEndpoint {
+            if parsed != nil, alignmentTask == nil {
+                checkFrontendAlignment()
             }
-        )
-    }
-
-    func frontendSettingsChanged() {
-        do {
-            guard try FrontendChannel.updatesEnabled() else { return }
-            let channel = try FrontendChannel.selected()
-            guard origin != nil else {
-                if let startupChannel, startupChannel != channel {
-                    startup?.cancel()
-                    answerUpdate(false)
-                }
-                return
-            }
-            if channelUpdate != nil {
-                if requestedChannel != channel { channelUpdate?.cancel() }
-                return
-            }
-            guard channel != activeChannel || channelSwitchPending,
-                  let installedRoot = assetRoot,
-                  let bundledRoot = Bundle.main.resourceURL?.appendingPathComponent("Web") else { return }
-            requestedChannel = channel
-            channelUpdate = Task { [weak self] in
-                guard let self else { return }
-                defer {
-                    self.channelUpdate = nil
-                    self.requestedChannel = nil
-                    if !self.activeScenes.isEmpty {
-                        do {
-                            if try FrontendChannel.selected() != channel { self.frontendSettingsChanged() }
-                        } catch {
-                            self.reportChannelFailure(error)
-                        }
-                    }
-                }
-                do {
-                    let prepared = try await self.prepareFrontend(
-                        channel, bundledRoot: bundledRoot, installedRoot: installedRoot,
-                        force: true, confirmDevelopment: false
-                    )
-                    try Task.checkCancellation()
-                    guard prepared.resolved else {
-                        self.channelSwitchPending = true
-                        self.updateWarning = prepared.warning
-                        return
-                    }
-                    try await self.ensureAssets()
-                    try Task.checkCancellation()
-                    guard try FrontendChannel.selected() == channel, !self.activeScenes.isEmpty else { return }
-                    guard let server = self.assets else { throw NWError.posix(.ENOTCONN) }
-                    // A listener replacement during the queue handoff must use the prepared root.
-                    self.assetRoot = prepared.root
-                    await server.updateRoot(prepared.root)
-                    self.preparedRoot = prepared.root
-                    self.activeChannel = channel
-                    self.channelSwitchPending = false
-                    channel.recordApplied()
-                    self.updateWarning = prepared.warning
-                    if prepared.root != installedRoot { self.frontendRevision += 1 }
-                } catch is CancellationError {
-                    return
-                } catch {
-                    self.reportChannelFailure(error)
-                }
-            }
-        } catch {
-            reportChannelFailure(error)
+            return
+        }
+        connectedEndpoint = parsed
+        alignmentTask?.cancel()
+        alignmentTask = nil
+        alignmentGeneration += 1
+        pendingAlignmentRoot = nil
+        frontendAlignmentReady = false
+        let server = assets
+        Task { await server?.stageRoot(nil) }
+        if parsed != nil {
+            checkFrontendAlignment()
         }
     }
 
-    private func reportChannelFailure(_ failure: Error) {
-        channelSwitchPending = true
-        NSLog("Clanky frontend channel change failed: %@", failure.localizedDescription)
-        updateWarning = "Unable to change the frontend channel: \(failure.localizedDescription) Using the installed frontend."
-    }
-
-    private func confirmUpdate(_ offer: FrontendUpdateOffer) async -> Bool {
-        guard !Task.isCancelled else { return false }
-        return await withCheckedContinuation { continuation in
-            updateAnswer = continuation
-            updateOffer = offer
+    func checkFrontendAlignment() {
+        guard let endpoint = connectedEndpoint,
+              let aligner,
+              let activeRoot = assetRoot,
+              let bundledRoot else {
+            return
+        }
+        alignmentTask?.cancel()
+        alignmentGeneration += 1
+        let generation = alignmentGeneration
+        #if os(macOS)
+        let trustHandler: (@Sendable (URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?)?)?
+        if let localTrust = controller.trust {
+            trustHandler = { @Sendable challenge in localTrust.decision(challenge) }
+        } else {
+            trustHandler = nil
+        }
+        #else
+        let trustHandler: (@Sendable (URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?)?)? = nil
+        #endif
+        alignmentTask = Task { [weak self] in
+            let outcome = await aligner.alignWithController(
+                endpoint: endpoint,
+                activeRoot: activeRoot,
+                bundledRoot: bundledRoot,
+                trust: trustHandler
+            )
+            await MainActor.run { [weak self] in
+                guard let self, self.alignmentGeneration == generation else { return }
+                self.alignmentTask = nil
+                guard self.connectedEndpoint == endpoint else { return }
+                switch outcome {
+                case .staged(let stagedRoot):
+                    let resolved = stagedRoot.resolvingSymlinksInPath()
+                    if resolved == self.assetRoot {
+                        self.pendingAlignmentRoot = nil
+                        self.frontendAlignmentReady = false
+                        Task { await self.assets?.stageRoot(nil) }
+                    } else {
+                        self.pendingAlignmentRoot = resolved
+                        self.frontendAlignmentReady = true
+                        Task { await self.assets?.stageRoot(resolved) }
+                    }
+                case .alreadyAligned:
+                    self.pendingAlignmentRoot = nil
+                    self.frontendAlignmentReady = false
+                    Task { await self.assets?.stageRoot(nil) }
+                case .unavailable:
+                    break
+                }
+            }
         }
     }
 
-    func answerUpdate(_ update: Bool) {
-        let continuation = updateAnswer
-        updateAnswer = nil
-        updateOffer = nil
-        continuation?.resume(returning: update)
+    private func handleRootPromoted(_ promotedRoot: URL) {
+        let resolved = promotedRoot.resolvingSymlinksInPath()
+        assetRoot = resolved
+        if pendingAlignmentRoot == resolved {
+            pendingAlignmentRoot = nil
+            frontendAlignmentReady = false
+        }
     }
-    #endif
+
+    private static func normalizeControllerEndpoint(_ raw: String?) -> URL? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              let host = url.host?.lowercased(),
+              url.user == nil, url.password == nil else {
+            return nil
+        }
+        if scheme == "https" {
+            return url
+        }
+        if scheme == "http" && (host == "127.0.0.1" || host == "localhost" || host == "::1") {
+            return url
+        }
+        return nil
+    }
 
     func stopAssets() async {
-        #if os(iOS)
-        channelUpdate?.cancel()
-        startup?.cancel()
-        answerUpdate(false)
-        #endif
+        alignmentTask?.cancel()
+        alignmentTask = nil
+        alignmentGeneration += 1
         assetRecovery?.cancel()
         recoveryID = UUID()
         assetID = UUID()
@@ -450,19 +418,29 @@ final class BrowserModel: ObservableObject {
     private var needsReload = false
     private var initialURL: URL?
     private let controllerTrust: (@MainActor (URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?)?)?
+    private let alignmentBridge: FrontendAlignmentBridge
+    private var alignmentReady = false
 
     init(origin: URL, initialURL: URL? = nil,
          controllerTrust: (@MainActor (URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?)?)? = nil,
+         onEndpointChanged: @escaping @MainActor (String?) -> Void = { _ in },
+         isFrontendAlignmentReady: @escaping @MainActor () -> Bool = { false },
          ensureAssets: @escaping @MainActor () async throws -> Void) {
         self.origin = origin
         self.initialURL = initialURL
         self.ensureAssets = ensureAssets
         self.controllerTrust = controllerTrust
+        self.alignmentReady = isFrontendAlignmentReady()
+        self.alignmentBridge = FrontendAlignmentBridge(
+            origin: origin,
+            onEndpointChanged: onEndpointChanged,
+            isReady: isFrontendAlignmentReady
+        )
         previews = NativePreviews(origin: origin, trust: { controllerTrust?($0) })
         #if os(iOS)
         nativeToolbar = NativeToolbar(origin: origin)
         #endif
-        webView = Self.makeWebView(origin: origin)
+        webView = Self.makeWebView(origin: origin, alignmentBridge: alignmentBridge)
         previews.install(in: webView)
         #if os(macOS)
         webView.settingsBrowser = self
@@ -501,9 +479,10 @@ final class BrowserModel: ObservableObject {
     }
     #endif
 
-    private static func makeWebView(origin: URL) -> BrowserWebView {
+    private static func makeWebView(origin: URL, alignmentBridge: FrontendAlignmentBridge) -> BrowserWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
+        alignmentBridge.install(in: configuration.userContentController)
         configuration.userContentController.addUserScript(WKUserScript(source: """
         window.webappNativeResourceSaver = {
           saveResource: resource => window.webkit.messageHandlers.clankyDownloads.postMessage(resource)
@@ -545,7 +524,47 @@ final class BrowserModel: ObservableObject {
             guard let self, let view, view === self.webView else { return }
             self.error = message
         }
+        nativeToolbar.onHomeActivated = { [weak self] in
+            self?.activateFrontendAlignmentAtHome() ?? false
+        }
         #endif
+    }
+
+    func setFrontendAlignmentReady(_ ready: Bool) {
+        alignmentReady = ready
+        pushFrontendAlignmentReady()
+    }
+
+    private func pushFrontendAlignmentReady() {
+        let ready = alignmentReady
+        webView.callAsyncJavaScript(
+            "window.clankySetFrontendAlignmentReady?.(ready);",
+            arguments: ["ready": ready],
+            in: nil,
+            in: .page
+        ) { _ in }
+    }
+
+    func activateFrontendAlignmentAtHome() -> Bool {
+        guard alignmentReady,
+              let current = webView.url,
+              current.scheme == origin.scheme,
+              current.host == origin.host,
+              current.port == origin.port,
+              var components = URLComponents(url: current, resolvingAgainstBaseURL: false) else {
+            return false
+        }
+        components.fragment = nil
+        guard let target = components.url else { return false }
+        closePopup()
+        #if os(iOS)
+        nativeToolbar.clear()
+        #endif
+        error = nil
+        withAssetsReady { view in
+            view.load(URLRequest(url: target, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30))
+        }
+        return true
     }
 
     func loadIfNeeded() {
@@ -595,20 +614,6 @@ final class BrowserModel: ObservableObject {
         if active { reloadAutomatically() }
     }
 
-    #if os(iOS)
-    func frontendChanged() {
-        closePopup()
-        nativeToolbar.clear()
-        error = nil
-        needsReload = true
-        if webView.url == nil {
-            home()
-        } else {
-            withAssetsReady { $0.reloadFromOrigin() }
-        }
-    }
-    #endif
-
     private func reloadAutomatically() {
         error = nil
         if webView.url == nil {
@@ -622,6 +627,7 @@ final class BrowserModel: ObservableObject {
         needsReload = false
         failedAssetPage = nil
         assetNavigationRetried = false
+        pushFrontendAlignmentReady()
     }
 
     func navigationFailed(_ failure: Error) {
@@ -739,6 +745,67 @@ final class BrowserModel: ObservableObject {
         } else if let mode = url.pathComponents.dropFirst().first,
                   Self.connectionModes.contains(mode) {
             UserDefaults.standard.set(mode, forKey: Self.connectionKey)
+        }
+    }
+}
+
+@MainActor
+private final class FrontendAlignmentBridge: NSObject, WKScriptMessageHandlerWithReply {
+    static let handlerName = "clankyFrontendAlignment"
+    private let origin: URL
+    private let onEndpointChanged: @MainActor (String?) -> Void
+    private let isReady: @MainActor () -> Bool
+
+    init(
+        origin: URL,
+        onEndpointChanged: @escaping @MainActor (String?) -> Void,
+        isReady: @escaping @MainActor () -> Bool
+    ) {
+        self.origin = origin
+        self.onEndpointChanged = onEndpointChanged
+        self.isReady = isReady
+        super.init()
+    }
+
+    func install(in controller: WKUserContentController) {
+        controller.addScriptMessageHandler(self, contentWorld: .page, name: Self.handlerName)
+        controller.addUserScript(WKUserScript(source: """
+        window.clankyFrontendAlignment = {
+          setEndpoint: endpoint => window.webkit.messageHandlers.clankyFrontendAlignment.postMessage({
+            action: "setEndpoint",
+            endpoint: typeof endpoint === "string" ? endpoint : null
+          }),
+          isReady: () => window.webkit.messageHandlers.clankyFrontendAlignment.postMessage({
+            action: "isReady"
+          })
+        };
+        """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    }
+
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage,
+        replyHandler: @escaping (Any?, String?) -> Void
+    ) {
+        guard message.frameInfo.isMainFrame,
+              let url = message.frameInfo.request.url,
+              url.scheme == origin.scheme,
+              url.host == origin.host,
+              url.port == origin.port,
+              let payload = message.body as? [String: Any],
+              let action = payload["action"] as? String else {
+            replyHandler(nil, "Frontend alignment is only available from the main Clanky app page.")
+            return
+        }
+        switch action {
+        case "setEndpoint":
+            let endpoint = payload["endpoint"] as? String
+            onEndpointChanged(endpoint)
+            replyHandler(true, nil)
+        case "isReady":
+            replyHandler(isReady(), nil)
+        default:
+            replyHandler(nil, "Unsupported frontend alignment action.")
         }
     }
 }
