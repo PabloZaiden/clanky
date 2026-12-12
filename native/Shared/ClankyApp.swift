@@ -187,6 +187,9 @@ private struct BrowserSession: View {
             isFrontendAlignmentReady: { [weak app] in
                 app?.frontendAlignmentReady ?? false
             },
+            currentAssetRoot: { [weak app] in
+                app?.activeAssetRoot
+            },
             ensureAssets: {
                 try await app.ensureAssets()
             }
@@ -209,6 +212,9 @@ private struct BrowserSession: View {
         }
         .onChange(of: app.frontendAlignmentReady) { _, ready in
             browser.setFrontendAlignmentReady(ready)
+        }
+        .onChange(of: app.activeAssetRoot) { _, _ in
+            browser.activeAssetRootChanged()
         }
         #if os(iOS)
         .onChange(of: sceneDelegate.safeThemeRequested) { _, requested in

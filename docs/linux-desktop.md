@@ -65,7 +65,8 @@ the shell and the controller, not your data or a standalone Clanky install.
 
 ### Controller frontend alignment
 
-When connected to a Clanky controller (remote HTTPS or loopback HTTP, excluding
+When connected to a Clanky controller (remote HTTPS, loopback HTTP, or Direct
+collaboration targeting a single active controller URL, excluding
 the built-in offline demo), the desktop app silently checks
 `<controller>/api/frontend/build-info.json` in the background. If the controller
 serves a different frontend version or revision than the active UI, the app

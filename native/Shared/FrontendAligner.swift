@@ -2,8 +2,8 @@ import CryptoKit
 import Foundation
 
 enum FrontendAlignmentOutcome: Sendable {
-    case alreadyAligned
-    case staged(URL)
+    case alreadyAligned(bundledHash: String, activeHash: String)
+    case staged(root: URL, bundledHash: String, activeHash: String, previousHash: String?)
     case unavailable
 }
 
@@ -116,14 +116,14 @@ actor FrontendAligner {
     }
 
     /// Checks whether the connected controller serves a different frontend package than `activeRoot`,
-    /// downloads and verifies it in the background when needed, and returns the staged root.
+    /// downloads and verifies it in the background when needed, and returns the prepared outcome
+    /// without mutating `selection.json` or pruning existing directories until the caller commits.
     func alignWithController(
         endpoint: URL,
         activeRoot: URL,
         bundledRoot: URL,
         trust: (@Sendable (URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?)?)? = nil
     ) async -> FrontendAlignmentOutcome {
-        cleanupIncompleteStagingDirectories()
         guard let bundled = try? loadSnapshot(bundledRoot),
               let active = try? loadSnapshot(activeRoot) else {
             return .unavailable
@@ -145,23 +145,23 @@ actor FrontendAligner {
             try Task.checkCancellation()
 
             if isAligned(server: info, with: active.info) {
-                persistSelection(
+                return .alreadyAligned(
                     bundledHash: bundled.info.update.sha256,
-                    activeHash: active.info.update.sha256,
-                    previousHash: nil,
-                    activeRoot: active.root
+                    activeHash: active.info.update.sha256
                 )
-                return .alreadyAligned
             }
 
             if isAligned(server: info, with: bundled.info) {
-                persistSelection(
+                let previousHash: String? = (
+                    active.root != bundled.root
+                    && active.root.deletingLastPathComponent().standardizedFileURL == storage.standardizedFileURL
+                ) ? active.info.update.sha256 : nil
+                return .staged(
+                    root: bundled.root,
                     bundledHash: bundled.info.update.sha256,
                     activeHash: bundled.info.update.sha256,
-                    previousHash: active.root != bundled.root ? active.info.update.sha256 : nil,
-                    activeRoot: active.root
+                    previousHash: previousHash
                 )
-                return .staged(bundled.root)
             }
 
             let aligned = try await deadline(seconds: 120) {
@@ -177,19 +177,68 @@ actor FrontendAligner {
                 && active.root.deletingLastPathComponent().standardizedFileURL == storage.standardizedFileURL
                 && active.info.update.sha256 != info.update.sha256
             ) ? active.info.update.sha256 : nil
-            persistSelection(
+            return .staged(
+                root: aligned.root,
                 bundledHash: bundled.info.update.sha256,
                 activeHash: info.update.sha256,
-                previousHash: previousHash,
-                activeRoot: active.root
+                previousHash: previousHash
             )
-            return .staged(aligned.root)
         } catch is CancellationError {
             return .unavailable
         } catch {
             NSLog("Clanky frontend alignment skipped for %@: %@", endpoint.absoluteString, error.localizedDescription)
             return .unavailable
         }
+    }
+
+    /// Atomically persists `selection.json` and prunes unused snapshot directories while keeping
+    /// all live asset server roots (active, pending, and retained for open windows) intact.
+    func commitSelection(
+        bundledHash: String,
+        activeHash: String,
+        previousHash: String?,
+        preserveExistingPrevious: Bool,
+        liveRoots: Set<URL>
+    ) {
+        do {
+            try files.createDirectory(at: storage, withIntermediateDirectories: true)
+            var resolvedPrevious = previousHash == activeHash ? nil : previousHash
+            if preserveExistingPrevious, resolvedPrevious == nil,
+               let existing = readSavedSelection(),
+               existing.bundled == bundledHash,
+               existing.active == activeHash,
+               let savedPrevious = existing.previous,
+               savedPrevious != activeHash {
+                resolvedPrevious = savedPrevious
+            }
+            let selection = Selection(bundled: bundledHash, active: activeHash, previous: resolvedPrevious)
+            try JSONEncoder().encode(selection).write(
+                to: storage.appendingPathComponent("selection.json"), options: .atomic
+            )
+            var retained = Set([activeHash, resolvedPrevious].compactMap { $0 })
+            for root in liveRoots {
+                retained.insert(root.lastPathComponent)
+            }
+            for child in try files.contentsOfDirectory(at: storage, includingPropertiesForKeys: nil) {
+                if isHash(child.lastPathComponent), !retained.contains(child.lastPathComponent) {
+                    try? files.removeItem(at: child)
+                }
+            }
+        } catch {
+            NSLog("Clanky could not persist frontend alignment selection: %@", error.localizedDescription)
+        }
+    }
+
+    private func readSavedSelection() -> Selection? {
+        let selectionFile = storage.appendingPathComponent("selection.json")
+        guard files.fileExists(atPath: selectionFile.path),
+              let data = try? read(selectionFile, limit: 4096),
+              let selection = try? JSONDecoder().decode(Selection.self, from: data),
+              isHash(selection.bundled), isHash(selection.active),
+              selection.previous.map({ isHash($0) }) ?? true else {
+            return nil
+        }
+        return selection
     }
 
     private func frontendEndpointBase(for endpoint: URL) -> URL {
@@ -207,30 +256,6 @@ actor FrontendAligner {
             return server.version == local.version && server.revision == local.revision
         }
         return server.update.sha256 == local.update.sha256
-    }
-
-    private func persistSelection(
-        bundledHash: String,
-        activeHash: String,
-        previousHash: String?,
-        activeRoot: URL
-    ) {
-        do {
-            try files.createDirectory(at: storage, withIntermediateDirectories: true)
-            let selection = Selection(bundled: bundledHash, active: activeHash, previous: previousHash)
-            try JSONEncoder().encode(selection).write(
-                to: storage.appendingPathComponent("selection.json"), options: .atomic
-            )
-            // Keep the currently running root directory intact until the session reloads.
-            let retained = Set([activeHash, previousHash, activeRoot.lastPathComponent].compactMap { $0 })
-            for child in try files.contentsOfDirectory(at: storage, includingPropertiesForKeys: nil) {
-                if isHash(child.lastPathComponent), !retained.contains(child.lastPathComponent) {
-                    try? files.removeItem(at: child)
-                }
-            }
-        } catch {
-            NSLog("Clanky could not persist frontend alignment selection: %@", error.localizedDescription)
-        }
     }
 
     private func cleanupIncompleteStagingDirectories() {

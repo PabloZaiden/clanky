@@ -172,16 +172,12 @@ fn respond(
     let Some(relative) = asset_path(request.url()) else {
         return request.respond(Response::empty(400));
     };
-    if request.method() == &Method::Get && is_document_entry_path(&relative) {
-        let promoted = {
-            let mut guard = roots.write().expect("frontend root lock");
-            if let Some(pending) = guard.pending.take() {
-                guard.active = pending;
-                true
-            } else {
-                false
-            }
-        };
+    let is_document_entry = is_document_entry_path(&relative);
+    if request.method() == &Method::Get && is_document_entry {
+        let promoted = roots
+            .write()
+            .expect("frontend root lock")
+            .promote_pending();
         if promoted {
             alignment.on_root_promoted();
         }
@@ -193,24 +189,21 @@ fn respond(
         return request.respond(Response::empty(404));
     }
     let path = local.map_or_else(|| relative.clone(), |path| format!("api/{path}"));
-    let active_source = roots.read().expect("frontend root lock").active.clone();
+    let candidate_sources: Vec<AssetSource> = {
+        let guard = roots.read().expect("frontend root lock");
+        if is_document_entry {
+            vec![guard.active.clone()]
+        } else {
+            std::iter::once(guard.active.clone())
+                .chain(guard.retained.iter().cloned())
+                .collect()
+        }
+    };
 
-    let (raw_bytes, mime_type, csp_header) = match active_source {
-        AssetSource::Embedded => {
-            if !paths.contains(&path) {
-                return request.respond(Response::empty(404));
-            }
-            let Some(asset) = app.asset_resolver().get(path.clone()) else {
-                return request.respond(Response::empty(404));
-            };
-            (asset.bytes, asset.mime_type, asset.csp_header)
-        }
-        AssetSource::Directory(dir) => {
-            let Some(bytes) = read_directory_asset(&dir, &path) else {
-                return request.respond(Response::empty(404));
-            };
-            (bytes, content_type_for_path(&path).to_owned(), None)
-        }
+    let Some((raw_bytes, mime_type, csp_header)) =
+        resolve_asset(&candidate_sources, app, paths, &path)
+    else {
+        return request.respond(Response::empty(404));
     };
 
     let body = if matches!(
@@ -243,6 +236,32 @@ fn respond(
         );
     }
     request.respond(response)
+}
+
+fn resolve_asset(
+    sources: &[AssetSource],
+    app: &AppHandle,
+    paths: &HashSet<String>,
+    path: &str,
+) -> Option<(Vec<u8>, String, Option<String>)> {
+    for source in sources {
+        match source {
+            AssetSource::Embedded => {
+                if !paths.contains(path) {
+                    continue;
+                }
+                if let Some(asset) = app.asset_resolver().get(path.to_owned()) {
+                    return Some((asset.bytes, asset.mime_type, asset.csp_header));
+                }
+            }
+            AssetSource::Directory(dir) => {
+                if let Some(bytes) = read_directory_asset(dir, path) {
+                    return Some((bytes, content_type_for_path(path).to_owned(), None));
+                }
+            }
+        }
+    }
+    None
 }
 
 fn read_directory_asset(root: &Path, relative: &str) -> Option<Vec<u8>> {

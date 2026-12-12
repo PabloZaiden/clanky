@@ -8,10 +8,12 @@ final class AppModel: ObservableObject {
     @Published private(set) var origin: URL?
     @Published var error: String?
     @Published private(set) var frontendAlignmentReady = false
+    @Published private(set) var activeAssetRoot: URL?
     private var assets: AssetServer?
     private var bundledRoot: URL?
     private var assetRoot: URL?
     private var pendingAlignmentRoot: URL?
+    private var retainedAssetRoots: [URL] = []
     private var aligner: FrontendAligner?
     private var connectedEndpoint: URL?
     private var alignmentTask: Task<Void, Never>?
@@ -73,6 +75,7 @@ final class AppModel: ObservableObject {
                 initialRoot = bundled.resolvingSymlinksInPath()
             }
             assetRoot = initialRoot
+            activeAssetRoot = initialRoot
             let server = makeAssetServer(root: initialRoot, port: port)
             assets = server
             let origin = try await server.start()
@@ -116,12 +119,12 @@ final class AppModel: ObservableObject {
         }
         #if os(macOS)
         return AssetServer(
-            root: root, pendingRoot: pendingAlignmentRoot, port: port,
+            root: root, pendingRoot: pendingAlignmentRoot, retainedRoots: retainedAssetRoots, port: port,
             localAPI: controller.endpoint, onRootPromoted: promotedHandler, onFailure: failureHandler
         )
         #else
         return AssetServer(
-            root: root, pendingRoot: pendingAlignmentRoot, port: port,
+            root: root, pendingRoot: pendingAlignmentRoot, retainedRoots: retainedAssetRoots, port: port,
             onRootPromoted: promotedHandler, onFailure: failureHandler
         )
         #endif
@@ -282,36 +285,82 @@ final class AppModel: ObservableObject {
                 bundledRoot: bundledRoot,
                 trust: trustHandler
             )
-            await MainActor.run { [weak self] in
-                guard let self, self.alignmentGeneration == generation else { return }
-                self.alignmentTask = nil
-                guard self.connectedEndpoint == endpoint else { return }
-                switch outcome {
-                case .staged(let stagedRoot):
-                    let resolved = stagedRoot.resolvingSymlinksInPath()
-                    if resolved == self.assetRoot {
-                        self.pendingAlignmentRoot = nil
-                        self.frontendAlignmentReady = false
-                        Task { await self.assets?.stageRoot(nil) }
-                    } else {
-                        self.pendingAlignmentRoot = resolved
-                        self.frontendAlignmentReady = true
-                        Task { await self.assets?.stageRoot(resolved) }
-                    }
-                case .alreadyAligned:
-                    self.pendingAlignmentRoot = nil
-                    self.frontendAlignmentReady = false
-                    Task { await self.assets?.stageRoot(nil) }
-                case .unavailable:
-                    break
-                }
-            }
+            await self?.finishFrontendAlignment(
+                outcome,
+                endpoint: endpoint,
+                generation: generation,
+                aligner: aligner
+            )
         }
+    }
+
+    private func finishFrontendAlignment(
+        _ outcome: FrontendAlignmentOutcome,
+        endpoint: URL,
+        generation: Int,
+        aligner: FrontendAligner
+    ) async {
+        guard alignmentGeneration == generation else { return }
+        alignmentTask = nil
+        guard connectedEndpoint == endpoint else { return }
+        switch outcome {
+        case .staged(let stagedRoot, let bundledHash, let targetHash, let previousHash):
+            let resolved = stagedRoot.resolvingSymlinksInPath()
+            let alreadyActive = resolved == assetRoot
+            if alreadyActive {
+                pendingAlignmentRoot = nil
+                frontendAlignmentReady = false
+                await assets?.stageRoot(nil)
+            } else {
+                pendingAlignmentRoot = resolved
+                frontendAlignmentReady = true
+                await assets?.stageRoot(resolved)
+            }
+            guard alignmentGeneration == generation, connectedEndpoint == endpoint else { return }
+            let liveRoots = await currentLiveRoots()
+            guard alignmentGeneration == generation, connectedEndpoint == endpoint else { return }
+            await aligner.commitSelection(
+                bundledHash: bundledHash,
+                activeHash: targetHash,
+                previousHash: alreadyActive ? nil : previousHash,
+                preserveExistingPrevious: alreadyActive,
+                liveRoots: liveRoots
+            )
+        case .alreadyAligned(let bundledHash, let activeHash):
+            pendingAlignmentRoot = nil
+            frontendAlignmentReady = false
+            await assets?.stageRoot(nil)
+            guard alignmentGeneration == generation, connectedEndpoint == endpoint else { return }
+            let liveRoots = await currentLiveRoots()
+            guard alignmentGeneration == generation, connectedEndpoint == endpoint else { return }
+            await aligner.commitSelection(
+                bundledHash: bundledHash,
+                activeHash: activeHash,
+                previousHash: nil,
+                preserveExistingPrevious: true,
+                liveRoots: liveRoots
+            )
+        case .unavailable:
+            break
+        }
+    }
+
+    private func currentLiveRoots() async -> Set<URL> {
+        var live = await assets?.liveRoots() ?? []
+        if let assetRoot { live.insert(assetRoot) }
+        if let pendingAlignmentRoot { live.insert(pendingAlignmentRoot) }
+        for retained in retainedAssetRoots { live.insert(retained) }
+        return live
     }
 
     private func handleRootPromoted(_ promotedRoot: URL) {
         let resolved = promotedRoot.resolvingSymlinksInPath()
+        if let previous = assetRoot, previous != resolved {
+            retainedAssetRoots.removeAll { $0 == previous || $0 == resolved }
+            retainedAssetRoots.insert(previous, at: 0)
+        }
         assetRoot = resolved
+        activeAssetRoot = resolved
         if pendingAlignmentRoot == resolved {
             pendingAlignmentRoot = nil
             frontendAlignmentReady = false
@@ -419,22 +468,35 @@ final class BrowserModel: ObservableObject {
     private var initialURL: URL?
     private let controllerTrust: (@MainActor (URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?)?)?
     private let alignmentBridge: FrontendAlignmentBridge
-    private var alignmentReady = false
+    private let currentAssetRoot: @MainActor () -> URL?
+    private var loadedAssetRoot: URL?
+    private var appAlignmentReady = false
+
+    private var effectiveAlignmentReady: Bool {
+        if appAlignmentReady { return true }
+        if let loadedAssetRoot, let active = currentAssetRoot(), loadedAssetRoot != active {
+            return true
+        }
+        return false
+    }
 
     init(origin: URL, initialURL: URL? = nil,
          controllerTrust: (@MainActor (URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?)?)? = nil,
          onEndpointChanged: @escaping @MainActor (String?) -> Void = { _ in },
          isFrontendAlignmentReady: @escaping @MainActor () -> Bool = { false },
+         currentAssetRoot: @escaping @MainActor () -> URL? = { nil },
          ensureAssets: @escaping @MainActor () async throws -> Void) {
         self.origin = origin
         self.initialURL = initialURL
         self.ensureAssets = ensureAssets
         self.controllerTrust = controllerTrust
-        self.alignmentReady = isFrontendAlignmentReady()
+        self.currentAssetRoot = currentAssetRoot
+        self.appAlignmentReady = isFrontendAlignmentReady()
+        var bridgeReady: @MainActor () -> Bool = isFrontendAlignmentReady
         self.alignmentBridge = FrontendAlignmentBridge(
             origin: origin,
             onEndpointChanged: onEndpointChanged,
-            isReady: isFrontendAlignmentReady
+            isReady: { bridgeReady() }
         )
         previews = NativePreviews(origin: origin, trust: { controllerTrust?($0) })
         #if os(iOS)
@@ -446,6 +508,7 @@ final class BrowserModel: ObservableObject {
         webView.settingsBrowser = self
         #endif
         connectNativeToolbar()
+        bridgeReady = { [weak self] in self?.effectiveAlignmentReady ?? false }
     }
 
     func controllerTrustDecision(_ challenge: URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?)? {
@@ -531,12 +594,16 @@ final class BrowserModel: ObservableObject {
     }
 
     func setFrontendAlignmentReady(_ ready: Bool) {
-        alignmentReady = ready
+        appAlignmentReady = ready
+        pushFrontendAlignmentReady()
+    }
+
+    func activeAssetRootChanged() {
         pushFrontendAlignmentReady()
     }
 
     private func pushFrontendAlignmentReady() {
-        let ready = alignmentReady
+        let ready = effectiveAlignmentReady
         webView.callAsyncJavaScript(
             "window.clankySetFrontendAlignmentReady?.(ready);",
             arguments: ["ready": ready],
@@ -546,7 +613,7 @@ final class BrowserModel: ObservableObject {
     }
 
     func activateFrontendAlignmentAtHome() -> Bool {
-        guard alignmentReady,
+        guard effectiveAlignmentReady,
               let current = webView.url,
               current.scheme == origin.scheme,
               current.host == origin.host,
@@ -627,6 +694,12 @@ final class BrowserModel: ObservableObject {
         needsReload = false
         failedAssetPage = nil
         assetNavigationRetried = false
+        if let url = webView.url,
+           url.scheme == origin.scheme,
+           url.host == origin.host,
+           url.port == origin.port {
+            loadedAssetRoot = currentAssetRoot()
+        }
         pushFrontendAlignmentReady()
     }
 

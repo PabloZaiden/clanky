@@ -9,6 +9,7 @@ final class AssetServer: @unchecked Sendable {
     ]
     private var root: URL
     private var pendingRoot: URL?
+    private var retainedRoots: [URL]
     private var localAPI: URL?
     private let requestedPort: UInt16?
     private let queue = DispatchQueue(label: "clanky.assets")
@@ -23,6 +24,7 @@ final class AssetServer: @unchecked Sendable {
     init(
         root: URL,
         pendingRoot: URL? = nil,
+        retainedRoots: [URL] = [],
         port: UInt16? = nil,
         localAPI: URL? = nil,
         onRootPromoted: (@Sendable (URL) -> Void)? = nil,
@@ -33,6 +35,8 @@ final class AssetServer: @unchecked Sendable {
         self.root = root.resolvingSymlinksInPath()
         let resolvedPending = pendingRoot?.resolvingSymlinksInPath()
         self.pendingRoot = resolvedPending == self.root ? nil : resolvedPending
+        var seen: Set<URL> = [self.root]
+        self.retainedRoots = retainedRoots.map { $0.resolvingSymlinksInPath() }.filter { seen.insert($0).inserted }
         self.localAPI = localAPI
         self.requestedPort = port
         self.onRootPromoted = onRootPromoted
@@ -170,6 +174,22 @@ final class AssetServer: @unchecked Sendable {
         }
     }
 
+    /// Returns every snapshot root currently served, pending promotion, or retained for existing windows.
+    func liveRoots() async -> Set<URL> {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                var roots: Set<URL> = [self.root]
+                if let pending = self.pendingRoot {
+                    roots.insert(pending)
+                }
+                for retained in self.retainedRoots {
+                    roots.insert(retained)
+                }
+                continuation.resume(returning: roots)
+            }
+        }
+    }
+
     func updateLocalAPI(_ url: URL) async {
         await withCheckedContinuation { continuation in
             queue.async {
@@ -267,7 +287,13 @@ final class AssetServer: @unchecked Sendable {
             return
         }
         do {
-            if request[0] == "GET", Self.documentEntryPaths.contains(relative), let pending = self.pendingRoot {
+            let isDocumentEntry = Self.documentEntryPaths.contains(relative)
+            if request[0] == "GET", isDocumentEntry, let pending = self.pendingRoot {
+                let previous = self.root
+                if previous != pending {
+                    self.retainedRoots.removeAll { $0 == previous || $0 == pending }
+                    self.retainedRoots.insert(previous, at: 0)
+                }
                 self.root = pending
                 self.pendingRoot = nil
                 self.onRootPromoted?(pending)
@@ -277,9 +303,8 @@ final class AssetServer: @unchecked Sendable {
             if localAPI != nil && relative.hasPrefix("local/") {
                 relative = "api/" + relative.dropFirst("local/".count)
             }
-            let file = root.appendingPathComponent(relative).resolvingSymlinksInPath()
-            guard file.path.hasPrefix(root.path + "/") else {
-                send(connection, id: id, status: "403 Forbidden", timeout: timeout)
+            guard let file = resolveAssetFile(relative: relative, allowRetainedFallback: !isDocumentEntry) else {
+                send(connection, id: id, status: "404 Not Found", timeout: timeout)
                 return
             }
             if relative == "api/webapp-client.json" || relative == "collaboration/webapp-client.json" {
@@ -296,12 +321,6 @@ final class AssetServer: @unchecked Sendable {
                 body = try JSONSerialization.data(withJSONObject: config)
                 type = "application/json"
             } else {
-                var directory: ObjCBool = false
-                guard FileManager.default.fileExists(atPath: file.path, isDirectory: &directory),
-                      !directory.boolValue else {
-                    send(connection, id: id, status: "404 Not Found", timeout: timeout)
-                    return
-                }
                 body = try Data(contentsOf: file, options: .mappedIfSafe)
                 type = file.pathExtension == "js" ? "text/javascript"
                     : UTType(filenameExtension: file.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
@@ -312,6 +331,22 @@ final class AssetServer: @unchecked Sendable {
             NSLog("Clanky could not read bundled asset %@: %@", relative, error.localizedDescription)
             send(connection, id: id, status: "500 Internal Server Error", timeout: timeout)
         }
+    }
+
+    private func resolveAssetFile(relative: String, allowRetainedFallback: Bool) -> URL? {
+        let candidates = allowRetainedFallback ? ([root] + retainedRoots) : [root]
+        for candidateRoot in candidates {
+            let file = candidateRoot.appendingPathComponent(relative).resolvingSymlinksInPath()
+            guard file.path.hasPrefix(candidateRoot.path + "/") else {
+                continue
+            }
+            var directory: ObjCBool = false
+            if FileManager.default.fileExists(atPath: file.path, isDirectory: &directory),
+               !directory.boolValue {
+                return file
+            }
+        }
+        return nil
     }
 
     private func send(_ connection: NWConnection, id: UUID, status: String, body: Data = Data(),

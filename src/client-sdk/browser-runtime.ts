@@ -12,6 +12,8 @@ import {
   initializeWebAppTheme,
 } from "@pablozaiden/webapp/web";
 import { getClientSession, getClientStorageScope, subscribeClientSession } from "@/platform/web/client-session";
+import { initializeFrontendAlignment, reportFrontendAlignmentEndpoint } from "@/platform/web/frontend-alignment";
+import type { WorkspaceConnectionStatus } from "@/shared/collaboration";
 import { getDemoStorage } from "./demo/storage";
 import { DomainError } from "../domain/domain-error";
 import { BrowserCollaborationClient } from "./collaboration/browser";
@@ -31,6 +33,23 @@ export function getBrowserCollaborationClient(): BrowserCollaborationClient | un
   return client;
 }
 
+function selectCollaborationAlignmentEndpoint(
+  connections: readonly WorkspaceConnectionStatus[],
+): string | undefined {
+  // Align only when every active Direct connection targets the same controller URL,
+  // avoiding oscillation when multiple distinct controllers are active simultaneously.
+  const endpoints = new Set<string>();
+  for (const item of connections) {
+    if (item.connection.status !== "active" || item.connection.controllerUrl === undefined) {
+      continue;
+    }
+    const normalized = item.connection.controllerUrl.trim().replace(/\/+$/, "");
+    if (normalized) endpoints.add(normalized);
+    if (endpoints.size > 1) return undefined;
+  }
+  return endpoints.size === 1 ? [...endpoints][0] : undefined;
+}
+
 export async function initializeClankyClient(): Promise<void> {
   configureClientRuntime(getWebAppClientBootstrap());
   const browserAdapter = createBrowserPreferenceAdapter();
@@ -47,10 +66,18 @@ export async function initializeClankyClient(): Promise<void> {
   });
   initializeWebAppTheme();
   if (!isBrowserCollaborationClient()) return;
+  initializeFrontendAlignment();
   client = await BrowserCollaborationClient.open({
     catalogUrl: new URL("./webapp-assets/collaboration-operations.json", document.baseURI),
     logger: log,
   });
+  const syncCollaborationAlignment = () => {
+    reportFrontendAlignmentEndpoint(
+      selectCollaborationAlignmentEndpoint(client!.connections.getSnapshot().connections),
+    );
+  };
+  syncCollaborationAlignment();
+  client.connections.subscribe(syncCollaborationAlignment);
   configureClientRuntime({ mode: "external", external: client });
   initializeWebAppTheme();
   let retired = false;

@@ -38,6 +38,45 @@ pub enum AssetSource {
 pub struct FrontendRootState {
     pub active: AssetSource,
     pub pending: Option<AssetSource>,
+    pub retained: Vec<AssetSource>,
+}
+
+impl FrontendRootState {
+    pub fn new(active: AssetSource) -> Self {
+        Self {
+            active,
+            pending: None,
+            retained: Vec::new(),
+        }
+    }
+
+    pub fn promote_pending(&mut self) -> bool {
+        let Some(pending) = self.pending.take() else {
+            return false;
+        };
+        let previous = std::mem::replace(&mut self.active, pending);
+        if previous != self.active {
+            self.retained
+                .retain(|entry| entry != &previous && entry != &self.active);
+            self.retained.insert(0, previous);
+        }
+        true
+    }
+
+    pub fn live_directory_names(&self) -> HashSet<String> {
+        let mut names = HashSet::new();
+        for source in std::iter::once(&self.active)
+            .chain(self.pending.iter())
+            .chain(self.retained.iter())
+        {
+            if let AssetSource::Directory(dir) = source {
+                if let Some(name) = dir.file_name().and_then(|value| value.to_str()) {
+                    names.insert(name.to_owned());
+                }
+            }
+        }
+        names
+    }
 }
 
 pub type SharedFrontendRoot = Arc<RwLock<FrontendRootState>>;
@@ -116,6 +155,20 @@ pub enum AlignmentOutcome {
     Unavailable,
 }
 
+enum PreparedAlignment {
+    AlreadyAligned {
+        bundled_hash: String,
+        active_hash: String,
+    },
+    Staged {
+        source: AssetSource,
+        bundled_hash: String,
+        active_hash: String,
+        previous_hash: Option<String>,
+    },
+    Unavailable,
+}
+
 pub struct FrontendAligner {
     storage: PathBuf,
     bundled: Arc<dyn BundledAssets>,
@@ -181,57 +234,97 @@ impl FrontendAligner {
         endpoint: &Url,
         active_source: &AssetSource,
     ) -> AlignmentOutcome {
-        self.cleanup_incomplete_staging_directories();
+        let mut live = HashSet::new();
+        if let AssetSource::Directory(dir) = active_source {
+            if let Some(name) = dir.file_name().and_then(|value| value.to_str()) {
+                live.insert(name.to_owned());
+            }
+        }
+        match self.prepare_alignment(endpoint, active_source) {
+            PreparedAlignment::AlreadyAligned {
+                bundled_hash,
+                active_hash,
+            } => {
+                self.commit_selection(&bundled_hash, &active_hash, None, true, &live);
+                AlignmentOutcome::AlreadyAligned
+            }
+            PreparedAlignment::Staged {
+                source,
+                bundled_hash,
+                active_hash,
+                previous_hash,
+            } => {
+                if let AssetSource::Directory(dir) = &source {
+                    if let Some(name) = dir.file_name().and_then(|value| value.to_str()) {
+                        live.insert(name.to_owned());
+                    }
+                }
+                self.commit_selection(
+                    &bundled_hash,
+                    &active_hash,
+                    previous_hash.as_deref(),
+                    false,
+                    &live,
+                );
+                AlignmentOutcome::Staged(source)
+            }
+            PreparedAlignment::Unavailable => AlignmentOutcome::Unavailable,
+        }
+    }
+
+    fn prepare_alignment(
+        &self,
+        endpoint: &Url,
+        active_source: &AssetSource,
+    ) -> PreparedAlignment {
         let Ok(bundled) = self.load_snapshot(&AssetSource::Embedded) else {
-            return AlignmentOutcome::Unavailable;
+            return PreparedAlignment::Unavailable;
         };
         let Ok(active) = self.load_snapshot(active_source) else {
-            return AlignmentOutcome::Unavailable;
+            return PreparedAlignment::Unavailable;
         };
         let source_url = frontend_endpoint_base(endpoint);
         let Ok(info_client) = build_http_client(&source_url, Duration::from_secs(5)) else {
-            return AlignmentOutcome::Unavailable;
+            return PreparedAlignment::Unavailable;
         };
         let info = match fetch_build_info(&info_client, &source_url) {
             Ok(info) => info,
             Err(error) => {
                 eprintln!("Clanky frontend alignment skipped for {endpoint}: {error}");
-                return AlignmentOutcome::Unavailable;
+                return PreparedAlignment::Unavailable;
             }
         };
 
         if is_aligned(&info, &active.info) {
-            self.persist_selection(
-                &bundled.info.update.sha256,
-                &active.info.update.sha256,
-                None,
-                active_source,
-            );
-            return AlignmentOutcome::AlreadyAligned;
+            return PreparedAlignment::AlreadyAligned {
+                bundled_hash: bundled.info.update.sha256,
+                active_hash: active.info.update.sha256,
+            };
         }
 
         if is_aligned(&info, &bundled.info) {
             let previous = match active_source {
-                AssetSource::Directory(_) => Some(active.info.update.sha256.clone()),
-                AssetSource::Embedded => None,
+                AssetSource::Directory(dir) if dir.parent() == Some(self.storage.as_path()) => {
+                    Some(active.info.update.sha256)
+                }
+                _ => None,
             };
-            self.persist_selection(
-                &bundled.info.update.sha256,
-                &bundled.info.update.sha256,
-                previous.as_deref(),
-                active_source,
-            );
-            return AlignmentOutcome::Staged(AssetSource::Embedded);
+            return PreparedAlignment::Staged {
+                source: AssetSource::Embedded,
+                bundled_hash: bundled.info.update.sha256.clone(),
+                active_hash: bundled.info.update.sha256,
+                previous_hash: previous,
+            };
         }
 
         let Ok(download_client) = build_http_client(&source_url, Duration::from_secs(30)) else {
-            return AlignmentOutcome::Unavailable;
+            return PreparedAlignment::Unavailable;
         };
         let staged = match self.stage_snapshot(&download_client, &source_url, &info, &active, &bundled) {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 eprintln!("Clanky frontend alignment skipped for {endpoint}: {error}");
-                return AlignmentOutcome::Unavailable;
+                return PreparedAlignment::Unavailable;
             }
         };
         let previous = match active_source {
@@ -239,17 +332,16 @@ impl FrontendAligner {
                 if dir.parent() == Some(self.storage.as_path())
                     && active.info.update.sha256 != info.update.sha256 =>
             {
-                Some(active.info.update.sha256.clone())
+                Some(active.info.update.sha256)
             }
             _ => None,
         };
-        self.persist_selection(
-            &bundled.info.update.sha256,
-            &info.update.sha256,
-            previous.as_deref(),
-            active_source,
-        );
-        AlignmentOutcome::Staged(staged.source)
+        PreparedAlignment::Staged {
+            source: staged.source,
+            bundled_hash: bundled.info.update.sha256,
+            active_hash: info.update.sha256,
+            previous_hash: previous,
+        }
     }
 
     fn stage_snapshot(
@@ -361,12 +453,29 @@ impl FrontendAligner {
         })
     }
 
-    fn persist_selection(
+    fn read_saved_selection(&self) -> Option<Selection> {
+        let path = self.storage.join("selection.json");
+        let bytes = read_regular_file(&path, 4096).ok()?;
+        let selection: Selection = serde_json::from_slice(&bytes).ok()?;
+        if !is_hash(&selection.bundled, 64)
+            || !is_hash(&selection.active, 64)
+            || selection
+                .previous
+                .as_deref()
+                .is_some_and(|value| !is_hash(value, 64))
+        {
+            return None;
+        }
+        Some(selection)
+    }
+
+    fn commit_selection(
         &self,
         bundled_hash: &str,
         active_hash: &str,
         previous_hash: Option<&str>,
-        active_source: &AssetSource,
+        preserve_existing_previous: bool,
+        live_directory_names: &HashSet<String>,
     ) {
         if let Err(error) = fs::DirBuilder::new()
             .recursive(true)
@@ -376,10 +485,22 @@ impl FrontendAligner {
             eprintln!("Clanky could not create frontend alignment storage: {error}");
             return;
         }
+        let mut resolved_previous = previous_hash
+            .filter(|value| *value != active_hash)
+            .map(ToOwned::to_owned);
+        if preserve_existing_previous && resolved_previous.is_none() {
+            if let Some(existing) = self.read_saved_selection() {
+                if existing.bundled == bundled_hash && existing.active == active_hash {
+                    resolved_previous = existing
+                        .previous
+                        .filter(|value| value.as_str() != active_hash);
+                }
+            }
+        }
         let selection = Selection {
             bundled: bundled_hash.to_owned(),
             active: active_hash.to_owned(),
-            previous: previous_hash.map(ToOwned::to_owned),
+            previous: resolved_previous.clone(),
         };
         let path = self.storage.join("selection.json");
         let write_result = (|| -> io::Result<()> {
@@ -396,16 +517,11 @@ impl FrontendAligner {
             return;
         }
 
-        // Keep the currently running root directory intact until the session reloads.
-        let mut retained = HashSet::new();
+        // Keep all live asset roots (active, pending, and retained) plus the saved previous snapshot intact.
+        let mut retained = live_directory_names.clone();
         retained.insert(active_hash.to_owned());
-        if let Some(previous) = previous_hash {
-            retained.insert(previous.to_owned());
-        }
-        if let AssetSource::Directory(dir) = active_source {
-            if let Some(name) = dir.file_name().and_then(|value| value.to_str()) {
-                retained.insert(name.to_owned());
-            }
+        if let Some(previous) = resolved_previous {
+            retained.insert(previous);
         }
         if let Ok(entries) = fs::read_dir(&self.storage) {
             for entry in entries.flatten() {
@@ -614,7 +730,7 @@ impl FrontendAlignmentCoordinator {
                     .expect("frontend root lock")
                     .active
                     .clone();
-                let outcome = coordinator.aligner.align_with_controller(&endpoint, &active);
+                let prepared = coordinator.aligner.prepare_alignment(&endpoint, &active);
                 let ready = {
                     let mut state = coordinator.state.lock().expect("alignment coordinator lock");
                     if state.generation != generation {
@@ -624,22 +740,53 @@ impl FrontendAlignmentCoordinator {
                     if state.endpoint.as_ref() != Some(&endpoint) {
                         return;
                     }
-                    let mut roots = coordinator.roots.write().expect("frontend root lock");
-                    match outcome {
-                        AlignmentOutcome::Staged(next) => {
-                            if next == roots.active {
-                                roots.pending = None;
-                                Some(false)
-                            } else {
-                                roots.pending = Some(next);
-                                Some(true)
-                            }
+                    match prepared {
+                        PreparedAlignment::Staged {
+                            source: next,
+                            bundled_hash,
+                            active_hash,
+                            previous_hash,
+                        } => {
+                            let (already_active, live_names) = {
+                                let mut roots =
+                                    coordinator.roots.write().expect("frontend root lock");
+                                let already_active = next == roots.active;
+                                roots.pending = if already_active { None } else { Some(next) };
+                                (already_active, roots.live_directory_names())
+                            };
+                            coordinator.aligner.commit_selection(
+                                &bundled_hash,
+                                &active_hash,
+                                if already_active {
+                                    None
+                                } else {
+                                    previous_hash.as_deref()
+                                },
+                                already_active,
+                                &live_names,
+                            );
+                            Some(!already_active)
                         }
-                        AlignmentOutcome::AlreadyAligned => {
-                            roots.pending = None;
+                        PreparedAlignment::AlreadyAligned {
+                            bundled_hash,
+                            active_hash,
+                        } => {
+                            let live_names = {
+                                let mut roots =
+                                    coordinator.roots.write().expect("frontend root lock");
+                                roots.pending = None;
+                                roots.live_directory_names()
+                            };
+                            coordinator.aligner.commit_selection(
+                                &bundled_hash,
+                                &active_hash,
+                                None,
+                                true,
+                                &live_names,
+                            );
                             Some(false)
                         }
-                        AlignmentOutcome::Unavailable => None,
+                        PreparedAlignment::Unavailable => None,
                     }
                 };
                 if let Some(ready) = ready {
@@ -1208,5 +1355,161 @@ mod tests {
             }),
         );
         assert_eq!(aligner_v3.restore_initial_source(), AssetSource::Embedded);
+    }
+
+    #[test]
+    fn preserves_previous_snapshot_across_already_aligned_rechecks() {
+        let storage = tempfile::tempdir().unwrap();
+        let rev_v1 = "1".repeat(40);
+        let rev_v2 = "2".repeat(40);
+        let rev_v3 = "3".repeat(40);
+        let aligner = FrontendAligner::new(
+            storage.path().to_path_buf(),
+            Arc::new(MapBundledAssets {
+                files: make_package("1.0.0", &rev_v1, "v1"),
+            }),
+        );
+
+        let (ctrl_v2, stop_v2, handle_v2) =
+            spawn_mock_controller(make_package("2.0.0", &rev_v2, "v2"));
+        let dir_v2 = match aligner.align_with_controller(&ctrl_v2, &AssetSource::Embedded) {
+            AlignmentOutcome::Staged(AssetSource::Directory(dir)) => dir,
+            other => panic!("expected v2 directory, got {other:?}"),
+        };
+        stop_v2.store(true, Ordering::Relaxed);
+        handle_v2.join().unwrap();
+
+        // Align from active v2 to v3; previous should become v2.
+        let (ctrl_v3, stop_v3, handle_v3) =
+            spawn_mock_controller(make_package("3.0.0", &rev_v3, "v3"));
+        let dir_v3 = match aligner.align_with_controller(&ctrl_v3, &AssetSource::Directory(dir_v2.clone())) {
+            AlignmentOutcome::Staged(AssetSource::Directory(dir)) => dir,
+            other => panic!("expected v3 directory, got {other:?}"),
+        };
+
+        // After activating v3, an already-aligned recheck must retain v2 as previous.
+        assert_eq!(
+            aligner.align_with_controller(&ctrl_v3, &AssetSource::Directory(dir_v3.clone())),
+            AlignmentOutcome::AlreadyAligned
+        );
+        stop_v3.store(true, Ordering::Relaxed);
+        handle_v3.join().unwrap();
+
+        assert!(dir_v2.exists(), "previous snapshot v2 must not be pruned");
+        let saved = aligner.read_saved_selection().expect("saved selection");
+        assert_eq!(
+            saved.previous.as_deref(),
+            dir_v2.file_name().and_then(|value| value.to_str())
+        );
+
+        // Corrupting v3 must fall back to verified v2 rather than the older bundle.
+        fs::write(dir_v3.join("api/app.js"), b"corrupted").unwrap();
+        assert_eq!(
+            aligner.restore_initial_source(),
+            AssetSource::Directory(dir_v2)
+        );
+    }
+
+    #[test]
+    fn coordinator_guards_stale_checks_and_retains_live_promoted_roots() {
+        let storage = tempfile::tempdir().unwrap();
+        let rev_v1 = "1".repeat(40);
+        let rev_v2 = "2".repeat(40);
+        let rev_v3 = "3".repeat(40);
+        let bundled = Arc::new(MapBundledAssets {
+            files: make_package("1.0.0", &rev_v1, "v1"),
+        });
+
+        // Slow controller serving v2 so we can switch to fast controller v3 mid-flight.
+        let v2_files = make_package("2.0.0", &rev_v2, "v2");
+        let slow_server = Server::http("127.0.0.1:0").unwrap();
+        let slow_addr = slow_server.server_addr().to_ip().unwrap();
+        let slow_stop = Arc::new(AtomicBool::new(false));
+        let slow_stop_flag = Arc::clone(&slow_stop);
+        let slow_entered = Arc::new(AtomicBool::new(false));
+        let slow_entered_flag = Arc::clone(&slow_entered);
+        let slow_release = Arc::new(AtomicBool::new(false));
+        let slow_release_flag = Arc::clone(&slow_release);
+        let slow_handle = std::thread::spawn(move || {
+            while !slow_stop_flag.load(Ordering::Relaxed) {
+                let Ok(Some(request)) = slow_server.recv_timeout(Duration::from_millis(20)) else {
+                    continue;
+                };
+                slow_entered_flag.store(true, Ordering::SeqCst);
+                while !slow_release_flag.load(Ordering::SeqCst)
+                    && !slow_stop_flag.load(Ordering::Relaxed)
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let url_path = request.url().split('?').next().unwrap_or("");
+                if let Some(rel) = url_path.strip_prefix("/api/frontend/") {
+                    if let Some(body) = v2_files.get(rel) {
+                        let _ = request.respond(Response::from_data(body.clone()));
+                        continue;
+                    }
+                }
+                let _ = request.respond(Response::empty(404));
+            }
+        });
+        let slow_url = format!("http://{slow_addr}");
+
+        let (fast_url, fast_stop, fast_handle) =
+            spawn_mock_controller(make_package("3.0.0", &rev_v3, "v3"));
+
+        let roots: SharedFrontendRoot =
+            Arc::new(RwLock::new(FrontendRootState::new(AssetSource::Embedded)));
+        let coordinator = Arc::new(FrontendAlignmentCoordinator::new(
+            storage.path().to_path_buf(),
+            bundled,
+            Arc::clone(&roots),
+            Arc::new(|_| {}),
+        ));
+
+        coordinator.set_endpoint(Some(&slow_url));
+        for _ in 0..100 {
+            if slow_entered.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(slow_entered.load(Ordering::SeqCst));
+
+        // Switch controller to v3 while v2 is still blocked in flight.
+        coordinator.set_endpoint(Some(fast_url.as_str()));
+        for _ in 0..200 {
+            if coordinator.is_ready() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(coordinator.is_ready());
+        let v3_dir = match roots.read().unwrap().pending.clone() {
+            Some(AssetSource::Directory(dir)) => dir,
+            other => panic!("expected pending v3 directory, got {other:?}"),
+        };
+
+        // Release stale v2 check; it must not overwrite selection.json or prune v3.
+        slow_release.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(150));
+
+        assert!(v3_dir.exists(), "stale check must not delete newly staged v3");
+        let saved = coordinator
+            .aligner
+            .read_saved_selection()
+            .expect("selection must exist");
+        assert_eq!(
+            Some(saved.active.as_str()),
+            v3_dir.file_name().and_then(|value| value.to_str())
+        );
+
+        // Promoting pending v3 retains previous active root in live_directory_names().
+        assert!(roots.write().unwrap().promote_pending());
+        let live = roots.read().unwrap().live_directory_names();
+        assert!(live.contains(v3_dir.file_name().unwrap().to_str().unwrap()));
+
+        slow_stop.store(true, Ordering::Relaxed);
+        slow_handle.join().unwrap();
+        fast_stop.store(true, Ordering::Relaxed);
+        fast_handle.join().unwrap();
     }
 }

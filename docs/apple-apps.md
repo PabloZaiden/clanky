@@ -1488,8 +1488,9 @@ On iPhone/iPad, closing the owning window or document still stops its previews.
 
 ### Controller frontend alignment
 
-When a macOS or iOS Clanky app connects to a Clanky controller (remote HTTPS or
-loopback HTTP, excluding the built-in offline demo), the native shell silently
+When a macOS or iOS Clanky app connects to a Clanky controller (remote HTTPS,
+loopback HTTP, or Direct collaboration targeting a single active controller URL,
+excluding the built-in offline demo), the native shell silently
 checks `<controller>/api/frontend/build-info.json` in the background. It never
 blocks startup, shows modal dialogs, or prompts for confirmation.
 

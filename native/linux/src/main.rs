@@ -460,10 +460,9 @@ fn setup(app: &mut tauri::App) -> DesktopResult<()> {
     }
     let endpoint = SharedEndpoint::default();
     let controller = Controller::new(root.join("Controller"), endpoint.clone())?;
-    let roots: SharedFrontendRoot = Arc::new(RwLock::new(FrontendRootState {
-        active: AssetSource::Embedded,
-        pending: None,
-    }));
+    let roots: SharedFrontendRoot = Arc::new(RwLock::new(FrontendRootState::new(
+        AssetSource::Embedded,
+    )));
     let notify_app = app.handle().clone();
     let alignment = Arc::new(FrontendAlignmentCoordinator::new(
         root.join("FrontendAlignment"),
