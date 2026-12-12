@@ -2568,6 +2568,13 @@ export class ChatConversationService implements ChatConversationPort {
         toolCall !== chat.state.toolCalls[index]
       ));
     }
+    const hasLiveObservation = harnessActivityService.hasActiveObservation(
+      { kind: "chat", id: chat.config.id },
+      requireExecutionOwnerUser().id,
+    );
+    const disconnectedActivity = !hasLiveObservation && chat.state.harness?.activity?.observation === "available"
+      ? { observation: "unavailable" as const, reason: "disconnected" as const }
+      : chat.state.harness?.activity;
     const nextState = {
       ...chat.state,
       status: "idle" as const,
@@ -2585,6 +2592,7 @@ export class ChatConversationService implements ChatConversationPort {
         providerLimit: undefined,
         activeTurnAttachmentBytes: 0,
         questions: closeOpenQuestions(chat.state.harness?.questions, "cancelled"),
+        ...(disconnectedActivity !== chat.state.harness?.activity ? { activity: disconnectedActivity } : {}),
       },
       toolCalls,
       lastActivityAt: now,

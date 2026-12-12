@@ -129,6 +129,11 @@ export class HarnessActivityService {
         log.warn("Unable to recover final child history", { context, error: String(error) });
       }
     } finally {
+      try {
+        await observation.publish({ activity: { observation: "unavailable", reason: "disconnected" } });
+      } catch (error) {
+        log.warn("Unable to mark harness activity disconnected on observation close", { context, error: String(error) });
+      }
       try { await observation.subagents.disconnect(); } finally {
         if (this.observations.get(this.key(context)) === observation) this.observations.delete(this.key(context));
       }
