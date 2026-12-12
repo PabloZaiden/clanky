@@ -2,11 +2,11 @@ import { useEffect, useMemo, useState } from "react";
 import {
   type ActionMenuItem,
   CodeValue,
+  DataList,
   ErrorState,
   FormActions,
   Panel,
   SelectField,
-  SwipeActions,
   TextField,
   useHeaderActions,
   type WebAppRoute,
@@ -19,7 +19,6 @@ import type {
   Workspace,
 } from "@/shared";
 import {
-  getChatDisplayStatus,
   getExecutionHostAgentProvider,
   getExecutionHostDefaultDirectory,
   getExecutionHostSourceId,
@@ -39,21 +38,11 @@ import { useExecutionHostModelDiscovery } from "./use-execution-host-model-disco
 import { ExecutionHostPrerequisitesSection } from "./execution-host-prerequisites-section";
 import { useExecutionHostPrerequisites } from "./use-execution-host-prerequisites";
 import { ClankyListRow } from "./clanky-list-row";
-import { WorkItemRow } from "./work-item-row";
-import { getChatSwipeActions } from "./shell-sidebar-chat";
-import { getWorkItemLastInteractionAt } from "./shell-types";
-import { isEffectivelyPrivate, shouldObscurePrivateItem } from "../../lib/private-items";
+import { OverviewWorkItem } from "./overview-work-item";
+import { buildExecutionHostWorkItems, type SidebarActiveWorkItem } from "./shell-types";
 import { PreviewSessionsView } from "./preview-sessions-view";
 import { SshKeyAccess } from "../SshKeyAccess";
 import { buildPreviewCliCommand } from "../../utils";
-import {
-  getChatStatusBadgeVariant,
-  getChatStatusLabel,
-  getTerminalSessionStatusBadgeVariant,
-  getTerminalSessionStatusLabel,
-  StatusBadge,
-  StateText,
-} from "../common";
 
 interface ExecutionHostViewProps {
   host: ExecutionHostDescriptor;
@@ -90,6 +79,24 @@ export function ExecutionHostView({
   useEffect(() => {
     setOpenSwipeId(null);
   }, [host.targetKey]);
+  const { terminalItems, chatItems } = useMemo(
+    () => buildExecutionHostWorkItems(host, chats, sessions),
+    [chats, host, sessions],
+  );
+
+  function renderWorkItem(item: SidebarActiveWorkItem) {
+    return (
+      <OverviewWorkItem
+        key={item.key}
+        item={item}
+        onNavigate={onNavigate}
+        getChatActions={getChatActions}
+        swipeOpen={openSwipeId === item.key}
+        onSwipeOpenChange={(open) => setOpenSwipeId((current) => (open ? item.key : current === item.key ? null : current))}
+        showPrivateItems={showPrivateItems}
+      />
+    );
+  }
   const [directory, setDirectory] = useState(host.repositoriesBasePath ?? "");
   const [directoryConfigured, setDirectoryConfigured] = useState(
     host.repositoriesBasePath !== null,
@@ -313,73 +320,19 @@ export function ExecutionHostView({
         />
       ) : null}
 
-      {sessions.length > 0 ? (
+      {terminalItems.length > 0 ? (
         <Panel title="Terminals">
-          <div className="space-y-2">
-            {sessions.map((session) => (
-              <WorkItemRow
-                key={session.config.id}
-                title={session.config.name}
-                workspace={workspaces.find((workspace) => workspace.id === session.config.workspaceId)}
-                subtitle={host.name}
-                itemType="Terminal"
-                lastInteractionAt={session.state.lastConnectedAt ?? session.config.createdAt}
-                badge={(
-                  <StatusBadge variant={getTerminalSessionStatusBadgeVariant(session.state.status)}>
-                    {getTerminalSessionStatusLabel(session.state.status)}
-                  </StatusBadge>
-                )}
-                onClick={() => onNavigate({
-                  view: "terminal",
-                  terminalSessionId: session.config.id,
-                })}
-              />
-            ))}
-          </div>
+          <DataList>
+            {terminalItems.map(renderWorkItem)}
+          </DataList>
         </Panel>
       ) : null}
 
-      {chats.length > 0 ? (
+      {chatItems.length > 0 ? (
         <Panel title="Chats">
-          <div className="space-y-2">
-            {chats.map((chat) => {
-              const workspace = workspaces.find((entry) => entry.id === chat.config.workspaceId);
-              const privateHidden = shouldObscurePrivateItem(
-                isEffectivelyPrivate(chat.config, workspace ? [workspace, host] : [host]),
-                showPrivateItems,
-              );
-              const swipeActions = getChatSwipeActions({
-                chat,
-                getChatActions,
-                privateHidden,
-                workspace,
-              });
-              return (
-                <SwipeActions
-                  key={chat.config.id}
-                  title={chat.config.name}
-                  actions={swipeActions}
-                  open={openSwipeId === chat.config.id}
-                  onOpenChange={(open) => setOpenSwipeId((current) => (open ? chat.config.id : current === chat.config.id ? null : current))}
-                >
-                  <WorkItemRow
-                    title={chat.config.name}
-                    workspace={workspace}
-                    subtitle={host.name}
-                    itemType="Chat"
-                    lastInteractionAt={getWorkItemLastInteractionAt(chat)}
-                    badge={(
-                      <StatusBadge variant={getChatStatusBadgeVariant(getChatDisplayStatus(chat.state))}>
-                        <StateText>{getChatStatusLabel(chat.state)}</StateText>
-                      </StatusBadge>
-                    )}
-                    onClick={() => onNavigate({ view: "chat", chatId: chat.config.id })}
-                    privateHidden={privateHidden}
-                  />
-                </SwipeActions>
-              );
-            })}
-          </div>
+          <DataList>
+            {chatItems.map(renderWorkItem)}
+          </DataList>
         </Panel>
       ) : null}
 

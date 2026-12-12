@@ -52,7 +52,7 @@ function subscribeToActiveWorkClock(listener: () => void): () => void {
   };
 }
 
-export function ActiveWorkMetadata({
+function ActiveWorkMetadata({
   itemType,
   lastInteractionAt,
   workspace,
