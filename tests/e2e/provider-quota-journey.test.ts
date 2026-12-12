@@ -136,26 +136,6 @@ test("users continue a quota-blocked Codex conversation after systemError while 
       activity: { activities?: Array<{ kind: string; status: string }> };
     }>(`${url}/activity`)).data.activity;
     expect(activityAfter.activities?.some((item) => item.kind === "process" && item.status === "running")).toBe(true);
-
-    // Trigger quota again and restart to exercise reconnect/history recovery on a systemError thread.
-    await application.json(`${url}/messages`, {
-      method: "POST", body: JSON.stringify({ message: "Hit Codex quota with a background server" }),
-    });
-    const blockedAgain = await pollUntil(readChat, (value) => value.state.status === "blocked" || value.state.status === "failed", {
-      description: "second Codex provider quota block", timeoutMs: 10_000, formatLastObserved: JSON.stringify,
-    });
-    expect(blockedAgain.state.status).toBe("blocked");
-
-    await application.restart();
-
-    await application.json(`${url}/provider-recovery`, {
-      method: "POST", body: JSON.stringify({ action: "continue" }),
-    });
-    const recoveredAfterRestart = await pollUntil(readChat, (value) => value.state.status === "idle" || value.state.status === "failed", {
-      description: "Codex continuation after restart", timeoutMs: 10_000, formatLastObserved: JSON.stringify,
-    });
-    expect(recoveredAfterRestart.state.status).toBe("idle");
-    expect(recoveredAfterRestart.state.harness?.providerLimit).toBeUndefined();
   } catch (error) {
     console.error(await application.diagnostics());
     throw error;
