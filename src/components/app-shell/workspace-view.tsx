@@ -1,23 +1,15 @@
-import { useEffect, useState } from "react";
-import { getChatDisplayStatus, type Automation, type Chat, type PublicWorkspace, type Workspace } from "@/shared";
+import { useEffect, useMemo, useState } from "react";
+import type { Automation, Chat, PublicWorkspace, Workspace } from "@/shared";
 import type { useChats } from "../../hooks";
 import type { UseTerminalSessionsResult } from "../../hooks/useTerminalSessions";
+import { Button } from "../common";
 import {
-  StatusBadge,
-  Button,
-  StateText,
-  getChatStatusBadgeVariant,
-  getChatStatusLabel,
-  getTerminalSessionStatusBadgeVariant,
-  getTerminalSessionStatusLabel,
-} from "../common";
-import {
+  DataList,
   EmptyState,
   ErrorState,
   LoadingState,
   Panel,
   SelectField,
-  SwipeActions,
   type ActionMenuItem,
   type WebAppRoute,
 } from "@pablozaiden/webapp/web";
@@ -26,13 +18,12 @@ import {
   isEffectivelyPrivate,
   shouldObscurePrivateItem,
 } from "../../lib/private-items";
-import { getChatSwipeActions } from "./shell-sidebar-chat";
-import { WorkItemRow } from "./work-item-row";
+import { OverviewWorkItem } from "./overview-work-item";
 import { apiRequest } from "../../lib/api-client";
 import { MarkdownRenderer } from "../MarkdownRenderer";
 import { normalizeGitHubRepositoryUrl } from "../../lib/github-repository-url";
 import { isWorkspaceReadOnly } from "@/shared/workspace";
-import { getWorkItemLastInteractionAt } from "./shell-types";
+import { buildWorkspaceWorkItems, type SidebarActiveWorkItem } from "./shell-types";
 import { WorkspaceEnvironmentPanel } from "../WorkspaceEnvironmentPanel";
 import { SshKeyAccess } from "../SshKeyAccess";
 import { useWorkspaceRepositories } from "../common/repository-base-fields";
@@ -161,45 +152,27 @@ export function WorkspaceView({
   const [selectedRepository, setSelectedRepository] = useState("");
   const repository = repositoryQuery.data?.find(({ name }) => name === selectedRepository);
   const scratchpadPreview = useWorkspaceScratchpadPreview(workspace.id, !scratchpadPrivateHidden);
-  const activityChats = relatedChats.filter((chat) => chat.state.status !== "done");
-  const historyChats = relatedChats.filter((chat) => chat.state.status === "done");
-  const hasActivity = activityChats.length > 0 || relatedTerminalSessions.length > 0;
+  const { activityItems, historyItems } = useMemo(
+    () => buildWorkspaceWorkItems(workspace, relatedChats, relatedTerminalSessions),
+    [relatedChats, relatedTerminalSessions, workspace],
+  );
   const historyDescription = "Chats marked as done.";
 
   useEffect(() => {
     setOpenSwipeId(null);
   }, [workspace.id]);
 
-  function renderChatRow(chat: Chat) {
-    const privateHidden = shouldObscurePrivateItem(isEffectivelyPrivate(chat.config, [workspace]), showPrivateItems);
-    const swipeActions = getChatSwipeActions({
-      chat,
-      getChatActions,
-      privateHidden,
-      workspace,
-    });
+  function renderWorkItem(item: SidebarActiveWorkItem) {
     return (
-      <SwipeActions
-        key={chat.config.id}
-        title={chat.config.name}
-        actions={swipeActions}
-        open={openSwipeId === chat.config.id}
-        onOpenChange={(open) => setOpenSwipeId((current) => (open ? chat.config.id : current === chat.config.id ? null : current))}
-      >
-        <WorkItemRow
-          title={chat.config.name}
-          workspace={workspace}
-          itemType="Chat"
-          lastInteractionAt={getWorkItemLastInteractionAt(chat)}
-          badge={(
-            <StatusBadge variant={getChatStatusBadgeVariant(getChatDisplayStatus(chat.state))}>
-              <StateText>{getChatStatusLabel(chat.state)}</StateText>
-            </StatusBadge>
-          )}
-          onClick={() => onNavigate({ view: "chat", chatId: chat.config.id })}
-          privateHidden={privateHidden}
-        />
-      </SwipeActions>
+      <OverviewWorkItem
+        key={item.key}
+        item={item}
+        onNavigate={onNavigate}
+        getChatActions={getChatActions}
+        swipeOpen={openSwipeId === item.key}
+        onSwipeOpenChange={(open) => setOpenSwipeId((current) => (open ? item.key : current === item.key ? null : current))}
+        showPrivateItems={showPrivateItems}
+      />
     );
   }
 
@@ -247,30 +220,13 @@ export function WorkspaceView({
             </Panel>
           ) : null}
       <Panel data-testid="workspace-activity-card" title="Activity" className="border-0">
-        <div>
-          {hasActivity ? (
-            <div className="space-y-2">
-              {activityChats.map(renderChatRow)}
-              {relatedTerminalSessions.map((terminal) => {
-                const privateHidden = shouldObscurePrivateItem(isEffectivelyPrivate(terminal.config, [workspace]), showPrivateItems);
-                return (
-                  <WorkItemRow
-                    key={terminal.config.id}
-                    title={terminal.config.name}
-                    workspace={workspace}
-                    itemType="Terminal"
-                    lastInteractionAt={terminal.state.lastConnectedAt ?? terminal.config.createdAt}
-                    badge={<StatusBadge variant={getTerminalSessionStatusBadgeVariant(terminal.state.status)}>{getTerminalSessionStatusLabel(terminal.state.status)}</StatusBadge>}
-                    onClick={() => onNavigate({ view: "terminal", terminalSessionId: terminal.config.id })}
-                    privateHidden={privateHidden}
-                  />
-                );
-              })}
-            </div>
-          ) : (
-            <EmptyState title="No active items" description="There are no active chats or sessions in this workspace right now." />
-          )}
-        </div>
+        {activityItems.length > 0 ? (
+          <DataList>
+            {activityItems.map(renderWorkItem)}
+          </DataList>
+        ) : (
+          <EmptyState title="No active items" description="There are no active chats or sessions in this workspace right now." />
+        )}
       </Panel>
 
       <Panel className="border-0">
@@ -326,11 +282,11 @@ export function WorkspaceView({
         isAutomationPrivateHidden={(automation) => shouldObscurePrivateItem(isEffectivelyPrivate(automation.config, [workspace]), showPrivateItems)}
       />
 
-      {historyChats.length > 0 ? (
+      {historyItems.length > 0 ? (
         <Panel data-testid="workspace-history-card" title="History" description={historyDescription} className="border-0">
-          <div className="space-y-2">
-            {historyChats.map(renderChatRow)}
-          </div>
+          <DataList>
+            {historyItems.map(renderWorkItem)}
+          </DataList>
         </Panel>
       ) : null}
     </div>

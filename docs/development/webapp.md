@@ -255,9 +255,10 @@ that intent through app switching, resizing, orientation and transcript reflow.
 Intentional scrolling up must let users read older messages without being
 pulled back to the end. Keep the composer draft when navigating away and back.
 
-Reuse the sidebar row control for Overview work items: workspace/host name
-and status, then item name, then relative interaction time and type/provider.
-Do not fork the layout or badge rendering for either surface.
+Reuse the sidebar row control for dashboard work items (Home, workspace, and
+server overviews): workspace/host name and status, then item name, then relative
+interaction time and type/provider. Do not fork the layout or badge rendering
+across surfaces.
 Chat rows show a known pull request beside their secondary metadata without
 replacing the chat's own status. Keep PR detail links in Repository details,
 not inside the sidebar row button. Multi-repository rows summarize the known
