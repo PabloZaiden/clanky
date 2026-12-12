@@ -660,7 +660,9 @@ export class ChatSessionService implements ChatSessionPort {
               : current.state.harness,
           };
         });
-        if (stateChanged) this.state.emitChatUpdated(updated);
+        if (stateChanged && !updated.state.interruptRequested && updated.state.status !== "interrupting") {
+          this.state.emitChatUpdated(updated);
+        }
       } catch (error) {
         if (!(isDomainError(error) && error.code === "harness_session_not_found")) throw error;
       }
