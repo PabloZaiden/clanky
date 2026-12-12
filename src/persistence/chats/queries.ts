@@ -2,7 +2,13 @@
  * Specialized query operations for chats persistence.
  */
 
-import { isChatActiveForWorkerUpdate, type Chat, type ChatStatus } from "@/shared";
+import {
+  isAutomationRunActiveStatus,
+  isChatActiveForWorkerUpdate,
+  type AutomationRunStatus,
+  type Chat,
+  type ChatStatus,
+} from "@/shared";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { getSqlConnection } from "../database";
 import type { SqlExecutor } from "../sql-connection";
@@ -59,7 +65,16 @@ export async function listActiveChatsByMeshWorkerForUser(
 ): Promise<Map<string, Chat[]>> {
   const db = getSqlConnection();
   const rows = await db.all<Record<string, unknown>>(`
-    SELECT ${chatMetadataColumns(db)} FROM chats
+    SELECT ${chatMetadataColumns(db)},
+      (SELECT r.status FROM automation_runs r
+       WHERE r.chat_id = chats.id AND r.user_id = chats.user_id
+       ORDER BY r.created_at DESC
+       LIMIT 1) AS automation_run_status,
+      CASE WHEN EXISTS (
+        SELECT 1 FROM automations a
+        WHERE a.generation_chat_id = chats.id AND a.user_id = chats.user_id
+      ) THEN 1 ELSE 0 END AS is_generation_chat
+    FROM chats
     WHERE user_id = $1 AND deleted_at IS NULL
     ORDER BY updated_at DESC
   `, [userId]);
@@ -67,11 +82,18 @@ export async function listActiveChatsByMeshWorkerForUser(
   const activeByWorker = new Map<string, Chat[]>();
   for (const row of rows) {
     const chat = rowToChat(row);
-    const hasUnconfirmedLiveObservation = Boolean(
-      hasActiveObservation?.(chat.config.id)
-      && chat.state.harness?.activity?.observation === "unavailable",
-    );
-    if (!isChatActiveForWorkerUpdate(chat.state) && !hasUnconfirmedLiveObservation) {
+    const runStatus = typeof row["automation_run_status"] === "string"
+      ? (row["automation_run_status"] as AutomationRunStatus)
+      : null;
+    const isGenerationChat = Number(row["is_generation_chat"] ?? 0) === 1;
+    // RemoteChatRecovery intentionally skips reattaching terminal automation-run chats after a
+    // disconnect, so ignore only their stale "reconnecting" status while keeping generation chats
+    // and live busy/background work protected.
+    const ignoreReconnecting = chat.config.scope === "automation"
+      && !isGenerationChat
+      && (runStatus === null || !isAutomationRunActiveStatus(runStatus));
+    const observed = hasActiveObservation?.(chat.config.id);
+    if (!isChatActiveForWorkerUpdate(chat.state, { hasActiveObservation: observed, ignoreReconnecting })) {
       continue;
     }
     const workerNodeIds = new Set<string>();

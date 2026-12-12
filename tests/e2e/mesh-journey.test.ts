@@ -679,7 +679,105 @@ export default async function run() {
       method: "DELETE",
     });
 
-    // 4. Once all work completes, busy-worker is admitted normally.
+    // 4. Owned background work that outlives a completed prompt automation still blocks worker
+    // updates, while a stale "reconnecting" backing chat after a worker restart does NOT.
+    const promptBgResultPath = join(fixtureDirectory, "prompt-auto-bg-result.txt");
+    const promptBgReleasePath = join(fixtureDirectory, "prompt-auto-bg-release.txt");
+    const promptAutomation = await meshJsonRequest<{ config: { id: string } }>(controller, "/api/automations", {
+      method: "POST",
+      body: {
+        name: "Completed Newsletter",
+        workspaceId: workspace.body.id,
+        prompt: `Finish with background follow-up. [background-result:${promptBgResultPath}] [continuation-release:${promptBgReleasePath}]`,
+        model: { providerID: connected.providerID, modelID: connected.modelID, variant: "" },
+        useWorktree: false,
+        enabled: false,
+        schedule: { startAtLocal: "2025-01-01T00:00", timezone: "UTC", interval: { value: 1, unit: "days" } },
+      },
+    });
+    expect(promptAutomation.status, JSON.stringify(promptAutomation.body)).toBe(201);
+    const promptRun = await meshJsonRequest<{ id: string }>(
+      controller,
+      `/api/automations/${encodeURIComponent(promptAutomation.body.config.id)}/run`,
+      { method: "POST" },
+    );
+    expect(promptRun.status, JSON.stringify(promptRun.body)).toBe(202);
+    const completedPromptRun = await pollUntil(
+      async () => await meshJsonRequest<{ status: string; chatId?: string; error?: string }>(
+        controller,
+        `/api/automation-runs/${encodeURIComponent(promptRun.body.id)}`,
+      ),
+      (response) => response.status === 200 && ["completed", "failed", "interrupted"].includes(response.body.status),
+      { description: "prompt automation run to complete", timeoutMs: 15_000 },
+    );
+    expect(completedPromptRun.body.status, completedPromptRun.body.error).toBe("completed");
+    expect(completedPromptRun.body.chatId).toBeTruthy();
+
+    const promptAutoChatPath = `/api/chats/${encodeURIComponent(completedPromptRun.body.chatId!)}`;
+    await pollUntil(
+      async () => await meshJsonRequest<Chat>(controller, promptAutoChatPath),
+      (response) => response.status === 200
+        && response.body.state.status === "idle"
+        && hasRunningOwnedBackgroundActivity(response.body),
+      { description: "completed prompt automation backing chat to have running background work", timeoutMs: 10_000 },
+    );
+    const promptBgUpdate = await meshJsonRequest<StartWorkerUpdatesResponse>(controller, "/api/worker-update-jobs", {
+      method: "POST",
+      body: { channel: "default" },
+    });
+    expect(promptBgUpdate.status, JSON.stringify(promptBgUpdate.body)).toBe(202);
+    const promptBgBusyResult = promptBgUpdate.body.results.find((entry) => entry.workerNodeId === busyNodeId);
+    expect(promptBgBusyResult).toMatchObject({
+      workerNodeId: busyNodeId,
+      workerName: "busy-worker",
+      status: "skipped",
+      reason: "worker_active",
+    });
+    if (!promptBgBusyResult || promptBgBusyResult.status !== "skipped") {
+      throw new Error(`Expected busy-worker to be skipped while completed automation background work runs, got: ${JSON.stringify(promptBgBusyResult)}`);
+    }
+    await meshJsonRequest(controller, `/api/worker-update-jobs/${encodeURIComponent(promptBgBusyResult.jobId)}/dismiss`, {
+      method: "POST",
+    });
+
+    await Bun.write(promptBgResultPath, "Newsletter sent.");
+    await Bun.write(promptBgReleasePath, "release");
+    await pollUntil(
+      async () => await meshJsonRequest<Chat>(controller, promptAutoChatPath),
+      (response) => response.status === 200
+        && response.body.state.status === "idle"
+        && !hasRunningOwnedBackgroundActivity(response.body),
+      { description: "completed prompt automation background work to settle", timeoutMs: 10_000 },
+    );
+
+    await restartMeshNode(busyWorker);
+    await pollUntil(
+      async () => await meshJsonRequest<{ success: boolean }>(
+        controller,
+        `/api/execution-hosts/mesh/${encodeURIComponent(busyNodeId)}/exec`,
+        {
+          method: "POST",
+          body: {
+            command: "git",
+            args: ["branch", "--show-current"],
+            cwd: git.repositoryDirectory,
+            timeoutMs: MESH_OPERATION_TIMEOUT_MS,
+          },
+        },
+      ),
+      (response) => response.status === 200 && response.body.success,
+      { description: "busy-worker outbound reconnection after restart", timeoutMs: MESH_OPERATION_TIMEOUT_MS },
+    );
+    await pollUntil(
+      async () => await meshJsonRequest<Chat>(controller, chatPath),
+      (response) => response.status === 200 && response.body.state.status === "idle",
+      { description: "standalone chat to recover to idle after worker restart", timeoutMs: 15_000 },
+    );
+    const staleAutomationChat = await meshJsonRequest<Chat>(controller, promptAutoChatPath);
+    expect(staleAutomationChat.status, JSON.stringify(staleAutomationChat.body)).toBe(200);
+    expect(staleAutomationChat.body.state.status).toBe("reconnecting");
+
+    // 5. Once all real work completes, busy-worker is admitted normally even with the stale automation chat.
     const idleUpdate = await meshJsonRequest<StartWorkerUpdatesResponse>(controller, "/api/worker-update-jobs", {
       method: "POST",
       body: { channel: "default" },
