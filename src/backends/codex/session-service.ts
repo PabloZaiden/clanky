@@ -406,8 +406,8 @@ export class CodexSessionService {
     if (current.thread.status.type === "active") {
       throw new HarnessError("harness_session_busy", "The native conversation is already processing.");
     }
-    if (current.thread.status.type !== "idle") {
-      throw new HarnessError("harness_request_failed", "The native conversation is not ready for input.");
+    if (current.thread.status.type !== "idle" && current.thread.status.type !== "systemError") {
+      throw new HarnessError("harness_session_not_found", "The native conversation is not loaded.");
     }
   }
 

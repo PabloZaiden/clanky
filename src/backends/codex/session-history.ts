@@ -96,7 +96,7 @@ async function* readCodexHistory<TEvent extends HarnessEvent>(
 export async function isCodexSessionProcessing(rpc: CodexRpcSession, threadId: string): Promise<boolean> {
   const current = await rpc.request("thread/read", { threadId, includeTurns: false });
   if (current.thread.id !== threadId) throw new HarnessError("harness_session_not_owned", "Native history belongs to a different conversation.");
-  if (current.thread.status.type !== "active" && current.thread.status.type !== "idle") {
+  if (current.thread.status.type !== "active" && current.thread.status.type !== "idle" && current.thread.status.type !== "systemError") {
     throw new HarnessError("harness_event_gap", "The current native execution state is unavailable.");
   }
   return current.thread.status.type === "active";

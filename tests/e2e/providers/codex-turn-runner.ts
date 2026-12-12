@@ -188,6 +188,12 @@ export async function runCodexTurn(
         )
       : [],
   ).join("\n");
+  if (prompt.includes("Hit Codex quota with a background server")) {
+    await store.addBackgroundTerminal(thread.id, "python3 -m http.server 8080");
+    await store.failTurn(active, "You've hit your usage limit. Upgrade to Pro or try again later.", "usageLimitExceeded");
+    notifyCodexTurnCompleted(active, rpc);
+    return;
+  }
   const secret = secretRequest(prompt);
   if (secret) {
     const available = thread.dynamicTools.some((tool) => isRecord(tool) && tool["name"] === SECRET_TOOL);

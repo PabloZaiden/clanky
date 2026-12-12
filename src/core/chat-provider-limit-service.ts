@@ -136,7 +136,9 @@ export class ChatProviderLimitService {
     if (authorization) await this.assertTarget(current, authorization);
     const activity = await this.dependencies.session.getActivity(chat.config.id);
     if (activity.observation !== "available" || activity.coverage !== "native" || activity.principalProcessing
-      || activity.activities.some((item) => !["completed", "failed", "stopped", "idle"].includes(item.status))) {
+      || activity.activities.some((item) =>
+        item.kind === "subagent" && !["completed", "failed", "stopped", "idle"].includes(item.status),
+      )) {
       throw new HarnessError("harness_session_busy", "Native execution is active or cannot be confirmed inactive. Continue manually after checking Activity.");
     }
     current = await this.requireChat(chat.config.id);

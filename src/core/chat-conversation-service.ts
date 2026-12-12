@@ -1470,7 +1470,9 @@ export class ChatConversationService implements ChatConversationPort {
           adapter: backend.harness.capabilities.adapter, operation: "prompt", conversationId: sessionId,
         }, () => backend.sendPromptAsync(sessionId, prompt));
       } catch (error) {
-        if (isHarnessInputValidationError(error) || (isDomainError(error) && error.code === "harness_session_busy")) {
+        if (isHarnessInputValidationError(error) || (isDomainError(error) && (
+          error.code === "harness_session_busy" || error.code === "harness_session_not_found"
+        ))) {
           await this.recordNativePromptAdmission({ ...admission, status: null });
         }
         throw error;
