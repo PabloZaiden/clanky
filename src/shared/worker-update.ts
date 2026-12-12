@@ -100,15 +100,18 @@ export type WorkerUpdateEvent =
       timestamp: string;
     };
 
+export function isWorkerUpdateJobActive(
+  status: WorkerUpdateJobStatus,
+): boolean {
+  return status === "pending"
+    || status === "connecting"
+    || status === "running"
+    || status === "verifying";
+}
+
 export function isWorkerUpdateJobTerminal(
   status: WorkerUpdateJobStatus,
 ): boolean {
-  return status === "completed"
-    || status === "not_started"
-    || status === "skipped_active"
-    || status === "connection_failed"
-    || status === "failed"
-    || status === "interrupted"
-    || status === "unconfirmed";
+  return !isWorkerUpdateJobActive(status);
 }
 import type { CommandExecutionState } from "./job-execution";

@@ -60,18 +60,15 @@ export async function listActiveChatsByMeshWorkerForUser(
   const db = getSqlConnection();
   const rows = await db.all<Record<string, unknown>>(`
     SELECT ${chatMetadataColumns(db)} FROM chats
-    WHERE user_id = $1 AND deleted_at IS NULL
+    WHERE user_id = $1 AND deleted_at IS NULL AND scope = 'workspace'
     ORDER BY updated_at DESC
   `, [userId]);
 
   const activeByWorker = new Map<string, Chat[]>();
   for (const row of rows) {
     const chat = rowToChat(row);
-    const hasUnconfirmedLiveObservation = Boolean(
-      hasActiveObservation?.(chat.config.id)
-      && chat.state.harness?.activity?.observation === "unavailable",
-    );
-    if (!isChatActiveForWorkerUpdate(chat.state) && !hasUnconfirmedLiveObservation) {
+    const observed = hasActiveObservation?.(chat.config.id);
+    if (!isChatActiveForWorkerUpdate(chat.state, { hasActiveObservation: observed })) {
       continue;
     }
     const workerNodeIds = new Set<string>();

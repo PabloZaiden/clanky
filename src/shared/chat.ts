@@ -268,6 +268,7 @@ export function getChatDisplayStatus(
 
 export function isChatActiveForWorkerUpdate(
   state: Pick<ChatState, "status" | "harness" | "pendingPermissionRequests">,
+  options?: { hasActiveObservation?: boolean },
 ): boolean {
   if (isChatBusyStatus(state.status) || state.status === "reconnecting") {
     return true;
@@ -279,7 +280,8 @@ export function isChatActiveForWorkerUpdate(
     state.status !== "done"
     && state.harness?.integrity !== "invalid"
     && state.harness?.activity?.observation === "unavailable"
-    && state.harness.activity.reason === "gap"
+    && (options?.hasActiveObservation === true
+      || (options?.hasActiveObservation === undefined && state.harness.activity.reason === "gap"))
   ) {
     return true;
   }
