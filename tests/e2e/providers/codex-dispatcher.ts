@@ -78,9 +78,15 @@ export class CodexMethodDispatcher {
       case "thread/items/list":
         return { result: this.listItems(params) };
       case "thread/backgroundTerminals/list":
-        return { result: { data: [] } };
+        return {
+          result: {
+            data: (this.store.getThread(params).backgroundTerminals ?? []).map((terminal) => ({
+              ...terminal, osPid: 4242, cpuPercent: 0, rssKb: null,
+            })),
+          },
+        };
       case "thread/backgroundTerminals/terminate":
-        return { result: { terminated: true } };
+        return { result: { terminated: await this.store.terminateBackgroundTerminal(params) } };
       case "thread/delete":
         return { result: {}, deletedThreadId: await this.store.deleteThread(params) };
       case "turn/start":

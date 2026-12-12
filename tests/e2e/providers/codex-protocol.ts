@@ -28,7 +28,7 @@ export function buildThread(thread: PersistedThread, includeTurns = false): Reco
     createdAt: thread.createdAt,
     updatedAt: thread.updatedAt,
     recencyAt: thread.updatedAt,
-    status: thread.status === "idle" ? { type: "idle" } : { type: "active", activeFlags: [] },
+    status: thread.status === "active" ? { type: "active", activeFlags: [] } : { type: thread.status },
     path: null,
     cwd: thread.cwd,
     cliVersion: "0.160.1",

@@ -4,9 +4,23 @@
 
 import { randomUUID } from "node:crypto";
 
+export interface PersistedBackgroundTerminal {
+  command: string;
+  cwd: string;
+  itemId: string;
+  processId: string;
+}
+
+export interface PersistedTurnError {
+  additionalDetails?: string | null;
+  codexErrorInfo?: string | null;
+  message: string;
+  misalignment?: null;
+}
+
 export interface PersistedTurn {
   completedAt: number | null;
-  error: { message: string } | null;
+  error: PersistedTurnError | null;
   id: string;
   items: unknown[];
   itemTimes: Record<string, { startedAtMs: number | null; completedAtMs: number | null }>;
@@ -15,12 +29,13 @@ export interface PersistedTurn {
 }
 
 export interface PersistedThread {
+  backgroundTerminals?: PersistedBackgroundTerminal[];
   createdAt: number;
   cwd: string;
   dynamicTools: unknown[];
   id: string;
   model: string;
-  status: "active" | "idle";
+  status: "active" | "idle" | "systemError";
   turns: PersistedTurn[];
   updatedAt: number;
   backgroundResult?: string;
@@ -78,7 +93,16 @@ function parseTurn(value: unknown): PersistedTurn {
     startedAt: typeof value["startedAt"] === "number" ? value["startedAt"] : 0,
     completedAt: typeof value["completedAt"] === "number" ? value["completedAt"] : null,
     error: isRecord(value["error"]) && typeof value["error"]["message"] === "string"
-      ? { message: value["error"]["message"] }
+      ? {
+          message: value["error"]["message"],
+          codexErrorInfo: typeof value["error"]["codexErrorInfo"] === "string"
+            ? value["error"]["codexErrorInfo"]
+            : null,
+          additionalDetails: typeof value["error"]["additionalDetails"] === "string"
+            ? value["error"]["additionalDetails"]
+            : null,
+          misalignment: null,
+        }
       : null,
   };
 }
@@ -88,9 +112,20 @@ function parseThread(value: unknown): PersistedThread {
     throw new Error("The persisted Codex fixture thread is invalid.");
   }
   const status = value["status"];
-  if (status !== "active" && status !== "idle") {
+  if (status !== "active" && status !== "idle" && status !== "systemError") {
     throw new Error("The persisted Codex fixture thread status is invalid.");
   }
+  const backgroundTerminals = Array.isArray(value["backgroundTerminals"])
+    ? value["backgroundTerminals"].flatMap((entry) =>
+        isRecord(entry)
+          && typeof entry["itemId"] === "string"
+          && typeof entry["processId"] === "string"
+          && typeof entry["command"] === "string"
+          && typeof entry["cwd"] === "string"
+          ? [{ itemId: entry["itemId"], processId: entry["processId"], command: entry["command"], cwd: entry["cwd"] }]
+          : [],
+      )
+    : undefined;
   return {
     id: requireString(value["id"], "thread id"),
     cwd: requireString(value["cwd"], "thread cwd"),
@@ -101,6 +136,7 @@ function parseThread(value: unknown): PersistedThread {
     dynamicTools: Array.isArray(value["dynamicTools"]) ? value["dynamicTools"] : [],
     turns: Array.isArray(value["turns"]) ? value["turns"].map(parseTurn) : [],
     backgroundResult: typeof value["backgroundResult"] === "string" ? value["backgroundResult"] : undefined,
+    backgroundTerminals: backgroundTerminals?.length ? backgroundTerminals : undefined,
     parentThreadId: typeof value["parentThreadId"] === "string" ? value["parentThreadId"] : undefined,
   };
 }
@@ -167,13 +203,13 @@ export class CodexFixtureStore {
 
   resumeThread(params: Record<string, unknown>): PersistedThread {
     const thread = this.getThread(params);
-    thread.status = "idle";
+    if (thread.status === "active") thread.status = "idle";
     return thread;
   }
 
   async beginTurn(params: Record<string, unknown>): Promise<ActiveTurn> {
     const thread = this.getThread(params);
-    if (thread.status !== "idle") {
+    if (thread.status !== "idle" && thread.status !== "systemError") {
       throw new Error("The Codex fixture thread already has an active turn.");
     }
     const now = Date.now() / 1000;
@@ -275,14 +311,45 @@ export class CodexFixtureStore {
     await this.persist();
   }
 
-  async failTurn(active: ActiveTurn, error: unknown): Promise<void> {
+  async failTurn(active: ActiveTurn, error: unknown, codexErrorInfo?: string): Promise<void> {
     const failedAt = Date.now() / 1000;
-    active.thread.status = "idle";
+    active.thread.status = "systemError";
     active.thread.updatedAt = failedAt;
     active.turn.status = "failed";
     active.turn.completedAt = failedAt;
-    active.turn.error = { message: String(error) };
+    active.turn.error = {
+      message: error instanceof Error ? error.message : String(error),
+      codexErrorInfo: codexErrorInfo ?? null,
+      additionalDetails: null,
+      misalignment: null,
+    };
     await this.persist();
+  }
+
+  async addBackgroundTerminal(threadId: string, command: string): Promise<PersistedBackgroundTerminal> {
+    const thread = this.getThread({ threadId });
+    const terminal: PersistedBackgroundTerminal = {
+      itemId: `call_${randomUUID().slice(0, 8)}`,
+      processId: String(10000 + (thread.backgroundTerminals?.length ?? 0)),
+      command,
+      cwd: thread.cwd,
+    };
+    thread.backgroundTerminals = [...(thread.backgroundTerminals ?? []), terminal];
+    await this.persist();
+    return terminal;
+  }
+
+  async terminateBackgroundTerminal(params: Record<string, unknown>): Promise<boolean> {
+    const thread = this.getThread(params);
+    const processId = typeof params["processId"] === "string" ? params["processId"] : undefined;
+    if (!thread.backgroundTerminals?.length) return false;
+    const next = processId
+      ? thread.backgroundTerminals.filter((entry) => entry.processId !== processId)
+      : [];
+    const removed = next.length !== thread.backgroundTerminals.length;
+    thread.backgroundTerminals = next.length ? next : undefined;
+    if (removed) await this.persist();
+    return removed;
   }
 
   async deleteThread(params: Record<string, unknown>): Promise<string> {
