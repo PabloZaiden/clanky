@@ -630,9 +630,41 @@ export class ChatSessionService implements ChatSessionPort {
         log.warn("Remote execution release remains unconfirmed", { chatId, error: String(error) });
       }
     }
-    if (!preserve && chat?.state.harness?.questions?.length) await this.state.updateState(chat, {
-      ...chat.state, harness: { ...chat.state.harness, questions: closeOpenQuestions(chat.state.harness.questions, "expired") },
-    });
+    if (!preserve && chat) {
+      let stateChanged = false;
+      try {
+        const updated = await this.state.mutateState(chatId, (current) => {
+          const hasOpenQuestions = current.state.harness?.questions?.some(
+            (question) => isQuestionOpen(question) && question.status !== "queued",
+          ) ?? false;
+          const questions = hasOpenQuestions
+            ? closeOpenQuestions(current.state.harness?.questions, "expired")
+            : current.state.harness?.questions;
+          const activity = current.state.harness?.activity?.observation === "available"
+            ? { observation: "unavailable" as const, reason: "disconnected" as const }
+            : current.state.harness?.activity;
+          const questionsChanged = questions !== current.state.harness?.questions;
+          const activityChanged = activity !== current.state.harness?.activity;
+          const connectionChanged = current.state.connectionStatus !== "disconnected";
+          if (!questionsChanged && !activityChanged && !connectionChanged) return undefined;
+          stateChanged = true;
+          return {
+            ...current.state,
+            connectionStatus: "disconnected",
+            harness: questionsChanged || activityChanged
+              ? {
+                  ...current.state.harness,
+                  ...(questionsChanged ? { questions } : {}),
+                  ...(activityChanged ? { activity } : {}),
+                }
+              : current.state.harness,
+          };
+        });
+        if (stateChanged) this.state.emitChatUpdated(updated);
+      } catch (error) {
+        if (!(isDomainError(error) && error.code === "harness_session_not_found")) throw error;
+      }
+    }
     const directBackend = this.directChatBackends.get(chatId);
     let directDisconnectError: unknown;
     if (directBackend) {

@@ -35,6 +35,7 @@ interface Chat {
       questions?: Array<{ requestId: string; status: string }>;
       activity?: {
         observation: "available" | "unavailable";
+        reason?: string;
         principalProcessing?: boolean;
         activities?: Array<{ id: string; ownership: "owned" | "unverified"; status: "queued" | "running" | "waiting" | "stopping" | "completed" | "idle" | "stopped" | "failed" | "unknown" }>;
       };
@@ -777,7 +778,35 @@ export default async function run() {
     expect(staleAutomationChat.status, JSON.stringify(staleAutomationChat.body)).toBe(200);
     expect(staleAutomationChat.body.state.status).toBe("reconnecting");
 
-    // 5. Once all real work completes, busy-worker is admitted normally even with the stale automation chat.
+    // 5. Manually interrupting a streaming chat clears stale observed activity so it returns to Idle (not Background)
+    //    and does not block worker updates.
+    const interruptWaitPath = join(fixtureDirectory, "interrupt-wait.txt");
+    const interruptTurnSent = await meshJsonRequest(controller, `${chatPath}/messages`, {
+      method: "POST",
+      body: { message: `Hold stream for manual interrupt. [wait-for-file:${interruptWaitPath}]` },
+    });
+    expect(interruptTurnSent.status, JSON.stringify(interruptTurnSent.body)).toBe(200);
+    await pollUntil(
+      async () => await meshJsonRequest<Chat>(controller, chatPath),
+      (response) => response.status === 200
+        && response.body.state.status === "streaming"
+        && response.body.state.harness?.activity?.observation === "available"
+        && response.body.state.harness.activity.principalProcessing === true,
+      { description: "streaming chat to publish observed principalProcessing before interrupt", timeoutMs: 10_000 },
+    );
+    const interrupted = await meshJsonRequest<Chat>(controller, `${chatPath}/interrupt`, {
+      method: "POST",
+      body: {},
+    });
+    expect(interrupted.status, JSON.stringify(interrupted.body)).toBe(200);
+    expect(interrupted.body.state.status).toBe("idle");
+    expect(interrupted.body.state.harness?.activity).toEqual({
+      observation: "unavailable",
+      reason: "disconnected",
+    });
+    expect(interrupted.body.state.connectionStatus).toBe("disconnected");
+
+    // 6. Once all real work completes (and the interrupted chat is truly idle), busy-worker is admitted normally even with the stale automation chat.
     const idleUpdate = await meshJsonRequest<StartWorkerUpdatesResponse>(controller, "/api/worker-update-jobs", {
       method: "POST",
       body: { channel: "default" },
