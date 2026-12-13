@@ -63,6 +63,28 @@ export class CodexMethodDispatcher {
         return { result: { config: { features: { hooks: { enabled: true } } }, origins: {}, layers: null } };
       case "configRequirements/read":
         return { result: { requirements: null } };
+      case "account/rateLimits/read":
+        return {
+          result: {
+            rateLimits: {
+              limitId: "codex",
+              limitName: null,
+              primary: {
+                usedPercent: 35,
+                windowDurationMins: 300,
+                resetsAt: Math.floor((Date.now() + 3_600_000) / 1000),
+              },
+              secondary: {
+                usedPercent: 12,
+                windowDurationMins: 10_080,
+                resetsAt: Math.floor((Date.now() + 86_400_000 * 3) / 1000),
+              },
+              credits: null,
+              planType: "plus",
+            },
+            rateLimitsByLimitId: null,
+          },
+        };
       case "thread/start":
         return { result: { thread: buildThread(await this.store.createThread(params, MODEL_ID)) } };
       case "thread/resume":

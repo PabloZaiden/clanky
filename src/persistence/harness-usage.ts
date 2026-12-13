@@ -4,7 +4,13 @@
 
 import { createLogger } from "@pablozaiden/webapp/server";
 import type { HarnessConversationBinding } from "@/shared/harness-control";
-import { TOKEN_USAGE_FIELDS, type HarnessUsageSnapshot, type TokenCounts, type TokenUsageSummary } from "@/shared/harness-usage";
+import {
+  TOKEN_USAGE_FIELDS,
+  type HarnessUsageSnapshot,
+  type SubscriptionLimitsSnapshot,
+  type TokenCounts,
+  type TokenUsageSummary,
+} from "@/shared/harness-usage";
 import { HarnessUsageSnapshotSchema, TokenUsageSummarySchema } from "@/contracts/schemas/harness-usage";
 import { HarnessError } from "../backends/harness-errors";
 import { getSqlConnection } from "./database";
@@ -19,6 +25,7 @@ import { isDeepStrictEqual } from "node:util";
 const log = createLogger("persistence:harness-usage");
 
 interface UsageRow {
+  source_key: string;
   chat_id: string;
   snapshot_json: string;
   status: "current" | "stale";
@@ -62,16 +69,20 @@ function mergeSnapshot(previous: HarnessUsageSnapshot | undefined, next: Harness
   return { ...next, contributors: [...contributors].map(([id, tokens]) => ({ id, tokens })) };
 }
 
-function summarize(rows: UsageRow[]): TokenUsageSummary {
+function summarize(rows: UsageRow[], currentSourceKey: string | undefined): TokenUsageSummary {
   const tokens: TokenCounts = {};
   let coverage: TokenUsageSummary["coverage"] = "complete";
   let status: TokenUsageSummary["status"] = "current";
   let observedAt = new Date(0).toISOString();
+  let subscriptionLimits: SubscriptionLimitsSnapshot | undefined;
   for (const row of rows) {
     const snapshot = readSnapshot(row.snapshot_json);
     if (snapshot.coverage === "partial") coverage = "partial";
     if (row.status === "stale") status = "stale";
     if (snapshot.observedAt > observedAt) observedAt = snapshot.observedAt;
+    if (currentSourceKey !== undefined && row.source_key === currentSourceKey) {
+      subscriptionLimits = snapshot.subscriptionLimits?.items.length ? snapshot.subscriptionLimits : undefined;
+    }
     for (const contributor of snapshot.contributors) {
       if (contributor.tokens.outputTokens === undefined) coverage = "partial";
       for (const field of TOKEN_USAGE_FIELDS) {
@@ -80,19 +91,33 @@ function summarize(rows: UsageRow[]): TokenUsageSummary {
       }
     }
   }
-  return TokenUsageSummarySchema.parse({ ...tokens, observedAt, coverage, status });
+  return TokenUsageSummarySchema.parse({
+    ...tokens,
+    observedAt,
+    coverage,
+    status,
+    ...(subscriptionLimits ? { subscriptionLimits } : {}),
+  });
 }
 
 function sourceKey(binding: HarnessConversationBinding): string {
   return JSON.stringify([binding.adapter, binding.executionHost?.targetKey ?? "local", binding.nativeId]);
 }
 
-async function updateSummaries(db: SqlExecutor, context: HarnessContext, userId: string, row: Pick<UsageRow, "chat_id">): Promise<UsageChange> {
+async function updateSummaries(
+  db: SqlExecutor,
+  context: HarnessContext,
+  userId: string,
+  row: Pick<UsageRow, "chat_id">,
+  currentSourceKey: string | undefined,
+): Promise<UsageChange> {
   const contexts: HarnessContext[] = [context];
   const runs: UsageChange["runs"] = [];
   if (row.chat_id) {
-    const summary = summarize(await db.all<UsageRow>(
-      "SELECT * FROM harness_usage WHERE user_id = $1 AND chat_id = $2", [userId, row.chat_id]));
+    const summary = summarize(
+      await db.all<UsageRow>("SELECT * FROM harness_usage WHERE user_id = $1 AND chat_id = $2", [userId, row.chat_id]),
+      currentSourceKey,
+    );
     const json = JSON.stringify(summary);
     await db.run("UPDATE chats SET usage_json = $1, state_revision = state_revision + 1 WHERE id = $2 AND user_id = $3",
       [json, row.chat_id, userId]);
@@ -135,7 +160,7 @@ export async function saveHarnessUsage(
       VALUES ($1, $2, $3, $4, 'current')
       ON CONFLICT(user_id, source_key) DO UPDATE SET snapshot_json = excluded.snapshot_json, status = excluded.status`,
       [userId, key, chatId, JSON.stringify(merged)]);
-    return updateSummaries(tx, context, userId, { chat_id: chatId });
+    return updateSummaries(tx, context, userId, { chat_id: chatId }, key);
   });
   if (result?.contexts.length) invalidateChatMetadata(db, userId, context.id);
   return result;
@@ -145,13 +170,17 @@ export async function markHarnessUsageStale(context: HarnessContext, binding: Ha
   const db = getSqlConnection();
   const userId = await requireResourcePersistenceUserId(context.kind, context.id);
   const result = await db.transaction(async (tx) => {
+    const key = sourceKey(binding);
     const row = await tx.get<UsageRow>(
-      "SELECT * FROM harness_usage WHERE user_id = $1 AND source_key = $2", [userId, sourceKey(binding)]);
+      "SELECT * FROM harness_usage WHERE user_id = $1 AND source_key = $2", [userId, key]);
     if (!row || row.chat_id !== context.id) return undefined;
     if (row.status === "stale") return { contexts: [], runs: [] };
     await tx.run("UPDATE harness_usage SET status = 'stale' WHERE user_id = $1 AND source_key = $2",
-      [userId, sourceKey(binding)]);
-    return updateSummaries(tx, context, userId, row);
+      [userId, key]);
+    const owner = await tx.get<{ session_binding_json: string | null }>(
+      "SELECT session_binding_json FROM chats WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL", [context.id, userId]);
+    const current = owner ? parseStoredHarnessBinding(owner.session_binding_json, context.id) : undefined;
+    return updateSummaries(tx, context, userId, row, current ? sourceKey(current) : undefined);
   });
   if (result?.contexts.length) invalidateChatMetadata(db, userId, context.id);
   return result;

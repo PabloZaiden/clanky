@@ -353,6 +353,26 @@ export function notifyCodexTurnCompleted({ thread, turn }: ActiveTurn, rpc: Code
     tokenUsage: { total: usage, last: { totalTokens: 150, inputTokens: 100, outputTokens: 50,
       cachedInputTokens: 25, cacheWriteInputTokens: 5, reasoningOutputTokens: 10 }, modelContextWindow: 200_000 },
   });
+  if (thread.turns.length >= 2) {
+    rpc.notify("account/rateLimits/updated", {
+      rateLimits: {
+        limitId: "codex",
+        limitName: null,
+        primary: {
+          usedPercent: 5,
+          windowDurationMins: 300,
+          resetsAt: Math.floor((Date.now() + 18_000_000) / 1000),
+        },
+        secondary: {
+          usedPercent: 12,
+          windowDurationMins: 10_080,
+          resetsAt: Math.floor((Date.now() + 86_400_000 * 3) / 1000),
+        },
+        credits: null,
+        planType: "plus",
+      },
+    });
+  }
   rpc.notify("thread/status/changed", {
     threadId: thread.id,
     status: { type: "idle" },

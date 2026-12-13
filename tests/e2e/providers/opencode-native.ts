@@ -366,6 +366,20 @@ const server = Bun.serve({
       id: "e2e-opencode-model", providerID: "e2e-openai", name: "E2E OpenCode", enabled: true, variants: [],
     }] });
     if (path === "/api/shell") return Response.json({ data: [] });
+    if (path === "/api/experimental/usage/limits") {
+      return Response.json({
+        location: { directory: url.searchParams.get("directory") ?? "/" },
+        data: {
+          workspace: { id: "wrk_e2e", name: "E2E", usageURL: "https://opencode.ai/console" },
+          go: {
+            rolling: { percent: 28, limited: false, resetsAt: Date.now() + 3_600_000 },
+            weekly: { percent: 9, limited: false, resetsAt: Date.now() + 86_400_000 * 5 },
+            monthly: { percent: 4, limited: false, resetsAt: Date.now() + 86_400_000 * 20 },
+          },
+          budgets: [],
+        },
+      });
+    }
     if (path === "/api/event") {
       server.timeout(request, 0);
       let controller: ReadableStreamDefaultController<Uint8Array>;

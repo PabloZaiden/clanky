@@ -13,6 +13,30 @@ export const TokenCountsSchema = z.object({
   cacheWriteTokens: Count.optional(),
 });
 
+export const SubscriptionLimitItemSchema = z.object({
+  id: z.string().min(1).max(200),
+  label: z.string().min(1).max(120),
+  usedPercent: z.number().finite().min(0).max(100).optional(),
+  valueText: z.string().min(1).max(120).optional(),
+  detail: z.string().min(1).max(500).optional(),
+  resetsAt: z.iso.datetime().optional(),
+  status: z.enum(["normal", "warning", "reached"]).optional(),
+}).superRefine((item, ctx) => {
+  if (item.usedPercent === undefined && item.valueText === undefined) {
+    ctx.addIssue({ code: "custom", message: "Subscription limit items require usedPercent or valueText." });
+  }
+});
+
+export const SubscriptionLimitsSnapshotSchema = z.object({
+  observedAt: z.iso.datetime(),
+  plan: z.string().min(1).max(120).optional(),
+  items: z.array(SubscriptionLimitItemSchema).max(32),
+}).superRefine((snapshot, ctx) => {
+  if (new Set(snapshot.items.map((item) => item.id)).size !== snapshot.items.length) {
+    ctx.addIssue({ code: "custom", message: "Subscription limit items must have unique ids." });
+  }
+});
+
 export const HarnessUsageSnapshotSchema = z.object({
   observedAt: z.iso.datetime(),
   coverage: z.enum(["complete", "partial"]),
@@ -20,6 +44,7 @@ export const HarnessUsageSnapshotSchema = z.object({
     id: z.string().min(1).max(1000),
     tokens: TokenCountsSchema,
   })).max(1000),
+  subscriptionLimits: SubscriptionLimitsSnapshotSchema.optional(),
 }).superRefine((snapshot, ctx) => {
   if (new Set(snapshot.contributors.map((entry) => entry.id)).size !== snapshot.contributors.length) {
     ctx.addIssue({ code: "custom", message: "Usage contributors must be disjoint." });
@@ -30,4 +55,5 @@ export const TokenUsageSummarySchema = TokenCountsSchema.extend({
   observedAt: z.iso.datetime(),
   coverage: z.enum(["complete", "partial"]),
   status: z.enum(["current", "stale"]),
+  subscriptionLimits: SubscriptionLimitsSnapshotSchema.optional(),
 });

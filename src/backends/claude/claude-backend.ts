@@ -22,7 +22,7 @@ import type {
 } from "@/shared/harness-control";
 import type { HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
 import type { HarnessEvent, HarnessEventScope } from "@/shared/harness-events";
-import type { HarnessUsageSnapshot, TokenCounts } from "@/shared/harness-usage";
+import type { HarnessUsageSnapshot, SubscriptionLimitsSnapshot, TokenCounts } from "@/shared/harness-usage";
 import type { ClankyControlContext } from "@/shared/clanky-control";
 import type { ControlToolConnection } from "../../core/control-tool-transport";
 import { buildAgentInstructions } from "@/shared/agent-instructions";
@@ -40,6 +40,15 @@ import { ClankyControlToolService } from "../clanky-control-tools";
 import { SecretCoordinator, secretToolDefinition } from "../secret-coordinator";
 import { ClaudeRuntime, type ClaudeProcess } from "./runtime";
 import { ClaudeEventTranslator, isRecord } from "./event-translator";
+import {
+  mapClaudeUsageResponse,
+  mergeClaudeRateLimitEvents,
+  type ClaudeObservedRateLimitEvent,
+} from "./subscription-limits";
+import {
+  SUBSCRIPTION_LIMIT_EVENT_COOLDOWN_MS,
+  SUBSCRIPTION_LIMIT_POLL_INTERVAL_MS,
+} from "../subscription-limits";
 
 const log = createLogger("backend:claude");
 const QuestionSchema = z.object({
@@ -59,6 +68,12 @@ interface Conversation {
   admitting: boolean;
   active?: { context?: ClankyControlContext; abort: AbortController };
   modelUsage?: Extract<SDKMessage, { type: "result" }>["modelUsage"];
+  subscriptionLimits?: SubscriptionLimitsSnapshot;
+  limitsObservedAtMs: number;
+  rateLimitEvents: Map<string, ClaudeObservedRateLimitEvent>;
+  limitsFetchedAt: number;
+  limitsDirty: boolean;
+  limitsUnavailable: boolean;
   receivedInputs: Set<string>;
   activityChanged: Set<() => void>;
   faulted?: boolean;
@@ -426,6 +441,7 @@ export class ClaudeBackend implements Backend {
     conversation = {
       native, translator, info: { id: binding.nativeId, binding, model, title, createdAt: new Date().toISOString() },
       pump: Promise.resolve(), closing: false, admitting: false, receivedInputs: new Set(), activityChanged: new Set(),
+      limitsObservedAtMs: 0, rateLimitEvents: new Map(), limitsFetchedAt: 0, limitsDirty: false, limitsUnavailable: false,
       initialState: "running",
     };
     this.conversations.set(binding.nativeId, conversation);
@@ -466,7 +482,20 @@ export class ClaudeBackend implements Backend {
           conversation.receivedInputs.add(message.uuid);
           if (conversation.receivedInputs.size > 1024) conversation.receivedInputs.delete(conversation.receivedInputs.values().next().value!);
         }
-        if (message.type === "result") conversation.modelUsage = message.modelUsage;
+        if (message.type === "result") {
+          conversation.modelUsage = message.modelUsage;
+          conversation.limitsDirty = true;
+        }
+        if (message.type === "rate_limit_event") {
+          const key = message.rate_limit_info.rateLimitType ?? "default";
+          const observedAtMs = Date.now();
+          conversation.rateLimitEvents.set(key, {
+            info: message.rate_limit_info,
+            observedAtMs,
+            observedAt: new Date(observedAtMs).toISOString(),
+          });
+          conversation.limitsDirty = true;
+        }
         for (const event of conversation.translator.translate(message)) {
           if (event.scope.kind === "principal" && (event.type === "prompt.complete" || event.type === "error")) {
             if (event.type === "error" || conversation.pendingTerminal?.type !== "error") conversation.pendingTerminal = event;
@@ -637,6 +666,43 @@ export class ClaudeBackend implements Backend {
     return { type: "user", message: { role: "user", content }, parent_tool_use_id: null, session_id: id, uuid, ...(priority ? { priority } : {}) };
   }
 
+  private async refreshSubscriptionLimits(conversation: Conversation): Promise<SubscriptionLimitsSnapshot | undefined> {
+    if (!conversation.limitsUnavailable) {
+      const readUsage = conversation.native.query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET;
+      if (typeof readUsage !== "function") {
+        conversation.limitsUnavailable = true;
+      } else {
+        const now = Date.now();
+        const minInterval = conversation.limitsDirty
+          ? SUBSCRIPTION_LIMIT_EVENT_COOLDOWN_MS
+          : SUBSCRIPTION_LIMIT_POLL_INTERVAL_MS;
+        if (conversation.limitsFetchedAt === 0 || now - conversation.limitsFetchedAt >= minInterval) {
+          conversation.limitsFetchedAt = now;
+          conversation.limitsDirty = false;
+          try {
+            const pollStartedAtMs = Date.now();
+            const response = await readUsage.call(conversation.native.query, { skipBehaviors: true });
+            if (!response.rate_limits_available) {
+              conversation.limitsUnavailable = true;
+              conversation.subscriptionLimits = undefined;
+              conversation.limitsObservedAtMs = pollStartedAtMs;
+            } else {
+              conversation.subscriptionLimits = mapClaudeUsageResponse(response, new Date().toISOString());
+              conversation.limitsObservedAtMs = pollStartedAtMs;
+            }
+          } catch {
+            // Preserve last cached limits and merge newer rate_limit_event updates without failing token usage.
+          }
+        }
+      }
+    }
+    return mergeClaudeRateLimitEvents(
+      conversation.subscriptionLimits,
+      conversation.limitsObservedAtMs,
+      conversation.rateLimitEvents,
+    );
+  }
+
   private async getUsage(id: string): Promise<HarnessUsageSnapshot> {
     const conversation = this.get(id);
     const tokens: TokenCounts = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
@@ -647,7 +713,13 @@ export class ClaudeBackend implements Backend {
       tokens.cacheWriteTokens = (tokens.cacheWriteTokens ?? 0) + usage.cacheCreationInputTokens;
       if (usage.thinkingTokens !== undefined) tokens.reasoningTokens = (tokens.reasoningTokens ?? 0) + usage.thinkingTokens;
     }
-    return { observedAt: new Date().toISOString(), coverage: conversation.modelUsage ? "complete" : "partial", contributors: [{ id, tokens }] };
+    const subscriptionLimits = await this.refreshSubscriptionLimits(conversation);
+    return {
+      observedAt: new Date().toISOString(),
+      coverage: conversation.modelUsage ? "complete" : "partial",
+      contributors: [{ id, tokens }],
+      ...(subscriptionLimits ? { subscriptionLimits } : {}),
+    };
   }
 
   private async getActivity(id: string): Promise<HarnessActivitySnapshot> {

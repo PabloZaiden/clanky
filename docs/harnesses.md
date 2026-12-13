@@ -292,6 +292,18 @@ when input is zero or either required counter is missing. Counts use decimal
 value's tooltip and accessible label. Changed displayed values pop in over
 800 ms unless reduced motion is enabled.
 
+When the active native provider exposes account subscription limits or quotas,
+the **Usage** section also shows those limits below the token rows (for
+example, 5-hour and weekly rate-limit windows in Codex, Claude Agent and
+OpenCode 2, or AI credits and premium request quotas in Copilot), along with
+their reset time when in the future. Providers without account-level limits
+(such as API-key, Bedrock, Vertex, or unauthenticated sessions) omit this
+section. Remote quota lookups are throttled independently of the 5-second token
+checkpoint interval, and subscription-limit read errors do not fail or mark
+token counts stale. Unlike cumulative token counters, subscription limits
+replace the prior reading on each refresh so window resets are reflected
+accurately.
+
 Clanky stores cumulative consumption for native Copilot, Codex, OpenCode 2 and
 Claude Agent sessions, including observed subagents when exposed by the provider.
 Input, output, reasoning, cache-read and cache-write counts are retained when

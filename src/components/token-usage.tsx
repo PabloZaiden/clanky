@@ -1,9 +1,10 @@
 import { memo, useEffect, useRef } from "react";
-import type { TokenUsageSummary } from "@/shared/harness-usage";
+import type { SubscriptionLimitItem, TokenUsageSummary } from "@/shared/harness-usage";
 
 const exactNumber = new Intl.NumberFormat("en-US");
 const compactNumber = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
 const percentage = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 1 });
+const limitPercent = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
 
 function formatTokens(value: number): string {
   const units = [
@@ -13,6 +14,83 @@ function formatTokens(value: number): string {
   ];
   const unit = units.find((entry) => value >= entry.size - entry.size / 20_000);
   return unit ? `${compactNumber.format(value / unit.size)}${unit.suffix}` : exactNumber.format(value);
+}
+
+function formatResetTime(iso: string | undefined, nowMs: number): string | undefined {
+  if (!iso) return undefined;
+  const resetMs = Date.parse(iso);
+  if (!Number.isFinite(resetMs) || resetMs <= nowMs) return undefined;
+  const reset = new Date(resetMs);
+  const now = new Date(nowMs);
+  const time = reset.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  if (reset.toDateString() === now.toDateString()) return time;
+  const midnight = reset.getHours() === 0 && reset.getMinutes() === 0;
+  const withinSixDays = resetMs - nowMs < 6 * 86_400_000;
+  const day = withinSixDays
+    ? reset.toLocaleDateString(undefined, { weekday: "short" })
+    : reset.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return midnight ? day : `${day}, ${time}`;
+}
+
+function SubscriptionLimitRow({
+  item,
+  stale,
+  nowMs,
+}: {
+  item: SubscriptionLimitItem;
+  stale: boolean;
+  nowMs: number;
+}) {
+  const value = item.usedPercent !== undefined
+    ? `${limitPercent.format(item.usedPercent)}%`
+    : (item.valueText ?? "\u2014");
+  const resetLabel = formatResetTime(item.resetsAt, nowMs);
+  const valueTone = item.status === "reached"
+    ? "text-red-600 dark:text-red-400"
+    : item.status === "warning"
+      ? "text-amber-600 dark:text-amber-400"
+      : "text-gray-900 dark:text-gray-100";
+  const barTone = item.status === "reached"
+    ? "bg-red-500 dark:bg-red-400"
+    : item.status === "warning"
+      ? "bg-amber-500 dark:bg-amber-400"
+      : "bg-blue-600 dark:bg-blue-400";
+  const statusDescription = item.status === "reached"
+    ? "limit reached"
+    : item.status === "warning"
+      ? "approaching limit"
+      : undefined;
+  const descriptionParts = [
+    item.detail ? `${item.label}: ${item.detail}` : `${item.label}: ${value}${item.usedPercent !== undefined ? " used" : ""}`,
+    statusDescription && item.valueText?.toLowerCase() !== statusDescription ? statusDescription : undefined,
+    resetLabel ? `resets ${resetLabel}` : undefined,
+    stale ? "last known" : undefined,
+  ].filter(Boolean);
+  const description = descriptionParts.join(", ");
+
+  return (
+    <div className="space-y-1" title={description}>
+      <div className="flex items-baseline justify-between gap-3 text-sm">
+        <span className="min-w-0 truncate text-gray-500 dark:text-gray-400">{item.label}</span>
+        <span className={`shrink-0 font-medium tabular-nums ${valueTone}`} aria-label={description}>
+          {value}
+        </span>
+      </div>
+      {item.usedPercent !== undefined && (
+        <div className="h-1 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-gray-700" aria-hidden="true">
+          <div
+            className={`h-full rounded-full transition-[width] duration-300 ${barTone}`}
+            style={{ width: `${Math.min(100, Math.max(0, item.usedPercent))}%` }}
+          />
+        </div>
+      )}
+      {resetLabel && (
+        <div className="text-xs text-gray-500 dark:text-gray-400">
+          Resets {resetLabel}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function UsageRow({
@@ -77,6 +155,8 @@ export const TokenUsage = memo(function TokenUsage({
   const cachedShare = input !== undefined && input > 0 && cached !== undefined
     ? cached / input
     : undefined;
+  const limits = usage?.subscriptionLimits?.items ?? [];
+  const nowMs = Date.now();
 
   return (
     <div className="space-y-2">
@@ -102,6 +182,18 @@ export const TokenUsage = memo(function TokenUsage({
           : `${percentage.format(cachedShare)} cached input, ${exactNumber.format(cached!)} of ${exactNumber.format(input!)} input tokens read from cache`}
         usage={usage}
       />
+      {limits.length > 0 && (
+        <div className="space-y-2.5 border-t border-gray-200 pt-2.5 dark:border-gray-700">
+          {limits.map((item) => (
+            <SubscriptionLimitRow
+              key={item.id}
+              item={item}
+              stale={usage?.status === "stale"}
+              nowMs={nowMs}
+            />
+          ))}
+        </div>
+      )}
     </div>
   );
 });

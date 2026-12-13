@@ -12,9 +12,14 @@ import { HarnessError } from "../harness-errors";
 import type { OpenCodeSessionService } from "./session-service";
 import { toOpenCodePrompt } from "./prompt";
 import type { OpenCodeControlTools } from "./control-tools";
-import type { HarnessUsageSnapshot } from "@/shared/harness-usage";
+import type { HarnessUsageSnapshot, SubscriptionLimitsSnapshot } from "@/shared/harness-usage";
+import { mapOpenCodeUsageLimits } from "./subscription-limits";
+import { SUBSCRIPTION_LIMIT_POLL_INTERVAL_MS } from "../subscription-limits";
 
 export class OpenCodeControl implements HarnessControl {
+  private subscriptionLimits?: SubscriptionLimitsSnapshot;
+  private limitsFetchedAt = 0;
+
   readonly capabilities: HarnessCapabilities = {
     adapter: "opencode2", experimental: true, activity: "native", steering: "active-session",
     stopScopes: ["child-execution", "command"],
@@ -28,6 +33,24 @@ export class OpenCodeControl implements HarnessControl {
   constructor(private readonly resolve: () => {
     client: OpenCodeClient; sessions: OpenCodeSessionService; directory: string; controlTools: OpenCodeControlTools;
   }) {}
+
+  private async readSubscriptionLimits(): Promise<SubscriptionLimitsSnapshot | undefined> {
+    const { client, directory } = this.resolve();
+    const readLimits = client.experimental?.usage?.limits;
+    if (typeof readLimits !== "function") return this.subscriptionLimits;
+    const now = Date.now();
+    if (this.limitsFetchedAt > 0 && now - this.limitsFetchedAt < SUBSCRIPTION_LIMIT_POLL_INTERVAL_MS) {
+      return this.subscriptionLimits;
+    }
+    this.limitsFetchedAt = now;
+    try {
+      const response = await readLimits({ location: { directory } });
+      this.subscriptionLimits = mapOpenCodeUsageLimits(response.data, new Date().toISOString());
+    } catch {
+      // Preserve last cached limits without failing token usage.
+    }
+    return this.subscriptionLimits;
+  }
 
   async getUsage(rootId: string): Promise<HarnessUsageSnapshot> {
     const { client, sessions } = this.resolve();
@@ -47,7 +70,13 @@ export class OpenCodeControl implements HarnessControl {
         },
       });
     }
-    return { observedAt: new Date().toISOString(), coverage: "complete", contributors };
+    const subscriptionLimits = await this.readSubscriptionLimits();
+    return {
+      observedAt: new Date().toISOString(),
+      coverage: "complete",
+      contributors,
+      ...(subscriptionLimits ? { subscriptionLimits } : {}),
+    };
   }
 
   async getActivity(rootId: string): Promise<HarnessActivitySnapshot> {

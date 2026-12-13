@@ -12,9 +12,19 @@ import { HarnessError } from "../harness-errors";
 import type { CopilotConnection } from "./connection";
 import { toCopilotMessage } from "./prompt";
 import { settleCopilotWork, stopCopilotActivity } from "./work-service";
-import { TOKEN_USAGE_FIELDS, type HarnessUsageSnapshot, type TokenCounts } from "@/shared/harness-usage";
+import {
+  TOKEN_USAGE_FIELDS,
+  type HarnessUsageSnapshot,
+  type SubscriptionLimitsSnapshot,
+  type TokenCounts,
+} from "@/shared/harness-usage";
+import { mapCopilotQuotaProjection } from "./subscription-limits";
+import { SUBSCRIPTION_LIMIT_POLL_INTERVAL_MS } from "../subscription-limits";
 
 export class CopilotControl implements HarnessControl {
+  private readonly quotaRefreshedAt = new Map<string, number>();
+  private readonly subscriptionLimits = new Map<string, SubscriptionLimitsSnapshot>();
+
   constructor(private readonly connection: CopilotConnection) {}
 
   get capabilities(): HarnessCapabilities {
@@ -31,6 +41,42 @@ export class CopilotControl implements HarnessControl {
     };
   }
 
+  private async readSubscriptionLimits(sessionId: string): Promise<SubscriptionLimitsSnapshot | undefined> {
+    const native = this.connection.requireServices().sessions.get(sessionId).native;
+    const quota = native.rpc.quota;
+    if (!quota?.get) return undefined;
+
+    const now = Date.now();
+    const lastRefresh = this.quotaRefreshedAt.get(sessionId) ?? 0;
+    const refreshDue = lastRefresh === 0 || now - lastRefresh >= SUBSCRIPTION_LIMIT_POLL_INTERVAL_MS;
+
+    try {
+      let projection = await quota.get();
+      let mapped = mapCopilotQuotaProjection(projection, new Date().toISOString());
+      if (refreshDue && quota.refresh) {
+        this.quotaRefreshedAt.set(sessionId, now);
+        try {
+          projection = await quota.refresh();
+          mapped = mapCopilotQuotaProjection(projection, new Date().toISOString());
+        } catch {
+          // Keep the local projection if remote quota refresh fails or is unsupported.
+        }
+      }
+      if (mapped) {
+        if (this.subscriptionLimits.size >= 256 && !this.subscriptionLimits.has(sessionId)) {
+          this.subscriptionLimits.clear();
+          this.quotaRefreshedAt.clear();
+        }
+        this.subscriptionLimits.set(sessionId, mapped);
+      } else {
+        this.subscriptionLimits.delete(sessionId);
+      }
+      return mapped;
+    } catch {
+      return this.subscriptionLimits.get(sessionId);
+    }
+  }
+
   async getUsage(sessionId: string): Promise<HarnessUsageSnapshot> {
     const native = this.connection.requireServices().sessions.get(sessionId).native;
     const metrics = await native.rpc.usage.getMetrics();
@@ -43,9 +89,11 @@ export class CopilotControl implements HarnessControl {
         if (value !== undefined) tokens[field] = (tokens[field] ?? 0) + value;
       }
     }
+    const subscriptionLimits = await this.readSubscriptionLimits(sessionId);
     return {
       observedAt: new Date().toISOString(), coverage: "complete",
       contributors: [{ id: sessionId, tokens }],
+      ...(subscriptionLimits ? { subscriptionLimits } : {}),
     };
   }
 

@@ -252,6 +252,26 @@ async function dispatch(frame: Record<string, unknown>): Promise<void> {
     case "mcp_status":
       response = { mcpServers: tools.length ? [{ name: "clanky", status: "connected", transport: "sdk", source: "sdk", tools }] : [] };
       break;
+    case "get_usage":
+      response = {
+        session: {
+          total_cost_usd: 0,
+          total_api_duration_ms: 0,
+          total_duration_ms: 0,
+          total_lines_added: 0,
+          total_lines_removed: 0,
+          model_usage: {},
+        },
+        subscription_type: "max",
+        rate_limits_available: true,
+        rate_limits: {
+          five_hour: { utilization: 42, resets_at: new Date(Date.now() + 3_600_000).toISOString() },
+          seven_day: { utilization: 18, resets_at: new Date(Date.now() + 86_400_000 * 4).toISOString() },
+          extra_usage: { is_enabled: false, monthly_limit: null, used_credits: null, utilization: null },
+        },
+        behaviors: null,
+      };
+      break;
     case "set_model":
     case "apply_flag_settings":
     case "interrupt":

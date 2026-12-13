@@ -8,9 +8,15 @@ import type { HarnessEventScope } from "@/shared/harness-events";
 import type { Thread } from "./generated/v2/Thread";
 import type { ReasoningEffort } from "./generated/ReasoningEffort";
 import type { DynamicToolSpec } from "./generated/v2/DynamicToolSpec";
-import type { CodexNotification } from "./protocol";
+import type { CodexNotification, CodexRateLimitSnapshot } from "./protocol";
 import type { CodexRuntime } from "./runtime";
+import { CodexRpcError } from "./rpc-session";
 import type { CodexModelCatalog } from "./model-catalog";
+import { collectCodexBuckets, mapCodexSubscriptionLimits } from "./subscription-limits";
+import {
+  SUBSCRIPTION_LIMIT_EVENT_COOLDOWN_MS,
+  SUBSCRIPTION_LIMIT_POLL_INTERVAL_MS,
+} from "../subscription-limits";
 import type { HarnessEventHub } from "../harness-event-hub";
 import type { ClankyControlContext } from "@/shared/clanky-control";
 import { HarnessError } from "../harness-errors";
@@ -23,7 +29,7 @@ import type { ControlToolConnection } from "../../core/control-tool-transport";
 import { SecretCoordinator, secretToolDefinition } from "../secret-coordinator";
 import { SECRET_TOOL_NAME } from "@/shared/harness-secrets";
 import { z } from "zod";
-import type { HarnessUsageSnapshot, TokenCounts } from "@/shared/harness-usage";
+import type { HarnessUsageSnapshot, SubscriptionLimitsSnapshot, TokenCounts } from "@/shared/harness-usage";
 import { buildAgentInstructions } from "@/shared/agent-instructions";
 import { controlResultContent } from "@/shared/control-tool-result";
 import type { HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
@@ -73,6 +79,11 @@ export class CodexSessionService {
   private readonly operations = new Set<Promise<AgentSession>>();
   private readonly resuming = new Map<string, Promise<AgentSession>>();
   private readonly resumingUsage = new Map<string, TokenCounts>();
+  private readonly rateLimitBuckets = new Map<string, CodexRateLimitSnapshot>();
+  private subscriptionLimits?: SubscriptionLimitsSnapshot;
+  private rateLimitsFetchedAt = 0;
+  private rateLimitsDirty = false;
+  private rateLimitsUnsupported = false;
   private closing = false;
   private controlTools?: ClankyControlToolService;
   readonly secrets: SecretCoordinator;
@@ -265,6 +276,42 @@ export class CodexSessionService {
     return [...this.threads.values()].filter((entry) => entry.rootId === rootId && entry.thread.id !== rootId);
   }
 
+  async refreshSubscriptionLimits(rootId: string): Promise<void> {
+    if (this.rateLimitsUnsupported || !this.dependencies.runtime.isOpen()) return;
+    const now = Date.now();
+    const minInterval = this.rateLimitsDirty
+      ? SUBSCRIPTION_LIMIT_EVENT_COOLDOWN_MS
+      : SUBSCRIPTION_LIMIT_POLL_INTERVAL_MS;
+    if (this.rateLimitsFetchedAt > 0 && now - this.rateLimitsFetchedAt < minInterval) return;
+
+    this.rateLimitsFetchedAt = now;
+    this.rateLimitsDirty = false;
+    try {
+      let response;
+      try {
+        response = await this.dependencies.runtime.rpc.request("account/rateLimits/read", {
+          threadId: rootId,
+          excludeResetCreditDetails: true,
+        });
+      } catch (error) {
+        if (error instanceof CodexRpcError && error.rpcCode === -32602) {
+          response = await this.dependencies.runtime.rpc.request("account/rateLimits/read", undefined);
+        } else {
+          throw error;
+        }
+      }
+      this.rateLimitBuckets.clear();
+      for (const [key, snapshot] of collectCodexBuckets(response)) {
+        this.rateLimitBuckets.set(key, snapshot);
+      }
+      this.subscriptionLimits = mapCodexSubscriptionLimits(this.rateLimitBuckets, new Date().toISOString());
+    } catch (error) {
+      if (error instanceof CodexRpcError && error.rpcCode === -32601) {
+        this.rateLimitsUnsupported = true;
+      }
+    }
+  }
+
   getUsage(rootId: string): HarnessUsageSnapshot {
     this.get(rootId);
     const threads = [...this.threads.values()].filter((entry) => entry.rootId === rootId);
@@ -272,6 +319,7 @@ export class CodexSessionService {
       observedAt: new Date().toISOString(),
       coverage: threads.every((entry) => entry.usage !== undefined) ? "complete" : "partial",
       contributors: threads.map((entry) => ({ id: entry.thread.id, tokens: entry.usage ?? {} })),
+      ...(this.subscriptionLimits ? { subscriptionLimits: this.subscriptionLimits } : {}),
     };
   }
 
@@ -433,6 +481,8 @@ export class CodexSessionService {
     this.conversations.clear();
     this.threads.clear();
     this.resumingUsage.clear();
+    this.rateLimitBuckets.clear();
+    this.subscriptionLimits = undefined;
   }
 
   private async attach(thread: Thread, binding: HarnessConversationBinding, title?: string): Promise<AgentSession> {
@@ -476,6 +526,15 @@ export class CodexSessionService {
   }
 
   private receive(event: CodexNotification): void {
+    if (event.method === "account/rateLimits/updated") {
+      const snapshot = event.params.rateLimits;
+      const key = snapshot.limitId ?? "codex";
+      this.rateLimitBuckets.set(key, snapshot);
+      this.subscriptionLimits = mapCodexSubscriptionLimits(this.rateLimitBuckets, new Date().toISOString());
+      this.rateLimitsFetchedAt = Date.now();
+      this.rateLimitsDirty = false;
+      return;
+    }
     if (event.method === "thread/started") {
       const thread = event.params.thread;
       const parent = thread.parentThreadId ? this.threads.get(thread.parentThreadId) : undefined;
@@ -533,6 +592,7 @@ export class CodexSessionService {
       this.dependencies.events.publish(entry.rootId, translated);
     }
     if (event.method === "turn/completed") {
+      this.rateLimitsDirty = true;
       entry.completedTurnId = event.params.turn.id;
       if (entry.rootId === entry.thread.id) {
         const conversation = this.conversations.get(entry.rootId);
