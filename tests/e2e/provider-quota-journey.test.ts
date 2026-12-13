@@ -8,9 +8,9 @@ interface Chat {
   state: {
     status: string;
     error?: { code: string };
+    queuedMessages?: Array<{ id: string; content: string }>;
     harness?: { providerLimit?: {
       kind: string; retryAt?: string;
-      pendingInput?: { id: string; content: string };
       continuation?: { status: string; nextAttemptAt?: string; attempts?: number; reason?: string };
     } };
   };
@@ -203,7 +203,7 @@ test("failed continuation retries stay out of history and auto-continue waits fo
       description: "Codex mid-turn quota block", timeoutMs: 10_000, formatLastObserved: JSON.stringify,
     });
     expect(blocked.state.harness?.providerLimit?.retryAt).toBeDefined();
-    expect(blocked.state.harness?.providerLimit?.pendingInput).toBeUndefined();
+    expect(blocked.state.queuedMessages ?? []).toHaveLength(0);
 
     // Two premature manual Continue now attempts while quota is still exhausted must not pile up in history.
     for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -241,50 +241,85 @@ test("failed continuation retries stay out of history and auto-continue waits fo
   }
 });
 
-test("immediately quota-rejected manual messages stay out of history, preserve auto-continue, and retry once with that manual message", async () => {
+test("quota-blocked and immediately quota-rejected manual messages accumulate in queuedMessages, preserve auto-continue, and retry once", async () => {
   const application = await E2EApplication.create();
   try {
     await installExternalCodexProvider(application.providerBinDirectory);
     await application.start();
-    const { url } = await createCodexQuotaChat(application, "Manual message quota retry");
+    const { url } = await createCodexQuotaChat(application, "Manual message quota queue");
     const readChat = async () => (await application.json<Chat>(url)).data;
     const readMessages = async () => (await application.json<{ transcript: { messages: Array<{ role: string; content: string }> } }>(
       `${url}/snapshot?full=1`)).data.transcript.messages;
 
-    // 1. Mid-turn block with automatic continuation scheduled, then a new manual message rejected while blocked.
+    // 1. Mid-turn block: messages sent while blocked accumulate in queuedMessages without hitting the provider.
     await application.json(`${url}/messages`, {
       method: "POST", body: JSON.stringify({ message: "Codex quota mid-turn for 4000ms" }),
     });
     await pollUntil(readChat, (value) => value.state.status === "blocked", {
       description: "first Codex quota block", timeoutMs: 10_000, formatLastObserved: JSON.stringify,
     });
+
+    const followUp1 = "Echo prompt after quota: focus on flight controls";
+    const followUpDiscard = "Discard this queued message";
+    const followUp2 = "Calibrate gyroscope sensitivity";
+    const followUp3 = "Keep HUD minimal";
+
+    const after1 = (await application.json<{ chat: Chat }>(`${url}/messages`, {
+      method: "POST", body: JSON.stringify({ message: followUp1 }),
+    })).data.chat;
+    expect(after1.state.status).toBe("blocked");
+    expect(after1.state.queuedMessages?.map((entry) => entry.content)).toEqual([followUp1]);
+
+    const afterDiscard = (await application.json<{ chat: Chat }>(`${url}/messages`, {
+      method: "POST", body: JSON.stringify({ message: followUpDiscard }),
+    })).data.chat;
+    const discardId = afterDiscard.state.queuedMessages?.find((entry) => entry.content === followUpDiscard)?.id;
+    expect(discardId).toBeDefined();
+
+    const after2 = (await application.json<{ chat: Chat }>(`${url}/messages`, {
+      method: "POST", body: JSON.stringify({ message: followUp2 }),
+    })).data.chat;
+    expect(after2.state.queuedMessages?.map((entry) => entry.content)).toEqual([followUp1, followUpDiscard, followUp2]);
+
+    await application.json(`${url}/queued-messages/${encodeURIComponent(discardId!)}`, { method: "DELETE" });
+    expect((await readChat()).state.queuedMessages?.map((entry) => entry.content)).toEqual([followUp1, followUp2]);
+
+    // Premature Continue now while quota is still exhausted must restore each queued message intact and keep them out of history.
+    await application.json(`${url}/provider-recovery`, {
+      method: "POST", body: JSON.stringify({ action: "continue" }),
+    });
+    const reblocked = await pollUntil(readChat, (value) => value.state.status === "blocked", {
+      description: "premature continue re-blocked with queued messages restored", timeoutMs: 10_000, formatLastObserved: JSON.stringify,
+    });
+    expect(reblocked.state.queuedMessages?.map((entry) => entry.content)).toEqual([followUp1, followUp2]);
+    expect((await readMessages()).some((message) => message.role === "user" && message.content.includes(followUp1))).toBe(false);
+
+    // Schedule auto-continue and append another message while blocked: schedule remains active and message joins queue.
     await application.json(`${url}/provider-recovery`, {
       method: "POST", body: JSON.stringify({ action: "schedule" }),
     });
-
-    const manualFollowUp = "Echo prompt after quota: focus on flight controls";
-    await application.json(`${url}/messages`, {
-      method: "POST", body: JSON.stringify({ message: manualFollowUp }),
-    });
-    const blockedWithPending = await pollUntil(readChat, (value) =>
-      value.state.status === "blocked" && value.state.harness?.providerLimit?.pendingInput?.content === manualFollowUp, {
-      description: "blocked with pending manual message", timeoutMs: 10_000, formatLastObserved: JSON.stringify,
-    });
-    expect(blockedWithPending.state.harness?.providerLimit?.continuation?.status).toBe("scheduled");
-    expect((await readMessages()).some((message) => message.role === "user" && message.content === manualFollowUp)).toBe(false);
+    const after3 = (await application.json<{ chat: Chat }>(`${url}/messages`, {
+      method: "POST", body: JSON.stringify({ message: followUp3 }),
+    })).data.chat;
+    expect(after3.state.status).toBe("blocked");
+    expect(after3.state.harness?.providerLimit?.continuation?.status).toBe("scheduled");
+    expect(after3.state.queuedMessages?.map((entry) => entry.content)).toEqual([followUp1, followUp2, followUp3]);
 
     const recovered = await pollUntil(readChat, (value) => value.state.status === "idle" || value.state.status === "failed", {
-      description: "auto-continue with pending manual message", timeoutMs: 15_000, formatLastObserved: JSON.stringify,
+      description: "auto-continue with accumulated queued messages", timeoutMs: 15_000, formatLastObserved: JSON.stringify,
     });
     expect(recovered.state.status).toBe("idle");
+    expect(recovered.state.queuedMessages ?? []).toHaveLength(0);
+    const expectedCombined = `${followUp1}\n${followUp2}\n${followUp3}`;
     const afterFirstRecovery = await readMessages();
-    expect(afterFirstRecovery.filter((message) => message.role === "user" && message.content === manualFollowUp)).toHaveLength(1);
+    expect(afterFirstRecovery.filter((message) => message.role === "user" && message.content === expectedCombined)).toHaveLength(1);
+    expect(afterFirstRecovery.filter((message) => message.role === "user" && message.content.includes(followUpDiscard))).toHaveLength(0);
     expect(afterFirstRecovery.filter((message) =>
       message.role === "user" && message.content.startsWith("Continue the interrupted task"))).toHaveLength(0);
     expect(afterFirstRecovery.some((message) =>
-      message.role === "assistant" && message.content.includes(manualFollowUp))).toBe(true);
+      message.role === "assistant" && message.content.includes(expectedCombined))).toBe(true);
 
-    // 2. Manual message sent from idle and immediately rejected by quota is rolled back until accepted.
+    // 2. Manual message sent from idle and immediately rejected by quota is rolled back into queuedMessages until accepted.
     const idleRejected = "Codex quota immediate for 2500ms";
     await application.json(`${url}/messages`, {
       method: "POST", body: JSON.stringify({ message: idleRejected }),
@@ -292,7 +327,7 @@ test("immediately quota-rejected manual messages stay out of history, preserve a
     const blockedFromIdle = await pollUntil(readChat, (value) => value.state.status === "blocked", {
       description: "immediate quota block from idle", timeoutMs: 10_000, formatLastObserved: JSON.stringify,
     });
-    expect(blockedFromIdle.state.harness?.providerLimit?.pendingInput?.content).toBe(idleRejected);
+    expect(blockedFromIdle.state.queuedMessages?.map((entry) => entry.content)).toEqual([idleRejected]);
     expect((await readMessages()).some((message) => message.role === "user" && message.content === idleRejected)).toBe(false);
 
     await application.json(`${url}/provider-recovery`, {
@@ -302,6 +337,7 @@ test("immediately quota-rejected manual messages stay out of history, preserve a
       description: "auto-continue for idle-rejected message", timeoutMs: 15_000, formatLastObserved: JSON.stringify,
     });
     expect(recoveredFromIdle.state.status).toBe("idle");
+    expect(recoveredFromIdle.state.queuedMessages ?? []).toHaveLength(0);
     const finalMessages = await readMessages();
     expect(finalMessages.filter((message) => message.role === "user" && message.content === idleRejected)).toHaveLength(1);
     expect(finalMessages.some((message) =>
@@ -330,7 +366,7 @@ test("automatic continuation requires quota restoration info while manual Contin
       description: "quota block without reset info", timeoutMs: 10_000, formatLastObserved: JSON.stringify,
     });
     expect(blocked.state.harness?.providerLimit?.retryAt).toBeUndefined();
-    expect(blocked.state.harness?.providerLimit?.pendingInput?.content).toBe(prompt);
+    expect(blocked.state.queuedMessages?.map((entry) => entry.content)).toEqual([prompt]);
 
     // Scheduling automatic continuation must be rejected when no reset signal exists.
     const scheduleAttempt = await application.request(`${url}/provider-recovery`, {
@@ -375,14 +411,21 @@ test("non-quota errors on deferred manual messages preserve the user message in 
     });
 
     const manualPrompt = "Fail after quota with auth error: preserve this message";
-    await application.json(`${url}/messages`, {
+    const queuedChat = (await application.json<{ chat: Chat }>(`${url}/messages`, {
       method: "POST", body: JSON.stringify({ message: manualPrompt }),
+    })).data.chat;
+    expect(queuedChat.state.status).toBe("blocked");
+    expect(queuedChat.state.queuedMessages?.map((entry) => entry.content)).toEqual([manualPrompt]);
+
+    await application.json(`${url}/provider-recovery`, {
+      method: "POST", body: JSON.stringify({ action: "continue" }),
     });
     const failed = await pollUntil(readChat, (value) => value.state.status === "failed", {
       description: "non-quota auth failure on deferred manual message", timeoutMs: 10_000, formatLastObserved: JSON.stringify,
     });
     expect(failed.state.error?.code).toBe("harness_authentication_required");
     expect(failed.state.harness?.providerLimit).toBeUndefined();
+    expect(failed.state.queuedMessages ?? []).toHaveLength(0);
 
     const messages = (await application.json<{ transcript: { messages: Array<{ role: string; content: string }> } }>(
       `${url}/snapshot?full=1`)).data.transcript.messages;

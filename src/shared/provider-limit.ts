@@ -1,20 +1,12 @@
 import type { CollaborationActor } from "./collaboration";
 import type { HarnessConversationBinding } from "./harness-control";
 import type { SubscriptionLimitItem, SubscriptionLimitsSnapshot } from "./harness-usage";
-import type { MessageAttachment } from "./message-attachments";
 import type { ModelConfig } from "./model";
 import { isReadRecord } from "./record";
 
 export interface ProviderLimit {
   kind: "quota" | "rate_limit" | "billing";
   retryAt?: string;
-}
-
-export interface ProviderLimitPendingInput {
-  id: string;
-  content: string;
-  attachments?: MessageAttachment[];
-  clientId?: string;
 }
 
 export interface ProviderContinuation {
@@ -29,7 +21,6 @@ export interface ProviderContinuation {
 
 export interface ChatProviderLimit extends ProviderLimit {
   id: string;
-  pendingInput?: ProviderLimitPendingInput;
   continuation?: ProviderContinuation;
 }
 

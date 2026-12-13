@@ -90,11 +90,7 @@ import { captureWorkspaceExecutionContext, requireExecutionOwnerUser, runWithExe
 import { ChatDirectoryService } from "./chat-directory-service";
 import { INITIAL_PLANNING_GUIDANCE } from "@/shared/prompt-templates";
 import { backendManager } from "./backend";
-import {
-  readProviderLimit,
-  type ProviderContinuation,
-  type ProviderLimitPendingInput,
-} from "@/shared/provider-limit";
+import { readProviderLimit } from "@/shared/provider-limit";
 
 const log = createLogger("chat-conversation-service");
 const DEFAULT_CHAT_IDLE_WAIT_TIMEOUT_MS = 15 * 60 * 1000;
@@ -106,8 +102,7 @@ interface ActiveTurnState {
   message: MessageData;
   persistedInTranscript: boolean;
   accepted: boolean;
-  pendingInputOnLimit?: ProviderLimitPendingInput;
-  preserveContinuationOnLimit?: Pick<ProviderContinuation, "conversation" | "model" | "actor">;
+  requeueOnLimit?: QueuedChatMessage[];
 }
 
 function isTurnProgressEvent(event: AgentEvent): boolean {
@@ -381,21 +376,22 @@ export class ChatConversationService implements ChatConversationPort {
       attachments: input.attachments.length > 0 ? input.attachments : undefined,
       timestamp: createTimestamp(),
     };
-    const pendingInputOnLimit: ProviderLimitPendingInput | undefined = options.pendingInputOnLimit
-      ?? (!answerInputId && !options.isProviderContinuation
-        ? {
+    const requeueOnLimit: QueuedChatMessage[] | undefined = options.requeueOnLimit?.length
+      ? [...options.requeueOnLimit]
+      : !answerInputId && !options.isProviderContinuation
+        ? [{
             id: userMessage.id,
             content: input.message,
             ...(input.attachments.length > 0 ? { attachments: input.attachments } : {}),
+            createdAt: userMessage.timestamp,
             ...(input.clientId ? { clientId: input.clientId } : {}),
-          }
-        : undefined);
+          }]
+        : undefined;
     const activeTurn: ActiveTurnState = {
       message: userMessage,
       persistedInTranscript: false,
       accepted: false,
-      pendingInputOnLimit,
-      preserveContinuationOnLimit: options.preserveContinuationOnLimit,
+      requeueOnLimit,
     };
 
     try {
@@ -499,16 +495,29 @@ export class ChatConversationService implements ChatConversationPort {
         signal: startupOperation.controller.signal,
       });
       throwIfChatStartupAborted(startupOperation.controller.signal);
-      if (current.config.startWithPlan && !current.config.planningKickoffMessageId && !answerInputId) {
+      const kickoffCandidateId = options.clearQueuedMessageIds?.[0] ?? userMessage.id;
+      if (
+        current.config.startWithPlan
+        && !current.config.planningKickoffMessageId
+        && !answerInputId
+        && !options.isProviderContinuation
+      ) {
         await new ChatDirectoryService(this.state).preparePlanningKickoff(current.config.id);
         throwIfChatStartupAborted(startupOperation.controller.signal);
         // Bind before dispatch so a reconnect cannot apply guidance to a different input.
-        const planningKickoff = await this.state.claimPlanningKickoff(current.config.id, userMessage.id);
+        const planningKickoff = await this.state.claimPlanningKickoff(current.config.id, kickoffCandidateId);
         if (planningKickoff) {
-          current = { ...current, config: { ...current.config, planningKickoffMessageId: userMessage.id } };
+          current = { ...current, config: { ...current.config, planningKickoffMessageId: kickoffCandidateId } };
         }
       }
-      if (current.config.planningKickoffMessageId === userMessage.id) {
+      const matchesPlanningKickoff = Boolean(
+        current.config.planningKickoffMessageId
+        && (
+          current.config.planningKickoffMessageId === userMessage.id
+          || options.clearQueuedMessageIds?.includes(current.config.planningKickoffMessageId)
+        ),
+      );
+      if (matchesPlanningKickoff) {
         userMessage = { ...userMessage, content: `${INITIAL_PLANNING_GUIDANCE}\n\n${input.message}` };
         activeTurn.message = userMessage;
         if (current.state.messages.some((message) => message.id === userMessage.id)) {
@@ -521,7 +530,7 @@ export class ChatConversationService implements ChatConversationPort {
             ? [{ type: "text" as const, text: historyPromptContext.instruction }]
             : []),
           ...buildPromptParts(
-            current.config.planningKickoffMessageId === userMessage.id ? userMessage.content : input.message,
+            matchesPlanningKickoff ? userMessage.content : input.message,
             input.attachments, attachmentFiles,
           ),
         ],
@@ -564,8 +573,15 @@ export class ChatConversationService implements ChatConversationPort {
                         ...(userMessage.attachments ? { attachments: userMessage.attachments } : {}),
                         timestamp: userMessage.timestamp,
                       },
-                      ...(activeTurn.pendingInputOnLimit ? { pendingInput: activeTurn.pendingInputOnLimit } : {}),
-                      ...(activeTurn.preserveContinuationOnLimit ? { preserveContinuation: activeTurn.preserveContinuationOnLimit } : {}),
+                      ...(activeTurn.requeueOnLimit?.length ? {
+                        requeueOnLimit: activeTurn.requeueOnLimit.map((entry) => ({
+                          id: entry.id,
+                          content: entry.content,
+                          ...(entry.attachments?.length ? { attachments: entry.attachments } : {}),
+                          createdAt: entry.createdAt,
+                          ...(entry.clientId ? { clientId: entry.clientId } : {}),
+                        })),
+                      } : {}),
                     },
                   } : {}),
                   inputs: clearAdmittedAndOrphanedUnknownReceipts(latest.state.harness?.inputs, {
@@ -636,17 +652,13 @@ export class ChatConversationService implements ChatConversationPort {
         }
         errorOptions = {
           ...(activeTurn.persistedInTranscript ? { rollbackMessageId: userMessage.id } : {}),
-          ...(options.clearQueuedMessageIds?.length && activeTurn.pendingInputOnLimit
-            ? { clearQueuedMessageIds: options.clearQueuedMessageIds }
-            : {}),
-          ...(activeTurn.pendingInputOnLimit ? { pendingInput: activeTurn.pendingInputOnLimit } : {}),
-          ...(activeTurn.preserveContinuationOnLimit ? { preserveContinuation: activeTurn.preserveContinuationOnLimit } : {}),
+          ...(activeTurn.requeueOnLimit?.length ? { requeueMessages: activeTurn.requeueOnLimit } : {}),
         };
       } else if (
         !isLimitError
         && !activeTurn.accepted
         && !activeTurn.persistedInTranscript
-        && activeTurn.pendingInputOnLimit
+        && activeTurn.requeueOnLimit?.length
         && !options.clearQueuedMessageIds?.length
       ) {
         errorOptions = { commitMessage: userMessage };
@@ -944,8 +956,7 @@ export class ChatConversationService implements ChatConversationPort {
           message: persistedDeferredTurn.message,
           persistedInTranscript: false,
           accepted: false,
-          pendingInputOnLimit: persistedDeferredTurn.pendingInput,
-          preserveContinuationOnLimit: persistedDeferredTurn.preserveContinuation,
+          requeueOnLimit: persistedDeferredTurn.requeueOnLimit,
         } : undefined,
         completedMessages: new Set(), completedTools: new Set(), pendingMessages: new Map(),
         retainedMessages: new Map(chat.state.harness?.unfinishedMessages?.nativeId === binding.nativeId
@@ -1055,13 +1066,21 @@ export class ChatConversationService implements ChatConversationPort {
     if (!transportLost) {
       const turn = entry.native?.activeTurn;
       const isLimitFailure = isDomainError(failure) && Boolean(readProviderLimit(failure.code, failure.details));
-      const errorOptions: MarkChatErrorOptions | undefined = !isLimitFailure
+      let errorOptions: MarkChatErrorOptions | undefined;
+      if (isLimitFailure && turn && !turn.accepted) {
+        errorOptions = {
+          ...(turn.persistedInTranscript ? { rollbackMessageId: turn.message.id } : {}),
+          ...(turn.requeueOnLimit?.length ? { requeueMessages: turn.requeueOnLimit } : {}),
+        };
+      } else if (
+        !isLimitFailure
         && turn
         && !turn.accepted
         && !turn.persistedInTranscript
-        && turn.pendingInputOnLimit
-        ? { commitMessage: turn.message }
-        : undefined;
+        && turn.requeueOnLimit?.length
+      ) {
+        errorOptions = { commitMessage: turn.message };
+      }
       await this.emitChatError(latest, failure, undefined, {
         ...(isDomainError(failure) ? failure.details : {}), diagnostic,
       }, errorOptions);
@@ -1294,15 +1313,11 @@ export class ChatConversationService implements ChatConversationPort {
     if (!await this.reloadChatStreamMetadata(chatId, streamState)) {
       return false;
     }
-    const currentLimit = streamState.chat.state.harness?.providerLimit;
     const clearDeferredTurn = Boolean(streamState.chat.state.harness?.deferredTurn);
-    const nextHarness = currentLimit?.pendingInput || clearDeferredTurn
+    const nextHarness = clearDeferredTurn
       ? {
           ...streamState.chat.state.harness,
-          ...(clearDeferredTurn ? { deferredTurn: undefined } : {}),
-          ...(currentLimit?.pendingInput
-            ? { providerLimit: { ...currentLimit, pendingInput: undefined } }
-            : {}),
+          deferredTurn: undefined,
         }
       : streamState.chat.state.harness;
     if (!turn.persistedInTranscript) {
@@ -2158,15 +2173,14 @@ export class ChatConversationService implements ChatConversationPort {
           }
           errorOptions = {
             ...(turn.persistedInTranscript ? { rollbackMessageId: turn.message.id } : {}),
-            ...(turn.pendingInputOnLimit ? { pendingInput: turn.pendingInputOnLimit } : {}),
-            ...(turn.preserveContinuationOnLimit ? { preserveContinuation: turn.preserveContinuationOnLimit } : {}),
+            ...(turn.requeueOnLimit?.length ? { requeueMessages: turn.requeueOnLimit } : {}),
           };
         } else if (
           !isLimitStreamError
           && turn
           && !turn.accepted
           && !turn.persistedInTranscript
-          && turn.pendingInputOnLimit
+          && turn.requeueOnLimit?.length
         ) {
           streamState.transcriptMemory.messages.upsert(turn.message);
           errorOptions = { commitMessage: turn.message };

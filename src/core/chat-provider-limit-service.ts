@@ -7,16 +7,21 @@ import {
   canAutoContinueProviderLimit,
   MAX_PROVIDER_CONTINUATION_ATTEMPTS,
   nextProviderContinuationAt,
+  readProviderLimit,
   readSubscriptionLimitRecovery,
   resolveProviderLimitRetryAt,
 } from "@/shared/provider-limit";
 import type { ChatProviderLimit, ProviderContinuation } from "@/shared/provider-limit";
+import { MESSAGE_ATTACHMENT_MAX_TURN_BYTES } from "@/shared/message-attachments";
+import { createTimestamp } from "@/shared/events";
+import { isDomainError } from "../domain/domain-error";
 import { HarnessError } from "../backends/harness-errors";
 import { requireMatchingHarnessBindings } from "../backends/harness-binding";
 import { requireCollaborationActor, requireCurrentUserId, runWithCollaborationActor } from "../context/user-context";
 import { withWorkspaceAccess } from "./collaboration-authority";
 import type { ChatConversationPort, ChatSessionPort, ChatStatePort } from "./chat-service-contracts";
 import { pruneSupersededOrphanedInputReceipts } from "./harness-input-ledger";
+import { chatAttachmentBudgetError, selectQueuedMessageBatch } from "./chat-queued-messages";
 
 const log = createLogger("chat-provider-limit-service");
 const CONTINUE_MESSAGE = "Continue the interrupted task from the current conversation and project state. Check what has already completed before taking further actions; do not blindly repeat earlier operations.";
@@ -155,6 +160,9 @@ export class ChatProviderLimitService {
         return execute();
       });
     } catch (error) {
+      if (isDomainError(error) && readProviderLimit(error.code, error.details)) {
+        return this.dependencies.state.getChat(chatId);
+      }
       log.warn("Automatic provider continuation paused", { chatId, error: String(error) });
       return this.pause(chatId, interruptionId, error instanceof Error ? error.message : String(error));
     }
@@ -170,7 +178,6 @@ export class ChatProviderLimitService {
     if (chat.state.harness.integrity === "invalid"
       || chat.state.harness.inputs?.some((receipt) =>
         receipt.admission.status === "unknown" || receipt.admission.status === "accepted")
-      || chat.state.queuedMessages?.length
       || chat.state.harness.questions?.some(isQuestionOpen)
       || chat.state.pendingPermissionRequests?.some((request) => request.status === "pending")
       || chat.state.harness.historyRecovery) {
@@ -230,23 +237,30 @@ export class ChatProviderLimitService {
       }
       await this.assertTarget(current, authorization);
     }
-    const pendingInput = current.state.harness.providerLimit.pendingInput;
-    if (pendingInput) {
+    let batch = selectQueuedMessageBatch(current);
+    while (batch.emptyEntryIds.length > 0) {
+      const emptyIds = new Set(batch.emptyEntryIds);
+      current = await this.dependencies.state.mutateState(chat.config.id, (latest) => ({
+        ...latest.state,
+        queuedMessages: latest.state.queuedMessages?.filter((entry) => !emptyIds.has(entry.id)),
+        lastActivityAt: createTimestamp(),
+      }));
+      this.dependencies.state.emitChatUpdated(current);
+      batch = selectQueuedMessageBatch(current);
+    }
+    if (batch.entries.length > 0) {
+      if (batch.attachmentBytes > MESSAGE_ATTACHMENT_MAX_TURN_BYTES) {
+        throw chatAttachmentBudgetError(batch.attachmentBytes);
+      }
       return this.dependencies.conversation.dispatchMessage(current, {
-        message: pendingInput.content,
-        attachments: pendingInput.attachments ?? [],
-        ...(pendingInput.clientId ? { clientId: pendingInput.clientId } : {}),
-        transcriptMessage: {
-          id: pendingInput.id,
-          role: "user",
-          content: pendingInput.content,
-          ...(pendingInput.attachments?.length ? { attachments: pendingInput.attachments } : {}),
-          timestamp: new Date().toISOString(),
-        },
+        message: batch.message,
+        attachments: batch.attachments,
+        transcriptMessage: batch.entries[0]?.transcriptMessage,
+        clientId: batch.entries[0]?.clientId,
       }, {
         deferUntilAccepted: true,
-        pendingInputOnLimit: pendingInput,
-        isProviderContinuation: true,
+        clearQueuedMessageIds: batch.entries.map((entry) => entry.id),
+        requeueOnLimit: batch.entries,
       });
     }
     const inputId = `chat-provider-continue-${crypto.randomUUID()}`;

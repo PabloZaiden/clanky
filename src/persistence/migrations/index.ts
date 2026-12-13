@@ -29,6 +29,8 @@ import { migrateInstallationIdentity } from "../installation-identity";
 import { migrateMeshNodeIdentity } from "../mesh-node-identity";
 import { migrateMeshTlsIdentities } from "../mesh-tls-store";
 import { migrateServerConfiguration } from "../server-configuration";
+import { prependQueuedMessages } from "@/core/chat-queued-messages";
+import type { QueuedChatMessage } from "@/shared";
 
 const log = createLogger("persistence:migrations");
 
@@ -1264,7 +1266,127 @@ export const migrations: Migration[] = [
       `);
     },
   },
+  {
+    version: 115,
+    name: "migrate_provider_limit_pending_input_to_queued_messages",
+    up(db) {
+      migrateProviderLimitPendingInputs(db);
+    },
+  },
 ];
+
+function parseLegacyPendingInput(value: unknown): QueuedChatMessage | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+  const record = value as Record<string, unknown>;
+  const id = typeof record["id"] === "string" && record["id"].length > 0 ? record["id"] : null;
+  const content = typeof record["content"] === "string" ? record["content"] : null;
+  if (!id || content === null) {
+    return null;
+  }
+  const createdAt = typeof record["createdAt"] === "string" && record["createdAt"].length > 0
+    ? record["createdAt"]
+    : new Date().toISOString();
+  const attachments = Array.isArray(record["attachments"])
+    ? record["attachments"] as QueuedChatMessage["attachments"]
+    : undefined;
+  const clientId = typeof record["clientId"] === "string" && record["clientId"].length > 0
+    ? record["clientId"]
+    : undefined;
+  if (content.trim().length === 0 && (!attachments || attachments.length === 0)) {
+    return null;
+  }
+  return {
+    id,
+    content,
+    ...(attachments && attachments.length > 0 ? { attachments } : {}),
+    createdAt,
+    ...(clientId ? { clientId } : {}),
+  };
+}
+
+function migrateProviderLimitPendingInputs(db: Database): void {
+  if (!tableExists(db, "chats")) {
+    return;
+  }
+  const columns = getTableColumns(db, "chats");
+  if (!columns.includes("harness_state_json") || !columns.includes("queued_messages")) {
+    return;
+  }
+  const rows = db.query(
+    "SELECT id, harness_state_json, queued_messages FROM chats WHERE harness_state_json IS NOT NULL",
+  ).all() as Array<{ id: string; harness_state_json: string; queued_messages: string | null }>;
+
+  for (const row of rows) {
+    let harness: Record<string, unknown>;
+    try {
+      const parsed = JSON.parse(row.harness_state_json) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        continue;
+      }
+      harness = parsed as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+
+    let harnessChanged = false;
+    let queueChanged = false;
+    let existingQueue: QueuedChatMessage[] = [];
+    if (row.queued_messages) {
+      try {
+        const parsedQueue = JSON.parse(row.queued_messages) as unknown;
+        if (Array.isArray(parsedQueue)) {
+          existingQueue = parsedQueue as QueuedChatMessage[];
+        }
+      } catch {
+        existingQueue = [];
+      }
+    }
+
+    const providerLimit = harness["providerLimit"];
+    if (providerLimit && typeof providerLimit === "object" && !Array.isArray(providerLimit)) {
+      const limitRecord = providerLimit as Record<string, unknown>;
+      if ("pendingInput" in limitRecord) {
+        const migrated = parseLegacyPendingInput(limitRecord["pendingInput"]);
+        delete limitRecord["pendingInput"];
+        harnessChanged = true;
+        if (migrated) {
+          existingQueue = prependQueuedMessages(existingQueue, [migrated]) ?? existingQueue;
+          queueChanged = true;
+        }
+      }
+    }
+
+    const deferredTurn = harness["deferredTurn"];
+    if (deferredTurn && typeof deferredTurn === "object" && !Array.isArray(deferredTurn)) {
+      const deferredRecord = deferredTurn as Record<string, unknown>;
+      if ("pendingInput" in deferredRecord || "preserveContinuation" in deferredRecord) {
+        const migrated = parseLegacyPendingInput(deferredRecord["pendingInput"]);
+        const currentRequeue = Array.isArray(deferredRecord["requeueOnLimit"])
+          ? deferredRecord["requeueOnLimit"] as QueuedChatMessage[]
+          : [];
+        if (migrated && currentRequeue.length === 0) {
+          deferredRecord["requeueOnLimit"] = [migrated];
+        }
+        delete deferredRecord["pendingInput"];
+        delete deferredRecord["preserveContinuation"];
+        harnessChanged = true;
+      }
+    }
+
+    if (harnessChanged || queueChanged) {
+      db.run(
+        "UPDATE chats SET harness_state_json = ?, queued_messages = ? WHERE id = ?",
+        [
+          JSON.stringify(harness),
+          queueChanged ? JSON.stringify(existingQueue) : row.queued_messages,
+          row.id,
+        ],
+      );
+    }
+  }
+}
 
 function getMigrationTableColumns(db: Database, tableName: string): string[] {
   for (const legacyTable of [

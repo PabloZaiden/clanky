@@ -106,6 +106,7 @@ export async function updateChatState(chatId: string, state: ChatState, options:
           ...state.harness,
           lastFailure: state.harness.lastFailure === options.previousState.harness?.lastFailure ? previousHarness?.lastFailure : state.harness.lastFailure,
           providerLimit: state.harness.providerLimit === options.previousState.harness?.providerLimit ? previousHarness?.providerLimit : state.harness.providerLimit,
+          deferredTurn: state.harness.deferredTurn === options.previousState.harness?.deferredTurn ? previousHarness?.deferredTurn : state.harness.deferredTurn,
           activity: state.harness.activity === options.previousState.harness?.activity ? previousHarness?.activity : state.harness.activity,
           cleanup: state.harness.cleanup === options.previousState.harness?.cleanup ? previousHarness?.cleanup : state.harness.cleanup,
           capabilities: state.harness.capabilities === options.previousState.harness?.capabilities ? previousHarness?.capabilities : state.harness.capabilities,
