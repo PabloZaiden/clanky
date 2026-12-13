@@ -10,6 +10,7 @@ import { requireMatchingHarnessBindings } from "../backends/harness-binding";
 import { requireCollaborationActor, requireCurrentUserId, runWithCollaborationActor } from "../context/user-context";
 import { withWorkspaceAccess } from "./collaboration-authority";
 import type { ChatConversationPort, ChatSessionPort, ChatStatePort } from "./chat-service-contracts";
+import { pruneSupersededOrphanedInputReceipts } from "./harness-input-ledger";
 
 const log = createLogger("chat-provider-limit-service");
 const CONTINUE_MESSAGE = "Continue the interrupted task from the current conversation and project state. Check what has already completed before taking further actions; do not blindly repeat earlier operations.";
@@ -22,21 +23,23 @@ export class ChatProviderLimitService {
   }) {}
 
   async recover(chatId: string, action: "continue" | "schedule" | "cancel"): Promise<Chat> {
-    const chat = await this.requireChat(chatId);
-    const limit = chat.state.harness?.providerLimit;
+    let chat = await this.requireChat(chatId);
     if (action === "cancel") {
+      const limit = chat.state.harness?.providerLimit;
       return limit ? this.update(chatId, limit.id, (current) => ({ ...current, continuation: undefined })) : chat;
     }
+    chat = await this.pruneSupersededInputs(chat);
     this.assertBlocked(chat);
+    const limit = chat.state.harness!.providerLimit!;
     if (action === "continue") {
-      const current = await this.update(chatId, limit!.id, (value) => ({ ...value, continuation: undefined }));
+      const current = await this.update(chatId, limit.id, (value) => ({ ...value, continuation: undefined }));
       return this.execute(current);
     }
-    if (limit!.kind === "billing") {
+    if (limit.kind === "billing") {
       throw new HarnessError("harness_unsupported_feature", "Resolve the billing issue before continuing.");
     }
-    if (limit!.continuation?.status === "scheduled" || limit!.continuation?.status === "attempting") return chat;
-    return this.update(chatId, limit!.id, (current) => ({
+    if (limit.continuation?.status === "scheduled" || limit.continuation?.status === "attempting") return chat;
+    return this.update(chatId, limit.id, (current) => ({
       ...current,
       continuation: {
         status: "scheduled", attempts: 0,
@@ -61,8 +64,9 @@ export class ChatProviderLimitService {
     try {
       return await runWithCollaborationActor(continuation.actor, async () => {
         const execute = async () => {
-          this.assertBlocked(chat);
-          await this.assertTarget(chat, continuation);
+          const currentChat = await this.pruneSupersededInputs(chat);
+          this.assertBlocked(currentChat);
+          await this.assertTarget(currentChat, continuation);
           if (continuation.attempts >= MAX_PROVIDER_CONTINUATION_ATTEMPTS) {
             throw new HarnessError("harness_unsupported_feature", "Automatic continuation stopped after 12 attempts.");
           }
@@ -180,6 +184,18 @@ export class ChatProviderLimitService {
     });
     this.dependencies.state.emitChatUpdated(chat);
     return chat;
+  }
+
+  private async pruneSupersededInputs(chat: Chat): Promise<Chat> {
+    if (!pruneSupersededOrphanedInputReceipts(chat.state).removed) return chat;
+    const updated = await this.dependencies.state.mutateState(chat.config.id, (current) => {
+      const pruned = pruneSupersededOrphanedInputReceipts(current.state);
+      return pruned.removed
+        ? { ...current.state, harness: { ...current.state.harness, inputs: pruned.inputs } }
+        : undefined;
+    });
+    this.dependencies.state.emitChatUpdated(updated);
+    return updated;
   }
 
   private async requireChat(chatId: string): Promise<Chat> {
