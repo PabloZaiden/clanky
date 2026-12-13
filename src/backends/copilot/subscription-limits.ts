@@ -39,8 +39,10 @@ function quotaUnitWord(unit: string | undefined): string {
 }
 
 function providerQuotaLabel(quotaId: string, unit: string | undefined, tokenBasedBilling?: boolean): string {
-  if (unit === "ai_credits" || (quotaId === "premium_interactions" && tokenBasedBilling)) return "AI credits";
-  if (quotaId === "premium_interactions" || unit === "requests") return "Premium requests";
+  if (quotaId === "premium_interactions") {
+    return unit === "ai_credits" || tokenBasedBilling ? "AI credits" : "Premium requests";
+  }
+  if (quotaId === "ai_credits") return "AI credits";
   return humanizeQuotaId(quotaId);
 }
 
@@ -55,7 +57,7 @@ export function mapCopilotQuotaProjection(
   for (const quota of projection.providerQuotas ?? []) {
     if (quota.acquisitionStatus === "failed" || quota.acquisitionStatus === "unavailable") continue;
     if (quota.accessState === "unavailable" || quota.accessState === "not_required") continue;
-    if (quota.capacityState === "not_required" || quota.capacityState === "not_applicable") continue;
+    if (quota.capacityState === "not_required" || quota.capacityState === "not_applicable" || quota.capacityState === "unlimited") continue;
 
     const id = `provider:${quota.quotaId}`;
     if (seen.has(id)) continue;
@@ -64,12 +66,8 @@ export function mapCopilotQuotaProjection(
 
     if (quota.quantityKind === "authoritative_budget" && quota.budgetMetadata) {
       const meta = quota.budgetMetadata;
+      if (meta.unlimited) continue;
       const resetsAt = epochMsToIso(meta.resetAtEpochMs);
-      if (meta.unlimited || quota.capacityState === "unlimited") {
-        items.push({ id, label, valueText: "Unlimited", resetsAt, status: "normal" });
-        seen.add(id);
-        continue;
-      }
       const usedPercent = clampPercent(100 - meta.remainingPercentage);
       const unitWord = quotaUnitWord(quota.unit);
       const overage = meta.overage > 0 ? ` (+${formatQuantity(meta.overage)} overage)` : "";
@@ -128,20 +126,13 @@ export function mapCopilotQuotaProjection(
     const entries = Object.entries(projection.snapshots ?? {})
       .filter((entry): entry is [string, NonNullable<SessionQuotaProjection["snapshots"][string]>] => Boolean(entry[1]));
     const finite = entries.filter(([, snapshot]) => !snapshot.isUnlimitedEntitlement && snapshot.entitlementRequests > 0);
-    const chosen = finite.length > 0
-      ? finite
-      : entries.filter(([key]) => key === "premium_interactions").slice(0, 1);
 
-    for (const [key, snapshot] of chosen) {
+    for (const [key, snapshot] of finite) {
       const isAiCredits = Boolean(snapshot.tokenBasedBilling || projection.isTbbUser);
       const label = key === "premium_interactions"
         ? (isAiCredits ? "AI credits" : "Premium requests")
         : humanizeQuotaId(key);
       const resetsAt = epochMsToIso(snapshot.resetDateEpochMs);
-      if (snapshot.isUnlimitedEntitlement) {
-        items.push({ id: key, label, valueText: "Unlimited", resetsAt, status: "normal" });
-        continue;
-      }
       const usedPercent = clampPercent(100 - snapshot.remainingPercentage);
       const unitWord = isAiCredits ? "AI credits" : "requests";
       const overage = snapshot.overage > 0 ? ` (+${formatQuantity(snapshot.overage)} overage)` : "";

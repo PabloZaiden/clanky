@@ -294,7 +294,7 @@ export class CodexSessionService {
           excludeResetCreditDetails: true,
         });
       } catch (error) {
-        if (error instanceof CodexRpcError && error.rpcCode === -32602) {
+        if (error instanceof CodexRpcError && (error.rpcCode === -32600 || error.rpcCode === -32602)) {
           response = await this.dependencies.runtime.rpc.request("account/rateLimits/read", undefined);
         } else {
           throw error;
