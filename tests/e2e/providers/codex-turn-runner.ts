@@ -189,8 +189,61 @@ export async function runCodexTurn(
       : [],
   ).join("\n");
   if (prompt.includes("Hit Codex quota with a background server")) {
+    emitAssistantMessage(active, "Starting background server before hitting quota.", rpc);
     await store.addBackgroundTerminal(thread.id, "python3 -m http.server 8080");
+    await store.setQuotaExhaustedUntilMs(Date.now() + 30_000);
     await store.failTurn(active, "You've hit your usage limit. Upgrade to Pro or try again later.", "usageLimitExceeded");
+    notifyCodexTurnCompleted(active, rpc);
+    return;
+  }
+  const quotaMatch = /Codex quota (mid-turn|immediate) until (\S+)/.exec(prompt);
+  if (quotaMatch) {
+    const resetMs = Date.parse(quotaMatch[2]!);
+    if (!Number.isFinite(resetMs)) throw new Error("A quota reset timestamp is required.");
+    if (Date.now() < resetMs) {
+      if (quotaMatch[1] === "mid-turn") {
+        emitAssistantMessage(active, "Partial Codex progress before quota limit.", rpc);
+      }
+      await store.setQuotaExhaustedUntilMs(resetMs);
+      await store.failTurn(active, "You've hit your usage limit. Try again when quota resets.", "usageLimitExceeded");
+      notifyCodexTurnCompleted(active, rpc);
+      return;
+    }
+    await store.setQuotaExhaustedUntilMs(undefined);
+    emitAssistantMessage(active, `Codex handled after reset: ${prompt}`, rpc);
+    await store.completeTurn(active);
+    notifyCodexTurnCompleted(active, rpc);
+    return;
+  }
+  if (prompt.includes("Hit Codex quota without reset signal")) {
+    if (!thread.turns.slice(0, -1).some((entry) => entry.error?.codexErrorInfo === "usageLimitExceeded")) {
+      await store.setQuotaExhaustedUntilMs(undefined);
+      await store.failTurn(active, "You've hit your usage limit without a reset window.", "usageLimitExceeded");
+      notifyCodexTurnCompleted(active, rpc);
+      return;
+    }
+    emitAssistantMessage(active, `Codex manual recovery handled: ${prompt}`, rpc);
+    await store.completeTurn(active);
+    notifyCodexTurnCompleted(active, rpc);
+    return;
+  }
+  if (store.getQuotaExhaustedUntilMs() && !prompt.startsWith("Continue the interrupted task") && !prompt.includes("Hit Codex quota")) {
+    await store.failTurn(active, "You've hit your usage limit. Try again when quota resets.", "usageLimitExceeded");
+    notifyCodexTurnCompleted(active, rpc);
+    return;
+  }
+  if (store.getQuotaExhaustedUntilMs() && prompt.startsWith("Continue the interrupted task")) {
+    const hasBackgroundServer = (thread.backgroundTerminals?.length ?? 0) > 0;
+    if (!hasBackgroundServer) {
+      await store.failTurn(active, "You've hit your usage limit. Try again when quota resets.", "usageLimitExceeded");
+      notifyCodexTurnCompleted(active, rpc);
+      return;
+    }
+    await store.setQuotaExhaustedUntilMs(undefined);
+  }
+  if (prompt.includes("Echo prompt after quota:")) {
+    emitAssistantMessage(active, `Codex received manual message: ${prompt}`, rpc);
+    await store.completeTurn(active);
     notifyCodexTurnCompleted(active, rpc);
     return;
   }

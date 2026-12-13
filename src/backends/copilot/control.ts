@@ -41,14 +41,14 @@ export class CopilotControl implements HarnessControl {
     };
   }
 
-  private async readSubscriptionLimits(sessionId: string): Promise<SubscriptionLimitsSnapshot | undefined> {
+  private async readSubscriptionLimits(sessionId: string, force = false): Promise<SubscriptionLimitsSnapshot | undefined> {
     const native = this.connection.requireServices().sessions.get(sessionId).native;
     const quota = native.rpc.quota;
     if (!quota?.get) return undefined;
 
     const now = Date.now();
     const lastRefresh = this.quotaRefreshedAt.get(sessionId) ?? 0;
-    const refreshDue = lastRefresh === 0 || now - lastRefresh >= SUBSCRIPTION_LIMIT_POLL_INTERVAL_MS;
+    const refreshDue = force || lastRefresh === 0 || now - lastRefresh >= SUBSCRIPTION_LIMIT_POLL_INTERVAL_MS;
 
     try {
       let projection = await quota.get();
@@ -77,7 +77,7 @@ export class CopilotControl implements HarnessControl {
     }
   }
 
-  async getUsage(sessionId: string): Promise<HarnessUsageSnapshot> {
+  async getUsage(sessionId: string, options?: { forceRefreshLimits?: boolean }): Promise<HarnessUsageSnapshot> {
     const native = this.connection.requireServices().sessions.get(sessionId).native;
     const metrics = await native.rpc.usage.getMetrics();
     const tokens: TokenCounts = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
@@ -89,7 +89,7 @@ export class CopilotControl implements HarnessControl {
         if (value !== undefined) tokens[field] = (tokens[field] ?? 0) + value;
       }
     }
-    const subscriptionLimits = await this.readSubscriptionLimits(sessionId);
+    const subscriptionLimits = await this.readSubscriptionLimits(sessionId, options?.forceRefreshLimits);
     return {
       observedAt: new Date().toISOString(), coverage: "complete",
       contributors: [{ id: sessionId, tokens }],

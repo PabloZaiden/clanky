@@ -219,9 +219,9 @@ does not replace its tool catalog or start another conversation.
 Recognized provider quota exhaustion and terminal rate limits show a blocked
 chat instead of a generic runtime failure. The original diagnostic stays
 visible. Codex, Copilot, Claude Agent and OpenCode 2 use their native structured
-error signals; available retry times come from Copilot quota observations,
-Claude quota events and OpenCode error metadata. An unknown reset time is not
-presented as a countdown.
+error signals; available retry times come from provider error metadata and live
+subscription-limit snapshots across those harnesses. An unknown reset time is
+not presented as a countdown.
 Provider-owned retries remain in charge while their native turn is running.
 Older generic failures are not retroactively reclassified or automatically
 scheduled.
@@ -229,19 +229,29 @@ scheduled.
 Use **Continue now** to continue the same native conversation after resolving
 the limit. **Continue automatically when available** authorizes continuation
 only for the current interruption, including project actions while the browser
-is closed. The schedule survives controller restarts. Uncheck the option to
-cancel pending continuation; Stop, Done, Trash and a new manual message also
-cancel it. Stopping an execution that has already started still uses Stop.
+is closed, and is available when a retry time or live provider subscription
+quota state can be read. The schedule survives controller restarts. Uncheck the
+option to cancel pending continuation; Stop, Done and Trash also cancel it.
+Stopping an execution that has already started still uses Stop.
 
-Automatic continuation honors the provider's retry time. Without one, attempts
-are spaced 1, 5, 15 and then 30 minutes apart, stopping after 12 attempts.
-Billing issues requiring intervention cannot enable automatic continuation.
-Changed account access, host, adapter or model, missing sessions, unresolved
-inputs, and execution that cannot be confirmed inactive stop continuation
-visibly. Continuation submits a new instruction to inspect current progress;
-it never replays the interrupted prompt or tool calls and never switches
-providers. If delivery becomes uncertain, check the chat before continuing
-manually. This feature does not retry scheduled Automation runs.
+Automatic continuation honors the provider's retry time and checks live
+subscription limits before sending a prompt, deferring read-only checks while
+quota remains exhausted instead of brute-forcing prompt attempts. If quota is
+still rejected without a known future reset time, automatic continuation pauses
+so you can use **Continue now** manually. Billing issues requiring intervention
+cannot enable automatic continuation. Changed account access, host, adapter or
+model, missing sessions, unresolved inputs, and execution that cannot be
+confirmed inactive stop continuation visibly.
+
+Failed continuation prompts are not kept in the chat transcript; only the
+accepted turn is recorded. If a new manual message is immediately rejected by a
+provider limit before any turn progress, it is removed from the transcript and
+stored as the pending message for **Continue now** or automatic continuation,
+preserving an already-scheduled continuation so that manual message is sent once
+quota returns. Otherwise, continuation submits a new instruction to inspect
+current progress; it never replays an already-started turn or tool calls and
+never switches providers. If delivery becomes uncertain, check the chat before
+continuing manually. This feature does not retry scheduled Automation runs.
 
 ## Diagnosing provider failures
 

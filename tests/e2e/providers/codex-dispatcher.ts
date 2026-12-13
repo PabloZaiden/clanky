@@ -63,19 +63,22 @@ export class CodexMethodDispatcher {
         return { result: { config: { features: { hooks: { enabled: true } } }, origins: {}, layers: null } };
       case "configRequirements/read":
         return { result: { requirements: null } };
-      case "account/rateLimits/read":
+      case "account/rateLimits/read": {
         if (rawParams !== undefined) {
           throw Object.assign(new Error("Invalid request: invalid type: map, expected unit"), { code: -32600 });
         }
+        const exhaustedUntilMs = this.store.getQuotaExhaustedUntilMs();
         return {
           result: {
             rateLimits: {
               limitId: "codex",
               limitName: null,
               primary: {
-                usedPercent: 35,
+                usedPercent: exhaustedUntilMs ? 100 : 35,
                 windowDurationMins: 300,
-                resetsAt: Math.floor((Date.now() + 3_600_000) / 1000),
+                resetsAt: exhaustedUntilMs
+                  ? Math.ceil(exhaustedUntilMs / 1000)
+                  : Math.floor((Date.now() + 3_600_000) / 1000),
               },
               secondary: {
                 usedPercent: 12,
@@ -88,6 +91,7 @@ export class CodexMethodDispatcher {
             rateLimitsByLimitId: null,
           },
         };
+      }
       case "thread/start":
         return { result: { thread: buildThread(await this.store.createThread(params, MODEL_ID)) } };
       case "thread/resume":

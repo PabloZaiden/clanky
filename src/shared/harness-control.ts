@@ -150,9 +150,13 @@ export type HarnessCleanupResult =
   | { status: "pending"; activityIds: string[] }
   | { status: "unavailable"; reason: "unsupported" | "disconnected" | "gap" };
 
+export interface HarnessUsageReadOptions {
+  forceRefreshLimits?: boolean;
+}
+
 export interface HarnessControl {
   readonly capabilities: HarnessCapabilities;
-  getUsage?(sessionId: string): Promise<HarnessUsageSnapshot>;
+  getUsage?(sessionId: string, options?: HarnessUsageReadOptions): Promise<HarnessUsageSnapshot>;
   getActivity(sessionId: string): Promise<HarnessActivitySnapshot>;
   stopActivity(sessionId: string, activityId: string): Promise<HarnessActivityStopResult>;
   /** Unsupported/model-validation errors are pre-admission; uncertain RPC outcomes return unknown. */

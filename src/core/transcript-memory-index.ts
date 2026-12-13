@@ -79,6 +79,45 @@ export class TranscriptMemoryIndex<T extends { id: string }> {
     return result;
   }
 
+  delete(id: string): boolean {
+    const existingIndex = this.indexes.get(id);
+    if (existingIndex === undefined) {
+      return false;
+    }
+
+    if (this.capacity === null) {
+      if (this.entries[existingIndex]?.id !== id) {
+        return false;
+      }
+      this.entries.splice(existingIndex, 1);
+      this.indexes.delete(id);
+      for (let index = existingIndex; index < this.entries.length; index += 1) {
+        this.indexes.set(this.entries[index]!.id, index);
+      }
+      this.onChange?.();
+      return true;
+    }
+
+    if (!this.storage || this.storage[existingIndex]?.id !== id || this.size === 0) {
+      return false;
+    }
+
+    const logicalIndex = (existingIndex - this.start + this.capacity) % this.capacity;
+    this.indexes.delete(id);
+    for (let offset = logicalIndex; offset < this.size - 1; offset += 1) {
+      const targetIndex = (this.start + offset) % this.capacity;
+      const nextIndex = (this.start + offset + 1) % this.capacity;
+      const moved = this.storage[nextIndex]!;
+      this.storage[targetIndex] = moved;
+      this.indexes.set(moved.id, targetIndex);
+    }
+    const lastIndex = (this.start + this.size - 1) % this.capacity;
+    this.storage[lastIndex] = undefined as unknown as T;
+    this.size -= 1;
+    this.onChange?.();
+    return true;
+  }
+
   private upsertEntry(entry: T): { evicted: T[]; inserted: boolean } {
     const existingIndex = this.indexes.get(entry.id);
     if (existingIndex !== undefined) {

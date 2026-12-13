@@ -10,9 +10,31 @@ interface Chat {
     error?: { code: string };
     harness?: { providerLimit?: {
       kind: string; retryAt?: string;
-      continuation?: { status: string; nextAttemptAt?: string };
+      pendingInput?: { id: string; content: string };
+      continuation?: { status: string; nextAttemptAt?: string; attempts?: number; reason?: string };
     } };
   };
+}
+
+async function createCodexQuotaChat(application: E2EApplication, name: string): Promise<{ chat: Chat; url: string }> {
+  const host = (await application.json<Array<{ ref: Record<string, string> }>>("/api/execution-hosts"))
+    .data.find((entry) => entry.ref["kind"] === "local")!;
+  const workspace = (await application.json<{ id: string }>("/api/workspaces", {
+    method: "POST", body: JSON.stringify({
+      name: `${name} workspace`, directory: application.runDirectory, executionHost: host.ref,
+      workspaceType: "directory", allowWorktrees: false, allowClankyContext: false,
+      serverSettings: { agent: { adapter: "codex", provider: "codex" } },
+    }),
+  }, 201)).data;
+  const model = (await application.json<Array<{ providerID: string; modelID: string; connected: boolean }>>(
+    `/api/models?workspaceId=${workspace.id}`)).data.find((entry) => entry.connected)!;
+  const chat = (await application.json<Chat>("/api/chats", {
+    method: "POST", body: JSON.stringify({
+      name, workspaceId: workspace.id, useWorktree: false,
+      model: { providerID: model.providerID, modelID: model.modelID, variant: "" },
+    }),
+  }, 201)).data;
+  return { chat, url: `/api/chats/${chat.config.id}` };
 }
 
 test("users schedule a quota-blocked conversation to continue after a controller restart", async () => {
@@ -156,6 +178,182 @@ test("users continue a quota-blocked Codex conversation after systemError while 
       activity: { activities?: Array<{ kind: string; status: string }> };
     }>(`${url}/activity`)).data.activity;
     expect(activityAfter.activities?.some((item) => item.kind === "process" && item.status === "running")).toBe(true);
+  } catch (error) {
+    console.error(await application.diagnostics());
+    throw error;
+  } finally {
+    await application.cleanup();
+  }
+});
+
+test("failed continuation retries stay out of history and auto-continue waits for live quota reset", async () => {
+  const application = await E2EApplication.create();
+  try {
+    await installExternalCodexProvider(application.providerBinDirectory);
+    await application.start();
+    const { url } = await createCodexQuotaChat(application, "Quota retry dedupe");
+    const readChat = async () => (await application.json<Chat>(url)).data;
+    const readMessages = async () => (await application.json<{ transcript: { messages: Array<{ role: string; content: string }> } }>(
+      `${url}/snapshot?full=1`)).data.transcript.messages;
+
+    const resetAt = new Date(Date.now() + 2_500).toISOString();
+    await application.json(`${url}/messages`, {
+      method: "POST", body: JSON.stringify({ message: `Codex quota mid-turn until ${resetAt}` }),
+    });
+    const blocked = await pollUntil(readChat, (value) => value.state.status === "blocked", {
+      description: "Codex mid-turn quota block", timeoutMs: 10_000, formatLastObserved: JSON.stringify,
+    });
+    expect(blocked.state.harness?.providerLimit?.retryAt).toBeDefined();
+    expect(blocked.state.harness?.providerLimit?.pendingInput).toBeUndefined();
+
+    // Two premature manual Continue now attempts while quota is still exhausted must not pile up in history.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await application.json(`${url}/provider-recovery`, {
+        method: "POST", body: JSON.stringify({ action: "continue" }),
+      });
+      await pollUntil(readChat, (value) => value.state.status === "blocked", {
+        description: `premature continue rejection ${attempt + 1}`, timeoutMs: 10_000, formatLastObserved: JSON.stringify,
+      });
+    }
+    const messagesWhileBlocked = await readMessages();
+    expect(messagesWhileBlocked.filter((message) =>
+      message.role === "user" && message.content.startsWith("Continue the interrupted task"))).toHaveLength(0);
+
+    // Enable automatic continuation; it waits for the provider reset time and sends Continue once.
+    const scheduled = (await application.json<Chat>(`${url}/provider-recovery`, {
+      method: "POST", body: JSON.stringify({ action: "schedule" }),
+    })).data;
+    expect(scheduled.state.harness?.providerLimit?.continuation?.status).toBe("scheduled");
+
+    const finished = await pollUntil(readChat, (value) => value.state.status === "idle" || value.state.status === "failed", {
+      description: "Codex quota-aware automatic continuation", timeoutMs: 15_000, formatLastObserved: JSON.stringify,
+    });
+    expect(finished.state.status).toBe("idle");
+    expect(finished.state.harness?.providerLimit).toBeUndefined();
+
+    const finalMessages = await readMessages();
+    expect(finalMessages.filter((message) =>
+      message.role === "user" && message.content.startsWith("Continue the interrupted task"))).toHaveLength(1);
+  } catch (error) {
+    console.error(await application.diagnostics());
+    throw error;
+  } finally {
+    await application.cleanup();
+  }
+});
+
+test("immediately quota-rejected manual messages stay out of history, preserve auto-continue, and retry once with that manual message", async () => {
+  const application = await E2EApplication.create();
+  try {
+    await installExternalCodexProvider(application.providerBinDirectory);
+    await application.start();
+    const { url } = await createCodexQuotaChat(application, "Manual message quota retry");
+    const readChat = async () => (await application.json<Chat>(url)).data;
+    const readMessages = async () => (await application.json<{ transcript: { messages: Array<{ role: string; content: string }> } }>(
+      `${url}/snapshot?full=1`)).data.transcript.messages;
+
+    // 1. Mid-turn block with automatic continuation scheduled, then a new manual message rejected while blocked.
+    const firstResetAt = new Date(Date.now() + 2_500).toISOString();
+    await application.json(`${url}/messages`, {
+      method: "POST", body: JSON.stringify({ message: `Codex quota mid-turn until ${firstResetAt}` }),
+    });
+    await pollUntil(readChat, (value) => value.state.status === "blocked", {
+      description: "first Codex quota block", timeoutMs: 10_000, formatLastObserved: JSON.stringify,
+    });
+    await application.json(`${url}/provider-recovery`, {
+      method: "POST", body: JSON.stringify({ action: "schedule" }),
+    });
+
+    const manualFollowUp = "Echo prompt after quota: focus on flight controls";
+    await application.json(`${url}/messages`, {
+      method: "POST", body: JSON.stringify({ message: manualFollowUp }),
+    });
+    const blockedWithPending = await pollUntil(readChat, (value) =>
+      value.state.status === "blocked" && value.state.harness?.providerLimit?.pendingInput?.content === manualFollowUp, {
+      description: "blocked with pending manual message", timeoutMs: 10_000, formatLastObserved: JSON.stringify,
+    });
+    expect(blockedWithPending.state.harness?.providerLimit?.continuation?.status).toBe("scheduled");
+    expect((await readMessages()).some((message) => message.role === "user" && message.content === manualFollowUp)).toBe(false);
+
+    const recovered = await pollUntil(readChat, (value) => value.state.status === "idle" || value.state.status === "failed", {
+      description: "auto-continue with pending manual message", timeoutMs: 15_000, formatLastObserved: JSON.stringify,
+    });
+    expect(recovered.state.status).toBe("idle");
+    const afterFirstRecovery = await readMessages();
+    expect(afterFirstRecovery.filter((message) => message.role === "user" && message.content === manualFollowUp)).toHaveLength(1);
+    expect(afterFirstRecovery.filter((message) =>
+      message.role === "user" && message.content.startsWith("Continue the interrupted task"))).toHaveLength(0);
+    expect(afterFirstRecovery.some((message) =>
+      message.role === "assistant" && message.content.includes(manualFollowUp))).toBe(true);
+
+    // 2. Manual message sent from idle and immediately rejected by quota is rolled back until accepted.
+    const secondResetAt = new Date(Date.now() + 1_800).toISOString();
+    const idleRejected = `Codex quota immediate until ${secondResetAt}`;
+    await application.json(`${url}/messages`, {
+      method: "POST", body: JSON.stringify({ message: idleRejected }),
+    });
+    const blockedFromIdle = await pollUntil(readChat, (value) => value.state.status === "blocked", {
+      description: "immediate quota block from idle", timeoutMs: 10_000, formatLastObserved: JSON.stringify,
+    });
+    expect(blockedFromIdle.state.harness?.providerLimit?.pendingInput?.content).toBe(idleRejected);
+    expect((await readMessages()).some((message) => message.role === "user" && message.content === idleRejected)).toBe(false);
+
+    await application.json(`${url}/provider-recovery`, {
+      method: "POST", body: JSON.stringify({ action: "schedule" }),
+    });
+    const recoveredFromIdle = await pollUntil(readChat, (value) => value.state.status === "idle" || value.state.status === "failed", {
+      description: "auto-continue for idle-rejected message", timeoutMs: 15_000, formatLastObserved: JSON.stringify,
+    });
+    expect(recoveredFromIdle.state.status).toBe("idle");
+    const finalMessages = await readMessages();
+    expect(finalMessages.filter((message) => message.role === "user" && message.content === idleRejected)).toHaveLength(1);
+    expect(finalMessages.some((message) =>
+      message.role === "assistant" && message.content.includes(`Codex handled after reset: ${idleRejected}`))).toBe(true);
+  } catch (error) {
+    console.error(await application.diagnostics());
+    throw error;
+  } finally {
+    await application.cleanup();
+  }
+});
+
+test("automatic continuation requires quota restoration info while manual Continue now remains available", async () => {
+  const application = await E2EApplication.create();
+  try {
+    await installExternalCodexProvider(application.providerBinDirectory);
+    await application.start();
+    const { url } = await createCodexQuotaChat(application, "No reset info quota");
+    const readChat = async () => (await application.json<Chat>(url)).data;
+
+    const prompt = "Hit Codex quota without reset signal";
+    await application.json(`${url}/messages`, {
+      method: "POST", body: JSON.stringify({ message: prompt }),
+    });
+    const blocked = await pollUntil(readChat, (value) => value.state.status === "blocked", {
+      description: "quota block without reset info", timeoutMs: 10_000, formatLastObserved: JSON.stringify,
+    });
+    expect(blocked.state.harness?.providerLimit?.retryAt).toBeUndefined();
+    expect(blocked.state.harness?.providerLimit?.pendingInput?.content).toBe(prompt);
+
+    // Scheduling automatic continuation must be rejected when no reset signal exists.
+    const scheduleAttempt = await application.request(`${url}/provider-recovery`, {
+      method: "POST", body: JSON.stringify({ action: "schedule" }),
+    });
+    expect(scheduleAttempt.status).toBe(409);
+
+    // Manual Continue now remains available and sends the pending manual message once.
+    await application.json(`${url}/provider-recovery`, {
+      method: "POST", body: JSON.stringify({ action: "continue" }),
+    });
+    const finished = await pollUntil(readChat, (value) => value.state.status === "idle" || value.state.status === "failed", {
+      description: "manual continue without reset info", timeoutMs: 10_000, formatLastObserved: JSON.stringify,
+    });
+    expect(finished.state.status).toBe("idle");
+    const messages = (await application.json<{ transcript: { messages: Array<{ role: string; content: string }> } }>(
+      `${url}/snapshot?full=1`)).data.transcript.messages;
+    expect(messages.filter((message) => message.role === "user" && message.content === prompt)).toHaveLength(1);
+    expect(messages.some((message) =>
+      message.role === "assistant" && message.content.includes(`Codex manual recovery handled: ${prompt}`))).toBe(true);
   } catch (error) {
     console.error(await application.diagnostics());
     throw error;

@@ -52,14 +52,19 @@ import type { ChatEvent } from "@/shared/events";
 import { createTimestamp } from "@/shared/events";
 import { ChatBusyError, hasRemoteChatContinuity, isStandaloneChat, shouldIncludeConversationTranscriptLog } from "@/shared";
 import { chatEventEmitter, SimpleEventEmitter } from "./event-emitter";
-import type { ChatStatePort } from "./chat-service-contracts";
+import type { ChatStatePort, MarkChatErrorOptions } from "./chat-service-contracts";
 import { closeOpenQuestions, formatHarnessQuestions, reconcileQuestionAnswerAdmissions } from "@/shared/harness-questions";
 import { KeyedOperationQueue } from "../utils/keyed-operation-queue";
 import { HarnessError } from "../backends/harness-errors";
 import { projectChatQuestionMessages } from "./chat-question-transcript";
 import { agentNotificationService } from "./agent-notification-service";
 import { isQuestionOpen } from "@/shared/harness-questions";
-import { MAX_PROVIDER_CONTINUATION_ATTEMPTS, nextProviderContinuationAt, readProviderLimit } from "@/shared/provider-limit";
+import {
+  MAX_PROVIDER_CONTINUATION_ATTEMPTS,
+  nextProviderContinuationAt,
+  readProviderLimit,
+  resolveProviderLimitRetryAt,
+} from "@/shared/provider-limit";
 import { readHarnessDiagnostic } from "../backends/harness-diagnostics";
 import { ChatDirectoryService } from "./chat-directory-service";
 import { createLogger } from "@pablozaiden/webapp/server";
@@ -495,15 +500,70 @@ export class ChatStateService implements ChatStatePort {
     return updated;
   }
 
-  async markChatError(chat: Chat, message: string, code?: string, details?: Readonly<Record<string, unknown>>): Promise<Chat> {
+  async markChatError(
+    chat: Chat,
+    message: string,
+    code?: string,
+    details?: Readonly<Record<string, unknown>>,
+    options?: MarkChatErrorOptions,
+  ): Promise<Chat> {
     const now = createTimestamp();
-    const limit = readProviderLimit(code, details);
+    const nowMs = Date.now();
+    const rawLimit = readProviderLimit(code, details);
+    const subscriptionLimits = options?.subscriptionLimits ?? chat.state.usage?.subscriptionLimits;
+    const resolvedRetryAt = rawLimit
+      ? resolveProviderLimitRetryAt(rawLimit, subscriptionLimits, nowMs)
+      : undefined;
+    const limit = rawLimit
+      ? { ...rawLimit, ...(resolvedRetryAt ? { retryAt: resolvedRetryAt } : {}) }
+      : undefined;
     const previous = chat.state.harness?.providerLimit;
-    const continuation = previous?.continuation?.status === "attempting" ? previous.continuation : undefined;
-    const retry = limit && limit.kind !== "billing" && continuation
-      && continuation.attempts < MAX_PROVIDER_CONTINUATION_ATTEMPTS;
-    const updated = await this.updateState(chat, {
+    const attemptingContinuation = previous?.continuation?.status === "attempting" ? previous.continuation : undefined;
+    const preservedContinuation = !attemptingContinuation && limit && limit.kind !== "billing" && options?.preserveContinuation
+      ? { ...options.preserveContinuation, status: "scheduled" as const, attempts: 0 }
+      : undefined;
+    const baseContinuation = attemptingContinuation ?? preservedContinuation;
+    let nextContinuation: typeof baseContinuation;
+    if (limit && baseContinuation) {
+      if (limit.kind === "billing") {
+        nextContinuation = {
+          ...baseContinuation,
+          status: "paused",
+          nextAttemptAt: undefined,
+          reason: "Billing requires your attention.",
+        };
+      } else if (baseContinuation.attempts >= MAX_PROVIDER_CONTINUATION_ATTEMPTS) {
+        nextContinuation = {
+          ...baseContinuation,
+          status: "paused",
+          nextAttemptAt: undefined,
+          reason: "Automatic continuation stopped after 12 attempts.",
+        };
+      } else {
+        const nextAttemptAt = nextProviderContinuationAt(limit, subscriptionLimits, nowMs, { afterRejection: true });
+        nextContinuation = nextAttemptAt
+          ? {
+              ...baseContinuation,
+              status: "scheduled",
+              nextAttemptAt,
+              reason: undefined,
+            }
+          : {
+              ...baseContinuation,
+              status: "paused",
+              nextAttemptAt: undefined,
+              reason: "Quota is still unavailable and the provider did not report a future reset time. Continue manually.",
+            };
+      }
+    }
+
+    const rollbackMessageId = limit ? options?.rollbackMessageId : undefined;
+    const nextMessages = rollbackMessageId
+      ? chat.state.messages.filter((entry) => entry.id !== rollbackMessageId)
+      : chat.state.messages;
+    const nextState: ChatState = {
       ...chat.state,
+      messages: nextMessages,
       status: limit && isStandaloneChat(chat) ? "blocked" : "failed",
       error: {
         message,
@@ -516,15 +576,9 @@ export class ChatStateService implements ChatStatePort {
         lastFailure: readHarnessDiagnostic(details) ?? chat.state.harness?.lastFailure,
         providerLimit: limit ? {
           ...limit,
-          id: continuation ? previous!.id : crypto.randomUUID(),
-          continuation: continuation ? {
-            ...continuation,
-            status: retry ? "scheduled" : "paused",
-            nextAttemptAt: retry ? nextProviderContinuationAt(limit, continuation.attempts) : undefined,
-            reason: retry ? undefined : limit.kind === "billing"
-              ? "Billing requires your attention."
-              : "Automatic continuation stopped after 12 attempts.",
-          } : undefined,
+          id: attemptingContinuation ? previous!.id : crypto.randomUUID(),
+          ...(options?.pendingInput ? { pendingInput: options.pendingInput } : {}),
+          ...(nextContinuation ? { continuation: nextContinuation } : {}),
         } : undefined,
         activeTurnAttachmentBytes: 0,
         questions: closeOpenQuestions(chat.state.harness?.questions, "expired"),
@@ -543,6 +597,13 @@ export class ChatStateService implements ChatStatePort {
       activeMessageId: undefined,
       interruptRequested: false,
       lastActivityAt: now,
+    };
+    const transcriptChanges = rollbackMessageId
+      ? createTranscriptChangeSet(nextState, [], [{ id: rollbackMessageId, kind: "message" }])
+      : undefined;
+
+    const updated = await this.updateState(chat, nextState, {
+      ...(transcriptChanges ? { transcriptChanges } : {}),
     });
     this.emitter.emit({
       type: "chat.error",

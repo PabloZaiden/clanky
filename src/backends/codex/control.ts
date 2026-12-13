@@ -29,10 +29,10 @@ export class CodexControl implements HarnessControl {
   };
   constructor(private readonly resolve: () => { runtime: CodexRuntime; sessions: CodexSessionService }) {}
 
-  async getUsage(rootId: string): Promise<HarnessUsageSnapshot> {
+  async getUsage(rootId: string, options?: { forceRefreshLimits?: boolean }): Promise<HarnessUsageSnapshot> {
     const { sessions } = this.resolve();
     await sessions.reconcileDescendants(rootId);
-    await sessions.refreshSubscriptionLimits(rootId);
+    await sessions.refreshSubscriptionLimits(rootId, options?.forceRefreshLimits);
     return sessions.getUsage(rootId);
   }
 

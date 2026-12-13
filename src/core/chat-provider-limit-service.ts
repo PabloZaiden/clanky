@@ -3,7 +3,13 @@ import type { Chat } from "@/shared/chat";
 import { getChatWorkspaceId, isStandaloneChat, isWorkspaceChat } from "@/shared/chat";
 import { executionHostBindingsEqual } from "@/shared/execution-host";
 import { isQuestionOpen } from "@/shared/harness-questions";
-import { MAX_PROVIDER_CONTINUATION_ATTEMPTS, nextProviderContinuationAt } from "@/shared/provider-limit";
+import {
+  canAutoContinueProviderLimit,
+  MAX_PROVIDER_CONTINUATION_ATTEMPTS,
+  nextProviderContinuationAt,
+  readSubscriptionLimitRecovery,
+  resolveProviderLimitRetryAt,
+} from "@/shared/provider-limit";
 import type { ChatProviderLimit, ProviderContinuation } from "@/shared/provider-limit";
 import { HarnessError } from "../backends/harness-errors";
 import { requireMatchingHarnessBindings } from "../backends/harness-binding";
@@ -39,11 +45,26 @@ export class ChatProviderLimitService {
       throw new HarnessError("harness_unsupported_feature", "Resolve the billing issue before continuing.");
     }
     if (limit.continuation?.status === "scheduled" || limit.continuation?.status === "attempting") return chat;
+    let subscriptionLimits = chat.state.usage?.subscriptionLimits;
+    if (!canAutoContinueProviderLimit(limit, subscriptionLimits)) {
+      subscriptionLimits = await this.dependencies.session.refreshUsage(chatId, { forceRefreshLimits: true });
+    }
+    const nowMs = Date.now();
+    const resolvedRetryAt = resolveProviderLimitRetryAt(limit, subscriptionLimits, nowMs);
+    const resolvedLimit = resolvedRetryAt ? { ...limit, retryAt: resolvedRetryAt } : limit;
+    const nextAttemptAt = nextProviderContinuationAt(resolvedLimit, subscriptionLimits, nowMs);
+    if (!canAutoContinueProviderLimit(resolvedLimit, subscriptionLimits) || !nextAttemptAt) {
+      throw new HarnessError(
+        "harness_unsupported_feature",
+        "Automatic continuation requires quota reset or availability info from the provider. Continue manually.",
+      );
+    }
     return this.update(chatId, limit.id, (current) => ({
       ...current,
+      ...(resolvedRetryAt ? { retryAt: resolvedRetryAt } : {}),
       continuation: {
         status: "scheduled", attempts: 0,
-        nextAttemptAt: nextProviderContinuationAt(current, 0),
+        nextAttemptAt,
         conversation: chat.state.session!.binding!,
         model: { ...chat.config.model },
         actor: requireCollaborationActor(),
@@ -64,19 +85,65 @@ export class ChatProviderLimitService {
     try {
       return await runWithCollaborationActor(continuation.actor, async () => {
         const execute = async () => {
-          const currentChat = await this.pruneSupersededInputs(chat);
+          let currentChat = await this.pruneSupersededInputs(chat);
           this.assertBlocked(currentChat);
           await this.assertTarget(currentChat, continuation);
           if (continuation.attempts >= MAX_PROVIDER_CONTINUATION_ATTEMPTS) {
             throw new HarnessError("harness_unsupported_feature", "Automatic continuation stopped after 12 attempts.");
           }
+          const originalBinding = currentChat.state.session!.binding!;
+          currentChat = await this.dependencies.session.reconnectSession(currentChat);
+          if (currentChat.state.harness?.providerLimit?.id !== interruptionId) {
+            throw new HarnessError("harness_session_busy", "The chat changed before continuation.");
+          }
+          this.assertBlocked(currentChat);
+          requireMatchingHarnessBindings(currentChat.state.session!.binding!, originalBinding);
+          await this.assertTarget(currentChat, continuation);
+          if (currentChat.state.harness.providerLimit.continuation?.status !== "scheduled") {
+            throw new HarnessError("harness_session_busy", "Automatic continuation was cancelled.");
+          }
+
+          const liveLimits = await this.dependencies.session.refreshUsage(chatId, { forceRefreshLimits: true });
+          const nowMs = Date.now();
+          const currentLimit = currentChat.state.harness.providerLimit;
+          const recovery = readSubscriptionLimitRecovery(liveLimits, nowMs);
+          if (recovery.status === "exhausted") {
+            const resolvedRetryAt = resolveProviderLimitRetryAt(currentLimit, liveLimits, nowMs);
+            const nextAttemptAt = nextProviderContinuationAt(
+              resolvedRetryAt ? { ...currentLimit, retryAt: resolvedRetryAt } : currentLimit,
+              liveLimits,
+              nowMs,
+            )!;
+            return this.update(chatId, interruptionId, (value) => ({
+              ...value,
+              ...(resolvedRetryAt ? { retryAt: resolvedRetryAt } : {}),
+              continuation: value.continuation ? {
+                ...value.continuation,
+                status: "scheduled",
+                nextAttemptAt,
+                reason: undefined,
+              } : undefined,
+            }));
+          }
+          if (recovery.status === "unknown" && currentLimit.retryAt && Date.parse(currentLimit.retryAt) > nowMs) {
+            return this.update(chatId, interruptionId, (value) => ({
+              ...value,
+              continuation: value.continuation ? {
+                ...value.continuation,
+                status: "scheduled",
+                nextAttemptAt: currentLimit.retryAt,
+                reason: undefined,
+              } : undefined,
+            }));
+          }
+
           const current = await this.update(chatId, interruptionId, (value) => ({
             ...value, continuation: {
               ...continuation, status: "attempting", attempts: continuation.attempts + 1,
               nextAttemptAt: undefined, reason: undefined,
             },
           }));
-          return this.execute(current, continuation);
+          return this.execute(current, continuation, { reconnected: true });
         };
         if (isWorkspaceChat(chat)) return withWorkspaceAccess(getChatWorkspaceId(chat), execute);
         if (continuation.actor.kind !== "user" || continuation.actor.userId !== requireCurrentUserId()) {
@@ -128,10 +195,14 @@ export class ChatProviderLimitService {
     }
   }
 
-  private async execute(chat: Chat, authorization?: ProviderContinuation): Promise<Chat> {
+  private async execute(
+    chat: Chat,
+    authorization?: ProviderContinuation,
+    options?: { reconnected?: boolean },
+  ): Promise<Chat> {
     const interruptionId = chat.state.harness!.providerLimit!.id;
     const originalBinding = chat.state.session!.binding!;
-    let current = await this.dependencies.session.reconnectSession(chat);
+    let current = options?.reconnected ? chat : await this.dependencies.session.reconnectSession(chat);
     if (current.state.harness?.providerLimit?.id !== interruptionId) {
       throw new HarnessError("harness_session_busy", "The chat changed before continuation.");
     }
@@ -156,12 +227,34 @@ export class ChatProviderLimitService {
       }
       await this.assertTarget(current, authorization);
     }
+    const pendingInput = current.state.harness.providerLimit.pendingInput;
+    if (pendingInput) {
+      return this.dependencies.conversation.dispatchMessage(current, {
+        message: pendingInput.content,
+        attachments: pendingInput.attachments ?? [],
+        ...(pendingInput.clientId ? { clientId: pendingInput.clientId } : {}),
+        transcriptMessage: {
+          id: pendingInput.id,
+          role: "user",
+          content: pendingInput.content,
+          ...(pendingInput.attachments?.length ? { attachments: pendingInput.attachments } : {}),
+          timestamp: new Date().toISOString(),
+        },
+      }, {
+        deferUntilAccepted: true,
+        pendingInputOnLimit: pendingInput,
+        isProviderContinuation: true,
+      });
+    }
     const inputId = `chat-provider-continue-${crypto.randomUUID()}`;
     return this.dependencies.conversation.dispatchMessage(current, {
       message: CONTINUE_MESSAGE, attachments: [],
       transcriptMessage: {
         id: inputId, role: "user", content: CONTINUE_MESSAGE, timestamp: new Date().toISOString(),
       },
+    }, {
+      deferUntilAccepted: true,
+      isProviderContinuation: true,
     });
   }
 

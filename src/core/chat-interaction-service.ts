@@ -42,6 +42,7 @@ import type {
   NormalizedChatMessageInput,
 } from "./chat-service-contracts";
 import type { ReplyToChatQuestionRequest } from "@/contracts/api";
+import { requireCollaborationActor } from "../context/user-context";
 import { ChatProviderLimitService } from "./chat-provider-limit-service";
 
 const log = createLogger("chat-interaction-service");
@@ -157,7 +158,18 @@ export class ChatInteractionService implements ChatInteractionPort {
 
     const input = this.normalizeMessageInput(options);
     assertChatAttachmentBudget(getMessageAttachmentByteLength(input.attachments));
-    const cancelled = chat.state.harness?.providerLimit
+    const previousLimit = chat.state.harness?.providerLimit;
+    const wasBlocked = chat.state.status === "blocked" && Boolean(previousLimit);
+    const preserveContinuationOnLimit = wasBlocked
+      && previousLimit?.continuation?.status === "scheduled"
+      && chat.state.session?.binding
+      ? {
+          conversation: chat.state.session.binding,
+          model: { ...chat.config.model },
+          actor: requireCollaborationActor(),
+        }
+      : undefined;
+    const cancelled = previousLimit
       ? await this.state.mutateState(chatId, (current) => ({
           ...current.state, harness: { ...current.state.harness, providerLimit: undefined },
         }))
@@ -168,7 +180,10 @@ export class ChatInteractionService implements ChatInteractionPort {
     }
 
     try {
-      return await this.conversation.dispatchMessage(activeChat, input);
+      return await this.conversation.dispatchMessage(activeChat, input, {
+        ...(wasBlocked ? { deferUntilAccepted: true } : {}),
+        ...(preserveContinuationOnLimit ? { preserveContinuationOnLimit } : {}),
+      });
     } catch (error) {
       if (!(error instanceof ChatBusyError)) {
         throw error;

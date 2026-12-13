@@ -120,6 +120,13 @@ async function execute(frame: Record<string, unknown>): Promise<void> {
     const reset = Date.parse(prompt.slice("Wait for my plan quota to reset at ".length));
     if (!Number.isFinite(reset)) throw new Error("A quota reset timestamp is required.");
     const explanation = "Your plan usage limit has been reached.";
+    await event({
+      type: "assistant",
+      message: {
+        id: crypto.randomUUID(), role: "assistant", model,
+        content: [{ type: "text", text: "Started working before hitting the plan quota limit." }],
+      },
+    }, true);
     await event({ type: "rate_limit_event", rate_limit_info: {
       status: "rejected", rateLimitType: "five_hour", resetsAt: reset / 1000,
     } });
