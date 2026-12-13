@@ -4,7 +4,13 @@
 
 import { createLogger } from "@pablozaiden/webapp/server";
 import type { HarnessConversationBinding } from "@/shared/harness-control";
-import { TOKEN_USAGE_FIELDS, type HarnessUsageSnapshot, type TokenCounts, type TokenUsageSummary } from "@/shared/harness-usage";
+import {
+  TOKEN_USAGE_FIELDS,
+  type HarnessUsageSnapshot,
+  type SubscriptionLimitsSnapshot,
+  type TokenCounts,
+  type TokenUsageSummary,
+} from "@/shared/harness-usage";
 import { HarnessUsageSnapshotSchema, TokenUsageSummarySchema } from "@/contracts/schemas/harness-usage";
 import { HarnessError } from "../backends/harness-errors";
 import { getSqlConnection } from "./database";
@@ -67,11 +73,16 @@ function summarize(rows: UsageRow[]): TokenUsageSummary {
   let coverage: TokenUsageSummary["coverage"] = "complete";
   let status: TokenUsageSummary["status"] = "current";
   let observedAt = new Date(0).toISOString();
+  let subscriptionLimits: SubscriptionLimitsSnapshot | undefined;
   for (const row of rows) {
     const snapshot = readSnapshot(row.snapshot_json);
     if (snapshot.coverage === "partial") coverage = "partial";
     if (row.status === "stale") status = "stale";
     if (snapshot.observedAt > observedAt) observedAt = snapshot.observedAt;
+    if (snapshot.subscriptionLimits?.items.length
+      && (!subscriptionLimits || snapshot.subscriptionLimits.observedAt >= subscriptionLimits.observedAt)) {
+      subscriptionLimits = snapshot.subscriptionLimits;
+    }
     for (const contributor of snapshot.contributors) {
       if (contributor.tokens.outputTokens === undefined) coverage = "partial";
       for (const field of TOKEN_USAGE_FIELDS) {
@@ -80,7 +91,13 @@ function summarize(rows: UsageRow[]): TokenUsageSummary {
       }
     }
   }
-  return TokenUsageSummarySchema.parse({ ...tokens, observedAt, coverage, status });
+  return TokenUsageSummarySchema.parse({
+    ...tokens,
+    observedAt,
+    coverage,
+    status,
+    ...(subscriptionLimits ? { subscriptionLimits } : {}),
+  });
 }
 
 function sourceKey(binding: HarnessConversationBinding): string {

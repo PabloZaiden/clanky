@@ -32,6 +32,7 @@ export class CodexControl implements HarnessControl {
   async getUsage(rootId: string): Promise<HarnessUsageSnapshot> {
     const { sessions } = this.resolve();
     await sessions.reconcileDescendants(rootId);
+    await sessions.refreshSubscriptionLimits(rootId);
     return sessions.getUsage(rootId);
   }
 

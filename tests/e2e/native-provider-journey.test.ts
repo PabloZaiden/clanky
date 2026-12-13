@@ -14,6 +14,12 @@ interface Chat {
   config: { id: string };
   state: {
     status: string;
+    usage?: {
+      subscriptionLimits?: {
+        plan?: string;
+        items: Array<{ id: string; label: string; usedPercent?: number; valueText?: string; resetsAt?: string }>;
+      };
+    };
     harness?: { questions?: Array<{ requestId: string; status: string; secretIdentifier?: string }> };
   };
 }
@@ -85,6 +91,34 @@ for (const provider of providers) {
       expect((await idle()).transcript.messages.some((message) =>
         message.role === "assistant" && message.content.includes(workspace.id))).toBe(true);
 
+      const chatWithLimits = await pollUntil(
+        readChat,
+        (value) => (value.state.usage?.subscriptionLimits?.items.length ?? 0) > 0,
+        { description: `${provider.adapter} subscription limits`, timeoutMs: 10_000, formatLastObserved: JSON.stringify },
+      );
+      const limitItems = chatWithLimits.state.usage!.subscriptionLimits!.items;
+      if (provider.adapter === "copilot") {
+        expect(limitItems).toEqual([
+          expect.objectContaining({ label: "AI credits", usedPercent: 35 }),
+        ]);
+      } else if (provider.adapter === "codex") {
+        expect(limitItems).toEqual([
+          expect.objectContaining({ label: "5-hour", usedPercent: 35 }),
+          expect.objectContaining({ label: "Weekly", usedPercent: 12 }),
+        ]);
+      } else if (provider.adapter === "claude") {
+        expect(limitItems).toEqual([
+          expect.objectContaining({ label: "5-hour", usedPercent: 42 }),
+          expect.objectContaining({ label: "Weekly", usedPercent: 18 }),
+        ]);
+      } else {
+        expect(limitItems).toEqual([
+          expect.objectContaining({ label: "5-hour", usedPercent: 28 }),
+          expect.objectContaining({ label: "Weekly", usedPercent: 9 }),
+          expect.objectContaining({ label: "Monthly", usedPercent: 4 }),
+        ]);
+      }
+
       const resultPath = join(application.runDirectory, `${provider.adapter}-background-result.txt`);
       const releasePath = join(application.runDirectory, `${provider.adapter}-continuation-release.txt`);
       const notificationPayload = {
@@ -106,6 +140,17 @@ for (const provider of providers) {
       });
       expect((await idle()).transcript.messages.some((message) =>
         message.role === "assistant" && message.content.includes(BACKGROUND_DELEGATED))).toBe(true);
+      if (provider.adapter === "codex") {
+        const resetChat = await pollUntil(
+          readChat,
+          (value) => value.state.usage?.subscriptionLimits?.items.some((item) => item.label === "5-hour" && item.usedPercent === 5) === true,
+          { description: "codex subscription limit reset/decrease", timeoutMs: 10_000, formatLastObserved: JSON.stringify },
+        );
+        expect(resetChat.state.usage!.subscriptionLimits!.items).toEqual([
+          expect.objectContaining({ label: "5-hour", usedPercent: 5 }),
+          expect.objectContaining({ label: "Weekly", usedPercent: 12 }),
+        ]);
+      }
       await Bun.write(resultPath, "Pipeline 10701150 succeeded.");
       await Bun.write(releasePath, "release");
       const continuationSnapshot = await pollUntil(

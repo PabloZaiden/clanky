@@ -17,7 +17,13 @@ export {
   type AcknowledgeControlUiAction,
 } from "./clanky-control";
 export { HarnessConversationBindingSchema, HarnessConversationStateSchema } from "./harness";
-export { TokenCountsSchema, HarnessUsageSnapshotSchema, TokenUsageSummarySchema } from "./harness-usage";
+export {
+  TokenCountsSchema,
+  SubscriptionLimitItemSchema,
+  SubscriptionLimitsSnapshotSchema,
+  HarnessUsageSnapshotSchema,
+  TokenUsageSummarySchema,
+} from "./harness-usage";
 
 export {
   ModelConfigSchema,

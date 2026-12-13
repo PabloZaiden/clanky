@@ -4,11 +4,47 @@
 
 import type * as P from "./generated";
 
+export interface CodexRateLimitWindow {
+  usedPercent: number;
+  windowDurationMins: number | null;
+  resetsAt: number | null;
+}
+
+export interface CodexCreditsSnapshot {
+  hasCredits: boolean;
+  unlimited: boolean;
+  balance: string | null;
+}
+
+export interface CodexRateLimitSnapshot {
+  limitId?: string | null;
+  limitName?: string | null;
+  primary?: CodexRateLimitWindow | null;
+  secondary?: CodexRateLimitWindow | null;
+  credits?: CodexCreditsSnapshot | null;
+  planType?: string | null;
+}
+
+export interface CodexAccountRateLimitsParams {
+  threadId?: string | null;
+  excludeResetCreditDetails?: boolean;
+}
+
+export interface CodexAccountRateLimitsResponse {
+  rateLimits: CodexRateLimitSnapshot;
+  rateLimitsByLimitId?: Record<string, CodexRateLimitSnapshot | undefined> | null;
+}
+
+export interface CodexAccountRateLimitsUpdatedNotification {
+  rateLimits: CodexRateLimitSnapshot;
+}
+
 export interface CodexMethods {
   "initialize": [P.InitializeParams, P.InitializeResponse];
   "model/list": [P.ModelListParams, P.ModelListResponse];
   "config/read": [P.ConfigReadParams, P.ConfigReadResponse];
   "configRequirements/read": [undefined, P.ConfigRequirementsReadResponse];
+  "account/rateLimits/read": [CodexAccountRateLimitsParams | undefined, CodexAccountRateLimitsResponse];
   "thread/start": [P.ThreadStartParams, P.ThreadStartResponse];
   "thread/resume": [P.ThreadResumeParams, P.ThreadResumeResponse];
   "thread/read": [P.ThreadReadParams, P.ThreadReadResponse];
@@ -24,6 +60,7 @@ export interface CodexMethods {
 }
 
 export type CodexNotification =
+  | { method: "account/rateLimits/updated"; params: CodexAccountRateLimitsUpdatedNotification }
   | { method: "thread/started"; params: P.ThreadStartedNotification }
   | { method: "thread/status/changed"; params: P.ThreadStatusChangedNotification }
   | { method: "thread/tokenUsage/updated"; params: P.ThreadTokenUsageUpdatedNotification }
@@ -39,6 +76,7 @@ export type CodexNotification =
   | { method: "serverRequest/resolved"; params: P.ServerRequestResolvedNotification };
 
 export const CODEX_NOTIFICATION_METHODS = new Set<CodexNotification["method"]>([
+  "account/rateLimits/updated",
   "thread/started", "thread/status/changed", "thread/tokenUsage/updated", "turn/started", "turn/completed",
   "item/started", "item/completed", "item/agentMessage/delta",
   "item/reasoning/textDelta", "item/reasoning/summaryTextDelta",

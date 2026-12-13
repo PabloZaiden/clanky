@@ -514,6 +514,38 @@ async function dispatch(frame: JsonRpcMessage): Promise<void> {
         codeChanges: { filesModified: [], filesModifiedCount: 0, linesAdded: 0, linesRemoved: 0 },
       };
       break;
+    case "session.quota.get":
+    case "session.quota.refresh":
+      result = {
+        snapshots: {},
+        providerQuotas: [{
+          acquisitionStatus: "succeeded",
+          accessState: "allowed",
+          capacityState: "available",
+          quotaId: "ai_credits",
+          unit: "ai_credits",
+          quantityKind: "authoritative_budget",
+          budgetMetadata: {
+            consumed: 70,
+            entitlement: 200,
+            overage: 0,
+            remainingPercentage: 65,
+            resetAtEpochMs: Date.now() + 86_400_000 * 10,
+            tokenBasedBilling: true,
+            unlimited: false,
+            overageAllowedWhenExhausted: false,
+            usageAllowedWhenExhausted: false,
+          },
+        }],
+        isFreeUser: false,
+        isTbbUser: true,
+        planTier: "pro",
+        premiumRequestsBillable: true,
+        modelCostColumnVisible: false,
+        delegateAvailable: false,
+        freeSignupEligible: false,
+      };
+      break;
     case "session.tasks.list":
       result = { tasks: (session!.children ?? []).map((child) => ({
         ...child, type: "agent", agentType: "explore", model: session!.model,
