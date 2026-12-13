@@ -48,7 +48,7 @@ export function mapOpenCodeUsageLimits(
       id: `budget:${budget.id}`,
       label,
       usedPercent,
-      detail: `${formatCurrencyAmount(budget.spent)} of ${formatCurrencyAmount(budget.limit)} used`,
+      detail: `${formatCurrencyAmount(Math.max(0, budget.limit - budget.spent))} of ${formatCurrencyAmount(budget.limit)} left`,
       resetsAt: epochMsToIso(budget.resetsAt),
       status: limitStatusFromPercent(usedPercent, budget.spent >= budget.limit),
     });

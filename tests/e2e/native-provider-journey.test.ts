@@ -99,8 +99,8 @@ for (const provider of providers) {
       const limitItems = chatWithLimits.state.usage!.subscriptionLimits!.items;
       if (provider.adapter === "copilot") {
         expect(limitItems).toEqual([
-          expect.objectContaining({ label: "AI credits", usedPercent: 35 }),
-          expect.objectContaining({ label: "Code review", usedPercent: 20 }),
+          expect.objectContaining({ label: "AI credits", usedPercent: 35, detail: "130 of 200 AI credits left" }),
+          expect.objectContaining({ label: "Code review", usedPercent: 20, detail: "80 of 100 AI credits left" }),
         ]);
       } else if (provider.adapter === "codex") {
         expect(limitItems).toEqual([
