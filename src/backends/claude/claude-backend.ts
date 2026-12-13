@@ -116,7 +116,7 @@ export class ClaudeBackend implements Backend {
       clankyControlTools: true, secretFiles: 1, history: "completed",
       subagentHistory: "completed", usage: "tokens",
     } satisfies HarnessCapabilities,
-    getUsage: (id) => this.getUsage(id),
+    getUsage: (id, options) => this.getUsage(id, options),
     getActivity: (id) => this.getActivity(id),
     stopActivity: (id, activity) => this.stopActivity(id, activity),
     steer: (id, request) => this.steer(id, request),
@@ -666,7 +666,7 @@ export class ClaudeBackend implements Backend {
     return { type: "user", message: { role: "user", content }, parent_tool_use_id: null, session_id: id, uuid, ...(priority ? { priority } : {}) };
   }
 
-  private async refreshSubscriptionLimits(conversation: Conversation): Promise<SubscriptionLimitsSnapshot | undefined> {
+  private async refreshSubscriptionLimits(conversation: Conversation, force = false): Promise<SubscriptionLimitsSnapshot | undefined> {
     if (!conversation.limitsUnavailable) {
       const readUsage = conversation.native.query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET;
       if (typeof readUsage !== "function") {
@@ -676,7 +676,7 @@ export class ClaudeBackend implements Backend {
         const minInterval = conversation.limitsDirty
           ? SUBSCRIPTION_LIMIT_EVENT_COOLDOWN_MS
           : SUBSCRIPTION_LIMIT_POLL_INTERVAL_MS;
-        if (conversation.limitsFetchedAt === 0 || now - conversation.limitsFetchedAt >= minInterval) {
+        if (force || conversation.limitsFetchedAt === 0 || now - conversation.limitsFetchedAt >= minInterval) {
           conversation.limitsFetchedAt = now;
           conversation.limitsDirty = false;
           try {
@@ -703,7 +703,7 @@ export class ClaudeBackend implements Backend {
     );
   }
 
-  private async getUsage(id: string): Promise<HarnessUsageSnapshot> {
+  private async getUsage(id: string, options?: { forceRefreshLimits?: boolean }): Promise<HarnessUsageSnapshot> {
     const conversation = this.get(id);
     const tokens: TokenCounts = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
     for (const usage of Object.values(conversation.modelUsage ?? {})) {
@@ -713,7 +713,7 @@ export class ClaudeBackend implements Backend {
       tokens.cacheWriteTokens = (tokens.cacheWriteTokens ?? 0) + usage.cacheCreationInputTokens;
       if (usage.thinkingTokens !== undefined) tokens.reasoningTokens = (tokens.reasoningTokens ?? 0) + usage.thinkingTokens;
     }
-    const subscriptionLimits = await this.refreshSubscriptionLimits(conversation);
+    const subscriptionLimits = await this.refreshSubscriptionLimits(conversation, options?.forceRefreshLimits);
     return {
       observedAt: new Date().toISOString(),
       coverage: conversation.modelUsage ? "complete" : "partial",

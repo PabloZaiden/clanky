@@ -33,6 +33,7 @@ import { KeyedOperationQueue } from "../utils/keyed-operation-queue";
 import { withTimeout } from "../utils/async-operation";
 import { requireMatchingHarnessBinding } from "../backends/harness-binding";
 import { updateQuestionAnswerStatus } from "@/shared/harness-questions";
+import { readProviderLimit } from "@/shared/provider-limit";
 import type {
   ChatConversationPort,
   ChatInteractionPort,
@@ -42,6 +43,7 @@ import type {
   NormalizedChatMessageInput,
 } from "./chat-service-contracts";
 import type { ReplyToChatQuestionRequest } from "@/contracts/api";
+import { requireCollaborationActor } from "../context/user-context";
 import { ChatProviderLimitService } from "./chat-provider-limit-service";
 
 const log = createLogger("chat-interaction-service");
@@ -157,7 +159,18 @@ export class ChatInteractionService implements ChatInteractionPort {
 
     const input = this.normalizeMessageInput(options);
     assertChatAttachmentBudget(getMessageAttachmentByteLength(input.attachments));
-    const cancelled = chat.state.harness?.providerLimit
+    const previousLimit = chat.state.harness?.providerLimit;
+    const wasBlocked = chat.state.status === "blocked" && Boolean(previousLimit);
+    const preserveContinuationOnLimit = wasBlocked
+      && previousLimit?.continuation?.status === "scheduled"
+      && chat.state.session?.binding
+      ? {
+          conversation: chat.state.session.binding,
+          model: { ...chat.config.model },
+          actor: requireCollaborationActor(),
+        }
+      : undefined;
+    const cancelled = previousLimit
       ? await this.state.mutateState(chatId, (current) => ({
           ...current.state, harness: { ...current.state.harness, providerLimit: undefined },
         }))
@@ -168,7 +181,10 @@ export class ChatInteractionService implements ChatInteractionPort {
     }
 
     try {
-      return await this.conversation.dispatchMessage(activeChat, input);
+      return await this.conversation.dispatchMessage(activeChat, input, {
+        ...(wasBlocked ? { deferUntilAccepted: true } : {}),
+        ...(preserveContinuationOnLimit ? { preserveContinuationOnLimit } : {}),
+      });
     } catch (error) {
       if (!(error instanceof ChatBusyError)) {
         throw error;
@@ -661,6 +677,10 @@ export class ChatInteractionService implements ChatInteractionPort {
         if (isDomainError(error) && error.code === "harness_transport_closed"
           && binding) {
           log.warn("Queued chat admission lost its native transport; preserving recovery state", { chatId });
+          return;
+        }
+        if (isDomainError(error) && readProviderLimit(error.code, error.details)) {
+          log.info("Queued chat dispatch blocked by provider limit; preserving pending input", { chatId, code: error.code });
           return;
         }
         const message = `Failed to send queued chat messages: ${String(error)}`;

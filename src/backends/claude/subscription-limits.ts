@@ -137,12 +137,16 @@ export function mergeClaudeRateLimitEvents(
   base: SubscriptionLimitsSnapshot | undefined,
   baseObservedAtMs: number,
   events: ReadonlyMap<string, ClaudeObservedRateLimitEvent>,
+  nowMs = Date.now(),
 ): SubscriptionLimitsSnapshot | undefined {
   const items = base ? base.items.map((item) => ({ ...item })) : [];
   let observedAt = base?.observedAt;
 
   for (const [key, entry] of events) {
     if (baseObservedAtMs > 0 && entry.observedAtMs <= baseObservedAtMs) continue;
+    if (typeof entry.info.resetsAt === "number" && Number.isFinite(entry.info.resetsAt) && entry.info.resetsAt * 1000 <= nowMs) {
+      continue;
+    }
     const mapped = mapRateLimitEventItem(key, entry.info);
     if (!mapped) continue;
 

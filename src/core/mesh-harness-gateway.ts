@@ -599,7 +599,10 @@ export class MeshHarnessGateway {
         if (backend.harness.capabilities.usage !== "tokens" || !backend.harness.getUsage) {
           throw new DomainError("harness_unsupported_feature", "This native worker does not report token usage.");
         }
-        return await backend.harness.getUsage(operation.sessionId);
+        return await backend.harness.getUsage(
+          operation.sessionId,
+          operation.forceRefreshLimits ? { forceRefreshLimits: true } : undefined,
+        );
       }
       case "history": {
         if (!backend.readSessionHistory || backend.harness.capabilities.history !== "completed") {

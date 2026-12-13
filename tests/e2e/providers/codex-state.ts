@@ -49,6 +49,7 @@ export interface ActiveTurn {
 
 interface PersistedState {
   threads: Record<string, PersistedThread>;
+  quotaExhaustedUntilMs?: number;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -166,7 +167,23 @@ export class CodexFixtureStore {
     for (const [id, thread] of Object.entries(value["threads"])) {
       threads[id] = parseThread(thread);
     }
-    return new CodexFixtureStore(statePath, { threads });
+    const quotaExhaustedUntilMs = typeof value["quotaExhaustedUntilMs"] === "number"
+      ? value["quotaExhaustedUntilMs"]
+      : undefined;
+    return new CodexFixtureStore(statePath, { threads, ...(quotaExhaustedUntilMs ? { quotaExhaustedUntilMs } : {}) });
+  }
+
+  getQuotaExhaustedUntilMs(): number | undefined {
+    const until = this.state.quotaExhaustedUntilMs;
+    if (until !== undefined && Date.now() < until) {
+      return until;
+    }
+    return undefined;
+  }
+
+  async setQuotaExhaustedUntilMs(untilMs: number | undefined): Promise<void> {
+    this.state.quotaExhaustedUntilMs = untilMs;
+    await this.persist();
   }
 
   getThread(params: Record<string, unknown>): PersistedThread {

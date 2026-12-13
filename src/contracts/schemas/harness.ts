@@ -127,11 +127,38 @@ export const HarnessConversationStateSchema = z.object({
     id: z.string().uuid(),
     kind: z.enum(["quota", "rate_limit", "billing"]),
     retryAt: z.iso.datetime().optional(),
+    pendingInput: z.object({
+      id: z.string().min(1),
+      content: z.string(),
+      attachments: MessageAttachmentsSchema.optional(),
+      clientId: z.string().min(1).optional(),
+    }).optional(),
     continuation: z.object({
       status: z.enum(["scheduled", "attempting", "paused"]),
       attempts: z.number().int().min(0).max(MAX_PROVIDER_CONTINUATION_ATTEMPTS),
       nextAttemptAt: z.iso.datetime().optional(),
       reason: z.string().optional(),
+      conversation: HarnessConversationBindingSchema,
+      model: ModelConfigSchema,
+      actor: CollaborationActorSchema,
+    }).optional(),
+  }).optional(),
+  deferredTurn: z.object({
+    nativeId: z.string().min(1),
+    message: z.object({
+      id: z.string().min(1),
+      role: z.literal("user"),
+      content: z.string(),
+      attachments: MessageAttachmentsSchema.optional(),
+      timestamp: z.string().min(1),
+    }),
+    pendingInput: z.object({
+      id: z.string().min(1),
+      content: z.string(),
+      attachments: MessageAttachmentsSchema.optional(),
+      clientId: z.string().min(1).optional(),
+    }).optional(),
+    preserveContinuation: z.object({
       conversation: HarnessConversationBindingSchema,
       model: ModelConfigSchema,
       actor: CollaborationActorSchema,

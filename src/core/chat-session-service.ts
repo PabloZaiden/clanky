@@ -19,7 +19,7 @@ import { sshKeyAccessService } from "./ssh-key-access-service";
 import { managedContextIdentityResolver } from "./managed-context-identity";
 import { createExecutionControlConnection } from "./control-tool-transport";
 import { workspaceMcpService } from "./workspace-mcp-service";
-import { workspaceMcpEventEmitter } from "./event-emitter";
+import { workspaceMcpEventEmitter, harnessEventEmitter } from "./event-emitter";
 import { WorkerMcpProxy } from "./worker-mcp-proxy";
 import { computeWorkspaceMcpSignature, type HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
 import { MeshHarnessBackend } from "../backends/mesh-harness-backend";
@@ -30,7 +30,9 @@ import { HarnessError } from "../backends/harness-errors";
 import { logHarnessFailure, runHarnessOperation } from "../backends/harness-diagnostics";
 import { harnessActivityService } from "./harness-activity-service";
 import { DomainError, isDomainError } from "../domain/domain-error";
-import type { HarnessCapabilities, HarnessConversationBinding } from "@/shared/harness-control";
+import type { HarnessCapabilities, HarnessConversationBinding, HarnessUsageReadOptions } from "@/shared/harness-control";
+import type { SubscriptionLimitsSnapshot } from "@/shared/harness-usage";
+import { saveHarnessUsage } from "../persistence/harness-usage";
 import type { HarnessEvent } from "@/shared/harness-events";
 import { closeOpenQuestions, isQuestionOpen } from "@/shared/harness-questions";
 import { isAutomationCodeEnabled } from "@/shared/automation";
@@ -128,6 +130,37 @@ export class ChatSessionService implements ChatSessionPort {
     const binding = chat.state.session?.binding;
     if (!binding) throw new HarnessError("harness_session_not_owned", "Activity requires an owned conversation.");
     return harnessActivityService.getActivity({ kind: "chat", id: chatId }, binding, backend);
+  }
+
+  async refreshUsage(
+    chatId: string,
+    options?: HarnessUsageReadOptions,
+  ): Promise<SubscriptionLimitsSnapshot | undefined> {
+    const chat = await this.state.getChatSummary(chatId);
+    const fallback = chat?.state.usage?.subscriptionLimits;
+    const binding = chat?.state.session?.binding;
+    const backend = this.directChatBackends.get(chatId) ?? this.backendManager.getInitializedContextBackend(chatId);
+    if (!binding || !backend?.isConnected() || backend.harness.capabilities.usage !== "tokens" || !backend.harness.getUsage) {
+      return fallback;
+    }
+    try {
+      const snapshot = await backend.harness.getUsage(binding.nativeId, options);
+      const change = await saveHarnessUsage({ kind: "chat", id: chatId }, binding, snapshot);
+      if (change) {
+        const userId = requireExecutionOwnerUserId();
+        for (const context of change.contexts) {
+          harnessEventEmitter.emit({
+            type: "harness.changed",
+            context,
+            ...(context.kind === "chat" ? { runs: change.runs } : {}),
+          }, { userId });
+        }
+      }
+      return snapshot.subscriptionLimits;
+    } catch (error) {
+      log.warn("Unable to refresh subscription limits", { chatId, adapter: binding.adapter, error: String(error) });
+      return fallback;
+    }
   }
 
   async stopActivity(chatId: string, activityId: string) {

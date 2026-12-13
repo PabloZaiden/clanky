@@ -276,13 +276,13 @@ export class CodexSessionService {
     return [...this.threads.values()].filter((entry) => entry.rootId === rootId && entry.thread.id !== rootId);
   }
 
-  async refreshSubscriptionLimits(rootId: string): Promise<void> {
+  async refreshSubscriptionLimits(rootId: string, force = false): Promise<void> {
     if (this.rateLimitsUnsupported || !this.dependencies.runtime.isOpen()) return;
     const now = Date.now();
     const minInterval = this.rateLimitsDirty
       ? SUBSCRIPTION_LIMIT_EVENT_COOLDOWN_MS
       : SUBSCRIPTION_LIMIT_POLL_INTERVAL_MS;
-    if (this.rateLimitsFetchedAt > 0 && now - this.rateLimitsFetchedAt < minInterval) return;
+    if (!force && this.rateLimitsFetchedAt > 0 && now - this.rateLimitsFetchedAt < minInterval) return;
 
     this.rateLimitsFetchedAt = now;
     this.rateLimitsDirty = false;

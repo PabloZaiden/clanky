@@ -59,6 +59,8 @@ import type {
   ChatSessionPort,
   ChatStatePort,
   ChatWorktreePort,
+  DispatchMessageOptions,
+  MarkChatErrorOptions,
   NormalizedChatMessageInput,
 } from "./chat-service-contracts";
 import {
@@ -88,13 +90,45 @@ import { captureWorkspaceExecutionContext, requireExecutionOwnerUser, runWithExe
 import { ChatDirectoryService } from "./chat-directory-service";
 import { INITIAL_PLANNING_GUIDANCE } from "@/shared/prompt-templates";
 import { backendManager } from "./backend";
-import { readProviderLimit } from "@/shared/provider-limit";
+import {
+  readProviderLimit,
+  type ProviderContinuation,
+  type ProviderLimitPendingInput,
+} from "@/shared/provider-limit";
 
 const log = createLogger("chat-conversation-service");
 const DEFAULT_CHAT_IDLE_WAIT_TIMEOUT_MS = 15 * 60 * 1000;
 const CHAT_STREAM_STATUS_RELOAD_INTERVAL_MS = 500;
 const CHAT_INTERRUPT_ABORT_TIMEOUT_MS = 5_000;
 const CHAT_INTERRUPT_STARTUP_SETTLE_TIMEOUT_MS = 5_000;
+
+interface ActiveTurnState {
+  message: MessageData;
+  persistedInTranscript: boolean;
+  accepted: boolean;
+  pendingInputOnLimit?: ProviderLimitPendingInput;
+  preserveContinuationOnLimit?: Pick<ProviderContinuation, "conversation" | "model" | "actor">;
+}
+
+function isTurnProgressEvent(event: AgentEvent): boolean {
+  if (event.scope.kind !== "principal") return false;
+  switch (event.type) {
+    case "message.delta":
+      return event.content.length > 0;
+    case "message.complete":
+      return event.content.length > 0 || Boolean(event.attachments?.length);
+    case "reasoning.delta":
+      return event.content.length > 0;
+    case "tool.start":
+    case "tool.complete":
+    case "permission.asked":
+    case "question.asked":
+    case "prompt.complete":
+      return true;
+    default:
+      return false;
+  }
+}
 
 interface ActiveChatStream {
   owner: CurrentUser;
@@ -109,6 +143,7 @@ interface ActiveChatStream {
     binding: HarnessConversationBinding;
     backend: Backend;
     executing: boolean;
+    activeTurn?: ActiveTurnState;
     historyPromptContext?: ChatHistoryPromptContext;
     completedMessages: Set<string>;
     completedTools: Set<string>;
@@ -195,6 +230,7 @@ interface ChatPromptStartOptions {
   historyPromptContext?: ChatHistoryPromptContext;
   onAdmitted?: () => Promise<void>;
   inputIds?: readonly string[];
+  activeTurn?: ActiveTurnState;
 }
 
 export type ChatPermissionHandler = (
@@ -311,9 +347,7 @@ export class ChatConversationService implements ChatConversationPort {
   async dispatchMessage(
     chat: Chat,
     input: NormalizedChatMessageInput,
-    options: {
-      clearQueuedMessageIds?: readonly string[];
-    } = {},
+    options: DispatchMessageOptions = {},
   ): Promise<Chat> {
     this.assertRunning();
     const timer = createChatLatencyTimer();
@@ -335,6 +369,7 @@ export class ChatConversationService implements ChatConversationPort {
     let historyPromptContext: ChatHistoryPromptContext | null = null;
     let historyPromptTransferred = false;
     let promptAttempted = false;
+    const deferUntilAccepted = Boolean(options.deferUntilAccepted) && !answerInputId;
     let userMessage: MessageData = (transcriptMessage && chat.state.messages.find(
       (message) => message.id === transcriptMessage.id,
     )) ?? transcriptMessage ?? {
@@ -345,6 +380,22 @@ export class ChatConversationService implements ChatConversationPort {
       content: input.message,
       attachments: input.attachments.length > 0 ? input.attachments : undefined,
       timestamp: createTimestamp(),
+    };
+    const pendingInputOnLimit: ProviderLimitPendingInput | undefined = options.pendingInputOnLimit
+      ?? (!answerInputId && !options.isProviderContinuation
+        ? {
+            id: userMessage.id,
+            content: input.message,
+            ...(input.attachments.length > 0 ? { attachments: input.attachments } : {}),
+            ...(input.clientId ? { clientId: input.clientId } : {}),
+          }
+        : undefined);
+    const activeTurn: ActiveTurnState = {
+      message: userMessage,
+      persistedInTranscript: false,
+      accepted: false,
+      pendingInputOnLimit,
+      preserveContinuationOnLimit: options.preserveContinuationOnLimit,
     };
 
     try {
@@ -365,6 +416,7 @@ export class ChatConversationService implements ChatConversationPort {
         ? "connecting_provider" as const
         : "preparing_workspace" as const;
       const deferQueuedMessage = !transcriptMessage && Boolean(options.clearQueuedMessageIds?.length);
+      const deferInitialAppend = deferQueuedMessage || deferUntilAccepted;
       const startingState: ChatState = {
         ...chat.state,
         status: "starting",
@@ -380,9 +432,10 @@ export class ChatConversationService implements ChatConversationPort {
           activeTurnAttachmentBytes: getMessageAttachmentByteLength(input.attachments),
         },
       };
-      let current = await timer.measure("message_persistence", () => deferQueuedMessage
+      let current = await timer.measure("message_persistence", () => deferInitialAppend
         ? this.updateState(chat, startingState, { expectedStatus: chat.state.status })
         : this.appendMessage(chat, userMessage, startingState, chat.state.status));
+      activeTurn.persistedInTranscript = !deferInitialAppend;
       if (options.clearQueuedMessageIds) {
         this.emitChatUpdated(current);
       }
@@ -457,6 +510,7 @@ export class ChatConversationService implements ChatConversationPort {
       }
       if (current.config.planningKickoffMessageId === userMessage.id) {
         userMessage = { ...userMessage, content: `${INITIAL_PLANNING_GUIDANCE}\n\n${input.message}` };
+        activeTurn.message = userMessage;
         if (current.state.messages.some((message) => message.id === userMessage.id)) {
           current = await this.appendMessage(current, userMessage, {});
         }
@@ -485,19 +539,35 @@ export class ChatConversationService implements ChatConversationPort {
           answerInputId,
           historyPromptContext: historyPromptContext ?? undefined,
           inputIds: options.clearQueuedMessageIds?.length ? options.clearQueuedMessageIds : [userMessage.id],
+          activeTurn,
           onAdmitted: async () => {
+            const appendOnAdmission = deferQueuedMessage && !deferUntilAccepted;
             const updated = await this.state.mutateState(chat.config.id, (latest) => {
               const remainingQueuedMessages = latest.state.queuedMessages?.filter(
                 (entry) => !options.clearQueuedMessageIds?.includes(entry.id),
               );
               return {
                 ...latest.state,
-                messages: deferQueuedMessage
+                messages: appendOnAdmission
                   ? [...latest.state.messages.filter((message) => message.id !== userMessage.id), userMessage]
                   : latest.state.messages,
                 queuedMessages: remainingQueuedMessages,
                 harness: {
                   ...latest.state.harness,
+                  ...(deferUntilAccepted && latest.state.session?.binding?.nativeId ? {
+                    deferredTurn: {
+                      nativeId: latest.state.session.binding.nativeId,
+                      message: {
+                        id: userMessage.id,
+                        role: "user" as const,
+                        content: userMessage.content,
+                        ...(userMessage.attachments ? { attachments: userMessage.attachments } : {}),
+                        timestamp: userMessage.timestamp,
+                      },
+                      ...(activeTurn.pendingInputOnLimit ? { pendingInput: activeTurn.pendingInputOnLimit } : {}),
+                      ...(activeTurn.preserveContinuationOnLimit ? { preserveContinuation: activeTurn.preserveContinuationOnLimit } : {}),
+                    },
+                  } : {}),
                   inputs: clearAdmittedAndOrphanedUnknownReceipts(latest.state.harness?.inputs, {
                     admittedInputIds: [userMessage.id, ...(options.clearQueuedMessageIds ?? [])],
                     queuedMessages: remainingQueuedMessages,
@@ -506,13 +576,18 @@ export class ChatConversationService implements ChatConversationPort {
                 },
               };
             });
-            if (deferQueuedMessage) this.emitMessage(updated, userMessage);
+            if (appendOnAdmission) {
+              activeTurn.persistedInTranscript = true;
+              this.emitMessage(updated, userMessage);
+            }
             this.emitChatUpdated(updated);
           },
         });
       });
       historyPromptTransferred = historyPromptContext !== null;
-      this.scheduleAutogeneratedChatName(started, backend, input.message);
+      if (!options.isProviderContinuation) {
+        this.scheduleAutogeneratedChatName(started, backend, input.message);
+      }
       return started;
     } catch (error) {
       if (!historyPromptTransferred) {
@@ -553,7 +628,30 @@ export class ChatConversationService implements ChatConversationPort {
       if (error instanceof ChatBusyError) {
         throw error;
       }
-      await this.emitChatError(latest ?? chat, error);
+      const isLimitError = isDomainError(error) && Boolean(readProviderLimit(error.code, error.details));
+      let errorOptions: MarkChatErrorOptions | undefined;
+      if (isLimitError && !activeTurn.accepted) {
+        if (activeTurn.persistedInTranscript) {
+          this.activeStreams.get(chat.config.id)?.streamState?.transcriptMemory.messages.delete(userMessage.id);
+        }
+        errorOptions = {
+          ...(activeTurn.persistedInTranscript ? { rollbackMessageId: userMessage.id } : {}),
+          ...(options.clearQueuedMessageIds?.length && activeTurn.pendingInputOnLimit
+            ? { clearQueuedMessageIds: options.clearQueuedMessageIds }
+            : {}),
+          ...(activeTurn.pendingInputOnLimit ? { pendingInput: activeTurn.pendingInputOnLimit } : {}),
+          ...(activeTurn.preserveContinuationOnLimit ? { preserveContinuation: activeTurn.preserveContinuationOnLimit } : {}),
+        };
+      } else if (
+        !isLimitError
+        && !activeTurn.accepted
+        && !activeTurn.persistedInTranscript
+        && activeTurn.pendingInputOnLimit
+        && !options.clearQueuedMessageIds?.length
+      ) {
+        errorOptions = { commitMessage: userMessage };
+      }
+      await this.emitChatError(latest ?? chat, error, undefined, undefined, errorOptions);
       throw error;
     } finally {
       if (this.startupOperations.get(chat.config.id) === startupOperation) {
@@ -832,6 +930,9 @@ export class ChatConversationService implements ChatConversationPort {
     this.closeActiveStream(chatId);
     const observer = new NativeChatObserver();
     const generation = this.nextActiveStreamGeneration(chatId);
+    const persistedDeferredTurn = chat.state.harness?.deferredTurn?.nativeId === binding.nativeId
+      ? chat.state.harness.deferredTurn
+      : undefined;
     const entry: ActiveChatStream = {
       owner: requireExecutionOwnerUser(),
       execution: chat.config.workspaceId ? captureWorkspaceExecutionContext(chat.config.workspaceId) : undefined,
@@ -839,6 +940,13 @@ export class ChatConversationService implements ChatConversationPort {
       streamState: this.createChatStreamState(chat, 1000),
       native: {
         observer, backend, binding, executing: false,
+        activeTurn: persistedDeferredTurn ? {
+          message: persistedDeferredTurn.message,
+          persistedInTranscript: false,
+          accepted: false,
+          pendingInputOnLimit: persistedDeferredTurn.pendingInput,
+          preserveContinuationOnLimit: persistedDeferredTurn.preserveContinuation,
+        } : undefined,
         completedMessages: new Set(), completedTools: new Set(), pendingMessages: new Map(),
         retainedMessages: new Map(chat.state.harness?.unfinishedMessages?.nativeId === binding.nativeId
           ? (chat.state.harness.unfinishedMessages.completedTurnMessageIds ?? []).map((id) => [id, undefined] as const) : []),
@@ -945,9 +1053,18 @@ export class ChatConversationService implements ChatConversationPort {
       || entry.native!.pendingMessages.size > 0;
     if (!transportLost || interrupted) await this.cancelUnobservedNativeExecution(chatId, entry);
     if (!transportLost) {
+      const turn = entry.native?.activeTurn;
+      const isLimitFailure = isDomainError(failure) && Boolean(readProviderLimit(failure.code, failure.details));
+      const errorOptions: MarkChatErrorOptions | undefined = !isLimitFailure
+        && turn
+        && !turn.accepted
+        && !turn.persistedInTranscript
+        && turn.pendingInputOnLimit
+        ? { commitMessage: turn.message }
+        : undefined;
       await this.emitChatError(latest, failure, undefined, {
         ...(isDomainError(failure) ? failure.details : {}), diagnostic,
-      });
+      }, errorOptions);
       return;
     }
     await this.persistDisconnectedChat(chatId, interrupted, diagnostic);
@@ -1116,6 +1233,12 @@ export class ChatConversationService implements ChatConversationPort {
         await this.recordNativeMessageCheckpoint(chatId, entry);
       }
     }
+    const isStaleRecoveredReasoning = recovered
+      && event.type === "reasoning.delta"
+      && Boolean(event.timestamp && native.activeTurn?.message.timestamp && event.timestamp < native.activeTurn.message.timestamp);
+    if (native.activeTurn && !native.activeTurn.accepted && !isStaleRecoveredReasoning && isTurnProgressEvent(event)) {
+      if (!await this.acceptActiveTurn(chatId, entry, streamState)) return;
+    }
     if (event.type !== "message.start") {
       await this.handleChatStreamEvent(chatId, native.backend, entry.generation, streamState, event, recovered);
     }
@@ -1139,6 +1262,7 @@ export class ChatConversationService implements ChatConversationPort {
     if (tools.size > 1000) throw new HarnessError("harness_event_gap", "Native conversation has too many active tools.");
     if (event.scope.kind === "principal" && (event.type === "prompt.complete" || event.type === "error")) {
       native.executing = false;
+      native.activeTurn = undefined;
       if (event.type === "prompt.complete" && event.outcome === "completed") {
         try {
           await native.historyPromptContext?.complete();
@@ -1157,6 +1281,43 @@ export class ChatConversationService implements ChatConversationPort {
       entry.stopTranscriptSynchronization = this.synchronizePersistedMessages(chatId, entry.streamState);
       this.scheduleQueuedMessageDrain(chatId);
     }
+  }
+
+  private async acceptActiveTurn(
+    chatId: string,
+    entry: ActiveChatStream,
+    streamState: ChatStreamConsumptionState,
+  ): Promise<boolean> {
+    const turn = entry.native?.activeTurn;
+    if (!turn || turn.accepted) return true;
+    turn.accepted = true;
+    if (!await this.reloadChatStreamMetadata(chatId, streamState)) {
+      return false;
+    }
+    const currentLimit = streamState.chat.state.harness?.providerLimit;
+    const clearDeferredTurn = Boolean(streamState.chat.state.harness?.deferredTurn);
+    const nextHarness = currentLimit?.pendingInput || clearDeferredTurn
+      ? {
+          ...streamState.chat.state.harness,
+          ...(clearDeferredTurn ? { deferredTurn: undefined } : {}),
+          ...(currentLimit?.pendingInput
+            ? { providerLimit: { ...currentLimit, pendingInput: undefined } }
+            : {}),
+        }
+      : streamState.chat.state.harness;
+    if (!turn.persistedInTranscript) {
+      streamState.chat = await this.appendMessage(streamState.chat, turn.message, {
+        ...(nextHarness !== streamState.chat.state.harness ? { harness: nextHarness } : {}),
+      });
+      turn.persistedInTranscript = true;
+      streamState.transcriptMemory.messages.upsert(turn.message);
+    } else if (nextHarness !== streamState.chat.state.harness) {
+      streamState.chat = await this.updateState(streamState.chat, {
+        ...streamState.chat.state,
+        harness: nextHarness,
+      });
+    }
+    return true;
   }
 
   private getStreamInterpreters(entry: ActiveChatStream): Set<AgentEventTranscriptInterpreter> {
@@ -1339,6 +1500,8 @@ export class ChatConversationService implements ChatConversationPort {
     }
     const streamState = entry.streamState!;
     if (!await this.reloadChatStreamMetadata(chatId, streamState)) return;
+    const clearAbandonedDeferredTurn = !native.executing && !native.activeTurn?.accepted;
+    if (clearAbandonedDeferredTurn) native.activeTurn = undefined;
     streamState.chat = await this.updateState(streamState.chat, {
       ...streamState.chat.state,
       status: streamState.chat.state.status === "starting" || streamState.chat.state.status === "reconnecting"
@@ -1346,7 +1509,11 @@ export class ChatConversationService implements ChatConversationPort {
       startupStage: undefined,
       error: streamState.chat.state.harness?.providerLimit ? streamState.chat.state.error : undefined,
       interruptRequested: false,
-      harness: { ...streamState.chat.state.harness, nativeHistoryRecovery: undefined },
+      harness: {
+        ...streamState.chat.state.harness,
+        nativeHistoryRecovery: undefined,
+        ...(clearAbandonedDeferredTurn ? { deferredTurn: undefined } : {}),
+      },
     }, {
       statusChangedAt: native.backend.harness.capabilities.remoteContinuity === 1 ? null : undefined,
     });
@@ -1462,7 +1629,7 @@ export class ChatConversationService implements ChatConversationPort {
   }
 
   private async startNativePrompt(options: ChatPromptStartOptions): Promise<Chat> {
-    const { chat, backend, sessionId, prompt, signal, answerInputId, historyPromptContext, onAdmitted, inputIds = [] } = options;
+    const { chat, backend, sessionId, prompt, signal, answerInputId, historyPromptContext, onAdmitted, inputIds = [], activeTurn } = options;
     const entry = this.activeStreams.get(chat.config.id);
     if (!entry?.native) throw new HarnessError("harness_transport_closed", "Native conversation observation is unavailable.");
     return entry.native.observer.serialize(async () => {
@@ -1475,7 +1642,8 @@ export class ChatConversationService implements ChatConversationPort {
           adapter: backend.harness.capabilities.adapter, operation: "prompt", conversationId: sessionId,
         }, () => backend.sendPromptAsync(sessionId, prompt));
       } catch (error) {
-        if (isHarnessInputValidationError(error) || (isDomainError(error) && (
+        const isLimitError = isDomainError(error) && Boolean(readProviderLimit(error.code, error.details));
+        if (isHarnessInputValidationError(error) || isLimitError || (isDomainError(error) && (
           error.code === "harness_session_busy" || error.code === "harness_session_not_found"
         ))) {
           await this.recordNativePromptAdmission({ ...admission, status: null });
@@ -1488,6 +1656,7 @@ export class ChatConversationService implements ChatConversationPort {
       }
       await onAdmitted?.();
       entry.native!.historyPromptContext = historyPromptContext;
+      entry.native!.activeTurn = activeTurn;
       entry.native!.executing = true;
       const latest = await this.state.getChatSummary(chat.config.id);
       if (!latest) throw new HarnessError("harness_session_not_found", "The chat is unavailable.");
@@ -1910,6 +2079,7 @@ export class ChatConversationService implements ChatConversationPort {
             interruptRequested: false,
             harness: {
               ...streamState.chat.state.harness,
+              deferredTurn: undefined,
               providerLimit: undefined,
               activeTurnAttachmentBytes: 0,
             },
@@ -1979,11 +2149,34 @@ export class ChatConversationService implements ChatConversationPort {
           transcriptResult.flushedBlocks,
           now,
         );
+        const turn = this.activeStreams.get(chatId)?.native?.activeTurn;
+        const isLimitStreamError = Boolean(readProviderLimit(event.code, event.details));
+        let errorOptions: MarkChatErrorOptions | undefined;
+        if (isLimitStreamError && turn && !turn.accepted) {
+          if (turn.persistedInTranscript) {
+            streamState.transcriptMemory.messages.delete(turn.message.id);
+          }
+          errorOptions = {
+            ...(turn.persistedInTranscript ? { rollbackMessageId: turn.message.id } : {}),
+            ...(turn.pendingInputOnLimit ? { pendingInput: turn.pendingInputOnLimit } : {}),
+            ...(turn.preserveContinuationOnLimit ? { preserveContinuation: turn.preserveContinuationOnLimit } : {}),
+          };
+        } else if (
+          !isLimitStreamError
+          && turn
+          && !turn.accepted
+          && !turn.persistedInTranscript
+          && turn.pendingInputOnLimit
+        ) {
+          streamState.transcriptMemory.messages.upsert(turn.message);
+          errorOptions = { commitMessage: turn.message };
+        }
         streamState.chat = await this.emitChatError(
           streamState.chat,
           event.message,
           event.code,
           event.details,
+          errorOptions,
         );
         streamState.interpreter.acknowledgeCheckpoint();
         if (!this.activeStreams.get(chatId)?.native) {
@@ -2536,14 +2729,16 @@ export class ChatConversationService implements ChatConversationPort {
     error: unknown,
     code?: string,
     details?: Readonly<Record<string, unknown>>,
+    options?: MarkChatErrorOptions,
   ): Promise<Chat> {
     const message = error instanceof Error ? error.message : String(error);
     const errorCode = code ?? (isDomainError(error) ? error.code : undefined);
     const errorDetails = details ?? (isDomainError(error) ? error.details : undefined);
+    const isProviderLimit = Boolean(readProviderLimit(errorCode, errorDetails));
     const diagnostic = logHarnessFailure(error, {
       adapter: chat.state.session?.binding?.adapter, operation: chat.state.startupStage ?? "prompt",
       chatId: chat.config.id, details: errorDetails,
-    }, readProviderLimit(errorCode, errorDetails) ? "warn" : "error");
+    }, isProviderLimit ? "warn" : "error");
     if (errorCode === "harness_transport_closed" && chat.state.session?.binding) {
       const entry = this.activeStreams.get(chat.config.id);
       if (entry?.native) {
@@ -2556,7 +2751,14 @@ export class ChatConversationService implements ChatConversationPort {
       log.warn("Native conversation disconnected during admission", { chatId: chat.config.id });
       return this.persistDisconnectedChat(chat.config.id, isChatBusyStatus(chat.state.status), diagnostic);
     }
-    return this.state.markChatError(chat, message, errorCode, { ...errorDetails, diagnostic });
+    let nextOptions = options;
+    if (isProviderLimit && !options?.subscriptionLimits) {
+      const subscriptionLimits = await this.session.refreshUsage(chat.config.id, { forceRefreshLimits: true });
+      if (subscriptionLimits) {
+        nextOptions = { ...options, subscriptionLimits };
+      }
+    }
+    return this.state.markChatError(chat, message, errorCode, { ...errorDetails, diagnostic }, nextOptions);
   }
 
   private async completeInterruptedChat(
@@ -2596,6 +2798,7 @@ export class ChatConversationService implements ChatConversationPort {
       }),
       harness: {
         ...chat.state.harness,
+        deferredTurn: undefined,
         providerLimit: undefined,
         activeTurnAttachmentBytes: 0,
         questions: closeOpenQuestions(chat.state.harness?.questions, "cancelled"),

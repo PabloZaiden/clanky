@@ -79,7 +79,7 @@ export const MeshHarnessOperationSchema = z.discriminatedUnion("operation", [
   Session.extend({ operation: z.literal("activity") }),
   Session.extend({ operation: z.literal("ack"), executionId: z.string().uuid(), sequence: z.number().int().nonnegative() }),
   Session.extend({ operation: z.literal("interactions") }),
-  Session.extend({ operation: z.literal("usage") }),
+  Session.extend({ operation: z.literal("usage"), forceRefreshLimits: z.boolean().optional() }),
   Session.extend({ operation: z.literal("history"), cursor: Id.optional() }),
   Session.extend({ operation: z.literal("subagent-history"), activityId: Id, cursor: Id.optional() }),
   Session.extend({ operation: z.literal("stop"), activityId: Id }),

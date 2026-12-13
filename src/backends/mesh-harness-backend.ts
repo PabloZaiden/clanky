@@ -115,11 +115,15 @@ export class MeshHarnessBackend implements Backend {
     this.harness = {
       get capabilities(): HarnessCapabilities { return owner.capabilities; },
       getActivity: (id: string) => this.activity(id),
-      getUsage: async (id: string) => {
+      getUsage: async (id: string, options?: { forceRefreshLimits?: boolean }) => {
         if (owner.capabilities.usage !== "tokens") {
           throw new HarnessError("harness_unsupported_feature", "Update the Mesh worker to report native token usage.");
         }
-        return HarnessUsageSnapshotSchema.parse(await owner.rpc({ operation: "usage", sessionId: id }));
+        return HarnessUsageSnapshotSchema.parse(await owner.rpc({
+          operation: "usage",
+          sessionId: id,
+          ...(options?.forceRefreshLimits ? { forceRefreshLimits: true } : {}),
+        }));
       },
       stopActivity: (id: string, activityId: string) => this.stop(id, activityId),
       steer: (id: string, request: HarnessSteerRequest) => this.inputAdmission({ operation: "steer", sessionId: id, request }),
