@@ -70,9 +70,10 @@ export function mapCopilotQuotaProjection(
       const resetsAt = epochMsToIso(meta.resetAtEpochMs);
       const usedPercent = clampPercent(100 - meta.remainingPercentage);
       const unitWord = quotaUnitWord(quota.unit);
+      const remaining = Math.max(0, meta.entitlement - meta.consumed);
       const overage = meta.overage > 0 ? ` (+${formatQuantity(meta.overage)} overage)` : "";
       const detail = meta.entitlement > 0
-        ? `${formatQuantity(meta.consumed)} of ${formatQuantity(meta.entitlement)} ${unitWord} used${overage}`
+        ? `${formatQuantity(remaining)} of ${formatQuantity(meta.entitlement)} ${unitWord} left${overage}`
         : undefined;
       items.push({
         id,
@@ -135,8 +136,9 @@ export function mapCopilotQuotaProjection(
       const resetsAt = epochMsToIso(snapshot.resetDateEpochMs);
       const usedPercent = clampPercent(100 - snapshot.remainingPercentage);
       const unitWord = isAiCredits ? "AI credits" : "requests";
+      const remaining = Math.max(0, snapshot.entitlementRequests - snapshot.usedRequests);
       const overage = snapshot.overage > 0 ? ` (+${formatQuantity(snapshot.overage)} overage)` : "";
-      const detail = `${formatQuantity(snapshot.usedRequests)} of ${formatQuantity(snapshot.entitlementRequests)} ${unitWord} used${overage}`;
+      const detail = `${formatQuantity(remaining)} of ${formatQuantity(snapshot.entitlementRequests)} ${unitWord} left${overage}`;
       items.push({
         id: key,
         label,

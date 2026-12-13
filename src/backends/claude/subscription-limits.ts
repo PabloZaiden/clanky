@@ -77,21 +77,24 @@ export function mapClaudeUsageResponse(
     const limitAmount = typeof extra.monthly_limit === "number" && Number.isFinite(extra.monthly_limit)
       ? extra.monthly_limit / 100
       : undefined;
-    const spendSummary = usedAmount !== undefined && limitAmount !== undefined
-      ? `${formatCurrencyAmount(usedAmount, extra.currency)} / ${formatCurrencyAmount(limitAmount, extra.currency)}`
+    const remainingDetail = usedAmount !== undefined && limitAmount !== undefined
+      ? `${formatCurrencyAmount(Math.max(0, limitAmount - usedAmount), extra.currency)} of ${formatCurrencyAmount(limitAmount, extra.currency)} left`
       : usedAmount !== undefined
-        ? formatCurrencyAmount(usedAmount, extra.currency)
+        ? `${formatCurrencyAmount(usedAmount, extra.currency)} spent`
         : undefined;
+    const valueSummary = usedAmount !== undefined && limitAmount !== undefined
+      ? `${formatCurrencyAmount(Math.max(0, limitAmount - usedAmount), extra.currency)} left`
+      : remainingDetail;
     const usedPercent = typeof extra.utilization === "number" && Number.isFinite(extra.utilization)
       ? clampPercent(extra.utilization)
       : undefined;
 
-    if (usedPercent !== undefined || spendSummary !== undefined) {
+    if (usedPercent !== undefined || valueSummary !== undefined) {
       items.push({
         id: "extra_usage",
         label: "Extra usage",
-        ...(usedPercent !== undefined ? { usedPercent } : { valueText: spendSummary }),
-        ...(usedPercent !== undefined && spendSummary ? { detail: `${spendSummary} spent` } : {}),
+        ...(usedPercent !== undefined ? { usedPercent } : { valueText: valueSummary }),
+        ...(remainingDetail && (usedPercent !== undefined || remainingDetail !== valueSummary) ? { detail: remainingDetail } : {}),
         status: usedPercent !== undefined ? limitStatusFromPercent(usedPercent) : "normal",
       });
     }

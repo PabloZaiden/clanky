@@ -41,8 +41,11 @@ function SubscriptionLimitRow({
   stale: boolean;
   nowMs: number;
 }) {
-  const value = item.usedPercent !== undefined
-    ? `${limitPercent.format(item.usedPercent)}%`
+  const remainingPercent = item.usedPercent !== undefined
+    ? Math.round(Math.min(100, Math.max(0, 100 - item.usedPercent)) * 10) / 10
+    : undefined;
+  const value = remainingPercent !== undefined
+    ? `${limitPercent.format(remainingPercent)}% left`
     : (item.valueText ?? "\u2014");
   const resetLabel = formatResetTime(item.resetsAt, nowMs);
   const valueTone = item.status === "reached"
@@ -61,7 +64,7 @@ function SubscriptionLimitRow({
       ? "approaching limit"
       : undefined;
   const descriptionParts = [
-    item.detail ? `${item.label}: ${item.detail}` : `${item.label}: ${value}${item.usedPercent !== undefined ? " used" : ""}`,
+    item.detail ? `${item.label}: ${item.detail}` : `${item.label}: ${value}`,
     statusDescription && item.valueText?.toLowerCase() !== statusDescription ? statusDescription : undefined,
     resetLabel ? `resets ${resetLabel}` : undefined,
     stale ? "last known" : undefined,
@@ -76,11 +79,11 @@ function SubscriptionLimitRow({
           {value}
         </span>
       </div>
-      {item.usedPercent !== undefined && (
+      {remainingPercent !== undefined && (
         <div className="h-1 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-gray-700" aria-hidden="true">
           <div
             className={`h-full rounded-full transition-[width] duration-300 ${barTone}`}
-            style={{ width: `${Math.min(100, Math.max(0, item.usedPercent))}%` }}
+            style={{ width: `${remainingPercent}%` }}
           />
         </div>
       )}
