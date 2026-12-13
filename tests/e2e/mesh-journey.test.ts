@@ -276,7 +276,7 @@ test("users enroll a worker, iterate on a plan and implement it in one chat", as
       async () => await meshJsonRequest<Chat>(controller, chatPath),
       (response) => response.body.state.status === "waiting"
         && response.body.state.connectionStatus === "connected",
-      { description: "remote conversation reattachment after controller restart", timeoutMs: 10_000,
+      { description: "remote conversation reattachment after controller restart", timeoutMs: MESH_OPERATION_TIMEOUT_MS,
         formatLastObserved: (response) => JSON.stringify(response.body.state) },
     );
     const answered = await meshJsonRequest(controller, `${chatPath}/questions/${encodeURIComponent(question.requestId)}`, {
@@ -317,6 +317,7 @@ test("users enroll a worker, iterate on a plan and implement it in one chat", as
     expect(await gitStatus(git)).toBe("");
   } catch (error) {
     failure = error;
+    console.error("Mesh journey failure:", error);
     for (const node of nodes) console.error(meshNodeDiagnostics(node));
     throw error;
   } finally {
@@ -816,6 +817,7 @@ export default async function run() {
     expect(idleBusyResult?.status).toBe("started");
   } catch (error) {
     failure = error;
+    console.error("Mesh journey failure:", error);
     for (const node of nodes) console.error(meshNodeDiagnostics(node));
     throw error;
   } finally {

@@ -165,10 +165,16 @@ async function readProcessOutput(node: ManagedMeshNode): Promise<string> {
     .join("\n");
 }
 
+const MAX_MESH_DIAGNOSTICS_CHARS = 16_384;
+
 export function meshNodeDiagnostics(node: ManagedMeshNode): string {
+  const raw = node.output.snapshot();
+  const body = raw.length > MAX_MESH_DIAGNOSTICS_CHARS
+    ? `[... truncated ${raw.length - MAX_MESH_DIAGNOSTICS_CHARS} chars ...]\n${raw.slice(-MAX_MESH_DIAGNOSTICS_CHARS)}`
+    : raw;
   return [
     `Mesh ${node.role}: pid=${node.child.pid} exitCode=${String(node.child.exitCode)} signalCode=${String(node.child.signalCode)}`,
-    node.output.snapshot(),
+    body,
   ].join("\n");
 }
 

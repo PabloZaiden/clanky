@@ -96,6 +96,20 @@ test("users continue a quota-blocked Codex conversation after systemError while 
     const url = `/api/chats/${chat.config.id}`;
     const readChat = async () => (await application.json<Chat>(url)).data;
 
+    // Trigger an uncertain non-queued turn/start failure so an orphaned unknown receipt is recorded,
+    // verify the fresh unknown receipt still blocks blind recovery, then recover manually with a
+    // subsequent prompt that hits quota.
+    const failedSend = await application.request(`${url}/messages`, {
+      method: "POST", body: JSON.stringify({ message: "Fail turn/start with an uncertain RPC error" }),
+    });
+    expect(failedSend.status).toBe(502);
+    const failedChat = await pollUntil(readChat, (value) => value.state.status === "failed", {
+      description: "uncertain turn/start failure", timeoutMs: 10_000, formatLastObserved: JSON.stringify,
+    });
+    expect(failedChat.state.status).toBe("failed");
+    const unresolvedRecovery = await application.request(`${url}/continue-from-history`, { method: "POST" });
+    expect(unresolvedRecovery.status).toBe(409);
+
     await application.json(`${url}/messages`, {
       method: "POST", body: JSON.stringify({ message: "Hit Codex quota with a background server" }),
     });
@@ -115,6 +129,12 @@ test("users continue a quota-blocked Codex conversation after systemError while 
     expect(activity.observation).toBe("available");
     expect(activity.principalProcessing).toBe(false);
     expect(activity.activities?.some((item) => item.kind === "process" && item.status === "running")).toBe(true);
+
+    // Scheduling and continuing must succeed without being poisoned by the earlier orphaned unknown receipt.
+    const scheduled = (await application.json<Chat>(`${url}/provider-recovery`, {
+      method: "POST", body: JSON.stringify({ action: "schedule" }),
+    })).data;
+    expect(scheduled.state.harness?.providerLimit?.continuation?.status).toBe("scheduled");
 
     // Continue directly while the background server is still running and the thread is in systemError.
     await application.json(`${url}/provider-recovery`, {

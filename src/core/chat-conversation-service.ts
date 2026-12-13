@@ -71,7 +71,7 @@ import { createChatLatencyTimer } from "./chat-latency-instrumentation";
 import { createIdempotentAsyncOperation, withTimeout } from "../utils/async-operation";
 import type { QueuedChatMessage } from "@/shared/chat";
 import type { HarnessInputAdmission } from "@/shared/harness-control";
-import { isHarnessInputValidationError, retainHarnessInputReceipt } from "./harness-input-ledger";
+import { clearAdmittedAndOrphanedUnknownReceipts, isHarnessInputValidationError, retainHarnessInputReceipt } from "./harness-input-ledger";
 import { createTransientHarnessSession, cleanupTransientHarnessSession } from "./harness-session";
 import { HarnessError } from "../backends/harness-errors";
 import { logHarnessFailure, readHarnessDiagnostic, runHarnessOperation } from "../backends/harness-diagnostics";
@@ -486,21 +486,26 @@ export class ChatConversationService implements ChatConversationPort {
           historyPromptContext: historyPromptContext ?? undefined,
           inputIds: options.clearQueuedMessageIds?.length ? options.clearQueuedMessageIds : [userMessage.id],
           onAdmitted: async () => {
-            const updated = await this.state.mutateState(chat.config.id, (latest) => ({
-              ...latest.state,
-              messages: deferQueuedMessage
-                ? [...latest.state.messages.filter((message) => message.id !== userMessage.id), userMessage]
-                : latest.state.messages,
-              queuedMessages: latest.state.queuedMessages?.filter(
+            const updated = await this.state.mutateState(chat.config.id, (latest) => {
+              const remainingQueuedMessages = latest.state.queuedMessages?.filter(
                 (entry) => !options.clearQueuedMessageIds?.includes(entry.id),
-              ),
-              harness: {
-                ...latest.state.harness,
-                inputs: latest.state.harness?.inputs?.filter((receipt) =>
-                  receipt.admission.inputId !== userMessage.id
-                  && !options.clearQueuedMessageIds?.includes(receipt.admission.inputId)),
-              },
-            }));
+              );
+              return {
+                ...latest.state,
+                messages: deferQueuedMessage
+                  ? [...latest.state.messages.filter((message) => message.id !== userMessage.id), userMessage]
+                  : latest.state.messages,
+                queuedMessages: remainingQueuedMessages,
+                harness: {
+                  ...latest.state.harness,
+                  inputs: clearAdmittedAndOrphanedUnknownReceipts(latest.state.harness?.inputs, {
+                    admittedInputIds: [userMessage.id, ...(options.clearQueuedMessageIds ?? [])],
+                    queuedMessages: remainingQueuedMessages,
+                    questions: latest.state.harness?.questions,
+                  }),
+                },
+              };
+            });
             if (deferQueuedMessage) this.emitMessage(updated, userMessage);
             this.emitChatUpdated(updated);
           },

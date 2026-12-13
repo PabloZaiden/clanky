@@ -9,6 +9,7 @@ import { isQuestionOpen } from "@/shared/harness-questions";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { DomainError } from "@/domain/domain-error";
 import { ChatHistoryExportService } from "./chat-history-export-service";
+import { pruneSupersededOrphanedInputReceipts } from "./harness-input-ledger";
 import type {
   ChatConversationPort,
   ChatSessionPort,
@@ -57,7 +58,7 @@ export class ChatHistoryRecoveryService {
     chatId: string,
     options: ReconnectChatOptions,
   ): Promise<Chat | null> {
-    const originalChat = await this.state.getChatSummary(chatId);
+    const originalChat = await this.state.getChat(chatId);
     if (!originalChat) {
       return null;
     }
@@ -209,6 +210,7 @@ export class ChatHistoryRecoveryService {
           lastActivityAt: createTimestamp(),
           harness: {
             ...current.state.harness,
+            inputs: pruneSupersededOrphanedInputReceipts(current.state).inputs,
             historyRecovery: { ...recovery, status: "pending" },
           },
         };
@@ -284,7 +286,7 @@ export class ChatHistoryRecoveryService {
         "Remove or send the queued messages before continuing from history.",
       );
     }
-    if (chat.state.harness?.inputs?.some(
+    if (pruneSupersededOrphanedInputReceipts(chat.state).inputs?.some(
       (receipt) => receipt.admission.status === "unknown",
     )) {
       throw new DomainError(
@@ -315,7 +317,7 @@ export class ChatHistoryRecoveryService {
 
   private hasUnresolvedWork(chat: Chat): boolean {
     return (chat.state.queuedMessages ?? []).length > 0
-      || Boolean(chat.state.harness?.inputs?.some(
+      || Boolean(pruneSupersededOrphanedInputReceipts(chat.state).inputs?.some(
         (receipt) => receipt.admission.status === "unknown",
       ))
       || Boolean(chat.state.harness?.questions?.some(isQuestionOpen))

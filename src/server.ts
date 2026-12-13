@@ -783,6 +783,11 @@ export async function getWebAppServer(
         } else {
           await controllerWorkerConnectionService.startRuntime(
             async (request) => await appServer.handleRequest(request),
+            {
+              onWorkerAuthenticated: (workerNodeId) => {
+                remoteChatRecovery.wake(workerNodeId);
+              },
+            },
           );
           await controllerRelayService.startRuntime(
             async (request) => await appServer.handleRequest(request),
@@ -793,6 +798,7 @@ export async function getWebAppServer(
                 );
               },
               onReady: async () => {
+                remoteChatRecovery.wake();
                 await runForEachActiveUser(async () => {
                   await previewSessionManager.retryPendingCleanup();
                 });

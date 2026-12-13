@@ -150,6 +150,9 @@ export class CodexMethodDispatcher {
   }
 
   private async startTurn(params: Record<string, unknown>): Promise<CodexDispatchResult> {
+    if (Array.isArray(params["input"]) && JSON.stringify(params["input"]).includes("Fail turn/start with an uncertain RPC error")) {
+      throw Object.assign(new Error("Synthetic uncertain turn/start failure"), { code: -32000 });
+    }
     const turn = await this.store.beginTurn(params);
     return { result: { turn: buildTurn(turn.turn) }, turn };
   }
