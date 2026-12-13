@@ -196,23 +196,30 @@ export class ChatInteractionService implements ChatInteractionPort {
       return null;
     }
 
-    const queuedMessages = chat.state.queuedMessages ?? [];
-    if (chat.state.harness?.integrity === "invalid") throw new HarnessError("harness_request_failed", "Input admission history is corrupt.");
-    if (chat.state.harness?.inputs?.some((receipt) => receipt.admission.inputId === queuedMessageId && receipt.admission.status !== "rejected")) {
-      throw new HarnessError("harness_input_unresolved", "This input has unknown native admission and cannot be removed as an unsent message.");
-    }
-    const nextQueuedMessages = queuedMessages.filter((queuedMessage) => queuedMessage.id !== queuedMessageId);
-    if (nextQueuedMessages.length === queuedMessages.length) {
-      return chat;
-    }
-
-    const updated = await this.state.updateState(chat, {
-      ...chat.state,
-      queuedMessages: nextQueuedMessages,
-      harness: updateQuestionAnswerStatus(chat.state.harness, queuedMessageId, "pending"),
-      lastActivityAt: createTimestamp(),
+    let removed = false;
+    const updated = await this.state.mutateState(chatId, (current) => {
+      const queuedMessages = current.state.queuedMessages ?? [];
+      if (current.state.harness?.integrity === "invalid") {
+        throw new HarnessError("harness_request_failed", "Input admission history is corrupt.");
+      }
+      if (current.state.harness?.inputs?.some((receipt) => receipt.admission.inputId === queuedMessageId && receipt.admission.status !== "rejected")) {
+        throw new HarnessError("harness_input_unresolved", "This input has unknown native admission and cannot be removed as an unsent message.");
+      }
+      const nextQueuedMessages = queuedMessages.filter((queuedMessage) => queuedMessage.id !== queuedMessageId);
+      if (nextQueuedMessages.length === queuedMessages.length) {
+        return undefined;
+      }
+      removed = true;
+      return {
+        ...current.state,
+        queuedMessages: nextQueuedMessages,
+        harness: updateQuestionAnswerStatus(current.state.harness, queuedMessageId, "pending"),
+        lastActivityAt: createTimestamp(),
+      };
     });
-    this.state.emitChatUpdated(updated);
+    if (removed) {
+      this.state.emitChatUpdated(updated);
+    }
     return updated;
   }
 
@@ -571,22 +578,26 @@ export class ChatInteractionService implements ChatInteractionPort {
       transcriptMessage: input.transcriptMessage,
       clientId: input.clientId,
     };
-    if ((chat.state.queuedMessages?.length ?? 0) >= 200) throw new HarnessError("harness_input_capacity", "Queued input capacity reached.");
-    const blockedMessageIds = new Set(
-      (chat.state.harness?.inputs ?? [])
-        .filter((receipt) => receipt.admission.status !== "rejected")
-        .map((receipt) => receipt.admission.inputId),
-    );
-    assertChatAttachmentBudget(getQueuedPromptAttachmentByteLength(
-      chat.state.queuedMessages ?? [],
-      { ...input, transcriptMessage: queuedMessage.transcriptMessage },
-      blockedMessageIds,
-    ));
-    const updated = await this.state.updateState(chat, {
-      ...chat.state,
-      queuedMessages: [...(chat.state.queuedMessages ?? []), queuedMessage],
-      harness: updateQuestionAnswerStatus(chat.state.harness, queuedMessage.id, "queued"),
-      lastActivityAt: now,
+    const updated = await this.state.mutateState(chat.config.id, (current) => {
+      if ((current.state.queuedMessages?.length ?? 0) >= 200) {
+        throw new HarnessError("harness_input_capacity", "Queued input capacity reached.");
+      }
+      const blockedMessageIds = new Set(
+        (current.state.harness?.inputs ?? [])
+          .filter((receipt) => receipt.admission.status !== "rejected")
+          .map((receipt) => receipt.admission.inputId),
+      );
+      assertChatAttachmentBudget(getQueuedPromptAttachmentByteLength(
+        current.state.queuedMessages ?? [],
+        { ...input, transcriptMessage: queuedMessage.transcriptMessage },
+        blockedMessageIds,
+      ));
+      return {
+        ...current.state,
+        queuedMessages: [...(current.state.queuedMessages ?? []), queuedMessage],
+        harness: updateQuestionAnswerStatus(current.state.harness, queuedMessage.id, "queued"),
+        lastActivityAt: now,
+      };
     });
     this.state.emitChatUpdated(updated);
     // Async answers must reach the active turn instead of waiting for it to finish.

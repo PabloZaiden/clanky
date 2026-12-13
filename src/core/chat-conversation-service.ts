@@ -495,16 +495,29 @@ export class ChatConversationService implements ChatConversationPort {
         signal: startupOperation.controller.signal,
       });
       throwIfChatStartupAborted(startupOperation.controller.signal);
-      if (current.config.startWithPlan && !current.config.planningKickoffMessageId && !answerInputId) {
+      const kickoffCandidateId = options.clearQueuedMessageIds?.[0] ?? userMessage.id;
+      if (
+        current.config.startWithPlan
+        && !current.config.planningKickoffMessageId
+        && !answerInputId
+        && !options.isProviderContinuation
+      ) {
         await new ChatDirectoryService(this.state).preparePlanningKickoff(current.config.id);
         throwIfChatStartupAborted(startupOperation.controller.signal);
         // Bind before dispatch so a reconnect cannot apply guidance to a different input.
-        const planningKickoff = await this.state.claimPlanningKickoff(current.config.id, userMessage.id);
+        const planningKickoff = await this.state.claimPlanningKickoff(current.config.id, kickoffCandidateId);
         if (planningKickoff) {
-          current = { ...current, config: { ...current.config, planningKickoffMessageId: userMessage.id } };
+          current = { ...current, config: { ...current.config, planningKickoffMessageId: kickoffCandidateId } };
         }
       }
-      if (current.config.planningKickoffMessageId === userMessage.id) {
+      const matchesPlanningKickoff = Boolean(
+        current.config.planningKickoffMessageId
+        && (
+          current.config.planningKickoffMessageId === userMessage.id
+          || options.clearQueuedMessageIds?.includes(current.config.planningKickoffMessageId)
+        ),
+      );
+      if (matchesPlanningKickoff) {
         userMessage = { ...userMessage, content: `${INITIAL_PLANNING_GUIDANCE}\n\n${input.message}` };
         activeTurn.message = userMessage;
         if (current.state.messages.some((message) => message.id === userMessage.id)) {
@@ -517,7 +530,7 @@ export class ChatConversationService implements ChatConversationPort {
             ? [{ type: "text" as const, text: historyPromptContext.instruction }]
             : []),
           ...buildPromptParts(
-            current.config.planningKickoffMessageId === userMessage.id ? userMessage.content : input.message,
+            matchesPlanningKickoff ? userMessage.content : input.message,
             input.attachments, attachmentFiles,
           ),
         ],

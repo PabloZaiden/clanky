@@ -509,133 +509,138 @@ export class ChatStateService implements ChatStatePort {
     options?: MarkChatErrorOptions,
   ): Promise<Chat> {
     const now = createTimestamp();
-    const nowMs = Date.now();
-    const modelId = chat.config.model.modelID;
     const rawLimit = readProviderLimit(code, details);
-    const subscriptionLimits = options?.subscriptionLimits ?? chat.state.usage?.subscriptionLimits;
-    const resolvedRetryAt = rawLimit
-      ? resolveProviderLimitRetryAt(rawLimit, subscriptionLimits, nowMs, modelId)
-      : undefined;
-    const limit = rawLimit
-      ? { ...rawLimit, ...(resolvedRetryAt ? { retryAt: resolvedRetryAt } : {}) }
-      : undefined;
-    const previous = chat.state.harness?.providerLimit;
-    const attemptingContinuation = previous?.continuation?.status === "attempting" ? previous.continuation : undefined;
-    let nextContinuation: typeof attemptingContinuation;
-    if (limit && attemptingContinuation) {
-      if (limit.kind === "billing") {
-        nextContinuation = {
-          ...attemptingContinuation,
-          status: "paused",
-          nextAttemptAt: undefined,
-          reason: "Billing requires your attention.",
-        };
-      } else if (attemptingContinuation.attempts >= MAX_PROVIDER_CONTINUATION_ATTEMPTS) {
-        nextContinuation = {
-          ...attemptingContinuation,
-          status: "paused",
-          nextAttemptAt: undefined,
-          reason: "Automatic continuation stopped after 12 attempts.",
-        };
-      } else {
-        const nextAttemptAt = nextProviderContinuationAt(limit, subscriptionLimits, nowMs, {
-          afterRejection: true,
-          modelId,
-        });
-        nextContinuation = nextAttemptAt
-          ? {
-              ...attemptingContinuation,
-              status: "scheduled",
-              nextAttemptAt,
-              reason: undefined,
-            }
-          : {
-              ...attemptingContinuation,
-              status: "paused",
-              nextAttemptAt: undefined,
-              reason: "Quota is still unavailable and the provider did not report a future reset time. Continue manually.",
-            };
-      }
-    }
+    const commitMessage = !rawLimit ? options?.commitMessage : undefined;
 
-    const standaloneBlocked = Boolean(limit && isStandaloneChat(chat));
-    const rollbackMessageId = standaloneBlocked ? options?.rollbackMessageId : undefined;
-    const commitMessage = !limit ? options?.commitMessage : undefined;
-    const nextMessages = rollbackMessageId
-      ? chat.state.messages.filter((entry) => entry.id !== rollbackMessageId)
-      : commitMessage
-        ? (chat.state.messages.some((entry) => entry.id === commitMessage.id)
-            ? chat.state.messages.map((entry) => entry.id === commitMessage.id ? commitMessage : entry)
-            : [...chat.state.messages, commitMessage])
-        : chat.state.messages;
-    const nextQueuedMessages = standaloneBlocked && options?.requeueMessages?.length
-      ? prependQueuedMessages(chat.state.queuedMessages, options.requeueMessages)
-      : chat.state.queuedMessages;
-    const nextState: ChatState = {
-      ...chat.state,
-      messages: nextMessages,
-      queuedMessages: nextQueuedMessages,
-      status: standaloneBlocked ? "blocked" : "failed",
-      error: {
-        message,
-        timestamp: now,
-        ...(code ? { code } : {}),
-      },
-      completedAt: now,
-      harness: {
-        ...chat.state.harness,
-        lastFailure: readHarnessDiagnostic(details) ?? chat.state.harness?.lastFailure,
-        deferredTurn: undefined,
-        providerLimit: limit ? {
-          ...limit,
-          id: attemptingContinuation ? previous!.id : crypto.randomUUID(),
-          ...(nextContinuation ? { continuation: nextContinuation } : {}),
-        } : undefined,
-        activeTurnAttachmentBytes: 0,
-        questions: closeOpenQuestions(chat.state.harness?.questions, "expired"),
-      },
-      startupStage: undefined,
-      pendingPermissionRequests: (chat.state.pendingPermissionRequests ?? []).map((request) =>
-        request.status === "pending"
-          ? {
-              ...request,
-              status: "cancelled",
-              resolvedAt: now,
-              error: message,
-            }
-          : request
-      ),
-      activeMessageId: undefined,
-      interruptRequested: false,
-      lastActivityAt: now,
-    };
-    const transcriptChanges = rollbackMessageId
-      ? createTranscriptChangeSet(nextState, [], [{ id: rollbackMessageId, kind: "message" }])
-      : commitMessage
-        ? createTranscriptChangeSet(nextState, [{
-            id: commitMessage.id,
-            kind: "message",
-            timestamp: commitMessage.timestamp,
-            payload: commitMessage,
-          }])
+    const updated = await this.mutations.run(chat.config.id, async () => {
+      const current = await this.getChat(chat.config.id) ?? chat;
+      const nowMs = Date.now();
+      const modelId = current.config.model.modelID;
+      const subscriptionLimits = options?.subscriptionLimits ?? current.state.usage?.subscriptionLimits;
+      const resolvedRetryAt = rawLimit
+        ? resolveProviderLimitRetryAt(rawLimit, subscriptionLimits, nowMs, modelId)
         : undefined;
+      const limit = rawLimit
+        ? { ...rawLimit, ...(resolvedRetryAt ? { retryAt: resolvedRetryAt } : {}) }
+        : undefined;
+      const previous = current.state.harness?.providerLimit;
+      const attemptingContinuation = previous?.continuation?.status === "attempting" ? previous.continuation : undefined;
+      let nextContinuation: typeof attemptingContinuation;
+      if (limit && attemptingContinuation) {
+        if (limit.kind === "billing") {
+          nextContinuation = {
+            ...attemptingContinuation,
+            status: "paused",
+            nextAttemptAt: undefined,
+            reason: "Billing requires your attention.",
+          };
+        } else if (attemptingContinuation.attempts >= MAX_PROVIDER_CONTINUATION_ATTEMPTS) {
+          nextContinuation = {
+            ...attemptingContinuation,
+            status: "paused",
+            nextAttemptAt: undefined,
+            reason: "Automatic continuation stopped after 12 attempts.",
+          };
+        } else {
+          const nextAttemptAt = nextProviderContinuationAt(limit, subscriptionLimits, nowMs, {
+            afterRejection: true,
+            modelId,
+          });
+          nextContinuation = nextAttemptAt
+            ? {
+                ...attemptingContinuation,
+                status: "scheduled",
+                nextAttemptAt,
+                reason: undefined,
+              }
+            : {
+                ...attemptingContinuation,
+                status: "paused",
+                nextAttemptAt: undefined,
+                reason: "Quota is still unavailable and the provider did not report a future reset time. Continue manually.",
+              };
+        }
+      }
 
-    const updated = await this.updateState(chat, nextState, {
-      ...(transcriptChanges ? { transcriptChanges } : {}),
+      const standaloneBlocked = Boolean(limit && isStandaloneChat(current));
+      const rollbackMessageId = standaloneBlocked ? options?.rollbackMessageId : undefined;
+      const nextMessages = rollbackMessageId
+        ? current.state.messages.filter((entry) => entry.id !== rollbackMessageId)
+        : commitMessage
+          ? (current.state.messages.some((entry) => entry.id === commitMessage.id)
+              ? current.state.messages.map((entry) => entry.id === commitMessage.id ? commitMessage : entry)
+              : [...current.state.messages, commitMessage])
+          : current.state.messages;
+      const nextQueuedMessages = standaloneBlocked && options?.requeueMessages?.length
+        ? prependQueuedMessages(current.state.queuedMessages, options.requeueMessages)
+        : current.state.queuedMessages;
+      const nextState: ChatState = {
+        ...current.state,
+        messages: nextMessages,
+        queuedMessages: nextQueuedMessages,
+        status: standaloneBlocked ? "blocked" : "failed",
+        error: {
+          message,
+          timestamp: now,
+          ...(code ? { code } : {}),
+        },
+        completedAt: now,
+        harness: {
+          ...current.state.harness,
+          lastFailure: readHarnessDiagnostic(details) ?? current.state.harness?.lastFailure,
+          deferredTurn: undefined,
+          providerLimit: limit ? {
+            ...limit,
+            id: attemptingContinuation ? previous!.id : crypto.randomUUID(),
+            ...(nextContinuation ? { continuation: nextContinuation } : {}),
+          } : undefined,
+          activeTurnAttachmentBytes: 0,
+          questions: closeOpenQuestions(current.state.harness?.questions, "expired"),
+        },
+        startupStage: undefined,
+        pendingPermissionRequests: (current.state.pendingPermissionRequests ?? []).map((request) =>
+          request.status === "pending"
+            ? {
+                ...request,
+                status: "cancelled",
+                resolvedAt: now,
+                error: message,
+              }
+            : request
+        ),
+        activeMessageId: undefined,
+        interruptRequested: false,
+        lastActivityAt: now,
+      };
+      const transcriptChanges = rollbackMessageId
+        ? createTranscriptChangeSet(nextState, [], [{ id: rollbackMessageId, kind: "message" }])
+        : commitMessage
+          ? createTranscriptChangeSet(nextState, [{
+              id: commitMessage.id,
+              kind: "message",
+              timestamp: commitMessage.timestamp,
+              payload: commitMessage,
+            }])
+          : undefined;
+
+      return this.persistState(current, nextState, {
+        ...(transcriptChanges ? { transcriptChanges } : {}),
+      });
     });
+
     if (commitMessage) {
       this.emitter.emit({
         type: "chat.message",
-        chatId: chat.config.id,
-        scope: chat.config.scope,
+        chatId: updated.config.id,
+        scope: updated.config.scope,
         message: updated.state.messages.find((entry) => entry.id === commitMessage.id) ?? commitMessage,
         timestamp: commitMessage.timestamp,
       });
     }
     this.emitter.emit({
       type: "chat.error",
-      chatId: chat.config.id,
-      scope: chat.config.scope,
+      chatId: updated.config.id,
+      scope: updated.config.scope,
       message,
       ...(code ? { code } : {}),
       timestamp: now,
