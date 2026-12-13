@@ -36,7 +36,9 @@ import type { MessageAttachment } from "@/shared/message-attachments";
 import type { Workspace } from "@/shared/workspace";
 import type { EventStream } from "../utils/event-stream";
 import type { SimpleEventEmitter } from "./event-emitter";
-import type { HarnessActivitySnapshot, HarnessActivityStopResult, HarnessCapabilities, HarnessInputAdmission } from "@/shared/harness-control";
+import type { HarnessActivitySnapshot, HarnessActivityStopResult, HarnessCapabilities, HarnessInputAdmission, HarnessUsageReadOptions } from "@/shared/harness-control";
+import type { SubscriptionLimitsSnapshot } from "@/shared/harness-usage";
+import type { ProviderContinuation, ProviderLimitPendingInput } from "@/shared/provider-limit";
 import type { QueuedChatMessage } from "@/shared/chat";
 import type { ChatTrashService } from "./chat-trash-service";
 import type { LiveTranscriptState } from "./transcript-stream-projection";
@@ -80,6 +82,23 @@ export interface CreateExecutionHostChatOptions {
 
 export interface ReconnectChatOptions {
   signal?: AbortSignal;
+}
+
+export interface MarkChatErrorOptions {
+  rollbackMessageId?: string;
+  commitMessage?: MessageData;
+  clearQueuedMessageIds?: readonly string[];
+  pendingInput?: ProviderLimitPendingInput;
+  preserveContinuation?: Pick<ProviderContinuation, "conversation" | "model" | "actor">;
+  subscriptionLimits?: SubscriptionLimitsSnapshot;
+}
+
+export interface DispatchMessageOptions {
+  clearQueuedMessageIds?: readonly string[];
+  deferUntilAccepted?: boolean;
+  pendingInputOnLimit?: ProviderLimitPendingInput;
+  preserveContinuationOnLimit?: Pick<ProviderContinuation, "conversation" | "model" | "actor">;
+  isProviderContinuation?: boolean;
 }
 
 export interface DeleteChatOptions {
@@ -179,7 +198,13 @@ export interface ChatStatePort {
     startupStage: ChatStartupStage | undefined,
     options?: { expectedStatus?: ChatStatus },
   ): Promise<Chat>;
-  markChatError(chat: Chat, message: string, code?: string, details?: Readonly<Record<string, unknown>>): Promise<Chat>;
+  markChatError(
+    chat: Chat,
+    message: string,
+    code?: string,
+    details?: Readonly<Record<string, unknown>>,
+    options?: MarkChatErrorOptions,
+  ): Promise<Chat>;
   deletePersistedChat(chatId: string): Promise<boolean>;
   emitChatCreated(chat: Chat, timestamp: string): void;
   emitChatUpdated(chat: ChatMetadata, timestamp?: string): void;
@@ -207,6 +232,7 @@ export interface ChatWorktreePort {
 export interface ChatSessionPort {
   getChatAdapter(chat: Chat): Promise<HarnessCapabilities["adapter"]>;
   getActivity(chatId: string): Promise<HarnessActivitySnapshot>;
+  refreshUsage(chatId: string, options?: HarnessUsageReadOptions): Promise<SubscriptionLimitsSnapshot | undefined>;
   stopActivity(chatId: string, activityId: string): Promise<HarnessActivityStopResult>;
   getChatBackend(chatId: string, workspaceId?: string): Backend;
   ensureBackendConnected(
@@ -257,9 +283,7 @@ export interface ChatConversationPort {
   dispatchMessage(
     chat: Chat,
     input: NormalizedChatMessageInput,
-    options?: {
-      clearQueuedMessageIds?: readonly string[];
-    },
+    options?: DispatchMessageOptions,
   ): Promise<Chat>;
   interruptChat(chatId: string, reason?: string, signal?: AbortSignal): Promise<Chat | null>;
   waitForChatIdle(chatId: string, timeoutMs?: number, signal?: AbortSignal): Promise<Chat>;

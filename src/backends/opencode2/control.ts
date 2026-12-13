@@ -34,12 +34,12 @@ export class OpenCodeControl implements HarnessControl {
     client: OpenCodeClient; sessions: OpenCodeSessionService; directory: string; controlTools: OpenCodeControlTools;
   }) {}
 
-  private async readSubscriptionLimits(): Promise<SubscriptionLimitsSnapshot | undefined> {
+  private async readSubscriptionLimits(force = false): Promise<SubscriptionLimitsSnapshot | undefined> {
     const { client, directory } = this.resolve();
     const readLimits = client.experimental?.usage?.limits;
     if (typeof readLimits !== "function") return this.subscriptionLimits;
     const now = Date.now();
-    if (this.limitsFetchedAt > 0 && now - this.limitsFetchedAt < SUBSCRIPTION_LIMIT_POLL_INTERVAL_MS) {
+    if (!force && this.limitsFetchedAt > 0 && now - this.limitsFetchedAt < SUBSCRIPTION_LIMIT_POLL_INTERVAL_MS) {
       return this.subscriptionLimits;
     }
     this.limitsFetchedAt = now;
@@ -52,7 +52,7 @@ export class OpenCodeControl implements HarnessControl {
     return this.subscriptionLimits;
   }
 
-  async getUsage(rootId: string): Promise<HarnessUsageSnapshot> {
+  async getUsage(rootId: string, options?: { forceRefreshLimits?: boolean }): Promise<HarnessUsageSnapshot> {
     const { client, sessions } = this.resolve();
     sessions.get(rootId);
     const descendants = await sessions.reconcileDescendants(rootId);
@@ -70,7 +70,7 @@ export class OpenCodeControl implements HarnessControl {
         },
       });
     }
-    const subscriptionLimits = await this.readSubscriptionLimits();
+    const subscriptionLimits = await this.readSubscriptionLimits(options?.forceRefreshLimits);
     return {
       observedAt: new Date().toISOString(),
       coverage: "complete",

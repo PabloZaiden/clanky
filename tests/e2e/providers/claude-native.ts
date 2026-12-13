@@ -34,6 +34,8 @@ let parentUuid: string | null = null;
 let processing = false;
 let tokens = 0;
 let backgroundController: AbortController | undefined;
+let usageUnavailable = false;
+let opusExhausted = false;
 
 function send(value: Record<string, unknown>): void { process.stdout.write(`${JSON.stringify(value)}\n`); }
 
@@ -116,10 +118,28 @@ async function execute(frame: Record<string, unknown>): Promise<void> {
   await event({ type: "system", subtype: "init", model }, false);
   await event({ type: "system", subtype: "background_tasks_changed", tasks: [] }, false);
   await event({ type: "user", message, uuid: frame["uuid"] }, true);
-  if (prompt.startsWith("Wait for my plan quota to reset at ")) {
-    const reset = Date.parse(prompt.slice("Wait for my plan quota to reset at ".length));
+  if (prompt.startsWith("Wait for my plan quota to reset at ")
+    || prompt.startsWith("Wait for Claude rate_limit_event without usage API for ")
+    || prompt.startsWith("Wait for Claude Sonnet reset while Opus is exhausted for ")) {
+    let reset: number;
+    if (prompt.startsWith("Wait for my plan quota to reset at ")) {
+      reset = Date.parse(prompt.slice("Wait for my plan quota to reset at ".length));
+    } else if (prompt.startsWith("Wait for Claude rate_limit_event without usage API for ")) {
+      usageUnavailable = true;
+      reset = Date.now() + Number.parseInt(prompt.slice("Wait for Claude rate_limit_event without usage API for ".length), 10);
+    } else {
+      opusExhausted = true;
+      reset = Date.now() + Number.parseInt(prompt.slice("Wait for Claude Sonnet reset while Opus is exhausted for ".length), 10);
+    }
     if (!Number.isFinite(reset)) throw new Error("A quota reset timestamp is required.");
     const explanation = "Your plan usage limit has been reached.";
+    await event({
+      type: "assistant",
+      message: {
+        id: crypto.randomUUID(), role: "assistant", model,
+        content: [{ type: "text", text: "Started working before hitting the plan quota limit." }],
+      },
+    }, true);
     await event({ type: "rate_limit_event", rate_limit_info: {
       status: "rejected", rateLimitType: "five_hour", resetsAt: reset / 1000,
     } });
@@ -242,7 +262,10 @@ async function dispatch(frame: Record<string, unknown>): Promise<void> {
       tools = record(catalog) && Array.isArray(catalog["tools"])
         ? catalog["tools"].filter((tool): tool is { name: string } => record(tool) && typeof tool["name"] === "string") : [];
       response = {
-        commands: [], agents: [], models: [{ value: "claude-sanity", displayName: "Claude sanity", description: "External native fixture", supportsEffort: true, supportedEffortLevels: ["low", "high"] }],
+        commands: [], agents: [], models: [
+          { value: "claude-sanity", displayName: "Claude sanity", description: "External native fixture", supportsEffort: true, supportedEffortLevels: ["low", "high"] },
+          { value: "claude-sonnet-4-6", displayName: "Claude Sonnet 4.6", description: "External native Sonnet fixture", supportsEffort: true, supportedEffortLevels: ["low", "high"] },
+        ],
         hooks_applied: true, hook_on_failure_supported: true,
         sdk_mcp_manifests_parked: record(manifest) ? { clanky: "parked" } : {},
         claude_code_version: "2.1.322", session_state: "idle",
@@ -263,10 +286,13 @@ async function dispatch(frame: Record<string, unknown>): Promise<void> {
           model_usage: {},
         },
         subscription_type: "max",
-        rate_limits_available: true,
-        rate_limits: {
+        rate_limits_available: !usageUnavailable,
+        rate_limits: usageUnavailable ? null : {
           five_hour: { utilization: 42, resets_at: new Date(Date.now() + 3_600_000).toISOString() },
           seven_day: { utilization: 18, resets_at: new Date(Date.now() + 86_400_000 * 4).toISOString() },
+          ...(opusExhausted ? {
+            seven_day_opus: { utilization: 100, resets_at: new Date(Date.now() + 86_400_000).toISOString() },
+          } : {}),
           extra_usage: { is_enabled: false, monthly_limit: null, used_credits: null, utilization: null },
         },
         behaviors: null,

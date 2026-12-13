@@ -7,7 +7,8 @@ import type { PromptInput } from "./harness-input";
 import type { ExecutionHostBinding } from "./execution-host";
 import type { HarnessQuestionRequest } from "./harness-questions";
 import type { HarnessUsageSnapshot } from "./harness-usage";
-import type { ChatProviderLimit } from "./provider-limit";
+import type { MessageAttachment } from "./message-attachments";
+import type { ChatProviderLimit, ProviderContinuation, ProviderLimitPendingInput } from "./provider-limit";
 import type { HarnessDiagnostic } from "./harness-diagnostics";
 
 export type HarnessQuestionPolicy = "interactive" | "unattended";
@@ -118,9 +119,23 @@ export interface HarnessInputReceipt {
   submittedAt: string;
 }
 
+export interface HarnessDeferredTurn {
+  nativeId: string;
+  message: {
+    id: string;
+    role: "user";
+    content: string;
+    attachments?: MessageAttachment[];
+    timestamp: string;
+  };
+  pendingInput?: ProviderLimitPendingInput;
+  preserveContinuation?: Pick<ProviderContinuation, "conversation" | "model" | "actor">;
+}
+
 export interface HarnessConversationState {
   lastFailure?: HarnessDiagnostic;
   providerLimit?: ChatProviderLimit;
+  deferredTurn?: HarnessDeferredTurn;
   capabilities?: HarnessCapabilities;
   remoteExecutionLost?: true;
   activeTurnAttachmentBytes?: number;
@@ -150,9 +165,13 @@ export type HarnessCleanupResult =
   | { status: "pending"; activityIds: string[] }
   | { status: "unavailable"; reason: "unsupported" | "disconnected" | "gap" };
 
+export interface HarnessUsageReadOptions {
+  forceRefreshLimits?: boolean;
+}
+
 export interface HarnessControl {
   readonly capabilities: HarnessCapabilities;
-  getUsage?(sessionId: string): Promise<HarnessUsageSnapshot>;
+  getUsage?(sessionId: string, options?: HarnessUsageReadOptions): Promise<HarnessUsageSnapshot>;
   getActivity(sessionId: string): Promise<HarnessActivitySnapshot>;
   stopActivity(sessionId: string, activityId: string): Promise<HarnessActivityStopResult>;
   /** Unsupported/model-validation errors are pre-admission; uncertain RPC outcomes return unknown. */
