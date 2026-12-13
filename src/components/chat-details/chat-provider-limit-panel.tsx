@@ -26,10 +26,6 @@ export function ChatProviderLimitPanel({ chat, onChatSnapshot }: {
     Date.now(),
     chat.config.model.modelID,
   ) || scheduled;
-  const pendingInput = blocked ? limit.pendingInput : undefined;
-  const pendingPreview = pendingInput
-    ? pendingInput.content.trim() || `${pendingInput.attachments?.length ?? 0} attachment${pendingInput.attachments?.length === 1 ? "" : "s"}`
-    : undefined;
   const formatTime = (time: string) => new Date(time).toLocaleString();
 
   async function recover(action: "continue" | "schedule" | "cancel"): Promise<void> {
@@ -57,11 +53,6 @@ export function ChatProviderLimitPanel({ chat, onChatSnapshot }: {
     <div role="status" className="mx-4 mt-3 min-w-0 shrink-0 rounded-md bg-amber-50 p-3 text-sm text-amber-950 dark:bg-amber-950/40 dark:text-amber-200">
       <p className="font-medium">{blocked ? `${providerLimitLabel(limit)} - execution stopped` : "Automatic continuation paused"}</p>
       {chat.state.error && <p className="mt-1 max-h-32 overflow-y-auto whitespace-pre-wrap break-words">{chat.state.error.message}</p>}
-      {pendingPreview && (
-        <p className="mt-2 line-clamp-2 break-words">
-          <span className="font-medium">Pending message:</span> {pendingPreview}
-        </p>
-      )}
       {blocked && limit.retryAt && (!scheduled || continuation.nextAttemptAt !== limit.retryAt) && (
         <p className="mt-2">Provider retry time: {formatTime(limit.retryAt)}</p>
       )}

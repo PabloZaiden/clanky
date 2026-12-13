@@ -58,6 +58,7 @@ import { KeyedOperationQueue } from "../utils/keyed-operation-queue";
 import { HarnessError } from "../backends/harness-errors";
 import { projectChatQuestionMessages } from "./chat-question-transcript";
 import { agentNotificationService } from "./agent-notification-service";
+import { prependQueuedMessages } from "./chat-queued-messages";
 import { isQuestionOpen } from "@/shared/harness-questions";
 import {
   MAX_PROVIDER_CONTINUATION_ATTEMPTS,
@@ -520,22 +521,18 @@ export class ChatStateService implements ChatStatePort {
       : undefined;
     const previous = chat.state.harness?.providerLimit;
     const attemptingContinuation = previous?.continuation?.status === "attempting" ? previous.continuation : undefined;
-    const preservedContinuation = !attemptingContinuation && limit && limit.kind !== "billing" && options?.preserveContinuation
-      ? { ...options.preserveContinuation, status: "scheduled" as const, attempts: 0 }
-      : undefined;
-    const baseContinuation = attemptingContinuation ?? preservedContinuation;
-    let nextContinuation: typeof baseContinuation;
-    if (limit && baseContinuation) {
+    let nextContinuation: typeof attemptingContinuation;
+    if (limit && attemptingContinuation) {
       if (limit.kind === "billing") {
         nextContinuation = {
-          ...baseContinuation,
+          ...attemptingContinuation,
           status: "paused",
           nextAttemptAt: undefined,
           reason: "Billing requires your attention.",
         };
-      } else if (baseContinuation.attempts >= MAX_PROVIDER_CONTINUATION_ATTEMPTS) {
+      } else if (attemptingContinuation.attempts >= MAX_PROVIDER_CONTINUATION_ATTEMPTS) {
         nextContinuation = {
-          ...baseContinuation,
+          ...attemptingContinuation,
           status: "paused",
           nextAttemptAt: undefined,
           reason: "Automatic continuation stopped after 12 attempts.",
@@ -547,13 +544,13 @@ export class ChatStateService implements ChatStatePort {
         });
         nextContinuation = nextAttemptAt
           ? {
-              ...baseContinuation,
+              ...attemptingContinuation,
               status: "scheduled",
               nextAttemptAt,
               reason: undefined,
             }
           : {
-              ...baseContinuation,
+              ...attemptingContinuation,
               status: "paused",
               nextAttemptAt: undefined,
               reason: "Quota is still unavailable and the provider did not report a future reset time. Continue manually.",
@@ -561,7 +558,8 @@ export class ChatStateService implements ChatStatePort {
       }
     }
 
-    const rollbackMessageId = limit ? options?.rollbackMessageId : undefined;
+    const standaloneBlocked = Boolean(limit && isStandaloneChat(chat));
+    const rollbackMessageId = standaloneBlocked ? options?.rollbackMessageId : undefined;
     const commitMessage = !limit ? options?.commitMessage : undefined;
     const nextMessages = rollbackMessageId
       ? chat.state.messages.filter((entry) => entry.id !== rollbackMessageId)
@@ -570,14 +568,14 @@ export class ChatStateService implements ChatStatePort {
             ? chat.state.messages.map((entry) => entry.id === commitMessage.id ? commitMessage : entry)
             : [...chat.state.messages, commitMessage])
         : chat.state.messages;
-    const nextQueuedMessages = options?.clearQueuedMessageIds?.length
-      ? chat.state.queuedMessages?.filter((entry) => !options.clearQueuedMessageIds!.includes(entry.id))
+    const nextQueuedMessages = standaloneBlocked && options?.requeueMessages?.length
+      ? prependQueuedMessages(chat.state.queuedMessages, options.requeueMessages)
       : chat.state.queuedMessages;
     const nextState: ChatState = {
       ...chat.state,
       messages: nextMessages,
       queuedMessages: nextQueuedMessages,
-      status: limit && isStandaloneChat(chat) ? "blocked" : "failed",
+      status: standaloneBlocked ? "blocked" : "failed",
       error: {
         message,
         timestamp: now,
@@ -591,7 +589,6 @@ export class ChatStateService implements ChatStatePort {
         providerLimit: limit ? {
           ...limit,
           id: attemptingContinuation ? previous!.id : crypto.randomUUID(),
-          ...(options?.pendingInput ? { pendingInput: options.pendingInput } : {}),
           ...(nextContinuation ? { continuation: nextContinuation } : {}),
         } : undefined,
         activeTurnAttachmentBytes: 0,

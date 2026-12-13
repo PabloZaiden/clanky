@@ -12,7 +12,6 @@ import type {
 import {
   getMessageAttachmentByteLength,
   MESSAGE_ATTACHMENT_MAX_TURN_BYTES,
-  MESSAGE_ATTACHMENT_MAX_TURN_MIB,
 } from "@/shared";
 import {
   ChatBusyError,
@@ -43,18 +42,10 @@ import type {
   NormalizedChatMessageInput,
 } from "./chat-service-contracts";
 import type { ReplyToChatQuestionRequest } from "@/contracts/api";
-import { requireCollaborationActor } from "../context/user-context";
 import { ChatProviderLimitService } from "./chat-provider-limit-service";
+import { chatAttachmentBudgetError, selectQueuedMessageBatch } from "./chat-queued-messages";
 
 const log = createLogger("chat-interaction-service");
-
-function chatAttachmentBudgetError(actualBytes: number): DomainError {
-  return new DomainError(
-    "chat_attachment_budget_exceeded",
-    `Attachments in a chat turn cannot exceed ${MESSAGE_ATTACHMENT_MAX_TURN_MIB} MiB.`,
-    { details: { actualBytes, maximumBytes: MESSAGE_ATTACHMENT_MAX_TURN_BYTES } },
-  );
-}
 
 function assertChatAttachmentBudget(actualBytes: number): void {
   if (actualBytes > MESSAGE_ATTACHMENT_MAX_TURN_BYTES) {
@@ -160,16 +151,9 @@ export class ChatInteractionService implements ChatInteractionPort {
     const input = this.normalizeMessageInput(options);
     assertChatAttachmentBudget(getMessageAttachmentByteLength(input.attachments));
     const previousLimit = chat.state.harness?.providerLimit;
-    const wasBlocked = chat.state.status === "blocked" && Boolean(previousLimit);
-    const preserveContinuationOnLimit = wasBlocked
-      && previousLimit?.continuation?.status === "scheduled"
-      && chat.state.session?.binding
-      ? {
-          conversation: chat.state.session.binding,
-          model: { ...chat.config.model },
-          actor: requireCollaborationActor(),
-        }
-      : undefined;
+    if (chat.state.status === "blocked" && previousLimit) {
+      return this.enqueueMessage(chat, input);
+    }
     const cancelled = previousLimit
       ? await this.state.mutateState(chatId, (current) => ({
           ...current.state, harness: { ...current.state.harness, providerLimit: undefined },
@@ -181,11 +165,15 @@ export class ChatInteractionService implements ChatInteractionPort {
     }
 
     try {
-      return await this.conversation.dispatchMessage(activeChat, input, {
-        ...(wasBlocked ? { deferUntilAccepted: true } : {}),
-        ...(preserveContinuationOnLimit ? { preserveContinuationOnLimit } : {}),
-      });
+      return await this.conversation.dispatchMessage(activeChat, input);
     } catch (error) {
+      if (isDomainError(error) && readProviderLimit(error.code, error.details)) {
+        const latest = await this.state.getChat(chatId);
+        if (latest && latest.state.status === "blocked" && latest.state.harness?.providerLimit) {
+          return latest;
+        }
+        throw error;
+      }
       if (!(error instanceof ChatBusyError)) {
         throw error;
       }
@@ -620,39 +608,25 @@ export class ChatInteractionService implements ChatInteractionPort {
     }
 
     if (chat.state.harness?.integrity === "invalid") throw new HarnessError("harness_request_failed", "Input admission history is corrupt.");
-    const blocked = new Set((chat.state.harness?.inputs ?? []).filter((receipt) => receipt.admission.status !== "rejected").map((receipt) => receipt.admission.inputId));
-    const availableMessages = (chat.state.queuedMessages ?? []).filter((message) => !blocked.has(message.id));
-    // Question replies own an existing transcript message and cannot be folded
-    // into a new combined composer message.
-    const first = availableMessages[0];
-    const boundary = availableMessages.findIndex((message, index) => index > 0
-      && (message.transcriptMessage || message.clientId !== first?.clientId));
-    const queuedMessages = first?.transcriptMessage ? availableMessages.slice(0, 1)
-      : boundary > 0 ? availableMessages.slice(0, boundary) : availableMessages;
-    if (queuedMessages.length === 0) {
-      return;
-    }
-
-    const message = queuedMessages
-      .map((queuedMessage) => queuedMessage.content.trim())
-      .filter((content) => content.length > 0)
-      .join("\n");
-    const attachments = queuedMessages.flatMap((queuedMessage) => queuedMessage.attachments ?? []);
-    if (!message && attachments.length === 0) {
+    const batch = selectQueuedMessageBatch(chat);
+    if (batch.emptyEntryIds.length > 0) {
+      const emptyIds = new Set(batch.emptyEntryIds);
       const updated = await this.state.updateState(chat, {
         ...chat.state,
-        queuedMessages: chat.state.queuedMessages?.filter((entry) => blocked.has(entry.id)),
+        queuedMessages: chat.state.queuedMessages?.filter((entry) => !emptyIds.has(entry.id)),
         lastActivityAt: createTimestamp(),
       });
       this.state.emitChatUpdated(updated);
       return;
     }
-    const attachmentBytes = getMessageAttachmentByteLength(attachments);
-    if (attachmentBytes > MESSAGE_ATTACHMENT_MAX_TURN_BYTES) {
-      const error = chatAttachmentBudgetError(attachmentBytes);
+    if (batch.entries.length === 0) {
+      return;
+    }
+    if (batch.attachmentBytes > MESSAGE_ATTACHMENT_MAX_TURN_BYTES) {
+      const error = chatAttachmentBudgetError(batch.attachmentBytes);
       log.error("Refusing to dispatch an oversized queued chat prompt", {
         chatId,
-        actualBytes: attachmentBytes,
+        actualBytes: batch.attachmentBytes,
         maximumBytes: MESSAGE_ATTACHMENT_MAX_TURN_BYTES,
       });
       await this.state.markChatError(chat, error.message, error.code);
@@ -663,11 +637,15 @@ export class ChatInteractionService implements ChatInteractionPort {
       await this.conversation.dispatchMessage(
         chat,
         {
-          message, attachments,
-          transcriptMessage: queuedMessages[0]?.transcriptMessage,
-          clientId: queuedMessages[0]?.clientId,
+          message: batch.message,
+          attachments: batch.attachments,
+          transcriptMessage: batch.entries[0]?.transcriptMessage,
+          clientId: batch.entries[0]?.clientId,
         },
-        { clearQueuedMessageIds: queuedMessages.map((entry) => entry.id) },
+        {
+          clearQueuedMessageIds: batch.entries.map((entry) => entry.id),
+          requeueOnLimit: batch.entries,
+        },
       );
     } catch (error) {
       if (error instanceof ChatBusyError) return;

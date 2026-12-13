@@ -38,7 +38,6 @@ import type { EventStream } from "../utils/event-stream";
 import type { SimpleEventEmitter } from "./event-emitter";
 import type { HarnessActivitySnapshot, HarnessActivityStopResult, HarnessCapabilities, HarnessInputAdmission, HarnessUsageReadOptions } from "@/shared/harness-control";
 import type { SubscriptionLimitsSnapshot } from "@/shared/harness-usage";
-import type { ProviderContinuation, ProviderLimitPendingInput } from "@/shared/provider-limit";
 import type { QueuedChatMessage } from "@/shared/chat";
 import type { ChatTrashService } from "./chat-trash-service";
 import type { LiveTranscriptState } from "./transcript-stream-projection";
@@ -87,17 +86,14 @@ export interface ReconnectChatOptions {
 export interface MarkChatErrorOptions {
   rollbackMessageId?: string;
   commitMessage?: MessageData;
-  clearQueuedMessageIds?: readonly string[];
-  pendingInput?: ProviderLimitPendingInput;
-  preserveContinuation?: Pick<ProviderContinuation, "conversation" | "model" | "actor">;
+  requeueMessages?: readonly QueuedChatMessage[];
   subscriptionLimits?: SubscriptionLimitsSnapshot;
 }
 
 export interface DispatchMessageOptions {
   clearQueuedMessageIds?: readonly string[];
   deferUntilAccepted?: boolean;
-  pendingInputOnLimit?: ProviderLimitPendingInput;
-  preserveContinuationOnLimit?: Pick<ProviderContinuation, "conversation" | "model" | "actor">;
+  requeueOnLimit?: readonly QueuedChatMessage[];
   isProviderContinuation?: boolean;
 }
 

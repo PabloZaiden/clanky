@@ -244,14 +244,19 @@ model, missing sessions, unresolved inputs, and execution that cannot be
 confirmed inactive stop continuation visibly.
 
 Failed continuation prompts are not kept in the chat transcript; only the
-accepted turn is recorded. If a new manual message is immediately rejected by a
-provider limit before any turn progress, it is removed from the transcript and
-stored as the pending message for **Continue now** or automatic continuation,
-preserving an already-scheduled continuation so that manual message is sent once
-quota returns. Otherwise, continuation submits a new instruction to inspect
-current progress; it never replays an already-started turn or tool calls and
-never switches providers. If delivery becomes uncertain, check the chat before
-continuing manually. This feature does not retry scheduled Automation runs.
+accepted turn is recorded. Messages sent while a chat is blocked on a provider
+limit are added to the chat message queue without clearing an active
+continuation schedule, and a manual message sent from idle that is immediately
+rejected before any turn progress is moved out of the transcript into the
+message queue. Queued messages can be inspected or removed individually before
+delivery. When **Continue now** or automatic continuation runs, queued messages
+are sent first (deferred until turn progress, and restored to the queue if
+rejected again for a provider limit) instead of the generic continuation
+instruction. When the queue is empty, continuation submits a new instruction to
+inspect current progress; it never replays an already-started turn or tool calls
+and never switches providers. If delivery becomes uncertain, check the chat
+before continuing manually. This feature does not retry scheduled Automation
+runs.
 
 ## Diagnosing provider failures
 
