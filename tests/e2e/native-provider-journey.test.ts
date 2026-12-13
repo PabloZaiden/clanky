@@ -100,6 +100,7 @@ for (const provider of providers) {
       if (provider.adapter === "copilot") {
         expect(limitItems).toEqual([
           expect.objectContaining({ label: "AI credits", usedPercent: 35 }),
+          expect.objectContaining({ label: "Code review", usedPercent: 20 }),
         ]);
       } else if (provider.adapter === "codex") {
         expect(limitItems).toEqual([

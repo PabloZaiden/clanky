@@ -92,12 +92,8 @@ export function mapCodexSubscriptionLimits(
     }
   }
 
-  if (credits?.hasCredits) {
-    if (credits.unlimited) {
-      items.push({ id: "credits", label: "Credits", valueText: "Unlimited", status: "normal" });
-    } else if (credits.balance && credits.balance.trim().length > 0) {
-      items.push({ id: "credits", label: "Credits", valueText: credits.balance.trim(), status: "normal" });
-    }
+  if (credits?.hasCredits && !credits.unlimited && credits.balance && credits.balance.trim().length > 0) {
+    items.push({ id: "credits", label: "Credits", valueText: credits.balance.trim(), status: "normal" });
   }
 
   if (items.length === 0) return undefined;

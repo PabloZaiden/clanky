@@ -64,6 +64,9 @@ export class CodexMethodDispatcher {
       case "configRequirements/read":
         return { result: { requirements: null } };
       case "account/rateLimits/read":
+        if (rawParams !== undefined) {
+          throw Object.assign(new Error("Invalid request: invalid type: map, expected unit"), { code: -32600 });
+        }
         return {
           result: {
             rateLimits: {
@@ -79,7 +82,7 @@ export class CodexMethodDispatcher {
                 windowDurationMins: 10_080,
                 resetsAt: Math.floor((Date.now() + 86_400_000 * 3) / 1000),
               },
-              credits: null,
+              credits: { hasCredits: true, unlimited: true, balance: null },
               planType: "plus",
             },
             rateLimitsByLimitId: null,
