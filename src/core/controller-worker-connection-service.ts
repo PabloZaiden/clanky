@@ -46,7 +46,12 @@ class ControllerWorkerConnectionService {
     return this.webSocketHandler;
   }
 
-  async startRuntime(dispatch: (request: Request) => Promise<Response | undefined>): Promise<void> {
+  async startRuntime(
+    dispatch: (request: Request) => Promise<Response | undefined>,
+    options?: {
+      onWorkerAuthenticated?: (workerNodeId: string) => void;
+    },
+  ): Promise<void> {
     const [identity, key, migrationState] = await Promise.all([
       ensureLocalMeshNodeIdentity(),
       getLocalMeshSigningKey(),
@@ -91,8 +96,11 @@ class ControllerWorkerConnectionService {
         }
       },
       onPeerAuthenticated: (role, peerIdentity, protocolVersion) => {
-        if (role !== "worker" || protocolVersion < 9) return;
-        this.scheduleWorkerMigrationSync(peerIdentity.nodeId);
+        if (role !== "worker") return;
+        if (protocolVersion >= 9) {
+          this.scheduleWorkerMigrationSync(peerIdentity.nodeId);
+        }
+        options?.onWorkerAuthenticated?.(peerIdentity.nodeId);
       },
     });
     this.broker = broker;

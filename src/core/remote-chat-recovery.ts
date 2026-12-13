@@ -11,11 +11,19 @@ import { isAutomationCodeEnabled, isAutomationRunActiveStatus } from "@/shared/a
 import { listPendingRemoteInterruptions } from "../persistence/chats/queries";
 
 const log = createLogger("core:remote-chat-recovery");
+
+function getRemoteExecutionNodeId(chat: ChatMetadata): string | undefined {
+  const host = chat.state.session?.binding?.executionHost?.host;
+  return host?.kind === "mesh" ? host.nodeId : undefined;
+}
+
 interface Recovery {
   owner: CurrentUser;
   chatId: string;
+  executionNodeId?: string;
   controller: AbortController;
   failures: number;
+  retryImmediately: boolean;
   timer?: ReturnType<typeof setTimeout>;
   operation?: Promise<void>;
 }
@@ -50,13 +58,41 @@ class RemoteChatRecovery {
     this.schedule(chat, true);
   }
 
+  wake(workerNodeId?: string): void {
+    if (this.stopped) return;
+    for (const [key, job] of this.jobs.entries()) {
+      if (job.controller.signal.aborted) continue;
+      if (workerNodeId && job.executionNodeId && job.executionNodeId !== workerNodeId) continue;
+      job.failures = 0;
+      if (job.timer) {
+        clearTimeout(job.timer);
+        job.timer = undefined;
+        job.retryImmediately = false;
+        this.enqueue(key, job);
+      } else if (job.operation) {
+        job.retryImmediately = true;
+      }
+    }
+  }
+
   private schedule(chat: ChatMetadata, startup = false): void {
     if (this.stopped || !this.eligible(chat)) return;
     if (!startup && chat.state.status !== "reconnecting" && !chat.state.interruptRequested) return;
     const owner = requireExecutionOwnerUser();
     const key = JSON.stringify([owner.id, chat.config.id]);
-    if (this.jobs.has(key)) return;
-    const job: Recovery = { owner, chatId: chat.config.id, controller: new AbortController(), failures: 0 };
+    const existing = this.jobs.get(key);
+    if (existing) {
+      existing.executionNodeId = getRemoteExecutionNodeId(chat) ?? existing.executionNodeId;
+      return;
+    }
+    const job: Recovery = {
+      owner,
+      chatId: chat.config.id,
+      executionNodeId: getRemoteExecutionNodeId(chat),
+      controller: new AbortController(),
+      failures: 0,
+      retryImmediately: false,
+    };
     this.jobs.set(key, job);
     this.enqueue(key, job);
   }
@@ -71,6 +107,7 @@ class RemoteChatRecovery {
         try {
           const current = await chatManager.getChatSummary(job.chatId);
           if (!current || !this.eligible(current)) return;
+          job.executionNodeId = getRemoteExecutionNodeId(current) ?? job.executionNodeId;
           if (current.config.scope === "automation" && !current.state.interruptRequested) {
             const run = await loadAutomationRunSummaryByChatId(job.chatId);
             if (!run || !isAutomationRunActiveStatus(run.status) || isAutomationCodeEnabled(run.configSnapshot)) return;
@@ -86,8 +123,15 @@ class RemoteChatRecovery {
           retry = current !== null && this.eligible(current);
         } finally {
           job.operation = undefined;
-          if (retry && !this.stopped) this.enqueue(key, job);
-          else this.jobs.delete(key);
+          if (retry && !this.stopped) {
+            if (job.retryImmediately) {
+              job.retryImmediately = false;
+              job.failures = 0;
+            }
+            this.enqueue(key, job);
+          } else {
+            this.jobs.delete(key);
+          }
         }
       }).catch((error: unknown) => {
         this.jobs.delete(key);
