@@ -30,7 +30,7 @@ export class ExecutionHostConfigurationService {
       );
     }
 
-    const current = (await executionHostService.listHosts(userId))
+    const current = (await executionHostService.listHosts("global", { userId }))
       .find((candidate) => executionHostRefsEqual(candidate.ref, ref));
     if (!current) {
       throw new DomainError(
@@ -41,6 +41,7 @@ export class ExecutionHostConfigurationService {
     const repositoriesBasePath = input.repositoriesBasePath?.trim() || null;
     if (repositoriesBasePath) {
       await executionHostService.assertDirectoryExists(ref, repositoriesBasePath, {
+        scope: "global",
         userId,
       });
     }
@@ -50,7 +51,7 @@ export class ExecutionHostConfigurationService {
       repositoriesBasePath,
       preferredModel: input.preferredModel,
     }, input.expectedRevision);
-    const updated = (await executionHostService.listHosts(userId))
+    const updated = (await executionHostService.listHosts("global", { userId }))
       .find((candidate) => executionHostRefsEqual(candidate.ref, ref));
     if (!updated) {
       throw new DomainError(

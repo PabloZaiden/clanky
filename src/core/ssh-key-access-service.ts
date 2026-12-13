@@ -204,7 +204,7 @@ async function targetBinding(userId: string, target: SshKeyAccessTarget): Promis
   await requireOwner(userId);
   if (target.kind === "workspace") return (await ownedWorkspace(userId, target.id)).executionHostBinding;
   await hostIdentity(userId, target.host);
-  return await executionHostService.getBinding(target.host, userId);
+  return await executionHostService.getBinding(target.host, "global", userId);
 }
 async function contextAuthority(context: SshAgentContext): Promise<WorkspaceAuthority> {
   const validate = async (): Promise<void> => {

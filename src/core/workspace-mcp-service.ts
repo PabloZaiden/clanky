@@ -685,7 +685,7 @@ class WorkspaceMcpService {
     const hostRef = workspace.executionHostBinding.host;
     try {
       await executionHostService.validateBinding(workspace.executionHostBinding, userId);
-      const descriptor = (await executionHostService.listHosts(userId, hostRef)).find((host) =>
+      const descriptor = (await executionHostService.listHosts("all", { userId })).find((host) =>
         executionHostRefsEqual(host.ref, hostRef),
       );
       if (!descriptor || !descriptor.acceptRemoteExecution) {

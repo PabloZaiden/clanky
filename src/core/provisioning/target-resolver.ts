@@ -232,10 +232,11 @@ async function resolveProvisioningExecutionHostBinding(
   await executionHostService.requireCapability(
     options.executionHost,
     "provisioning",
+    "global",
     userId,
   );
   return {
-    binding: await executionHostService.getBinding(options.executionHost, userId),
+    binding: await executionHostService.getBinding(options.executionHost, "global", userId),
     ownership: "external",
   };
 }

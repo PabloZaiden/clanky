@@ -155,7 +155,7 @@ async function resolveWorkspaceExecutionHostBinding(
     await executionHostService.validateBinding(workspace.executionHostBinding, userId);
     return workspace.executionHostBinding;
   }
-  return executionHostService.getBinding(ref);
+  return executionHostService.getBinding(ref, "global");
 }
 
 function getValidationFailure(
@@ -235,6 +235,7 @@ async function resolveWorkspaceExecutionBinding(
   const descriptor = await executionHostService.requireCapability(
     ref,
     "fileOperations",
+    "global",
     userId,
   );
   const binding = {
@@ -346,7 +347,10 @@ export class WorkspaceManager {
         additionalHost = (await workspaceWorkerEnrollmentService.getExecutionHostBinding(userId, context.workspaceWorkerEnrollmentId)).host;
       }
     }
-    return await executionHostService.listHosts(userId, additionalHost);
+    return await executionHostService.listHosts("global", {
+      userId,
+      additionalPrivateHost: additionalHost,
+    });
   }
 
   async createWorkspace(input: CreateWorkspaceInput): Promise<Workspace> {
@@ -428,7 +432,7 @@ export class WorkspaceManager {
 
     let provisioningHostBinding: Workspace["provisioningHostBinding"];
     if (normalized.provisioningHost && !isPrivateMeshExecutionHostRef(normalized.provisioningHost)) {
-      provisioningHostBinding = await executionHostService.getBinding(normalized.provisioningHost);
+      provisioningHostBinding = await executionHostService.getBinding(normalized.provisioningHost, "global");
     }
     const workspaceId = crypto.randomUUID();
     let executionHostBinding: Workspace["executionHostBinding"];

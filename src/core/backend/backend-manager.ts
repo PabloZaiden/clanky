@@ -698,7 +698,7 @@ class BackendManager {
   ): Promise<{ success: boolean; error?: string }> {
     const binding = bindingOverride
       ?? (executionHost
-        ? await executionHostService.getBinding(executionHost)
+        ? await executionHostService.getBinding(executionHost, "global")
         : undefined);
     if (!binding) {
       return { success: false, error: "An execution host is required" };
@@ -768,7 +768,7 @@ class BackendManager {
     try {
       const binding = bindingOverride
         ?? (executionHost
-          ? await executionHostService.getBinding(executionHost)
+          ? await executionHostService.getBinding(executionHost, "global")
           : undefined);
       const executor = binding
         ? await executionHostService.getCommandExecutor(
@@ -808,7 +808,7 @@ class BackendManager {
     directory: string,
     executionHost: ExecutionHostRef,
   ): Promise<CommandExecutor> {
-    const binding = await executionHostService.getBinding(executionHost);
+    const binding = await executionHostService.getBinding(executionHost, "global");
     return await executionHostService.getCommandExecutor(
       binding,
       {

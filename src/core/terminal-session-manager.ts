@@ -236,10 +236,11 @@ export class TerminalSessionManager {
     await executionHostService.requireCapability(
       options.host,
       "interactiveTerminal",
+      "global",
       undefined,
       options.host.kind === "mesh" ? INTERACTIVE_TERMINAL_RETENTION_VERSION : undefined,
     );
-    const binding = await executionHostService.getBinding(options.host);
+    const binding = await executionHostService.getBinding(options.host, "global");
     const now = new Date().toISOString();
     const sessionId = crypto.randomUUID();
     const session: TerminalSession = {

@@ -30,6 +30,7 @@ import { ensureLocalMeshNodeIdentity } from "../persistence/mesh-node-identity";
 import {
   getWorkerRegistration,
   getWorkerRegistrationExecutionHostRef,
+  listActiveWorkerRegistrations,
   listGloballyDiscoverableWorkerRegistrations,
 } from "../persistence/mesh";
 import type { MeshWorkerRegistration } from "@/shared/mesh";
@@ -59,6 +60,17 @@ import { sshKeyAccessService } from "./ssh-key-access-service";
 import type { SshKeyAccessTarget } from "@/shared/ssh-key-access";
 
 const log = createLogger("core:execution-host-service");
+
+export type ExecutionHostScope = "all" | "global" | "private";
+
+export interface ListExecutionHostsOptions {
+  userId?: string;
+  /**
+   * Append one explicitly authorized private Mesh host when listing `"global"`
+   * targets (for example, the current workspace's own dedicated worker).
+   */
+  additionalPrivateHost?: ExecutionHostRef;
+}
 
 export interface ExecutionHostCommandContext {
   directory: string;
@@ -167,16 +179,20 @@ export class ExecutionHostService {
   }
 
   async listHosts(
-    userId: string = requireExecutionOwnerUserId(),
-    additionalHost?: ExecutionHostRef,
+    scope: ExecutionHostScope,
+    options: ListExecutionHostsOptions = {},
   ): Promise<ExecutionHostDescriptor[]> {
+    const userId = options.userId ?? requireExecutionOwnerUserId();
+    const additionalHost = options.additionalPrivateHost;
+    const includeGlobal = scope === "all" || scope === "global";
+    const includePrivate = scope === "all" || scope === "private";
     const descriptors: ExecutionHostDescriptor[] = [];
     const identity = await ensureLocalMeshNodeIdentity();
     const localRuntime = createExecutionHostRuntimeSnapshot(
       process.platform,
       process.arch,
     );
-    if (!isRemoteOnlyMode() && identity.execution?.acceptRemoteExecution !== false) {
+    if (includeGlobal && !isRemoteOnlyMode() && identity.execution?.acceptRemoteExecution !== false) {
       const localHost = await ensureExecutionHost(
         userId,
         { kind: "local", nodeId: identity.nodeId },
@@ -201,14 +217,38 @@ export class ExecutionHostService {
       });
     }
 
-    for (const worker of await listGloballyDiscoverableWorkerRegistrations(userId)) {
-      if (worker.workerNodeId === identity.nodeId || !worker.workerAcceptRemoteExecution) {
-        continue;
+    if (includeGlobal) {
+      for (const worker of await listGloballyDiscoverableWorkerRegistrations(userId)) {
+        if (worker.workerNodeId === identity.nodeId || !worker.workerAcceptRemoteExecution) {
+          continue;
+        }
+        descriptors.push(await this.describeMeshWorker(worker, userId));
       }
-      descriptors.push(await this.describeMeshWorker(worker, userId));
     }
 
-    if (additionalHost?.kind === "mesh" && isPrivateMeshExecutionHostRef(additionalHost)) {
+    if (includePrivate) {
+      for (const worker of await listActiveWorkerRegistrations(userId)) {
+        if (
+          worker.registrationScope === "global"
+          || worker.workerNodeId === identity.nodeId
+          || !worker.workerAcceptRemoteExecution
+        ) {
+          continue;
+        }
+        const ref = getWorkerRegistrationExecutionHostRef(worker);
+        const persisted = await getExecutionHostByRef(userId, ref);
+        if (!persisted || persisted.revokedAt) {
+          continue;
+        }
+        descriptors.push(await this.describeMeshWorker(worker, userId));
+      }
+    }
+
+    if (
+      additionalHost?.kind === "mesh"
+      && isPrivateMeshExecutionHostRef(additionalHost)
+      && !descriptors.some((entry) => executionHostRefsEqual(entry.ref, additionalHost))
+    ) {
       const worker = await getWorkerRegistration(additionalHost.nodeId, userId);
       if (!worker || !executionHostRefsEqual(getWorkerRegistrationExecutionHostRef(worker), additionalHost)) {
         throw new DomainError("execution_host_unavailable", "The workspace worker execution host is unavailable.");
@@ -268,10 +308,11 @@ export class ExecutionHostService {
   async requireCapability(
     ref: ExecutionHostRef,
     capability: ExecutionHostCapabilityId,
+    scope: ExecutionHostScope,
     userId: string = requireExecutionOwnerUserId(),
     minimumVersion?: number,
   ): Promise<ExecutionHostDescriptor> {
-    let descriptor = (await this.listHosts(userId))
+    let descriptor = (await this.listHosts(scope, { userId }))
       .find((candidate) => executionHostRefsEqual(candidate.ref, ref));
     if (!descriptor) {
       throw new DomainError(
@@ -284,7 +325,7 @@ export class ExecutionHostService {
       && ref.kind === "mesh") {
       try {
         await this.refreshMeshWorkerHealth(userId, ref.nodeId);
-        descriptor = (await this.listHosts(userId))
+        descriptor = (await this.listHosts(scope, { userId }))
           .find((candidate) => executionHostRefsEqual(candidate.ref, ref));
       } catch (error) {
         log.warn("Mesh worker capability refresh failed", {
@@ -317,6 +358,7 @@ export class ExecutionHostService {
 
   async resolveReference(
     reference: string,
+    scope: ExecutionHostScope,
     userId: string = requireExecutionOwnerUserId(),
   ): Promise<ExecutionHostDescriptor> {
     const normalized = reference.trim();
@@ -326,7 +368,7 @@ export class ExecutionHostService {
         "Execution host is required.",
       );
     }
-    const matches = (await this.listHosts(userId)).filter((host) =>
+    const matches = (await this.listHosts(scope, { userId })).filter((host) =>
       executionHostReferenceMatches(host, normalized)
     );
     if (matches.length === 0) {
@@ -360,6 +402,7 @@ export class ExecutionHostService {
 
   async resolveWorkingDirectory(
     ref: ExecutionHostRef,
+    scope: ExecutionHostScope,
     options: {
       userId?: string;
     } = {},
@@ -368,6 +411,7 @@ export class ExecutionHostService {
     const descriptor = await this.requireCapability(
       ref,
       "fileOperations",
+      scope,
       userId,
     );
     const configuredDirectory = descriptor.repositoriesBasePath?.trim();
@@ -411,9 +455,25 @@ export class ExecutionHostService {
   }
 
   async assertDirectoryExists(
+    binding: ExecutionHostBinding,
+    directory: string,
+    options?: {
+      userId?: string;
+    },
+  ): Promise<void>;
+  async assertDirectoryExists(
+    ref: ExecutionHostRef,
+    directory: string,
+    options: {
+      scope: ExecutionHostScope;
+      userId?: string;
+    },
+  ): Promise<void>;
+  async assertDirectoryExists(
     target: ExecutionHostRef | ExecutionHostBinding,
     directory: string,
     options: {
+      scope?: ExecutionHostScope;
       userId?: string;
     } = {},
   ): Promise<void> {
@@ -423,8 +483,12 @@ export class ExecutionHostService {
       binding = target;
       await this.requireBindingCapability(binding, "fileOperations", userId);
     } else {
-      await this.requireCapability(target, "fileOperations", userId);
-      binding = await this.getBinding(target, userId);
+      const scope = options.scope;
+      if (!scope) {
+        throw new Error("Execution host scope is required when checking a directory by ExecutionHostRef.");
+      }
+      await this.requireCapability(target, "fileOperations", scope, userId);
+      binding = await this.getBinding(target, scope, userId);
     }
     const executor = await this.getCommandExecutor(binding, {
       operationId: `validate-directory:${binding.targetKey}`,
@@ -454,9 +518,10 @@ export class ExecutionHostService {
 
   async resolveAgentProvider(
     ref: ExecutionHostRef,
+    scope: ExecutionHostScope,
     userId: string = requireExecutionOwnerUserId(),
   ): Promise<AgentProvider> {
-    const descriptor = (await this.listHosts(userId))
+    const descriptor = (await this.listHosts(scope, { userId }))
       .find((candidate) => executionHostRefsEqual(candidate.ref, ref));
     if (!descriptor) {
       throw new DomainError(
@@ -469,13 +534,21 @@ export class ExecutionHostService {
 
   async getBinding(
     ref: ExecutionHostRef,
+    scope: ExecutionHostScope,
     userId: string = requireExecutionOwnerUserId(),
   ): Promise<ExecutionHostBinding> {
     assertExecutionHostAllowedInCurrentMode(ref);
-    if (isPrivateMeshExecutionHostRef(ref)) {
+    const isPrivate = isPrivateMeshExecutionHostRef(ref);
+    if (isPrivate && scope === "global") {
       throw new DomainError(
         "execution_host_private",
         "This execution host is private to its workspace.",
+      );
+    }
+    if (!isPrivate && scope === "private") {
+      throw new DomainError(
+        "execution_host_unavailable",
+        "The selected execution host is unavailable.",
       );
     }
     const host = await getExecutionHostByRef(userId, ref);
@@ -494,11 +567,12 @@ export class ExecutionHostService {
 
   async discoverAgentProviders(
     ref: ExecutionHostRef,
+    scope: ExecutionHostScope,
     context: ExecutionHostCommandContext,
   ): Promise<Array<{ providerID: AgentProvider; available: boolean }>> {
     const userId = context.localUserId ?? requireExecutionOwnerUserId();
-    await this.requireCapability(ref, "commandExecution", userId, 1);
-    const binding = await this.getBinding(ref, userId);
+    await this.requireCapability(ref, "commandExecution", scope, userId, 1);
+    const binding = await this.getBinding(ref, scope, userId);
     const executor = await this.getCommandExecutor(binding, {
       ...context,
       localUserId: userId,
@@ -561,7 +635,7 @@ export class ExecutionHostService {
         provider: context.provider
           ?? (isPrivateMeshExecutionHostRef(host)
             ? "copilot"
-            : await this.resolveAgentProvider(host, userId)),
+            : await this.resolveAgentProvider(host, "global", userId)),
         localUserId: userId,
         pathStyle,
         capabilities: runtime?.capabilities ?? {},
