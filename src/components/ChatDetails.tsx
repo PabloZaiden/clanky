@@ -268,6 +268,31 @@ export function ChatDetails({
     );
   }
 
+  const authBannerTarget = (() => {
+    if (chat.state.error?.code !== "harness_authentication_required") {
+      return null;
+    }
+    const hostRef = chat.config.source?.kind === "execution_host"
+      ? chat.config.source.executionHost.host
+      : (chat.config.executionHostBinding?.host ?? previewWorkspace?.executionHostBinding.host ?? null);
+    const resolvedProvider: AgentProvider | null = chat.config.source?.kind === "execution_host" && chat.config.source.adapter
+      ? createAgentSettings(chat.config.source.adapter).provider
+      : previewWorkspace
+        ? previewWorkspace.serverSettings.agent.provider
+        : isAgentProvider(chat.config.model.providerID)
+          ? chat.config.model.providerID
+          : null;
+    if (!hostRef || !resolvedProvider) {
+      return null;
+    }
+    const matchedHost = executionHosts.find((entry) => executionHostRefsEqual(entry.ref, hostRef));
+    return {
+      host: hostRef,
+      hostName: matchedHost?.name ?? previewWorkspace?.name,
+      providerID: resolvedProvider,
+    };
+  })();
+
   return (
     <HarnessEntityView
       kind="chat"
@@ -286,35 +311,20 @@ export function ChatDetails({
       onOpenActivity={isEmbedded || onOpenActivity ? openActivity : undefined}
       footer={<>
         <fieldset disabled={readOnly} className="min-w-0 shrink-0">
-          {chat.state.error?.code === "harness_authentication_required" ? (() => {
-            const hostRef = chat.config.source?.kind === "execution_host"
-              ? chat.config.source.executionHost.host
-              : (chat.config.executionHostBinding?.host ?? previewWorkspace?.executionHostBinding.host ?? null);
-            const matchedHost = hostRef
-              ? executionHosts.find((entry) => executionHostRefsEqual(entry.ref, hostRef))
-              : undefined;
-            const resolvedProvider: AgentProvider | null = chat.config.source?.kind === "execution_host" && chat.config.source.adapter
-              ? createAgentSettings(chat.config.source.adapter).provider
-              : previewWorkspace
-                ? previewWorkspace.serverSettings.agent.provider
-                : isAgentProvider(chat.config.model.providerID)
-                  ? chat.config.model.providerID
-                  : null;
-            return hostRef && resolvedProvider ? (
-              <div className="px-4 py-2">
-                <div className="mx-auto max-w-4xl">
-                  <ProviderAuthBanner
-                    host={hostRef}
-                    hostName={matchedHost?.name ?? previewWorkspace?.name}
-                    providerID={resolvedProvider}
-                    forceVisible
-                    readOnly={readOnly}
-                    onAuthenticated={() => void refreshChat()}
-                  />
-                </div>
+          {authBannerTarget ? (
+            <div className="px-4 py-2">
+              <div className="mx-auto max-w-4xl">
+                <ProviderAuthBanner
+                  host={authBannerTarget.host}
+                  hostName={authBannerTarget.hostName}
+                  providerID={authBannerTarget.providerID}
+                  forceVisible
+                  readOnly={readOnly}
+                  onAuthenticated={() => void refreshChat()}
+                />
               </div>
-            ) : null;
-          })() : null}
+            </div>
+          ) : null}
           <ChatMcpAuthBanner
             workspaceId={getChatWorkspaceId(chat) ?? null}
             readOnly={readOnly}
@@ -377,6 +387,7 @@ export function ChatDetails({
             previewScope={readOnly || isEmbedded ? undefined : getChatPreviewScope(chat, previewWorkspace, executionHosts)}
             transcript={transcript}
             lifecycleError={error}
+            hideAuthError={Boolean(authBannerTarget)}
             isActive={isActive}
             toolPathDisplayRoot={chatWorkingDirectory}
             fileLinkContext={fileLinkContext}
