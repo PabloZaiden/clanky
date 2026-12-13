@@ -42,6 +42,8 @@ import type {
   MeshExecutionAsyncCommandStatus,
 } from "@/shared/mesh-execution";
 import type { WorkerMcpOperationResult } from "./worker-mcp-operations";
+import type { WorkerProviderAuthOperationResult } from "@/shared/provider-auth";
+import { workerProviderAuthManager } from "./provider-auth";
 import { getControllerGrant } from "../persistence/mesh";
 import {
   ensureLocalMeshNodeIdentity,
@@ -244,6 +246,7 @@ type MeshExecutionRpcResult =
   | FileSystemTreeEntry[]
   | FileMoveResult
   | WorkerMcpOperationResult
+  | WorkerProviderAuthOperationResult
   | null;
 
 interface MeshExecutionAsyncCommand {
@@ -359,6 +362,12 @@ export function getMeshExecutionOperationCapability(
     return {
       id: "workspaceMcp",
       minimumVersion: EXECUTION_HOST_CAPABILITY_VERSIONS.workspaceMcp,
+    };
+  }
+  if (operation === "providerAuth") {
+    return {
+      id: "providerAuth",
+      minimumVersion: EXECUTION_HOST_CAPABILITY_VERSIONS.providerAuth,
     };
   }
   return {
@@ -778,12 +787,22 @@ export class MeshExecutionGateway {
   }
 
   async closeSessionsForCaller(callerNodeId: string): Promise<void> {
-    const results = await Promise.allSettled([...this.callerCloseListeners].map((listener) => listener(callerNodeId)));
+    const results = await Promise.allSettled([
+      ...[...this.callerCloseListeners].map((listener) => listener(callerNodeId)),
+      workerProviderAuthManager.closeForOwner(callerNodeId),
+    ]);
     for (const session of this.sessions.values()) {
       if (session.callerNodeId === callerNodeId) this.closeSession(session.sessionId);
     }
     this.abortAsyncCommandsForCaller(callerNodeId);
     try { await this.awaitCommandCleanup(callerNodeId); } catch (reason) { results.push({ status: "rejected", reason }); }
+    // Clean up any provider auth session whose in-flight start finished registering
+    // while caller sessions and pending operations were draining.
+    try {
+      await workerProviderAuthManager.closeForOwner(callerNodeId);
+    } catch (reason) {
+      results.push({ status: "rejected", reason });
+    }
     const failures = results.filter((result): result is PromiseRejectedResult => result.status === "rejected");
     if (failures.length) throw new AggregateError(failures.map((result) => result.reason), "Revoked Mesh execution could not be completely cleaned up.");
   }
@@ -1130,7 +1149,7 @@ export class MeshExecutionGateway {
     let releaseFileOperation: (() => void) | undefined;
 
     try {
-      if (request.operation !== "exec") {
+      if (request.operation !== "exec" && request.operation !== "providerAuth") {
         releaseFileOperation = await this.fileOperationsLock.acquire(
           EXCLUSIVE_EXECUTION_OPERATIONS.has(request.operation) ? "write" : "read",
           operation.signal,
@@ -1253,6 +1272,23 @@ export class MeshExecutionGateway {
           return await executor.executeWorkspaceMcpOperation(
             request.mcpOperation,
             operation.signal,
+          );
+        }
+
+        case "providerAuth": {
+          if (!request.providerAuthOperation) {
+            throw new DomainError(
+              "mesh_execution_request_invalid",
+              "providerAuth requires providerAuthOperation.",
+            );
+          }
+          return await workerProviderAuthManager.execute(
+            request.providerAuthOperation,
+            {
+              ownerScope: session.callerNodeId,
+              directory: cwd,
+              signal: operation.signal,
+            },
           );
         }
 
@@ -1731,6 +1767,7 @@ export class MeshExecutionGateway {
       }
     }
     await this.awaitCommandCleanup();
+    await workerProviderAuthManager.closeAll();
     this.asyncCommands.clear();
     this.asyncCommandRequestIds.clear();
     this.usedNonces.clear();

@@ -16,6 +16,9 @@ import {
   ChatQueuedMessagesPanel,
 } from "./chat-details/chat-support-panels";
 import { ChatMcpAuthBanner } from "./chat-details/chat-mcp-auth-banner";
+import { ProviderAuthBanner } from "./provider-auth";
+import { createAgentSettings, isAgentProvider, type AgentProvider } from "@/shared/settings";
+import { executionHostRefsEqual } from "@/shared/execution-host";
 import { ChatTranscript } from "./chat-details/chat-transcript";
 import { getChatPreviewScope } from "./chat-details/chat-preview-links";
 import { ChatHistoryRecoveryAction } from "./chat-details/chat-history-recovery-action";
@@ -283,6 +286,35 @@ export function ChatDetails({
       onOpenActivity={isEmbedded || onOpenActivity ? openActivity : undefined}
       footer={<>
         <fieldset disabled={readOnly} className="min-w-0 shrink-0">
+          {chat.state.error?.code === "harness_authentication_required" ? (() => {
+            const hostRef = chat.config.source?.kind === "execution_host"
+              ? chat.config.source.executionHost.host
+              : (chat.config.executionHostBinding?.host ?? previewWorkspace?.executionHostBinding.host ?? null);
+            const matchedHost = hostRef
+              ? executionHosts.find((entry) => executionHostRefsEqual(entry.ref, hostRef))
+              : undefined;
+            const resolvedProvider: AgentProvider | null = chat.config.source?.kind === "execution_host" && chat.config.source.adapter
+              ? createAgentSettings(chat.config.source.adapter).provider
+              : previewWorkspace
+                ? previewWorkspace.serverSettings.agent.provider
+                : isAgentProvider(chat.config.model.providerID)
+                  ? chat.config.model.providerID
+                  : null;
+            return hostRef && resolvedProvider ? (
+              <div className="border-t border-amber-200 bg-amber-50 px-4 py-2.5 dark:border-amber-900/60 dark:bg-amber-950/30">
+                <div className="mx-auto max-w-4xl">
+                  <ProviderAuthBanner
+                    host={hostRef}
+                    hostName={matchedHost?.name}
+                    providerID={resolvedProvider}
+                    forceVisible
+                    readOnly={readOnly}
+                    onAuthenticated={() => void refreshChat()}
+                  />
+                </div>
+              </div>
+            ) : null;
+          })() : null}
           <ChatMcpAuthBanner
             workspaceId={getChatWorkspaceId(chat) ?? null}
             readOnly={readOnly}

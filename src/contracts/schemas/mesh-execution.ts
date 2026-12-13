@@ -13,6 +13,7 @@ import { GIT_COMMAND_SCOPES } from "@/shared/execution-host";
 import { HARNESS_ADAPTER_IDS } from "@/shared/harness-events";
 import { HarnessConversationBindingSchema } from "./harness";
 import { WorkerMcpOperationSchema } from "./workspace-mcp";
+import { WorkerProviderAuthOperationSchema } from "./provider-auth";
 
 const MeshExecutionPathSchema = z.string().min(1).max(16_384);
 const MeshExecutionProtocolVersionSchema = MeshProtocolVersionSchema;
@@ -101,6 +102,7 @@ export const MeshExecutionRpcRequestSchema = z.object({
   gitEnvironmentName: z.literal("GIT_SSH_COMMAND").optional(),
   agentProvider: AgentProviderSchema.optional(),
   mcpOperation: WorkerMcpOperationSchema.optional(),
+  providerAuthOperation: WorkerProviderAuthOperationSchema.optional(),
   path: MeshExecutionPathSchema.optional(),
   sourcePath: MeshExecutionPathSchema.optional(),
   destinationPath: MeshExecutionPathSchema.optional(),
@@ -190,6 +192,27 @@ export const MeshExecutionRpcRequestSchema = z.object({
       code: z.ZodIssueCode.custom,
       path: ["operation"],
       message: "MCP operations do not accept command inputs.",
+    });
+  }
+  if (value.operation === "providerAuth" && !value.providerAuthOperation) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["providerAuthOperation"],
+      message: "Provider auth operations require providerAuthOperation.",
+    });
+  }
+  if (
+    value.operation === "providerAuth"
+    && (
+      value.command !== undefined
+      || value.args !== undefined
+      || value.env !== undefined
+    )
+  ) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["operation"],
+      message: "Provider auth operations do not accept command inputs.",
     });
   }
 });

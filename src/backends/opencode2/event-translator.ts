@@ -136,6 +136,15 @@ export class OpenCodeEventTranslator {
         createLogger("backends:opencode2").warn("Provider error response contains invalid JSON.");
       }
     }
+    if (
+      error.status === 401
+      || ["authentication_error", "invalid_api_key", "unauthorized", "auth_error"].includes(code)
+    ) {
+      return {
+        code: "harness_authentication_required",
+        details: { provider: "opencode", adapter: "opencode2", nativeCode: code, status: error.status },
+      };
+    }
     const kind = ["insufficient_quota", "billing_error", "credit_balance_exhausted"].includes(code) ? "billing"
       : ["usage_limit_exceeded", "quota_exceeded"].includes(code) ? "quota"
         : error.status === 429 || ["rate_limit_exceeded", "rate_limit_error"].includes(code) ? "rate_limit" : undefined;

@@ -212,6 +212,21 @@ Worker restart invalidates the cache and removes the previous process's files.
 See [private secrets](harnesses.md#private-secrets-for-cli-commands) for scope,
 browser authentication, permissions, retention and security limits.
 
+### Provider authentication
+
+Workers with client-driven provider sign-in advertise the additive
+`providerAuth: 1` execution-host capability. Status checks and interactive
+sign-in sessions run on the worker under its service account through the
+existing Mesh execution RPC channel; relays need no new routes. Workers without
+`providerAuth: 1` remain compatible, and the controller reports that a worker
+update is required for remote status checks and sign-in.
+
+Active sign-in sessions are bounded in memory on the worker and are cancelled
+automatically on completion, explicit cancellation, timeout, worker shutdown,
+or controller revocation. Credentials remain native to each worker and are not
+persisted by the controller. See
+[provider authentication](harnesses.md#provider-authentication).
+
 ### Optional aggregated directory trees
 
 Workers can advertise `directoryTree` alongside the unchanged

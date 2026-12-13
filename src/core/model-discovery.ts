@@ -58,6 +58,43 @@ function createCacheKey(parts: unknown[]): string {
   return JSON.stringify([requireExecutionOwnerUserId(), ...parts]);
 }
 
+function sameExecutionHostBinding(
+  candidate: unknown,
+  target: ExecutionHostBinding,
+): boolean {
+  if (!candidate || typeof candidate !== "object") return false;
+  const record = candidate as Record<string, unknown>;
+  return record["targetKey"] === target.targetKey;
+}
+
+export function invalidateModelsForExecutionHost(
+  binding: ExecutionHostBinding,
+  provider?: ServerSettings["agent"]["provider"],
+): void {
+  const ownerUserId = requireExecutionOwnerUserId();
+  const targetAdapter = provider ? getHarnessAdapterForProvider(provider) : undefined;
+  const invalidateCache = <T>(cache: Map<string, TimedCacheEntry<T>>): void => {
+    for (const key of cache.keys()) {
+      try {
+        const parsed = JSON.parse(key) as unknown[];
+        if (!Array.isArray(parsed) || parsed[0] !== ownerUserId) continue;
+        const scope = parsed[2];
+        const keyBinding = scope === "workspace" ? parsed[4] : scope === "execution-host" ? parsed[3] : null;
+        const keyAgent = scope === "workspace" ? parsed[5] : scope === "execution-host" ? parsed[4] : null;
+        if (!sameExecutionHostBinding(keyBinding, binding)) continue;
+        if (targetAdapter && (!keyAgent || typeof keyAgent !== "object" || (keyAgent as Record<string, unknown>)["adapter"] !== targetAdapter)) {
+          continue;
+        }
+        cache.delete(key);
+      } catch {
+        // Ignore unparseable keys.
+      }
+    }
+  };
+  invalidateCache(modelListCache);
+  invalidateCache(modelVariantCache);
+}
+
 async function getWorkspaceCatalogCacheKey(
   workspace: Workspace,
   directory: string,

@@ -27,6 +27,10 @@ import { MeshCommandExecutorClient } from "./mesh-command-executor-client";
 import type { AgentProvider } from "@/shared/settings";
 import type { WorkerMcpOperation } from "@/contracts/schemas/workspace-mcp";
 import type { WorkerMcpOperationResult } from "./worker-mcp-operations";
+import type {
+  WorkerProviderAuthOperation,
+  WorkerProviderAuthOperationResult,
+} from "@/shared/provider-auth";
 import {
   inferExecutionPathStyle,
   isAbsoluteExecutionPath,
@@ -43,6 +47,7 @@ import {
   getManagedWorktreesCommandMinimumVersion,
   getUnavailableGitCommandCapability,
   MANAGED_WORKTREES_BASE_VERSION,
+  PROVIDER_AUTH_BASE_VERSION,
   WORKSPACE_MCP_BASE_VERSION,
   WORKSPACE_MCP_STDIO_VERSION,
   supportsExecutionHostCapability,
@@ -159,6 +164,21 @@ export class MeshCommandExecutor implements CommandExecutor {
         ? "The selected Mesh execution host does not support local (stdio) MCP servers. Update the worker to enable local MCP servers."
         : "The selected Mesh execution host does not support workspaceMcp. Update the worker to enable workspace MCP servers.",
       { details: { capability: "workspaceMcp", minimumVersion } },
+    );
+  }
+
+  async executeProviderAuthOperation(
+    operation: WorkerProviderAuthOperation,
+    signal?: AbortSignal,
+  ): Promise<WorkerProviderAuthOperationResult> {
+    const minimumVersion = PROVIDER_AUTH_BASE_VERSION;
+    if (supportsExecutionHostCapability(this.capabilities, "providerAuth", minimumVersion)) {
+      return await this.client.executeProviderAuthOperation(operation, signal);
+    }
+    throw new DomainError(
+      "execution_host_capability_unavailable",
+      "The selected Mesh execution host does not support providerAuth. Update the worker to enable provider sign-in.",
+      { details: { capability: "providerAuth", minimumVersion } },
     );
   }
 
