@@ -55,8 +55,14 @@ function SubscriptionLimitRow({
     : item.status === "warning"
       ? "bg-amber-500 dark:bg-amber-400"
       : "bg-blue-600 dark:bg-blue-400";
+  const statusDescription = item.status === "reached"
+    ? "limit reached"
+    : item.status === "warning"
+      ? "approaching limit"
+      : undefined;
   const descriptionParts = [
     item.detail ? `${item.label}: ${item.detail}` : `${item.label}: ${value}${item.usedPercent !== undefined ? " used" : ""}`,
+    statusDescription && item.valueText?.toLowerCase() !== statusDescription ? statusDescription : undefined,
     resetLabel ? `resets ${resetLabel}` : undefined,
     stale ? "last known" : undefined,
   ].filter(Boolean);

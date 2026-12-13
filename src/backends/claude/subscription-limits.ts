@@ -102,28 +102,71 @@ export function mapClaudeUsageResponse(
   return { observedAt, ...(plan ? { plan } : {}), items };
 }
 
-export function mapClaudeRateLimitEvents(
-  events: ReadonlyMap<string, SDKRateLimitInfo>,
-  observedAt: string,
-): SubscriptionLimitsSnapshot | undefined {
-  const items: SubscriptionLimitItem[] = [];
-  for (const [key, info] of events) {
-    const label = RATE_LIMIT_LABELS[key] ?? "Plan limit";
-    const resetsAt = epochSecondsToIso(info.resetsAt);
-    const status: SubscriptionLimitItem["status"] = info.status === "rejected"
-      ? "reached"
-      : info.status === "allowed_warning"
-        ? "warning"
-        : "normal";
+export interface ClaudeObservedRateLimitEvent {
+  info: SDKRateLimitInfo;
+  observedAtMs: number;
+  observedAt: string;
+}
 
-    if (typeof info.utilization === "number" && Number.isFinite(info.utilization)) {
-      // Response-header utilization in rate_limit_event is fractional (0-1).
-      const normalized = info.utilization <= 1 ? info.utilization * 100 : info.utilization;
-      const usedPercent = clampPercent(normalized);
-      items.push({ id: key, label, usedPercent, resetsAt, status: status === "normal" ? limitStatusFromPercent(usedPercent) : status });
-    } else if (info.status === "rejected") {
-      items.push({ id: key, label, valueText: "Limit reached", resetsAt, status: "reached" });
+function mapRateLimitEventItem(key: string, info: SDKRateLimitInfo): SubscriptionLimitItem | undefined {
+  const id = key === "overage" ? "extra_usage" : key;
+  const label = RATE_LIMIT_LABELS[key] ?? "Plan limit";
+  const resetsAt = epochSecondsToIso(info.resetsAt);
+  const status: SubscriptionLimitItem["status"] = info.status === "rejected"
+    ? "reached"
+    : info.status === "allowed_warning"
+      ? "warning"
+      : "normal";
+
+  if (typeof info.utilization === "number" && Number.isFinite(info.utilization)) {
+    // Response-header utilization in rate_limit_event is fractional (0-1).
+    const normalized = info.utilization <= 1 ? info.utilization * 100 : info.utilization;
+    const usedPercent = clampPercent(normalized);
+    return { id, label, usedPercent, resetsAt, status: status === "normal" ? limitStatusFromPercent(usedPercent) : status };
+  }
+  if (info.status === "rejected") {
+    return { id, label, valueText: "Limit reached", resetsAt, status: "reached" };
+  }
+  return undefined;
+}
+
+export function mergeClaudeRateLimitEvents(
+  base: SubscriptionLimitsSnapshot | undefined,
+  baseObservedAtMs: number,
+  events: ReadonlyMap<string, ClaudeObservedRateLimitEvent>,
+): SubscriptionLimitsSnapshot | undefined {
+  const items = base ? base.items.map((item) => ({ ...item })) : [];
+  let observedAt = base?.observedAt;
+
+  for (const [key, entry] of events) {
+    if (baseObservedAtMs > 0 && entry.observedAtMs <= baseObservedAtMs) continue;
+    const mapped = mapRateLimitEventItem(key, entry.info);
+    if (!mapped) continue;
+
+    const existingIndex = items.findIndex((item) => item.id === mapped.id);
+    if (existingIndex >= 0) {
+      const existing = items[existingIndex]!;
+      items[existingIndex] = mapped.usedPercent !== undefined
+        ? {
+            ...existing,
+            ...mapped,
+            resetsAt: mapped.resetsAt ?? existing.resetsAt,
+          }
+        : {
+            ...existing,
+            status: mapped.status,
+            resetsAt: mapped.resetsAt ?? existing.resetsAt,
+            ...(existing.usedPercent === undefined ? { valueText: mapped.valueText } : {}),
+          };
+    } else {
+      items.push(mapped);
+    }
+
+    if (!observedAt || entry.observedAt > observedAt) {
+      observedAt = entry.observedAt;
     }
   }
-  return items.length > 0 ? { observedAt, items } : undefined;
+
+  if (items.length === 0 || !observedAt) return undefined;
+  return { observedAt, ...(base?.plan ? { plan: base.plan } : {}), items };
 }

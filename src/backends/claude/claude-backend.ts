@@ -1,7 +1,7 @@
 import {
   createSdkMcpServer, deleteSession, getSessionInfo, getSessionMessages,
   getSubagentMessages, listSubagents,
-  type ModelInfo as ClaudeModel, type SDKMessage, type SDKRateLimitInfo, type SDKUserMessage,
+  type ModelInfo as ClaudeModel, type SDKMessage, type SDKUserMessage,
   type PermissionResult, type HookCallback, type Options,
 } from "@anthropic-ai/claude-agent-sdk";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
@@ -40,7 +40,11 @@ import { ClankyControlToolService } from "../clanky-control-tools";
 import { SecretCoordinator, secretToolDefinition } from "../secret-coordinator";
 import { ClaudeRuntime, type ClaudeProcess } from "./runtime";
 import { ClaudeEventTranslator, isRecord } from "./event-translator";
-import { mapClaudeRateLimitEvents, mapClaudeUsageResponse } from "./subscription-limits";
+import {
+  mapClaudeUsageResponse,
+  mergeClaudeRateLimitEvents,
+  type ClaudeObservedRateLimitEvent,
+} from "./subscription-limits";
 import {
   SUBSCRIPTION_LIMIT_EVENT_COOLDOWN_MS,
   SUBSCRIPTION_LIMIT_POLL_INTERVAL_MS,
@@ -65,7 +69,8 @@ interface Conversation {
   active?: { context?: ClankyControlContext; abort: AbortController };
   modelUsage?: Extract<SDKMessage, { type: "result" }>["modelUsage"];
   subscriptionLimits?: SubscriptionLimitsSnapshot;
-  rateLimitEvents: Map<string, SDKRateLimitInfo>;
+  limitsObservedAtMs: number;
+  rateLimitEvents: Map<string, ClaudeObservedRateLimitEvent>;
   limitsFetchedAt: number;
   limitsDirty: boolean;
   limitsUnavailable: boolean;
@@ -436,7 +441,7 @@ export class ClaudeBackend implements Backend {
     conversation = {
       native, translator, info: { id: binding.nativeId, binding, model, title, createdAt: new Date().toISOString() },
       pump: Promise.resolve(), closing: false, admitting: false, receivedInputs: new Set(), activityChanged: new Set(),
-      rateLimitEvents: new Map(), limitsFetchedAt: 0, limitsDirty: false, limitsUnavailable: false,
+      limitsObservedAtMs: 0, rateLimitEvents: new Map(), limitsFetchedAt: 0, limitsDirty: false, limitsUnavailable: false,
       initialState: "running",
     };
     this.conversations.set(binding.nativeId, conversation);
@@ -483,7 +488,12 @@ export class ClaudeBackend implements Backend {
         }
         if (message.type === "rate_limit_event") {
           const key = message.rate_limit_info.rateLimitType ?? "default";
-          conversation.rateLimitEvents.set(key, message.rate_limit_info);
+          const observedAtMs = Date.now();
+          conversation.rateLimitEvents.set(key, {
+            info: message.rate_limit_info,
+            observedAtMs,
+            observedAt: new Date(observedAtMs).toISOString(),
+          });
           conversation.limitsDirty = true;
         }
         for (const event of conversation.translator.translate(message)) {
@@ -670,23 +680,27 @@ export class ClaudeBackend implements Backend {
           conversation.limitsFetchedAt = now;
           conversation.limitsDirty = false;
           try {
+            const pollStartedAtMs = Date.now();
             const response = await readUsage.call(conversation.native.query, { skipBehaviors: true });
             if (!response.rate_limits_available) {
               conversation.limitsUnavailable = true;
               conversation.subscriptionLimits = undefined;
+              conversation.limitsObservedAtMs = pollStartedAtMs;
             } else {
               conversation.subscriptionLimits = mapClaudeUsageResponse(response, new Date().toISOString());
+              conversation.limitsObservedAtMs = pollStartedAtMs;
             }
           } catch {
-            // Preserve last cached limits or fall back to rate_limit_event without failing token usage.
+            // Preserve last cached limits and merge newer rate_limit_event updates without failing token usage.
           }
         }
       }
     }
-    return conversation.subscriptionLimits
-      ?? (conversation.rateLimitEvents.size > 0
-        ? mapClaudeRateLimitEvents(conversation.rateLimitEvents, new Date().toISOString())
-        : undefined);
+    return mergeClaudeRateLimitEvents(
+      conversation.subscriptionLimits,
+      conversation.limitsObservedAtMs,
+      conversation.rateLimitEvents,
+    );
   }
 
   private async getUsage(id: string): Promise<HarnessUsageSnapshot> {
