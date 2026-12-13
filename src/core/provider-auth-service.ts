@@ -22,8 +22,10 @@ import type {
 import type { AgentProvider } from "@/shared/settings";
 import { DomainError } from "../domain/domain-error";
 import { requireExecutionOwnerUserId } from "../context/user-context";
+import { getWorkspace } from "../persistence/workspaces";
 import { closeCommandExecutor } from "./command-executor";
-import { executionHostService } from "./execution-host-service";
+import { executionHostService, type ExecutionHostScope } from "./execution-host-service";
+import { meshHealthService } from "./mesh-health-service";
 import { invalidateModelsForExecutionHost } from "./model-discovery";
 
 interface TrackedProviderAuthSession {
@@ -92,6 +94,72 @@ export class ProviderAuthService {
     return tracked;
   }
 
+  private async resolveHostAccess(
+    ref: ExecutionHostRef,
+    userId: string,
+    requireSupported: boolean,
+  ): Promise<{ binding: ExecutionHostBinding; supported: boolean }> {
+    const isWorkspaceScopedPrivate =
+      ref.kind === "mesh" && "scope" in ref && ref.scope === "workspace";
+    const scope: ExecutionHostScope = isWorkspaceScopedPrivate ? "private" : "global";
+
+    if (isWorkspaceScopedPrivate) {
+      const workspace = await getWorkspace(ref.workspaceId);
+      if (!workspace || !executionHostRefsEqual(workspace.executionHostBinding.host, ref)) {
+        throw new DomainError(
+          "execution_host_unavailable",
+          "The selected execution host is unavailable.",
+        );
+      }
+    }
+
+    if (requireSupported) {
+      await executionHostService.requireCapability(
+        ref,
+        "providerAuth",
+        scope,
+        userId,
+        PROVIDER_AUTH_BASE_VERSION,
+      );
+      const binding = await executionHostService.getBinding(ref, scope, userId);
+      return { binding, supported: true };
+    }
+
+    let descriptor = (await executionHostService.listHosts(scope, { userId }))
+      .find((entry) => executionHostRefsEqual(entry.ref, ref));
+    if (!descriptor) {
+      throw new DomainError(
+        "execution_host_unavailable",
+        "The selected execution host is unavailable.",
+      );
+    }
+    let supported = supportsExecutionHostCapability(
+      descriptor.capabilities,
+      "providerAuth",
+      PROVIDER_AUTH_BASE_VERSION,
+    );
+    if (!supported && ref.kind === "mesh") {
+      try {
+        await meshHealthService.refreshWorker(userId, ref.nodeId);
+        descriptor = (await executionHostService.listHosts(scope, { userId }))
+          .find((entry) => executionHostRefsEqual(entry.ref, ref));
+        supported = Boolean(
+          descriptor && supportsExecutionHostCapability(
+            descriptor.capabilities,
+            "providerAuth",
+            PROVIDER_AUTH_BASE_VERSION,
+          ),
+        );
+      } catch {
+        // Keep the last known capability snapshot when refresh fails.
+      }
+    }
+    return {
+      binding: await executionHostService.getBinding(ref, scope, userId),
+      supported,
+    };
+  }
+
   private async runOnHost<T>(
     ref: ExecutionHostRef,
     userId: string,
@@ -119,19 +187,8 @@ export class ProviderAuthService {
     } = {},
   ): Promise<ExecutionHostProviderAuthStatusResponse> {
     const userId = options.userId ?? requireExecutionOwnerUserId();
-    const hosts = await executionHostService.listHosts(userId);
-    const descriptor = hosts.find((entry) => executionHostRefsEqual(entry.ref, ref));
-    if (!descriptor) {
-      throw new DomainError(
-        "execution_host_unavailable",
-        "The selected execution host is unavailable.",
-      );
-    }
-    if (!supportsExecutionHostCapability(
-      descriptor.capabilities,
-      "providerAuth",
-      PROVIDER_AUTH_BASE_VERSION,
-    )) {
+    const { supported } = await this.resolveHostAccess(ref, userId, false);
+    if (!supported) {
       return {
         supported: false,
         providers: [],
@@ -166,13 +223,7 @@ export class ProviderAuthService {
     options: { userId?: string; signal?: AbortSignal } = {},
   ): Promise<ProviderAuthSessionSnapshot> {
     const userId = options.userId ?? requireExecutionOwnerUserId();
-    await executionHostService.requireCapability(
-      ref,
-      "providerAuth",
-      userId,
-      PROVIDER_AUTH_BASE_VERSION,
-    );
-    const binding = await executionHostService.getBinding(ref, userId);
+    const { binding } = await this.resolveHostAccess(ref, userId, true);
 
     const snapshot = await this.runOnHost(
       ref,
@@ -213,12 +264,7 @@ export class ProviderAuthService {
   ): Promise<ProviderAuthSessionSnapshot> {
     const userId = options.userId ?? requireExecutionOwnerUserId();
     const tracked = this.requireTrackedSession(sessionId, ref, userId);
-    await executionHostService.requireCapability(
-      ref,
-      "providerAuth",
-      userId,
-      PROVIDER_AUTH_BASE_VERSION,
-    );
+    await this.resolveHostAccess(ref, userId, true);
 
     const snapshot = await this.runOnHost(
       ref,
@@ -246,12 +292,7 @@ export class ProviderAuthService {
   ): Promise<ProviderAuthSessionSnapshot> {
     const userId = options.userId ?? requireExecutionOwnerUserId();
     const tracked = this.requireTrackedSession(sessionId, ref, userId);
-    await executionHostService.requireCapability(
-      ref,
-      "providerAuth",
-      userId,
-      PROVIDER_AUTH_BASE_VERSION,
-    );
+    await this.resolveHostAccess(ref, userId, true);
 
     const snapshot = await this.runOnHost(
       ref,
@@ -284,12 +325,7 @@ export class ProviderAuthService {
     }
     this.trackedSessions.delete(sessionId);
 
-    await executionHostService.requireCapability(
-      ref,
-      "providerAuth",
-      userId,
-      PROVIDER_AUTH_BASE_VERSION,
-    );
+    await this.resolveHostAccess(ref, userId, true);
 
     await this.runOnHost(
       ref,

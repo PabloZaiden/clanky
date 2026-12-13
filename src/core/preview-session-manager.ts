@@ -392,8 +392,8 @@ export class PreviewSessionManager {
       };
     }
 
-    const descriptor = await executionHostService.resolveReference(target.reference);
-    const binding = await executionHostService.getBinding(descriptor.ref);
+    const descriptor = await executionHostService.resolveReference(target.reference, "global");
+    const binding = await executionHostService.getBinding(descriptor.ref, "global");
     await executionHostService.requireBindingCapability(binding, "tcpTunnel");
     return {
       kind: "server",
@@ -632,7 +632,7 @@ export class PreviewSessionManager {
 
   async listServerPreviews(executionHostRef: ExecutionHostRef): Promise<PreviewSession[]> {
     await this.initialize();
-    const binding = await executionHostService.getBinding(executionHostRef);
+    const binding = await executionHostService.getBinding(executionHostRef, "global");
     await executionHostService.requireBindingCapability(binding, "tcpTunnel");
     return await listPreviewSessionsByExecutionHostAndStatuses(
       binding,

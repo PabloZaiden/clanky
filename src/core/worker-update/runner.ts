@@ -287,7 +287,7 @@ export class WorkerUpdateJobRunner {
     const ref = getWorkerRegistrationExecutionHostRef(worker);
     const binding = worker.registrationScope === "workspace" && worker.workspaceWorkerEnrollmentId
       ? await workspaceWorkerEnrollmentService.getExecutionHostBinding(userId, worker.workspaceWorkerEnrollmentId)
-      : await executionHostService.getBinding(ref, userId);
+      : await executionHostService.getBinding(ref, "global", userId);
     await executionHostService.requireBindingCapability(
       binding,
       "commandExecution",

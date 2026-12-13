@@ -35,9 +35,9 @@ async function resolveExecutionHostFileTarget(
   startDirectory?: string,
 ): Promise<FileExplorerTarget> {
   const ref = parseRef(req, id);
-  const host = await executionHostService.requireCapability(ref, "fileOperations");
+  const host = await executionHostService.requireCapability(ref, "fileOperations", "global");
 
-  const defaultRoot = (await executionHostService.resolveWorkingDirectory(ref)).directory;
+  const defaultRoot = (await executionHostService.resolveWorkingDirectory(ref, "global")).directory;
   const executor = await executionHostService.getCommandExecutorForRef(ref, {
     operationId: `file-explorer:${id}`,
     directory: defaultRoot,

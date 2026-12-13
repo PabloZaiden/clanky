@@ -295,17 +295,17 @@ test("ordinary workspaces and server work retain local keys alongside separately
     const localEnvironment = await startAgent(join(directory, "b"), localKey);
     const command = await compiledClankyCommand();
     const controller = await startMeshNode({ role: "controller", command,
-      environment: { HOME: home, SSH_AUTH_SOCK: undefined, CLANKY_SSH_AGENT_SOURCE_SOCK: "", CLANKY_SSH_AGENT_SOCKET_DIR: join(directory, "c") } });
+      environment: { HOME: home, SSH_AUTH_SOCK: undefined, CLANKY_SSH_AGENT_SOURCE_SOCK: "", CLANKY_WORKSPACE_SSH_AGENT: undefined, CLANKY_SSH_AGENT_SOCKET_DIR: join(directory, "c") } });
     nodes.push(controller);
     const custodian = await startMeshNode({ role: "worker", command, instanceName: "Shared-key custodian",
-      environment: { HOME: home, SSH_AUTH_SOCK: remoteEnvironment["SSH_AUTH_SOCK"], CLANKY_SSH_AGENT_SOURCE_SOCK: remoteEnvironment["SSH_AUTH_SOCK"] } });
+      environment: { HOME: home, SSH_AUTH_SOCK: remoteEnvironment["SSH_AUTH_SOCK"], CLANKY_SSH_AGENT_SOURCE_SOCK: remoteEnvironment["SSH_AUTH_SOCK"], CLANKY_WORKSPACE_SSH_AGENT: undefined } });
     nodes.push(custodian);
     await enrollMeshWorker(controller, custodian);
     const sources = await meshJsonRequest<Host[]>(controller, "/api/execution-hosts");
     const sourceHost = sources.body.find((host) => host.ref.kind === "mesh")!;
     const consumer = await startMeshNode({ role: "worker", command, instanceName: "Ordinary registered server",
       environment: { HOME: home, SSH_AUTH_SOCK: localEnvironment["SSH_AUTH_SOCK"], CLANKY_SSH_AGENT_SOURCE_SOCK: localEnvironment["SSH_AUTH_SOCK"],
-        CLANKY_SSH_AGENT_SOCKET_DIR: join(directory, "s"), PATH: `${bin}${delimiter}${process.env["PATH"] ?? ""}` } });
+        CLANKY_WORKSPACE_SSH_AGENT: undefined, CLANKY_SSH_AGENT_SOCKET_DIR: join(directory, "s"), PATH: `${bin}${delimiter}${process.env["PATH"] ?? ""}` } });
     nodes.push(consumer);
     await enrollMeshWorker(controller, consumer);
     const hosts = await meshJsonRequest<Host[]>(controller, "/api/execution-hosts");

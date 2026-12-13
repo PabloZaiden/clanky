@@ -12,6 +12,7 @@ export function ChatTranscript({
   previewScope,
   transcript,
   lifecycleError,
+  hideAuthError = false,
   isActive,
   toolPathDisplayRoot,
   fileLinkContext,
@@ -84,8 +85,10 @@ export function ChatTranscript({
           </ul>
         </details>
       ) : null}
-      {chat.state.error && (!chat.state.harness?.providerLimit
-        || chat.state.status !== "blocked" && chat.state.harness.providerLimit.continuation?.status !== "paused") && (
+      {chat.state.error
+        && (readOnly || !hideAuthError || chat.state.error.code !== "harness_authentication_required")
+        && (!chat.state.harness?.providerLimit
+          || chat.state.status !== "blocked" && chat.state.harness.providerLimit.continuation?.status !== "paused") && (
         <div className="mx-4 mt-3 rounded-md bg-red-50 p-3 text-sm text-red-800 dark:bg-red-900/20 dark:text-red-300">
           {chat.state.error.message}
         </div>

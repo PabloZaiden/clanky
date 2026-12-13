@@ -56,7 +56,7 @@ async function resolveWorkingDirectoryResponse(
   }
   try {
     return Response.json(
-      await executionHostService.resolveWorkingDirectory(ref, {
+      await executionHostService.resolveWorkingDirectory(ref, "global", {
         userId,
       }),
     );
@@ -87,7 +87,7 @@ export const executionHostRoutes = defineRoutes({
     },
     async GET(): Promise<Response> {
       try {
-        return Response.json(await executionHostService.listHosts());
+        return Response.json(await executionHostService.listHosts("global"));
       } catch (error) {
         log.error("Failed to list execution hosts", { error: String(error) });
         return errorResponse(
@@ -176,6 +176,7 @@ export const executionHostRoutes = defineRoutes({
         await executionHostService.requireCapability(
           ref,
           "commandExecution",
+          "global",
           userId,
         );
         return Response.json(await executionHostCommandService.execute(
@@ -231,7 +232,7 @@ export const executionHostRoutes = defineRoutes({
         );
       }
       try {
-        await executionHostService.requireCapability(ref, "provisioning");
+        await executionHostService.requireCapability(ref, "provisioning", "global");
         const addresses = await executionHostDiscoveryService.listAccessibleIpv4Addresses(ref, {
           operationId: `execution-host-addresses:${ctx.params["id"]!}`,
           directory: "/",
@@ -333,12 +334,13 @@ export const executionHostRoutes = defineRoutes({
         await executionHostService.requireCapability(
           ref,
           "commandExecution",
+          "global",
           undefined,
           1,
         );
-        const binding = await executionHostService.getBinding(ref);
+        const binding = await executionHostService.getBinding(ref, "global");
         await executionHostService.assertDirectoryExists(
-          ref,
+          binding,
           validation.data.directory,
         );
         const chat = await chatManager.createExecutionHostChat({
@@ -395,6 +397,7 @@ export const executionHostRoutes = defineRoutes({
         const descriptor = await executionHostService.requireCapability(
           ref,
           "provisioning",
+          "global",
         );
         const report = await executionHostDiscoveryService.checkPrerequisites(ref, {
           operationId: `prerequisites:${ctx.params["id"]!}`,
@@ -447,8 +450,9 @@ export const executionHostRoutes = defineRoutes({
         await executionHostService.requireCapability(
           ref,
           "environmentLifecycle",
+          "global",
         );
-        await executionHostService.getBinding(ref);
+        await executionHostService.getBinding(ref, "global");
         const templates = await executionHostDiscoveryService.listEnvironmentTemplates(ref, {
           operationId: `environment-templates:${ctx.params["id"]!}`,
           localUserId: ctx.requireUser().id,
@@ -504,6 +508,7 @@ export const executionHostRoutes = defineRoutes({
       try {
         const results = await executionHostService.discoverAgentProviders(
           ref,
+          "global",
           {
             operationId: `provider-discovery:${ctx.params["id"]!}`,
             directory: ".",
@@ -560,10 +565,11 @@ export const executionHostRoutes = defineRoutes({
         await executionHostService.requireCapability(
           ref,
           "commandExecution",
+          "global",
           undefined,
           1,
         );
-        const binding = await executionHostService.getBinding(ref);
+        const binding = await executionHostService.getBinding(ref, "global");
         const models = await getModelsForExecutionHost(
           binding,
           validation.data.directory,
@@ -609,7 +615,7 @@ export const executionHostRoutes = defineRoutes({
         );
       }
       try {
-        const binding = await executionHostService.getBinding(ref);
+        const binding = await executionHostService.getBinding(ref, "global");
         const recent = await chatManager.getMostRecentExecutionHostChatModel(binding.targetKey);
         return Response.json({ recent });
       } catch (error) {

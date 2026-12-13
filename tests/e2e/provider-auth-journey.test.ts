@@ -13,6 +13,8 @@ import {
   type ManagedMeshNode,
 } from "./support/mesh-cluster";
 import { pollUntil } from "./support/polling";
+import { currentEnvironment, requireCommand } from "./support/process";
+import { MESH_OPERATION_TIMEOUT_MS } from "./support/timeouts";
 
 const ROOT_DIR = resolve(import.meta.dir, "../..");
 const FIXTURE_PATH = resolve(ROOT_DIR, "tests", "e2e", "providers", "provider-auth-fixtures.ts");
@@ -542,6 +544,200 @@ test("mesh worker advertises providerAuth capability, completes sign-in over Mes
       `${base}/sessions/${pendingCodex.body.sessionId}`,
     );
     expect(afterRevoke.status).toBeGreaterThanOrEqual(400);
+  } catch (error) {
+    failure = error;
+    throw error;
+  } finally {
+    if (failure) {
+      for (const node of nodes) {
+        console.error(await meshNodeDiagnostics(node));
+      }
+    }
+    await Promise.allSettled(nodes.map((node) => stopMeshNode(node)));
+    await rm(fixtureDirectory, { recursive: true, force: true });
+  }
+});
+
+test("private workspace-scoped Mesh worker supports provider auth status and interactive Codex sign-in", async () => {
+  const fixtureDirectory = await mkdtemp(join(tmpdir(), "clanky-provider-auth-private-mesh-"));
+  const workerBin = join(fixtureDirectory, "worker-bin");
+  const controllerHome = join(fixtureDirectory, "controller-home");
+  const workerHome = join(fixtureDirectory, "worker-home");
+  const nodes: ManagedMeshNode[] = [];
+  let failure: unknown;
+  try {
+    await Promise.all([
+      installProviderAuthFixtures(workerBin),
+      mkdir(controllerHome, { mode: 0o700 }),
+      mkdir(workerHome, { mode: 0o700 }),
+    ]);
+    const command = await compiledClankyCommand();
+
+    const controller = await startMeshNode({
+      role: "controller",
+      command,
+      environment: {
+        HOME: controllerHome,
+        BASH_ENV: undefined,
+        ENV: undefined,
+      },
+    });
+    nodes.push(controller);
+
+    const reservation = await meshJsonRequest<{ enrollment: { id: string }; token: string }>(
+      controller,
+      "/api/workspace-worker-enrollments",
+      {
+        method: "POST",
+        body: { name: "Private Vertex Worker", ttlSeconds: 900, route: "direct" },
+      },
+    );
+    expect(reservation.status).toBe(201);
+    const controllerStatus = await meshJsonRequest<{ node: { fingerprint: string } }>(
+      controller,
+      "/api/mesh/status",
+    );
+
+    const worker = await startMeshNode({
+      role: "worker",
+      command,
+      instanceName: "private-auth-worker",
+      environment: {
+        HOME: workerHome,
+        PATH: `${workerBin}${delimiter}${process.env["PATH"] ?? ""}`,
+        BASH_ENV: undefined,
+        ENV: undefined,
+      },
+    });
+    nodes.push(worker);
+
+    await requireCommand(
+      [
+        ...command,
+        "worker",
+        "join",
+        controller.meshEndpoint!,
+        "--token",
+        reservation.body.token,
+        "--fingerprint",
+        controllerStatus.body.node.fingerprint,
+      ],
+      {
+        cwd: fixtureDirectory,
+        env: currentEnvironment(worker.environment),
+        timeoutMs: MESH_OPERATION_TIMEOUT_MS,
+      },
+    );
+
+    const workspace = await meshJsonRequest<{
+      id: string;
+      executionHostBinding: {
+        host: { kind: "mesh"; scope: "workspace"; workspaceId: string; nodeId: string };
+      };
+    }>(controller, "/api/workspaces", {
+      method: "POST",
+      body: {
+        name: "Private Codex Workspace",
+        directory: worker.dataDir,
+        workspaceWorkerEnrollmentId: reservation.body.enrollment.id,
+        workspaceType: "directory",
+        serverSettings: { agent: { adapter: "codex", provider: "codex" } },
+      },
+    });
+    expect(workspace.status, JSON.stringify(workspace.body)).toBe(201);
+
+    const privateHost = workspace.body.executionHostBinding.host;
+    expect(privateHost.scope).toBe("workspace");
+    expect(privateHost.workspaceId).toBe(workspace.body.id);
+
+    // Private workspace workers are intentionally excluded from global /api/execution-hosts.
+    const globalHosts = await meshJsonRequest<ExecutionHost[]>(controller, "/api/execution-hosts");
+    expect(globalHosts.status).toBe(200);
+    expect(globalHosts.body.some((entry) => entry.ref.nodeId === privateHost.nodeId)).toBe(false);
+
+    const scopedSourceId = `mesh-scoped:${encodeURIComponent(JSON.stringify({
+      scope: "workspace",
+      workspaceId: privateHost.workspaceId,
+      nodeId: privateHost.nodeId,
+    }))}`;
+    const base = `/api/execution-hosts/mesh/${encodeURIComponent(scopedSourceId)}/provider-auth`;
+
+    // Status works on the private workspace worker and reports Codex sign-in is supported.
+    const statusBefore = await meshJsonRequest<ExecutionHostProviderAuthResponse>(
+      controller,
+      `${base}?providers=codex`,
+    );
+    expect(statusBefore.status, JSON.stringify(statusBefore.body)).toBe(200);
+    expect(statusBefore.body.supported).toBe(true);
+    expect(statusBefore.body.providers).toHaveLength(1);
+    expect(statusBefore.body.providers[0]?.state).toBe("unauthenticated");
+    expect(statusBefore.body.providers[0]?.signInSupported).toBe(true);
+
+    // Interactive Codex ChatGPT device-code sign-in completes on the private workspace worker.
+    const started = await meshJsonRequest<ProviderAuthSessionSnapshot>(
+      controller,
+      `${base}/sessions`,
+      {
+        method: "POST",
+        body: {
+          providerID: "codex",
+          method: "codex_chatgpt_device_code",
+        },
+      },
+    );
+    expect(started.status, JSON.stringify(started.body)).toBe(201);
+    expect(started.body.state).toBe("device_code");
+    expect(started.body.userCode).toBe("CDX-4242");
+
+    const completed = await pollUntil(
+      async () => await meshJsonRequest<ProviderAuthSessionSnapshot>(
+        controller,
+        `${base}/sessions/${started.body.sessionId}`,
+      ),
+      (response) => response.status === 200 && response.body.state === "completed",
+      {
+        description: "private workspace worker Codex device-code completion",
+        timeoutMs: 10_000,
+        formatLastObserved: JSON.stringify,
+      },
+    );
+    expect(completed.body.account?.email).toBe("codex-e2e@example.com");
+
+    const statusAfter = await meshJsonRequest<ExecutionHostProviderAuthResponse>(
+      controller,
+      `${base}?providers=codex`,
+    );
+    expect(statusAfter.status).toBe(200);
+    expect(statusAfter.body.providers[0]?.state).toBe("authenticated");
+
+    // Mismatched workspaceId on the same private worker node must be rejected.
+    const mismatchedSourceId = `mesh-scoped:${encodeURIComponent(JSON.stringify({
+      scope: "workspace",
+      workspaceId: "00000000-0000-4000-8000-000000000000",
+      nodeId: privateHost.nodeId,
+    }))}`;
+    const mismatched = await meshJsonRequest<unknown>(
+      controller,
+      `/api/execution-hosts/mesh/${encodeURIComponent(mismatchedSourceId)}/provider-auth`,
+    );
+    expect(mismatched.status).toBeGreaterThanOrEqual(400);
+
+    // Treating the private worker as a global host or calling global-only routes must be rejected.
+    const unscopedAuth = await meshJsonRequest<unknown>(
+      controller,
+      `/api/execution-hosts/mesh/${encodeURIComponent(privateHost.nodeId)}/provider-auth`,
+    );
+    expect(unscopedAuth.status).toBeGreaterThanOrEqual(400);
+
+    const globalOnlyExec = await meshJsonRequest<unknown>(
+      controller,
+      `/api/execution-hosts/mesh/${encodeURIComponent(scopedSourceId)}/exec`,
+      {
+        method: "POST",
+        body: { command: "echo nope" },
+      },
+    );
+    expect(globalOnlyExec.status).toBeGreaterThanOrEqual(400);
   } catch (error) {
     failure = error;
     throw error;

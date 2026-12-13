@@ -35,6 +35,7 @@ export interface ChatTranscriptProps {
   previewScope?: ChatPreviewScope;
   transcript: ChatTranscript;
   lifecycleError: string | null;
+  hideAuthError?: boolean;
   isActive: boolean;
   toolPathDisplayRoot: string;
   fileLinkContext?: TranscriptFileLinkContext;
