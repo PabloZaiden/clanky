@@ -58,7 +58,7 @@ export class ChatHistoryRecoveryService {
     chatId: string,
     options: ReconnectChatOptions,
   ): Promise<Chat | null> {
-    const originalChat = await this.state.getChatSummary(chatId);
+    const originalChat = await this.state.getChat(chatId);
     if (!originalChat) {
       return null;
     }
