@@ -20,7 +20,12 @@ export function ChatProviderLimitPanel({ chat, onChatSnapshot }: {
   const continuation = limit.continuation;
   const scheduled = continuation?.status === "scheduled";
   const attempting = continuation?.status === "attempting";
-  const canAutoContinue = canAutoContinueProviderLimit(limit, chat.state.usage?.subscriptionLimits) || scheduled;
+  const canAutoContinue = canAutoContinueProviderLimit(
+    limit,
+    chat.state.usage?.subscriptionLimits,
+    Date.now(),
+    chat.config.model.modelID,
+  ) || scheduled;
   const pendingInput = blocked ? limit.pendingInput : undefined;
   const pendingPreview = pendingInput
     ? pendingInput.content.trim() || `${pendingInput.attachments?.length ?? 0} attachment${pendingInput.attachments?.length === 1 ? "" : "s"}`

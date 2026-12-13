@@ -1,6 +1,6 @@
 import type { CollaborationActor } from "./collaboration";
 import type { HarnessConversationBinding } from "./harness-control";
-import type { SubscriptionLimitsSnapshot } from "./harness-usage";
+import type { SubscriptionLimitItem, SubscriptionLimitsSnapshot } from "./harness-usage";
 import type { MessageAttachment } from "./message-attachments";
 import type { ModelConfig } from "./model";
 import { isReadRecord } from "./record";
@@ -62,15 +62,55 @@ export function readProviderLimit(code: string | undefined, details?: Readonly<R
   };
 }
 
+function tokenizeModelIdentifier(value: string): string[] {
+  return value.toLowerCase().match(/[a-z]+|\d+/g) ?? [];
+}
+
+function subscriptionLimitAppliesToModel(item: SubscriptionLimitItem, modelId?: string): boolean {
+  if (!modelId) return true;
+  const modelTokens = tokenizeModelIdentifier(modelId);
+  if (modelTokens.length === 0) return true;
+  const modelTokenSet = new Set(modelTokens);
+
+  if (item.id === "seven_day_sonnet") return modelTokenSet.has("sonnet");
+  if (item.id === "seven_day_opus") return modelTokenSet.has("opus");
+  if (item.id.startsWith("model:")) {
+    const itemTokens = tokenizeModelIdentifier(item.id.slice("model:".length)).filter((token) => token !== "claude");
+    if (itemTokens.length === 0) return true;
+    const modelHasVersion = modelTokens.some((token) => /^\d+$/.test(token));
+    const relevantTokens = modelHasVersion
+      ? itemTokens
+      : itemTokens.filter((token) => !/^\d+$/.test(token));
+    return relevantTokens.length === 0 || relevantTokens.every((token) => modelTokenSet.has(token));
+  }
+  return true;
+}
+
 export function readSubscriptionLimitRecovery(
   limits: SubscriptionLimitsSnapshot | undefined,
   now = Date.now(),
+  modelId?: string,
 ): SubscriptionLimitRecovery {
   if (!limits || limits.items.length === 0) return { status: "unknown" };
-  const reached = limits.items.filter(
-    (item) => item.status === "reached" || (typeof item.usedPercent === "number" && item.usedPercent >= 100),
-  );
-  if (reached.length === 0) return { status: "available" };
+  const applicable = limits.items.filter((item) => subscriptionLimitAppliesToModel(item, modelId));
+  if (applicable.length === 0) return { status: "unknown" };
+
+  const observedMs = Date.parse(limits.observedAt);
+  const reached: SubscriptionLimitItem[] = [];
+  let hasExpiredReached = false;
+  for (const item of applicable) {
+    const isReached = item.status === "reached" || (typeof item.usedPercent === "number" && item.usedPercent >= 100);
+    if (!isReached) continue;
+    const resetsMs = item.resetsAt ? Date.parse(item.resetsAt) : NaN;
+    if (Number.isFinite(resetsMs) && resetsMs <= now && Number.isFinite(observedMs) && observedMs < resetsMs) {
+      hasExpiredReached = true;
+      continue;
+    }
+    reached.push(item);
+  }
+  if (reached.length === 0) {
+    return hasExpiredReached ? { status: "unknown" } : { status: "available" };
+  }
 
   let latestFutureMs: number | undefined;
   let latestAnyMs: number | undefined;
@@ -92,10 +132,11 @@ export function resolveProviderLimitRetryAt(
   limit: ProviderLimit,
   subscriptionLimits?: SubscriptionLimitsSnapshot,
   now = Date.now(),
+  modelId?: string,
 ): string | undefined {
   const explicitMs = limit.retryAt ? Date.parse(limit.retryAt) : NaN;
   const hasExplicit = Number.isFinite(explicitMs);
-  const recovery = readSubscriptionLimitRecovery(subscriptionLimits, now);
+  const recovery = readSubscriptionLimitRecovery(subscriptionLimits, now, modelId);
   const observedMs = recovery.status === "exhausted" && recovery.retryAt ? Date.parse(recovery.retryAt) : NaN;
   const hasObserved = Number.isFinite(observedMs);
 
@@ -118,10 +159,11 @@ export function canAutoContinueProviderLimit(
   limit: ProviderLimit,
   subscriptionLimits?: SubscriptionLimitsSnapshot,
   now = Date.now(),
+  modelId?: string,
 ): boolean {
   if (limit.kind === "billing") return false;
   if (limit.retryAt && Number.isFinite(Date.parse(limit.retryAt))) return true;
-  return readSubscriptionLimitRecovery(subscriptionLimits, now).status === "exhausted";
+  return readSubscriptionLimitRecovery(subscriptionLimits, now, modelId).status === "exhausted";
 }
 
 export function nextQuotaCheckAt(limit: ProviderLimit, now = Date.now()): string {
@@ -136,10 +178,10 @@ export function nextProviderContinuationAt(
   limit: ProviderLimit,
   subscriptionLimits?: SubscriptionLimitsSnapshot,
   now = Date.now(),
-  options?: { afterRejection?: boolean },
+  options?: { afterRejection?: boolean; modelId?: string },
 ): string | undefined {
-  const recovery = readSubscriptionLimitRecovery(subscriptionLimits, now);
-  const retryAt = resolveProviderLimitRetryAt(limit, subscriptionLimits, now);
+  const recovery = readSubscriptionLimitRecovery(subscriptionLimits, now, options?.modelId);
+  const retryAt = resolveProviderLimitRetryAt(limit, subscriptionLimits, now, options?.modelId);
   const retryMs = retryAt ? Date.parse(retryAt) : NaN;
   if (Number.isFinite(retryMs) && retryMs > now) {
     return new Date(retryMs).toISOString();

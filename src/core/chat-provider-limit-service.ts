@@ -45,15 +45,16 @@ export class ChatProviderLimitService {
       throw new HarnessError("harness_unsupported_feature", "Resolve the billing issue before continuing.");
     }
     if (limit.continuation?.status === "scheduled" || limit.continuation?.status === "attempting") return chat;
+    const modelId = chat.config.model.modelID;
     let subscriptionLimits = chat.state.usage?.subscriptionLimits;
-    if (!canAutoContinueProviderLimit(limit, subscriptionLimits)) {
+    if (!canAutoContinueProviderLimit(limit, subscriptionLimits, Date.now(), modelId)) {
       subscriptionLimits = await this.dependencies.session.refreshUsage(chatId, { forceRefreshLimits: true });
     }
     const nowMs = Date.now();
-    const resolvedRetryAt = resolveProviderLimitRetryAt(limit, subscriptionLimits, nowMs);
+    const resolvedRetryAt = resolveProviderLimitRetryAt(limit, subscriptionLimits, nowMs, modelId);
     const resolvedLimit = resolvedRetryAt ? { ...limit, retryAt: resolvedRetryAt } : limit;
-    const nextAttemptAt = nextProviderContinuationAt(resolvedLimit, subscriptionLimits, nowMs);
-    if (!canAutoContinueProviderLimit(resolvedLimit, subscriptionLimits) || !nextAttemptAt) {
+    const nextAttemptAt = nextProviderContinuationAt(resolvedLimit, subscriptionLimits, nowMs, { modelId });
+    if (!canAutoContinueProviderLimit(resolvedLimit, subscriptionLimits, nowMs, modelId) || !nextAttemptAt) {
       throw new HarnessError(
         "harness_unsupported_feature",
         "Automatic continuation requires quota reset or availability info from the provider. Continue manually.",
@@ -105,14 +106,16 @@ export class ChatProviderLimitService {
 
           const liveLimits = await this.dependencies.session.refreshUsage(chatId, { forceRefreshLimits: true });
           const nowMs = Date.now();
+          const modelId = currentChat.config.model.modelID;
           const currentLimit = currentChat.state.harness.providerLimit;
-          const recovery = readSubscriptionLimitRecovery(liveLimits, nowMs);
+          const recovery = readSubscriptionLimitRecovery(liveLimits, nowMs, modelId);
           if (recovery.status === "exhausted") {
-            const resolvedRetryAt = resolveProviderLimitRetryAt(currentLimit, liveLimits, nowMs);
+            const resolvedRetryAt = resolveProviderLimitRetryAt(currentLimit, liveLimits, nowMs, modelId);
             const nextAttemptAt = nextProviderContinuationAt(
               resolvedRetryAt ? { ...currentLimit, retryAt: resolvedRetryAt } : currentLimit,
               liveLimits,
               nowMs,
+              { modelId },
             )!;
             return this.update(chatId, interruptionId, (value) => ({
               ...value,

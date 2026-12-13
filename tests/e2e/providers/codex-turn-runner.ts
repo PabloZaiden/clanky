@@ -233,6 +233,11 @@ export async function runCodexTurn(
     notifyCodexTurnCompleted(active, rpc);
     return;
   }
+  if (prompt.includes("Fail after quota with auth error")) {
+    await store.failTurn(active, "Authentication expired. Sign in again.", "unauthorized");
+    notifyCodexTurnCompleted(active, rpc);
+    return;
+  }
   if (store.getQuotaExhaustedUntilMs() && !prompt.startsWith("Continue the interrupted task") && !prompt.includes("Hit Codex quota")) {
     await store.failTurn(active, "You've hit your usage limit. Try again when quota resets.", "usageLimitExceeded");
     notifyCodexTurnCompleted(active, rpc);

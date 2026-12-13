@@ -554,6 +554,20 @@ export class ChatConversationService implements ChatConversationPort {
                 queuedMessages: remainingQueuedMessages,
                 harness: {
                   ...latest.state.harness,
+                  ...(deferUntilAccepted && latest.state.session?.binding?.nativeId ? {
+                    deferredTurn: {
+                      nativeId: latest.state.session.binding.nativeId,
+                      message: {
+                        id: userMessage.id,
+                        role: "user" as const,
+                        content: userMessage.content,
+                        ...(userMessage.attachments ? { attachments: userMessage.attachments } : {}),
+                        timestamp: userMessage.timestamp,
+                      },
+                      ...(activeTurn.pendingInputOnLimit ? { pendingInput: activeTurn.pendingInputOnLimit } : {}),
+                      ...(activeTurn.preserveContinuationOnLimit ? { preserveContinuation: activeTurn.preserveContinuationOnLimit } : {}),
+                    },
+                  } : {}),
                   inputs: clearAdmittedAndOrphanedUnknownReceipts(latest.state.harness?.inputs, {
                     admittedInputIds: [userMessage.id, ...(options.clearQueuedMessageIds ?? [])],
                     queuedMessages: remainingQueuedMessages,
@@ -622,9 +636,20 @@ export class ChatConversationService implements ChatConversationPort {
         }
         errorOptions = {
           ...(activeTurn.persistedInTranscript ? { rollbackMessageId: userMessage.id } : {}),
+          ...(options.clearQueuedMessageIds?.length && activeTurn.pendingInputOnLimit
+            ? { clearQueuedMessageIds: options.clearQueuedMessageIds }
+            : {}),
           ...(activeTurn.pendingInputOnLimit ? { pendingInput: activeTurn.pendingInputOnLimit } : {}),
           ...(activeTurn.preserveContinuationOnLimit ? { preserveContinuation: activeTurn.preserveContinuationOnLimit } : {}),
         };
+      } else if (
+        !isLimitError
+        && !activeTurn.accepted
+        && !activeTurn.persistedInTranscript
+        && activeTurn.pendingInputOnLimit
+        && !options.clearQueuedMessageIds?.length
+      ) {
+        errorOptions = { commitMessage: userMessage };
       }
       await this.emitChatError(latest ?? chat, error, undefined, undefined, errorOptions);
       throw error;
@@ -905,6 +930,9 @@ export class ChatConversationService implements ChatConversationPort {
     this.closeActiveStream(chatId);
     const observer = new NativeChatObserver();
     const generation = this.nextActiveStreamGeneration(chatId);
+    const persistedDeferredTurn = chat.state.harness?.deferredTurn?.nativeId === binding.nativeId
+      ? chat.state.harness.deferredTurn
+      : undefined;
     const entry: ActiveChatStream = {
       owner: requireExecutionOwnerUser(),
       execution: chat.config.workspaceId ? captureWorkspaceExecutionContext(chat.config.workspaceId) : undefined,
@@ -912,6 +940,13 @@ export class ChatConversationService implements ChatConversationPort {
       streamState: this.createChatStreamState(chat, 1000),
       native: {
         observer, backend, binding, executing: false,
+        activeTurn: persistedDeferredTurn ? {
+          message: persistedDeferredTurn.message,
+          persistedInTranscript: false,
+          accepted: false,
+          pendingInputOnLimit: persistedDeferredTurn.pendingInput,
+          preserveContinuationOnLimit: persistedDeferredTurn.preserveContinuation,
+        } : undefined,
         completedMessages: new Set(), completedTools: new Set(), pendingMessages: new Map(),
         retainedMessages: new Map(chat.state.harness?.unfinishedMessages?.nativeId === binding.nativeId
           ? (chat.state.harness.unfinishedMessages.completedTurnMessageIds ?? []).map((id) => [id, undefined] as const) : []),
@@ -1018,9 +1053,18 @@ export class ChatConversationService implements ChatConversationPort {
       || entry.native!.pendingMessages.size > 0;
     if (!transportLost || interrupted) await this.cancelUnobservedNativeExecution(chatId, entry);
     if (!transportLost) {
+      const turn = entry.native?.activeTurn;
+      const isLimitFailure = isDomainError(failure) && Boolean(readProviderLimit(failure.code, failure.details));
+      const errorOptions: MarkChatErrorOptions | undefined = !isLimitFailure
+        && turn
+        && !turn.accepted
+        && !turn.persistedInTranscript
+        && turn.pendingInputOnLimit
+        ? { commitMessage: turn.message }
+        : undefined;
       await this.emitChatError(latest, failure, undefined, {
         ...(isDomainError(failure) ? failure.details : {}), diagnostic,
-      });
+      }, errorOptions);
       return;
     }
     await this.persistDisconnectedChat(chatId, interrupted, diagnostic);
@@ -1189,7 +1233,10 @@ export class ChatConversationService implements ChatConversationPort {
         await this.recordNativeMessageCheckpoint(chatId, entry);
       }
     }
-    if (native.activeTurn && !native.activeTurn.accepted && isTurnProgressEvent(event)) {
+    const isStaleRecoveredReasoning = recovered
+      && event.type === "reasoning.delta"
+      && Boolean(event.timestamp && native.activeTurn?.message.timestamp && event.timestamp < native.activeTurn.message.timestamp);
+    if (native.activeTurn && !native.activeTurn.accepted && !isStaleRecoveredReasoning && isTurnProgressEvent(event)) {
       if (!await this.acceptActiveTurn(chatId, entry, streamState)) return;
     }
     if (event.type !== "message.start") {
@@ -1248,10 +1295,14 @@ export class ChatConversationService implements ChatConversationPort {
       return false;
     }
     const currentLimit = streamState.chat.state.harness?.providerLimit;
-    const nextHarness = currentLimit?.pendingInput
+    const clearDeferredTurn = Boolean(streamState.chat.state.harness?.deferredTurn);
+    const nextHarness = currentLimit?.pendingInput || clearDeferredTurn
       ? {
           ...streamState.chat.state.harness,
-          providerLimit: { ...currentLimit, pendingInput: undefined },
+          ...(clearDeferredTurn ? { deferredTurn: undefined } : {}),
+          ...(currentLimit?.pendingInput
+            ? { providerLimit: { ...currentLimit, pendingInput: undefined } }
+            : {}),
         }
       : streamState.chat.state.harness;
     if (!turn.persistedInTranscript) {
@@ -1449,6 +1500,8 @@ export class ChatConversationService implements ChatConversationPort {
     }
     const streamState = entry.streamState!;
     if (!await this.reloadChatStreamMetadata(chatId, streamState)) return;
+    const clearAbandonedDeferredTurn = !native.executing && !native.activeTurn?.accepted;
+    if (clearAbandonedDeferredTurn) native.activeTurn = undefined;
     streamState.chat = await this.updateState(streamState.chat, {
       ...streamState.chat.state,
       status: streamState.chat.state.status === "starting" || streamState.chat.state.status === "reconnecting"
@@ -1456,7 +1509,11 @@ export class ChatConversationService implements ChatConversationPort {
       startupStage: undefined,
       error: streamState.chat.state.harness?.providerLimit ? streamState.chat.state.error : undefined,
       interruptRequested: false,
-      harness: { ...streamState.chat.state.harness, nativeHistoryRecovery: undefined },
+      harness: {
+        ...streamState.chat.state.harness,
+        nativeHistoryRecovery: undefined,
+        ...(clearAbandonedDeferredTurn ? { deferredTurn: undefined } : {}),
+      },
     }, {
       statusChangedAt: native.backend.harness.capabilities.remoteContinuity === 1 ? null : undefined,
     });
@@ -2022,6 +2079,7 @@ export class ChatConversationService implements ChatConversationPort {
             interruptRequested: false,
             harness: {
               ...streamState.chat.state.harness,
+              deferredTurn: undefined,
               providerLimit: undefined,
               activeTurnAttachmentBytes: 0,
             },
@@ -2092,8 +2150,9 @@ export class ChatConversationService implements ChatConversationPort {
           now,
         );
         const turn = this.activeStreams.get(chatId)?.native?.activeTurn;
+        const isLimitStreamError = Boolean(readProviderLimit(event.code, event.details));
         let errorOptions: MarkChatErrorOptions | undefined;
-        if (readProviderLimit(event.code, event.details) && turn && !turn.accepted) {
+        if (isLimitStreamError && turn && !turn.accepted) {
           if (turn.persistedInTranscript) {
             streamState.transcriptMemory.messages.delete(turn.message.id);
           }
@@ -2102,6 +2161,15 @@ export class ChatConversationService implements ChatConversationPort {
             ...(turn.pendingInputOnLimit ? { pendingInput: turn.pendingInputOnLimit } : {}),
             ...(turn.preserveContinuationOnLimit ? { preserveContinuation: turn.preserveContinuationOnLimit } : {}),
           };
+        } else if (
+          !isLimitStreamError
+          && turn
+          && !turn.accepted
+          && !turn.persistedInTranscript
+          && turn.pendingInputOnLimit
+        ) {
+          streamState.transcriptMemory.messages.upsert(turn.message);
+          errorOptions = { commitMessage: turn.message };
         }
         streamState.chat = await this.emitChatError(
           streamState.chat,
@@ -2730,6 +2798,7 @@ export class ChatConversationService implements ChatConversationPort {
       }),
       harness: {
         ...chat.state.harness,
+        deferredTurn: undefined,
         providerLimit: undefined,
         activeTurnAttachmentBytes: 0,
         questions: closeOpenQuestions(chat.state.harness?.questions, "cancelled"),

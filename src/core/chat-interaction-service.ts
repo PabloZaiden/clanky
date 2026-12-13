@@ -33,6 +33,7 @@ import { KeyedOperationQueue } from "../utils/keyed-operation-queue";
 import { withTimeout } from "../utils/async-operation";
 import { requireMatchingHarnessBinding } from "../backends/harness-binding";
 import { updateQuestionAnswerStatus } from "@/shared/harness-questions";
+import { readProviderLimit } from "@/shared/provider-limit";
 import type {
   ChatConversationPort,
   ChatInteractionPort,
@@ -676,6 +677,10 @@ export class ChatInteractionService implements ChatInteractionPort {
         if (isDomainError(error) && error.code === "harness_transport_closed"
           && binding) {
           log.warn("Queued chat admission lost its native transport; preserving recovery state", { chatId });
+          return;
+        }
+        if (isDomainError(error) && readProviderLimit(error.code, error.details)) {
+          log.info("Queued chat dispatch blocked by provider limit; preserving pending input", { chatId, code: error.code });
           return;
         }
         const message = `Failed to send queued chat messages: ${String(error)}`;

@@ -86,6 +86,8 @@ export interface ReconnectChatOptions {
 
 export interface MarkChatErrorOptions {
   rollbackMessageId?: string;
+  commitMessage?: MessageData;
+  clearQueuedMessageIds?: readonly string[];
   pendingInput?: ProviderLimitPendingInput;
   preserveContinuation?: Pick<ProviderContinuation, "conversation" | "model" | "actor">;
   subscriptionLimits?: SubscriptionLimitsSnapshot;

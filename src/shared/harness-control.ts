@@ -7,7 +7,8 @@ import type { PromptInput } from "./harness-input";
 import type { ExecutionHostBinding } from "./execution-host";
 import type { HarnessQuestionRequest } from "./harness-questions";
 import type { HarnessUsageSnapshot } from "./harness-usage";
-import type { ChatProviderLimit } from "./provider-limit";
+import type { MessageAttachment } from "./message-attachments";
+import type { ChatProviderLimit, ProviderContinuation, ProviderLimitPendingInput } from "./provider-limit";
 import type { HarnessDiagnostic } from "./harness-diagnostics";
 
 export type HarnessQuestionPolicy = "interactive" | "unattended";
@@ -118,9 +119,23 @@ export interface HarnessInputReceipt {
   submittedAt: string;
 }
 
+export interface HarnessDeferredTurn {
+  nativeId: string;
+  message: {
+    id: string;
+    role: "user";
+    content: string;
+    attachments?: MessageAttachment[];
+    timestamp: string;
+  };
+  pendingInput?: ProviderLimitPendingInput;
+  preserveContinuation?: Pick<ProviderContinuation, "conversation" | "model" | "actor">;
+}
+
 export interface HarnessConversationState {
   lastFailure?: HarnessDiagnostic;
   providerLimit?: ChatProviderLimit;
+  deferredTurn?: HarnessDeferredTurn;
   capabilities?: HarnessCapabilities;
   remoteExecutionLost?: true;
   activeTurnAttachmentBytes?: number;

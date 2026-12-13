@@ -358,3 +358,111 @@ test("automatic continuation requires quota restoration info while manual Contin
     await application.cleanup();
   }
 });
+
+test("non-quota errors on deferred manual messages preserve the user message in history", async () => {
+  const application = await E2EApplication.create();
+  try {
+    await installExternalCodexProvider(application.providerBinDirectory);
+    await application.start();
+    const { url } = await createCodexQuotaChat(application, "Deferred auth failure");
+    const readChat = async () => (await application.json<Chat>(url)).data;
+
+    await application.json(`${url}/messages`, {
+      method: "POST", body: JSON.stringify({ message: "Codex quota mid-turn for 10000ms" }),
+    });
+    await pollUntil(readChat, (value) => value.state.status === "blocked", {
+      description: "Codex blocked before auth error", timeoutMs: 10_000, formatLastObserved: JSON.stringify,
+    });
+
+    const manualPrompt = "Fail after quota with auth error: preserve this message";
+    await application.json(`${url}/messages`, {
+      method: "POST", body: JSON.stringify({ message: manualPrompt }),
+    });
+    const failed = await pollUntil(readChat, (value) => value.state.status === "failed", {
+      description: "non-quota auth failure on deferred manual message", timeoutMs: 10_000, formatLastObserved: JSON.stringify,
+    });
+    expect(failed.state.error?.code).toBe("harness_authentication_required");
+    expect(failed.state.harness?.providerLimit).toBeUndefined();
+
+    const messages = (await application.json<{ transcript: { messages: Array<{ role: string; content: string }> } }>(
+      `${url}/snapshot?full=1`)).data.transcript.messages;
+    expect(messages.filter((message) => message.role === "user" && message.content === manualPrompt)).toHaveLength(1);
+  } catch (error) {
+    console.error(await application.diagnostics());
+    throw error;
+  } finally {
+    await application.cleanup();
+  }
+});
+
+test("stale Claude rate_limit_event expires after reset and unrelated Opus quota does not block Sonnet recovery", async () => {
+  const application = await E2EApplication.create();
+  try {
+    await installExternalNativeClaudeProvider(application.providerBinDirectory);
+    await application.start();
+    const host = (await application.json<Array<{ ref: Record<string, string> }>>("/api/execution-hosts"))
+      .data.find((entry) => entry.ref["kind"] === "local")!;
+    const workspace = (await application.json<{ id: string }>("/api/workspaces", {
+      method: "POST", body: JSON.stringify({
+        name: "Claude quota edge cases", directory: application.runDirectory, executionHost: host.ref,
+        workspaceType: "directory", allowWorktrees: false, allowClankyContext: false,
+        serverSettings: { agent: { adapter: "claude", provider: "claude" } },
+      }),
+    }, 201)).data;
+    const models = (await application.json<Array<{ providerID: string; modelID: string; connected: boolean }>>(
+      `/api/models?workspaceId=${workspace.id}`)).data;
+    const defaultModel = models.find((entry) => entry.connected)!;
+    const sonnetModel = models.find((entry) => entry.modelID === "claude-sonnet-4-6")!;
+
+    // 1. Usage API unavailable: stale rate_limit_event must expire after resetsAt without a restart.
+    const chat1 = (await application.json<Chat>("/api/chats", {
+      method: "POST", body: JSON.stringify({
+        name: "Stale Claude rate_limit_event", workspaceId: workspace.id, useWorktree: false,
+        model: { providerID: defaultModel.providerID, modelID: defaultModel.modelID, variant: "" },
+      }),
+    }, 201)).data;
+    const url1 = `/api/chats/${chat1.config.id}`;
+    const readChat1 = async () => (await application.json<Chat>(url1)).data;
+    await application.json(`${url1}/messages`, {
+      method: "POST", body: JSON.stringify({ message: "Wait for Claude rate_limit_event without usage API for 1800ms" }),
+    });
+    await pollUntil(readChat1, (value) => value.state.status === "blocked", {
+      description: "Claude rate_limit_event block without usage API", timeoutMs: 10_000, formatLastObserved: JSON.stringify,
+    });
+    await application.json(`${url1}/provider-recovery`, {
+      method: "POST", body: JSON.stringify({ action: "schedule" }),
+    });
+    const recovered1 = await pollUntil(readChat1, (value) => value.state.status === "idle" || value.state.status === "failed", {
+      description: "Claude auto-continue after stale rate_limit_event expires", timeoutMs: 12_000, formatLastObserved: JSON.stringify,
+    });
+    expect(recovered1.state.status).toBe("idle");
+
+    // 2. Unrelated seven_day_opus=100% must not block a Sonnet chat from recovering.
+    const chat2 = (await application.json<Chat>("/api/chats", {
+      method: "POST", body: JSON.stringify({
+        name: "Sonnet ignores Opus quota", workspaceId: workspace.id, useWorktree: false,
+        model: { providerID: sonnetModel.providerID, modelID: sonnetModel.modelID, variant: "" },
+      }),
+    }, 201)).data;
+    const url2 = `/api/chats/${chat2.config.id}`;
+    const readChat2 = async () => (await application.json<Chat>(url2)).data;
+    await application.json(`${url2}/messages`, {
+      method: "POST", body: JSON.stringify({ message: "Wait for Claude Sonnet reset while Opus is exhausted for 1800ms" }),
+    });
+    await pollUntil(readChat2, (value) => value.state.status === "blocked", {
+      description: "Claude Sonnet quota block while Opus exhausted", timeoutMs: 10_000, formatLastObserved: JSON.stringify,
+    });
+    await application.json(`${url2}/provider-recovery`, {
+      method: "POST", body: JSON.stringify({ action: "schedule" }),
+    });
+    const recovered2 = await pollUntil(readChat2, (value) => value.state.status === "idle" || value.state.status === "failed", {
+      description: "Claude Sonnet auto-continue ignoring Opus limit", timeoutMs: 12_000, formatLastObserved: JSON.stringify,
+    });
+    expect(recovered2.state.status).toBe("idle");
+  } catch (error) {
+    console.error(await application.diagnostics());
+    throw error;
+  } finally {
+    await application.cleanup();
+  }
+});

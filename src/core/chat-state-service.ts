@@ -509,10 +509,11 @@ export class ChatStateService implements ChatStatePort {
   ): Promise<Chat> {
     const now = createTimestamp();
     const nowMs = Date.now();
+    const modelId = chat.config.model.modelID;
     const rawLimit = readProviderLimit(code, details);
     const subscriptionLimits = options?.subscriptionLimits ?? chat.state.usage?.subscriptionLimits;
     const resolvedRetryAt = rawLimit
-      ? resolveProviderLimitRetryAt(rawLimit, subscriptionLimits, nowMs)
+      ? resolveProviderLimitRetryAt(rawLimit, subscriptionLimits, nowMs, modelId)
       : undefined;
     const limit = rawLimit
       ? { ...rawLimit, ...(resolvedRetryAt ? { retryAt: resolvedRetryAt } : {}) }
@@ -540,7 +541,10 @@ export class ChatStateService implements ChatStatePort {
           reason: "Automatic continuation stopped after 12 attempts.",
         };
       } else {
-        const nextAttemptAt = nextProviderContinuationAt(limit, subscriptionLimits, nowMs, { afterRejection: true });
+        const nextAttemptAt = nextProviderContinuationAt(limit, subscriptionLimits, nowMs, {
+          afterRejection: true,
+          modelId,
+        });
         nextContinuation = nextAttemptAt
           ? {
               ...baseContinuation,
@@ -558,12 +562,21 @@ export class ChatStateService implements ChatStatePort {
     }
 
     const rollbackMessageId = limit ? options?.rollbackMessageId : undefined;
+    const commitMessage = !limit ? options?.commitMessage : undefined;
     const nextMessages = rollbackMessageId
       ? chat.state.messages.filter((entry) => entry.id !== rollbackMessageId)
-      : chat.state.messages;
+      : commitMessage
+        ? (chat.state.messages.some((entry) => entry.id === commitMessage.id)
+            ? chat.state.messages.map((entry) => entry.id === commitMessage.id ? commitMessage : entry)
+            : [...chat.state.messages, commitMessage])
+        : chat.state.messages;
+    const nextQueuedMessages = options?.clearQueuedMessageIds?.length
+      ? chat.state.queuedMessages?.filter((entry) => !options.clearQueuedMessageIds!.includes(entry.id))
+      : chat.state.queuedMessages;
     const nextState: ChatState = {
       ...chat.state,
       messages: nextMessages,
+      queuedMessages: nextQueuedMessages,
       status: limit && isStandaloneChat(chat) ? "blocked" : "failed",
       error: {
         message,
@@ -574,6 +587,7 @@ export class ChatStateService implements ChatStatePort {
       harness: {
         ...chat.state.harness,
         lastFailure: readHarnessDiagnostic(details) ?? chat.state.harness?.lastFailure,
+        deferredTurn: undefined,
         providerLimit: limit ? {
           ...limit,
           id: attemptingContinuation ? previous!.id : crypto.randomUUID(),
@@ -600,11 +614,27 @@ export class ChatStateService implements ChatStatePort {
     };
     const transcriptChanges = rollbackMessageId
       ? createTranscriptChangeSet(nextState, [], [{ id: rollbackMessageId, kind: "message" }])
-      : undefined;
+      : commitMessage
+        ? createTranscriptChangeSet(nextState, [{
+            id: commitMessage.id,
+            kind: "message",
+            timestamp: commitMessage.timestamp,
+            payload: commitMessage,
+          }])
+        : undefined;
 
     const updated = await this.updateState(chat, nextState, {
       ...(transcriptChanges ? { transcriptChanges } : {}),
     });
+    if (commitMessage) {
+      this.emitter.emit({
+        type: "chat.message",
+        chatId: chat.config.id,
+        scope: chat.config.scope,
+        message: updated.state.messages.find((entry) => entry.id === commitMessage.id) ?? commitMessage,
+        timestamp: commitMessage.timestamp,
+      });
+    }
     this.emitter.emit({
       type: "chat.error",
       chatId: chat.config.id,

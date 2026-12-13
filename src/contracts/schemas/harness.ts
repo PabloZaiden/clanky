@@ -143,6 +143,27 @@ export const HarnessConversationStateSchema = z.object({
       actor: CollaborationActorSchema,
     }).optional(),
   }).optional(),
+  deferredTurn: z.object({
+    nativeId: z.string().min(1),
+    message: z.object({
+      id: z.string().min(1),
+      role: z.literal("user"),
+      content: z.string(),
+      attachments: MessageAttachmentsSchema.optional(),
+      timestamp: z.string().min(1),
+    }),
+    pendingInput: z.object({
+      id: z.string().min(1),
+      content: z.string(),
+      attachments: MessageAttachmentsSchema.optional(),
+      clientId: z.string().min(1).optional(),
+    }).optional(),
+    preserveContinuation: z.object({
+      conversation: HarnessConversationBindingSchema,
+      model: ModelConfigSchema,
+      actor: CollaborationActorSchema,
+    }).optional(),
+  }).optional(),
   remoteExecutionLost: z.literal(true).optional(),
   activeTurnAttachmentBytes: z.number().int().nonnegative().max(MESSAGE_ATTACHMENT_MAX_TURN_BYTES).optional(),
   unfinishedMessages: z.object({
