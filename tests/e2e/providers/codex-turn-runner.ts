@@ -196,9 +196,15 @@ export async function runCodexTurn(
     notifyCodexTurnCompleted(active, rpc);
     return;
   }
-  const quotaMatch = /Codex quota (mid-turn|immediate) until (\S+)/.exec(prompt);
+  const quotaMatch = /Codex quota (mid-turn|immediate) (?:until (\S+)|for (\d+)ms)/.exec(prompt);
   if (quotaMatch) {
-    const resetMs = Date.parse(quotaMatch[2]!);
+    const durationMs = quotaMatch[3] ? Number.parseInt(quotaMatch[3], 10) : undefined;
+    const samePromptAlreadyFailed = thread.turns.slice(0, -1).some(
+      (entry) => entry.error?.codexErrorInfo === "usageLimitExceeded" && JSON.stringify(entry.items).includes(prompt),
+    );
+    const resetMs = durationMs !== undefined
+      ? (store.getQuotaExhaustedUntilMs() ?? (samePromptAlreadyFailed ? 0 : Date.now() + durationMs))
+      : Date.parse(quotaMatch[2]!);
     if (!Number.isFinite(resetMs)) throw new Error("A quota reset timestamp is required.");
     if (Date.now() < resetMs) {
       if (quotaMatch[1] === "mid-turn") {

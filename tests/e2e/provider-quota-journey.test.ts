@@ -196,9 +196,8 @@ test("failed continuation retries stay out of history and auto-continue waits fo
     const readMessages = async () => (await application.json<{ transcript: { messages: Array<{ role: string; content: string }> } }>(
       `${url}/snapshot?full=1`)).data.transcript.messages;
 
-    const resetAt = new Date(Date.now() + 2_500).toISOString();
     await application.json(`${url}/messages`, {
-      method: "POST", body: JSON.stringify({ message: `Codex quota mid-turn until ${resetAt}` }),
+      method: "POST", body: JSON.stringify({ message: "Codex quota mid-turn for 4000ms" }),
     });
     const blocked = await pollUntil(readChat, (value) => value.state.status === "blocked", {
       description: "Codex mid-turn quota block", timeoutMs: 10_000, formatLastObserved: JSON.stringify,
@@ -253,9 +252,8 @@ test("immediately quota-rejected manual messages stay out of history, preserve a
       `${url}/snapshot?full=1`)).data.transcript.messages;
 
     // 1. Mid-turn block with automatic continuation scheduled, then a new manual message rejected while blocked.
-    const firstResetAt = new Date(Date.now() + 2_500).toISOString();
     await application.json(`${url}/messages`, {
-      method: "POST", body: JSON.stringify({ message: `Codex quota mid-turn until ${firstResetAt}` }),
+      method: "POST", body: JSON.stringify({ message: "Codex quota mid-turn for 4000ms" }),
     });
     await pollUntil(readChat, (value) => value.state.status === "blocked", {
       description: "first Codex quota block", timeoutMs: 10_000, formatLastObserved: JSON.stringify,
@@ -287,8 +285,7 @@ test("immediately quota-rejected manual messages stay out of history, preserve a
       message.role === "assistant" && message.content.includes(manualFollowUp))).toBe(true);
 
     // 2. Manual message sent from idle and immediately rejected by quota is rolled back until accepted.
-    const secondResetAt = new Date(Date.now() + 1_800).toISOString();
-    const idleRejected = `Codex quota immediate until ${secondResetAt}`;
+    const idleRejected = "Codex quota immediate for 2500ms";
     await application.json(`${url}/messages`, {
       method: "POST", body: JSON.stringify({ message: idleRejected }),
     });
