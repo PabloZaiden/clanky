@@ -12,6 +12,7 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 export class ClaudeEventTranslator {
   private rateLimit?: ProviderLimit;
   private readonly requestLimits = new Map<string, ProviderLimit>();
+  private readonly requestAuthErrors = new Set<string>();
   readonly activities = new Map<string, HarnessActivity>();
   private readonly tools = new Map<string, { name: string; input: unknown }>();
   private readonly streamed = new Map<string, string>();
@@ -82,17 +83,30 @@ export class ClaudeEventTranslator {
     }
     if (message.type === "assistant") {
       if (message.error) {
+        const key = this.scopeKey(scope);
+        const text = message.message.content.filter((block) => block.type === "text").map((block) => block.text).join("\n");
+        if (message.error === "authentication_failed") {
+          this.requestLimits.delete(key);
+          this.requestAuthErrors.add(key);
+          return [wrap({
+            type: "request.error",
+            code: "harness_authentication_required",
+            details: { provider: "claude", adapter: "claude", nativeCode: message.error },
+            message: text || "Claude authentication is required.",
+          })];
+        }
+        this.requestAuthErrors.delete(key);
         const limit: ProviderLimit | undefined = message.error === "rate_limit" ? (scope.kind === "principal" ? this.rateLimit : undefined) ?? { kind: "rate_limit" }
           : message.error === "billing_error" ? { kind: "billing" } : undefined;
-        const key = this.scopeKey(scope);
         if (limit) this.requestLimits.set(key, limit);
         else this.requestLimits.delete(key);
-        const text = message.message.content.filter((block) => block.type === "text").map((block) => block.text).join("\n");
         const failure = providerFailure(limit);
         return [wrap({ type: "request.error", ...failure, details: { ...failure.details, nativeCode: message.error },
           message: text || `Claude inference failed: ${message.error}.` })];
       }
-      this.requestLimits.delete(this.scopeKey(scope));
+      const key = this.scopeKey(scope);
+      this.requestLimits.delete(key);
+      this.requestAuthErrors.delete(key);
       return this.content(message.message.content, message.message.id, scope, wrap);
     }
     if (message.type === "user") {
@@ -107,12 +121,17 @@ export class ClaudeEventTranslator {
           return [wrap({ type: "prompt.complete", outcome: "interrupted" })];
         }
         const key = this.scopeKey(scope);
-        const failure = providerFailure(this.requestLimits.get(key));
+        const isAuthError = this.requestAuthErrors.delete(key);
+        const failure = isAuthError
+          ? { code: "harness_authentication_required", details: { provider: "claude", adapter: "claude" } }
+          : providerFailure(this.requestLimits.get(key));
         this.requestLimits.delete(key);
         return [wrap({ type: "error", ...failure, details: { ...failure.details, nativeCode: message.subtype },
           message: message.subtype === "success" ? message.result : message.errors.join("\n") })];
       }
-      this.requestLimits.delete(this.scopeKey(scope));
+      const key = this.scopeKey(scope);
+      this.requestLimits.delete(key);
+      this.requestAuthErrors.delete(key);
       const interrupted = this.interrupted;
       this.interrupted = false;
       return [wrap({ type: "prompt.complete", outcome: interrupted ? "interrupted" : "completed" })];

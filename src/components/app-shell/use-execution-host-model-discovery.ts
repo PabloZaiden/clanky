@@ -51,6 +51,8 @@ export function useExecutionHostModelDiscovery(
   const [serverRecent, setServerRecent] = useState<RecentExecutionHostChatModel | null>(null);
   const [providersLoading, setProvidersLoading] = useState(enabled);
   const [providersError, setProvidersError] = useState<string | null>(null);
+  const [refreshToken, setRefreshToken] = useState(0);
+  const refreshModels = () => setRefreshToken((value) => value + 1);
   const apiPath = useMemo(
     () => executionHostApiPath(host),
     [
@@ -165,8 +167,9 @@ export function useExecutionHostModelDiscovery(
     apiPath,
     directory: resolvedDirectory,
     provider: requestedProvider,
+    refreshToken,
     fallback: recentModel ? { provider: defaultProvider, recentModel } : undefined,
-  } : null, [apiPath, canLoadModels, defaultProvider, recentModel, requestedProvider, resolvedDirectory]);
+  } : null, [apiPath, canLoadModels, defaultProvider, recentModel, refreshToken, requestedProvider, resolvedDirectory]);
   const [catalog, setCatalog] = useState<{
     request: NonNullable<typeof request>;
     provider: AgentProvider;
@@ -222,6 +225,7 @@ export function useExecutionHostModelDiscovery(
   return {
     provider: activeCatalog?.provider ?? requestedProvider,
     setProvider,
+    refreshModels,
     providerOptions,
     providersLoading,
     recent: resolvedRecent,

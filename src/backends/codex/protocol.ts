@@ -39,8 +39,37 @@ export interface CodexAccountRateLimitsUpdatedNotification {
   rateLimits: CodexRateLimitSnapshot;
 }
 
+export interface CodexAccountInfo {
+  type: string;
+  email?: string | null;
+  planType?: string | null;
+}
+
+export interface CodexAccountReadResponse {
+  account: CodexAccountInfo | null;
+  requiresOpenaiAuth?: boolean;
+}
+
+export type CodexLoginStartParams =
+  | { type: "chatgptDeviceCode" }
+  | { type: "apiKey"; apiKey: string };
+
+export type CodexLoginStartResponse =
+  | { type: "chatgptDeviceCode"; loginId: string; verificationUrl: string; userCode: string }
+  | { type: "apiKey" }
+  | { type: string; loginId?: string; verificationUrl?: string; userCode?: string };
+
+export interface CodexLoginCompletedNotification {
+  loginId: string | null;
+  success: boolean;
+  error: string | null;
+}
+
 export interface CodexMethods {
   "initialize": [P.InitializeParams, P.InitializeResponse];
+  "account/read": [{ refreshToken?: boolean }, CodexAccountReadResponse];
+  "account/login/start": [CodexLoginStartParams, CodexLoginStartResponse];
+  "account/login/cancel": [{ loginId: string }, { status?: string }];
   "model/list": [P.ModelListParams, P.ModelListResponse];
   "config/read": [P.ConfigReadParams, P.ConfigReadResponse];
   "configRequirements/read": [undefined, P.ConfigRequirementsReadResponse];
@@ -73,7 +102,8 @@ export type CodexNotification =
   | { method: "item/reasoning/summaryTextDelta"; params: P.ReasoningSummaryTextDeltaNotification }
   | { method: "item/commandExecution/outputDelta"; params: P.CommandExecutionOutputDeltaNotification }
   | { method: "error"; params: P.ErrorNotification }
-  | { method: "serverRequest/resolved"; params: P.ServerRequestResolvedNotification };
+  | { method: "serverRequest/resolved"; params: P.ServerRequestResolvedNotification }
+  | { method: "account/login/completed"; params: CodexLoginCompletedNotification };
 
 export const CODEX_NOTIFICATION_METHODS = new Set<CodexNotification["method"]>([
   "account/rateLimits/updated",
@@ -81,4 +111,5 @@ export const CODEX_NOTIFICATION_METHODS = new Set<CodexNotification["method"]>([
   "item/started", "item/completed", "item/agentMessage/delta",
   "item/reasoning/textDelta", "item/reasoning/summaryTextDelta",
   "item/commandExecution/outputDelta", "error", "serverRequest/resolved",
+  "account/login/completed",
 ]);

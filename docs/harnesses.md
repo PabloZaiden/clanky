@@ -136,6 +136,31 @@ unattended execution. Clanky Control and private CLI-secret tools belong to
 the active owned root turn, not its subagents. Images opened by native tools
 appear as ordinary transcript attachments.
 
+## Provider authentication
+
+Each execution host stores its own native provider credentials; Clanky does not
+sync or share provider tokens across hosts or persist API keys and OAuth codes.
+
+Server overviews, chat composers, and failed chats report when an installed
+provider on the selected execution host is unauthenticated and expose official
+in-app sign-in flows where the provider supports them:
+
+- **GitHub Copilot**: GitHub (`github.com`) and GitHub Enterprise Cloud
+  device-code flows through the Copilot SDK, including optional host, plaintext
+  storage consent, and account selection steps.
+- **Codex**: ChatGPT device-code sign-in or OpenAI API key submission through
+  the Codex app-server protocol.
+- **OpenCode 2**: Integration OAuth (automatic polling or code paste) and API
+  key connection against the execution host's isolated OpenCode 2 profile.
+- **Claude Agent**: Detection only. When unauthenticated, Clanky indicates the
+  status and instructs you to run `claude auth login` directly on the execution
+  host; it does not wrap the Claude CLI login flow.
+
+Completing sign-in refreshes cached models for that execution host immediately.
+For Mesh workers, remote status detection and sign-in require the worker's
+`providerAuth: 1` capability; see
+[Mesh provider authentication](mesh-worker.md#provider-authentication).
+
 ## Private secrets for CLI commands
 
 Interactive native Copilot, Codex, OpenCode 2 and Claude Agent chats on POSIX

@@ -34,6 +34,11 @@ import { terminateSubprocessTree } from "../subprocess-termination";
 import { assertGitCommand } from "../git-command-policy";
 import type { WorkerMcpOperation } from "@/contracts/schemas/workspace-mcp";
 import { executeWorkerMcpOperation, type WorkerMcpOperationResult } from "../worker-mcp-operations";
+import type {
+  WorkerProviderAuthOperation,
+  WorkerProviderAuthOperationResult,
+} from "@/shared/provider-auth";
+import { workerProviderAuthManager } from "../provider-auth";
 
 const LOG_PREFIX = "[CommandExecutor]";
 const DEFAULT_TIMEOUT_MS = 30 * 60 * 1000;
@@ -120,6 +125,18 @@ export class CommandExecutorImpl implements CommandExecutor {
     signal?: AbortSignal,
   ): Promise<WorkerMcpOperationResult> {
     return await executeWorkerMcpOperation(operation, signal);
+  }
+
+  async executeProviderAuthOperation(
+    operation: WorkerProviderAuthOperation,
+    signal?: AbortSignal,
+  ): Promise<WorkerProviderAuthOperationResult> {
+    const directory = await this.getExecutionDirectory();
+    return await workerProviderAuthManager.execute(operation, {
+      ownerScope: "local",
+      directory,
+      signal,
+    });
   }
 
   async exec(command: string, args: string[], options?: CommandOptions): Promise<CommandResult> {

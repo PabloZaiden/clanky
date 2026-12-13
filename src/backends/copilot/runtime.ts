@@ -65,7 +65,9 @@ export class CopilotRuntime {
       await client.start();
       const authenticated = await client.getAuthStatus();
       if (!authenticated.isAuthenticated) {
-        throw new HarnessError("harness_authentication_required", "Copilot CLI requires authentication.");
+        throw new HarnessError("harness_authentication_required", "Copilot CLI requires authentication.", {
+          details: { provider: "copilot", adapter: "copilot" },
+        });
       }
       return client.getStatus();
     };

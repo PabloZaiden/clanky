@@ -42,6 +42,7 @@ import { OverviewWorkItem } from "./overview-work-item";
 import { buildExecutionHostWorkItems, type SidebarActiveWorkItem } from "./shell-types";
 import { PreviewSessionsView } from "./preview-sessions-view";
 import { SshKeyAccess } from "../SshKeyAccess";
+import { ExecutionHostProviderAuthPanel } from "../provider-auth";
 import { buildPreviewCliCommand } from "../../utils";
 
 interface ExecutionHostViewProps {
@@ -436,6 +437,13 @@ export function ExecutionHostView({
             </div>
           </div>
         </Panel>
+      ) : null}
+
+      {hostUsable ? (
+        <ExecutionHostProviderAuthPanel
+          host={host}
+          onAuthenticated={() => discovery.refreshModels()}
+        />
       ) : null}
 
       {host.capabilities.provisioning ? (

@@ -18,4 +18,8 @@ export const AGENT_PROVIDER_OPTIONS: readonly AgentProviderOption[] = AGENT_PROV
   label: AGENT_PROVIDER_LABELS[id],
 }));
 
+export function getAgentProviderLabel(id: AgentProvider): string {
+  return AGENT_PROVIDER_LABELS[id];
+}
+
 export { AGENT_PROVIDER_IDS };

@@ -52,6 +52,7 @@ export const MESH_EXECUTION_OPERATIONS = [
   "gitEnvironment",
   "agentProviderAvailability",
   "mcp",
+  "providerAuth",
 ] as const;
 export type MeshExecutionOperation = typeof MESH_EXECUTION_OPERATIONS[number];
 

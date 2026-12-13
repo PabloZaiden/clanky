@@ -18,6 +18,7 @@ import {
 import { getMostRecentChat, getWorkItemLastInteractionAt } from "./shell-types";
 import { BranchSelector } from "../common/branch-selector";
 import { RepositoryBaseFields } from "../common/repository-base-fields";
+import { ProviderAuthBanner } from "../provider-auth";
 import type { ChatRepositoryBaseSelection } from "@/shared/repository-group";
 import {
   ErrorState,
@@ -375,6 +376,22 @@ export function ComposeChatView({
             <ErrorState title="Unable to load workspaces" description={workspaceError} />
           )}
         </div>
+
+        {selectedWorkspace ? (
+          <ProviderAuthBanner
+            host={selectedWorkspace.executionHostBinding.host}
+            hostName={selectedHost?.name}
+            providerID={selectedWorkspace.serverSettings.agent.provider}
+            onAuthenticated={() => {
+              handleWorkspaceChange(
+                selectedWorkspace.id,
+                selectedWorkspace.directory,
+                selectedWorkspace.workspaceType,
+                showError,
+              );
+            }}
+          />
+        ) : null}
 
         <div>
           <label htmlFor="chat-model" className="block text-sm font-medium text-gray-700 dark:text-gray-300">

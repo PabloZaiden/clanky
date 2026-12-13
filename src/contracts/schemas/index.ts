@@ -8,6 +8,7 @@
 
 export * from "./file-system";
 export * from "./environments";
+export * from "./provider-auth";
 export { CollaborationOperationCatalogSchema } from "./collaboration-operation";
 export { CodePreviewOptionsSchema, CodePreviewHelloSchema, PreviewUpstreamOptionsSchema } from "./preview";
 export {

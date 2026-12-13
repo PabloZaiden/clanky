@@ -13,6 +13,10 @@ import type {
 import { MeshDirectoryTreeResultSchema } from "@/contracts/schemas/mesh-execution";
 import type { WorkerMcpOperation } from "@/contracts/schemas/workspace-mcp";
 import type { WorkerMcpOperationResult } from "./worker-mcp-operations";
+import type {
+  WorkerProviderAuthOperation,
+  WorkerProviderAuthOperationResult,
+} from "@/shared/provider-auth";
 import type { FileSystemTreeEntry } from "@/shared/file-system";
 import {
   MESH_EXECUTION_ASYNC_POLL_INTERVAL_MS,
@@ -849,6 +853,19 @@ export class MeshCommandExecutorClient {
       {
         operation: "mcp",
         mcpOperation: operation,
+      },
+      signal,
+    );
+  }
+
+  async executeProviderAuthOperation(
+    operation: WorkerProviderAuthOperation,
+    signal?: AbortSignal,
+  ): Promise<WorkerProviderAuthOperationResult> {
+    return await this.execute<WorkerProviderAuthOperationResult>(
+      {
+        operation: "providerAuth",
+        providerAuthOperation: operation,
       },
       signal,
     );

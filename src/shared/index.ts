@@ -28,6 +28,7 @@ export * from "./mesh-tcp-tunnel";
 export * from "./model";
 export * from "./preferences";
 export * from "./prompt-templates";
+export * from "./provider-auth";
 export * from "./provisioning";
 export * from "./settings";
 export * from "./execution-host-discovery";

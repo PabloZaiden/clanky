@@ -17,19 +17,27 @@ import {
   ExecutionHostDescriptorSchema,
   ExecutionHostExecRequestSchema,
   ExecutionHostExecResponseSchema,
+  ExecutionHostProviderAuthStatusResponseSchema,
   GetEnvironmentTemplatesRequestSchema,
+  ProviderAuthSessionSnapshotSchema,
   RecentExecutionHostModelResponseSchema,
   ResolveExecutionHostWorkingDirectoryRequestSchema,
+  StartProviderAuthSessionRequestSchema,
+  SubmitProviderAuthSessionInputRequestSchema,
   UpdateExecutionHostConfigurationSchema,
 } from "@/contracts/schemas";
 import {
+  AGENT_PROVIDER_IDS,
   executionHostRefFromParts,
+  type AgentProvider,
 } from "@/shared";
 import { domainErrorResponse, errorResponse } from "./helpers";
+import { excludeFromAllAutomation } from "./execution-automation";
 import { parseAndValidate } from "./validation";
 import { executionHostDiscoveryService } from "../core/execution-host-discovery-service";
 import { getModelsForExecutionHost } from "../core/model-discovery";
 import { executionHostConfigurationService } from "../core/execution-host-configuration-service";
+import { providerAuthService } from "../core/provider-auth-service";
 
 const log = createLogger("api:execution-hosts");
 
@@ -614,6 +622,270 @@ export const executionHostRoutes = defineRoutes({
           fallback: {
             error: "execution_host_recent_model_failed",
             message: "Failed to resolve recent execution-host model.",
+            status: 500,
+          },
+        });
+      }
+    },
+  },
+  "/api/execution-hosts/:kind/:id/provider-auth": {
+    auth: "user",
+    sameOrigin: "mutations",
+    description: "Check native provider authentication status on an execution host.",
+    responseSchema: ExecutionHostProviderAuthStatusResponseSchema,
+    operations: {
+      GET: {
+        requestSchema: undefined,
+        querySchema: z.object({
+          providers: z.string().max(200).optional(),
+        }),
+        responseSchema: ExecutionHostProviderAuthStatusResponseSchema,
+        automation: { policy: "read" },
+      },
+    },
+    async GET(req, ctx): Promise<Response> {
+      const ref = executionHostRefFromParts(ctx.params["kind"]!, ctx.params["id"]!);
+      if (!ref) {
+        return errorResponse(
+          "execution_host_kind_invalid",
+          "Execution host kind must be local or mesh.",
+          400,
+        );
+      }
+      const url = new URL(req.url);
+      const rawProviders = url.searchParams.get("providers");
+      let providers: AgentProvider[] | undefined;
+      if (rawProviders && rawProviders.trim().length > 0) {
+        const parsed: AgentProvider[] = [];
+        const allowed = new Set<string>(AGENT_PROVIDER_IDS);
+        for (const item of rawProviders.split(",")) {
+          const trimmed = item.trim();
+          if (!trimmed) continue;
+          if (!allowed.has(trimmed)) {
+            return errorResponse(
+              "invalid_provider",
+              `Unsupported provider: ${trimmed}`,
+              400,
+            );
+          }
+          parsed.push(trimmed as AgentProvider);
+        }
+        if (parsed.length > 0) {
+          providers = parsed;
+        }
+      }
+      try {
+        const status = await providerAuthService.getStatus(ref, {
+          providers,
+          userId: ctx.requireUser().id,
+          signal: req.signal,
+        });
+        return Response.json(status);
+      } catch (error) {
+        log.error("Failed to check execution-host provider auth status", {
+          kind: ref.kind,
+          error: String(error),
+        });
+        return domainErrorResponse(error, {
+          policy: "execution-hosts",
+          fallback: {
+            error: "provider_auth_status_failed",
+            message: "Failed to check provider authentication status.",
+            status: 500,
+          },
+        });
+      }
+    },
+  },
+  "/api/execution-hosts/:kind/:id/provider-auth/sessions": {
+    auth: "user",
+    sameOrigin: "mutations",
+    description: "Start an official interactive provider sign-in session on an execution host.",
+    requestSchema: StartProviderAuthSessionRequestSchema,
+    responseSchema: ProviderAuthSessionSnapshotSchema,
+    operations: {
+      POST: {
+        requestSchema: StartProviderAuthSessionRequestSchema,
+        querySchema: undefined,
+        responseSchema: ProviderAuthSessionSnapshotSchema,
+        automation: excludeFromAllAutomation(
+          "infrastructure",
+          "Interactive provider sign-in requires direct user browser interaction or credential entry.",
+        ),
+      },
+    },
+    async POST(req, ctx): Promise<Response> {
+      const validation = await parseAndValidate(StartProviderAuthSessionRequestSchema, req);
+      if (!validation.success) {
+        return validation.response;
+      }
+      const ref = executionHostRefFromParts(ctx.params["kind"]!, ctx.params["id"]!);
+      if (!ref) {
+        return errorResponse(
+          "execution_host_kind_invalid",
+          "Execution host kind must be local or mesh.",
+          400,
+        );
+      }
+      try {
+        const snapshot = await providerAuthService.startSession(ref, validation.data, {
+          userId: ctx.requireUser().id,
+          signal: req.signal,
+        });
+        return Response.json(snapshot, { status: 201 });
+      } catch (error) {
+        log.error("Failed to start provider auth session", {
+          kind: ref.kind,
+          providerID: validation.data.providerID,
+          method: validation.data.method,
+          error: String(error),
+        });
+        return domainErrorResponse(error, {
+          policy: "execution-hosts",
+          fallback: {
+            error: "provider_auth_failed",
+            message: "Failed to start provider sign-in.",
+            status: 500,
+          },
+        });
+      }
+    },
+  },
+  "/api/execution-hosts/:kind/:id/provider-auth/sessions/:sessionId": {
+    auth: "user",
+    sameOrigin: "mutations",
+    description: "Poll or cancel an active provider sign-in session on an execution host.",
+    operations: {
+      GET: {
+        requestSchema: undefined,
+        querySchema: undefined,
+        responseSchema: ProviderAuthSessionSnapshotSchema,
+        automation: excludeFromAllAutomation(
+          "infrastructure",
+          "Provider sign-in sessions are private to the interactive client.",
+        ),
+      },
+      DELETE: {
+        requestSchema: undefined,
+        querySchema: undefined,
+        automation: excludeFromAllAutomation(
+          "infrastructure",
+          "Provider sign-in sessions are private to the interactive client.",
+        ),
+      },
+    },
+    async GET(req, ctx): Promise<Response> {
+      const ref = executionHostRefFromParts(ctx.params["kind"]!, ctx.params["id"]!);
+      if (!ref) {
+        return errorResponse(
+          "execution_host_kind_invalid",
+          "Execution host kind must be local or mesh.",
+          400,
+        );
+      }
+      try {
+        const snapshot = await providerAuthService.pollSession(ref, ctx.params["sessionId"]!, {
+          userId: ctx.requireUser().id,
+          signal: req.signal,
+        });
+        return Response.json(snapshot);
+      } catch (error) {
+        log.error("Failed to poll provider auth session", {
+          kind: ref.kind,
+          error: String(error),
+        });
+        return domainErrorResponse(error, {
+          policy: "execution-hosts",
+          fallback: {
+            error: "provider_auth_poll_failed",
+            message: "Failed to check provider sign-in status.",
+            status: 500,
+          },
+        });
+      }
+    },
+    async DELETE(req, ctx): Promise<Response> {
+      const ref = executionHostRefFromParts(ctx.params["kind"]!, ctx.params["id"]!);
+      if (!ref) {
+        return errorResponse(
+          "execution_host_kind_invalid",
+          "Execution host kind must be local or mesh.",
+          400,
+        );
+      }
+      try {
+        const result = await providerAuthService.cancelSession(ref, ctx.params["sessionId"]!, {
+          userId: ctx.requireUser().id,
+          signal: req.signal,
+        });
+        return Response.json(result);
+      } catch (error) {
+        log.error("Failed to cancel provider auth session", {
+          kind: ref.kind,
+          error: String(error),
+        });
+        return domainErrorResponse(error, {
+          policy: "execution-hosts",
+          fallback: {
+            error: "provider_auth_cancel_failed",
+            message: "Failed to cancel provider sign-in.",
+            status: 500,
+          },
+        });
+      }
+    },
+  },
+  "/api/execution-hosts/:kind/:id/provider-auth/sessions/:sessionId/input": {
+    auth: "user",
+    sameOrigin: "mutations",
+    description: "Submit user input, consent, or account selection to an active provider sign-in session.",
+    requestSchema: SubmitProviderAuthSessionInputRequestSchema,
+    responseSchema: ProviderAuthSessionSnapshotSchema,
+    operations: {
+      POST: {
+        requestSchema: SubmitProviderAuthSessionInputRequestSchema,
+        querySchema: undefined,
+        responseSchema: ProviderAuthSessionSnapshotSchema,
+        automation: excludeFromAllAutomation(
+          "infrastructure",
+          "Provider sign-in input requires direct user interaction.",
+        ),
+      },
+    },
+    async POST(req, ctx): Promise<Response> {
+      const validation = await parseAndValidate(SubmitProviderAuthSessionInputRequestSchema, req);
+      if (!validation.success) {
+        return validation.response;
+      }
+      const ref = executionHostRefFromParts(ctx.params["kind"]!, ctx.params["id"]!);
+      if (!ref) {
+        return errorResponse(
+          "execution_host_kind_invalid",
+          "Execution host kind must be local or mesh.",
+          400,
+        );
+      }
+      try {
+        const snapshot = await providerAuthService.submitSessionInput(
+          ref,
+          ctx.params["sessionId"]!,
+          validation.data,
+          {
+            userId: ctx.requireUser().id,
+            signal: req.signal,
+          },
+        );
+        return Response.json(snapshot);
+      } catch (error) {
+        log.error("Failed to submit provider auth session input", {
+          kind: ref.kind,
+          error: String(error),
+        });
+        return domainErrorResponse(error, {
+          policy: "execution-hosts",
+          fallback: {
+            error: "provider_auth_submit_failed",
+            message: "Failed to submit provider sign-in input.",
             status: 500,
           },
         });

@@ -23,6 +23,10 @@ import type { FileSystemTreeEntry } from "../shared/file-system";
 import type { CommandExecutionState } from "../shared/job-execution";
 import type { WorkerMcpOperation } from "../contracts/schemas/workspace-mcp";
 import type { WorkerMcpOperationResult } from "./worker-mcp-operations";
+import type {
+  WorkerProviderAuthOperation,
+  WorkerProviderAuthOperationResult,
+} from "../shared/provider-auth";
 
 export type {
   GitCommandScope,
@@ -252,6 +256,15 @@ export interface CommandExecutor {
     operation: WorkerMcpOperation,
     signal?: AbortSignal,
   ): Promise<WorkerMcpOperationResult>;
+
+  /**
+   * Check provider authentication status or drive an official interactive
+   * sign-in session directly on this execution host.
+   */
+  executeProviderAuthOperation(
+    operation: WorkerProviderAuthOperation,
+    signal?: AbortSignal,
+  ): Promise<WorkerProviderAuthOperationResult>;
 
   /**
    * Execute a shell command.

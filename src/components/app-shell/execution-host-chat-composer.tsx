@@ -25,6 +25,7 @@ import {
 } from "../ModelSelector";
 import { getMostRecentChat, getWorkItemLastInteractionAt } from "./shell-types";
 import { useExecutionHostModelDiscovery } from "./use-execution-host-model-discovery";
+import { ProviderAuthBanner } from "../provider-auth";
 import type { UseChatsResult } from "../../hooks/useChats";
 
 function executionHostApiPath(host: ExecutionHostDescriptor): string {
@@ -271,6 +272,14 @@ export function ExecutionHostChatComposer({
             </option>
           ))}
         </SelectField>
+        {!discovery.providersLoading && discovery.providerOptions.length > 0 ? (
+          <ProviderAuthBanner
+            host={host.ref}
+            hostName={host.name}
+            providerID={discovery.provider}
+            onAuthenticated={() => discovery.refreshModels()}
+          />
+        ) : null}
         <div>
           <label
             htmlFor="execution-host-chat-model"
