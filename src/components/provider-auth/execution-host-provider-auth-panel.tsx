@@ -10,7 +10,7 @@ import {
   LoadingState,
   Panel,
 } from "@pablozaiden/webapp/web";
-import type { ExecutionHostDescriptor } from "@/shared/execution-host";
+import { getExecutionHostSourceId, type ExecutionHostDescriptor } from "@/shared/execution-host";
 import type {
   ExecutionHostProviderAuthStatusResponse,
   ProviderAuthStatus,
@@ -59,6 +59,7 @@ export function ExecutionHostProviderAuthPanel({
   const [error, setError] = useState<string | null>(null);
   const [signInTarget, setSignInTarget] = useState<ProviderAuthStatus | null>(null);
 
+  const hostSourceId = getExecutionHostSourceId(host.ref);
   const loadStatus = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     setError(null);
@@ -77,7 +78,8 @@ export function ExecutionHostProviderAuthPanel({
         setLoading(false);
       }
     }
-  }, [host.ref.kind, host.ref.nodeId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [host.ref.kind, hostSourceId]);
 
   useEffect(() => {
     const controller = new AbortController();

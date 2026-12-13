@@ -6,7 +6,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { CodeValue } from "@pablozaiden/webapp/web";
-import type { ExecutionHostRef } from "@/shared/execution-host";
+import { getExecutionHostSourceId, type ExecutionHostRef } from "@/shared/execution-host";
 import type { ProviderAuthStatus } from "@/shared/provider-auth";
 import type { AgentProvider } from "@/shared/settings";
 import { getAgentProviderLabel } from "../../constants/agent-providers";
@@ -35,6 +35,12 @@ export function ProviderAuthBanner({
   const [supported, setSupported] = useState(true);
   const [status, setStatus] = useState<ProviderAuthStatus | null>(null);
   const [signInOpen, setSignInOpen] = useState(false);
+  const [reauthenticated, setReauthenticated] = useState(false);
+  const hostSourceId = host ? getExecutionHostSourceId(host) : null;
+
+  useEffect(() => {
+    setReauthenticated(false);
+  }, [host?.kind, hostSourceId, providerID, forceVisible]);
 
   const load = useCallback(async (signal?: AbortSignal) => {
     if (!host || !providerID || readOnly) {
@@ -54,7 +60,8 @@ export function ProviderAuthBanner({
         setStatus(null);
       }
     }
-  }, [host?.kind, host?.nodeId, providerID, readOnly]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [host?.kind, hostSourceId, providerID, readOnly]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -65,7 +72,7 @@ export function ProviderAuthBanner({
   if (!host || !providerID || readOnly) return null;
 
   const isUnauthenticated = status?.state === "unauthenticated";
-  const shouldShow = isUnauthenticated || (forceVisible && status?.state !== "authenticated");
+  const shouldShow = isUnauthenticated || (forceVisible && !reauthenticated);
   if (!shouldShow) return null;
 
   const label = getAgentProviderLabel(providerID);
@@ -106,6 +113,7 @@ export function ProviderAuthBanner({
         onClose={() => setSignInOpen(false)}
         onCompleted={() => {
           setSignInOpen(false);
+          setReauthenticated(true);
           void load();
           onAuthenticated?.();
         }}

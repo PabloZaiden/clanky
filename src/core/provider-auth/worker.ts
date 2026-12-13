@@ -143,6 +143,14 @@ export class WorkerProviderAuthManager {
           );
         }
 
+        if (context.signal?.aborted) {
+          await session.cancel().catch(() => {});
+          throw new DomainError(
+            "provider_auth_cancelled",
+            "The provider sign-in request was cancelled.",
+          );
+        }
+
         const snapshot: ProviderAuthSessionSnapshot = session.snapshot();
         if (session.terminalAtMs === null) {
           this.sessions.set(sessionId, session);

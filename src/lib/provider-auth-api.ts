@@ -3,7 +3,10 @@
  * and official interactive sign-in sessions.
  */
 
-import type { ExecutionHostRef } from "@/shared/execution-host";
+import {
+  getExecutionHostSourceId,
+  type ExecutionHostRef,
+} from "@/shared/execution-host";
 import type {
   ExecutionHostProviderAuthStatusResponse,
   ProviderAuthSessionSnapshot,
@@ -14,7 +17,8 @@ import type { AgentProvider } from "@/shared/settings";
 import { apiRequest } from "./api-client";
 
 function basePath(host: ExecutionHostRef): string {
-  return `/api/execution-hosts/${encodeURIComponent(host.kind)}/${encodeURIComponent(host.nodeId)}/provider-auth`;
+  const id = getExecutionHostSourceId(host);
+  return `/api/execution-hosts/${encodeURIComponent(host.kind)}/${encodeURIComponent(id)}/provider-auth`;
 }
 
 function sessionPath(host: ExecutionHostRef, sessionId: string): string {

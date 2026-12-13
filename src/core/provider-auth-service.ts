@@ -32,9 +32,12 @@ interface TrackedProviderAuthSession {
   binding: ExecutionHostBinding;
   providerID: AgentProvider;
   createdAtMs: number;
+  terminalAtMs: number | null;
+  modelsInvalidated: boolean;
 }
 
 const SESSION_TRACK_TTL_MS = 30 * 60 * 1000;
+const TERMINAL_TRACK_RETENTION_MS = 60_000;
 const TERMINAL_STATES = new Set(["completed", "failed", "expired", "cancelled"]);
 
 function hostRefKey(ref: ExecutionHostRef): string {
@@ -47,9 +50,25 @@ export class ProviderAuthService {
   private pruneTracked(): void {
     const now = Date.now();
     for (const [sessionId, entry] of this.trackedSessions) {
-      if (now - entry.createdAtMs >= SESSION_TRACK_TTL_MS) {
+      if (
+        now - entry.createdAtMs >= SESSION_TRACK_TTL_MS
+        || (entry.terminalAtMs !== null && now - entry.terminalAtMs >= TERMINAL_TRACK_RETENTION_MS)
+      ) {
         this.trackedSessions.delete(sessionId);
       }
+    }
+  }
+
+  private recordSnapshotOutcome(
+    tracked: TrackedProviderAuthSession,
+    snapshot: ProviderAuthSessionSnapshot,
+  ): void {
+    if (snapshot.state === "completed" && !tracked.modelsInvalidated) {
+      tracked.modelsInvalidated = true;
+      invalidateModelsForExecutionHost(tracked.binding, tracked.providerID);
+    }
+    if (TERMINAL_STATES.has(snapshot.state) && tracked.terminalAtMs === null) {
+      tracked.terminalAtMs = Date.now();
     }
   }
 
@@ -179,6 +198,8 @@ export class ProviderAuthService {
         binding,
         providerID: request.providerID,
         createdAtMs: Date.now(),
+        terminalAtMs: null,
+        modelsInvalidated: false,
       });
     }
 
@@ -213,13 +234,7 @@ export class ProviderAuthService {
         ) as ProviderAuthSessionSnapshot,
     );
 
-    if (snapshot.state === "completed") {
-      invalidateModelsForExecutionHost(tracked.binding, tracked.providerID);
-      this.trackedSessions.delete(sessionId);
-    } else if (TERMINAL_STATES.has(snapshot.state)) {
-      this.trackedSessions.delete(sessionId);
-    }
-
+    this.recordSnapshotOutcome(tracked, snapshot);
     return snapshot;
   }
 
@@ -253,13 +268,7 @@ export class ProviderAuthService {
         ) as ProviderAuthSessionSnapshot,
     );
 
-    if (snapshot.state === "completed") {
-      invalidateModelsForExecutionHost(tracked.binding, tracked.providerID);
-      this.trackedSessions.delete(sessionId);
-    } else if (TERMINAL_STATES.has(snapshot.state)) {
-      this.trackedSessions.delete(sessionId);
-    }
-
+    this.recordSnapshotOutcome(tracked, snapshot);
     return snapshot;
   }
 

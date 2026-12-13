@@ -796,6 +796,13 @@ export class MeshExecutionGateway {
     }
     this.abortAsyncCommandsForCaller(callerNodeId);
     try { await this.awaitCommandCleanup(callerNodeId); } catch (reason) { results.push({ status: "rejected", reason }); }
+    // Clean up any provider auth session whose in-flight start finished registering
+    // while caller sessions and pending operations were draining.
+    try {
+      await workerProviderAuthManager.closeForOwner(callerNodeId);
+    } catch (reason) {
+      results.push({ status: "rejected", reason });
+    }
     const failures = results.filter((result): result is PromiseRejectedResult => result.status === "rejected");
     if (failures.length) throw new AggregateError(failures.map((result) => result.reason), "Revoked Mesh execution could not be completely cleaned up.");
   }

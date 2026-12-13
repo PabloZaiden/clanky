@@ -15,7 +15,10 @@ import {
   TextField,
   useToast,
 } from "@pablozaiden/webapp/web";
-import type { ExecutionHostRef } from "@/shared/execution-host";
+import {
+  getExecutionHostSourceId,
+  type ExecutionHostRef,
+} from "@/shared/execution-host";
 import type {
   ProviderAuthSessionSnapshot,
   ProviderAuthSignInMethod,
@@ -23,6 +26,7 @@ import type {
   StartProviderAuthSessionRequest,
 } from "@/shared/provider-auth";
 import { getAgentProviderLabel } from "../../constants/agent-providers";
+import { ApiError, isApiErrorCode } from "../../lib/api-error";
 import {
   cancelProviderAuthSession,
   pollProviderAuthSession,
@@ -79,6 +83,7 @@ export function ProviderSignInModal({
   const activeSessionIdRef = useRef<string | null>(null);
   const completedRef = useRef(false);
   const startSeqRef = useRef(0);
+  const hostSourceId = getExecutionHostSourceId(host);
 
   const openCodeIntegrations = useMemo(
     () => (providerStatus?.integrations ?? []).filter((entry) => entry.methods.length > 0),
@@ -95,7 +100,13 @@ export function ProviderSignInModal({
     [integrationMethodId, selectedIntegration],
   );
 
-  async function cancelActiveSession(): Promise<void> {
+  async function cancelActiveSession(
+    options: { invalidatePendingStart?: boolean } = {},
+  ): Promise<void> {
+    if (options.invalidatePendingStart !== false) {
+      startSeqRef.current += 1;
+      setStarting(false);
+    }
     const sessionId = activeSessionIdRef.current;
     activeSessionIdRef.current = null;
     if (!sessionId || completedRef.current) return;
@@ -116,9 +127,31 @@ export function ProviderSignInModal({
     onClose();
   }
 
+  function applySnapshot(next: ProviderAuthSessionSnapshot): void {
+    if (next.state === "completed") {
+      handleCompletedSnapshot(next);
+      return;
+    }
+    if (TERMINAL_STATES.has(next.state)) {
+      activeSessionIdRef.current = null;
+    } else {
+      activeSessionIdRef.current = next.sessionId;
+    }
+    setSnapshot(next);
+    if (next.state === "account_selection" && next.accounts?.length) {
+      const accounts = next.accounts;
+      setSelectedAccountId((current) =>
+        accounts.some((entry) => entry.id === current) ? current : accounts[0]!.id,
+      );
+    }
+    if (next.state === "failed" || next.state === "expired") {
+      setError(next.error ?? "Provider sign-in failed.");
+    }
+  }
+
   async function launchSession(request: StartProviderAuthSessionRequest): Promise<void> {
     const seq = ++startSeqRef.current;
-    await cancelActiveSession();
+    await cancelActiveSession({ invalidatePendingStart: false });
     if (startSeqRef.current !== seq) return;
     completedRef.current = false;
     setStarting(true);
@@ -134,20 +167,7 @@ export function ProviderSignInModal({
         }
         return;
       }
-      if (started.state === "completed") {
-        handleCompletedSnapshot(started);
-        return;
-      }
-      if (!TERMINAL_STATES.has(started.state)) {
-        activeSessionIdRef.current = started.sessionId;
-      }
-      setSnapshot(started);
-      if (started.state === "account_selection" && started.accounts?.length) {
-        setSelectedAccountId(started.accounts[0]!.id);
-      }
-      if (started.state === "failed" || started.state === "expired") {
-        setError(started.error ?? "Provider sign-in failed.");
-      }
+      applySnapshot(started);
     } catch (failure) {
       if (startSeqRef.current !== seq) return;
       setError(failure instanceof Error ? failure.message : String(failure));
@@ -160,7 +180,6 @@ export function ProviderSignInModal({
 
   useEffect(() => {
     if (!providerStatus) {
-      startSeqRef.current += 1;
       void cancelActiveSession();
       setMethod(null);
       setSnapshot(null);
@@ -173,6 +192,7 @@ export function ProviderSignInModal({
 
     const initialMethod = defaultMethodForProvider(providerStatus);
     setMethod(initialMethod);
+    setStarting(false);
     setError(null);
     setSnapshot(null);
     setApiKey("");
@@ -184,7 +204,6 @@ export function ProviderSignInModal({
       setIntegrationId(first?.id ?? "");
       setIntegrationMethodId(first?.methods[0]?.id ?? "");
       return () => {
-        startSeqRef.current += 1;
         void cancelActiveSession();
       };
     }
@@ -196,11 +215,10 @@ export function ProviderSignInModal({
     }
 
     return () => {
-      startSeqRef.current += 1;
       void cancelActiveSession();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [host.kind, host.nodeId, providerStatus?.providerID]);
+  }, [host.kind, hostSourceId, providerStatus?.providerID]);
 
   useEffect(() => {
     if (!providerStatus || !snapshot) return;
@@ -222,21 +240,28 @@ export function ProviderSignInModal({
       void pollProviderAuthSession(host, snapshot.sessionId)
         .then((next) => {
           if (stopped) return;
-          if (next.state === "completed") {
-            handleCompletedSnapshot(next);
-            return;
-          }
-          setSnapshot(next);
-          if (next.state === "account_selection" && next.accounts?.length) {
-            setSelectedAccountId((current) => current || next.accounts![0]!.id);
-          }
-          if (TERMINAL_STATES.has(next.state)) {
-            activeSessionIdRef.current = null;
-            if (next.error) setError(next.error);
-          }
+          applySnapshot(next);
         })
-        .catch(() => {
-          // Transient poll errors retry on the next tick.
+        .catch((failure) => {
+          if (stopped) return;
+          if (
+            isApiErrorCode(failure, "provider_auth_session_not_found")
+            || (failure instanceof ApiError && failure.status === 404)
+          ) {
+            stopped = true;
+            window.clearInterval(timer);
+            activeSessionIdRef.current = null;
+            const message = failure instanceof Error
+              ? failure.message
+              : "The provider sign-in session has expired.";
+            setSnapshot({
+              ...snapshot,
+              state: "expired",
+              error: message,
+            });
+            setError(message);
+          }
+          // Other transient poll errors retry on the next tick.
         });
     }, intervalMs);
 
@@ -245,55 +270,69 @@ export function ProviderSignInModal({
       window.clearInterval(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [host.kind, host.nodeId, providerStatus?.providerID, snapshot?.sessionId, snapshot?.state]);
+  }, [host.kind, hostSourceId, providerStatus?.providerID, snapshot?.sessionId, snapshot?.state]);
 
-  async function handleStepSubmit(event: FormEvent): Promise<void> {
-    event.preventDefault();
-    if (!snapshot) return;
+  async function submitInputWithReconciliation(
+    current: ProviderAuthSessionSnapshot,
+    payload: Parameters<typeof submitProviderAuthSessionInput>[2],
+    clearStepInput: boolean,
+  ): Promise<void> {
     setSubmitting(true);
     setError(null);
     try {
-      const payload = snapshot.state === "account_selection"
-        ? { accountId: selectedAccountId }
-        : { input: stepInput.trim() };
-      const next = await submitProviderAuthSessionInput(host, snapshot.sessionId, payload);
-      if (next.state === "completed") {
-        handleCompletedSnapshot(next);
+      const next = await submitProviderAuthSessionInput(host, current.sessionId, payload);
+      if (clearStepInput) setStepInput("");
+      applySnapshot(next);
+    } catch (failure) {
+      const isClientRejection = failure instanceof ApiError
+        && failure.status >= 400
+        && failure.status < 500;
+      if (!isClientRejection) {
+        try {
+          const reconciled = await pollProviderAuthSession(host, current.sessionId);
+          if (reconciled.state !== current.state || TERMINAL_STATES.has(reconciled.state)) {
+            if (clearStepInput) setStepInput("");
+            applySnapshot(reconciled);
+            return;
+          }
+        } catch {
+          // Fall through to report the original submission failure.
+        }
+      }
+      if (
+        isApiErrorCode(failure, "provider_auth_session_not_found")
+        || (failure instanceof ApiError && failure.status === 404)
+      ) {
+        activeSessionIdRef.current = null;
+        const message = failure instanceof Error
+          ? failure.message
+          : "The provider sign-in session has expired.";
+        setSnapshot({
+          ...current,
+          state: "expired",
+          error: message,
+        });
+        setError(message);
         return;
       }
-      setSnapshot(next);
-      setStepInput("");
-      if (TERMINAL_STATES.has(next.state)) {
-        activeSessionIdRef.current = null;
-        if (next.error) setError(next.error);
-      }
-    } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally {
       setSubmitting(false);
     }
   }
 
+  async function handleStepSubmit(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    if (!snapshot) return;
+    const payload = snapshot.state === "account_selection"
+      ? { accountId: selectedAccountId }
+      : { input: stepInput.trim() };
+    await submitInputWithReconciliation(snapshot, payload, true);
+  }
+
   async function handleConsentDecision(consent: "allow" | "deny"): Promise<void> {
     if (!snapshot) return;
-    setSubmitting(true);
-    setError(null);
-    try {
-      const next = await submitProviderAuthSessionInput(host, snapshot.sessionId, { consent });
-      if (next.state === "completed") {
-        handleCompletedSnapshot(next);
-        return;
-      }
-      setSnapshot(next);
-      if (TERMINAL_STATES.has(next.state)) {
-        activeSessionIdRef.current = null;
-        if (next.error) setError(next.error);
-      }
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure));
-    } finally {
-      setSubmitting(false);
-    }
+    await submitInputWithReconciliation(snapshot, { consent }, false);
   }
 
   async function handleCredentialFormSubmit(event: FormEvent): Promise<void> {

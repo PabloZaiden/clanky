@@ -324,6 +324,12 @@ test("local execution host detects provider auth, runs interactive sign-in flows
     )).data;
     expect(ocCodeDone.state).toBe("completed");
 
+    // Re-polling a recently completed session returns the retained terminal snapshot (for lost-response recovery).
+    const ocCodePolledAfterComplete = (await application.json<ProviderAuthSessionSnapshot>(
+      `${base}/sessions/${ocCodeStart.sessionId}`,
+    )).data;
+    expect(ocCodePolledAfterComplete.state).toBe("completed");
+
     // OpenCode API key flow.
     const ocKeyDone = (await application.json<ProviderAuthSessionSnapshot>(`${base}/sessions`, {
       method: "POST",
