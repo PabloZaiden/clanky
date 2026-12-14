@@ -13,7 +13,7 @@ import {
 import { formatFileSize, writeTextToClipboard } from "../../utils";
 import { TerminalSessionDetails } from "../terminal/terminal-session-details";
 import { ConfirmModal, ErrorState, Modal, Panel } from "@pablozaiden/webapp/web";
-import { Button, SidebarIcon } from "../common";
+import { BackBar, Button, SidebarIcon } from "../common";
 import { WorkspaceFileTree } from "../workspace-files/file-tree";
 import { WorkspaceEditorPanel } from "../workspace-files/editor-panel";
 import { WorkspaceImagePreviewPanel } from "../workspace-files/image-preview-panel";
@@ -101,6 +101,8 @@ interface FileExplorerViewProps {
   defaultRootDirectory: string;
   onNavigate: (route: WebAppRoute) => void;
   target: FileExplorerTarget;
+  backLabel?: string;
+  onBack?: () => void;
   sessions: ExplorerSession[];
   hasTerminal: boolean;
   emptyTerminalMessage: string;
@@ -117,6 +119,8 @@ export function FileExplorerView({
   defaultRootDirectory,
   onNavigate,
   target,
+  backLabel,
+  onBack,
   sessions,
   hasTerminal,
   emptyTerminalMessage,
@@ -749,6 +753,7 @@ export function FileExplorerView({
 
   return (
     <>
+      {backLabel && onBack ? <BackBar label={backLabel} onBack={onBack} /> : null}
       <div
         data-testid={`${testIdPrefix}-shell-body`}
         className="flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden px-4 py-5 sm:px-6 sm:py-5 lg:px-8 lg:py-6"

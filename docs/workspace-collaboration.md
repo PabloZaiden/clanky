@@ -72,7 +72,7 @@ or construct its underlying controller ID.
 
 Collaborators with **Work** access can work with existing and new conversations and plans,
 workspace automations, scratchpad, Git/files, transfers, terminals and previews.
-Chats show their creator. They cannot delete or administer the
+They cannot delete or administer the
 workspace, change its host/provider, manage controller credentials or invite
 another collaborator.
 

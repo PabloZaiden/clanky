@@ -15,7 +15,7 @@ import type {
   HarnessInputReceipt,
   HarnessConversationBinding,
 } from "@/shared/harness-control";
-import { StateText, StatusBadge } from "./common";
+import { BackBar, StateText, StatusBadge } from "./common";
 import {
   getEffectiveHarnessInputAdmission,
   HarnessInputReconciliationProvider,
@@ -166,11 +166,10 @@ function HarnessActivityPage({ kind, entityId, snapshot, capabilities, onBack, b
   return (
     <div className="relative flex h-full min-h-0 min-w-0 flex-col">
     <div className={`flex h-full min-h-0 flex-col ${selected ? "invisible" : ""}`} inert={selected ? true : undefined} aria-hidden={selected ? true : undefined}>
-    <Page className="h-full overflow-y-auto">
-      <Panel
-        title="Activity"
-        actions={<button type="button" className="py-1 text-xs text-gray-500 underline decoration-dotted underline-offset-2 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100" onClick={onBack}>Back to {kind}</button>}
-      >
+    <BackBar label={`Back to ${kind}`} onBack={onBack} />
+    <div className="dark-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
+    <Page>
+      <Panel title="Activity">
         {!loaded ? <LoadingState title="Observing activity" /> : error ? (
           <ErrorState
             title="Activity could not be observed"
@@ -228,6 +227,7 @@ function HarnessActivityPage({ kind, entityId, snapshot, capabilities, onBack, b
           disabled={saved.loading} onClick={saved.loadMore}>{saved.loading ? "Loading" : "Load older subagents"}</button>}
       </Panel>
     </Page>
+    </div>
     </div>
     {selected && <div className="absolute inset-0 flex min-h-0 flex-col">
       <ToolActivityContext.Provider value={childToolContext}>

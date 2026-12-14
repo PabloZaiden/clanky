@@ -121,8 +121,8 @@ Open **Plan** in the chat's top-right menu to read the plan followed by
 stays visible below the documents on desktop and mobile. Switching back to the
 conversation preserves your draft and attachments; the files remain accessible
 during implementation, even in chats not started with planning.
-Use **Back to chat** beside **Created by** above Plan or Diff content to return
-to the messages without changing conversations or adding a separate title row.
+Use **Back to chat** above Plan, Diff, Activity, or a chat's Code Explorer to return
+to the messages without adding a separate title row.
 
 **Diff**, beside **Activity**, shows committed branch changes and pending
 changes, including new files. Individual patches load only when you expand a
