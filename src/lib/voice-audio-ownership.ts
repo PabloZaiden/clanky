@@ -17,6 +17,7 @@ function acquireScreenWakeLock(token: symbol): () => void {
   let released = false;
   let sentinel: WakeLockSentinel | null = null;
   let requestInFlight = false;
+  let retryOnSettle = false;
 
   const releaseSentinel = (): void => {
     const current = sentinel;
@@ -29,15 +30,25 @@ function acquireScreenWakeLock(token: symbol): () => void {
   const requestLock = (): void => {
     if (released || owner?.token !== token || requestInFlight || (sentinel && !sentinel.released)) return;
     if (document.visibilityState !== "visible") return;
+    retryOnSettle = false;
     requestInFlight = true;
     try {
       void navigator.wakeLock.request("screen").then(
         (acquired) => {
           requestInFlight = false;
           if (released || owner?.token !== token) {
+            retryOnSettle = false;
             void acquired.release().catch(() => {});
             return;
           }
+          if (acquired.released) {
+            if (retryOnSettle) {
+              retryOnSettle = false;
+              requestLock();
+            }
+            return;
+          }
+          retryOnSettle = false;
           sentinel = acquired;
           acquired.addEventListener("release", () => {
             if (sentinel === acquired) sentinel = null;
@@ -45,15 +56,25 @@ function acquireScreenWakeLock(token: symbol): () => void {
         },
         () => {
           requestInFlight = false;
+          if (retryOnSettle) {
+            retryOnSettle = false;
+            requestLock();
+          }
         },
       );
     } catch {
       requestInFlight = false;
+      retryOnSettle = false;
     }
   };
 
   const onVisibilityChange = (): void => {
-    if (document.visibilityState === "visible") requestLock();
+    if (document.visibilityState !== "visible") return;
+    if (requestInFlight) {
+      retryOnSettle = true;
+      return;
+    }
+    requestLock();
   };
 
   document.addEventListener("visibilitychange", onVisibilityChange);
@@ -61,6 +82,7 @@ function acquireScreenWakeLock(token: symbol): () => void {
 
   return () => {
     released = true;
+    retryOnSettle = false;
     document.removeEventListener("visibilitychange", onVisibilityChange);
     releaseSentinel();
   };
