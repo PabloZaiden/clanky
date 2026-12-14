@@ -3,6 +3,7 @@
  */
 
 export { Button } from "@pablozaiden/webapp/web";
+export { BackBar } from "./BackBar";
 export { ComposerInterruptButton } from "./ComposerInterruptButton";
 export { StateText } from "./StateText";
 export {
