@@ -173,6 +173,9 @@ final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDow
     }
     private var transfers: [ObjectIdentifier: Transfer] = [:]
     private var stopped = false
+    #if os(iOS)
+    private var microphoneCaptureObservation: NSKeyValueObservation?
+    #endif
 
     init(browser: BrowserModel) {
         self.browser = browser
@@ -185,6 +188,15 @@ final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDow
         webView.uiDelegate = self
         webView.configuration.userContentController.addScriptMessageHandler(
             self, contentWorld: .page, name: "clankyDownloads")
+        #if os(iOS)
+        microphoneCaptureObservation?.invalidate()
+        microphoneCaptureObservation = webView.observe(\.microphoneCaptureState, options: [.initial, .new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                guard let self, !self.stopped, self.webView === self.browser.webView else { return }
+                self.browser.setMicrophoneCapture(self.webView.microphoneCaptureState != .none)
+            }
+        }
+        #endif
         Task { @MainActor [weak self] in
             guard let self, !self.stopped, self.webView === self.browser.webView else { return }
             self.browser.loadIfNeeded()
@@ -194,6 +206,11 @@ final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDow
 
     func stop() {
         stopped = true
+        #if os(iOS)
+        microphoneCaptureObservation?.invalidate()
+        microphoneCaptureObservation = nil
+        browser.setMicrophoneCapture(false)
+        #endif
         browser.previews.documentClosed("The owning Clanky window closed.")
         webView.stopLoading()
         webView.navigationDelegate = nil

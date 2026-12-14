@@ -2,6 +2,9 @@ import Foundation
 import Network
 import SwiftUI
 import WebKit
+#if os(iOS)
+import UIKit
+#endif
 
 @MainActor
 final class AppModel: ObservableObject {
@@ -25,6 +28,9 @@ final class AppModel: ObservableObject {
     private var lastAssetRecovery: ContinuousClock.Instant?
     private var activeScenes: Set<UUID> = []
     private var starting = false
+    #if os(iOS)
+    private var screenAwakeBrowsers: Set<UUID> = []
+    #endif
     #if os(macOS)
     let controller = LocalController()
     #endif
@@ -154,6 +160,20 @@ final class AppModel: ObservableObject {
         lastAssetRecovery = nil
         error = nil
     }
+
+    #if os(iOS)
+    func setScreenAwake(_ awake: Bool, for browserID: UUID) {
+        if awake {
+            screenAwakeBrowsers.insert(browserID)
+        } else {
+            screenAwakeBrowsers.remove(browserID)
+        }
+        let disabled = !screenAwakeBrowsers.isEmpty
+        if UIApplication.shared.isIdleTimerDisabled != disabled {
+            UIApplication.shared.isIdleTimerDisabled = disabled
+        }
+    }
+    #endif
 
     private func recoverAssetsIfActive() {
         guard origin != nil, !activeScenes.isEmpty else { return }
@@ -471,6 +491,11 @@ final class BrowserModel: ObservableObject {
     private let currentAssetRoot: @MainActor () -> URL?
     private var loadedAssetRoot: URL?
     private var appAlignmentReady = false
+    #if os(iOS)
+    private let screenAwakeID = UUID()
+    private var capturingMicrophone = false
+    private let onScreenAwakeChanged: @MainActor (UUID, Bool) -> Void
+    #endif
 
     private var effectiveAlignmentReady: Bool {
         if appAlignmentReady { return true }
@@ -485,6 +510,7 @@ final class BrowserModel: ObservableObject {
          onEndpointChanged: @escaping @MainActor (String?) -> Void = { _ in },
          isFrontendAlignmentReady: @escaping @MainActor () -> Bool = { false },
          currentAssetRoot: @escaping @MainActor () -> URL? = { nil },
+         onScreenAwakeChanged: @escaping @MainActor (UUID, Bool) -> Void = { _, _ in },
          ensureAssets: @escaping @MainActor () async throws -> Void) {
         self.origin = origin
         self.initialURL = initialURL
@@ -492,6 +518,9 @@ final class BrowserModel: ObservableObject {
         self.controllerTrust = controllerTrust
         self.currentAssetRoot = currentAssetRoot
         self.appAlignmentReady = isFrontendAlignmentReady()
+        #if os(iOS)
+        self.onScreenAwakeChanged = onScreenAwakeChanged
+        #endif
         var bridgeReady: @MainActor () -> Bool = isFrontendAlignmentReady
         self.alignmentBridge = FrontendAlignmentBridge(
             origin: origin,
@@ -652,6 +681,9 @@ final class BrowserModel: ObservableObject {
     func setScenePhase(_ phase: ScenePhase) {
         previews.setScenePhase(phase)
         active = phase == .active
+        #if os(iOS)
+        syncScreenAwake()
+        #endif
         if active {
             if let pendingAssetAction, assetLoad == nil {
                 error = nil
@@ -667,6 +699,18 @@ final class BrowserModel: ObservableObject {
         if active { loadIfNeeded() }
     }
 
+    #if os(iOS)
+    func setMicrophoneCapture(_ capturing: Bool) {
+        guard capturingMicrophone != capturing else { return }
+        capturingMicrophone = capturing
+        syncScreenAwake()
+    }
+
+    private func syncScreenAwake() {
+        onScreenAwakeChanged(screenAwakeID, active && capturingMicrophone)
+    }
+    #endif
+
     func contentProcessTerminated() {
         NSLog("Clanky web content process terminated.")
         previews.documentClosed("The owning Clanky page was interrupted.")
@@ -674,6 +718,7 @@ final class BrowserModel: ObservableObject {
         NativeDiagnostics.record("web-content-terminated")
         closePopup()
         #if os(iOS)
+        setMicrophoneCapture(false)
         nativeToolbar.clear()
         #endif
         error = nil
