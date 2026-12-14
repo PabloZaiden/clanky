@@ -22,6 +22,7 @@ import { executionHostRefsEqual } from "@/shared/execution-host";
 import { ChatTranscript } from "./chat-details/chat-transcript";
 import { getChatPreviewScope } from "./chat-details/chat-preview-links";
 import { ChatHistoryRecoveryAction } from "./chat-details/chat-history-recovery-action";
+import { BackBar } from "./common";
 import { HarnessEntityView } from "./harness-activity";
 import { harnessActivityActions } from "./app-shell/harness-actions";
 import { ChatDiffView, ChatPlanView } from "./chat-details/chat-inspection";
@@ -357,18 +358,11 @@ export function ChatDetails({
         />
       </>}
     >
-      {chat.config.creator || contentView !== "conversation" ? (
-        <div className="flex min-w-0 shrink-0 items-center gap-3 px-3 py-1 text-xs text-gray-500 dark:text-gray-400 sm:px-4">
-          {chat.config.creator ? (
-            <p className="min-w-0 truncate py-1" title={`Created by ${chat.config.creator.name}`}>
-              Created by {chat.config.creator.name}
-            </p>
-          ) : null}
-          {contentView !== "conversation" ? (
-            <button type="button" className="shrink-0 py-1 underline decoration-dotted underline-offset-2 hover:text-gray-900 dark:hover:text-gray-100"
-              onClick={isEmbedded ? () => showEmbeddedInspection() : onCloseInspection}>Back to chat</button>
-          ) : null}
-        </div>
+      {contentView !== "conversation" ? (
+        <BackBar
+          label="Back to chat"
+          onBack={isEmbedded ? () => showEmbeddedInspection() : onCloseInspection}
+        />
       ) : null}
       {!readOnly && <ChatHistoryRecoveryAction
         chat={chat}

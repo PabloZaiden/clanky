@@ -109,6 +109,8 @@ export function CodeExplorerView({
     );
   }
 
+  const isChatTarget = resolvedTarget.routeTarget.contentType === "chat";
+
   return (
     <FileExplorerView
       key={`${resolvedTarget.target.type}:${resolvedTarget.target.id}:${resolvedTarget.target.startDirectory ?? ""}`}
@@ -116,6 +118,8 @@ export function CodeExplorerView({
       onNavigate={onNavigate}
       target={resolvedTarget.target}
       buildRoute={resolvedTarget.buildRoute}
+      backLabel={isChatTarget ? resolvedTarget.backLabel : undefined}
+      onBack={isChatTarget ? () => onNavigate(resolvedTarget.backRoute) : undefined}
       sessions={resolvedTarget.sessions}
       hasTerminal={resolvedTarget.hasTerminal}
       emptyTerminalMessage={resolvedTarget.emptyTerminalMessage}
