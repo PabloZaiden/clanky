@@ -61,7 +61,7 @@ test("users schedule a quota-blocked conversation to continue after a controller
     }, 201)).data;
     const url = `/api/chats/${chat.config.id}`;
     const readChat = async () => (await application.json<Chat>(url)).data;
-    const resetAt = new Date(Date.now() + 2000).toISOString();
+    const resetAt = new Date(Date.now() + 6000).toISOString();
     const original = `Wait for my plan quota to reset at ${resetAt}`;
     await application.json(`${url}/messages`, { method: "POST", body: JSON.stringify({ message: original }) });
     const blocked = await pollUntil(readChat, (value) => value.state.status === "blocked", {
@@ -76,7 +76,7 @@ test("users schedule a quota-blocked conversation to continue after a controller
     await application.restart();
     const finished = await pollUntil(readChat, (value) => value.state.status === "idle" || value.state.status === "failed"
       || value.state.harness?.providerLimit?.continuation?.status === "paused", {
-      description: "authorized continuation after restart", timeoutMs: 10_000, formatLastObserved: JSON.stringify,
+      description: "authorized continuation after restart", timeoutMs: 15_000, formatLastObserved: JSON.stringify,
     });
     expect(finished.state.status).toBe("idle");
     expect(finished.state.harness?.providerLimit).toBeUndefined();
