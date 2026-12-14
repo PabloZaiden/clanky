@@ -52,6 +52,14 @@ function subscribeToActiveWorkClock(listener: () => void): () => void {
   };
 }
 
+export function useActiveWorkClock(): number {
+  return useSyncExternalStore(
+    subscribeToActiveWorkClock,
+    getActiveWorkClockSnapshot,
+    getActiveWorkClockSnapshot,
+  );
+}
+
 function ActiveWorkMetadata({
   itemType,
   lastInteractionAt,
@@ -63,11 +71,7 @@ function ActiveWorkMetadata({
   workspace?: Workspace;
   prBadge?: ReactNode;
 }) {
-  const nowMs = useSyncExternalStore(
-    subscribeToActiveWorkClock,
-    getActiveWorkClockSnapshot,
-    getActiveWorkClockSnapshot,
-  );
+  const nowMs = useActiveWorkClock();
   const relativeTime = formatSidebarRelativeTime(lastInteractionAt, nowMs);
   return (
     <>

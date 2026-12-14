@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { Automation, Chat, PublicWorkspace, Workspace } from "@/shared";
 import type { useChats } from "../../hooks";
 import type { UseTerminalSessionsResult } from "../../hooks/useTerminalSessions";
-import { Button } from "../common";
+import { Badge, Button } from "../common";
 import {
   DataList,
   EmptyState,
@@ -27,6 +27,13 @@ import { buildWorkspaceWorkItems, type SidebarActiveWorkItem } from "./shell-typ
 import { WorkspaceEnvironmentPanel } from "../WorkspaceEnvironmentPanel";
 import { SshKeyAccess } from "../SshKeyAccess";
 import { useWorkspaceRepositories } from "../common/repository-base-fields";
+import { SubscriptionLimitsList } from "../token-usage";
+import { formatSidebarRelativeTime } from "../../utils";
+import { useActiveWorkClock } from "./active-work-sidebar-item";
+import {
+  selectWorkspaceSubscriptionUsage,
+  type WorkspaceSubscriptionUsage,
+} from "./workspace-subscription-usage";
 
 async function openWorkspaceGitHubUrl(
   workspace: Workspace,
@@ -119,6 +126,48 @@ function useWorkspaceScratchpadPreview(
     : { workspaceId, status: "loading" };
 }
 
+function WorkspaceSubscriptionPanel({
+  usage,
+}: {
+  usage: WorkspaceSubscriptionUsage;
+}) {
+  const nowMs = useActiveWorkClock();
+  const relativeTime = formatSidebarRelativeTime(usage.limits.observedAt, nowMs);
+  const updatedLabel = relativeTime
+    ? `Updated ${relativeTime[0]!.toLowerCase()}${relativeTime.slice(1)}`
+    : null;
+  const observedTitle = new Date(usage.limits.observedAt).toLocaleString();
+
+  return (
+    <Panel
+      data-testid="workspace-subscription-usage-card"
+      title="Subscription"
+      actions={
+        (usage.limits.plan || updatedLabel) ? (
+          <div className="flex flex-wrap items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
+            {usage.limits.plan ? (
+              <Badge variant="default">{usage.limits.plan}</Badge>
+            ) : null}
+            {updatedLabel ? (
+              <time dateTime={usage.limits.observedAt} title={observedTitle}>
+                {updatedLabel}
+              </time>
+            ) : null}
+          </div>
+        ) : undefined
+      }
+      className="border-0"
+    >
+      <SubscriptionLimitsList
+        limits={usage.limits}
+        stale={usage.stale}
+        nowMs={nowMs}
+        className={usage.limits.items.length > 1 ? "grid gap-x-6 gap-y-3 sm:grid-cols-2" : "space-y-2.5"}
+      />
+    </Panel>
+  );
+}
+
 export function WorkspaceView({
   workspace,
   relatedChats,
@@ -155,6 +204,10 @@ export function WorkspaceView({
   const { activityItems, historyItems } = useMemo(
     () => buildWorkspaceWorkItems(workspace, relatedChats, relatedTerminalSessions),
     [relatedChats, relatedTerminalSessions, workspace],
+  );
+  const subscriptionUsage = useMemo(
+    () => selectWorkspaceSubscriptionUsage(workspace, relatedChats, showPrivateItems),
+    [workspace, relatedChats, showPrivateItems],
   );
   const historyDescription = "Chats marked as done.";
 
@@ -228,6 +281,9 @@ export function WorkspaceView({
           <EmptyState title="No active items" description="There are no active chats or sessions in this workspace right now." />
         )}
       </Panel>
+      {subscriptionUsage ? (
+        <WorkspaceSubscriptionPanel usage={subscriptionUsage} />
+      ) : null}
 
       <Panel className="border-0">
         <h2 className="mb-3 text-base font-semibold leading-7">
