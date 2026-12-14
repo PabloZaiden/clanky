@@ -123,16 +123,12 @@ export const SubscriptionLimitsList = memo(function SubscriptionLimitsList({
   className?: string;
 }) {
   if (limits.items.length === 0) return null;
-  const observedMs = Date.parse(limits.observedAt);
 
   return (
     <div className={className}>
       {limits.items.map((item) => {
         const resetMs = item.resetsAt ? Date.parse(item.resetsAt) : NaN;
-        const windowExpired = Number.isFinite(resetMs)
-          && resetMs <= nowMs
-          && Number.isFinite(observedMs)
-          && observedMs < resetMs;
+        const windowExpired = Number.isFinite(resetMs) && resetMs <= nowMs;
         return (
           <SubscriptionLimitRow
             key={item.id}
