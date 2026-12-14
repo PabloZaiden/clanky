@@ -819,8 +819,6 @@ export async function getWebAppServer(
       beforeStop: async () => {
         activeMeshTlsRotation = undefined;
         setActiveControllerTls(undefined);
-        await remoteChatRecovery.stop();
-        chatManager.beginShutdown();
         const errors: unknown[] = [];
         const cleanup = async (operation: () => void | Promise<void>): Promise<void> => {
           try {
@@ -829,8 +827,10 @@ export async function getWebAppServer(
             errors.push(error);
           }
         };
-        await cleanup(() => stopPullRequestRefresh?.());
         await cleanup(() => chatProviderRecovery.stop());
+        await cleanup(() => remoteChatRecovery.stop());
+        chatManager.beginShutdown();
+        await cleanup(() => stopPullRequestRefresh?.());
         await cleanup(() => workspaceConnections.stop());
         await cleanup(closeSshAgentSockets);
         await cleanup(() => workspaceRealtimeSources.stop());
