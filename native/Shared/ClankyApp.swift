@@ -173,9 +173,13 @@ private struct BrowserSession: View {
         let controllerTrust: (@MainActor (URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?)?)? = {
             app.controller.trust?.decision($0)
         }
+        let onScreenAwakeChanged: @MainActor (UUID, Bool) -> Void = { _, _ in }
         #else
         let initialURL: URL? = nil
         let controllerTrust: (@MainActor (URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?)?)? = nil
+        let onScreenAwakeChanged: @MainActor (UUID, Bool) -> Void = { [weak app] browserID, awake in
+            app?.setScreenAwake(awake, for: browserID)
+        }
         #endif
         _browser = StateObject(wrappedValue: BrowserModel(
             origin: origin,
@@ -190,6 +194,7 @@ private struct BrowserSession: View {
             currentAssetRoot: { [weak app] in
                 app?.activeAssetRoot
             },
+            onScreenAwakeChanged: onScreenAwakeChanged,
             ensureAssets: {
                 try await app.ensureAssets()
             }
