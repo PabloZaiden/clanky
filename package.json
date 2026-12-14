@@ -42,7 +42,7 @@
     "@anthropic-ai/sdk": "1.17.0",
     "@microsoft/copilot-sdk": "2.0.9",
     "@modelcontextprotocol/sdk": "1.32.2",
-    "@modelcontextprotocol/server": "2.4.0",
+    "@modelcontextprotocol/server": "2.5.0",
     "@monaco-editor/react": "4.7.0",
     "@noble/hashes": "2.4.0",
     "@opencode/client": "2.4.5",
