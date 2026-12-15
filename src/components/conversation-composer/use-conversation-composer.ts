@@ -22,7 +22,6 @@ import { useComposerSizing } from "../common";
 import { useAvailableModels } from "../../hooks/useAvailableModels";
 import {
   MESSAGE_ATTACHMENT_LIMIT,
-  toMessageAttachments,
 } from "../../lib/image-attachments";
 import {
   createConversationComposerDraftPersistence,
@@ -178,7 +177,7 @@ export function useConversationComposer({
         message: trimmedMessage.length > 0 ? trimmedMessage : null,
         model: nextModel,
         attachments: attachmentsEnabled && currentAttachments.length > 0
-          ? toMessageAttachments(currentAttachments)
+          ? currentAttachments
           : [],
       });
       if (succeeded === false) {

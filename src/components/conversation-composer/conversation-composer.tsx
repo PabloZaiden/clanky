@@ -154,11 +154,22 @@ export function ConversationComposer(props: ConversationComposerProps) {
               )}
               {status && (
                 <div
-                  className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400"
+                  className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400"
                   aria-live="polite"
                 >
-                  <ThinkingSpinner />
-                  <span>{status.label}</span>
+                  <div className="flex min-w-0 items-center gap-2">
+                    <ThinkingSpinner />
+                    <span className="truncate">{status.label}</span>
+                  </div>
+                  {status.onCancel && (
+                    <button
+                      type="button"
+                      onClick={status.onCancel}
+                      className="shrink-0 underline decoration-dotted underline-offset-2 hover:text-slate-800 dark:hover:text-slate-200"
+                    >
+                      Cancel
+                    </button>
+                  )}
                 </div>
               )}
               {attachments.length > 0 && (

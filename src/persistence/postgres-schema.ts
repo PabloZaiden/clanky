@@ -1,6 +1,6 @@
 import type { SqlExecutor } from "./sql-connection";
 
-export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 114;
+export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 115;
 
 // Captured from an empty SQLite Controller database upgraded through version 112
 // and initialized by the account store. No historical SQLite DDL runs here.
@@ -959,6 +959,42 @@ const schema = [
     updated_at TEXT COLLATE "C" NOT NULL
   )`,
 
+  `CREATE TABLE attachment_blobs (
+    id TEXT COLLATE "C" PRIMARY KEY,
+    user_id TEXT COLLATE "C" NOT NULL
+      REFERENCES webapp_users(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
+    scope_kind TEXT COLLATE "C" NOT NULL CHECK (scope_kind IN ('chat', 'automation')),
+    scope_id TEXT COLLATE "C" NOT NULL,
+    filename TEXT COLLATE "C" NOT NULL,
+    mime_type TEXT COLLATE "C" NOT NULL,
+    size BIGINT NOT NULL CHECK (size >= 0),
+    bytes_written BIGINT NOT NULL DEFAULT 0 CHECK (bytes_written >= 0),
+    chunk_count INTEGER NOT NULL DEFAULT 0 CHECK (chunk_count >= 0),
+    sha256 TEXT COLLATE "C",
+    state TEXT COLLATE "C" NOT NULL CHECK (state IN ('uploading', 'staged', 'attached')),
+    created_at TEXT COLLATE "C" NOT NULL,
+    updated_at TEXT COLLATE "C" NOT NULL,
+    expires_at TEXT COLLATE "C"
+  )`,
+
+  `CREATE TABLE attachment_blob_chunks (
+    blob_id TEXT COLLATE "C" NOT NULL
+      REFERENCES attachment_blobs(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
+    chunk_index INTEGER NOT NULL CHECK (chunk_index >= 0),
+    byte_offset BIGINT NOT NULL CHECK (byte_offset >= 0),
+    data BYTEA NOT NULL,
+    PRIMARY KEY (blob_id, chunk_index)
+  )`,
+
+  `CREATE TABLE attachment_blob_refs (
+    blob_id TEXT COLLATE "C" NOT NULL
+      REFERENCES attachment_blobs(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
+    owner_kind TEXT COLLATE "C" NOT NULL CHECK (owner_kind IN ('chat', 'automation_run')),
+    owner_id TEXT COLLATE "C" NOT NULL,
+    created_at TEXT COLLATE "C" NOT NULL,
+    PRIMARY KEY (blob_id, owner_kind, owner_id)
+  )`,
+
   // Use the same expression for relay-name lookup, ordering and ON CONFLICT.
   // The C collation makes lower() fold only ASCII, like SQLite NOCASE.
   `CREATE UNIQUE INDEX idx_mesh_controller_relays_name_nocase
@@ -1147,6 +1183,15 @@ const schema = [
   `CREATE INDEX html_renders_chat
     ON html_renders(chat_id, user_id)`,
 
+  `CREATE INDEX idx_attachment_blobs_user_scope
+    ON attachment_blobs(user_id, scope_kind, scope_id, state)`,
+
+  `CREATE INDEX idx_attachment_blobs_expires
+    ON attachment_blobs(expires_at) WHERE expires_at IS NOT NULL`,
+
+  `CREATE INDEX idx_attachment_blob_refs_owner
+    ON attachment_blob_refs(owner_kind, owner_id)`,
+
   `CREATE INDEX idx_webapp_audit_created
     ON webapp_audit_events(created_at)`,
 
@@ -1334,6 +1379,68 @@ export async function upgradeControllerPostgresFrom113(transaction: SqlExecutor)
         status IN ('pending', 'connecting', 'running', 'verifying', 'completed', 'not_started',
           'skipped_active', 'connection_failed', 'failed', 'interrupted', 'unconfirmed')
       )
+  `);
+  const now = new Date().toISOString();
+  await transaction.run(
+    `INSERT INTO schema_migrations (version, name, applied_at)
+     VALUES (114, 'controller_postgres_baseline', $1)
+     ON CONFLICT(version) DO NOTHING`,
+    [now],
+  );
+}
+
+export async function upgradeControllerPostgresFrom114(transaction: SqlExecutor): Promise<void> {
+  if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
+  await transaction.run(`
+    CREATE TABLE IF NOT EXISTS attachment_blobs (
+      id TEXT COLLATE "C" PRIMARY KEY,
+      user_id TEXT COLLATE "C" NOT NULL
+        REFERENCES webapp_users(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
+      scope_kind TEXT COLLATE "C" NOT NULL CHECK (scope_kind IN ('chat', 'automation')),
+      scope_id TEXT COLLATE "C" NOT NULL,
+      filename TEXT COLLATE "C" NOT NULL,
+      mime_type TEXT COLLATE "C" NOT NULL,
+      size BIGINT NOT NULL CHECK (size >= 0),
+      bytes_written BIGINT NOT NULL DEFAULT 0 CHECK (bytes_written >= 0),
+      chunk_count INTEGER NOT NULL DEFAULT 0 CHECK (chunk_count >= 0),
+      sha256 TEXT COLLATE "C",
+      state TEXT COLLATE "C" NOT NULL CHECK (state IN ('uploading', 'staged', 'attached')),
+      created_at TEXT COLLATE "C" NOT NULL,
+      updated_at TEXT COLLATE "C" NOT NULL,
+      expires_at TEXT COLLATE "C"
+    )
+  `);
+  await transaction.run(`
+    CREATE INDEX IF NOT EXISTS idx_attachment_blobs_user_scope
+      ON attachment_blobs(user_id, scope_kind, scope_id, state)
+  `);
+  await transaction.run(`
+    CREATE INDEX IF NOT EXISTS idx_attachment_blobs_expires
+      ON attachment_blobs(expires_at) WHERE expires_at IS NOT NULL
+  `);
+  await transaction.run(`
+    CREATE TABLE IF NOT EXISTS attachment_blob_chunks (
+      blob_id TEXT COLLATE "C" NOT NULL
+        REFERENCES attachment_blobs(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
+      chunk_index INTEGER NOT NULL CHECK (chunk_index >= 0),
+      byte_offset BIGINT NOT NULL CHECK (byte_offset >= 0),
+      data BYTEA NOT NULL,
+      PRIMARY KEY (blob_id, chunk_index)
+    )
+  `);
+  await transaction.run(`
+    CREATE TABLE IF NOT EXISTS attachment_blob_refs (
+      blob_id TEXT COLLATE "C" NOT NULL
+        REFERENCES attachment_blobs(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
+      owner_kind TEXT COLLATE "C" NOT NULL CHECK (owner_kind IN ('chat', 'automation_run')),
+      owner_id TEXT COLLATE "C" NOT NULL,
+      created_at TEXT COLLATE "C" NOT NULL,
+      PRIMARY KEY (blob_id, owner_kind, owner_id)
+    )
+  `);
+  await transaction.run(`
+    CREATE INDEX IF NOT EXISTS idx_attachment_blob_refs_owner
+      ON attachment_blob_refs(owner_kind, owner_id)
   `);
   const now = new Date().toISOString();
   await transaction.run(

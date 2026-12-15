@@ -8,7 +8,7 @@ import { formatHarnessQuestions, isQuestionOpen } from "@/shared/harness-questio
 import { apiRequest } from "../../lib/api-client";
 import { getClankyClientId } from "../../lib/clanky-client-id";
 import type { ComposerAttachment } from "@/shared/message-attachments";
-import { toMessageAttachments } from "../../lib/image-attachments";
+import { uploadComposerAttachments } from "../../lib/image-attachments";
 import { ImageAttachmentControl, type ImageAttachmentControlHandle } from "../ImageAttachmentControl";
 
 const actionClass = "py-1 text-xs text-gray-500 underline decoration-dotted underline-offset-2 hover:text-gray-900 disabled:opacity-50 dark:text-gray-400 dark:hover:text-gray-100";
@@ -177,13 +177,25 @@ function QuestionForm({
     setSubmitting(true);
     setError(undefined);
     try {
+      const flatComposerAttachments = attachments.flat();
+      const uploadedFlat = flatComposerAttachments.length > 0
+        ? await uploadComposerAttachments(
+            `/api/chats/${encodeURIComponent(chatId)}`,
+            flatComposerAttachments,
+            { signal: controller.signal },
+          )
+        : [];
+      let uploadOffset = 0;
+      const uploadedGroups = attachments.map((group) =>
+        group.map(() => uploadedFlat[uploadOffset++]!),
+      );
       const { chat } = await apiRequest<{ chat: Chat }>(
         `/api/chats/${encodeURIComponent(chatId)}/questions/${encodeURIComponent(request.requestId)}`,
         {
           method: "POST",
           body: JSON.stringify({
             answers,
-            attachments: attachments.map(toMessageAttachments),
+            attachments: uploadedGroups,
             clientId: getClankyClientId(),
           }),
           headers: { "content-type": "application/json" },

@@ -4,11 +4,12 @@ import { backendManager } from "./backend/backend-manager";
 import { quoteShell } from "./remote-executor/utils";
 import type { ToolCallExtra } from "@/shared/tool-call";
 import {
-  MESSAGE_ATTACHMENT_MAX_BYTES,
   MESSAGE_IMAGE_ALLOWED_MIME_TYPES,
-  type MessageAttachment,
+  type InlineMessageAttachment,
 } from "@/shared/message-attachments";
 import { detectBrowserImageMimeType } from "../utils/workspace-file-images";
+
+const TOOL_CALL_IMAGE_PREVIEW_MAX_BYTES = 20 * 1024 * 1024;
 
 const VIEW_ALLOWED_INPUT_KEYS = new Set(["path", "filePath", "view_range", "forceReadLargeFiles"]);
 const READ_ALLOWED_INPUT_KEYS = new Set(["path", "filePath", "view_range", "forceReadLargeFiles", "offset", "limit", "encoding"]);
@@ -114,7 +115,7 @@ function createImagePreviewExtra(
   size: number,
 ): ToolCallExtra {
   const previewToken = createStablePreviewToken(toolCallId, path);
-  const attachment: MessageAttachment = {
+  const attachment: InlineMessageAttachment = {
     id: `tool-image-${previewToken}`,
     filename: basename(path) || "image",
     mimeType,
@@ -150,7 +151,7 @@ export async function resolveToolCallImagePreview(
       "  exit 0",
       "fi",
       "size=$(wc -c < \"$path\" | tr -d '[:space:]')",
-      `if [ \"$size\" -gt ${MESSAGE_ATTACHMENT_MAX_BYTES} ]; then`,
+      `if [ \"$size\" -gt ${TOOL_CALL_IMAGE_PREVIEW_MAX_BYTES} ]; then`,
       "  printf '%s\\n' '__TOO_LARGE__'",
       "  printf '%s\\n' \"$size\"",
       "  exit 0",
@@ -175,7 +176,7 @@ export async function resolveToolCallImagePreview(
   }
 
   const size = Number.parseInt(sizeLine ?? "", 10);
-  if (!Number.isFinite(size) || size <= 0 || size > MESSAGE_ATTACHMENT_MAX_BYTES) {
+  if (!Number.isFinite(size) || size <= 0 || size > TOOL_CALL_IMAGE_PREVIEW_MAX_BYTES) {
     return null;
   }
 

@@ -69,8 +69,9 @@ export function createSubagentRoutes(kind: "chat") {
         automation: executionAutomation("read", "Attachments require file delivery.", { responseFormat: "file" }),
       } },
       async GET(req: Request, ctx: RouteContext) {
+        ctx.server?.timeout(req, 0);
         try {
-          return transcriptAttachmentResponse(req, await getTranscriptAttachment(
+          return await transcriptAttachmentResponse(req, await getTranscriptAttachment(
             { kind: "subagent", id: ctx.params["subagentId"]!, parent: context(ctx) },
             ctx.params["messageId"]!, ctx.params["attachmentId"]!,
           ));

@@ -2,16 +2,19 @@
  * Shared message attachment types and limits.
  *
  * Images are sent inline; other files are materialized on the execution host.
- * Original bytes are persisted with messages using the same API contract.
+ * User uploads stream as raw binary chunks stored in database blob chunks and
+ * referenced by `blobId`; legacy persisted messages, provider-generated images,
+ * and programmatic inline callers continue to work with Base64 `data`.
  */
 
 export const MESSAGE_ATTACHMENT_LIMIT = 20;
-export const MESSAGE_ATTACHMENT_MAX_BYTES = 20 * 1024 * 1024;
-export const MESSAGE_ATTACHMENT_MAX_TURN_BYTES = 60 * 1024 * 1024;
-export const MESSAGE_ATTACHMENT_MAX_TURN_MIB =
-  MESSAGE_ATTACHMENT_MAX_TURN_BYTES / (1024 * 1024);
+/**
+ * Maximum JSON body size for internal RPC and collaboration requests carrying
+ * inline payloads or prompt metadata. User file uploads stream raw binary
+ * chunks and are not bound by this JSON limit.
+ */
 export const MESSAGE_ATTACHMENT_MAX_PROMPT_BYTES =
-  Math.ceil(MESSAGE_ATTACHMENT_MAX_TURN_BYTES * 4 / 3) + 2 * 1024 * 1024;
+  Math.ceil(60 * 1024 * 1024 * 4 / 3) + 2 * 1024 * 1024;
 
 /** Explicit image MIME allowlist — excludes image/svg+xml to avoid script injection risks. */
 export const MESSAGE_IMAGE_ALLOWED_MIME_TYPES = [
@@ -23,12 +26,35 @@ export const MESSAGE_IMAGE_ALLOWED_MIME_TYPES = [
 
 export type MessageAttachmentKind = "image" | "file";
 
-export interface MessageAttachment {
+export interface MessageAttachmentBase {
   id: string;
   filename: string;
   mimeType: string;
-  data: string;
   size: number;
+}
+
+export interface InlineMessageAttachment extends MessageAttachmentBase {
+  data: string;
+  blobId?: never;
+}
+
+export interface BlobMessageAttachment extends MessageAttachmentBase {
+  blobId: string;
+  data?: never;
+}
+
+export type MessageAttachment = InlineMessageAttachment | BlobMessageAttachment;
+
+export function isInlineMessageAttachment(
+  attachment: MessageAttachment,
+): attachment is InlineMessageAttachment {
+  return typeof (attachment as { data?: unknown }).data === "string";
+}
+
+export function isBlobMessageAttachment(
+  attachment: MessageAttachment,
+): attachment is BlobMessageAttachment {
+  return typeof (attachment as { blobId?: unknown }).blobId === "string";
 }
 
 export interface AttachmentContext {
@@ -66,15 +92,31 @@ export function isValidAttachmentBase64(data: string): boolean {
 }
 
 export function getMessageAttachmentByteLength(
-  attachments: readonly Pick<MessageAttachment, "data">[],
+  attachments: readonly (Pick<MessageAttachmentBase, "size"> & { data?: string })[],
 ): number {
   return attachments.reduce(
-    (total, attachment) => total + getBase64DecodedByteLength(attachment.data),
+    (total, attachment) =>
+      total + (typeof attachment.data === "string"
+        ? getBase64DecodedByteLength(attachment.data)
+        : attachment.size),
     0,
   );
 }
 
-export interface ComposerAttachment extends MessageAttachment {
+export function formatAttachmentSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const kib = bytes / 1024;
+  if (kib < 1024) return `${Math.max(1, Math.round(kib))} KB`;
+  const mib = kib / 1024;
+  if (mib < 1024) return `${mib >= 100 ? Math.round(mib) : Number(mib.toFixed(1))} MB`;
+  const gib = mib / 1024;
+  return `${Number(gib.toFixed(2))} GB`;
+}
+
+export interface ComposerAttachment extends MessageAttachmentBase {
+  /** Native File handle streamed in binary chunks on submit. */
+  file: File;
   /** Object URL used only for image previews; revoked when the attachment is removed. */
   previewUrl?: string;
 }

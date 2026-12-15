@@ -8,11 +8,13 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { DomainError } from "@/domain/domain-error";
 import { HtmlRenderInputSchema, type HtmlSource } from "@/contracts/schemas/html-render";
 import { createHtmlBootstrap, HTML_IMAGE_MAX_BYTES, HTML_MAX_BYTES } from "@/shared/html-render";
+import { isInlineMessageAttachment } from "@/shared/message-attachments";
 import { executionHostBindingsEqual } from "@/shared/execution-host";
 import { detectBrowserImageMimeType } from "@/utils/workspace-file-images";
 import { loadChatMetadata, getChatMessageFromTranscript } from "../persistence/chats";
 import { listHtmlAttachmentReferences, saveHtmlRender } from "../persistence/html-renders";
 import { getWorkspace } from "../persistence/workspaces";
+import { attachmentUploadService } from "./attachment-upload-service";
 import { executionHostService } from "./execution-host-service";
 import { getChatExecutionHostBinding } from "./chat-history-export-service";
 import { closeCommandExecutor, resolveCommandExecutorDirectory, type CommandExecutor } from "./command-executor";
@@ -160,7 +162,13 @@ async function prepareHtml(context: ControlToolContext, source: HtmlSource) {
           const attachment = message?.attachments?.find((item) => item.id === attachmentId);
           if (!attachment) throw new DomainError("html_resource_unavailable", `Attachment not found in this chat: ${reference}`);
           if (attachment.size > HTML_IMAGE_MAX_BYTES) throw new DomainError("html_resource_too_large", `Attachment exceeds 10 MiB: ${reference}`);
-          bytes = Buffer.from(attachment.data, "base64");
+          if (isInlineMessageAttachment(attachment)) {
+            bytes = Buffer.from(attachment.data, "base64");
+          } else {
+            const loaded = await attachmentUploadService.readBlobBytes(attachment.blobId, { maxBytes: HTML_IMAGE_MAX_BYTES });
+            if (!loaded) throw new DomainError("html_resource_unavailable", `Attachment blob unavailable: ${reference}`);
+            bytes = loaded.bytes;
+          }
         } else {
           const file = reference.startsWith("file:") ? fileURLToPath(reference) : decodeURIComponent(reference.split(/[?#]/, 1)[0]!);
           bytes = await readFile(executor, posix.resolve(baseDirectory, file), HTML_IMAGE_MAX_BYTES, signal);

@@ -12,12 +12,10 @@ import {
 } from "react";
 import type { ComposerAttachment } from "@/shared/message-attachments";
 import {
+  formatAttachmentSize,
   getMessageAttachmentExtension,
   getMessageAttachmentKind,
-  getMessageAttachmentByteLength,
   MESSAGE_ATTACHMENT_LIMIT,
-  MESSAGE_ATTACHMENT_MAX_TURN_BYTES,
-  MESSAGE_ATTACHMENT_MAX_TURN_MIB,
   MESSAGE_IMAGE_ACCEPT,
 } from "@/shared/message-attachments";
 import {
@@ -90,7 +88,7 @@ export function ImageAttachmentPreviewList({
     src: selectedAttachment.previewUrl,
     alt: selectedAttachment.filename,
     title: selectedAttachment.filename,
-    description: `${Math.max(1, Math.round(selectedAttachment.size / 1024))} KB`,
+    description: formatAttachmentSize(selectedAttachment.size),
   } : null, [selectedAttachment]);
 
   if (attachments.length === 0) {
@@ -127,7 +125,7 @@ export function ImageAttachmentPreviewList({
                       {attachment.filename}
                     </p>
                     <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                      {Math.max(1, Math.round(attachment.size / 1024))} KB
+                      {formatAttachmentSize(attachment.size)}
                     </p>
                   </div>
                 </button>
@@ -147,7 +145,7 @@ export function ImageAttachmentPreviewList({
                       {attachment.filename}
                     </p>
                     <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                      {Math.max(1, Math.round(attachment.size / 1024))} KB
+                      {formatAttachmentSize(attachment.size)}
                     </p>
                   </div>
                 </div>
@@ -251,10 +249,9 @@ function ImageAttachmentControlInner({
       }
       const updated = [...attachmentsRef.current, ...nextAttachments];
       const combined = [...otherAttachmentsRef.current, ...updated];
-      if (combined.length > MESSAGE_ATTACHMENT_LIMIT
-        || getMessageAttachmentByteLength(combined) > MESSAGE_ATTACHMENT_MAX_TURN_BYTES) {
+      if (combined.length > MESSAGE_ATTACHMENT_LIMIT) {
         revokeComposerAttachments(nextAttachments);
-        throw new Error(`Attachments cannot exceed ${MESSAGE_ATTACHMENT_LIMIT} files or ${MESSAGE_ATTACHMENT_MAX_TURN_MIB} MiB in total.`);
+        throw new Error(`Attachments cannot exceed ${MESSAGE_ATTACHMENT_LIMIT} files.`);
       }
       attachmentsRef.current = updated;
       onChange(updated);

@@ -1,11 +1,49 @@
 import { createHash } from "node:crypto";
-import { getCanonicalMessageAttachmentMimeType, getMessageAttachmentKind, type MessageAttachment, type TranscriptSnapshotOptions } from "@/shared";
+import {
+  getCanonicalMessageAttachmentMimeType,
+  getMessageAttachmentKind,
+  isInlineMessageAttachment,
+  type MessageAttachment,
+  type TranscriptSnapshotOptions,
+} from "@/shared";
+import { attachmentUploadService } from "../core/attachment-upload-service";
 import { isDomainError } from "../domain/domain-error";
 import { domainErrorResponse, errorResponse } from "./helpers";
 import { createFileDownloadResponse } from "./file-download-response";
 
-export function transcriptAttachmentResponse(request: Request, attachment: MessageAttachment | null): Response {
+export async function transcriptAttachmentResponse(
+  request: Request,
+  attachment: MessageAttachment | null,
+): Promise<Response> {
   if (!attachment) return errorResponse("not_found", "Attachment not found", 404);
+  if (!isInlineMessageAttachment(attachment)) {
+    const blob = await attachmentUploadService.getBlob(attachment.blobId);
+    if (!blob) return errorResponse("not_found", "Attachment not found", 404);
+    if (getMessageAttachmentKind(attachment) === "file") {
+      const opened = await attachmentUploadService.openBlobStream(attachment.blobId);
+      if (!opened) return errorResponse("not_found", "Attachment not found", 404);
+      return createFileDownloadResponse(
+        opened.stream,
+        "application/octet-stream",
+        { name: attachment.filename },
+        { contentLength: opened.blob.size },
+      );
+    }
+    const etag = blob.sha256 ? `"${blob.sha256}"` : `"blob-${blob.id}-${blob.size}"`;
+    const headers = {
+      "Cache-Control": "private, no-cache",
+      "Content-Type": getCanonicalMessageAttachmentMimeType(attachment),
+      "Content-Length": String(blob.size),
+      "X-Content-Type-Options": "nosniff",
+      ETag: etag,
+    };
+    if (request.headers.get("If-None-Match") === etag) {
+      return new Response(null, { status: 304, headers });
+    }
+    const opened = await attachmentUploadService.openBlobStream(attachment.blobId);
+    if (!opened) return errorResponse("not_found", "Attachment not found", 404);
+    return new Response(opened.stream, { headers });
+  }
   if (getMessageAttachmentKind(attachment) === "file") {
     const bytes = Buffer.from(attachment.data, "base64");
     if (bytes.byteLength !== attachment.size) throw new Error("The saved attachment is incomplete.");

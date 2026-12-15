@@ -3,8 +3,10 @@
  */
 
 import type { WebAppResourceUrl } from "@pablozaiden/webapp/web";
-import { MESSAGE_ATTACHMENT_MAX_BYTES, MESSAGE_ATTACHMENT_MAX_TURN_BYTES } from "@/shared/message-attachments";
 import { DomainError } from "../../domain/domain-error";
+
+const BROWSER_IMAGE_RESOURCE_MAX_BYTES = 20 * 1024 * 1024;
+const BROWSER_IMAGE_RESOURCE_CACHE_MAX_BYTES = 60 * 1024 * 1024;
 
 export class BrowserCollaborationResources {
   private readonly lifetime = new AbortController();
@@ -45,8 +47,8 @@ export class BrowserCollaborationResources {
         signal.throwIfAborted();
         const next = await reader.read();
         if (next.done) break;
-        if (received + next.value.byteLength > MESSAGE_ATTACHMENT_MAX_BYTES
-          || this.bytes + next.value.byteLength > MESSAGE_ATTACHMENT_MAX_TURN_BYTES
+        if (received + next.value.byteLength > BROWSER_IMAGE_RESOURCE_MAX_BYTES
+          || this.bytes + next.value.byteLength > BROWSER_IMAGE_RESOURCE_CACHE_MAX_BYTES
           || chunks.length >= 4096) {
           throw new DomainError("collaboration_resource_capacity", "Browser image resources exceed the image memory budget. Download the file instead.");
         }

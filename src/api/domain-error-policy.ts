@@ -10,7 +10,6 @@
 import { isDomainError, type DomainError } from "../domain/domain-error";
 import { CHAT_WORKTREE_BRANCH_CONFLICT_CODE } from "../domain/chat-worktree-errors";
 import { MANAGED_WORKTREES_SELECTED_BRANCH_VERSION } from "@/shared/execution-host";
-import { MESSAGE_ATTACHMENT_MAX_TURN_MIB } from "@/shared/message-attachments";
 import { COLLABORATION_ERROR_MAPPINGS, isCollaborationErrorCode } from "./collaboration-error-policy";
 
 export type DomainErrorBoundary =
@@ -123,7 +122,6 @@ const API_DOMAIN_ERROR_CODES = {
   harness_input_capacity: true,
   harness_connection_timed_out: true,
   [CHAT_WORKTREE_BRANCH_CONFLICT_CODE]: true,
-  chat_attachment_budget_exceeded: true,
   chat_context_unavailable: true,
   chat_history_export_cleanup_failed: true,
   chat_history_export_expired: true,
@@ -499,6 +497,10 @@ const COMMON_MAPPINGS = {
   attachment_data_invalid: { status: 409, message: "An attachment is incomplete or invalid. Attach the original file again." },
   attachment_write_failed: { status: 502, message: "Files could not be copied to the execution host. Check its connection and write permissions." },
   attachment_cleanup_failed: { status: 502, message: "Attachment cleanup failed on the execution host." },
+  upload_session_not_found: { status: 404, message: "The upload session was not found." },
+  upload_session_target_mismatch: { status: 400, message: "The upload session target does not match." },
+  upload_size_exceeded: { status: 413, message: "The uploaded chunk exceeded the allowed size." },
+  invalid_upload_state: { status: 400, message: "The upload is not in a valid state." },
   harness_session_not_found: { status: 404, message: "The owned conversation is unavailable." },
   harness_session_not_owned: { status: 409, message: "The stored conversation does not belong to the selected adapter or execution context." },
   harness_activity_not_owned: { status: 404, message: "The owned native activity is unavailable." },
@@ -616,10 +618,6 @@ const POLICY_PROFILES = {
     boundary: "authenticated",
     mappings: {
       ...COMMON_MAPPINGS,
-      chat_attachment_budget_exceeded: {
-        status: 413,
-        message: `The combined attachments in a chat turn cannot exceed ${MESSAGE_ATTACHMENT_MAX_TURN_MIB} MiB.`,
-      },
       chat_context_unavailable: {
         status: 409,
         message: "The source chat's workspace directory or execution target is unavailable.",

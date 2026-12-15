@@ -18,6 +18,7 @@ import type { MessageData } from "@/shared/events";
 import { isHarnessInputValidationError } from "./harness-input-ledger";
 import type { ReplyToChatQuestionRequest } from "@/contracts/api";
 import type { ChatAttachmentService } from "./chat-attachment-service";
+import { attachmentUploadService } from "./attachment-upload-service";
 
 export class ChatQuestionService {
   private readonly operations = new KeyedOperationQueue();
@@ -108,16 +109,34 @@ export class ChatQuestionService {
       if (request.status !== "pending") throw new HarnessError("harness_question_closed", "This question can no longer receive an answer.");
       const backend: Backend = this.dependencies.session.getChatBackend(chatId, chat.config.workspaceId);
       if (!backend.isConnected()) throw new HarnessError("harness_transport_closed", "Reconnect the conversation before answering.");
+      const flatAttachments = attachments.flat();
+      const claimedFlat = flatAttachments.length > 0
+        ? await attachmentUploadService.claimMessageAttachments({
+            scopeKind: "chat",
+            scopeId: chatId,
+            ownerKind: "chat",
+            ownerId: chatId,
+            attachments: flatAttachments,
+          })
+        : [];
+      let claimOffset = 0;
+      const claimedAttachments = attachments.map((group) =>
+        group.map(() => claimedFlat[claimOffset++]!),
+      );
+      const claimedReply: ReplyToChatQuestionRequest = {
+        ...reply,
+        attachments: claimedAttachments,
+      };
       const answering: HarnessQuestionRequest = {
         ...request,
         status: "submitting", answers, error: undefined,
-        attachmentIds: request.questions.map((_, index) => attachments[index]?.map((image) => image.id) ?? []),
+        attachmentIds: request.questions.map((_, index) => claimedAttachments[index]?.map((image) => image.id) ?? []),
         transcript: request.transcript ? {
           ...request.transcript,
           answerTimestamp: new Date(Math.max(Date.now(), Date.parse(request.createdAt) + 1)).toISOString(),
         } : undefined,
       };
-      if (attachments.flat().length && !answering.transcript) {
+      if (claimedFlat.length && !answering.transcript) {
         throw new HarnessError("harness_unsupported_feature", "This question cannot retain image answers.");
       }
       // Persist originals and uncertain admission before any native reply.
@@ -126,24 +145,24 @@ export class ChatQuestionService {
       } : entry), answering.transcript ? {
         id: answering.transcript.answerMessageId, role: "user",
         content: formatHarnessAnswers(answering), timestamp: answering.transcript.answerTimestamp!,
-        attachments: attachments.flat().length ? attachments.flat() : undefined,
+        attachments: claimedFlat.length ? claimedFlat : undefined,
       } : undefined);
       if (chat.state.harness?.questions?.find((entry) => entry.requestId === requestId)?.status !== "submitting") {
         throw new HarnessError("harness_question_closed", "This question was closed before answer delivery.");
       }
       const transcriptMessage = chat.state.messages.find((message) => message.id === request.transcript?.answerMessageId);
       const nativeAnswers = request.responseMode === "message" ? answers
-        : await this.prepareCallbackAnswers({ chat, request: answering, reply, transcriptMessage });
+        : await this.prepareCallbackAnswers({ chat, request: answering, reply: claimedReply, transcriptMessage });
       try {
         if (request.responseMode === "message") {
           if (!this.dependencies.sendMessage) throw new HarnessError("harness_unsupported_feature", "Asynchronous question responses are unavailable.");
           return await this.dependencies.sendMessage(chatId, {
             message: request.questions.map((question, index) => [
               question.question, answers[index]!.join(", "),
-              ...(attachments[index]?.length
-                ? [`Attached images for this answer: ${JSON.stringify(attachments[index]!.map((image) => image.filename))}`] : []),
+              ...(claimedAttachments[index]?.length
+                ? [`Attached images for this answer: ${JSON.stringify(claimedAttachments[index]!.map((image) => image.filename))}`] : []),
             ].filter(Boolean).join("\n")).join("\n\n"),
-            attachments: attachments.flat(), transcriptMessage,
+            attachments: claimedFlat, transcriptMessage,
             clientId: reply.clientId,
           });
         } else await backend.replyToQuestion(requestId, nativeAnswers);

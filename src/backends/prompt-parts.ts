@@ -5,6 +5,7 @@
 import {
   getCanonicalMessageAttachmentMimeType,
   getMessageAttachmentKind,
+  isInlineMessageAttachment,
   type PreparedAttachmentFiles,
   type MessageAttachment,
 } from "@/shared/message-attachments";
@@ -25,6 +26,9 @@ export function buildPromptParts(
   }
   for (const [index, attachment] of attachments.entries()) {
     if (getMessageAttachmentKind(attachment) === "image") {
+      if (!isInlineMessageAttachment(attachment)) {
+        throw new Error("Image attachments must be resolved before building a prompt.");
+      }
       parts.push({
         type: "image",
         mimeType: getCanonicalMessageAttachmentMimeType(attachment),

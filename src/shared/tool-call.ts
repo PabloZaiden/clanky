@@ -1,4 +1,4 @@
-import type { MessageAttachment } from "./message-attachments";
+import type { InlineMessageAttachment } from "./message-attachments";
 import { htmlToolSummaryInput, isHtmlToolName } from "./html-render";
 import {
   getToolCallOutputLabel,
@@ -10,7 +10,7 @@ import {
 export interface ToolCallImagePreviewExtra {
   id: string;
   type: "image_preview";
-  image: MessageAttachment;
+  image: InlineMessageAttachment;
   sourcePath?: string;
 }
 

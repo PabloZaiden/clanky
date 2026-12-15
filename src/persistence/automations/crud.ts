@@ -12,6 +12,10 @@ import {
   validateAutomationRunColumnNames,
 } from "./helpers";
 import { requireResourcePersistenceUserId, workspacePersistenceParameters } from "../ownership";
+import {
+  deleteUnattachedScopedAttachmentBlobs,
+  releaseAttachmentBlobRefs,
+} from "../attachment-blobs";
 import { automationRunTranscriptStore } from "../transcripts/automation-run-store";
 
 const DELETE_AUTOMATION_RUN_BATCH_SIZE = 500;
@@ -116,20 +120,35 @@ export async function listDueAutomations(now: string): Promise<Automation[]> {
 
 export async function deleteAutomation(automationId: string): Promise<boolean> {
   const userId = await requireResourcePersistenceUserId("automation", automationId);
-  const result = await getSqlConnection().run("DELETE FROM automations WHERE id = $1 AND user_id = $2", [automationId, userId]);
+  const db = getSqlConnection();
+  const runs = await db.all<{ id: string }>(
+    "SELECT id FROM automation_runs WHERE automation_id = $1 AND user_id = $2",
+    [automationId, userId],
+  );
+  const result = await db.run("DELETE FROM automations WHERE id = $1 AND user_id = $2", [automationId, userId]);
+  if (result.changes > 0) {
+    for (const run of runs) {
+      await releaseAttachmentBlobRefs("automation_run", run.id);
+    }
+    await deleteUnattachedScopedAttachmentBlobs("automation", automationId);
+  }
   return result.changes > 0;
 }
 
 export interface SaveAutomationRunOptions {
   previousState?: Pick<AutomationRun, "messages" | "logs" | "toolCalls">;
   transcriptChanges?: TranscriptChangeSet;
+  beforePersist?: (tx: SqlExecutor, userId: string) => Promise<AutomationRun>;
 }
 
 export async function saveAutomationRun(run: AutomationRun, options: SaveAutomationRunOptions = {}): Promise<void> {
   const db = getSqlConnection();
   await db.transaction(async (tx) => {
-    await requireResourcePersistenceUserId("automation-run", run.id, run.configSnapshot.workspaceId, tx);
-    const row = await automationRunToRow(run, tx);
+    const ownerUserId = await requireResourcePersistenceUserId("automation-run", run.id, run.configSnapshot.workspaceId, tx);
+    const persistedRun = options.beforePersist
+      ? await options.beforePersist(tx, ownerUserId)
+      : run;
+    const row = await automationRunToRow(persistedRun, tx);
     validateAutomationRunColumnNames(Object.keys(row));
     const { sql, values } = buildUpsertSql("automation_runs", row);
     const userId = String(row["user_id"]);
@@ -137,18 +156,18 @@ export async function saveAutomationRun(run: AutomationRun, options: SaveAutomat
     if (options.transcriptChanges) {
       await automationRunTranscriptStore.applyChangeSetInTransaction(
         tx,
-        run.id,
+        persistedRun.id,
         userId,
         options.transcriptChanges,
       );
     } else {
-      const previousState = options.previousState ?? await automationRunTranscriptStore.hydrateForUser(run.id, userId, tx);
+      const previousState = options.previousState ?? await automationRunTranscriptStore.hydrateForUser(persistedRun.id, userId, tx);
       await automationRunTranscriptStore.syncInTransaction(
         tx,
-        run.id,
+        persistedRun.id,
         userId,
         previousState,
-        run,
+        persistedRun,
       );
     }
   });
@@ -309,6 +328,9 @@ export async function listActiveAutomationRuns(automationId: string): Promise<Au
 export async function deleteAutomationRun(runId: string): Promise<boolean> {
   const userId = await requireResourcePersistenceUserId("automation-run", runId);
   const result = await getSqlConnection().run("DELETE FROM automation_runs WHERE id = $1 AND user_id = $2", [runId, userId]);
+  if (result.changes > 0) {
+    await releaseAttachmentBlobRefs("automation_run", runId);
+  }
   return result.changes > 0;
 }
 
@@ -327,14 +349,18 @@ export async function deleteAutomationRuns(
   }
 
   const where = clauses.join(" AND ");
-  return getSqlConnection().transaction(async (tx) => {
+  const runIds = await getSqlConnection().transaction(async (tx) => {
     const rows = await tx.all<{ id: string }>(`SELECT id FROM automation_runs WHERE ${where}`, values);
-    const runIds = rows.map((row) => row.id);
-    for (let index = 0; index < runIds.length; index += DELETE_AUTOMATION_RUN_BATCH_SIZE) {
-      const batch = runIds.slice(index, index + DELETE_AUTOMATION_RUN_BATCH_SIZE);
+    const ids = rows.map((row) => row.id);
+    for (let index = 0; index < ids.length; index += DELETE_AUTOMATION_RUN_BATCH_SIZE) {
+      const batch = ids.slice(index, index + DELETE_AUTOMATION_RUN_BATCH_SIZE);
       await tx.run(`DELETE FROM automation_runs WHERE user_id = $1 AND id IN (${batch.map((_, i) => `$${i + 2}`).join(", ")})`,
         [userId, ...batch]);
     }
-    return runIds;
+    return ids;
   });
+  for (const runId of runIds) {
+    await releaseAttachmentBlobRefs("automation_run", runId);
+  }
+  return runIds;
 }

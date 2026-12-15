@@ -6,6 +6,7 @@ import { createTranscriptChangeSet } from "@/shared";
 import type { MessageAttachment } from "@/shared/message-attachments";
 import { createTimestamp } from "@/shared/events";
 import { DomainError, isDomainError } from "../domain/domain-error";
+import { attachmentUploadService } from "./attachment-upload-service";
 import { chatManager } from "./chat-manager";
 import {
   loadAutomation,
@@ -170,6 +171,23 @@ export class AutomationRunner {
         ...createTranscriptChangeSet(run),
         revision: `${run.updatedAt}:0`,
       },
+      beforePersist: options.attachments?.length
+        ? async (tx, userId) => {
+            const claimedAttachments = await attachmentUploadService.claimMessageAttachmentsInTransaction(tx, {
+              userId,
+              scopeKind: "automation",
+              scopeId: automation.config.id,
+              ownerKind: "automation_run",
+              ownerId: run.id,
+              attachments: options.attachments!,
+            });
+            run = {
+              ...run,
+              attachments: claimedAttachments,
+            };
+            return run;
+          }
+        : undefined,
     });
     automationEventEmitter.emit({
       type: "automation.run.scheduled",
@@ -501,6 +519,15 @@ export class AutomationRunner {
           },
         })
         : undefined;
+      if (!recoveredChat && currentRun.attachments?.length) {
+        await attachmentUploadService.shareAttachments({
+          fromOwnerKind: "automation_run",
+          fromOwnerId: currentRun.id,
+          toOwnerKind: "chat",
+          toOwnerId: chatId,
+          attachments: currentRun.attachments,
+        });
+      }
       if (!recoveredChat && codeMode && output) {
         if (abortController.signal.aborted) {
           throw new Error("Automation run interrupted");

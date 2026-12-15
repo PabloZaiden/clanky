@@ -7,6 +7,7 @@ import {
   workspaceToRow,
 } from "./helpers";
 import { requireResourcePersistenceUserId, requireWorkspaceUpdateUserId } from "../ownership";
+import { pruneOrphanedAttachmentBlobsInExecutor } from "../attachment-blobs";
 import { getCollaborationActor } from "../../context/user-context";
 import { DomainError } from "../../domain/domain-error";
 import { invalidateChatMetadataForUser } from "../chats/metadata-cache";
@@ -170,7 +171,10 @@ export async function deleteWorkspace(id: string): Promise<boolean> {
     const workspaceUserId = await requireResourcePersistenceUserId("workspace", id, id, db);
     invalidateChatMetadataForUser(connection, workspaceUserId, (chat) => chat.config.workspaceId === id);
     const { changes } = await db.run("DELETE FROM workspaces WHERE id = $1 AND user_id = $2", [id, workspaceUserId]);
-    if (changes) log.info("Workspace deleted", { id });
+    if (changes) {
+      await pruneOrphanedAttachmentBlobsInExecutor(db);
+      log.info("Workspace deleted", { id });
+    }
     return changes > 0;
   });
 }

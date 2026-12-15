@@ -145,6 +145,9 @@ export const SCHEMA_TABLE_INVENTORY: readonly SchemaTableDefinition[] = [
   resetOnlyTable("task_transcript_entries", "clanky"),
   resetOnlyTable("tasks", "clanky"),
   currentTable("retired_task_resources", "clanky"),
+  currentTable("attachment_blob_refs", "clanky"),
+  currentTable("attachment_blob_chunks", "clanky"),
+  currentTable("attachment_blobs", "clanky"),
   currentTable("conversation_attachment_locations", "clanky"),
   { ...currentTable("html_renders", "clanky"), introspectable: false },
   currentTable("chat_transcript_meta", "clanky", {

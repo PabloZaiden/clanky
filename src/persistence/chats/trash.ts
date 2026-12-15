@@ -8,6 +8,10 @@ import { decodeChatTrashCursor, encodeChatTrashCursor } from "@/contracts/schema
 import { getSqlConnection } from "../database";
 import type { SqlExecutor } from "../sql-connection";
 import { getPersistenceWorkspaceId, requireResourcePersistenceUserId } from "../ownership";
+import {
+  deleteUnattachedScopedAttachmentBlobs,
+  releaseAttachmentBlobRefs,
+} from "../attachment-blobs";
 import { chatMetadataColumns } from "./crud";
 import { rowToChat } from "./helpers";
 import { closeOpenQuestions } from "@/shared/harness-questions";
@@ -151,6 +155,10 @@ export async function deleteTrashedChat(chatId: string, deletedAt: string): Prom
     DELETE FROM chats WHERE id = $1 AND user_id = $2 AND deleted_at = $3 AND ${STANDALONE}
   `, [chatId, userId, deletedAt]);
   invalidateChatMetadata(db, userId, chatId);
+  if (result.changes > 0) {
+    await releaseAttachmentBlobRefs("chat", chatId);
+    await deleteUnattachedScopedAttachmentBlobs("chat", chatId);
+  }
   return result.changes > 0;
 }
 
