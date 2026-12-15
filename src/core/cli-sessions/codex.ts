@@ -18,17 +18,15 @@ import type { Thread } from "../../backends/codex/generated/v2/Thread";
 import type { ThreadItem } from "../../backends/codex/generated/v2/ThreadItem";
 import { DomainError } from "../../domain/domain-error";
 import {
+  buildReadCliSessionResult,
+  collectNativePaginatedSessions,
   deriveSessionTitle,
   ensureMonotonicTimestamps,
   mapCliSessionProviderError,
   normalizePreview,
   normalizeTimestamp,
   optionalIsoTimestamp,
-  paginateSessions,
-  paginateTranscriptEntries,
 } from "./shared";
-
-const MAX_LIST_PAGES = 10;
 
 function isClankyOwnedCodexThread(thread: Thread): boolean {
   return thread.originator?.toLowerCase() === "clanky";
@@ -126,46 +124,37 @@ export async function listCodexCliSessions(
   let runtime: CodexRuntime | undefined;
   try {
     runtime = await CodexRuntime.open({ directory }, signal);
-    const summaries: CliSessionSummary[] = [];
-    const seenIds = new Set<string>();
-    const seenCursors = new Set<string>();
-    let cursor: string | undefined;
-
-    for (let pageIndex = 0; pageIndex < MAX_LIST_PAGES; pageIndex += 1) {
-      if (signal?.aborted) {
-        throw new DomainError("mesh_execution_aborted", "CLI session listing was aborted.");
-      }
-      const response = await runtime.rpc.request("thread/list", {
-        cursor: cursor ?? null,
-        limit: 100,
-        sortKey: "updated_at",
-        sortDirection: "desc",
-        archived: false,
-        cwd: operation.directory ?? null,
-        searchTerm: operation.search ?? null,
-      });
-
-      for (const thread of response.data) {
-        if (seenIds.has(thread.id)) continue;
-        seenIds.add(thread.id);
-        if (thread.ephemeral) continue;
-        if (thread.parentThreadId !== null) continue;
-        if (isClankyOwnedCodexThread(thread)) continue;
-        summaries.push(toCodexSummary(thread));
-      }
-
-      if (!response.nextCursor || seenCursors.has(response.nextCursor)) {
-        break;
-      }
-      seenCursors.add(response.nextCursor);
-      cursor = response.nextCursor;
-    }
-
-    return paginateSessions(summaries, {
-      search: operation.search,
-      directory: operation.directory,
+    const activeRuntime = runtime;
+    return await collectNativePaginatedSessions({
       cursor: operation.cursor,
       limit: operation.limit,
+      search: operation.search,
+      directory: operation.directory,
+      signal,
+      fetchPage: async (nativeCursor) => {
+        const response = await activeRuntime.rpc.request("thread/list", {
+          cursor: nativeCursor,
+          limit: 100,
+          sortKey: "updated_at",
+          sortDirection: "desc",
+          archived: false,
+          cwd: operation.directory ?? null,
+          // Avoid Codex's title-only searchTerm prefilter so search matches
+          // directory, preview, model, sourceClient, and sessionId too.
+          searchTerm: null,
+        });
+        const sessions: CliSessionSummary[] = [];
+        for (const thread of response.data) {
+          if (thread.ephemeral) continue;
+          if (thread.parentThreadId !== null) continue;
+          if (isClankyOwnedCodexThread(thread)) continue;
+          sessions.push(toCodexSummary(thread));
+        }
+        return {
+          sessions,
+          nextCursor: response.nextCursor ?? null,
+        };
+      },
     });
   } catch (error) {
     throw mapCliSessionProviderError("codex", error);
@@ -280,17 +269,7 @@ export async function readCodexCliSession(
     }
 
     const translated = translateCodexHistoryItems(thread.id, collectedItems);
-    const page = paginateTranscriptEntries(translated, {
-      cursor: operation.cursor,
-      limit: operation.limit,
-    });
-
-    return {
-      session: summary,
-      entries: page.entries,
-      nextCursor: page.nextCursor,
-      totalEntries: page.totalEntries,
-    };
+    return buildReadCliSessionResult("codex", summary, translated, operation);
   } catch (error) {
     throw mapCliSessionProviderError("codex", error);
   } finally {

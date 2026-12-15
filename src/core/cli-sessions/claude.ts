@@ -24,6 +24,7 @@ import type {
 import { redactProviderImagePayloads } from "../../backends/provider-image-output";
 import { DomainError } from "../../domain/domain-error";
 import {
+  buildReadCliSessionResult,
   deriveSessionTitle,
   ensureMonotonicTimestamps,
   mapCliSessionProviderError,
@@ -31,7 +32,6 @@ import {
   normalizeTimestamp,
   optionalIsoTimestamp,
   paginateSessions,
-  paginateTranscriptEntries,
 } from "./shared";
 
 const UUID_PATTERN = /^[0-9a-f-]{36}$/i;
@@ -272,17 +272,7 @@ export async function readClaudeCliSession(
     const summary = toClaudeSummary(info);
     const fallbackIso = summary.createdAt ?? summary.updatedAt ?? new Date().toISOString();
     const translated = translateClaudeSessionMessages(allMessages, fallbackIso);
-    const page = paginateTranscriptEntries(translated, {
-      cursor: operation.cursor,
-      limit: operation.limit,
-    });
-
-    return {
-      session: summary,
-      entries: page.entries,
-      nextCursor: page.nextCursor,
-      totalEntries: page.totalEntries,
-    };
+    return buildReadCliSessionResult("claude", summary, translated, operation);
   } catch (error) {
     throw mapCliSessionProviderError("claude", error);
   }

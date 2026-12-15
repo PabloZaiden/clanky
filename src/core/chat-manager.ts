@@ -147,6 +147,7 @@ function createChatServices(emitter: SimpleEventEmitter<ChatEvent>): ChatService
     state,
     lifecycle,
     worktree,
+    conversation: conversationService,
     historyExport,
   });
 

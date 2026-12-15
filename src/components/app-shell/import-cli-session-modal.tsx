@@ -30,7 +30,9 @@ import { getAgentProviderLabel } from "../../constants/agent-providers";
 import { useWorkspaceBranches } from "../../hooks/dashboard-data/use-workspace-branches";
 import { useWorkspaceModels } from "../../hooks/dashboard-data/use-workspace-models";
 import { useWorkspaceExecutionTargets } from "../../hooks/workspace-server-settings";
+import { apiRequest } from "../../lib/api-client";
 import { listExecutionHostCliSessions } from "../../lib/cli-session-import-api";
+import { isAbortError } from "../../lib/request-lifecycle";
 import { resolveWorkspaceBranchSelection } from "../../lib/workspace-branch-selection";
 import { getWorkspaceDisplayName } from "../../lib/workspace-label";
 import { formatRelativeTime } from "../../utils/format";
@@ -129,10 +131,13 @@ export function ImportCliSessionModal({
   const [customizeBases, setCustomizeBases] = useState(false);
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
+  const [workspaceScopedHosts, setWorkspaceScopedHosts] = useState<ExecutionHostDescriptor[]>([]);
+  const [workspaceScopedHostsLoading, setWorkspaceScopedHostsLoading] = useState(false);
 
   const listRequestIdRef = useRef(0);
   const listAbortRef = useRef<AbortController | null>(null);
   const wasOpenRef = useRef(false);
+  const hasUserSelectedHostRef = useRef(false);
 
   const {
     models,
@@ -153,22 +158,6 @@ export function ImportCliSessionModal({
     resetBranches,
   } = useWorkspaceBranches();
 
-  const selectedSourceHost = useMemo(
-    () => executionHosts.find((host) => host.targetKey === sourceHostKey) ?? null,
-    [executionHosts, sourceHostKey],
-  );
-  const sourceHostSupportsImport = Boolean(
-    selectedSourceHost
-      && supportsExecutionHostCapability(
-        selectedSourceHost.capabilities,
-        "cliSessionImport",
-        CLI_SESSION_IMPORT_BASE_VERSION,
-      ),
-  );
-  const selectedSession = useMemo(
-    () => sessions.find((session) => session.sessionId === selectedSessionId) ?? null,
-    [selectedSessionId, sessions],
-  );
   const targetWorkspace = useMemo(
     () => workspaces.find((workspace) => workspace.id === targetWorkspaceId) ?? null,
     [targetWorkspaceId, workspaces],
@@ -187,6 +176,103 @@ export function ImportCliSessionModal({
     loading: targetExecutionHostsLoading,
     refresh: refreshTargetExecutionHosts,
   } = useWorkspaceExecutionTargets({ workspaceId: isOpen ? targetWorkspace?.id : undefined });
+
+  const workspaceIdsWithScopedHostsKey = useMemo(() => {
+    if (!isOpen) return "";
+    return workspaces
+      .filter(
+        (workspace) =>
+          !executionHosts.some((host) =>
+            executionHostRefsEqual(host.ref, workspace.executionHostBinding.host),
+          ),
+      )
+      .map((workspace) => workspace.id)
+      .join(",");
+  }, [executionHosts, isOpen, workspaces]);
+
+  // Fetch authorized descriptors for workspaces bound to private workspace-scoped Mesh workers.
+  useEffect(() => {
+    if (!isOpen || !workspaceIdsWithScopedHostsKey) {
+      setWorkspaceScopedHosts([]);
+      setWorkspaceScopedHostsLoading(false);
+      return;
+    }
+    const workspaceIds = workspaceIdsWithScopedHostsKey.split(",").filter(Boolean);
+    const controller = new AbortController();
+    setWorkspaceScopedHostsLoading(true);
+
+    void Promise.allSettled(
+      workspaceIds.map((workspaceId) =>
+        apiRequest<ExecutionHostDescriptor[]>(
+          `/api/workspaces/execution-targets?workspaceId=${encodeURIComponent(workspaceId)}`,
+          {
+            action: "Load workspace execution targets",
+            fallbackMessage: "Failed to load workspace execution targets",
+            signal: controller.signal,
+          },
+        ),
+      ),
+    )
+      .then((results) => {
+        if (controller.signal.aborted) return;
+        const collected: ExecutionHostDescriptor[] = [];
+        for (const result of results) {
+          if (result.status === "fulfilled") {
+            collected.push(...result.value);
+          } else if (!isAbortError(result.reason)) {
+            // Ignore per-workspace failures so other hosts remain selectable.
+          }
+        }
+        setWorkspaceScopedHosts(collected);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setWorkspaceScopedHostsLoading(false);
+        }
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [isOpen, workspaceIdsWithScopedHostsKey]);
+
+  const availableSourceHosts = useMemo(() => {
+    const byKey = new Map<string, ExecutionHostDescriptor>();
+    for (const host of executionHosts) {
+      byKey.set(host.targetKey, host);
+    }
+    for (const host of targetExecutionHosts) {
+      if (!byKey.has(host.targetKey)) {
+        byKey.set(host.targetKey, host);
+      }
+    }
+    for (const host of workspaceScopedHosts) {
+      if (!byKey.has(host.targetKey)) {
+        byKey.set(host.targetKey, host);
+      }
+    }
+    return [...byKey.values()];
+  }, [executionHosts, targetExecutionHosts, workspaceScopedHosts]);
+
+  const sourceHostsLoading =
+    executionHostsLoading || (availableSourceHosts.length === 0 && workspaceScopedHostsLoading);
+
+  const selectedSourceHost = useMemo(
+    () => availableSourceHosts.find((host) => host.targetKey === sourceHostKey) ?? null,
+    [availableSourceHosts, sourceHostKey],
+  );
+  const sourceHostSupportsImport = Boolean(
+    selectedSourceHost
+      && supportsExecutionHostCapability(
+        selectedSourceHost.capabilities,
+        "cliSessionImport",
+        CLI_SESSION_IMPORT_BASE_VERSION,
+      ),
+  );
+  const selectedSession = useMemo(
+    () => sessions.find((session) => session.sessionId === selectedSessionId) ?? null,
+    [selectedSessionId, sessions],
+  );
   const targetHost = targetExecutionHosts.find((target) =>
     targetWorkspace
       && executionHostRefsEqual(target.ref, targetWorkspace.executionHostBinding.host),
@@ -204,7 +290,8 @@ export function ImportCliSessionModal({
   useEffect(() => {
     if (isOpen && !wasOpenRef.current) {
       wasOpenRef.current = true;
-      setSourceHostKey(defaultHostKey(executionHosts, initialWorkspace));
+      hasUserSelectedHostRef.current = false;
+      setSourceHostKey(defaultHostKey(availableSourceHosts, initialWorkspace));
       setProvider(initialWorkspace?.serverSettings.agent.provider ?? "copilot");
       setSearchInput("");
       setDebouncedSearch("");
@@ -222,19 +309,33 @@ export function ImportCliSessionModal({
       setImportError(null);
     } else if (!isOpen && wasOpenRef.current) {
       wasOpenRef.current = false;
+      hasUserSelectedHostRef.current = false;
       listAbortRef.current?.abort();
       resetModels();
       resetBranches();
     }
-  }, [executionHosts, initialWorkspace, isOpen, resetBranches, resetModels]);
+  }, [availableSourceHosts, initialWorkspace, isOpen, resetBranches, resetModels]);
 
-  // Pick a host once executionHosts finish loading while modal is open.
+  // Pick or refine the default host once global or workspace-scoped hosts finish loading.
   useEffect(() => {
-    if (!isOpen || sourceHostKey || executionHosts.length === 0) {
+    if (!isOpen || hasUserSelectedHostRef.current || availableSourceHosts.length === 0) {
       return;
     }
-    setSourceHostKey(defaultHostKey(executionHosts, initialWorkspace));
-  }, [executionHosts, initialWorkspace, isOpen, sourceHostKey]);
+    if (initialWorkspace) {
+      const matched = availableSourceHosts.find((host) =>
+        executionHostRefsEqual(host.ref, initialWorkspace.executionHostBinding.host),
+      );
+      if (matched) {
+        if (sourceHostKey !== matched.targetKey) {
+          setSourceHostKey(matched.targetKey);
+        }
+        return;
+      }
+    }
+    if (!sourceHostKey) {
+      setSourceHostKey(defaultHostKey(availableSourceHosts, initialWorkspace));
+    }
+  }, [availableSourceHosts, initialWorkspace, isOpen, sourceHostKey]);
 
   // Debounce search filter.
   useEffect(() => {
@@ -546,17 +647,18 @@ export function ImportCliSessionModal({
             id="import-cli-source-host"
             label="Source Host"
             value={sourceHostKey}
-            disabled={executionHostsLoading || importing}
+            disabled={sourceHostsLoading || importing}
             onChange={(event) => {
+              hasUserSelectedHostRef.current = true;
               setSourceHostKey(event.target.value);
               setSelectedSessionId("");
               setImportError(null);
             }}
           >
             <option value="">
-              {executionHostsLoading ? "Loading hosts..." : "Select a host"}
+              {sourceHostsLoading ? "Loading hosts..." : "Select a host"}
             </option>
-            {executionHosts.map((host) => (
+            {availableSourceHosts.map((host) => (
               <option key={host.targetKey} value={host.targetKey}>
                 {host.name}
               </option>

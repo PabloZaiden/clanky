@@ -11,6 +11,7 @@ import { listCopilotCliSessions, readCopilotCliSession } from "./copilot";
 import { listCodexCliSessions, readCodexCliSession } from "./codex";
 import { listOpenCodeCliSessions, readOpenCodeCliSession } from "./opencode2";
 import { listClaudeCliSessions, readClaudeCliSession } from "./claude";
+import { readCachedTranscriptPage } from "./shared";
 
 export interface WorkerCliSessionExecutionContext {
   directory: string;
@@ -32,6 +33,11 @@ export async function executeWorkerCliSessionOperation(
       case "claude":
         return await listClaudeCliSessions(operation, context.directory, context.signal);
     }
+  }
+
+  const cached = readCachedTranscriptPage(operation);
+  if (cached) {
+    return cached;
   }
 
   switch (operation.provider) {

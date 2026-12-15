@@ -35,6 +35,7 @@ import { executionHostService, type ExecutionHostScope } from "./execution-host-
 import { meshHealthService } from "./mesh-health-service";
 import type { ChatHistoryExportService } from "./chat-history-export-service";
 import type {
+  ChatConversationPort,
   ChatLifecyclePort,
   ChatStatePort,
   ChatWorktreePort,
@@ -45,6 +46,7 @@ export interface CliSessionImportServiceDependencies {
   state: ChatStatePort;
   lifecycle: ChatLifecyclePort;
   worktree: ChatWorktreePort;
+  conversation: Pick<ChatConversationPort, "runStartupOperation">;
   historyExport: Pick<ChatHistoryExportService, "create" | "cleanup">;
   executionHost?: Pick<
     typeof executionHostService,
@@ -130,6 +132,7 @@ export class CliSessionImportService {
   private readonly state: ChatStatePort;
   private readonly lifecycle: ChatLifecyclePort;
   private readonly worktree: ChatWorktreePort;
+  private readonly conversation: Pick<ChatConversationPort, "runStartupOperation">;
   private readonly historyExport: Pick<ChatHistoryExportService, "create" | "cleanup">;
   private readonly executionHost: Pick<
     typeof executionHostService,
@@ -141,6 +144,7 @@ export class CliSessionImportService {
     this.state = dependencies.state;
     this.lifecycle = dependencies.lifecycle;
     this.worktree = dependencies.worktree;
+    this.conversation = dependencies.conversation;
     this.historyExport = dependencies.historyExport;
     this.executionHost = dependencies.executionHost ?? executionHostService;
     this.refreshMeshWorker =
@@ -349,94 +353,122 @@ export class CliSessionImportService {
 
     const { messages, toolCalls } = buildImportedTranscriptCollections(entries);
     const chatName = deriveImportedChatName(request.name, session);
+    const chatId = crypto.randomUUID();
 
-    let createdChat: Chat | undefined;
-    let allocatedRecovery: HarnessHistoryRecovery | undefined;
+    return await this.conversation.runStartupOperation(
+      chatId,
+      async (startupSignal) => {
+        let createdChat: Chat | undefined;
+        let allocatedRecovery: HarnessHistoryRecovery | undefined;
 
-    try {
-      options.signal?.throwIfAborted();
-      createdChat = await this.lifecycle.createChat({
-        name: chatName,
-        workspaceId: workspace.id,
-        directory: request.directory,
-        modelProviderID: request.model.providerID,
-        modelID: request.model.modelID,
-        modelVariant: request.model.variant,
-        useWorktree: request.useWorktree,
-        useSelectedBranchForWorktree: request.useSelectedBranchForWorktree,
-        useChatNameAsBranch: request.useChatNameAsBranch,
-        baseBranch: request.baseBranch,
-        repositoryBases: request.repositoryBases,
-        prepareWorktreeOnCreate: true,
-      });
+        try {
+          startupSignal.throwIfAborted();
+          createdChat = await this.lifecycle.createChat({
+            chatId,
+            name: chatName,
+            workspaceId: workspace.id,
+            directory: request.directory,
+            modelProviderID: request.model.providerID,
+            modelID: request.model.modelID,
+            modelVariant: request.model.variant,
+            useWorktree: request.useWorktree,
+            useSelectedBranchForWorktree: request.useSelectedBranchForWorktree,
+            useChatNameAsBranch: request.useChatNameAsBranch,
+            isPrivate: request.isPrivate === true,
+            baseBranch: request.baseBranch,
+            repositoryBases: request.repositoryBases,
+            expectedExecutionHostBinding: workspace.executionHostBinding,
+            prepareWorktreeOnCreate: true,
+            initialStatus: "starting",
+            initialStartupStage: "preparing_workspace",
+            initialMessages: messages,
+            initialToolCalls: toolCalls,
+          });
 
-      if (request.isPrivate === true) {
-        const updated = await this.lifecycle.updateChat(createdChat.config.id, {
-          isPrivate: true,
-        });
-        if (updated) {
-          createdChat = updated;
-        }
-      }
-
-      const hydratedChat = await this.state.mutateState(
-        createdChat.config.id,
-        (current) => ({
-          ...current.state,
-          messages,
-          toolCalls,
-          lastActivityAt: createTimestamp(),
-        }),
-      );
-
-      const { directory: workingDirectory } = await this.worktree.resolveWorkingDirectory(
-        hydratedChat,
-        {
-          prepareWorkspace: false,
-          signal: options.signal,
-        },
-      );
-
-      const recovery = await this.historyExport.create(hydratedChat, {
-        executionHost: workspace.executionHostBinding,
-        directory: workingDirectory,
-        signal: options.signal,
-        onAllocated: async (allocated) => {
-          allocatedRecovery = allocated;
-          await this.state.mutateState(hydratedChat.config.id, (current) => ({
-            ...current.state,
-            harness: {
-              ...current.state.harness,
-              historyRecovery: allocated,
+          const { directory: workingDirectory } = await this.worktree.resolveWorkingDirectory(
+            createdChat,
+            {
+              prepareWorkspace: false,
+              signal: startupSignal,
             },
-          }));
-        },
-      });
-      allocatedRecovery = recovery;
+          );
 
-      const readyChat = await this.state.mutateState(
-        hydratedChat.config.id,
-        (current) => ({
-          ...current.state,
-          status: "idle",
-          error: undefined,
-          lastActivityAt: createTimestamp(),
-          harness: {
-            ...current.state.harness,
-            historyRecovery: { ...recovery, status: "pending" },
-          },
-        }),
-      );
+          const targetExecutionHost =
+            createdChat.config.executionHostBinding ?? workspace.executionHostBinding;
+          const recovery = await this.historyExport.create(createdChat, {
+            executionHost: targetExecutionHost,
+            directory: workingDirectory,
+            signal: startupSignal,
+            onAllocated: async (allocated) => {
+              allocatedRecovery = allocated;
+              let persisted = false;
+              await this.state.mutateState(chatId, (current) => {
+                if (current.state.status !== "starting") {
+                  return;
+                }
+                persisted = true;
+                return {
+                  ...current.state,
+                  harness: {
+                    ...current.state.harness,
+                    historyRecovery: allocated,
+                  },
+                };
+              });
+              if (!persisted) {
+                throw new DomainError(
+                  "chat_history_recovery_conflict",
+                  "The chat changed while its imported history export was being prepared.",
+                );
+              }
+            },
+          });
+          allocatedRecovery = recovery;
 
-      return readyChat;
-    } catch (error) {
-      if (createdChat) {
-        if (allocatedRecovery) {
-          await this.historyExport.cleanup(createdChat, allocatedRecovery).catch(() => {});
+          startupSignal.throwIfAborted();
+          let committed = false;
+          const readyChat = await this.state.mutateState(
+            chatId,
+            (current) => {
+              if (
+                current.state.status !== "starting"
+                || current.state.harness?.historyRecovery?.id !== recovery.id
+              ) {
+                return;
+              }
+              committed = true;
+              return {
+                ...current.state,
+                status: "idle",
+                startupStage: undefined,
+                error: undefined,
+                lastActivityAt: createTimestamp(),
+                harness: {
+                  ...current.state.harness,
+                  historyRecovery: { ...recovery, status: "pending" },
+                },
+              };
+            },
+          );
+          if (!committed) {
+            throw new DomainError(
+              "chat_history_recovery_conflict",
+              "The chat changed before the imported session could be finalized.",
+            );
+          }
+
+          return readyChat;
+        } catch (error) {
+          if (createdChat) {
+            if (allocatedRecovery) {
+              await this.historyExport.cleanup(createdChat, allocatedRecovery).catch(() => {});
+            }
+            await this.lifecycle.deleteChat(createdChat.config.id).catch(() => {});
+          }
+          throw error;
         }
-        await this.lifecycle.deleteChat(createdChat.config.id).catch(() => {});
-      }
-      throw error;
-    }
+      },
+      options.signal,
+    );
   }
 }

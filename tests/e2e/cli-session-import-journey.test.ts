@@ -297,6 +297,47 @@ test("discovers external CLI sessions, excludes Clanky sessions, and imports cro
     expect(afterTurn.state.harness?.historyRecovery?.status).toBe("complete");
     expect(afterTurn.transcript.messages.at(-1)?.role).toBe("assistant");
     expect(afterTurn.transcript.messages.at(-1)?.content.length).toBeGreaterThan(0);
+
+    // 5. Multi-page transcript import (>200 entries) exercises snapshot-cached read pagination end-to-end.
+    const multiPageEvents: Array<Record<string, unknown>> = [];
+    for (let index = 0; index < 210; index += 1) {
+      const role = index % 2 === 0 ? "user" : "assistant";
+      multiPageEvents.push({
+        id: `mp-evt-${index}`,
+        timestamp: new Date(Date.parse("2026-04-10T12:00:00.000Z") + index * 1000).toISOString(),
+        parentId: null,
+        type: role === "user" ? "user.message" : "assistant.message",
+        data: { messageId: `mp-msg-${index}`, content: `Turn entry ${index}` },
+      });
+    }
+    await seedCopilotSession(application.homeDirectory, {
+      id: "ext-copilot-multipage-1",
+      directory: copilotDir,
+      summary: "Multi-page history import",
+      events: multiPageEvents,
+    });
+
+    const importedMultiPage = (await application.json<ChatSummary>("/api/chats/import-cli-session", {
+      method: "POST",
+      body: JSON.stringify({
+        source: {
+          hostKind: "local",
+          hostId: localHost!.ref.nodeId,
+          provider: "copilot",
+          sessionId: "ext-copilot-multipage-1",
+        },
+        workspaceId: codexWorkspace.id,
+        model: { providerID: "codex", modelID: "e2e-codex-model", variant: "" },
+        useWorktree: false,
+      }),
+    }, 201)).data;
+
+    const multiPageSnapshot = (await application.json<ChatSnapshot>(
+      `/api/chats/${importedMultiPage.config.id}/snapshot?full=1`,
+    )).data;
+    expect(multiPageSnapshot.transcript.messages).toHaveLength(210);
+    expect(multiPageSnapshot.transcript.messages[0]?.content).toBe("Turn entry 0");
+    expect(multiPageSnapshot.transcript.messages[209]?.content).toBe("Turn entry 209");
   } catch (error) {
     console.error(await application.diagnostics());
     throw error;

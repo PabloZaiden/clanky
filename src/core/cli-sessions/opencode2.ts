@@ -21,16 +21,15 @@ import { OpenCodeRuntime } from "../../backends/opencode2/runtime";
 import { redactProviderImagePayloads } from "../../backends/provider-image-output";
 import { DomainError } from "../../domain/domain-error";
 import {
+  buildReadCliSessionResult,
+  collectNativePaginatedSessions,
   deriveSessionTitle,
   ensureMonotonicTimestamps,
   mapCliSessionProviderError,
   normalizeTimestamp,
   optionalIsoTimestamp,
-  paginateSessions,
-  paginateTranscriptEntries,
 } from "./shared";
 
-const MAX_LIST_PAGES = 10;
 const CLANKY_BINDING_KEY = "clanky/binding";
 
 function resolveOpenCodeCliExecutable(env?: NodeJS.ProcessEnv): string | undefined {
@@ -160,50 +159,39 @@ export async function listOpenCodeCliSessions(
       { directory, isolateProfile: false, executable },
       signal,
     );
+    const activeRuntime = runtime;
 
-    const summaries: CliSessionSummary[] = [];
-    const seenIds = new Set<string>();
-    const seenCursors = new Set<string>();
-    let cursor: string | undefined;
-
-    for (let pageIndex = 0; pageIndex < MAX_LIST_PAGES; pageIndex += 1) {
-      if (signal?.aborted) {
-        throw new DomainError("mesh_execution_aborted", "CLI session listing was aborted.");
-      }
-      const response = await runtime.client.session.list(
-        {
-          parentID: null,
-          order: "desc",
-          archived: false,
-          limit: 100,
-          cursor,
-          search: operation.search,
-          directory: operation.directory,
-        },
-        { signal },
-      );
-
-      for (const session of response.data) {
-        if (seenIds.has(session.id)) continue;
-        seenIds.add(session.id);
-        if (session.parentID) continue;
-        if (isClankyOwnedOpenCodeSession(session)) continue;
-        summaries.push(toOpenCodeSummary(session));
-      }
-
-      const nextCursor = response.cursor.next ?? undefined;
-      if (!nextCursor || seenCursors.has(nextCursor)) {
-        break;
-      }
-      seenCursors.add(nextCursor);
-      cursor = nextCursor;
-    }
-
-    return paginateSessions(summaries, {
-      search: operation.search,
-      directory: operation.directory,
+    return await collectNativePaginatedSessions({
       cursor: operation.cursor,
       limit: operation.limit,
+      search: operation.search,
+      directory: operation.directory,
+      signal,
+      fetchPage: async (nativeCursor) => {
+        const response = await activeRuntime.client.session.list(
+          {
+            parentID: null,
+            order: "desc",
+            archived: false,
+            limit: 100,
+            cursor: nativeCursor ?? undefined,
+            // Avoid server-side title-only search prefiltering so search matches
+            // directory, model, sourceClient, and sessionId as well.
+            directory: operation.directory,
+          },
+          { signal },
+        );
+        const sessions: CliSessionSummary[] = [];
+        for (const session of response.data) {
+          if (session.parentID) continue;
+          if (isClankyOwnedOpenCodeSession(session)) continue;
+          sessions.push(toOpenCodeSummary(session));
+        }
+        return {
+          sessions,
+          nextCursor: response.cursor.next ?? null,
+        };
+      },
     });
   } catch (error) {
     throw mapCliSessionProviderError("opencode", error);
@@ -290,17 +278,7 @@ export async function readOpenCodeCliSession(
     const summary = toOpenCodeSummary(session);
     const fallbackIso = summary.createdAt ?? summary.updatedAt ?? new Date().toISOString();
     const translated = translateOpenCodeMessages(allMessages, fallbackIso);
-    const page = paginateTranscriptEntries(translated, {
-      cursor: operation.cursor,
-      limit: operation.limit,
-    });
-
-    return {
-      session: summary,
-      entries: page.entries,
-      nextCursor: page.nextCursor,
-      totalEntries: page.totalEntries,
-    };
+    return buildReadCliSessionResult("opencode", summary, translated, operation);
   } catch (error) {
     throw mapCliSessionProviderError("opencode", error);
   } finally {

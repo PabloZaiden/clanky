@@ -16,6 +16,7 @@ import { CopilotRuntime } from "../../backends/copilot/runtime";
 import { redactProviderImagePayloads } from "../../backends/provider-image-output";
 import { DomainError } from "../../domain/domain-error";
 import {
+  buildReadCliSessionResult,
   deriveSessionTitle,
   ensureMonotonicTimestamps,
   mapCliSessionProviderError,
@@ -23,7 +24,6 @@ import {
   normalizeTimestamp,
   optionalIsoTimestamp,
   paginateSessions,
-  paginateTranscriptEntries,
 } from "./shared";
 
 const CLIENT_METADATA_BATCH_SIZE = 1000;
@@ -237,17 +237,7 @@ export async function readCopilotCliSession(
         "Untitled Copilot session",
       ),
     };
-    const page = paginateTranscriptEntries(translated, {
-      cursor: operation.cursor,
-      limit: operation.limit,
-    });
-
-    return {
-      session: summary,
-      entries: page.entries,
-      nextCursor: page.nextCursor,
-      totalEntries: page.totalEntries,
-    };
+    return buildReadCliSessionResult("copilot", summary, translated, operation);
   } catch (error) {
     throw mapCliSessionProviderError("copilot", error);
   } finally {

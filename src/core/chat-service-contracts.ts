@@ -22,6 +22,7 @@ import type {
   ChatStartupStage,
   ChatWorktreeState,
   ExecutionHostBinding,
+  PersistedMessage,
   SessionInfo,
   ConversationLogEntry,
   TranscriptChangeSet,
@@ -47,6 +48,7 @@ import type { HarnessAdapter } from "@/shared/harness-events";
 import type { ChatRepositoryBaseSelection } from "@/shared/repository-group";
 
 export interface CreateChatOptions {
+  chatId?: string;
   name?: string;
   workspaceId: string;
   scope?: ChatConfig["scope"];
@@ -57,6 +59,7 @@ export interface CreateChatOptions {
   useSelectedBranchForWorktree?: boolean;
   useChatNameAsBranch?: boolean;
   startWithPlan?: boolean;
+  isPrivate?: boolean;
   baseBranch?: string;
   repositoryBases?: ChatRepositoryBaseSelection[];
   sharedGroup?: ChatWorktreeState;
@@ -64,6 +67,10 @@ export interface CreateChatOptions {
   expectedExecutionHostBinding?: ExecutionHostBinding;
   syncBaseBranch?: boolean;
   prepareWorktreeOnCreate?: boolean;
+  initialStatus?: Extract<ChatStatus, "idle" | "starting">;
+  initialStartupStage?: ChatStartupStage;
+  initialMessages?: PersistedMessage[];
+  initialToolCalls?: ToolCallRecord[];
   onRetainedGroup?: (chat: Chat) => void;
 }
 
