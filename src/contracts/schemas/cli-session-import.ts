@@ -8,7 +8,8 @@ import {
   CLI_SESSION_LIST_MAX_LIMIT,
   CLI_SESSION_READ_MAX_LIMIT,
 } from "@/shared";
-import { ExecutionHostKindSchema } from "./execution-host";
+import { HARNESS_ADAPTER_IDS } from "@/shared/harness-events";
+import { ExecutionHostKindSchema, ExecutionHostRefSchema } from "./execution-host";
 import { ModelConfigSchema } from "./model";
 import { ChatRepositoryBasesSchema } from "./repository-group";
 
@@ -95,17 +96,94 @@ export const ImportCliSessionRequestSchema = z.object({
     sessionId: CliSessionIdSchema,
     directory: OptionalDirectorySchema,
   }).strict(),
-  workspaceId: z.string().min(1, "workspaceId is required"),
+  workspaceId: z.string().min(1, "workspaceId is required").optional(),
+  executionHost: ExecutionHostRefSchema.optional(),
+  adapter: z.enum(HARNESS_ADAPTER_IDS).optional(),
   name: z.string().trim().max(100, "name cannot exceed 100 characters").optional(),
   directory: z.string().trim().min(1, "directory is required").optional(),
   model: ModelConfigSchema,
-  useWorktree: z.boolean({ error: "useWorktree is required and must be a boolean (true or false)" }),
+  useWorktree: z.boolean({ error: "useWorktree must be a boolean (true or false)" }).optional(),
   useSelectedBranchForWorktree: z.boolean().optional(),
   useChatNameAsBranch: z.boolean().optional(),
   baseBranch: z.string().min(1, "baseBranch must be non-empty when provided").optional(),
   repositoryBases: ChatRepositoryBasesSchema.optional(),
   isPrivate: z.boolean().optional(),
 }).strict().superRefine((value, context) => {
+  if (Boolean(value.workspaceId) === Boolean(value.executionHost)) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "exactly one of workspaceId or executionHost is required",
+    });
+    return;
+  }
+
+  if (value.executionHost) {
+    if (!value.adapter) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "adapter is required when importing into an execution host",
+        path: ["adapter"],
+      });
+    }
+    if (!value.directory) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "directory is required when importing into an execution host",
+        path: ["directory"],
+      });
+    }
+    if (value.useWorktree !== undefined) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "useWorktree is not supported when importing into an execution host",
+        path: ["useWorktree"],
+      });
+    }
+    if (value.useSelectedBranchForWorktree !== undefined) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "useSelectedBranchForWorktree is not supported when importing into an execution host",
+        path: ["useSelectedBranchForWorktree"],
+      });
+    }
+    if (value.useChatNameAsBranch !== undefined) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "useChatNameAsBranch is not supported when importing into an execution host",
+        path: ["useChatNameAsBranch"],
+      });
+    }
+    if (value.baseBranch !== undefined) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "baseBranch is not supported when importing into an execution host",
+        path: ["baseBranch"],
+      });
+    }
+    if (value.repositoryBases !== undefined) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "repositoryBases is not supported when importing into an execution host",
+        path: ["repositoryBases"],
+      });
+    }
+    return;
+  }
+
+  if (value.adapter !== undefined) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "adapter is only supported when importing into an execution host",
+      path: ["adapter"],
+    });
+  }
+  if (value.useWorktree === undefined) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "useWorktree is required and must be a boolean (true or false)",
+      path: ["useWorktree"],
+    });
+  }
   if (!value.useSelectedBranchForWorktree) {
     return;
   }

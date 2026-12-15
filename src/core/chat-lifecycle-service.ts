@@ -395,7 +395,23 @@ export class ChatLifecycleService implements ChatLifecyclePort {
       undefined,
       1,
     );
-    const id = crypto.randomUUID();
+    const id = options.chatId ?? crypto.randomUUID();
+    const state = {
+      ...createInitialChatState(id),
+      connectionStatus: "disconnected" as const,
+    };
+    if (options.initialStatus !== undefined) {
+      state.status = options.initialStatus;
+    }
+    if (options.initialStartupStage !== undefined) {
+      state.startupStage = options.initialStartupStage;
+    }
+    if (options.initialMessages !== undefined) {
+      state.messages = options.initialMessages;
+    }
+    if (options.initialToolCalls !== undefined) {
+      state.toolCalls = options.initialToolCalls;
+    }
     const now = createTimestamp();
     const chat: Chat = {
       config: {
@@ -417,15 +433,13 @@ export class ChatLifecycleService implements ChatLifecyclePort {
         },
         useWorktree: false,
         startWithPlan: options.startWithPlan === true,
+        ...(options.isPrivate === true ? { isPrivate: true } : {}),
         autoApprovePermissions: true,
         createdAt: now,
         updatedAt: now,
         mode: DEFAULT_CHAT_CONFIG.mode,
       },
-      state: {
-        ...createInitialChatState(id),
-        connectionStatus: "disconnected",
-      },
+      state,
     };
     await this.state.saveNewChat(chat);
     this.state.emitChatCreated(chat, now);

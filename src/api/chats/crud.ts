@@ -184,16 +184,16 @@ export const chatsCrudRoutes = defineRoutes({
   "/api/chats/import-cli-session": {
     auth: "user",
     sameOrigin: "mutations",
-    description: "Import an external provider CLI session from an execution host into a workspace chat.",
+    description: "Import an external provider CLI session from an execution host into a workspace or execution-host chat.",
     requestSchema: ImportCliSessionRequestSchema,
     operations: {
       POST: {
-        description: "Import an external provider CLI session into a new chat configured to continue from history; permission requests are automatically approved.",
+        description: "Import an external provider CLI session into a new workspace or execution-host chat configured to continue from history; permission requests are automatically approved.",
         requestSchema: ImportCliSessionRequestSchema,
         querySchema: undefined,
         automation: {
           policy: "confirm",
-          reason: "Imports an external CLI session into a new workspace chat with automatic permission approval.",
+          reason: "Imports an external CLI session into a new workspace or execution-host chat with automatic permission approval.",
         },
       },
     },
@@ -204,9 +204,11 @@ export const chatsCrudRoutes = defineRoutes({
       }
 
       const body = validation.data;
-      const workspace = await requireWorkspace(body.workspaceId);
-      if (workspace instanceof Response) {
-        return workspace;
+      if (body.workspaceId) {
+        const workspace = await requireWorkspace(body.workspaceId);
+        if (workspace instanceof Response) {
+          return workspace;
+        }
       }
 
       try {
@@ -222,6 +224,7 @@ export const chatsCrudRoutes = defineRoutes({
         }
         log.error("Failed to import CLI session", {
           workspaceId: body.workspaceId,
+          targetHostKind: body.executionHost?.kind,
           provider: body.source.provider,
           hostKind: body.source.hostKind,
           error: String(error),
