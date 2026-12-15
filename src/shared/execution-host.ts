@@ -66,6 +66,7 @@ export const EXECUTION_HOST_CAPABILITY_IDS = [
   "serverHealth",
   "workspaceMcp",
   "providerAuth",
+  "cliSessionImport",
 ] as const;
 export type ExecutionHostCapabilityId = typeof EXECUTION_HOST_CAPABILITY_IDS[number];
 
@@ -85,6 +86,7 @@ export const INTERACTIVE_TERMINAL_RETENTION_VERSION = 3;
 export const WORKSPACE_MCP_BASE_VERSION = 1;
 export const WORKSPACE_MCP_STDIO_VERSION = 2;
 export const PROVIDER_AUTH_BASE_VERSION = 1;
+export const CLI_SESSION_IMPORT_BASE_VERSION = 1;
 
 export const EXECUTION_HOST_CAPABILITY_VERSIONS = {
   commandExecution: 1,
@@ -101,6 +103,7 @@ export const EXECUTION_HOST_CAPABILITY_VERSIONS = {
   serverHealth: 1,
   workspaceMcp: WORKSPACE_MCP_STDIO_VERSION,
   providerAuth: PROVIDER_AUTH_BASE_VERSION,
+  cliSessionImport: CLI_SESSION_IMPORT_BASE_VERSION,
 } as const satisfies Record<ExecutionHostCapabilityId, number>;
 
 export const WORKSPACE_EXECUTION_HOST_CAPABILITIES = [
@@ -181,6 +184,7 @@ export const POSIX_EXECUTION_HOST_CAPABILITIES: ExecutionHostCapabilities = {
   serverHealth: 1,
   workspaceMcp: WORKSPACE_MCP_STDIO_VERSION,
   providerAuth: PROVIDER_AUTH_BASE_VERSION,
+  cliSessionImport: CLI_SESSION_IMPORT_BASE_VERSION,
 };
 
 export function normalizeExecutionHostPlatform(

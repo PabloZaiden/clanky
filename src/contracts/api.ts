@@ -60,6 +60,12 @@ import {
 import type { z } from "zod";
 import type { ReplyToChatQuestionRequestSchema } from "./schemas/harness";
 export type { WorkspaceEnvironmentStatus, RemoveWorkspaceEnvironmentRequest } from "./schemas/environments";
+export type {
+  ImportCliSessionRequest,
+  ListCliSessionsQuery,
+  ListCliSessionsResponse,
+  ReadCliSessionResponse,
+} from "./schemas/cli-session-import";
 
 export type RestartAutomaticWorkspacesRequest =
   z.infer<typeof RestartAutomaticWorkspacesRequestSchema>;

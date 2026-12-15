@@ -17,6 +17,10 @@ import type {
   WorkerProviderAuthOperation,
   WorkerProviderAuthOperationResult,
 } from "@/shared/provider-auth";
+import type {
+  WorkerCliSessionOperation,
+  WorkerCliSessionOperationResult,
+} from "@/shared/cli-session-import";
 import type { FileSystemTreeEntry } from "@/shared/file-system";
 import {
   MESH_EXECUTION_ASYNC_POLL_INTERVAL_MS,
@@ -866,6 +870,19 @@ export class MeshCommandExecutorClient {
       {
         operation: "providerAuth",
         providerAuthOperation: operation,
+      },
+      signal,
+    );
+  }
+
+  async executeCliSessionOperation(
+    operation: WorkerCliSessionOperation,
+    signal?: AbortSignal,
+  ): Promise<WorkerCliSessionOperationResult> {
+    return await this.execute<WorkerCliSessionOperationResult>(
+      {
+        operation: "cliSession",
+        cliSessionOperation: operation,
       },
       signal,
     );

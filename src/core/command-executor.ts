@@ -27,6 +27,10 @@ import type {
   WorkerProviderAuthOperation,
   WorkerProviderAuthOperationResult,
 } from "../shared/provider-auth";
+import type {
+  WorkerCliSessionOperation,
+  WorkerCliSessionOperationResult,
+} from "../shared/cli-session-import";
 
 export type {
   GitCommandScope,
@@ -265,6 +269,15 @@ export interface CommandExecutor {
     operation: WorkerProviderAuthOperation,
     signal?: AbortSignal,
   ): Promise<WorkerProviderAuthOperationResult>;
+
+  /**
+   * List or read external provider CLI sessions on this execution host
+   * using each provider's official SDK or RPC API.
+   */
+  executeCliSessionOperation(
+    operation: WorkerCliSessionOperation,
+    signal?: AbortSignal,
+  ): Promise<WorkerCliSessionOperationResult>;
 
   /**
    * Execute a shell command.

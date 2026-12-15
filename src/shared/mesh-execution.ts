@@ -53,6 +53,7 @@ export const MESH_EXECUTION_OPERATIONS = [
   "agentProviderAvailability",
   "mcp",
   "providerAuth",
+  "cliSession",
 ] as const;
 export type MeshExecutionOperation = typeof MESH_EXECUTION_OPERATIONS[number];
 

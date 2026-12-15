@@ -31,6 +31,10 @@ import type {
   WorkerProviderAuthOperation,
   WorkerProviderAuthOperationResult,
 } from "@/shared/provider-auth";
+import type {
+  WorkerCliSessionOperation,
+  WorkerCliSessionOperationResult,
+} from "@/shared/cli-session-import";
 import {
   inferExecutionPathStyle,
   isAbsoluteExecutionPath,
@@ -48,6 +52,7 @@ import {
   getUnavailableGitCommandCapability,
   MANAGED_WORKTREES_BASE_VERSION,
   PROVIDER_AUTH_BASE_VERSION,
+  CLI_SESSION_IMPORT_BASE_VERSION,
   WORKSPACE_MCP_BASE_VERSION,
   WORKSPACE_MCP_STDIO_VERSION,
   supportsExecutionHostCapability,
@@ -179,6 +184,21 @@ export class MeshCommandExecutor implements CommandExecutor {
       "execution_host_capability_unavailable",
       "The selected Mesh execution host does not support providerAuth. Update the worker to enable provider sign-in.",
       { details: { capability: "providerAuth", minimumVersion } },
+    );
+  }
+
+  async executeCliSessionOperation(
+    operation: WorkerCliSessionOperation,
+    signal?: AbortSignal,
+  ): Promise<WorkerCliSessionOperationResult> {
+    const minimumVersion = CLI_SESSION_IMPORT_BASE_VERSION;
+    if (supportsExecutionHostCapability(this.capabilities, "cliSessionImport", minimumVersion)) {
+      return await this.client.executeCliSessionOperation(operation, signal);
+    }
+    throw new DomainError(
+      "execution_host_capability_unavailable",
+      "The selected Mesh execution host does not support cliSessionImport. Update the worker to import CLI sessions.",
+      { details: { capability: "cliSessionImport", minimumVersion } },
     );
   }
 

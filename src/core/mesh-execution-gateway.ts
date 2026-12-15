@@ -44,6 +44,8 @@ import type {
 import type { WorkerMcpOperationResult } from "./worker-mcp-operations";
 import type { WorkerProviderAuthOperationResult } from "@/shared/provider-auth";
 import { workerProviderAuthManager } from "./provider-auth";
+import type { WorkerCliSessionOperationResult } from "@/shared/cli-session-import";
+import { executeWorkerCliSessionOperation } from "./cli-sessions";
 import { getControllerGrant } from "../persistence/mesh";
 import {
   ensureLocalMeshNodeIdentity,
@@ -247,6 +249,7 @@ type MeshExecutionRpcResult =
   | FileMoveResult
   | WorkerMcpOperationResult
   | WorkerProviderAuthOperationResult
+  | WorkerCliSessionOperationResult
   | null;
 
 interface MeshExecutionAsyncCommand {
@@ -368,6 +371,12 @@ export function getMeshExecutionOperationCapability(
     return {
       id: "providerAuth",
       minimumVersion: EXECUTION_HOST_CAPABILITY_VERSIONS.providerAuth,
+    };
+  }
+  if (operation === "cliSession") {
+    return {
+      id: "cliSessionImport",
+      minimumVersion: EXECUTION_HOST_CAPABILITY_VERSIONS.cliSessionImport,
     };
   }
   return {
@@ -1149,7 +1158,11 @@ export class MeshExecutionGateway {
     let releaseFileOperation: (() => void) | undefined;
 
     try {
-      if (request.operation !== "exec" && request.operation !== "providerAuth") {
+      if (
+        request.operation !== "exec"
+        && request.operation !== "providerAuth"
+        && request.operation !== "cliSession"
+      ) {
         releaseFileOperation = await this.fileOperationsLock.acquire(
           EXCLUSIVE_EXECUTION_OPERATIONS.has(request.operation) ? "write" : "read",
           operation.signal,
@@ -1286,6 +1299,22 @@ export class MeshExecutionGateway {
             request.providerAuthOperation,
             {
               ownerScope: session.callerNodeId,
+              directory: cwd,
+              signal: operation.signal,
+            },
+          );
+        }
+
+        case "cliSession": {
+          if (!request.cliSessionOperation) {
+            throw new DomainError(
+              "mesh_execution_request_invalid",
+              "cliSession requires cliSessionOperation.",
+            );
+          }
+          return await executeWorkerCliSessionOperation(
+            request.cliSessionOperation,
+            {
               directory: cwd,
               signal: operation.signal,
             },

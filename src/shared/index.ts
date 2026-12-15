@@ -9,6 +9,7 @@ export * from "./question-transcript";
 export * from "./deterministic-automation";
 export * from "./chat";
 export * from "./chat-transcript";
+export * from "./cli-session-import";
 export * from "./transcript-events";
 export * from "./transcript-attachments";
 export * from "./stream-position";

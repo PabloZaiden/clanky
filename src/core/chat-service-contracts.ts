@@ -40,6 +40,7 @@ import type { HarnessActivitySnapshot, HarnessActivityStopResult, HarnessCapabil
 import type { SubscriptionLimitsSnapshot } from "@/shared/harness-usage";
 import type { QueuedChatMessage } from "@/shared/chat";
 import type { ChatTrashService } from "./chat-trash-service";
+import type { CliSessionImportService } from "./cli-session-import-service";
 import type { LiveTranscriptState } from "./transcript-stream-projection";
 import type { ReplyToChatQuestionRequest } from "@/contracts/api";
 import type { HarnessAdapter } from "@/shared/harness-events";
@@ -345,6 +346,7 @@ export interface ChatServiceBundle {
   conversation: ChatConversationPort;
   interaction: ChatInteractionPort;
   historyRecovery: ChatHistoryRecoveryPort;
+  cliSessionImport: CliSessionImportService;
 }
 
 export type ChatEventStream = EventStream<import("@/shared/harness-events").HarnessEvent>;

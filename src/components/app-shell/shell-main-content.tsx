@@ -106,6 +106,7 @@ export interface ShellMainContentProps {
   // Compose state
   createChat: (request: import("@/contracts").CreateChatRequest) => Promise<import("@/shared").Chat>;
   createExecutionHostChat: UseChatsResult["createExecutionHostChat"];
+  importCliSession: UseChatsResult["importCliSession"];
   startAutomationImport: (workspaceId: string) => void;
   pullLatestWorkspaceChanges: (workspaceId: string, repository?: string) => Promise<void>;
   pullingLatestWorkspaceIds: ReadonlySet<string>;
@@ -812,6 +813,9 @@ function renderMainContent(props: ShellMainContentProps) {
         navigateWithinShell={navigateWithinShell}
         createChat={createChat}
         createExecutionHostChat={props.createExecutionHostChat}
+        importCliSession={props.importCliSession}
+        executionHosts={executionHosts}
+        executionHostsLoading={props.executionHostsLoading}
         startAutomationImport={props.startAutomationImport}
         dashboardData={dashboardData}
         automations={automations}
