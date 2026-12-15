@@ -291,8 +291,11 @@ test("discovers external CLI sessions, excludes Clanky sessions, and imports cro
 
     const afterTurn = await pollUntil(
       async () => (await application.json<ChatSnapshot>(`/api/chats/${imported.config.id}/snapshot?full=1`)).data,
-      (value) => value.state.status === "idle" && value.transcript.messages.length >= 4,
-      { description: "imported chat first prompt completion" },
+      (value) =>
+        value.state.status === "idle"
+        && value.transcript.messages.length >= 4
+        && value.state.harness?.historyRecovery?.status === "complete",
+      { description: "imported chat first prompt completion and history recovery cleanup" },
     );
     expect(afterTurn.state.harness?.historyRecovery?.status).toBe("complete");
     expect(afterTurn.transcript.messages.at(-1)?.role).toBe("assistant");
