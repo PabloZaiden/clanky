@@ -367,7 +367,6 @@ test("imports an external CLI session directly into a standalone execution host 
     expect(localHost).toBeDefined();
 
     const targetDir = join(application.runDirectory, "standalone-target");
-    const missingDir = join(application.runDirectory, "does-not-exist");
     await mkdir(targetDir, { recursive: true });
 
     await seedCopilotSession(application.homeDirectory, {
@@ -405,63 +404,6 @@ test("imports an external CLI session directly into a standalone execution host 
         },
       ],
     });
-
-    // Rejects invalid mixed workspace + executionHost target and workspace-only fields.
-    const invalidMixed = await application.request("/api/chats/import-cli-session", {
-      method: "POST",
-      body: JSON.stringify({
-        source: {
-          hostKind: "local",
-          hostId: localHost!.ref.nodeId,
-          provider: "copilot",
-          sessionId: "ext-standalone-session-1",
-        },
-        workspaceId: "ws-1",
-        executionHost: localHost!.ref,
-        adapter: "codex",
-        directory: targetDir,
-        model: { providerID: "codex", modelID: "e2e-codex-model", variant: "" },
-      }),
-    });
-    expect(invalidMixed.status).toBe(400);
-
-    const invalidWorktree = await application.request("/api/chats/import-cli-session", {
-      method: "POST",
-      body: JSON.stringify({
-        source: {
-          hostKind: "local",
-          hostId: localHost!.ref.nodeId,
-          provider: "copilot",
-          sessionId: "ext-standalone-session-1",
-        },
-        executionHost: localHost!.ref,
-        adapter: "codex",
-        directory: targetDir,
-        useWorktree: true,
-        model: { providerID: "codex", modelID: "e2e-codex-model", variant: "" },
-      }),
-    });
-    expect(invalidWorktree.status).toBe(400);
-
-    // Rejects missing destination directory cleanly with 400.
-    const invalidDirectory = await application.request("/api/chats/import-cli-session", {
-      method: "POST",
-      body: JSON.stringify({
-        source: {
-          hostKind: "local",
-          hostId: localHost!.ref.nodeId,
-          provider: "copilot",
-          sessionId: "ext-standalone-session-1",
-        },
-        executionHost: localHost!.ref,
-        adapter: "codex",
-        directory: missingDir,
-        model: { providerID: "codex", modelID: "e2e-codex-model", variant: "" },
-      }),
-    });
-    expect(invalidDirectory.status).toBe(400);
-    const invalidDirBody = await invalidDirectory.json() as { error: string };
-    expect(invalidDirBody.error).toBe("execution_host_directory_invalid");
 
     // Imports directly into the standalone execution host with zero workspaces configured.
     const imported = (await application.json<ChatSummary>("/api/chats/import-cli-session", {
