@@ -273,7 +273,7 @@ export class ExecutionHostService {
     let harnessAdapterError: ExecutionHostDescriptor["harnessAdapterError"];
     if (available) {
       try {
-        meshWorkerRouteVersion(worker);
+        await meshWorkerRouteVersion(worker);
         harnessAdapters = HARNESS_ADAPTER_IDS.filter((adapter) => supportsExecutionHostCapability(
           worker.workerCapabilities ?? {},
           getAgentExecutionHostCapability(adapter),

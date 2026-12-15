@@ -6,6 +6,7 @@ import {
   EmptyState,
   ErrorState,
   LoadingState,
+  Panel,
   SelectField,
   TextField,
   useHeaderActions,
@@ -149,60 +150,58 @@ export function PreviewSessionsView({
   return (
     <div className="min-w-0 space-y-6">
       {nativeAvailable ? (
-        <section className="space-y-4 rounded-2xl border border-gray-200 bg-white p-5 shadow-sm dark:border-gray-800 dark:bg-neutral-900">
-          <h2 className="text-base font-semibold text-gray-950 dark:text-gray-100">Preview on this device</h2>
-          <form id={formId} className="flex flex-wrap items-end gap-3" onSubmit={(event) => {
-            event.preventDefault();
-            void startPreview();
-          }}>
-            <RemotePortField value={port} onChange={setPort} required />
-            <TextField label="Initial path" required value={path}
-              onChange={(event) => setPath(event.target.value)} className="min-w-0 flex-1" />
-            <SelectField label="Upstream" value={protocol}
-              onChange={(event) => setProtocol(event.target.value)}>
-              <option value="http">HTTP</option>
-              <option value="https">HTTPS</option>
-            </SelectField>
-            <Button type="submit" size="sm" disabled={starting}>
-              {starting ? "Starting..." : "Start preview"}
-            </Button>
-          </form>
-          {native.error ? <ErrorState title="Unable to read local previews" description={native.error} /> : null}
-          {localPreviews.map((preview) => (
-            <div key={preview.id} className="space-y-2 rounded-lg border border-gray-200 p-3 dark:border-gray-700">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <StatusBadge variant={preview.status === "active" ? "success" : "default"}>
-                      {preview.status}
-                    </StatusBadge>
-                    <span className="font-mono text-sm">{preview.protocol}://localhost:{preview.port}</span>
+        <Panel title="Preview on this device">
+          <div className="space-y-4">
+            <form id={formId} className="flex flex-wrap items-end gap-3" onSubmit={(event) => {
+              event.preventDefault();
+              void startPreview();
+            }}>
+              <RemotePortField value={port} onChange={setPort} required />
+              <TextField label="Initial path" required value={path}
+                onChange={(event) => setPath(event.target.value)} className="min-w-0 flex-1" />
+              <SelectField label="Upstream" value={protocol}
+                onChange={(event) => setProtocol(event.target.value)}>
+                <option value="http">HTTP</option>
+                <option value="https">HTTPS</option>
+              </SelectField>
+              <Button type="submit" size="sm" disabled={starting}>
+                {starting ? "Starting..." : "Start preview"}
+              </Button>
+            </form>
+            {native.error ? <ErrorState title="Unable to read local previews" description={native.error} /> : null}
+            {localPreviews.map((preview) => (
+              <div key={preview.id} className="space-y-2 rounded-lg border border-gray-200 p-3 dark:border-gray-700">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <StatusBadge variant={preview.status === "active" ? "success" : "default"}>
+                        {preview.status}
+                      </StatusBadge>
+                      <span className="font-mono text-sm">{preview.protocol}://localhost:{preview.port}</span>
+                    </div>
+                    {preview.url ? <div className="break-all font-mono text-xs text-gray-500 dark:text-gray-400">{preview.url}</div> : null}
+                    {preview.error ? <p className="break-words text-sm text-red-600 dark:text-red-400">{preview.error}</p> : null}
                   </div>
-                  {preview.url ? <div className="break-all font-mono text-xs text-gray-500 dark:text-gray-400">{preview.url}</div> : null}
-                  {preview.error ? <p className="break-words text-sm text-red-600 dark:text-red-400">{preview.error}</p> : null}
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <Button size="sm" disabled={preview.status !== "active"} onClick={() => void localAction("open", preview.id)}>Open</Button>
-                  <ActionMenu ariaLabel="Local preview actions" triggerVariant="ghost" triggerSize="compact" items={[
-                    ...(preview.status === "active" && preview.url ? [{
-                      id: "copy", label: "Copy URL", onAction: () => void copyUrl(preview.url!),
-                    }] : []),
-                    { id: "close", label: "Close", destructive: true, onAction: () => setPendingClose({ kind: "native", id: preview.id }) },
-                  ] satisfies ActionMenuItem[]} />
+                  <div className="flex flex-wrap gap-2">
+                    <Button size="sm" disabled={preview.status !== "active"} onClick={() => void localAction("open", preview.id)}>Open</Button>
+                    <ActionMenu ariaLabel="Local preview actions" triggerVariant="ghost" triggerSize="compact" items={[
+                      ...(preview.status === "active" && preview.url ? [{
+                        id: "copy", label: "Copy URL", onAction: () => void copyUrl(preview.url!),
+                      }] : []),
+                      { id: "close", label: "Close", destructive: true, onAction: () => setPendingClose({ kind: "native", id: preview.id }) },
+                    ] satisfies ActionMenuItem[]} />
+                  </div>
                 </div>
               </div>
-            </div>
-          ))}
-        </section>
+            ))}
+          </div>
+        </Panel>
       ) : null}
-      <section className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm dark:border-gray-800 dark:bg-neutral-900">
-        <div>
-          <h2 className="text-base font-semibold text-gray-950 dark:text-gray-100">Start from the CLI</h2>
-          <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-            Run this command locally. The port must match your app&apos;s dev server on the preview target.
-          </p>
-        </div>
-        <div className="mt-3 space-y-3">
+      <Panel
+        title="Start from the CLI"
+        description="Run this command locally. The port must match your app's dev server on the preview target."
+      >
+        <div className="space-y-3">
           <RemotePortField value={port} onChange={setPort} />
           <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3">
             <code className="wrap-anywhere py-2 font-mono text-sm text-gray-900 dark:text-gray-100">
@@ -212,14 +211,13 @@ export function PreviewSessionsView({
               Copy
             </Button>
           </div>
+          <p className="text-xs text-gray-500 dark:text-gray-400">
+            Add <code>--host 0.0.0.0</code> for LAN/mobile testing. The CLI will print a network exposure warning.
+          </p>
         </div>
-        <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">
-          Add <code>--host 0.0.0.0</code> for LAN/mobile testing. The CLI will print a network exposure warning.
-        </p>
-      </section>
+      </Panel>
 
-      <section className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm dark:border-gray-800 dark:bg-neutral-900">
-        <h2 className="text-base font-semibold text-gray-950 dark:text-gray-100">Active previews</h2>
+      <Panel title="Active previews">
         {loading && otherPreviews.length === 0 ? (
           <LoadingState title="Refreshing previews" />
         ) : error ? (
@@ -290,7 +288,7 @@ export function PreviewSessionsView({
             ))}
           </div>
         )}
-      </section>
+      </Panel>
       <ConfirmDialog
         open={pendingClose !== null}
         title="Close preview?"
