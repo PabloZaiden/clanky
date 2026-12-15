@@ -138,13 +138,17 @@ export async function deleteAutomation(automationId: string): Promise<boolean> {
 export interface SaveAutomationRunOptions {
   previousState?: Pick<AutomationRun, "messages" | "logs" | "toolCalls">;
   transcriptChanges?: TranscriptChangeSet;
+  beforePersist?: (tx: SqlExecutor, userId: string) => Promise<AutomationRun>;
 }
 
 export async function saveAutomationRun(run: AutomationRun, options: SaveAutomationRunOptions = {}): Promise<void> {
   const db = getSqlConnection();
   await db.transaction(async (tx) => {
-    await requireResourcePersistenceUserId("automation-run", run.id, run.configSnapshot.workspaceId, tx);
-    const row = await automationRunToRow(run, tx);
+    const ownerUserId = await requireResourcePersistenceUserId("automation-run", run.id, run.configSnapshot.workspaceId, tx);
+    const persistedRun = options.beforePersist
+      ? await options.beforePersist(tx, ownerUserId)
+      : run;
+    const row = await automationRunToRow(persistedRun, tx);
     validateAutomationRunColumnNames(Object.keys(row));
     const { sql, values } = buildUpsertSql("automation_runs", row);
     const userId = String(row["user_id"]);
@@ -152,18 +156,18 @@ export async function saveAutomationRun(run: AutomationRun, options: SaveAutomat
     if (options.transcriptChanges) {
       await automationRunTranscriptStore.applyChangeSetInTransaction(
         tx,
-        run.id,
+        persistedRun.id,
         userId,
         options.transcriptChanges,
       );
     } else {
-      const previousState = options.previousState ?? await automationRunTranscriptStore.hydrateForUser(run.id, userId, tx);
+      const previousState = options.previousState ?? await automationRunTranscriptStore.hydrateForUser(persistedRun.id, userId, tx);
       await automationRunTranscriptStore.syncInTransaction(
         tx,
-        run.id,
+        persistedRun.id,
         userId,
         previousState,
-        run,
+        persistedRun,
       );
     }
   });

@@ -22,6 +22,7 @@ import {
   appendAttachmentBlobChunk,
   cancelAttachmentBlobUpload,
   claimStagedAttachmentBlobs,
+  claimStagedAttachmentBlobsInTransaction,
   cleanupExpiredAttachmentBlobs,
   completeAttachmentBlobUpload,
   createAttachmentBlobUpload,
@@ -30,11 +31,13 @@ import {
   openAttachmentBlobStream,
   readAttachmentBlobBytes,
   releaseAttachmentBlobRefs,
+  revertClaimedAttachmentBlobs,
   shareAttachedAttachmentBlobs,
   type AttachmentBlobOwnerKind,
   type AttachmentBlobRecord,
   type AttachmentBlobScopeKind,
 } from "../persistence/attachment-blobs";
+import type { SqlExecutor } from "../persistence/sql-connection";
 import type { CommandExecutor } from "./command-executor";
 
 const log = createLogger("core:attachment-upload-service");
@@ -198,29 +201,11 @@ export class AttachmentUploadService {
     });
   }
 
-  async claimMessageAttachments(input: {
-    scopeKind: AttachmentBlobScopeKind;
-    scopeId: string;
-    ownerKind: AttachmentBlobOwnerKind;
-    ownerId: string;
-    attachments: readonly MessageAttachment[];
-  }): Promise<MessageAttachment[]> {
-    const blobAttachments = input.attachments.filter(isBlobMessageAttachment);
-    if (blobAttachments.length === 0) {
-      return [...input.attachments];
-    }
-
-    const userId = await requireResourcePersistenceUserId(input.scopeKind, input.scopeId);
-    const claimed = await claimStagedAttachmentBlobs({
-      userId,
-      scopeKind: input.scopeKind,
-      scopeId: input.scopeId,
-      ownerKind: input.ownerKind,
-      ownerId: input.ownerId,
-      blobIds: blobAttachments.map((attachment) => attachment.blobId),
-    });
-
-    return input.attachments.map((attachment) => {
+  private normalizeClaimedAttachments(
+    attachments: readonly MessageAttachment[],
+    claimed: ReadonlyMap<string, AttachmentBlobRecord>,
+  ): MessageAttachment[] {
+    return attachments.map((attachment) => {
       if (!isBlobMessageAttachment(attachment)) return attachment;
       const blob = claimed.get(attachment.blobId);
       if (!blob) {
@@ -237,6 +222,90 @@ export class AttachmentUploadService {
         blobId: blob.id,
       };
       return normalized;
+    });
+  }
+
+  async claimMessageAttachments(input: {
+    scopeKind: AttachmentBlobScopeKind;
+    scopeId: string;
+    ownerKind: AttachmentBlobOwnerKind;
+    ownerId: string;
+    attachments: readonly MessageAttachment[];
+  }): Promise<MessageAttachment[]> {
+    const result = await this.claimMessageAttachmentsWithOutcome(input);
+    return result.attachments;
+  }
+
+  async claimMessageAttachmentsWithOutcome(input: {
+    scopeKind: AttachmentBlobScopeKind;
+    scopeId: string;
+    ownerKind: AttachmentBlobOwnerKind;
+    ownerId: string;
+    attachments: readonly MessageAttachment[];
+  }): Promise<{ attachments: MessageAttachment[]; newlyClaimedBlobIds: string[] }> {
+    const blobAttachments = input.attachments.filter(isBlobMessageAttachment);
+    if (blobAttachments.length === 0) {
+      return { attachments: [...input.attachments], newlyClaimedBlobIds: [] };
+    }
+
+    const userId = await requireResourcePersistenceUserId(input.scopeKind, input.scopeId);
+    const { claimed, newlyClaimedIds } = await claimStagedAttachmentBlobs({
+      userId,
+      scopeKind: input.scopeKind,
+      scopeId: input.scopeId,
+      ownerKind: input.ownerKind,
+      ownerId: input.ownerId,
+      blobIds: blobAttachments.map((attachment) => attachment.blobId),
+    });
+
+    return {
+      attachments: this.normalizeClaimedAttachments(input.attachments, claimed),
+      newlyClaimedBlobIds: newlyClaimedIds,
+    };
+  }
+
+  async claimMessageAttachmentsInTransaction(
+    tx: SqlExecutor,
+    input: {
+      userId: string;
+      scopeKind: AttachmentBlobScopeKind;
+      scopeId: string;
+      ownerKind: AttachmentBlobOwnerKind;
+      ownerId: string;
+      attachments: readonly MessageAttachment[];
+    },
+  ): Promise<MessageAttachment[]> {
+    const blobAttachments = input.attachments.filter(isBlobMessageAttachment);
+    if (blobAttachments.length === 0) {
+      return [...input.attachments];
+    }
+    const { claimed } = await claimStagedAttachmentBlobsInTransaction(tx, {
+      userId: input.userId,
+      scopeKind: input.scopeKind,
+      scopeId: input.scopeId,
+      ownerKind: input.ownerKind,
+      ownerId: input.ownerId,
+      blobIds: blobAttachments.map((attachment) => attachment.blobId),
+    });
+    return this.normalizeClaimedAttachments(input.attachments, claimed);
+  }
+
+  async revertClaimedAttachments(
+    ownerKind: AttachmentBlobOwnerKind,
+    ownerId: string,
+    blobIds: readonly string[],
+  ): Promise<void> {
+    if (blobIds.length === 0) return;
+    const userId = await requireResourcePersistenceUserId(
+      ownerKind === "chat" ? "chat" : "automation-run",
+      ownerId,
+    );
+    await revertClaimedAttachmentBlobs({
+      userId,
+      ownerKind,
+      ownerId,
+      blobIds,
+      expiresAt: futureIso(STAGED_BLOB_TTL_MS),
     });
   }
 

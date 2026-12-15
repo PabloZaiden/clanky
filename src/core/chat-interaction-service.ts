@@ -14,6 +14,7 @@ import {
   ChatPermissionRequestNotFoundError,
   isChatBusyStatus,
 } from "@/shared/chat";
+import { isBlobMessageAttachment } from "@/shared/message-attachments";
 import { createTimestamp } from "@/shared/events";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { HarnessError } from "../backends/harness-errors";
@@ -108,6 +109,46 @@ export class ChatInteractionService implements ChatInteractionPort {
     return this.serializeInput(chatId, () => this.providerLimits.attempt(chatId, interruptionId, recovering));
   }
 
+  private collectRetainedChatBlobIds(chat: Chat): Set<string> {
+    const retained = new Set<string>();
+    const collect = (attachments?: readonly NormalizedChatMessageInput["attachments"][number][]) => {
+      if (!attachments) return;
+      for (const attachment of attachments) {
+        if (isBlobMessageAttachment(attachment)) {
+          retained.add(attachment.blobId);
+        }
+      }
+    };
+    for (const message of chat.state.messages) {
+      collect(message.attachments);
+    }
+    for (const queued of chat.state.queuedMessages ?? []) {
+      collect(queued.attachments);
+      collect(queued.transcriptMessage?.attachments);
+    }
+    return retained;
+  }
+
+  private async revertUnretainedNewlyClaimedBlobs(
+    chatId: string,
+    newlyClaimedBlobIds: readonly string[],
+  ): Promise<void> {
+    if (newlyClaimedBlobIds.length === 0) return;
+    try {
+      const latest = await this.state.getChat(chatId);
+      const retained = latest ? this.collectRetainedChatBlobIds(latest) : new Set<string>();
+      const unretained = newlyClaimedBlobIds.filter((blobId) => !retained.has(blobId));
+      if (unretained.length > 0) {
+        await attachmentUploadService.revertClaimedAttachments("chat", chatId, unretained);
+      }
+    } catch (revertError) {
+      log.warn("Failed to revert unretained attachment claims after send failure", {
+        chatId,
+        error: String(revertError),
+      });
+    }
+  }
+
   private async sendMessageUnlocked(chatId: string, options: ChatMessageOptions): Promise<Chat> {
     const chat = await this.state.getChat(chatId);
     if (!chat) {
@@ -116,51 +157,56 @@ export class ChatInteractionService implements ChatInteractionPort {
     if (chat.state.harness?.integrity === "invalid") throw new HarnessError("harness_request_failed", "Input admission history is corrupt.");
 
     const rawInput = this.normalizeMessageInput(options);
-    const claimedAttachments = rawInput.attachments.length > 0
-      ? await attachmentUploadService.claimMessageAttachments({
+    const claimResult = rawInput.attachments.length > 0
+      ? await attachmentUploadService.claimMessageAttachmentsWithOutcome({
           scopeKind: "chat",
           scopeId: chatId,
           ownerKind: "chat",
           ownerId: chatId,
           attachments: rawInput.attachments,
         })
-      : [];
+      : { attachments: [], newlyClaimedBlobIds: [] };
     const input: NormalizedChatMessageInput = {
       ...rawInput,
-      attachments: claimedAttachments,
+      attachments: claimResult.attachments,
     };
-    const previousLimit = chat.state.harness?.providerLimit;
-    if (chat.state.status === "blocked" && previousLimit) {
-      return this.enqueueMessage(chat, input);
-    }
-    const cancelled = previousLimit
-      ? await this.state.mutateState(chatId, (current) => ({
-          ...current.state, harness: { ...current.state.harness, providerLimit: undefined },
-        }))
-      : chat;
-    const activeChat = await this.reactivateDoneChat(cancelled);
-    if (this.shouldQueueMessage(activeChat)) {
-      return this.enqueueMessage(activeChat, input);
-    }
-
     try {
-      return await this.conversation.dispatchMessage(activeChat, input);
-    } catch (error) {
-      if (isDomainError(error) && readProviderLimit(error.code, error.details)) {
+      const previousLimit = chat.state.harness?.providerLimit;
+      if (chat.state.status === "blocked" && previousLimit) {
+        return await this.enqueueMessage(chat, input);
+      }
+      const cancelled = previousLimit
+        ? await this.state.mutateState(chatId, (current) => ({
+            ...current.state, harness: { ...current.state.harness, providerLimit: undefined },
+          }))
+        : chat;
+      const activeChat = await this.reactivateDoneChat(cancelled);
+      if (this.shouldQueueMessage(activeChat)) {
+        return await this.enqueueMessage(activeChat, input);
+      }
+
+      try {
+        return await this.conversation.dispatchMessage(activeChat, input);
+      } catch (error) {
+        if (isDomainError(error) && readProviderLimit(error.code, error.details)) {
+          const latest = await this.state.getChat(chatId);
+          if (latest && latest.state.status === "blocked" && latest.state.harness?.providerLimit) {
+            return latest;
+          }
+          throw error;
+        }
+        if (!(error instanceof ChatBusyError)) {
+          throw error;
+        }
+
         const latest = await this.state.getChat(chatId);
-        if (latest && latest.state.status === "blocked" && latest.state.harness?.providerLimit) {
-          return latest;
+        if (latest && this.shouldQueueMessage(latest)) {
+          return await this.enqueueMessage(latest, input);
         }
         throw error;
       }
-      if (!(error instanceof ChatBusyError)) {
-        throw error;
-      }
-
-      const latest = await this.state.getChat(chatId);
-      if (latest && this.shouldQueueMessage(latest)) {
-        return this.enqueueMessage(latest, input);
-      }
+    } catch (error) {
+      await this.revertUnretainedNewlyClaimedBlobs(chatId, claimResult.newlyClaimedBlobIds);
       throw error;
     }
   }
@@ -208,13 +254,9 @@ export class ChatInteractionService implements ChatInteractionPort {
     });
     if (removal.removed) {
       if (!removal.hasTranscriptMessage && removal.attachments?.length) {
-        const retainedBlobIds = new Set(
-          (updated.state.queuedMessages ?? [])
-            .flatMap((entry) => entry.attachments ?? [])
-            .flatMap((attachment) => ("blobId" in attachment ? [attachment.blobId] : [])),
-        );
+        const retainedBlobIds = this.collectRetainedChatBlobIds(updated);
         const releasable = removal.attachments.filter(
-          (attachment) => "blobId" in attachment && !retainedBlobIds.has(attachment.blobId),
+          (attachment) => isBlobMessageAttachment(attachment) && !retainedBlobIds.has(attachment.blobId),
         );
         if (releasable.length > 0) {
           await attachmentUploadService.releaseOwnerAttachments("chat", chatId, releasable);

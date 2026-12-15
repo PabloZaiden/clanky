@@ -82,6 +82,7 @@ async function uploadAttachmentInChunks(
   expect(created.size).toBe(bytes.byteLength);
 
   let offset = 0;
+  let replayedFirstChunk = false;
   while (offset < bytes.byteLength) {
     const end = Math.min(bytes.byteLength, offset + created.chunkSize);
     const slice = bytes.subarray(offset, end);
@@ -97,6 +98,22 @@ async function uploadAttachmentInChunks(
     })).data;
     expect(chunkRes.bytesWritten).toBe(slice.byteLength);
     expect(chunkRes.nextOffset).toBe(end);
+    // Simulate a lost HTTP response by replaying the first committed chunk identically.
+    if (!replayedFirstChunk) {
+      replayedFirstChunk = true;
+      const replayRes = (await application.json<{
+        uploadId: string;
+        bytesWritten: number;
+        receivedBytes: number;
+        nextOffset: number;
+      }>(`${basePath}/chunk?uploadId=${encodeURIComponent(created.uploadId)}&offset=${offset}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: slice,
+      })).data;
+      expect(replayRes.bytesWritten).toBe(slice.byteLength);
+      expect(replayRes.nextOffset).toBe(end);
+    }
     offset = chunkRes.nextOffset;
   }
 

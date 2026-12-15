@@ -8,6 +8,7 @@
 
 import { DomainError } from "@/domain/domain-error";
 import { getSqlConnection, getSqlExecutor } from "./database";
+import type { SqlExecutor } from "./sql-connection";
 
 export const ATTACHMENT_BLOB_STORAGE_CHUNK_SIZE_BYTES = 2 * 1024 * 1024;
 
@@ -170,15 +171,73 @@ export async function appendAttachmentBlobChunk(input: {
     if (blob.state !== "uploading") {
       throw new DomainError("invalid_upload_state", "Upload session is no longer accepting chunks.");
     }
+    const nextOffset = input.offset + byteLength;
+    if (nextOffset > blob.size) {
+      throw new DomainError("invalid_upload_state", "Upload chunk exceeds declared attachment size.");
+    }
+    if (input.offset < blob.bytesWritten) {
+      if (nextOffset > blob.bytesWritten) {
+        throw new DomainError(
+          "invalid_upload_state",
+          `Upload chunk offset ${input.offset} does not match expected offset ${blob.bytesWritten}.`,
+        );
+      }
+      const existingChunks = await tx.all<{ byte_offset: number; data: Uint8Array }>(
+        `
+          SELECT byte_offset, data
+          FROM attachment_blob_chunks
+          WHERE blob_id = $1 AND byte_offset >= $2 AND byte_offset < $3
+          ORDER BY chunk_index ASC
+        `,
+        [
+          input.blobId,
+          Math.max(0, input.offset - ATTACHMENT_BLOB_STORAGE_CHUNK_SIZE_BYTES),
+          nextOffset,
+        ],
+      );
+      let matchedOffset = input.offset;
+      for (const chunk of existingChunks) {
+        const chunkStart = Number(chunk.byte_offset);
+        const chunkBytes = new Uint8Array(chunk.data);
+        const chunkEnd = chunkStart + chunkBytes.byteLength;
+        if (chunkEnd <= matchedOffset) continue;
+        if (chunkStart > matchedOffset) break;
+        const overlapEnd = Math.min(nextOffset, chunkEnd);
+        const srcStart = matchedOffset - chunkStart;
+        const dstStart = matchedOffset - input.offset;
+        const overlapLength = overlapEnd - matchedOffset;
+        for (let i = 0; i < overlapLength; i += 1) {
+          if (chunkBytes[srcStart + i] !== input.data[dstStart + i]) {
+            throw new DomainError(
+              "invalid_upload_state",
+              `Upload chunk replay at offset ${input.offset} does not match committed bytes.`,
+            );
+          }
+        }
+        matchedOffset = overlapEnd;
+        if (matchedOffset === nextOffset) break;
+      }
+      if (matchedOffset !== nextOffset) {
+        throw new DomainError(
+          "invalid_upload_state",
+          `Upload chunk offset ${input.offset} does not match expected offset ${blob.bytesWritten}.`,
+        );
+      }
+      await tx.run(
+        `
+          UPDATE attachment_blobs
+          SET updated_at = $1, expires_at = $2
+          WHERE id = $3 AND user_id = $4 AND state = 'uploading'
+        `,
+        [new Date().toISOString(), input.expiresAt, input.blobId, input.userId],
+      );
+      return { bytesWritten: byteLength, nextOffset };
+    }
     if (input.offset !== blob.bytesWritten) {
       throw new DomainError(
         "invalid_upload_state",
         `Upload chunk offset ${input.offset} does not match expected offset ${blob.bytesWritten}.`,
       );
-    }
-    const nextOffset = input.offset + byteLength;
-    if (nextOffset > blob.size) {
-      throw new DomainError("invalid_upload_state", "Upload chunk exceeds declared attachment size.");
     }
 
     let nextChunkIndex = blob.chunkCount;
@@ -308,6 +367,98 @@ export async function cancelAttachmentBlobUpload(input: {
   return deleted.changes > 0;
 }
 
+export interface ClaimAttachmentBlobsResult {
+  claimed: Map<string, AttachmentBlobRecord>;
+  newlyClaimedIds: string[];
+}
+
+export async function claimStagedAttachmentBlobsInTransaction(
+  tx: SqlExecutor,
+  input: {
+    userId: string;
+    scopeKind: AttachmentBlobScopeKind;
+    scopeId: string;
+    ownerKind: AttachmentBlobOwnerKind;
+    ownerId: string;
+    blobIds: readonly string[];
+  },
+): Promise<ClaimAttachmentBlobsResult> {
+  const uniqueIds = [...new Set(input.blobIds)];
+  const claimed = new Map<string, AttachmentBlobRecord>();
+  const newlyClaimedIds: string[] = [];
+  if (uniqueIds.length === 0) {
+    return { claimed, newlyClaimedIds };
+  }
+
+  const now = new Date().toISOString();
+  for (const blobId of uniqueIds) {
+    const row = await tx.get<AttachmentBlobRow>(
+      `
+        SELECT id, user_id, scope_kind, scope_id, filename, mime_type,
+               size, bytes_written, chunk_count, sha256, state,
+               created_at, updated_at, expires_at
+        FROM attachment_blobs
+        WHERE id = $1 AND user_id = $2
+      `,
+      [blobId, input.userId],
+    );
+    if (!row) {
+      throw new DomainError("attachment_data_invalid", "Uploaded attachment was not found or expired.");
+    }
+    const blob = mapBlobRow(row);
+    if (blob.state === "attached" && blob.bytesWritten === blob.size) {
+      const existingRef = await tx.get<{ blob_id: string }>(
+        `
+          SELECT blob_id
+          FROM attachment_blob_refs
+          WHERE blob_id = $1 AND owner_kind = $2 AND owner_id = $3
+        `,
+        [blobId, input.ownerKind, input.ownerId],
+      );
+      if (existingRef) {
+        claimed.set(blobId, blob);
+        continue;
+      }
+      throw new DomainError("attachment_data_invalid", "Uploaded attachment has already been claimed.");
+    }
+    if (blob.scopeKind !== input.scopeKind || blob.scopeId !== input.scopeId) {
+      throw new DomainError("attachment_data_invalid", "Uploaded attachment does not belong to this resource.");
+    }
+    if (blob.state !== "staged" || blob.bytesWritten !== blob.size) {
+      throw new DomainError("attachment_data_invalid", "Uploaded attachment is not ready to attach.");
+    }
+
+    const updated = await tx.run(
+      `
+        UPDATE attachment_blobs
+        SET state = 'attached', expires_at = NULL, updated_at = $1
+        WHERE id = $2 AND user_id = $3 AND state = 'staged'
+      `,
+      [now, blobId, input.userId],
+    );
+    if (updated.changes !== 1) {
+      throw new DomainError("attachment_data_invalid", "Uploaded attachment has already been claimed.");
+    }
+    await tx.run(
+      `
+        INSERT INTO attachment_blob_refs (blob_id, owner_kind, owner_id, created_at)
+        VALUES ($1, $2, $3, $4)
+        ON CONFLICT(blob_id, owner_kind, owner_id) DO NOTHING
+      `,
+      [blobId, input.ownerKind, input.ownerId, now],
+    );
+    newlyClaimedIds.push(blobId);
+    claimed.set(blobId, {
+      ...blob,
+      state: "attached",
+      expiresAt: null,
+      updatedAt: now,
+    });
+  }
+
+  return { claimed, newlyClaimedIds };
+}
+
 export async function claimStagedAttachmentBlobs(input: {
   userId: string;
   scopeKind: AttachmentBlobScopeKind;
@@ -315,81 +466,52 @@ export async function claimStagedAttachmentBlobs(input: {
   ownerKind: AttachmentBlobOwnerKind;
   ownerId: string;
   blobIds: readonly string[];
-}): Promise<Map<string, AttachmentBlobRecord>> {
-  const uniqueIds = [...new Set(input.blobIds)];
-  const claimed = new Map<string, AttachmentBlobRecord>();
-  if (uniqueIds.length === 0) {
-    return claimed;
+}): Promise<ClaimAttachmentBlobsResult> {
+  if (input.blobIds.length === 0) {
+    return { claimed: new Map(), newlyClaimedIds: [] };
   }
+  return getSqlConnection().transaction((tx) => claimStagedAttachmentBlobsInTransaction(tx, input));
+}
 
+export async function revertClaimedAttachmentBlobs(input: {
+  userId: string;
+  ownerKind: AttachmentBlobOwnerKind;
+  ownerId: string;
+  blobIds: readonly string[];
+  expiresAt: string;
+}): Promise<number> {
+  const uniqueIds = [...new Set(input.blobIds)];
+  if (uniqueIds.length === 0) {
+    return 0;
+  }
   const now = new Date().toISOString();
-  await getSqlConnection().transaction(async (tx) => {
+  return getSqlConnection().transaction(async (tx) => {
+    let reverted = 0;
     for (const blobId of uniqueIds) {
-      const row = await tx.get<AttachmentBlobRow>(
+      await tx.run(
         `
-          SELECT id, user_id, scope_kind, scope_id, filename, mime_type,
-                 size, bytes_written, chunk_count, sha256, state,
-                 created_at, updated_at, expires_at
-          FROM attachment_blobs
-          WHERE id = $1 AND user_id = $2
+          DELETE FROM attachment_blob_refs
+          WHERE blob_id = $1 AND owner_kind = $2 AND owner_id = $3
         `,
-        [blobId, input.userId],
+        [blobId, input.ownerKind, input.ownerId],
       );
-      if (!row) {
-        throw new DomainError("attachment_data_invalid", "Uploaded attachment was not found or expired.");
-      }
-      const blob = mapBlobRow(row);
-      if (blob.state === "attached" && blob.bytesWritten === blob.size) {
-        const existingRef = await tx.get<{ blob_id: string }>(
-          `
-            SELECT blob_id
-            FROM attachment_blob_refs
-            WHERE blob_id = $1 AND owner_kind = $2 AND owner_id = $3
-          `,
-          [blobId, input.ownerKind, input.ownerId],
-        );
-        if (existingRef) {
-          claimed.set(blobId, blob);
-          continue;
-        }
-        throw new DomainError("attachment_data_invalid", "Uploaded attachment has already been claimed.");
-      }
-      if (blob.scopeKind !== input.scopeKind || blob.scopeId !== input.scopeId) {
-        throw new DomainError("attachment_data_invalid", "Uploaded attachment does not belong to this resource.");
-      }
-      if (blob.state !== "staged" || blob.bytesWritten !== blob.size) {
-        throw new DomainError("attachment_data_invalid", "Uploaded attachment is not ready to attach.");
-      }
-
       const updated = await tx.run(
         `
           UPDATE attachment_blobs
-          SET state = 'attached', expires_at = NULL, updated_at = $1
-          WHERE id = $2 AND user_id = $3 AND state = 'staged'
+          SET state = 'staged', expires_at = $1, updated_at = $2
+          WHERE id = $3
+            AND user_id = $4
+            AND state = 'attached'
+            AND NOT EXISTS (
+              SELECT 1 FROM attachment_blob_refs WHERE blob_id = $3
+            )
         `,
-        [now, blobId, input.userId],
+        [input.expiresAt, now, blobId, input.userId],
       );
-      if (updated.changes !== 1) {
-        throw new DomainError("attachment_data_invalid", "Uploaded attachment has already been claimed.");
-      }
-      await tx.run(
-        `
-          INSERT INTO attachment_blob_refs (blob_id, owner_kind, owner_id, created_at)
-          VALUES ($1, $2, $3, $4)
-          ON CONFLICT(blob_id, owner_kind, owner_id) DO NOTHING
-        `,
-        [blobId, input.ownerKind, input.ownerId, now],
-      );
-      claimed.set(blobId, {
-        ...blob,
-        state: "attached",
-        expiresAt: null,
-        updatedAt: now,
-      });
+      reverted += updated.changes;
     }
+    return reverted;
   });
-
-  return claimed;
 }
 
 export async function shareAttachedAttachmentBlobs(input: {

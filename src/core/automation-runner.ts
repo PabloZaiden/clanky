@@ -166,24 +166,28 @@ export class AutomationRunner {
     }
     const scheduledFor = options.scheduledFor ?? createTimestamp();
     let run = createRunFromAutomation(automation, trigger, scheduledFor, options.attachments);
-    if (options.attachments?.length) {
-      const claimedAttachments = await attachmentUploadService.claimMessageAttachments({
-        scopeKind: "automation",
-        scopeId: automation.config.id,
-        ownerKind: "automation_run",
-        ownerId: run.id,
-        attachments: options.attachments,
-      });
-      run = {
-        ...run,
-        attachments: claimedAttachments,
-      };
-    }
     await saveAutomationRun(run, {
       transcriptChanges: {
         ...createTranscriptChangeSet(run),
         revision: `${run.updatedAt}:0`,
       },
+      beforePersist: options.attachments?.length
+        ? async (tx, userId) => {
+            const claimedAttachments = await attachmentUploadService.claimMessageAttachmentsInTransaction(tx, {
+              userId,
+              scopeKind: "automation",
+              scopeId: automation.config.id,
+              ownerKind: "automation_run",
+              ownerId: run.id,
+              attachments: options.attachments!,
+            });
+            run = {
+              ...run,
+              attachments: claimedAttachments,
+            };
+            return run;
+          }
+        : undefined,
     });
     automationEventEmitter.emit({
       type: "automation.run.scheduled",
