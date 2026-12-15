@@ -90,7 +90,7 @@ import { captureWorkspaceExecutionContext, requireExecutionOwnerUser, runWithExe
 import { ChatDirectoryService } from "./chat-directory-service";
 import { INITIAL_PLANNING_GUIDANCE } from "@/shared/prompt-templates";
 import { backendManager } from "./backend";
-import { readProviderLimit } from "@/shared/provider-limit";
+import { isChatProviderLimitBlocked, readProviderLimit } from "@/shared/provider-limit";
 
 const log = createLogger("chat-conversation-service");
 const DEFAULT_CHAT_IDLE_WAIT_TIMEOUT_MS = 15 * 60 * 1000;
@@ -103,6 +103,8 @@ interface ActiveTurnState {
   persistedInTranscript: boolean;
   accepted: boolean;
   requeueOnLimit?: QueuedChatMessage[];
+  restoreStatusOnLimit?: "done";
+  restoreCompletedAtOnLimit?: string;
 }
 
 function isTurnProgressEvent(event: AgentEvent): boolean {
@@ -387,11 +389,15 @@ export class ChatConversationService implements ChatConversationPort {
             ...(input.clientId ? { clientId: input.clientId } : {}),
           }]
         : undefined;
+    const restoreStatusOnLimit = chat.state.status === "done" ? "done" as const : undefined;
+    const restoreCompletedAtOnLimit = restoreStatusOnLimit ? chat.state.completedAt : undefined;
     const activeTurn: ActiveTurnState = {
       message: userMessage,
       persistedInTranscript: false,
       accepted: false,
       requeueOnLimit,
+      restoreStatusOnLimit,
+      restoreCompletedAtOnLimit,
     };
 
     try {
@@ -580,6 +586,8 @@ export class ChatConversationService implements ChatConversationPort {
                           ...(entry.clientId ? { clientId: entry.clientId } : {}),
                         })),
                       } : {}),
+                      ...(activeTurn.restoreStatusOnLimit ? { restoreStatusOnLimit: activeTurn.restoreStatusOnLimit } : {}),
+                      ...(activeTurn.restoreCompletedAtOnLimit ? { restoreCompletedAtOnLimit: activeTurn.restoreCompletedAtOnLimit } : {}),
                     },
                   } : {}),
                   inputs: clearAdmittedAndOrphanedUnknownReceipts(latest.state.harness?.inputs, {
@@ -651,6 +659,8 @@ export class ChatConversationService implements ChatConversationPort {
         errorOptions = {
           ...(activeTurn.persistedInTranscript ? { rollbackMessageId: userMessage.id } : {}),
           ...(activeTurn.requeueOnLimit?.length ? { requeueMessages: activeTurn.requeueOnLimit } : {}),
+          ...(activeTurn.restoreStatusOnLimit ? { blockedStatus: activeTurn.restoreStatusOnLimit } : {}),
+          ...(activeTurn.restoreCompletedAtOnLimit ? { blockedCompletedAt: activeTurn.restoreCompletedAtOnLimit } : {}),
         };
       } else if (
         !isLimitError
@@ -955,6 +965,8 @@ export class ChatConversationService implements ChatConversationPort {
           persistedInTranscript: false,
           accepted: false,
           requeueOnLimit: persistedDeferredTurn.requeueOnLimit,
+          restoreStatusOnLimit: persistedDeferredTurn.restoreStatusOnLimit,
+          restoreCompletedAtOnLimit: persistedDeferredTurn.restoreCompletedAtOnLimit,
         } : undefined,
         completedMessages: new Set(), completedTools: new Set(), pendingMessages: new Map(),
         retainedMessages: new Map(chat.state.harness?.unfinishedMessages?.nativeId === binding.nativeId
@@ -1052,7 +1064,11 @@ export class ChatConversationService implements ChatConversationPort {
     const transportLost = isDomainError(failure) && failure.code === "harness_transport_closed";
     if (transportLost && entry.native!.backend.harness.capabilities.remoteContinuity === 1) {
       const updated = await this.state.mutateState(chatId, (current) => ({
-        ...current.state, status: current.state.status === "blocked" ? "blocked" : "reconnecting", connectionStatus: "disconnected",
+        ...current.state,
+        status: current.state.status === "blocked" || isChatProviderLimitBlocked(current.state)
+          ? current.state.status
+          : "reconnecting",
+        connectionStatus: "disconnected",
         harness: { ...current.state.harness, lastFailure: diagnostic, activity: { observation: "unavailable", reason: "disconnected" } },
       }), { statusChangedAt: null });
       this.state.emitChatUpdated(updated);
@@ -1069,6 +1085,8 @@ export class ChatConversationService implements ChatConversationPort {
         errorOptions = {
           ...(turn.persistedInTranscript ? { rollbackMessageId: turn.message.id } : {}),
           ...(turn.requeueOnLimit?.length ? { requeueMessages: turn.requeueOnLimit } : {}),
+          ...(turn.restoreStatusOnLimit ? { blockedStatus: turn.restoreStatusOnLimit } : {}),
+          ...(turn.restoreCompletedAtOnLimit ? { blockedCompletedAt: turn.restoreCompletedAtOnLimit } : {}),
         };
       } else if (
         !isLimitFailure
@@ -1518,7 +1536,12 @@ export class ChatConversationService implements ChatConversationPort {
     streamState.chat = await this.updateState(streamState.chat, {
       ...streamState.chat.state,
       status: streamState.chat.state.status === "starting" || streamState.chat.state.status === "reconnecting"
-        ? streamState.chat.state.status : native.executing ? "streaming" : "idle",
+        ? streamState.chat.state.status
+        : native.executing
+          ? "streaming"
+          : isChatProviderLimitBlocked(streamState.chat.state)
+            ? streamState.chat.state.status
+            : "idle",
       startupStage: undefined,
       error: streamState.chat.state.harness?.providerLimit ? streamState.chat.state.error : undefined,
       interruptRequested: false,
@@ -2172,6 +2195,8 @@ export class ChatConversationService implements ChatConversationPort {
           errorOptions = {
             ...(turn.persistedInTranscript ? { rollbackMessageId: turn.message.id } : {}),
             ...(turn.requeueOnLimit?.length ? { requeueMessages: turn.requeueOnLimit } : {}),
+            ...(turn.restoreStatusOnLimit ? { blockedStatus: turn.restoreStatusOnLimit } : {}),
+            ...(turn.restoreCompletedAtOnLimit ? { blockedCompletedAt: turn.restoreCompletedAtOnLimit } : {}),
           };
         } else if (
           !isLimitStreamError

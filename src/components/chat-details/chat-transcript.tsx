@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { isQuestionOpen } from "@/shared/harness-questions";
+import { hasVisibleChatProviderLimit } from "@/shared/provider-limit";
 import { ConversationTranscript } from "../conversation-transcript";
 import type { ChatTranscriptProps } from "./types";
 import { ChatQuestions } from "./chat-questions";
@@ -87,8 +88,7 @@ export function ChatTranscript({
       ) : null}
       {chat.state.error
         && (readOnly || !hideAuthError || chat.state.error.code !== "harness_authentication_required")
-        && (!chat.state.harness?.providerLimit
-          || chat.state.status !== "blocked" && chat.state.harness.providerLimit.continuation?.status !== "paused") && (
+        && !hasVisibleChatProviderLimit(chat.state) && (
         <div className="mx-4 mt-3 rounded-md bg-red-50 p-3 text-sm text-red-800 dark:bg-red-900/20 dark:text-red-300">
           {chat.state.error.message}
         </div>

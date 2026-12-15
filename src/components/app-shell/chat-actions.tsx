@@ -119,8 +119,14 @@ export function useChatActions({
   }
 
   const markChatDone = useCallback(async (target: Chat): Promise<void> => {
-    if (markDonePendingRef.current || target.state.status === "done" || !isStandaloneChat(target)
-      || isChatBusyStatus(target.state.status) || target.state.status === "reconnecting") {
+    if (
+      markDonePendingRef.current
+      || target.state.status === "done"
+      || !isStandaloneChat(target)
+      || isChatBusyStatus(target.state.status)
+      || target.state.status === "reconnecting"
+      || target.state.harness?.providerLimit?.continuation?.status === "attempting"
+    ) {
       return;
     }
 
@@ -202,7 +208,10 @@ export function useChatActions({
         label: isMarkDonePending ? "Marking as Done..." : "Mark as Done",
         systemImage: "checkmark.circle",
         onAction: () => void markChatDone(chat),
-        disabled: isChatBusyStatus(status) || status === "reconnecting" || isMarkDonePending,
+        disabled: isChatBusyStatus(status)
+          || status === "reconnecting"
+          || chat.state.harness?.providerLimit?.continuation?.status === "attempting"
+          || isMarkDonePending,
       }] : []),
       {
         id: "trash-chat",

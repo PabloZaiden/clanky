@@ -153,6 +153,8 @@ export const HarnessConversationStateSchema = z.object({
       createdAt: z.string().min(1),
       clientId: z.string().min(1).optional(),
     })).optional(),
+    restoreStatusOnLimit: z.literal("done").optional(),
+    restoreCompletedAtOnLimit: z.string().min(1).optional(),
   }).optional(),
   remoteExecutionLost: z.literal(true).optional(),
   activeTurnAttachmentBytes: z.number().int().nonnegative().optional(),

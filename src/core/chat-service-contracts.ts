@@ -88,6 +88,8 @@ export interface MarkChatErrorOptions {
   commitMessage?: MessageData;
   requeueMessages?: readonly QueuedChatMessage[];
   subscriptionLimits?: SubscriptionLimitsSnapshot;
+  blockedStatus?: "blocked" | "done";
+  blockedCompletedAt?: string;
 }
 
 export interface DispatchMessageOptions {

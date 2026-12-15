@@ -29,7 +29,7 @@ import { KeyedOperationQueue } from "../utils/keyed-operation-queue";
 import { withTimeout } from "../utils/async-operation";
 import { requireMatchingHarnessBinding } from "../backends/harness-binding";
 import { updateQuestionAnswerStatus } from "@/shared/harness-questions";
-import { readProviderLimit } from "@/shared/provider-limit";
+import { isChatProviderLimitBlocked, readProviderLimit } from "@/shared/provider-limit";
 import type {
   ChatConversationPort,
   ChatInteractionPort,
@@ -172,7 +172,7 @@ export class ChatInteractionService implements ChatInteractionPort {
     };
     try {
       const previousLimit = chat.state.harness?.providerLimit;
-      if (chat.state.status === "blocked" && previousLimit) {
+      if (isChatProviderLimitBlocked(chat.state)) {
         return await this.enqueueMessage(chat, input);
       }
       const cancelled = previousLimit
@@ -190,7 +190,7 @@ export class ChatInteractionService implements ChatInteractionPort {
       } catch (error) {
         if (isDomainError(error) && readProviderLimit(error.code, error.details)) {
           const latest = await this.state.getChat(chatId);
-          if (latest && latest.state.status === "blocked" && latest.state.harness?.providerLimit) {
+          if (latest && isChatProviderLimitBlocked(latest.state)) {
             return latest;
           }
           throw error;
@@ -614,7 +614,7 @@ export class ChatInteractionService implements ChatInteractionPort {
     }
 
     const chat = await this.state.getChat(chatId);
-    if (!chat || chat.state.status === "blocked" || this.shouldQueueMessage(chat)) {
+    if (!chat || isChatProviderLimitBlocked(chat.state) || this.shouldQueueMessage(chat)) {
       return;
     }
 

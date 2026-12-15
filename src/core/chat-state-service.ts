@@ -563,6 +563,10 @@ export class ChatStateService implements ChatStatePort {
       }
 
       const standaloneBlocked = Boolean(limit && isStandaloneChat(current));
+      const blockedStatus = standaloneBlocked ? (options?.blockedStatus ?? "blocked") : "failed";
+      const completedAt = standaloneBlocked && options?.blockedStatus === "done" && options.blockedCompletedAt
+        ? options.blockedCompletedAt
+        : now;
       const rollbackMessageId = standaloneBlocked ? options?.rollbackMessageId : undefined;
       const nextMessages = rollbackMessageId
         ? current.state.messages.filter((entry) => entry.id !== rollbackMessageId)
@@ -578,13 +582,13 @@ export class ChatStateService implements ChatStatePort {
         ...current.state,
         messages: nextMessages,
         queuedMessages: nextQueuedMessages,
-        status: standaloneBlocked ? "blocked" : "failed",
+        status: blockedStatus,
         error: {
           message,
           timestamp: now,
           ...(code ? { code } : {}),
         },
-        completedAt: now,
+        completedAt,
         harness: {
           ...current.state.harness,
           lastFailure: readHarnessDiagnostic(details) ?? current.state.harness?.lastFailure,
@@ -625,6 +629,7 @@ export class ChatStateService implements ChatStatePort {
 
       return this.persistState(current, nextState, {
         ...(transcriptChanges ? { transcriptChanges } : {}),
+        ...(blockedStatus === "done" ? { statusChangedAt: null } : {}),
       });
     });
 

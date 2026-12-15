@@ -1,6 +1,7 @@
 import { createLogger } from "@pablozaiden/webapp/server";
 import type { ChatMetadata } from "@/shared/chat";
 import { isStandaloneChat } from "@/shared/chat";
+import { isChatProviderLimitBlocked } from "@/shared/provider-limit";
 import { chatEventEmitter } from "./event-emitter";
 import { chatManager } from "./chat-manager";
 import { runForEachActiveUser } from "./background-users";
@@ -51,7 +52,7 @@ class ChatProviderRecovery {
     const limit = chat.state.harness?.providerLimit;
     const continuation = limit?.continuation;
     const nextAttemptAt = continuation?.nextAttemptAt;
-    const eligible = isStandaloneChat(chat) && chat.state.status === "blocked"
+    const eligible = isStandaloneChat(chat) && isChatProviderLimitBlocked(chat.state)
       && limit?.kind !== "billing" && continuation?.status === "scheduled" && nextAttemptAt;
     if (eligible && existing?.interruptionId === limit!.id && existing.nextAttemptAt === nextAttemptAt) return;
     if (existing?.timer) clearTimeout(existing.timer);

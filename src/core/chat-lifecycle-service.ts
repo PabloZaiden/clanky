@@ -450,7 +450,12 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     if (!isStandaloneChat(chat)) {
       throw new ChatNotMarkableError();
     }
-    if (this.conversation.hasActiveStream(chatId) || isChatBusyStatus(chat.state.status) || chat.state.status === "reconnecting") {
+    if (
+      this.conversation.hasActiveStream(chatId)
+      || isChatBusyStatus(chat.state.status)
+      || chat.state.status === "reconnecting"
+      || chat.state.harness?.providerLimit?.continuation?.status === "attempting"
+    ) {
       throw new ChatBusyError();
     }
     if (chat.state.status === "done") {
@@ -468,7 +473,6 @@ export class ChatLifecycleService implements ChatLifecyclePort {
         interruptRequested: false,
         harness: {
           ...chat.state.harness,
-          providerLimit: undefined,
           activeTurnAttachmentBytes: 0,
         },
         lastActivityAt: now,

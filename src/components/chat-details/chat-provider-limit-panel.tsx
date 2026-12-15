@@ -1,7 +1,13 @@
 import { useRef, useState } from "react";
 import { useToast } from "@pablozaiden/webapp/web";
 import type { Chat } from "@/shared/chat";
-import { canAutoContinueProviderLimit, MAX_PROVIDER_CONTINUATION_ATTEMPTS, providerLimitLabel } from "@/shared/provider-limit";
+import {
+  canAutoContinueProviderLimit,
+  hasVisibleChatProviderLimit,
+  isChatProviderLimitBlocked,
+  MAX_PROVIDER_CONTINUATION_ATTEMPTS,
+  providerLimitLabel,
+} from "@/shared/provider-limit";
 import { apiRequest } from "../../lib/api-client";
 import { useWorkspaceReadOnly } from "../../context/workspace-access-context";
 import { Button } from "../common";
@@ -15,8 +21,8 @@ export function ChatProviderLimitPanel({ chat, onChatSnapshot }: {
   const [pending, setPending] = useState(false);
   const inFlight = useRef(false);
   const limit = chat.state.harness?.providerLimit;
-  const blocked = chat.state.status === "blocked";
-  if (!limit || !blocked && limit.continuation?.status !== "paused") return null;
+  const blocked = isChatProviderLimitBlocked(chat.state);
+  if (!limit || !hasVisibleChatProviderLimit(chat.state)) return null;
   const continuation = limit.continuation;
   const scheduled = continuation?.status === "scheduled";
   const attempting = continuation?.status === "attempting";

@@ -450,6 +450,7 @@ export class ChatSessionService implements ChatSessionPort {
 
   async reconnectSession(chat: Chat, options: ReconnectChatOptions = {}): Promise<Chat> {
     let reconnectingChat = chat;
+    const restoreDoneOnLimit = chat.state.status === "done";
     let cancelRecovery: (() => void) | undefined;
     try {
       const backend = await this.ensureBackendConnected(chat, options);
@@ -468,12 +469,12 @@ export class ChatSessionService implements ChatSessionPort {
       reconnectingChat = await this.state.mutateState(chat.config.id, (current) => ({
         ...current.state, status: "reconnecting", error: current.state.harness?.providerLimit ? current.state.error : undefined,
         ...(retainedRemote ? { connectionStatus: "connecting" as const } : { lastActivityAt: createTimestamp() }),
-      }), { statusChangedAt: retainedRemote ? null : undefined });
+      }), { statusChangedAt: retainedRemote || restoreDoneOnLimit ? null : undefined });
       if (!reconnectingChat.state.session?.id) {
         reconnectingChat = await this.ensureSession(reconnectingChat, backend, {
           signal: options.signal,
         });
-        return await this.finishReconnect(reconnectingChat);
+        return await this.finishReconnect(reconnectingChat, restoreDoneOnLimit);
       }
 
       const context = await this.sessionContext(reconnectingChat, backend);
@@ -518,7 +519,7 @@ export class ChatSessionService implements ChatSessionPort {
       if (existing.continuity === "live" && existing.configStale) {
         this.connectedMcpSignatures.set(backend, "\0stale");
       }
-      return await this.finishReconnect(reconnectingChat);
+      return await this.finishReconnect(reconnectingChat, restoreDoneOnLimit);
     } catch (error) {
       if (options.signal?.aborted) throw error;
       if (reconnectingChat === chat && !hasRemoteChatContinuity(chat)) throw error;
@@ -857,24 +858,26 @@ export class ChatSessionService implements ChatSessionPort {
     return { contextId: chat.config.id, binding: chat.state.session?.binding ?? undefined };
   }
 
-  private async finishReconnect(chat: Chat): Promise<Chat> {
+  private async finishReconnect(chat: Chat, restoreDoneOnLimit = false): Promise<Chat> {
     const retainedRemote = hasRemoteChatContinuity(chat);
     return this.state.mutateState(chat.config.id, (current) => {
       if (current.state.status !== "reconnecting") return undefined;
       const waiting = current.state.harness?.questions?.some((request) => request.blocking && isQuestionOpen(request));
       const status = waiting ? "waiting" : this.hasActiveStream(chat.config.id) ? "streaming"
-        : current.state.harness?.providerLimit ? "blocked" : "idle";
+        : current.state.harness?.providerLimit ? (restoreDoneOnLimit ? "done" : "blocked") : "idle";
       return {
         ...current.state,
         status,
-        error: status === "blocked" ? current.state.error : undefined,
+        error: status === "blocked" || (status === "done" && Boolean(current.state.harness?.providerLimit))
+          ? current.state.error
+          : undefined,
         connectionStatus: isExecutionHostChat(current) || hasRemoteChatContinuity(current)
           ? "connected"
           : current.state.connectionStatus,
         startupStage: undefined,
         ...(retainedRemote ? {} : { lastActivityAt: createTimestamp() }),
       };
-    }, { statusChangedAt: retainedRemote ? null : undefined });
+    }, { statusChangedAt: retainedRemote || restoreDoneOnLimit ? null : undefined });
   }
 }
 
