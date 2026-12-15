@@ -66,17 +66,17 @@ INSERT INTO execution_hosts (
 ) VALUES
   (
     'demo-host-local', 'demo-user', 'local', 'demo-local-node', 'demo-target-local', 1, NULL,
-    '2026-04-16T18:00:00.000Z', '2026-04-17T13:50:00.000Z', 'linux', 'x86_64',
+    '2026-04-16T18:00:00.000Z', '2026-04-17T13:50:00.000Z', 'linux', 'x64',
     '{"commandExecution":1,"fileOperations":2,"git":2,"managedWorktrees":2,"interactiveTerminal":1,"provisioning":1,"environmentLifecycle":1,"tcpTunnel":1,"serverHealth":1}'
   ),
   (
     'demo-host-build', 'demo-user', 'mesh', 'demo-build-node', 'demo-target-build', 3, NULL,
-    '2026-04-16T18:01:00.000Z', '2026-04-17T13:45:00.000Z', 'linux', 'x86_64',
+    '2026-04-16T18:01:00.000Z', '2026-04-17T13:45:00.000Z', 'linux', 'x64',
     '{"commandExecution":1,"fileOperations":2,"git":2,"managedWorktrees":2,"interactiveTerminal":1,"provisioning":1,"environmentLifecycle":1,"tcpTunnel":1,"serverHealth":1}'
   ),
   (
     'demo-host-mesh', 'demo-user', 'mesh', 'demo-worker-node', 'demo-target-mesh', 2, NULL,
-    '2026-04-16T18:02:00.000Z', '2026-04-17T13:48:00.000Z', 'linux', 'aarch64',
+    '2026-04-16T18:02:00.000Z', '2026-04-17T13:48:00.000Z', 'linux', 'arm64',
     '{"commandExecution":1,"fileOperations":2,"git":2,"managedWorktrees":2,"interactiveTerminal":1,"tcpTunnel":1,"serverHealth":1}'
   )
 ON CONFLICT(id) DO UPDATE SET
@@ -99,13 +99,27 @@ ON CONFLICT(id) DO UPDATE SET
 INSERT INTO mesh_controller_grants (
   controller_node_id, controller_instance_name, controller_public_key,
   controller_fingerprint, controller_encryption_public_key, grant_status,
-  created_at, updated_at, controller_endpoint, route_kind, relay_url, relay_fingerprint
+  created_at, updated_at, controller_endpoint, route_kind, relay_url, relay_fingerprint,
+  controller_supported_protocol_versions_json, controller_preferred_protocol_version,
+  controller_negotiated_protocol_version
 ) VALUES (
-  'demo-controller-node', 'Demo Clanky Controller', 'demo-controller-public-key',
-  'SHA256:demo-controller', 'demo-controller-encryption-key', 'active',
+  'demo-controller-node', 'Demo Clanky Controller',
+  '-----BEGIN PUBLIC KEY-----
+MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE98r8mGbfOV6w+SpfKbguVcrki2f+kMMa
+rsqcLKJ+XHNlxo/zs9WpHfs8xf3YX8JqlzTxfG5IKAJ5oEZCSvkmog6uhE68y45m
+Pg6hZkIHimI8iycs22ei+V3hQrbZgU5c
+-----END PUBLIC KEY-----',
+  'sha256:2deee126d6b0300a1246434d37a43989e9d819129edd579dd7ea7c7061b137ac',
+  '-----BEGIN PUBLIC KEY-----
+MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAESthdLeuoNr1fMuHo3vI4nHIMdcHFIcUV
+yo8oVZ0rEMKI0S8nfSJi4TOEEAP0tYkr1qF2HXJWp6eA1BxmH4MtrLRT6umjUte9
+7hBFtbJKv6oALeNEtqL1iHTUiso7lDnK
+-----END PUBLIC KEY-----',
+  'active',
   '2026-04-16T18:00:00.000Z', '2026-04-17T13:45:00.000Z',
   'https://clanky.demo.internal', 'relay',
-  'https://relay.demo.internal', 'SHA256:demo-relay'
+  'https://relay.demo.internal', 'sha256:7bb5a241e89b95517c51ad6a3b5fe1b8ff8b7298c2a21e3711baeb702838f2d9',
+  '[9]', 9, 9
 )
 ON CONFLICT(controller_node_id) DO UPDATE SET
   controller_instance_name = excluded.controller_instance_name,
@@ -118,14 +132,17 @@ ON CONFLICT(controller_node_id) DO UPDATE SET
   controller_endpoint = excluded.controller_endpoint,
   route_kind = excluded.route_kind,
   relay_url = excluded.relay_url,
-  relay_fingerprint = excluded.relay_fingerprint;
+  relay_fingerprint = excluded.relay_fingerprint,
+  controller_supported_protocol_versions_json = excluded.controller_supported_protocol_versions_json,
+  controller_preferred_protocol_version = excluded.controller_preferred_protocol_version,
+  controller_negotiated_protocol_version = excluded.controller_negotiated_protocol_version;
 
 INSERT INTO mesh_enrollment_tokens (
   id, user_id, token_hash, name, controller_node_id, controller_fingerprint,
   purpose, workspace_worker_enrollment_id, created_at, expires_at, consumed_at
 ) VALUES (
   'demo-enrollment-token', 'demo-user', 'sha256:demo-enrollment-token',
-  'Demo workspace worker', 'demo-controller-node', 'SHA256:demo-controller',
+  'Demo workspace worker', 'demo-controller-node', 'sha256:2deee126d6b0300a1246434d37a43989e9d819129edd579dd7ea7c7061b137ac',
   'workspace_worker', 'demo-worker-enrollment',
   '2026-04-17T12:00:00.000Z', '2026-04-18T12:00:00.000Z', NULL
 )
@@ -148,16 +165,30 @@ INSERT INTO mesh_worker_registrations (
   worker_accept_remote_execution, worker_config_revision, registration_scope,
   workspace_worker_enrollment_id, workspace_id, grant_status, last_seen_at,
   created_at, updated_at, worker_tls_certificate, worker_tls_fingerprint,
-  route_kind, relay_url, relay_fingerprint, worker_platform_os, worker_platform_architecture
+  route_kind, relay_url, relay_fingerprint, worker_platform_os, worker_platform_architecture,
+  worker_supported_protocol_versions_json, worker_preferred_protocol_version,
+  worker_negotiated_protocol_version
 ) VALUES (
   'demo-worker-node', 'demo-user', 'Demo Mesh Worker', 'https://mesh.demo.internal',
-  'https', 'demo-worker-public-key', 'SHA256:demo-worker',
-  'demo-worker-encryption-key', '/srv/mesh',
-  '{"shell":true,"git":true,"docker":true}',
+  'https',
+  '-----BEGIN PUBLIC KEY-----
+MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAESFD1IyvNgGNqhvZLo6RIE77AXwnSlXld
+t10TAtKAymq+F3EAoElO1WgNxK+gmGuwv6TRG/ZLnUZt53Ta/Nip5oqY3BOVv2Zk
+bHp4GlRPTgYmyx1k4VBsnYCq5A+3FNdF
+-----END PUBLIC KEY-----',
+  'sha256:d5d48602f826e77fe975d8f3b1ccafc9c6b8e0e3f5776ee49bf4031e7369269a',
+  '-----BEGIN PUBLIC KEY-----
+MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAECDP6t0cYR4+Gx6zGZ9G0KfIygcx7vjmX
+nMER5t4FSbdMEekcolnQHmz23T9vrqFDCBO6vYsikoDp/JZvfocHVQpAMDhcDfRo
+pXw8XfZlh+2AhFmNoKWdd516hv/bW+LH
+-----END PUBLIC KEY-----',
+  '/srv/mesh',
+  '{"commandExecution":1,"fileOperations":2,"git":2,"managedWorktrees":2,"interactiveTerminal":1,"tcpTunnel":1,"serverHealth":1}',
   1, 4, 'global', NULL, NULL, 'active', '2026-04-17T13:49:00.000Z',
   '2026-04-16T18:00:00.000Z', '2026-04-17T13:49:00.000Z',
-  'demo-tls-certificate', 'SHA256:demo-worker-tls',
-  'relay', 'https://relay.demo.internal', 'SHA256:demo-relay', 'linux', 'aarch64'
+  'demo-tls-certificate', 'sha256:85909f5e330f0a9bd7000fa0c3242344237a56de6ea00f3b6977fc2a83a7e019',
+  'direct', NULL, NULL, 'linux', 'arm64',
+  '[9]', 9, 9
 )
 ON CONFLICT(local_user_id, worker_node_id) DO UPDATE SET
   worker_instance_name = excluded.worker_instance_name,
@@ -183,7 +214,10 @@ ON CONFLICT(local_user_id, worker_node_id) DO UPDATE SET
   relay_url = excluded.relay_url,
   relay_fingerprint = excluded.relay_fingerprint,
   worker_platform_os = excluded.worker_platform_os,
-  worker_platform_architecture = excluded.worker_platform_architecture;
+  worker_platform_architecture = excluded.worker_platform_architecture,
+  worker_supported_protocol_versions_json = excluded.worker_supported_protocol_versions_json,
+  worker_preferred_protocol_version = excluded.worker_preferred_protocol_version,
+  worker_negotiated_protocol_version = excluded.worker_negotiated_protocol_version;
 
 INSERT INTO mesh_worker_kill_nonces (nonce, expires_at) VALUES
   ('demo-kill-nonce', '2026-04-18T12:00:00.000Z')
