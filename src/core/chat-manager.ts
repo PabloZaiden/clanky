@@ -26,6 +26,17 @@ import { ChatInteractionService } from "./chat-interaction-service";
 import { ChatQuestionService } from "./chat-question-service";
 import { ChatHistoryExportService } from "./chat-history-export-service";
 import { ChatHistoryRecoveryService } from "./chat-history-recovery-service";
+import {
+  CliSessionImportService,
+  type ImportCliSessionOptions,
+  type ListCliSessionsOptions,
+} from "./cli-session-import-service";
+import type { ExecutionHostRef } from "@/shared/execution-host";
+import type { ListCliSessionsResult } from "@/shared/cli-session-import";
+import type {
+  ImportCliSessionRequest,
+  ListCliSessionsQuery,
+} from "@/contracts/schemas/cli-session-import";
 import { ChatAttachmentService } from "./chat-attachment-service";
 import { ChatDirectoryService } from "./chat-directory-service";
 import type {
@@ -132,6 +143,13 @@ function createChatServices(emitter: SimpleEventEmitter<ChatEvent>): ChatService
     conversation: conversationService,
     historyExport,
   });
+  const cliSessionImport = new CliSessionImportService({
+    state,
+    lifecycle,
+    worktree,
+    conversation: conversationService,
+    historyExport,
+  });
 
   return {
     trash: new ChatTrashService(state, lifecycle, conversationService),
@@ -142,6 +160,7 @@ function createChatServices(emitter: SimpleEventEmitter<ChatEvent>): ChatService
     conversation: conversationService,
     interaction: interactionService,
     historyRecovery,
+    cliSessionImport,
   };
 }
 
@@ -367,6 +386,21 @@ export class ChatManager {
   ): Promise<Chat | null> {
     return this.services.trash.runLiveOperation(chatId, () =>
       this.services.historyRecovery.continueFromHistory(chatId, options));
+  }
+
+  async listCliSessions(
+    ref: ExecutionHostRef,
+    query: ListCliSessionsQuery,
+    options?: ListCliSessionsOptions,
+  ): Promise<ListCliSessionsResult> {
+    return this.services.cliSessionImport.listSessions(ref, query, options);
+  }
+
+  async importCliSession(
+    request: ImportCliSessionRequest,
+    options?: ImportCliSessionOptions,
+  ): Promise<Chat> {
+    return this.services.cliSessionImport.importSession(request, options);
   }
 
   async sendMessage(chatId: string, options: ChatMessageOptions): Promise<Chat> {

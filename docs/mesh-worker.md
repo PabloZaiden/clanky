@@ -227,6 +227,17 @@ or controller revocation. Credentials remain native to each worker and are not
 persisted by the controller. See
 [provider authentication](harnesses.md#provider-authentication).
 
+### External CLI session import
+
+Workers that support discovering and reading native external provider CLI
+sessions advertise the additive `cliSessionImport: 1` execution-host
+capability. Session listing and read-only transcript pagination run on the
+source worker through the existing Mesh execution RPC channel using each
+provider's official API, with responses bounded to stay well below the Mesh
+result-size limit. Workers without `cliSessionImport: 1` remain compatible,
+and the controller reports that a worker update is required when targeting
+those hosts.
+
 ### Optional aggregated directory trees
 
 Workers can advertise `directoryTree` alongside the unchanged

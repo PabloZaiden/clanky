@@ -28,23 +28,34 @@ export class OpenCodeRuntime {
     env?: NodeJS.ProcessEnv;
     executable?: string;
     profileDirectory?: string;
+    isolateProfile?: boolean;
   }, signal?: AbortSignal): Promise<OpenCodeRuntime> {
     if (signal?.aborted) throw new HarnessError("harness_connection_aborted", "OpenCode startup was cancelled.");
     const executable = options.executable ?? Bun.which("opencode2", { PATH: options.env?.["PATH"] ?? process.env["PATH"] });
     if (!executable) throw new HarnessError("harness_runtime_unavailable", "OpenCode 2 CLI is not installed on the execution host.");
-    const profile = options.profileDirectory ?? join(resolveAppDataDir({ envPrefix: "CLANKY", appDirectoryName: ".clanky" }), "native", "opencode2");
-    const data = join(profile, "data");
-    const cache = join(profile, "cache");
-    const state = join(profile, "state");
-    await Promise.all([data, cache, state].map((path) => mkdir(path, { recursive: true, mode: 0o700 })));
+    const isolateProfile = options.isolateProfile ?? true;
+    const profile = isolateProfile
+      ? (options.profileDirectory ?? join(resolveAppDataDir({ envPrefix: "CLANKY", appDirectoryName: ".clanky" }), "native", "opencode2"))
+      : (options.profileDirectory ?? "");
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      ...options.env,
+      OPENCODE_DISABLE_AUTOUPDATE: "1",
+    };
+    if (isolateProfile) {
+      const data = join(profile, "data");
+      const cache = join(profile, "cache");
+      const state = join(profile, "state");
+      await Promise.all([data, cache, state].map((path) => mkdir(path, { recursive: true, mode: 0o700 })));
+      env["XDG_DATA_HOME"] = data;
+      env["XDG_CACHE_HOME"] = cache;
+      env["XDG_STATE_HOME"] = state;
+    }
     const password = crypto.randomUUID();
+    env["OPENCODE_SERVER_PASSWORD"] = password;
     const subprocess = Bun.spawn([executable, "serve", "--stdio", "--hostname", "127.0.0.1", "--port", "0", "--log-level", "error"], {
       cwd: options.directory,
-      env: {
-        ...process.env, ...options.env,
-        XDG_DATA_HOME: data, XDG_CACHE_HOME: cache, XDG_STATE_HOME: state,
-        OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_SERVER_PASSWORD: password,
-      },
+      env,
       stdin: "pipe", stdout: "pipe", stderr: "pipe",
     });
     const ready = Promise.withResolvers<string>();

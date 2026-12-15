@@ -13,6 +13,7 @@ export * from "./directory-tree-walker";
 export * from "./file-system-service";
 export * from "./settings-maintenance-service";
 export * from "./chat-manager";
+export * from "./cli-session-import-service";
 export * from "./automation-manager";
 export * from "./automation-transfer-service";
 export * from "./automation-runner";

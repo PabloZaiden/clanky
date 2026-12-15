@@ -9,6 +9,7 @@ import { getChatWorkspaceId, isStandaloneChat, isWorkspaceChat, type ChatConfig 
 import type { ChatConfigUpdates } from "../../core/chat-service-contracts";
 import {
   CreateChatRequestSchema,
+  ImportCliSessionRequestSchema,
   UpdateChatRequestSchema,
 } from "@/contracts/schemas";
 import { errorResponse, internalErrorResponse, requireWorkspace, successResponse } from "../helpers";
@@ -174,6 +175,60 @@ export const chatsCrudRoutes = defineRoutes({
         return internalErrorResponse(error, {
           error: "create_failed",
           message: "Failed to create chat",
+          status: 500,
+        }, undefined, "chats");
+      }
+    },
+  },
+
+  "/api/chats/import-cli-session": {
+    auth: "user",
+    sameOrigin: "mutations",
+    description: "Import an external provider CLI session from an execution host into a workspace chat.",
+    requestSchema: ImportCliSessionRequestSchema,
+    operations: {
+      POST: {
+        description: "Import an external provider CLI session into a new chat configured to continue from history; permission requests are automatically approved.",
+        requestSchema: ImportCliSessionRequestSchema,
+        querySchema: undefined,
+        automation: {
+          policy: "confirm",
+          reason: "Imports an external CLI session into a new workspace chat with automatic permission approval.",
+        },
+      },
+    },
+    async POST(req: Request, ctx): Promise<Response> {
+      const validation = await parseAndValidate(ImportCliSessionRequestSchema, req);
+      if (!validation.success) {
+        return validation.response;
+      }
+
+      const body = validation.data;
+      const workspace = await requireWorkspace(body.workspaceId);
+      if (workspace instanceof Response) {
+        return workspace;
+      }
+
+      try {
+        const chat = await chatManager.importCliSession(body, {
+          userId: ctx.requireUser().id,
+          signal: req.signal,
+        });
+        return Response.json(await toLightweightChat(chat), { status: 201 });
+      } catch (error) {
+        const knownErrorResponse = chatActionErrorResponse(error);
+        if (knownErrorResponse) {
+          return knownErrorResponse;
+        }
+        log.error("Failed to import CLI session", {
+          workspaceId: body.workspaceId,
+          provider: body.source.provider,
+          hostKind: body.source.hostKind,
+          error: String(error),
+        });
+        return internalErrorResponse(error, {
+          error: "import_cli_session_failed",
+          message: "Failed to import CLI session",
           status: 500,
         }, undefined, "chats");
       }

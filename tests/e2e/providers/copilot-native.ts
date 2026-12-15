@@ -2,7 +2,7 @@
  * External Copilot SDK stdio peer with durable sessions and immediate steering.
  */
 
-import { mkdir } from "node:fs/promises";
+import { mkdir, readdir } from "node:fs/promises";
 import { $ } from "bun";
 import { join } from "node:path";
 import { parseJsonRpcMessage, type JsonRpcId, type JsonRpcMessage } from "./codex-json-rpc";
@@ -60,6 +60,18 @@ async function loadSession(id: string): Promise<Session | undefined> {
   const session: Session = { ...await file.json(), processing: false };
   sessions.set(id, session);
   return session;
+}
+
+async function loadAllSessions(): Promise<Session[]> {
+  const entries = await readdir(stateDirectory).catch(() => [] as string[]);
+  const loaded: Session[] = [];
+  for (const name of entries) {
+    if (!name.endsWith(".json")) continue;
+    const id = decodeURIComponent(name.slice(0, -".json".length));
+    const session = await loadSession(id);
+    if (session) loaded.push(session);
+  }
+  return loaded;
 }
 
 async function save(): Promise<void> {
@@ -473,12 +485,70 @@ async function dispatch(frame: JsonRpcMessage): Promise<void> {
       result = { sessionId: session.id, capabilities: {} };
       break;
     }
+    case "session.list": {
+      const all = await loadAllSessions();
+      const filter = params["filter"] && typeof params["filter"] === "object"
+        ? params["filter"] as Record<string, unknown>
+        : undefined;
+      const filterCwd = typeof filter?.["cwd"] === "string" ? filter["cwd"] : undefined;
+      result = {
+        sessions: all
+          .filter((entry) => !filterCwd || entry.directory === filterCwd)
+          .map((entry) => ({
+            sessionId: entry.id,
+            startTime: String(entry.events[0]?.["timestamp"] ?? new Date().toISOString()),
+            modifiedTime: String(entry.events.at(-1)?.["timestamp"] ?? new Date().toISOString()),
+            summary: typeof entry.metadata["summary"] === "string" ? entry.metadata["summary"] : undefined,
+            isRemote: false,
+            context: { cwd: entry.directory },
+          })),
+      };
+      break;
+    }
+    case "sessions.getClientMetadata": {
+      const ids = Array.isArray(params["sessionIds"]) ? params["sessionIds"] : [];
+      const keys = Array.isArray(params["keys"]) ? params["keys"] : [];
+      const entries = [];
+      for (const rawId of ids) {
+        if (typeof rawId !== "string") continue;
+        const found = await loadSession(rawId);
+        if (!found) {
+          entries.push({ sessionId: rawId, status: "not_found", metadata: {} });
+          continue;
+        }
+        const filtered: Record<string, string> = {};
+        for (const key of keys) {
+          if (typeof key === "string" && typeof found.metadata[key] === "string") {
+            filtered[key] = found.metadata[key]!;
+          }
+        }
+        entries.push({ sessionId: rawId, status: "ok", metadata: filtered });
+      }
+      result = entries;
+      break;
+    }
+    case "sessions.readPersistedEvents": {
+      if (!session) throw new Error("Persisted session not found.");
+      const maximum = typeof params["max"] === "number" ? params["max"] : 200;
+      const forward = params["direction"] !== "backward";
+      const position = params["cursor"] === undefined ? (forward ? 0 : session.events.length) : Number(params["cursor"]);
+      const start = forward ? position : Math.max(0, position - maximum);
+      const end = forward ? Math.min(session.events.length, position + maximum) : position;
+      result = {
+        events: session.events.slice(start, end),
+        cursor: String(forward ? end : start),
+        hasMore: forward ? end < session.events.length : start > 0,
+        cursorStatus: "ok",
+      };
+      break;
+    }
     case "session.getMetadata":
       result = {
         session: session ? {
           sessionId: session.id,
-          startTime: session.events[0]!["timestamp"],
-          modifiedTime: session.events.at(-1)!["timestamp"],
+          startTime: String(session.events[0]?.["timestamp"] ?? new Date().toISOString()),
+          modifiedTime: String(session.events.at(-1)?.["timestamp"] ?? new Date().toISOString()),
+          summary: typeof session.metadata["summary"] === "string" ? session.metadata["summary"] : undefined,
           isRemote: false,
           context: { cwd: session.directory },
         } : null,

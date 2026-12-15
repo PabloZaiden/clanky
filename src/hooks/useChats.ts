@@ -5,10 +5,12 @@ import type { Chat, ChatActivityUpdate } from "@/shared";
 import type {
   CreateChatRequest,
   CreateExecutionHostChatRequest,
+  ImportCliSessionRequest,
   InterruptChatRequest,
   SendChatMessageRequest,
   UpdateChatRequest,
 } from "@/contracts";
+import { importCliSession as importCliSessionRequest } from "../lib/cli-session-import-api";
 import {
   getExecutionHostSourceId,
   type ExecutionHostRef,
@@ -58,6 +60,7 @@ export interface UseChatsResult {
     host: ExecutionHostRef,
     request: CreateExecutionHostChatRequest,
   ) => Promise<Chat>;
+  importCliSession: (request: ImportCliSessionRequest) => Promise<Chat>;
   updateChat: (id: string, request: UpdateChatRequest) => Promise<Chat | null>;
   markChatDone: (id: string) => Promise<Chat | null>;
   deleteChat: (id: string) => Promise<boolean>;
@@ -151,6 +154,26 @@ export function useChats(includePrivatePullRequests: boolean): UseChatsResult {
       action: "Create execution-host chat",
       fallbackMessage: "Failed to create chat",
     }), (previous, chat) => reconcileChat(previous, chat, true));
+  }, [mutate]);
+
+  const importCliSession = useCallback(async (
+    request: ImportCliSessionRequest,
+  ): Promise<Chat> => {
+    try {
+      setError(null);
+      return await mutate(
+        (signal) => importCliSessionRequest(request, signal),
+        (previous, chat) => reconcileChat(previous, chat, true),
+      );
+    } catch (importError) {
+      log.error("Failed to import CLI session", {
+        workspaceId: request.workspaceId,
+        provider: request.source.provider,
+        error: String(importError),
+      });
+      setError(String(importError));
+      throw importError;
+    }
   }, [mutate]);
 
   const updateChat = useCallback(async (id: string, request: UpdateChatRequest): Promise<Chat | null> => {
@@ -278,6 +301,7 @@ export function useChats(includePrivatePullRequests: boolean): UseChatsResult {
     createChat,
     createChatHere,
     createExecutionHostChat,
+    importCliSession,
     updateChat,
     markChatDone,
     deleteChat,

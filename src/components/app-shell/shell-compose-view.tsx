@@ -38,6 +38,9 @@ interface ComposeViewProps {
   navigateWithinShell: (route: WebAppRoute) => void;
   createChat: (request: import("@/contracts").CreateChatRequest) => Promise<import("@/shared").Chat>;
   createExecutionHostChat: UseChatsResult["createExecutionHostChat"];
+  importCliSession: UseChatsResult["importCliSession"];
+  executionHosts: ExecutionHostDescriptor[];
+  executionHostsLoading: boolean;
   startAutomationImport: (workspaceId: string) => void;
   dashboardData: UseDashboardDataResult;
   automations: UseAutomationsResult;
@@ -59,6 +62,9 @@ export function ComposeView(props: ComposeViewProps) {
     navigateWithinShell,
     createChat,
     createExecutionHostChat,
+    importCliSession,
+    executionHosts,
+    executionHostsLoading,
     dashboardData,
     automations,
     workspaces,
@@ -117,9 +123,12 @@ export function ComposeView(props: ComposeViewProps) {
         workspaces={workspaces}
         workspacesLoading={workspacesLoading}
         workspaceError={workspaceError}
+        executionHosts={executionHosts}
+        executionHostsLoading={executionHostsLoading}
         dashboardData={dashboardData}
         navigateWithinShell={navigateWithinShell}
         createChat={createChat}
+        importCliSession={importCliSession}
       />
     );
   }

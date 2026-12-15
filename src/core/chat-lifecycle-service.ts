@@ -175,8 +175,20 @@ export class ChatLifecycleService implements ChatLifecyclePort {
       );
     }
 
-    const id = crypto.randomUUID();
+    const id = options.chatId ?? crypto.randomUUID();
     const state = createInitialChatState(id);
+    if (options.initialStatus !== undefined) {
+      state.status = options.initialStatus;
+    }
+    if (options.initialStartupStage !== undefined) {
+      state.startupStage = options.initialStartupStage;
+    }
+    if (options.initialMessages !== undefined) {
+      state.messages = options.initialMessages;
+    }
+    if (options.initialToolCalls !== undefined) {
+      state.toolCalls = options.initialToolCalls;
+    }
     if (options.sharedGroup) {
       state.worktree = options.sharedGroup;
     } else if (groupExecution) {
@@ -238,6 +250,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
         autoApprovePermissions: true,
         skipBaseBranchSync: options.syncBaseBranch === false,
         baseBranch: isGitBackedWorkspace(workspace) ? options.baseBranch : undefined,
+        ...(options.isPrivate === true ? { isPrivate: true } : {}),
         createdAt: now,
         updatedAt: now,
         mode: DEFAULT_CHAT_CONFIG.mode,
@@ -266,7 +279,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
             worktree: await timer.measure("worktree_preparation", () => this.worktree.prepareWorktreeState(initialChat, {
               syncBaseBranch: options.syncBaseBranch ?? true,
             })),
-            startupStage: undefined,
+            startupStage: options.initialStartupStage,
             lastActivityAt: initialChat.state.lastActivityAt ?? createTimestamp(),
           },
         }

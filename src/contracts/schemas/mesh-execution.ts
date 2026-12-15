@@ -14,6 +14,7 @@ import { HARNESS_ADAPTER_IDS } from "@/shared/harness-events";
 import { HarnessConversationBindingSchema } from "./harness";
 import { WorkerMcpOperationSchema } from "./workspace-mcp";
 import { WorkerProviderAuthOperationSchema } from "./provider-auth";
+import { WorkerCliSessionOperationSchema } from "./cli-session-import";
 
 const MeshExecutionPathSchema = z.string().min(1).max(16_384);
 const MeshExecutionProtocolVersionSchema = MeshProtocolVersionSchema;
@@ -103,6 +104,7 @@ export const MeshExecutionRpcRequestSchema = z.object({
   agentProvider: AgentProviderSchema.optional(),
   mcpOperation: WorkerMcpOperationSchema.optional(),
   providerAuthOperation: WorkerProviderAuthOperationSchema.optional(),
+  cliSessionOperation: WorkerCliSessionOperationSchema.optional(),
   path: MeshExecutionPathSchema.optional(),
   sourcePath: MeshExecutionPathSchema.optional(),
   destinationPath: MeshExecutionPathSchema.optional(),
@@ -213,6 +215,27 @@ export const MeshExecutionRpcRequestSchema = z.object({
       code: z.ZodIssueCode.custom,
       path: ["operation"],
       message: "Provider auth operations do not accept command inputs.",
+    });
+  }
+  if (value.operation === "cliSession" && !value.cliSessionOperation) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["cliSessionOperation"],
+      message: "CLI session operations require cliSessionOperation.",
+    });
+  }
+  if (
+    value.operation === "cliSession"
+    && (
+      value.command !== undefined
+      || value.args !== undefined
+      || value.env !== undefined
+    )
+  ) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["operation"],
+      message: "CLI session operations do not accept command inputs.",
     });
   }
 });
