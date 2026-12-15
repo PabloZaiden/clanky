@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { type TranscriptFileLinkContext, type TranscriptFileLinkTarget } from "./log-viewer";
 import {
-  getChatWorkspaceId, getExecutionHostSourceId, type ExecutionHostDescriptor, type Workspace,
+  getChatWorkspaceId, getExecutionHostSourceId, isWorkspaceChat, type ExecutionHostDescriptor, type Workspace,
 } from "@/shared";
 import { appAbsoluteUrl } from "../lib/public-path";
 import { replaceWebAppRoute, routeToHash, useHeaderActions, useToast, type WebAppRoute } from "@pablozaiden/webapp/web";
@@ -327,7 +327,7 @@ export function ChatDetails({
             </div>
           ) : null}
           <ChatMcpAuthBanner
-            workspaceId={getChatWorkspaceId(chat) ?? null}
+            workspaceId={isWorkspaceChat(chat) ? getChatWorkspaceId(chat) : null}
             readOnly={readOnly}
           />
           <ChatPermissionPanel
