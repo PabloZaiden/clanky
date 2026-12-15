@@ -6,9 +6,7 @@ import type { QuestionInfo } from "@/shared/harness-events";
 import { HarnessError } from "../backends/harness-errors";
 import {
   getMessageAttachmentKind,
-  getMessageAttachmentByteLength,
   MESSAGE_ATTACHMENT_LIMIT,
-  MESSAGE_ATTACHMENT_MAX_TURN_BYTES,
   type MessageAttachment,
 } from "@/shared/message-attachments";
 
@@ -21,7 +19,6 @@ export function validateQuestionAnswers(
   const images = attachments.flat();
   if ((attachments.length && attachments.length !== questions.length)
     || images.length > MESSAGE_ATTACHMENT_LIMIT
-    || getMessageAttachmentByteLength(images) > MESSAGE_ATTACHMENT_MAX_TURN_BYTES
     || new Set(images.map((image) => image.id)).size !== images.length
     || images.some((image) => getMessageAttachmentKind(image) !== "image")) {
     throw new HarnessError("harness_question_invalid", "The answer images do not match the question request or attachment limits.");

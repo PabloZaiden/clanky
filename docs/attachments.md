@@ -5,9 +5,12 @@ all extensions and MIME types. File paste works when the browser exposes actual
 files; ordinary clipboard text still inserts text. Browsers may not expose
 every operating-system clipboard format.
 
-User-upload limits are unchanged: 20 attachments per message, 20 MiB per file
-and 60 MiB combined per provider turn, including grouped queued input and steering.
-Empty non-image files are supported. These quotas do not apply to
+Up to 20 attachments can be included per message. Clanky does not enforce a
+per-file or per-turn byte cap: attachments upload in binary chunks and persist
+as chunked binary blobs in the database, streaming to the execution host and on
+download. Empty non-image files are supported. Model and provider limits still
+apply when a provider receives inline images or inspects materialized files.
+These rules do not restrict
 [provider-generated images](harnesses.md#provider-generated-images).
 
 ## Images in question answers
@@ -19,9 +22,9 @@ Text paste still works normally. You can send text with images or images alone;
 numeric answers and questions restricted to offered choices do not accept images.
 Explicit text-length and selection constraints still apply.
 
-Each image belongs to the answer where it was pasted. The usual attachment
-count and combined-size limits apply across the entire question response.
-Original images remain in the conversation transcript, including after restart.
+Each image belongs to the answer where it was pasted. The 20-attachment count
+limit applies across the entire question response. Original images remain in
+the conversation transcript, including after restart.
 
 Message-based questions send images through the ordinary inline-image pipeline.
 Native question callbacks that accept only text instead receive filenames and

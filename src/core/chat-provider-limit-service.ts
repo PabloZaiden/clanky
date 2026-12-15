@@ -12,7 +12,6 @@ import {
   resolveProviderLimitRetryAt,
 } from "@/shared/provider-limit";
 import type { ChatProviderLimit, ProviderContinuation } from "@/shared/provider-limit";
-import { MESSAGE_ATTACHMENT_MAX_TURN_BYTES } from "@/shared/message-attachments";
 import { createTimestamp } from "@/shared/events";
 import { isDomainError } from "../domain/domain-error";
 import { HarnessError } from "../backends/harness-errors";
@@ -21,7 +20,7 @@ import { requireCollaborationActor, requireCurrentUserId, runWithCollaborationAc
 import { withWorkspaceAccess } from "./collaboration-authority";
 import type { ChatConversationPort, ChatSessionPort, ChatStatePort } from "./chat-service-contracts";
 import { pruneSupersededOrphanedInputReceipts } from "./harness-input-ledger";
-import { chatAttachmentBudgetError, selectQueuedMessageBatch } from "./chat-queued-messages";
+import { selectQueuedMessageBatch } from "./chat-queued-messages";
 
 const log = createLogger("chat-provider-limit-service");
 const CONTINUE_MESSAGE = "Continue the interrupted task from the current conversation and project state. Check what has already completed before taking further actions; do not blindly repeat earlier operations.";
@@ -249,9 +248,6 @@ export class ChatProviderLimitService {
       batch = selectQueuedMessageBatch(current);
     }
     if (batch.entries.length > 0) {
-      if (batch.attachmentBytes > MESSAGE_ATTACHMENT_MAX_TURN_BYTES) {
-        throw chatAttachmentBudgetError(batch.attachmentBytes);
-      }
       return this.dependencies.conversation.dispatchMessage(current, {
         message: batch.message,
         attachments: batch.attachments,

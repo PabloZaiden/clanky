@@ -1,8 +1,8 @@
 import type { ChatTranscript } from "./chat-transcript";
 import type { PersistedMessage } from "./conversation";
-import type { MessageAttachment } from "./message-attachments";
+import type { MessageAttachment, MessageAttachmentBase } from "./message-attachments";
 
-export interface TranscriptAttachmentReference extends Omit<MessageAttachment, "data"> {
+export interface TranscriptAttachmentReference extends MessageAttachmentBase {
   resourceUrl: string;
 }
 
@@ -17,10 +17,12 @@ export function projectTranscriptMessage(message: TranscriptMessage, baseUrl: st
   return {
     ...message,
     attachments: message.attachments.map((attachment) => {
-      if (!("data" in attachment)) return attachment;
-      const { data: _data, ...metadata } = attachment;
+      if ("resourceUrl" in attachment) return attachment;
       return {
-        ...metadata,
+        id: attachment.id,
+        filename: attachment.filename,
+        mimeType: attachment.mimeType,
+        size: attachment.size,
         resourceUrl: `${baseUrl}/messages/${encodeURIComponent(message.id)}/attachments/${encodeURIComponent(attachment.id)}`,
       };
     }),

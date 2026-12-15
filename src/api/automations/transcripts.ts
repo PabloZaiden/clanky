@@ -98,8 +98,9 @@ export const transcriptRoutes = defineRoutes({
     description: "Read one original attachment from an owned automation run; non-image files download without rendering.",
     operations: { GET: { requestSchema: undefined, querySchema: undefined, automation: executionAutomation("read", "Attachments require file delivery.", { responseFormat: "file" }) } },
     async GET(req: Request, ctx): Promise<Response> {
+      ctx.server?.timeout(req, 0);
       try {
-        return transcriptAttachmentResponse(req, await getTranscriptAttachment(
+        return await transcriptAttachmentResponse(req, await getTranscriptAttachment(
           { kind: "automation-run", id: ctx.params["id"]! }, ctx.params["messageId"]!, ctx.params["attachmentId"]!,
         ));
       } catch (error) {

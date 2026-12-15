@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { useToast } from "@pablozaiden/webapp/web";
-import { getMessageAttachmentExtension, type TranscriptAttachment } from "@/shared";
+import {
+  formatAttachmentSize,
+  getMessageAttachmentExtension,
+  isInlineMessageAttachment,
+  type TranscriptAttachment,
+} from "@/shared";
 import { appSaveResource } from "../../lib/public-path";
 
 export function FileAttachment({ attachment }: { attachment: TranscriptAttachment }) {
@@ -33,6 +38,9 @@ export function FileAttachment({ attachment }: { attachment: TranscriptAttachmen
           signal: controller.signal,
         });
         return;
+      }
+      if (!isInlineMessageAttachment(attachment)) {
+        throw new Error("The saved attachment is unavailable for direct download.");
       }
       if (urlRef.current) URL.revokeObjectURL(urlRef.current);
       const bytes = Uint8Array.from(atob(attachment.data), (character) => character.charCodeAt(0));
@@ -71,7 +79,7 @@ export function FileAttachment({ attachment }: { attachment: TranscriptAttachmen
       <span className="min-w-0">
         <span className="block truncate text-xs text-gray-700 dark:text-gray-200">{attachment.filename}</span>
         <span className="block text-[11px] text-gray-500 dark:text-gray-400">
-          {attachment.size === 0 ? "0 bytes" : `${Math.max(1, Math.round(attachment.size / 1024))} KB`}
+          {formatAttachmentSize(attachment.size)}
         </span>
       </span>
     </button>

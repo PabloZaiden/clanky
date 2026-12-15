@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Button, ErrorState, useWebAppRuntime, type WebAppResourceUrl } from "@pablozaiden/webapp/web";
-import type { TranscriptAttachment } from "@/shared";
+import { formatAttachmentSize, type TranscriptAttachment } from "@/shared";
 import { appResourceUrl } from "../../lib/public-path";
 import { ImageViewerModal } from "../ImageViewerModal";
 import { useViewportVisibility } from "./use-viewport-visibility";
@@ -10,7 +10,10 @@ export function ImageAttachment({ attachment }: { attachment: TranscriptAttachme
   const runtime = useWebAppRuntime();
   const isReference = "resourceUrl" in attachment;
   const src = isReference
-    ? attachment.resourceUrl : `data:${attachment.mimeType};base64,${attachment.data}`;
+    ? attachment.resourceUrl
+    : "data" in attachment
+      ? `data:${attachment.mimeType};base64,${attachment.data}`
+      : "";
   const identity = useMemo(() => ({
     src, isReference, scope: runtime.scope, generation: runtime.generation,
     ready: runtime.ready, error: runtime.error,
@@ -94,7 +97,7 @@ export function ImageAttachment({ attachment }: { attachment: TranscriptAttachme
           alt: attachment.filename,
           title: attachment.filename,
           mimeType: attachment.mimeType,
-          description: `${Math.max(1, Math.round(attachment.size / 1024))} KB`,
+          description: formatAttachmentSize(attachment.size),
         } : null}
         onClose={() => setSelected(false)}
       />

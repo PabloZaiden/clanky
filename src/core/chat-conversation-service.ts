@@ -21,7 +21,7 @@ import type {
   TranscriptChangeSet,
 } from "@/shared";
 import { createTranscriptChangeSet, shouldIncludeConversationTranscriptLog } from "@/shared";
-import { getMessageAttachmentByteLength } from "@/shared/message-attachments";
+import { attachmentUploadService } from "./attachment-upload-service";
 import {
   ChatBusyError,
   getChatWorkspaceId,
@@ -421,12 +421,9 @@ export class ChatConversationService implements ChatConversationPort {
         completedAt: undefined,
         activeMessageId: undefined,
         interruptRequested: false,
-        harness: {
-          ...(answerInputId
-            ? updateQuestionAnswerStatus(answerHarness, answerInputId, "submitting")
-            : chat.state.harness),
-          activeTurnAttachmentBytes: getMessageAttachmentByteLength(input.attachments),
-        },
+        harness: answerInputId
+          ? updateQuestionAnswerStatus(answerHarness, answerInputId, "submitting")
+          : chat.state.harness,
       };
       let current = await timer.measure("message_persistence", () => deferInitialAppend
         ? this.updateState(chat, startingState, { expectedStatus: chat.state.status })
@@ -524,6 +521,7 @@ export class ChatConversationService implements ChatConversationPort {
           current = await this.appendMessage(current, userMessage, {});
         }
       }
+      const resolvedAttachments = await attachmentUploadService.resolveInlineImageAttachments(input.attachments);
       const prompt: PromptInput = {
         parts: [
           ...(historyPromptContext
@@ -531,7 +529,7 @@ export class ChatConversationService implements ChatConversationPort {
             : []),
           ...buildPromptParts(
             matchesPlanningKickoff ? userMessage.content : input.message,
-            input.attachments, attachmentFiles,
+            resolvedAttachments, attachmentFiles,
           ),
         ],
         model: current.config.model,

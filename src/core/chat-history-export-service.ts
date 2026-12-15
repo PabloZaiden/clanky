@@ -31,6 +31,7 @@ import { ManagedPathService } from "./managed-path-service";
 import { requireExecutionOwnerUserId } from "../context/user-context";
 import type { ChatStatePort } from "./chat-service-contracts";
 import { getCanonicalMessageAttachmentMimeType, getMessageAttachmentKind } from "@/shared/message-attachments";
+import { attachmentUploadService } from "./attachment-upload-service";
 import { conversationAttachmentService } from "./conversation-attachment-service";
 
 const CHAT_HISTORY_EXPORT_TTL_MS = 24 * 60 * 60 * 1000;
@@ -772,26 +773,25 @@ export class ChatHistoryExportService {
         fileName,
       );
       if (writeAttachments) {
-        const bytes = Buffer.from(attachment.data, "base64");
-        if (
-          bytes.byteLength !== attachment.size
-          || bytes.toString("base64").replace(/=+$/, "") !== attachment.data.replace(/=+$/, "")
-        ) {
-          throw new DomainError(
-            "chat_history_export_incomplete",
-            `The saved attachment '${attachment.filename}' is incomplete and cannot be exported.`,
+        try {
+          await attachmentUploadService.writeAttachmentToExecutor(
+            executor,
+            attachmentPath,
+            attachment,
+            { signal },
           );
-        }
-        const result = await executor.writeFileStream?.(
-          attachmentPath,
-          new Blob([Uint8Array.from(bytes)]).stream(),
-          { signal },
-        );
-        if (!result?.success) {
+        } catch (error) {
+          if (isDomainError(error) && error.code === "attachment_data_invalid") {
+            throw new DomainError(
+              "chat_history_export_incomplete",
+              `The saved attachment '${attachment.filename}' is incomplete and cannot be exported.`,
+              { cause: error },
+            );
+          }
           throw new DomainError(
             "chat_history_export_failed",
             `The execution host could not write the recovery attachment '${attachment.filename}'.`,
-            { cause: result?.error ?? new Error("Streamed file writing is unavailable.") },
+            { cause: error },
           );
         }
       }

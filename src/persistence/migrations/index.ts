@@ -1273,6 +1273,55 @@ export const migrations: Migration[] = [
       migrateProviderLimitPendingInputs(db);
     },
   },
+  {
+    version: 116,
+    name: "add_attachment_blobs",
+    up(db) {
+      db.exec(`
+        CREATE TABLE attachment_blobs (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES webapp_users(id) ON DELETE CASCADE,
+          scope_kind TEXT NOT NULL CHECK (scope_kind IN ('chat', 'automation')),
+          scope_id TEXT NOT NULL,
+          filename TEXT NOT NULL,
+          mime_type TEXT NOT NULL,
+          size INTEGER NOT NULL CHECK (size >= 0),
+          bytes_written INTEGER NOT NULL DEFAULT 0 CHECK (bytes_written >= 0),
+          chunk_count INTEGER NOT NULL DEFAULT 0 CHECK (chunk_count >= 0),
+          sha256 TEXT,
+          state TEXT NOT NULL CHECK (state IN ('uploading', 'staged', 'attached')),
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          expires_at TEXT
+        );
+
+        CREATE INDEX idx_attachment_blobs_user_scope
+          ON attachment_blobs(user_id, scope_kind, scope_id, state);
+
+        CREATE INDEX idx_attachment_blobs_expires
+          ON attachment_blobs(expires_at) WHERE expires_at IS NOT NULL;
+
+        CREATE TABLE attachment_blob_chunks (
+          blob_id TEXT NOT NULL REFERENCES attachment_blobs(id) ON DELETE CASCADE,
+          chunk_index INTEGER NOT NULL CHECK (chunk_index >= 0),
+          byte_offset INTEGER NOT NULL CHECK (byte_offset >= 0),
+          data BLOB NOT NULL,
+          PRIMARY KEY (blob_id, chunk_index)
+        );
+
+        CREATE TABLE attachment_blob_refs (
+          blob_id TEXT NOT NULL REFERENCES attachment_blobs(id) ON DELETE CASCADE,
+          owner_kind TEXT NOT NULL CHECK (owner_kind IN ('chat', 'automation_run')),
+          owner_id TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (blob_id, owner_kind, owner_id)
+        );
+
+        CREATE INDEX idx_attachment_blob_refs_owner
+          ON attachment_blob_refs(owner_kind, owner_id);
+      `);
+    },
+  },
 ];
 
 function parseLegacyPendingInput(value: unknown): QueuedChatMessage | null {

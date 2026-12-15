@@ -19,6 +19,10 @@ import { getSqlConnection } from "../database";
 import type { SqlExecutor, SqlParameter } from "../sql-connection";
 import { chatToRow, hasMessageContent, rowToChat, validateChatColumnNames } from "./helpers";
 import { requireResourcePersistenceUserId, workspacePersistenceParameters } from "../ownership";
+import {
+  deleteUnattachedScopedAttachmentBlobs,
+  releaseAttachmentBlobRefs,
+} from "../attachment-blobs";
 import { recordWorkspaceResourceCreation } from "../collaboration-creation";
 import { collaborationCreatorProjection } from "../collaboration-authorship";
 import { replaceChatTranscriptEntriesForUserInTransaction } from "./transcript";
@@ -187,6 +191,10 @@ export async function deleteChat(chatId: string): Promise<boolean> {
   const db = getSqlConnection();
   const result = await db.run("DELETE FROM chats WHERE id = $1 AND user_id = $2", [chatId, userId]);
   invalidateChatMetadata(db, userId, chatId);
+  if (result.changes > 0) {
+    await releaseAttachmentBlobRefs("chat", chatId);
+    await deleteUnattachedScopedAttachmentBlobs("chat", chatId);
+  }
   return result.changes > 0;
 }
 

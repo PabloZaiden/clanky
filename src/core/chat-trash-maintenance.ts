@@ -2,6 +2,7 @@
  * A single startup/daily Trash sweep with deterministic shutdown.
  */
 import { createLogger } from "@pablozaiden/webapp/server";
+import { cleanupExpiredAttachmentBlobs } from "../persistence/attachment-blobs";
 import { runForEachActiveUser } from "./background-users";
 import { chatManager } from "./chat-manager";
 
@@ -16,6 +17,12 @@ export function sweepChatTrash(): Promise<void> {
         await chatManager.expireTrash();
       } catch (error) {
         log.error("Chat Trash sweep failed", { error: String(error) });
+      }
+    }).then(async () => {
+      try {
+        await cleanupExpiredAttachmentBlobs();
+      } catch (error) {
+        log.error("Expired attachment blob cleanup failed", { error: String(error) });
       }
     }).finally(() => { running = undefined; });
   }

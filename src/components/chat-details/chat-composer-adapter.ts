@@ -1,17 +1,33 @@
-import { useCallback } from "react";
-import { DEFAULT_CHAT_INTERRUPT_REASON } from "@/shared";
-import type { Chat } from "@/shared";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { DEFAULT_CHAT_INTERRUPT_REASON, formatAttachmentSize } from "@/shared";
+import type { Chat, MessageAttachment } from "@/shared";
 import { CHAT_STARTUP_STAGE_LABELS } from "@/shared/chat";
 import type {
   ConversationComposerProps,
+  ConversationComposerStatus,
   ConversationComposerSubmission,
 } from "../conversation-composer";
 import { apiRequest } from "../../lib/api-client";
 import { getClankyClientId } from "../../lib/clanky-client-id";
 import {
+  uploadComposerAttachments,
+  type AttachmentUploadProgress,
+} from "../../lib/image-attachments";
+import { isAbortError } from "../../lib/request-lifecycle";
+import {
   getChatErrorMessage,
 } from "./chat-lifecycle";
 import type { ChatComposerAdapterOptions } from "./types";
+
+function formatUploadStatusLabel(progress: AttachmentUploadProgress): string {
+  const percent = progress.totalBytes > 0
+    ? Math.min(100, Math.round((progress.bytesUploaded / progress.totalBytes) * 100))
+    : 100;
+  const target = progress.fileCount > 1
+    ? `${progress.filename} (${progress.fileIndex + 1}/${progress.fileCount})`
+    : progress.filename;
+  return `Uploading ${target} · ${percent}% (${formatAttachmentSize(progress.bytesUploaded)} / ${formatAttachmentSize(progress.totalBytes)})`;
+}
 
 export function useChatComposerAdapter({
   chat,
@@ -25,11 +41,26 @@ export function useChatComposerAdapter({
   onSendMessage,
   voice,
 }: ChatComposerAdapterOptions): ConversationComposerProps | null {
+  const [uploadProgress, setUploadProgress] = useState<AttachmentUploadProgress | null>(null);
+  const uploadControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      uploadControllerRef.current?.abort();
+      uploadControllerRef.current = null;
+      setUploadProgress(null);
+    };
+  }, [chatId]);
+
+  const cancelUpload = useCallback(() => {
+    uploadControllerRef.current?.abort();
+  }, []);
+
   const submit = useCallback(async ({
     message,
     model,
     attachments,
-  }: ConversationComposerSubmission): Promise<void> => {
+  }: ConversationComposerSubmission): Promise<boolean | void> => {
     if (!chat) {
       throw new Error("Chat not found");
     }
@@ -48,10 +79,40 @@ export function useChatComposerAdapter({
       return;
     }
 
+    let uploadedAttachments: MessageAttachment[] = [];
+    if (attachments.length > 0) {
+      const controller = new AbortController();
+      uploadControllerRef.current = controller;
+      try {
+        uploadedAttachments = await uploadComposerAttachments(
+          `/api/chats/${encodeURIComponent(chatId)}`,
+          attachments,
+          {
+            signal: controller.signal,
+            onProgress: (progress) => {
+              if (!controller.signal.aborted) {
+                setUploadProgress(progress);
+              }
+            },
+          },
+        );
+      } catch (error) {
+        if (controller.signal.aborted || isAbortError(error)) {
+          return false;
+        }
+        throw error;
+      } finally {
+        if (uploadControllerRef.current === controller) {
+          uploadControllerRef.current = null;
+        }
+        setUploadProgress(null);
+      }
+    }
+
     if (onSendMessage) {
       const nextChat = await onSendMessage({
         message: message ?? undefined,
-        attachments,
+        attachments: uploadedAttachments,
       });
       onChatSnapshot(nextChat);
       return;
@@ -62,7 +123,7 @@ export function useChatComposerAdapter({
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         message,
-        attachments,
+        attachments: uploadedAttachments,
         clientId: getClankyClientId(),
       }),
       action: "Send chat message",
@@ -104,6 +165,18 @@ export function useChatComposerAdapter({
     return null;
   }
 
+  let status: ConversationComposerStatus | undefined;
+  if (uploadProgress) {
+    status = {
+      label: formatUploadStatusLabel(uploadProgress),
+      onCancel: cancelUpload,
+    };
+  } else if (chat.state.startupStage) {
+    status = {
+      label: `${CHAT_STARTUP_STAGE_LABELS[chat.state.startupStage]}...`,
+    };
+  }
+
   return {
     draftId: `chat:${chatId}`,
     tokenUsage: chat.state.usage ?? null,
@@ -115,9 +188,7 @@ export function useChatComposerAdapter({
     modelEnabled: !isEmbedded,
     active: isActive,
     externallyBusy: isExternallyBusy,
-    status: chat.state.startupStage
-      ? { label: `${CHAT_STARTUP_STAGE_LABELS[chat.state.startupStage]}...` }
-      : undefined,
+    status,
     voice,
     onSubmit: submit,
     onInterrupt: interrupt,

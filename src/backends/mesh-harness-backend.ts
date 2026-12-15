@@ -19,7 +19,7 @@ import { HarnessConversationBindingSchema, HarnessConversationStateSchema } from
 import { HarnessUsageSnapshotSchema } from "@/contracts/schemas/harness-usage";
 import {
   MESSAGE_IMAGE_ALLOWED_MIME_TYPES,
-  type MessageAttachment,
+  type InlineMessageAttachment,
 } from "@/shared/message-attachments";
 import { MeshCommandExecutorClient } from "../core/mesh-command-executor-client";
 import { requestMeshPeer } from "../core/mesh-peer-transport";
@@ -704,7 +704,7 @@ export class MeshHarnessBackend implements Backend {
   private async restoreProviderImageAttachment(
     reference: ProviderImageFileReference,
     signal: AbortSignal,
-  ): Promise<MessageAttachment | null> {
+  ): Promise<InlineMessageAttachment | null> {
     const expected = reference.attachment;
     const client = this.client;
     if (
@@ -750,7 +750,13 @@ export class MeshHarnessBackend implements Backend {
       ) {
         return null;
       }
-      return { ...expected, data: bytes.toString("base64") };
+      return {
+        id: expected.id,
+        filename: expected.filename,
+        mimeType: expected.mimeType,
+        size: expected.size,
+        data: bytes.toString("base64"),
+      };
     } catch (error) {
       if (signal.aborted) throw error;
       log.warn("Could not restore a provider-generated Mesh image", {

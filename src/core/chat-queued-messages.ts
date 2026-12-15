@@ -1,19 +1,8 @@
 import type { Chat, QueuedChatMessage } from "@/shared/chat";
 import {
   getMessageAttachmentByteLength,
-  MESSAGE_ATTACHMENT_MAX_TURN_BYTES,
-  MESSAGE_ATTACHMENT_MAX_TURN_MIB,
   type MessageAttachment,
 } from "@/shared/message-attachments";
-import { DomainError } from "../domain/domain-error";
-
-export function chatAttachmentBudgetError(actualBytes: number): DomainError {
-  return new DomainError(
-    "chat_attachment_budget_exceeded",
-    `Attachments in a chat turn cannot exceed ${MESSAGE_ATTACHMENT_MAX_TURN_MIB} MiB.`,
-    { details: { actualBytes, maximumBytes: MESSAGE_ATTACHMENT_MAX_TURN_BYTES } },
-  );
-}
 
 export interface SelectedQueuedMessageBatch {
   blockedIds: ReadonlySet<string>;
@@ -48,17 +37,11 @@ export function selectQueuedMessageBatch(chat: Chat): SelectedQueuedMessageBatch
     entries = [first];
   } else {
     entries = [];
-    let batchBytes = 0;
     for (const entry of available) {
       if (entries.length > 0 && (entry.transcriptMessage || entry.clientId !== first.clientId)) {
         break;
       }
-      const entryBytes = getMessageAttachmentByteLength(entry.attachments ?? []);
-      if (entries.length > 0 && batchBytes + entryBytes > MESSAGE_ATTACHMENT_MAX_TURN_BYTES) {
-        break;
-      }
       entries.push(entry);
-      batchBytes += entryBytes;
     }
   }
 

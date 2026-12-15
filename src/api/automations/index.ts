@@ -8,6 +8,7 @@ import { generationRoutes } from "./generation";
 import { runsRoutes, TEST_CODE_HEARTBEAT_INTERVAL_MS } from "./runs";
 import { transferRoutes } from "./transfer";
 import { transcriptRoutes } from "./transcripts";
+import { automationAttachmentUploadRoutes } from "../attachment-upload-routes";
 
 export const automationsRoutes = defineRoutes({
   ...crudRoutes,
@@ -15,6 +16,7 @@ export const automationsRoutes = defineRoutes({
   ...runsRoutes,
   ...transferRoutes,
   ...transcriptRoutes,
+  ...automationAttachmentUploadRoutes,
 });
 
 export { TEST_CODE_HEARTBEAT_INTERVAL_MS };

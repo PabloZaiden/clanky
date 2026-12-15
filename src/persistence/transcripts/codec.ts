@@ -10,6 +10,7 @@ import { createLogger } from "@pablozaiden/webapp/server";
 import { HarnessQuestionMessageSchema } from "@/contracts/schemas/harness";
 import type {
   ChatTranscriptStorageEntry,
+  InlineMessageAttachment,
   MessageAttachment,
   PersistedMessage,
   ConversationLogEntry,
@@ -32,13 +33,30 @@ function isString(value: unknown): value is string {
   return typeof value === "string";
 }
 
-function isMessageAttachment(value: unknown): value is MessageAttachment {
+function isInlineMessageAttachment(value: unknown): value is InlineMessageAttachment {
   return (
     isRecord(value)
     && isString(value["id"])
     && isString(value["filename"])
     && isString(value["mimeType"])
     && isString(value["data"])
+    && value["blobId"] === undefined
+    && typeof value["size"] === "number"
+    && Number.isFinite(value["size"])
+    && value["size"] >= 0
+  );
+}
+
+function isMessageAttachment(value: unknown): value is MessageAttachment {
+  if (isInlineMessageAttachment(value)) return true;
+  return (
+    isRecord(value)
+    && isString(value["id"])
+    && isString(value["filename"])
+    && isString(value["mimeType"])
+    && isString(value["blobId"])
+    && value["blobId"].length > 0
+    && value["data"] === undefined
     && typeof value["size"] === "number"
     && Number.isFinite(value["size"])
     && value["size"] >= 0
@@ -96,7 +114,7 @@ function isToolCallExtra(value: unknown): value is ToolCallExtra {
   }
   const image = value["image"];
   return (
-    isMessageAttachment(image)
+    isInlineMessageAttachment(image)
     && (
       value["sourcePath"] === undefined
       || isString(value["sourcePath"])

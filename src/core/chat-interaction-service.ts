@@ -7,11 +7,6 @@ import type {
   Chat,
   ChatPermissionDecision,
   ChatPermissionRequest,
-  QueuedChatMessage,
-} from "@/shared";
-import {
-  getMessageAttachmentByteLength,
-  MESSAGE_ATTACHMENT_MAX_TURN_BYTES,
 } from "@/shared";
 import {
   ChatBusyError,
@@ -28,6 +23,7 @@ import { DomainError, isDomainError } from "../domain/domain-error";
 import type { ChatQuestionService } from "./chat-question-service";
 import { buildPromptParts } from "../backends/prompt-parts";
 import type { ChatAttachmentService } from "./chat-attachment-service";
+import { attachmentUploadService } from "./attachment-upload-service";
 import { KeyedOperationQueue } from "../utils/keyed-operation-queue";
 import { withTimeout } from "../utils/async-operation";
 import { requireMatchingHarnessBinding } from "../backends/harness-binding";
@@ -43,38 +39,9 @@ import type {
 } from "./chat-service-contracts";
 import type { ReplyToChatQuestionRequest } from "@/contracts/api";
 import { ChatProviderLimitService } from "./chat-provider-limit-service";
-import { chatAttachmentBudgetError, selectQueuedMessageBatch } from "./chat-queued-messages";
+import { selectQueuedMessageBatch } from "./chat-queued-messages";
 
 const log = createLogger("chat-interaction-service");
-
-function assertChatAttachmentBudget(actualBytes: number): void {
-  if (actualBytes > MESSAGE_ATTACHMENT_MAX_TURN_BYTES) {
-    throw chatAttachmentBudgetError(actualBytes);
-  }
-}
-
-function getQueuedPromptAttachmentByteLength(
-  queuedMessages: readonly QueuedChatMessage[],
-  incoming: NormalizedChatMessageInput,
-  blockedMessageIds: ReadonlySet<string>,
-): number {
-  let totalBytes = getMessageAttachmentByteLength(incoming.attachments);
-  if (incoming.transcriptMessage) {
-    return totalBytes;
-  }
-
-  for (let index = queuedMessages.length - 1; index >= 0; index -= 1) {
-    const previous = queuedMessages[index]!;
-    if (blockedMessageIds.has(previous.id)) {
-      continue;
-    }
-    if (previous.transcriptMessage || previous.clientId !== incoming.clientId) {
-      break;
-    }
-    totalBytes += getMessageAttachmentByteLength(previous.attachments ?? []);
-  }
-  return totalBytes;
-}
 
 export class ChatInteractionService implements ChatInteractionPort {
   private shuttingDown = false;
@@ -148,8 +115,20 @@ export class ChatInteractionService implements ChatInteractionPort {
     }
     if (chat.state.harness?.integrity === "invalid") throw new HarnessError("harness_request_failed", "Input admission history is corrupt.");
 
-    const input = this.normalizeMessageInput(options);
-    assertChatAttachmentBudget(getMessageAttachmentByteLength(input.attachments));
+    const rawInput = this.normalizeMessageInput(options);
+    const claimedAttachments = rawInput.attachments.length > 0
+      ? await attachmentUploadService.claimMessageAttachments({
+          scopeKind: "chat",
+          scopeId: chatId,
+          ownerKind: "chat",
+          ownerId: chatId,
+          attachments: rawInput.attachments,
+        })
+      : [];
+    const input: NormalizedChatMessageInput = {
+      ...rawInput,
+      attachments: claimedAttachments,
+    };
     const previousLimit = chat.state.harness?.providerLimit;
     if (chat.state.status === "blocked" && previousLimit) {
       return this.enqueueMessage(chat, input);
@@ -196,7 +175,14 @@ export class ChatInteractionService implements ChatInteractionPort {
       return null;
     }
 
-    let removed = false;
+    const removal: {
+      removed: boolean;
+      attachments?: NormalizedChatMessageInput["attachments"];
+      hasTranscriptMessage: boolean;
+    } = {
+      removed: false,
+      hasTranscriptMessage: false,
+    };
     const updated = await this.state.mutateState(chatId, (current) => {
       const queuedMessages = current.state.queuedMessages ?? [];
       if (current.state.harness?.integrity === "invalid") {
@@ -205,11 +191,14 @@ export class ChatInteractionService implements ChatInteractionPort {
       if (current.state.harness?.inputs?.some((receipt) => receipt.admission.inputId === queuedMessageId && receipt.admission.status !== "rejected")) {
         throw new HarnessError("harness_input_unresolved", "This input has unknown native admission and cannot be removed as an unsent message.");
       }
+      const target = queuedMessages.find((queuedMessage) => queuedMessage.id === queuedMessageId);
       const nextQueuedMessages = queuedMessages.filter((queuedMessage) => queuedMessage.id !== queuedMessageId);
-      if (nextQueuedMessages.length === queuedMessages.length) {
+      if (!target || nextQueuedMessages.length === queuedMessages.length) {
         return undefined;
       }
-      removed = true;
+      removal.removed = true;
+      removal.attachments = target.attachments;
+      removal.hasTranscriptMessage = Boolean(target.transcriptMessage);
       return {
         ...current.state,
         queuedMessages: nextQueuedMessages,
@@ -217,7 +206,20 @@ export class ChatInteractionService implements ChatInteractionPort {
         lastActivityAt: createTimestamp(),
       };
     });
-    if (removed) {
+    if (removal.removed) {
+      if (!removal.hasTranscriptMessage && removal.attachments?.length) {
+        const retainedBlobIds = new Set(
+          (updated.state.queuedMessages ?? [])
+            .flatMap((entry) => entry.attachments ?? [])
+            .flatMap((attachment) => ("blobId" in attachment ? [attachment.blobId] : [])),
+        );
+        const releasable = removal.attachments.filter(
+          (attachment) => "blobId" in attachment && !retainedBlobIds.has(attachment.blobId),
+        );
+        if (releasable.length > 0) {
+          await attachmentUploadService.releaseOwnerAttachments("chat", chatId, releasable);
+        }
+      }
       this.state.emitChatUpdated(updated);
     }
     return updated;
@@ -345,8 +347,8 @@ export class ChatInteractionService implements ChatInteractionPort {
     if (backend.harness.capabilities.steering === "unsupported") {
       return { chat, admission: { status: "rejected", inputId: queuedMessageId, code: "unsupported" } };
     }
-    const attachmentBytes = getMessageAttachmentByteLength(message.attachments ?? []);
     const attachmentFiles = await this.attachments.prepare(chat, message);
+    const resolvedAttachments = await attachmentUploadService.resolveInlineImageAttachments(message.attachments ?? []);
     this.assertAcceptingInput();
     const unknown: HarnessInputAdmission = { status: "unknown", inputId: queuedMessageId };
     let reserved = false;
@@ -371,15 +373,11 @@ export class ChatInteractionService implements ChatInteractionPort {
       if (current.state.status !== "streaming" || !backend.isConnected()) {
         return undefined;
       }
-      const activeTurnAttachmentBytes =
-        current.state.harness?.activeTurnAttachmentBytes ?? MESSAGE_ATTACHMENT_MAX_TURN_BYTES;
-      assertChatAttachmentBudget(activeTurnAttachmentBytes + attachmentBytes);
       reserved = true;
       return {
         ...current.state,
         harness: {
           ...current.state.harness,
-          activeTurnAttachmentBytes: activeTurnAttachmentBytes + attachmentBytes,
           inputs: retainHarnessInputReceipt(current.state.harness?.inputs ?? [], {
             conversation: binding, admission: unknown, submittedAt: createTimestamp(),
           }),
@@ -398,7 +396,7 @@ export class ChatInteractionService implements ChatInteractionPort {
       admission = await backend.harness.steer(binding.nativeId, {
         inputId: queuedMessageId,
         clientId: message.clientId,
-        prompt: { parts: buildPromptParts(message.content, message.attachments ?? [], attachmentFiles) },
+        prompt: { parts: buildPromptParts(message.content, resolvedAttachments, attachmentFiles) },
       });
     } catch (error) {
       if (!isHarnessInputValidationError(error)) throw error;
@@ -411,23 +409,15 @@ export class ChatInteractionService implements ChatInteractionPort {
     if (admission.status === "accepted" || admission.status === "delivered") {
       chat = await this.conversation.recordSteeredMessage(latest, message, admission);
     } else {
-      chat = await this.state.mutateState(chatId, (current) => {
-        const activeTurnAttachmentBytes = current.state.harness?.activeTurnAttachmentBytes;
-        return {
-          ...current.state,
-          harness: {
-            ...current.state.harness,
-            ...(admission.status === "rejected" && activeTurnAttachmentBytes !== undefined
-              ? {
-                  activeTurnAttachmentBytes: Math.max(0, activeTurnAttachmentBytes - attachmentBytes),
-                }
-              : {}),
-            inputs: retainHarnessInputReceipt(current.state.harness?.inputs ?? [], {
-              conversation: binding, admission, submittedAt: createTimestamp(),
-            }),
-          },
-        };
-      });
+      chat = await this.state.mutateState(chatId, (current) => ({
+        ...current.state,
+        harness: {
+          ...current.state.harness,
+          inputs: retainHarnessInputReceipt(current.state.harness?.inputs ?? [], {
+            conversation: binding, admission, submittedAt: createTimestamp(),
+          }),
+        },
+      }));
     }
     this.state.emitChatUpdated(chat);
     if (validationError) throw validationError;
@@ -442,20 +432,6 @@ export class ChatInteractionService implements ChatInteractionPort {
       const receipt = chat.state.harness?.inputs?.find((entry) => entry.admission.inputId === queuedMessageId);
       if (!receipt) throw new HarnessError("harness_input_not_found", "Input admission is unavailable.");
       if (receipt.admission.status === "rejected" || receipt.admission.status === "delivered") return { chat, admission: receipt.admission };
-      const legacyBudgetMissing = chat.state.harness?.activeTurnAttachmentBytes === undefined;
-      if (legacyBudgetMissing) {
-        chat = await this.state.mutateState(chatId, (current) => {
-          if (current.state.harness?.activeTurnAttachmentBytes !== undefined) return undefined;
-          const turnIsActive = isChatBusyStatus(current.state.status) || current.state.status === "reconnecting";
-          return {
-            ...current.state,
-            harness: {
-              ...current.state.harness,
-              activeTurnAttachmentBytes: turnIsActive ? MESSAGE_ATTACHMENT_MAX_TURN_BYTES : 0,
-            },
-          };
-        });
-      }
       const binding = chat.state.session?.binding;
       const backend = this.session.getChatBackend(chatId, chat.config.workspaceId);
       if (!binding || binding.adapter !== backend.harness.capabilities.adapter) throw new HarnessError("harness_session_not_owned", "The input belongs to a replaced conversation.");
@@ -482,18 +458,10 @@ export class ChatInteractionService implements ChatInteractionPort {
           if (!currentReceipt) {
             throw new HarnessError("harness_input_not_found", "Input admission is unavailable.");
           }
-          const currentMessage = current.state.queuedMessages?.find((entry) => entry.id === queuedMessageId);
-          const activeTurnAttachmentBytes = current.state.harness?.activeTurnAttachmentBytes;
-          const releaseBytes = admission.status === "rejected" && !legacyBudgetMissing
-            ? getMessageAttachmentByteLength(currentMessage?.attachments ?? [])
-            : 0;
           return {
             ...current.state,
             harness: {
               ...current.state.harness,
-              ...(activeTurnAttachmentBytes !== undefined && releaseBytes > 0
-                ? { activeTurnAttachmentBytes: Math.max(0, activeTurnAttachmentBytes - releaseBytes) }
-                : {}),
               inputs: retainHarnessInputReceipt(current.state.harness?.inputs ?? [], {
                 ...currentReceipt,
                 admission,
@@ -582,16 +550,6 @@ export class ChatInteractionService implements ChatInteractionPort {
       if ((current.state.queuedMessages?.length ?? 0) >= 200) {
         throw new HarnessError("harness_input_capacity", "Queued input capacity reached.");
       }
-      const blockedMessageIds = new Set(
-        (current.state.harness?.inputs ?? [])
-          .filter((receipt) => receipt.admission.status !== "rejected")
-          .map((receipt) => receipt.admission.inputId),
-      );
-      assertChatAttachmentBudget(getQueuedPromptAttachmentByteLength(
-        current.state.queuedMessages ?? [],
-        { ...input, transcriptMessage: queuedMessage.transcriptMessage },
-        blockedMessageIds,
-      ));
       return {
         ...current.state,
         queuedMessages: [...(current.state.queuedMessages ?? []), queuedMessage],
@@ -631,16 +589,6 @@ export class ChatInteractionService implements ChatInteractionPort {
       return;
     }
     if (batch.entries.length === 0) {
-      return;
-    }
-    if (batch.attachmentBytes > MESSAGE_ATTACHMENT_MAX_TURN_BYTES) {
-      const error = chatAttachmentBudgetError(batch.attachmentBytes);
-      log.error("Refusing to dispatch an oversized queued chat prompt", {
-        chatId,
-        actualBytes: batch.attachmentBytes,
-        maximumBytes: MESSAGE_ATTACHMENT_MAX_TURN_BYTES,
-      });
-      await this.state.markChatError(chat, error.message, error.code);
       return;
     }
 

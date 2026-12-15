@@ -1,5 +1,5 @@
 import type {
-  MessageAttachment,
+  ComposerAttachment,
   ModelConfig,
 } from "@/shared";
 import type { VoiceRecorderStatus } from "../../hooks/useVoiceRecorder";
@@ -8,7 +8,7 @@ import type { TokenUsageSummary } from "@/shared/harness-usage";
 export interface ConversationComposerSubmission {
   message: string | null;
   model: ModelConfig | null;
-  attachments: MessageAttachment[];
+  attachments: ComposerAttachment[];
 }
 
 export interface ConversationComposerNotice {
@@ -19,6 +19,7 @@ export interface ConversationComposerNotice {
 
 export interface ConversationComposerStatus {
   label: string;
+  onCancel?: () => void;
 }
 
 export interface ConversationComposerVoice {

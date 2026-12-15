@@ -5,8 +5,6 @@
 import type { ExecutionHostBinding } from "@/shared/execution-host";
 import {
   getMessageAttachmentKind,
-  isValidAttachmentBase64,
-  MESSAGE_ATTACHMENT_MAX_BYTES,
   type AttachmentContext,
   type AttachmentFileReference,
   type MessageAttachment,
@@ -22,6 +20,7 @@ import {
   rememberAttachmentLocation,
 } from "../persistence/conversation-attachment-locations";
 import { KeyedOperationQueue } from "../utils/keyed-operation-queue";
+import { attachmentUploadService } from "./attachment-upload-service";
 import { closeCommandExecutor, resolveCommandExecutorDirectory, type CommandExecutor } from "./command-executor";
 import { dirnameExecutionPath, executionPathsEqual, type ExecutionPathStyle } from "./execution-path";
 import { executionHostService } from "./execution-host-service";
@@ -176,11 +175,6 @@ export class ConversationAttachmentService {
   }
 
   private async writeFile(context: MaterializationContext, path: string, attachment: MessageAttachment): Promise<void> {
-    if (!isValidAttachmentBase64(attachment.data) || attachment.size > MESSAGE_ATTACHMENT_MAX_BYTES) {
-      throw new DomainError("attachment_data_invalid", "A saved attachment is invalid.");
-    }
-    const bytes = Buffer.from(attachment.data, "base64");
-    if (bytes.byteLength !== attachment.size) throw new DomainError("attachment_data_invalid", "A saved attachment is incomplete.");
     const temporaryPath = `${path}.upload`;
     const existing = await context.executor.getFileMetadata(temporaryPath, { includeContentHash: false, signal: context.signal });
     if (existing && (existing.kind !== "file" || existing.isSymbolicLink)) {
@@ -189,14 +183,12 @@ export class ConversationAttachmentService {
     let published = false;
     let failure: unknown;
     try {
-      const result = await context.executor.writeFileStream?.(
+      await attachmentUploadService.writeAttachmentToExecutor(
+        context.executor,
         temporaryPath,
-        new Blob([Uint8Array.from(bytes)]).stream(),
-        { signal: context.signal, maxBytes: MESSAGE_ATTACHMENT_MAX_BYTES },
+        attachment,
+        { signal: context.signal },
       );
-      if (!result?.success || result.bytesWritten !== attachment.size) {
-        throw new DomainError("attachment_write_failed", "The attachment could not be copied completely.", { cause: result?.error });
-      }
       context.signal?.throwIfAborted();
       await assertAttachmentContextActive(context.context);
       const moved = await context.executor.movePath(temporaryPath, path, { overwrite: false });

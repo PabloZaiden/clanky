@@ -6,7 +6,7 @@ import { z } from "zod";
 import { HarnessDiagnosticSchema } from "./harness-diagnostics";
 import { ExecutionHostBindingSchema } from "./execution-host";
 import { HARNESS_ADAPTER_IDS } from "@/shared/harness-events";
-import { getMessageAttachmentKind, MESSAGE_ATTACHMENT_LIMIT, MESSAGE_ATTACHMENT_MAX_TURN_BYTES } from "@/shared/message-attachments";
+import { getMessageAttachmentKind, MESSAGE_ATTACHMENT_LIMIT } from "@/shared/message-attachments";
 import { MessageAttachmentsSchema } from "./conversation";
 import { MAX_PROVIDER_CONTINUATION_ATTEMPTS } from "@/shared/provider-limit";
 import { CollaborationActorSchema } from "./collaboration";
@@ -155,7 +155,7 @@ export const HarnessConversationStateSchema = z.object({
     })).optional(),
   }).optional(),
   remoteExecutionLost: z.literal(true).optional(),
-  activeTurnAttachmentBytes: z.number().int().nonnegative().max(MESSAGE_ATTACHMENT_MAX_TURN_BYTES).optional(),
+  activeTurnAttachmentBytes: z.number().int().nonnegative().optional(),
   unfinishedMessages: z.object({
     nativeId: z.string().min(1),
     messageIds: z.array(z.string().min(1)).min(1).max(1000),
