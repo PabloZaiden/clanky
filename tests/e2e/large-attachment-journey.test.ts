@@ -55,7 +55,7 @@ async function uploadAttachmentInChunks(
   chatId: string,
   filename: string,
   mimeType: string,
-  bytes: Uint8Array,
+  bytes: Uint8Array<ArrayBuffer>,
 ): Promise<{
   id: string;
   blobId: string;
@@ -179,7 +179,7 @@ test("a user uploads a >20 MiB video and image in binary chunks, downloads them 
       videoBytes[i + 1] = ((i / 4096) >> 8) & 0xff;
     }
     const expectedVideoSha256 = createHash("sha256").update(videoBytes).digest("hex");
-    const pngBytes = Buffer.from(E2E_IMAGE_DATA, "base64");
+    const pngBytes = new Uint8Array(Buffer.from(E2E_IMAGE_DATA, "base64"));
 
     const videoAttachment = await uploadAttachmentInChunks(
       application,
