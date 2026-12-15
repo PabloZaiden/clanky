@@ -137,6 +137,8 @@ export interface HarnessDeferredTurn {
     timestamp: string;
   };
   requeueOnLimit?: DeferredQueuedChatMessage[];
+  restoreStatusOnLimit?: "done";
+  restoreCompletedAtOnLimit?: string;
 }
 
 export interface HarnessConversationState {
