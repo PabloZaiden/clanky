@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getChatWorkspaceId, isWorkspaceChat, type Chat, type Workspace } from "@/shared";
+import { getChatWorkspaceId, isWorkspaceChat, type Chat, type ExecutionHostDescriptor, type Workspace } from "@/shared";
 import { getWorkspaceDisplayName } from "../../lib/workspace-label";
 import {
   executionHostRefsEqual,
   MANAGED_WORKTREES_SELECTED_BRANCH_VERSION,
   supportsExecutionHostCapability,
 } from "@/shared/execution-host";
-import type { CreateChatRequest } from "@/contracts";
+import type { CreateChatRequest, ImportCliSessionRequest } from "@/contracts";
 import type { UseDashboardDataResult } from "../../hooks/useDashboardData";
 import { useWorkspaceExecutionTargets } from "../../hooks/workspace-server-settings";
 import { resolveWorkspaceBranchSelection } from "../../lib/workspace-branch-selection";
@@ -19,6 +19,7 @@ import { getMostRecentChat, getWorkItemLastInteractionAt } from "./shell-types";
 import { BranchSelector } from "../common/branch-selector";
 import { RepositoryBaseFields } from "../common/repository-base-fields";
 import { ProviderAuthBanner } from "../provider-auth";
+import { ImportCliSessionModal } from "./import-cli-session-modal";
 import type { ChatRepositoryBaseSelection } from "@/shared/repository-group";
 import {
   ErrorState,
@@ -26,6 +27,7 @@ import {
   TextField,
   useHeaderActions,
   useToast,
+  type ActionMenuItem,
   type WebAppRoute,
 } from "@pablozaiden/webapp/web";
 
@@ -35,18 +37,24 @@ export function ComposeChatView({
   workspaces,
   workspacesLoading,
   workspaceError,
+  executionHosts,
+  executionHostsLoading,
   dashboardData,
   navigateWithinShell,
   createChat,
+  importCliSession,
 }: {
   composeWorkspace: Workspace | null;
   chats: readonly Chat[];
   workspaces: Workspace[];
   workspacesLoading: boolean;
   workspaceError: string | null;
+  executionHosts: readonly ExecutionHostDescriptor[];
+  executionHostsLoading: boolean;
   dashboardData: UseDashboardDataResult;
   navigateWithinShell: (route: WebAppRoute) => void;
   createChat: (request: CreateChatRequest) => Promise<Chat>;
+  importCliSession: (request: ImportCliSessionRequest) => Promise<Chat>;
 }) {
   const { error: showError } = useToast();
   const {
@@ -75,6 +83,7 @@ export function ComposeChatView({
     branch: "",
   });
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
   const [groupBases, setGroupBases] = useState<{ workspaceId: string; value: ChatRepositoryBaseSelection[] }>();
   const [customizeBases, setCustomizeBases] = useState(false);
   const loadedWorkspaceRef = useRef<string | null>(null);
@@ -342,7 +351,14 @@ export function ComposeChatView({
     disabled: !canSubmit,
     loading: isSubmitting,
   }], [canSubmit, handleSubmit, isSubmitting]);
-  useHeaderActions({ primary: headerActions });
+  const headerOverflowActions = useMemo<ActionMenuItem[]>(() => [{
+    id: "import-cli-session",
+    label: "Import CLI Session",
+    systemImage: "square.and.arrow.down",
+    onAction: () => setImportModalOpen(true),
+    disabled: isSubmitting,
+  }], [isSubmitting]);
+  useHeaderActions({ primary: headerActions, overflow: headerOverflowActions });
 
   return (
     <>
@@ -559,6 +575,19 @@ export function ComposeChatView({
 
       </div>
 
+      <ImportCliSessionModal
+        isOpen={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        executionHosts={executionHosts}
+        executionHostsLoading={executionHostsLoading}
+        workspaces={workspaces}
+        initialWorkspaceId={selectedWorkspaceId || undefined}
+        chats={chats}
+        onImportCliSession={importCliSession}
+        onImported={(chat) => {
+          navigateWithinShell({ view: "chat", chatId: chat.config.id });
+        }}
+      />
     </>
   );
 }

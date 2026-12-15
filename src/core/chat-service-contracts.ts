@@ -22,6 +22,7 @@ import type {
   ChatStartupStage,
   ChatWorktreeState,
   ExecutionHostBinding,
+  PersistedMessage,
   SessionInfo,
   ConversationLogEntry,
   TranscriptChangeSet,
@@ -40,12 +41,14 @@ import type { HarnessActivitySnapshot, HarnessActivityStopResult, HarnessCapabil
 import type { SubscriptionLimitsSnapshot } from "@/shared/harness-usage";
 import type { QueuedChatMessage } from "@/shared/chat";
 import type { ChatTrashService } from "./chat-trash-service";
+import type { CliSessionImportService } from "./cli-session-import-service";
 import type { LiveTranscriptState } from "./transcript-stream-projection";
 import type { ReplyToChatQuestionRequest } from "@/contracts/api";
 import type { HarnessAdapter } from "@/shared/harness-events";
 import type { ChatRepositoryBaseSelection } from "@/shared/repository-group";
 
 export interface CreateChatOptions {
+  chatId?: string;
   name?: string;
   workspaceId: string;
   scope?: ChatConfig["scope"];
@@ -56,6 +59,7 @@ export interface CreateChatOptions {
   useSelectedBranchForWorktree?: boolean;
   useChatNameAsBranch?: boolean;
   startWithPlan?: boolean;
+  isPrivate?: boolean;
   baseBranch?: string;
   repositoryBases?: ChatRepositoryBaseSelection[];
   sharedGroup?: ChatWorktreeState;
@@ -63,12 +67,17 @@ export interface CreateChatOptions {
   expectedExecutionHostBinding?: ExecutionHostBinding;
   syncBaseBranch?: boolean;
   prepareWorktreeOnCreate?: boolean;
+  initialStatus?: Extract<ChatStatus, "idle" | "starting">;
+  initialStartupStage?: ChatStartupStage;
+  initialMessages?: PersistedMessage[];
+  initialToolCalls?: ToolCallRecord[];
   onRetainedGroup?: (chat: Chat) => void;
 }
 
 export interface CreateAutomationRunChatOptions extends Omit<CreateChatOptions, "scope" | "startWithPlan"> {}
 
 export interface CreateExecutionHostChatOptions {
+  chatId?: string;
   name?: string;
   adapter: HarnessAdapter;
   executionHost: ExecutionHostBinding;
@@ -77,6 +86,11 @@ export interface CreateExecutionHostChatOptions {
   modelID: string;
   modelVariant?: string;
   startWithPlan?: boolean;
+  isPrivate?: boolean;
+  initialStatus?: Extract<ChatStatus, "idle" | "starting">;
+  initialStartupStage?: ChatStartupStage;
+  initialMessages?: PersistedMessage[];
+  initialToolCalls?: ToolCallRecord[];
 }
 
 export interface ReconnectChatOptions {
@@ -347,6 +361,7 @@ export interface ChatServiceBundle {
   conversation: ChatConversationPort;
   interaction: ChatInteractionPort;
   historyRecovery: ChatHistoryRecoveryPort;
+  cliSessionImport: CliSessionImportService;
 }
 
 export type ChatEventStream = EventStream<import("@/shared/harness-events").HarnessEvent>;

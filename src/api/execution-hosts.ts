@@ -19,6 +19,8 @@ import {
   ExecutionHostExecResponseSchema,
   ExecutionHostProviderAuthStatusResponseSchema,
   GetEnvironmentTemplatesRequestSchema,
+  ListCliSessionsQuerySchema,
+  ListCliSessionsResponseSchema,
   ProviderAuthSessionSnapshotSchema,
   RecentExecutionHostModelResponseSchema,
   ResolveExecutionHostWorkingDirectoryRequestSchema,
@@ -33,7 +35,7 @@ import {
 } from "@/shared";
 import { domainErrorResponse, errorResponse } from "./helpers";
 import { excludeFromAllAutomation } from "./execution-automation";
-import { parseAndValidate } from "./validation";
+import { parseAndValidate, validateRequest } from "./validation";
 import { executionHostDiscoveryService } from "../core/execution-host-discovery-service";
 import { getModelsForExecutionHost } from "../core/model-discovery";
 import { executionHostConfigurationService } from "../core/execution-host-configuration-service";
@@ -892,6 +894,64 @@ export const executionHostRoutes = defineRoutes({
           fallback: {
             error: "provider_auth_submit_failed",
             message: "Failed to submit provider sign-in input.",
+            status: 500,
+          },
+        });
+      }
+    },
+  },
+  "/api/execution-hosts/:kind/:id/cli-sessions": {
+    auth: "user",
+    sameOrigin: "mutations",
+    description: "List external provider CLI sessions available on an execution host.",
+    responseSchema: ListCliSessionsResponseSchema,
+    operations: {
+      GET: {
+        description: "List external provider CLI sessions on an execution host for import.",
+        requestSchema: undefined,
+        querySchema: ListCliSessionsQuerySchema,
+        responseSchema: ListCliSessionsResponseSchema,
+        automation: { policy: "read" },
+      },
+    },
+    async GET(req, ctx): Promise<Response> {
+      const ref = executionHostRefFromParts(ctx.params["kind"]!, ctx.params["id"]!);
+      if (!ref) {
+        return errorResponse(
+          "execution_host_kind_invalid",
+          "Execution host kind must be local or mesh.",
+          400,
+        );
+      }
+
+      const rawQuery: Record<string, string> = {};
+      for (const [key, value] of new URL(req.url).searchParams.entries()) {
+        if (value.trim().length > 0 || key === "provider" || key === "limit") {
+          rawQuery[key] = value;
+        }
+      }
+      const validation = validateRequest(ListCliSessionsQuerySchema, rawQuery);
+      if (!validation.success) {
+        return validation.response;
+      }
+
+      try {
+        const result = await chatManager.listCliSessions(ref, validation.data, {
+          userId: ctx.requireUser().id,
+          signal: req.signal,
+        });
+        return Response.json(result);
+      } catch (error) {
+        log.error("Failed to list execution-host CLI sessions", {
+          kind: ref.kind,
+          provider: validation.data.provider,
+          error: String(error),
+        });
+        return domainErrorResponse(error, {
+          policy: "execution-hosts",
+          fallback: {
+            error: "cli_sessions_list_failed",
+            message: "Failed to list CLI sessions.",
             status: 500,
           },
         });

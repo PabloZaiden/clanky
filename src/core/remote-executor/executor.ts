@@ -39,6 +39,11 @@ import type {
   WorkerProviderAuthOperationResult,
 } from "@/shared/provider-auth";
 import { workerProviderAuthManager } from "../provider-auth";
+import type {
+  WorkerCliSessionOperation,
+  WorkerCliSessionOperationResult,
+} from "@/shared/cli-session-import";
+import { executeWorkerCliSessionOperation } from "../cli-sessions";
 
 const LOG_PREFIX = "[CommandExecutor]";
 const DEFAULT_TIMEOUT_MS = 30 * 60 * 1000;
@@ -134,6 +139,17 @@ export class CommandExecutorImpl implements CommandExecutor {
     const directory = await this.getExecutionDirectory();
     return await workerProviderAuthManager.execute(operation, {
       ownerScope: "local",
+      directory,
+      signal,
+    });
+  }
+
+  async executeCliSessionOperation(
+    operation: WorkerCliSessionOperation,
+    signal?: AbortSignal,
+  ): Promise<WorkerCliSessionOperationResult> {
+    const directory = await this.getExecutionDirectory();
+    return await executeWorkerCliSessionOperation(operation, {
       directory,
       signal,
     });
