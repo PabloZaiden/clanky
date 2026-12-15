@@ -1,3 +1,4 @@
+import type { ChatStatus } from "./chat";
 import type { CollaborationActor } from "./collaboration";
 import type { HarnessConversationBinding } from "./harness-control";
 import type { SubscriptionLimitItem, SubscriptionLimitsSnapshot } from "./harness-usage";
@@ -21,6 +22,7 @@ export interface ProviderContinuation {
 
 export interface ChatProviderLimit extends ProviderLimit {
   id: string;
+  restoreStatus?: "done";
   continuation?: ProviderContinuation;
 }
 
@@ -187,6 +189,18 @@ export function nextProviderContinuationAt(
     return new Date(now).toISOString();
   }
   return undefined;
+}
+
+export function isChatProviderLimitBlocked(
+  state: { status: ChatStatus; harness?: { providerLimit?: ChatProviderLimit } },
+): boolean {
+  return (state.status === "blocked" || state.status === "done") && Boolean(state.harness?.providerLimit);
+}
+
+export function hasVisibleChatProviderLimit(
+  state: { status: ChatStatus; harness?: { providerLimit?: ChatProviderLimit } },
+): boolean {
+  return isChatProviderLimitBlocked(state) || state.harness?.providerLimit?.continuation?.status === "paused";
 }
 
 export function providerLimitLabel(limit: ProviderLimit): string {

@@ -5,6 +5,7 @@ import { executionHostBindingsEqual } from "@/shared/execution-host";
 import { isQuestionOpen } from "@/shared/harness-questions";
 import {
   canAutoContinueProviderLimit,
+  isChatProviderLimitBlocked,
   MAX_PROVIDER_CONTINUATION_ATTEMPTS,
   nextProviderContinuationAt,
   readProviderLimit,
@@ -168,18 +169,19 @@ export class ChatProviderLimitService {
   }
 
   private assertBlocked(chat: Chat): void {
-    if (!isStandaloneChat(chat) || chat.state.status !== "blocked" || !chat.state.harness?.providerLimit) {
+    const harness = chat.state.harness;
+    if (!isStandaloneChat(chat) || !isChatProviderLimitBlocked(chat.state) || !harness?.providerLimit) {
       throw new HarnessError("harness_session_busy", "This chat is not blocked by a provider limit.");
     }
     if (!chat.state.session?.binding) {
       throw new HarnessError("harness_session_not_found", "The saved native conversation is unavailable.");
     }
-    if (chat.state.harness.integrity === "invalid"
-      || chat.state.harness.inputs?.some((receipt) =>
+    if (harness.integrity === "invalid"
+      || harness.inputs?.some((receipt) =>
         receipt.admission.status === "unknown" || receipt.admission.status === "accepted")
-      || chat.state.harness.questions?.some(isQuestionOpen)
+      || harness.questions?.some(isQuestionOpen)
       || chat.state.pendingPermissionRequests?.some((request) => request.status === "pending")
-      || chat.state.harness.historyRecovery) {
+      || harness.historyRecovery) {
       throw new HarnessError("harness_input_unresolved", "Resolve pending inputs and interactions before continuing.");
     }
   }
