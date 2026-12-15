@@ -22,6 +22,7 @@ export interface ProviderContinuation {
 
 export interface ChatProviderLimit extends ProviderLimit {
   id: string;
+  restoreStatus?: "done";
   continuation?: ProviderContinuation;
 }
 

@@ -127,6 +127,7 @@ export const HarnessConversationStateSchema = z.object({
     id: z.string().uuid(),
     kind: z.enum(["quota", "rate_limit", "billing"]),
     retryAt: z.iso.datetime().optional(),
+    restoreStatus: z.literal("done").optional(),
     continuation: z.object({
       status: z.enum(["scheduled", "attempting", "paused"]),
       attempts: z.number().int().min(0).max(MAX_PROVIDER_CONTINUATION_ATTEMPTS),

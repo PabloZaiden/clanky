@@ -474,6 +474,9 @@ export class ChatLifecycleService implements ChatLifecyclePort {
         harness: {
           ...chat.state.harness,
           activeTurnAttachmentBytes: 0,
+          ...(chat.state.harness?.providerLimit
+            ? { providerLimit: { ...chat.state.harness.providerLimit, restoreStatus: "done" as const } }
+            : {}),
         },
         lastActivityAt: now,
       },

@@ -563,9 +563,13 @@ export class ChatStateService implements ChatStatePort {
       }
 
       const standaloneBlocked = Boolean(limit && isStandaloneChat(current));
-      const blockedStatus = standaloneBlocked ? (options?.blockedStatus ?? "blocked") : "failed";
-      const completedAt = standaloneBlocked && options?.blockedStatus === "done" && options.blockedCompletedAt
-        ? options.blockedCompletedAt
+      const restoreDone = standaloneBlocked && (
+        options?.blockedStatus === "done"
+        || (current.state.status === "reconnecting" && previous?.restoreStatus === "done")
+      );
+      const blockedStatus = standaloneBlocked ? (restoreDone ? "done" : (options?.blockedStatus ?? "blocked")) : "failed";
+      const completedAt = restoreDone
+        ? (options?.blockedCompletedAt ?? current.state.completedAt ?? now)
         : now;
       const rollbackMessageId = standaloneBlocked ? options?.rollbackMessageId : undefined;
       const nextMessages = rollbackMessageId
@@ -596,6 +600,7 @@ export class ChatStateService implements ChatStatePort {
           providerLimit: limit ? {
             ...limit,
             id: attemptingContinuation ? previous!.id : crypto.randomUUID(),
+            ...(restoreDone ? { restoreStatus: "done" as const } : {}),
             ...(nextContinuation ? { continuation: nextContinuation } : {}),
           } : undefined,
           activeTurnAttachmentBytes: 0,
