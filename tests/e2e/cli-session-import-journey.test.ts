@@ -35,7 +35,14 @@ interface ChatSummary {
   config: {
     id: string;
     name: string;
-    workspaceId: string;
+    workspaceId?: string;
+    directory?: string;
+    source?: {
+      kind: "workspace" | "execution_host";
+      workspaceId?: string;
+      adapter?: string;
+      directory?: string;
+    };
     model: { providerID: string; modelID: string; variant?: string };
   };
   state: {
@@ -341,6 +348,174 @@ test("discovers external CLI sessions, excludes Clanky sessions, and imports cro
     expect(multiPageSnapshot.transcript.messages).toHaveLength(210);
     expect(multiPageSnapshot.transcript.messages[0]?.content).toBe("Turn entry 0");
     expect(multiPageSnapshot.transcript.messages[209]?.content).toBe("Turn entry 209");
+  } catch (error) {
+    console.error(await application.diagnostics());
+    throw error;
+  } finally {
+    await application.cleanup();
+  }
+});
+
+test("imports an external CLI session directly into a standalone execution host without a workspace and continues from history", async () => {
+  const application = await E2EApplication.create();
+  try {
+    await installExternalCodexProvider(application.providerBinDirectory);
+    await application.start();
+
+    const hosts = (await application.json<ExecutionHost[]>("/api/execution-hosts")).data;
+    const localHost = hosts.find((entry) => entry.ref.kind === "local");
+    expect(localHost).toBeDefined();
+
+    const targetDir = join(application.runDirectory, "standalone-target");
+    const missingDir = join(application.runDirectory, "does-not-exist");
+    await mkdir(targetDir, { recursive: true });
+
+    await seedCopilotSession(application.homeDirectory, {
+      id: "ext-standalone-session-1",
+      directory: targetDir,
+      summary: "Standalone worker CLI session",
+      events: [
+        {
+          id: "s-1",
+          timestamp: "2026-04-12T09:00:00.000Z",
+          parentId: null,
+          type: "user.message",
+          data: { messageId: "su-1", content: "Inspect memory usage on this host." },
+        },
+        {
+          id: "s-2",
+          timestamp: "2026-04-12T09:00:01.000Z",
+          parentId: null,
+          type: "tool.execution_start",
+          data: { toolCallId: "stc-1", toolName: "shell", arguments: { cmd: "free -m" } },
+        },
+        {
+          id: "s-3",
+          timestamp: "2026-04-12T09:00:02.000Z",
+          parentId: null,
+          type: "tool.execution_complete",
+          data: { toolCallId: "stc-1", success: true, result: { output: "16384 MB total" } },
+        },
+        {
+          id: "s-4",
+          timestamp: "2026-04-12T09:00:03.000Z",
+          parentId: null,
+          type: "assistant.message",
+          data: { messageId: "sa-1", content: "Host has 16 GB RAM with 6 GB available." },
+        },
+      ],
+    });
+
+    // Rejects invalid mixed workspace + executionHost target and workspace-only fields.
+    const invalidMixed = await application.request("/api/chats/import-cli-session", {
+      method: "POST",
+      body: JSON.stringify({
+        source: {
+          hostKind: "local",
+          hostId: localHost!.ref.nodeId,
+          provider: "copilot",
+          sessionId: "ext-standalone-session-1",
+        },
+        workspaceId: "ws-1",
+        executionHost: localHost!.ref,
+        adapter: "codex",
+        directory: targetDir,
+        model: { providerID: "codex", modelID: "e2e-codex-model", variant: "" },
+      }),
+    });
+    expect(invalidMixed.status).toBe(400);
+
+    const invalidWorktree = await application.request("/api/chats/import-cli-session", {
+      method: "POST",
+      body: JSON.stringify({
+        source: {
+          hostKind: "local",
+          hostId: localHost!.ref.nodeId,
+          provider: "copilot",
+          sessionId: "ext-standalone-session-1",
+        },
+        executionHost: localHost!.ref,
+        adapter: "codex",
+        directory: targetDir,
+        useWorktree: true,
+        model: { providerID: "codex", modelID: "e2e-codex-model", variant: "" },
+      }),
+    });
+    expect(invalidWorktree.status).toBe(400);
+
+    // Rejects missing destination directory cleanly with 400.
+    const invalidDirectory = await application.request("/api/chats/import-cli-session", {
+      method: "POST",
+      body: JSON.stringify({
+        source: {
+          hostKind: "local",
+          hostId: localHost!.ref.nodeId,
+          provider: "copilot",
+          sessionId: "ext-standalone-session-1",
+        },
+        executionHost: localHost!.ref,
+        adapter: "codex",
+        directory: missingDir,
+        model: { providerID: "codex", modelID: "e2e-codex-model", variant: "" },
+      }),
+    });
+    expect(invalidDirectory.status).toBe(400);
+    const invalidDirBody = await invalidDirectory.json() as { error: string };
+    expect(invalidDirBody.error).toBe("execution_host_directory_invalid");
+
+    // Imports directly into the standalone execution host with zero workspaces configured.
+    const imported = (await application.json<ChatSummary>("/api/chats/import-cli-session", {
+      method: "POST",
+      body: JSON.stringify({
+        source: {
+          hostKind: "local",
+          hostId: localHost!.ref.nodeId,
+          provider: "copilot",
+          sessionId: "ext-standalone-session-1",
+          directory: targetDir,
+        },
+        executionHost: localHost!.ref,
+        adapter: "codex",
+        directory: targetDir,
+        model: { providerID: "codex", modelID: "e2e-codex-model", variant: "" },
+      }),
+    }, 201)).data;
+
+    expect(imported.config.workspaceId).toBeUndefined();
+    expect(imported.config.source?.kind).toBe("execution_host");
+    expect(imported.config.source?.adapter).toBe("codex");
+    expect(imported.config.directory).toBe(targetDir);
+    expect(imported.config.name).toBe("Standalone worker CLI session");
+    expect(imported.state.status).toBe("idle");
+    expect(imported.state.harness?.historyRecovery?.status).toBe("pending");
+
+    const snapshot = (await application.json<ChatSnapshot>(
+      `/api/chats/${imported.config.id}/snapshot?full=1`,
+    )).data;
+    expect(snapshot.transcript.messages.map((m) => ({ role: m.role, content: m.content }))).toEqual([
+      { role: "user", content: "Inspect memory usage on this host." },
+      { role: "assistant", content: "Host has 16 GB RAM with 6 GB available." },
+    ]);
+    expect(snapshot.transcript.toolCalls).toHaveLength(1);
+    expect(snapshot.transcript.toolCalls[0]?.name).toBe("shell");
+
+    // First follow-up prompt runs Continue-from-history directly on the execution host.
+    await application.json(`/api/chats/${imported.config.id}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ message: "Suggest a swap configuration for this host." }),
+    });
+
+    const afterTurn = await pollUntil(
+      async () => (await application.json<ChatSnapshot>(`/api/chats/${imported.config.id}/snapshot?full=1`)).data,
+      (value) =>
+        value.state.status === "idle"
+        && value.transcript.messages.length >= 4
+        && value.state.harness?.historyRecovery?.status === "complete",
+      { description: "standalone execution-host imported chat first prompt and cleanup" },
+    );
+    expect(afterTurn.state.harness?.historyRecovery?.status).toBe("complete");
+    expect(afterTurn.transcript.messages.at(-1)?.role).toBe("assistant");
+    expect(afterTurn.transcript.messages.at(-1)?.content.length).toBeGreaterThan(0);
   } catch (error) {
     console.error(await application.diagnostics());
     throw error;

@@ -77,6 +77,7 @@ export interface CreateChatOptions {
 export interface CreateAutomationRunChatOptions extends Omit<CreateChatOptions, "scope" | "startWithPlan"> {}
 
 export interface CreateExecutionHostChatOptions {
+  chatId?: string;
   name?: string;
   adapter: HarnessAdapter;
   executionHost: ExecutionHostBinding;
@@ -85,6 +86,11 @@ export interface CreateExecutionHostChatOptions {
   modelID: string;
   modelVariant?: string;
   startWithPlan?: boolean;
+  isPrivate?: boolean;
+  initialStatus?: Extract<ChatStatus, "idle" | "starting">;
+  initialStartupStage?: ChatStartupStage;
+  initialMessages?: PersistedMessage[];
+  initialToolCalls?: ToolCallRecord[];
 }
 
 export interface ReconnectChatOptions {
