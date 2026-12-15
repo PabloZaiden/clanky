@@ -725,6 +725,26 @@ const POLICY_PROFILES = {
         status: 400,
         message: "The selected directory does not exist on the execution host.",
       },
+      execution_host_kind_invalid: {
+        status: 400,
+        message: "Execution host kind must be local or mesh.",
+      },
+      execution_host_not_found: {
+        status: 404,
+        message: "Execution host not found.",
+      },
+      execution_host_private: {
+        status: 400,
+        message: "This execution host is private to its workspace.",
+      },
+      mesh_execution_aborted: {
+        status: 499,
+        message: "Execution-host command was aborted.",
+      },
+      mesh_execution_unreachable: {
+        status: 502,
+        message: "The execution host is unavailable.",
+      },
     },
   },
   "execution-hosts": {

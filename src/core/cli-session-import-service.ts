@@ -1,7 +1,8 @@
 /**
  * Controller-side orchestration for listing external provider CLI sessions on
  * any authorized execution host (local or Mesh) and importing them into any
- * workspace via Clanky's Continue-from-history recovery flow.
+ * workspace or standalone execution host via Clanky's Continue-from-history
+ * recovery flow.
  */
 
 import {
@@ -9,6 +10,7 @@ import {
   executionHostRefFromParts,
   executionHostRefsEqual,
   supportsExecutionHostCapability,
+  type ExecutionHostBinding,
   type ExecutionHostRef,
 } from "@/shared/execution-host";
 import {
@@ -50,7 +52,7 @@ export interface CliSessionImportServiceDependencies {
   historyExport: Pick<ChatHistoryExportService, "create" | "cleanup">;
   executionHost?: Pick<
     typeof executionHostService,
-    "listHosts" | "requireCapability" | "getCommandExecutorForRef"
+    "listHosts" | "requireCapability" | "getBinding" | "assertDirectoryExists" | "getCommandExecutorForRef"
   >;
   refreshMeshWorker?: (userId: string, nodeId: string) => Promise<unknown>;
   now?: () => number;
@@ -136,7 +138,7 @@ export class CliSessionImportService {
   private readonly historyExport: Pick<ChatHistoryExportService, "create" | "cleanup">;
   private readonly executionHost: Pick<
     typeof executionHostService,
-    "listHosts" | "requireCapability" | "getCommandExecutorForRef"
+    "listHosts" | "requireCapability" | "getBinding" | "assertDirectoryExists" | "getCommandExecutorForRef"
   >;
   private readonly refreshMeshWorker: (userId: string, nodeId: string) => Promise<unknown>;
 
@@ -318,12 +320,50 @@ export class CliSessionImportService {
     options: ImportCliSessionOptions = {},
   ): Promise<Chat> {
     const userId = options.userId ?? requireExecutionOwnerUserId();
-    const workspace = await this.state.getWorkspace(request.workspaceId);
-    if (!workspace) {
+    const workspace = request.workspaceId
+      ? await this.state.getWorkspace(request.workspaceId)
+      : null;
+    if (request.workspaceId && !workspace) {
       throw new DomainError(
         "workspace_not_found",
         `Workspace not found: ${request.workspaceId}`,
       );
+    }
+
+    let executionHostTarget: {
+      binding: ExecutionHostBinding;
+      adapter: NonNullable<ImportCliSessionRequest["adapter"]>;
+      directory: string;
+    } | null = null;
+    if (request.executionHost) {
+      if (!request.adapter || !request.directory) {
+        throw new DomainError(
+          "execution_host_directory_invalid",
+          "Adapter and directory are required when importing into an execution host.",
+        );
+      }
+      const binding = await this.executionHost.getBinding(
+        request.executionHost,
+        "global",
+        userId,
+      );
+      await this.executionHost.requireCapability(
+        request.executionHost,
+        "commandExecution",
+        "global",
+        userId,
+        1,
+      );
+      await this.executionHost.assertDirectoryExists(
+        binding,
+        request.directory,
+        { userId },
+      );
+      executionHostTarget = {
+        binding,
+        adapter: request.adapter,
+        directory: request.directory,
+      };
     }
 
     const sourceRef = executionHostRefFromParts(
@@ -363,38 +403,67 @@ export class CliSessionImportService {
 
         try {
           startupSignal.throwIfAborted();
-          createdChat = await this.lifecycle.createChat({
-            chatId,
-            name: chatName,
-            workspaceId: workspace.id,
-            directory: request.directory,
-            modelProviderID: request.model.providerID,
-            modelID: request.model.modelID,
-            modelVariant: request.model.variant,
-            useWorktree: request.useWorktree,
-            useSelectedBranchForWorktree: request.useSelectedBranchForWorktree,
-            useChatNameAsBranch: request.useChatNameAsBranch,
-            isPrivate: request.isPrivate === true,
-            baseBranch: request.baseBranch,
-            repositoryBases: request.repositoryBases,
-            expectedExecutionHostBinding: workspace.executionHostBinding,
-            prepareWorktreeOnCreate: true,
-            initialStatus: "starting",
-            initialStartupStage: "preparing_workspace",
-            initialMessages: messages,
-            initialToolCalls: toolCalls,
-          });
+          let workingDirectory: string;
+          let targetExecutionHost: ExecutionHostBinding;
 
-          const { directory: workingDirectory } = await this.worktree.resolveWorkingDirectory(
-            createdChat,
-            {
-              prepareWorkspace: false,
-              signal: startupSignal,
-            },
-          );
+          if (workspace) {
+            createdChat = await this.lifecycle.createChat({
+              chatId,
+              name: chatName,
+              workspaceId: workspace.id,
+              directory: request.directory,
+              modelProviderID: request.model.providerID,
+              modelID: request.model.modelID,
+              modelVariant: request.model.variant,
+              useWorktree: request.useWorktree,
+              useSelectedBranchForWorktree: request.useSelectedBranchForWorktree,
+              useChatNameAsBranch: request.useChatNameAsBranch,
+              isPrivate: request.isPrivate === true,
+              baseBranch: request.baseBranch,
+              repositoryBases: request.repositoryBases,
+              expectedExecutionHostBinding: workspace.executionHostBinding,
+              prepareWorktreeOnCreate: true,
+              initialStatus: "starting",
+              initialStartupStage: "preparing_workspace",
+              initialMessages: messages,
+              initialToolCalls: toolCalls,
+            });
 
-          const targetExecutionHost =
-            createdChat.config.executionHostBinding ?? workspace.executionHostBinding;
+            const resolved = await this.worktree.resolveWorkingDirectory(
+              createdChat,
+              {
+                prepareWorkspace: false,
+                signal: startupSignal,
+              },
+            );
+            workingDirectory = resolved.directory;
+            targetExecutionHost =
+              createdChat.config.executionHostBinding ?? workspace.executionHostBinding;
+          } else if (executionHostTarget) {
+            createdChat = await this.lifecycle.createExecutionHostChat({
+              chatId,
+              name: chatName,
+              adapter: executionHostTarget.adapter,
+              executionHost: executionHostTarget.binding,
+              directory: executionHostTarget.directory,
+              modelProviderID: request.model.providerID,
+              modelID: request.model.modelID,
+              modelVariant: request.model.variant,
+              isPrivate: request.isPrivate === true,
+              initialStatus: "starting",
+              initialStartupStage: "preparing_workspace",
+              initialMessages: messages,
+              initialToolCalls: toolCalls,
+            });
+            workingDirectory = executionHostTarget.directory;
+            targetExecutionHost = executionHostTarget.binding;
+          } else {
+            throw new DomainError(
+              "workspace_not_found",
+              "Either workspaceId or executionHost is required to import a CLI session.",
+            );
+          }
+
           const recovery = await this.historyExport.create(createdChat, {
             executionHost: targetExecutionHost,
             directory: workingDirectory,

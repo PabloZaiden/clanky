@@ -139,7 +139,11 @@ export function ComposeView(props: ComposeViewProps) {
         key={composeExecutionHost.targetKey}
         host={composeExecutionHost}
         chats={chats}
+        workspaces={workspaces}
+        executionHosts={executionHosts}
+        executionHostsLoading={executionHostsLoading}
         onCreateChat={createExecutionHostChat}
+        importCliSession={importCliSession}
         navigateWithinShell={navigateWithinShell}
       />
     ) : null;

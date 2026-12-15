@@ -4,12 +4,14 @@ import {
   SelectField,
   TextField,
   useHeaderActions,
+  type ActionMenuItem,
   type WebAppRoute,
 } from "@pablozaiden/webapp/web";
 import type {
   Chat,
   ExecutionHostDescriptor,
   RecentExecutionHostChatModel,
+  Workspace,
 } from "@/shared";
 import { getExecutionHostSourceId } from "@/shared";
 import { createAgentSettings, getHarnessAdapterForProvider, isAgentProvider } from "@/shared/settings";
@@ -27,6 +29,7 @@ import { getMostRecentChat, getWorkItemLastInteractionAt } from "./shell-types";
 import { useExecutionHostModelDiscovery } from "./use-execution-host-model-discovery";
 import { ProviderAuthBanner } from "../provider-auth";
 import type { UseChatsResult } from "../../hooks/useChats";
+import { ImportCliSessionModal } from "./import-cli-session-modal";
 
 function executionHostApiPath(host: ExecutionHostDescriptor): string {
   const id = getExecutionHostSourceId(host.ref);
@@ -36,12 +39,20 @@ function executionHostApiPath(host: ExecutionHostDescriptor): string {
 export function ExecutionHostChatComposer({
   host,
   chats,
+  workspaces,
+  executionHosts,
+  executionHostsLoading,
   onCreateChat,
+  importCliSession,
   navigateWithinShell,
 }: {
   host: ExecutionHostDescriptor;
   chats: readonly Chat[];
+  workspaces: readonly Workspace[];
+  executionHosts: readonly ExecutionHostDescriptor[];
+  executionHostsLoading: boolean;
   onCreateChat: UseChatsResult["createExecutionHostChat"];
+  importCliSession: UseChatsResult["importCliSession"];
   navigateWithinShell: (route: WebAppRoute) => void;
 }) {
   const apiPath = useMemo(() => executionHostApiPath(host), [host.ref]);
@@ -83,6 +94,7 @@ export function ExecutionHostChatComposer({
     recent: RecentExecutionHostChatModel | undefined;
   }>();
   const [submitting, setSubmitting] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const recentOverride = useMemo(
     () => (manualModel ? { recent: manualModel.recent } : undefined),
@@ -208,7 +220,14 @@ export function ExecutionHostChatComposer({
     disabled: !canSubmit,
     loading: submitting,
   }], [canSubmit, handleSubmit, submitting]);
-  useHeaderActions({ primary: headerActions });
+  const headerOverflowActions = useMemo<ActionMenuItem[]>(() => [{
+    id: "import-cli-session",
+    label: "Import CLI Session",
+    systemImage: "square.and.arrow.down",
+    onAction: () => setImportModalOpen(true),
+    disabled: submitting,
+  }], [submitting]);
+  useHeaderActions({ primary: headerActions, overflow: headerOverflowActions });
 
   return (
     <>
@@ -299,6 +318,19 @@ export function ExecutionHostChatComposer({
           />
         </div>
       </div>
+      <ImportCliSessionModal
+        isOpen={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        executionHosts={executionHosts}
+        executionHostsLoading={executionHostsLoading}
+        workspaces={workspaces}
+        initialExecutionHost={host}
+        chats={chats}
+        onImportCliSession={importCliSession}
+        onImported={(chat) => {
+          navigateWithinShell({ view: "chat", chatId: chat.config.id });
+        }}
+      />
     </>
   );
 }
