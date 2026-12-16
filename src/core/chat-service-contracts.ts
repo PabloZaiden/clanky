@@ -247,6 +247,7 @@ export interface ChatSessionPort {
   refreshUsage(chatId: string, options?: HarnessUsageReadOptions): Promise<SubscriptionLimitsSnapshot | undefined>;
   stopActivity(chatId: string, activityId: string): Promise<HarnessActivityStopResult>;
   getChatBackend(chatId: string, workspaceId?: string): Backend;
+  getInitializedChatBackend(chatId: string): Backend | undefined;
   ensureBackendConnected(
     chat: Chat,
     options?: ReconnectChatOptions,

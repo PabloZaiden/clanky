@@ -3,12 +3,15 @@
  */
 
 import type { BackendConnectionConfig } from "../types";
+import { createLogger } from "@pablozaiden/webapp/server";
 import { HarnessError } from "../harness-errors";
 import { HarnessEventHub } from "../harness-event-hub";
 import { CopilotRuntime } from "./runtime";
 import { CopilotModelCatalog } from "./model-catalog";
 import { CopilotQuestionCoordinator } from "./question-coordinator";
 import { CopilotSessionService } from "./session-service";
+
+const log = createLogger("backend:copilot:connection");
 
 interface ConnectedServices {
   runtime: CopilotRuntime;
@@ -88,8 +91,24 @@ export class CopilotConnection {
       const services = this.services;
       this.services = undefined;
       if (services) {
-        try { await services.sessions.close(); } catch (error) { errors.push(error); }
-        try { await services.runtime.close(); } catch (error) { errors.push(error); }
+        let sessionCloseError: unknown;
+        try {
+          await services.sessions.close();
+        } catch (error) {
+          sessionCloseError = error;
+        }
+        try {
+          await services.runtime.close({ force: sessionCloseError !== undefined });
+          if (sessionCloseError !== undefined) {
+            log.warn("Forced Copilot runtime termination after unresponsive session teardown", {
+              directory: this.directory,
+              error: String(sessionCloseError),
+            });
+          }
+        } catch (error) {
+          if (sessionCloseError !== undefined) errors.push(sessionCloseError);
+          errors.push(error);
+        }
       }
       this.events.closeAll();
       if (errors.length) throw new AggregateError(errors, "Native Copilot teardown failed.");

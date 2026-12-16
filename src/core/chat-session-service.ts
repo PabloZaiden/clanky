@@ -121,10 +121,16 @@ export class ChatSessionService implements ChatSessionPort {
     return this.backendManager.getChatBackend(chatId, workspaceId);
   }
 
+  getInitializedChatBackend(chatId: string): Backend | undefined {
+    return this.directChatBackends.get(chatId)
+      ?? this.backendManager.getInitializedContextBackend(chatId)
+      ?? undefined;
+  }
+
   async getActivity(chatId: string) {
     const chat = await this.state.getChatSummary(chatId);
     if (!chat) throw new HarnessError("harness_session_not_found", "The chat is unavailable.");
-    const backend = this.directChatBackends.get(chatId) ?? this.backendManager.getInitializedContextBackend(chatId);
+    const backend = this.getInitializedChatBackend(chatId);
     if (backend?.harness.capabilities.activity === "unavailable") return { observation: "unavailable" as const, reason: "unsupported" as const };
     if (!backend?.isConnected()) return { observation: "unavailable" as const, reason: "disconnected" as const };
     const binding = chat.state.session?.binding;
@@ -139,7 +145,7 @@ export class ChatSessionService implements ChatSessionPort {
     const chat = await this.state.getChatSummary(chatId);
     const fallback = chat?.state.usage?.subscriptionLimits;
     const binding = chat?.state.session?.binding;
-    const backend = this.directChatBackends.get(chatId) ?? this.backendManager.getInitializedContextBackend(chatId);
+    const backend = this.getInitializedChatBackend(chatId);
     if (!binding || !backend?.isConnected() || backend.harness.capabilities.usage !== "tokens" || !backend.harness.getUsage) {
       return fallback;
     }
@@ -166,7 +172,7 @@ export class ChatSessionService implements ChatSessionPort {
   async stopActivity(chatId: string, activityId: string) {
     const chat = await this.state.getChatSummary(chatId);
     if (!chat) throw new HarnessError("harness_session_not_found", "The chat is unavailable.");
-    const backend = this.directChatBackends.get(chatId) ?? this.backendManager.getInitializedContextBackend(chatId);
+    const backend = this.getInitializedChatBackend(chatId);
     if (!backend?.isConnected()) throw new HarnessError("harness_transport_closed", "Reconnect before stopping native activity.");
     const binding = chat.state.session?.binding;
     if (!binding) throw new HarnessError("harness_session_not_owned", "Activity control requires an owned conversation.");
@@ -676,7 +682,7 @@ export class ChatSessionService implements ChatSessionPort {
 
   async disconnectChat(chatId: string, options: { preserveRemote?: boolean; signal?: AbortSignal } = {}): Promise<boolean> {
     const chat = await this.state.getChat(chatId);
-    let backend = this.directChatBackends.get(chatId) ?? this.backendManager.getInitializedContextBackend(chatId);
+    let backend = this.getInitializedChatBackend(chatId);
     if (!options.preserveRemote && chat && hasRemoteChatContinuity(chat) && !backend?.isConnected()) {
       backend = await this.ensureBackendConnected(chat, { signal: options.signal, releaseOnly: true });
     }
