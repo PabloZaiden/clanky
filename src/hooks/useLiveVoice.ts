@@ -22,12 +22,13 @@ interface LiveVoiceUiState {
   muted: boolean;
   speaking: boolean;
   processing: boolean;
+  paused: boolean;
   playbackBlocked: boolean;
   intention: string | null;
 }
 const INITIAL_STATE: LiveVoiceUiState = {
   mode: "global", chatId: null, chatName: null,
-  status: "idle", restarting: false, muted: false, speaking: false, processing: false, playbackBlocked: false, intention: null,
+  status: "idle", restarting: false, muted: false, speaking: false, processing: false, paused: false, playbackBlocked: false, intention: null,
 };
 interface BrowserCall {
   browser: LiveVoiceBrowser;
@@ -81,7 +82,7 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
     if (call.ending) return await call.ending;
     call.controller.abort();
     clearTimeout(call.timer);
-    if (mounted.current) setState((current) => ({ ...current, status: "closing", speaking: false, intention: null }));
+    if (mounted.current) setState((current) => ({ ...current, status: "closing", speaking: false, paused: false, intention: null }));
     call.ending = (async () => {
       let failure = call.failed;
       try {
@@ -119,13 +120,19 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
     let releaseAudio: (() => void) | undefined;
     try {
       releaseAudio = acquireVoiceAudio("live");
+      let call!: BrowserCall;
       const browser = new LiveVoiceBrowser({
         speaking: (speaking) => { if (mounted.current) setState((current) => ({ ...current, speaking })); },
+        paused: (paused) => {
+          if (active.current !== call || call.ending) return;
+          call.activityGeneration += 1;
+          if (mounted.current) setState((current) => ({ ...current, paused }));
+        },
         playbackBlocked: (playbackBlocked) => { if (mounted.current) setState((current) => ({ ...current, playbackBlocked })); },
         failure: (message) => { if (active.current) active.current.failed = message; void endRef.current(); },
         closed: () => { void endRef.current(); },
       });
-      const call: BrowserCall = { browser, controller: new AbortController(), activityGeneration: 0, releaseAudio };
+      call = { browser, controller: new AbortController(), activityGeneration: 0, releaseAudio };
       active.current = call;
       setState({ ...INITIAL_STATE, status: "connecting" });
       call.starting = browser.connect(getContext, call.controller.signal);
@@ -145,6 +152,7 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
         mode: browser.callState?.mode ?? "global",
         chatId: browser.callState?.chatId ?? null,
         chatName: browser.callState?.chatName ?? null,
+        paused: call.activityGeneration === 0 ? (browser.callState?.paused ?? false) : current.paused,
       }));
       let heartbeatInFlight = false;
       let heartbeatDirty = false;
@@ -172,6 +180,7 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
                 chatId: result.chatId,
                 chatName: result.chatName,
                 processing: result.processing,
+                paused: result.paused,
                 intention: result.intention,
               }));
             } else {
@@ -209,7 +218,7 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
     if (!call || call.starting || call.ending || !call.browser.callId) return;
     clearTimeout(call.timer);
     setCallId(null);
-    setState((current) => ({ ...current, restarting: true, processing: false, intention: null }));
+    setState((current) => ({ ...current, restarting: true, processing: false, paused: false, intention: null }));
     call.starting = call.browser.startNewConversation(getContext, call.controller.signal);
     try { await call.starting; }
     catch (error) {
@@ -221,7 +230,7 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
     call.starting = undefined;
     if (active.current !== call || call.ending || !mounted.current) return;
     setCallId(call.browser.callId!);
-    setState((current) => ({ ...current, restarting: false }));
+    setState((current) => ({ ...current, restarting: false, paused: call.browser.callState?.paused ?? false }));
     await call.heartbeat?.();
   }, [getContext]);
 
@@ -246,7 +255,7 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
       const call = active.current;
       if (!call || call.ending || call.starting || call.browser.callId !== event.callId) return;
       call.activityGeneration += 1;
-      setState((current) => ({ ...current, processing: event.processing, intention: event.intention }));
+      setState((current) => ({ ...current, processing: event.processing, paused: event.paused, intention: event.intention }));
     },
     onSubscribed: () => { void active.current?.heartbeat?.(); },
   });

@@ -270,6 +270,7 @@ export class LiveVoiceManager {
     {
       call.state.status = call.state.error ? "failed" : "closed";
       call.state.processing = false;
+      call.state.paused = false;
       call.state.intention = null;
       call.lastHeartbeat = Date.now();
       if (remember && call.state.mode === "global") {

@@ -172,6 +172,7 @@ export interface LiveVoiceCallState {
   status: "connecting" | "active" | "closing" | "closed" | "failed";
   error: string | null;
   processing: boolean;
+  paused: boolean;
   intention: string | null;
 }
 

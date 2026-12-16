@@ -10,13 +10,19 @@ const CONTROL_BUTTON_CLASS_NAME = "wapp-action-menu-trigger wapp-action-menu-tri
 
 function VoiceIndicator({ voice }: { voice: UseLiveVoiceResult }) {
   if (!voice.busy) return <MicrophoneIcon />;
-  if (voice.restarting || voice.processing && !voice.speaking || voice.status === "connecting" || voice.status === "closing") {
+  if (
+    voice.restarting
+    || (voice.processing && !voice.speaking && !voice.paused)
+    || voice.status === "connecting"
+    || voice.status === "closing"
+  ) {
     return <span aria-hidden="true" className="h-4 w-4 rounded-full border-2 border-current border-t-transparent motion-safe:animate-spin" />;
   }
+  const quiet = voice.muted || (voice.paused && !voice.speaking);
   return (
-    <span aria-hidden="true" className={`inline-flex h-5 w-5 items-center justify-center gap-0.5 ${voice.muted ? "opacity-50" : ""}`}>
+    <span aria-hidden="true" className={`inline-flex h-5 w-5 items-center justify-center gap-0.5 ${quiet ? "opacity-50" : ""}`}>
       {[2, 4, 5, 3].map((height, index) => (
-        <span key={index} className={`w-0.5 rounded-sm bg-current ${voice.speaking ? "motion-safe:animate-bounce" : !voice.muted ? "motion-safe:animate-pulse" : ""}`}
+        <span key={index} className={`w-0.5 rounded-sm bg-current ${voice.speaking ? "motion-safe:animate-bounce" : !quiet ? "motion-safe:animate-pulse" : ""}`}
           style={{ height: `${height * 3}px`, animationDelay: `${index * 100}ms` }} />
       ))}
     </span>
@@ -29,6 +35,7 @@ function voiceStatusLabel(voice: UseLiveVoiceResult): string {
   if (voice.restarting) return "Starting new conversation";
   if (voice.muted) return "Muted";
   if (voice.speaking) return "Speaking";
+  if (voice.paused) return "Standby";
   if (voice.processing) return "Processing";
   return "Listening";
 }

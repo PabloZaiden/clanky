@@ -9,6 +9,7 @@ export interface LiveVoiceActivityEvent {
   clientId: string;
   callId: string;
   processing: boolean;
+  paused: boolean;
   intention: string | null;
 }
 
