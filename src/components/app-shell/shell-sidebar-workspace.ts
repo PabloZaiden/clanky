@@ -1,9 +1,11 @@
+import { createElement } from "react";
 import type {
   ActionMenuItem,
   WebAppRoute,
 } from "@pablozaiden/webapp/web";
 import { isRestartableAutomaticWorkspace } from "@/shared";
 import { decodeCollaborationResourceReference } from "@/shared/collaboration-reference";
+import { ChatIcon, FolderTreeIcon, TerminalIcon } from "../common";
 import {
   getPrivateHidden,
   privateActions,
@@ -45,6 +47,8 @@ export function newAutomationSidebarAction(navigate: WorkspaceSidebarContext["na
     id: "new-automation",
     label: "New Automation",
     systemImage: "bolt",
+    group: "create",
+    groupLabel: "Create",
     onClick: () => navigate({
       view: "compose",
       kind: "automation",
@@ -63,7 +67,11 @@ function getWorkspaceSidebarActions(
       {
         id: "new-chat",
         label: "New Chat",
+        icon: createElement(ChatIcon),
         systemImage: "plus.bubble",
+        group: "create",
+        groupLabel: "Create",
+        quick: true,
         onClick: () => context.navigateWithinShell({
           view: "compose",
           kind: "chat",
@@ -73,7 +81,11 @@ function getWorkspaceSidebarActions(
       {
         id: "new-terminal-session",
         label: "New Terminal",
+        icon: createElement(TerminalIcon),
         systemImage: "terminal",
+        group: "create",
+        groupLabel: "Create",
+        quick: true,
         disabled: !capabilities.terminalManagement,
         onClick: () => context.navigateWithinShell({
           view: "compose",
@@ -85,7 +97,11 @@ function getWorkspaceSidebarActions(
       {
         id: "open-code-explorer",
         label: "Code Explorer",
+        icon: createElement(FolderTreeIcon),
         systemImage: "folder",
+        group: "explore",
+        groupLabel: "Explore",
+        quick: true,
         onClick: () => context.navigateWithinShell({
           view: "code-explorer",
           contentType: "workspace",
@@ -96,6 +112,8 @@ function getWorkspaceSidebarActions(
         id: "workspace-previews",
         label: "Previews",
         systemImage: "eye",
+        group: "explore",
+        groupLabel: "Explore",
         onClick: () => context.navigateWithinShell({
           view: "workspace-previews",
           workspaceId,
@@ -106,6 +124,8 @@ function getWorkspaceSidebarActions(
           id: "restart-workspace",
           label: "Restart",
           systemImage: "arrow.clockwise",
+          group: "manage",
+          groupLabel: "Manage",
           onClick: () => context.navigateWithinShell({
             view: "restart-workspace",
             workspaceId,
@@ -115,6 +135,8 @@ function getWorkspaceSidebarActions(
           id: "rebuild-workspace",
           label: "Rebuild",
           systemImage: "wrench.and.screwdriver",
+          group: "manage",
+          groupLabel: "Manage",
           onClick: () => context.navigateWithinShell({
             view: "rebuild-workspace",
             workspaceId,
@@ -125,6 +147,8 @@ function getWorkspaceSidebarActions(
         id: "workspace-settings",
         label: "Workspace Settings",
         systemImage: "gearshape",
+        group: "manage",
+        groupLabel: "Manage",
         onClick: () => context.navigateWithinShell({
           view: "workspace-settings",
           workspaceId,

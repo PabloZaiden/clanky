@@ -70,12 +70,22 @@ function getChatSidebarActions(
   chat: Chat,
   context: ChatSidebarContext,
 ): ActionMenuItem[] {
+  const activity = harnessActivityActions({
+    route: { view: "chat", chatId: chat.config.id },
+    capabilities: chat.state.harness?.capabilities,
+    onOpenActivity: context.openHarnessActivity,
+  });
+  const baseActions = context.getChatActions(chat);
+  const codeExplorerIndex = baseActions.findIndex((action) => action.id === "open-code-explorer");
+  const mergedActions = activity.length > 0 && codeExplorerIndex >= 0
+    ? [
+        ...baseActions.slice(0, codeExplorerIndex),
+        ...activity,
+        ...baseActions.slice(codeExplorerIndex),
+      ]
+    : [...activity, ...baseActions];
   return withPrivateToggleAction(
-    [...harnessActivityActions({
-      route: { view: "chat", chatId: chat.config.id },
-      capabilities: chat.state.harness?.capabilities,
-      onOpenActivity: context.openHarnessActivity,
-    }), ...context.getChatActions(chat)],
+    mergedActions,
     chat.config,
     () => void context.toggleChatPrivate(chat),
   );

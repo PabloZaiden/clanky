@@ -8,19 +8,36 @@ export function getChatInspectionWorkspaceId(chat: Chat | null): string | undefi
   return chat && isWorkspaceChat(chat) ? getChatWorkspaceId(chat) : undefined;
 }
 
+export function chatInspectionViewActions(
+  openInspection: (view: ChatInspectionView) => void,
+): ActionMenuItem[] {
+  return [
+    { id: "chat-plan", label: "Plan", systemImage: "list.bullet.clipboard", group: "inspect", groupLabel: "Inspect", onAction: () => openInspection("plan") },
+    { id: "chat-diff", label: "Diff", systemImage: "plus.forwardslash.minus", group: "inspect", groupLabel: "Inspect", onAction: () => openInspection("diff") },
+  ];
+}
+
+export function chatWorkspaceNavigationActions(
+  workspaceId: string | undefined,
+  openWorkspace: (workspaceId: string) => void,
+): ActionMenuItem[] {
+  return workspaceId ? [{
+    id: "go-to-workspace",
+    label: "Go to workspace",
+    systemImage: "arrow.right",
+    group: "navigate",
+    groupLabel: "Navigate",
+    onAction: () => openWorkspace(workspaceId),
+  }] : [];
+}
+
 export function chatInspectionActions(
   workspaceId: string | undefined,
   openInspection: (view: ChatInspectionView) => void,
   openWorkspace: (workspaceId: string) => void,
 ): ActionMenuItem[] {
   return [
-    { id: "chat-plan", label: "Plan", systemImage: "list.bullet.clipboard", onAction: () => openInspection("plan") },
-    { id: "chat-diff", label: "Diff", systemImage: "plus.forwardslash.minus", onAction: () => openInspection("diff") },
-    ...(workspaceId ? [{
-      id: "go-to-workspace",
-      label: "Go to workspace",
-      systemImage: "arrow.right",
-      onAction: () => openWorkspace(workspaceId),
-    }] : []),
+    ...chatInspectionViewActions(openInspection),
+    ...chatWorkspaceNavigationActions(workspaceId, openWorkspace),
   ];
 }

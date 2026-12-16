@@ -1,4 +1,5 @@
 mod assets;
+mod context_menu;
 mod controller;
 mod frontend_alignment;
 mod network;
@@ -607,6 +608,19 @@ fn setup(app: &mut tauri::App) -> DesktopResult<()> {
               headers: {{ "X-Clanky-Alignment-Token": {script_token} }}
             }}).then(response => response.ok ? response.json() : {{ ready: false }})
               .then(data => Boolean(data && data.ready))
+          }};
+          window.webappNativeContextMenu = {{
+            show: request => fetch("/__clanky_context_menu/show", {{
+              method: "POST",
+              headers: {{
+                "Content-Type": "application/json",
+                "X-Clanky-Alignment-Token": {script_token}
+              }},
+              body: JSON.stringify(request)
+            }}).then(response => {{
+              if (!response.ok) throw new Error("Unable to present the native context menu.");
+              return response.json();
+            }}).then(data => (data && typeof data.selectedId === "string" ? data.selectedId : null))
           }};
         }}"#
     );

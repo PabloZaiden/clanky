@@ -139,9 +139,20 @@ inline menus retain their existing icons. Preserve the shell's contextual
 accessible labels. Supply `systemImage` on page actions for the
 [iOS system side bar](../apple-apps.md#apple-apps).
 
-The workspace overview and server use **New Chat**, and the chat uses its
-existing **Delete** confirmation. Entity rows retain their sidebar context
-actions. Subpages do not inherit their parent's primary.
+The workspace overview and server use **New Chat**; chat screens do not promote
+**Delete** as a primary action and keep it as the final destructive menu item.
+Assign semantic `group` and optional `groupLabel` values to `ActionMenuItem`
+entries so web menus, native desktop context menus, and the iOS Duo overflow
+menu merge related actions by group into labeled sections and keep remaining
+destructive items red, headerless, and last. Mark the 2–3 highest-frequency
+actions on a screen with `quick: true` (and an `icon` for web) to render a
+horizontal quick-action row at the top of web popovers and iOS Duo's native
+`ControlGroup`, while desktop right-click menus stay vertical. Entity rows retain
+their sidebar context actions. Subpages do not inherit their parent's primary.
+On macOS and Linux desktop shells, framework `ContextMenu` presentations bridge
+through `window.webappNativeContextMenu` to native platform menus (`NSMenu` on
+macOS, `gtk::Menu` on Linux) and fall back to the web menu in browsers and on
+iOS/iPadOS.
 
 Workspace menus list **New Chat** first, followed by **New Terminal** and
 **New Automation**. **Import Automation** belongs to

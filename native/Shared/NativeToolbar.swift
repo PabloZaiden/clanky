@@ -7,6 +7,9 @@ struct NativeToolbarItem: Decodable, Equatable, Identifiable {
     let label: String
     let systemImage: String?
     let imageURL: URL?
+    let group: String?
+    let groupLabel: String?
+    let quick: Bool?
     let disabled: Bool
     let active: Bool
     let busy: Bool
@@ -21,6 +24,12 @@ struct NativeToolbarItem: Decodable, Equatable, Identifiable {
     }
 }
 
+struct NativeToolbarMenuSection: Equatable, Identifiable {
+    let id: String
+    let label: String?
+    let items: [NativeToolbarItem]
+}
+
 struct NativeToolbarSnapshot: Decodable, Equatable {
     enum Theme: String, Decodable { case system, light, dark }
     let version: Int
@@ -30,14 +39,70 @@ struct NativeToolbarSnapshot: Decodable, Equatable {
     let primary: [NativeToolbarItem]
     let menu: [NativeToolbarItem]
 
-    var orderedItems: [NativeToolbarItem] {
+    var globalItems: [NativeToolbarItem] {
         let leadingIDs: [Substring] = [
             "sidebar:home", "sidebar:toggle", "sidebar:settings", "automatic-notifications", "quick-chat", "live-voice",
         ]
-        let global = leadingIDs.flatMap { id in sidebar.filter { $0.actionID == id } }
+        return leadingIDs.flatMap { id in sidebar.filter { $0.actionID == id } }
             + sidebar.filter { !leadingIDs.contains($0.actionID) }
+    }
+
+    var primaryItems: [NativeToolbarItem] {
         var seen = Set<Substring>()
-        return global + (primary + menu).filter { seen.insert($0.actionID).inserted }
+        return primary.filter { seen.insert($0.actionID).inserted }
+    }
+
+    private var uniquePageItems: [NativeToolbarItem] {
+        var seen = Set<Substring>()
+        return (primaryItems + menu).filter { seen.insert($0.actionID).inserted }
+    }
+
+    var quickPageItems: [NativeToolbarItem] {
+        let candidates = uniquePageItems.filter { $0.quick == true }
+        return candidates.count >= 2 ? candidates : []
+    }
+
+    var hasPageActions: Bool {
+        !quickPageItems.isEmpty || !pageSections.isEmpty
+    }
+
+    var pageSections: [NativeToolbarMenuSection] {
+        let quickIDs = Set(quickPageItems.map(\.actionID))
+        let remaining = uniquePageItems.filter { !quickIDs.contains($0.actionID) }
+        let nonDestructive = remaining.filter { !$0.destructive }
+        let destructive = remaining.filter(\.destructive)
+
+        var grouped: [(group: String?, label: String?, items: [NativeToolbarItem])] = []
+        var sectionIndexByGroup: [String: Int] = [:]
+        for item in nonDestructive {
+            let trimmedGroup = item.group?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let group = trimmedGroup?.isEmpty == false ? trimmedGroup : nil
+            let trimmedLabel = item.groupLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let label = trimmedLabel?.isEmpty == false ? trimmedLabel : nil
+            if let group, let existingIndex = sectionIndexByGroup[group] {
+                if grouped[existingIndex].label == nil, let label {
+                    grouped[existingIndex].label = label
+                }
+                grouped[existingIndex].items.append(item)
+            } else if group == nil, let last = grouped.last, last.group == nil {
+                let lastIndex = grouped.count - 1
+                if grouped[lastIndex].label == nil, let label {
+                    grouped[lastIndex].label = label
+                }
+                grouped[lastIndex].items.append(item)
+            } else {
+                if let group {
+                    sectionIndexByGroup[group] = grouped.count
+                }
+                grouped.append((group: group, label: label, items: [item]))
+            }
+        }
+        if !destructive.isEmpty {
+            grouped.append((group: nil, label: nil, items: destructive))
+        }
+        return grouped.enumerated().map { index, section in
+            NativeToolbarMenuSection(id: "\(scope):section:\(index)", label: section.label, items: section.items)
+        }
     }
 }
 
@@ -298,6 +363,41 @@ struct NativeToolbarContent: View {
                             .sharedBackgroundVisibility(.hidden)
                             .visibilityPriority(entry.priority)
                         }
+                        if snapshot.hasPageActions {
+                            ToolbarItem(id: snapshot.scope + ":page-actions", placement: .topBarTrailing) {
+                                Menu {
+                                    if !snapshot.quickPageItems.isEmpty {
+                                        ControlGroup {
+                                            ForEach(snapshot.quickPageItems) { item in
+                                                NativeToolbarButton(toolbar: toolbar, id: item.id, scope: snapshot.scope)
+                                            }
+                                        }
+                                    }
+                                    ForEach(snapshot.pageSections) { section in
+                                        if let label = section.label {
+                                            Section(label) {
+                                                ForEach(section.items) { item in
+                                                    NativeToolbarButton(toolbar: toolbar, id: item.id, scope: snapshot.scope)
+                                                }
+                                            }
+                                        } else {
+                                            Section {
+                                                ForEach(section.items) { item in
+                                                    NativeToolbarButton(toolbar: toolbar, id: item.id, scope: snapshot.scope)
+                                                }
+                                            }
+                                        }
+                                    }
+                                } label: {
+                                    Label("Actions", systemImage: "ellipsis")
+                                        .foregroundStyle(.primary)
+                                }
+                                .accessibilityLabel("Actions")
+                                .help("Actions")
+                            }
+                            .sharedBackgroundVisibility(.hidden)
+                            .visibilityPriority(.low)
+                        }
                     }
                 }
                 .navigationBarTitleDisplayMode(.inline)
@@ -310,7 +410,7 @@ struct NativeToolbarContent: View {
     private func entries(for snapshot: NativeToolbarSnapshot)
         -> [(id: String, item: NativeToolbarItem, priority: ToolbarItemVisibilityPriority)] {
         var priority = ToolbarItemVisibilityPriority.low
-        let entries = snapshot.orderedItems.reversed().map { item in
+        let entries = snapshot.globalItems.reversed().map { item in
             priority = .init(higherThan: priority)
             return (snapshot.scope + ":" + item.id, item, priority)
         }
@@ -327,7 +427,7 @@ private struct NativeToolbarButton: View {
     var body: some View {
         if let item = toolbar.item(id, scope: scope) {
             let label = id == "sidebar:home" ? "Home" : id == "sidebar:settings" ? "Clanky Settings" : item.label
-            Button {
+            let button = Button(role: item.destructive ? .destructive : nil) {
                 toolbar.activate(id, scope: scope)
             } label: {
                 if item.busy {
@@ -348,7 +448,12 @@ private struct NativeToolbarButton: View {
             .accessibilityValue(item.busy ? "In progress" : "")
             .help(label)
             .disabled(item.disabled || item.busy)
-            .tint(item.active && item.imageURL == nil ? .accentColor : .primary)
+
+            if item.destructive {
+                button
+            } else {
+                button.tint(item.active && item.imageURL == nil ? .accentColor : .primary)
+            }
         }
     }
 }

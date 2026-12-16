@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import { ConfirmModal, Modal, getWebAppClientMode, useToast, type ActionMenuItem, type WebAppRoute } from "@pablozaiden/webapp/web";
-import { Button } from "../common";
+import { Button, FolderTreeIcon, TrashIcon } from "../common";
 import { RenameChatModal } from "../RenameChatModal";
 import { appResourceUrl, appSaveResource } from "../../lib/public-path";
 import { apiRequest } from "../../lib/api-client";
@@ -10,9 +10,12 @@ import {
   isChatBusyStatus,
   isStandaloneChat,
 } from "@/shared/chat";
-import { chatInspectionActions, getChatInspectionWorkspaceId, type ChatInspection } from "../chat-details/chat-inspection-actions";
-
-type ChatActionItem = ActionMenuItem & { primary?: true };
+import {
+  chatInspectionViewActions,
+  chatWorkspaceNavigationActions,
+  getChatInspectionWorkspaceId,
+  type ChatInspection,
+} from "../chat-details/chat-inspection-actions";
 
 interface UseChatActionsOptions {
   navigate: (route: WebAppRoute) => void;
@@ -166,7 +169,7 @@ export function useChatActions({
     }
   }, [isSameDirectoryChatPending, onActionError, onCreateChatInCurrentDirectory]);
 
-  const getItems = useCallback((chat: Chat): ChatActionItem[] => {
+  const getItems = useCallback((chat: Chat): ActionMenuItem[] => {
     const chatId = chat.config.id;
     const status = chat.state.status;
     const hasMessages = chat.state.hasMessages ?? chat.state.messages.length > 0;
@@ -176,37 +179,21 @@ export function useChatActions({
         id: "new-chat-current-directory",
         label: isSameDirectoryChatPending ? "Creating chat..." : "New Chat here",
         systemImage: "plus.bubble",
+        group: "navigate",
+        groupLabel: "Navigate",
         onAction: () => void createChatInCurrentDirectory(chat),
         disabled: isSameDirectoryChatPending || !getCurrentChatDirectory(chat),
       },
-      {
-        id: "open-code-explorer",
-        label: "Code Explorer",
-        systemImage: "folder",
-        onAction: () => navigate({ view: "code-explorer", contentType: "chat", chatId }),
-      },
-      {
-        id: "rename",
-        label: "Rename",
-        systemImage: "pencil",
-        onAction: () => setRenameTarget(chat),
-      },
-      {
-        id: "transcript",
-        label: "Transcript",
-        systemImage: "text.bubble",
-        onAction: () => setTranscriptTarget(chat),
-        disabled: !hasTranscript,
-      },
-      ...chatInspectionActions(
+      ...chatWorkspaceNavigationActions(
         getChatInspectionWorkspaceId(chat),
-        (view) => onOpenInspection({ chatId, view }),
         (workspaceId) => navigate({ view: "workspace", workspaceId }),
       ),
       ...(isStandaloneChat(chat) && status !== "done" ? [{
         id: "mark-done",
         label: isMarkDonePending ? "Marking as Done..." : "Mark as Done",
         systemImage: "checkmark.circle",
+        group: "manage",
+        groupLabel: "Manage",
         onAction: () => void markChatDone(chat),
         disabled: isChatBusyStatus(status)
           || status === "reconnecting"
@@ -214,15 +201,44 @@ export function useChatActions({
           || isMarkDonePending,
       }] : []),
       {
+        id: "rename",
+        label: "Rename",
+        systemImage: "pencil",
+        group: "manage",
+        groupLabel: "Manage",
+        onAction: () => setRenameTarget(chat),
+      },
+      {
+        id: "open-code-explorer",
+        label: "Code Explorer",
+        icon: <FolderTreeIcon />,
+        systemImage: "folder",
+        group: "inspect",
+        groupLabel: "Inspect",
+        quick: true,
+        onAction: () => navigate({ view: "code-explorer", contentType: "chat", chatId }),
+      },
+      ...chatInspectionViewActions((view) => onOpenInspection({ chatId, view })),
+      {
+        id: "transcript",
+        label: "Transcript",
+        systemImage: "text.bubble",
+        group: "inspect",
+        groupLabel: "Inspect",
+        onAction: () => setTranscriptTarget(chat),
+        disabled: !hasTranscript,
+      },
+      {
         id: "trash-chat",
         label: "Delete",
+        icon: <TrashIcon />,
         systemImage: "trash",
+        quick: true,
         onAction: () => {
           if (!deletePendingRef.current) setDeleteTarget(chat);
         },
         disabled: isDeletePending,
         destructive: true,
-        primary: true,
       },
     ];
   }, [
