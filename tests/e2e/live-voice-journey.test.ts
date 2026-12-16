@@ -31,6 +31,7 @@ interface LiveSessionResponse {
     chatId: string | null;
     chatName: string | null;
     status: string;
+    paused: boolean;
   };
   sdp: string;
 }
@@ -205,7 +206,7 @@ test("chat-bound Live Voice works without a separate text model, bridges real ch
           useVoiceProvider: false,
           baseUrl: fakeLive.baseUrl,
           apiKey: "fake-live-key",
-          model: "gpt-live-1",
+          model: "gpt-live-1.1",
           voice: "calandria",
           personalInstructions: "Keep replies crisp.",
         },
@@ -309,13 +310,22 @@ test("chat-bound Live Voice works without a separate text model, bridges real ch
     expect(chatSession.call.mode).toBe("chat");
     expect(chatSession.call.chatId).toBe(chat.config.id);
     expect(chatSession.call.chatName).toBe("Voice test chat");
+    expect(chatSession.call.paused).toBe(false);
 
     const createdChatCall = fakeLive.calls[fakeLive.calls.length - 1]!;
     const providerChatCallId = createdChatCall.callId;
+    expect(createdChatCall.session["model"]).toBe("gpt-live-1.1");
+    expect(createdChatCall.session["wake_policy"]).toBeUndefined();
+    expect(createdChatCall.session["idle_timeout_s"]).toBeUndefined();
     expect((createdChatCall.session["delegation"] as Record<string, unknown>)["type"]).toBe("client");
     expect(createdChatCall.session["audio"]).toEqual({ output: { voice: "calandria" } });
-    expect(String(createdChatCall.session["instructions"] ?? "")).toContain("Voice test chat");
-    expect(String(createdChatCall.session["instructions"] ?? "")).toContain("Keep replies crisp.");
+    const chatInstructions = String(createdChatCall.session["instructions"] ?? "");
+    expect(chatInstructions).toContain("Voice test chat");
+    expect(chatInstructions).toContain("Keep replies crisp.");
+    expect(chatInstructions).toContain("Backchannel policy:");
+    expect(chatInstructions).toContain("Interruption policy:");
+    expect(chatInstructions).toContain("Delegation policy:");
+    expect(chatInstructions).not.toContain("<|SpawnThinking|>");
 
     await fakeLive.waitForSideband(providerChatCallId);
 
@@ -440,9 +450,31 @@ test("chat-bound Live Voice works without a separate text model, bridges real ch
       { description: "on-screen secret form guidance over sideband", timeoutMs: 10_000 },
     );
 
+    // Entering standby before close updates call state cleanly and still closes without error.
+    fakeLive.sendToSideband(providerChatCallId, {
+      type: "session.paused",
+      event_id: "evt-chat-paused-1",
+    });
+    const pausedChatHeartbeat = await pollUntil(
+      async () => (await application.json<{ status: string; paused: boolean }>(
+        `/api/voice/live/${chatSession.call.id}/heartbeat`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            clientId,
+            context: { revision: 3, route: { view: "chat", chatId: chat.config.id } },
+          }),
+        },
+      )).data,
+      (state) => state.paused === true,
+      { description: "chat call paused state", timeoutMs: 5_000 },
+    );
+    expect(pausedChatHeartbeat.status).toBe("active");
+    expect(pausedChatHeartbeat.paused).toBe(true);
+
     // Closing chat-bound Live Voice does not cancel the waiting chat and ignores
     // provider shutdown errors such as context_injection_incomplete.
-    const closedCall = (await application.json<{ status: string; error: string | null }>(
+    const closedCall = (await application.json<{ status: string; paused: boolean; error: string | null }>(
       `/api/voice/live/${chatSession.call.id}/close`,
       {
         method: "POST",
@@ -450,6 +482,7 @@ test("chat-bound Live Voice works without a separate text model, bridges real ch
       },
     )).data;
     expect(closedCall.status).toBe("closed");
+    expect(closedCall.paused).toBe(false);
     expect(closedCall.error).toBeNull();
     expect(fakeLive.cancelledCallIds).toContain(providerChatCallId);
     const chatAfterClose = (await application.json<Chat>(`/api/chats/${chat.config.id}`)).data;
@@ -468,7 +501,7 @@ test("chat-bound Live Voice works without a separate text model, bridges real ch
         live: {
           useVoiceProvider: false,
           baseUrl: fakeLive.baseUrl,
-          model: "gpt-live-1",
+          model: "gpt-live-1.1",
           voice: "",
           personalInstructions: "Keep replies crisp.",
         },
@@ -491,23 +524,94 @@ test("chat-bound Live Voice works without a separate text model, bridges real ch
     }, 201)).data;
     expect(globalSession.call.mode).toBe("global");
     expect(globalSession.call.chatId).toBeNull();
+    expect(globalSession.call.paused).toBe(false);
 
     const createdGlobalCall = fakeLive.calls[fakeLive.calls.length - 1]!;
     const globalDelegation = createdGlobalCall.session["delegation"] as {
       type: string;
       responses?: { model?: string };
     };
+    expect(createdGlobalCall.session["model"]).toBe("gpt-live-1.1");
+    expect(createdGlobalCall.session["wake_policy"]).toBeUndefined();
+    expect(createdGlobalCall.session["idle_timeout_s"]).toBeUndefined();
     expect(globalDelegation.type).toBe("responses");
     expect(globalDelegation.responses?.model).toBe("gpt-5.4-mini");
     expect(createdGlobalCall.session["audio"]).toBeUndefined();
+    const globalInstructions = String(createdGlobalCall.session["instructions"] ?? "");
+    expect(globalInstructions).toContain("Backchannel policy:");
+    expect(globalInstructions).toContain("Interruption policy:");
+    expect(globalInstructions).toContain("Delegation policy:");
+    expect(globalInstructions).not.toContain("<|SpawnThinking|>");
 
     await fakeLive.waitForSideband(createdGlobalCall.callId);
+
+    // Standby defers sideband context updates until session.resumed arrives.
+    fakeLive.sendToSideband(createdGlobalCall.callId, {
+      type: "session.paused",
+      event_id: "evt-global-paused-1",
+    });
+    await pollUntil(
+      async () => (await application.json<{ paused: boolean }>(
+        `/api/voice/live/${globalSession.call.id}/heartbeat`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            clientId,
+            context: { revision: 4, route: { view: "home" } },
+          }),
+        },
+      )).data,
+      (state) => state.paused === true,
+      { description: "global call paused state", timeoutMs: 5_000 },
+    );
+    const pausedContextUpdate = (await application.json<{ paused: boolean }>(
+      `/api/voice/live/${globalSession.call.id}/heartbeat`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          clientId,
+          context: { revision: 5, route: { view: "settings" } },
+        }),
+      },
+    )).data;
+    expect(pausedContextUpdate.paused).toBe(true);
+    const settingsContextWhilePaused = fakeLive.sidebandEvents.some(
+      (entry) => entry.callId === createdGlobalCall.callId
+        && entry.event["type"] === "session.thinking.append"
+        && String(entry.event["content"] ?? "").includes('"view":"settings"'),
+    );
+    expect(settingsContextWhilePaused).toBe(false);
+
+    fakeLive.sendToSideband(createdGlobalCall.callId, {
+      type: "session.resumed",
+      event_id: "evt-global-resumed-1",
+    });
+    await pollUntil(
+      () => fakeLive.sidebandEvents.filter((entry) => entry.callId === createdGlobalCall.callId),
+      (events) => events.some(
+        (entry) => entry.event["type"] === "session.thinking.append"
+          && String(entry.event["content"] ?? "").includes('"view":"settings"'),
+      ),
+      { description: "deferred global context flush on session.resumed", timeoutMs: 5_000 },
+    );
+    const resumedHeartbeat = (await application.json<{ paused: boolean }>(
+      `/api/voice/live/${globalSession.call.id}/heartbeat`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          clientId,
+          context: { revision: 5, route: { view: "settings" } },
+        }),
+      },
+    )).data;
+    expect(resumedHeartbeat.paused).toBe(false);
+
     const resetSession = (await application.json<LiveSessionResponse>(`/api/voice/live/${globalSession.call.id}/conversation`, {
       method: "POST",
       body: JSON.stringify({
         sdp: FAKE_OFFER_SDP,
         clientId,
-        context: { revision: 5, route: { view: "home" } },
+        context: { revision: 6, route: { view: "home" } },
       }),
     }, 201)).data;
     await application.json(`/api/voice/live/${resetSession.call.id}/close`, {

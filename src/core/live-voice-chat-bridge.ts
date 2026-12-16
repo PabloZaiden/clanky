@@ -292,6 +292,7 @@ export class LiveVoiceChatBridge {
   private pendingSettlement: PendingTurnSettlement | null = null;
   private activeTurnDelegationId: string | null = null;
   private chatActive: boolean;
+  private paused: boolean;
   private currentIntention: string | null = null;
   private lastToolThinkingAt = 0;
   private awaitingAck?: { type: QueuedSidebandEvent["ackType"]; timer: ReturnType<typeof setTimeout> };
@@ -301,6 +302,7 @@ export class LiveVoiceChatBridge {
     callId: string;
     chatId: string;
     initialStatus?: Chat["state"]["status"];
+    initialPaused?: boolean;
     clientId: string;
     user: CurrentUser;
     sendSideband: (event: Record<string, unknown>) => void;
@@ -309,6 +311,7 @@ export class LiveVoiceChatBridge {
     onChatDeleted: () => void;
   }) {
     this.chatActive = isActiveChatStatus(options.initialStatus);
+    this.paused = Boolean(options.initialPaused);
     this.unsubscribe = chatEventEmitter.subscribe((event, context) => {
       if (this.disposed) return;
       if (event.chatId !== this.options.chatId || context.userId !== this.options.user.id) return;
@@ -930,8 +933,14 @@ export class LiveVoiceChatBridge {
     this.pumpSidebandQueue();
   }
 
+  setPaused(paused: boolean): void {
+    if (this.disposed || this.paused === paused) return;
+    this.paused = paused;
+    if (!paused) this.pumpSidebandQueue();
+  }
+
   private pumpSidebandQueue(): void {
-    if (this.disposed || this.awaitingAck || !this.sidebandQueue.length) return;
+    if (this.disposed || this.paused || this.awaitingAck || !this.sidebandQueue.length) return;
     const next = this.sidebandQueue.shift()!;
     try {
       this.options.sendSideband({

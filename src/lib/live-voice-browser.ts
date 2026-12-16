@@ -68,6 +68,7 @@ export class LiveVoiceBrowser {
 
   constructor(private readonly update: {
     speaking: (speaking: boolean) => void;
+    paused: (paused: boolean) => void;
     playbackBlocked: (blocked: boolean) => void;
     failure: (message: string) => void;
     closed: () => void;
@@ -113,13 +114,21 @@ export class LiveVoiceBrowser {
     const channel = this.events = this.peer.createDataChannel("oai-events");
     const ready = Promise.withResolvers<void>();
     void ready.promise.catch(() => { /* The connect path consumes this rejection after SDP exchange. */ });
+    let channelOpen = false;
+    channel.onopen = () => {
+      if (this.stopped || this.events !== channel) return;
+      channelOpen = true;
+      if (this.callState?.paused) ready.resolve();
+    };
     channel.onmessage = (message) => {
       if (this.stopped || this.events !== channel) return;
       try {
         if (typeof message.data !== "string" || message.data.length > 1_000_000) throw new Error("Invalid Live event.");
         const event: unknown = JSON.parse(message.data);
         if (!event || typeof event !== "object" || !("type" in event)) throw new Error("Invalid Live event.");
-        if (event.type === "session.started") ready.resolve();
+        if (event.type === "session.started") { ready.resolve(); return; }
+        if (event.type === "session.paused") { this.update.paused(true); return; }
+        if (event.type === "session.resumed") { ready.resolve(); this.update.paused(false); return; }
         if (event.type === "session.closed") { this.update.closed(); return; }
         if (event.type === "error") { this.update.failure("Live reported a call error."); return; }
         // Functions have one executor: Clanky's sideband. No captions are retained.
@@ -155,6 +164,7 @@ export class LiveVoiceBrowser {
     const session: LiveVoiceSessionResponse = await response.json();
     this.callId = session.call.id;
     this.callState = session.call;
+    if (channelOpen && this.callState.paused) ready.resolve();
     if (this.stopped || signal.aborted) throw new DOMException("Voice call cancelled.", "AbortError");
     await this.peer.setRemoteDescription({ type: "answer", sdp: session.sdp });
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -180,7 +190,7 @@ export class LiveVoiceBrowser {
     const previousEvents = this.events;
     const previousStream = this.remoteStream;
     previousPeer.ontrack = previousPeer.onconnectionstatechange = null;
-    if (previousEvents) previousEvents.onmessage = previousEvents.onclose = null;
+    if (previousEvents) previousEvents.onopen = previousEvents.onmessage = previousEvents.onclose = null;
     this.events = undefined;
     this.remoteStream = undefined;
     clearInterval(this.volumeTimer);
@@ -188,6 +198,7 @@ export class LiveVoiceBrowser {
     this.audio.pause();
     this.lastSpeaking = false;
     this.update.speaking(false);
+    this.update.paused(false);
     try {
       this.peer = this.createPeer();
       await this.connect(getContext, signal, previousCallId);
