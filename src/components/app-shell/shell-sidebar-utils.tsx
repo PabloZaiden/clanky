@@ -50,6 +50,8 @@ export function withPrivateToggleAction(
       id: entity.isPrivate ? "unmark-private" : "mark-private",
       label: entity.isPrivate ? "Unmark private" : "Mark as private",
       systemImage: entity.isPrivate ? "lock.open" : "lock",
+      group: "manage",
+      groupLabel: "Manage",
       onAction: onToggle,
     },
   ];
@@ -195,8 +197,6 @@ export function getSidebarNodePrimaryAction(node: SidebarNode, editingAutomation
     case "workspace":
     case "execution-host":
       return node.actions?.find((action) => action.id === "new-chat");
-    case "chat":
-      return node.actions?.find((action) => "primary" in action && action.primary === true);
     case "automation":
       return node.route["automationId"] === editingAutomationId ? undefined
         : node.actions?.find((action) => action.id === "run-automation" || action.id === "interrupt-automation");

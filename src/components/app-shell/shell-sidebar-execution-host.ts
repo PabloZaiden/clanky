@@ -1,3 +1,4 @@
+import { createElement } from "react";
 import type {
   ActionMenuItem,
   WebAppRoute,
@@ -8,6 +9,7 @@ import {
   getExecutionHostSourceId,
   supportsExecutionHostCapability,
 } from "@/shared";
+import { ChatIcon, FolderTreeIcon, TerminalIcon } from "../common";
 import { sidebarActionItems } from "./shell-sidebar-utils";
 import { getClankyClientCapabilities } from "../../client-sdk/capabilities";
 
@@ -84,30 +86,44 @@ export function getExecutionHostSidebarActions(
   const usable = executionHostUsable(host);
   return sidebarActionItems([
     {
-      id: "new-workspace",
-      label: "New Workspace",
-      systemImage: "folder.badge.plus",
-      disabled: !usable || !host.capabilities.provisioning,
-      onClick: () => createExecutionHostWorkspace(host, context),
-    },
-    {
-      id: "new-terminal",
-      label: "New Terminal",
-      systemImage: "terminal",
-      disabled: !usable || !host.capabilities.interactiveTerminal || !getClankyClientCapabilities().terminalManagement,
-      onClick: () => createExecutionHostTerminal(host, context),
-    },
-    {
       id: "new-chat",
       label: "New Chat",
+      icon: createElement(ChatIcon),
       systemImage: "plus.bubble",
+      group: "create",
+      groupLabel: "Create",
+      quick: true,
       disabled: !usable || !host.capabilities.commandExecution,
       onClick: () => createExecutionHostChat(host, context),
     },
     {
+      id: "new-terminal",
+      label: "New Terminal",
+      icon: createElement(TerminalIcon),
+      systemImage: "terminal",
+      group: "create",
+      groupLabel: "Create",
+      quick: true,
+      disabled: !usable || !host.capabilities.interactiveTerminal || !getClankyClientCapabilities().terminalManagement,
+      onClick: () => createExecutionHostTerminal(host, context),
+    },
+    {
+      id: "new-workspace",
+      label: "New Workspace",
+      systemImage: "folder.badge.plus",
+      group: "create",
+      groupLabel: "Create",
+      disabled: !usable || !host.capabilities.provisioning,
+      onClick: () => createExecutionHostWorkspace(host, context),
+    },
+    {
       id: "open-code-explorer",
       label: "Code Explorer",
+      icon: createElement(FolderTreeIcon),
       systemImage: "folder",
+      group: "explore",
+      groupLabel: "Explore",
+      quick: true,
       disabled: !usable || !supportsExecutionHostCapability(host.capabilities, "fileOperations"),
       onClick: () => context.navigateWithinShell({
         view: "code-explorer",

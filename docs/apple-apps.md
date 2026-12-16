@@ -56,12 +56,20 @@ and moves to the top on the unfolded Duo in portrait. Only while the native
 bar is available, it replaces the web controls, including the header action
 menu. Standard iPhones keep the web header and responsive web sidebar.
 
-Use ungrouped native buttons in one order: Home, Sidebar, Settings,
-Notifications, Quick Chat, Live Voice, then page actions, with the screen's
-declared primary first among its own actions. Home uses the bundled app logo.
-Let iOS move the actions that do not fit into a single trailing overflow menu;
-do not reserve a place for a primary action or create separate capsules. Use
-semantic labels and SF Symbols so actions remain recognizable in overflow.
+Keep the global controls directly in the trailing bar in one order: Home,
+Sidebar, Settings, Notifications, Quick Chat, Live Voice. Home uses the bundled
+app logo. Place page actions in a single trailing `Menu` (`ellipsis` trigger).
+When two or more page actions declare `quick: true`, render them at the top of
+the `Menu` inside a native SwiftUI `ControlGroup` (preserving `.destructive`
+red styling without duplicating them below). Render remaining actions in native
+SwiftUI `Section`s with optional `groupLabel` headers on non-destructive
+groups, merging items that share a `group` key and keeping remaining destructive
+actions headerless and last using SwiftUI's `.destructive` role without
+overriding their red tint. Do not create separate capsules. Use semantic labels
+and SF Symbols so actions remain recognizable in the menu. On macOS, the shell also bridges `window.webappNativeContextMenu` to
+AppKit `NSMenu` with SF Symbols, `NSMenuItem.sectionHeader(title:)` group
+headers, section separators, and red destructive items for sidebar and file-tree
+right-click menus.
 Scope each entry's identity to its route; do not hide changing toolbar
 structure inside an ordinary nested view or a route-level collection.
 Actions invoke the same web callbacks; Swift does not implement their

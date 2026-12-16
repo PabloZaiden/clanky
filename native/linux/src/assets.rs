@@ -1,4 +1,8 @@
 use crate::{
+    context_menu::{
+        self, NativeContextMenuRequest, NativeContextMenuResponse, CONTEXT_MENU_SHOW_PATH,
+        MAX_CONTEXT_MENU_BODY_BYTES,
+    },
     frontend_alignment::{AssetSource, FrontendAlignmentCoordinator, SharedFrontendRoot},
     DesktopResult, SharedEndpoint,
 };
@@ -146,6 +150,55 @@ fn respond_alignment(
     }
 }
 
+fn respond_context_menu(
+    mut request: Request,
+    app: &AppHandle,
+    alignment: &Arc<FrontendAlignmentCoordinator>,
+) -> std::io::Result<()> {
+    if !has_valid_alignment_token(&request, alignment.token()) {
+        return request.respond(Response::empty(403));
+    }
+    if request.method() != &Method::Post {
+        return request.respond(Response::empty(405));
+    }
+    let mut body = Vec::new();
+    let max_read = (MAX_CONTEXT_MENU_BODY_BYTES + 1) as u64;
+    if request.as_reader().take(max_read).read_to_end(&mut body).is_err()
+        || body.len() > MAX_CONTEXT_MENU_BODY_BYTES
+    {
+        return request.respond(Response::empty(400));
+    }
+    let Ok(payload) = serde_json::from_slice::<NativeContextMenuRequest>(&body) else {
+        return request.respond(Response::empty(400));
+    };
+    if !context_menu::validate_request(&payload) {
+        return request.respond(Response::empty(400));
+    }
+    let app_handle = app.clone();
+    std::thread::Builder::new()
+        .name("clanky-context-menu".into())
+        .spawn(move || {
+            let response = match context_menu::show(&app_handle, payload) {
+                Ok(selected_id) => {
+                    let json = serde_json::to_string(&NativeContextMenuResponse { selected_id })
+                        .unwrap_or_else(|_| r#"{"selectedId":null}"#.to_owned());
+                    json_response(200, &json)
+                }
+                Err(error) => {
+                    eprintln!("Clanky context menu failed: {error}");
+                    Response::from_data(Vec::new()).with_status_code(500)
+                }
+            };
+            if let Err(error) = request.respond(response) {
+                if error.kind() != std::io::ErrorKind::BrokenPipe {
+                    eprintln!("Clanky context menu response failed: {error}");
+                }
+            }
+        })
+        .map(|_| ())
+        .map_err(std::io::Error::other)
+}
+
 fn respond(
     request: Request,
     app: &AppHandle,
@@ -165,6 +218,9 @@ fn respond(
     let url_path = request.url().split('?').next().unwrap_or("").to_owned();
     if url_path == ALIGNMENT_ENDPOINT_PATH || url_path == ALIGNMENT_STATUS_PATH {
         return respond_alignment(request, &url_path, alignment);
+    }
+    if url_path == CONTEXT_MENU_SHOW_PATH {
+        return respond_context_menu(request, app, alignment);
     }
     if !matches!(request.method(), Method::Get | Method::Head) {
         return request.respond(Response::empty(405));

@@ -137,6 +137,8 @@ export function ExecutionHostView({
       id: "run-arise",
       label: "Run Arise",
       systemImage: "play",
+      group: "maintenance",
+      groupLabel: "Maintenance",
       disabled: !hostUsable
         || !host.capabilities.provisioning
         || !host.capabilities.environmentLifecycle

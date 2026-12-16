@@ -185,6 +185,8 @@ function AutomationForm({
       id: "import-automation",
       label: "Import Automation",
       systemImage: "square.and.arrow.down",
+      group: "import",
+      groupLabel: "Import",
       onAction: () => {
         if (form.selectedWorkspace) onImportAutomation(form.selectedWorkspace.id);
       },
@@ -195,6 +197,8 @@ function AutomationForm({
       id: "generate-code",
       label: generation.isGeneratingCode ? "Generating..." : "Generate",
       systemImage: "sparkles",
+      group: "code",
+      groupLabel: "Code",
       disabled: !canGenerateCode || form.isSubmitting,
       onAction: () => void generation.generateCode(),
     },
@@ -209,6 +213,8 @@ function AutomationForm({
       id: "test-code",
       label: testing.isTestingCode ? "Testing..." : "Test",
       systemImage: "testtube.2",
+      group: "code",
+      groupLabel: "Code",
       disabled: !canTestCode || form.isSubmitting,
       onAction: () => void testing.testCode(),
     },

@@ -47,6 +47,8 @@ export function getTerminalSessionSidebarActions(
       id: "rename-terminal-session",
       label: "Rename",
       systemImage: "pencil",
+      group: "manage",
+      groupLabel: "Manage",
       onClick: () => context.openRenameTerminalSession(target),
     },
     {

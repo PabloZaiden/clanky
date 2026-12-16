@@ -1,7 +1,15 @@
 import { memo, useCallback, useMemo, useState, type ReactNode } from "react";
 import { ActionMenu, ContextMenu, type ActionMenuItem, type ContextMenuPosition } from "@pablozaiden/webapp/web";
 import type { WorkspaceFileNode } from "@/shared";
-import { Button, CopyPathIcon, RefreshIcon, SidebarIcon } from "../common";
+import {
+  Button,
+  CopyPathIcon,
+  DownloadIcon,
+  EditIcon,
+  RefreshIcon,
+  SidebarIcon,
+  UploadIcon,
+} from "../common";
 import { WorkspaceFileTreeNodes } from "./file-tree-nodes";
 import { useFileTreeDrop } from "./use-file-tree-drop";
 import { useWorkspaceReadOnly } from "../../context/workspace-access-context";
@@ -132,18 +140,23 @@ function WorkspaceFileTreeComponent({
     ...(node.kind === "file" ? [{
       id: "download",
       label: "Download",
+      systemImage: "arrow.down.circle",
+      group: "file",
       disabled: nodeActionsDisabled,
       onAction: () => void onDownloadNode(node),
     }] : []),
     ...(!readOnly ? [{
       id: "rename",
       label: "Rename",
+      systemImage: "pencil",
+      group: "file",
       disabled: nodeActionsDisabled,
       onAction: () => onRenameNode(node),
     },
     {
       id: "delete",
       label: "Delete",
+      systemImage: "trash",
       destructive: true,
       disabled: nodeActionsDisabled,
       onAction: () => onDeleteNode(node),
@@ -154,35 +167,57 @@ function WorkspaceFileTreeComponent({
     {
       id: "root",
       label: "Change explorer root",
+      systemImage: "folder.badge.gearshape",
+      group: "explorer",
+      groupLabel: "Explorer",
       onAction: onOpenRootPicker,
     },
     {
       id: "hidden",
       label: showHiddenFiles ? "Hide hidden files" : "Show hidden files",
+      systemImage: showHiddenFiles ? "eye.slash" : "eye",
+      group: "explorer",
+      groupLabel: "Explorer",
       disabled: loading,
       onAction: () => void onToggleShowHiddenFiles(),
     },
     {
-      id: "download",
-      label: "Download selected file",
-      disabled: !canDownloadSelectedFile,
-      onAction: () => void onDownloadSelectedFile(),
-    },
-    {
       id: "upload",
-      label: "Upload file",
+      label: "Upload",
+      icon: <UploadIcon />,
+      systemImage: "arrow.up.circle",
+      group: "files",
+      groupLabel: "Files",
+      quick: true,
       disabled: !canUploadFile,
       onAction: onUploadFile,
     },
     {
+      id: "download",
+      label: "Download",
+      icon: <DownloadIcon />,
+      systemImage: "arrow.down.circle",
+      group: "files",
+      groupLabel: "Files",
+      quick: true,
+      disabled: !canDownloadSelectedFile,
+      onAction: () => void onDownloadSelectedFile(),
+    },
+    {
       id: "rename",
-      label: "Rename selected item",
+      label: "Rename",
+      icon: <EditIcon />,
+      systemImage: "pencil",
+      group: "files",
+      groupLabel: "Files",
+      quick: true,
       disabled: !canRenameSelectedNode,
       onAction: onRenameSelectedNode,
     },
     {
       id: "delete",
       label: "Delete selected item",
+      systemImage: "trash",
       disabled: !canDeleteSelectedNode,
       destructive: true,
       onAction: onDeleteSelectedNode,

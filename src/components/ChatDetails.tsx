@@ -26,7 +26,12 @@ import { BackBar } from "./common";
 import { HarnessEntityView } from "./harness-activity";
 import { harnessActivityActions } from "./app-shell/harness-actions";
 import { ChatDiffView, ChatPlanView } from "./chat-details/chat-inspection";
-import { chatInspectionActions, getChatInspectionWorkspaceId, type ChatInspectionView } from "./chat-details/chat-inspection-actions";
+import {
+  chatInspectionViewActions,
+  chatWorkspaceNavigationActions,
+  getChatInspectionWorkspaceId,
+  type ChatInspectionView,
+} from "./chat-details/chat-inspection-actions";
 import type { ChatSendMessageHandler } from "./chat-details/types";
 import { VoicePlaybackOverlay } from "./chat-details/voice-playback-overlay";
 import { notePerformanceChatOpenPaint } from "@/platform/web/performance-stats";
@@ -124,17 +129,17 @@ export function ChatDetails({
   const embeddedWorkspaceId = isEmbedded ? getChatInspectionWorkspaceId(chat) : undefined;
   const embeddedCapabilities = isEmbedded ? chat?.state.harness?.capabilities : undefined;
   const embeddedActions = useMemo(() => isEmbedded && isVisible ? [
-    ...chatInspectionActions(
-      embeddedWorkspaceId,
-      showEmbeddedInspection,
-      (workspaceId) => replaceWebAppRoute({ view: "workspace", workspaceId }),
-    ),
+    ...chatInspectionViewActions(showEmbeddedInspection),
     ...harnessActivityActions({
       route: { view: "chat", chatId },
       capabilities: embeddedCapabilities,
       onOpenActivity: openActivity,
       embeddedChat: true,
     }),
+    ...chatWorkspaceNavigationActions(
+      embeddedWorkspaceId,
+      (workspaceId) => replaceWebAppRoute({ view: "workspace", workspaceId }),
+    ),
   ] : [], [isVisible, isEmbedded, chatId, embeddedWorkspaceId, embeddedCapabilities, openActivity, showEmbeddedInspection]);
   useHeaderActions({
     overflow: embeddedActions,

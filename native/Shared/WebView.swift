@@ -220,6 +220,9 @@ final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDow
         #if os(iOS)
         webView.configuration.userContentController.removeScriptMessageHandler(
             forName: "webappToolbar", contentWorld: .page)
+        #elseif os(macOS)
+        webView.configuration.userContentController.removeScriptMessageHandler(
+            forName: NativeContextMenu.handlerName, contentWorld: .page)
         #endif
         if webView === browser.webView {
             #if os(iOS)

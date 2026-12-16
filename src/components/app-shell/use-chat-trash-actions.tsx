@@ -70,7 +70,7 @@ export function useChatTrashActions(
   }
 
   const items = useCallback((chat: TrashedChat): ActionMenuItem[] => !canModify(chat) ? [] : [
-    { id: "restore", label: "Restore", systemImage: "arrow.uturn.backward", disabled: pending, onAction: () => void restore(chat) },
+    { id: "restore", label: "Restore", systemImage: "arrow.uturn.backward", group: "manage", disabled: pending, onAction: () => void restore(chat) },
     { id: "delete-permanently", label: "Delete permanently", systemImage: "trash", destructive: true, disabled: pending, onAction: () => setTarget(chat) },
   ], [pending, restore, canModify]);
   const emptyActions = useMemo<ActionMenuItem[]>(() => [{

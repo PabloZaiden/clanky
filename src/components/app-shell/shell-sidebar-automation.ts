@@ -1,10 +1,11 @@
+import { createElement } from "react";
 import type {
   ActionMenuItem,
   SidebarNode,
 } from "@pablozaiden/webapp/web";
 import type { Automation, Workspace } from "@/shared";
 import type { UseAutomationsResult } from "../../hooks/useAutomations";
-import { formatStatusLabel } from "../common";
+import { EditIcon, PauseIcon, PlayIcon, StopCircleIcon, formatStatusLabel } from "../common";
 import {
   getPrivateHidden,
   privateActions,
@@ -30,22 +31,35 @@ export function getAutomationSidebarActions(
 ): ActionMenuItem[] {
   return withPrivateToggleAction(
     sidebarActionItems([
-      {
-        id: "edit-automation",
-        label: "Edit",
-        systemImage: "pencil",
-        onClick: () => context.setEditingAutomationId(automation.config.id),
-      },
-      {
-        id: "export-automation",
-        label: "Export",
-        systemImage: "square.and.arrow.up",
-        onClick: () => void context.exportAutomation(automation),
-      },
+      automation.state.status === "running"
+        ? {
+            id: "interrupt-automation",
+            label: "Interrupt",
+            icon: createElement(StopCircleIcon),
+            systemImage: "stop.circle",
+            group: "run",
+            groupLabel: "Run",
+            quick: true,
+            onClick: () => void context.automations.interruptAutomation(automation.config.id),
+          }
+        : {
+            id: "run-automation",
+            label: "Run now",
+            icon: createElement(PlayIcon),
+            systemImage: "play",
+            group: "run",
+            groupLabel: "Run",
+            quick: true,
+            onClick: () => void context.automations.runAutomation(automation.config.id),
+          },
       {
         id: "toggle-automation-paused",
         label: automation.config.enabled ? "Pause" : "Resume",
+        icon: createElement(automation.config.enabled ? PauseIcon : PlayIcon),
         systemImage: automation.config.enabled ? "pause" : "play",
+        group: "run",
+        groupLabel: "Run",
+        quick: true,
         onClick: () => {
           const request = automation.config.enabled
             ? context.automations.pauseAutomation(automation.config.id)
@@ -57,19 +71,24 @@ export function getAutomationSidebarActions(
           });
         },
       },
-      automation.state.status === "running"
-        ? {
-            id: "interrupt-automation",
-            label: "Interrupt",
-            systemImage: "stop.circle",
-            onClick: () => void context.automations.interruptAutomation(automation.config.id),
-          }
-        : {
-            id: "run-automation",
-            label: "Run now",
-            systemImage: "play",
-            onClick: () => void context.automations.runAutomation(automation.config.id),
-          },
+      {
+        id: "edit-automation",
+        label: "Edit",
+        icon: createElement(EditIcon),
+        systemImage: "pencil",
+        group: "manage",
+        groupLabel: "Manage",
+        quick: true,
+        onClick: () => context.setEditingAutomationId(automation.config.id),
+      },
+      {
+        id: "export-automation",
+        label: "Export",
+        systemImage: "square.and.arrow.up",
+        group: "manage",
+        groupLabel: "Manage",
+        onClick: () => void context.exportAutomation(automation),
+      },
       {
         id: "purge-automation-runs",
         label: "Purge runs",

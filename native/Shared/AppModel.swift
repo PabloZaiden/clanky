@@ -470,6 +470,8 @@ final class BrowserModel: ObservableObject {
     let previews: NativePreviews
     #if os(iOS)
     let nativeToolbar: NativeToolbar
+    #elseif os(macOS)
+    let nativeContextMenu: NativeContextMenu
     #endif
     @Published var error: String?
     @Published var popup: BrowserPopup?
@@ -530,11 +532,15 @@ final class BrowserModel: ObservableObject {
         previews = NativePreviews(origin: origin, trust: { controllerTrust?($0) })
         #if os(iOS)
         nativeToolbar = NativeToolbar(origin: origin)
+        #elseif os(macOS)
+        nativeContextMenu = NativeContextMenu(origin: origin)
         #endif
         webView = Self.makeWebView(origin: origin, alignmentBridge: alignmentBridge)
         previews.install(in: webView)
         #if os(macOS)
         webView.settingsBrowser = self
+        nativeContextMenu.install(in: webView.configuration.userContentController)
+        nativeContextMenu.connect(to: webView)
         #endif
         connectNativeToolbar()
         bridgeReady = { [weak self] in self?.effectiveAlignmentReady ?? false }
