@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     rc::Rc,
     sync::{
@@ -168,6 +168,26 @@ menuitem.clanky-section-header-menu-item label { font-size: 0.82em; font-weight:
     });
 }
 
+fn anchor_rect(
+    x: f64,
+    y: f64,
+    offset_x: i32,
+    offset_y: i32,
+    width: i32,
+    height: i32,
+) -> gtk::gdk::Rectangle {
+    let max_x = width.saturating_sub(1).max(0) as f64;
+    let max_y = height.saturating_sub(1).max(0) as f64;
+    let clamped_x = x.round().clamp(0.0, max_x) as i32;
+    let clamped_y = y.round().clamp(0.0, max_y) as i32;
+    gtk::gdk::Rectangle::new(
+        offset_x.saturating_add(clamped_x),
+        offset_y.saturating_add(clamped_y),
+        1,
+        1,
+    )
+}
+
 pub fn show(
     app: &AppHandle,
     request: NativeContextMenuRequest,
@@ -178,21 +198,45 @@ pub fn show(
         return Ok(None);
     };
 
-    let (tx, rx) = mpsc::channel::<Option<String>>();
+    let (tx, rx) = mpsc::channel::<Result<Option<String>, String>>();
     let app_handle = app.clone();
     app.run_on_main_thread(move || {
         ensure_menu_css();
 
-        let menu = gtk::Menu::new();
-        if let Some(window) = app_handle
-            .get_webview_window("main")
-            .and_then(|window| window.gtk_window().ok())
-        {
-            menu.set_screen(gtk::prelude::GtkWindowExt::screen(&window).as_ref());
+        let Some(webview_window) = app_handle.get_webview_window("main") else {
+            let _ = tx.send(Err("Main window is unavailable for native context menu.".to_owned()));
+            return;
+        };
+
+        let anchor_widget: Option<gtk::Widget> = webview_window
+            .default_vbox()
+            .ok()
+            .map(|vbox| vbox.upcast::<gtk::Widget>())
+            .or_else(|| {
+                webview_window
+                    .gtk_window()
+                    .ok()
+                    .map(|window| window.upcast::<gtk::Widget>())
+            });
+        let Some(anchor_widget) = anchor_widget else {
+            let _ = tx.send(Err("GTK window is unavailable for native context menu.".to_owned()));
+            return;
+        };
+        if !anchor_widget.is_realized() || !anchor_widget.is_visible() {
+            let _ = tx.send(Err("GTK window is not visible for native context menu.".to_owned()));
+            return;
         }
+        let Some(gdk_window) = anchor_widget.window() else {
+            let _ = tx.send(Err("GDK anchor window is unavailable for native context menu.".to_owned()));
+            return;
+        };
+
+        let menu = gtk::Menu::new();
+        menu.set_attach_widget(Some(&anchor_widget));
 
         let selected: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
-        let sender: Rc<RefCell<Option<mpsc::Sender<Option<String>>>>> =
+        let was_mapped: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+        let sender: Rc<RefCell<Option<mpsc::Sender<Result<Option<String>, String>>>>> =
             Rc::new(RefCell::new(Some(tx)));
         let sections = partition_items(&request.items);
 
@@ -226,7 +270,7 @@ pub fn show(
                     menu_item.connect_activate(move |_| {
                         *selected_ref.borrow_mut() = Some(id.clone());
                         if let Some(tx) = sender_ref.borrow_mut().take() {
-                            let _ = tx.send(Some(id.clone()));
+                            let _ = tx.send(Ok(Some(id.clone())));
                         }
                     });
                 }
@@ -235,30 +279,88 @@ pub fn show(
             }
         }
 
-        // Keep the popup menu alive until GTK finishes dispatching selection/dismiss signals.
-        let retained_menu: Rc<RefCell<Option<gtk::Menu>>> = Rc::new(RefCell::new(Some(menu.clone())));
-        let selected_done = Rc::clone(&selected);
-        let sender_done = Rc::clone(&sender);
-        let retained_done = Rc::clone(&retained_menu);
-        menu.connect_selection_done(move |_| {
-            let selected_idle = Rc::clone(&selected_done);
-            let sender_idle = Rc::clone(&sender_done);
-            let retained_idle = Rc::clone(&retained_done);
-            gtk::glib::idle_add_local_once(move || {
-                if let Some(tx) = sender_idle.borrow_mut().take() {
-                    let _ = tx.send(selected_idle.borrow().clone());
-                }
-                retained_idle.borrow_mut().take();
-            });
+        let mapped_ref = Rc::clone(&was_mapped);
+        menu.connect_map(move |_| {
+            mapped_ref.set(true);
         });
 
-        menu.show_all();
-        menu.popup_at_pointer(None);
+        // Keep the popup menu alive until GTK finishes dispatching selection/dismiss signals.
+        let retained_menu: Rc<RefCell<Option<gtk::Menu>>> = Rc::new(RefCell::new(Some(menu.clone())));
+        let finish = {
+            let selected = Rc::clone(&selected);
+            let was_mapped = Rc::clone(&was_mapped);
+            let sender = Rc::clone(&sender);
+            let retained_menu = Rc::clone(&retained_menu);
+            move || {
+                let selected_idle = Rc::clone(&selected);
+                let mapped_idle = Rc::clone(&was_mapped);
+                let sender_idle = Rc::clone(&sender);
+                let retained_idle = Rc::clone(&retained_menu);
+                gtk::glib::idle_add_local_once(move || {
+                    if let Some(tx) = sender_idle.borrow_mut().take() {
+                        let choice = selected_idle.borrow().clone();
+                        let result = if choice.is_some() || mapped_idle.get() {
+                            Ok(choice)
+                        } else {
+                            Err("Unable to present the native context menu.".to_owned())
+                        };
+                        let _ = tx.send(result);
+                    }
+                    if let Some(menu) = retained_idle.borrow_mut().take() {
+                        menu.detach();
+                    }
+                });
+            }
+        };
+
+        let finish_selection_done = finish.clone();
+        menu.connect_selection_done(move |_| {
+            finish_selection_done();
+        });
+        let finish_hide = finish.clone();
+        menu.connect_hide(move |_| {
+            finish_hide();
+        });
+
+        let allocation = anchor_widget.allocation();
+        let (offset_x, offset_y) = if anchor_widget.has_window() {
+            (0, 0)
+        } else {
+            (allocation.x(), allocation.y())
+        };
+        let rect = anchor_rect(
+            request.x,
+            request.y,
+            offset_x,
+            offset_y,
+            allocation.width(),
+            allocation.height(),
+        );
+
+        for child in menu.children() {
+            child.show_all();
+        }
+        menu.popup_at_rect(
+            &gdk_window,
+            &rect,
+            gtk::gdk::Gravity::NorthWest,
+            gtk::gdk::Gravity::NorthWest,
+            None,
+        );
+        let presented = menu.is_visible() && menu.toplevel().is_some_and(|w| w.is_visible());
+        if !presented {
+            if let Some(tx) = sender.borrow_mut().take() {
+                let _ = tx.send(Err("Unable to present the native context menu.".to_owned()));
+            }
+            if let Some(menu) = retained_menu.borrow_mut().take() {
+                menu.detach();
+            }
+        }
     })
     .map_err(|error| format!("Cannot present the native context menu: {error}"))?;
 
     rx.recv()
-        .map_err(|_| "The native context menu closed unexpectedly.".to_owned())
+        .map_err(|_| "The native context menu closed unexpectedly.".to_owned())?
 }
 
 #[cfg(test)]
@@ -393,6 +495,19 @@ mod tests {
                 (None, vec!["delete"]),
             ]
         );
+    }
+
+    #[test]
+    fn computes_clamped_anchor_rect_for_window_offset() {
+        let inside = anchor_rect(120.4, 80.6, 0, 32, 800, 600);
+        assert_eq!(inside.x(), 120);
+        assert_eq!(inside.y(), 113);
+        assert_eq!(inside.width(), 1);
+        assert_eq!(inside.height(), 1);
+
+        let clamped = anchor_rect(-15.0, 999.0, 10, 20, 400, 300);
+        assert_eq!(clamped.x(), 10);
+        assert_eq!(clamped.y(), 319);
     }
 
     #[test]
