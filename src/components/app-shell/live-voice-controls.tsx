@@ -10,7 +10,12 @@ const CONTROL_BUTTON_CLASS_NAME = "wapp-action-menu-trigger wapp-action-menu-tri
 
 function VoiceIndicator({ voice }: { voice: UseLiveVoiceResult }) {
   if (!voice.busy) return <MicrophoneIcon />;
-  if (voice.restarting || voice.processing && !voice.speaking || voice.status === "connecting" || voice.status === "closing") {
+  if (
+    voice.restarting
+    || (voice.processing && !voice.speaking && !voice.paused)
+    || voice.status === "connecting"
+    || voice.status === "closing"
+  ) {
     return <span aria-hidden="true" className="h-4 w-4 rounded-full border-2 border-current border-t-transparent motion-safe:animate-spin" />;
   }
   const quiet = voice.muted || (voice.paused && !voice.speaking);
@@ -30,8 +35,8 @@ function voiceStatusLabel(voice: UseLiveVoiceResult): string {
   if (voice.restarting) return "Starting new conversation";
   if (voice.muted) return "Muted";
   if (voice.speaking) return "Speaking";
-  if (voice.processing) return "Processing";
   if (voice.paused) return "Standby";
+  if (voice.processing) return "Processing";
   return "Listening";
 }
 

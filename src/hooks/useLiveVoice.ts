@@ -120,14 +120,19 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
     let releaseAudio: (() => void) | undefined;
     try {
       releaseAudio = acquireVoiceAudio("live");
+      let call!: BrowserCall;
       const browser = new LiveVoiceBrowser({
         speaking: (speaking) => { if (mounted.current) setState((current) => ({ ...current, speaking })); },
-        paused: (paused) => { if (mounted.current) setState((current) => ({ ...current, paused })); },
+        paused: (paused) => {
+          if (active.current !== call || call.ending) return;
+          call.activityGeneration += 1;
+          if (mounted.current) setState((current) => ({ ...current, paused }));
+        },
         playbackBlocked: (playbackBlocked) => { if (mounted.current) setState((current) => ({ ...current, playbackBlocked })); },
         failure: (message) => { if (active.current) active.current.failed = message; void endRef.current(); },
         closed: () => { void endRef.current(); },
       });
-      const call: BrowserCall = { browser, controller: new AbortController(), activityGeneration: 0, releaseAudio };
+      call = { browser, controller: new AbortController(), activityGeneration: 0, releaseAudio };
       active.current = call;
       setState({ ...INITIAL_STATE, status: "connecting" });
       call.starting = browser.connect(getContext, call.controller.signal);
@@ -147,7 +152,7 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
         mode: browser.callState?.mode ?? "global",
         chatId: browser.callState?.chatId ?? null,
         chatName: browser.callState?.chatName ?? null,
-        paused: browser.callState?.paused ?? false,
+        paused: call.activityGeneration === 0 ? (browser.callState?.paused ?? false) : current.paused,
       }));
       let heartbeatInFlight = false;
       let heartbeatDirty = false;

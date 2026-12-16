@@ -27,6 +27,8 @@ const DELEGATION_DEBOUNCE_MS = 220;
 const DELEGATION_MAX_SETTLE_MS = 850;
 const TOOL_THINKING_MIN_INTERVAL_MS = 1_500;
 const APPEND_ACK_TIMEOUT_MS = 5_000;
+const MAX_SIDEBAND_QUEUE_EVENTS = 24;
+const MAX_SIDEBAND_QUEUE_BYTES = 16_000;
 
 const VOICE_TURN_DIRECTIVE = [
   "[Live voice mode is active for this turn.]",
@@ -50,11 +52,16 @@ interface PendingDelegation {
   timer?: ReturnType<typeof setTimeout>;
 }
 
+type SidebandEventKind = "progress" | "context" | "reply";
+
 interface QueuedSidebandEvent {
   type: "session.thinking.append" | "session.commentary.append";
   ackType: "session.thinking.appended" | "session.commentary.appended";
   delegationId: string | null;
   content: string;
+  bytes: number;
+  kind: SidebandEventKind;
+  groupId?: number;
 }
 
 function truncateUtf8(text: string, maxBytes: number): string {
@@ -285,6 +292,8 @@ export class LiveVoiceChatBridge {
   private readonly emittedAssistantRawByMessageId = new Map<string, string>();
   private readonly lastToolStatusById = new Map<string, string>();
   private readonly sidebandQueue: QueuedSidebandEvent[] = [];
+  private sidebandQueueBytes = 0;
+  private nextQueueGroupId = 0;
   private readonly inFlightOperations = new Set<Promise<unknown>>();
   private unsubscribe?: () => void;
   private transcriptSeq = 0;
@@ -295,7 +304,7 @@ export class LiveVoiceChatBridge {
   private paused: boolean;
   private currentIntention: string | null = null;
   private lastToolThinkingAt = 0;
-  private awaitingAck?: { type: QueuedSidebandEvent["ackType"]; timer: ReturnType<typeof setTimeout> };
+  private awaitingAck?: { type: QueuedSidebandEvent["ackType"]; timer?: ReturnType<typeof setTimeout> };
   private disposed = false;
 
   constructor(private readonly options: {
@@ -331,7 +340,7 @@ export class LiveVoiceChatBridge {
     }
     if (event.type === "session.thinking.appended" || event.type === "session.commentary.appended") {
       if (this.awaitingAck && this.awaitingAck.type === event.type) {
-        clearTimeout(this.awaitingAck.timer);
+        if (this.awaitingAck.timer) clearTimeout(this.awaitingAck.timer);
         this.awaitingAck = undefined;
         this.pumpSidebandQueue();
       }
@@ -480,7 +489,7 @@ export class LiveVoiceChatBridge {
             if (steer.admission.status === "accepted" || steer.admission.status === "delivered") {
               this.delegationByTranscriptMessageId.delete(transcriptMessage.id);
               this.activeTurnDelegationId = delegationId;
-              this.enqueueThinking(delegationId, "Sent your follow-up into the running chat turn.");
+              this.enqueueThinking(delegationId, "Sent your follow-up into the running chat turn.", { kind: "progress" });
               return;
             }
             if (steer.admission.status === "unknown") {
@@ -493,7 +502,7 @@ export class LiveVoiceChatBridge {
             }
             const stillQueuedAfterReject = (steer.chat.state.queuedMessages ?? []).some((item) => item.id === queued.id);
             if (!stillQueuedAfterReject) {
-              this.enqueueThinking(delegationId, "Sent your follow-up to the chat agent.");
+              this.enqueueThinking(delegationId, "Sent your follow-up to the chat agent.", { kind: "progress" });
               return;
             }
           } catch (error) {
@@ -506,7 +515,7 @@ export class LiveVoiceChatBridge {
             return;
           }
         }
-        this.enqueueThinking(delegationId, "The chat is currently busy. Your follow-up was queued and will run next.");
+        this.enqueueThinking(delegationId, "The chat is currently busy. Your follow-up was queued and will run next.", { kind: "progress" });
         return;
       }
 
@@ -522,7 +531,7 @@ export class LiveVoiceChatBridge {
       if (this.activeTurnDelegationId === delegationId && (updated.state.status === "streaming" || updated.state.status === "starting" || updated.state.status === "waiting")) {
         this.currentIntention = "Thinking";
         this.options.onActivity(true, this.currentIntention);
-        this.enqueueThinking(delegationId, "Sent request to the chat agent.");
+        this.enqueueThinking(delegationId, "Sent request to the chat agent.", { kind: "progress" });
       }
     } catch (error) {
       this.sentMessageIds.delete(transcriptMessage.id);
@@ -565,7 +574,7 @@ export class LiveVoiceChatBridge {
     if (receipt?.admission.status === "accepted" || receipt?.admission.status === "delivered") {
       this.delegationByTranscriptMessageId.delete(transcriptMessageId);
       this.activeTurnDelegationId = delegationId;
-      this.enqueueThinking(delegationId, "Sent your follow-up into the running chat turn.");
+      this.enqueueThinking(delegationId, "Sent your follow-up into the running chat turn.", { kind: "progress" });
       return;
     }
 
@@ -580,11 +589,11 @@ export class LiveVoiceChatBridge {
 
     const stillQueued = (latest.state.queuedMessages ?? []).some((item) => item.id === queuedMessageId);
     if (stillQueued) {
-      this.enqueueThinking(delegationId, "The chat is currently busy. Your follow-up was queued and will run next.");
+      this.enqueueThinking(delegationId, "The chat is currently busy. Your follow-up was queued and will run next.", { kind: "progress" });
       return;
     }
 
-    this.enqueueThinking(delegationId, "Sent your follow-up to the chat agent.");
+    this.enqueueThinking(delegationId, "Sent your follow-up to the chat agent.", { kind: "progress" });
   }
 
   private handleChatEvent(event: ChatEvent): void {
@@ -606,10 +615,12 @@ export class LiveVoiceChatBridge {
       case "chat.error": {
         this.chatActive = false;
         const settled = this.consumePendingSettlement();
-        this.enqueueAssistantTurn(settled.delegationId, settled.entries, { speakFinal: false });
+        const groupId = ++this.nextQueueGroupId;
+        this.enqueueAssistantTurn(settled.delegationId, settled.entries, { speakFinal: false, groupId });
         this.enqueueCommentary(
           settled.delegationId,
           `The chat encountered an error: ${truncateUtf8(event.message, 300)}`,
+          { groupId },
         );
         this.currentIntention = null;
         this.options.onActivity(false, null);
@@ -618,8 +629,9 @@ export class LiveVoiceChatBridge {
       case "chat.interrupted": {
         this.chatActive = false;
         const settled = this.consumePendingSettlement();
-        this.enqueueAssistantTurn(settled.delegationId, settled.entries, { speakFinal: false });
-        this.enqueueCommentary(settled.delegationId, "The chat turn was interrupted.");
+        const groupId = ++this.nextQueueGroupId;
+        this.enqueueAssistantTurn(settled.delegationId, settled.entries, { speakFinal: false, groupId });
+        this.enqueueCommentary(settled.delegationId, "The chat turn was interrupted.", { groupId });
         this.currentIntention = null;
         this.options.onActivity(false, null);
         return;
@@ -750,19 +762,21 @@ export class LiveVoiceChatBridge {
   private enqueueAssistantTurn(
     delegationId: string | null,
     entries: readonly { id: string; content: string }[],
-    options: { speakFinal: boolean },
+    options: { speakFinal: boolean; groupId?: number },
   ): void {
     const cleanedMessages = entries
       .map((entry) => normalizeSpokenAssistantText(entry.content))
       .filter((text) => text.length > 0);
     if (!cleanedMessages.length) return;
 
+    const groupId = options.groupId ?? ++this.nextQueueGroupId;
     const earlierMessages = options.speakFinal ? cleanedMessages.slice(0, -1) : cleanedMessages;
     for (const earlier of earlierMessages) {
       for (const chunk of splitSpeechChunks(earlier, MAX_THINKING_BYTES - MULTI_PART_PREFIX_HEADROOM_BYTES)) {
         this.enqueueThinking(
           delegationId,
           options.speakFinal ? `Chat earlier note: ${chunk}` : `Chat partial reply: ${chunk}`,
+          { kind: "reply", groupId },
         );
       }
     }
@@ -771,24 +785,29 @@ export class LiveVoiceChatBridge {
 
     const finalMessage = cleanedMessages[cleanedMessages.length - 1]!;
     if (encoder.encode(finalMessage).length <= MAX_COMMENTARY_BYTES) {
-      this.enqueueCommentary(delegationId, finalMessage);
+      this.enqueueCommentary(delegationId, finalMessage, { groupId });
       return;
     }
 
     const chunks = splitSpeechChunks(finalMessage, MAX_COMMENTARY_BYTES - MULTI_PART_PREFIX_HEADROOM_BYTES);
     if (chunks.length <= 1) {
-      this.enqueueCommentary(delegationId, chunks[0] ?? finalMessage);
+      this.enqueueCommentary(delegationId, chunks[0] ?? finalMessage, { groupId });
       return;
     }
 
     // Send earlier chunks as silent thinking updates so GPT-Live receives the
     // full reply before the final commentary chunk triggers speech.
     for (let index = 0; index < chunks.length - 1; index++) {
-      this.enqueueThinking(delegationId, `Chat reply (part ${index + 1}/${chunks.length}): ${chunks[index]!}`);
+      this.enqueueThinking(
+        delegationId,
+        `Chat reply (part ${index + 1}/${chunks.length}): ${chunks[index]!}`,
+        { kind: "reply", groupId },
+      );
     }
     this.enqueueCommentary(
       delegationId,
       `Chat reply (part ${chunks.length}/${chunks.length} — final): ${chunks[chunks.length - 1]!}`,
+      { groupId },
     );
   }
 
@@ -817,7 +836,7 @@ export class LiveVoiceChatBridge {
       const now = Date.now();
       if (now - this.lastToolThinkingAt >= TOOL_THINKING_MIN_INTERVAL_MS) {
         this.lastToolThinkingAt = now;
-        this.enqueueThinking(this.activeTurnDelegationId, `Chat agent is running ${name}.`);
+        this.enqueueThinking(this.activeTurnDelegationId, `Chat agent is running ${name}.`, { kind: "progress" });
       }
       return;
     }
@@ -865,10 +884,12 @@ export class LiveVoiceChatBridge {
       const pendingPermissions = (chat.state.pendingPermissionRequests ?? []).filter((item) => item.status === "pending");
       if (pendingPermissions.length > 0) {
         const names = pendingPermissions.map((item) => item.permission).slice(0, 3).join(", ");
-        this.enqueueAssistantTurn(delegationId, bufferedMessages, { speakFinal: false });
+        const groupId = ++this.nextQueueGroupId;
+        this.enqueueAssistantTurn(delegationId, bufferedMessages, { speakFinal: false, groupId });
         this.enqueueCommentary(
           delegationId,
           `The chat is waiting for your on-screen permission approval (${names}).`,
+          { groupId },
         );
         return;
       }
@@ -877,10 +898,12 @@ export class LiveVoiceChatBridge {
       const pendingSecrets = openQuestions.filter((item) => Boolean(item.secretIdentifier));
       if (pendingSecrets.length > 0) {
         const label = pendingSecrets[0]!.questions[0]?.header || pendingSecrets[0]!.questions[0]?.question || "a secret";
-        this.enqueueAssistantTurn(delegationId, bufferedMessages, { speakFinal: false });
+        const groupId = ++this.nextQueueGroupId;
+        this.enqueueAssistantTurn(delegationId, bufferedMessages, { speakFinal: false, groupId });
         this.enqueueCommentary(
           delegationId,
           `The chat needs a private secret (${truncateUtf8(label, 120)}). Please enter it using the private form on screen.`,
+          { groupId },
         );
         return;
       }
@@ -888,10 +911,12 @@ export class LiveVoiceChatBridge {
       const pendingQuestions = openQuestions.filter((item) => !item.secretIdentifier);
       if (pendingQuestions.length > 0) {
         const firstQuestion = pendingQuestions[0]!.questions[0]?.question ?? "a question";
-        this.enqueueAssistantTurn(delegationId, bufferedMessages, { speakFinal: false });
+        const groupId = ++this.nextQueueGroupId;
+        this.enqueueAssistantTurn(delegationId, bufferedMessages, { speakFinal: false, groupId });
         this.enqueueCommentary(
           delegationId,
           `The chat is waiting for your answer on screen: ${truncateUtf8(firstQuestion, 300)}`,
+          { groupId },
         );
         return;
       }
@@ -909,39 +934,110 @@ export class LiveVoiceChatBridge {
     }
   }
 
-  private enqueueThinking(delegationId: string | null, content: string): void {
+  private enqueueThinking(
+    delegationId: string | null,
+    content: string,
+    options?: { kind?: SidebandEventKind; groupId?: number },
+  ): void {
     const trimmed = truncateUtf8(content.trim(), MAX_THINKING_BYTES);
     if (!trimmed || this.disposed) return;
-    this.sidebandQueue.push({
+    this.enqueueSidebandEvent({
       type: "session.thinking.append",
       ackType: "session.thinking.appended",
       delegationId,
       content: trimmed,
+      kind: options?.kind ?? "context",
+      groupId: options?.groupId,
     });
-    this.pumpSidebandQueue();
   }
 
-  private enqueueCommentary(delegationId: string | null, content: string): void {
+  private enqueueCommentary(
+    delegationId: string | null,
+    content: string,
+    options?: { groupId?: number },
+  ): void {
     const trimmed = truncateUtf8(content.trim(), MAX_COMMENTARY_BYTES);
     if (!trimmed || this.disposed) return;
-    this.sidebandQueue.push({
+    this.enqueueSidebandEvent({
       type: "session.commentary.append",
       ackType: "session.commentary.appended",
       delegationId,
       content: trimmed,
+      kind: "reply",
+      groupId: options?.groupId,
     });
+  }
+
+  private enqueueSidebandEvent(event: Omit<QueuedSidebandEvent, "bytes">): void {
+    if (event.kind === "progress" || event.kind === "reply") {
+      for (let index = this.sidebandQueue.length - 1; index >= 0; index--) {
+        if (this.sidebandQueue[index]!.kind === "progress") {
+          const [removed] = this.sidebandQueue.splice(index, 1);
+          this.sidebandQueueBytes = Math.max(0, this.sidebandQueueBytes - removed!.bytes);
+        }
+      }
+    }
+    const bytes = encoder.encode(event.content).length;
+    this.sidebandQueue.push({ ...event, bytes });
+    this.sidebandQueueBytes += bytes;
+    this.trimSidebandQueue();
     this.pumpSidebandQueue();
+  }
+
+  private trimSidebandQueue(): void {
+    while (
+      this.sidebandQueue.length > 1
+      && (this.sidebandQueue.length > MAX_SIDEBAND_QUEUE_EVENTS || this.sidebandQueueBytes > MAX_SIDEBAND_QUEUE_BYTES)
+    ) {
+      const head = this.sidebandQueue[0]!;
+      const hasOtherGroups = head.groupId !== undefined
+        && this.sidebandQueue.some((item) => item.groupId !== head.groupId);
+      if (hasOtherGroups) {
+        for (let index = this.sidebandQueue.length - 1; index >= 0; index--) {
+          if (this.sidebandQueue[index]!.groupId === head.groupId) {
+            const [removed] = this.sidebandQueue.splice(index, 1);
+            this.sidebandQueueBytes = Math.max(0, this.sidebandQueueBytes - removed!.bytes);
+          }
+        }
+        continue;
+      }
+      const removed = this.sidebandQueue.shift()!;
+      this.sidebandQueueBytes = Math.max(0, this.sidebandQueueBytes - removed.bytes);
+    }
+  }
+
+  private armAckTimeout(): void {
+    const awaiting = this.awaitingAck;
+    if (!awaiting || this.paused || this.disposed) return;
+    if (awaiting.timer) clearTimeout(awaiting.timer);
+    awaiting.timer = setTimeout(() => {
+      if (this.awaitingAck !== awaiting || this.paused || this.disposed) return;
+      this.awaitingAck = undefined;
+      this.pumpSidebandQueue();
+    }, APPEND_ACK_TIMEOUT_MS);
   }
 
   setPaused(paused: boolean): void {
     if (this.disposed || this.paused === paused) return;
     this.paused = paused;
-    if (!paused) this.pumpSidebandQueue();
+    if (paused) {
+      if (this.awaitingAck?.timer) {
+        clearTimeout(this.awaitingAck.timer);
+        this.awaitingAck.timer = undefined;
+      }
+      return;
+    }
+    if (this.awaitingAck) {
+      this.armAckTimeout();
+      return;
+    }
+    this.pumpSidebandQueue();
   }
 
   private pumpSidebandQueue(): void {
     if (this.disposed || this.paused || this.awaitingAck || !this.sidebandQueue.length) return;
     const next = this.sidebandQueue.shift()!;
+    this.sidebandQueueBytes = Math.max(0, this.sidebandQueueBytes - next.bytes);
     try {
       this.options.sendSideband({
         type: next.type,
@@ -949,13 +1045,8 @@ export class LiveVoiceChatBridge {
         delegation_id: next.delegationId,
         content: next.content,
       });
-      this.awaitingAck = {
-        type: next.ackType,
-        timer: setTimeout(() => {
-          this.awaitingAck = undefined;
-          this.pumpSidebandQueue();
-        }, APPEND_ACK_TIMEOUT_MS),
-      };
+      this.awaitingAck = { type: next.ackType };
+      this.armAckTimeout();
     } catch (error) {
       log.warn("Failed to send chat bridge sideband event", {
         callId: this.options.callId,
@@ -986,10 +1077,11 @@ export class LiveVoiceChatBridge {
       this.pendingSettlement = null;
     }
     if (this.awaitingAck) {
-      clearTimeout(this.awaitingAck.timer);
+      if (this.awaitingAck.timer) clearTimeout(this.awaitingAck.timer);
       this.awaitingAck = undefined;
     }
     this.sidebandQueue.length = 0;
+    this.sidebandQueueBytes = 0;
     this.segments.length = 0;
     this.transcriptEventIds.clear();
     this.delegationByTranscriptMessageId.clear();
