@@ -757,17 +757,9 @@ export class ChatConversationService implements ChatConversationPort {
     if (activeStream?.native) await this.stopNativeObservation(chatId);
     else if (activeStream) this.closeActiveStream(chatId);
 
-    let backend: Backend | undefined;
-    if (!startupOperation && chat.state.session?.id) {
-      try {
-        backend = this.session.getChatBackend(chat.config.id, chat.config.workspaceId);
-      } catch (error) {
-        log.warn("Chat backend was unavailable during interrupt", {
-          chatId,
-          error: String(error),
-        });
-      }
-    }
+    const backend = !startupOperation && chat.state.session?.id
+      ? this.session.getInitializedChatBackend(chat.config.id)
+      : undefined;
 
     if (backend?.isConnected() && chat.state.session?.id) {
       try {

@@ -18,7 +18,7 @@ import { toCopilotMessage } from "./prompt";
 import type { CopilotRuntime } from "./runtime";
 import type { CopilotModelCatalog } from "./model-catalog";
 import type { CopilotQuestionCoordinator } from "./question-coordinator";
-import { settleCopilotWork } from "./work-service";
+import { COPILOT_WORK_RPC_TIMEOUT_MS, settleCopilotWork, withCopilotWorkTimeout } from "./work-service";
 import { SecretCoordinator, secretToolDefinition } from "../secret-coordinator";
 import { buildAgentInstructions } from "@/shared/agent-instructions";
 import { controlResultContent, readControlImageResult } from "@/shared/control-tool-result";
@@ -224,7 +224,11 @@ export class CopilotSessionService {
     this.questions.close(sessionId, "cancelled");
     this.endControlTurn(conversation);
     try {
-      await conversation.native.abort();
+      await withCopilotWorkTimeout(
+        conversation.native.abort(),
+        COPILOT_WORK_RPC_TIMEOUT_MS,
+        "Copilot session abort timed out.",
+      );
     } finally {
       this.endControlTurn(conversation);
     }
@@ -285,11 +289,21 @@ export class CopilotSessionService {
   async close(): Promise<void> {
     this.closing = true;
     this.controlTools?.close();
-    await Promise.allSettled(this.operations);
     const errors: unknown[] = [];
+    if (this.operations.size > 0) {
+      try {
+        await withCopilotWorkTimeout(
+          Promise.allSettled(this.operations),
+          COPILOT_WORK_RPC_TIMEOUT_MS,
+          "Pending Copilot session operations did not settle during teardown.",
+        );
+      } catch (error) {
+        errors.push(error);
+      }
+    }
     for (const id of [...this.conversations.keys()]) {
       try {
-        await this.closeSession(id);
+        await this.closeSession(id, { teardown: true });
       } catch (error) {
         errors.push(error);
       }
@@ -450,21 +464,33 @@ export class CopilotSessionService {
     return this.controlTools;
   }
 
-  private async closeSession(sessionId: string): Promise<void> {
+  private async closeSession(sessionId: string, options: { teardown?: boolean } = {}): Promise<void> {
     const conversation = this.get(sessionId);
     this.endControlTurn(conversation);
     this.questions.close(sessionId, "expired");
     const errors: unknown[] = [];
+    let settlementFailed = false;
     try {
       const cleanup = await settleCopilotWork(conversation.native);
       if (cleanup.status !== "settled") throw new HarnessError("harness_request_failed", "Native conversation cleanup did not settle.");
     } catch (error) {
+      settlementFailed = true;
       errors.push(error);
     }
     this.conversations.delete(sessionId);
     conversation.unsubscribe();
     this.events.closeSession(sessionId);
-    try { await conversation.native.disconnect(); } catch (error) { errors.push(error); }
+    if (!(options.teardown && settlementFailed)) {
+      try {
+        await withCopilotWorkTimeout(
+          conversation.native.disconnect(),
+          COPILOT_WORK_RPC_TIMEOUT_MS,
+          "Native Copilot session disconnect timed out.",
+        );
+      } catch (error) {
+        errors.push(error);
+      }
+    }
     if (errors.length) throw new AggregateError(errors, "Native conversation teardown failed.");
   }
 
@@ -476,7 +502,11 @@ export class CopilotSessionService {
     this.questions.close(session.sessionId, "expired");
     this.events.closeSession(session.sessionId);
     try {
-      await session.disconnect();
+      await withCopilotWorkTimeout(
+        session.disconnect(),
+        COPILOT_WORK_RPC_TIMEOUT_MS,
+        "Native Copilot session rollback disconnect timed out.",
+      );
     } catch (error) {
       throw new AggregateError([original, error], "Native session creation and rollback failed.");
     }

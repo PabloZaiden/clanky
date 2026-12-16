@@ -7,7 +7,50 @@ import {
   RuntimeConnection,
   type GetStatusResponse,
 } from "@microsoft/copilot-sdk";
+import { createLogger } from "@pablozaiden/webapp/server";
 import { HarnessError } from "../harness-errors";
+
+const log = createLogger("backend:copilot:runtime");
+const COPILOT_GRACEFUL_STOP_TIMEOUT_MS = 10_000;
+
+async function stopCopilotClient(
+  client: CopilotClient,
+  options?: { force?: boolean },
+): Promise<void> {
+  if (options?.force) {
+    await client.forceStop();
+    return;
+  }
+  const graceful = client.stop();
+  void graceful.catch(() => undefined);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stopErrors: Error[] | undefined;
+  let timedOut = false;
+  try {
+    const outcome = await Promise.race([
+      graceful.then((errors) => ({ kind: "stopped" as const, errors })),
+      new Promise<{ kind: "timeout" }>((resolve) => {
+        timer = setTimeout(() => resolve({ kind: "timeout" }), COPILOT_GRACEFUL_STOP_TIMEOUT_MS);
+      }),
+    ]);
+    if (outcome.kind === "timeout") {
+      timedOut = true;
+    } else {
+      stopErrors = outcome.errors;
+    }
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+  if (!timedOut && (!stopErrors || stopErrors.length === 0)) {
+    return;
+  }
+  log.warn("Escalating Copilot runtime shutdown to forceStop", {
+    timedOut,
+    errorCount: stopErrors?.length ?? 0,
+    ...(stopErrors?.length ? { errors: stopErrors.map((error) => error.message) } : {}),
+  });
+  await client.forceStop();
+}
 
 export interface CopilotRuntimeOptions {
   directory: string;
@@ -78,14 +121,10 @@ export class CopilotRuntime {
       }
       return new CopilotRuntime(client, options.directory, status);
     } catch (error) {
-      let shutdownErrors: Error[];
       try {
-        shutdownErrors = await client.stop();
+        await stopCopilotClient(client, { force: signal?.aborted === true });
       } catch (cleanupError) {
         throw new AggregateError([error, cleanupError], "Copilot startup and runtime cleanup failed.");
-      }
-      if (shutdownErrors.length > 0) {
-        throw new AggregateError([error, ...shutdownErrors], "Copilot startup and runtime cleanup failed.");
       }
       if (error instanceof HarnessError) throw error;
       throw new HarnessError("harness_request_failed", "Copilot runtime startup failed.", { cause: error });
@@ -98,13 +137,8 @@ export class CopilotRuntime {
     return this.disposal === undefined;
   }
 
-  close(): Promise<void> {
-    this.disposal ??= (async () => {
-      const errors = await this.client.stop();
-      if (errors.length > 0) {
-        throw new AggregateError(errors, "Copilot runtime shutdown failed.");
-      }
-    })();
+  close(options?: { force?: boolean }): Promise<void> {
+    this.disposal ??= stopCopilotClient(this.client, options);
     return this.disposal;
   }
 }
