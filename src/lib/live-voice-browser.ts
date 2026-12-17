@@ -193,14 +193,14 @@ export class LiveVoiceBrowser {
     const fetchSignal = AbortSignal.any([signal, fetchTimeout]);
     let session: LiveVoiceSessionResponse;
     try {
-      const response = await appFetch(previousCallId
+      const response = await raceWithAbort(appFetch(previousCallId
         ? `/api/voice/live/${encodeURIComponent(previousCallId)}/conversation`
         : "/api/voice/live", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ sdp, clientId: getClankyClientId(), context: getContext() }),
         signal: fetchSignal,
-      });
+      }), fetchSignal);
       if (!response.ok) {
         const error = await raceWithAbort(parseApiError(response, "The Live call could not be started."), fetchSignal);
         if (response.status === 429) {
