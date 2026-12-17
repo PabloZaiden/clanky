@@ -10,6 +10,45 @@ import type { ControlClientContext } from "@/shared/control-interactions";
 import { createLogger } from "@pablozaiden/webapp/web";
 
 const log = createLogger("live-voice-browser");
+const CONNECT_FETCH_TIMEOUT_MS = 30_000;
+const TEARDOWN_TIMEOUT_MS = 1_500;
+
+function createAbortError(): DOMException {
+  return new DOMException("Voice call cancelled.", "AbortError");
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    void promise.catch(() => {});
+    return Promise.reject(createAbortError());
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => reject(createAbortError());
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+async function settleWithin(promise: Promise<unknown>, timeoutMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      promise.catch(() => {}),
+      new Promise<void>((resolve) => { timer = setTimeout(resolve, timeoutMs); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 async function waitForIce(peer: RTCPeerConnection, signal: AbortSignal): Promise<void> {
   if (peer.iceGatheringState === "complete") return;
@@ -21,7 +60,7 @@ async function waitForIce(peer: RTCPeerConnection, signal: AbortSignal): Promise
       if (error) reject(error); else resolve();
     };
     const changed = (): void => { if (peer.iceGatheringState === "complete") finish(); };
-    const aborted = (): void => finish(new DOMException("Voice call cancelled.", "AbortError"));
+    const aborted = (): void => finish(createAbortError());
     const timer = setTimeout(() => finish(new Error("Voice network negotiation timed out.")), 10_000);
     peer.addEventListener("icegatheringstatechange", changed);
     signal.addEventListener("abort", aborted, { once: true });
@@ -30,8 +69,10 @@ async function waitForIce(peer: RTCPeerConnection, signal: AbortSignal): Promise
 }
 
 async function createAndGatherOffer(peer: RTCPeerConnection, signal: AbortSignal): Promise<string> {
-  if (signal.aborted) throw new DOMException("Voice call cancelled.", "AbortError");
-  await peer.setLocalDescription(await peer.createOffer());
+  if (signal.aborted) throw createAbortError();
+  const offer = await raceWithAbort(peer.createOffer(), signal);
+  if (signal.aborted) throw createAbortError();
+  await raceWithAbort(peer.setLocalDescription(offer), signal);
   await waitForIce(peer, signal);
   const sdp = peer.localDescription?.sdp;
   if (!sdp) throw new Error("The voice connection could not be prepared.");
@@ -97,12 +138,18 @@ export class LiveVoiceBrowser {
   }
 
   async connect(getContext: () => ControlClientContext, signal: AbortSignal, previousCallId?: string): Promise<void> {
-    await this.audioContext.resume();
-    if (this.stopped || signal.aborted) throw new DOMException("Voice call cancelled.", "AbortError");
-    const microphone = this.microphone ?? await this.acquireMicrophone();
-    if (this.stopped || signal.aborted) {
+    if (this.stopped || this.releasing || signal.aborted) throw createAbortError();
+    if (this.audioContext.state === "suspended") {
+      void this.audioContext.resume().catch((error) => {
+        log.warn("Optional speaking analyser could not resume", {
+          error: error instanceof Error ? error.name : "unknown",
+        });
+      });
+    }
+    const microphone = this.microphone ?? await this.acquireMicrophone(signal);
+    if (this.stopped || this.releasing || signal.aborted) {
       microphone.getTracks().forEach((track) => track.stop());
-      throw new DOMException("Voice call cancelled.", "AbortError");
+      throw createAbortError();
     }
     this.microphone = microphone;
     for (const track of microphone.getAudioTracks()) {
@@ -142,33 +189,42 @@ export class LiveVoiceBrowser {
       if (!this.stopped && !this.releasing) this.update.failure("The voice connection ended.");
     };
     const sdp = await createAndGatherOffer(this.peer, signal);
-    const response = await appFetch(previousCallId
-      ? `/api/voice/live/${encodeURIComponent(previousCallId)}/conversation`
-      : "/api/voice/live", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ sdp, clientId: getClankyClientId(), context: getContext() }),
-      signal,
-    });
-    if (!response.ok) {
-      const error = await parseApiError(response, "The Live call could not be started.");
-      if (response.status === 429) {
-        const retryAfter = response.headers.get("retry-after");
-        const seconds = retryAfter && Number.isFinite(Number(retryAfter))
-          ? Math.max(1, Math.ceil(Number(retryAfter)))
-          : retryAfter && Number.isFinite(Date.parse(retryAfter)) ? Math.max(1, Math.ceil((Date.parse(retryAfter) - Date.now()) / 1_000)) : 60;
-        throw new Error(`Live is rate limited. Wait ${seconds} seconds before starting another call.`, { cause: error });
+    const fetchTimeout = AbortSignal.timeout(CONNECT_FETCH_TIMEOUT_MS);
+    const fetchSignal = AbortSignal.any([signal, fetchTimeout]);
+    let session: LiveVoiceSessionResponse;
+    try {
+      const response = await appFetch(previousCallId
+        ? `/api/voice/live/${encodeURIComponent(previousCallId)}/conversation`
+        : "/api/voice/live", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sdp, clientId: getClankyClientId(), context: getContext() }),
+        signal: fetchSignal,
+      });
+      if (!response.ok) {
+        const error = await raceWithAbort(parseApiError(response, "The Live call could not be started."), fetchSignal);
+        if (response.status === 429) {
+          const retryAfter = response.headers.get("retry-after");
+          const seconds = retryAfter && Number.isFinite(Number(retryAfter))
+            ? Math.max(1, Math.ceil(Number(retryAfter)))
+            : retryAfter && Number.isFinite(Date.parse(retryAfter)) ? Math.max(1, Math.ceil((Date.parse(retryAfter) - Date.now()) / 1_000)) : 60;
+          throw new Error(`Live is rate limited. Wait ${seconds} seconds before starting another call.`, { cause: error });
+        }
+        throw error;
       }
+      session = await raceWithAbort(response.json() as Promise<LiveVoiceSessionResponse>, fetchSignal);
+    } catch (error) {
+      if (signal.aborted) throw createAbortError();
+      if (fetchTimeout.aborted) throw new Error("Starting Live voice timed out. Please try again.");
       throw error;
     }
-    const session: LiveVoiceSessionResponse = await response.json();
     this.callId = session.call.id;
     this.callState = session.call;
     if (channelOpen && this.callState.paused) ready.resolve();
-    if (this.stopped || signal.aborted) throw new DOMException("Voice call cancelled.", "AbortError");
-    await this.peer.setRemoteDescription({ type: "answer", sdp: session.sdp });
+    if (this.stopped || this.releasing || signal.aborted) throw createAbortError();
+    await raceWithAbort(this.peer.setRemoteDescription({ type: "answer", sdp: session.sdp }), signal);
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const abort = (): void => ready.reject(new DOMException("Voice call cancelled.", "AbortError"));
+    const abort = (): void => ready.reject(createAbortError());
     signal.addEventListener("abort", abort, { once: true });
     if (signal.aborted) abort();
     try {
@@ -209,10 +265,21 @@ export class LiveVoiceBrowser {
     }
   }
 
-  private async acquireMicrophone(): Promise<MediaStream> {
-    return await navigator.mediaDevices.getUserMedia({
+  private async acquireMicrophone(signal: AbortSignal): Promise<MediaStream> {
+    const request = navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
+    const guarded = request.then(
+      (stream) => {
+        if (this.stopped || this.releasing || signal.aborted) {
+          stream.getTracks().forEach((track) => track.stop());
+          throw createAbortError();
+        }
+        return stream;
+      },
+      (error) => { throw error; },
+    );
+    return await raceWithAbort(guarded, signal);
   }
 
   mute(muted: boolean): void {
@@ -224,10 +291,11 @@ export class LiveVoiceBrowser {
 
   async playAudio(): Promise<void> {
     if (this.stopped) return;
-    try { await this.audioContext.resume(); }
-    catch (error) {
-      log.warn("Optional speaking analyser could not resume", {
-        error: error instanceof Error ? error.name : "unknown",
+    if (this.audioContext.state === "suspended") {
+      void this.audioContext.resume().catch((error) => {
+        log.warn("Optional speaking analyser could not resume", {
+          error: error instanceof Error ? error.name : "unknown",
+        });
       });
     }
     if (this.stopped) return;
@@ -241,22 +309,36 @@ export class LiveVoiceBrowser {
 
   async releaseMicrophone(): Promise<void> {
     this.releasing = true;
-    // Keep the negotiated media clock alive while sideband drains and closes,
-    // but release the physical microphone immediately.
-    if (!this.stopped && this.microphone) {
-      const destination = this.audioContext.createMediaStreamDestination();
-      const oscillator = this.audioContext.createOscillator();
-      this.oscillator = oscillator;
-      oscillator.frequency.value = 0;
-      oscillator.connect(destination);
-      oscillator.start();
-      this.silentInput = destination.stream;
-      const track = destination.stream.getAudioTracks()[0]!;
-      this.microphone.getTracks().forEach((input) => { input.onended = null; input.stop(); });
-      await Promise.all(this.peer.getSenders().filter((sender) => sender.track?.kind === "audio").map((sender) => sender.replaceTrack(track)));
-      this.microphone = undefined;
+    const microphone = this.microphone;
+    this.microphone = undefined;
+    if (!microphone) {
+      this.audio.pause();
+      return;
     }
-    this.microphone?.getTracks().forEach((track) => { track.onended = null; track.stop(); });
+    // Keep the negotiated media clock alive while sideband drains and closes,
+    // but release the physical microphone immediately. When no call has been
+    // established yet, stop the microphone tracks without touching WebRTC.
+    if (!this.stopped && this.callId) {
+      try {
+        const destination = this.audioContext.createMediaStreamDestination();
+        const oscillator = this.audioContext.createOscillator();
+        this.oscillator = oscillator;
+        oscillator.frequency.value = 0;
+        oscillator.connect(destination);
+        oscillator.start();
+        this.silentInput = destination.stream;
+        const track = destination.stream.getAudioTracks()[0]!;
+        microphone.getTracks().forEach((input) => { input.onended = null; input.stop(); });
+        const senders = this.peer.getSenders().filter((sender) => sender.track?.kind === "audio");
+        if (senders.length > 0) {
+          await settleWithin(Promise.all(senders.map((sender) => sender.replaceTrack(track))), TEARDOWN_TIMEOUT_MS);
+        }
+      } catch {
+        microphone.getTracks().forEach((input) => { input.onended = null; input.stop(); });
+      }
+    } else {
+      microphone.getTracks().forEach((track) => { track.onended = null; track.stop(); });
+    }
     this.audio.pause();
   }
 
@@ -283,16 +365,22 @@ export class LiveVoiceBrowser {
     try { await this.releaseMicrophone(); }
     finally {
       this.silentInput?.getTracks().forEach((track) => track.stop());
-      this.oscillator?.stop();
+      try { this.oscillator?.stop(); } catch { /* Already stopped. */ }
       this.oscillator?.disconnect();
+      this.oscillator = undefined;
       this.volumeSource?.disconnect();
       this.remoteStream?.getTracks().forEach((track) => track.stop());
       this.peer.ontrack = this.peer.onconnectionstatechange = null;
-      if (this.events) { this.events.onmessage = this.events.onclose = null; this.events.close(); }
+      if (this.events) {
+        this.events.onopen = this.events.onmessage = this.events.onclose = null;
+        this.events.close();
+      }
       this.peer.close();
       this.audio.pause();
       this.audio.srcObject = null;
-      await this.audioContext.close();
+      if (this.audioContext.state !== "closed") {
+        await settleWithin(this.audioContext.close(), TEARDOWN_TIMEOUT_MS);
+      }
     }
   }
 }
