@@ -217,8 +217,9 @@ does not replace its tool catalog or start another conversation.
 ## Provider limits and continuation
 
 Recognized provider quota exhaustion and terminal rate limits show a blocked
-chat instead of a generic runtime failure. The original diagnostic stays
-visible. Codex, Copilot, Claude Agent and OpenCode 2 use their native structured
+chat instead of a generic runtime failure, with a collapsible limit banner for
+continuation timing and recovery actions while keeping the original diagnostic
+in chat state. Codex, Copilot, Claude Agent and OpenCode 2 use their native structured
 error signals; available retry times come from provider error metadata and live
 subscription-limit snapshots across those harnesses. An unknown reset time is
 not presented as a countdown.
