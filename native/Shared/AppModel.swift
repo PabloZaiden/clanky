@@ -592,6 +592,7 @@ final class BrowserModel: ObservableObject {
           && (window.location.pathname === "/local" || window.location.pathname.startsWith("/local/"));
         """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         #endif
+        configuration.mediaTypesRequiringUserActionForPlayback = []
         #if os(iOS)
         configuration.allowsInlineMediaPlayback = true
         if UIDevice.current.userInterfaceIdiom == .phone {
