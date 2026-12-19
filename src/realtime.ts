@@ -22,7 +22,7 @@ import type { MeshStateEvent, HarnessStateEvent, WorkspaceMcpStateEvent } from "
 import type { ChatPullRequestChange } from "./core/chat-pull-request-cache";
 import { createToolCallSummary, projectTranscriptMessage, serializeExecutionHostRef } from "@/shared";
 import type { ControlUiActionEvent } from "@/shared/clanky-control";
-import type { LiveVoiceActivityEvent } from "@/shared/live-voice";
+import type { LiveVoiceActivityEvent, LiveVoiceSnapshotRequestEvent } from "@/shared/live-voice";
 import type { SubagentEvent } from "@/shared/subagent";
 import { sanitizeProvisioningEvent } from "./lib/sensitive-data";
 import { withLiveToolCallRevision } from "./core/transcript-service";
@@ -44,6 +44,7 @@ export type ClankyDomainEvent =
   | MeshStateEvent
   | ControlUiActionEvent
   | LiveVoiceActivityEvent
+  | LiveVoiceSnapshotRequestEvent
   | SubagentEvent
   | WorkspaceMcpStateEvent;
 
@@ -282,6 +283,7 @@ export function publishClankyDomainEvent(
       });
       return;
     case "voice.activity":
+    case "voice.snapshot_request":
       publishStream(publisher, owner, event, { clientId: event.clientId });
       return;
 

@@ -21,7 +21,14 @@ interface Chat {
 }
 
 interface Snapshot {
-  transcript: { messages: Array<{ id: string; role: string; content: string }> };
+  transcript: {
+    messages: Array<{
+      id: string;
+      role: string;
+      content: string;
+      attachments?: Array<{ id: string; filename: string; mimeType: string; size: number }>;
+    }>;
+  };
 }
 
 interface LiveSessionResponse {
@@ -324,6 +331,7 @@ test("chat-bound Live Voice works without a separate text model, bridges real ch
     expect(chatInstructions).toContain("Keep replies crisp.");
     expect(chatInstructions).toContain("Backchannel policy:");
     expect(chatInstructions).toContain("Interruption policy:");
+    expect(chatInstructions).toContain("Camera policy:");
     expect(chatInstructions).toContain("Delegation policy:");
     expect(chatInstructions).not.toContain("<|SpawnThinking|>");
 
@@ -423,6 +431,123 @@ test("chat-bound Live Voice works without a separate text model, bridges real ch
     expect(del1SidebandEvents.some(
       (event) => String(event["content"] ?? "").includes(workspace.id),
     )).toBe(true);
+
+    // Verify live camera frame capture attaches a current JPEG snapshot on chat-bound delegation.
+    // Minimal valid JPEG SOI + APP0 + EOI payload.
+    const validJpegBase64 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9]).toString("base64");
+    const wsUrl = application.baseUrl.replace(/^http/u, "ws") + "/api/ws";
+    const realtimeSocket = new WebSocket(wsUrl, {
+      headers: { origin: application.baseUrl },
+    } as unknown as string[]);
+    const snapshotRequests: Array<{ callId: string; requestId: string }> = [];
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("Realtime WS subscription timed out")), 5_000);
+      realtimeSocket.addEventListener("open", () => {
+        realtimeSocket.send(JSON.stringify({
+          type: "subscribe",
+          subscriptionId: "live-camera-snapshots",
+          generation: 1,
+          interest: {
+            kinds: ["state", "content", "action"],
+            targets: { clientId },
+            types: ["voice.snapshot_request"],
+          },
+        }));
+      });
+      realtimeSocket.addEventListener("message", (event) => {
+        const parsed = JSON.parse(String(event.data)) as Record<string, unknown>;
+        if (parsed["type"] === "subscribed") {
+          clearTimeout(timer);
+          resolve();
+          return;
+        }
+        if (parsed["type"] === "event") {
+          const inner = parsed["event"] as Record<string, unknown> | undefined;
+          if (inner?.["type"] === "voice.snapshot_request"
+            && typeof inner["callId"] === "string"
+            && typeof inner["requestId"] === "string") {
+            const req = { callId: inner["callId"], requestId: inner["requestId"] };
+            snapshotRequests.push(req);
+            void application.json(`/api/voice/live/${req.callId}/snapshot`, {
+              method: "POST",
+              body: JSON.stringify({
+                clientId,
+                requestId: req.requestId,
+                mimeType: "image/jpeg",
+                data: validJpegBase64,
+              }),
+            });
+          }
+        }
+      });
+      realtimeSocket.addEventListener("error", () => {
+        clearTimeout(timer);
+        reject(new Error("Realtime WS failed"));
+      });
+    });
+
+    try {
+      await application.json(`/api/voice/live/${chatSession.call.id}/camera`, {
+        method: "POST",
+        body: JSON.stringify({ clientId, active: true }),
+      });
+
+      // Invalid non-JPEG payload is rejected cleanly.
+      await application.json(`/api/voice/live/${chatSession.call.id}/snapshot`, {
+        method: "POST",
+        body: JSON.stringify({
+          clientId,
+          requestId: "req-invalid-jpeg",
+          mimeType: "image/jpeg",
+          data: Buffer.from("not-a-jpeg").toString("base64"),
+        }),
+      }, 400);
+
+      const cameraPrompt = "Inspect the screen I am pointing my camera at.";
+      fakeLive.sendToSideband(providerChatCallId, {
+        type: "session.input_transcript.delta",
+        event_id: "evt-in-cam-1",
+        delta: cameraPrompt,
+        start_ms: 1900,
+        end_ms: 2100,
+      });
+      fakeLive.sendToSideband(providerChatCallId, {
+        type: "session.delegation.created",
+        delegation: {
+          id: "del-chat-cam",
+          target: "client",
+        },
+        offset_ms: 2100,
+      });
+
+      await pollUntil(
+        () => fakeLive.sidebandEvents.filter((entry) => entry.callId === providerChatCallId),
+        (events) => events.some(
+          (entry) => entry.event["type"] === "session.commentary.append"
+            && entry.event["delegation_id"] === "del-chat-cam",
+        ),
+        { description: "camera-attached chat commentary over sideband", timeoutMs: 12_000 },
+      );
+      const afterCameraSnapshot = await waitChatIdle();
+      expect(snapshotRequests.length).toBe(1);
+      const cameraUserMessage = afterCameraSnapshot.transcript.messages.find(
+        (message) => message.role === "user" && message.content === cameraPrompt,
+      );
+      expect(cameraUserMessage?.attachments?.length).toBe(1);
+      expect(cameraUserMessage?.attachments?.[0]?.mimeType).toBe("image/jpeg");
+      const assistantAfterCamera = afterCameraSnapshot.transcript.messages
+        .filter((message) => message.role === "assistant")
+        .at(-1);
+      expect(assistantAfterCamera?.content).toContain("A current frame from the user's live camera is attached to this turn.");
+      expect(assistantAfterCamera?.content).toContain("E2E image received: image/jpeg; JPEG signature OK");
+
+      await application.json(`/api/voice/live/${chatSession.call.id}/camera`, {
+        method: "POST",
+        body: JSON.stringify({ clientId, active: false }),
+      });
+    } finally {
+      realtimeSocket.close();
+    }
 
     // If a chat turn triggers a private secret form, voice directs the user to the screen.
     fakeLive.sendToSideband(providerChatCallId, {
@@ -540,6 +665,7 @@ test("chat-bound Live Voice works without a separate text model, bridges real ch
     const globalInstructions = String(createdGlobalCall.session["instructions"] ?? "");
     expect(globalInstructions).toContain("Backchannel policy:");
     expect(globalInstructions).toContain("Interruption policy:");
+    expect(globalInstructions).toContain("Camera policy:");
     expect(globalInstructions).toContain("Delegation policy:");
     expect(globalInstructions).not.toContain("<|SpawnThinking|>");
 

@@ -7,11 +7,11 @@ import { useToast, type WebAppRoute } from "@pablozaiden/webapp/web";
 import type { LiveVoiceCallState, LiveVoiceMode } from "@/shared";
 import type { ControlClientContext } from "@/shared/control-interactions";
 import { apiRequest } from "../lib/api-client";
-import { LiveVoiceBrowser } from "../lib/live-voice-browser";
+import { INITIAL_CAMERA_STATE, LiveVoiceBrowser } from "../lib/live-voice-browser";
 import { acquireVoiceAudio } from "../lib/voice-audio-ownership";
 import { getClankyClientId } from "../lib/clanky-client-id";
 import { useRealtime } from "@pablozaiden/webapp/web";
-import type { LiveVoiceActivityEvent } from "@/shared/live-voice";
+import type { LiveVoiceActivityEvent, LiveVoiceSnapshotRequestEvent } from "@/shared/live-voice";
 
 interface LiveVoiceUiState {
   mode: LiveVoiceMode;
@@ -25,15 +25,32 @@ interface LiveVoiceUiState {
   paused: boolean;
   playbackBlocked: boolean;
   intention: string | null;
+  videoSupported: boolean;
+  cameraActive: boolean;
+  cameraSwitching: boolean;
+  cameraStream: MediaStream | null;
+  cameraLabel: string | null;
+  canSwitchCamera: boolean;
+  cameraMirrored: boolean;
+  cameraPreviewMinimized: boolean;
 }
 const INITIAL_STATE: LiveVoiceUiState = {
   mode: "global", chatId: null, chatName: null,
   status: "idle", restarting: false, muted: false, speaking: false, processing: false, paused: false, playbackBlocked: false, intention: null,
+  videoSupported: INITIAL_CAMERA_STATE.supported,
+  cameraActive: INITIAL_CAMERA_STATE.active,
+  cameraSwitching: INITIAL_CAMERA_STATE.switching,
+  cameraStream: INITIAL_CAMERA_STATE.stream,
+  cameraLabel: INITIAL_CAMERA_STATE.label,
+  canSwitchCamera: INITIAL_CAMERA_STATE.canSwitch,
+  cameraMirrored: INITIAL_CAMERA_STATE.mirrored,
+  cameraPreviewMinimized: false,
 };
 interface BrowserCall {
   browser: LiveVoiceBrowser;
   controller: AbortController;
   activityGeneration: number;
+  lastSyncedCameraActive: boolean;
   timer?: ReturnType<typeof setTimeout>;
   ending?: Promise<void>;
   starting?: Promise<void>;
@@ -49,6 +66,9 @@ export interface UseLiveVoiceResult extends LiveVoiceUiState {
   startNewConversation: () => Promise<void>;
   end: () => Promise<void>;
   toggleMute: () => void;
+  toggleCamera: () => Promise<void>;
+  switchCamera: () => Promise<void>;
+  toggleCameraPreviewMinimized: () => void;
   playAudio: () => Promise<void>;
   getContext: () => ControlClientContext;
 }
@@ -115,6 +135,21 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
   }, [toast]);
   endRef.current = end;
 
+  const syncCameraActive = useCallback((call: BrowserCall, targetCallId: string, activeState: boolean): void => {
+    if (call.ending || call.browser.callId !== targetCallId) return;
+    call.lastSyncedCameraActive = activeState;
+    void apiRequest<LiveVoiceCallState>(
+      `/api/voice/live/${encodeURIComponent(targetCallId)}/camera`,
+      {
+        method: "POST",
+        signal: AbortSignal.any([call.controller.signal, AbortSignal.timeout(5_000)]),
+        body: JSON.stringify({ clientId: getClankyClientId(), active: activeState }),
+        headers: { "Content-Type": "application/json" },
+        action: "Update Live camera state",
+      },
+    ).catch(() => {});
+  }, []);
+
   const start = useCallback(async (): Promise<void> => {
     if (!options.enabled || active.current) return;
     let releaseAudio: (() => void) | undefined;
@@ -129,10 +164,32 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
           if (mounted.current) setState((current) => ({ ...current, paused }));
         },
         playbackBlocked: (playbackBlocked) => { if (mounted.current) setState((current) => ({ ...current, playbackBlocked })); },
+        camera: (camera) => {
+          if (active.current !== call) return;
+          if (mounted.current) {
+            setState((current) => ({
+              ...current,
+              videoSupported: camera.supported,
+              cameraActive: camera.active,
+              cameraSwitching: camera.switching,
+              cameraStream: camera.stream,
+              cameraLabel: camera.label,
+              canSwitchCamera: camera.canSwitch,
+              cameraMirrored: camera.mirrored,
+              cameraPreviewMinimized: camera.active ? current.cameraPreviewMinimized : false,
+            }));
+          }
+          if (browser.callId && !call.starting && !call.ending && call.lastSyncedCameraActive !== camera.active) {
+            syncCameraActive(call, browser.callId, camera.active);
+          }
+        },
+        cameraError: (message) => {
+          if (active.current === call && !call.ending && mounted.current) toast.error(message);
+        },
         failure: (message) => { if (active.current) active.current.failed = message; void endRef.current(); },
         closed: () => { void endRef.current(); },
       });
-      call = { browser, controller: new AbortController(), activityGeneration: 0, releaseAudio };
+      call = { browser, controller: new AbortController(), activityGeneration: 0, lastSyncedCameraActive: false, releaseAudio };
       active.current = call;
       setState({ ...INITIAL_STATE, status: "connecting" });
       call.starting = browser.connect(getContext, call.controller.signal);
@@ -211,7 +268,7 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
       releaseAudio?.();
       toast.error(String(error));
     }
-  }, [options.enabled, getContext, toast]);
+  }, [options.enabled, getContext, syncCameraActive, toast]);
 
   const startNewConversation = useCallback(async (): Promise<void> => {
     const call = active.current;
@@ -230,9 +287,13 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
     call.starting = undefined;
     if (active.current !== call || call.ending || !mounted.current) return;
     setCallId(call.browser.callId!);
-    setState((current) => ({ ...current, restarting: false, paused: call.browser.callState?.paused ?? false }));
+    setState((current) => {
+      if (current.cameraActive) syncCameraActive(call, call.browser.callId!, true);
+      else call.lastSyncedCameraActive = false;
+      return { ...current, restarting: false, paused: call.browser.callState?.paused ?? false };
+    });
     await call.heartbeat?.();
-  }, [getContext]);
+  }, [getContext, syncCameraActive]);
 
   useEffect(() => { void active.current?.heartbeat?.(); }, [routeJson]);
   useEffect(() => {
@@ -245,17 +306,42 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
       void endRef.current();
     };
   }, []);
-  useRealtime<LiveVoiceActivityEvent>({
+  useRealtime<LiveVoiceActivityEvent | LiveVoiceSnapshotRequestEvent>({
     enabled: options.enabled || callId !== null,
     targets: { clientId: getClankyClientId() },
-    types: ["voice.activity"],
+    types: ["voice.activity", "voice.snapshot_request"],
     trackLastEvent: false,
-    predicate: (event) => event.type === "voice.activity" && event.callId === callId,
+    predicate: (event) =>
+      (event.type === "voice.activity" || event.type === "voice.snapshot_request") && event.callId === callId,
     onEvent: (event) => {
       const call = active.current;
       if (!call || call.ending || call.starting || call.browser.callId !== event.callId) return;
-      call.activityGeneration += 1;
-      setState((current) => ({ ...current, processing: event.processing, paused: event.paused, intention: event.intention }));
+      if (event.type === "voice.activity") {
+        call.activityGeneration += 1;
+        setState((current) => ({ ...current, processing: event.processing, paused: event.paused, intention: event.intention }));
+        return;
+      }
+      if (event.type === "voice.snapshot_request") {
+        void (async () => {
+          const frame = await call.browser.captureVideoFrame();
+          if (!frame || call.ending || call.browser.callId !== event.callId) return;
+          await apiRequest<{ accepted: boolean }>(
+            `/api/voice/live/${encodeURIComponent(event.callId)}/snapshot`,
+            {
+              method: "POST",
+              signal: AbortSignal.any([call.controller.signal, AbortSignal.timeout(4_000)]),
+              body: JSON.stringify({
+                clientId: getClankyClientId(),
+                requestId: event.requestId,
+                mimeType: frame.mimeType,
+                data: frame.data,
+              }),
+              headers: { "Content-Type": "application/json" },
+              action: "Send Live camera frame",
+            },
+          );
+        })().catch(() => {});
+      }
     },
     onSubscribed: () => { void active.current?.heartbeat?.(); },
   });
@@ -266,6 +352,37 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
       return { ...current, muted };
     });
   }, []);
+  const toggleCamera = useCallback(async (): Promise<void> => {
+    const call = active.current;
+    if (!call || call.starting || call.ending) return;
+    if (state.cameraActive) {
+      await call.browser.disableCamera();
+    } else {
+      await call.browser.enableCamera();
+    }
+  }, [state.cameraActive]);
+  const switchCamera = useCallback(async (): Promise<void> => {
+    const call = active.current;
+    if (!call || call.starting || call.ending) return;
+    await call.browser.switchCamera();
+  }, []);
+  const toggleCameraPreviewMinimized = useCallback((): void => {
+    setState((current) => ({ ...current, cameraPreviewMinimized: !current.cameraPreviewMinimized }));
+  }, []);
   const playAudio = useCallback(async (): Promise<void> => { await active.current?.browser.playAudio(); }, []);
-  return { ...state, available: options.enabled, busy: state.status !== "idle", callId, start, startNewConversation, end, toggleMute, playAudio, getContext };
+  return {
+    ...state,
+    available: options.enabled,
+    busy: state.status !== "idle",
+    callId,
+    start,
+    startNewConversation,
+    end,
+    toggleMute,
+    toggleCamera,
+    switchCamera,
+    toggleCameraPreviewMinimized,
+    playAudio,
+    getContext,
+  };
 }
