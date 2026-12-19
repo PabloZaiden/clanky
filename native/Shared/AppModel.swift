@@ -8,6 +8,7 @@ import UIKit
 
 @MainActor
 final class AppModel: ObservableObject {
+    private static let savedPortRetryDelays: [Duration] = [.milliseconds(200), .milliseconds(400)]
     @Published private(set) var origin: URL?
     @Published var error: String?
     @Published private(set) var frontendAlignmentReady = false
@@ -82,12 +83,13 @@ final class AppModel: ObservableObject {
             }
             assetRoot = initialRoot
             activeAssetRoot = initialRoot
-            let server = makeAssetServer(root: initialRoot, port: port)
-            assets = server
-            let origin = try await server.start()
+            let (server, origin, reassigned) = try await startAssetServer(root: initialRoot, preferredPort: port)
             guard assets === server else { throw CancellationError() }
             guard let selectedPort = origin.port else { throw NWError.posix(.EADDRNOTAVAIL) }
             UserDefaults.standard.set(selectedPort, forKey: "assetServerPort")
+            if reassigned {
+                NativeDiagnostics.record("asset-port-reassigned")
+            }
             error = nil
             #if os(macOS)
             await controller.refreshConnection()
@@ -103,6 +105,62 @@ final class AppModel: ObservableObject {
             await assets?.stop()
             assets = nil
             self.error = "Unable to open the bundled UI: \(error.localizedDescription)"
+        }
+    }
+
+    private func startAssetServer(
+        root: URL,
+        preferredPort: UInt16?
+    ) async throws -> (server: AssetServer, origin: URL, reassigned: Bool) {
+        if let preferredPort {
+            var lastPortError: Error?
+            var lastAttemptID: UUID?
+            for attempt in 0...Self.savedPortRetryDelays.count {
+                if attempt > 0 {
+                    try await Task.sleep(for: Self.savedPortRetryDelays[attempt - 1])
+                    try Task.checkCancellation()
+                    guard assetID == lastAttemptID else { throw CancellationError() }
+                }
+                let server = makeAssetServer(root: root, port: preferredPort)
+                let attemptID = assetID
+                lastAttemptID = attemptID
+                assets = server
+                do {
+                    let origin = try await server.start()
+                    guard assets === server, assetID == attemptID else {
+                        await server.stop()
+                        throw CancellationError()
+                    }
+                    return (server, origin, false)
+                } catch {
+                    let stillCurrent = assets === server && assetID == attemptID
+                    await server.stop()
+                    if assets === server { assets = nil }
+                    guard stillCurrent, assetID == attemptID else { throw CancellationError() }
+                    try Task.checkCancellation()
+                    guard AssetServer.isPortUnavailableError(error) else { throw error }
+                    lastPortError = error
+                }
+            }
+            if let lastPortError {
+                NSLog("Clanky saved bundled UI port %u is unavailable (%@); selecting a new local port.",
+                      preferredPort, lastPortError.localizedDescription)
+            }
+        }
+        let server = makeAssetServer(root: root, port: nil)
+        let attemptID = assetID
+        assets = server
+        do {
+            let origin = try await server.start()
+            guard assets === server, assetID == attemptID else {
+                await server.stop()
+                throw CancellationError()
+            }
+            return (server, origin, preferredPort != nil)
+        } catch {
+            await server.stop()
+            if assets === server { assets = nil }
+            throw error
         }
     }
 
@@ -233,17 +291,24 @@ final class AppModel: ObservableObject {
             try Task.checkCancellation()
             self.assetRecoveryAttempts += 1
             self.lastAssetRecovery = .now
-            let server = self.makeAssetServer(root: root, port: port)
-            self.assets = server
+            let (server, restored, reassigned) = try await self.startAssetServer(root: root, preferredPort: port)
             do {
-                let restored = try await server.start()
                 try Task.checkCancellation()
-                guard self.recoveryID == id, restored == origin else { throw CancellationError() }
-                try await server.checkHealth(at: origin)
+                guard self.recoveryID == id, reassigned || restored == origin else { throw CancellationError() }
+                try await server.checkHealth(at: restored)
                 try Task.checkCancellation()
+                guard self.recoveryID == id else { throw CancellationError() }
                 self.error = nil
-                NSLog("Clanky local UI listener recovered at its saved origin.")
-                NativeDiagnostics.record("local-server-restarted")
+                if reassigned {
+                    guard let selectedPort = restored.port else { throw NWError.posix(.EADDRNOTAVAIL) }
+                    UserDefaults.standard.set(selectedPort, forKey: "assetServerPort")
+                    self.origin = restored
+                    NSLog("Clanky local UI listener recovered on a new local port.")
+                    NativeDiagnostics.record("asset-port-reassigned")
+                } else {
+                    NSLog("Clanky local UI listener recovered at its saved origin.")
+                    NativeDiagnostics.record("local-server-restarted")
+                }
             } catch {
                 await server.stop()
                 if self.assets === server { self.assets = nil }
@@ -491,6 +556,7 @@ final class BrowserModel: ObservableObject {
     private let controllerTrust: (@MainActor (URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?)?)?
     private let alignmentBridge: FrontendAlignmentBridge
     private let currentAssetRoot: @MainActor () -> URL?
+    private let onConnectionModeChanged: @MainActor (String) -> Void
     private var loadedAssetRoot: URL?
     private var appAlignmentReady = false
     #if os(iOS)
@@ -510,6 +576,7 @@ final class BrowserModel: ObservableObject {
     init(origin: URL, initialURL: URL? = nil,
          controllerTrust: (@MainActor (URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?)?)? = nil,
          onEndpointChanged: @escaping @MainActor (String?) -> Void = { _ in },
+         onConnectionModeChanged: @escaping @MainActor (String) -> Void = { _ in },
          isFrontendAlignmentReady: @escaping @MainActor () -> Bool = { false },
          currentAssetRoot: @escaping @MainActor () -> URL? = { nil },
          onScreenAwakeChanged: @escaping @MainActor (UUID, Bool) -> Void = { _, _ in },
@@ -519,6 +586,7 @@ final class BrowserModel: ObservableObject {
         self.ensureAssets = ensureAssets
         self.controllerTrust = controllerTrust
         self.currentAssetRoot = currentAssetRoot
+        self.onConnectionModeChanged = onConnectionModeChanged
         self.appAlignmentReady = isFrontendAlignmentReady()
         #if os(iOS)
         self.onScreenAwakeChanged = onScreenAwakeChanged
@@ -867,9 +935,11 @@ final class BrowserModel: ObservableObject {
         initialURL = nil
         if url.path.isEmpty || url.path == "/" || url.path == "/index.html" {
             UserDefaults.standard.removeObject(forKey: Self.connectionKey)
+            onConnectionModeChanged("")
         } else if let mode = url.pathComponents.dropFirst().first,
                   Self.connectionModes.contains(mode) {
             UserDefaults.standard.set(mode, forKey: Self.connectionKey)
+            onConnectionModeChanged(mode + "/")
         }
     }
 }
