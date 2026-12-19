@@ -61,13 +61,15 @@ export class LiveVoiceManager {
       const routeChatId = context.route["view"] === "chat" && typeof context.route["chatId"] === "string"
         ? context.route["chatId"]
         : null;
-      const eligibleChat = routeChatId ? await resolveEligibleLiveVoiceChat(routeChatId) : null;
+      const priorChatContinuity = routeChatId ? this.memory.getChat(owner, routeChatId) : undefined;
+      const eligibleChat = routeChatId ? await resolveEligibleLiveVoiceChat(routeChatId, priorChatContinuity) : null;
       const mode: LiveVoiceMode = eligibleChat ? "chat" : "global";
       const { credentials, voice, personalInstructions } = await voiceManager.requireLiveConfiguration({
         requireTextModel: mode === "global",
       });
       const limiter = this.admit(credentials);
       const history = mode === "chat" ? eligibleChat!.history : this.memory.get(owner);
+      const conversationHistory = mode === "chat" ? (priorChatContinuity?.voiceHistory ?? []) : history;
       const started = await createLiveVoiceSession(credentials, sdp, {
         signal,
         history,
@@ -95,6 +97,8 @@ export class LiveVoiceManager {
             id: eligibleChat.chat.config.id,
             name: eligibleChat.chat.config.name,
             status: eligibleChat.chat.state.status,
+            initialMessages: eligibleChat.chat.state.messages,
+            priorSessionCount: priorChatContinuity?.sessionCount ?? 0,
           },
         } : {}),
         clientId,
@@ -109,7 +113,7 @@ export class LiveVoiceManager {
         void runWithCurrentUser(user, () => this.closeCall(this.requireCall(id, clientId))).catch(() => {
           log.error("Live call finalization failed", { callId: id });
         });
-      }, history);
+      }, conversationHistory);
       this.calls.set(id, call);
       this.providerSessions.set(id, started.id);
       await call.connection.connect(credentials, started.id, signal);
@@ -293,6 +297,21 @@ export class LiveVoiceManager {
       if (remember && call.state.mode === "global") {
         if (call.state.error) call.conversation.rememberInterruption();
         this.memory.retain(call.scope.user.id, call.conversation.takeHistory());
+      } else if (remember && call.state.mode === "chat" && call.state.chatId) {
+        if (call.chatDeleted) {
+          this.memory.deleteChat(call.scope.user.id, call.state.chatId);
+        } else {
+          const snapshot = call.chatBridge?.getContinuitySnapshot();
+          this.memory.retainChat(call.scope.user.id, call.state.chatId, {
+            voiceHistory: call.conversation.takeHistory(),
+            closedAt: Date.now(),
+            sessionCount: (call.scope.chat?.priorSessionCount ?? 0) + 1,
+            lastSeenMessageId: snapshot?.lastSeenMessageId ?? null,
+            seenMessageIds: snapshot?.seenMessageIds ?? [],
+            lastChatStatus: snapshot?.lastChatStatus ?? "idle",
+            interrupted: Boolean(call.state.error),
+          });
+        }
       }
       call.release();
       this.providerSessions.delete(call.scope.id);

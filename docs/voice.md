@@ -248,6 +248,13 @@ or discussed. Each subsequent Stop starts a new ten-minute window; at ten
 minutes or later, Live starts a fresh conversation. This works across tabs for
 the same signed-in user, but controls always belong to the new originating tab.
 
+For **chat-bound Live Voice**, closing and reopening Live on the same chat
+within **60 minutes** resumes seamlessly: Clanky retains bounded in-memory
+voice-only exchanges and the chat watermark per user and chat, separates prior
+context from any chat activity that happened while voice was closed, deduplicates
+already-settled assistant messages, and appends a startup/resume boundary so the
+assistant waits silently until you speak or a new live chat reply completes.
+
 To start over during an active call, use the circular-arrow **New Live
 conversation** button in the expanded bar. It is not shown in the minimized
 sidebar controls; expand Live voice to access it. The server closes the previous
