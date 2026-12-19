@@ -44,6 +44,7 @@ import type {
   WorkerCliSessionOperationResult,
 } from "@/shared/cli-session-import";
 import { executeWorkerCliSessionOperation } from "../cli-sessions";
+import { resolveOpenCodeExecutable } from "../../backends/opencode2/runtime";
 
 const LOG_PREFIX = "[CommandExecutor]";
 const DEFAULT_TIMEOUT_MS = 30 * 60 * 1000;
@@ -122,7 +123,10 @@ export class CommandExecutorImpl implements CommandExecutor {
   }
 
   async isAgentProviderAvailable(provider: AgentProvider): Promise<boolean> {
-    return Bun.which(provider === "opencode" ? "opencode2" : provider) !== null;
+    if (provider === "opencode") {
+      return resolveOpenCodeExecutable(this.environment) !== undefined;
+    }
+    return Bun.which(provider) !== null;
   }
 
   async executeWorkspaceMcpOperation(

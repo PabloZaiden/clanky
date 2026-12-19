@@ -32,13 +32,6 @@ import {
 
 const CLANKY_BINDING_KEY = "clanky/binding";
 
-function resolveOpenCodeCliExecutable(env?: NodeJS.ProcessEnv): string | undefined {
-  const pathEnv = env?.["PATH"] ?? process.env["PATH"];
-  return Bun.which("opencode2", { PATH: pathEnv })
-    ?? Bun.which("opencode", { PATH: pathEnv })
-    ?? undefined;
-}
-
 function isClankyOwnedOpenCodeSession(session: SessionInfo): boolean {
   return session.metadata?.[CLANKY_BINDING_KEY] !== undefined;
 }
@@ -154,9 +147,8 @@ export async function listOpenCodeCliSessions(
 ): Promise<ListCliSessionsResult> {
   let runtime: OpenCodeRuntime | undefined;
   try {
-    const executable = resolveOpenCodeCliExecutable();
     runtime = await OpenCodeRuntime.open(
-      { directory, isolateProfile: false, executable },
+      { directory, isolateProfile: false },
       signal,
     );
     const activeRuntime = runtime;
@@ -209,9 +201,8 @@ export async function readOpenCodeCliSession(
 ): Promise<ReadCliSessionResult> {
   let runtime: OpenCodeRuntime | undefined;
   try {
-    const executable = resolveOpenCodeCliExecutable();
     runtime = await OpenCodeRuntime.open(
-      { directory, isolateProfile: false, executable },
+      { directory, isolateProfile: false },
       signal,
     );
 

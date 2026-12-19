@@ -12,7 +12,7 @@ import type {
   StartProviderAuthSessionRequest,
   SubmitProviderAuthSessionInputRequest,
 } from "@/shared/provider-auth";
-import { OpenCodeRuntime } from "../../backends/opencode2/runtime";
+import { OpenCodeRuntime, resolveOpenCodeExecutable } from "../../backends/opencode2/runtime";
 import { DomainError } from "../../domain/domain-error";
 import type { ActiveProviderAuthSession } from "./types";
 
@@ -74,7 +74,7 @@ export async function checkOpenCodeAuthStatus(
   signal?: AbortSignal,
 ): Promise<ProviderAuthStatus> {
   const checkedAt = new Date().toISOString();
-  const executable = Bun.which("opencode2", { PATH: process.env["PATH"] });
+  const executable = resolveOpenCodeExecutable();
   if (!executable) {
     return {
       providerID: "opencode",
