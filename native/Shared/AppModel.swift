@@ -556,6 +556,7 @@ final class BrowserModel: ObservableObject {
     private let controllerTrust: (@MainActor (URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?)?)?
     private let alignmentBridge: FrontendAlignmentBridge
     private let currentAssetRoot: @MainActor () -> URL?
+    private let onConnectionModeChanged: @MainActor (String) -> Void
     private var loadedAssetRoot: URL?
     private var appAlignmentReady = false
     #if os(iOS)
@@ -575,6 +576,7 @@ final class BrowserModel: ObservableObject {
     init(origin: URL, initialURL: URL? = nil,
          controllerTrust: (@MainActor (URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?)?)? = nil,
          onEndpointChanged: @escaping @MainActor (String?) -> Void = { _ in },
+         onConnectionModeChanged: @escaping @MainActor (String) -> Void = { _ in },
          isFrontendAlignmentReady: @escaping @MainActor () -> Bool = { false },
          currentAssetRoot: @escaping @MainActor () -> URL? = { nil },
          onScreenAwakeChanged: @escaping @MainActor (UUID, Bool) -> Void = { _, _ in },
@@ -584,6 +586,7 @@ final class BrowserModel: ObservableObject {
         self.ensureAssets = ensureAssets
         self.controllerTrust = controllerTrust
         self.currentAssetRoot = currentAssetRoot
+        self.onConnectionModeChanged = onConnectionModeChanged
         self.appAlignmentReady = isFrontendAlignmentReady()
         #if os(iOS)
         self.onScreenAwakeChanged = onScreenAwakeChanged
@@ -932,9 +935,11 @@ final class BrowserModel: ObservableObject {
         initialURL = nil
         if url.path.isEmpty || url.path == "/" || url.path == "/index.html" {
             UserDefaults.standard.removeObject(forKey: Self.connectionKey)
+            onConnectionModeChanged("")
         } else if let mode = url.pathComponents.dropFirst().first,
                   Self.connectionModes.contains(mode) {
             UserDefaults.standard.set(mode, forKey: Self.connectionKey)
+            onConnectionModeChanged(mode + "/")
         }
     }
 }
