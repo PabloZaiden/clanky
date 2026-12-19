@@ -132,6 +132,7 @@ struct BrowserWindow: View {
         Group {
             if let origin = app.origin {
                 BrowserSession(origin: origin, app: app)
+                    .id(origin)
             } else if let error = app.error {
                 ContentUnavailableView {
                     Label("Unable to start Clanky", systemImage: "exclamationmark.triangle")
@@ -197,6 +198,7 @@ private struct BrowserSession: View {
             onScreenAwakeChanged: onScreenAwakeChanged,
             ensureAssets: {
                 try await app.ensureAssets()
+                guard app.origin == origin else { throw CancellationError() }
             }
         ))
     }
