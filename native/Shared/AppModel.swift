@@ -674,7 +674,8 @@ final class BrowserModel: ObservableObject {
         #endif
         let webView = BrowserWebView(frame: .zero, configuration: configuration)
         NativeClientCredentialLock.install(in: webView, origin: origin)
-        webView.allowsBackForwardNavigationGestures = true
+        // The web UI owns navigation and edge gestures across all native shells.
+        webView.allowsBackForwardNavigationGestures = false
         #if os(iOS)
         // The shared web UI owns safe areas; WebKit owns keyboard avoidance.
         webView.scrollView.contentInsetAdjustmentBehavior = .never
