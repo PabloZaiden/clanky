@@ -3,7 +3,6 @@ import type { ServerWebSocket } from "bun";
 import { E2EApplication } from "./support/application";
 import { getMeshTestTls } from "./support/mesh-tls";
 import { pollUntil } from "./support/polling";
-import { findFreeLoopbackPort } from "./support/process";
 
 interface RecordedCallRequest {
   callId: string;
@@ -77,8 +76,6 @@ const FAKE_OFFER_SDP = [
 
 async function startFakeLiveVoiceServer(): Promise<FakeLiveVoiceServer> {
   const tls = await getMeshTestTls();
-  const port = await findFreeLoopbackPort();
-  const baseUrl = `https://127.0.0.1:${String(port)}`;
   const calls: RecordedCallRequest[] = [];
   const cancelledCallIds: string[] = [];
   const injectedCalls = new Set<string>();
@@ -88,7 +85,7 @@ async function startFakeLiveVoiceServer(): Promise<FakeLiveVoiceServer> {
 
   const server = Bun.serve<{ callId: string }>({
     hostname: "127.0.0.1",
-    port,
+    port: 0,
     tls: {
       cert: Bun.file(tls.certificatePath),
       key: Bun.file(tls.privateKeyPath),
@@ -160,6 +157,8 @@ async function startFakeLiveVoiceServer(): Promise<FakeLiveVoiceServer> {
       },
     },
   });
+
+  const baseUrl = `https://127.0.0.1:${String(server.port)}`;
 
   return {
     baseUrl,

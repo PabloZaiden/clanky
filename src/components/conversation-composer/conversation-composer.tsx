@@ -229,7 +229,6 @@ export function ConversationComposer(props: ConversationComposerProps) {
                               label="Talk"
                               disabled={
                                 controlsDisabled
-                                || active
                                 || voice.status !== "idle"
                                 || hasContent
                               }

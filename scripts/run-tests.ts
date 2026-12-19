@@ -17,6 +17,9 @@ interface TestResult {
 }
 
 const rootDirectory = `${import.meta.dir}/..`;
+const DEFAULT_MAX_WORKERS = 6;
+const E2E_PORT_RANGE_START = 16_000;
+const E2E_PORT_RANGE_END = 31_999;
 const testFilePattern = "tests/**/*.test.{ts,tsx,js,jsx}";
 const e2eTestFilePattern = "tests/e2e/**/*.test.{ts,tsx,js,jsx}";
 const e2eSourcePattern = "tests/e2e/**/*.{ts,tsx,js,jsx}";
@@ -88,7 +91,14 @@ function resolveWorkerCapacity(fileCount: number): number {
     }
     return Math.min(fileCount, parsed);
   }
-  return Math.min(fileCount, Math.max(1, availableParallelism()));
+  return Math.min(fileCount, Math.max(1, Math.min(availableParallelism(), DEFAULT_MAX_WORKERS)));
+}
+
+function workerPortRange(workerIndex: number, workerCount: number): string {
+  const totalPorts = E2E_PORT_RANGE_END - E2E_PORT_RANGE_START + 1;
+  const rangeStart = E2E_PORT_RANGE_START + Math.floor((workerIndex * totalPorts) / workerCount);
+  const rangeEnd = E2E_PORT_RANGE_START + Math.floor(((workerIndex + 1) * totalPorts) / workerCount) - 1;
+  return `${String(rangeStart)}-${String(rangeEnd)}`;
 }
 
 function lineNumberAt(source: string, index: number): number {
@@ -126,7 +136,7 @@ async function validateTestArchitecture(): Promise<void> {
   }
 }
 
-async function runFile(file: string): Promise<TestResult> {
+async function runFile(file: string, portRange: string): Promise<TestResult> {
   const startedAt = performance.now();
   const command = [
     process.execPath,
@@ -155,6 +165,7 @@ async function runFile(file: string): Promise<TestResult> {
     XDG_CACHE_HOME: join(home, ".cache"),
     XDG_STATE_HOME: join(home, ".local", "state"),
     CLANKY_DATA_DIR: join(directory, "data"),
+    CLANKY_E2E_PORT_RANGE: portRange,
     CLANKY_LOG_LEVEL: process.env["CLANKY_LOG_LEVEL"] ?? "fatal",
   });
   try {
@@ -201,13 +212,14 @@ async function main(): Promise<void> {
   const startedAt = performance.now();
   const results: TestResult[] = [];
   let nextFile = 0;
-  async function runWorker(): Promise<void> {
+  async function runWorker(workerIndex: number): Promise<void> {
+    const portRange = workerPortRange(workerIndex, workerCapacity);
     while (nextFile < files.length) {
       const file = files[nextFile++]!;
-      results.push(await runFile(file));
+      results.push(await runFile(file, portRange));
     }
   }
-  await Promise.all(Array.from({ length: workerCapacity }, runWorker));
+  await Promise.all(Array.from({ length: workerCapacity }, (_, index) => runWorker(index)));
   for (const result of results.sort((left, right) => left.file.localeCompare(right.file))) {
     const status = result.exitCode === 0 ? "PASS" : "FAIL";
     console.log(`\n== ${status}: ${result.file} (${(result.elapsedMs / 1000).toFixed(1)}s) ==`);

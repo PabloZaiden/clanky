@@ -235,8 +235,10 @@ has no new gesture. The send-arrow gesture is unavailable while the conversation
 active, another composer operation is busy, or Live owns audio.
 
 Stop the recording to transcribe and send it; cancel it to discard the recording.
-Talk still requires an empty draft, including no attachments. Its existing menu
-action remains keyboard-accessible.
+Talk still requires an empty draft, including no attachments. Its menu action
+remains available while a conversation is active to queue a dictated message
+(which can then be steered like a typed queued message) and stays
+keyboard-accessible.
 
 ### Continuing a recent Live conversation
 

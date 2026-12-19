@@ -3,13 +3,12 @@
  */
 
 import { X509Certificate } from "node:crypto";
-import { createServer } from "node:net";
 import { connect } from "node:tls";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pollUntil } from "./polling";
-import { currentEnvironment } from "./process";
+import { currentEnvironment, findFreeLoopbackPort } from "./process";
 import { getMeshTestTls } from "./mesh-tls";
 import {
   MESH_OPERATION_TIMEOUT_MS,
@@ -61,24 +60,7 @@ export interface MeshEnrollmentResult {
 }
 
 export async function availablePort(): Promise<number> {
-  return await new Promise((resolvePort, reject) => {
-    const server = createServer();
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      if (!address || typeof address === "string") {
-        reject(new Error("Failed to allocate a port"));
-        return;
-      }
-      server.close((error) => {
-        if (error) {
-          reject(error);
-          return;
-        }
-        resolvePort(address.port);
-      });
-    });
-  });
+  return await findFreeLoopbackPort();
 }
 
 export async function compiledClankyCommand(): Promise<string[]> {

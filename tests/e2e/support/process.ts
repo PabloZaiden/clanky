@@ -2,6 +2,7 @@
  * Process primitives for black-box E2E scenarios.
  */
 
+import { randomInt } from "node:crypto";
 import { createServer, type AddressInfo } from "node:net";
 import {
   LIFECYCLE_TIMEOUT_MS,
@@ -11,6 +12,12 @@ import {
 
 const SHUTDOWN_TIMEOUT_MS = 3_000;
 const POLL_INTERVAL_MS = 50;
+// Stay below the Linux (32768-60999) and macOS/Windows (49152-65535) ephemeral ranges.
+const DEFAULT_PORT_RANGE_START = 16_000;
+const DEFAULT_PORT_RANGE_END = 31_999;
+
+let portCursorRangeKey: string | undefined;
+let portCursorOffset = 0;
 
 export interface CommandResult {
   exitCode: number;
@@ -41,7 +48,7 @@ function isMissingProcess(error: unknown): boolean {
 export function currentEnvironment(overrides: Record<string, string | undefined> = {}): Record<string, string> {
   const environment: Record<string, string> = {};
   for (const [name, value] of Object.entries(process.env)) {
-    if (value !== undefined && !name.startsWith("CLANKY_WORKER_")) {
+    if (value !== undefined && !name.startsWith("CLANKY_WORKER_") && !name.startsWith("CLANKY_E2E_")) {
       environment[name] = value;
     }
   }
@@ -62,22 +69,72 @@ export function currentEnvironment(overrides: Record<string, string | undefined>
   return environment;
 }
 
-export async function findFreeLoopbackPort(): Promise<number> {
+function resolvePortRange(): { start: number; end: number } {
+  const configured = process.env["CLANKY_E2E_PORT_RANGE"]?.trim();
+  const match = configured ? /^(\d+)-(\d+)$/.exec(configured) : null;
+  if (match) {
+    const start = Number.parseInt(match[1]!, 10);
+    const end = Number.parseInt(match[2]!, 10);
+    if (Number.isInteger(start) && Number.isInteger(end) && start >= 1024 && start <= end && end <= 65_535) {
+      return { start, end };
+    }
+  }
+  return { start: DEFAULT_PORT_RANGE_START, end: DEFAULT_PORT_RANGE_END };
+}
+
+async function tryBindLoopbackPort(port: number): Promise<number | null> {
   const server = createServer();
-  await new Promise<void>((resolvePromise, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolvePromise);
+  const listening = await new Promise<boolean>((resolvePromise, reject) => {
+    const onError = (error: Error): void => {
+      const code = errorCode(error);
+      if (port !== 0 && (code === "EADDRINUSE" || code === "EACCES")) {
+        resolvePromise(false);
+        return;
+      }
+      reject(error);
+    };
+    server.once("error", onError);
+    server.listen(port, "127.0.0.1", () => {
+      server.off("error", onError);
+      resolvePromise(true);
+    });
   });
+  if (!listening) {
+    return null;
+  }
   const address = server.address();
   if (address === null || typeof address === "string") {
     server.close();
     throw new Error("Unable to determine a free loopback port");
   }
-  const port = (address as AddressInfo).port;
+  const boundPort = (address as AddressInfo).port;
   await new Promise<void>((resolvePromise, reject) => {
     server.close((error) => error ? reject(error) : resolvePromise());
   });
-  return port;
+  return boundPort;
+}
+
+export async function findFreeLoopbackPort(): Promise<number> {
+  const { start, end } = resolvePortRange();
+  const span = end - start + 1;
+  const rangeKey = `${String(start)}-${String(end)}`;
+  if (portCursorRangeKey !== rangeKey) {
+    portCursorRangeKey = rangeKey;
+    portCursorOffset = span > 1 ? randomInt(0, span) : 0;
+  }
+  for (let attempt = 0; attempt < span; attempt += 1) {
+    const candidate = start + ((portCursorOffset + attempt) % span);
+    const bound = await tryBindLoopbackPort(candidate);
+    if (bound !== null) {
+      portCursorOffset = (portCursorOffset + attempt + 1) % span;
+      return bound;
+    }
+  }
+  const fallback = await tryBindLoopbackPort(0);
+  if (fallback === null) {
+    throw new Error("Unable to determine a free loopback port");
+  }
+  return fallback;
 }
 
 export function startManagedProcess(
