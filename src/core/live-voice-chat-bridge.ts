@@ -411,7 +411,24 @@ export type ChatRedactorDispatchResult =
   | { ok: true; status: "sent_to_chat" | "steered" | "queued" }
   | { ok: false; status: "unknown" | "failed"; message: string };
 
+export interface LiveVoiceChatBridgeOptions {
+  callId: string;
+  chatId: string;
+  delegationMode?: LiveVoiceChatBridgeDelegationMode;
+  initialStatus?: Chat["state"]["status"];
+  initialMessages?: readonly PersistedMessage[];
+  initialPaused?: boolean;
+  clientId: string;
+  user: CurrentUser;
+  sendSideband: (event: Record<string, unknown>) => void;
+  requestSnapshot?: () => Promise<InlineMessageAttachment | null>;
+  onActivity: (processing: boolean, intention: string | null) => void;
+  onChatNameChange: (name: string) => void;
+  onChatDeleted: () => void;
+}
+
 export class LiveVoiceChatBridge {
+  private readonly options: Omit<LiveVoiceChatBridgeOptions, "initialMessages">;
   private readonly delegationMode: LiveVoiceChatBridgeDelegationMode;
   private readonly segments: TranscriptSegment[] = [];
   private readonly transcriptEventIds = new Set<string>();
@@ -442,26 +459,14 @@ export class LiveVoiceChatBridge {
   private awaitingAck?: { type: QueuedSidebandEvent["ackType"]; timer?: ReturnType<typeof setTimeout> };
   private disposed = false;
 
-  constructor(private readonly options: {
-    callId: string;
-    chatId: string;
-    delegationMode?: LiveVoiceChatBridgeDelegationMode;
-    initialStatus?: Chat["state"]["status"];
-    initialMessages?: readonly PersistedMessage[];
-    initialPaused?: boolean;
-    clientId: string;
-    user: CurrentUser;
-    sendSideband: (event: Record<string, unknown>) => void;
-    requestSnapshot?: () => Promise<InlineMessageAttachment | null>;
-    onActivity: (processing: boolean, intention: string | null) => void;
-    onChatNameChange: (name: string) => void;
-    onChatDeleted: () => void;
-  }) {
-    this.delegationMode = options.delegationMode ?? "client";
-    this.chatActive = isActiveChatStatus(options.initialStatus);
-    this.lastChatStatus = options.initialStatus ?? "idle";
-    this.paused = Boolean(options.initialPaused);
-    this.seedInitialMessages(options.initialMessages ?? []);
+  constructor(options: LiveVoiceChatBridgeOptions) {
+    const { initialMessages, ...bridgeOptions } = options;
+    this.options = bridgeOptions;
+    this.delegationMode = bridgeOptions.delegationMode ?? "client";
+    this.chatActive = isActiveChatStatus(bridgeOptions.initialStatus);
+    this.lastChatStatus = bridgeOptions.initialStatus ?? "idle";
+    this.paused = Boolean(bridgeOptions.initialPaused);
+    this.seedInitialMessages(initialMessages ?? [], bridgeOptions.initialStatus);
     this.unsubscribe = chatEventEmitter.subscribe((event, context) => {
       if (this.disposed) return;
       if (event.chatId !== this.options.chatId || context.userId !== this.options.user.id) return;
@@ -482,9 +487,12 @@ export class LiveVoiceChatBridge {
     this.lastSeenMessageId = id;
   }
 
-  private seedInitialMessages(messages: readonly PersistedMessage[]): void {
+  private seedInitialMessages(
+    messages: readonly PersistedMessage[],
+    initialStatus?: Chat["state"]["status"],
+  ): void {
     const lastMessage = messages.at(-1);
-    const hasTrailingActiveAssistant = this.chatActive && lastMessage?.role === "assistant";
+    const hasTrailingActiveAssistant = initialStatus === "streaming" && lastMessage?.role === "assistant";
     for (const message of messages) {
       if (message.role === "user") {
         this.recordSeenMessageId(message.id);

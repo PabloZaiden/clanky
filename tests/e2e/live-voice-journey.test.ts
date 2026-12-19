@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
+import { chatEventEmitter } from "../../src/core/event-emitter";
+import { LiveVoiceChatBridge } from "../../src/core/live-voice-chat-bridge";
 import { E2EApplication } from "./support/application";
 import { getMeshTestTls } from "./support/mesh-tls";
 import { pollUntil } from "./support/polling";
@@ -1191,6 +1193,42 @@ test("chat-bound Live Voice uses the intent redactor when models.text is configu
     )).data;
     expect(closedResumed.status).toBe("closed");
     expect(closedResumed.error).toBeNull();
+
+    // Moving the chat to Trash while Live Voice is closed must invalidate cached per-chat voice continuity,
+    // so restoring and reopening Live Voice starts fresh without restoring deleted voice context.
+    await application.json(`/api/chats/${chat.config.id}`, { method: "DELETE" });
+    await application.json(`/api/trash/${chat.config.id}/restore`, { method: "POST" });
+
+    const postRestoreSession = (await application.json<LiveSessionResponse>("/api/voice/live", {
+      method: "POST",
+      body: JSON.stringify({
+        sdp: FAKE_OFFER_SDP,
+        clientId,
+        context: { revision: 3, route: { view: "chat", chatId: chat.config.id } },
+      }),
+    }, 201)).data;
+    const postRestoreCall = fakeLive.calls[fakeLive.calls.length - 1]!;
+    await fakeLive.waitForSideband(postRestoreCall.callId);
+
+    const postRestoreInput = postRestoreCall.session["input"] as Array<{
+      role: string;
+      content: Array<{ type: string; text: string }>;
+    }>;
+    expect(postRestoreInput.some(
+      (item) => item.content[0]?.text.includes("[Prior Live Voice conversation on this chat before pause"),
+    )).toBe(false);
+    expect(postRestoreInput.at(-1)?.role).toBe("developer");
+    expect(postRestoreInput.at(-1)?.content[0]?.text).toContain("[Live Voice session started — boundary marker]");
+
+    const closedPostRestore = (await application.json<{ status: string; error: string | null }>(
+      `/api/voice/live/${postRestoreSession.call.id}/close`,
+      {
+        method: "POST",
+        body: JSON.stringify({ clientId }),
+      },
+    )).data;
+    expect(closedPostRestore.status).toBe("closed");
+    expect(closedPostRestore.error).toBeNull();
   } catch (error) {
     console.error(await application.diagnostics());
     throw error;
@@ -1198,4 +1236,77 @@ test("chat-bound Live Voice uses the intent redactor when models.text is configu
     fakeLive.close();
     await application.cleanup();
   }
+});
+
+test("LiveVoiceChatBridge seeds settled replies during reconnect without replay and drops initialMessages", async () => {
+  const user = { id: "user-reconnect", username: "tester", role: "admin" as const, isOwner: true, isAdmin: true };
+  const initialMessages = [
+    { id: "msg-u1", role: "user" as const, content: "Check the build.", timestamp: "2026-12-19T00:00:00.000Z" },
+    { id: "msg-a1", role: "assistant" as const, content: "The build already succeeded.", timestamp: "2026-12-19T00:00:01.000Z" },
+  ];
+
+  // Reconnecting an idle chat with a settled trailing reply must not replay commentary on transition to idle.
+  const reconnectEvents: Array<Record<string, unknown>> = [];
+  const reconnectBridge = new LiveVoiceChatBridge({
+    callId: "call-reconnect",
+    chatId: "chat-reconnect",
+    initialStatus: "reconnecting",
+    initialMessages,
+    clientId: "client-1",
+    user,
+    sendSideband: (event) => reconnectEvents.push(event),
+    onActivity: () => {},
+    onChatNameChange: () => {},
+    onChatDeleted: () => {},
+  });
+  expect("initialMessages" in (reconnectBridge as unknown as { options: Record<string, unknown> }).options).toBe(false);
+
+  chatEventEmitter.emit(
+    {
+      type: "chat.status",
+      scope: "workspace",
+      chatId: "chat-reconnect",
+      revision: 1,
+      status: "idle",
+      timestamp: "2026-12-19T00:00:02.000Z",
+    },
+    { userId: user.id },
+  );
+  await Bun.sleep(400);
+  expect(reconnectEvents.filter((event) => event["type"] === "session.commentary.append")).toHaveLength(0);
+  reconnectBridge.dispose();
+
+  // By contrast, a chat actively streaming a trailing assistant reply still emits it once on transition to idle.
+  const streamingEvents: Array<Record<string, unknown>> = [];
+  const streamingBridge = new LiveVoiceChatBridge({
+    callId: "call-streaming",
+    chatId: "chat-streaming",
+    initialStatus: "streaming",
+    initialMessages,
+    clientId: "client-1",
+    user,
+    sendSideband: (event) => streamingEvents.push(event),
+    onActivity: () => {},
+    onChatNameChange: () => {},
+    onChatDeleted: () => {},
+  });
+
+  chatEventEmitter.emit(
+    {
+      type: "chat.status",
+      scope: "workspace",
+      chatId: "chat-streaming",
+      revision: 1,
+      status: "idle",
+      timestamp: "2026-12-19T00:00:03.000Z",
+    },
+    { userId: user.id },
+  );
+  await pollUntil(
+    () => streamingEvents.filter((event) => event["type"] === "session.commentary.append").length,
+    (count) => count > 0,
+    { description: "streaming bridge commentary flush on idle", timeoutMs: 2_000, intervalMs: 20 },
+  );
+  expect(streamingEvents.filter((event) => event["type"] === "session.commentary.append")).toHaveLength(1);
+  streamingBridge.dispose();
 });

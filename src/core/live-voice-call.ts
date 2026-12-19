@@ -82,7 +82,7 @@ export class LiveVoiceCall {
   readonly actions: ControlActions;
   readonly observer: LiveVoiceObserver;
   readonly conversation: LiveVoiceConversation;
-  readonly chatBridge?: LiveVoiceChatBridge;
+  chatBridge?: LiveVoiceChatBridge;
   private readonly chatRedactorMode: boolean;
   private chatBridgeProcessing = false;
   private chatBridgeIntention: string | null = null;
@@ -113,7 +113,6 @@ export class LiveVoiceCall {
       id: string;
       name: string;
       status?: Chat["state"]["status"];
-      initialMessages?: readonly PersistedMessage[];
       priorSessionCount?: number;
     };
     clientId: string;
@@ -122,7 +121,10 @@ export class LiveVoiceCall {
     authority: OperationAuthority;
     context: ControlClientContext;
     service: ClankyOperationService;
-  }, private readonly ended: () => void, history: readonly LiveVoiceHistoryMessage[] = []) {
+  },
+  private readonly ended: () => void,
+  history: readonly LiveVoiceHistoryMessage[] = [],
+  initialChatMessages?: readonly PersistedMessage[]) {
     this.state = {
       id: scope.id,
       mode: scope.mode,
@@ -179,7 +181,7 @@ export class LiveVoiceCall {
         chatId: scope.chat.id,
         delegationMode: this.chatRedactorMode ? "redactor" : "client",
         initialStatus: scope.chat.status,
-        initialMessages: scope.chat.initialMessages,
+        initialMessages: initialChatMessages,
         initialPaused: this.state.paused,
         clientId: scope.clientId,
         user: scope.user,
@@ -645,6 +647,7 @@ export class LiveVoiceCall {
 
   release(): void {
     this.stopActions();
+    this.chatBridge = undefined;
     for (const group of this.delegations.values()) group.timing.finish(false);
     this.delegations.clear();
     this.outputBatch = undefined;
