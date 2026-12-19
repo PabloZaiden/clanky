@@ -7,11 +7,15 @@ import type { ModelInfo } from "@/contracts";
 import { HarnessError } from "../harness-errors";
 
 export class OpenCodeModelCatalog {
-  constructor(private readonly dependencies: { client: OpenCodeClient; directory: string }) {}
+  constructor(private readonly dependencies: {
+    client: OpenCodeClient;
+    directory: string;
+    ensureLocationReady: (signal?: AbortSignal) => Promise<void>;
+  }) {}
 
   async list(): Promise<NativeModel[]> {
     const location = { directory: this.dependencies.directory };
-    await this.dependencies.client.integration.list({ location });
+    await this.dependencies.ensureLocationReady();
     return (await this.dependencies.client.model.list({ location })).data;
   }
   async getModels(): Promise<ModelInfo[]> {

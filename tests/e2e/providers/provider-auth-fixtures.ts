@@ -499,6 +499,8 @@ async function runCopilot(): Promise<void> {
 
 interface OpenCodeAuthState {
   connected: string[];
+  asyncHydration?: boolean;
+  freeModels?: boolean;
 }
 
 interface OpenCodeAttempt {
@@ -518,6 +520,39 @@ async function runOpenCode(): Promise<void> {
   const password = process.env["OPENCODE_SERVER_PASSWORD"] ?? "";
   const attempts = new Map<string, OpenCodeAttempt>();
   const streams = new Set<ReadableStreamDefaultController<Uint8Array>>();
+  const encoder = new TextEncoder();
+  let hydrated = false;
+  let hydrationTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const broadcastEvent = (type: string, directory?: string): void => {
+    const payload = encoder.encode(
+      `data: ${JSON.stringify({
+        id: crypto.randomUUID(),
+        created: Date.now(),
+        type,
+        ...(directory ? { location: { directory } } : {}),
+        data: {},
+      })}\n\n`,
+    );
+    for (const stream of streams) {
+      try {
+        stream.enqueue(payload);
+      } catch {
+        streams.delete(stream);
+      }
+    }
+  };
+
+  const ensureHydrationScheduled = (directory?: string): void => {
+    if (hydrated || hydrationTimer) return;
+    hydrationTimer = setTimeout(() => {
+      hydrationTimer = null;
+      hydrated = true;
+      broadcastEvent("integration.updated", directory);
+      broadcastEvent("model.updated", directory);
+      broadcastEvent("plugin.updated", directory);
+    }, 40);
+  };
 
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -532,9 +567,21 @@ async function runOpenCode(): Promise<void> {
       }
       const url = new URL(request.url);
       const path = url.pathname;
+      const locationDir = url.searchParams.get("location[directory]") ?? undefined;
 
-      if (path === "/api/info") return Response.json({ version: "2.0.22" });
-      if (path === "/api/plugin") return Response.json({ data: [] });
+      if (path === "/api/info") return Response.json({ version: "2.6.4" });
+      if (path === "/api/plugin") {
+        const state = await readState<OpenCodeAuthState>("opencode", { connected: [] });
+        if (state.asyncHydration && !hydrated) {
+          ensureHydrationScheduled(locationDir);
+          return Response.json({ data: [] });
+        }
+        return Response.json({
+          data: state.asyncHydration
+            ? [{ id: "opencode.builtin", source: { type: "builtin" }, state: { status: "active" } }]
+            : [],
+        });
+      }
       if (path === "/api/shell") return Response.json({ data: [] });
       if (path === "/api/event") {
         srv.timeout(request, 0);
@@ -545,7 +592,7 @@ async function runOpenCode(): Promise<void> {
               controller = stream;
               streams.add(stream);
               stream.enqueue(
-                new TextEncoder().encode(
+                encoder.encode(
                   `data: ${JSON.stringify({
                     id: crypto.randomUUID(),
                     created: Date.now(),
@@ -565,20 +612,39 @@ async function runOpenCode(): Promise<void> {
 
       if (path === "/api/model") {
         const state = await readState<OpenCodeAuthState>("opencode", { connected: [] });
-        const data = state.connected.length > 0
-          ? [{
-              id: "e2e-opencode-authed-model",
-              providerID: state.connected[0]!,
-              name: "E2E OpenCode Authenticated",
-              enabled: true,
-              variants: [],
-            }]
-          : [];
+        if (state.asyncHydration && !hydrated) {
+          ensureHydrationScheduled(locationDir);
+          return Response.json({ data: [] });
+        }
+        const data = [
+          ...(state.freeModels
+            ? [{
+                id: "e2e-opencode-free-model",
+                providerID: "opencode",
+                name: "E2E OpenCode Free",
+                enabled: true,
+                variants: [],
+              }]
+            : []),
+          ...(state.connected.length > 0
+            ? [{
+                id: "e2e-opencode-authed-model",
+                providerID: state.connected[0]!,
+                name: "E2E OpenCode Authenticated",
+                enabled: true,
+                variants: [],
+              }]
+            : []),
+        ];
         return Response.json({ data });
       }
 
       if (path === "/api/integration" && request.method === "GET") {
         const state = await readState<OpenCodeAuthState>("opencode", { connected: [] });
+        if (state.asyncHydration && !hydrated) {
+          ensureHydrationScheduled(locationDir);
+          return Response.json({ data: [] });
+        }
         const has = (id: string) => state.connected.includes(id);
         return Response.json({
           data: [
@@ -693,6 +759,10 @@ async function runOpenCode(): Promise<void> {
 
   process.stdout.write(`${JSON.stringify({ url: server.url.origin })}\n`);
   const close = async () => {
+    if (hydrationTimer) {
+      clearTimeout(hydrationTimer);
+      hydrationTimer = null;
+    }
     for (const stream of streams) stream.close();
     streams.clear();
     await server.stop(true);

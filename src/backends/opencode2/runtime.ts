@@ -18,6 +18,7 @@ export function resolveOpenCodeExecutable(env?: NodeJS.ProcessEnv): string | und
 
 export class OpenCodeRuntime {
   private closing?: Promise<void>;
+  private locationReady?: Promise<void>;
   private readonly failures = new Set<(error: Error) => void>();
 
   private constructor(
@@ -146,6 +147,24 @@ export class OpenCodeRuntime {
     this.failures.add(listener);
     return () => this.failures.delete(listener);
   }
+  ensureLocationReady(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) {
+      return Promise.reject(new HarnessError("harness_connection_aborted", "OpenCode location readiness was cancelled."));
+    }
+    if (!this.isOpen()) {
+      return Promise.reject(new HarnessError("harness_transport_closed", "Native OpenCode is disconnected."));
+    }
+    this.locationReady ??= this.waitForLocationReady().catch((error: unknown) => {
+      this.locationReady = undefined;
+      throw error;
+    });
+    if (!signal) return this.locationReady;
+    return raceWithSignal(
+      this.locationReady,
+      signal,
+      () => new HarnessError("harness_connection_aborted", "OpenCode location readiness was cancelled."),
+    );
+  }
   close(): Promise<void> {
     this.closing ??= (async () => {
       this.requestAbort.abort(new HarnessError("harness_transport_closed", "The owned native runtime is closing."));
@@ -159,6 +178,93 @@ export class OpenCodeRuntime {
     return this.closing;
   }
 
+  private async waitForLocationReady(): Promise<void> {
+    const location = { directory: this.directory };
+    const subscriptionAbort = new AbortController();
+    const timeout = setTimeout(() => {
+      subscriptionAbort.abort(new HarnessError("harness_request_failed", "OpenCode location activation timed out."));
+    }, 30_000);
+    const subscribed = Promise.withResolvers<void>();
+    const hydrated = Promise.withResolvers<void>();
+    void hydrated.promise.catch(() => {});
+
+    const observing = (async () => {
+      try {
+        for await (const event of this.client.event.subscribe({ signal: subscriptionAbort.signal })) {
+          subscribed.resolve();
+          if (event.type === "plugin.updated") {
+            hydrated.resolve();
+            return;
+          }
+        }
+        if (!subscriptionAbort.signal.aborted) {
+          const failure = new HarnessError("harness_event_gap", "OpenCode event stream ended before location activation completed.");
+          subscribed.reject(failure);
+          hydrated.reject(failure);
+        }
+      } catch (error) {
+        if (this.requestAbort.signal.aborted) {
+          const reason = this.requestAbort.signal.reason;
+          const failure = reason instanceof Error
+            ? reason
+            : new HarnessError("harness_transport_closed", "The owned native runtime is closing.", { cause: error });
+          subscribed.reject(failure);
+          hydrated.reject(failure);
+          return;
+        }
+        if (subscriptionAbort.signal.aborted) {
+          const reason = subscriptionAbort.signal.reason;
+          const failure = reason instanceof Error
+            ? reason
+            : new HarnessError("harness_request_failed", "OpenCode location activation aborted.", { cause: error });
+          subscribed.reject(failure);
+          hydrated.reject(failure);
+          return;
+        }
+        const failure = new HarnessError("harness_event_gap", "OpenCode event stream failed during location activation.", { cause: error });
+        subscribed.reject(failure);
+        hydrated.reject(failure);
+      }
+    })();
+
+    try {
+      await subscribed.promise;
+      const [integrations, plugins] = await Promise.all([
+        this.client.integration.list({ location }),
+        this.client.plugin.list({ location }),
+      ]);
+      // OpenCode 2.0-2.5, warm 2.6.x runtimes, and synchronous fixtures already populate inventory immediately.
+      if (integrations.data.length > 0 || plugins.data.length > 0) return;
+      await hydrated.promise;
+    } finally {
+      clearTimeout(timeout);
+      subscriptionAbort.abort();
+      await observing;
+    }
+  }
+
+}
+
+function raceWithSignal<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+  createAbortError: () => Error,
+): Promise<T> {
+  if (signal.aborted) return Promise.reject(createAbortError());
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => reject(createAbortError());
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
 }
 
 function createNativeFetch(lifetime: AbortSignal): typeof fetch {
