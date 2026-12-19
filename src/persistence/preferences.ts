@@ -41,22 +41,48 @@ export async function setTranslationSettings(settings: TranslationSettings): Pro
   await setPreference("translationSettings", JSON.stringify(TranslationSettingsSchema.parse(settings)));
 }
 
+const LEGACY_EXECUTION_HOST_CHAT_PIN_PREFIX = "execution-host-chat:";
+
+function normalizeSidebarPinId(id: string): string {
+  if (id.startsWith(LEGACY_EXECUTION_HOST_CHAT_PIN_PREFIX)) {
+    const chatId = id.slice(LEGACY_EXECUTION_HOST_CHAT_PIN_PREFIX.length);
+    if (chatId.length > 0) {
+      return `chat:${chatId}`;
+    }
+  }
+  return id;
+}
+
+function normalizeSidebarPins(pins: SidebarPin[]): SidebarPin[] {
+  const seen = new Set<string>();
+  const normalized: SidebarPin[] = [];
+  for (const pin of pins) {
+    const id = normalizeSidebarPinId(pin.id);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    normalized.push(id === pin.id ? pin : { ...pin, id });
+  }
+  return normalized;
+}
+
 export async function getSidebarPins(db?: SqlExecutor): Promise<SidebarPin[]> {
   const stored = await getPreference("sidebarPins", undefined, db);
   if (stored === null) return [];
-  return SidebarPinsSchema.parse(JSON.parse(stored));
+  return normalizeSidebarPins(SidebarPinsSchema.parse(JSON.parse(stored)));
 }
 
 export async function addSidebarPin(pin: SidebarPin): Promise<void> {
+  const normalizedPin = { ...pin, id: normalizeSidebarPinId(pin.id) };
   await getSqlConnection().transaction(async (db) => {
-    const pins = [...(await getSidebarPins(db)).filter((item) => item.id !== pin.id), pin];
+    const pins = [...(await getSidebarPins(db)).filter((item) => item.id !== normalizedPin.id), normalizedPin];
     await setPreference("sidebarPins", JSON.stringify(SidebarPinsSchema.parse(pins)), undefined, db);
   });
 }
 
 export async function removeSidebarPin(id: string): Promise<void> {
+  const targetId = normalizeSidebarPinId(id);
   await getSqlConnection().transaction(async (db) => {
-    await setPreference("sidebarPins", JSON.stringify((await getSidebarPins(db)).filter((pin) => pin.id !== id)), undefined, db);
+    await setPreference("sidebarPins", JSON.stringify((await getSidebarPins(db)).filter((pin) => pin.id !== targetId)), undefined, db);
   });
 }
 
