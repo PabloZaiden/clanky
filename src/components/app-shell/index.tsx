@@ -22,7 +22,7 @@ import {
 import { useShellResources } from "./use-shell-resources";
 import { useControlUiActions } from "./use-control-ui-actions";
 import { useLiveVoice } from "../../hooks/useLiveVoice";
-import { buildVoiceLauncherActions, LiveVoiceControls } from "./live-voice-controls";
+import { buildVoiceLauncherActions, LiveCameraPreview, LiveVoiceControls } from "./live-voice-controls";
 import { useVoiceClientActions } from "./use-voice-client-actions";
 import { useChatTrash } from "../../hooks/useChatTrash";
 import { useNotificationSettings } from "../../hooks/useNotificationSettings";
@@ -490,6 +490,7 @@ export function AppShell() {
         sidebar={sidebarComposition.sidebar}
         mainOverlay={<>
           <ShellRuntimeObserver onOwnerChange={setIsOwner} onConfigChange={setFrameworkConfig} />
+          <LiveCameraPreview voice={liveVoice} barExpanded={liveVoiceExpanded} />
           {liveVoice.busy && liveVoiceExpanded
             ? <LiveVoiceControls voice={liveVoice} expanded onToggleExpanded={() => setLiveVoiceExpanded(false)} />
             : null}

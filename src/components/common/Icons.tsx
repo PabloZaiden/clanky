@@ -675,3 +675,22 @@ export function DownloadIcon({ className = "", size = "h-4 w-4" }: IconProps) {
     </svg>
   );
 }
+
+export function VideoCameraIcon({ className = "", size = "h-4 w-4" }: IconProps) {
+  return (
+    <svg className={`${size} ${className}`.trim()} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden="true">
+      <rect x="3" y="6" width="13" height="12" rx="2" strokeLinecap="round" strokeLinejoin="round" />
+      <path strokeLinecap="round" strokeLinejoin="round" d="m16 10 5-3v10l-5-3" />
+    </svg>
+  );
+}
+
+export function SwitchCameraIcon({ className = "", size = "h-4 w-4" }: IconProps) {
+  return (
+    <svg className={`${size} ${className}`.trim()} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden="true">
+      <path strokeLinecap="round" strokeLinejoin="round" d="M11 19H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h2l1.5-2h7L17 7h2a2 2 0 0 1 2 2v2.5" />
+      <path strokeLinecap="round" strokeLinejoin="round" d="M15.5 14a3.5 3.5 0 0 0-6.2 1.2M14.7 19.2A3.5 3.5 0 0 0 19 16" />
+      <path strokeLinecap="round" strokeLinejoin="round" d="M19 13v3h-3m-7 3v-3h3" />
+    </svg>
+  );
+}

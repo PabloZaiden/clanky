@@ -197,6 +197,23 @@ export class LiveVoiceManager {
     return await this.requireCall(id, clientId).confirm(requestId, approved);
   }
 
+  setCameraActive(id: string, clientId: string, active: boolean): LiveVoiceCallState {
+    const call = this.requireCall(id, clientId);
+    call.setCameraActive(active);
+    return { ...call.state };
+  }
+
+  submitCameraSnapshot(
+    id: string,
+    clientId: string,
+    requestId: string,
+    mimeType: "image/jpeg",
+    data: string,
+  ): { accepted: boolean } {
+    const call = this.requireCall(id, clientId);
+    return { accepted: call.submitCameraSnapshot(requestId, mimeType, data) };
+  }
+
   async close(id: string, clientId: string): Promise<LiveVoiceCallState> {
     const call = this.requireCall(id, clientId);
     // A cancelled response can hide the successor's ID from the browser.
