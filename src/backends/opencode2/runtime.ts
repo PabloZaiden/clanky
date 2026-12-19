@@ -29,6 +29,7 @@ export class OpenCodeRuntime {
     private readonly stderr: Promise<void>,
     readonly profileDirectory: string,
     private readonly requestAbort: AbortController,
+    private synchronousActivation = false,
   ) {}
 
   static async open(options: {
@@ -120,7 +121,8 @@ export class OpenCodeRuntime {
         baseUrl, headers: { authorization: `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}` },
         fetch: createNativeFetch(requestAbort.signal),
       }), subprocess, stdout, stderr, profile, requestAbort);
-      await runtime.client.server.info({ signal: startupAbort.signal });
+      const info = await runtime.client.server.info({ signal: startupAbort.signal });
+      runtime.synchronousActivation = isSynchronousOpenCodeVersion(info.version);
       if (signal?.aborted) throw new HarnessError("harness_connection_aborted", "OpenCode startup was cancelled.");
       return runtime;
     } catch (error) {
@@ -181,12 +183,19 @@ export class OpenCodeRuntime {
   private async waitForLocationReady(): Promise<void> {
     const location = { directory: this.directory };
     const subscriptionAbort = new AbortController();
-    const timeout = setTimeout(() => {
-      subscriptionAbort.abort(new HarnessError("harness_request_failed", "OpenCode location activation timed out."));
-    }, 30_000);
     const subscribed = Promise.withResolvers<void>();
     const hydrated = Promise.withResolvers<void>();
+    void subscribed.promise.catch(() => {});
     void hydrated.promise.catch(() => {});
+    const rejectPending = (failure: Error): void => {
+      subscribed.reject(failure);
+      hydrated.reject(failure);
+    };
+    const timeout = setTimeout(() => {
+      const failure = new HarnessError("harness_request_failed", "OpenCode location activation timed out.");
+      rejectPending(failure);
+      subscriptionAbort.abort(failure);
+    }, 30_000);
 
     const observing = (async () => {
       try {
@@ -197,33 +206,37 @@ export class OpenCodeRuntime {
             return;
           }
         }
-        if (!subscriptionAbort.signal.aborted) {
-          const failure = new HarnessError("harness_event_gap", "OpenCode event stream ended before location activation completed.");
-          subscribed.reject(failure);
-          hydrated.reject(failure);
-        }
-      } catch (error) {
         if (this.requestAbort.signal.aborted) {
           const reason = this.requestAbort.signal.reason;
-          const failure = reason instanceof Error
+          rejectPending(reason instanceof Error
             ? reason
-            : new HarnessError("harness_transport_closed", "The owned native runtime is closing.", { cause: error });
-          subscribed.reject(failure);
-          hydrated.reject(failure);
+            : new HarnessError("harness_transport_closed", "The owned native runtime is closing."));
           return;
         }
         if (subscriptionAbort.signal.aborted) {
           const reason = subscriptionAbort.signal.reason;
-          const failure = reason instanceof Error
+          rejectPending(reason instanceof Error
             ? reason
-            : new HarnessError("harness_request_failed", "OpenCode location activation aborted.", { cause: error });
-          subscribed.reject(failure);
-          hydrated.reject(failure);
+            : new HarnessError("harness_request_failed", "OpenCode location activation aborted."));
           return;
         }
-        const failure = new HarnessError("harness_event_gap", "OpenCode event stream failed during location activation.", { cause: error });
-        subscribed.reject(failure);
-        hydrated.reject(failure);
+        rejectPending(new HarnessError("harness_event_gap", "OpenCode event stream ended before location activation completed."));
+      } catch (error) {
+        if (this.requestAbort.signal.aborted) {
+          const reason = this.requestAbort.signal.reason;
+          rejectPending(reason instanceof Error
+            ? reason
+            : new HarnessError("harness_transport_closed", "The owned native runtime is closing.", { cause: error }));
+          return;
+        }
+        if (subscriptionAbort.signal.aborted) {
+          const reason = subscriptionAbort.signal.reason;
+          rejectPending(reason instanceof Error
+            ? reason
+            : new HarnessError("harness_request_failed", "OpenCode location activation aborted.", { cause: error }));
+          return;
+        }
+        rejectPending(new HarnessError("harness_event_gap", "OpenCode event stream failed during location activation.", { cause: error }));
       }
     })();
 
@@ -233,8 +246,11 @@ export class OpenCodeRuntime {
         this.client.integration.list({ location }),
         this.client.plugin.list({ location }),
       ]);
-      // OpenCode 2.0-2.5, warm 2.6.x runtimes, and synchronous fixtures already populate inventory immediately.
-      if (integrations.data.length > 0 || plugins.data.length > 0) return;
+      // OpenCode >= 2.6 commits plugins only after async setup completes; keep the integration-only
+      // fast path restricted to older synchronous runtimes.
+      if (plugins.data.length > 0 || (this.synchronousActivation && integrations.data.length > 0)) {
+        return;
+      }
       await hydrated.promise;
     } finally {
       clearTimeout(timeout);
@@ -243,6 +259,15 @@ export class OpenCodeRuntime {
     }
   }
 
+}
+
+function isSynchronousOpenCodeVersion(version: string | undefined): boolean {
+  if (!version) return false;
+  const match = /^v?(\d+)\.(\d+)/.exec(version.trim());
+  if (!match) return false;
+  const major = Number.parseInt(match[1]!, 10);
+  const minor = Number.parseInt(match[2]!, 10);
+  return major < 2 || (major === 2 && minor < 6);
 }
 
 function raceWithSignal<T>(

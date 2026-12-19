@@ -522,7 +522,9 @@ async function runOpenCode(): Promise<void> {
   const streams = new Set<ReadableStreamDefaultController<Uint8Array>>();
   const encoder = new TextEncoder();
   let hydrated = false;
-  let hydrationTimer: ReturnType<typeof setTimeout> | null = null;
+  let hydrationScheduled = false;
+  let sawInitialIntegration = false;
+  let sawInitialPlugin = false;
 
   const broadcastEvent = (type: string, directory?: string): void => {
     const payload = encoder.encode(
@@ -543,15 +545,15 @@ async function runOpenCode(): Promise<void> {
     }
   };
 
-  const ensureHydrationScheduled = (directory?: string): void => {
-    if (hydrated || hydrationTimer) return;
-    hydrationTimer = setTimeout(() => {
-      hydrationTimer = null;
+  const maybeCompleteHydration = (directory?: string): void => {
+    if (hydrated || hydrationScheduled || !sawInitialIntegration || !sawInitialPlugin) return;
+    hydrationScheduled = true;
+    setImmediate(() => {
       hydrated = true;
       broadcastEvent("integration.updated", directory);
       broadcastEvent("model.updated", directory);
       broadcastEvent("plugin.updated", directory);
-    }, 40);
+    });
   };
 
   const server = Bun.serve({
@@ -569,11 +571,15 @@ async function runOpenCode(): Promise<void> {
       const path = url.pathname;
       const locationDir = url.searchParams.get("location[directory]") ?? undefined;
 
-      if (path === "/api/info") return Response.json({ version: "2.6.4" });
+      if (path === "/api/info") {
+        const state = await readState<OpenCodeAuthState>("opencode", { connected: [] });
+        return Response.json({ version: state.asyncHydration ? "2.6.4" : "2.0.22" });
+      }
       if (path === "/api/plugin") {
         const state = await readState<OpenCodeAuthState>("opencode", { connected: [] });
         if (state.asyncHydration && !hydrated) {
-          ensureHydrationScheduled(locationDir);
+          sawInitialPlugin = true;
+          maybeCompleteHydration(locationDir);
           return Response.json({ data: [] });
         }
         return Response.json({
@@ -613,7 +619,6 @@ async function runOpenCode(): Promise<void> {
       if (path === "/api/model") {
         const state = await readState<OpenCodeAuthState>("opencode", { connected: [] });
         if (state.asyncHydration && !hydrated) {
-          ensureHydrationScheduled(locationDir);
           return Response.json({ data: [] });
         }
         const data = [
@@ -642,7 +647,8 @@ async function runOpenCode(): Promise<void> {
       if (path === "/api/integration" && request.method === "GET") {
         const state = await readState<OpenCodeAuthState>("opencode", { connected: [] });
         if (state.asyncHydration && !hydrated) {
-          ensureHydrationScheduled(locationDir);
+          sawInitialIntegration = true;
+          maybeCompleteHydration(locationDir);
           return Response.json({ data: [] });
         }
         const has = (id: string) => state.connected.includes(id);
@@ -759,10 +765,6 @@ async function runOpenCode(): Promise<void> {
 
   process.stdout.write(`${JSON.stringify({ url: server.url.origin })}\n`);
   const close = async () => {
-    if (hydrationTimer) {
-      clearTimeout(hydrationTimer);
-      hydrationTimer = null;
-    }
     for (const stream of streams) stream.close();
     streams.clear();
     await server.stop(true);
