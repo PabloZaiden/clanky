@@ -157,6 +157,22 @@ Use the [CLI discovery helpers](#cli-discovery-helpers) to inspect route,
 request/response and CLI metadata. Public routes are exceptional and are
 identified explicitly in the route reference.
 
+Broad configuration `GET` endpoints omit sensitive fields so routine inspection
+remains clean, while dedicated single-purpose `GET` endpoints return only the
+requested secret as documented JSON (`Cache-Control: no-store`) to authorized
+callers and expose their exact `responseSchema` via discovery
+(`clanky schema` / `clanky_describe_operation`):
+- `GET /api/voice/settings` omits saved API keys; read
+  `GET /api/voice/settings/api-key` (`{ "apiKey": string | null }`) or
+  `GET /api/voice/settings/live-api-key` (`{ "apiKey": string | null }`).
+- `GET /api/preferences/notifications` omits the webhook URL; read
+  `GET /api/preferences/notifications/webhook-url`
+  (`{ "webhookUrl": string | null }`).
+- `GET /api/workspaces/:id/mcp-servers` and
+  `GET /api/workspaces/:id/mcp-servers/:serverId` omit stored credentials; read
+  `GET /api/workspaces/:id/mcp-servers/:serverId/credentials`
+  (`{ "authMode", "transport", "credentials" }`).
+
 API keys and device tokens with limited scopes may access only routes declaring
 those scopes. Private routes without scopes and account/key/settings
 management require `*`. Browser sessions retain their normal authorization.

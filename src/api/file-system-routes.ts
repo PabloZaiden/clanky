@@ -81,7 +81,7 @@ export function createFileSystemRoutes(config: FileExplorerRouteConfig): RouteTa
         POST: {
           requestSchema: FileSystemCommandSchema,
           querySchema: undefined,
-          automation: executionAutomation("confirm", "Runs an exact-path filesystem command that may mutate files or create private lock credentials.", { privateResponse: true, requestHeaders: ["x-clanky-file-target"] }),
+          automation: executionAutomation("confirm", "Runs an exact-path filesystem command that may mutate files or create lock tokens.", { requestHeaders: ["x-clanky-file-target"] }),
         },
       },
       async POST(req, ctx): Promise<Response> {

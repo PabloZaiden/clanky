@@ -12,9 +12,6 @@ import { errorResponse, jsonResponse, notFound, parseJson, successResponse } fro
 const REASON = "Account administration requires explicit application execution admission.";
 const READ: RouteAutomationMetadata = { policy: "excluded", reason: REASON, execution: { policy: "read" } };
 const CONFIRM: RouteAutomationMetadata = { policy: "excluded", reason: REASON, execution: { policy: "confirm" } };
-const PRIVATE_CONFIRM: RouteAutomationMetadata = {
-  policy: "excluded", reason: REASON, execution: { policy: "confirm", privateResponse: true, responseFormat: "file" },
-};
 
 export function createAccountRoutes(options: {
   store: ClankyAccountStore;
@@ -38,7 +35,7 @@ export function createAccountRoutes(options: {
       description: "List or create the current user's API keys. New tokens are disclosed only once.",
       operations: {
         GET: { automation: READ },
-        POST: { requestSchema: createApiKeyRequestSchema, automation: PRIVATE_CONFIRM },
+        POST: { requestSchema: createApiKeyRequestSchema, automation: CONFIRM },
       },
       GET: async (_req, ctx) => jsonResponse(await listApiKeys(store, ctx.requireUser().id)),
       async POST(req, ctx) {
@@ -76,7 +73,7 @@ export function createAccountRoutes(options: {
       description: "List accounts or create a user with a private setup invitation.",
       operations: {
         GET: { automation: READ },
-        POST: { requestSchema: createUserRequestSchema, automation: PRIVATE_CONFIRM },
+        POST: { requestSchema: createUserRequestSchema, automation: CONFIRM },
       },
       GET: async () => jsonResponse((await store.listUsers()).map(summarizeUser)),
       async POST(req, ctx) {
@@ -108,8 +105,8 @@ export function createAccountRoutes(options: {
     },
     "/api/users/:id/reset": {
       auth: "admin", sameOrigin: "mutations", tags: ["account", "users"],
-      description: "Reset a non-owner account's credentials and issue a private setup link.",
-      operations: { POST: { automation: PRIVATE_CONFIRM, actorInvalidation: { userParameter: "id" } } },
+      description: "Reset a non-owner account's credentials and issue a setup link.",
+      operations: { POST: { automation: CONFIRM, actorInvalidation: { userParameter: "id" } } },
       async POST(req, ctx) {
         const actor = ctx.requireAdmin();
         const userId = ctx.params["id"]!;

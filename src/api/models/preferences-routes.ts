@@ -1,5 +1,4 @@
 import { defineRoutes, type RouteContext } from "@/platform/server";
-import { executionAutomation } from "../execution-automation";
 /**
  * User preferences API routes.
  *
@@ -20,6 +19,7 @@ import { preferencesManager } from "../../core/preferences-manager";
 import { agentNotificationService } from "../../core/agent-notification-service";
 import {
   AgentNotificationSettingsSchema,
+  AgentNotificationWebhookUrlSchema,
   SetAgentNotificationSettingsSchema,
 } from "@/contracts/schemas/agent-notifications";
 import { parseAndValidate, validateRequest } from "../validation";
@@ -97,17 +97,19 @@ export const preferencesRoutes = defineRoutes({
     auth: "user",
     sameOrigin: "mutations",
     tags: ["preferences"],
-    description: "Configure and read the user's notification webhook, Listen or custom JSON payload, and opt-in event notifications.",
+    description: "Configure and read notification preferences, payload mode, and event toggles. Responses omit webhookUrl; use GET /api/preferences/notifications/webhook-url to read the saved webhook URL.",
     operations: {
       GET: {
+        description: "Read notification preferences, payload mode, and delivery status without the saved webhook URL. Returns JSON AgentNotificationSettings; use GET /api/preferences/notifications/webhook-url to read the saved webhook URL.",
         requestSchema: undefined, querySchema: undefined,
         responseSchema: AgentNotificationSettingsSchema,
-        automation: executionAutomation("read", "Reads notification preferences including the saved webhook URL.", { privateResponse: true }),
+        automation: { policy: "read" },
       },
       PUT: {
+        description: "Update notification preferences, payload template, or webhook URL inline. Returns sanitized JSON AgentNotificationSettings without echoing webhookUrl.",
         requestSchema: SetAgentNotificationSettingsSchema, querySchema: undefined,
         responseSchema: AgentNotificationSettingsSchema,
-        automation: executionAutomation("confirm", "Changes notification delivery preferences or the private webhook.", { privateResponse: true }),
+        automation: { policy: "confirm", reason: "Changes notification delivery preferences or the saved webhook URL." },
       },
     },
     async GET(): Promise<Response> {
@@ -126,6 +128,29 @@ export const preferencesRoutes = defineRoutes({
       } catch {
         log.error("Failed to save notification settings");
         return Response.json({ error: "notification_settings_failed", message: "Could not save notification settings." }, { status: 500 });
+      }
+    },
+  },
+
+  "/api/preferences/notifications/webhook-url": {
+    auth: "user",
+    sameOrigin: "mutations",
+    tags: ["preferences"],
+    description: "Read only the saved notification webhook URL. Returns JSON { \"webhookUrl\": string | null }.",
+    operations: {
+      GET: {
+        description: "Read only the saved notification webhook URL. Returns JSON { \"webhookUrl\": string | null }.",
+        requestSchema: undefined, querySchema: undefined,
+        responseSchema: AgentNotificationWebhookUrlSchema,
+        automation: { policy: "read" },
+      },
+    },
+    async GET(): Promise<Response> {
+      try {
+        return Response.json({ webhookUrl: await agentNotificationService.getWebhookUrl() }, { headers: { "Cache-Control": "no-store" } });
+      } catch {
+        log.error("Failed to load notification webhook URL");
+        return Response.json({ error: "notification_settings_failed", message: "Could not load notification webhook URL." }, { status: 500 });
       }
     },
   },

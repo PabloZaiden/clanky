@@ -193,7 +193,7 @@ export const controlRoutes = defineRoutes({
     description: "Manage owned named scoped service credentials. Creation returns a private token only once.",
     operations: {
       GET: { responseSchema: z.array(ControlCredentialSummarySchema), automation: executionAutomation("read", "Lists owned integration grants without their tokens.") },
-      POST: { requestSchema: CreateControlCredentialSchema, automation: executionAutomation("confirm", "Creates a scoped integration credential.", { privateResponse: true }) },
+      POST: { requestSchema: CreateControlCredentialSchema, automation: executionAutomation("confirm", "Creates a scoped integration credential.") },
     },
     async GET(_req, ctx) {
       try {

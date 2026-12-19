@@ -14,7 +14,6 @@ export function executionAutomation(
     reason,
     execution: {
       policy,
-      ...(options.privateResponse ? { responseFormat: "file" as const } : {}),
       ...options,
     },
   };

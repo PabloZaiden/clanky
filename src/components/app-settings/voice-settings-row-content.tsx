@@ -22,11 +22,13 @@ import {
   VOICE_LANGUAGE_HINTS,
   type LiveVoiceOption,
   type LiveVoiceSelection,
+  type VoiceApiKeyResponse,
   type VoiceCapability,
   type VoiceLanguageHint,
   type VoiceSettings,
 } from "@/shared";
 import type { UseVoiceSettingsResult } from "../../hooks";
+import { apiRequest } from "../../lib/api-client";
 import { PASSWORD_INPUT_PROPS } from "../common";
 import { EyeIcon, EyeOffIcon } from "../server-settings-form/icons";
 import { SettingsError } from "./settings-row-controls";
@@ -41,10 +43,15 @@ const LIVE_VOICE_GROUPS: ReadonlyArray<{ language: string; options: readonly Liv
   return Array.from(groups, ([language, options]) => ({ language, options }));
 })();
 
-function toDraft(settings: VoiceSettings) {
+interface VoiceApiKeyPair {
+  apiKey: string;
+  liveApiKey: string;
+}
+
+function toDraft(settings: VoiceSettings, keys: VoiceApiKeyPair) {
   return {
     baseUrl: settings.baseUrl,
-    apiKey: settings.apiKey ?? "",
+    apiKey: keys.apiKey,
     transcription: settings.models.transcription,
     text: settings.models.text,
     languageHints: settings.languageHints,
@@ -53,7 +60,7 @@ function toDraft(settings: VoiceSettings) {
     livePersonalInstructions: settings.live.personalInstructions,
     liveUseVoiceProvider: settings.live.useVoiceProvider,
     liveBaseUrl: settings.live.baseUrl,
-    liveApiKey: settings.live.apiKey ?? "",
+    liveApiKey: keys.liveApiKey,
   };
 }
 
@@ -115,15 +122,48 @@ const CAPABILITY_LABELS: Record<VoiceCapability, string> = {
 export function VoiceSettingsRowContent({ voiceSettings }: { voiceSettings: UseVoiceSettingsResult }) {
   const formId = useId();
   const { settings, loading, saving, validating, error } = voiceSettings;
-  const [draft, setDraft] = useState(() => toDraft(settings));
+  const [savedKeys, setSavedKeys] = useState<VoiceApiKeyPair>({ apiKey: "", liveApiKey: "" });
+  const [loadingKeys, setLoadingKeys] = useState(true);
+  const [keysLoaded, setKeysLoaded] = useState(false);
+  const [draft, setDraft] = useState(() => toDraft(settings, savedKeys));
   const [showApiKey, setShowApiKey] = useState(false);
   const [showLiveApiKey, setShowLiveApiKey] = useState(false);
   const current = useRef(draft);
-  const synced = useRef(JSON.stringify(toDraft(settings)));
+  const synced = useRef(JSON.stringify(toDraft(settings, savedKeys)));
   current.current = draft;
   const dirty = JSON.stringify(draft) !== synced.current;
-  const busy = loading || saving || validating !== null;
-  const isInitialLoading = loading && !settings.baseUrl && !dirty;
+  const busy = loading || loadingKeys || saving || validating !== null;
+  const isInitialLoading = (loading || loadingKeys) && !settings.baseUrl && !dirty;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoadingKeys(true);
+    void Promise.all([
+      apiRequest<VoiceApiKeyResponse>("/api/voice/settings/api-key", {
+        signal: controller.signal,
+        action: "Load voice API key",
+        fallbackMessage: "Failed to load voice API key",
+      }),
+      apiRequest<VoiceApiKeyResponse>("/api/voice/settings/live-api-key", {
+        signal: controller.signal,
+        action: "Load Live Voice API key",
+        fallbackMessage: "Failed to load Live Voice API key",
+      }),
+    ]).then(([sharedKey, liveKey]) => {
+      if (controller.signal.aborted) return;
+      setSavedKeys({
+        apiKey: sharedKey.apiKey ?? "",
+        liveApiKey: liveKey.apiKey ?? "",
+      });
+      setKeysLoaded(true);
+    }).catch(() => {
+      if (controller.signal.aborted) return;
+      setKeysLoaded(false);
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoadingKeys(false);
+    });
+    return () => controller.abort();
+  }, []);
 
   useHeaderActions({
     primary: isInitialLoading
@@ -134,7 +174,7 @@ export function VoiceSettingsRowContent({ voiceSettings }: { voiceSettings: UseV
     setDraft((value) => ({ ...value, ...patch }));
   }
   function resetDraft(): void {
-    const next = toDraft(settings);
+    const next = toDraft(settings, savedKeys);
     synced.current = JSON.stringify(next);
     setDraft(next);
     setShowApiKey(false);
@@ -143,10 +183,10 @@ export function VoiceSettingsRowContent({ voiceSettings }: { voiceSettings: UseV
   useUnsavedChanges(dirty, resetDraft);
 
   useEffect(() => {
-    const next = toDraft(settings);
+    const next = toDraft(settings, savedKeys);
     if (JSON.stringify(current.current) === synced.current) setDraft(next);
     synced.current = JSON.stringify(next);
-  }, [settings]);
+  }, [settings, savedKeys]);
 
   async function save(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
@@ -156,20 +196,25 @@ export function VoiceSettingsRowContent({ voiceSettings }: { voiceSettings: UseV
       const saved = await voiceSettings.updateSettings({
         baseUrl: draft.baseUrl,
         apiKey: trimmedApiKey || undefined,
-        clearApiKey: !trimmedApiKey,
+        clearApiKey: keysLoaded && !trimmedApiKey,
         models: { transcription: draft.transcription, text: draft.text },
         languageHints: draft.languageHints,
         live: {
           useVoiceProvider: draft.liveUseVoiceProvider,
           baseUrl: draft.liveBaseUrl,
           apiKey: trimmedLiveApiKey || undefined,
-          clearApiKey: !trimmedLiveApiKey,
+          clearApiKey: keysLoaded && !trimmedLiveApiKey,
           model: draft.liveModel,
           voice: draft.liveVoice,
           personalInstructions: draft.livePersonalInstructions,
         },
       });
-      const next = toDraft(saved);
+      const nextKeys: VoiceApiKeyPair = {
+        apiKey: trimmedApiKey || (keysLoaded ? "" : savedKeys.apiKey),
+        liveApiKey: trimmedLiveApiKey || (keysLoaded ? "" : savedKeys.liveApiKey),
+      };
+      setSavedKeys(nextKeys);
+      const next = toDraft(saved, nextKeys);
       synced.current = JSON.stringify(next);
       setDraft(next);
       setShowApiKey(false);
