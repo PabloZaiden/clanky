@@ -72,6 +72,16 @@ export const LiveVoiceHeartbeatSchema = z.object({
   context: ControlClientContextSchema,
 }).strict();
 export const LiveVoiceCloseSchema = z.object({ clientId: z.string().uuid() }).strict();
+export const LiveVoiceCameraStateSchema = z.object({
+  clientId: z.string().uuid(),
+  active: z.boolean(),
+}).strict();
+export const LiveVoiceSnapshotSchema = z.object({
+  clientId: z.string().uuid(),
+  requestId: z.string().uuid(),
+  mimeType: z.literal("image/jpeg"),
+  data: z.string().min(1).max(2_100_000),
+}).strict();
 export const LiveVoiceConfirmationResponseSchema = z.object({
   clientId: z.string().uuid(),
   approved: z.boolean(),

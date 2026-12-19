@@ -6,7 +6,7 @@ import { defineRoutes, type RouteContext } from "@/platform/server";
 import { createLogger } from "@pablozaiden/webapp/server";
 import {
   LiveVoiceSessionRequestSchema, LiveVoiceHeartbeatSchema, LiveVoiceCloseSchema,
-  LiveVoiceConfirmationResponseSchema,
+  LiveVoiceCameraStateSchema, LiveVoiceSnapshotSchema, LiveVoiceConfirmationResponseSchema,
 } from "@/contracts/schemas/voice";
 import { liveVoiceManager } from "../core/live-voice-manager";
 import type { OperationAuthority } from "../core/clanky-operation-service";
@@ -108,6 +108,44 @@ export const liveVoiceRoutes = defineRoutes({
       if (!validation.success) return validation.response;
       try {
         return Response.json(await liveVoiceManager.close(ctx.params["callId"]!, validation.data.clientId), { headers: NO_STORE });
+      } catch (error) { return liveErrorResponse(error); }
+    },
+  },
+  "/api/voice/live/:callId/camera": {
+    auth: "user", sameOrigin: "mutations",
+    description: "Update whether the originating client's Live camera stream is active.",
+    requestSchema: LiveVoiceCameraStateSchema,
+    operations: { POST: { automation: excludeFromAllAutomation("infrastructure", "Browser media state is not a model tool.") } },
+    async POST(req, ctx) {
+      const validation = await parseAndValidate(LiveVoiceCameraStateSchema, req);
+      if (!validation.success) return validation.response;
+      try {
+        return Response.json(
+          liveVoiceManager.setCameraActive(ctx.params["callId"]!, validation.data.clientId, validation.data.active),
+          { headers: NO_STORE },
+        );
+      } catch (error) { return liveErrorResponse(error); }
+    },
+  },
+  "/api/voice/live/:callId/snapshot": {
+    auth: "user", sameOrigin: "mutations",
+    description: "Submit a requested JPEG camera frame for an active chat-bound Live delegation.",
+    requestSchema: LiveVoiceSnapshotSchema,
+    operations: { POST: { automation: excludeFromAllAutomation("infrastructure", "Browser media capture is not a model tool.") } },
+    async POST(req, ctx) {
+      const validation = await parseAndValidate(LiveVoiceSnapshotSchema, req);
+      if (!validation.success) return validation.response;
+      try {
+        return Response.json(
+          liveVoiceManager.submitCameraSnapshot(
+            ctx.params["callId"]!,
+            validation.data.clientId,
+            validation.data.requestId,
+            validation.data.mimeType,
+            validation.data.data,
+          ),
+          { headers: NO_STORE },
+        );
       } catch (error) { return liveErrorResponse(error); }
     },
   },

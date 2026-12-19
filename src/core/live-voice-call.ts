@@ -6,6 +6,13 @@ import { createLogger } from "@pablozaiden/webapp/server";
 import type { CurrentUser } from "@/platform/contracts";
 import type { Chat, LiveVoiceCallState, LiveVoiceMode } from "@/shared";
 import type { ControlClientContext } from "@/shared/control-interactions";
+import { LIVE_VOICE_MAX_SNAPSHOT_BYTES } from "@/shared/live-voice";
+import {
+  getBase64DecodedByteLength,
+  isValidAttachmentBase64,
+  type InlineMessageAttachment,
+} from "@/shared/message-attachments";
+import { DomainError } from "../domain/domain-error";
 import { runWithCurrentUser } from "../context/user-context";
 import { executeLiveVoiceTool, liveVoiceToolDefinitions, LIVE_VOICE_SESSION_END_REQUEST } from "./live-voice-tools";
 import { ControlActions } from "./control-actions";
@@ -76,6 +83,11 @@ export class LiveVoiceCall {
   private outputBatch?: Delegation;
   private goodbyeAccepted = false;
   private goodbyeCloseRequested = false;
+  private cameraActive = false;
+  private readonly pendingSnapshots = new Map<string, {
+    resolve: (attachment: InlineMessageAttachment | null) => void;
+    timer: ReturnType<typeof setTimeout>;
+  }>();
 
   constructor(readonly scope: {
     id: string;
@@ -146,6 +158,7 @@ export class LiveVoiceCall {
         clientId: scope.clientId,
         user: scope.user,
         sendSideband: (event) => this.connection.send(event),
+        requestSnapshot: () => this.requestCameraSnapshot(),
         onActivity: (processing, intention) => this.setProcessing(processing, intention),
         onChatNameChange: (name) => { this.state.chatName = name; },
         onChatDeleted: () => this.ended(),
@@ -494,7 +507,66 @@ export class LiveVoiceCall {
     if (this.state.status === "active") this.ended();
   }
 
-  stopActions(): void { this.chatBridge?.dispose(); this.actions.dispose(); this.observer.dispose(); }
+  setCameraActive(active: boolean): void {
+    this.cameraActive = active;
+    if (!active) this.clearPendingSnapshots();
+  }
+
+  private requestCameraSnapshot(): Promise<InlineMessageAttachment | null> {
+    if (!this.cameraActive || this.state.status !== "active" || this.pendingSnapshots.size >= 8) {
+      return Promise.resolve(null);
+    }
+    const requestId = crypto.randomUUID();
+    return new Promise<InlineMessageAttachment | null>((resolve) => {
+      const timer = setTimeout(() => {
+        if (!this.pendingSnapshots.delete(requestId)) return;
+        resolve(null);
+      }, 1_500);
+      this.pendingSnapshots.set(requestId, { resolve, timer });
+      clientActionEventEmitter.emit({
+        type: "voice.snapshot_request",
+        callId: this.scope.id,
+        clientId: this.scope.clientId,
+        requestId,
+      }, { userId: this.scope.user.id });
+    });
+  }
+
+  submitCameraSnapshot(requestId: string, mimeType: "image/jpeg", data: string): boolean {
+    if (!isValidAttachmentBase64(data)) {
+      throw new DomainError("voice_provider_invalid_request", "Snapshot image data is invalid.");
+    }
+    const size = getBase64DecodedByteLength(data);
+    if (size < 4 || size > LIVE_VOICE_MAX_SNAPSHOT_BYTES) {
+      throw new DomainError("voice_provider_invalid_request", "Snapshot image size is out of range.");
+    }
+    const header = Buffer.from(data.slice(0, 8), "base64");
+    if (header.length < 3 || header[0] !== 0xff || header[1] !== 0xd8 || header[2] !== 0xff) {
+      throw new DomainError("voice_provider_invalid_request", "Snapshot image must be a valid JPEG.");
+    }
+    const pending = this.pendingSnapshots.get(requestId);
+    if (!pending) return false;
+    this.pendingSnapshots.delete(requestId);
+    clearTimeout(pending.timer);
+    pending.resolve({
+      id: `live_cam_${crypto.randomUUID().slice(0, 8)}`,
+      filename: `live-camera-${new Date().toISOString().replace(/[:.]/gu, "-")}.jpg`,
+      mimeType,
+      size,
+      data,
+    });
+    return true;
+  }
+
+  private clearPendingSnapshots(): void {
+    for (const pending of this.pendingSnapshots.values()) {
+      clearTimeout(pending.timer);
+      pending.resolve(null);
+    }
+    this.pendingSnapshots.clear();
+  }
+
+  stopActions(): void { this.clearPendingSnapshots(); this.chatBridge?.dispose(); this.actions.dispose(); this.observer.dispose(); }
 
   release(): void {
     this.stopActions();

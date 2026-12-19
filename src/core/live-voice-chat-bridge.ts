@@ -5,6 +5,7 @@
 import { createLogger } from "@pablozaiden/webapp/server";
 import type { CurrentUser } from "@/platform/contracts";
 import type { Chat, ChatEvent, PersistedMessage } from "@/shared";
+import type { InlineMessageAttachment } from "@/shared/message-attachments";
 import { runWithCurrentUser } from "../context/user-context";
 import { chatManager } from "./chat-manager";
 import { chatEventEmitter } from "./event-emitter";
@@ -50,6 +51,7 @@ interface PendingDelegation {
   offsetMs: number | null;
   startedAt: number;
   timer?: ReturnType<typeof setTimeout>;
+  snapshotPromise?: Promise<InlineMessageAttachment | null>;
 }
 
 type SidebandEventKind = "progress" | "context" | "reply";
@@ -173,8 +175,11 @@ export function splitSpeechChunks(text: string, maxBytes = MAX_COMMENTARY_BYTES)
   return chunks;
 }
 
-export function formatVoiceChatPrompt(spokenText: string): string {
-  return `${VOICE_TURN_DIRECTIVE}\n\n${spokenText}`;
+export function formatVoiceChatPrompt(spokenText: string, hasCameraFrame = false): string {
+  const directive = hasCameraFrame
+    ? `${VOICE_TURN_DIRECTIVE} A current frame from the user's live camera is attached to this turn.`
+    : VOICE_TURN_DIRECTIVE;
+  return `${directive}\n\n${spokenText}`;
 }
 
 export function buildChatStatusSummary(chat: Chat): string {
@@ -295,6 +300,7 @@ export class LiveVoiceChatBridge {
   private sidebandQueueBytes = 0;
   private nextQueueGroupId = 0;
   private readonly inFlightOperations = new Set<Promise<unknown>>();
+  private dispatchQueue: Promise<void> = Promise.resolve();
   private unsubscribe?: () => void;
   private transcriptSeq = 0;
   private pendingDelegation: PendingDelegation | null = null;
@@ -315,6 +321,7 @@ export class LiveVoiceChatBridge {
     clientId: string;
     user: CurrentUser;
     sendSideband: (event: Record<string, unknown>) => void;
+    requestSnapshot?: () => Promise<InlineMessageAttachment | null>;
     onActivity: (processing: boolean, intention: string | null) => void;
     onChatNameChange: (name: string) => void;
     onChatDeleted: () => void;
@@ -403,6 +410,7 @@ export class LiveVoiceChatBridge {
       id: delegationId,
       offsetMs,
       startedAt: Date.now(),
+      snapshotPromise: this.options.requestSnapshot?.(),
     };
     this.pendingDelegation = pending;
     this.currentIntention = "Sending to chat";
@@ -446,6 +454,7 @@ export class LiveVoiceChatBridge {
   }
 
   private flushPendingDelegation(pending: PendingDelegation): void {
+    if (this.disposed) return;
     const spokenText = this.consumeSpokenTurn(pending.offsetMs);
     if (!spokenText) {
       this.enqueueThinking(pending.id, "No new spoken request was captured. Ask the user to repeat briefly if needed.");
@@ -456,25 +465,35 @@ export class LiveVoiceChatBridge {
       return;
     }
 
-    const operation = runWithCurrentUser(this.options.user, () =>
-      this.dispatchSpokenMessage(pending.id, spokenText));
+    const operation = this.dispatchQueue.then(() =>
+      runWithCurrentUser(this.options.user, () =>
+        this.dispatchSpokenMessage(pending.id, spokenText, pending.snapshotPromise)));
+    this.dispatchQueue = operation.catch(() => {});
     this.trackOperation(operation);
   }
 
-  private async dispatchSpokenMessage(delegationId: string, spokenText: string): Promise<void> {
+  private async dispatchSpokenMessage(
+    delegationId: string,
+    spokenText: string,
+    snapshotPromise?: Promise<InlineMessageAttachment | null>,
+  ): Promise<void> {
+    const snapshot = snapshotPromise ? await snapshotPromise.catch(() => null) : null;
+    const attachments = snapshot ? [snapshot] : undefined;
     const transcriptMessage: PersistedMessage = {
       id: `msg_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`,
       role: "user",
       content: spokenText,
       timestamp: new Date().toISOString(),
+      ...(attachments ? { attachments } : {}),
     };
     this.sentMessageIds.add(transcriptMessage.id);
     this.delegationByTranscriptMessageId.set(transcriptMessage.id, delegationId);
 
     try {
       const updated = await chatManager.sendMessage(this.options.chatId, {
-        message: formatVoiceChatPrompt(spokenText),
+        message: formatVoiceChatPrompt(spokenText, Boolean(snapshot)),
         transcriptMessage,
+        ...(attachments ? { attachments } : {}),
         clientId: this.options.clientId,
       });
       if (this.disposed) return;

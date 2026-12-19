@@ -6,7 +6,7 @@ import type { ResourceRealtimeEvent } from "@pablozaiden/webapp/contracts";
 import type { ChatEvent, AutomationEvent } from "./events";
 import type { ProvisioningEvent } from "./provisioning";
 import type { ControlUiActionEvent } from "./clanky-control";
-import type { LiveVoiceActivityEvent } from "./live-voice";
+import type { LiveVoiceActivityEvent, LiveVoiceSnapshotRequestEvent } from "./live-voice";
 import type { CollaborationResourceKind } from "./collaboration-reference";
 import { PROMPT_TEMPLATES_REALTIME_RESOURCE } from "./prompt-templates";
 import type { SubagentEvent } from "./subagent";
@@ -71,7 +71,7 @@ export type TranscriptContentEvent =
 
 export type ClankyStreamEvent =
   | TranscriptContentEvent | RetainedProvisioningEvent
-  | ControlUiActionEvent | LiveVoiceActivityEvent;
+  | ControlUiActionEvent | LiveVoiceActivityEvent | LiveVoiceSnapshotRequestEvent;
 
 export type ClankyRealtimeEvent = ResourceRealtimeEvent | ClankyStreamEvent;
 
