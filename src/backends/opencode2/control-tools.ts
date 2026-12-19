@@ -138,10 +138,13 @@ export class OpenCodeControlTools {
     }
   }
 
-  async requireAvailable(client: OpenCodeClient, directory: string): Promise<void> {
+  async requireAvailable(
+    client: OpenCodeClient,
+    directory: string,
+    ensureLocationReady: (signal?: AbortSignal) => Promise<void>,
+  ): Promise<void> {
     if (this.closing || !this.server) throw new HarnessError("harness_transport_closed", "OpenCode Control is disconnected.");
-    // Inventory alone does not wait for a cold location's plugin activation.
-    await client.integration.list({ location: { directory } });
+    await ensureLocationReady();
     const plugins = await client.plugin.list({ location: { directory } });
     const plugin = plugins.data.find((entry) => entry.source.type === "local"
       && (entry.source.path === this.pluginDirectory || entry.source.path === join(this.pluginDirectory!, "index.js")));

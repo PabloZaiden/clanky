@@ -344,6 +344,32 @@ test("local execution host detects provider auth, runs interactive sign-in flows
     }, 201)).data;
     expect(ocKeyDone.state).toBe("completed");
 
+    // 5b. OpenCode 2.6.x async location hydration (plugin.updated SSE) and no-login readiness
+    // when enabled models exist with zero connected integrations.
+    const asyncOpenCodeDir = join(application.runDirectory, "opencode-async");
+    await mkdir(asyncOpenCodeDir, { recursive: true, mode: 0o700 });
+    await Bun.write(
+      join(authStateDir, "opencode.json"),
+      JSON.stringify({ connected: [], asyncHydration: true, freeModels: true }),
+    );
+    const ocAsyncAuth = (await application.json<ExecutionHostProviderAuthResponse>(
+      `${base}?providers=opencode`,
+    )).data;
+    const ocAsyncStatus = byId(ocAsyncAuth, "opencode");
+    expect(ocAsyncStatus.state).toBe("authenticated");
+    expect(ocAsyncStatus.account).toBeNull();
+    expect(ocAsyncStatus.signInSupported).toBe(true);
+    expect((ocAsyncStatus.integrations ?? []).length).toBeGreaterThan(0);
+
+    const ocAsyncModels = (await application.json<ModelEntry[]>(
+      `${hostBase}/chat-models`,
+      {
+        method: "POST",
+        body: JSON.stringify({ directory: asyncOpenCodeDir, providerID: "opencode" }),
+      },
+    )).data;
+    expect(ocAsyncModels.some((m) => m.modelID === "e2e-opencode-free-model")).toBe(true);
+
     // 6. Unknown session ID returns 404.
     const unknownSession = await application.request(`${base}/sessions/does-not-exist`);
     expect(unknownSession.status).toBe(404);

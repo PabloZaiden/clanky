@@ -40,7 +40,11 @@ function accountSummaryText(status: ProviderAuthStatus): string | null {
 function statusBadge(status: ProviderAuthStatus) {
   switch (status.state) {
     case "authenticated":
-      return <Badge variant="success">Signed in</Badge>;
+      return (
+        <Badge variant="success">
+          {status.providerID === "opencode" && !status.account ? "Ready" : "Signed in"}
+        </Badge>
+      );
     case "unauthenticated":
       return <Badge variant="warning">Sign-in required</Badge>;
     case "unavailable":
