@@ -561,8 +561,7 @@ export class LiveVoiceChatBridge {
             if (steer.admission.status === "accepted" || steer.admission.status === "delivered") {
               this.delegationByTranscriptMessageId.delete(transcriptMessage.id);
               this.activeTurnDelegationId = delegationId;
-              this.chatActive = true;
-              if (options.intention) {
+              if (this.chatActive && options.intention) {
                 this.currentIntention = options.intention;
                 this.options.onActivity(true, this.currentIntention);
               }
@@ -611,7 +610,7 @@ export class LiveVoiceChatBridge {
       if (isActiveChatStatus(updated.state.status)) {
         this.chatActive = true;
       }
-      const turnActive = updated.state.status === "streaming" || updated.state.status === "starting" || updated.state.status === "waiting";
+      const turnActive = this.chatActive && isActiveChatStatus(updated.state.status);
       if (turnActive && (options.mode === "redactor" || this.activeTurnDelegationId === delegationId)) {
         if (!this.currentIntention || this.currentIntention === "Working" || this.currentIntention === "Sending to chat") {
           this.currentIntention = options.intention ?? "Thinking";

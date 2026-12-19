@@ -145,8 +145,10 @@ requires only the Live endpoint, API key and Live model; global Live voice
 outside a chat also requires the shared text generation model. Reuse the
 existing voice provider URL and saved key, or configure an independent HTTPS
 endpoint and encrypted key for Live. When the Live endpoint is independent and
-global Live voice is used, both the Live model and the shared text model must
-be accessible from that endpoint.
+a shared text model is configured, both the Live model and the shared text
+model must be accessible from that endpoint (for global Live voice and
+chat-bound intent redaction; leave the shared text model blank to use
+Live-only `client` delegation).
 
 The endpoint must implement GPT-Live with WebRTC, authenticated sideband and
 delegation (`responses` for global calls and chat-bound intent redaction when a

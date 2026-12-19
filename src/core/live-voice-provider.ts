@@ -40,6 +40,12 @@ export interface LiveVoiceCredentials extends VoiceProviderCredentials {
   textModel?: string;
 }
 
+export function usesChatRedactorDelegation(
+  credentials: Pick<LiveVoiceCredentials, "textModel">,
+): boolean {
+  return Boolean(credentials.textModel?.trim());
+}
+
 export interface LiveVoiceChatSessionTarget {
   chatName: string;
   statusSummary: string;
@@ -192,7 +198,7 @@ export async function createLiveVoiceSession(
     );
   }
   const chatTarget = options.chatTarget ?? { chatName: "Chat", statusSummary: "idle" };
-  const useChatRedactor = mode === "chat" && Boolean(credentials.textModel);
+  const useChatRedactor = mode === "chat" && usesChatRedactorDelegation(credentials);
   const instructions = mode === "chat"
     ? buildChatBoundInstructions(
         chatTarget,

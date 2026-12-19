@@ -1000,7 +1000,11 @@ test("chat-bound Live Voice uses the intent redactor when models.text is configu
         body: JSON.stringify({ clientId, active: true }),
       });
 
-      const redactedIntent = "Update the homepage title to Main panel.";
+      const redactedIntent = [
+        "List our workspaces, verify the attached camera image, and update the homepage title to Main panel,",
+        "while summarizing the active workspace directory, repository layout, current execution host configuration,",
+        "and any notable details we should keep in mind before continuing with the next implementation task.",
+      ].join(" ");
       fakeLive.sendToSideband(providerCallId, {
         type: "session.delegation.created",
         delegation: { id: "del-red-2", target: "responses" },
@@ -1052,7 +1056,8 @@ test("chat-bound Live Voice uses the intent redactor when models.text is configu
       };
       expect(sendOutput).toEqual({ ok: true, status: "sent_to_chat" });
 
-      // Wait for the chat turn itself to finish while the redactor continuation is still open.
+      // Wait for the chat turn to settle and emit part 1 of its multi-part reply
+      // via session.thinking.append while the redactor continuation is still open.
       const snapshotAfterSend = await waitChatIdle();
       expect(snapshotRequests.length).toBe(1);
       const userMessages = snapshotAfterSend.transcript.messages.filter((message) => message.role === "user");
@@ -1061,8 +1066,18 @@ test("chat-bound Live Voice uses the intent redactor when models.text is configu
       expect(userMessages[0]?.attachments?.length).toBe(1);
       expect(userMessages[0]?.attachments?.[0]?.mimeType).toBe("image/jpeg");
 
-      // Commentary must NOT be sent until the Responses delegation completes.
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      await pollUntil(
+        () => fakeLive.sidebandEvents.filter((entry) => entry.callId === providerCallId),
+        (events) => events.some(
+          (entry) => entry.event["type"] === "session.thinking.append"
+            && entry.event["delegation_id"] === null
+            && String(entry.event["content"] ?? "").startsWith("Chat reply (part 1/"),
+        ),
+        { description: "multi-part chat reply part 1 queued before commentary release", timeoutMs: 8_000 },
+      );
+
+      // Part 1 has already been emitted from the settled reply, proving the final
+      // commentary chunk is queued and held until the Responses delegation completes.
       const earlyCommentary = fakeLive.sidebandEvents.filter(
         (entry) => entry.callId === providerCallId && entry.event["type"] === "session.commentary.append",
       );
@@ -1091,7 +1106,14 @@ test("chat-bound Live Voice uses the intent redactor when models.text is configu
       );
       expect(commentaryEvents.length).toBe(1);
       expect(commentaryEvents[0]?.event["delegation_id"]).toBeNull();
-      expect(String(commentaryEvents[0]?.event["content"] ?? "")).toContain("E2E image received: image/jpeg; JPEG signature OK");
+      expect(String(commentaryEvents[0]?.event["content"] ?? "")).toContain("— final):");
+      const replySidebandText = fakeLive.sidebandEvents
+        .filter((entry) => entry.callId === providerCallId
+          && (entry.event["type"] === "session.thinking.append" || entry.event["type"] === "session.commentary.append"))
+        .map((entry) => String(entry.event["content"] ?? ""))
+        .join("\n");
+      expect(replySidebandText).toContain("E2E image received: image/jpeg; JPEG signature OK");
+      expect(replySidebandText).toContain(workspace.id);
     } finally {
       realtimeSocket.close();
     }

@@ -24,7 +24,13 @@ import {
 import { ControlActions } from "./control-actions";
 import { LiveVoiceObserver } from "./live-voice-observer";
 import type { ClankyOperationService, OperationAuthority } from "./clanky-operation-service";
-import { LIVE_VOICE_STANDBY_ENABLED, LiveVoiceConnection, type LiveVoiceCredentials, type LiveVoiceEvent } from "./live-voice-provider";
+import {
+  LIVE_VOICE_STANDBY_ENABLED,
+  LiveVoiceConnection,
+  usesChatRedactorDelegation,
+  type LiveVoiceCredentials,
+  type LiveVoiceEvent,
+} from "./live-voice-provider";
 import { clientActionEventEmitter } from "./event-emitter";
 import { LiveVoiceConversation, type LiveVoiceHistoryMessage } from "./live-voice-memory";
 import { LIVE_MAX_PARALLEL_TOOLS, LIVE_TOOL_BATCH_BYTES, liveToolOutput } from "./live-voice-output";
@@ -159,7 +165,7 @@ export class LiveVoiceCall {
         id: result.operationId, parameters: { id: target.id },
       }, result),
     });
-    this.chatRedactorMode = scope.mode === "chat" && Boolean(scope.credentials.textModel);
+    this.chatRedactorMode = scope.mode === "chat" && usesChatRedactorDelegation(scope.credentials);
     if (scope.mode === "chat" && scope.chat) {
       this.chatBridge = new LiveVoiceChatBridge({
         callId: scope.id,
