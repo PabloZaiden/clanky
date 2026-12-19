@@ -300,6 +300,7 @@ export class LiveVoiceChatBridge {
   private sidebandQueueBytes = 0;
   private nextQueueGroupId = 0;
   private readonly inFlightOperations = new Set<Promise<unknown>>();
+  private dispatchQueue: Promise<void> = Promise.resolve();
   private unsubscribe?: () => void;
   private transcriptSeq = 0;
   private pendingDelegation: PendingDelegation | null = null;
@@ -453,6 +454,7 @@ export class LiveVoiceChatBridge {
   }
 
   private flushPendingDelegation(pending: PendingDelegation): void {
+    if (this.disposed) return;
     const spokenText = this.consumeSpokenTurn(pending.offsetMs);
     if (!spokenText) {
       this.enqueueThinking(pending.id, "No new spoken request was captured. Ask the user to repeat briefly if needed.");
@@ -463,8 +465,10 @@ export class LiveVoiceChatBridge {
       return;
     }
 
-    const operation = runWithCurrentUser(this.options.user, () =>
-      this.dispatchSpokenMessage(pending.id, spokenText, pending.snapshotPromise));
+    const operation = this.dispatchQueue.then(() =>
+      runWithCurrentUser(this.options.user, () =>
+        this.dispatchSpokenMessage(pending.id, spokenText, pending.snapshotPromise)));
+    this.dispatchQueue = operation.catch(() => {});
     this.trackOperation(operation);
   }
 
@@ -474,7 +478,6 @@ export class LiveVoiceChatBridge {
     snapshotPromise?: Promise<InlineMessageAttachment | null>,
   ): Promise<void> {
     const snapshot = snapshotPromise ? await snapshotPromise.catch(() => null) : null;
-    if (this.disposed) return;
     const attachments = snapshot ? [snapshot] : undefined;
     const transcriptMessage: PersistedMessage = {
       id: `msg_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`,

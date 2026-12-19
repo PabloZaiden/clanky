@@ -159,6 +159,7 @@ export class LiveVoiceBrowser {
   private activeFacingMode: "user" | "environment" | null = null;
   private cameraState: LiveVoiceCameraState = { ...INITIAL_CAMERA_STATE };
   private cameraOpInFlight = false;
+  private cameraDisableRequested = false;
   private cameraTransitioning = false;
   private sessionPaused = false;
   private visualContextDirty = false;
@@ -511,13 +512,46 @@ export class LiveVoiceBrowser {
     return base;
   }
 
+  private shouldAbortCameraOp(): boolean {
+    return this.stopped || this.releasing || this.cameraDisableRequested || !this.videoTransceiver;
+  }
+
+  private async cleanupAbortedCameraOp(
+    stream: MediaStream | undefined,
+    replacedTrack: boolean,
+  ): Promise<void> {
+    if (replacedTrack && this.videoTransceiver) {
+      await settleWithin(this.videoTransceiver.sender.replaceTrack(null), TEARDOWN_TIMEOUT_MS);
+    }
+    stream?.getTracks().forEach((track) => track.stop());
+    await this.stopCameraTracks();
+    this.activeDeviceId = null;
+    this.activeFacingMode = null;
+    const disableRequested = this.cameraDisableRequested;
+    this.cameraDisableRequested = false;
+    if (!this.stopped && !this.releasing) {
+      this.emitCameraState({
+        active: false,
+        switching: false,
+        stream: null,
+        label: null,
+        canSwitch: this.videoDevices.length > 1,
+      });
+      if (disableRequested) {
+        this.sendVisualContextUpdate(CAMERA_OFF_INSTRUCTIONS);
+      }
+    }
+  }
+
   async enableCamera(): Promise<boolean> {
     if (this.stopped || this.releasing || !this.videoTransceiver || !this.cameraState.supported) return false;
-    if (this.cameraState.active) return true;
+    if (this.cameraState.active && !this.cameraDisableRequested) return true;
     if (this.cameraOpInFlight) return false;
     this.cameraOpInFlight = true;
+    this.cameraDisableRequested = false;
     this.emitCameraState({ switching: true });
     let stream: MediaStream | undefined;
+    let replacedTrack = false;
     try {
       const preferred = this.preferredDeviceId;
       try {
@@ -530,8 +564,8 @@ export class LiveVoiceBrowser {
       } catch {
         stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
       }
-      if (this.stopped || this.releasing || !this.videoTransceiver) {
-        stream.getTracks().forEach((track) => track.stop());
+      if (this.shouldAbortCameraOp()) {
+        await this.cleanupAbortedCameraOp(stream, false);
         return false;
       }
       const track = stream.getVideoTracks()[0];
@@ -540,14 +574,20 @@ export class LiveVoiceBrowser {
         throw new Error("No video track was returned by the camera.");
       }
       await this.videoTransceiver.sender.replaceTrack(track);
-      if (this.stopped || this.releasing) {
-        stream.getTracks().forEach((t) => t.stop());
+      replacedTrack = true;
+      if (this.shouldAbortCameraOp()) {
+        await this.cleanupAbortedCameraOp(stream, true);
         return false;
       }
+      const devices = await this.listVideoDevices();
+      if (this.shouldAbortCameraOp()) {
+        await this.cleanupAbortedCameraOp(stream, true);
+        return false;
+      }
+      this.videoDevices = devices;
       this.cameraStream = stream;
       this.bindCameraTrackEnded(track);
       this.attachCaptureVideo(stream);
-      this.videoDevices = await this.listVideoDevices();
       const meta = this.resolveCameraMetadata(track, this.videoDevices);
       this.activeDeviceId = meta.deviceId;
       this.preferredDeviceId = meta.deviceId ?? this.preferredDeviceId;
@@ -563,21 +603,28 @@ export class LiveVoiceBrowser {
       this.sendVisualContextUpdate(CAMERA_ON_INSTRUCTIONS);
       return true;
     } catch (error) {
-      stream?.getTracks().forEach((track) => track.stop());
-      this.emitCameraState({ switching: false });
-      if (!this.stopped && !this.releasing) {
+      const disableRequested = this.cameraDisableRequested;
+      await this.cleanupAbortedCameraOp(stream, replacedTrack);
+      if (!this.stopped && !this.releasing && !disableRequested) {
         this.update.cameraError(formatCameraError(error));
       }
       return false;
     } finally {
       this.cameraOpInFlight = false;
+      if (!this.cameraState.active) {
+        this.cameraDisableRequested = false;
+      }
     }
   }
 
   async disableCamera(): Promise<void> {
+    if (this.cameraOpInFlight) {
+      this.cameraDisableRequested = true;
+      return;
+    }
     if (!this.cameraState.active && !this.cameraStream) return;
-    if (this.cameraOpInFlight) return;
     this.cameraOpInFlight = true;
+    this.cameraDisableRequested = false;
     try {
       if (this.videoTransceiver) {
         await settleWithin(this.videoTransceiver.sender.replaceTrack(null), TEARDOWN_TIMEOUT_MS);
@@ -597,6 +644,7 @@ export class LiveVoiceBrowser {
       }
     } finally {
       this.cameraOpInFlight = false;
+      this.cameraDisableRequested = false;
     }
   }
 
@@ -604,10 +652,15 @@ export class LiveVoiceBrowser {
     if (this.stopped || this.releasing || !this.videoTransceiver || !this.cameraState.active) return false;
     if (this.cameraOpInFlight) return false;
     this.cameraOpInFlight = true;
+    this.cameraDisableRequested = false;
     this.emitCameraState({ switching: true });
     let nextStream: MediaStream | undefined;
     try {
       const devices = await this.listVideoDevices();
+      if (this.shouldAbortCameraOp()) {
+        await this.cleanupAbortedCameraOp(undefined, true);
+        return false;
+      }
       this.videoDevices = devices;
       if (devices.length < 2) {
         this.emitCameraState({ switching: false, canSwitch: false });
@@ -623,7 +676,10 @@ export class LiveVoiceBrowser {
 
       // Stop current camera track BEFORE opening the next camera so mobile hardware locks (iOS/WKWebView) succeed.
       await this.stopCameraTracks();
-      if (this.stopped || this.releasing || !this.videoTransceiver) return false;
+      if (this.shouldAbortCameraOp()) {
+        await this.cleanupAbortedCameraOp(undefined, true);
+        return false;
+      }
 
       try {
         nextStream = await navigator.mediaDevices.getUserMedia({
@@ -641,8 +697,8 @@ export class LiveVoiceBrowser {
         }
       }
 
-      if (this.stopped || this.releasing || !this.videoTransceiver) {
-        nextStream.getTracks().forEach((track) => track.stop());
+      if (this.shouldAbortCameraOp()) {
+        await this.cleanupAbortedCameraOp(nextStream, true);
         return false;
       }
       const nextTrack = nextStream.getVideoTracks()[0];
@@ -651,11 +707,19 @@ export class LiveVoiceBrowser {
         throw new Error("No video track was returned by the selected camera.");
       }
       await this.videoTransceiver.sender.replaceTrack(nextTrack);
+      if (this.shouldAbortCameraOp()) {
+        await this.cleanupAbortedCameraOp(nextStream, true);
+        return false;
+      }
+      const updatedDevices = await this.listVideoDevices();
+      if (this.shouldAbortCameraOp()) {
+        await this.cleanupAbortedCameraOp(nextStream, true);
+        return false;
+      }
+      if (updatedDevices.length > 0) this.videoDevices = updatedDevices;
       this.cameraStream = nextStream;
       this.bindCameraTrackEnded(nextTrack);
       this.attachCaptureVideo(nextStream);
-      const updatedDevices = await this.listVideoDevices();
-      if (updatedDevices.length > 0) this.videoDevices = updatedDevices;
       const meta = this.resolveCameraMetadata(nextTrack, this.videoDevices);
       this.activeDeviceId = meta.deviceId ?? nextDevice.deviceId;
       this.preferredDeviceId = this.activeDeviceId;
@@ -670,27 +734,18 @@ export class LiveVoiceBrowser {
       });
       return true;
     } catch (error) {
-      nextStream?.getTracks().forEach((track) => track.stop());
-      if (this.videoTransceiver) {
-        await settleWithin(this.videoTransceiver.sender.replaceTrack(null), TEARDOWN_TIMEOUT_MS);
-      }
-      await this.stopCameraTracks();
-      this.activeDeviceId = null;
-      this.activeFacingMode = null;
-      this.emitCameraState({
-        active: false,
-        switching: false,
-        stream: null,
-        label: null,
-        canSwitch: this.videoDevices.length > 1,
-      });
-      if (!this.stopped && !this.releasing) {
+      const disableRequested = this.cameraDisableRequested;
+      await this.cleanupAbortedCameraOp(nextStream, true);
+      if (!this.stopped && !this.releasing && !disableRequested) {
         this.sendVisualContextUpdate(CAMERA_OFF_INSTRUCTIONS);
         this.update.cameraError(formatCameraError(error));
       }
       return false;
     } finally {
       this.cameraOpInFlight = false;
+      if (!this.cameraState.active) {
+        this.cameraDisableRequested = false;
+      }
     }
   }
 

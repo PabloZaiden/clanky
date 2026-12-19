@@ -50,7 +50,10 @@ interface BrowserCall {
   browser: LiveVoiceBrowser;
   controller: AbortController;
   activityGeneration: number;
-  lastSyncedCameraActive: boolean;
+  desiredCameraActive: boolean;
+  acknowledgedCameraActive: boolean;
+  cameraSyncInFlight: boolean;
+  cameraSyncRetryTimer?: ReturnType<typeof setTimeout>;
   timer?: ReturnType<typeof setTimeout>;
   ending?: Promise<void>;
   starting?: Promise<void>;
@@ -102,6 +105,8 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
     if (call.ending) return await call.ending;
     call.controller.abort();
     clearTimeout(call.timer);
+    clearTimeout(call.cameraSyncRetryTimer);
+    call.cameraSyncRetryTimer = undefined;
     if (mounted.current) setState((current) => ({ ...current, status: "closing", speaking: false, paused: false, intention: null }));
     call.ending = (async () => {
       let failure = call.failed;
@@ -135,19 +140,58 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
   }, [toast]);
   endRef.current = end;
 
-  const syncCameraActive = useCallback((call: BrowserCall, targetCallId: string, activeState: boolean): void => {
-    if (call.ending || call.browser.callId !== targetCallId) return;
-    call.lastSyncedCameraActive = activeState;
-    void apiRequest<LiveVoiceCallState>(
-      `/api/voice/live/${encodeURIComponent(targetCallId)}/camera`,
-      {
-        method: "POST",
-        signal: AbortSignal.any([call.controller.signal, AbortSignal.timeout(5_000)]),
-        body: JSON.stringify({ clientId: getClankyClientId(), active: activeState }),
-        headers: { "Content-Type": "application/json" },
-        action: "Update Live camera state",
-      },
-    ).catch(() => {});
+  const syncCameraActive = useCallback((call: BrowserCall): void => {
+    if (call.ending || call.starting || active.current !== call || !call.browser.callId) return;
+    if (call.cameraSyncInFlight) return;
+    clearTimeout(call.cameraSyncRetryTimer);
+    call.cameraSyncRetryTimer = undefined;
+    if (call.acknowledgedCameraActive === call.desiredCameraActive) return;
+    call.cameraSyncInFlight = true;
+    void (async () => {
+      try {
+        while (
+          !call.ending
+          && !call.starting
+          && active.current === call
+          && call.browser.callId
+          && call.acknowledgedCameraActive !== call.desiredCameraActive
+        ) {
+          const targetCallId = call.browser.callId;
+          const targetActive = call.desiredCameraActive;
+          try {
+            await apiRequest<LiveVoiceCallState>(
+              `/api/voice/live/${encodeURIComponent(targetCallId)}/camera`,
+              {
+                method: "POST",
+                signal: AbortSignal.any([call.controller.signal, AbortSignal.timeout(5_000)]),
+                body: JSON.stringify({ clientId: getClankyClientId(), active: targetActive }),
+                headers: { "Content-Type": "application/json" },
+                action: "Update Live camera state",
+              },
+            );
+            if (call.browser.callId === targetCallId) {
+              call.acknowledgedCameraActive = targetActive;
+            }
+          } catch {
+            break;
+          }
+        }
+      } finally {
+        call.cameraSyncInFlight = false;
+        if (
+          !call.ending
+          && !call.starting
+          && active.current === call
+          && call.browser.callId
+          && call.acknowledgedCameraActive !== call.desiredCameraActive
+        ) {
+          call.cameraSyncRetryTimer = setTimeout(() => {
+            call.cameraSyncRetryTimer = undefined;
+            syncCameraActive(call);
+          }, 1_500);
+        }
+      }
+    })();
   }, []);
 
   const start = useCallback(async (): Promise<void> => {
@@ -179,8 +223,9 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
               cameraPreviewMinimized: camera.active ? current.cameraPreviewMinimized : false,
             }));
           }
-          if (browser.callId && !call.starting && !call.ending && call.lastSyncedCameraActive !== camera.active) {
-            syncCameraActive(call, browser.callId, camera.active);
+          call.desiredCameraActive = camera.active;
+          if (browser.callId && !call.starting && !call.ending && call.acknowledgedCameraActive !== camera.active) {
+            syncCameraActive(call);
           }
         },
         cameraError: (message) => {
@@ -189,7 +234,15 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
         failure: (message) => { if (active.current) active.current.failed = message; void endRef.current(); },
         closed: () => { void endRef.current(); },
       });
-      call = { browser, controller: new AbortController(), activityGeneration: 0, lastSyncedCameraActive: false, releaseAudio };
+      call = {
+        browser,
+        controller: new AbortController(),
+        activityGeneration: 0,
+        desiredCameraActive: false,
+        acknowledgedCameraActive: false,
+        cameraSyncInFlight: false,
+        releaseAudio,
+      };
       active.current = call;
       setState({ ...INITIAL_STATE, status: "connecting" });
       call.starting = browser.connect(getContext, call.controller.signal);
@@ -253,6 +306,9 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
               await endRef.current();
               return;
             }
+            if (call.acknowledgedCameraActive !== call.desiredCameraActive) {
+              syncCameraActive(call);
+            }
           } while (heartbeatDirty);
         } catch (error) {
           if (!call.controller.signal.aborted && !call.starting && browser.callId === heartbeatCallId) {
@@ -274,6 +330,8 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
     const call = active.current;
     if (!call || call.starting || call.ending || !call.browser.callId) return;
     clearTimeout(call.timer);
+    clearTimeout(call.cameraSyncRetryTimer);
+    call.cameraSyncRetryTimer = undefined;
     setCallId(null);
     setState((current) => ({ ...current, restarting: true, processing: false, paused: false, intention: null }));
     call.starting = call.browser.startNewConversation(getContext, call.controller.signal);
@@ -287,11 +345,9 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
     call.starting = undefined;
     if (active.current !== call || call.ending || !mounted.current) return;
     setCallId(call.browser.callId!);
-    setState((current) => {
-      if (current.cameraActive) syncCameraActive(call, call.browser.callId!, true);
-      else call.lastSyncedCameraActive = false;
-      return { ...current, restarting: false, paused: call.browser.callState?.paused ?? false };
-    });
+    call.acknowledgedCameraActive = false;
+    setState((current) => ({ ...current, restarting: false, paused: call.browser.callState?.paused ?? false }));
+    if (call.desiredCameraActive) syncCameraActive(call);
     await call.heartbeat?.();
   }, [getContext, syncCameraActive]);
 
