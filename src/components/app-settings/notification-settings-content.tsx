@@ -1,6 +1,6 @@
-import { useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 import {
-  Button, createLogger, FormActions, LoadingState, SettingsFieldRow, TextAreaField, useToast, useUnsavedChanges,
+  Button, createLogger, FormActions, LoadingState, SettingsFieldRow, TextAreaField, useHeaderActions, useToast, useUnsavedChanges,
 } from "@pablozaiden/webapp/web";
 import {
   NotificationPayloadSchema, NotificationWebhookUrlSchema,
@@ -16,6 +16,7 @@ import { SettingsCheckbox, SettingsError, SettingsInput, SettingsSelect } from "
 const log = createLogger("notification-settings");
 
 export function NotificationSettingsContent({ settings: query }: { settings: NotificationSettings }) {
+  const formId = useId();
   const { success } = useToast();
   const [url, setUrl] = useState("");
   const [payloadMode, setPayloadMode] = useState<NotificationPayload["mode"] | null>(null);
@@ -38,6 +39,19 @@ export function NotificationSettingsContent({ settings: query }: { settings: Not
     setError(null);
   }
   useUnsavedChanges(dirty, reset);
+
+  useHeaderActions({
+    primary: query.data
+      ? [{
+        id: "save-notification-settings",
+        label: "Save",
+        systemImage: "checkmark",
+        form: formId,
+        loading: saving === "webhook",
+        disabled: !dirty || saving !== null || Boolean(templateError),
+      }]
+      : [],
+  });
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -124,7 +138,7 @@ export function NotificationSettingsContent({ settings: query }: { settings: Not
       Last automatic notification failure ({new Date(query.data.lastDeliveryError.timestamp).toLocaleString()}):{" "}
       {query.data.lastDeliveryError.message}
     </SettingsError> : null}
-    <form onSubmit={(event) => void save(event)}>
+    <form id={formId} onSubmit={(event) => void save(event)}>
     <SettingsFieldRow title={mode === "listen" ? "Listen webhook URL" : "Webhook URL"}
       labelFor="notification-webhook-url"
       content={<SettingsInput id="notification-webhook-url" type="password" autoComplete="off"
@@ -155,7 +169,6 @@ export function NotificationSettingsContent({ settings: query }: { settings: Not
     {error ? <SettingsError>{error}</SettingsError> : null}
     <FormActions>
       <Button type="button" disabled={!dirty || saving !== null} onClick={reset}>Cancel</Button>
-      <Button type="submit" variant="primary" disabled={!dirty || saving !== null || Boolean(templateError)}>Save</Button>
     </FormActions>
     </form>
   </>;

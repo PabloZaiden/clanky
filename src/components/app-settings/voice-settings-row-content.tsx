@@ -11,6 +11,7 @@ import {
   SettingsFieldRow,
   TextAreaField,
   TextField,
+  useHeaderActions,
   useUnsavedChanges,
 } from "@pablozaiden/webapp/web";
 import {
@@ -112,6 +113,7 @@ const CAPABILITY_LABELS: Record<VoiceCapability, string> = {
 };
 
 export function VoiceSettingsRowContent({ voiceSettings }: { voiceSettings: UseVoiceSettingsResult }) {
+  const formId = useId();
   const { settings, loading, saving, validating, error } = voiceSettings;
   const [draft, setDraft] = useState(() => toDraft(settings));
   const [showApiKey, setShowApiKey] = useState(false);
@@ -121,6 +123,13 @@ export function VoiceSettingsRowContent({ voiceSettings }: { voiceSettings: UseV
   current.current = draft;
   const dirty = JSON.stringify(draft) !== synced.current;
   const busy = loading || saving || validating !== null;
+  const isInitialLoading = loading && !settings.baseUrl && !dirty;
+
+  useHeaderActions({
+    primary: isInitialLoading
+      ? []
+      : [{ id: "save-voice-settings", label: "Save", systemImage: "checkmark", form: formId, loading: saving, disabled: busy || !dirty }],
+  });
   function updateDraft(patch: Partial<ReturnType<typeof toDraft>>): void {
     setDraft((value) => ({ ...value, ...patch }));
   }
@@ -187,10 +196,10 @@ export function VoiceSettingsRowContent({ voiceSettings }: { voiceSettings: UseV
     }));
   }
 
-  if (loading && !settings.baseUrl && !dirty) return <LoadingState title="Loading Voice settings" />;
+  if (isInitialLoading) return <LoadingState title="Loading Voice settings" />;
 
   return (
-    <form onSubmit={(event) => void save(event)} className="grid gap-5">
+    <form id={formId} onSubmit={(event) => void save(event)} className="grid gap-5">
       <FormGroup title="Provider">
         <TextField label="Base URL" type="url" fieldWidth="full" value={draft.baseUrl} disabled={busy}
           placeholder="https://api.openai.com/v1"
@@ -275,7 +284,6 @@ export function VoiceSettingsRowContent({ voiceSettings }: { voiceSettings: UseV
       {error ? <SettingsError>{error}</SettingsError> : null}
       <FormActions>
         <Button disabled={busy || !dirty} onClick={resetDraft}>Cancel</Button>
-        <Button type="submit" variant="primary" loading={saving} disabled={busy || !dirty}>Save</Button>
         <span role="status" className="text-sm text-gray-500 dark:text-gray-400">{dirty ? "Unsaved changes" : error ? "" : "Saved"}</span>
       </FormActions>
     </form>

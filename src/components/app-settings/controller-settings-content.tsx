@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Button, FormActions, FormGroup, SettingsFieldRow, TextField, useToast, useUnsavedChanges } from "@pablozaiden/webapp/web";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { Button, FormActions, FormGroup, SettingsFieldRow, TextField, useHeaderActions, useToast, useUnsavedChanges } from "@pablozaiden/webapp/web";
 import type { UseMeshResult } from "../../hooks";
 import { SettingsError } from "./settings-row-controls";
 
 export function ControllerSettingsContent({ mesh }: { mesh: UseMeshResult }) {
+  const formId = useId();
   const toast = useToast();
   const [instanceName, setInstanceName] = useState("");
   const [meshEndpoint, setMeshEndpoint] = useState("");
@@ -11,6 +12,12 @@ export function ControllerSettingsContent({ mesh }: { mesh: UseMeshResult }) {
   identity.current = { instanceName, meshEndpoint };
   const [synced, setSynced] = useState<string | undefined>(undefined);
   const dirty = synced !== undefined && JSON.stringify(identity.current) !== synced;
+
+  useHeaderActions({
+    primary: [
+      { id: "save-controller-settings", label: "Save", systemImage: "checkmark", form: formId, loading: mesh.saving, disabled: !dirty || mesh.saving },
+    ],
+  });
   function reset(): void {
     setInstanceName(mesh.status?.node.instanceName ?? "");
     setMeshEndpoint(mesh.status?.node.meshEndpoint ?? "");
@@ -50,7 +57,7 @@ export function ControllerSettingsContent({ mesh }: { mesh: UseMeshResult }) {
   }
   return <div className="space-y-5">
     {mesh.mutationError || mesh.error ? <SettingsError>{mesh.mutationError ?? mesh.error}</SettingsError> : null}
-    <form onSubmit={(event) => void save(event)}>
+    <form id={formId} onSubmit={(event) => void save(event)}>
       <FormGroup>
         <TextField label="Name" required maxLength={64} value={instanceName}
           onChange={(event) => setInstanceName(event.currentTarget.value)} disabled={mesh.saving} />
@@ -58,7 +65,6 @@ export function ControllerSettingsContent({ mesh }: { mesh: UseMeshResult }) {
           onChange={(event) => setMeshEndpoint(event.currentTarget.value)} disabled={mesh.saving} />
         <FormActions>
           <Button disabled={mesh.saving || !dirty} onClick={reset}>Cancel</Button>
-          <Button type="submit" variant="primary" disabled={!dirty} loading={mesh.saving}>Save</Button>
         </FormActions>
       </FormGroup>
     </form>
