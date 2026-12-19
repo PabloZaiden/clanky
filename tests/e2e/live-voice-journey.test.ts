@@ -328,6 +328,7 @@ test("chat-bound Live Voice works without a separate text model, bridges real ch
     const chatInstructions = String(createdChatCall.session["instructions"] ?? "");
     expect(chatInstructions).toContain("Voice test chat");
     expect(chatInstructions).toContain("Keep replies crisp.");
+    expect(chatInstructions).toContain("Startup and resume silence policy:");
     expect(chatInstructions).toContain("Backchannel policy:");
     expect(chatInstructions).toContain("Interruption policy:");
     expect(chatInstructions).toContain("Camera policy:");
@@ -336,7 +337,7 @@ test("chat-bound Live Voice works without a separate text model, bridges real ch
 
     await fakeLive.waitForSideband(providerChatCallId);
 
-    // Initial chat history was seeded in the session.input array.
+    // Initial chat history was seeded in the session.input array and ends with a developer boundary.
     const seededInput = createdChatCall.session["input"] as Array<{
       role: string;
       content: Array<{ type: string; text: string }>;
@@ -345,6 +346,8 @@ test("chat-bound Live Voice works without a separate text model, bridges real ch
       (item) => item.role === "user"
         && item.content.some((part) => part.text.includes("Initial setup turn before voice.")),
     )).toBe(true);
+    expect(seededInput.at(-1)?.role).toBe("developer");
+    expect(seededInput.at(-1)?.content[0]?.text).toContain("Wait in complete silence");
 
     // New Live conversation reset is rejected in chat mode.
     await application.json(`/api/voice/live/${chatSession.call.id}/conversation`, {
@@ -935,6 +938,15 @@ test("chat-bound Live Voice uses the intent redactor when models.text is configu
       event: { type: "response.completed", response: { id: "resp-keep-2" } },
     });
 
+    // Record a spoken assistant acknowledgement for the voice-only turn so per-chat continuity retains it.
+    fakeLive.sendToSideband(providerCallId, {
+      type: "session.output_transcript.delta",
+      event_id: "evt-red-out-1",
+      delta: "Understood, I will keep that note in voice until you ask to send it.",
+      start_ms: 900,
+      end_ms: 1400,
+    });
+
     const snapshotAfterKeep = (await application.json<Snapshot>(`/api/chats/${chat.config.id}/snapshot?full=1`)).data;
     expect(snapshotAfterKeep.transcript.messages.length).toBe(0);
 
@@ -1126,6 +1138,95 @@ test("chat-bound Live Voice uses the intent redactor when models.text is configu
     )).data;
     expect(closedCall.status).toBe("closed");
     expect(closedCall.error).toBeNull();
+
+    // Post a new chat turn while Live Voice is closed, then reopen on the same chat
+    // to verify voice-only continuity, post-close chat delta separation, and resume boundary.
+    await application.json(`/api/chats/${chat.config.id}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ message: "Follow-up typed while voice was closed." }),
+    });
+    await waitChatIdle();
+
+    const resumedSession = (await application.json<LiveSessionResponse>("/api/voice/live", {
+      method: "POST",
+      body: JSON.stringify({
+        sdp: FAKE_OFFER_SDP,
+        clientId,
+        context: { revision: 2, route: { view: "chat", chatId: chat.config.id } },
+      }),
+    }, 201)).data;
+    const resumedCall = fakeLive.calls[fakeLive.calls.length - 1]!;
+    await fakeLive.waitForSideband(resumedCall.callId);
+
+    const resumedInput = resumedCall.session["input"] as Array<{
+      role: string;
+      content: Array<{ type: string; text: string }>;
+    }>;
+    const voiceContinuityIndex = resumedInput.findIndex(
+      (item) => item.role === "developer"
+        && item.content[0]?.text.includes("[Prior Live Voice conversation on this chat before pause")
+        && item.content[0]?.text.includes("keep that note in voice"),
+    );
+    const deltaHeaderIndex = resumedInput.findIndex(
+      (item) => item.role === "developer"
+        && item.content[0]?.text.includes("[Chat activity while Live Voice was closed"),
+    );
+    const deltaUserIndex = resumedInput.findIndex(
+      (item) => item.role === "user"
+        && item.content[0]?.text.includes("Follow-up typed while voice was closed."),
+    );
+    expect(voiceContinuityIndex).toBeGreaterThan(-1);
+    expect(deltaHeaderIndex).toBeGreaterThan(voiceContinuityIndex);
+    expect(deltaUserIndex).toBeGreaterThan(deltaHeaderIndex);
+    expect(resumedInput.at(-1)?.role).toBe("developer");
+    expect(resumedInput.at(-1)?.content[0]?.text).toContain("[Live Voice resumed — session #2");
+    expect(resumedInput.at(-1)?.content[0]?.text).toContain("Wait in complete silence");
+
+    const closedResumed = (await application.json<{ status: string; error: string | null }>(
+      `/api/voice/live/${resumedSession.call.id}/close`,
+      {
+        method: "POST",
+        body: JSON.stringify({ clientId }),
+      },
+    )).data;
+    expect(closedResumed.status).toBe("closed");
+    expect(closedResumed.error).toBeNull();
+
+    // Moving the chat to Trash while Live Voice is closed must invalidate cached per-chat voice continuity,
+    // so restoring and reopening Live Voice starts fresh without restoring deleted voice context.
+    await application.json(`/api/chats/${chat.config.id}`, { method: "DELETE" });
+    await application.json(`/api/trash/${chat.config.id}/restore`, { method: "POST" });
+
+    const postRestoreSession = (await application.json<LiveSessionResponse>("/api/voice/live", {
+      method: "POST",
+      body: JSON.stringify({
+        sdp: FAKE_OFFER_SDP,
+        clientId,
+        context: { revision: 3, route: { view: "chat", chatId: chat.config.id } },
+      }),
+    }, 201)).data;
+    const postRestoreCall = fakeLive.calls[fakeLive.calls.length - 1]!;
+    await fakeLive.waitForSideband(postRestoreCall.callId);
+
+    const postRestoreInput = postRestoreCall.session["input"] as Array<{
+      role: string;
+      content: Array<{ type: string; text: string }>;
+    }>;
+    expect(postRestoreInput.some(
+      (item) => item.content[0]?.text.includes("[Prior Live Voice conversation on this chat before pause"),
+    )).toBe(false);
+    expect(postRestoreInput.at(-1)?.role).toBe("developer");
+    expect(postRestoreInput.at(-1)?.content[0]?.text).toContain("[Live Voice session started — boundary marker]");
+
+    const closedPostRestore = (await application.json<{ status: string; error: string | null }>(
+      `/api/voice/live/${postRestoreSession.call.id}/close`,
+      {
+        method: "POST",
+        body: JSON.stringify({ clientId }),
+      },
+    )).data;
+    expect(closedPostRestore.status).toBe("closed");
+    expect(closedPostRestore.error).toBeNull();
   } catch (error) {
     console.error(await application.diagnostics());
     throw error;

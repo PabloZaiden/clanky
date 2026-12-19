@@ -4,7 +4,7 @@
 
 import { createLogger } from "@pablozaiden/webapp/server";
 import type { CurrentUser } from "@/platform/contracts";
-import type { Chat, LiveVoiceCallState, LiveVoiceMode } from "@/shared";
+import type { Chat, LiveVoiceCallState, LiveVoiceMode, PersistedMessage } from "@/shared";
 import type { ControlClientContext } from "@/shared/control-interactions";
 import { LIVE_VOICE_MAX_SNAPSHOT_BYTES } from "@/shared/live-voice";
 import {
@@ -82,11 +82,12 @@ export class LiveVoiceCall {
   readonly actions: ControlActions;
   readonly observer: LiveVoiceObserver;
   readonly conversation: LiveVoiceConversation;
-  readonly chatBridge?: LiveVoiceChatBridge;
+  chatBridge?: LiveVoiceChatBridge;
   private readonly chatRedactorMode: boolean;
   private chatBridgeProcessing = false;
   private chatBridgeIntention: string | null = null;
   private delegationIntention: string | null = null;
+  chatDeleted = false;
   started = false;
   lastHeartbeat = Date.now();
   closePromise?: Promise<LiveVoiceCallState>;
@@ -108,14 +109,22 @@ export class LiveVoiceCall {
   constructor(readonly scope: {
     id: string;
     mode: LiveVoiceMode;
-    chat?: { id: string; name: string; status?: Chat["state"]["status"] };
+    chat?: {
+      id: string;
+      name: string;
+      status?: Chat["state"]["status"];
+      priorSessionCount?: number;
+    };
     clientId: string;
     user: CurrentUser;
     credentials: LiveVoiceCredentials;
     authority: OperationAuthority;
     context: ControlClientContext;
     service: ClankyOperationService;
-  }, private readonly ended: () => void, history: readonly LiveVoiceHistoryMessage[] = []) {
+  },
+  private readonly ended: () => void,
+  history: readonly LiveVoiceHistoryMessage[] = [],
+  initialChatMessages?: readonly PersistedMessage[]) {
     this.state = {
       id: scope.id,
       mode: scope.mode,
@@ -172,6 +181,7 @@ export class LiveVoiceCall {
         chatId: scope.chat.id,
         delegationMode: this.chatRedactorMode ? "redactor" : "client",
         initialStatus: scope.chat.status,
+        initialMessages: initialChatMessages,
         initialPaused: this.state.paused,
         clientId: scope.clientId,
         user: scope.user,
@@ -187,7 +197,10 @@ export class LiveVoiceCall {
           }
         },
         onChatNameChange: (name) => { this.state.chatName = name; },
-        onChatDeleted: () => this.ended(),
+        onChatDeleted: () => {
+          this.chatDeleted = true;
+          this.ended();
+        },
       });
     }
   }
@@ -212,8 +225,8 @@ export class LiveVoiceCall {
   private receive(event: LiveVoiceEvent): void {
     if (event.type === "session.input_transcript.delta" || event.type === "session.output_transcript.delta") {
       if (!["closed", "failed"].includes(this.state.status)) {
+        this.conversation.transcript(event);
         if (this.chatBridge) this.chatBridge.handleLiveEvent(event);
-        else this.conversation.transcript(event);
       }
       return;
     }
@@ -634,6 +647,7 @@ export class LiveVoiceCall {
 
   release(): void {
     this.stopActions();
+    this.chatBridge = undefined;
     for (const group of this.delegations.values()) group.timing.finish(false);
     this.delegations.clear();
     this.outputBatch = undefined;

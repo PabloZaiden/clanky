@@ -7,6 +7,7 @@ import type { LiveVoiceCallState, LiveVoiceMode, LiveVoiceSessionResponse } from
 import type { ControlClientContext } from "@/shared/control-interactions";
 import { DomainError, isDomainError } from "../domain/domain-error";
 import { requireCurrentUser, runWithCurrentUser } from "../context/user-context";
+import { chatEventEmitter } from "./event-emitter";
 import { voiceManager } from "./voice-manager";
 import { createLiveVoiceSession, type LiveVoiceCredentials } from "./live-voice-provider";
 import { LiveVoiceCall } from "./live-voice-call";
@@ -28,13 +29,36 @@ export class LiveVoiceManager {
   private readonly calls = new Map<string, LiveVoiceCall>();
   private readonly memory = new LiveVoiceMemory();
   private readonly creating = new Map<string, Promise<void>>();
+  private readonly creatingChats = new Set<{ userId: string; chatId: string; deleted: boolean }>();
   private readonly shutdown = new AbortController();
   private readonly attempts = new Map<string, { times: number[]; retryAt: number }>();
   private maintenance?: ReturnType<typeof setInterval>;
+  private unsubscribeChatEvents?: () => void;
   private readonly providerSessions = new Map<string, string>();
   private service?: ClankyOperationService;
 
-  configure(service: ClankyOperationService): void { this.service = service; }
+  configure(service: ClankyOperationService): void {
+    this.service = service;
+    this.ensureChatDeletionListener();
+  }
+
+  private ensureChatDeletionListener(): void {
+    if (this.unsubscribeChatEvents) return;
+    this.unsubscribeChatEvents = chatEventEmitter.subscribe((event, context) => {
+      if (event.type !== "chat.deleted" || !context.userId) return;
+      this.memory.deleteChat(context.userId, event.chatId);
+      for (const call of this.calls.values()) {
+        if (call.scope.user.id === context.userId && call.state.chatId === event.chatId) {
+          call.chatDeleted = true;
+        }
+      }
+      for (const pending of this.creatingChats) {
+        if (pending.userId === context.userId && pending.chatId === event.chatId) {
+          pending.deleted = true;
+        }
+      }
+    });
+  }
 
   getAvailability(): LiveVoiceAvailabilityResponse {
     return { supported: true };
@@ -56,18 +80,26 @@ export class LiveVoiceManager {
     const startup = Promise.withResolvers<void>();
     this.creating.set(owner, startup.promise);
     let call: LiveVoiceCall | undefined;
+    let creatingChat: { userId: string; chatId: string; deleted: boolean } | undefined;
     try {
       if (!this.service) throw new DomainError("voice_live_unavailable", "The global operation service is unavailable.");
+      this.ensureChatDeletionListener();
       const routeChatId = context.route["view"] === "chat" && typeof context.route["chatId"] === "string"
         ? context.route["chatId"]
         : null;
-      const eligibleChat = routeChatId ? await resolveEligibleLiveVoiceChat(routeChatId) : null;
+      const priorChatContinuity = routeChatId ? this.memory.getChat(owner, routeChatId) : undefined;
+      const eligibleChat = routeChatId ? await resolveEligibleLiveVoiceChat(routeChatId, priorChatContinuity) : null;
+      if (eligibleChat) {
+        creatingChat = { userId: owner, chatId: eligibleChat.chat.config.id, deleted: false };
+        this.creatingChats.add(creatingChat);
+      }
       const mode: LiveVoiceMode = eligibleChat ? "chat" : "global";
       const { credentials, voice, personalInstructions } = await voiceManager.requireLiveConfiguration({
         requireTextModel: mode === "global",
       });
       const limiter = this.admit(credentials);
       const history = mode === "chat" ? eligibleChat!.history : this.memory.get(owner);
+      const conversationHistory = mode === "chat" ? (priorChatContinuity?.voiceHistory ?? []) : history;
       const started = await createLiveVoiceSession(credentials, sdp, {
         signal,
         history,
@@ -95,6 +127,7 @@ export class LiveVoiceManager {
             id: eligibleChat.chat.config.id,
             name: eligibleChat.chat.config.name,
             status: eligibleChat.chat.state.status,
+            priorSessionCount: priorChatContinuity?.sessionCount ?? 0,
           },
         } : {}),
         clientId,
@@ -109,10 +142,15 @@ export class LiveVoiceManager {
         void runWithCurrentUser(user, () => this.closeCall(this.requireCall(id, clientId))).catch(() => {
           log.error("Live call finalization failed", { callId: id });
         });
-      }, history);
+      }, conversationHistory, eligibleChat?.chat.state.messages);
+      if (creatingChat?.deleted) call.chatDeleted = true;
       this.calls.set(id, call);
       this.providerSessions.set(id, started.id);
       await call.connection.connect(credentials, started.id, signal);
+      if (call.chatDeleted || creatingChat?.deleted) {
+        call.chatDeleted = true;
+        throw new DomainError("chat_not_found", "The chat was deleted while Live voice was connecting.");
+      }
       if (call.state.error || signal.aborted) throw new DomainError("voice_provider_unreachable", "Live sideband could not be established.");
       call.state.status = "active";
       call.sendContext();
@@ -143,6 +181,7 @@ export class LiveVoiceManager {
       } else authority.release();
       throw error;
     } finally {
+      if (creatingChat) this.creatingChats.delete(creatingChat);
       this.creating.delete(owner);
       startup.resolve();
     }
@@ -293,6 +332,21 @@ export class LiveVoiceManager {
       if (remember && call.state.mode === "global") {
         if (call.state.error) call.conversation.rememberInterruption();
         this.memory.retain(call.scope.user.id, call.conversation.takeHistory());
+      } else if (remember && call.state.mode === "chat" && call.state.chatId) {
+        if (call.chatDeleted) {
+          this.memory.deleteChat(call.scope.user.id, call.state.chatId);
+        } else {
+          const snapshot = call.chatBridge?.getContinuitySnapshot();
+          this.memory.retainChat(call.scope.user.id, call.state.chatId, {
+            voiceHistory: call.conversation.takeHistory(),
+            closedAt: Date.now(),
+            sessionCount: (call.scope.chat?.priorSessionCount ?? 0) + 1,
+            lastSeenMessageId: snapshot?.lastSeenMessageId ?? null,
+            seenMessageIds: snapshot?.seenMessageIds ?? [],
+            lastChatStatus: snapshot?.lastChatStatus ?? "idle",
+            interrupted: Boolean(call.state.error),
+          });
+        }
       }
       call.release();
       this.providerSessions.delete(call.scope.id);
@@ -333,6 +387,9 @@ export class LiveVoiceManager {
     ));
     clearInterval(this.maintenance);
     this.maintenance = undefined;
+    this.unsubscribeChatEvents?.();
+    this.unsubscribeChatEvents = undefined;
+    this.creatingChats.clear();
     this.calls.clear();
     this.memory.clear();
   }

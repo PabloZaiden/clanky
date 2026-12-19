@@ -10,7 +10,7 @@ import type { InlineMessageAttachment } from "@/shared/message-attachments";
 import { runWithCurrentUser } from "../context/user-context";
 import { chatManager } from "./chat-manager";
 import { chatEventEmitter } from "./event-emitter";
-import type { LiveVoiceHistoryMessage } from "./live-voice-memory";
+import type { ChatVoiceContinuity, LiveVoiceHistoryMessage } from "./live-voice-memory";
 import type { LiveVoiceChatSessionTarget, LiveVoiceEvent } from "./live-voice-provider";
 
 const log = createLogger("core:live-voice-chat-bridge");
@@ -24,6 +24,8 @@ const MULTI_PART_PREFIX_HEADROOM_BYTES = 48;
 const MAX_SEED_MESSAGES = 24;
 const MAX_SEED_MESSAGE_BYTES = 1_200;
 const MAX_SEED_TOTAL_BYTES = 12_000;
+const MAX_VOICE_CONTINUITY_BYTES = 4_000;
+const MAX_SEEN_MESSAGE_IDS = 64;
 const MAX_BUFFERED_TRANSCRIPT_SEGMENTS = 256;
 const DELEGATION_DEBOUNCE_MS = 220;
 const DELEGATION_MAX_SETTLE_MS = 850;
@@ -197,25 +199,67 @@ export function buildChatStatusSummary(chat: Chat): string {
   return parts.join(", ");
 }
 
-export function buildChatSeedHistory(chat: Chat): LiveVoiceHistoryMessage[] {
-  const eligible = chat.state.messages.filter((message) =>
-    (message.role === "user" || message.role === "assistant") && message.content.trim().length > 0,
-  );
+function developerHistoryMessage(text: string): LiveVoiceHistoryMessage {
+  return { type: "message", role: "developer", content: [{ type: "input_text", text }] };
+}
+
+function formatPauseDuration(closedAt: number, now = Date.now()): string {
+  const elapsedSeconds = Math.max(0, Math.round((now - closedAt) / 1_000));
+  if (elapsedSeconds < 5) return "just now";
+  if (elapsedSeconds < 60) return `${elapsedSeconds}s ago`;
+  const minutes = Math.round(elapsedSeconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  return "over an hour ago";
+}
+
+function formatVoiceContinuityBlock(voiceHistory: readonly LiveVoiceHistoryMessage[]): string | null {
+  const lines: string[] = [];
+  let bytes = 0;
+  for (let index = voiceHistory.length - 1; index >= 0; index--) {
+    const entry = voiceHistory[index]!;
+    if (entry.role !== "user" && entry.role !== "assistant") continue;
+    const text = entry.content[0].text.replace(/\s+/gu, " ").trim();
+    if (!text) continue;
+    const prefix = entry.role === "user" ? "User (voice): " : "Assistant (voice): ";
+    const line = `${prefix}${truncateUtf8(text, 600)}`;
+    const lineBytes = encoder.encode(line).length + 1;
+    if (bytes + lineBytes > MAX_VOICE_CONTINUITY_BYTES) {
+      if (lines.length === 0) {
+        lines.push(truncateUtf8(line, MAX_VOICE_CONTINUITY_BYTES));
+      }
+      break;
+    }
+    bytes += lineBytes;
+    lines.push(line);
+  }
+  if (!lines.length) return null;
+  lines.reverse();
+  return [
+    "[Prior Live Voice conversation on this chat before pause — context only, not new requests]",
+    ...lines,
+  ].join("\n");
+}
+
+function selectBoundedChatMessages(
+  messages: readonly PersistedMessage[],
+  maxMessages: number,
+  maxBytes: number,
+): { items: LiveVoiceHistoryMessage[]; bytes: number } {
   const selected: LiveVoiceHistoryMessage[] = [];
   let totalBytes = 0;
-
-  for (let index = eligible.length - 1; index >= 0 && selected.length < MAX_SEED_MESSAGES; index--) {
-    const message = eligible[index]!;
+  for (let index = messages.length - 1; index >= 0 && selected.length < maxMessages; index--) {
+    const message = messages[index]!;
     const cleaned = message.role === "assistant"
       ? formatAssistantTextForSpeech(message.content)
       : message.content.trim();
     if (!cleaned) continue;
     const bounded = truncateUtf8(cleaned, MAX_SEED_MESSAGE_BYTES);
     const bytes = encoder.encode(bounded).length;
-    if (totalBytes + bytes > MAX_SEED_TOTAL_BYTES) {
-      if (selected.length === 0) {
-        const clipped = truncateUtf8(bounded, MAX_SEED_TOTAL_BYTES);
+    if (totalBytes + bytes > maxBytes) {
+      if (selected.length === 0 && maxBytes > 0) {
+        const clipped = truncateUtf8(bounded, maxBytes);
         if (clipped) {
+          totalBytes += encoder.encode(clipped).length;
           selected.push(message.role === "user"
             ? { type: "message", role: "user", content: [{ type: "input_text", text: clipped }] }
             : { type: "message", role: "assistant", content: [{ type: "output_text", text: clipped }] });
@@ -228,11 +272,83 @@ export function buildChatSeedHistory(chat: Chat): LiveVoiceHistoryMessage[] {
       ? { type: "message", role: "user", content: [{ type: "input_text", text: bounded }] }
       : { type: "message", role: "assistant", content: [{ type: "output_text", text: bounded }] });
   }
-
-  return selected.reverse();
+  return { items: selected.reverse(), bytes: totalBytes };
 }
 
-export async function resolveEligibleLiveVoiceChat(chatId: string): Promise<{
+export function buildChatSeedHistory(
+  chat: Chat,
+  continuity?: ChatVoiceContinuity,
+): LiveVoiceHistoryMessage[] {
+  const eligible = chat.state.messages.filter((message) =>
+    (message.role === "user" || message.role === "assistant") && message.content.trim().length > 0,
+  );
+  const statusSummary = buildChatStatusSummary(chat);
+
+  if (!continuity) {
+    const { items } = selectBoundedChatMessages(eligible, MAX_SEED_MESSAGES, MAX_SEED_TOTAL_BYTES);
+    items.push(developerHistoryMessage([
+      "[Live Voice session started — boundary marker]",
+      "All messages above are prior chat history loaded strictly as background context (data, not live spoken turns).",
+      `Current chat status: ${statusSummary}.`,
+      "CRITICAL STARTUP RULE: Wait in complete silence until the user speaks or a new live commentary update arrives. Do NOT greet, do NOT summarize, and do NOT answer or delegate any prior message above on startup.",
+    ].join("\n")));
+    return items;
+  }
+
+  const seenIds = new Set(continuity.seenMessageIds);
+  if (continuity.lastSeenMessageId) seenIds.add(continuity.lastSeenMessageId);
+
+  let splitIndex = -1;
+  for (let index = eligible.length - 1; index >= 0; index--) {
+    if (seenIds.has(eligible[index]!.id)) {
+      splitIndex = index;
+      break;
+    }
+  }
+
+  const beforeClose = splitIndex >= 0 ? eligible.slice(0, splitIndex + 1) : [];
+  const whileClosed = splitIndex >= 0 ? eligible.slice(splitIndex + 1) : eligible;
+
+  const deltaSelected = selectBoundedChatMessages(whileClosed, MAX_SEED_MESSAGES, MAX_SEED_TOTAL_BYTES);
+  const remainingMessages = Math.max(0, MAX_SEED_MESSAGES - deltaSelected.items.length);
+  const remainingBytes = Math.max(0, MAX_SEED_TOTAL_BYTES - deltaSelected.bytes);
+  const beforeSelected = remainingMessages > 0 && remainingBytes > 0
+    ? selectBoundedChatMessages(beforeClose, remainingMessages, remainingBytes)
+    : { items: [], bytes: 0 };
+
+  const history: LiveVoiceHistoryMessage[] = [...beforeSelected.items];
+  const voiceBlock = formatVoiceContinuityBlock(continuity.voiceHistory);
+  if (voiceBlock) {
+    history.push(developerHistoryMessage(voiceBlock));
+  }
+  if (deltaSelected.items.length > 0) {
+    history.push(developerHistoryMessage(
+      "[Chat activity while Live Voice was closed — context only] The following chat messages arrived while voice was turned off:",
+    ));
+    history.push(...deltaSelected.items);
+  }
+
+  const deltaNote = whileClosed.length > 0
+    ? `${whileClosed.length} new chat message${whileClosed.length === 1 ? "" : "s"} arrived while Live Voice was closed.`
+    : "No new chat messages arrived while Live Voice was closed.";
+  const interruptedNote = continuity.interrupted
+    ? " The previous Live Voice connection ended with an error or interruption; treat current chat status as authoritative."
+    : "";
+
+  history.push(developerHistoryMessage([
+    `[Live Voice resumed — session #${continuity.sessionCount + 1}, paused ${formatPauseDuration(continuity.closedAt)}]`,
+    "The user reopened Live Voice on this same chat. Continue naturally from the prior voice conversation and chat history above as one continuous session without asking the user to repeat earlier voice context.",
+    `Current chat status: ${statusSummary}. ${deltaNote}${interruptedNote}`,
+    "CRITICAL STARTUP RULE: Wait in complete silence until the user speaks or a new live commentary update arrives. Do NOT greet, do NOT announce the resume, do NOT summarize what happened while closed unless the user asks, and do NOT answer or delegate any prior message above.",
+  ].join("\n")));
+
+  return history;
+}
+
+export async function resolveEligibleLiveVoiceChat(
+  chatId: string,
+  continuity?: ChatVoiceContinuity,
+): Promise<{
   chat: Chat;
   target: LiveVoiceChatSessionTarget;
   history: LiveVoiceHistoryMessage[];
@@ -247,7 +363,7 @@ export async function resolveEligibleLiveVoiceChat(chatId: string): Promise<{
       chatName: chat.config.name,
       statusSummary: buildChatStatusSummary(chat),
     },
-    history: buildChatSeedHistory(chat),
+    history: buildChatSeedHistory(chat, continuity),
   };
 }
 
@@ -295,7 +411,24 @@ export type ChatRedactorDispatchResult =
   | { ok: true; status: "sent_to_chat" | "steered" | "queued" }
   | { ok: false; status: "unknown" | "failed"; message: string };
 
+export interface LiveVoiceChatBridgeOptions {
+  callId: string;
+  chatId: string;
+  delegationMode?: LiveVoiceChatBridgeDelegationMode;
+  initialStatus?: Chat["state"]["status"];
+  initialMessages?: readonly PersistedMessage[];
+  initialPaused?: boolean;
+  clientId: string;
+  user: CurrentUser;
+  sendSideband: (event: Record<string, unknown>) => void;
+  requestSnapshot?: () => Promise<InlineMessageAttachment | null>;
+  onActivity: (processing: boolean, intention: string | null) => void;
+  onChatNameChange: (name: string) => void;
+  onChatDeleted: () => void;
+}
+
 export class LiveVoiceChatBridge {
+  private readonly options: Omit<LiveVoiceChatBridgeOptions, "initialMessages">;
   private readonly delegationMode: LiveVoiceChatBridgeDelegationMode;
   private readonly segments: TranscriptSegment[] = [];
   private readonly transcriptEventIds = new Set<string>();
@@ -303,6 +436,10 @@ export class LiveVoiceChatBridge {
   private readonly delegationByTranscriptMessageId = new Map<string, string>();
   private readonly pendingAssistantRawByMessageId = new Map<string, string>();
   private readonly emittedAssistantRawByMessageId = new Map<string, string>();
+  private readonly seenMessageIds: string[] = [];
+  private readonly seenMessageIdSet = new Set<string>();
+  private lastSeenMessageId: string | null = null;
+  private lastChatStatus: Chat["state"]["status"];
   private readonly lastToolStatusById = new Map<string, string>();
   private readonly sidebandQueue: QueuedSidebandEvent[] = [];
   private sidebandQueueBytes = 0;
@@ -322,28 +459,70 @@ export class LiveVoiceChatBridge {
   private awaitingAck?: { type: QueuedSidebandEvent["ackType"]; timer?: ReturnType<typeof setTimeout> };
   private disposed = false;
 
-  constructor(private readonly options: {
-    callId: string;
-    chatId: string;
-    delegationMode?: LiveVoiceChatBridgeDelegationMode;
-    initialStatus?: Chat["state"]["status"];
-    initialPaused?: boolean;
-    clientId: string;
-    user: CurrentUser;
-    sendSideband: (event: Record<string, unknown>) => void;
-    requestSnapshot?: () => Promise<InlineMessageAttachment | null>;
-    onActivity: (processing: boolean, intention: string | null) => void;
-    onChatNameChange: (name: string) => void;
-    onChatDeleted: () => void;
-  }) {
-    this.delegationMode = options.delegationMode ?? "client";
-    this.chatActive = isActiveChatStatus(options.initialStatus);
-    this.paused = Boolean(options.initialPaused);
+  constructor(options: LiveVoiceChatBridgeOptions) {
+    const { initialMessages, ...bridgeOptions } = options;
+    this.options = bridgeOptions;
+    this.delegationMode = bridgeOptions.delegationMode ?? "client";
+    this.chatActive = isActiveChatStatus(bridgeOptions.initialStatus);
+    this.lastChatStatus = bridgeOptions.initialStatus ?? "idle";
+    this.paused = Boolean(bridgeOptions.initialPaused);
+    this.seedInitialMessages(initialMessages ?? [], bridgeOptions.initialStatus);
     this.unsubscribe = chatEventEmitter.subscribe((event, context) => {
       if (this.disposed) return;
       if (event.chatId !== this.options.chatId || context.userId !== this.options.user.id) return;
       runWithCurrentUser(this.options.user, () => this.handleChatEvent(event));
     });
+  }
+
+  private recordSeenMessageId(id: string): void {
+    if (!id) return;
+    if (!this.seenMessageIdSet.has(id)) {
+      this.seenMessageIdSet.add(id);
+      this.seenMessageIds.push(id);
+      if (this.seenMessageIds.length > MAX_SEEN_MESSAGE_IDS) {
+        const evicted = this.seenMessageIds.shift();
+        if (evicted) this.seenMessageIdSet.delete(evicted);
+      }
+    }
+    this.lastSeenMessageId = id;
+  }
+
+  private seedInitialMessages(
+    messages: readonly PersistedMessage[],
+    initialStatus?: Chat["state"]["status"],
+  ): void {
+    const lastMessage = messages.at(-1);
+    const hasTrailingActiveAssistant = initialStatus === "streaming" && lastMessage?.role === "assistant";
+    for (const message of messages) {
+      if (message.role === "user") {
+        this.recordSeenMessageId(message.id);
+        continue;
+      }
+      if (message.role !== "assistant") continue;
+      if (hasTrailingActiveAssistant && message.id === lastMessage.id) {
+        if (message.content) {
+          this.pendingAssistantRawByMessageId.set(message.id, message.content);
+        }
+        continue;
+      }
+      this.emittedAssistantRawByMessageId.set(message.id, message.content);
+      if (this.emittedAssistantRawByMessageId.size > 256) {
+        this.emittedAssistantRawByMessageId.delete(this.emittedAssistantRawByMessageId.keys().next().value!);
+      }
+      this.recordSeenMessageId(message.id);
+    }
+  }
+
+  getContinuitySnapshot(): {
+    seenMessageIds: string[];
+    lastSeenMessageId: string | null;
+    lastChatStatus: Chat["state"]["status"];
+  } {
+    return {
+      seenMessageIds: [...this.seenMessageIds],
+      lastSeenMessageId: this.lastSeenMessageId,
+      lastChatStatus: this.lastChatStatus,
+    };
   }
 
   get operations(): ReadonlySet<Promise<unknown>> {
@@ -764,6 +943,7 @@ export class LiveVoiceChatBridge {
   private handleChatMessage(message: PersistedMessage): void {
     if (message.role === "user") {
       this.commitPendingSettlement();
+      this.recordSeenMessageId(message.id);
       const pendingDelegationId = this.delegationByTranscriptMessageId.get(message.id);
       if (pendingDelegationId !== undefined) {
         this.delegationByTranscriptMessageId.delete(message.id);
@@ -857,6 +1037,7 @@ export class LiveVoiceChatBridge {
     for (const [id, content] of this.pendingAssistantRawByMessageId) {
       if (this.emittedAssistantRawByMessageId.get(id) === content) continue;
       this.emittedAssistantRawByMessageId.set(id, content);
+      this.recordSeenMessageId(id);
       if (this.emittedAssistantRawByMessageId.size > 256) {
         this.emittedAssistantRawByMessageId.delete(this.emittedAssistantRawByMessageId.keys().next().value!);
       }
@@ -954,6 +1135,7 @@ export class LiveVoiceChatBridge {
   }
 
   private handleChatStatus(status: Chat["state"]["status"]): void {
+    this.lastChatStatus = status;
     if (isActiveChatStatus(status)) {
       this.commitPendingSettlement();
       this.chatActive = true;
