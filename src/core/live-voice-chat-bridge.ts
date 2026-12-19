@@ -1,5 +1,6 @@
 /**
- * Bridges a chat-bound GPT-Live client-delegation session to a real Clanky chat.
+ * Bridges a chat-bound GPT-Live session (either intent-redactor `responses`
+ * delegation or raw-transcript `client` delegation) to a real Clanky chat.
  */
 
 import { createLogger } from "@pablozaiden/webapp/server";
@@ -288,7 +289,14 @@ function mergeSettlementEntries(
   return Array.from(merged, ([id, content]) => ({ id, content }));
 }
 
+export type LiveVoiceChatBridgeDelegationMode = "client" | "redactor";
+
+export type ChatRedactorDispatchResult =
+  | { ok: true; status: "sent_to_chat" | "steered" | "queued" }
+  | { ok: false; status: "unknown" | "failed"; message: string };
+
 export class LiveVoiceChatBridge {
+  private readonly delegationMode: LiveVoiceChatBridgeDelegationMode;
   private readonly segments: TranscriptSegment[] = [];
   private readonly transcriptEventIds = new Set<string>();
   private readonly sentMessageIds = new Set<string>();
@@ -308,6 +316,7 @@ export class LiveVoiceChatBridge {
   private activeTurnDelegationId: string | null = null;
   private chatActive: boolean;
   private paused: boolean;
+  private delegationBusy = false;
   private currentIntention: string | null = null;
   private lastToolThinkingAt = 0;
   private awaitingAck?: { type: QueuedSidebandEvent["ackType"]; timer?: ReturnType<typeof setTimeout> };
@@ -316,6 +325,7 @@ export class LiveVoiceChatBridge {
   constructor(private readonly options: {
     callId: string;
     chatId: string;
+    delegationMode?: LiveVoiceChatBridgeDelegationMode;
     initialStatus?: Chat["state"]["status"];
     initialPaused?: boolean;
     clientId: string;
@@ -326,6 +336,7 @@ export class LiveVoiceChatBridge {
     onChatNameChange: (name: string) => void;
     onChatDeleted: () => void;
   }) {
+    this.delegationMode = options.delegationMode ?? "client";
     this.chatActive = isActiveChatStatus(options.initialStatus);
     this.paused = Boolean(options.initialPaused);
     this.unsubscribe = chatEventEmitter.subscribe((event, context) => {
@@ -339,18 +350,53 @@ export class LiveVoiceChatBridge {
     return this.inFlightOperations;
   }
 
+  setDelegationBusy(busy: boolean): void {
+    if (this.disposed || this.delegationBusy === busy) return;
+    this.delegationBusy = busy;
+    if (!busy) {
+      this.pumpSidebandQueue();
+    }
+  }
+
+  dispatchRedactedMessage(
+    message: string,
+    intention?: string,
+  ): Promise<ChatRedactorDispatchResult> {
+    const trimmed = message.trim();
+    if (!trimmed || this.disposed) {
+      return Promise.resolve({
+        ok: false,
+        status: "failed",
+        message: "The chat voice bridge is no longer active.",
+      });
+    }
+    const snapshotPromise = this.options.requestSnapshot?.();
+    const operation = this.dispatchQueue.then(() =>
+      runWithCurrentUser(this.options.user, () =>
+        this.dispatchMessage(null, trimmed, snapshotPromise, {
+          mode: "redactor",
+          intention: intention?.trim() || undefined,
+        }),
+      ),
+    );
+    this.dispatchQueue = operation.then(() => undefined, () => undefined);
+    this.trackOperation(operation);
+    return operation;
+  }
+
   handleLiveEvent(event: LiveVoiceEvent): void {
     if (this.disposed) return;
-    if (event.type === "session.input_transcript.delta") {
-      this.recordInputTranscript(event);
-      return;
-    }
     if (event.type === "session.thinking.appended" || event.type === "session.commentary.appended") {
       if (this.awaitingAck && this.awaitingAck.type === event.type) {
         if (this.awaitingAck.timer) clearTimeout(this.awaitingAck.timer);
         this.awaitingAck = undefined;
         this.pumpSidebandQueue();
       }
+      return;
+    }
+    if (this.delegationMode === "redactor") return;
+    if (event.type === "session.input_transcript.delta") {
+      this.recordInputTranscript(event);
       return;
     }
     if (event.type === "session.delegation.created") {
@@ -467,36 +513,41 @@ export class LiveVoiceChatBridge {
 
     const operation = this.dispatchQueue.then(() =>
       runWithCurrentUser(this.options.user, () =>
-        this.dispatchSpokenMessage(pending.id, spokenText, pending.snapshotPromise)));
-    this.dispatchQueue = operation.catch(() => {});
+        this.dispatchMessage(pending.id, spokenText, pending.snapshotPromise, { mode: "client" })));
+    this.dispatchQueue = operation.then(() => undefined, () => undefined);
     this.trackOperation(operation);
   }
 
-  private async dispatchSpokenMessage(
-    delegationId: string,
-    spokenText: string,
-    snapshotPromise?: Promise<InlineMessageAttachment | null>,
-  ): Promise<void> {
+  private async dispatchMessage(
+    delegationId: string | null,
+    messageText: string,
+    snapshotPromise: Promise<InlineMessageAttachment | null> | undefined,
+    options: { mode: LiveVoiceChatBridgeDelegationMode; intention?: string },
+  ): Promise<ChatRedactorDispatchResult> {
     const snapshot = snapshotPromise ? await snapshotPromise.catch(() => null) : null;
     const attachments = snapshot ? [snapshot] : undefined;
     const transcriptMessage: PersistedMessage = {
       id: `msg_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`,
       role: "user",
-      content: spokenText,
+      content: messageText,
       timestamp: new Date().toISOString(),
       ...(attachments ? { attachments } : {}),
     };
     this.sentMessageIds.add(transcriptMessage.id);
-    this.delegationByTranscriptMessageId.set(transcriptMessage.id, delegationId);
+    if (delegationId !== null) {
+      this.delegationByTranscriptMessageId.set(transcriptMessage.id, delegationId);
+    }
 
     try {
       const updated = await chatManager.sendMessage(this.options.chatId, {
-        message: formatVoiceChatPrompt(spokenText, Boolean(snapshot)),
+        message: formatVoiceChatPrompt(messageText, Boolean(snapshot)),
         transcriptMessage,
         ...(attachments ? { attachments } : {}),
         clientId: this.options.clientId,
       });
-      if (this.disposed) return;
+      if (this.disposed) {
+        return { ok: false, status: "failed", message: "The chat voice bridge is no longer active." };
+      }
 
       const queuedMessages = updated.state.queuedMessages ?? [];
       const queued = queuedMessages.find((item) => item.transcriptMessage?.id === transcriptMessage.id);
@@ -504,25 +555,36 @@ export class LiveVoiceChatBridge {
         if (queuedMessages.length === 1) {
           try {
             const steer = await chatManager.steerQueuedMessage(this.options.chatId, queued.id);
-            if (this.disposed) return;
+            if (this.disposed) {
+              return { ok: false, status: "failed", message: "The chat voice bridge is no longer active." };
+            }
             if (steer.admission.status === "accepted" || steer.admission.status === "delivered") {
               this.delegationByTranscriptMessageId.delete(transcriptMessage.id);
               this.activeTurnDelegationId = delegationId;
-              this.enqueueThinking(delegationId, "Sent your follow-up into the running chat turn.", { kind: "progress" });
-              return;
+              if (this.chatActive && options.intention) {
+                this.currentIntention = options.intention;
+                this.options.onActivity(true, this.currentIntention);
+              }
+              if (options.mode === "client") {
+                this.enqueueThinking(delegationId, "Sent your follow-up into the running chat turn.", { kind: "progress" });
+              }
+              return { ok: true, status: "steered" };
             }
             if (steer.admission.status === "unknown") {
               this.delegationByTranscriptMessageId.delete(transcriptMessage.id);
-              this.enqueueCommentary(
-                delegationId,
-                "Your follow-up could not be confirmed as delivered into the running turn. Check the chat on screen to resolve it without resending.",
-              );
-              return;
+              const unknownMessage =
+                "Your follow-up could not be confirmed as delivered into the running turn. Check the chat on screen to resolve it without resending.";
+              if (options.mode === "client") {
+                this.enqueueCommentary(delegationId, unknownMessage);
+              }
+              return { ok: false, status: "unknown", message: unknownMessage };
             }
             const stillQueuedAfterReject = (steer.chat.state.queuedMessages ?? []).some((item) => item.id === queued.id);
             if (!stillQueuedAfterReject) {
-              this.enqueueThinking(delegationId, "Sent your follow-up to the chat agent.", { kind: "progress" });
-              return;
+              if (options.mode === "client") {
+                this.enqueueThinking(delegationId, "Sent your follow-up to the chat agent.", { kind: "progress" });
+              }
+              return { ok: true, status: "sent_to_chat" };
             }
           } catch (error) {
             log.debug("Native steering failed for queued live voice message", {
@@ -530,12 +592,13 @@ export class LiveVoiceChatBridge {
               chatId: this.options.chatId,
               error: String(error),
             });
-            await this.handleSteerException(queued.id, transcriptMessage.id, delegationId);
-            return;
+            return await this.handleSteerException(queued.id, transcriptMessage.id, delegationId, options.mode);
           }
         }
-        this.enqueueThinking(delegationId, "The chat is currently busy. Your follow-up was queued and will run next.", { kind: "progress" });
-        return;
+        if (options.mode === "client") {
+          this.enqueueThinking(delegationId, "The chat is currently busy. Your follow-up was queued and will run next.", { kind: "progress" });
+        }
+        return { ok: true, status: "queued" };
       }
 
       if (this.delegationByTranscriptMessageId.has(transcriptMessage.id)) {
@@ -547,36 +610,51 @@ export class LiveVoiceChatBridge {
       if (isActiveChatStatus(updated.state.status)) {
         this.chatActive = true;
       }
-      if (this.activeTurnDelegationId === delegationId && (updated.state.status === "streaming" || updated.state.status === "starting" || updated.state.status === "waiting")) {
-        this.currentIntention = "Thinking";
+      const turnActive = this.chatActive && isActiveChatStatus(updated.state.status);
+      if (turnActive && (options.mode === "redactor" || this.activeTurnDelegationId === delegationId)) {
+        if (!this.currentIntention || this.currentIntention === "Working" || this.currentIntention === "Sending to chat") {
+          this.currentIntention = options.intention ?? "Thinking";
+        }
         this.options.onActivity(true, this.currentIntention);
-        this.enqueueThinking(delegationId, "Sent request to the chat agent.", { kind: "progress" });
+        if (options.mode === "client") {
+          this.enqueueThinking(delegationId, "Sent request to the chat agent.", { kind: "progress" });
+        }
       }
+      return { ok: true, status: "sent_to_chat" };
     } catch (error) {
       this.sentMessageIds.delete(transcriptMessage.id);
       this.delegationByTranscriptMessageId.delete(transcriptMessage.id);
-      if (this.disposed) return;
+      if (this.disposed) {
+        return { ok: false, status: "failed", message: "The chat voice bridge is no longer active." };
+      }
       log.warn("Failed to dispatch live voice message to chat", {
         callId: this.options.callId,
         chatId: this.options.chatId,
         error: String(error),
       });
       const reason = error instanceof Error ? truncateUtf8(error.message, 200) : "The chat could not accept the message.";
-      this.enqueueCommentary(delegationId, `Could not send that request to the chat: ${reason}`);
-      if (this.activeTurnDelegationId === delegationId) {
+      const failureMessage = `Could not send that request to the chat: ${reason}`;
+      if (options.mode === "client") {
+        this.enqueueCommentary(delegationId, failureMessage);
+      }
+      if (delegationId !== null && this.activeTurnDelegationId === delegationId) {
         this.activeTurnDelegationId = null;
         this.currentIntention = null;
         this.options.onActivity(false, null);
       }
+      return { ok: false, status: "failed", message: failureMessage };
     }
   }
 
   private async handleSteerException(
     queuedMessageId: string,
     transcriptMessageId: string,
-    delegationId: string,
-  ): Promise<void> {
-    if (this.disposed) return;
+    delegationId: string | null,
+    mode: LiveVoiceChatBridgeDelegationMode,
+  ): Promise<ChatRedactorDispatchResult> {
+    if (this.disposed) {
+      return { ok: false, status: "failed", message: "The chat voice bridge is no longer active." };
+    }
     let latest: Chat | null = null;
     try {
       latest = await chatManager.getChat(this.options.chatId);
@@ -587,32 +665,42 @@ export class LiveVoiceChatBridge {
         error: String(error),
       });
     }
-    if (this.disposed) return;
+    if (this.disposed) {
+      return { ok: false, status: "failed", message: "The chat voice bridge is no longer active." };
+    }
 
     const receipt = latest?.state.harness?.inputs?.find((entry) => entry.admission.inputId === queuedMessageId);
     if (receipt?.admission.status === "accepted" || receipt?.admission.status === "delivered") {
       this.delegationByTranscriptMessageId.delete(transcriptMessageId);
       this.activeTurnDelegationId = delegationId;
-      this.enqueueThinking(delegationId, "Sent your follow-up into the running chat turn.", { kind: "progress" });
-      return;
+      if (mode === "client") {
+        this.enqueueThinking(delegationId, "Sent your follow-up into the running chat turn.", { kind: "progress" });
+      }
+      return { ok: true, status: "steered" };
     }
 
     if (!latest || (receipt && receipt.admission.status !== "rejected")) {
       this.delegationByTranscriptMessageId.delete(transcriptMessageId);
-      this.enqueueCommentary(
-        delegationId,
-        "Your follow-up could not be confirmed as delivered into the running turn. Check the chat on screen to resolve it without resending.",
-      );
-      return;
+      const unknownMessage =
+        "Your follow-up could not be confirmed as delivered into the running turn. Check the chat on screen to resolve it without resending.";
+      if (mode === "client") {
+        this.enqueueCommentary(delegationId, unknownMessage);
+      }
+      return { ok: false, status: "unknown", message: unknownMessage };
     }
 
     const stillQueued = (latest.state.queuedMessages ?? []).some((item) => item.id === queuedMessageId);
     if (stillQueued) {
-      this.enqueueThinking(delegationId, "The chat is currently busy. Your follow-up was queued and will run next.", { kind: "progress" });
-      return;
+      if (mode === "client") {
+        this.enqueueThinking(delegationId, "The chat is currently busy. Your follow-up was queued and will run next.", { kind: "progress" });
+      }
+      return { ok: true, status: "queued" };
     }
 
-    this.enqueueThinking(delegationId, "Sent your follow-up to the chat agent.", { kind: "progress" });
+    if (mode === "client") {
+      this.enqueueThinking(delegationId, "Sent your follow-up to the chat agent.", { kind: "progress" });
+    }
+    return { ok: true, status: "sent_to_chat" };
   }
 
   private handleChatEvent(event: ChatEvent): void {
@@ -1055,13 +1143,14 @@ export class LiveVoiceChatBridge {
 
   private pumpSidebandQueue(): void {
     if (this.disposed || this.paused || this.awaitingAck || !this.sidebandQueue.length) return;
+    if (this.delegationBusy && this.sidebandQueue[0]!.type === "session.commentary.append") return;
     const next = this.sidebandQueue.shift()!;
     this.sidebandQueueBytes = Math.max(0, this.sidebandQueueBytes - next.bytes);
     try {
       this.options.sendSideband({
         type: next.type,
         event_id: crypto.randomUUID(),
-        delegation_id: next.delegationId,
+        delegation_id: this.delegationMode === "redactor" ? null : next.delegationId,
         content: next.content,
       });
       this.awaitingAck = { type: next.ackType };

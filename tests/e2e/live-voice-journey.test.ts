@@ -752,3 +752,386 @@ test("chat-bound Live Voice works without a separate text model, bridges real ch
     await application.cleanup();
   }
 });
+
+test("chat-bound Live Voice uses the intent redactor when models.text is configured", async () => {
+  const tls = await getMeshTestTls();
+  const fakeLive = await startFakeLiveVoiceServer();
+  const application = await E2EApplication.create();
+
+  try {
+    await application.start({
+      env: {
+        NODE_EXTRA_CA_CERTS: tls.certificatePath,
+      },
+    });
+
+    await application.json("/api/voice/settings", {
+      method: "PUT",
+      body: JSON.stringify({
+        baseUrl: fakeLive.baseUrl,
+        apiKey: "fake-live-key",
+        models: {
+          transcription: "",
+          text: "gpt-5.4-mini",
+        },
+        live: {
+          useVoiceProvider: false,
+          baseUrl: fakeLive.baseUrl,
+          apiKey: "fake-live-key",
+          model: "gpt-live-1.2",
+          voice: "",
+          personalInstructions: "",
+        },
+      }),
+    });
+
+    const host = (await application.json<Array<{ ref: Record<string, string> }>>("/api/execution-hosts"))
+      .data.find((entry) => entry.ref["kind"] === "local");
+    if (!host) throw new Error("Local execution host unavailable");
+
+    const workspace = (await application.json<{ id: string }>("/api/workspaces", {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Redactor project",
+        directory: application.runDirectory,
+        executionHost: host.ref,
+        workspaceType: "directory",
+        allowWorktrees: false,
+        allowClankyContext: true,
+        serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
+      }),
+    }, 201)).data;
+
+    const connected = (await application.json<Array<{
+      providerID: string; modelID: string; connected: boolean;
+    }>>(`/api/models?workspaceId=${workspace.id}`)).data.find((entry) => entry.connected);
+    if (!connected) throw new Error("Copilot model unavailable");
+
+    const chat = (await application.json<Chat>("/api/chats", {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Redactor test chat",
+        workspaceId: workspace.id,
+        useWorktree: false,
+        model: { providerID: connected.providerID, modelID: connected.modelID, variant: "" },
+      }),
+    }, 201)).data;
+
+    const waitChatIdle = async () => {
+      const state = await pollUntil(
+        async () => (await application.json<Chat>(`/api/chats/${chat.config.id}`)).data,
+        (value) => ["idle", "failed", "stopped"].includes(value.state.status),
+        { description: "chat idle", timeoutMs: 10_000, formatLastObserved: JSON.stringify },
+      );
+      expect(state.state.status).toBe("idle");
+      return (await application.json<Snapshot>(`/api/chats/${chat.config.id}/snapshot?full=1`)).data;
+    };
+
+    const clientId = crypto.randomUUID();
+    const chatSession = (await application.json<LiveSessionResponse>("/api/voice/live", {
+      method: "POST",
+      body: JSON.stringify({
+        sdp: FAKE_OFFER_SDP,
+        clientId,
+        context: { revision: 1, route: { view: "chat", chatId: chat.config.id } },
+      }),
+    }, 201)).data;
+    expect(chatSession.call.mode).toBe("chat");
+    expect(chatSession.call.chatId).toBe(chat.config.id);
+
+    const createdCall = fakeLive.calls[fakeLive.calls.length - 1]!;
+    const providerCallId = createdCall.callId;
+    const delegation = createdCall.session["delegation"] as {
+      type: string;
+      responses?: {
+        model?: string;
+        parallel_tool_calls?: boolean;
+        instructions?: string;
+        tools?: Array<{ name?: string }>;
+      };
+    };
+    expect(delegation.type).toBe("responses");
+    expect(delegation.responses?.model).toBe("gpt-5.4-mini");
+    expect(delegation.responses?.parallel_tool_calls).toBe(false);
+    expect((delegation.responses?.tools ?? []).map((tool) => tool.name).sort()).toEqual([
+      "keep_in_voice",
+      "send_to_chat",
+    ]);
+    expect(String(delegation.responses?.instructions ?? "")).toContain("send_to_chat");
+    expect(String(delegation.responses?.instructions ?? "")).toContain("keep_in_voice");
+
+    await fakeLive.waitForSideband(providerCallId);
+
+    // 1. keep_in_voice holds conversational turns in voice without sending anything to the chat.
+    fakeLive.sendToSideband(providerCallId, {
+      type: "session.input_transcript.delta",
+      event_id: "evt-red-in-1",
+      delta: "Wait, don't send anything yet; when I wink, update the title.",
+      start_ms: 100,
+      end_ms: 400,
+    });
+    fakeLive.sendToSideband(providerCallId, {
+      type: "session.delegation.created",
+      delegation: { id: "del-red-1", target: "responses" },
+    });
+    fakeLive.sendToSideband(providerCallId, {
+      type: "response.event",
+      delegation_id: "del-red-1",
+      event: { type: "response.created", response: { id: "resp-keep-1" } },
+    });
+    fakeLive.sendToSideband(providerCallId, {
+      type: "response.event",
+      delegation_id: "del-red-1",
+      event: {
+        type: "response.output_item.done",
+        item: {
+          type: "function_call",
+          call_id: "call-keep-1",
+          name: "keep_in_voice",
+          arguments: JSON.stringify({
+            reason: "User is setting up a deferred trigger rule and asked not to send yet.",
+            voiceReply: "Got it, I will wait for your wink before sending.",
+          }),
+        },
+      },
+    });
+    fakeLive.sendToSideband(providerCallId, {
+      type: "response.event",
+      delegation_id: "del-red-1",
+      event: { type: "response.completed", response: { id: "resp-keep-1" } },
+    });
+
+    await pollUntil(
+      () => fakeLive.sidebandEvents.filter((entry) => entry.callId === providerCallId),
+      (events) => events.some(
+        (entry) => entry.event["type"] === "response.item.create"
+          && (entry.event["item"] as Record<string, unknown> | undefined)?.["call_id"] === "call-keep-1",
+      ) && events.some((entry) => entry.event["type"] === "response.create"),
+      { description: "keep_in_voice tool output and continuation", timeoutMs: 5_000 },
+    );
+
+    const keepItem = fakeLive.sidebandEvents.find(
+      (entry) => entry.callId === providerCallId
+        && entry.event["type"] === "response.item.create"
+        && (entry.event["item"] as Record<string, unknown> | undefined)?.["call_id"] === "call-keep-1",
+    );
+    const keepOutput = JSON.parse(String((keepItem?.event["item"] as Record<string, unknown>)["output"])) as {
+      ok: boolean;
+      keptInVoice: boolean;
+      replyHint: string;
+    };
+    expect(keepOutput.ok).toBe(true);
+    expect(keepOutput.keptInVoice).toBe(true);
+    expect(keepOutput.replyHint).toContain("wait for your wink");
+
+    // Finish keep_in_voice continuation response.
+    fakeLive.sendToSideband(providerCallId, {
+      type: "response.event",
+      delegation_id: "del-red-1",
+      event: { type: "response.created", response: { id: "resp-keep-2" } },
+    });
+    fakeLive.sendToSideband(providerCallId, {
+      type: "response.event",
+      delegation_id: "del-red-1",
+      event: { type: "response.completed", response: { id: "resp-keep-2" } },
+    });
+
+    const snapshotAfterKeep = (await application.json<Snapshot>(`/api/chats/${chat.config.id}/snapshot?full=1`)).data;
+    expect(snapshotAfterKeep.transcript.messages.length).toBe(0);
+
+    // 2. send_to_chat dispatches the clean redacted intent with a live camera snapshot,
+    //    holds commentary while the Responses delegation is still active, and delivers
+    //    commentary with delegation_id: null once response.completed finishes.
+    const validJpegBase64 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9]).toString("base64");
+    const wsUrl = application.baseUrl.replace(/^http/u, "ws") + "/api/ws";
+    const realtimeSocket = new WebSocket(wsUrl, {
+      headers: { origin: application.baseUrl },
+    } as unknown as string[]);
+    const snapshotRequests: Array<{ callId: string; requestId: string }> = [];
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("Realtime WS subscription timed out")), 5_000);
+      realtimeSocket.addEventListener("open", () => {
+        realtimeSocket.send(JSON.stringify({
+          type: "subscribe",
+          subscriptionId: "redactor-camera-snapshots",
+          generation: 1,
+          interest: {
+            kinds: ["state", "content", "action"],
+            targets: { clientId },
+            types: ["voice.snapshot_request"],
+          },
+        }));
+      });
+      realtimeSocket.addEventListener("message", (event) => {
+        const parsed = JSON.parse(String(event.data)) as Record<string, unknown>;
+        if (parsed["type"] === "subscribed") {
+          clearTimeout(timer);
+          resolve();
+          return;
+        }
+        if (parsed["type"] === "event") {
+          const inner = parsed["event"] as Record<string, unknown> | undefined;
+          if (inner?.["type"] === "voice.snapshot_request"
+            && typeof inner["callId"] === "string"
+            && typeof inner["requestId"] === "string") {
+            const req = { callId: inner["callId"], requestId: inner["requestId"] };
+            snapshotRequests.push(req);
+            void application.json(`/api/voice/live/${req.callId}/snapshot`, {
+              method: "POST",
+              body: JSON.stringify({
+                clientId,
+                requestId: req.requestId,
+                mimeType: "image/jpeg",
+                data: validJpegBase64,
+              }),
+            });
+          }
+        }
+      });
+      realtimeSocket.addEventListener("error", () => {
+        clearTimeout(timer);
+        reject(new Error("Realtime WS failed"));
+      });
+    });
+
+    try {
+      await application.json(`/api/voice/live/${chatSession.call.id}/camera`, {
+        method: "POST",
+        body: JSON.stringify({ clientId, active: true }),
+      });
+
+      const redactedIntent = [
+        "List our workspaces, verify the attached camera image, and update the homepage title to Main panel,",
+        "while summarizing the active workspace directory, repository layout, current execution host configuration,",
+        "and any notable details we should keep in mind before continuing with the next implementation task.",
+      ].join(" ");
+      fakeLive.sendToSideband(providerCallId, {
+        type: "session.delegation.created",
+        delegation: { id: "del-red-2", target: "responses" },
+      });
+      fakeLive.sendToSideband(providerCallId, {
+        type: "response.event",
+        delegation_id: "del-red-2",
+        event: { type: "response.created", response: { id: "resp-send-1" } },
+      });
+      fakeLive.sendToSideband(providerCallId, {
+        type: "response.event",
+        delegation_id: "del-red-2",
+        event: {
+          type: "response.output_item.done",
+          item: {
+            type: "function_call",
+            call_id: "call-send-1",
+            name: "send_to_chat",
+            arguments: JSON.stringify({
+              message: redactedIntent,
+              intention: "Updating homepage title",
+            }),
+          },
+        },
+      });
+      fakeLive.sendToSideband(providerCallId, {
+        type: "response.event",
+        delegation_id: "del-red-2",
+        event: { type: "response.completed", response: { id: "resp-send-1" } },
+      });
+
+      await pollUntil(
+        () => fakeLive.sidebandEvents.filter((entry) => entry.callId === providerCallId),
+        (events) => events.some(
+          (entry) => entry.event["type"] === "response.item.create"
+            && (entry.event["item"] as Record<string, unknown> | undefined)?.["call_id"] === "call-send-1",
+        ),
+        { description: "send_to_chat tool admission output", timeoutMs: 8_000 },
+      );
+
+      const sendItem = fakeLive.sidebandEvents.find(
+        (entry) => entry.callId === providerCallId
+          && entry.event["type"] === "response.item.create"
+          && (entry.event["item"] as Record<string, unknown> | undefined)?.["call_id"] === "call-send-1",
+      );
+      const sendOutput = JSON.parse(String((sendItem?.event["item"] as Record<string, unknown>)["output"])) as {
+        ok: boolean;
+        status: string;
+      };
+      expect(sendOutput).toEqual({ ok: true, status: "sent_to_chat" });
+
+      // Wait for the chat turn to settle and emit part 1 of its multi-part reply
+      // via session.thinking.append while the redactor continuation is still open.
+      const snapshotAfterSend = await waitChatIdle();
+      expect(snapshotRequests.length).toBe(1);
+      const userMessages = snapshotAfterSend.transcript.messages.filter((message) => message.role === "user");
+      expect(userMessages.length).toBe(1);
+      expect(userMessages[0]?.content).toBe(redactedIntent);
+      expect(userMessages[0]?.attachments?.length).toBe(1);
+      expect(userMessages[0]?.attachments?.[0]?.mimeType).toBe("image/jpeg");
+
+      await pollUntil(
+        () => fakeLive.sidebandEvents.filter((entry) => entry.callId === providerCallId),
+        (events) => events.some(
+          (entry) => entry.event["type"] === "session.thinking.append"
+            && entry.event["delegation_id"] === null
+            && String(entry.event["content"] ?? "").startsWith("Chat reply (part 1/"),
+        ),
+        { description: "multi-part chat reply part 1 queued before commentary release", timeoutMs: 8_000 },
+      );
+
+      // Part 1 has already been emitted from the settled reply, proving the final
+      // commentary chunk is queued and held until the Responses delegation completes.
+      const earlyCommentary = fakeLive.sidebandEvents.filter(
+        (entry) => entry.callId === providerCallId && entry.event["type"] === "session.commentary.append",
+      );
+      expect(earlyCommentary.length).toBe(0);
+
+      // Complete the redactor continuation response -> commentary flushes with delegation_id: null.
+      fakeLive.sendToSideband(providerCallId, {
+        type: "response.event",
+        delegation_id: "del-red-2",
+        event: { type: "response.created", response: { id: "resp-send-2" } },
+      });
+      fakeLive.sendToSideband(providerCallId, {
+        type: "response.event",
+        delegation_id: "del-red-2",
+        event: { type: "response.completed", response: { id: "resp-send-2" } },
+      });
+
+      await pollUntil(
+        () => fakeLive.sidebandEvents.filter((entry) => entry.callId === providerCallId),
+        (events) => events.some((entry) => entry.event["type"] === "session.commentary.append"),
+        { description: "commentary flush after redactor response.completed", timeoutMs: 8_000 },
+      );
+
+      const commentaryEvents = fakeLive.sidebandEvents.filter(
+        (entry) => entry.callId === providerCallId && entry.event["type"] === "session.commentary.append",
+      );
+      expect(commentaryEvents.length).toBe(1);
+      expect(commentaryEvents[0]?.event["delegation_id"]).toBeNull();
+      expect(String(commentaryEvents[0]?.event["content"] ?? "")).toContain("— final):");
+      const replySidebandText = fakeLive.sidebandEvents
+        .filter((entry) => entry.callId === providerCallId
+          && (entry.event["type"] === "session.thinking.append" || entry.event["type"] === "session.commentary.append"))
+        .map((entry) => String(entry.event["content"] ?? ""))
+        .join("\n");
+      expect(replySidebandText).toContain("E2E image received: image/jpeg; JPEG signature OK");
+      expect(replySidebandText).toContain(workspace.id);
+    } finally {
+      realtimeSocket.close();
+    }
+
+    const closedCall = (await application.json<{ status: string; error: string | null }>(
+      `/api/voice/live/${chatSession.call.id}/close`,
+      {
+        method: "POST",
+        body: JSON.stringify({ clientId }),
+      },
+    )).data;
+    expect(closedCall.status).toBe("closed");
+    expect(closedCall.error).toBeNull();
+  } catch (error) {
+    console.error(await application.diagnostics());
+    throw error;
+  } finally {
+    fakeLive.close();
+    await application.cleanup();
+  }
+});
