@@ -15,7 +15,7 @@ import type {
 import { log } from "@pablozaiden/webapp/server";
 import { getExecutionOwnerUserId } from "../context/user-context";
 import type { ControlUiActionEvent } from "@/shared/clanky-control";
-import type { LiveVoiceActivityEvent } from "@/shared/live-voice";
+import type { LiveVoiceActivityEvent, LiveVoiceSnapshotRequestEvent } from "@/shared/live-voice";
 import type { SubagentEvent } from "@/shared/subagent";
 import type { ServerEvent } from "./backend/backend-state";
 
@@ -96,7 +96,9 @@ export const serverEventEmitter = new SimpleEventEmitter<ServerEvent>();
  * Global event emitter instance for chat events.
  */
 export const chatEventEmitter = new SimpleEventEmitter<ChatEvent>();
-export const clientActionEventEmitter = new SimpleEventEmitter<ControlUiActionEvent | LiveVoiceActivityEvent>();
+export const clientActionEventEmitter = new SimpleEventEmitter<
+  ControlUiActionEvent | LiveVoiceActivityEvent | LiveVoiceSnapshotRequestEvent
+>();
 
 /**
  * Global event emitter instance for scheduled automation events.

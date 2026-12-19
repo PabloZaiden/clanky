@@ -180,11 +180,33 @@ without stopping spoken output. If playback is blocked, use its speaker button
 (**Enable Live audio playback**).
 
 The call remains active across in-app navigation in its originating tab. Stop
-releases the physical microphone promptly and closes media and sideband without
-cancelling delegated chat work. To stop that work, request its normal
-interrupt/stop operation explicitly. Talk and Piper cannot start while global
-Live owns audio. Starting Live stops active summary playback; it reports a
-conflict instead of discarding an ongoing Talk recording or transcription.
+releases the physical microphone and camera promptly and closes media and
+sideband without cancelling delegated chat work. To stop that work, request its
+normal interrupt/stop operation explicitly. Talk and Piper cannot start while
+global Live owns audio. Starting Live stops active summary playback; it reports
+a conflict instead of discarding an ongoing Talk recording or transcription.
+
+### Live camera video
+
+When the configured Live model negotiates WebRTC video (for example,
+`gpt-live-1.2`), the active Live controls show a camera toggle button next to
+mute. Camera permission is requested only when you turn the camera on; audio-only
+Live models hide the button and keep working normally.
+
+- **Floating preview (PiP):** Turning the camera on opens a floating preview at
+  the bottom-right above the Live bar (and stays visible if the Live bar is
+  minimized to the sidebar). You can hide the preview into a compact chip
+  without turning off the camera, or stop the camera directly.
+- **Switching cameras on the fly:** When multiple cameras are available (such as
+  front/back cameras on mobile or multiple webcams on desktop), the preview
+  shows a **Next camera** button that cycles cameras seamlessly without
+  reconnecting the call and briefly displays the active camera name. Front/user
+  previews are mirrored locally while unmirrored frames are sent to the model.
+- **Delegation with camera active:** In global Live mode (`responses`
+  delegation), the Live provider forwards sampled frames automatically. In
+  chat-bound Live mode (`client` delegation), Clanky automatically captures and
+  attaches a current JPEG frame whenever Live delegates a spoken turn to the
+  chat agent.
 
 ### Talk from the composer
 

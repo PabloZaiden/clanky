@@ -407,6 +407,23 @@
   color: var(--wapp-text);
 }
 
+.clanky-live-camera-pip {
+  border-color: var(--wapp-border-soft);
+  background: var(--wapp-surface);
+  color: var(--wapp-text);
+  box-shadow: var(--wapp-shadow);
+}
+
+.clanky-live-camera-active.wapp-action-menu-trigger {
+  background: color-mix(in srgb, var(--color-emerald-500) 18%, transparent);
+  color: var(--color-emerald-600);
+  border-color: color-mix(in srgb, var(--color-emerald-500) 45%, transparent);
+}
+
+.dark .clanky-live-camera-active.wapp-action-menu-trigger {
+  color: var(--color-emerald-400);
+}
+
 .clanky-composer-button {
   border: 1px solid var(--wapp-border-soft);
   background: var(--wapp-surface);

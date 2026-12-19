@@ -814,9 +814,10 @@ Running it requires a compatible installed CoreSimulator runtime; having
 the SDK alone is sufficient to compile, not to launch a device.
 In Xcode, select **Clanky-iOS**, an installed iPhone/iPad simulator, and Run.
 The simulator and Mac app share the host's loopback network. Each installation
-chooses its own available asset port on first startup and keeps it afterward,
-so Mac and simulated clients can run together. Physical devices have their own
-loopback network.
+chooses its own available asset port on first startup and keeps it afterward
+(falling back to a new port only if the saved port is unavailable), so Mac and
+simulated clients can run together. Physical devices have their own loopback
+network.
 
 For an unsigned physical-device build on a Mac instead of the simulator:
 

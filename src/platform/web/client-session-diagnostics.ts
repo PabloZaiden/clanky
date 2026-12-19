@@ -90,7 +90,7 @@ const nativeEventSchema = z.object({
   at: z.number().finite(),
   event: z.enum([
     "app-started", "web-content-terminated", "local-server-stopped",
-    "local-server-restarted", "web-storage-empty", "web-storage-unavailable",
+    "local-server-restarted", "asset-port-reassigned", "web-storage-empty", "web-storage-unavailable",
   ]),
 }).strip();
 const nativeHistorySchema = z.array(nativeEventSchema).max(20);

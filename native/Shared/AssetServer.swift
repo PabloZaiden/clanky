@@ -7,6 +7,12 @@ final class AssetServer: @unchecked Sendable {
     private static let documentEntryPaths: Set<String> = [
         "index.html", "api/index.html", "local/index.html", "collaboration/index.html",
     ]
+    // Unprivileged non-ephemeral range on Darwin (ephemeral ports start at 49152).
+    private static let preferredPortRange: ClosedRange<UInt16> = 10_000...49_151
+    // All other WHATWG blocked ports are below preferredPortRange.
+    private static let browserBlockedPorts: Set<UInt16> = [10_080]
+    private static let automaticPortAttempts = 16
+    private static let ephemeralFallbackAttempts = 8
     private var root: URL
     private var pendingRoot: URL?
     private var retainedRoots: [URL]
@@ -43,6 +49,16 @@ final class AssetServer: @unchecked Sendable {
         self.onFailure = onFailure
     }
 
+    static func isPortUnavailableError(_ error: Error) -> Bool {
+        if case let NWError.posix(code) = error {
+            return code == .EADDRINUSE || code == .EACCES || code == .EADDRNOTAVAIL
+        }
+        if let posix = error as? POSIXError {
+            return posix.code == .EADDRINUSE || posix.code == .EACCES || posix.code == .EADDRNOTAVAIL
+        }
+        return false
+    }
+
     func start() async throws -> URL {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL, Error>) in
             queue.async {
@@ -51,11 +67,27 @@ final class AssetServer: @unchecked Sendable {
         }
     }
 
+    private func nextAutomaticPort(attempt: Int) -> NWEndpoint.Port {
+        if attempt < Self.automaticPortAttempts {
+            for _ in 0..<8 {
+                let candidate = UInt16.random(in: Self.preferredPortRange)
+                if !Self.browserBlockedPorts.contains(candidate),
+                   localAPI?.port != Int(candidate),
+                   let endpointPort = NWEndpoint.Port(rawValue: candidate) {
+                    return endpointPort
+                }
+            }
+        }
+        return .any
+    }
+
     private func listen(attempt: Int, continuation: CheckedContinuation<URL, Error>) {
+        let maxAutomaticAttempts = Self.automaticPortAttempts + Self.ephemeralFallbackAttempts
+        let targetPort = requestedPort.flatMap(NWEndpoint.Port.init(rawValue:)) ?? nextAutomaticPort(attempt: attempt)
         do {
             let parameters = NWParameters.tcp
-            parameters.requiredLocalEndpoint = .hostPort(
-                host: .ipv4(.loopback), port: requestedPort.map { NWEndpoint.Port(rawValue: $0)! } ?? .any)
+            parameters.allowLocalEndpointReuse = true
+            parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: targetPort)
             let listener = try NWListener(using: parameters)
             self.listener = listener
             var started = false
@@ -66,6 +98,7 @@ final class AssetServer: @unchecked Sendable {
                 finished = true
                 retired = true
                 listener.cancel()
+                if self.listener === listener { self.listener = nil }
                 continuation.resume(throwing: NWError.posix(.ETIMEDOUT))
             }
             queue.asyncAfter(deadline: .now() + 3, execute: timeout)
@@ -76,18 +109,22 @@ final class AssetServer: @unchecked Sendable {
                     timeout.cancel()
                     guard let port = listener.port?.rawValue, port != 0 else {
                         finished = true
+                        retired = true
                         listener.cancel()
+                        if self.listener === listener { self.listener = nil }
                         continuation.resume(throwing: NWError.posix(.EADDRNOTAVAIL))
                         return
                     }
-                    // Keep the optional controller's port available even before it starts.
-                    if self.localAPI?.port == Int(port) {
+                    // Keep the optional controller's port available even before it starts,
+                    // and avoid browser-blocked ports.
+                    if self.localAPI?.port == Int(port) || Self.browserBlockedPorts.contains(port) {
                         retired = true
                         listener.cancel()
-                        self.listener = nil
-                        if self.requestedPort == nil, attempt < 7 {
+                        if self.listener === listener { self.listener = nil }
+                        if self.requestedPort == nil, attempt + 1 < maxAutomaticAttempts {
                             self.listen(attempt: attempt + 1, continuation: continuation)
                         } else {
+                            finished = true
                             continuation.resume(throwing: NWError.posix(.EADDRINUSE))
                         }
                         return
@@ -100,7 +137,13 @@ final class AssetServer: @unchecked Sendable {
                     timeout.cancel()
                     retired = true
                     listener.cancel()
+                    if self.listener === listener { self.listener = nil }
                     if !finished {
+                        if self.requestedPort == nil, Self.isPortUnavailableError(error),
+                           attempt + 1 < maxAutomaticAttempts {
+                            self.listen(attempt: attempt + 1, continuation: continuation)
+                            return
+                        }
                         finished = true
                         continuation.resume(throwing: error)
                     } else if started {
@@ -109,9 +152,12 @@ final class AssetServer: @unchecked Sendable {
                 case .cancelled where !finished:
                     timeout.cancel()
                     finished = true
+                    retired = true
+                    if self.listener === listener { self.listener = nil }
                     continuation.resume(throwing: CancellationError())
                 case .cancelled where started:
                     retired = true
+                    if self.listener === listener { self.listener = nil }
                     self.onFailure(CancellationError())
                 default:
                     break
@@ -120,6 +166,11 @@ final class AssetServer: @unchecked Sendable {
             listener.newConnectionHandler = { self.accept($0) }
             listener.start(queue: queue)
         } catch {
+            if self.requestedPort == nil, Self.isPortUnavailableError(error),
+               attempt + 1 < maxAutomaticAttempts {
+                self.listen(attempt: attempt + 1, continuation: continuation)
+                return
+            }
             continuation.resume(throwing: error)
         }
     }

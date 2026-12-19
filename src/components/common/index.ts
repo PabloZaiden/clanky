@@ -53,9 +53,11 @@ export {
   SidebarIcon,
   SlidersIcon,
   StopCircleIcon,
+  SwitchCameraIcon,
   TerminalIcon,
   TrashIcon,
   UploadIcon,
+  VideoCameraIcon,
   WrapTextIcon,
   type IconProps,
 } from "./Icons";

@@ -1,4 +1,5 @@
 import AVFAudio
+import AVFoundation
 import SwiftUI
 import WebKit
 #if os(macOS)
@@ -263,8 +264,9 @@ final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDow
     func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
                  initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
                  decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void) {
+        let supportedType = type == .microphone || type == .camera || type == .cameraAndMicrophone
         guard !stopped, webView === self.webView, webView === browser.webView,
-              frame.isMainFrame, frame.webView === webView, type == .microphone,
+              frame.isMainFrame, frame.webView === webView, supportedType,
               origin.protocol == browser.origin.scheme, origin.host == browser.origin.host,
               origin.port == browser.origin.port,
               frame.securityOrigin.protocol == origin.protocol,
@@ -274,7 +276,13 @@ final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDow
             return
         }
         Task { @MainActor [weak self] in
-            let allowed = await AVAudioApplication.requestRecordPermission()
+            var allowed = true
+            if type == .microphone || type == .cameraAndMicrophone {
+                allowed = await AVAudioApplication.requestRecordPermission()
+            }
+            if allowed && (type == .camera || type == .cameraAndMicrophone) {
+                allowed = await AVCaptureDevice.requestAccess(for: .video)
+            }
             guard allowed, let self, !self.stopped,
                   webView === self.browser.webView, webView.uiDelegate === self else {
                 decisionHandler(.deny)

@@ -124,6 +124,7 @@ private struct ClankySettingsCommands: Commands {
 
 struct BrowserWindow: View {
     @EnvironmentObject private var app: AppModel
+    @State private var windowModePath: String?
     #if os(macOS)
     @EnvironmentObject private var controller: LocalController
     #endif
@@ -131,7 +132,13 @@ struct BrowserWindow: View {
     var body: some View {
         Group {
             if let origin = app.origin {
-                BrowserSession(origin: origin, app: app)
+                BrowserSession(
+                    origin: origin,
+                    app: app,
+                    preservedModePath: windowModePath,
+                    onConnectionModeChanged: { windowModePath = $0 }
+                )
+                    .id(origin)
             } else if let error = app.error {
                 ContentUnavailableView {
                     Label("Unable to start Clanky", systemImage: "exclamationmark.triangle")
@@ -167,15 +174,28 @@ private struct BrowserSession: View {
     @EnvironmentObject private var sceneDelegate: ClankySceneDelegate
     #endif
 
-    init(origin: URL, app: AppModel) {
+    init(
+        origin: URL,
+        app: AppModel,
+        preservedModePath: String? = nil,
+        onConnectionModeChanged: @escaping @MainActor (String) -> Void = { _ in }
+    ) {
+        let initialURL: URL?
+        if let preservedModePath {
+            initialURL = preservedModePath.isEmpty ? origin : origin.appendingPathComponent(preservedModePath)
+        } else {
+            #if os(macOS)
+            initialURL = app.controller.running ? origin.appendingPathComponent("local/") : nil
+            #else
+            initialURL = nil
+            #endif
+        }
         #if os(macOS)
-        let initialURL = app.controller.running ? origin.appendingPathComponent("local/") : nil
         let controllerTrust: (@MainActor (URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?)?)? = {
             app.controller.trust?.decision($0)
         }
         let onScreenAwakeChanged: @MainActor (UUID, Bool) -> Void = { _, _ in }
         #else
-        let initialURL: URL? = nil
         let controllerTrust: (@MainActor (URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?)?)? = nil
         let onScreenAwakeChanged: @MainActor (UUID, Bool) -> Void = { [weak app] browserID, awake in
             app?.setScreenAwake(awake, for: browserID)
@@ -188,6 +208,7 @@ private struct BrowserSession: View {
             onEndpointChanged: { [weak app] endpoint in
                 app?.setConnectedEndpoint(endpoint)
             },
+            onConnectionModeChanged: onConnectionModeChanged,
             isFrontendAlignmentReady: { [weak app] in
                 app?.frontendAlignmentReady ?? false
             },
@@ -197,6 +218,7 @@ private struct BrowserSession: View {
             onScreenAwakeChanged: onScreenAwakeChanged,
             ensureAssets: {
                 try await app.ensureAssets()
+                guard app.origin == origin else { throw CancellationError() }
             }
         ))
     }

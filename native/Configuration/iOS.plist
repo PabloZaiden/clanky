@@ -38,7 +38,7 @@
         <string>UIInterfaceOrientationLandscapeRight</string>
     </array>
     <key>NSMicrophoneUsageDescription</key><string>Use the microphone for Clanky voice conversations.</string>
-    <key>NSCameraUsageDescription</key><string>Use the camera for attachments you choose to capture.</string>
+    <key>NSCameraUsageDescription</key><string>Use the camera for live video conversations and attachments you choose to capture.</string>
     <key>NSLocalNetworkUsageDescription</key><string>Connect to Clanky servers on your local network.</string>
     <key>NSAppTransportSecurity</key>
     <dict>

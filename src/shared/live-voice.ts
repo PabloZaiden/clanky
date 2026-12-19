@@ -4,6 +4,8 @@
 
 import { z } from "zod";
 
+export const LIVE_VOICE_MAX_SNAPSHOT_BYTES = 1_500_000;
+
 export interface LiveVoiceActivityEvent {
   type: "voice.activity";
   clientId: string;
@@ -11,6 +13,13 @@ export interface LiveVoiceActivityEvent {
   processing: boolean;
   paused: boolean;
   intention: string | null;
+}
+
+export interface LiveVoiceSnapshotRequestEvent {
+  type: "voice.snapshot_request";
+  clientId: string;
+  callId: string;
+  requestId: string;
 }
 
 export const LiveVoiceIntentionSchema = z.string().trim().min(1).max(80)
