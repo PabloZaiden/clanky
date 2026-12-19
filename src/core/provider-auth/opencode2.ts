@@ -95,15 +95,19 @@ export async function checkOpenCodeAuthStatus(
   let runtime: OpenCodeRuntime | undefined;
   try {
     runtime = await OpenCodeRuntime.open({ directory, executable }, combinedSignal);
-    const response = await runtime.client.integration.list({
-      location: { directory },
-    });
+    await runtime.ensureLocationReady(combinedSignal);
+    const location = { directory };
+    const [response, modelsResponse] = await Promise.all([
+      runtime.client.integration.list({ location }),
+      runtime.client.model.list({ location }),
+    ]);
     const integrations = summarizeIntegrations(response.data);
     const connected = integrations.filter((entry) => entry.connected);
+    const hasEnabledModels = modelsResponse.data.some((entry) => entry.enabled);
     const methods = collectAvailableMethods(integrations);
     return {
       providerID: "opencode",
-      state: connected.length > 0 ? "authenticated" : "unauthenticated",
+      state: connected.length > 0 || hasEnabledModels ? "authenticated" : "unauthenticated",
       installed: true,
       signInSupported: methods.length > 0,
       methods,
@@ -301,6 +305,7 @@ export async function startOpenCodeAuthSession(
 
   if (request.method === "opencode_api_key") {
     try {
+      await runtime.ensureLocationReady(options.signal);
       await runtime.client.integration.connect.key({
         integrationID: request.integrationId,
         location: { directory: options.directory },
@@ -338,6 +343,7 @@ export async function startOpenCodeAuthSession(
   }
 
   try {
+    await runtime.ensureLocationReady(options.signal);
     const response = await runtime.client.integration.oauth.connect({
       integrationID: request.integrationId,
       methodID: request.methodId,

@@ -59,9 +59,10 @@ export class OpenCodeConnection {
         throw error;
       }
       const { client, directory } = runtime;
+      const ensureLocationReady = (readySignal?: AbortSignal) => runtime.ensureLocationReady(readySignal);
       controlTools.attachActiveCheck(async (id) => (await client.session.active())[id] !== undefined);
-      const catalog = new OpenCodeModelCatalog({ client, directory });
-      const sessions = new OpenCodeSessionService({ client, directory, catalog, events: this.events, controlTools });
+      const catalog = new OpenCodeModelCatalog({ client, directory, ensureLocationReady });
+      const sessions = new OpenCodeSessionService({ client, directory, catalog, events: this.events, controlTools, ensureLocationReady });
       const questions = new OpenCodeQuestionCoordinator({ client, sessions, events: this.events });
       this.unsubscribeFailure = runtime.onFailure((error) => {
         controlTools.cancelAll();

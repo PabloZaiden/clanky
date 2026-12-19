@@ -172,10 +172,6 @@ cannot be listed. If a Mesh server cannot load the full tree but can list the
 initial directory, that view loads folders on demand without changing the
 saved preference.
 
-Find completed workspace and direct-host chats under **Done** in the sidebar's
-**Active** tab. The section appears below **Active work** only when there are
-completed chats.
-
 In the sidebar's **Workspaces** tab, each workspace directly lists chats
 and terminals together, including completed chats.
 **Automations** is a peer section containing automations from all

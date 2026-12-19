@@ -150,8 +150,9 @@ in-app sign-in flows where the provider supports them:
   storage consent, and account selection steps.
 - **Codex**: ChatGPT device-code sign-in or OpenAI API key submission through
   the Codex app-server protocol.
-- **OpenCode 2**: Integration OAuth (automatic polling or code paste) and API
-  key connection against the execution host's isolated OpenCode 2 profile.
+- **OpenCode 2**: Ready without sign-in when enabled models are available;
+  optional integration OAuth (automatic polling or code paste) and API key
+  connection run against the execution host's isolated OpenCode 2 profile.
 - **Claude Agent**: Detection only. When unauthenticated, Clanky indicates the
   status and instructs you to run `claude auth login` directly on the execution
   host; it does not wrap the Claude CLI login flow.
