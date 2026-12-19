@@ -76,22 +76,35 @@ their existing exclusions; see the canonical
 
 Common direct tools need no discovery. For other intents, request
 `clanky_list_operations` once to receive the complete compact authorized index,
-then describe and execute the chosen operation. Its abbreviated descriptions
-are an index, not input contracts. Do not repeatedly guess keywords or invent
-API paths. The index adds no authority, and existing Codex threads still retain
-their originally registered definitions as described below.
+then call `clanky_describe_operation` to inspect parameters, `querySchema`,
+`requestSchema`, and `responseSchema` before executing. Its abbreviated
+descriptions are an index, not complete contracts. Do not repeatedly guess
+keywords or invent API paths. The index adds no authority, and existing Codex
+threads still retain their originally registered definitions as described below.
 
-For binary or private operations, `clanky_describe_operation` declares required
-file delivery and allowed request headers. `clanky_execute_operation` accepts
-absolute paths on the originating execution's admitted host: `bodyFile` supplies
-raw bytes or private JSON instead of `bodyJson`, `headersFile` supplies a JSON
-record of declared header names/string values, and `responseFile` receives the
-response. Private JSON input is limited to 1 MiB and header JSON to 40,000 bytes;
-raw binary input remains streamed. The target workspace may be on another host.
-Inputs are frozen before approval; editing their original files does not change approved work. Outputs
-are privately staged beside their destination and published with mode `600`;
-only path, byte count and content type return to the model. Existing destinations
-require explicit `overwrite: true`. Never place credential contents inline.
+Broad configuration reads (`GET /api/voice/settings`,
+`GET /api/preferences/notifications`, `GET /api/workspaces/:id/mcp-servers`,
+`GET /api/workspaces/:id/mcp-servers/:serverId`) omit sensitive values so
+general inspection stays safe. Dedicated single-purpose `GET` endpoints return
+only their sensitive value(s) inline as documented JSON (`policy: "read"`,
+`Cache-Control: no-store`) whenever the caller is authorized:
+- `GET /api/voice/settings/api-key` → `{ "apiKey": string | null }`
+- `GET /api/voice/settings/live-api-key` → `{ "apiKey": string | null }`
+- `GET /api/preferences/notifications/webhook-url` → `{ "webhookUrl": string | null }`
+- `GET /api/workspaces/:id/mcp-servers/:serverId/credentials` → `{ "authMode", "transport", "credentials" }`
+
+Authorized JSON operations accept configuration and credential fields directly
+in `bodyJson` and return JSON inline. For binary/streamed operations,
+`clanky_describe_operation` declares required file delivery (`bodyFileRequired`,
+`responseFileRequired`) and allowed `requestHeaders`. `clanky_execute_operation`
+accepts absolute paths on the originating execution's admitted host: `bodyFile`
+supplies raw bytes or JSON (at most 1 MiB for JSON; raw bytes stay streamed)
+instead of `bodyJson`, `headersFile` supplies a JSON record of declared header
+names/string values (at most 40,000 bytes), and `responseFile` receives file
+output with mode `600` (returning path, byte count and content type). The target
+workspace may be on another host. Inputs are frozen before approval; editing
+their original files does not change approved work. Existing destinations
+require explicit `overwrite: true`.
 Generated account setup links use the same resolved controller base URL as
 approval links, not an internal dispatch origin.
 Graceful rejection, cancellation, expiry and shutdown remove staging files.
@@ -169,15 +182,16 @@ Native preset and project/user instructions remain in effect.
 ## Agent notifications
 
 Set your webhook URL in **Settings → Agents & integrations →
-Notifications**. The private URL is saved per user across workspaces and server
-restarts. Reads disclose preferences and whether it is configured, never its URL; paste a new URL to
-replace it or click **Clear** to remove it immediately and disable delivery.
+Notifications**. The webhook URL is saved per user across workspaces and server
+restarts. General reads (`GET /api/preferences/notifications`) return
+preferences and `configured: boolean` without the URL; authorized callers can
+read only the saved URL from `GET /api/preferences/notifications/webhook-url`
+(`{ "webhookUrl": string | null }`, `Cache-Control: no-store`). Paste a new URL
+to replace it or click **Clear** to remove it immediately and disable delivery.
 Configure it from an API-backed controller client; invitation-only browser
 clients do not expose controller credential settings.
 Use HTTPS outside trusted local development. Clanky accepts HTTP(S) URLs without
 URL user credentials or fragments, including private self-hosted Listen servers.
-The webhook token remains on the controller, not in agent prompts, tools,
-execution-host configuration, or logs.
 
 **Payload** defaults to **Listen**, which sends Listen's native JSON automatically.
 Existing webhooks need no changes. To use another service, select **Custom JSON**,

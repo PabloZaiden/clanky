@@ -203,10 +203,13 @@ approvals for generic activity.
 
 Execution-only file transport belongs to the same operation/action owner and
 uses the admitted host's executor, never controller-local filesystem access.
-Freeze private JSON, raw bytes and declared headers with host-side copying before
-approval; retain only file references in public arguments. Raw/private responses require mode-600 file
-delivery, staged on the destination filesystem, and never enter model-visible
-results. File transport is revalidated at dispatch and after approval; narrowing
+Freeze JSON files, raw bytes and declared headers with host-side copying before
+approval; retain only file references in public arguments. File/binary responses
+(`responseFormat: "file"`) use mode-600 file delivery, staged on the destination
+filesystem. Broad configuration reads omit sensitive fields while dedicated
+secret-only `GET` endpoints return only their documented JSON secret inline with
+`Cache-Control: no-store` and `responseSchema` exposed via discovery. File
+transport is revalidated at dispatch and after approval; narrowing
 the grant disables it. The action/session owner releases staging on completion,
 rejection, cancellation, expiry and graceful shutdown. Pending requests and their
 protected staging are not a restart-recovery mechanism.

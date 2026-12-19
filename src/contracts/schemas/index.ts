@@ -160,6 +160,9 @@ export {
 export {
   VoiceSettingsUpdateSchema,
   VoiceCapabilitySchema,
+  VoiceCapabilityStatusSchema,
+  VoiceSettingsResponseSchema,
+  VoiceApiKeyResponseSchema,
   VoiceTranslationRequestSchema,
   VoiceTranslationResponseSchema,
   VoiceValidationRequestSchema,

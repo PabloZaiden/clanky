@@ -33,10 +33,10 @@ export const provisioningRoutes = defineRoutes({
     querySchema: SensitiveQuerySchema,
     operations: {
       GET: {
-        description: "List public provisioning job summaries.",
+        description: "List provisioning job summaries.",
         requestSchema: undefined,
         querySchema: SensitiveQuerySchema,
-        automation: { policy: "read", hiddenQuery: ["sensitive"] },
+        automation: { policy: "read" },
       },
       POST: {
         description: "Start provisioning, rebuilding, or restarting on an explicitly selected host.",
@@ -45,7 +45,6 @@ export const provisioningRoutes = defineRoutes({
         automation: {
           policy: "confirm",
           reason: "May create repositories, replace containers, or restart execution hosts.",
-          hiddenQuery: ["sensitive"],
           completion: "admission",
         },
       },
@@ -145,10 +144,10 @@ export const provisioningRoutes = defineRoutes({
     querySchema: SensitiveQuerySchema,
     operations: {
       GET: {
-        description: "Read public provisioning job progress.",
+        description: "Read provisioning job progress.",
         requestSchema: undefined,
         querySchema: SensitiveQuerySchema,
-        automation: { policy: "read", hiddenQuery: ["sensitive"] },
+        automation: { policy: "read" },
       },
       DELETE: {
         description: "Cancel a provisioning job.",

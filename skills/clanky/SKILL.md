@@ -38,17 +38,38 @@ operations, not the login method.
 External integration and Voice grants keep their existing limits.
 
 For non-direct intents, list and describe the canonical operation before calling
-`clanky_execute_operation`. Obey `bodyFileRequired`, `responseFileRequired` and
-the exact `requestHeaders`. Use absolute paths on the originating execution
-host: `bodyFile: { path, contentType }` supplies frozen raw bytes or private JSON
-instead of `bodyJson` (private JSON is limited to 1 MiB; raw bytes stay streamed);
-`headersFile: { path }` supplies a frozen JSON record of at most 40,000 bytes of
-declared headers; `responseFile: { path, overwrite }` saves private/binary output
-with mode `600`. The target can reside on another host. File results expose only
-path, bytes and content type. Never print credentials, copy them into repository
-files or supply them inline. Source-file edits after requesting approval do not
-change the frozen operation. Staging is cleaned up during graceful teardown;
-unclean shutdown can leave protected staging on the execution host.
+`clanky_execute_operation`. `clanky_describe_operation` returns parameters,
+`querySchema`, `requestSchema`, and `responseSchema` (read `section: "query"`,
+`"body"`, or `"response"` when `contractSections` is returned) so callers know
+the exact JSON shape before calling an endpoint.
+
+Broad configuration read endpoints omit sensitive values so routine inspection
+stays clean, while dedicated secret-only `GET` endpoints return each individual
+secret inline as documented JSON (`Cache-Control: no-store`, `policy: "read"`)
+for any authorized caller:
+- Voice settings: `GET /api/voice/settings` omits API keys; read
+  `GET /api/voice/settings/api-key` (`{ "apiKey": string | null }`) or
+  `GET /api/voice/settings/live-api-key` (`{ "apiKey": string | null }`).
+- Notification preferences: `GET /api/preferences/notifications` omits the
+  webhook URL; read `GET /api/preferences/notifications/webhook-url`
+  (`{ "webhookUrl": string | null }`).
+- Workspace MCP servers: `GET /api/workspaces/:id/mcp-servers` and
+  `GET /api/workspaces/:id/mcp-servers/:serverId` omit credential values; read
+  `GET /api/workspaces/:id/mcp-servers/:serverId/credentials`
+  (`{ "authMode": ..., "transport": ..., "credentials": ... }`).
+
+Authorized JSON operations accept configuration and credential fields directly
+in `bodyJson` and return JSON inline. Obey `bodyFileRequired`,
+`responseFileRequired` and the exact `requestHeaders` for binary/streamed
+operations. When using file transport on the originating execution host, supply
+absolute paths: `bodyFile: { path, contentType }` supplies frozen raw bytes or
+JSON (JSON is limited to 1 MiB; raw bytes stay streamed); `headersFile: { path }`
+supplies a frozen JSON record of at most 40,000 bytes of declared headers;
+`responseFile: { path, overwrite }` saves binary/file output with mode `600` and
+returns path, bytes and content type. The target can reside on another host.
+Source-file edits after requesting approval do not change the frozen operation.
+Staging is cleaned up during graceful teardown; unclean shutdown can leave
+protected staging on the execution host.
 
 ## Conversation files
 

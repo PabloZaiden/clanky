@@ -779,6 +779,25 @@ class WorkspaceMcpService {
     return record ? projectWorkspaceMcpServer(record) : null;
   }
 
+  async getServerCredentials(
+    workspaceId: string,
+    serverId: string,
+    ownerUserId?: string,
+  ): Promise<{
+    authMode: WorkspaceMcpServer["authMode"];
+    transport: WorkspaceMcpServer["transport"];
+    credentials: WorkspaceMcpStoredCredentials | null;
+  } | null> {
+    const userId = ownerUserId ?? requireResourceOwnerUserId(workspaceId);
+    const record = await getWorkspaceMcpServer(userId, workspaceId, serverId);
+    if (!record) return null;
+    return {
+      authMode: record.authMode,
+      transport: record.transport,
+      credentials: record.credentials ?? null,
+    };
+  }
+
   async discoverServer(
     workspaceId: string,
     url: string,

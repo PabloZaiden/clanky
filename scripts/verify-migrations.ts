@@ -556,9 +556,23 @@ async function runBaselineV56Scenario(): Promise<void> {
     await bootBinaryAndVerify(dataDir, homeDir, logsDir, "v56-first-boot", async (baseUrl) => {
       const voiceResponse = await fetch(`${baseUrl}/api/voice/settings`);
       assert(voiceResponse.ok, `GET /api/voice/settings failed with ${voiceResponse.status}`);
-      const voice = await voiceResponse.json() as { apiKey?: string | null; live?: { apiKey?: string | null } };
-      assert(voice.apiKey === voiceSecret, "legacy voice apiKey was not decrypted and preserved");
-      assert(voice.live?.apiKey === liveSecret, "legacy live voice apiKey was not decrypted and preserved");
+      const voice = await voiceResponse.json() as {
+        apiKeyConfigured?: boolean;
+        live?: { apiKeyConfigured?: boolean };
+      } & Record<string, unknown>;
+      assert(!("apiKey" in voice), "GET /api/voice/settings should omit apiKey");
+      assert(voice.apiKeyConfigured === true, "legacy voice apiKeyConfigured should be true");
+      assert(voice.live?.apiKeyConfigured === true, "legacy live voice apiKeyConfigured should be true");
+
+      const voiceKeyResponse = await fetch(`${baseUrl}/api/voice/settings/api-key`);
+      assert(voiceKeyResponse.ok, `GET /api/voice/settings/api-key failed with ${voiceKeyResponse.status}`);
+      const voiceKey = await voiceKeyResponse.json() as { apiKey?: string | null };
+      assert(voiceKey.apiKey === voiceSecret, "legacy voice apiKey was not decrypted and preserved");
+
+      const liveKeyResponse = await fetch(`${baseUrl}/api/voice/settings/live-api-key`);
+      assert(liveKeyResponse.ok, `GET /api/voice/settings/live-api-key failed with ${liveKeyResponse.status}`);
+      const liveKey = await liveKeyResponse.json() as { apiKey?: string | null };
+      assert(liveKey.apiKey === liveSecret, "legacy live voice apiKey was not decrypted and preserved");
     });
 
     const upgraded = new Database(dbPath, { readonly: true });

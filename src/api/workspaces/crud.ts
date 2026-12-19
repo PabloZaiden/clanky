@@ -113,10 +113,10 @@ export const crudRoutes = defineRoutes({
       GET: {
         delegation: workspaceOperation("workspace", { collection: true }),
         partialResults: { header: "X-Clanky-Partial" },
-        description: "List public workspace summaries.",
+        description: "List workspace summaries.",
         requestSchema: undefined,
         querySchema: SensitiveQuerySchema,
-        automation: { policy: "read", hiddenQuery: ["sensitive"] },
+        automation: { policy: "read" },
       },
       POST: {
         delegation: workspaceAdministrationOperation("workspace", "workspace-create"),
@@ -207,17 +207,17 @@ export const crudRoutes = defineRoutes({
     operations: {
       GET: {
         delegation: workspaceOperation("workspace"),
-        description: "Read public workspace details and scratchpad.",
+        description: "Read workspace details and scratchpad.",
         requestSchema: undefined,
         querySchema: SensitiveQuerySchema,
-        automation: { policy: "read", hiddenQuery: ["sensitive"] },
+        automation: { policy: "read" },
       },
       PUT: {
         delegation: { ...workspaceOperation("workspace"), action: "scratchpad" },
         description: "Update workspace details, execution host, adapter, privacy, or scratchpad.",
         requestSchema: UpdateWorkspaceRequestSchema,
         querySchema: SensitiveQuerySchema,
-        automation: { policy: "confirm", reason: "May change execution authority or grant Clanky context access.", hiddenQuery: ["sensitive"] },
+        automation: { policy: "confirm", reason: "May change execution authority or grant Clanky context access." },
       },
       DELETE: {
         delegation: workspaceAdministrationOperation(),

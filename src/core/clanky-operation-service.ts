@@ -71,25 +71,6 @@ export interface PreparedOperation {
   files?: OperationFiles;
 }
 
-const SECRET_INPUTS = new Set([
-  "apikey", "apikeys", "password", "credentialtoken", "encryptedcredential",
-  "privatekey", "authorization", "cookie", "accesstoken", "refreshtoken",
-  "bearertoken", "clientsecret", "pat", "authorizationcode",
-  "credentials", "pastedcallbackurl", "confirmationcode",
-  "token", "secret", "webhookurl", "enrollmenttoken", "invitationtoken", "invitation", "locktoken",
-]);
-
-function assertSafeInputs(value: unknown): void {
-  if (!value || typeof value !== "object") return;
-  for (const [key, child] of Object.entries(value)) {
-    const name = key.replace(/[-_]/g, "").toLowerCase();
-    if (SECRET_INPUTS.has(name) && !(name === "secret" && typeof child === "boolean")) {
-      throw new DomainError("voice_operation_invalid", "Credential material must use a private input file, not inline tool arguments.");
-    }
-    assertSafeInputs(child);
-  }
-}
-
 function namedValues(values: ExecuteOperationInput["query"]): Record<string, string> {
   const result: Record<string, string> = Object.create(null);
   for (const { name, value } of values) {
@@ -240,12 +221,15 @@ export class ClankyOperationService {
   }
 
   describe(authority: OperationAuthority, id: string, options: {
-    section?: "overview" | "query" | "body";
+    section?: "overview" | "query" | "body" | "response";
     cursor?: string;
     maxBytes?: number;
   } = {}) {
     const { entry, method, metadata } = this.requireOperation(id, authority);
     const automation = metadata.automation!;
+    const responseSchema = metadata.responseSchema
+      ? routeSchemaToJsonSchema(executableSchema(metadata.responseSchema), { io: "output" })
+      : undefined;
     const description = {
       operationId: id,
       description: metadata.description,
@@ -254,23 +238,27 @@ export class ClankyOperationService {
       parameters: compileRoutePatterns(entry.path, entry.cliPath).api.captures.map(({ name }) => name),
       querySchema: publicSchema(metadata.querySchema, automation.hiddenQuery),
       requestSchema: publicSchema(metadata.requestSchema, automation.hiddenInputs),
+      ...(responseSchema ? { responseSchema } : {}),
       ...(automation.execution?.requestFormat === "raw" ? { bodyFileRequired: true } : {}),
       ...(automation.execution?.requestHeaders?.length ? { requestHeaders: automation.execution.requestHeaders } : {}),
-      ...(automation.execution?.privateResponse || automation.execution?.responseFormat === "file"
+      ...(automation.execution?.responseFormat === "file"
         ? { responseFileRequired: true } : {}),
       method,
     };
     const source = (options.section === "query" ? description.querySchema
-      : options.section === "body" ? description.requestSchema : description) ?? null;
+      : options.section === "body" ? description.requestSchema
+      : options.section === "response" ? description.responseSchema : description) ?? null;
     const maxBytes = options.maxBytes ?? CONTROL_READ_BYTES;
     if (!options.cursor && readBytes(source) <= maxBytes) return source;
     if (!options.section || options.section === "overview") {
+      const contractSections = responseSchema ? ["query", "body", "response"] : ["query", "body"];
       return {
         ...description,
         querySchema: undefined,
         requestSchema: undefined,
-        contractSections: ["query", "body"],
-        message: "Read the query and body sections separately; follow their nextCursor to read complete contracts.",
+        responseSchema: undefined,
+        contractSections,
+        message: "Read the query, body, and response sections separately; follow their nextCursor to read complete contracts.",
       };
     }
     return contentReadPage({
@@ -287,7 +275,7 @@ export class ClankyOperationService {
     if (execution?.requestFormat === "raw" && !input.bodyFile) {
       throw new DomainError("control_body_file_required", "This operation requires a bodyFile on the execution host.");
     }
-    if ((execution?.privateResponse || execution?.responseFormat === "file") && !input.responseFile) {
+    if (execution?.responseFormat === "file" && !input.responseFile) {
       throw new DomainError("control_response_file_required", "This operation requires a responseFile on the execution host.");
     }
     if (!input.bodyFile && !input.responseFile && !input.headersFile) return this.prepare(authority, input, options);
@@ -314,8 +302,8 @@ export class ClankyOperationService {
     if (automation.execution?.requestFormat === "raw" && !options.files?.raw) {
       throw new DomainError("control_body_file_required", "This operation requires a frozen bodyFile.");
     }
-    if ((automation.execution?.privateResponse || automation.execution?.responseFormat === "file") && !options.files?.responseFile) {
-      throw new DomainError("control_response_file_required", "This operation requires private file delivery.");
+    if (automation.execution?.responseFormat === "file" && !options.files?.responseFile) {
+      throw new DomainError("control_response_file_required", "This operation requires file delivery.");
     }
     const patterns = compileRoutePatterns(entry.path, entry.cliPath);
     const parameters = namedValues(input.parameters);
@@ -334,7 +322,6 @@ export class ClankyOperationService {
       throw new DomainError("voice_operation_invalid", "The normalized path does not identify the requested operation.");
     }
     const query = namedValues(input.query);
-    assertSafeInputs(query);
     if (automation.hiddenQuery?.some((name) => Object.hasOwn(query, name))) {
       throw new DomainError("voice_operation_invalid", "This query input is not available for control operations.");
     }
@@ -361,7 +348,6 @@ export class ClankyOperationService {
       body = options.files.body;
     } else if (input.bodyJson !== null) {
       body = JSON.parse(input.bodyJson);
-      assertSafeInputs(body);
     }
     const bodySchema = executableSchema(metadata.requestSchema);
     assertPublicInputs(bodySchema, body, automation.hiddenInputs);
@@ -395,7 +381,6 @@ export class ClankyOperationService {
       && entry.methods.includes("GET")
       && compileRoutePatterns(entry.path, entry.cliPath).api.captures.length > 0
       && this.metadata(authority, entry, "GET").automation.policy === "read"
-      && !this.metadata(authority, entry, "GET").automation.execution?.privateResponse
       && this.metadata(authority, entry, "GET").automation.execution?.responseFormat !== "file"
       && (executableSchema(resolveRouteOperation(entry, "GET").querySchema)?.safeParse({}).success ?? true)
       && authority.allows(entry, "GET")).sort((left, right) => right.path.length - left.path.length)[0];
