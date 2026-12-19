@@ -168,10 +168,12 @@ in app-owned adapters, not silently convert/reset them.
   UUID fallback names unless needed for an actual user task.
 - Use framework `useToast` for transient feedback; persistent errors/loading
   belong inline. Do not create another toast queue/provider.
-- Preserve native toolbar/header actions and mobile safe-area layout. Use
-  `max(spacing, inset)` rather than stacking duplicate bottom clearance.
-  Only top-band occlusions may replace top clearance; full-height side regions
-  retain the separate top safe area.
+- Preserve native toolbar/header actions and mobile safe-area layout. Under
+  native toolbar presentation, primary header actions stay visible in the web
+  header when they fit and fall back to `snapshot.primary` only when collapsed,
+  without duplication. Use `max(spacing, inset)` rather than stacking duplicate
+  bottom clearance. Only top-band occlusions may replace top clearance;
+  full-height side regions retain the separate top safe area.
 - Use `useVisualViewport` and opt-in focus-preserving buttons when custom
   keyboard-driven content needs them; leave keyboard activation native.
 - Sidebar ready snapshots control pin retirement. Temporary loading/error
