@@ -11,7 +11,7 @@ harness subagents.
 | --- | --- | --- | --- |
 | GitHub Copilot | `copilot` | `copilot` | Installed and authenticated Copilot CLI supporting protocol 4 |
 | Codex | `codex` | `codex` | Installed and authenticated current Codex CLI, using app-server |
-| OpenCode 2 | `opencode2` | `opencode` | Installed current `opencode2` runtime for generation 2 |
+| OpenCode 2 | `opencode2` | `opencode` | Installed OpenCode 2 CLI (`opencode2` or `opencode`) |
 | Claude Agent | `claude` | `claude` | Installed Claude Code CLI, controlled through the Claude Agent SDK |
 
 Native adapters are experimental. Install and authenticate the harness on the

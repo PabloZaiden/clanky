@@ -9,6 +9,13 @@ import { join } from "node:path";
 import { z } from "zod";
 import { HarnessError } from "../harness-errors";
 
+export function resolveOpenCodeExecutable(env?: NodeJS.ProcessEnv): string | undefined {
+  const pathEnv = env?.["PATH"] ?? process.env["PATH"];
+  return Bun.which("opencode2", { PATH: pathEnv })
+    ?? Bun.which("opencode", { PATH: pathEnv })
+    ?? undefined;
+}
+
 export class OpenCodeRuntime {
   private closing?: Promise<void>;
   private readonly failures = new Set<(error: Error) => void>();
@@ -31,7 +38,7 @@ export class OpenCodeRuntime {
     isolateProfile?: boolean;
   }, signal?: AbortSignal): Promise<OpenCodeRuntime> {
     if (signal?.aborted) throw new HarnessError("harness_connection_aborted", "OpenCode startup was cancelled.");
-    const executable = options.executable ?? Bun.which("opencode2", { PATH: options.env?.["PATH"] ?? process.env["PATH"] });
+    const executable = options.executable ?? resolveOpenCodeExecutable(options.env);
     if (!executable) throw new HarnessError("harness_runtime_unavailable", "OpenCode 2 CLI is not installed on the execution host.");
     const isolateProfile = options.isolateProfile ?? true;
     const profile = isolateProfile
