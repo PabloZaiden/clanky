@@ -77,7 +77,6 @@ export function buildSidebarDomainNodes({
         chatNode: item.chatNode,
         idPrefix: "chat",
         id: item.key,
-        pinId: item.key,
         ancestors: item.kind === "chat" ? [item.workspace] : [item.host],
         subtitle: item.kind === "chat" ? item.workspaceName : item.host.name,
         ...ACTIVE_WORK_ITEM_PRESENTATION,
