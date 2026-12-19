@@ -14,7 +14,13 @@ import {
 } from "@/shared/message-attachments";
 import { DomainError } from "../domain/domain-error";
 import { runWithCurrentUser } from "../context/user-context";
-import { executeLiveVoiceTool, liveVoiceToolDefinitions, LIVE_VOICE_SESSION_END_REQUEST } from "./live-voice-tools";
+import {
+  executeLiveVoiceChatRedactorTool,
+  executeLiveVoiceTool,
+  liveVoiceChatRedactorToolDefinitions,
+  liveVoiceToolDefinitions,
+  LIVE_VOICE_SESSION_END_REQUEST,
+} from "./live-voice-tools";
 import { ControlActions } from "./control-actions";
 import { LiveVoiceObserver } from "./live-voice-observer";
 import type { ClankyOperationService, OperationAuthority } from "./clanky-operation-service";
@@ -71,6 +77,10 @@ export class LiveVoiceCall {
   readonly observer: LiveVoiceObserver;
   readonly conversation: LiveVoiceConversation;
   readonly chatBridge?: LiveVoiceChatBridge;
+  private readonly chatRedactorMode: boolean;
+  private chatBridgeProcessing = false;
+  private chatBridgeIntention: string | null = null;
+  private delegationIntention: string | null = null;
   started = false;
   lastHeartbeat = Date.now();
   closePromise?: Promise<LiveVoiceCallState>;
@@ -149,17 +159,27 @@ export class LiveVoiceCall {
         id: result.operationId, parameters: { id: target.id },
       }, result),
     });
+    this.chatRedactorMode = scope.mode === "chat" && Boolean(scope.credentials.textModel);
     if (scope.mode === "chat" && scope.chat) {
       this.chatBridge = new LiveVoiceChatBridge({
         callId: scope.id,
         chatId: scope.chat.id,
+        delegationMode: this.chatRedactorMode ? "redactor" : "client",
         initialStatus: scope.chat.status,
         initialPaused: this.state.paused,
         clientId: scope.clientId,
         user: scope.user,
         sendSideband: (event) => this.connection.send(event),
         requestSnapshot: () => this.requestCameraSnapshot(),
-        onActivity: (processing, intention) => this.setProcessing(processing, intention),
+        onActivity: (processing, intention) => {
+          this.chatBridgeProcessing = processing;
+          this.chatBridgeIntention = processing ? intention : null;
+          if (this.chatRedactorMode) {
+            this.syncProcessing();
+          } else {
+            this.setProcessing(processing, intention);
+          }
+        },
         onChatNameChange: (name) => { this.state.chatName = name; },
         onChatDeleted: () => this.ended(),
       });
@@ -210,8 +230,14 @@ export class LiveVoiceCall {
     }
     if (this.state.status !== "active" && this.state.status !== "connecting") return;
     if (this.chatBridge) {
-      this.chatBridge.handleLiveEvent(event);
-      return;
+      if (!this.chatRedactorMode) {
+        this.chatBridge.handleLiveEvent(event);
+        return;
+      }
+      if (event.type === "session.thinking.appended" || event.type === "session.commentary.appended") {
+        this.chatBridge.handleLiveEvent(event);
+        return;
+      }
     }
     if (event.type === "session.delegation.created") {
       const delegation = event["delegation"];
@@ -223,7 +249,12 @@ export class LiveVoiceCall {
             pending: 0, collecting: true, hasTools: false, calls: new Map(), outputs: [], requests: [],
             itemBytes: 0,
           });
-          this.setProcessing(true);
+          if (this.chatRedactorMode) {
+            this.chatBridge?.setDelegationBusy(true);
+            this.syncProcessing();
+          } else {
+            this.setProcessing(true);
+          }
         }
       }
     }
@@ -268,7 +299,15 @@ export class LiveVoiceCall {
         group.timing.finish(true);
         this.delegations.delete(id);
       }
-      this.setProcessing(this.delegations.size > 0);
+      if (this.chatRedactorMode) {
+        if (this.delegations.size === 0) {
+          this.delegationIntention = null;
+        }
+        this.chatBridge?.setDelegationBusy(this.delegations.size > 0);
+        this.syncProcessing();
+      } else {
+        this.setProcessing(this.delegations.size > 0);
+      }
       if (this.finishGoodbyeIfIdle()) return;
       this.flushCommentary();
     }
@@ -324,19 +363,30 @@ export class LiveVoiceCall {
   private startTool(group: Delegation, request: { callId: string; name: string; args: string; readBytes: number; queuedAt: number }): void {
     const { callId, name, args, readBytes } = request;
     const itemBytes = group.itemBytes;
-    const tool = liveVoiceToolDefinitions.some((definition) => definition.name === name) ? name : "unsupported";
+    const activeDefinitions = this.chatRedactorMode ? liveVoiceChatRedactorToolDefinitions : liveVoiceToolDefinitions;
+    const tool = activeDefinitions.some((definition) => definition.name === name) ? name : "unsupported";
     const completeTiming = group.timing.toolStarted({ requestId: callId, tool, queuedAt: request.queuedAt });
     const operation = (async () => {
       let outcome: Parameters<typeof completeTiming>[0] = { ok: false };
       try {
-        let result = name === "clanky_list_operations" && itemBytes < LIVE_TOOL_BATCH_BYTES ? {
-          ok: false, code: "voice_operation_index_requires_standalone_call", completion: "not_executed",
-          message: "Call clanky_list_operations alone to receive the complete index within the Live output budget.",
-        } : await executeLiveVoiceTool({
-          service: this.scope.service, actions: this.actions, observer: this.observer,
-          requestId: callId, name, rawArguments: args, maxReadBytes: readBytes,
-          onIntention: (intention) => this.setProcessing(true, intention),
-        });
+        let result = this.chatRedactorMode && this.chatBridge
+          ? await executeLiveVoiceChatRedactorTool({
+              name,
+              rawArguments: args,
+              onIntention: (intention) => {
+                this.delegationIntention = intention;
+                this.syncProcessing();
+              },
+              sendToChat: (message, intention) => this.chatBridge!.dispatchRedactedMessage(message, intention),
+            })
+          : name === "clanky_list_operations" && itemBytes < LIVE_TOOL_BATCH_BYTES ? {
+              ok: false, code: "voice_operation_index_requires_standalone_call", completion: "not_executed",
+              message: "Call clanky_list_operations alone to receive the complete index within the Live output budget.",
+            } : await executeLiveVoiceTool({
+              service: this.scope.service, actions: this.actions, observer: this.observer,
+              requestId: callId, name, rawArguments: args, maxReadBytes: readBytes,
+              onIntention: (intention) => this.setProcessing(true, intention),
+            });
         if (isRecord(result) && result["code"] === LIVE_VOICE_SESSION_END_REQUEST) {
           const blockers = [
             ...(group.pending !== 1 ? ["other_tools_pending"] : []),
@@ -475,6 +525,14 @@ export class LiveVoiceCall {
     this.chatBridge?.setPaused(paused);
     this.emitActivity();
     if (!paused) this.flushPausedUpdates();
+  }
+
+  private syncProcessing(): void {
+    const processing = this.delegations.size > 0 || this.chatBridgeProcessing;
+    const intention = processing
+      ? (this.chatBridgeProcessing ? (this.chatBridgeIntention ?? this.delegationIntention) : this.delegationIntention)
+      : null;
+    this.setProcessing(processing, intention);
   }
 
   private setProcessing(processing: boolean, intention = processing ? this.state.intention : null): void {

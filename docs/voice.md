@@ -63,17 +63,26 @@ Live has two modes selected automatically from your current view, separate from
 Control chats. Start it with the microphone button immediately left of Quick
 Chat in the sidebar.
 
-- **Chat-bound Live voice (`client` delegation):** When started inside an owned,
+- **Chat-bound Live voice:** When started inside an owned,
   writable chat, Live binds directly to that chat and uses the chat's own agent,
-  model, workspace and tools as its reasoning and action backend. It does not
-  require a separate shared text generation model. Recent chat text seeds the
-  initial voice context, spoken requests are saved cleanly in the chat
-  transcript while the harness receives concise voice-turn guidance (preferring
-  spoken summaries and avoiding blocking interactive prompts), and tool progress
-  plus completed, cleaned assistant replies are delivered back to GPT-Live via
-  `session.thinking.append` and `session.commentary.append`. Navigating to
-  another view keeps the call bound to that chat; ending the call never cancels
-  running chat work.
+  model, workspace and tools as its reasoning and action backend. Recent chat
+  text seeds the initial voice context, messages sent to the chat are saved
+  cleanly in the transcript while the harness receives concise voice-turn
+  guidance (preferring spoken summaries and avoiding blocking interactive
+  prompts), and tool progress plus completed, cleaned assistant replies are
+  delivered back to GPT-Live via `session.thinking.append` and
+  `session.commentary.append`.
+  - When a shared text generation model (`models.text`) is configured,
+    chat-bound Live uses `responses` delegation with a lightweight intent
+    redactor (`send_to_chat` and `keep_in_voice`). Voice acts as a
+    conversational companion that strips filler, self-corrections, and
+    verbal/visual trigger rules before sending a clean, self-contained request
+    to the chat agent, while keeping brainstorming and deferred rules in voice.
+  - When `models.text` is blank, chat-bound Live falls back automatically to
+    `client` delegation and forwards spoken turns directly to the chat without
+    requiring a separate text model.
+  - Navigating to another view keeps the call bound to that chat; ending the
+    call never cancels running chat work.
 - **Global Live voice (`responses` delegation):** When started outside a chat
   (such as on Home, a workspace, a server or Settings, or on a read-only chat),
   Live runs as a global Clanky assistant backed by the configured shared text
@@ -140,7 +149,8 @@ global Live voice is used, both the Live model and the shared text model must
 be accessible from that endpoint.
 
 The endpoint must implement GPT-Live with WebRTC, authenticated sideband and
-delegation (`client` for chat-bound calls; `responses` for global calls), not
+delegation (`responses` for global calls and chat-bound intent redaction when a
+shared text model is configured; `client` for Live-only chat-bound calls), not
 merely offer a compatible `/responses` route.
 Compatible URL roots include `https://api.openai.com/v1` and an Azure OpenAI
 resource with `/openai/v1`. There is no Azure-only model or workspace setting.
