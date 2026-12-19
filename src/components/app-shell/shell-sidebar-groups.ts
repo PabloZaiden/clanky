@@ -7,16 +7,13 @@ import type {
 } from "@/shared";
 import {
   buildActiveWorkSidebarItems,
-  buildChatHistorySidebarItems,
   getActiveWorkItemTimestamp,
-  type SidebarChatHistoryItem,
   type SidebarExecutionHostNode,
   type SidebarWorkspaceGroupNode,
 } from "./shell-types";
 import {
   ACTIVE_WORK_ITEM_PRESENTATION,
   renderActiveWorkSidebarItem,
-  sortSidebarNodesByActivity,
 } from "./shell-sidebar-utils";
 import {
   createWorkspaceSidebarNode,
@@ -73,22 +70,19 @@ export function buildSidebarDomainNodes({
   contexts,
 }: BuildSidebarDomainNodesOptions): SidebarNode[] {
   const capabilities = getClankyClientCapabilities();
-  const createWorkChatNode = (item: SidebarChatHistoryItem): SidebarNode => {
-    const workspace = item.kind === "chat" ? item.workspace : undefined;
-    return createChatSidebarNode({
-      chatNode: item.chatNode,
-      idPrefix: "chat",
-      id: item.key,
-      pinId: item.key,
-      ancestors: item.kind === "chat" ? [item.workspace] : [item.host],
-      subtitle: item.kind === "chat" ? item.workspaceName : item.host.name,
-      ...ACTIVE_WORK_ITEM_PRESENTATION,
-      render: renderActiveWorkSidebarItem("Chat", getActiveWorkItemTimestamp(item), workspace),
-    }, contexts.chat);
-  };
   const activeWork = buildActiveWorkSidebarItems(sidebarWorkspaceGroups, { executionHostNodes }).map((item): SidebarNode => {
     if (item.kind === "chat" || item.kind === "execution-host-chat") {
-      return createWorkChatNode(item);
+      const workspace = item.kind === "chat" ? item.workspace : undefined;
+      return createChatSidebarNode({
+        chatNode: item.chatNode,
+        idPrefix: "chat",
+        id: item.key,
+        pinId: item.key,
+        ancestors: item.kind === "chat" ? [item.workspace] : [item.host],
+        subtitle: item.kind === "chat" ? item.workspaceName : item.host.name,
+        ...ACTIVE_WORK_ITEM_PRESENTATION,
+        render: renderActiveWorkSidebarItem("Chat", getActiveWorkItemTimestamp(item), workspace),
+      }, contexts.chat);
     }
     if (item.kind === "terminal-session") {
       const terminalId = item.sessionNode.session.config.id;
@@ -132,13 +126,6 @@ export function buildSidebarDomainNodes({
       render: renderActiveWorkSidebarItem("Terminal", getActiveWorkItemTimestamp(item)),
     }, contexts.terminal);
   });
-  const done = sortSidebarNodesByActivity(
-    buildChatHistorySidebarItems(sidebarWorkspaceGroups, { executionHostNodes }).map((item) => ({
-      node: createWorkChatNode(item),
-      lastActivityAt: getActiveWorkItemTimestamp(item),
-    })),
-  );
-
   const automationNodes = buildAutomationSidebarNodes(
     automations,
     workspaces,
@@ -166,9 +153,6 @@ export function buildSidebarDomainNodes({
   return [
     ...(activeWork.length > 0
       ? [{ type: "section" as const, id: "active-work", title: "Active work", children: activeWork }]
-      : []),
-    ...(done.length > 0
-      ? [{ type: "section" as const, id: "done", title: "Done", children: done }]
       : []),
     {
       type: "section" as const,
