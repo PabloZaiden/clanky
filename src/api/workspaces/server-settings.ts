@@ -43,17 +43,17 @@ export const serverSettingsRoutes = defineRoutes({
     operations: {
       GET: {
         delegation: workspaceAdministrationOperation(),
-        description: "Read the workspace's public agent adapter and provider settings.",
+        description: "Read the workspace's agent adapter and provider settings.",
         requestSchema: undefined,
         querySchema: SensitiveQuerySchema,
-        automation: { policy: "read", hiddenQuery: ["sensitive"] },
+        automation: { policy: "read" },
       },
       PUT: {
         delegation: workspaceAdministrationOperation(),
         description: "Change the workspace's agent adapter and provider.",
         requestSchema: ServerSettingsSchema,
         querySchema: SensitiveQuerySchema,
-        automation: { policy: "confirm", reason: "Changes the workspace runtime and may install the selected adapter.", hiddenQuery: ["sensitive"] },
+        automation: { policy: "confirm", reason: "Changes the workspace runtime and may install the selected adapter." },
       },
     },
     async GET(req: Request, ctx) {

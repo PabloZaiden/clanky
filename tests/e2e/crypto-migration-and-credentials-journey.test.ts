@@ -4,20 +4,25 @@ import { CookieJar, bootstrapOwner, completeUserSetup, requestWithCookies } from
 
 interface VoiceSettingsResponse {
   baseUrl: string;
-  apiKey: string | null;
   apiKeyConfigured: boolean;
   live: {
     useVoiceProvider: boolean;
     baseUrl: string;
-    apiKey: string | null;
     apiKeyConfigured: boolean;
     model: string;
   };
 }
 
+interface VoiceApiKeyResponse {
+  apiKey: string | null;
+}
+
 interface NotificationSettingsResponse {
-  webhookUrl: string | null;
   configured: boolean;
+}
+
+interface NotificationWebhookUrlResponse {
+  webhookUrl: string | null;
 }
 
 interface CryptoMigrationResponse {
@@ -56,7 +61,10 @@ test("saved external credentials remain readable via authenticated APIs across r
 
     // Unauthenticated callers cannot read saved credentials or migration status.
     expect((await application.request("/api/voice/settings")).status).toBe(401);
+    expect((await application.request("/api/voice/settings/api-key")).status).toBe(401);
+    expect((await application.request("/api/voice/settings/live-api-key")).status).toBe(401);
     expect((await application.request("/api/preferences/notifications")).status).toBe(401);
+    expect((await application.request("/api/preferences/notifications/webhook-url")).status).toBe(401);
     expect((await application.request("/api/mesh/crypto-migration")).status).toBe(401);
 
     const created = await requestWithCookies(application, owner, "/api/users", {
@@ -103,12 +111,21 @@ test("saved external credentials remain readable via authenticated APIs across r
       }),
     });
     expect(putVoice.status).toBe(200);
-    expect(putVoice.headers.get("cache-control")).toBe("no-store");
-    const putVoiceData = await putVoice.json() as VoiceSettingsResponse;
-    expect(putVoiceData.apiKey).toBe(voiceApiKey);
+    const putVoiceData = await putVoice.json() as VoiceSettingsResponse & Record<string, unknown>;
+    expect("apiKey" in putVoiceData).toBe(false);
+    expect("apiKey" in putVoiceData.live).toBe(false);
     expect(putVoiceData.apiKeyConfigured).toBe(true);
-    expect(putVoiceData.live.apiKey).toBe(liveApiKey);
     expect(putVoiceData.live.apiKeyConfigured).toBe(true);
+
+    const ownerVoiceKeyRes = await application.request("/api/voice/settings/api-key", { apiKey: ownerKey });
+    expect(ownerVoiceKeyRes.status).toBe(200);
+    expect(ownerVoiceKeyRes.headers.get("cache-control")).toBe("no-store");
+    expect(await ownerVoiceKeyRes.json() as VoiceApiKeyResponse).toEqual({ apiKey: voiceApiKey });
+
+    const ownerLiveKeyRes = await application.request("/api/voice/settings/live-api-key", { apiKey: ownerKey });
+    expect(ownerLiveKeyRes.status).toBe(200);
+    expect(ownerLiveKeyRes.headers.get("cache-control")).toBe("no-store");
+    expect(await ownerLiveKeyRes.json() as VoiceApiKeyResponse).toEqual({ apiKey: liveApiKey });
 
     const putWebhook = await application.request("/api/preferences/notifications", {
       method: "PUT",
@@ -116,20 +133,38 @@ test("saved external credentials remain readable via authenticated APIs across r
       body: JSON.stringify({ webhookUrl }),
     });
     expect(putWebhook.status).toBe(200);
-    expect(putWebhook.headers.get("cache-control")).toBe("no-store");
-    const putWebhookData = await putWebhook.json() as NotificationSettingsResponse;
-    expect(putWebhookData.webhookUrl).toBe(webhookUrl);
+    const putWebhookData = await putWebhook.json() as NotificationSettingsResponse & Record<string, unknown>;
+    expect("webhookUrl" in putWebhookData).toBe(false);
     expect(putWebhookData.configured).toBe(true);
+
+    const ownerWebhookRes = await application.request("/api/preferences/notifications/webhook-url", {
+      apiKey: ownerKey,
+    });
+    expect(ownerWebhookRes.status).toBe(200);
+    expect(ownerWebhookRes.headers.get("cache-control")).toBe("no-store");
+    expect(await ownerWebhookRes.json() as NotificationWebhookUrlResponse).toEqual({ webhookUrl });
 
     // A standard user cannot read the owner's credentials or the owner-only migration endpoint.
     const memberVoice = await application.json<VoiceSettingsResponse>("/api/voice/settings", { apiKey: memberKey });
-    expect(memberVoice.data.apiKey).toBeNull();
-    expect(memberVoice.data.live.apiKey).toBeNull();
+    expect(memberVoice.data.apiKeyConfigured).toBe(false);
+    expect(memberVoice.data.live.apiKeyConfigured).toBe(false);
+    expect(
+      (await application.json<VoiceApiKeyResponse>("/api/voice/settings/api-key", { apiKey: memberKey })).data,
+    ).toEqual({ apiKey: null });
+    expect(
+      (await application.json<VoiceApiKeyResponse>("/api/voice/settings/live-api-key", { apiKey: memberKey })).data,
+    ).toEqual({ apiKey: null });
     const memberWebhook = await application.json<NotificationSettingsResponse>(
       "/api/preferences/notifications",
       { apiKey: memberKey },
     );
-    expect(memberWebhook.data.webhookUrl).toBeNull();
+    expect(memberWebhook.data.configured).toBe(false);
+    expect(
+      (await application.json<NotificationWebhookUrlResponse>(
+        "/api/preferences/notifications/webhook-url",
+        { apiKey: memberKey },
+      )).data,
+    ).toEqual({ webhookUrl: null });
     expect((await application.request("/api/mesh/crypto-migration", { apiKey: memberKey })).status).toBe(403);
 
     // Complete a real device-auth exchange so the signing key is initialized and verify ES384 JWT issuance.
@@ -174,22 +209,41 @@ test("saved external credentials remain readable via authenticated APIs across r
     expect(migration.data.deviceAuthJwt?.migrated).toBe(true);
     expect(migration.data.complete).toBe(true);
 
-    // Restart with the same data directory and confirm plaintext credentials survive cleanly.
+    // Restart with the same data directory and confirm plaintext credentials survive cleanly via dedicated endpoints
+    // while general configuration endpoints continue omitting sensitive values.
     await application.stop();
     await application.start({ disablePasskey: false, requestHostname: "localhost" });
 
     const persistedVoice = await application.request("/api/voice/settings", { apiKey: ownerKey });
     expect(persistedVoice.status).toBe(200);
-    expect(persistedVoice.headers.get("cache-control")).toBe("no-store");
-    const persistedVoiceData = await persistedVoice.json() as VoiceSettingsResponse;
-    expect(persistedVoiceData.apiKey).toBe(voiceApiKey);
-    expect(persistedVoiceData.live.apiKey).toBe(liveApiKey);
+    const persistedVoiceData = await persistedVoice.json() as VoiceSettingsResponse & Record<string, unknown>;
+    expect("apiKey" in persistedVoiceData).toBe(false);
+    expect("apiKey" in persistedVoiceData.live).toBe(false);
+    expect(persistedVoiceData.apiKeyConfigured).toBe(true);
+    expect(persistedVoiceData.live.apiKeyConfigured).toBe(true);
+
+    const persistedVoiceKey = await application.request("/api/voice/settings/api-key", { apiKey: ownerKey });
+    expect(persistedVoiceKey.status).toBe(200);
+    expect(persistedVoiceKey.headers.get("cache-control")).toBe("no-store");
+    expect(await persistedVoiceKey.json() as VoiceApiKeyResponse).toEqual({ apiKey: voiceApiKey });
+
+    const persistedLiveKey = await application.request("/api/voice/settings/live-api-key", { apiKey: ownerKey });
+    expect(persistedLiveKey.status).toBe(200);
+    expect(persistedLiveKey.headers.get("cache-control")).toBe("no-store");
+    expect(await persistedLiveKey.json() as VoiceApiKeyResponse).toEqual({ apiKey: liveApiKey });
 
     const persistedWebhook = await application.request("/api/preferences/notifications", { apiKey: ownerKey });
     expect(persistedWebhook.status).toBe(200);
-    expect(persistedWebhook.headers.get("cache-control")).toBe("no-store");
-    const persistedWebhookData = await persistedWebhook.json() as NotificationSettingsResponse;
-    expect(persistedWebhookData.webhookUrl).toBe(webhookUrl);
+    const persistedWebhookData = await persistedWebhook.json() as NotificationSettingsResponse & Record<string, unknown>;
+    expect("webhookUrl" in persistedWebhookData).toBe(false);
+    expect(persistedWebhookData.configured).toBe(true);
+
+    const persistedWebhookUrl = await application.request("/api/preferences/notifications/webhook-url", {
+      apiKey: ownerKey,
+    });
+    expect(persistedWebhookUrl.status).toBe(200);
+    expect(persistedWebhookUrl.headers.get("cache-control")).toBe("no-store");
+    expect(await persistedWebhookUrl.json() as NotificationWebhookUrlResponse).toEqual({ webhookUrl });
   } catch (error) {
     console.error(await application.diagnostics());
     throw error;

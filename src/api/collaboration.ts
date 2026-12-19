@@ -48,7 +48,7 @@ export const collaborationRoutes = defineRoutes({
       GET: { automation: { policy: "read" } },
       POST: {
         requestSchema: CreateCollaborationInvitationSchema,
-        automation: executionAutomation("confirm", "Creates a private invitation granting workspace access.", { privateResponse: true }),
+        automation: executionAutomation("confirm", "Creates an invitation granting workspace access."),
       },
     },
     async GET() {

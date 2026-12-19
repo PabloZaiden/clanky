@@ -66,8 +66,8 @@ export const meshRoutes = defineRoutes({
     sameOrigin: "mutations",
     description: "List or create single-use worker enrollment tokens.",
     operations: {
-      GET: { requestSchema: undefined, querySchema: undefined, automation: executionAutomation("read", "Reads private Mesh enrollment credentials.", { privateResponse: true }) },
-      POST: { requestSchema: CreateMeshEnrollmentTokenRequestSchema, querySchema: undefined, automation: executionAutomation("confirm", "Creates private Mesh enrollment credentials.", { privateResponse: true }) },
+      GET: { requestSchema: undefined, querySchema: undefined, automation: executionAutomation("read", "Reads Mesh enrollment credentials.") },
+      POST: { requestSchema: CreateMeshEnrollmentTokenRequestSchema, querySchema: undefined, automation: executionAutomation("confirm", "Creates Mesh enrollment credentials.") },
     },
     tags: ["mesh", "workers"],
     async GET(_req, ctx): Promise<Response> {

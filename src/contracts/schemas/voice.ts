@@ -19,6 +19,41 @@ const VoiceModelsSchema = z.object({
   text: z.string().trim().max(200, "text model is too long"),
 });
 
+export const VoiceCapabilityStatusSchema = z.object({
+  configured: z.boolean(),
+  validated: z.boolean(),
+  state: z.enum(["unconfigured", "unvalidated", "valid", "invalid"]),
+  checkedAt: z.string().nullable(),
+  error: z.string().nullable(),
+}).strict();
+
+export const VoiceSettingsResponseSchema = z.object({
+  baseUrl: z.string(),
+  apiKeyConfigured: z.boolean(),
+  models: VoiceModelsSchema,
+  languageHints: z.array(z.enum(VOICE_LANGUAGE_HINTS)),
+  capabilities: z.object({
+    transcription: VoiceCapabilityStatusSchema,
+    text: VoiceCapabilityStatusSchema,
+    live: VoiceCapabilityStatusSchema,
+  }).strict(),
+  piper: z.object({ available: z.boolean() }).strict(),
+  live: z.object({
+    useVoiceProvider: z.boolean(),
+    baseUrl: z.string(),
+    apiKeyConfigured: z.boolean(),
+    model: z.string(),
+    voice: z.union([z.literal(""), z.enum(LIVE_VOICE_IDS)]),
+    personalInstructions: z.string(),
+    configured: z.boolean(),
+    globalConfigured: z.boolean(),
+  }).strict(),
+}).strict();
+
+export const VoiceApiKeyResponseSchema = z.object({
+  apiKey: z.string().nullable(),
+}).strict();
+
 export const VoiceSettingsUpdateSchema = z.object({
   baseUrl: z.string().trim().max(2_000, "base URL is too long"),
   apiKey: z.string().trim().max(10_000, "API key is too long").optional(),

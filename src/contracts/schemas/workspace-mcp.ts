@@ -221,6 +221,31 @@ export const WorkspaceMcpDiscoveryResultSchema = z.object({
 export const WorkspaceMcpStatusSchema = z.enum(WORKSPACE_MCP_STATUSES);
 export const WorkspaceMcpTransactionStateSchema = z.enum(WORKSPACE_MCP_TRANSACTION_STATES);
 
+export const WorkspaceMcpStoredCredentialsSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("none") }).strict(),
+  z.object({ kind: z.literal("bearer"), token: z.string() }).strict(),
+  z.object({ kind: z.literal("basic_pat"), username: z.string(), pat: z.string() }).strict(),
+  z.object({ kind: z.literal("custom_headers"), headers: z.record(z.string(), z.string()) }).strict(),
+  z.object({ kind: z.literal("stdio_env"), env: z.record(z.string(), z.string()) }).strict(),
+  z.object({
+    kind: z.literal("oauth"),
+    grantId: z.string().optional(),
+    accessToken: z.string().optional(),
+    refreshToken: z.string().optional(),
+    tokenType: z.string().optional(),
+    scope: z.string().optional(),
+    clientSecret: z.string().optional(),
+  }).strict(),
+]);
+
+export const WorkspaceMcpCredentialsResponseSchema = z.object({
+  authMode: z.enum(WORKSPACE_MCP_AUTH_MODES),
+  transport: z.enum(WORKSPACE_MCP_TRANSPORTS),
+  credentials: WorkspaceMcpStoredCredentialsSchema.nullable(),
+}).strict();
+
+export type WorkspaceMcpCredentialsResponse = z.infer<typeof WorkspaceMcpCredentialsResponseSchema>;
+
 /**
  * Worker-side remote MCP execution operations (local or signed Mesh worker RPC).
  */

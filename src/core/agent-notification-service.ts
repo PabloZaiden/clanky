@@ -46,11 +46,14 @@ class AgentNotificationService {
     const webhookUrl = await this.webhookUrl();
     return {
       configured: webhookUrl !== null,
-      webhookUrl,
       payload: await getNotificationPayload(),
       ...await getNotificationPreferences(),
       lastDeliveryError: await getNotificationDeliveryError(),
     };
+  }
+
+  async getWebhookUrl(): Promise<string | null> {
+    return await this.webhookUrl();
   }
 
   async configure(input: unknown): Promise<AgentNotificationSettings> {

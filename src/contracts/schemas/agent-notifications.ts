@@ -54,10 +54,13 @@ export const SetAgentNotificationSettingsSchema = z.object({
 
 export const AgentNotificationSettingsSchema = z.object({
   configured: z.boolean(),
-  webhookUrl: z.string().nullable(),
   payload: NotificationPayloadSchema,
   ...NotificationPreferencesSchema.shape,
   lastDeliveryError: NotificationDeliveryErrorSchema.nullable(),
+}).strict();
+
+export const AgentNotificationWebhookUrlSchema = z.object({
+  webhookUrl: z.string().nullable(),
 }).strict();
 
 // Notification content keeps Listen's limits; custom templates map these same fields.
@@ -71,6 +74,7 @@ export const AgentNotificationSchema = z.object({
 }).strict();
 
 export type AgentNotificationSettings = z.infer<typeof AgentNotificationSettingsSchema>;
+export type AgentNotificationWebhookUrl = z.infer<typeof AgentNotificationWebhookUrlSchema>;
 export type SetAgentNotificationSettings = z.infer<typeof SetAgentNotificationSettingsSchema>;
 export type NotificationPreferences = z.infer<typeof NotificationPreferencesSchema>;
 export type NotificationDeliveryError = z.infer<typeof NotificationDeliveryErrorSchema>;

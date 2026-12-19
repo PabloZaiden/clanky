@@ -5,6 +5,8 @@
 import { defineRoutes, type RouteContext } from "@/platform/server";
 import { executionAutomation } from "./execution-automation";
 import {
+  VoiceApiKeyResponseSchema,
+  VoiceSettingsResponseSchema,
   VoiceSettingsUpdateSchema,
   VoiceTranslationRequestSchema,
   VoiceTranslationResponseSchema,
@@ -89,18 +91,23 @@ const voiceBaseRoutes = defineRoutes({
   "/api/voice/settings": {
     auth: "user",
     sameOrigin: "mutations",
-    description: "Read or update the transcription, shared text-generation, and Live Voice models and personal speaking instructions, plus local Piper support status.",
+    tags: ["voice"],
+    description: "Read or update voice provider, model, Live Voice settings, and Piper support status. Responses omit saved API keys; use GET /api/voice/settings/api-key or GET /api/voice/settings/live-api-key to read saved keys.",
     requestSchema: VoiceSettingsUpdateSchema,
     operations: {
       GET: {
+        description: "Read voice provider, model, capability, and Live Voice settings without saved API keys. Returns JSON VoiceSettings; use GET /api/voice/settings/api-key or GET /api/voice/settings/live-api-key to read saved API keys.",
         requestSchema: undefined,
         querySchema: undefined,
-        automation: executionAutomation("read", "Reads voice provider configuration including saved API keys.", { privateResponse: true }),
+        responseSchema: VoiceSettingsResponseSchema,
+        automation: { policy: "read" },
       },
       PUT: {
+        description: "Update voice provider, model, Live Voice settings, or API keys inline. Returns sanitized JSON VoiceSettings without echoing saved API keys.",
         requestSchema: VoiceSettingsUpdateSchema,
         querySchema: undefined,
-        automation: executionAutomation("confirm", "Changes voice provider configuration or private credentials.", { privateResponse: true }),
+        responseSchema: VoiceSettingsResponseSchema,
+        automation: { policy: "confirm", reason: "Changes voice provider configuration or API keys." },
       },
     },
     async GET(_req: Request, _ctx: RouteContext): Promise<Response> {
@@ -117,6 +124,52 @@ const voiceBaseRoutes = defineRoutes({
       }
       try {
         return Response.json(await voiceManager.updateSettings(result.data), { headers: { "Cache-Control": "no-store" } });
+      } catch (error) {
+        return voiceErrorResponse(error);
+      }
+    },
+  },
+
+  "/api/voice/settings/api-key": {
+    auth: "user",
+    sameOrigin: "mutations",
+    tags: ["voice"],
+    description: "Read only the saved shared Voice provider API key. Returns JSON { \"apiKey\": string | null }.",
+    operations: {
+      GET: {
+        description: "Read only the saved shared Voice provider API key. Returns JSON { \"apiKey\": string | null }.",
+        requestSchema: undefined,
+        querySchema: undefined,
+        responseSchema: VoiceApiKeyResponseSchema,
+        automation: { policy: "read" },
+      },
+    },
+    async GET(_req: Request, _ctx: RouteContext): Promise<Response> {
+      try {
+        return Response.json({ apiKey: await voiceManager.getApiKey() }, { headers: { "Cache-Control": "no-store" } });
+      } catch (error) {
+        return voiceErrorResponse(error);
+      }
+    },
+  },
+
+  "/api/voice/settings/live-api-key": {
+    auth: "user",
+    sameOrigin: "mutations",
+    tags: ["voice"],
+    description: "Read only the saved dedicated Live Voice API key (used when live.useVoiceProvider is false; otherwise read GET /api/voice/settings/api-key). Returns JSON { \"apiKey\": string | null }.",
+    operations: {
+      GET: {
+        description: "Read only the saved dedicated Live Voice API key (used when live.useVoiceProvider is false; otherwise read GET /api/voice/settings/api-key). Returns JSON { \"apiKey\": string | null }.",
+        requestSchema: undefined,
+        querySchema: undefined,
+        responseSchema: VoiceApiKeyResponseSchema,
+        automation: { policy: "read" },
+      },
+    },
+    async GET(_req: Request, _ctx: RouteContext): Promise<Response> {
+      try {
+        return Response.json({ apiKey: await voiceManager.getLiveApiKey() }, { headers: { "Cache-Control": "no-store" } });
       } catch (error) {
         return voiceErrorResponse(error);
       }

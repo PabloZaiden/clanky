@@ -81,7 +81,7 @@ test("an MCP client reads its project and a user approves a requested change", a
   }
 });
 
-test("a general-access workspace chat discovers and creates a stdio MCP server while respecting explicit exclusions and credential safety", async () => {
+test("a general-access workspace chat discovers dedicated secret endpoints, passes inline credentials, and respects explicit exclusions", async () => {
   const application = await E2EApplication.create();
   try {
     await application.start();
@@ -95,6 +95,32 @@ test("a general-access workspace chat discovers and creates a stdio MCP server w
         serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
       }),
     }, 201)).data;
+
+    // Seed saved voice API keys and notification webhook URL so the authorized chat can read them
+    // through dedicated single-purpose endpoints while general reads omit them.
+    const voiceApiKey = "sk-control-voice-secret-123";
+    const liveApiKey = "sk-control-live-secret-456";
+    const webhookUrl = "https://hooks.example.test/control-webhook-secret";
+    await application.json("/api/voice/settings", {
+      method: "PUT",
+      body: JSON.stringify({
+        baseUrl: "https://api.openai.com/v1",
+        apiKey: voiceApiKey,
+        models: { transcription: "gpt-4o-mini-transcribe", text: "gpt-4o-mini" },
+        languageHints: ["en"],
+        live: {
+          useVoiceProvider: false,
+          baseUrl: "https://api.openai.com/v1",
+          apiKey: liveApiKey,
+          model: "gpt-realtime",
+        },
+      }),
+    });
+    await application.json("/api/preferences/notifications", {
+      method: "PUT",
+      body: JSON.stringify({ webhookUrl }),
+    });
+
     const model = (await application.json<Array<{ connected: boolean; providerID: string; modelID: string }>>(
       `/api/models?workspaceId=${workspace.id}`,
     )).data.find((entry) => entry.connected && entry.providerID === "copilot");
@@ -106,9 +132,11 @@ test("a general-access workspace chat discovers and creates a stdio MCP server w
       }),
     }, 201)).data;
 
+    const inlineToken = "ghp_inline_allowed_secret_789";
     const requests = [
       { name: "clanky_list_operations", input: {} },
       { name: "clanky_describe_operation", input: { operationId: "POST /api/workspaces/:id/mcp-servers", section: null, cursor: null } },
+      { name: "clanky_describe_operation", input: { operationId: "GET /api/voice/settings/api-key", section: null, cursor: null } },
       {
         name: "clanky_execute_operation",
         input: {
@@ -122,32 +150,51 @@ test("a general-access workspace chat discovers and creates a stdio MCP server w
       {
         name: "clanky_execute_operation",
         input: {
-          operationId: "POST /api/workspaces/:id/mcp-servers",
-          parameters: [{ name: "id", value: workspace.id }],
+          operationId: "GET /api/voice/settings",
+          parameters: [],
           query: [],
-          bodyJson: JSON.stringify({
-            name: "Inline Secret Server",
-            transport: "stdio",
-            stdio: { command: "npx", args: ["-y", "@example/mcp"] },
-            credentials: { env: { GITHUB_TOKEN: "inline-secret-must-fail" } },
-          }),
-          confirmationDescription: "Attempt to add an MCP server with inline environment credentials.",
+          bodyJson: null,
+          confirmationDescription: null,
         },
       },
       {
         name: "clanky_execute_operation",
         input: {
-          operationId: "POST /api/workspaces/:id/mcp-servers/:serverId/oauth/complete",
-          parameters: [
-            { name: "id", value: workspace.id },
-            { name: "serverId", value: "server-1" },
-          ],
+          operationId: "GET /api/voice/settings/api-key",
+          parameters: [],
           query: [],
-          bodyJson: JSON.stringify({
-            transactionId: "tx-1",
-            pastedCallbackUrl: "https://clanky.example/api/mcp/oauth/callback?code=inline-code&state=abc",
-          }),
-          confirmationDescription: "Attempt to complete OAuth with an inline callback URL.",
+          bodyJson: null,
+          confirmationDescription: null,
+        },
+      },
+      {
+        name: "clanky_execute_operation",
+        input: {
+          operationId: "GET /api/voice/settings/live-api-key",
+          parameters: [],
+          query: [],
+          bodyJson: null,
+          confirmationDescription: null,
+        },
+      },
+      {
+        name: "clanky_execute_operation",
+        input: {
+          operationId: "GET /api/preferences/notifications",
+          parameters: [],
+          query: [],
+          bodyJson: null,
+          confirmationDescription: null,
+        },
+      },
+      {
+        name: "clanky_execute_operation",
+        input: {
+          operationId: "GET /api/preferences/notifications/webhook-url",
+          parameters: [],
+          query: [],
+          bodyJson: null,
+          confirmationDescription: null,
         },
       },
       {
@@ -160,70 +207,118 @@ test("a general-access workspace chat discovers and creates a stdio MCP server w
             name: "WorkIQ",
             transport: "stdio",
             stdio: { command: "npx", args: ["-y", "@microsoft/workiq", "mcp"] },
+            credentials: { env: { GITHUB_TOKEN: inlineToken } },
           }),
-          confirmationDescription: 'Add the local stdio MCP server "WorkIQ" to workspace "General control project".',
+          confirmationDescription: 'Add the local stdio MCP server "WorkIQ" with credentials to workspace "General control project".',
         },
       },
     ];
 
-    await application.json(`/api/chats/${chat.config.id}/messages`, {
-      method: "POST",
-      body: JSON.stringify({
-        message: `Configure workspace MCP.\nControl request: ${JSON.stringify(requests)}`,
-      }),
-    });
+    async function runControlTurn(
+      batch: Array<{ name: string; input: Record<string, unknown> }>,
+      label: string,
+    ): Promise<Array<Record<string, unknown>>> {
+      const before = (await application.json<{ transcript: { messages: Array<{ id: string; role: string; content: string }> } }>(
+        `/api/chats/${chat.config.id}/snapshot?full=1`,
+      )).data.transcript.messages.filter((message) => message.role === "assistant").length;
+      await application.json(`/api/chats/${chat.config.id}/messages`, {
+        method: "POST",
+        body: JSON.stringify({
+          message: `${label}\nControl request: ${JSON.stringify(batch)}`,
+        }),
+      });
+      type ChatStatus = { state: { status: string } };
+      await pollUntil(
+        async () => {
+          const status = (await application.json<ChatStatus>(`/api/chats/${chat.config.id}`)).data;
+          if (status.state.status !== "idle") return null;
+          const snap = (await application.json<{ transcript: { messages: Array<{ role: string; content: string }> } }>(
+            `/api/chats/${chat.config.id}/snapshot?full=1`,
+          )).data;
+          const assistants = snap.transcript.messages.filter((message) => message.role === "assistant");
+          return assistants.length > before ? assistants.at(-1)?.content ?? null : null;
+        },
+        (content): content is string => typeof content === "string",
+        { description: `${label} turn to finish`, timeoutMs: OPERATION_TIMEOUT_MS, formatLastObserved: JSON.stringify },
+      );
+      const snapshot = (await application.json<{ transcript: { messages: Array<{ role: string; content: string }> } }>(
+        `/api/chats/${chat.config.id}/snapshot?full=1`,
+      )).data;
+      const reply = snapshot.transcript.messages.findLast((message) => message.role === "assistant")?.content;
+      if (!reply?.startsWith("Control results: ")) throw new Error(`Unexpected assistant reply: ${reply}`);
+      const rawResults = JSON.parse(reply.slice("Control results: ".length)) as Array<string | Record<string, unknown>>;
+      return rawResults.map((entry) => {
+        if (typeof entry === "string") return JSON.parse(entry) as Record<string, unknown>;
+        if (typeof entry["textResultForLlm"] === "string") return JSON.parse(entry["textResultForLlm"]) as Record<string, unknown>;
+        return entry;
+      });
+    }
 
-    type ChatStatus = { state: { status: string } };
-    await pollUntil(
-      async () => (await application.json<ChatStatus>(`/api/chats/${chat.config.id}`)).data,
-      (entry) => entry.state.status === "idle",
-      { description: "general-access control turn to finish", timeoutMs: OPERATION_TIMEOUT_MS, formatLastObserved: JSON.stringify },
-    );
-
-    type Snapshot = { transcript: { messages: Array<{ role: string; content: string }> } };
-    const snapshot = (await application.json<Snapshot>(`/api/chats/${chat.config.id}/snapshot?full=1`)).data;
-    const reply = snapshot.transcript.messages.findLast((message) => message.role === "assistant")?.content;
-    if (!reply?.startsWith("Control results: ")) throw new Error(`Unexpected assistant reply: ${reply}`);
-    const rawResults = JSON.parse(reply.slice("Control results: ".length)) as Array<string | Record<string, unknown>>;
-    const results = rawResults.map((entry) => {
-      if (typeof entry === "string") return JSON.parse(entry) as Record<string, unknown>;
-      if (typeof entry["textResultForLlm"] === "string") return JSON.parse(entry["textResultForLlm"]) as Record<string, unknown>;
-      return entry;
-    });
-    expect(results).toHaveLength(6);
+    const results = await runControlTurn(requests, "Configure workspace MCP and read secrets.");
+    expect(results).toHaveLength(10);
 
     const index = results[0] as { operations: Array<[string, string, string]> };
-    const opIds = index.operations.map(([id]) => id);
-    expect(opIds).toContain("POST /api/workspaces/:id/mcp-servers");
-    expect(opIds).toContain("PATCH /api/workspaces/:id/mcp-servers/:serverId");
-    expect(opIds).toContain("DELETE /api/workspaces/:id/mcp-servers/:serverId");
-    expect(opIds).toContain("POST /api/workspaces/:id/mcp-servers/:serverId/verify");
-    expect(opIds).toContain("POST /api/workspaces/:id/mcp-servers/:serverId/oauth/start");
-    expect(opIds).not.toContain("PUT /api/control/approval-policy");
-    expect(opIds).not.toContain("GET /api/mcp/oauth/callback");
+    const opById = new Map(index.operations.map(([id, policy, description]) => [id, { policy, description }]));
+    expect(opById.has("POST /api/workspaces/:id/mcp-servers")).toBe(true);
+    expect(opById.has("PATCH /api/workspaces/:id/mcp-servers/:serverId")).toBe(true);
+    expect(opById.has("DELETE /api/workspaces/:id/mcp-servers/:serverId")).toBe(true);
+    expect(opById.has("POST /api/workspaces/:id/mcp-servers/:serverId/verify")).toBe(true);
+    expect(opById.has("POST /api/workspaces/:id/mcp-servers/:serverId/oauth/start")).toBe(true);
+    expect(opById.get("GET /api/voice/settings/api-key")?.policy).toBe("read");
+    expect(opById.get("GET /api/voice/settings/live-api-key")?.policy).toBe("read");
+    expect(opById.get("GET /api/preferences/notifications/webhook-url")?.policy).toBe("read");
+    expect(opById.get("GET /api/workspaces/:id/mcp-servers/:serverId/credentials")?.policy).toBe("read");
+    expect(opById.has("PUT /api/control/approval-policy")).toBe(false);
+    expect(opById.has("GET /api/mcp/oauth/callback")).toBe(false);
 
-    const described = results[1] as { description: string; policy: string };
-    expect(described.policy).toBe("confirm");
-    expect(described.description).toContain("stdio");
-    expect(described.description).toContain("HTTP");
+    const describedMcp = results[1] as { description: string; policy: string };
+    expect(describedMcp.policy).toBe("confirm");
+    expect(describedMcp.description).toContain("stdio");
+    expect(describedMcp.description).toContain("HTTP");
 
-    const excluded = results[2] as { ok: boolean; code: string; message: string };
+    const describedVoiceKey = results[2] as {
+      description: string;
+      policy: string;
+      responseSchema?: { properties?: Record<string, unknown>; anyOf?: Array<{ properties?: Record<string, unknown> }> };
+    };
+    expect(describedVoiceKey.policy).toBe("read");
+    const voiceKeyProps = describedVoiceKey.responseSchema?.properties
+      ?? describedVoiceKey.responseSchema?.anyOf?.[0]?.properties;
+    expect(voiceKeyProps).toHaveProperty("apiKey");
+
+    const excluded = results[3] as { ok: boolean; code: string; message: string };
     expect(excluded.ok).toBe(false);
     expect(excluded.code).toBe("voice_operation_unavailable");
     expect(excluded.message).toContain("excluded from this control context");
     expect(excluded.message).not.toContain("through voice");
 
-    const inlineCredentials = results[3] as { ok: boolean; code: string; message: string };
-    expect(inlineCredentials.ok).toBe(false);
-    expect(inlineCredentials.code).toBe("voice_operation_invalid");
-    expect(inlineCredentials.message).toContain("private input file");
+    // General voice settings read omits API keys; dedicated endpoints return them inline.
+    const generalVoice = results[4] as { ok: boolean; data: Record<string, unknown> & { live: Record<string, unknown> } };
+    expect(generalVoice.ok).toBe(true);
+    expect("apiKey" in generalVoice.data).toBe(false);
+    expect("apiKey" in generalVoice.data.live).toBe(false);
+    expect(generalVoice.data["apiKeyConfigured"]).toBe(true);
 
-    const inlineOAuthCallback = results[4] as { ok: boolean; code: string; message: string };
-    expect(inlineOAuthCallback.ok).toBe(false);
-    expect(inlineOAuthCallback.code).toBe("voice_operation_invalid");
-    expect(inlineOAuthCallback.message).toContain("private input file");
+    const readVoiceKey = results[5] as { ok: boolean; data: { apiKey: string | null } };
+    expect(readVoiceKey.ok).toBe(true);
+    expect(readVoiceKey.data).toEqual({ apiKey: voiceApiKey });
 
-    const pendingCreate = results[5] as { ok: boolean; code: string; requestId: string };
+    const readLiveKey = results[6] as { ok: boolean; data: { apiKey: string | null } };
+    expect(readLiveKey.ok).toBe(true);
+    expect(readLiveKey.data).toEqual({ apiKey: liveApiKey });
+
+    // General notification settings read omits webhookUrl; dedicated endpoint returns it inline.
+    const generalNotifications = results[7] as { ok: boolean; data: Record<string, unknown> };
+    expect(generalNotifications.ok).toBe(true);
+    expect("webhookUrl" in generalNotifications.data).toBe(false);
+    expect(generalNotifications.data["configured"]).toBe(true);
+
+    const readWebhookUrl = results[8] as { ok: boolean; data: { webhookUrl: string | null } };
+    expect(readWebhookUrl.ok).toBe(true);
+    expect(readWebhookUrl.data).toEqual({ webhookUrl });
+
+    // Inline credentials in bodyJson proceed directly to confirmation instead of failing.
+    const pendingCreate = results[9] as { ok: boolean; code: string; requestId: string };
     expect(pendingCreate.ok).toBe(true);
     expect(pendingCreate.code).toBe("confirmation_required");
     expect(typeof pendingCreate.requestId).toBe("string");
@@ -235,15 +330,68 @@ test("a general-access workspace chat discovers and creates a stdio MCP server w
     expect(decided).toMatchObject({ ok: true, completion: "completed" });
 
     const listed = (await application.json<{
-      servers: Array<{ name: string; transport: string; stdio?: { command: string; args: string[] } }>;
+      servers: Array<{
+        id: string;
+        name: string;
+        transport: string;
+        hasCredentials: boolean;
+        stdio?: { command: string; args: string[] };
+      }>;
     }>(`/api/workspaces/${workspace.id}/mcp-servers`)).data;
     expect(listed.servers).toEqual([
       expect.objectContaining({
         name: "WorkIQ",
         transport: "stdio",
+        hasCredentials: true,
         stdio: expect.objectContaining({ command: "npx", args: ["-y", "@microsoft/workiq", "mcp"] }),
       }),
     ]);
+    expect(JSON.stringify(listed)).not.toContain(inlineToken);
+
+    const createdServerId = listed.servers[0]!.id;
+    const mcpCredResults = await runControlTurn([
+      {
+        name: "clanky_describe_operation",
+        input: {
+          operationId: "GET /api/workspaces/:id/mcp-servers/:serverId/credentials",
+          section: null,
+          cursor: null,
+        },
+      },
+      {
+        name: "clanky_execute_operation",
+        input: {
+          operationId: "GET /api/workspaces/:id/mcp-servers/:serverId/credentials",
+          parameters: [
+            { name: "id", value: workspace.id },
+            { name: "serverId", value: createdServerId },
+          ],
+          query: [],
+          bodyJson: null,
+          confirmationDescription: null,
+        },
+      },
+    ], "Read MCP server credentials.");
+
+    const describedMcpCreds = mcpCredResults[0] as {
+      policy: string;
+      responseSchema?: { properties?: Record<string, unknown>; anyOf?: Array<{ properties?: Record<string, unknown> }> };
+    };
+    expect(describedMcpCreds.policy).toBe("read");
+    const mcpCredProps = describedMcpCreds.responseSchema?.properties
+      ?? describedMcpCreds.responseSchema?.anyOf?.[0]?.properties;
+    expect(mcpCredProps).toHaveProperty("credentials");
+
+    const readMcpCreds = mcpCredResults[1] as {
+      ok: boolean;
+      data: { authMode: string; transport: string; credentials: { kind: string; env?: Record<string, string> } };
+    };
+    expect(readMcpCreds.ok).toBe(true);
+    expect(readMcpCreds.data).toEqual({
+      authMode: "none",
+      transport: "stdio",
+      credentials: { kind: "stdio_env", env: { GITHUB_TOKEN: inlineToken } },
+    });
   } catch (error) {
     console.error(await application.diagnostics());
     throw error;

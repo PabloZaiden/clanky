@@ -27,9 +27,9 @@ export const ExecuteOperationSchema = z.object({
   bodyFile: z.object({
     path: z.string().min(1).max(16_384),
     contentType: z.string().min(1).max(500).default("application/json"),
-  }).strict().describe("Private JSON is limited to 1 MiB; raw binary input remains streamed.").optional(),
+  }).strict().describe("JSON file input is limited to 1 MiB; raw binary input remains streamed.").optional(),
   headersFile: z.object({ path: z.string().min(1).max(16_384) }).strict()
-    .describe("A private JSON string record of declared headers, limited to 40,000 bytes.").optional(),
+    .describe("A JSON string record of declared headers, limited to 40,000 bytes.").optional(),
   responseFile: z.object({
     path: z.string().min(1).max(16_384),
     overwrite: z.boolean().default(false),

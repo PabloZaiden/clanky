@@ -88,7 +88,6 @@ export interface RouteAutomationExecutionPolicy {
   policy: "read" | "write" | "confirm";
   requestFormat?: "raw";
   responseFormat?: "file";
-  privateResponse?: boolean;
   requestHeaders?: readonly string[];
 }
 

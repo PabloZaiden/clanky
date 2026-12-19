@@ -126,7 +126,6 @@ export interface VoiceCapabilityStatus {
 
 export interface VoiceSettings {
   baseUrl: string;
-  apiKey: string | null;
   apiKeyConfigured: boolean;
   models: {
     transcription: string;
@@ -143,13 +142,16 @@ export interface VoiceSettings {
 export interface LiveVoiceSettings {
   useVoiceProvider: boolean;
   baseUrl: string;
-  apiKey: string | null;
   apiKeyConfigured: boolean;
   model: string;
   voice: LiveVoiceSelection;
   personalInstructions: string;
   configured: boolean;
   globalConfigured: boolean;
+}
+
+export interface VoiceApiKeyResponse {
+  apiKey: string | null;
 }
 
 export interface LiveVoiceSettingsUpdate {

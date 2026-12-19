@@ -15,7 +15,6 @@ import type {
 function createDefaultSettings(): VoiceSettings {
   return {
     baseUrl: "",
-    apiKey: "",
     apiKeyConfigured: false,
     models: {
       transcription: "",
@@ -49,7 +48,6 @@ function createDefaultSettings(): VoiceSettings {
     live: {
       useVoiceProvider: true,
       baseUrl: "",
-      apiKey: "",
       apiKeyConfigured: false,
       model: "",
       voice: "",
@@ -207,14 +205,7 @@ export function useVoiceSettings({ enabled = true }: { enabled?: boolean } = {})
       });
       if (generation === getClientSession().generation) {
         updateState({
-          settings: {
-            ...result.settings,
-            apiKey: result.settings.apiKey ?? (result.settings.apiKeyConfigured ? state.settings.apiKey : null),
-            live: {
-              ...result.settings.live,
-              apiKey: result.settings.live.apiKey ?? (result.settings.live.apiKeyConfigured ? state.settings.live.apiKey : null),
-            },
-          },
+          settings: result.settings,
           error: null,
         });
       }

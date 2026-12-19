@@ -174,9 +174,7 @@ function buildPublicSettings(
   settings: PersistedVoiceSettings,
   apiKey: string | null,
   piper: PiperSpeechStatus,
-  options: { includeSecrets?: boolean } = {},
 ): VoiceSettings {
-  const includeSecrets = options.includeSecrets !== false;
   const liveApiKeyConfigured = settings.live.useVoiceProvider
     ? Boolean(apiKey)
     : Boolean(settings.live.apiKey);
@@ -188,7 +186,6 @@ function buildPublicSettings(
   const liveGlobalConfigured = liveConfigured && Boolean(settings.models.text);
   return {
     baseUrl: settings.baseUrl,
-    apiKey: includeSecrets ? (apiKey ?? null) : null,
     apiKeyConfigured: Boolean(apiKey),
     models: settings.models,
     languageHints: settings.languageHints,
@@ -196,7 +193,6 @@ function buildPublicSettings(
     live: {
       useVoiceProvider: settings.live.useVoiceProvider,
       baseUrl: settings.live.baseUrl,
-      apiKey: includeSecrets ? (settings.live.apiKey ?? null) : null,
       apiKeyConfigured: liveApiKeyConfigured,
       model: settings.live.model,
       voice: settings.live.voice,
@@ -284,6 +280,16 @@ export class VoiceManager {
     const settings = await getPersistedVoiceSettings() ?? emptySettings();
     const apiKey = settings.apiKey;
     return buildPublicSettings(settings, apiKey, await this.piper.getStatus());
+  }
+
+  async getApiKey(): Promise<string | null> {
+    const settings = await getPersistedVoiceSettings() ?? emptySettings();
+    return settings.apiKey ?? null;
+  }
+
+  async getLiveApiKey(): Promise<string | null> {
+    const settings = await getPersistedVoiceSettings() ?? emptySettings();
+    return settings.live.apiKey ?? null;
   }
 
   async updateSettings(update: VoiceSettingsUpdate): Promise<VoiceSettings> {
@@ -406,9 +412,7 @@ export class VoiceManager {
         "The voice settings changed while validation was running.",
       );
     }
-    return buildPublicSettings(persisted, apiKey, await this.piper.getStatus(), {
-      includeSecrets: false,
-    });
+    return buildPublicSettings(persisted, apiKey, await this.piper.getStatus());
   }
 
   async transcribe(

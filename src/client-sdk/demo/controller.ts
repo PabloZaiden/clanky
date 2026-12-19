@@ -99,7 +99,10 @@ export class DemoController {
       switch (path) {
         case "/api/config": return demoConfig();
         case "/api/voice/settings": return DEMO_VOICE;
+        case "/api/voice/settings/api-key":
+        case "/api/voice/settings/live-api-key": return { apiKey: null };
         case "/api/preferences/notifications": return DEMO_NOTIFICATIONS;
+        case "/api/preferences/notifications/webhook-url": return { webhookUrl: null };
         case "/api/mesh/status": return demoMeshStatus(this.now);
         case "/api/mesh/relay": return DEMO_RELAYS;
         case "/api/mesh/enrollment-tokens":
