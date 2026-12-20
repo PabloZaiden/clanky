@@ -219,6 +219,9 @@ export class ChatWorktreeService implements ChatWorktreePort {
 
     const worktreeExists = await git.worktreeExists(chat.config.directory, worktreePath);
     throwIfAborted(options.signal);
+    let workingBranchCreatedByClanky = worktreeExists
+      ? chat.state.worktree?.workingBranchCreatedByClanky === true
+      : false;
     if (!worktreeExists) {
       const workspace = await this.state.getWorkspace(getChatWorkspaceId(chat));
       if (!workspace) {
@@ -254,6 +257,7 @@ export class ChatWorktreeService implements ChatWorktreePort {
           await git.addWorktreeForExistingBranch(chat.config.directory, worktreePath, workingBranch);
         } else {
           await git.createWorktree(chat.config.directory, worktreePath, workingBranch, originalBranch);
+          workingBranchCreatedByClanky = true;
         }
       }
     }
@@ -261,6 +265,7 @@ export class ChatWorktreeService implements ChatWorktreePort {
     return {
       originalBranch,
       workingBranch,
+      ...(workingBranchCreatedByClanky ? { workingBranchCreatedByClanky: true } : {}),
       worktreePath,
     };
   }
@@ -381,7 +386,7 @@ export class ChatWorktreeService implements ChatWorktreePort {
     const worktree = chat.state.worktree;
     const oldBranch = worktree?.workingBranch;
     const recordedWorktreePath = worktree?.worktreePath;
-    if (!oldBranch || !recordedWorktreePath) {
+    if (!oldBranch || !recordedWorktreePath || worktree.workingBranchCreatedByClanky !== true) {
       return null;
     }
 
@@ -423,6 +428,9 @@ export class ChatWorktreeService implements ChatWorktreePort {
       if (!await isSingleRepoBranchCandidateAvailable(git, worktreePath, candidate)) {
         continue;
       }
+      if (await git.getSymbolicBranch(worktreePath) !== oldBranch) {
+        return null;
+      }
       try {
         await git.renameBranch(worktreePath, oldBranch, candidate);
         renamedTo = candidate;
@@ -434,7 +442,13 @@ export class ChatWorktreeService implements ChatWorktreePort {
           candidate,
           error: String(error),
         });
-        if (await git.getSymbolicBranch(worktreePath) !== oldBranch) {
+        const currentHead = await git.getSymbolicBranch(worktreePath);
+        if (currentHead === candidate) {
+          renamedTo = candidate;
+          break;
+        }
+        if (currentHead !== oldBranch) {
+          await rollbackSingleRepoBranchRename(git, worktreePath, candidate, oldBranch);
           return null;
         }
       }
@@ -445,6 +459,11 @@ export class ChatWorktreeService implements ChatWorktreePort {
     }
 
     const nextBranch = renamedTo;
+    if (await git.getSymbolicBranch(worktreePath) !== nextBranch) {
+      await rollbackSingleRepoBranchRename(git, worktreePath, nextBranch, oldBranch);
+      return null;
+    }
+
     let persisted = false;
     let updated: ChatMetadata | null;
     try {
@@ -452,6 +471,7 @@ export class ChatWorktreeService implements ChatWorktreePort {
         if (
           !current.config.useWorktree
           || current.config.useSelectedBranchForWorktree
+          || current.state.worktree?.workingBranchCreatedByClanky !== true
           || current.state.worktree?.workingBranch !== oldBranch
           || current.state.worktree?.worktreePath !== recordedWorktreePath
         ) {
@@ -873,7 +893,11 @@ async function rollbackSingleRepoBranchRename(
   toBranch: string,
 ): Promise<void> {
   try {
-    if (await git.getSymbolicBranch(directory) === fromBranch) {
+    const currentHead = await git.getSymbolicBranch(directory);
+    if (currentHead === toBranch || await git.branchExists(directory, `refs/heads/${toBranch}`)) {
+      return;
+    }
+    if (currentHead === fromBranch || await git.branchExists(directory, `refs/heads/${fromBranch}`)) {
       await git.renameBranch(directory, fromBranch, toBranch);
     }
   } catch (rollbackError) {

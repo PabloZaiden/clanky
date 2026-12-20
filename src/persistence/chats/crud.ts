@@ -78,6 +78,7 @@ export const chatMetadataColumns = (db: SqlExecutor) => [
   "error_code",
   "worktree_original_branch",
   "worktree_working_branch",
+  "worktree_working_branch_created",
   "worktree_path",
   "worktree_group_json",
   "pending_permission_requests",

@@ -84,6 +84,7 @@ export interface ChatConfig {
 export interface ChatWorktreeState {
   originalBranch?: string;
   workingBranch?: string;
+  workingBranchCreatedByClanky?: boolean;
   worktreePath?: string;
   group?: import("./repository-group").ChatWorktreeGroup;
 }

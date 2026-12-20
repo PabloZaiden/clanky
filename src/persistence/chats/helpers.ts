@@ -59,6 +59,7 @@ export const ALLOWED_CHAT_COLUMNS = new Set([
   "error_code",
   "worktree_original_branch",
   "worktree_working_branch",
+  "worktree_working_branch_created",
   "worktree_path",
   "worktree_group_json",
   "pending_permission_requests",
@@ -158,6 +159,7 @@ const CHAT_STATE_ENCODERS = {
   worktree: (state: ChatState) => ({
     worktree_original_branch: state.worktree?.originalBranch ?? null,
     worktree_working_branch: state.worktree?.workingBranch ?? null,
+    worktree_working_branch_created: state.worktree?.workingBranchCreatedByClanky ? 1 : 0,
     worktree_path: state.worktree?.worktreePath ?? null,
     worktree_group_json: state.worktree?.group ? JSON.stringify(state.worktree.group) : null,
   }),
@@ -331,6 +333,7 @@ export function rowToChat(row: Record<string, unknown>): Chat {
     state.worktree = {
       originalBranch: row["worktree_original_branch"] as string,
       workingBranch: row["worktree_working_branch"] as string,
+      ...(row["worktree_working_branch_created"] === 1 ? { workingBranchCreatedByClanky: true } : {}),
       worktreePath: (row["worktree_path"] as string | null) ?? undefined,
     };
   }

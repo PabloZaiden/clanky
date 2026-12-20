@@ -292,11 +292,109 @@ export async function getSymbolicBranch(
   throw gitError("Failed to inspect current symbolic HEAD", result, args);
 }
 
+function mapFetchRefspec(refspec: string, sourceRef: string): string | null {
+  const trimmed = refspec.trim();
+  if (!trimmed || trimmed.startsWith("^")) {
+    return null;
+  }
+  const normalized = trimmed.startsWith("+") ? trimmed.slice(1) : trimmed;
+  const separatorIndex = normalized.indexOf(":");
+  if (separatorIndex <= 0 || separatorIndex !== normalized.lastIndexOf(":")) {
+    return null;
+  }
+  const src = normalized.slice(0, separatorIndex);
+  const dst = normalized.slice(separatorIndex + 1);
+  if (!src || !dst) {
+    return null;
+  }
+
+  const srcStar = src.indexOf("*");
+  const dstStar = dst.indexOf("*");
+  if (srcStar === -1 && dstStar === -1) {
+    return src === sourceRef ? dst : null;
+  }
+  if (
+    srcStar === -1
+    || dstStar === -1
+    || srcStar !== src.lastIndexOf("*")
+    || dstStar !== dst.lastIndexOf("*")
+  ) {
+    return null;
+  }
+
+  const srcPrefix = src.slice(0, srcStar);
+  const srcSuffix = src.slice(srcStar + 1);
+  if (
+    !sourceRef.startsWith(srcPrefix)
+    || !sourceRef.endsWith(srcSuffix)
+    || sourceRef.length < srcPrefix.length + srcSuffix.length
+  ) {
+    return null;
+  }
+
+  const matched = sourceRef.slice(srcPrefix.length, sourceRef.length - srcSuffix.length);
+  return `${dst.slice(0, dstStar)}${matched}${dst.slice(dstStar + 1)}`;
+}
+
 export async function hasRemoteTrackingBranch(
   executor: CommandExecutor,
   directory: string,
   branchName: string,
 ): Promise<boolean> {
+  const refsArgs = ["for-each-ref", "--format=%(refname)%09%(symref)", "refs/remotes"];
+  const refsResult = await runGitCommand(executor, directory, refsArgs);
+  if (!refsResult.success) {
+    throw gitError("Failed to list remote-tracking references", refsResult, refsArgs);
+  }
+
+  const remoteTrackingRefs = new Set<string>();
+  const lines = refsResult.stdout.replace(/\r\n/g, "\n").split("\n");
+  for (const line of lines) {
+    if (!line) {
+      continue;
+    }
+    const [refName, symref = ""] = line.split("\t");
+    if (!refName || symref) {
+      continue;
+    }
+    remoteTrackingRefs.add(refName);
+  }
+
+  const sourceRef = `refs/heads/${branchName}`;
+  const configArgs = ["config", "--get-regexp", "^remote\\..*\\.fetch$"];
+  const configResult = await runGitCommand(executor, directory, configArgs, { allowFailure: true });
+  if (!configResult.success && configResult.exitCode !== 1) {
+    throw gitError("Failed to inspect Git fetch refspecs", configResult, configArgs);
+  }
+
+  if (configResult.success) {
+    const configLines = configResult.stdout.replace(/\r\n/g, "\n").split("\n");
+    for (const line of configLines) {
+      const separatorIndex = line.indexOf(" ");
+      if (separatorIndex <= 0) {
+        continue;
+      }
+      const refspec = line.slice(separatorIndex + 1);
+      const mappedDestination = mapFetchRefspec(refspec, sourceRef);
+      if (!mappedDestination) {
+        continue;
+      }
+      if (remoteTrackingRefs.has(mappedDestination)) {
+        return true;
+      }
+      if (!mappedDestination.startsWith("refs/remotes/")) {
+        const refArgs = ["rev-parse", "--verify", "--quiet", mappedDestination];
+        const refResult = await runGitCommand(executor, directory, refArgs, { allowFailure: true });
+        if (refResult.success) {
+          return true;
+        }
+        if (refResult.exitCode !== 1) {
+          throw gitError(`Failed to inspect mapped remote branch ${mappedDestination}`, refResult, refArgs);
+        }
+      }
+    }
+  }
+
   const remotesArgs = ["remote"];
   const remotesResult = await runGitCommand(executor, directory, remotesArgs);
   if (!remotesResult.success) {
@@ -304,15 +402,19 @@ export async function hasRemoteTrackingBranch(
   }
   const remotes = remotesResult.stdout.replace(/\r\n/g, "\n").trim().split("\n").filter(Boolean);
   for (const remote of remotes) {
-    const refArgs = ["rev-parse", "--verify", "--quiet", `refs/remotes/${remote}/${branchName}`];
-    const refResult = await runGitCommand(executor, directory, refArgs, { allowFailure: true });
-    if (refResult.success) {
+    if (remoteTrackingRefs.has(`refs/remotes/${remote}/${branchName}`)) {
       return true;
     }
-    if (refResult.exitCode !== 1) {
-      throw gitError(`Failed to inspect remote branch ${remote}/${branchName}`, refResult, refArgs);
+  }
+
+  for (const refName of remoteTrackingRefs) {
+    const withoutPrefix = refName.slice("refs/remotes/".length);
+    const firstSlash = withoutPrefix.indexOf("/");
+    if (firstSlash > 0 && withoutPrefix.slice(firstSlash + 1) === branchName) {
+      return true;
     }
   }
+
   return false;
 }
 

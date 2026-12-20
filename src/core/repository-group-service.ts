@@ -566,7 +566,11 @@ async function rollbackRenamedGroupRepositories(
 ): Promise<void> {
   for (const repo of [...renamed].reverse()) {
     try {
-      if (await git.getSymbolicBranch(repo.path) === fromBranch) {
+      const currentHead = await git.getSymbolicBranch(repo.path);
+      if (currentHead === toBranch || await git.branchExists(repo.path, `refs/heads/${toBranch}`)) {
+        continue;
+      }
+      if (currentHead === fromBranch || await git.branchExists(repo.path, `refs/heads/${fromBranch}`)) {
         await git.renameBranch(repo.path, fromBranch, toBranch);
       }
     } catch (rollbackError) {
@@ -630,12 +634,16 @@ export async function renameRepositoryGroupBranch(
       continue;
     }
 
-    const renamed: Array<{ name: string; path: string }> = [];
+    const attempted: Array<{ name: string; path: string }> = [];
     let renameFailed = false;
     for (const repo of inspected) {
+      if (await git.getSymbolicBranch(repo.path) !== group.branch) {
+        renameFailed = true;
+        break;
+      }
+      attempted.push(repo);
       try {
         await git.renameBranch(repo.path, group.branch, candidate);
-        renamed.push(repo);
       } catch (error) {
         log.warn("Failed to rename repository group branch candidate", {
           repository: repo.name,
@@ -643,13 +651,16 @@ export async function renameRepositoryGroupBranch(
           candidate,
           error: String(error),
         });
+        if (await git.getSymbolicBranch(repo.path) === candidate) {
+          continue;
+        }
         renameFailed = true;
         break;
       }
     }
 
     if (renameFailed) {
-      await rollbackRenamedGroupRepositories(git, renamed, candidate, group.branch);
+      await rollbackRenamedGroupRepositories(git, attempted, candidate, group.branch);
       for (const repo of inspected) {
         if (await git.getSymbolicBranch(repo.path) !== group.branch) {
           return null;
@@ -658,15 +669,22 @@ export async function renameRepositoryGroupBranch(
       continue;
     }
 
+    for (const repo of inspected) {
+      if (await git.getSymbolicBranch(repo.path) !== candidate) {
+        await rollbackRenamedGroupRepositories(git, attempted, candidate, group.branch);
+        return null;
+      }
+    }
+
     let persisted: boolean;
     try {
       persisted = await persist(candidate);
     } catch (error) {
-      await rollbackRenamedGroupRepositories(git, renamed, candidate, group.branch);
+      await rollbackRenamedGroupRepositories(git, attempted, candidate, group.branch);
       throw error;
     }
     if (!persisted) {
-      await rollbackRenamedGroupRepositories(git, renamed, candidate, group.branch);
+      await rollbackRenamedGroupRepositories(git, attempted, candidate, group.branch);
       return null;
     }
 

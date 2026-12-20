@@ -1334,6 +1334,18 @@ export const migrations: Migration[] = [
       }
     },
   },
+  {
+    version: 118,
+    name: "add_worktree_branch_created",
+    up(db) {
+      if (
+        tableExists(db, "chats")
+        && !getTableColumns(db, "chats").includes("worktree_working_branch_created")
+      ) {
+        db.run("ALTER TABLE chats ADD COLUMN worktree_working_branch_created INTEGER NOT NULL DEFAULT 0");
+      }
+    },
+  },
 ];
 
 function parseLegacyPendingInput(value: unknown): QueuedChatMessage | null {
