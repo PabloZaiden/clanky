@@ -63,9 +63,13 @@ function buildSidebarNodes(options: ShellSidebarCompositionOptions, forHeader = 
   };
   const executionContext = {
     navigateWithinShell: handlers.navigateWithinShell,
+    canUpdateWorkers: handlers.canUpdateWorkers,
+    openUpdateWorker: handlers.openUpdateWorker,
   };
   const workspaceContext = {
     navigateWithinShell: handlers.navigateWithinShell,
+    canUpdateWorkers: handlers.canUpdateWorkers,
+    openUpdateWorker: handlers.openUpdateWorker,
     showPrivateItems: handlers.showPrivateItems,
   };
   const contexts: SidebarDomainBuilderContexts = {

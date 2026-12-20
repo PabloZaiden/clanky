@@ -30,7 +30,7 @@ export const workerUpdateRoutes = defineRoutes({
     auth: "owner",
     sameOrigin: "mutations",
     cliPath: "worker-update-jobs",
-    description: "Start updates on all active server and automatic workspace Mesh workers or list update jobs.",
+    description: "Start updates on one or all active server and automatic workspace Mesh workers, or list update jobs.",
     tags: ["mesh", "workers", "worker-updates"],
     operations: {
       GET: {
@@ -41,13 +41,13 @@ export const workerUpdateRoutes = defineRoutes({
         automation: { policy: "read" },
       },
       POST: {
-        description: "Update idle Mesh workers using their defaults or persistently force stable/latest; skip workers with active chat work and remember the selected mode and automatic-workspace default.",
+        description: "Update all idle Mesh workers (or one active worker when workerNodeId is provided) using defaults or persistently switching to stable/latest; skip workers with active chat work. Bulk requests remember the selected mode and automatic-workspace default.",
         requestSchema: StartWorkerUpdatesRequestSchema,
         querySchema: undefined,
         responseSchema: StartWorkerUpdatesResponseSchema,
         automation: {
           policy: "confirm",
-          reason: "Runs clanky update and, only after success, restarts Clanky on idle server and automatic workspace Mesh workers while skipping workers with active chats.",
+          reason: "Runs clanky update and, only after success, restarts Clanky on idle targeted or enrolled Mesh workers while skipping workers with active chats.",
           completion: "admission",
         },
       },
@@ -71,10 +71,19 @@ export const workerUpdateRoutes = defineRoutes({
           emptyBodyValue: {},
         });
         if (!validation.success) return validation.response;
-        const result = await workerUpdateManager.startWorkerUpdates(validation.data.channel);
-        ctx.userRealtime.publishChanged(CLANKY_REALTIME_RESOURCES.workerUpdatePreferences);
+        const result = await workerUpdateManager.startWorkerUpdates({
+          channel: validation.data.channel,
+          workerNodeId: validation.data.workerNodeId,
+        });
+        if (result === "not_found") {
+          return errorResponse("not_found", "Active Mesh worker not found", 404);
+        }
+        if (validation.data.workerNodeId === undefined) {
+          ctx.userRealtime.publishChanged(CLANKY_REALTIME_RESOURCES.workerUpdatePreferences);
+        }
         log.info("Worker update jobs admitted", {
           userId: ctx.requireOwner().id,
+          ...(validation.data.workerNodeId ? { workerNodeId: validation.data.workerNodeId } : {}),
           totalWorkers: result.totalWorkers,
           startedCount: result.results.filter((item) => item.status === "started").length,
           skippedCount: result.results.filter((item) => item.status === "skipped").length,

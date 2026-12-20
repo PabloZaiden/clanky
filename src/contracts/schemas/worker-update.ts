@@ -13,6 +13,7 @@ export const WorkerUpdatePreferencesSchema = z.object({
 });
 export const StartWorkerUpdatesRequestSchema = z.object({
   channel: WorkerUpdateModeSchema.optional(),
+  workerNodeId: RequiredStringSchema.optional(),
 });
 
 export const WorkerUpdateJobStatusSchema = z.enum([

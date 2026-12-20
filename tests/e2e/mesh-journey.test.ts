@@ -356,7 +356,7 @@ interface StartWorkerUpdatesResponse {
 
 interface WorkerUpdateJobSnapshot {
   job: {
-    config: { id: string; workerNodeId: string; workerName: string };
+    config: { id: string; workerNodeId: string; workerName: string; channel?: string };
     state: {
       status: string;
       steps: { update: { status: string }; restart: { status: string } };
@@ -492,6 +492,39 @@ test("worker updates skip workers with streaming or background chat work while u
       (response) => response.status === 200 && response.body.state.status === "streaming",
       { description: "chat to enter streaming status", timeoutMs: 10_000 },
     );
+
+    // 1a. Targeted single-worker update validates workerNodeId, only inspects that worker, and preserves global channel preferences.
+    const unknownWorkerUpdate = await meshJsonRequest<{ error?: string; message?: string }>(controller, "/api/worker-update-jobs", {
+      method: "POST",
+      body: { workerNodeId: "missing-worker-node", channel: "default" },
+    });
+    expect(unknownWorkerUpdate.status, JSON.stringify(unknownWorkerUpdate.body)).toBe(404);
+    expect(unknownWorkerUpdate.body.error).toBe("not_found");
+
+    const targetedBusyUpdate = await meshJsonRequest<StartWorkerUpdatesResponse>(controller, "/api/worker-update-jobs", {
+      method: "POST",
+      body: { workerNodeId: busyNodeId, channel: "latest" },
+    });
+    expect(targetedBusyUpdate.status, JSON.stringify(targetedBusyUpdate.body)).toBe(202);
+    expect(targetedBusyUpdate.body.totalWorkers).toBe(1);
+    expect(targetedBusyUpdate.body.results).toHaveLength(1);
+    expect(targetedBusyUpdate.body.results[0]).toMatchObject({
+      workerNodeId: busyNodeId,
+      workerName: "busy-worker",
+      status: "skipped",
+      reason: "worker_active",
+    });
+    if (targetedBusyUpdate.body.results[0]?.status === "skipped") {
+      await meshJsonRequest(
+        controller,
+        `/api/worker-update-jobs/${encodeURIComponent(targetedBusyUpdate.body.results[0].jobId)}/dismiss`,
+        { method: "POST" },
+      );
+    }
+    const prefsAfterTargetedBusy = await meshJsonRequest<{ mode: string }>(controller, "/api/preferences/worker-updates");
+    expect(prefsAfterTargetedBusy.status, JSON.stringify(prefsAfterTargetedBusy.body)).toBe(200);
+    expect(prefsAfterTargetedBusy.body.mode).toBe("default");
+
     const streamingUpdate = await meshJsonRequest<StartWorkerUpdatesResponse>(controller, "/api/worker-update-jobs", {
       method: "POST",
       body: { channel: "default" },
@@ -807,14 +840,42 @@ export default async function run() {
     });
     expect(interrupted.body.state.connectionStatus).toBe("disconnected");
 
-    // 6. Once all real work completes (and the interrupted chat is truly idle), busy-worker is admitted normally even with the stale automation chat.
-    const idleUpdate = await meshJsonRequest<StartWorkerUpdatesResponse>(controller, "/api/worker-update-jobs", {
+    // 6. Once all real work completes (and the interrupted chat is truly idle), a targeted update admits only busy-worker without mutating global preferences.
+    const targetedIdleUpdate = await meshJsonRequest<StartWorkerUpdatesResponse>(controller, "/api/worker-update-jobs", {
+      method: "POST",
+      body: { workerNodeId: busyNodeId, channel: "latest" },
+    });
+    expect(targetedIdleUpdate.status, JSON.stringify(targetedIdleUpdate.body)).toBe(202);
+    expect(targetedIdleUpdate.body.totalWorkers).toBe(1);
+    expect(targetedIdleUpdate.body.results).toHaveLength(1);
+    const targetedIdleResult = targetedIdleUpdate.body.results[0];
+    expect(targetedIdleResult).toMatchObject({
+      workerNodeId: busyNodeId,
+      workerName: "busy-worker",
+      status: "started",
+    });
+    if (!targetedIdleResult || targetedIdleResult.status !== "started") {
+      throw new Error(`Expected targeted busy-worker update to start, got: ${JSON.stringify(targetedIdleResult)}`);
+    }
+    const prefsAfterTargetedIdle = await meshJsonRequest<{ mode: string }>(controller, "/api/preferences/worker-updates");
+    expect(prefsAfterTargetedIdle.status, JSON.stringify(prefsAfterTargetedIdle.body)).toBe(200);
+    expect(prefsAfterTargetedIdle.body.mode).toBe("default");
+
+    const targetedSnapshot = await meshJsonRequest<WorkerUpdateJobSnapshot>(
+      controller,
+      `/api/worker-update-jobs/${encodeURIComponent(targetedIdleResult.jobId)}`,
+    );
+    expect(targetedSnapshot.status, JSON.stringify(targetedSnapshot.body)).toBe(200);
+    expect(targetedSnapshot.body.job.config.workerNodeId).toBe(busyNodeId);
+    expect(targetedSnapshot.body.job.config.channel).toBe("latest");
+
+    // Bulk update omitting workerNodeId still covers all enrolled workers.
+    const bulkUpdate = await meshJsonRequest<StartWorkerUpdatesResponse>(controller, "/api/worker-update-jobs", {
       method: "POST",
       body: { channel: "default" },
     });
-    expect(idleUpdate.status, JSON.stringify(idleUpdate.body)).toBe(202);
-    const idleBusyResult = idleUpdate.body.results.find((entry) => entry.workerNodeId === busyNodeId);
-    expect(idleBusyResult?.status).toBe("started");
+    expect(bulkUpdate.status, JSON.stringify(bulkUpdate.body)).toBe(202);
+    expect(bulkUpdate.body.totalWorkers).toBe(2);
   } catch (error) {
     failure = error;
     console.error("Mesh journey failure:", error);

@@ -7,13 +7,16 @@ import {
 } from "@pablozaiden/webapp/web";
 import type { CreateChatRequest } from "@/contracts";
 import type { Automation, Workspace } from "@/shared";
+import type { WorkerUpdateMode } from "@/shared/worker-update";
 import type {
   UseAutomationsResult,
   UseChatsResult,
   UseQuickChatSettingsResult,
   UseTerminalSessionsResult,
+  UseWorkerUpdateJobsResult,
 } from "../../hooks";
 import { RenameSessionModal } from "../RenameSessionModal";
+import { UpdateWorkerModal, type UpdateWorkerTarget } from "../UpdateWorkerModal";
 import { getRouteString } from "./route-fields";
 import type { TerminalSessionActionTarget } from "./shell-sidebar-types";
 
@@ -21,12 +24,14 @@ interface ShellDialogCompositionOptions {
   route: WebAppRoute;
   navigateWithinShell: (route: WebAppRoute) => void;
   onError: ToastService["error"];
+  onInfo: ToastService["info"];
   updateTerminalSession: UseTerminalSessionsResult["updateSession"];
   deleteTerminalSession: UseTerminalSessionsResult["deleteSession"];
   automations: UseAutomationsResult;
   createChat: UseChatsResult["createChat"];
   quickChatSettings: UseQuickChatSettingsResult;
   quickChatWorkspace: Workspace | null;
+  startWorkerUpdate: UseWorkerUpdateJobsResult["startWorkerUpdate"];
   chatActionModals: ReactNode;
 }
 
@@ -37,6 +42,7 @@ export interface ShellDialogComposition {
   handleAutomationSaved: (automation: Automation) => void;
   openRenameTerminalSession: (target: TerminalSessionActionTarget) => void;
   openDeleteTerminalSession: (target: TerminalSessionActionTarget) => void;
+  openUpdateWorker: (target: UpdateWorkerTarget) => void;
   setDeleteAutomationTarget: (automation: Automation) => void;
   setPurgeAutomationTarget: (automation: Automation) => void;
   quickChatCreating: boolean;
@@ -48,18 +54,21 @@ export function useShellDialogComposition({
   route,
   navigateWithinShell,
   onError,
+  onInfo,
   updateTerminalSession,
   deleteTerminalSession,
   automations,
   createChat,
   quickChatSettings,
   quickChatWorkspace,
+  startWorkerUpdate,
   chatActionModals,
 }: ShellDialogCompositionOptions): ShellDialogComposition {
   const [renameTerminalSessionTarget, setRenameTerminalSessionTarget] = useState<TerminalSessionActionTarget | null>(null);
   const [deleteTerminalSessionTarget, setDeleteTerminalSessionTarget] = useState<TerminalSessionActionTarget | null>(null);
   const [deleteTerminalSessionPending, setDeleteTerminalSessionPending] = useState(false);
   const deleteTerminalSessionPendingRef = useRef(false);
+  const [updateWorkerTarget, setUpdateWorkerTarget] = useState<UpdateWorkerTarget | null>(null);
   const [editingAutomationId, setEditingAutomationId] = useState<string | null>(null);
   const [deleteAutomationTarget, setDeleteAutomationTarget] = useState<Automation | null>(null);
   const [deleteAutomationPending, setDeleteAutomationPending] = useState(false);
@@ -74,6 +83,34 @@ export function useShellDialogComposition({
   const openDeleteTerminalSession = useCallback((target: TerminalSessionActionTarget) => {
     setDeleteTerminalSessionTarget(target);
   }, []);
+
+  const openUpdateWorker = useCallback((target: UpdateWorkerTarget) => {
+    setUpdateWorkerTarget(target);
+  }, []);
+
+  const confirmUpdateWorker = useCallback(async (
+    target: UpdateWorkerTarget,
+    channel: WorkerUpdateMode,
+  ): Promise<void> => {
+    const response = await startWorkerUpdate(target.workerNodeId, channel);
+    const admission = response.results[0];
+    if (!admission) {
+      throw new Error("No worker update result was returned.");
+    }
+    if (admission.status === "failed") {
+      throw new Error(admission.error);
+    }
+    setUpdateWorkerTarget(null);
+    if (admission.status === "started") {
+      navigateWithinShell({
+        view: "worker-update-job",
+        workerUpdateJobId: admission.jobId,
+        ...(target.returnParams ?? {}),
+      });
+      return;
+    }
+    onInfo(admission.message);
+  }, [navigateWithinShell, onInfo, startWorkerUpdate]);
 
   const closeDeleteTerminalSession = useCallback(() => {
     if (deleteTerminalSessionPendingRef.current) {
@@ -220,6 +257,11 @@ export function useShellDialogComposition({
         currentName={renameTerminalSessionTarget?.name ?? ""}
         onRename={renameTerminalSession}
       />
+      <UpdateWorkerModal
+        target={updateWorkerTarget}
+        onClose={() => setUpdateWorkerTarget(null)}
+        onConfirm={confirmUpdateWorker}
+      />
       <ConfirmModal
         isOpen={Boolean(deleteTerminalSessionTarget)}
         onClose={closeDeleteTerminalSession}
@@ -279,6 +321,7 @@ export function useShellDialogComposition({
     handleAutomationSaved,
     openRenameTerminalSession,
     openDeleteTerminalSession,
+    openUpdateWorker,
     setDeleteAutomationTarget,
     setPurgeAutomationTarget,
     quickChatCreating,
