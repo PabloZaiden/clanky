@@ -38,3 +38,11 @@ const [info] = z.tuple([
 if ("ClankyFrontendUpdates" in info) {
   throw new Error("The iOS Info.plist must not contain the obsolete ClankyFrontendUpdates key.");
 }
+const shortcuts = z.array(z.object({
+  UIApplicationShortcutItemType: z.string(),
+  UIApplicationShortcutItemTitle: z.string(),
+  UIApplicationShortcutItemIconSymbolName: z.string().optional(),
+})).parse(info["UIApplicationShortcutItems"]);
+if (!shortcuts.some((item) => item.UIApplicationShortcutItemType === "start-live-voice")) {
+  throw new Error("The iOS Info.plist must declare the start-live-voice Home Screen Quick Action.");
+}
