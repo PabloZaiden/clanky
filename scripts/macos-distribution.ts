@@ -196,6 +196,13 @@ async function distribute() {
       "--timestamp", "--options", "runtime", "--entitlements",
       entitlements, target]);
     await verify(target, expected, identifier);
+    if (policy === "bun") {
+      const hostArch = process.arch === "arm64" ? "arm64" : process.arch === "x64" ? "x86_64" : undefined;
+      if (hostArch && (await execute(["/usr/bin/lipo", "-verify_arch", hostArch, target])).code === 0) {
+        const versionOutput = (await run([target, "version"])).trim();
+        if (!versionOutput) throw new Error(`Signed CLI executable returned an empty version: ${target}.`);
+      }
+    }
     signed.push({ path: target, expected, identifier });
   }
   for (const target of targets) {

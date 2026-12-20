@@ -1,15 +1,49 @@
 #!/usr/bin/env python3
-"""Assign content-derived Mach-O UUIDs. Immediately re-sign the modified executable."""
+"""Assign or verify content-derived Mach-O UUIDs. Immediately re-sign modified executables."""
 import argparse
 import hashlib
 from pathlib import Path
 import struct
 import uuid
 
+BUN_AOT_MAGIC = b"BUNAOT01"
+BUN_AOT_MIN_ALIGNMENT = 512
+BUN_AOT_MIN_PAGE_SIZE = 16384
+BUN_AOT_PREFIX_SIZE = 48
+
 
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
+
+
+def is_content_derived_uuidv8(value):
+    return (
+        len(value) == 16
+        and any(value)
+        and (value[6] & 0xF0) == 0x80
+        and (value[8] & 0xC0) == 0x80
+    )
+
+
+def find_bun_aot_images(image):
+    raw = bytes(image)
+    found = []
+    at = raw.find(BUN_AOT_MAGIC)
+    while at >= 0:
+        if at % BUN_AOT_MIN_ALIGNMENT == 0 and at + BUN_AOT_PREFIX_SIZE <= len(raw):
+            size, code_offset = struct.unpack_from("<QQ", raw, at + 32)
+            if (
+                size > 0
+                and size % BUN_AOT_MIN_PAGE_SIZE == 0
+                and code_offset > 0
+                and code_offset % BUN_AOT_MIN_PAGE_SIZE == 0
+                and code_offset < size
+                and at + size <= len(raw)
+            ):
+                found.append((at, raw[at + 16:at + 32]))
+        at = raw.find(BUN_AOT_MAGIC, at + 1)
+    return found
 
 
 def image_ranges(data):
@@ -36,7 +70,7 @@ def image_ranges(data):
     return ranges
 
 
-def content_uuid(image):
+def inspect_macho_slice(image):
     require(len(image) >= 32 and image[:4] == b"\xcf\xfa\xed\xfe", "Expected a 64-bit Mach-O slice")
     require(struct.unpack_from("<I", image, 12)[0] == 2, "Expected a Mach-O executable")
     count, commands_size = struct.unpack_from("<II", image, 16)
@@ -69,6 +103,11 @@ def content_uuid(image):
         start, size = signature
         require(size > 0 and commands_end <= start <= len(image) - size, "Invalid Mach-O signature range")
         replacements.append((start, size, b""))
+    return uuid_offset, bytes(image[uuid_offset:uuid_offset + 16]), replacements
+
+
+def content_uuid(image):
+    uuid_offset, _, replacements = inspect_macho_slice(image)
     digest = hashlib.sha256()
     cursor = 0
     for start, size, replacement in sorted(replacements):
@@ -83,26 +122,62 @@ def content_uuid(image):
     return uuid_offset, bytes(value)
 
 
-def rewrite_build_uuids(path):
+def rewrite_build_uuids(path, explicit_uuid=None):
     require(not path.is_symlink(), "Refusing to modify a symlink")
+    if explicit_uuid is not None:
+        explicit_bytes = uuid.UUID(explicit_uuid).bytes
+        require(is_content_derived_uuidv8(explicit_bytes), "Explicit Mach-O UUID must be a non-zero UUIDv8")
+    else:
+        explicit_bytes = None
     data = path.read_bytes()
     updates = []
+    values = []
     for start, size in image_ranges(data):
-        offset, value = content_uuid(memoryview(data)[start:start + size])
-        updates.append((start + offset, value))
-    with path.open("r+b") as output:
-        for offset, value in updates:
-            if data[offset:offset + 16] != value:
+        image = memoryview(data)[start:start + size]
+        uuid_offset, current_uuid, _ = inspect_macho_slice(image)
+        aot_images = find_bun_aot_images(image)
+        if explicit_bytes is not None:
+            require(
+                not aot_images,
+                "Refusing to overwrite LC_UUID on a Bun AOT executable; assign the carrier UUID before AOT compilation",
+            )
+            value = explicit_bytes
+        elif aot_images:
+            # Bun 1.5 AOT binds the compiled image identity and stamp to the carrier's LC_UUID at build time.
+            require(len(aot_images) == 1, "Expected a single Bun AOT image per Mach-O slice")
+            _, aot_identity = aot_images[0]
+            require(
+                current_uuid == aot_identity,
+                "Mach-O LC_UUID does not match the embedded Bun AOT image identity; rebuild with a pre-assigned carrier UUID",
+            )
+            require(
+                is_content_derived_uuidv8(current_uuid),
+                "Bun AOT executable carries a non-content-derived Mach-O UUID; assign a UUIDv8 carrier before AOT compilation",
+            )
+            value = current_uuid
+        else:
+            _, value = content_uuid(image)
+        values.append(value)
+        if current_uuid != value:
+            updates.append((start + uuid_offset, value))
+    if updates:
+        with path.open("r+b") as output:
+            for offset, value in updates:
                 output.seek(offset)
                 output.write(value)
-    return [str(uuid.UUID(bytes=value)) for _, value in updates]
+    return [str(uuid.UUID(bytes=value)) for value in values]
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--set-uuid",
+        dest="explicit_uuid",
+        help="Write a precomputed content-derived UUIDv8 into a non-AOT carrier Mach-O executable before compilation.",
+    )
     parser.add_argument("executable", type=Path)
     arguments = parser.parse_args()
-    for value in rewrite_build_uuids(arguments.executable):
+    for value in rewrite_build_uuids(arguments.executable, explicit_uuid=arguments.explicit_uuid):
         print(value)
 
 

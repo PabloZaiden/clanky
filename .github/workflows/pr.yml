@@ -165,6 +165,23 @@ jobs:
       - name: Build native binary
         run: bun run build
 
+      - name: Verify macOS build UUID and codesign compatibility
+        if: matrix.expected_os == 'darwin'
+        run: |
+          set -euo pipefail
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"' EXIT
+          cp dist/clanky "$tmp_dir/clanky"
+          cat > "$tmp_dir/entitlements.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict><key>com.apple.security.cs.allow-jit</key><true/></dict></plist>
+          PLIST
+          python3 scripts/macos-build-uuid.py "$tmp_dir/clanky"
+          cmp -s dist/clanky "$tmp_dir/clanky"
+          codesign --force --sign - --identifier com.clanky.cli --options runtime --entitlements "$tmp_dir/entitlements.plist" "$tmp_dir/clanky"
+          "$tmp_dir/clanky" version
+
       - name: Run distributed Mesh E2E
         run: bun run test:mesh
         env:

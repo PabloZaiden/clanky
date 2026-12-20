@@ -196,12 +196,17 @@ architectures. Do not derive it from artifact names: macOS privacy permissions
 depend on a stable identity. Updating from an older signing identifier may
 require approving macOS permissions once for the new identity.
 
-The signing entrypoints also assign each CLI Mach-O image a content-derived
-build UUID before signing, rather than inheriting Bun's runtime UUID. This
-per-image UUID must change with executable content; it is separate from the
-stable signing identity. Re-sign immediately after rewriting a build UUID:
-the UUID is covered by the code signature. Both signing scripts require
-Python 3.9+ (standard library only).
+Each CLI Mach-O image carries a content-derived UUIDv8 build UUID rather than
+inheriting Bun's runtime UUID. For native macOS Bun AOT builds, `src/build.ts`
+assigns that UUIDv8 to a temporary copy of the Bun carrier before AOT
+compilation binds the compiled image identity and stamp to `LC_UUID`, and
+`scripts/macos-build-uuid.py` verifies and preserves it during signing. For
+non-AOT Mach-O executables (such as cross-compiled `darwin-x64`),
+`scripts/macos-build-uuid.py` rewrites `LC_UUID` before signing. This per-image
+UUID must change with executable content; it is separate from the stable
+signing identity. Re-sign immediately after rewriting a build UUID: the UUID
+is covered by the code signature. Both signing scripts require Python 3.9+
+(standard library only).
 
 Bun executables use only the `allow-jit` runtime entitlement; the native shell
 has no runtime exceptions or development entitlements. Its camera/audio-input resource
