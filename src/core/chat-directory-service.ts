@@ -1,5 +1,14 @@
 import { createLogger } from "@pablozaiden/webapp/server";
-import { getChatWorkspaceId, isStandaloneChat, isWorkspaceChat, type Chat, type ChatPullRequest, type ChatRepositoryContext } from "@/shared/chat";
+import {
+  getChatWorkspaceId,
+  hasActiveChatBackgroundWork,
+  isChatBusyStatus,
+  isStandaloneChat,
+  isWorkspaceChat,
+  type Chat,
+  type ChatPullRequest,
+  type ChatRepositoryContext,
+} from "@/shared/chat";
 import { isPrivateMeshExecutionHostRef, serializeExecutionHostRef, type ExecutionHostBinding } from "@/shared/execution-host";
 import { getCollaborationActor, getWorkspaceAccessAuthority, requireExecutionOwnerUserId, runWithExecutionOwner } from "../context/user-context";
 import { DomainError, isDomainError } from "../domain/domain-error";
@@ -174,6 +183,7 @@ export class ChatDirectoryService {
     const ownerId = requireExecutionOwnerUserId();
     const target = await this.pullRequestTarget(chat, ownerId, true);
     if (!target) return false;
+    const active = isChatBusyStatus(chat.state.status) || hasActiveChatBackgroundWork(chat.state);
     await chatPullRequestCache.refresh(target, async (repository, freshAfter) => {
       const account = await getAccountStore().getUserById(target.ownerId);
       if (!account || account.disabledAt) return null;
@@ -190,7 +200,7 @@ export class ChatDirectoryService {
         const currentAccount = await getAccountStore().getUserById(target.ownerId);
         return currentAccount && !currentAccount.disabledAt && await isCurrent() ? result : null;
       });
-    }, options);
+    }, { ...options, active });
     return true;
   }
 
