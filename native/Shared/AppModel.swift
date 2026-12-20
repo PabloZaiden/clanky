@@ -564,6 +564,9 @@ final class BrowserModel: ObservableObject {
     private let screenAwakeID = UUID()
     private var capturingMicrophone = false
     private let onScreenAwakeChanged: @MainActor (UUID, Bool) -> Void
+    private let peekPendingHomeLiveVoice: @MainActor () -> String?
+    private var deliveredHomeLiveVoiceID: String?
+    private let launchActionsBridge: LaunchActionsBridge
     #endif
 
     private var effectiveAlignmentReady: Bool {
@@ -581,6 +584,8 @@ final class BrowserModel: ObservableObject {
          isFrontendAlignmentReady: @escaping @MainActor () -> Bool = { false },
          currentAssetRoot: @escaping @MainActor () -> URL? = { nil },
          onScreenAwakeChanged: @escaping @MainActor (UUID, Bool) -> Void = { _, _ in },
+         peekPendingHomeLiveVoice: @escaping @MainActor () -> String? = { nil },
+         acknowledgePendingHomeLiveVoice: @escaping @MainActor (String) -> Void = { _ in },
          ensureAssets: @escaping @MainActor () async throws -> Void) {
         self.origin = origin
         self.initialURL = initialURL
@@ -591,6 +596,7 @@ final class BrowserModel: ObservableObject {
         self.appAlignmentReady = isFrontendAlignmentReady()
         #if os(iOS)
         self.onScreenAwakeChanged = onScreenAwakeChanged
+        self.peekPendingHomeLiveVoice = peekPendingHomeLiveVoice
         #endif
         var bridgeReady: @MainActor () -> Bool = isFrontendAlignmentReady
         self.alignmentBridge = FrontendAlignmentBridge(
@@ -598,6 +604,13 @@ final class BrowserModel: ObservableObject {
             onEndpointChanged: onEndpointChanged,
             isReady: { bridgeReady() }
         )
+        #if os(iOS)
+        self.launchActionsBridge = LaunchActionsBridge(
+            origin: origin,
+            peekHomeLiveVoice: peekPendingHomeLiveVoice,
+            acknowledgeHomeLiveVoice: acknowledgePendingHomeLiveVoice
+        )
+        #endif
         previews = NativePreviews(origin: origin, trust: { controllerTrust?($0) })
         #if os(iOS)
         nativeToolbar = NativeToolbar(origin: origin)
@@ -607,7 +620,9 @@ final class BrowserModel: ObservableObject {
         #endif
         webView = Self.makeWebView(origin: origin, alignmentBridge: alignmentBridge)
         previews.install(in: webView)
-        #if os(macOS)
+        #if os(iOS)
+        launchActionsBridge.install(in: webView.configuration.userContentController)
+        #elseif os(macOS)
         webView.settingsBrowser = self
         nativeContextMenu.install(in: webView.configuration.userContentController)
         nativeContextMenu.connect(to: webView)
@@ -762,6 +777,9 @@ final class BrowserModel: ObservableObject {
         previews.setScenePhase(phase)
         active = phase == .active
         #if os(iOS)
+        if phase == .background {
+            deliveredHomeLiveVoiceID = nil
+        }
         syncScreenAwake()
         #endif
         if active {
@@ -780,6 +798,36 @@ final class BrowserModel: ObservableObject {
     }
 
     #if os(iOS)
+    func startHomeLiveVoice(requestID: UUID) {
+        let id = requestID.uuidString
+        guard deliveredHomeLiveVoiceID != id else { return }
+        deliveredHomeLiveVoiceID = id
+        closePopup()
+        error = nil
+        if let url = webView.url,
+           url.scheme == origin.scheme,
+           url.host == origin.host,
+           url.port == origin.port {
+            if !webView.isLoading {
+                pushPendingHomeLiveVoice()
+            }
+        } else if webView.url != nil {
+            home()
+        } else {
+            loadIfNeeded()
+        }
+    }
+
+    private func pushPendingHomeLiveVoice() {
+        guard let id = peekPendingHomeLiveVoice() else { return }
+        webView.callAsyncJavaScript(
+            "window.clankyLaunchActions?._notifyHomeLiveVoice?.(id);",
+            arguments: ["id": id],
+            in: nil,
+            in: .page
+        ) { _ in }
+    }
+
     func setMicrophoneCapture(_ capturing: Bool) {
         guard capturingMicrophone != capturing else { return }
         capturingMicrophone = capturing
@@ -828,6 +876,9 @@ final class BrowserModel: ObservableObject {
             loadedAssetRoot = currentAssetRoot()
         }
         pushFrontendAlignmentReady()
+        #if os(iOS)
+        pushPendingHomeLiveVoice()
+        #endif
     }
 
     func navigationFailed(_ failure: Error) {
@@ -1011,3 +1062,81 @@ private final class FrontendAlignmentBridge: NSObject, WKScriptMessageHandlerWit
         }
     }
 }
+
+#if os(iOS)
+@MainActor
+private final class LaunchActionsBridge: NSObject, WKScriptMessageHandlerWithReply {
+    static let handlerName = "clankyLaunchActions"
+    private let origin: URL
+    private let peekHomeLiveVoice: @MainActor () -> String?
+    private let acknowledgeHomeLiveVoice: @MainActor (String) -> Void
+
+    init(
+        origin: URL,
+        peekHomeLiveVoice: @escaping @MainActor () -> String?,
+        acknowledgeHomeLiveVoice: @escaping @MainActor (String) -> Void
+    ) {
+        self.origin = origin
+        self.peekHomeLiveVoice = peekHomeLiveVoice
+        self.acknowledgeHomeLiveVoice = acknowledgeHomeLiveVoice
+        super.init()
+    }
+
+    func install(in controller: WKUserContentController) {
+        controller.addScriptMessageHandler(self, contentWorld: .page, name: Self.handlerName)
+        controller.addUserScript(WKUserScript(source: """
+        (() => {
+          const listeners = new Set();
+          window.clankyLaunchActions = {
+            peekHomeLiveVoice: () => window.webkit.messageHandlers.clankyLaunchActions.postMessage({
+              action: "peekHomeLiveVoice"
+            }),
+            acknowledgeHomeLiveVoice: id => window.webkit.messageHandlers.clankyLaunchActions.postMessage({
+              action: "acknowledgeHomeLiveVoice",
+              id: typeof id === "string" ? id : ""
+            }),
+            subscribeHomeLiveVoice: listener => {
+              listeners.add(listener);
+              return () => listeners.delete(listener);
+            },
+            _notifyHomeLiveVoice: id => {
+              if (typeof id !== "string" || !id) return false;
+              for (const listener of [...listeners]) {
+                try { listener(id); } catch {}
+              }
+              return listeners.size > 0;
+            }
+          };
+        })();
+        """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    }
+
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage,
+        replyHandler: @escaping (Any?, String?) -> Void
+    ) {
+        guard message.frameInfo.isMainFrame,
+              let url = message.frameInfo.request.url,
+              url.scheme == origin.scheme,
+              url.host == origin.host,
+              url.port == origin.port,
+              let payload = message.body as? [String: Any],
+              let action = payload["action"] as? String else {
+            replyHandler(nil, "Launch actions are only available from the main Clanky app page.")
+            return
+        }
+        switch action {
+        case "peekHomeLiveVoice":
+            replyHandler(peekHomeLiveVoice() ?? NSNull(), nil)
+        case "acknowledgeHomeLiveVoice":
+            if let id = payload["id"] as? String, !id.isEmpty {
+                acknowledgeHomeLiveVoice(id)
+            }
+            replyHandler(true, nil)
+        default:
+            replyHandler(nil, "Unsupported launch action.")
+        }
+    }
+}
+#endif

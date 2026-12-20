@@ -37,6 +37,7 @@ interface ShellDialogCompositionOptions {
   renameWorker: UseMeshResult["renameWorker"];
   refreshExecutionHosts: () => Promise<void>;
   chatActionModals: ReactNode;
+  dismissChatActionModals: () => void;
 }
 
 export interface ShellDialogComposition {
@@ -50,6 +51,7 @@ export interface ShellDialogComposition {
   openRenameWorker: (target: RenameWorkerTarget) => void;
   setDeleteAutomationTarget: (automation: Automation) => void;
   setPurgeAutomationTarget: (automation: Automation) => void;
+  dismissModals: () => void;
   quickChatCreating: boolean;
   handleQuickChat: () => Promise<void>;
   modals: ReactNode;
@@ -70,6 +72,7 @@ export function useShellDialogComposition({
   renameWorker,
   refreshExecutionHosts,
   chatActionModals,
+  dismissChatActionModals,
 }: ShellDialogCompositionOptions): ShellDialogComposition {
   const [renameTerminalSessionTarget, setRenameTerminalSessionTarget] = useState<TerminalSessionActionTarget | null>(null);
   const [deleteTerminalSessionTarget, setDeleteTerminalSessionTarget] = useState<TerminalSessionActionTarget | null>(null);
@@ -339,6 +342,22 @@ export function useShellDialogComposition({
     </>
   );
 
+  const dismissModals = useCallback(() => {
+    setRenameTerminalSessionTarget(null);
+    if (!deleteTerminalSessionPendingRef.current) {
+      setDeleteTerminalSessionTarget(null);
+    }
+    setUpdateWorkerTarget(null);
+    setRenameWorkerTarget(null);
+    if (!deleteAutomationPending) {
+      setDeleteAutomationTarget(null);
+    }
+    if (!purgeAutomationPending) {
+      setPurgeAutomationTarget(null);
+    }
+    dismissChatActionModals();
+  }, [deleteAutomationPending, dismissChatActionModals, purgeAutomationPending]);
+
   return {
     editingAutomationId,
     setEditingAutomationId,
@@ -350,6 +369,7 @@ export function useShellDialogComposition({
     openRenameWorker,
     setDeleteAutomationTarget,
     setPurgeAutomationTarget,
+    dismissModals,
     quickChatCreating,
     handleQuickChat,
     modals,

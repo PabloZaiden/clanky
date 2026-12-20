@@ -78,10 +78,15 @@ export function useChatTrashActions(
     onAction: () => setTarget("all"),
   }], [pending]);
 
+  const dismissDialogs = useCallback(() => {
+    if (!pending) setTarget(null);
+  }, [pending]);
+
   return {
     restore, items, emptyActions, pending, canModify,
     requestDelete: (chat: TrashedChat) => setTarget(chat),
     requestEmpty: () => setTarget("all"),
+    dismissDialogs,
     dialogs: (
       <ConfirmModal
         isOpen={target !== null && (target === "all" || canModify(target))}

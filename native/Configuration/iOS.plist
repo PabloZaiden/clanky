@@ -15,6 +15,11 @@
     <key>UIApplicationShortcutItems</key>
     <array>
         <dict>
+            <key>UIApplicationShortcutItemType</key><string>start-live-voice</string>
+            <key>UIApplicationShortcutItemTitle</key><string>Start Live Voice</string>
+            <key>UIApplicationShortcutItemIconSymbolName</key><string>waveform</string>
+        </dict>
+        <dict>
             <key>UIApplicationShortcutItemType</key><string>open-without-theme</string>
             <key>UIApplicationShortcutItemTitle</key><string>Open Without Theme</string>
         </dict>
