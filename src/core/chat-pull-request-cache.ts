@@ -8,7 +8,7 @@ const MAX_PROBES = 1_000;
 const MAX_QUEUED = 200;
 const MAX_RUNNING = 8;
 const MAX_PER_HOST = 2;
-const OPEN_REFRESH_MS = 3 * 60_000;
+const PERIODIC_REFRESH_MS = 3 * 60_000;
 const MAX_RETRY_MS = 15 * 60_000;
 const COALESCE_MS = 10_000;
 
@@ -106,7 +106,7 @@ export class ChatPullRequestCache {
   async refresh(
     target: ChatPullRequestTarget,
     load: Load,
-    options: { completedTurn?: boolean; signal?: AbortSignal },
+    options: { active?: boolean; completedTurn?: boolean; signal?: AbortSignal },
   ): Promise<void> {
     if (!this.backgroundEnabled || this.stopped || options.signal?.aborted) return;
     const key = pullRequestTargetKey(target.ownerId, target.chatId);
@@ -119,8 +119,8 @@ export class ChatPullRequestCache {
         observation.turnAt = now;
       } else if (observation.running || (observation.failures > 0
         ? observation.retryAt > now
-        : observation.result && (observation.result.pullRequest?.state !== "open"
-          || now - observation.checkedAt < OPEN_REFRESH_MS))) {
+        : observation.result && ((observation.result.pullRequest?.state !== "open" && !options.active)
+          || now - observation.checkedAt < PERIODIC_REFRESH_MS))) {
         continue;
       }
       this.start(target, key, entry, observation, load);
