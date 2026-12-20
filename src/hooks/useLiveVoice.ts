@@ -652,7 +652,9 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
     const saved = sessionMediaMemory.appAudio;
     const call = active.current;
     if (!saved || !call || call.starting || call.ending) return;
+    const signal = call.controller.signal;
     const sources = await listNativeMediaSources();
+    if (active.current !== call || call.starting || call.ending || signal.aborted) return;
     if (!sources || sources.permission !== "granted") {
       toast.error("Screen Recording permission is required to resume app audio.");
       return;
@@ -673,6 +675,9 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
     const saved = sessionMediaMemory.video;
     const call = active.current;
     if (!saved || !call || call.starting || call.ending) return;
+    const signal = call.controller.signal;
+    const isStillCurrentCall = (): boolean =>
+      active.current === call && !call.starting && !call.ending && !signal.aborted;
     const clearStaleVideo = (): void => {
       sessionMediaMemory.video = null;
       if (mounted.current) setState((current) => ({ ...current, lastSessionVideo: null }));
@@ -681,10 +686,12 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
       const ok = await call.browser.enableCamera(
         saved.deviceId ? { deviceId: saved.deviceId, exact: true } : undefined,
       );
+      if (!isStillCurrentCall()) return;
       if (!ok) clearStaleVideo();
       return;
     }
     const sources = await listNativeMediaSources();
+    if (!isStillCurrentCall()) return;
     if (!sources || sources.permission !== "granted") {
       toast.error("Screen Recording permission is required to resume screen sharing.");
       return;

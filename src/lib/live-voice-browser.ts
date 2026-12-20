@@ -233,6 +233,7 @@ export class LiveVoiceBrowser {
   private screenCanvas?: HTMLCanvasElement;
   private latestNativeScreenJpeg: string | null = null;
   private nativeScreenFrameUnsub?: () => void;
+  private pendingNativeScreenShare = false;
   private nativeAppAudioUnsub?: () => void;
   private nativeSourceEndedUnsub?: () => void;
   private browserExternalAudioStream?: MediaStream;
@@ -290,7 +291,7 @@ export class LiveVoiceBrowser {
               this.update.cameraError(event.reason || "Application audio capture stopped.");
             }
           });
-        } else if (event.kind === "screen" && this.cameraState.source === "screen") {
+        } else if (event.kind === "screen" && (this.cameraState.source === "screen" || this.pendingNativeScreenShare)) {
           void this.disableCamera().then(() => {
             if (!this.stopped && !this.releasing) {
               this.update.cameraError(event.reason || "Screen sharing stopped.");
@@ -860,6 +861,7 @@ export class LiveVoiceBrowser {
     }
     if (this.cameraOpInFlight) return false;
     this.cameraOpInFlight = true;
+    this.pendingNativeScreenShare = true;
     this.cameraDisableRequested = false;
     this.emitCameraState({ switching: true });
     let stream: MediaStream | undefined;
@@ -984,6 +986,7 @@ export class LiveVoiceBrowser {
       return false;
     } finally {
       this.cameraOpInFlight = false;
+      this.pendingNativeScreenShare = false;
       if (!this.cameraState.active) {
         this.cameraDisableRequested = false;
       }

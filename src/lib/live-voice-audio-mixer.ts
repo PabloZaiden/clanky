@@ -68,7 +68,7 @@ const NLMS_EPS = 1e-4;
 const LINEAR_BARGE_IN_MIN_RMS = 0.022;
 const LINEAR_BARGE_IN_MAX_RESIDUAL_CORR = 0.32;
 const LINEAR_BARGE_IN_MIN_RESIDUAL_RATIO = 0.32;
-const LAG_SEARCH_STEP = 16; // 2 ms at 8 kHz
+const LAG_SEARCH_STEP = 4; // 0.5 ms at 8 kHz (narrow enough to never step over speech correlation peaks)
 
 export function computeRms(samples: ArrayLike<number>): number {
   if (!samples.length) return 0;
@@ -102,6 +102,8 @@ export class AppAudioEchoSuppressor {
   private readonly refRing: Float32Array;
   private refWritePos = 0;
   private refSampleCount = 0;
+  private readonly refDownsampler: StreamingBoxcarDownsampler;
+  private readonly nearDownsampler: StreamingBoxcarDownsampler;
   private readonly weights: Float32Array;
   private estimatedLagSamples = 0;
   private lagLocked = false;
@@ -120,6 +122,8 @@ export class AppAudioEchoSuppressor {
     );
     this.refRingSize = ringSamples;
     this.refRing = new Float32Array(ringSamples);
+    this.refDownsampler = new StreamingBoxcarDownsampler(this.opts.aecSampleRate);
+    this.nearDownsampler = new StreamingBoxcarDownsampler(this.opts.aecSampleRate);
     this.weights = new Float32Array(this.opts.nlmsTaps);
   }
 
@@ -145,7 +149,7 @@ export class AppAudioEchoSuppressor {
   }
 
   private appendReferencePcm(samples: ArrayLike<number>, sampleRate: number): void {
-    const downsampled = downsampleBoxcar(samples, sampleRate, this.opts.aecSampleRate);
+    const downsampled = this.refDownsampler.process(samples, sampleRate);
     const ring = this.refRing;
     const size = this.refRingSize;
     let write = this.refWritePos;
@@ -197,10 +201,12 @@ export class AppAudioEchoSuppressor {
     const currentCorr = bestLag <= maxLag ? evalLag(bestLag) : 0;
     let bestCorr = currentCorr;
 
-    // Once locked, prefer local micro-tracking so double-talk never unlocks the lag or wipes converged weights.
-    if (this.lagLocked && currentCorr >= 0.30) {
-      const localStart = Math.max(0, bestLag - 12);
-      const localEnd = Math.min(maxLag, bestLag + 12);
+    // Once locked, search a local +/-8 ms window around the locked lag first so worklet/CoreAudio
+    // chunk quantization jitter (e.g. 44.1 kHz / 48 kHz vs 24 kHz) tracks the exact sample peak
+    // without falsely unlocking or resetting converged filter weights.
+    if (this.lagLocked) {
+      const localStart = Math.max(0, bestLag - 64);
+      const localEnd = Math.min(maxLag, bestLag + 64);
       for (let lag = localStart; lag <= localEnd; lag += 2) {
         const c = evalLag(lag);
         if (c > bestCorr) {
@@ -208,12 +214,23 @@ export class AppAudioEchoSuppressor {
           bestLag = lag;
         }
       }
-      this.estimatedLagSamples = bestLag;
-      return { lag: this.estimatedLagSamples, corr: bestCorr };
+      const refineStart = Math.max(0, bestLag - 2);
+      const refineEnd = Math.min(maxLag, bestLag + 2);
+      for (let lag = refineStart; lag <= refineEnd; lag += 1) {
+        const c = evalLag(lag);
+        if (c > bestCorr) {
+          bestCorr = c;
+          bestLag = lag;
+        }
+      }
+      if (bestCorr >= 0.35) {
+        this.estimatedLagSamples = bestLag;
+        return { lag: this.estimatedLagSamples, corr: bestCorr };
+      }
     }
 
-    // Coarse search across the full RTT window when unlocked or current lag correlation dropped.
-    if (!this.lagLocked || currentCorr < 0.30 || this.blocksSinceLagScan >= 20) {
+    // Coarse search across the full RTT window when unlocked or local tracking lost correlation.
+    if (!this.lagLocked || bestCorr < 0.35 || this.blocksSinceLagScan >= 20) {
       this.blocksSinceLagScan = 0;
       let scanLag = bestLag;
       let scanCorr = bestCorr;
@@ -224,17 +241,17 @@ export class AppAudioEchoSuppressor {
           scanLag = lag;
         }
       }
-      // Fine refinement +/- LAG_SEARCH_STEP around coarse peak.
+      // Fine refinement +/- LAG_SEARCH_STEP around coarse peak at 1-sample resolution.
       const fineStart = Math.max(0, scanLag - LAG_SEARCH_STEP);
       const fineEnd = Math.min(maxLag, scanLag + LAG_SEARCH_STEP);
-      for (let lag = fineStart; lag <= fineEnd; lag += 2) {
+      for (let lag = fineStart; lag <= fineEnd; lag += 1) {
         const c = evalLag(lag);
         if (c > scanCorr) {
           scanCorr = c;
           scanLag = lag;
         }
       }
-      if ((!this.lagLocked && scanCorr >= 0.50) || (this.lagLocked && currentCorr < 0.30 && scanCorr >= 0.55)) {
+      if ((!this.lagLocked && scanCorr >= 0.50) || (this.lagLocked && bestCorr < 0.35 && scanCorr >= 0.55)) {
         if (Math.abs(scanLag - this.estimatedLagSamples) > NLMS_PRE_TAPS) {
           this.weights.fill(0);
         }
@@ -412,7 +429,7 @@ export class AppAudioEchoSuppressor {
     | { kind: "cancelled"; cancelled: Float32Array<ArrayBuffer>; linearDoubleTalk: boolean }
     | { kind: "uncorrelated" }
     | { kind: "echo_unconverged" } {
-    const nearEnd = downsampleBoxcar(samples, sampleRate, this.opts.aecSampleRate);
+    const nearEnd = this.nearDownsampler.process(samples, sampleRate);
     const M = nearEnd.length;
     if (M < 16) return { kind: "echo_unconverged" };
 
@@ -554,12 +571,24 @@ export class AppAudioEchoSuppressor {
     return output;
   }
 
+  resetNearEnd(): void {
+    this.nearDownsampler.reset();
+    this.weights.fill(0);
+    this.estimatedLagSamples = 0;
+    this.lagLocked = false;
+    this.blocksSinceLagScan = 0;
+    this.nlmsActive = false;
+    this.currentGain = 1.0;
+  }
+
   reset(): void {
     this.refHistory.length = 0;
     this.refWindowTotalMs = 0;
     this.refRing.fill(0);
     this.refWritePos = 0;
     this.refSampleCount = 0;
+    this.refDownsampler.reset();
+    this.nearDownsampler.reset();
     this.weights.fill(0);
     this.estimatedLagSamples = 0;
     this.lagLocked = false;
@@ -652,17 +681,32 @@ registerProcessor("clanky-pcm-ring-processor", ClankyPcmRingProcessor);
 class ClankyRefCaptureProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
-    this.chunkSize = 512;
+    this.chunkSize = 384;
     this.buffer = new Float32Array(this.chunkSize);
     this.offset = 0;
   }
   process(inputs) {
-    const channel = inputs[0] && inputs[0][0];
-    if (!channel) return true;
+    const channels = inputs[0];
+    if (!channels || channels.length === 0) return true;
+    const primary = channels[0];
+    if (!primary || primary.length === 0) return true;
+    const channelCount = channels.length;
+    const frameCount = primary.length;
     let i = 0;
-    while (i < channel.length) {
-      const copy = Math.min(channel.length - i, this.chunkSize - this.offset);
-      this.buffer.set(channel.subarray(i, i + copy), this.offset);
+    while (i < frameCount) {
+      const copy = Math.min(frameCount - i, this.chunkSize - this.offset);
+      if (channelCount === 1) {
+        this.buffer.set(primary.subarray(i, i + copy), this.offset);
+      } else {
+        const inv = 1 / channelCount;
+        for (let k = 0; k < copy; k += 1) {
+          let sum = 0;
+          for (let ch = 0; ch < channelCount; ch += 1) {
+            sum += channels[ch][i + k] || 0;
+          }
+          this.buffer[this.offset + k] = sum * inv;
+        }
+      }
       this.offset += copy;
       i += copy;
       if (this.offset >= this.chunkSize) {
@@ -677,6 +721,67 @@ class ClankyRefCaptureProcessor extends AudioWorkletProcessor {
 }
 registerProcessor("clanky-ref-capture-processor", ClankyRefCaptureProcessor);
 `;
+
+class StreamingBoxcarDownsampler {
+  private readonly outputRate: number;
+  private lastInputRate = 0;
+  private leftoverSum = 0;
+  private leftoverWeight = 0;
+
+  constructor(outputRate: number) {
+    this.outputRate = outputRate;
+  }
+
+  reset(): void {
+    this.lastInputRate = 0;
+    this.leftoverSum = 0;
+    this.leftoverWeight = 0;
+  }
+
+  process(input: ArrayLike<number>, inputRate: number): Float32Array<ArrayBuffer> {
+    const len = input.length;
+    if (!len) return new Float32Array(new ArrayBuffer(0));
+    if (inputRate <= this.outputRate || inputRate <= 0 || this.outputRate <= 0) {
+      this.reset();
+      const out = new Float32Array(new ArrayBuffer(len * 4));
+      for (let i = 0; i < len; i += 1) out[i] = input[i] ?? 0;
+      return out;
+    }
+    if (this.lastInputRate !== inputRate) {
+      this.lastInputRate = inputRate;
+      this.leftoverSum = 0;
+      this.leftoverWeight = 0;
+    }
+    const ratio = inputRate / this.outputRate;
+    const capacity = Math.max(0, Math.floor((this.leftoverWeight + len) / ratio) + 1);
+    const scratch = new Float32Array(new ArrayBuffer(capacity * 4));
+    let outCount = 0;
+    let accSum = this.leftoverSum;
+    let accWeight = this.leftoverWeight;
+    for (let i = 0; i < len; i += 1) {
+      const sample = input[i] ?? 0;
+      let remaining = 1;
+      while (accWeight + remaining >= ratio) {
+        const take = ratio - accWeight;
+        scratch[outCount] = (accSum + sample * take) / ratio;
+        outCount += 1;
+        remaining -= take;
+        accSum = 0;
+        accWeight = 0;
+      }
+      if (remaining > 1e-12) {
+        accSum += sample * remaining;
+        accWeight += remaining;
+      }
+    }
+    this.leftoverSum = accSum;
+    this.leftoverWeight = accWeight;
+    if (outCount === capacity) return scratch;
+    const exact = new Float32Array(new ArrayBuffer(outCount * 4));
+    exact.set(scratch.subarray(0, outCount));
+    return exact;
+  }
+}
 
 function downsampleBoxcar(
   input: ArrayLike<number>,
@@ -834,6 +939,7 @@ export class LiveVoiceAudioMixer {
    */
   attachReferenceStream(remoteStream: MediaStream): void {
     if (this.disposed) return;
+    if (this.refCaptureNode) this.refCaptureNode.port.onmessage = null;
     try { this.referenceSource?.disconnect(); } catch {}
     try { this.referenceAnalyser?.disconnect(); } catch {}
     try { this.refCaptureNode?.disconnect(); } catch {}
@@ -843,6 +949,7 @@ export class LiveVoiceAudioMixer {
     this.refCaptureNode = undefined;
     this.referenceSinkGain = undefined;
     this.refPcmActive = false;
+    this.suppressor.reset();
     if (!remoteStream.getAudioTracks().length) return;
     this.referenceSource = this.context.createMediaStreamSource(remoteStream);
     this.referenceAnalyser = this.context.createAnalyser();
@@ -868,7 +975,7 @@ export class LiveVoiceAudioMixer {
         outputChannelCount: [1],
       });
       captureNode.port.onmessage = (event: MessageEvent) => {
-        if (this.disposed || !(event.data instanceof Float32Array)) return;
+        if (this.disposed || this.refCaptureNode !== captureNode || !(event.data instanceof Float32Array)) return;
         this.refPcmActive = true;
         this.suppressor.pushReferenceSamples(event.data, this.context.sampleRate);
       };
@@ -951,7 +1058,7 @@ export class LiveVoiceAudioMixer {
       const sinkGain = this.context.createGain();
       sinkGain.gain.value = 0;
       captureNode.port.onmessage = (event: MessageEvent) => {
-        if (this.disposed || !(event.data instanceof Float32Array)) return;
+        if (this.disposed || this.externalCaptureNode !== captureNode || !(event.data instanceof Float32Array)) return;
         const copy = new Float32Array(new ArrayBuffer(event.data.length * 4));
         copy.set(event.data);
         this.pushExternalPcm(copy, this.context.sampleRate);
@@ -975,6 +1082,7 @@ export class LiveVoiceAudioMixer {
   }
 
   detachExternalAudio(): void {
+    if (this.externalCaptureNode) this.externalCaptureNode.port.onmessage = null;
     try { this.externalStreamSource?.disconnect(); } catch {}
     try { this.externalCaptureNode?.disconnect(); } catch {}
     try { this.externalSinkGain?.disconnect(); } catch {}
@@ -989,6 +1097,7 @@ export class LiveVoiceAudioMixer {
     this.lastNativeAppRms = 0;
     this.lastNativeAppAt = 0;
     this.scheduledNextTime = 0;
+    this.suppressor.resetNearEnd();
     if (this.workletReady && this.workletNode) {
       this.workletNode.port.postMessage({ type: "clear" });
     }

@@ -699,7 +699,7 @@ final class NativeLiveVoiceMedia: NSObject, WKScriptMessageHandlerWithReply {
             onStopped: { [weak self] error in
                 Task { @MainActor [weak self] in
                     guard let self, self.audioGeneration == gen else { return }
-                    await self.handleStreamStopped(kind: "appAudio", error: error)
+                    await self.handleStreamStopped(kind: "appAudio", generation: gen, error: error)
                 }
             }
         )
@@ -725,8 +725,13 @@ final class NativeLiveVoiceMedia: NSObject, WKScriptMessageHandlerWithReply {
         ]
     }
 
-    private func stopAppAudio() async {
+    @discardableResult
+    private func stopAppAudio(onlyIfGeneration expected: UInt64? = nil) async -> Bool {
+        if let expected, audioGeneration != expected {
+            return false
+        }
         audioGeneration &+= 1
+        let stoppedGen = audioGeneration
         let stream = audioStream
         audioStream = nil
         audioSink = nil
@@ -736,6 +741,7 @@ final class NativeLiveVoiceMedia: NSObject, WKScriptMessageHandlerWithReply {
         if let stream {
             try? await stream.stopCapture()
         }
+        return audioGeneration == stoppedGen
     }
 
     private func startDisplayShare(displayId: CGDirectDisplayID) async throws -> [String: Any] {
@@ -825,7 +831,7 @@ final class NativeLiveVoiceMedia: NSObject, WKScriptMessageHandlerWithReply {
                 }
                 let info = CGWindowListCopyWindowInfo([.optionIncludingWindow], windowId) as? [[String: Any]]
                 if info == nil || info!.isEmpty {
-                    await self.stopScreenShare()
+                    guard await self.stopScreenShare(onlyIfGeneration: gen) else { return }
                     self.emitSourceEnded(kind: "screen", reason: "\(label) closed.")
                 }
             }
@@ -865,7 +871,7 @@ final class NativeLiveVoiceMedia: NSObject, WKScriptMessageHandlerWithReply {
             onStopped: { [weak self] error in
                 Task { @MainActor [weak self] in
                     guard let self, self.screenGeneration == gen else { return }
-                    await self.handleStreamStopped(kind: "screen", error: error)
+                    await self.handleStreamStopped(kind: "screen", generation: gen, error: error)
                 }
             }
         )
@@ -891,8 +897,13 @@ final class NativeLiveVoiceMedia: NSObject, WKScriptMessageHandlerWithReply {
         ]
     }
 
-    private func stopScreenShare() async {
+    @discardableResult
+    private func stopScreenShare(onlyIfGeneration expected: UInt64? = nil) async -> Bool {
+        if let expected, screenGeneration != expected {
+            return false
+        }
         screenGeneration &+= 1
+        let stoppedGen = screenGeneration
         windowWatchTimer?.invalidate()
         windowWatchTimer = nil
         activeScreenWindowId = nil
@@ -904,6 +915,7 @@ final class NativeLiveVoiceMedia: NSObject, WKScriptMessageHandlerWithReply {
         if let stream {
             try? await stream.stopCapture()
         }
+        return screenGeneration == stoppedGen
     }
 
     func stopAll() async {
@@ -913,24 +925,26 @@ final class NativeLiveVoiceMedia: NSObject, WKScriptMessageHandlerWithReply {
 
     private func handleApplicationTerminated(pid: pid_t) async {
         if activeAudioPid == pid {
+            let gen = audioGeneration
             let name = activeAudioAppName ?? "Application"
-            await stopAppAudio()
-            emitSourceEnded(kind: "appAudio", reason: "\(name) closed.")
+            if await stopAppAudio(onlyIfGeneration: gen) {
+                emitSourceEnded(kind: "appAudio", reason: "\(name) closed.")
+            }
         }
         if activeScreenWindowAppPid == pid {
+            let gen = screenGeneration
             let label = activeScreenLabel ?? "Shared window"
-            await stopScreenShare()
-            emitSourceEnded(kind: "screen", reason: "\(label) closed.")
+            if await stopScreenShare(onlyIfGeneration: gen) {
+                emitSourceEnded(kind: "screen", reason: "\(label) closed.")
+            }
         }
     }
 
-    private func handleStreamStopped(kind: String, error: Error?) async {
+    private func handleStreamStopped(kind: String, generation gen: UInt64, error: Error?) async {
         if kind == "appAudio" {
-            guard audioStream != nil else { return }
-            await stopAppAudio()
+            guard audioStream != nil, await stopAppAudio(onlyIfGeneration: gen) else { return }
         } else {
-            guard screenStream != nil else { return }
-            await stopScreenShare()
+            guard screenStream != nil, await stopScreenShare(onlyIfGeneration: gen) else { return }
         }
         let reason = error?.localizedDescription ?? "Capture ended."
         emitSourceEnded(kind: kind, reason: reason)

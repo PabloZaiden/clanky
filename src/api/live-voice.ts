@@ -120,11 +120,11 @@ export const liveVoiceRoutes = defineRoutes({
       const validation = await parseAndValidate(LiveVoiceCameraStateSchema, req);
       if (!validation.success) return validation.response;
       try {
-        const videoSource = validation.data.source ?? (validation.data.active ? "camera" : "off");
+        const videoSource = validation.data.active ? (validation.data.source ?? "camera") : "off";
         return Response.json(
           liveVoiceManager.setMediaState(ctx.params["callId"]!, validation.data.clientId, {
             videoSource,
-            videoLabel: validation.data.label ?? null,
+            videoLabel: validation.data.active ? (validation.data.label ?? null) : null,
           }),
           { headers: NO_STORE },
         );
