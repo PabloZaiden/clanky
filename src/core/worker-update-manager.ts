@@ -128,7 +128,14 @@ export class WorkerUpdateManager {
       await preferencesManager.rememberWorkerUpdateMode(mode);
     }
 
-    const activeWorkByWorker = await this.collectActiveWorkByMeshWorker(owner.id);
+    if (targets.length === 0) {
+      return { totalWorkers: 0, results: [] };
+    }
+
+    const activeWorkByWorker = await this.collectActiveWorkByMeshWorker(
+      owner.id,
+      options.workerNodeId,
+    );
     const results: WorkerUpdateAdmissionResult[] = [];
     for (const worker of targets) {
       const activeWork = activeWorkByWorker.get(worker.workerNodeId) ?? [];
@@ -139,8 +146,12 @@ export class WorkerUpdateManager {
 
   private async collectActiveWorkByMeshWorker(
     userId: string,
+    workerNodeId?: string,
   ): Promise<Map<string, ActiveWorkerWorkItem[]>> {
-    await harnessActivityService.refreshObservedForUser(userId);
+    await harnessActivityService.refreshObservedForUser(
+      userId,
+      workerNodeId !== undefined ? { meshWorkerNodeId: workerNodeId } : undefined,
+    );
     const [activeChatsByWorker, activeRunsByWorker] = await Promise.all([
       listActiveChatsByMeshWorkerForUser(
         userId,
@@ -185,7 +196,7 @@ export class WorkerUpdateManager {
     workerNodeId: string,
     step: WorkerUpdateStep,
   ): Promise<string | null> {
-    const activeWorkByWorker = await this.collectActiveWorkByMeshWorker(userId);
+    const activeWorkByWorker = await this.collectActiveWorkByMeshWorker(userId, workerNodeId);
     const activeWork = activeWorkByWorker.get(workerNodeId) ?? [];
     if (activeWork.length === 0) {
       return null;
