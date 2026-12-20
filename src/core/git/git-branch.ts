@@ -122,6 +122,22 @@ export async function checkoutRemoteBranch(
   }
 }
 
+export async function renameBranch(
+  executor: CommandExecutor,
+  directory: string,
+  oldBranch: string,
+  newBranch: string,
+): Promise<void> {
+  await assertValidBranchName(executor, directory, oldBranch);
+  await assertValidBranchName(executor, directory, newBranch);
+  const args = ["branch", "-m", "--", oldBranch, newBranch];
+  const result = await runGitCommand(executor, directory, args);
+  if (!result.success) {
+    throw gitError(`Failed to rename branch ${oldBranch} to ${newBranch}`, result, args);
+  }
+  log.info(`[GitService] Renamed branch ${oldBranch} to ${newBranch}`);
+}
+
 export async function deleteBranch(
   executor: CommandExecutor,
   directory: string,

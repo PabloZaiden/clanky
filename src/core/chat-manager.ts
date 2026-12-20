@@ -15,6 +15,7 @@ import { shouldIncludeConversationTranscriptLog } from "@/shared";
 import type { ChatEvent } from "@/shared/events";
 import { isQuestionOpen } from "@/shared/harness-questions";
 import { chatEventEmitter, SimpleEventEmitter } from "./event-emitter";
+import { KeyedOperationQueue } from "../utils/keyed-operation-queue";
 import { ChatStateService } from "./chat-state-service";
 import { ChatLifecycleService } from "./chat-lifecycle-service";
 import { ChatTrashService } from "./chat-trash-service";
@@ -71,7 +72,8 @@ export type {
 
 function createChatServices(emitter: SimpleEventEmitter<ChatEvent>): ChatServiceBundle {
   const state = new ChatStateService(emitter);
-  const worktree = new ChatWorktreeService({ state });
+  const repositoryGroupOperations = new KeyedOperationQueue();
+  const worktree = new ChatWorktreeService({ state, repositoryGroupOperations });
   const historyExport = new ChatHistoryExportService({ state });
   const attachments = new ChatAttachmentService(state);
 
@@ -135,6 +137,7 @@ function createChatServices(emitter: SimpleEventEmitter<ChatEvent>): ChatService
     session,
     conversation: conversationService,
     historyExport,
+    repositoryGroupOperations,
   });
   const historyRecovery = new ChatHistoryRecoveryService({
     state,

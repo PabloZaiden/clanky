@@ -277,6 +277,45 @@ export async function branchExists(
   return result.success;
 }
 
+export async function getSymbolicBranch(
+  executor: CommandExecutor,
+  directory: string,
+): Promise<string | null> {
+  const args = ["symbolic-ref", "--quiet", "--short", "HEAD"];
+  const result = await runGitCommand(executor, directory, args, { allowFailure: true });
+  if (result.success) {
+    return result.stdout.trim() || null;
+  }
+  if (result.exitCode === 1) {
+    return null;
+  }
+  throw gitError("Failed to inspect current symbolic HEAD", result, args);
+}
+
+export async function hasRemoteTrackingBranch(
+  executor: CommandExecutor,
+  directory: string,
+  branchName: string,
+): Promise<boolean> {
+  const remotesArgs = ["remote"];
+  const remotesResult = await runGitCommand(executor, directory, remotesArgs);
+  if (!remotesResult.success) {
+    throw gitError("Failed to list Git remotes", remotesResult, remotesArgs);
+  }
+  const remotes = remotesResult.stdout.replace(/\r\n/g, "\n").trim().split("\n").filter(Boolean);
+  for (const remote of remotes) {
+    const refArgs = ["rev-parse", "--verify", "--quiet", `refs/remotes/${remote}/${branchName}`];
+    const refResult = await runGitCommand(executor, directory, refArgs, { allowFailure: true });
+    if (refResult.success) {
+      return true;
+    }
+    if (refResult.exitCode !== 1) {
+      throw gitError(`Failed to inspect remote branch ${remote}/${branchName}`, refResult, refArgs);
+    }
+  }
+  return false;
+}
+
 export async function getBranchUpstream(
   executor: CommandExecutor,
   directory: string,

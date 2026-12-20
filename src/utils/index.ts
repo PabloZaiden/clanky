@@ -2,7 +2,7 @@
  * Central export for all utility functions.
  */
 
-export { sanitizeBranchName } from "./sanitize-branch-name";
+export { sanitizeBranchName, trySanitizeBranchName } from "./sanitize-branch-name";
 export {
   formatFileSize,
   formatRelativeTime,

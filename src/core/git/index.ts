@@ -31,7 +31,7 @@ export type {
 export type { RemoteBranchReference } from "./git-remote";
 
 // Sub-module imports
-import { isGitRepo, getCommonGitDirectory as getCommonGitDirectoryQuery, getCurrentBranch, getBranches, getDefaultBranch, verifyBranch, hasUncommittedChanges, getChangedFiles, branchExists, getBranchUpstream as getBranchUpstreamQuery, hasStagedChanges, isAncestor, getConflictedFiles } from "./git-repo-query";
+import { isGitRepo, getCommonGitDirectory as getCommonGitDirectoryQuery, getCurrentBranch, getSymbolicBranch as getSymbolicBranchQuery, getBranches, getDefaultBranch, verifyBranch, hasUncommittedChanges, getChangedFiles, branchExists, getBranchUpstream as getBranchUpstreamQuery, hasRemoteTrackingBranch as hasRemoteTrackingBranchQuery, hasStagedChanges, isAncestor, getConflictedFiles } from "./git-repo-query";
 import {
   getRemoteUrl as getRemoteUrlRemote,
   hasRemote as hasRemoteRemote,
@@ -48,6 +48,7 @@ import {
   createBranch,
   checkoutBranch,
   checkoutRemoteBranch as checkoutRemoteBranchOperation,
+  renameBranch as renameBranchOperation,
   deleteBranch,
   ensureBranch,
 } from "./git-branch";
@@ -130,6 +131,10 @@ export class GitService {
     return getCurrentBranch(this.executor, directory);
   }
 
+  async getSymbolicBranch(directory: string): Promise<string | null> {
+    return getSymbolicBranchQuery(this.executor, directory);
+  }
+
   async getBranches(directory: string): Promise<{ name: string; current: boolean }[]> {
     return getBranches(this.executor, directory);
   }
@@ -177,6 +182,10 @@ export class GitService {
     return getBranchUpstreamQuery(this.executor, directory, branchName);
   }
 
+  async hasRemoteTrackingBranch(directory: string, branchName: string): Promise<boolean> {
+    return hasRemoteTrackingBranchQuery(this.executor, directory, branchName);
+  }
+
   async hasStagedChanges(directory: string): Promise<boolean> {
     return hasStagedChanges(this.executor, directory);
   }
@@ -209,6 +218,10 @@ export class GitService {
     remoteRef: string,
   ): Promise<string> {
     return checkoutRemoteBranchOperation(this.executor, directory, branchName, remoteRef);
+  }
+
+  async renameBranch(directory: string, oldBranch: string, newBranch: string): Promise<void> {
+    return renameBranchOperation(this.executor, directory, oldBranch, newBranch);
   }
 
   async deleteBranch(directory: string, branchName: string): Promise<void> {

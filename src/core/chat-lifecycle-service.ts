@@ -64,10 +64,11 @@ export interface ChatLifecycleServiceDependencies {
   session: ChatSessionPort;
   conversation: ChatConversationPort;
   historyExport: Pick<ChatHistoryExportService, "cleanup">;
+  repositoryGroupOperations?: KeyedOperationQueue;
 }
 
 export class ChatLifecycleService implements ChatLifecyclePort {
-  private readonly repositoryGroupOperations = new KeyedOperationQueue();
+  private readonly repositoryGroupOperations: KeyedOperationQueue;
   private readonly state: ChatStatePort;
   private readonly worktree: ChatWorktreePort;
   private readonly session: ChatSessionPort;
@@ -83,6 +84,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     this.session = dependencies.session;
     this.conversation = dependencies.conversation;
     this.historyExport = dependencies.historyExport;
+    this.repositoryGroupOperations = dependencies.repositoryGroupOperations ?? new KeyedOperationQueue();
   }
 
   async createChat(options: CreateChatOptions): Promise<Chat> {
