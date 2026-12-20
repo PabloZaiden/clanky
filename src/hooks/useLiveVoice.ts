@@ -7,11 +7,44 @@ import { useToast, type WebAppRoute } from "@pablozaiden/webapp/web";
 import type { LiveVoiceCallState, LiveVoiceMode } from "@/shared";
 import type { ControlClientContext } from "@/shared/control-interactions";
 import { apiRequest } from "../lib/api-client";
-import { INITIAL_CAMERA_STATE, LiveVoiceBrowser } from "../lib/live-voice-browser";
+import {
+  INITIAL_APP_AUDIO_STATE,
+  INITIAL_CAMERA_STATE,
+  LiveVoiceBrowser,
+  type LiveVoiceVideoSource,
+} from "../lib/live-voice-browser";
+import {
+  getNativeLiveVoiceMediaBridge,
+  type LiveVoiceNativePermissionStatus,
+  type LiveVoiceNativeScreenTarget,
+  type LiveVoiceShareableSources,
+} from "../lib/live-voice-native-bridge";
 import { acquireVoiceAudio } from "../lib/voice-audio-ownership";
 import { getClankyClientId } from "../lib/clanky-client-id";
 import { useRealtime } from "@pablozaiden/webapp/web";
 import type { LiveVoiceActivityEvent, LiveVoiceSnapshotRequestEvent } from "@/shared/live-voice";
+
+export interface LastSessionAppAudio {
+  bundleId: string;
+  name: string;
+  iconDataUrl?: string;
+}
+
+export type LastSessionVideo =
+  | { kind: "camera"; deviceId?: string; label: string }
+  | { kind: "display"; displayId: number; label: string }
+  | { kind: "window"; windowId: number; bundleId?: string; appName: string; title: string; label: string; iconDataUrl?: string };
+
+interface SessionMediaMemory {
+  appAudio: LastSessionAppAudio | null;
+  video: LastSessionVideo | null;
+}
+
+// Session-scoped (in-memory only): survives restarting Live Voice without auto-reattaching.
+const sessionMediaMemory: SessionMediaMemory = {
+  appAudio: null,
+  video: null,
+};
 
 interface LiveVoiceUiState {
   mode: LiveVoiceMode;
@@ -21,39 +54,82 @@ interface LiveVoiceUiState {
   restarting: boolean;
   muted: boolean;
   speaking: boolean;
+  inputLevel: number;
   processing: boolean;
   paused: boolean;
   playbackBlocked: boolean;
   intention: string | null;
   videoSupported: boolean;
+  screenShareSupported: boolean;
   cameraActive: boolean;
+  videoSource: LiveVoiceVideoSource;
   cameraSwitching: boolean;
   cameraStream: MediaStream | null;
   cameraLabel: string | null;
   canSwitchCamera: boolean;
   cameraMirrored: boolean;
   cameraPreviewMinimized: boolean;
+  appAudioSupported: boolean;
+  appAudioNative: boolean;
+  appAudioActive: boolean;
+  appAudioSwitching: boolean;
+  appAudioLabel: string | null;
+  appAudioPid: number | null;
+  lastSessionAppAudio: LastSessionAppAudio | null;
+  lastSessionVideo: LastSessionVideo | null;
 }
-const INITIAL_STATE: LiveVoiceUiState = {
-  mode: "global", chatId: null, chatName: null,
-  status: "idle", restarting: false, muted: false, speaking: false, processing: false, paused: false, playbackBlocked: false, intention: null,
-  videoSupported: INITIAL_CAMERA_STATE.supported,
-  cameraActive: INITIAL_CAMERA_STATE.active,
-  cameraSwitching: INITIAL_CAMERA_STATE.switching,
-  cameraStream: INITIAL_CAMERA_STATE.stream,
-  cameraLabel: INITIAL_CAMERA_STATE.label,
-  canSwitchCamera: INITIAL_CAMERA_STATE.canSwitch,
-  cameraMirrored: INITIAL_CAMERA_STATE.mirrored,
-  cameraPreviewMinimized: false,
+function createInitialState(): LiveVoiceUiState {
+  return {
+    mode: "global", chatId: null, chatName: null,
+    status: "idle", restarting: false, muted: false, speaking: false, inputLevel: 0, processing: false, paused: false, playbackBlocked: false, intention: null,
+    videoSupported: INITIAL_CAMERA_STATE.supported,
+    screenShareSupported: INITIAL_CAMERA_STATE.screenShareSupported,
+    cameraActive: INITIAL_CAMERA_STATE.active,
+    videoSource: INITIAL_CAMERA_STATE.source,
+    cameraSwitching: INITIAL_CAMERA_STATE.switching,
+    cameraStream: INITIAL_CAMERA_STATE.stream,
+    cameraLabel: INITIAL_CAMERA_STATE.label,
+    canSwitchCamera: INITIAL_CAMERA_STATE.canSwitch,
+    cameraMirrored: INITIAL_CAMERA_STATE.mirrored,
+    cameraPreviewMinimized: false,
+    appAudioSupported: INITIAL_APP_AUDIO_STATE.supported,
+    appAudioNative: INITIAL_APP_AUDIO_STATE.native,
+    appAudioActive: INITIAL_APP_AUDIO_STATE.active,
+    appAudioSwitching: INITIAL_APP_AUDIO_STATE.switching,
+    appAudioLabel: INITIAL_APP_AUDIO_STATE.label,
+    appAudioPid: INITIAL_APP_AUDIO_STATE.pid,
+    lastSessionAppAudio: sessionMediaMemory.appAudio,
+    lastSessionVideo: sessionMediaMemory.video,
+  };
+}
+interface DesiredMediaState {
+  videoSource: LiveVoiceVideoSource;
+  videoLabel: string | null;
+  appAudioActive: boolean;
+  appAudioLabel: string | null;
+}
+const INITIAL_DESIRED_MEDIA: DesiredMediaState = {
+  videoSource: "off",
+  videoLabel: null,
+  appAudioActive: false,
+  appAudioLabel: null,
 };
+function normalizeMediaLabel(label: string | null | undefined): string | null {
+  if (typeof label !== "string") return null;
+  const cleaned = label.replace(/[\r\n]+/gu, " ").trim();
+  return cleaned ? cleaned.slice(0, 120) : null;
+}
+function mediaStateKey(media: DesiredMediaState): string {
+  return JSON.stringify([media.videoSource, media.videoLabel, media.appAudioActive, media.appAudioLabel]);
+}
 interface BrowserCall {
   browser: LiveVoiceBrowser;
   controller: AbortController;
   activityGeneration: number;
-  desiredCameraActive: boolean;
-  acknowledgedCameraActive: boolean;
-  cameraSyncInFlight: boolean;
-  cameraSyncRetryTimer?: ReturnType<typeof setTimeout>;
+  desiredMedia: DesiredMediaState;
+  acknowledgedMediaKey: string | null;
+  mediaSyncInFlight: boolean;
+  mediaSyncRetryTimer?: ReturnType<typeof setTimeout>;
   timer?: ReturnType<typeof setTimeout>;
   ending?: Promise<void>;
   starting?: Promise<void>;
@@ -70,15 +146,29 @@ export interface UseLiveVoiceResult extends LiveVoiceUiState {
   end: () => Promise<void>;
   toggleMute: () => void;
   toggleCamera: () => Promise<void>;
+  enableCamera: () => Promise<void>;
+  enableNativeScreenShare: (target: LiveVoiceNativeScreenTarget, remember?: LastSessionVideo) => Promise<void>;
+  enableBrowserScreenShare: () => Promise<void>;
+  disableVideo: () => Promise<void>;
   switchCamera: () => Promise<void>;
   toggleCameraPreviewMinimized: () => void;
+  enableNativeAppAudio: (pid: number, remember?: LastSessionAppAudio) => Promise<void>;
+  enableBrowserDisplayAudio: () => Promise<void>;
+  disableAppAudio: () => Promise<void>;
+  resumeLastAppAudio: () => Promise<void>;
+  resumeLastVideo: () => Promise<void>;
+  resumeLastSessionMedia: () => Promise<void>;
+  checkNativeScreenPermission: () => Promise<LiveVoiceNativePermissionStatus | null>;
+  requestNativeScreenPermission: () => Promise<LiveVoiceNativePermissionStatus | null>;
+  openNativeScreenSettings: () => Promise<void>;
+  listNativeMediaSources: () => Promise<LiveVoiceShareableSources | null>;
   playAudio: () => Promise<void>;
   getContext: () => ControlClientContext;
 }
 
 export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }): UseLiveVoiceResult {
   const toast = useToast();
-  const [state, setState] = useState<LiveVoiceUiState>(INITIAL_STATE);
+  const [state, setState] = useState<LiveVoiceUiState>(createInitialState);
   const [callId, setCallId] = useState<string | null>(null);
   const active = useRef<BrowserCall | null>(null);
   const mounted = useRef(true);
@@ -105,8 +195,8 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
     if (call.ending) return await call.ending;
     call.controller.abort();
     clearTimeout(call.timer);
-    clearTimeout(call.cameraSyncRetryTimer);
-    call.cameraSyncRetryTimer = undefined;
+    clearTimeout(call.mediaSyncRetryTimer);
+    call.mediaSyncRetryTimer = undefined;
     if (mounted.current) setState((current) => ({ ...current, status: "closing", speaking: false, paused: false, intention: null }));
     call.ending = (async () => {
       let failure = call.failed;
@@ -131,7 +221,7 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
         call.releaseAudio();
         if (active.current === call) {
           active.current = null;
-          if (mounted.current) { setState(INITIAL_STATE); setCallId(null); }
+          if (mounted.current) { setState(createInitialState()); setCallId(null); }
         }
         if (failure && mounted.current) toast.error(failure);
       }
@@ -140,13 +230,14 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
   }, [toast]);
   endRef.current = end;
 
-  const syncCameraActive = useCallback((call: BrowserCall): void => {
+  const syncMediaState = useCallback((call: BrowserCall): void => {
     if (call.ending || call.starting || active.current !== call || !call.browser.callId) return;
-    if (call.cameraSyncInFlight) return;
-    clearTimeout(call.cameraSyncRetryTimer);
-    call.cameraSyncRetryTimer = undefined;
-    if (call.acknowledgedCameraActive === call.desiredCameraActive) return;
-    call.cameraSyncInFlight = true;
+    if (call.mediaSyncInFlight) return;
+    clearTimeout(call.mediaSyncRetryTimer);
+    call.mediaSyncRetryTimer = undefined;
+    if (call.acknowledgedMediaKey === mediaStateKey(call.desiredMedia)) return;
+    call.mediaSyncInFlight = true;
+    let deterministicFailure = false;
     void (async () => {
       try {
         while (
@@ -154,40 +245,58 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
           && !call.starting
           && active.current === call
           && call.browser.callId
-          && call.acknowledgedCameraActive !== call.desiredCameraActive
+          && call.acknowledgedMediaKey !== mediaStateKey(call.desiredMedia)
         ) {
           const targetCallId = call.browser.callId;
-          const targetActive = call.desiredCameraActive;
+          const targetMedia = { ...call.desiredMedia };
+          const targetKey = mediaStateKey(targetMedia);
           try {
             await apiRequest<LiveVoiceCallState>(
-              `/api/voice/live/${encodeURIComponent(targetCallId)}/camera`,
+              `/api/voice/live/${encodeURIComponent(targetCallId)}/media`,
               {
                 method: "POST",
                 signal: AbortSignal.any([call.controller.signal, AbortSignal.timeout(5_000)]),
-                body: JSON.stringify({ clientId: getClankyClientId(), active: targetActive }),
+                body: JSON.stringify({
+                  clientId: getClankyClientId(),
+                  videoSource: targetMedia.videoSource,
+                  videoLabel: targetMedia.videoLabel,
+                  appAudioActive: targetMedia.appAudioActive,
+                  appAudioLabel: targetMedia.appAudioLabel,
+                }),
                 headers: { "Content-Type": "application/json" },
-                action: "Update Live camera state",
+                action: "Update Live media state",
               },
             );
             if (call.browser.callId === targetCallId) {
-              call.acknowledgedCameraActive = targetActive;
+              call.acknowledgedMediaKey = targetKey;
             }
-          } catch {
+          } catch (error) {
+            // An ambiguous transport/timeout failure may have been applied server-side;
+            // clear acknowledgedMediaKey so reverting to the prior state still re-syncs.
+            const status = typeof (error as { status?: unknown })?.status === "number"
+              ? (error as { status: number }).status
+              : null;
+            if (status === 400 || status === 404 || status === 409) {
+              deterministicFailure = true;
+            } else {
+              call.acknowledgedMediaKey = null;
+            }
             break;
           }
         }
       } finally {
-        call.cameraSyncInFlight = false;
+        call.mediaSyncInFlight = false;
         if (
-          !call.ending
+          !deterministicFailure
+          && !call.ending
           && !call.starting
           && active.current === call
           && call.browser.callId
-          && call.acknowledgedCameraActive !== call.desiredCameraActive
+          && call.acknowledgedMediaKey !== mediaStateKey(call.desiredMedia)
         ) {
-          call.cameraSyncRetryTimer = setTimeout(() => {
-            call.cameraSyncRetryTimer = undefined;
-            syncCameraActive(call);
+          call.mediaSyncRetryTimer = setTimeout(() => {
+            call.mediaSyncRetryTimer = undefined;
+            syncMediaState(call);
           }, 1_500);
         }
       }
@@ -200,8 +309,14 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
     try {
       releaseAudio = acquireVoiceAudio("live");
       let call!: BrowserCall;
+      let prevCameraActive = false;
+      let prevAppAudioActive = false;
       const browser = new LiveVoiceBrowser({
         speaking: (speaking) => { if (mounted.current) setState((current) => ({ ...current, speaking })); },
+        inputLevel: (levels) => {
+          if (active.current !== call || !mounted.current) return;
+          setState((current) => (current.inputLevel === levels.combined ? current : { ...current, inputLevel: levels.combined }));
+        },
         paused: (paused) => {
           if (active.current !== call || call.ending) return;
           call.activityGeneration += 1;
@@ -210,22 +325,76 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
         playbackBlocked: (playbackBlocked) => { if (mounted.current) setState((current) => ({ ...current, playbackBlocked })); },
         camera: (camera) => {
           if (active.current !== call) return;
+          const endedMidCall = prevCameraActive
+            && !camera.active
+            && !camera.switching
+            && !call.ending
+            && !call.controller.signal.aborted;
+          prevCameraActive = camera.active;
+          if (camera.active && camera.source === "camera") {
+            sessionMediaMemory.video = {
+              kind: "camera",
+              deviceId: camera.deviceId ?? undefined,
+              label: normalizeMediaLabel(camera.label) ?? "Camera",
+            };
+          } else if (camera.active && camera.source === "screen" && !getNativeLiveVoiceMediaBridge()) {
+            sessionMediaMemory.video = null;
+          } else if (endedMidCall) {
+            sessionMediaMemory.video = null;
+          }
           if (mounted.current) {
             setState((current) => ({
               ...current,
               videoSupported: camera.supported,
+              screenShareSupported: camera.screenShareSupported,
               cameraActive: camera.active,
+              videoSource: camera.source,
               cameraSwitching: camera.switching,
               cameraStream: camera.stream,
               cameraLabel: camera.label,
               canSwitchCamera: camera.canSwitch,
               cameraMirrored: camera.mirrored,
               cameraPreviewMinimized: camera.active ? current.cameraPreviewMinimized : false,
+              lastSessionVideo: sessionMediaMemory.video,
             }));
           }
-          call.desiredCameraActive = camera.active;
-          if (browser.callId && !call.starting && !call.ending && call.acknowledgedCameraActive !== camera.active) {
-            syncCameraActive(call);
+          call.desiredMedia = {
+            ...call.desiredMedia,
+            videoSource: camera.active ? camera.source : "off",
+            videoLabel: camera.active ? normalizeMediaLabel(camera.label) : null,
+          };
+          if (browser.callId && !call.starting && !call.ending && call.acknowledgedMediaKey !== mediaStateKey(call.desiredMedia)) {
+            syncMediaState(call);
+          }
+        },
+        appAudio: (appAudio) => {
+          if (active.current !== call) return;
+          const endedMidCall = prevAppAudioActive
+            && !appAudio.active
+            && !appAudio.switching
+            && !call.ending
+            && !call.controller.signal.aborted;
+          prevAppAudioActive = appAudio.active;
+          if (endedMidCall) sessionMediaMemory.appAudio = null;
+          if (mounted.current) {
+            setState((current) => ({
+              ...current,
+              appAudioSupported: appAudio.supported,
+              appAudioNative: appAudio.native,
+              appAudioActive: appAudio.active,
+              appAudioSwitching: appAudio.switching,
+              appAudioLabel: appAudio.label,
+              appAudioPid: appAudio.pid,
+              lastSessionAppAudio: endedMidCall ? null : current.lastSessionAppAudio,
+            }));
+          }
+          call.desiredMedia = {
+            ...call.desiredMedia,
+            appAudioActive: appAudio.active,
+            appAudioLabel: appAudio.active ? normalizeMediaLabel(appAudio.label) : null,
+          };
+          if (browser.callId && !call.starting && !call.ending && call.acknowledgedMediaKey !== mediaStateKey(call.desiredMedia)) {
+            syncMediaState(call);
           }
         },
         cameraError: (message) => {
@@ -238,13 +407,13 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
         browser,
         controller: new AbortController(),
         activityGeneration: 0,
-        desiredCameraActive: false,
-        acknowledgedCameraActive: false,
-        cameraSyncInFlight: false,
+        desiredMedia: { ...INITIAL_DESIRED_MEDIA },
+        acknowledgedMediaKey: mediaStateKey(INITIAL_DESIRED_MEDIA),
+        mediaSyncInFlight: false,
         releaseAudio,
       };
       active.current = call;
-      setState({ ...INITIAL_STATE, status: "connecting" });
+      setState({ ...createInitialState(), status: "connecting" });
       call.starting = browser.connect(getContext, call.controller.signal);
       try { await call.starting; }
       catch (error) {
@@ -306,8 +475,8 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
               await endRef.current();
               return;
             }
-            if (call.acknowledgedCameraActive !== call.desiredCameraActive) {
-              syncCameraActive(call);
+            if (call.acknowledgedMediaKey !== mediaStateKey(call.desiredMedia)) {
+              syncMediaState(call);
             }
           } while (heartbeatDirty);
         } catch (error) {
@@ -324,14 +493,14 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
       releaseAudio?.();
       toast.error(String(error));
     }
-  }, [options.enabled, getContext, syncCameraActive, toast]);
+  }, [options.enabled, getContext, syncMediaState, toast]);
 
   const startNewConversation = useCallback(async (): Promise<void> => {
     const call = active.current;
     if (!call || call.starting || call.ending || !call.browser.callId) return;
     clearTimeout(call.timer);
-    clearTimeout(call.cameraSyncRetryTimer);
-    call.cameraSyncRetryTimer = undefined;
+    clearTimeout(call.mediaSyncRetryTimer);
+    call.mediaSyncRetryTimer = undefined;
     setCallId(null);
     setState((current) => ({ ...current, restarting: true, processing: false, paused: false, intention: null }));
     call.starting = call.browser.startNewConversation(getContext, call.controller.signal);
@@ -345,11 +514,11 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
     call.starting = undefined;
     if (active.current !== call || call.ending || !mounted.current) return;
     setCallId(call.browser.callId!);
-    call.acknowledgedCameraActive = false;
+    call.acknowledgedMediaKey = mediaStateKey(INITIAL_DESIRED_MEDIA);
     setState((current) => ({ ...current, restarting: false, paused: call.browser.callState?.paused ?? false }));
-    if (call.desiredCameraActive) syncCameraActive(call);
+    if (call.acknowledgedMediaKey !== mediaStateKey(call.desiredMedia)) syncMediaState(call);
     await call.heartbeat?.();
-  }, [getContext, syncCameraActive]);
+  }, [getContext, syncMediaState]);
 
   useEffect(() => { void active.current?.heartbeat?.(); }, [routeJson]);
   useEffect(() => {
@@ -417,6 +586,33 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
       await call.browser.enableCamera();
     }
   }, [state.cameraActive]);
+  const enableCamera = useCallback(async (): Promise<void> => {
+    const call = active.current;
+    if (!call || call.starting || call.ending) return;
+    await call.browser.enableCamera();
+  }, []);
+  const enableNativeScreenShare = useCallback(async (
+    target: LiveVoiceNativeScreenTarget,
+    remember?: LastSessionVideo,
+  ): Promise<void> => {
+    const call = active.current;
+    if (!call || call.starting || call.ending) return;
+    const ok = await call.browser.enableNativeScreenShare(target);
+    if (ok && remember && active.current === call && !call.ending && !call.controller.signal.aborted) {
+      sessionMediaMemory.video = remember;
+      if (mounted.current) setState((current) => ({ ...current, lastSessionVideo: remember }));
+    }
+  }, []);
+  const enableBrowserScreenShare = useCallback(async (): Promise<void> => {
+    const call = active.current;
+    if (!call || call.starting || call.ending) return;
+    await call.browser.enableBrowserScreenShare();
+  }, []);
+  const disableVideo = useCallback(async (): Promise<void> => {
+    const call = active.current;
+    if (!call || call.starting || call.ending) return;
+    await call.browser.disableCamera();
+  }, []);
   const switchCamera = useCallback(async (): Promise<void> => {
     const call = active.current;
     if (!call || call.starting || call.ending) return;
@@ -424,6 +620,147 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
   }, []);
   const toggleCameraPreviewMinimized = useCallback((): void => {
     setState((current) => ({ ...current, cameraPreviewMinimized: !current.cameraPreviewMinimized }));
+  }, []);
+  const enableNativeAppAudio = useCallback(async (
+    pid: number,
+    remember?: LastSessionAppAudio,
+  ): Promise<void> => {
+    const call = active.current;
+    if (!call || call.starting || call.ending) return;
+    const ok = await call.browser.enableNativeAppAudio(pid);
+    if (ok && remember && active.current === call && !call.ending && !call.controller.signal.aborted) {
+      sessionMediaMemory.appAudio = remember;
+      if (mounted.current) setState((current) => ({ ...current, lastSessionAppAudio: remember }));
+    }
+  }, []);
+  const enableBrowserDisplayAudio = useCallback(async (): Promise<void> => {
+    const call = active.current;
+    if (!call || call.starting || call.ending) return;
+    await call.browser.enableBrowserDisplayAudio();
+  }, []);
+  const disableAppAudio = useCallback(async (): Promise<void> => {
+    const call = active.current;
+    if (!call || call.starting || call.ending) return;
+    await call.browser.disableAppAudio();
+  }, []);
+  const listNativeMediaSources = useCallback(async (): Promise<LiveVoiceShareableSources | null> => {
+    const bridge = getNativeLiveVoiceMediaBridge();
+    if (!bridge) return null;
+    try { return await bridge.listSources(); } catch { return null; }
+  }, []);
+  const resumeLastAppAudio = useCallback(async (): Promise<void> => {
+    const saved = sessionMediaMemory.appAudio;
+    const call = active.current;
+    if (!saved || !call || call.starting || call.ending) return;
+    const signal = call.controller.signal;
+    const sources = await listNativeMediaSources();
+    if (active.current !== call || call.starting || call.ending || signal.aborted) return;
+    if (!sources || sources.permission !== "granted") {
+      toast.error("Screen Recording permission is required to resume app audio.");
+      return;
+    }
+    const match = sources.apps.find((app) => saved.bundleId && app.bundleId === saved.bundleId)
+      ?? sources.apps.find((app) => app.name.toLowerCase() === saved.name.toLowerCase());
+    if (!match) {
+      toast.error(`${saved.name} is not running.`);
+      return;
+    }
+    await enableNativeAppAudio(match.pid, {
+      bundleId: match.bundleId,
+      name: match.name,
+      iconDataUrl: match.iconDataUrl ?? saved.iconDataUrl,
+    });
+  }, [enableNativeAppAudio, listNativeMediaSources, toast]);
+  const resumeLastVideo = useCallback(async (): Promise<void> => {
+    const saved = sessionMediaMemory.video;
+    const call = active.current;
+    if (!saved || !call || call.starting || call.ending) return;
+    const signal = call.controller.signal;
+    const isStillCurrentCall = (): boolean =>
+      active.current === call && !call.starting && !call.ending && !signal.aborted;
+    const clearStaleVideo = (): void => {
+      sessionMediaMemory.video = null;
+      if (mounted.current) setState((current) => ({ ...current, lastSessionVideo: null }));
+    };
+    if (saved.kind === "camera") {
+      const ok = await call.browser.enableCamera(
+        saved.deviceId ? { deviceId: saved.deviceId, exact: true } : undefined,
+      );
+      if (!isStillCurrentCall()) return;
+      if (!ok) clearStaleVideo();
+      return;
+    }
+    const sources = await listNativeMediaSources();
+    if (!isStillCurrentCall()) return;
+    if (!sources || sources.permission !== "granted") {
+      toast.error("Screen Recording permission is required to resume screen sharing.");
+      return;
+    }
+    if (saved.kind === "display") {
+      const display = sources.displays.find((item) => item.id === saved.displayId);
+      if (!display) {
+        clearStaleVideo();
+        toast.error(`${saved.label} is no longer available. Select a display to share.`);
+        return;
+      }
+      await enableNativeScreenShare(
+        { kind: "display", displayId: display.id },
+        { kind: "display", displayId: display.id, label: display.name },
+      );
+      return;
+    }
+    const exactWindow = sources.windows.find(
+      (item) => item.id === saved.windowId && (
+        (saved.bundleId && item.bundleId === saved.bundleId) || item.appName === saved.appName
+      ),
+    );
+    if (!exactWindow) {
+      clearStaleVideo();
+      toast.error(`${saved.label} is no longer open. Select a window to share.`);
+      return;
+    }
+    await enableNativeScreenShare(
+      { kind: "window", windowId: exactWindow.id },
+      {
+        kind: "window",
+        windowId: exactWindow.id,
+        bundleId: exactWindow.bundleId,
+        appName: exactWindow.appName,
+        title: exactWindow.title,
+        label: `${exactWindow.appName} — ${exactWindow.title}`,
+        iconDataUrl: exactWindow.iconDataUrl ?? saved.iconDataUrl,
+      },
+    );
+  }, [enableNativeScreenShare, listNativeMediaSources, toast]);
+  const resumeLastSessionMedia = useCallback(async (): Promise<void> => {
+    const tasks: Promise<void>[] = [];
+    if (sessionMediaMemory.appAudio && !state.appAudioActive && state.appAudioNative) {
+      tasks.push(resumeLastAppAudio());
+    }
+    if (sessionMediaMemory.video && !state.cameraActive) {
+      if (sessionMediaMemory.video.kind === "camera" ? state.videoSupported : state.appAudioNative) {
+        tasks.push(resumeLastVideo());
+      }
+    }
+    await Promise.all(tasks);
+  }, [resumeLastAppAudio, resumeLastVideo, state.appAudioActive, state.appAudioNative, state.cameraActive, state.videoSupported]);
+  const checkNativeScreenPermission = useCallback(async (): Promise<LiveVoiceNativePermissionStatus | null> => {
+    const bridge = getNativeLiveVoiceMediaBridge();
+    if (!bridge) return null;
+    try { return await bridge.getPermission(); } catch { return null; }
+  }, []);
+  const requestNativeScreenPermission = useCallback(async (): Promise<LiveVoiceNativePermissionStatus | null> => {
+    const bridge = getNativeLiveVoiceMediaBridge();
+    if (!bridge) return null;
+    try {
+      await bridge.requestPermission();
+      return await bridge.getPermission();
+    } catch { return null; }
+  }, []);
+  const openNativeScreenSettings = useCallback(async (): Promise<void> => {
+    const bridge = getNativeLiveVoiceMediaBridge();
+    if (!bridge) return;
+    try { await bridge.openScreenRecordingSettings(); } catch { /* Best effort. */ }
   }, []);
   const playAudio = useCallback(async (): Promise<void> => { await active.current?.browser.playAudio(); }, []);
   return {
@@ -436,8 +773,22 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
     end,
     toggleMute,
     toggleCamera,
+    enableCamera,
+    enableNativeScreenShare,
+    enableBrowserScreenShare,
+    disableVideo,
     switchCamera,
     toggleCameraPreviewMinimized,
+    enableNativeAppAudio,
+    enableBrowserDisplayAudio,
+    disableAppAudio,
+    resumeLastAppAudio,
+    resumeLastVideo,
+    resumeLastSessionMedia,
+    checkNativeScreenPermission,
+    requestNativeScreenPermission,
+    openNativeScreenSettings,
+    listNativeMediaSources,
     playAudio,
     getContext,
   };

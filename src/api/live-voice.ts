@@ -6,7 +6,7 @@ import { defineRoutes, type RouteContext } from "@/platform/server";
 import { createLogger } from "@pablozaiden/webapp/server";
 import {
   LiveVoiceSessionRequestSchema, LiveVoiceHeartbeatSchema, LiveVoiceCloseSchema,
-  LiveVoiceCameraStateSchema, LiveVoiceSnapshotSchema, LiveVoiceConfirmationResponseSchema,
+  LiveVoiceCameraStateSchema, LiveVoiceMediaStateSchema, LiveVoiceSnapshotSchema, LiveVoiceConfirmationResponseSchema,
 } from "@/contracts/schemas/voice";
 import { liveVoiceManager } from "../core/live-voice-manager";
 import type { OperationAuthority } from "../core/clanky-operation-service";
@@ -113,15 +113,36 @@ export const liveVoiceRoutes = defineRoutes({
   },
   "/api/voice/live/:callId/camera": {
     auth: "user", sameOrigin: "mutations",
-    description: "Update whether the originating client's Live camera stream is active.",
+    description: "Update whether the originating client's Live camera or screen stream is active.",
     requestSchema: LiveVoiceCameraStateSchema,
     operations: { POST: { automation: excludeFromAllAutomation("infrastructure", "Browser media state is not a model tool.") } },
     async POST(req, ctx) {
       const validation = await parseAndValidate(LiveVoiceCameraStateSchema, req);
       if (!validation.success) return validation.response;
       try {
+        const videoSource = validation.data.active ? (validation.data.source ?? "camera") : "off";
         return Response.json(
-          liveVoiceManager.setCameraActive(ctx.params["callId"]!, validation.data.clientId, validation.data.active),
+          liveVoiceManager.setMediaState(ctx.params["callId"]!, validation.data.clientId, {
+            videoSource,
+            videoLabel: validation.data.active ? (validation.data.label ?? null) : null,
+          }),
+          { headers: NO_STORE },
+        );
+      } catch (error) { return liveErrorResponse(error); }
+    },
+  },
+  "/api/voice/live/:callId/media": {
+    auth: "user", sameOrigin: "mutations",
+    description: "Update the originating client's Live video source and external application audio state.",
+    requestSchema: LiveVoiceMediaStateSchema,
+    operations: { POST: { automation: excludeFromAllAutomation("infrastructure", "Browser media state is not a model tool.") } },
+    async POST(req, ctx) {
+      const validation = await parseAndValidate(LiveVoiceMediaStateSchema, req);
+      if (!validation.success) return validation.response;
+      try {
+        const { clientId, ...update } = validation.data;
+        return Response.json(
+          liveVoiceManager.setMediaState(ctx.params["callId"]!, clientId, update),
           { headers: NO_STORE },
         );
       } catch (error) { return liveErrorResponse(error); }

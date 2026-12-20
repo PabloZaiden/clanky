@@ -41,6 +41,14 @@ const VOICE_TURN_DIRECTIVE = [
   "Do not invoke blocking interactive tools such as ask_user, AskUserQuestion, or clanky_request_secret during live voice: ask clarifying questions directly in plain text, and if a secret or manual on-screen approval is needed, explain briefly and end the turn.",
 ].join(" ");
 
+const GROUP_CALL_VOICE_NOTE =
+  "A multi-person call is active: keep the spoken summary extra brief (1-2 short sentences) and leave details in chat.";
+
+export interface LiveVoiceCapturedSnapshot {
+  attachment: InlineMessageAttachment;
+  source: "camera" | "screen";
+}
+
 interface TranscriptSegment {
   startMs: number;
   endMs: number;
@@ -54,7 +62,7 @@ interface PendingDelegation {
   offsetMs: number | null;
   startedAt: number;
   timer?: ReturnType<typeof setTimeout>;
-  snapshotPromise?: Promise<InlineMessageAttachment | null>;
+  snapshotPromise?: Promise<LiveVoiceCapturedSnapshot | null>;
 }
 
 type SidebandEventKind = "progress" | "context" | "reply";
@@ -178,11 +186,19 @@ export function splitSpeechChunks(text: string, maxBytes = MAX_COMMENTARY_BYTES)
   return chunks;
 }
 
-export function formatVoiceChatPrompt(spokenText: string, hasCameraFrame = false): string {
-  const directive = hasCameraFrame
-    ? `${VOICE_TURN_DIRECTIVE} A current frame from the user's live camera is attached to this turn.`
-    : VOICE_TURN_DIRECTIVE;
-  return `${directive}\n\n${spokenText}`;
+export function formatVoiceChatPrompt(
+  spokenText: string,
+  frameSource: boolean | "camera" | "screen" = false,
+  groupCallActive = false,
+): string {
+  const parts = [VOICE_TURN_DIRECTIVE];
+  if (groupCallActive) parts.push(GROUP_CALL_VOICE_NOTE);
+  if (frameSource === "screen") {
+    parts.push("A current frame from the user's shared screen is attached to this turn.");
+  } else if (frameSource) {
+    parts.push("A current frame from the user's live camera is attached to this turn.");
+  }
+  return `${parts.join(" ")}\n\n${spokenText}`;
 }
 
 export function buildChatStatusSummary(chat: Chat): string {
@@ -421,7 +437,7 @@ export interface LiveVoiceChatBridgeOptions {
   clientId: string;
   user: CurrentUser;
   sendSideband: (event: Record<string, unknown>) => void;
-  requestSnapshot?: () => Promise<InlineMessageAttachment | null>;
+  requestSnapshot?: () => Promise<LiveVoiceCapturedSnapshot | null>;
   onActivity: (processing: boolean, intention: string | null) => void;
   onChatNameChange: (name: string) => void;
   onChatDeleted: () => void;
@@ -453,6 +469,7 @@ export class LiveVoiceChatBridge {
   private activeTurnDelegationId: string | null = null;
   private chatActive: boolean;
   private paused: boolean;
+  private groupCallActive = false;
   private delegationBusy = false;
   private currentIntention: string | null = null;
   private lastToolThinkingAt = 0;
@@ -540,6 +557,7 @@ export class LiveVoiceChatBridge {
   dispatchRedactedMessage(
     message: string,
     intention?: string,
+    options?: { includeVisualSnapshot?: boolean },
   ): Promise<ChatRedactorDispatchResult> {
     const trimmed = message.trim();
     if (!trimmed || this.disposed) {
@@ -549,7 +567,9 @@ export class LiveVoiceChatBridge {
         message: "The chat voice bridge is no longer active.",
       });
     }
-    const snapshotPromise = this.options.requestSnapshot?.();
+    const snapshotPromise = options?.includeVisualSnapshot === false
+      ? undefined
+      : this.options.requestSnapshot?.();
     const operation = this.dispatchQueue.then(() =>
       runWithCurrentUser(this.options.user, () =>
         this.dispatchMessage(null, trimmed, snapshotPromise, {
@@ -656,26 +676,31 @@ export class LiveVoiceChatBridge {
   }
 
   private consumeSpokenTurn(offsetMs: number | null): string {
-    const pieces: string[] = [];
+    const selected: TranscriptSegment[] = [];
     // Include segments up to slightly past offset_ms to tolerate timestamp jitter.
     const cutoffMs = offsetMs !== null ? offsetMs + 1_500 : Number.POSITIVE_INFINITY;
     for (const segment of this.segments) {
       if (segment.consumed) continue;
       if (segment.startMs <= cutoffMs) {
         segment.consumed = true;
-        pieces.push(segment.text);
+        selected.push(segment);
       }
     }
     // If offset filtering matched nothing, fall back to all unconsumed segments.
-    if (!pieces.length) {
+    if (!selected.length) {
       for (const segment of this.segments) {
         if (!segment.consumed) {
           segment.consumed = true;
-          pieces.push(segment.text);
+          selected.push(segment);
         }
       }
     }
-    return pieces.join("").replace(/\s+/gu, " ").trim();
+    return selected.map((segment) => segment.text).join("").replace(/\s+/gu, " ").trim();
+  }
+
+  setGroupCallActive(active: boolean): void {
+    if (this.disposed || this.groupCallActive === active) return;
+    this.groupCallActive = active;
   }
 
   private flushPendingDelegation(pending: PendingDelegation): void {
@@ -697,14 +722,19 @@ export class LiveVoiceChatBridge {
     this.trackOperation(operation);
   }
 
+  appendMediaContext(content: string): void {
+    if (this.disposed) return;
+    this.enqueueThinking(null, content, { kind: "context" });
+  }
+
   private async dispatchMessage(
     delegationId: string | null,
     messageText: string,
-    snapshotPromise: Promise<InlineMessageAttachment | null> | undefined,
+    snapshotPromise: Promise<LiveVoiceCapturedSnapshot | null> | undefined,
     options: { mode: LiveVoiceChatBridgeDelegationMode; intention?: string },
   ): Promise<ChatRedactorDispatchResult> {
-    const snapshot = snapshotPromise ? await snapshotPromise.catch(() => null) : null;
-    const attachments = snapshot ? [snapshot] : undefined;
+    const captured = snapshotPromise ? await snapshotPromise.catch(() => null) : null;
+    const attachments = captured ? [captured.attachment] : undefined;
     const transcriptMessage: PersistedMessage = {
       id: `msg_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`,
       role: "user",
@@ -718,8 +748,9 @@ export class LiveVoiceChatBridge {
     }
 
     try {
+      const snapshotSource: boolean | "camera" | "screen" = captured ? captured.source : false;
       const updated = await chatManager.sendMessage(this.options.chatId, {
-        message: formatVoiceChatPrompt(messageText, Boolean(snapshot)),
+        message: formatVoiceChatPrompt(messageText, snapshotSource, this.groupCallActive),
         transcriptMessage,
         ...(attachments ? { attachments } : {}),
         clientId: this.options.clientId,

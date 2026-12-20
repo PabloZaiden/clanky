@@ -537,6 +537,7 @@ final class BrowserModel: ObservableObject {
     let nativeToolbar: NativeToolbar
     #elseif os(macOS)
     let nativeContextMenu: NativeContextMenu
+    let nativeLiveVoiceMedia: NativeLiveVoiceMedia
     #endif
     @Published var error: String?
     @Published var popup: BrowserPopup?
@@ -602,6 +603,7 @@ final class BrowserModel: ObservableObject {
         nativeToolbar = NativeToolbar(origin: origin)
         #elseif os(macOS)
         nativeContextMenu = NativeContextMenu(origin: origin)
+        nativeLiveVoiceMedia = NativeLiveVoiceMedia(origin: origin)
         #endif
         webView = Self.makeWebView(origin: origin, alignmentBridge: alignmentBridge)
         previews.install(in: webView)
@@ -609,6 +611,8 @@ final class BrowserModel: ObservableObject {
         webView.settingsBrowser = self
         nativeContextMenu.install(in: webView.configuration.userContentController)
         nativeContextMenu.connect(to: webView)
+        nativeLiveVoiceMedia.install(in: webView.configuration.userContentController)
+        nativeLiveVoiceMedia.connect(to: webView)
         #endif
         connectNativeToolbar()
         bridgeReady = { [weak self] in self?.effectiveAlignmentReady ?? false }
@@ -793,7 +797,9 @@ final class BrowserModel: ObservableObject {
         NativeClientCredentialLock.contentProcessTerminated(in: webView)
         NativeDiagnostics.record("web-content-terminated")
         closePopup()
-        #if os(iOS)
+        #if os(macOS)
+        nativeLiveVoiceMedia.stopAllSync()
+        #else
         setMicrophoneCapture(false)
         nativeToolbar.clear()
         #endif

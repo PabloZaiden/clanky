@@ -198,27 +198,60 @@ normal interrupt/stop operation explicitly. Talk and Piper cannot start while
 global Live owns audio. Starting Live stops active summary playback; it reports
 a conflict instead of discarding an ongoing Talk recording or transcription.
 
-### Live camera video
+### Live video and app audio
 
 When the configured Live model negotiates WebRTC video (for example,
-`gpt-live-1.2`), the active Live controls show a camera toggle button next to
-mute. Camera permission is requested only when you turn the camera on; audio-only
-Live models hide the button and keep working normally.
+`gpt-live-1.2`), the active Live controls expose a video source picker next to
+mute. Camera or screen permissions are requested only when you enable video;
+audio-only Live models hide the video button and keep working normally.
 
-- **Floating preview (PiP):** Turning the camera on opens a floating preview at
-  the bottom-right above the Live bar (and stays visible if the Live bar is
+- **Camera and screen sharing:** Switch mid-call without reconnecting between
+  your camera and a shared screen or window. On Clanky Desktop for macOS, the
+  video picker lists your displays and open windows directly through
+  `ScreenCaptureKit`; on desktop web browsers, **Share screen** opens the
+  browser screen picker (`getDisplayMedia`).
+- **Floating preview (PiP):** Turning video on opens a floating preview at the
+  bottom-right above the Live bar (and stays visible if the Live bar is
   minimized to the sidebar). You can hide the preview into a compact chip
-  without turning off the camera, or stop the camera directly.
-- **Switching cameras on the fly:** When multiple cameras are available (such as
-  front/back cameras on mobile or multiple webcams on desktop), the preview
-  shows a **Next camera** button that cycles cameras seamlessly without
-  reconnecting the call and briefly displays the active camera name. Front/user
-  previews are mirrored locally while unmirrored frames are sent to the model.
-- **Delegation with camera active:** In global Live mode (`responses`
+  without stopping video, or stop video directly. Front camera previews are
+  mirrored locally while unmirrored frames are sent to the model; shared
+  screens are shown unmirrored at full aspect ratio. When multiple cameras are
+  available, the preview shows a **Next camera** button to cycle cameras on the
+  fly.
+- **Delegation with video active:** In global Live mode (`responses`
   delegation), the Live provider forwards sampled frames automatically. In
-  chat-bound Live mode (`client` delegation), Clanky automatically captures and
-  attaches a current JPEG frame whenever Live delegates a spoken turn to the
-  chat agent.
+  chat-bound Live mode with a text redactor model configured, the model decides
+  whether to attach a fresh JPEG snapshot (preserving higher resolution for
+  shared screens) via `send_to_chat`'s `includeVisualSnapshot` parameter; when
+  no text redactor model is configured, Clanky attaches a current frame
+  automatically on each delegated turn.
+
+Active Live calls on desktop also expose an **App audio** picker next to mute
+to let Clanky listen to another application (for example, Microsoft Teams,
+Google Meet, or a browser tab) alongside your microphone:
+
+- **Mixed audio, anti-echo, and Mute:** Your microphone and captured app audio
+  are mixed into a single Live input stream with delay-tracking adaptive echo
+  cancellation (NLMS) and residual suppression so Clanky's own spoken replies
+  do not loop back when relayed through a call, while still allowing remote
+  participants to barge in naturally. The Live voice indicator reacts in real
+  time to incoming microphone and app-audio levels. The single **Mute** button
+  mutes both your microphone and captured app audio together without stopping
+  Clanky's spoken playback.
+- **Group-call behavior:** Whenever external app audio is active, Live hears
+  the full conversation as background context, stays silent during
+  human-to-human discussion, and replies concisely (1–2 sentences) when
+  addressed as **"Clanky"** or asked to act. Stopping app audio (or closing the
+  captured app on macOS) returns immediately to normal one-on-one conversation.
+- **macOS Screen Recording permission and quick resume:** On Clanky Desktop for
+  macOS, per-app audio capture and display/window sharing use a single macOS
+  **Screen Recording** permission, display native application icons, filter out
+  system/auxiliary windows, and stop automatically when a captured app or
+  individual shared window closes. If you restart Live during the same app
+  session, a one-click **Resume** action restores your previous camera, macOS
+  screen/window, and app-audio selection without reattaching automatically.
+  Ending the call immediately releases the microphone, camera, screen stream,
+  and app-audio capture.
 
 ### Talk from the composer
 
