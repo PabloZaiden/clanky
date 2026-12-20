@@ -3,9 +3,13 @@ import type {
   ActionMenuItem,
   WebAppRoute,
 } from "@pablozaiden/webapp/web";
-import { isRestartableAutomaticWorkspace } from "@/shared";
+import {
+  isRestartableAutomaticWorkspace,
+  isWorkspaceMeshExecutionHostRef,
+} from "@/shared";
 import { decodeCollaborationResourceReference } from "@/shared/collaboration-reference";
 import { ChatIcon, FolderTreeIcon, TerminalIcon } from "../common";
+import type { UpdateWorkerTarget } from "../UpdateWorkerModal";
 import {
   getPrivateHidden,
   privateActions,
@@ -33,6 +37,8 @@ import { getClankyClientCapabilities } from "../../client-sdk/capabilities";
 
 export interface WorkspaceSidebarContext {
   navigateWithinShell: (route: WebAppRoute) => void;
+  canUpdateWorkers: boolean;
+  openUpdateWorker: (target: UpdateWorkerTarget) => void;
   showPrivateItems: boolean;
 }
 
@@ -63,6 +69,10 @@ function getWorkspaceSidebarActions(
 ): ActionMenuItem[] {
   const capabilities = getClankyClientCapabilities();
   const workspaceId = workspaceNode.workspace.id;
+  const executionHost = workspaceNode.workspace.executionHostBinding.host;
+  const workspaceWorkerNodeId = isWorkspaceMeshExecutionHostRef(executionHost)
+    ? executionHost.nodeId
+    : null;
   const actions = sidebarActionItems([
       {
         id: "new-chat",
@@ -142,6 +152,21 @@ function getWorkspaceSidebarActions(
             workspaceId,
           }),
         },
+        ...(context.canUpdateWorkers && workspaceWorkerNodeId ? [{
+          id: "update-workspace",
+          label: "Update",
+          systemImage: "arrow.down.circle",
+          group: "manage",
+          groupLabel: "Manage",
+          onClick: () => context.openUpdateWorker({
+            workerNodeId: workspaceWorkerNodeId,
+            name: workspaceNode.workspace.name,
+            returnParams: {
+              returnView: "workspace",
+              returnId: workspaceId,
+            },
+          }),
+        }] : []),
       ] : []),
       {
         id: "workspace-settings",
@@ -156,12 +181,12 @@ function getWorkspaceSidebarActions(
       },
     ]);
   if (decodeCollaborationResourceReference(workspaceId) && workspaceNode.workspace.access !== "admin") {
-    const administrative = new Set(["workspace-settings", "restart-workspace", "rebuild-workspace"]);
+    const administrative = new Set(["workspace-settings", "restart-workspace", "rebuild-workspace", "update-workspace"]);
     return actions.filter((action) => action.id === undefined || !administrative.has(action.id));
   }
   if (decodeCollaborationResourceReference(workspaceId)) {
     return actions.filter((action) =>
-      action.id !== "restart-workspace" && action.id !== "rebuild-workspace");
+      action.id !== "restart-workspace" && action.id !== "rebuild-workspace" && action.id !== "update-workspace");
   }
   return actions;
 }

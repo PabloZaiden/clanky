@@ -161,10 +161,21 @@ export class HarnessActivityService {
     return result;
   }
 
-  async refreshObservedForUser(userId: string): Promise<void> {
-    const matching = [...this.observations.values()].filter(
-      (observation) => !observation.stopped && observation.binding.ownerId === userId,
-    );
+  async refreshObservedForUser(
+    userId: string,
+    options?: { meshWorkerNodeId?: string },
+  ): Promise<void> {
+    const meshWorkerNodeId = options?.meshWorkerNodeId;
+    const matching = [...this.observations.values()].filter((observation) => {
+      if (observation.stopped || observation.binding.ownerId !== userId) {
+        return false;
+      }
+      if (meshWorkerNodeId !== undefined) {
+        const host = observation.binding.executionHost?.host;
+        return host?.kind === "mesh" && host.nodeId === meshWorkerNodeId;
+      }
+      return true;
+    });
     await Promise.allSettled(
       matching.map((observation) =>
         this.refresh(observation).catch((error: unknown) => this.failedRefresh(observation, error)),

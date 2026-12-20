@@ -340,6 +340,7 @@ function WorkerUpdateJobRouteView({
   return (
     <WorkerUpdateJobRouteContent
       workerUpdateJobId={workerUpdateJobId}
+      returnRoute={getProvisioningReturnRoute(route)}
       workerUpdates={workerUpdates}
       navigateWithinShell={navigateWithinShell}
     />
@@ -348,10 +349,12 @@ function WorkerUpdateJobRouteView({
 
 function WorkerUpdateJobRouteContent({
   workerUpdateJobId,
+  returnRoute,
   workerUpdates,
   navigateWithinShell,
 }: {
   workerUpdateJobId: string;
+  returnRoute: WebAppRoute;
   workerUpdates: UseWorkerUpdateJobsResult;
   navigateWithinShell: (route: WebAppRoute) => void;
 }) {
@@ -363,9 +366,9 @@ function WorkerUpdateJobRouteContent({
   }, [workerUpdateJobId, workerUpdates.openJob]);
   useEffect(() => {
     if (workerUpdates.notFoundJobId === workerUpdateJobId) {
-      navigateWithinShell({ view: "home" });
+      navigateWithinShell(returnRoute);
     }
-  }, [navigateWithinShell, workerUpdateJobId, workerUpdates.notFoundJobId]);
+  }, [navigateWithinShell, returnRoute, workerUpdateJobId, workerUpdates.notFoundJobId]);
 
   const snapshot = workerUpdates.snapshot?.job.config.id === workerUpdateJobId
     ? workerUpdates.snapshot
@@ -379,7 +382,7 @@ function WorkerUpdateJobRouteContent({
       const dismissed = await workerUpdates.dismissJob(workerUpdateJobId);
       if (dismissed) {
         setDismissConfirmOpen(false);
-        navigateWithinShell({ view: "home" });
+        navigateWithinShell(returnRoute);
       }
     } finally {
       setDismissing(false);

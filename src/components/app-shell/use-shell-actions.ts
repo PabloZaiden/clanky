@@ -17,6 +17,7 @@ import {
   type UseProvisioningJobResult,
   type UseQuickChatSettingsResult,
   type UseTerminalSessionsResult,
+  type UseWorkerUpdateJobsResult,
   type UseWorkspacesResult,
 } from "../../hooks";
 import { useWorkspaceCreate } from "./use-workspace-create";
@@ -30,6 +31,7 @@ interface UseShellActionsOptions {
   navigateWithinShell: (route: WebAppRoute) => void;
   openChatInspection: (inspection: ChatInspection) => void;
   provisioning: UseProvisioningJobResult;
+  workerUpdates: UseWorkerUpdateJobsResult;
   mesh: UseMeshResult;
   createWorkspace: UseWorkspacesResult["createWorkspace"];
   refreshWorkspaces: UseWorkspacesResult["refresh"];
@@ -56,6 +58,7 @@ export function useShellActions({
   navigateWithinShell,
   openChatInspection,
   provisioning,
+  workerUpdates,
   mesh,
   createWorkspace,
   refreshWorkspaces,
@@ -181,12 +184,14 @@ export function useShellActions({
     route,
     navigateWithinShell,
     onError: toast.error,
+    onInfo: toast.info,
     updateTerminalSession,
     deleteTerminalSession,
     automations,
     createChat,
     quickChatSettings,
     quickChatWorkspace,
+    startWorkerUpdate: workerUpdates.startWorkerUpdate,
     chatActionModals: chatActions.modals,
   });
 

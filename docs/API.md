@@ -2473,20 +2473,25 @@ uses `unconfirmed`, since the remote process may still be running.
 
 #### POST /api/worker-update-jobs
 
-Start update jobs for all active server and automatic workspace Mesh worker registrations. The response
-is `202 Accepted`; `totalWorkers` is the number of eligible registrations, and
-`results` contains one admission result per worker.
+Start update jobs for all active server and automatic workspace Mesh worker registrations, or for a single
+active registration when `workerNodeId` is provided. The response is `202 Accepted`; `totalWorkers` is
+the number of targeted registrations (`1` when targeting a single worker), and `results` contains one
+admission result per targeted worker. When `workerNodeId` does not match an active Mesh worker
+registration, the endpoint returns `404 Not Found` (`not_found`).
 
 Optional request body:
 
 ```json
-{ "channel": "latest" }
+{ "channel": "latest", "workerNodeId": "worker-1" }
 ```
 
 The selection is snapshotted into each admitted job; later preference changes
-do not alter active jobs. An empty body reuses the last confirmed maintenance
-mode. Even when no workers are eligible, confirmation saves the preference for
-future automatic workspace creation.
+do not alter active jobs. When `workerNodeId` is omitted (bulk update), an empty
+channel reuses the last confirmed maintenance mode and confirmation saves the
+preference for future automatic workspace creation even when no workers are
+eligible. When `workerNodeId` is provided (single-worker update), an omitted
+channel defaults to `"default"` and the global worker update preference is left
+unchanged.
 
 ```json
 {

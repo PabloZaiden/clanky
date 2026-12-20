@@ -13,6 +13,7 @@ import type {
 import type { UseAutomationsResult } from "../../hooks/useAutomations";
 import type { NotificationSettings } from "../../hooks/useNotificationSettings";
 import type { PrivateSidebarNode } from "../../lib/private-items";
+import type { UpdateWorkerTarget } from "../UpdateWorkerModal";
 import type {
   SidebarExecutionHostNode,
   SidebarWorkspaceGroupNode,
@@ -30,6 +31,8 @@ export interface ShellSidebarActionHandlers {
   navigateWithinShell: (route: WebAppRoute) => void;
   openHarnessActivity: (route: WebAppRoute) => void;
   onError: (message: string) => void;
+  canUpdateWorkers: boolean;
+  openUpdateWorker: (target: UpdateWorkerTarget) => void;
   toggleChatPrivate: (chat: Chat) => void | Promise<void>;
   getChatActions: (chat: Chat) => ActionMenuItem[];
   toggleAutomationPrivate: (automation: Automation) => void | Promise<void>;

@@ -77,6 +77,13 @@ export interface StartWorkerUpdateJobsResult {
   results: WorkerUpdateAdmissionResult[];
 }
 
+export interface StartWorkerUpdatesOptions {
+  channel?: WorkerUpdateMode;
+  workerNodeId?: string;
+}
+
+export type StartWorkerUpdatesOutcome = StartWorkerUpdateJobsResult | "not_found";
+
 export type DismissWorkerUpdateJobResult =
   | "dismissed"
   | "not_found"
@@ -94,17 +101,41 @@ export class WorkerUpdateManager {
     return recovered;
   }
 
-  async startWorkerUpdates(channel?: WorkerUpdateMode): Promise<StartWorkerUpdateJobsResult> {
+  async startWorkerUpdates(
+    options: StartWorkerUpdatesOptions = {},
+  ): Promise<StartWorkerUpdatesOutcome> {
     const owner = requireCurrentUser();
-    const previous = await preferencesManager.getWorkerUpdatePreferences();
-    const mode = channel ?? previous.mode;
     const { workers } = await meshManager.getControllerStatus(owner.id);
-    const targets = workers.filter(
-      (worker) =>
-        worker.grantStatus === "active",
+    const activeWorkers = workers.filter(
+      (worker) => worker.grantStatus === "active",
     );
-    await preferencesManager.rememberWorkerUpdateMode(mode);
-    const activeWorkByWorker = await this.collectActiveWorkByMeshWorker(owner.id);
+
+    let mode: WorkerUpdateMode;
+    let targets: MeshWorkerRegistration[];
+    if (options.workerNodeId !== undefined) {
+      const target = activeWorkers.find(
+        (worker) => worker.workerNodeId === options.workerNodeId,
+      );
+      if (!target) {
+        return "not_found";
+      }
+      mode = options.channel ?? "default";
+      targets = [target];
+    } else {
+      const previous = await preferencesManager.getWorkerUpdatePreferences();
+      mode = options.channel ?? previous.mode;
+      targets = activeWorkers;
+      await preferencesManager.rememberWorkerUpdateMode(mode);
+    }
+
+    if (targets.length === 0) {
+      return { totalWorkers: 0, results: [] };
+    }
+
+    const activeWorkByWorker = await this.collectActiveWorkByMeshWorker(
+      owner.id,
+      options.workerNodeId,
+    );
     const results: WorkerUpdateAdmissionResult[] = [];
     for (const worker of targets) {
       const activeWork = activeWorkByWorker.get(worker.workerNodeId) ?? [];
@@ -115,8 +146,12 @@ export class WorkerUpdateManager {
 
   private async collectActiveWorkByMeshWorker(
     userId: string,
+    workerNodeId?: string,
   ): Promise<Map<string, ActiveWorkerWorkItem[]>> {
-    await harnessActivityService.refreshObservedForUser(userId);
+    await harnessActivityService.refreshObservedForUser(
+      userId,
+      workerNodeId !== undefined ? { meshWorkerNodeId: workerNodeId } : undefined,
+    );
     const [activeChatsByWorker, activeRunsByWorker] = await Promise.all([
       listActiveChatsByMeshWorkerForUser(
         userId,
@@ -161,7 +196,7 @@ export class WorkerUpdateManager {
     workerNodeId: string,
     step: WorkerUpdateStep,
   ): Promise<string | null> {
-    const activeWorkByWorker = await this.collectActiveWorkByMeshWorker(userId);
+    const activeWorkByWorker = await this.collectActiveWorkByMeshWorker(userId, workerNodeId);
     const activeWork = activeWorkByWorker.get(workerNodeId) ?? [];
     if (activeWork.length === 0) {
       return null;

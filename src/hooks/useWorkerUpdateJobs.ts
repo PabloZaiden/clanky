@@ -27,6 +27,7 @@ export interface UseWorkerUpdateJobsResult {
   starting: boolean;
   error: string | null;
   startUpdates: (channel: WorkerUpdateMode) => Promise<StartWorkerUpdatesResponse | null>;
+  startWorkerUpdate: (workerNodeId: string, channel: WorkerUpdateMode) => Promise<StartWorkerUpdatesResponse>;
   openJob: (jobId: string) => void;
   refreshJobs: () => Promise<void>;
   refreshJob: () => Promise<void>;
@@ -154,6 +155,28 @@ export function useWorkerUpdateJobs(
     }
   }, [enabled, mutateJobs]);
 
+  const startWorkerUpdate = useCallback(async (
+    workerNodeId: string,
+    channel: WorkerUpdateMode,
+  ): Promise<StartWorkerUpdatesResponse> => {
+    if (!enabled) {
+      throw new Error("Worker updates are only available to the owner.");
+    }
+    setStarting(true);
+    try {
+      return await mutateJobs((signal) => apiRequest<StartWorkerUpdatesResponse>("/api/worker-update-jobs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workerNodeId, channel }),
+        signal,
+        action: "Start worker update",
+        fallbackMessage: "Failed to start worker update",
+      }));
+    } finally {
+      setStarting(false);
+    }
+  }, [enabled, mutateJobs]);
+
   const dismissJob = useCallback(async (jobIdOverride?: string): Promise<boolean> => {
     const jobId = jobIdOverride ?? activeJobIdRef.current;
     if (!enabled || !jobId) return false;
@@ -215,6 +238,7 @@ export function useWorkerUpdateJobs(
     starting,
     error: error ?? (enabled && jobQuery.error ? String(jobQuery.error) : null),
     startUpdates,
+    startWorkerUpdate,
     openJob,
     refreshJobs: jobsQuery.refresh,
     refreshJob: jobQuery.refresh,

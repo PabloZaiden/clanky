@@ -10,11 +10,14 @@ import {
   supportsExecutionHostCapability,
 } from "@/shared";
 import { ChatIcon, FolderTreeIcon, TerminalIcon } from "../common";
+import type { UpdateWorkerTarget } from "../UpdateWorkerModal";
 import { sidebarActionItems } from "./shell-sidebar-utils";
 import { getClankyClientCapabilities } from "../../client-sdk/capabilities";
 
 export interface ExecutionHostSidebarContext {
   navigateWithinShell: (route: WebAppRoute) => void;
+  canUpdateWorkers: boolean;
+  openUpdateWorker: (target: UpdateWorkerTarget) => void;
 }
 
 export function executionHostId(host: ExecutionHostDescriptor): string {
@@ -84,6 +87,9 @@ export function getExecutionHostSidebarActions(
   context: ExecutionHostSidebarContext,
 ): ActionMenuItem[] {
   const usable = executionHostUsable(host);
+  const standaloneMeshWorkerNodeId = host.ref.kind === "mesh" && !("scope" in host.ref)
+    ? host.ref.nodeId
+    : null;
   return sidebarActionItems([
     {
       id: "new-chat",
@@ -132,5 +138,21 @@ export function getExecutionHostSidebarActions(
         hostId: executionHostId(host),
       }),
     },
+    ...(context.canUpdateWorkers && standaloneMeshWorkerNodeId ? [{
+      id: "update-worker",
+      label: "Update",
+      systemImage: "arrow.down.circle",
+      group: "maintenance",
+      groupLabel: "Maintenance",
+      onClick: () => context.openUpdateWorker({
+        workerNodeId: standaloneMeshWorkerNodeId,
+        name: host.name,
+        returnParams: {
+          returnView: "execution-host",
+          returnKind: host.ref.kind,
+          returnId: executionHostId(host),
+        },
+      }),
+    }] : []),
   ]);
 }
