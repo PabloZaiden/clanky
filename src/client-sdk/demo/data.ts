@@ -46,7 +46,7 @@ export function demoMeshStatus(now: string): MeshControllerStatus {
       },
     },
     workers: [{
-      workerNodeId: "demo-worker", workerInstanceName: DEMO_WORKER.name,
+      workerNodeId: "demo-worker", workerInstanceName: DEMO_WORKER.name, displayName: null,
       workerEndpoint: DEMO_WORKER.endpoint!, workerTransport: "https",
       workerPublicKey: "Demo fictional public key", workerFingerprint: "Demo fictional worker fingerprint",
       workerEncryptionPublicKey: "Demo fictional encryption key", workerTlsCertificate: null, workerTlsFingerprint: null,

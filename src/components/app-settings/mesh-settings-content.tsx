@@ -58,7 +58,7 @@ export function MeshSettingsContent({ mesh }: MeshSettingsContentProps) {
         {workers.length ? workers.map((worker) => (
           <DataListRow
             key={worker.workerNodeId}
-            title={worker.workerInstanceName || "Unnamed worker"}
+            title={worker.displayName?.trim() || worker.workerInstanceName?.trim() || "Unnamed worker"}
             onClick={() => setDetailsNodeId(worker.workerNodeId)}
             meta={worker.lastSeenAt ? <span title="Last successful probe"><DateTimeValue value={worker.lastSeenAt} /></span> : undefined}
             metaPlacement="inline"
@@ -97,9 +97,12 @@ export function MeshSettingsContent({ mesh }: MeshSettingsContentProps) {
           <EmptyState title="No workers" />
         )}
       </DataList>
-      <Modal isOpen={Boolean(details)} onClose={() => setDetailsNodeId(null)} title={details?.workerInstanceName || "Worker"}
+      <Modal isOpen={Boolean(details)} onClose={() => setDetailsNodeId(null)} title={details?.displayName?.trim() || details?.workerInstanceName?.trim() || "Worker"}
         footer={<Button onClick={() => setDetailsNodeId(null)}>Done</Button>}>
         {details ? <>
+          {details.displayName && details.workerInstanceName && details.displayName.trim() !== details.workerInstanceName.trim() ? (
+            <SettingsFieldRow title="Worker name" content={details.workerInstanceName} />
+          ) : null}
           <SettingsFieldRow title="Endpoint" content={details.workerEndpoint} />
           {details.route.kind === "relay" ? <SettingsFieldRow title="Relay" content={details.route.relayUrl} /> : null}
           <SettingsFieldRow title="Version" content={details.workerBinaryVersion ?? "Unknown"} />

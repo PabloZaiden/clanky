@@ -1,6 +1,6 @@
 import type { SqlExecutor } from "./sql-connection";
 
-export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 115;
+export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 116;
 
 // Captured from an empty SQLite Controller database upgraded through version 112
 // and initialized by the account store. No historical SQLite DDL runs here.
@@ -181,6 +181,7 @@ const schema = [
     worker_node_id TEXT COLLATE "C" NOT NULL,
     local_user_id TEXT COLLATE "C" NOT NULL,
     worker_instance_name TEXT COLLATE "C",
+    display_name TEXT COLLATE "C",
     worker_endpoint TEXT COLLATE "C" NOT NULL,
     worker_transport TEXT COLLATE "C" NOT NULL DEFAULT 'https',
     worker_public_key TEXT COLLATE "C" NOT NULL,
@@ -1442,6 +1443,20 @@ export async function upgradeControllerPostgresFrom114(transaction: SqlExecutor)
     CREATE INDEX IF NOT EXISTS idx_attachment_blob_refs_owner
       ON attachment_blob_refs(owner_kind, owner_id)
   `);
+  const now = new Date().toISOString();
+  await transaction.run(
+    `INSERT INTO schema_migrations (version, name, applied_at)
+     VALUES (115, 'controller_postgres_baseline', $1)
+     ON CONFLICT(version) DO NOTHING`,
+    [now],
+  );
+}
+
+export async function upgradeControllerPostgresFrom115(transaction: SqlExecutor): Promise<void> {
+  if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
+  await transaction.run(
+    'ALTER TABLE mesh_worker_registrations ADD COLUMN IF NOT EXISTS display_name TEXT COLLATE "C"',
+  );
   const now = new Date().toISOString();
   await transaction.run(
     `INSERT INTO schema_migrations (version, name, applied_at)

@@ -13,6 +13,7 @@ import type {
 import type { UseAutomationsResult } from "../../hooks/useAutomations";
 import type { NotificationSettings } from "../../hooks/useNotificationSettings";
 import type { PrivateSidebarNode } from "../../lib/private-items";
+import type { RenameWorkerTarget } from "../RenameWorkerModal";
 import type { UpdateWorkerTarget } from "../UpdateWorkerModal";
 import type {
   SidebarExecutionHostNode,
@@ -33,6 +34,8 @@ export interface ShellSidebarActionHandlers {
   onError: (message: string) => void;
   canUpdateWorkers: boolean;
   openUpdateWorker: (target: UpdateWorkerTarget) => void;
+  canRenameWorkers: boolean;
+  openRenameWorker: (target: RenameWorkerTarget) => void;
   toggleChatPrivate: (chat: Chat) => void | Promise<void>;
   getChatActions: (chat: Chat) => ActionMenuItem[];
   toggleAutomationPrivate: (automation: Automation) => void | Promise<void>;

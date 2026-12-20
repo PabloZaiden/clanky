@@ -22,6 +22,9 @@ import { MESH_OPERATION_TIMEOUT_MS } from "./support/timeouts";
 
 interface ExecutionHost {
   ref: { kind: string; nodeId?: string };
+  name: string;
+  displayName?: string | null;
+  reportedName?: string | null;
 }
 
 interface Chat {
@@ -118,6 +121,39 @@ test.concurrent("users enroll a worker, iterate on a plan and implement it in on
       },
     );
     const host = hosts.body.find((candidate) => candidate.ref.kind === "mesh")!;
+    expect(host.name).toBe("smoke-worker");
+    expect(host.displayName).toBeNull();
+    expect(host.reportedName).toBe("smoke-worker");
+    const workerNodeId = host.ref.nodeId!;
+    const renamed = await meshJsonRequest<{
+      worker: { workerNodeId: string; displayName: string | null; workerInstanceName: string | null };
+    }>(controller, `/api/mesh/workers/${encodeURIComponent(workerNodeId)}/display-name`, {
+      method: "PATCH",
+      body: { displayName: "Build Box" },
+    });
+    expect(renamed.status, JSON.stringify(renamed.body)).toBe(200);
+    expect(renamed.body.worker.displayName).toBe("Build Box");
+    expect(renamed.body.worker.workerInstanceName).toBe("smoke-worker");
+    const invalidRename = await meshJsonRequest(
+      controller,
+      `/api/mesh/workers/${encodeURIComponent(workerNodeId)}/display-name`,
+      { method: "PATCH", body: { displayName: "   " } },
+    );
+    expect(invalidRename.status).toBe(400);
+    const missingRename = await meshJsonRequest(
+      controller,
+      "/api/mesh/workers/nonexistent-worker-node/display-name",
+      { method: "PATCH", body: { displayName: "Ghost" } },
+    );
+    expect(missingRename.status).toBe(404);
+    const hostsAfterRename = await meshJsonRequest<ExecutionHost[]>(controller, "/api/execution-hosts");
+    expect(hostsAfterRename.status).toBe(200);
+    const renamedHost = hostsAfterRename.body.find((candidate) => candidate.ref.nodeId === workerNodeId);
+    expect(renamedHost).toEqual(expect.objectContaining({
+      name: "Build Box",
+      displayName: "Build Box",
+      reportedName: "smoke-worker",
+    }));
     const execution = await pollUntil(async () => await meshJsonRequest<{
       success: boolean; exitCode: number; stdout: string; stderr: string;
     }>(controller, `/api/execution-hosts/mesh/${encodeURIComponent(host.ref.nodeId!)}/exec`, {
@@ -290,6 +326,35 @@ test.concurrent("users enroll a worker, iterate on a plan and implement it in on
         && response.body.state.connectionStatus === "connected",
       { description: "remote conversation reattachment after controller restart", timeoutMs: MESH_OPERATION_TIMEOUT_MS,
         formatLastObserved: (response) => JSON.stringify(response.body.state) },
+    );
+    const healthAfterRestart = await meshJsonRequest(controller, "/api/mesh/health", { method: "POST" });
+    expect(healthAfterRestart.status, JSON.stringify(healthAfterRestart.body)).toBe(200);
+    const hostsAfterRestart = await meshJsonRequest<ExecutionHost[]>(controller, "/api/execution-hosts");
+    expect(hostsAfterRestart.status).toBe(200);
+    expect(hostsAfterRestart.body.find((candidate) => candidate.ref.nodeId === workerNodeId)).toEqual(
+      expect.objectContaining({
+        name: "Build Box",
+        displayName: "Build Box",
+        reportedName: "smoke-worker",
+      }),
+    );
+    const resetName = await meshJsonRequest<{
+      worker: { displayName: string | null; workerInstanceName: string | null };
+    }>(controller, `/api/mesh/workers/${encodeURIComponent(workerNodeId)}/display-name`, {
+      method: "PATCH",
+      body: { displayName: null },
+    });
+    expect(resetName.status, JSON.stringify(resetName.body)).toBe(200);
+    expect(resetName.body.worker.displayName).toBeNull();
+    expect(resetName.body.worker.workerInstanceName).toBe("smoke-worker");
+    const hostsAfterReset = await meshJsonRequest<ExecutionHost[]>(controller, "/api/execution-hosts");
+    expect(hostsAfterReset.status).toBe(200);
+    expect(hostsAfterReset.body.find((candidate) => candidate.ref.nodeId === workerNodeId)).toEqual(
+      expect.objectContaining({
+        name: "smoke-worker",
+        displayName: null,
+        reportedName: "smoke-worker",
+      }),
     );
     const answered = await meshJsonRequest(controller, `${chatPath}/questions/${encodeURIComponent(question.requestId)}`, {
       method: "POST", body: { answers: [["Proceed"]] },

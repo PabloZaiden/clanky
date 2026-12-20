@@ -234,7 +234,7 @@ export class WorkerUpdateManager {
     channel: WorkerUpdateMode,
     activeWork: ActiveWorkerWorkItem[],
   ): Promise<WorkerUpdateAdmissionResult> {
-    const workerName = worker.workerInstanceName?.trim() || "Worker";
+    const workerName = worker.displayName?.trim() || worker.workerInstanceName?.trim() || "Worker";
     const now = new Date().toISOString();
     const skippedForActivity = activeWork.length > 0;
     const job: WorkerUpdateJob = {

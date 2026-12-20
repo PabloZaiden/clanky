@@ -1322,6 +1322,18 @@ export const migrations: Migration[] = [
       `);
     },
   },
+  {
+    version: 117,
+    name: "add_mesh_worker_display_name",
+    up(db) {
+      if (
+        tableExists(db, "mesh_worker_registrations")
+        && !getTableColumns(db, "mesh_worker_registrations").includes("display_name")
+      ) {
+        db.run("ALTER TABLE mesh_worker_registrations ADD COLUMN display_name TEXT");
+      }
+    },
+  },
 ];
 
 function parseLegacyPendingInput(value: unknown): QueuedChatMessage | null {

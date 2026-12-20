@@ -63,6 +63,7 @@ import {
   saveControllerGrant,
   saveWorkerRegistration,
   updateControllerGrantProtocolMetadata,
+  updateWorkerDisplayName,
   updateWorkerHealthSnapshot,
 } from "../persistence/mesh";
 import {
@@ -1978,6 +1979,34 @@ export class MeshManager {
     const identity = await setLocalMeshInstanceName(instanceName);
     meshStateEventEmitter.emit({ type: "mesh.changed", reason: "identity", impact: "inventory" });
     return identity;
+  }
+
+  async setWorkerDisplayName(
+    userId: string,
+    workerNodeId: string,
+    displayName: string | null,
+  ): Promise<MeshWorkerRegistration> {
+    requireMeshRuntimeRole("controller");
+    const updated = await updateWorkerDisplayName({
+      workerNodeId,
+      localUserId: userId,
+      displayName,
+    });
+    if (!updated) {
+      throw new DomainError(
+        "mesh_worker_not_found",
+        "The selected standalone Mesh worker is not active.",
+      );
+    }
+    meshStateEventEmitter.emit(
+      {
+        type: "mesh.changed",
+        reason: "identity",
+        impact: "inventory",
+      },
+      { userId },
+    );
+    return updated;
   }
 
   async setEndpoint(

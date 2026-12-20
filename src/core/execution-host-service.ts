@@ -33,7 +33,7 @@ import {
   listActiveWorkerRegistrations,
   listGloballyDiscoverableWorkerRegistrations,
 } from "../persistence/mesh";
-import type { MeshWorkerRegistration } from "@/shared/mesh";
+import { getMeshWorkerDisplayName, type MeshWorkerRegistration } from "@/shared/mesh";
 import { HARNESS_ADAPTER_IDS } from "@/shared/harness-events";
 import { meshWorkerRouteVersion } from "./mesh-route-version";
 import {
@@ -288,7 +288,9 @@ export class ExecutionHostService {
     return {
       ref: host.ref,
       targetKey: host.targetKey,
-      name: worker.workerInstanceName || worker.workerNodeId,
+      name: getMeshWorkerDisplayName(worker),
+      displayName: worker.displayName,
+      reportedName: worker.workerInstanceName,
       endpoint: worker.workerEndpoint,
       meshRouteKind: worker.route.kind,
       repositoriesBasePath: worker.workerDirectory,

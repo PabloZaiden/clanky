@@ -115,6 +115,7 @@ export interface MeshWorkerExecutionConfig {
 export interface MeshWorkerRegistration {
   workerNodeId: string;
   workerInstanceName: string | null;
+  displayName: string | null;
   workerEndpoint: string;
   workerTransport: MeshTransport;
   workerPublicKey: string;
@@ -197,6 +198,12 @@ export interface MeshWorkerStatus {
 }
 
 export type MeshStatusRecord = MeshControllerStatus | MeshWorkerStatus;
+
+export function getMeshWorkerDisplayName(
+  worker: Pick<MeshWorkerRegistration, "displayName" | "workerInstanceName" | "workerNodeId">,
+): string {
+  return worker.displayName?.trim() || worker.workerInstanceName?.trim() || worker.workerNodeId;
+}
 
 export function isMeshWorkerStatus(
   status: MeshStatusRecord,

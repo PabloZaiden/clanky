@@ -960,6 +960,7 @@ async function runPopulatedV110Scenario(): Promise<void> {
 
       const expectedColumns: Array<[string, string]> = [
         ["mesh_worker_registrations", "controller_key_confirmed_fingerprint"],
+        ["mesh_worker_registrations", "display_name"],
         ["mesh_controller_grants", "worker_key_confirmed_fingerprint"],
         ["mesh_controller_relays", "controller_key_confirmed_fingerprint"],
         ["collaboration_guests", "controller_key_confirmed_fingerprint"],
