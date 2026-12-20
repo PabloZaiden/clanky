@@ -1,6 +1,6 @@
 import type { SqlExecutor } from "./sql-connection";
 
-export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 116;
+export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 117;
 
 // Captured from an empty SQLite Controller database upgraded through version 112
 // and initialized by the account store. No historical SQLite DDL runs here.
@@ -585,6 +585,7 @@ const schema = [
     error_code TEXT COLLATE "C",
     worktree_original_branch TEXT COLLATE "C",
     worktree_working_branch TEXT COLLATE "C",
+    worktree_working_branch_created INTEGER NOT NULL DEFAULT 0,
     worktree_path TEXT COLLATE "C",
     pending_permission_requests TEXT COLLATE "C",
     queued_messages TEXT COLLATE "C",
@@ -1456,6 +1457,20 @@ export async function upgradeControllerPostgresFrom115(transaction: SqlExecutor)
   if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
   await transaction.run(
     'ALTER TABLE mesh_worker_registrations ADD COLUMN IF NOT EXISTS display_name TEXT COLLATE "C"',
+  );
+  const now = new Date().toISOString();
+  await transaction.run(
+    `INSERT INTO schema_migrations (version, name, applied_at)
+     VALUES (116, 'controller_postgres_baseline', $1)
+     ON CONFLICT(version) DO NOTHING`,
+    [now],
+  );
+}
+
+export async function upgradeControllerPostgresFrom116(transaction: SqlExecutor): Promise<void> {
+  if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
+  await transaction.run(
+    "ALTER TABLE chats ADD COLUMN IF NOT EXISTS worktree_working_branch_created INTEGER NOT NULL DEFAULT 0",
   );
   const now = new Date().toISOString();
   await transaction.run(

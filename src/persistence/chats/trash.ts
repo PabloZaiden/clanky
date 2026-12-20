@@ -167,10 +167,18 @@ export async function saveTrashedChatWorktree(chatId: string, worktree: ChatWork
   const userId = await requireResourcePersistenceUserId("chat", chatId);
   const result = await db.run(`
     UPDATE chats SET worktree_original_branch = $1, worktree_working_branch = $2,
-      worktree_path = $3, worktree_group_json = $4, state_revision = state_revision + 1
-    WHERE id = $5 AND user_id = $6 AND deleted_at IS NOT NULL AND ${STANDALONE}
-  `, [worktree.originalBranch ?? null, worktree.workingBranch ?? null, worktree.worktreePath ?? null,
-    worktree.group ? JSON.stringify(worktree.group) : null, chatId, userId]);
+      worktree_working_branch_created = $3, worktree_path = $4, worktree_group_json = $5,
+      state_revision = state_revision + 1
+    WHERE id = $6 AND user_id = $7 AND deleted_at IS NOT NULL AND ${STANDALONE}
+  `, [
+    worktree.originalBranch ?? null,
+    worktree.workingBranch ?? null,
+    worktree.workingBranchCreatedByClanky ? 1 : 0,
+    worktree.worktreePath ?? null,
+    worktree.group ? JSON.stringify(worktree.group) : null,
+    chatId,
+    userId,
+  ]);
   invalidateChatMetadata(db, userId, chatId);
   return result.changes > 0;
 }

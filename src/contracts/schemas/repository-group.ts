@@ -38,7 +38,7 @@ export const ChatWorktreeGroupSchema = z.object({
   ownerChatId: z.string().uuid(),
   sourceDirectory: z.string().startsWith("/"),
   sourceIdentity: IdentitySchema,
-  branch: z.string(),
+  branch: BranchNameSchema,
   repositories: z.array(z.object({
     name: RepositoryNameSchema,
     identity: IdentitySchema,
@@ -47,4 +47,4 @@ export const ChatWorktreeGroupSchema = z.object({
     branch: BranchNameSchema.optional(),
     baseSyncWarning: z.string().optional(),
   }).strict()),
-}).strict().refine((group) => group.branch === `chat-${group.ownerChatId}`, "Invalid chat worktree branch.");
+}).strict();
