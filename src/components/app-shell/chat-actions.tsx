@@ -305,5 +305,11 @@ export function useChatActions({
     </>
   );
 
-  return { getItems, modals };
+  const dismissModals = useCallback(() => {
+    setRenameTarget(null);
+    if (!deletePendingRef.current) setDeleteTarget(null);
+    setTranscriptTarget(null);
+  }, []);
+
+  return { getItems, modals, dismissModals };
 }

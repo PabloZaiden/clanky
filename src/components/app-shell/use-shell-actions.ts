@@ -197,6 +197,7 @@ export function useShellActions({
     renameWorker: mesh.renameWorker,
     refreshExecutionHosts,
     chatActionModals: chatActions.modals,
+    dismissChatActionModals: chatActions.dismissModals,
   });
 
   const toggleChatPrivate = useCallback(async (chat: Chat): Promise<void> => {

@@ -564,7 +564,8 @@ final class BrowserModel: ObservableObject {
     private let screenAwakeID = UUID()
     private var capturingMicrophone = false
     private let onScreenAwakeChanged: @MainActor (UUID, Bool) -> Void
-    private var pendingHomeLiveVoiceID: String?
+    private let peekPendingHomeLiveVoice: @MainActor () -> String?
+    private var deliveredHomeLiveVoiceID: String?
     private let launchActionsBridge: LaunchActionsBridge
     #endif
 
@@ -583,6 +584,8 @@ final class BrowserModel: ObservableObject {
          isFrontendAlignmentReady: @escaping @MainActor () -> Bool = { false },
          currentAssetRoot: @escaping @MainActor () -> URL? = { nil },
          onScreenAwakeChanged: @escaping @MainActor (UUID, Bool) -> Void = { _, _ in },
+         peekPendingHomeLiveVoice: @escaping @MainActor () -> String? = { nil },
+         acknowledgePendingHomeLiveVoice: @escaping @MainActor (String) -> Void = { _ in },
          ensureAssets: @escaping @MainActor () async throws -> Void) {
         self.origin = origin
         self.initialURL = initialURL
@@ -593,6 +596,7 @@ final class BrowserModel: ObservableObject {
         self.appAlignmentReady = isFrontendAlignmentReady()
         #if os(iOS)
         self.onScreenAwakeChanged = onScreenAwakeChanged
+        self.peekPendingHomeLiveVoice = peekPendingHomeLiveVoice
         #endif
         var bridgeReady: @MainActor () -> Bool = isFrontendAlignmentReady
         self.alignmentBridge = FrontendAlignmentBridge(
@@ -601,12 +605,10 @@ final class BrowserModel: ObservableObject {
             isReady: { bridgeReady() }
         )
         #if os(iOS)
-        var peekPendingHomeLiveVoice: @MainActor () -> String? = { nil }
-        var acknowledgePendingHomeLiveVoice: @MainActor (String) -> Void = { _ in }
         self.launchActionsBridge = LaunchActionsBridge(
             origin: origin,
-            peekHomeLiveVoice: { peekPendingHomeLiveVoice() },
-            acknowledgeHomeLiveVoice: { acknowledgePendingHomeLiveVoice($0) }
+            peekHomeLiveVoice: peekPendingHomeLiveVoice,
+            acknowledgeHomeLiveVoice: acknowledgePendingHomeLiveVoice
         )
         #endif
         previews = NativePreviews(origin: origin, trust: { controllerTrust?($0) })
@@ -629,13 +631,6 @@ final class BrowserModel: ObservableObject {
         #endif
         connectNativeToolbar()
         bridgeReady = { [weak self] in self?.effectiveAlignmentReady ?? false }
-        #if os(iOS)
-        peekPendingHomeLiveVoice = { [weak self] in self?.pendingHomeLiveVoiceID }
-        acknowledgePendingHomeLiveVoice = { [weak self] id in
-            guard let self, self.pendingHomeLiveVoiceID == id else { return }
-            self.pendingHomeLiveVoiceID = nil
-        }
-        #endif
     }
 
     func controllerTrustDecision(_ challenge: URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?)? {
@@ -783,7 +778,7 @@ final class BrowserModel: ObservableObject {
         active = phase == .active
         #if os(iOS)
         if phase == .background {
-            pendingHomeLiveVoiceID = nil
+            deliveredHomeLiveVoiceID = nil
         }
         syncScreenAwake()
         #endif
@@ -805,7 +800,8 @@ final class BrowserModel: ObservableObject {
     #if os(iOS)
     func startHomeLiveVoice(requestID: UUID) {
         let id = requestID.uuidString
-        pendingHomeLiveVoiceID = id
+        guard deliveredHomeLiveVoiceID != id else { return }
+        deliveredHomeLiveVoiceID = id
         closePopup()
         error = nil
         if let url = webView.url,
@@ -823,7 +819,7 @@ final class BrowserModel: ObservableObject {
     }
 
     private func pushPendingHomeLiveVoice() {
-        guard let id = pendingHomeLiveVoiceID else { return }
+        guard let id = peekPendingHomeLiveVoice() else { return }
         webView.callAsyncJavaScript(
             "window.clankyLaunchActions?._notifyHomeLiveVoice?.(id);",
             arguments: ["id": id],

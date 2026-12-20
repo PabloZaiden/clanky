@@ -1,21 +1,32 @@
 #if os(iOS)
 import AppIntents
 import Foundation
+import UIKit
 
 @MainActor
 final class IOSLaunchActions: ObservableObject {
     static let shared = IOSLaunchActions()
-    @Published private(set) var pendingHomeLiveVoiceID: UUID?
+    @Published private(set) var pendingSiriHomeLiveVoiceID: UUID?
 
     private init() {}
 
-    func requestHomeLiveVoice() {
-        pendingHomeLiveVoiceID = UUID()
+    func requestHomeLiveVoiceFromSiri() {
+        let id = UUID()
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        if let activeDelegate = scenes.first(where: { $0.activationState == .foregroundActive })?.delegate as? ClankySceneDelegate {
+            activeDelegate.requestHomeLiveVoice(id)
+            return
+        }
+        if let inactiveDelegate = scenes.first(where: { $0.activationState == .foregroundInactive })?.delegate as? ClankySceneDelegate {
+            inactiveDelegate.requestHomeLiveVoice(id)
+            return
+        }
+        pendingSiriHomeLiveVoiceID = id
     }
 
-    func takeHomeLiveVoiceRequest() -> UUID? {
-        guard let id = pendingHomeLiveVoiceID else { return nil }
-        pendingHomeLiveVoiceID = nil
+    func claimSiriHomeLiveVoice() -> UUID? {
+        guard let id = pendingSiriHomeLiveVoiceID else { return nil }
+        pendingSiriHomeLiveVoiceID = nil
         return id
     }
 }
@@ -29,7 +40,7 @@ struct StartLiveVoiceIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        IOSLaunchActions.shared.requestHomeLiveVoice()
+        IOSLaunchActions.shared.requestHomeLiveVoiceFromSiri()
         return .result()
     }
 }

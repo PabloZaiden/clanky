@@ -74,13 +74,14 @@ final class ClankySceneDelegate: NSObject, UIWindowSceneDelegate, ObservableObje
     private static let safeThemeAction = "open-without-theme"
     private static let startLiveVoiceAction = "start-live-voice"
     @Published private(set) var safeThemeRequested = false
+    @Published private(set) var pendingHomeLiveVoiceID: UUID?
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         switch options.shortcutItem?.type {
         case Self.safeThemeAction:
             safeThemeRequested = true
         case Self.startLiveVoiceAction:
-            IOSLaunchActions.shared.requestHomeLiveVoice()
+            requestHomeLiveVoice()
         default:
             break
         }
@@ -92,7 +93,7 @@ final class ClankySceneDelegate: NSObject, UIWindowSceneDelegate, ObservableObje
             safeThemeRequested = true
             return true
         case Self.startLiveVoiceAction:
-            IOSLaunchActions.shared.requestHomeLiveVoice()
+            requestHomeLiveVoice()
             return true
         default:
             return false
@@ -103,6 +104,19 @@ final class ClankySceneDelegate: NSObject, UIWindowSceneDelegate, ObservableObje
         guard safeThemeRequested else { return false }
         safeThemeRequested = false
         return true
+    }
+
+    func requestHomeLiveVoice(_ id: UUID = UUID()) {
+        pendingHomeLiveVoiceID = id
+    }
+
+    func acknowledgeHomeLiveVoice(_ id: String) {
+        guard pendingHomeLiveVoiceID?.uuidString == id else { return }
+        pendingHomeLiveVoiceID = nil
+    }
+
+    func clearPendingHomeLiveVoice() {
+        pendingHomeLiveVoiceID = nil
     }
 }
 #endif
@@ -140,13 +154,25 @@ private struct ClankySettingsCommands: Commands {
 struct BrowserWindow: View {
     @EnvironmentObject private var app: AppModel
     @State private var windowModePath: String?
-    #if os(macOS)
+    #if os(iOS)
+    @EnvironmentObject private var sceneDelegate: ClankySceneDelegate
+    #elseif os(macOS)
     @EnvironmentObject private var controller: LocalController
     #endif
 
     var body: some View {
         Group {
             if let origin = app.origin {
+                #if os(iOS)
+                BrowserSession(
+                    origin: origin,
+                    app: app,
+                    sceneDelegate: sceneDelegate,
+                    preservedModePath: windowModePath,
+                    onConnectionModeChanged: { windowModePath = $0 }
+                )
+                    .id(origin)
+                #else
                 BrowserSession(
                     origin: origin,
                     app: app,
@@ -154,6 +180,7 @@ struct BrowserWindow: View {
                     onConnectionModeChanged: { windowModePath = $0 }
                 )
                     .id(origin)
+                #endif
             } else if let error = app.error {
                 ContentUnavailableView {
                     Label("Unable to start Clanky", systemImage: "exclamationmark.triangle")
@@ -186,41 +213,24 @@ private struct BrowserSession: View {
     @State private var sceneID = UUID()
     @StateObject private var browser: BrowserModel
     #if os(iOS)
-    @EnvironmentObject private var sceneDelegate: ClankySceneDelegate
+    @ObservedObject private var sceneDelegate: ClankySceneDelegate
     @ObservedObject private var launchActions = IOSLaunchActions.shared
     #endif
 
+    #if os(iOS)
     init(
         origin: URL,
         app: AppModel,
+        sceneDelegate: ClankySceneDelegate,
         preservedModePath: String? = nil,
         onConnectionModeChanged: @escaping @MainActor (String) -> Void = { _ in }
     ) {
-        let initialURL: URL?
-        if let preservedModePath {
-            initialURL = preservedModePath.isEmpty ? origin : origin.appendingPathComponent(preservedModePath)
-        } else {
-            #if os(macOS)
-            initialURL = app.controller.running ? origin.appendingPathComponent("local/") : nil
-            #else
-            initialURL = nil
-            #endif
-        }
-        #if os(macOS)
-        let controllerTrust: (@MainActor (URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?)?)? = {
-            app.controller.trust?.decision($0)
-        }
-        let onScreenAwakeChanged: @MainActor (UUID, Bool) -> Void = { _, _ in }
-        #else
-        let controllerTrust: (@MainActor (URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?)?)? = nil
-        let onScreenAwakeChanged: @MainActor (UUID, Bool) -> Void = { [weak app] browserID, awake in
-            app?.setScreenAwake(awake, for: browserID)
-        }
-        #endif
+        self._sceneDelegate = ObservedObject(wrappedValue: sceneDelegate)
+        let initialURL = preservedModePath.map { $0.isEmpty ? origin : origin.appendingPathComponent($0) }
         _browser = StateObject(wrappedValue: BrowserModel(
             origin: origin,
             initialURL: initialURL,
-            controllerTrust: controllerTrust,
+            controllerTrust: nil,
             onEndpointChanged: { [weak app] endpoint in
                 app?.setConnectedEndpoint(endpoint)
             },
@@ -231,13 +241,56 @@ private struct BrowserSession: View {
             currentAssetRoot: { [weak app] in
                 app?.activeAssetRoot
             },
-            onScreenAwakeChanged: onScreenAwakeChanged,
+            onScreenAwakeChanged: { [weak app] browserID, awake in
+                app?.setScreenAwake(awake, for: browserID)
+            },
+            peekPendingHomeLiveVoice: { [weak sceneDelegate] in
+                sceneDelegate?.pendingHomeLiveVoiceID?.uuidString
+            },
+            acknowledgePendingHomeLiveVoice: { [weak sceneDelegate] id in
+                sceneDelegate?.acknowledgeHomeLiveVoice(id)
+            },
             ensureAssets: {
                 try await app.ensureAssets()
                 guard app.origin == origin else { throw CancellationError() }
             }
         ))
     }
+    #else
+    init(
+        origin: URL,
+        app: AppModel,
+        preservedModePath: String? = nil,
+        onConnectionModeChanged: @escaping @MainActor (String) -> Void = { _ in }
+    ) {
+        let initialURL: URL?
+        if let preservedModePath {
+            initialURL = preservedModePath.isEmpty ? origin : origin.appendingPathComponent(preservedModePath)
+        } else {
+            initialURL = app.controller.running ? origin.appendingPathComponent("local/") : nil
+        }
+        _browser = StateObject(wrappedValue: BrowserModel(
+            origin: origin,
+            initialURL: initialURL,
+            controllerTrust: { app.controller.trust?.decision($0) },
+            onEndpointChanged: { [weak app] endpoint in
+                app?.setConnectedEndpoint(endpoint)
+            },
+            onConnectionModeChanged: onConnectionModeChanged,
+            isFrontendAlignmentReady: { [weak app] in
+                app?.frontendAlignmentReady ?? false
+            },
+            currentAssetRoot: { [weak app] in
+                app?.activeAssetRoot
+            },
+            onScreenAwakeChanged: { _, _ in },
+            ensureAssets: {
+                try await app.ensureAssets()
+                guard app.origin == origin else { throw CancellationError() }
+            }
+        ))
+    }
+    #endif
 
     var body: some View {
         browserContent
@@ -249,14 +302,18 @@ private struct BrowserSession: View {
             browser.setScenePhase(scenePhase)
             browser.setFrontendAlignmentReady(app.frontendAlignmentReady)
             #if os(iOS)
-            consumeLaunchActionsIfActive()
+            deliverLaunchActionsIfActive()
             #endif
         }
         .onChange(of: scenePhase) { _, phase in
             app.setScenePhase(phase, for: sceneID)
             browser.setScenePhase(phase)
             #if os(iOS)
-            if phase == .active { consumeLaunchActionsIfActive() }
+            if phase == .background {
+                sceneDelegate.clearPendingHomeLiveVoice()
+            } else if phase == .active {
+                deliverLaunchActionsIfActive()
+            }
             #endif
         }
         .onChange(of: app.frontendAlignmentReady) { _, ready in
@@ -269,8 +326,11 @@ private struct BrowserSession: View {
         .onChange(of: sceneDelegate.safeThemeRequested) { _, requested in
             if requested, sceneDelegate.takeSafeThemeRequest() { browser.openWithoutTheme() }
         }
-        .onChange(of: launchActions.pendingHomeLiveVoiceID) { _, requested in
-            if requested != nil { consumeLaunchActionsIfActive() }
+        .onChange(of: sceneDelegate.pendingHomeLiveVoiceID) { _, requested in
+            if requested != nil { deliverLaunchActionsIfActive() }
+        }
+        .onChange(of: launchActions.pendingSiriHomeLiveVoiceID) { _, requested in
+            if requested != nil { deliverLaunchActionsIfActive() }
         }
         #endif
         #if os(macOS)
@@ -299,10 +359,13 @@ private struct BrowserSession: View {
     }
 
     #if os(iOS)
-    private func consumeLaunchActionsIfActive() {
+    private func deliverLaunchActionsIfActive() {
         // Wait until the scene is active so Siri overlays have dismissed and released audio.
         guard scenePhase == .active else { return }
-        if let requestID = launchActions.takeHomeLiveVoiceRequest() {
+        if let siriRequestID = launchActions.claimSiriHomeLiveVoice() {
+            sceneDelegate.requestHomeLiveVoice(siriRequestID)
+        }
+        if let requestID = sceneDelegate.pendingHomeLiveVoiceID {
             browser.startHomeLiveVoice(requestID: requestID)
         }
     }
