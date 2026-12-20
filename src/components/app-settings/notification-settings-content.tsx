@@ -112,7 +112,7 @@ export function NotificationSettingsContent({ settings: query }: { settings: Not
 
   function preferenceRow(key: "enabled" | NotificationEventKind, title: string, checked: boolean) {
     const id = `notification-${key}`;
-    return <SettingsFieldRow key={key} title={title} labelFor={id}
+    return <SettingsFieldRow key={key} settingId={id} title={title} labelFor={id}
       content={<SettingsCheckbox id={id} ariaLabel={title} checked={checked} disabled={saving !== null}
         onChange={(event) => void updatePreference(key, event.currentTarget.checked)} />}
       feedback={preferenceError?.key === key ? <SettingsError>{preferenceError.message}</SettingsError>
@@ -139,7 +139,7 @@ export function NotificationSettingsContent({ settings: query }: { settings: Not
       {query.data.lastDeliveryError.message}
     </SettingsError> : null}
     <form id={formId} onSubmit={(event) => void save(event)}>
-    <SettingsFieldRow title={mode === "listen" ? "Listen webhook URL" : "Webhook URL"}
+    <SettingsFieldRow settingId="notification-webhook-url-row" title={mode === "listen" ? "Listen webhook URL" : "Webhook URL"}
       labelFor="notification-webhook-url"
       content={<SettingsInput id="notification-webhook-url" type="password" autoComplete="off"
         aria-label="Webhook URL" placeholder={query.data.configured ? "Replace saved webhook URL" : "Webhook URL"}
@@ -147,7 +147,7 @@ export function NotificationSettingsContent({ settings: query }: { settings: Not
         onChange={(event) => setUrl(event.currentTarget.value)} />}
       actions={<Button type="button" disabled={!query.data.configured || saving !== null}
         onClick={() => void clearWebhook()}>Clear</Button>} />
-    <SettingsFieldRow title="Payload" labelFor="notification-payload-mode"
+    <SettingsFieldRow settingId="notification-payload-row" title="Payload" labelFor="notification-payload-mode"
       content={<SettingsSelect id="notification-payload-mode" aria-label="Webhook payload" value={mode}
         disabled={saving !== null} onChange={(event) => {
           setPayloadMode(event.currentTarget.value === "custom" ? "custom" : "listen");

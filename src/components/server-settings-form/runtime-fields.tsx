@@ -63,7 +63,7 @@ export function RuntimeFields({
         <SelectField {...hostProps} label="Execution host" hint="Server for files and agents." error={hostError}>
           {hostOptions}
         </SelectField>
-      ) : <SettingsFieldRow title="Execution host" labelFor={hostProps.id}
+      ) : <SettingsFieldRow settingId="ws-execution-host" title="Execution host" labelFor={hostProps.id}
         description="Server for files and agents."
         feedback={hostError ? <span role="alert">{hostError}</span> : null}
         content={<Select {...hostProps} fieldWidth="normal">{hostOptions}</Select>} />}

@@ -167,13 +167,13 @@ export function RemoteClientSettings() {
     }
   }
   return (
-    <FormSection title="Connection">
-      {session.enabled ? <SettingsFieldRow title="API server" content={<span>{session.endpoint}</span>} actions={<>
+    <FormSection title="Connection" settingId="clanky-connection">
+      {session.enabled ? <SettingsFieldRow settingId="clanky-connection-api-server" title="API server" content={<span>{session.endpoint}</span>} actions={<>
         <Button onClick={() => changeServer(() => setEditing(!editing))}>Change server</Button>
         <Button onClick={() => void signOut()}>{session.demo ? "Exit demo" : "Sign out"}</Button>
       </>} /> : null}
       {session.enabled && editing ? <EndpointForm endpoint={session.endpoint} /> : null}
-      {connectionPickerUrl ? <SettingsFieldRow title="Client"
+      {connectionPickerUrl ? <SettingsFieldRow settingId="clanky-connection-client" title="Client"
         actions={<a href={connectionPickerUrl}>Change connection</a>} /> : null}
       {error ? <p className="wapp-error" role="alert">{error}</p> : null}
     </FormSection>

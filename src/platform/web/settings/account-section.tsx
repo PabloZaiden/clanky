@@ -58,12 +58,12 @@ export function AccountSection({ config, refresh, setError, category }: AccountS
   return (
     <>
       {category === "account" && config.currentUser ? (
-        <FormSection title="Account">
+        <FormSection title="Account" settingId="clanky-account-summary">
           <p>Signed in as <strong>{config.currentUser.username}</strong> <Badge variant={config.currentUser.isAdmin ? "success" : "disabled"}>{config.currentUser.role}</Badge></p>
         </FormSection>
       ) : null}
       {category === "administration" && config.currentUser?.isAdmin ? (
-        <FormSection title="Logging">
+        <FormSection title="Logging" settingId="clanky-admin-logging">
           {logLevel.error ? (
             <ErrorState
               description={logLevel.error.message}
@@ -73,6 +73,7 @@ export function AccountSection({ config, refresh, setError, category }: AccountS
           {logLevel.loading && logLevel.level === undefined ? <LoadingState title="Loading log level" /> : null}
           {logLevel.level !== undefined ? (
             <SettingsFieldRow
+              settingId="clanky-admin-log-level"
               title="Log level"
               description={logLevel.fromEnv ? "Controlled by environment." : undefined}
               labelFor={logLevelId}
@@ -86,12 +87,14 @@ export function AccountSection({ config, refresh, setError, category }: AccountS
               </Select>}
             />
           ) : null}
-          <CheckboxField
-            label="Preserve logs"
-            checked={config.inMemoryLogs.enabled}
-            disabled={serverLogsSaving}
-            onChange={(event) => void updateServerLogs(event.currentTarget.checked)}
-          />
+          <div data-wapp-setting-id="clanky-admin-preserve-logs">
+            <CheckboxField
+              label="Preserve logs"
+              checked={config.inMemoryLogs.enabled}
+              disabled={serverLogsSaving}
+              onChange={(event) => void updateServerLogs(event.currentTarget.checked)}
+            />
+          </div>
         </FormSection>
       ) : null}
     </>

@@ -24,8 +24,8 @@ export function PerformanceStatsSettings({ version }: { version?: string }) {
     try { action(); }
     catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
   }
-  return <FormSection title="Performance Stats">
-    <SettingsFieldRow title="Capture performance" labelFor={captureId}
+  return <FormSection title="Performance Stats" settingId="clanky-about-performance-stats">
+    <SettingsFieldRow settingId="clanky-about-capture-performance" title="Capture performance" labelFor={captureId}
       content={<input id={captureId} type="checkbox" checked={enabled}
         onChange={(event) => run(() => setPerformanceCapture(event.currentTarget.checked))} />}
       actions={enabled ? <>

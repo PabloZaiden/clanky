@@ -97,6 +97,7 @@ export function buildShellSettingsSections({
       title: "Translation",
       category: { id: "chats", title: "Chats" },
       scope: "user",
+      keywords: ["translate", "languages", "bilingual"],
       rows: [
         {
           id: "translation-enabled",
@@ -153,6 +154,27 @@ export function buildShellSettingsSections({
       title: "Notifications",
       category: { id: "integrations", title: "Agents & integrations" },
       scope: "user" as const,
+      keywords: ["webhook", "listen", "alerts", "events"],
+      searchItems: [
+        {
+          id: "notification-enabled",
+          title: "Receive automatic notifications",
+          keywords: ["alerts", "automatic", "events"],
+          targetId: "notification-enabled",
+        },
+        {
+          id: "notification-webhook-url",
+          title: "Webhook URL",
+          keywords: ["listen", "endpoint", "http"],
+          targetId: "notification-webhook-url-row",
+        },
+        {
+          id: "notification-payload",
+          title: "Payload",
+          keywords: ["listen", "custom json", "template"],
+          targetId: "notification-payload-row",
+        },
+      ],
       // The credential form and autosave rows share one private settings query and delivery feedback.
       render: () => <NotificationSettingsContent settings={notificationSettings} />,
     },
@@ -161,10 +183,12 @@ export function buildShellSettingsSections({
       title: "Approvals",
       category: { id: "integrations", title: "Agents & integrations" },
       scope: "user" as const,
+      keywords: ["confirm", "permissions", "control requests", "pending"],
       rows: [{
         id: "require-control-approval",
         title: "Require approval for agent operations",
         labelFor: "require-control-approval",
+        keywords: ["confirm", "approval", "permissions"],
         content: <ControlApprovalPolicyContent />,
         contentPlacement: "inline",
       }],
@@ -176,6 +200,7 @@ export function buildShellSettingsSections({
       title: "Authorized integrations",
       category: { id: "integrations", title: "Agents & integrations" },
       scope: "user" as const,
+      keywords: ["oauth", "apps", "grants", "revoke"],
       // Grant summaries need a collection with individual guarded revocation.
       render: () => <ControlOAuthGrantsContent />,
     },
@@ -184,6 +209,7 @@ export function buildShellSettingsSections({
       title: "Control service credentials",
       category: { id: "integrations", title: "Agents & integrations" },
       scope: "user" as const,
+      keywords: ["tokens", "api", "cli", "mcp", "grants"],
       // Creation spans a grant form, a private one-time token and per-credential revocation.
       render: () => <ControlCredentialsContent />,
     },
@@ -192,6 +218,7 @@ export function buildShellSettingsSections({
       title: "SSH key sources",
       category: { id: "integrations", title: "Agents & integrations" },
       scope: "user" as const,
+      keywords: ["ssh", "keys", "git", "hosts"],
       // Registering sources combines host discovery with individual key selection.
       render: () => <SshKeySourcesContent />,
     },
@@ -200,6 +227,7 @@ export function buildShellSettingsSections({
       title: "Collaboration",
       category: { id: "collaboration", title: "Collaboration" },
       scope: "user" as const,
+      keywords: ["sharing", "pairing", "peers", "grants", "tokens"],
       // Pairing spans workspace selection, one-use tokens and per-workspace grant retirement.
       render: () => <WorkspaceCollaborationContent workspaces={workspaces} />,
     },
@@ -208,6 +236,7 @@ export function buildShellSettingsSections({
       title: "Quick Chat",
       category: { id: "chats", title: "Chats" },
       scope: "user" as const,
+      keywords: ["default workspace", "default model", "worktree"],
       rows: [
         {
           id: "quick-chat-workspace",
@@ -308,6 +337,7 @@ export function buildShellSettingsSections({
       title: "Workers",
       category: { id: "workers", title: "Workers" },
       scope: "owner" as const,
+      keywords: ["mesh", "nodes", "enrollment", "remote", "hosts"],
       // Worker lifecycle and enrollment need a list plus focused domain dialogs.
       render: () => <WorkersSettingsSection mesh={mesh} />,
     },
@@ -316,6 +346,7 @@ export function buildShellSettingsSections({
       title: "Controller",
       category: { id: "controller", title: "Controller" },
       scope: "owner" as const,
+      keywords: ["mesh", "identity", "host"],
       // Identity has a shared guarded draft and runtime protocol metadata.
       render: () => <ControllerSettingsContent mesh={mesh} />,
     },
@@ -324,6 +355,7 @@ export function buildShellSettingsSections({
       title: "Relays",
       category: { id: "relays", title: "Relays" },
       scope: "owner" as const,
+      keywords: ["mesh", "tunnel", "pairing", "bootstrap"],
       // Pairing needs generated bootstrap configuration and runtime health.
       render: () => <RelaySettingsContent />,
     },
@@ -332,6 +364,45 @@ export function buildShellSettingsSections({
       title: "Voice",
       category: { id: "voice", title: "Voice" },
       scope: "user" as const,
+      keywords: ["speech", "audio", "microphone", "tts", "stt", "openai"],
+      searchItems: [
+        {
+          id: "voice-provider",
+          title: "Provider",
+          keywords: ["base url", "api key", "endpoint", "openai"],
+          targetId: "voice-provider",
+        },
+        {
+          id: "voice-models",
+          title: "Models",
+          keywords: ["transcription", "text", "live", "whisper"],
+          targetId: "voice-models",
+        },
+        {
+          id: "voice-live-connection",
+          title: "Live Voice connection",
+          keywords: ["realtime", "live url", "live api key"],
+          targetId: "voice-live-connection",
+        },
+        {
+          id: "voice-live-settings",
+          title: "Live Voice",
+          keywords: ["voice", "personal instructions", "prompt"],
+          targetId: "voice-live-settings",
+        },
+        {
+          id: "voice-languages",
+          title: "Languages",
+          keywords: ["english", "spanish", "hints"],
+          targetId: "voice-languages",
+        },
+        {
+          id: "voice-local-speech",
+          title: "Local speech",
+          keywords: ["piper", "offline", "tts"],
+          targetId: "voice-local-speech",
+        },
+      ],
       // One shared draft and submit spans provider, models and credentials.
       render: () => <VoiceSettingsRowContent voiceSettings={voiceSettings} />,
     },
@@ -340,10 +411,12 @@ export function buildShellSettingsSections({
       title: "Automations",
       category: { id: "integrations", title: "Agents & integrations" },
       scope: "user" as const,
+      keywords: ["schedule", "cron", "timezone"],
       rows: [{
         id: "scheduler-timezone",
         title: "Timezone",
         labelFor: "scheduler-timezone",
+        keywords: ["schedule", "clock", "cron"],
         content: (
           <SchedulerTimezoneRowContent
             timezone={schedulerTimezone.timezone}
@@ -360,10 +433,12 @@ export function buildShellSettingsSections({
       title: "GitHub",
       category: { id: "integrations", title: "Agents & integrations" },
       scope: "user" as const,
+      keywords: ["git", "pull requests", "pr", "username"],
       rows: [{
         id: "github-username",
         title: "Username",
         labelFor: "github-username",
+        keywords: ["github", "handle", "author"],
         content: (
           <GithubUsernameRowContent
             githubUsername={githubUsername.githubUsername}
@@ -380,6 +455,7 @@ export function buildShellSettingsSections({
       title: "Templates",
       category: { id: "content", title: "Content" },
       scope: "user" as const,
+      keywords: ["prompt templates", "prompts", "snippets"],
       // The row model cannot represent a collection with per-item editing and ordering.
       render: () => <PromptTemplatesSettingsContent />,
     },
@@ -387,10 +463,12 @@ export function buildShellSettingsSections({
       id: "private-items",
       title: "Private items",
       scope: "user" as const,
+      keywords: ["privacy", "hidden"],
       rows: [{
         id: "show-private-items",
         title: "Show private items",
         labelFor: "show-private-items",
+        keywords: ["privacy", "hidden", "visibility"],
         content: (
           <SettingsCheckbox
             id="show-private-items"
@@ -406,11 +484,13 @@ export function buildShellSettingsSections({
       id: "content",
       title: "Content",
       scope: "user" as const,
+      keywords: ["markdown", "files", "explorer"],
       rows: [
         {
           id: "markdown-rendering",
           title: "Render markdown",
           labelFor: "markdown-rendering",
+          keywords: ["formatting", "messages"],
           content: (
             <SettingsCheckbox
               id="markdown-rendering"
@@ -427,6 +507,7 @@ export function buildShellSettingsSections({
           id: "file-explorer-full-tree",
           title: "Load full file tree",
           labelFor: "file-explorer-full-tree",
+          keywords: ["files", "explorer", "directory", "tree"],
           content: (
             <SettingsCheckbox
               id="file-explorer-full-tree"
@@ -446,6 +527,14 @@ export function buildShellSettingsSections({
       title: "Maintenance",
       category: { id: "maintenance", title: "Maintenance" },
       scope: "owner" as const,
+      searchItems: [
+        {
+          id: "worker-updates",
+          title: "Worker updates",
+          keywords: ["update", "upgrade", "workers", "mesh"],
+          targetId: "clanky-danger-zone",
+        },
+      ],
       // Domain actions own async confirmation/results, using shared field rows.
       render: () => <>
             <WorkerUpdateAction workerUpdates={workerUpdates} />

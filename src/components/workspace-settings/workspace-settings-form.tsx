@@ -2,10 +2,10 @@
  * Categorized workspace settings with one guarded, explicitly saved draft.
  */
 
-import { useEffect, useRef, useState, type FormEvent, type InvalidEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type InvalidEvent } from "react";
 import {
   CodeValue, ErrorState, FormSection, SettingsFieldRow, SettingsLayout,
-  useHeaderActions, useToast, type SettingsCategory,
+  useHeaderActions, useToast, type SettingsCategory, type SettingsSearchItem,
 } from "@pablozaiden/webapp/web";
 import { ServerSettingsForm } from "../server-settings-form";
 import { WorkspaceMcpSection } from "../workspace-mcp";
@@ -133,8 +133,103 @@ export function WorkspaceSettingsForm({
     }
   }
 
+  const searchItems = useMemo<SettingsSearchItem[]>(() => [
+    { id: "ws-name", categoryId: "general", title: "Name", subtitle: "General", keywords: ["title", "rename"], targetId: "ws-name" },
+    ...(onWorkspaceIconChanged ? [{
+      id: "ws-icon",
+      categoryId: "general",
+      title: "Icon",
+      subtitle: "General",
+      keywords: ["logo", "avatar", "favicon", "image", "upload", "import", "url"],
+      targetId: "ws-icon",
+    }] : []),
+    { id: "ws-archived", categoryId: "general", title: "Archived", subtitle: "General", keywords: ["hide", "archive"], targetId: "ws-archived" },
+    { id: "ws-private", categoryId: "general", title: "Private", subtitle: "General", keywords: ["privacy", "hidden"], targetId: "ws-private" },
+    {
+      id: "ws-clanky-access",
+      categoryId: "general",
+      title: "General Clanky access",
+      subtitle: "General",
+      keywords: ["cli", "control", "context", "tools"],
+      targetId: "ws-clanky-access",
+    },
+    ...(workspace.workspaceType === "git" ? [{
+      id: "ws-worktrees",
+      categoryId: "general",
+      title: "Worktrees",
+      subtitle: "General",
+      keywords: ["git", "branches", "isolation"],
+      targetId: "ws-worktrees",
+    }] : []),
+    ...(workspace.workspaceType === "multi-git" ? [{
+      id: "ws-repository-bases",
+      categoryId: "general",
+      title: "Default base branches",
+      subtitle: "General",
+      keywords: ["git", "repositories", "branches", "multi-git"],
+      targetId: "ws-repository-bases",
+    }] : []),
+    {
+      id: "ws-execution-host",
+      categoryId: "execution",
+      title: "Execution host",
+      subtitle: "Execution",
+      keywords: ["server", "worker", "mesh", "remote", "local", "host"],
+      targetId: "ws-execution-host",
+    },
+    {
+      id: "ws-adapter",
+      categoryId: "execution",
+      title: "Adapter",
+      subtitle: "Execution",
+      keywords: ["runtime", "agent", "harness", "copilot", "claude", "codex", "opencode"],
+      targetId: "ws-adapter",
+    },
+    {
+      id: "ws-connection-test",
+      categoryId: "execution",
+      title: "Connection",
+      subtitle: "Execution",
+      keywords: ["test connection", "health", "verify"],
+      targetId: "ws-connection-test",
+    },
+    {
+      id: "ws-directory",
+      categoryId: "execution",
+      title: "Initial directory",
+      subtitle: "Execution",
+      keywords: ["path", "folder", "root"],
+      targetId: "ws-directory",
+    },
+    {
+      id: "ws-mcp-servers",
+      categoryId: "mcp",
+      title: "MCP Servers",
+      keywords: ["tools", "model context protocol", "integrations", "servers"],
+      targetId: "ws-mcp-servers",
+    },
+    ...(onDeleteWorkspace ? [{
+      id: "ws-delete-workspace",
+      categoryId: "maintenance",
+      title: "Delete workspace",
+      subtitle: "Maintenance",
+      keywords: ["remove", "danger", "trash"],
+      targetId: "ws-delete-workspace",
+    }] : [{
+      id: "ws-maintenance",
+      categoryId: "maintenance",
+      title: "Maintenance",
+      targetId: "ws-maintenance",
+    }]),
+  ], [onDeleteWorkspace, onWorkspaceIconChanged, workspace.workspaceType]);
+
   return (
-    <SettingsLayout categories={CATEGORIES} category={category} onCategoryChange={setCategory}>
+    <SettingsLayout
+      categories={CATEGORIES}
+      category={category}
+      onCategoryChange={setCategory}
+      search={{ items: searchItems }}
+    >
       {validationError ? <ErrorState title="Check workspace settings" description={validationError} /> : null}
       {iconError ? <ErrorState title="Workspace icon update failed" description={iconError} /> : null}
       {refreshError ? <ErrorState title="Workspace icon saved" description={refreshError} /> : null}
@@ -156,7 +251,7 @@ export function WorkspaceSettingsForm({
                 workspaceId={workspace.id}
                 initialSettings={model.seed.settings} initialExecutionHost={model.seed.executionHost}
                 onChange={model.updateRuntime} onTest={onTest} testing={testing} remoteOnly={workspace.access === "admin" ? false : remoteOnly} />
-              <SettingsFieldRow title="Initial directory" content={<CodeValue value={workspace.directory} />} />
+              <SettingsFieldRow settingId="ws-directory" title="Initial directory" content={<CodeValue value={workspace.directory} />} />
               {status?.error ? <ErrorState title="Connection unavailable" description={status.error} /> : null}
             </FormSection>
           </div>
@@ -166,7 +261,7 @@ export function WorkspaceSettingsForm({
         {category === "mcp" ? <WorkspaceMcpSection workspaceId={workspace.id} /> : null}
       </div>
       <div hidden={category !== "maintenance"}>
-        <FormSection title="Maintenance">
+        <FormSection title="Maintenance" settingId="ws-maintenance">
           {onDeleteWorkspace ? <DeleteWorkspaceSection workspace={workspace} onDeleteWorkspace={onDeleteWorkspace}
             saving={busy} onDeleted={() => {
               model.reset();

@@ -23,7 +23,7 @@ export function HarnessRuntimeSelector({ adapter, supportedAdapters, onAdapterCh
   return (
     <>
       {layout === "settings"
-        ? <SettingsFieldRow title="Adapter" labelFor={adapterProps.id} content={<Select {...adapterProps} fieldWidth="normal">{adapterOptions}</Select>} />
+        ? <SettingsFieldRow settingId="ws-adapter" title="Adapter" labelFor={adapterProps.id} content={<Select {...adapterProps} fieldWidth="normal">{adapterOptions}</Select>} />
         : <SelectField {...adapterProps} label="Adapter">{adapterOptions}</SelectField>}
     </>
   );

@@ -163,7 +163,7 @@ export function WorkspaceMcpSection({ workspaceId }: { workspaceId: string }) {
   }
 
   return (
-    <FormSection title="MCP Servers">
+    <FormSection title="MCP Servers" settingId="ws-mcp-servers">
       <div className="space-y-4">
         <div className="flex flex-wrap justify-end gap-2">
           <Button

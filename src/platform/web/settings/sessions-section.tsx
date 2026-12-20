@@ -40,7 +40,7 @@ export function SessionsSection({ config }: SessionsSectionProps) {
   }
   return (
     <>
-      <SettingsFieldRow title="Device sessions" />
+      <SettingsFieldRow settingId="clanky-security-device-sessions" title="Device sessions" />
         <ResourceState loading={authSessionsLoading} error={authSessionsLoadError} hasData={authSessions !== undefined} refresh={refreshAuthSessions} />
         <div className="wapp-list">
           {authSessions?.length ? authSessions.map((session) => (
