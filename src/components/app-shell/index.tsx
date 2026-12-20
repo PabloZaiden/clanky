@@ -4,6 +4,11 @@ import { useToast, routeToHash, type WebAppRoute } from "@pablozaiden/webapp/web
 import { ClankyRoot as WebAppRoot } from "@/platform/web/root";
 import { type WebAppConfigState } from "@/platform/web/webapp-config";
 import { notePerformanceChatOpenFailure } from "@/platform/web/performance-stats";
+import {
+  acknowledgeNativeHomeLiveVoice,
+  peekNativeHomeLiveVoice,
+  subscribeNativeHomeLiveVoice,
+} from "@/platform/web/native-launch-actions";
 import type { Automation } from "@/shared";
 import {
   buildShellRoutes,
@@ -44,6 +49,8 @@ export function AppShell() {
   const [activityRoute, setActivityRoute] = useState<WebAppRoute | null>(null);
   const [chatInspection, setChatInspection] = useState<ChatInspection | null>(null);
   const [liveVoiceExpanded, setLiveVoiceExpanded] = useState(true);
+  const [pendingHomeLiveVoiceId, setPendingHomeLiveVoiceId] = useState<string | null>(null);
+  const endingChatLiveVoiceForRequestRef = useRef<string | null>(null);
   const resources = useShellResources(route, isOwner, frameworkConfig);
   const {
     chats,
@@ -141,6 +148,101 @@ export function AppShell() {
     setLiveVoiceExpanded(true);
     webAppRootRef.current?.sidebar.close();
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const unsubscribe = subscribeNativeHomeLiveVoice((id) => {
+      if (!cancelled) setPendingHomeLiveVoiceId(id);
+    });
+    void peekNativeHomeLiveVoice().then((id) => {
+      if (!cancelled && id) {
+        setPendingHomeLiveVoiceId((current) => current ?? id);
+      }
+    });
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, []);
+
+  const {
+    busy: liveVoiceBusy,
+    end: endLiveVoice,
+    mode: liveVoiceMode,
+    status: liveVoiceStatus,
+  } = liveVoiceCall;
+
+  useEffect(() => {
+    if (!pendingHomeLiveVoiceId) return;
+    const requestId = pendingHomeLiveVoiceId;
+
+    setActivityRoute(null);
+    setChatInspection(null);
+    webAppRootRef.current?.sidebar.close();
+
+    const homeHash = routeToHash(HOME_ROUTE);
+    const onHomeHash = !window.location.hash || window.location.hash === "#" || window.location.hash === homeHash;
+    if (route.view !== "home") {
+      navigateWithinShell(HOME_ROUTE);
+      return;
+    }
+    if (!onHomeHash) {
+      navigateWithinShell(HOME_ROUTE);
+    }
+
+    const finish = () => {
+      endingChatLiveVoiceForRequestRef.current = null;
+      setPendingHomeLiveVoiceId((current) => (current === requestId ? null : current));
+      void acknowledgeNativeHomeLiveVoice(requestId);
+    };
+
+    if (!capabilities.voice) {
+      finish();
+      toast.error("Live voice is only available when connected to a Clanky server.");
+      return;
+    }
+
+    if (voiceSettings.loading) return;
+
+    if (!voiceSettings.settings.live.globalConfigured) {
+      finish();
+      toast.error(voiceSettings.error ?? "Configure global Live voice in Settings before starting Live voice.");
+      return;
+    }
+
+    if (liveVoiceStatus === "closing" || liveVoiceStatus === "connecting") return;
+
+    if (liveVoiceBusy) {
+      if (liveVoiceMode === "chat") {
+        if (endingChatLiveVoiceForRequestRef.current !== requestId) {
+          endingChatLiveVoiceForRequestRef.current = requestId;
+          void endLiveVoice();
+        }
+        return;
+      }
+      setLiveVoiceExpanded(true);
+      finish();
+      return;
+    }
+
+    finish();
+    void startLiveVoice();
+  }, [
+    capabilities.voice,
+    endLiveVoice,
+    liveVoiceBusy,
+    liveVoiceMode,
+    liveVoiceStatus,
+    navigateWithinShell,
+    pendingHomeLiveVoiceId,
+    route.view,
+    startLiveVoice,
+    toast,
+    voiceSettings.error,
+    voiceSettings.loading,
+    voiceSettings.settings.live.globalConfigured,
+    webAppRootRef,
+  ]);
   const voiceClient = useVoiceClientActions({ voice: liveVoice, rootRef: webAppRootRef });
   const voiceActions = useMemo(() => capabilities.voice ? buildVoiceLauncherActions(
     liveVoice, () => navigateWithinShell({ view: "settings" }),

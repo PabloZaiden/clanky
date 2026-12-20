@@ -72,16 +72,31 @@ final class ClankyApplicationDelegate: NSObject, UIApplicationDelegate {
 @MainActor
 final class ClankySceneDelegate: NSObject, UIWindowSceneDelegate, ObservableObject {
     private static let safeThemeAction = "open-without-theme"
+    private static let startLiveVoiceAction = "start-live-voice"
     @Published private(set) var safeThemeRequested = false
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
-        if options.shortcutItem?.type == Self.safeThemeAction { safeThemeRequested = true }
+        switch options.shortcutItem?.type {
+        case Self.safeThemeAction:
+            safeThemeRequested = true
+        case Self.startLiveVoiceAction:
+            IOSLaunchActions.shared.requestHomeLiveVoice()
+        default:
+            break
+        }
     }
 
     func windowScene(_ windowScene: UIWindowScene, performActionFor shortcutItem: UIApplicationShortcutItem) async -> Bool {
-        guard shortcutItem.type == Self.safeThemeAction else { return false }
-        safeThemeRequested = true
-        return true
+        switch shortcutItem.type {
+        case Self.safeThemeAction:
+            safeThemeRequested = true
+            return true
+        case Self.startLiveVoiceAction:
+            IOSLaunchActions.shared.requestHomeLiveVoice()
+            return true
+        default:
+            return false
+        }
     }
 
     func takeSafeThemeRequest() -> Bool {
@@ -172,6 +187,7 @@ private struct BrowserSession: View {
     @StateObject private var browser: BrowserModel
     #if os(iOS)
     @EnvironmentObject private var sceneDelegate: ClankySceneDelegate
+    @ObservedObject private var launchActions = IOSLaunchActions.shared
     #endif
 
     init(
@@ -232,10 +248,16 @@ private struct BrowserSession: View {
             app.setScenePhase(scenePhase, for: sceneID)
             browser.setScenePhase(scenePhase)
             browser.setFrontendAlignmentReady(app.frontendAlignmentReady)
+            #if os(iOS)
+            consumeLaunchActionsIfActive()
+            #endif
         }
         .onChange(of: scenePhase) { _, phase in
             app.setScenePhase(phase, for: sceneID)
             browser.setScenePhase(phase)
+            #if os(iOS)
+            if phase == .active { consumeLaunchActionsIfActive() }
+            #endif
         }
         .onChange(of: app.frontendAlignmentReady) { _, ready in
             browser.setFrontendAlignmentReady(ready)
@@ -246,6 +268,9 @@ private struct BrowserSession: View {
         #if os(iOS)
         .onChange(of: sceneDelegate.safeThemeRequested) { _, requested in
             if requested, sceneDelegate.takeSafeThemeRequest() { browser.openWithoutTheme() }
+        }
+        .onChange(of: launchActions.pendingHomeLiveVoiceID) { _, requested in
+            if requested != nil { consumeLaunchActionsIfActive() }
         }
         #endif
         #if os(macOS)
@@ -272,6 +297,16 @@ private struct BrowserSession: View {
             Text(browser.error ?? app.error ?? "")
         }
     }
+
+    #if os(iOS)
+    private func consumeLaunchActionsIfActive() {
+        // Wait until the scene is active so Siri overlays have dismissed and released audio.
+        guard scenePhase == .active else { return }
+        if let requestID = launchActions.takeHomeLiveVoiceRequest() {
+            browser.startHomeLiveVoice(requestID: requestID)
+        }
+    }
+    #endif
 
     @ViewBuilder
     private var browserContent: some View {
