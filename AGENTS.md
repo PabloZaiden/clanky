@@ -79,6 +79,10 @@ the relevant guide before changing its area, not every guide for unrelated work.
 - Follow the [review and merge policy](docs/development.md#pull-request-reviews).
 - Ask before adding root README sections or making major README changes;
   small factual corrections and link fixes do not need separate approval.
+- For GitHub builds and releases, always use the repository scripts
+  (`bun run build:github <linux|full>` and `bun run release`) instead of
+  running GitHub Actions workflows manually (for example via `gh workflow run`,
+  manual tags, or `gh release create`).
 - Follow the [release procedure](docs/development.md#creating-a-github-release).
   Ask for `major`, `minor`, or `patch` if unspecified and obtain user approval
   of the proposed version and target before confirming publication.
