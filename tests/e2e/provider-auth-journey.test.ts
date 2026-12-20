@@ -399,7 +399,7 @@ test.concurrent("mesh worker advertises providerAuth capability, completes sign-
     const command = await compiledClankyCommand();
 
     // Controller has NO fake providers on PATH; only the Mesh worker does.
-    const [controller, worker] = await Promise.all([
+    const startups = [
       startMeshNode({
         role: "controller",
         command,
@@ -427,7 +427,9 @@ test.concurrent("mesh worker advertises providerAuth capability, completes sign-
         nodes.push(node);
         return node;
       }),
-    ]);
+    ] as const;
+    await Promise.allSettled(startups);
+    const [controller, worker] = await Promise.all(startups);
     await enrollMeshWorker(controller, worker);
 
     const hosts = await pollUntil(

@@ -60,7 +60,7 @@ test.concurrent("users enroll a worker, iterate on a plan and implement it in on
     ]);
     const git = await createGitFixture(fixtureDirectory);
     const command = await compiledClankyCommand();
-    const [controller, worker] = await Promise.all([
+    const startups = [
       startMeshNode({
         role: "controller",
         command,
@@ -84,7 +84,9 @@ test.concurrent("users enroll a worker, iterate on a plan and implement it in on
         nodes.push(node);
         return node;
       }),
-    ]);
+    ] as const;
+    await Promise.allSettled(startups);
+    const [controller, worker] = await Promise.all(startups);
     await Promise.all([
       runProductionHttpSmoke({
         baseUrl: controller.baseUrl,
@@ -402,7 +404,7 @@ test.concurrent("worker updates skip workers with streaming or background chat w
       BASH_ENV: undefined,
       ENV: undefined,
     });
-    const [controller, busyWorker, idleWorker] = await Promise.all([
+    const startups = [
       startMeshNode({
         role: "controller",
         command,
@@ -431,7 +433,9 @@ test.concurrent("worker updates skip workers with streaming or background chat w
         nodes.push(node);
         return node;
       }),
-    ]);
+    ] as const;
+    await Promise.allSettled(startups);
+    const [controller, busyWorker, idleWorker] = await Promise.all(startups);
     await Promise.all([
       enrollMeshWorker(controller, busyWorker),
       enrollMeshWorker(controller, idleWorker),

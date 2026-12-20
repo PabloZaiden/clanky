@@ -512,7 +512,7 @@ test.concurrent("lists external CLI sessions on a Mesh worker and imports cross-
     const command = await compiledClankyCommand();
     const basePath = currentEnvironment()["PATH"] ?? "";
 
-    const [controller, worker] = await Promise.all([
+    const startups = [
       startMeshNode({
         role: "controller",
         command,
@@ -541,7 +541,9 @@ test.concurrent("lists external CLI sessions on a Mesh worker and imports cross-
         nodes.push(node);
         return node;
       }),
-    ]);
+    ] as const;
+    await Promise.allSettled(startups);
+    const [controller, worker] = await Promise.all(startups);
 
     await enrollMeshWorker(controller, worker);
 
