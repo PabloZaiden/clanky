@@ -93,6 +93,7 @@ export async function getMeshCryptoMigrationStatus(): Promise<MeshCryptoMigratio
     const workers = await db.all<{
       worker_node_id: string;
       worker_instance_name: string | null;
+      display_name: string | null;
       worker_public_key: string;
       worker_encryption_public_key: string;
       worker_tls_certificate: string | null;
@@ -103,6 +104,7 @@ export async function getMeshCryptoMigrationStatus(): Promise<MeshCryptoMigratio
       `SELECT
         worker_node_id,
         worker_instance_name,
+        display_name,
         worker_public_key,
         worker_encryption_public_key,
         worker_tls_certificate,
@@ -125,7 +127,7 @@ export async function getMeshCryptoMigrationStatus(): Promise<MeshCryptoMigratio
         && localKeyConfirmed;
       items.push({
         id: worker.worker_node_id,
-        name: worker.worker_instance_name,
+        name: worker.display_name?.trim() || worker.worker_instance_name,
         kind: worker.registration_scope === "workspace" ? "workspace-worker" : "worker",
         peerSigningAlgorithm,
         peerEncryptionAlgorithm,

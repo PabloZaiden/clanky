@@ -11,11 +11,13 @@ import type { WorkerUpdateMode } from "@/shared/worker-update";
 import type {
   UseAutomationsResult,
   UseChatsResult,
+  UseMeshResult,
   UseQuickChatSettingsResult,
   UseTerminalSessionsResult,
   UseWorkerUpdateJobsResult,
 } from "../../hooks";
 import { RenameSessionModal } from "../RenameSessionModal";
+import { RenameWorkerModal, type RenameWorkerTarget } from "../RenameWorkerModal";
 import { UpdateWorkerModal, type UpdateWorkerTarget } from "../UpdateWorkerModal";
 import { getRouteString } from "./route-fields";
 import type { TerminalSessionActionTarget } from "./shell-sidebar-types";
@@ -32,6 +34,8 @@ interface ShellDialogCompositionOptions {
   quickChatSettings: UseQuickChatSettingsResult;
   quickChatWorkspace: Workspace | null;
   startWorkerUpdate: UseWorkerUpdateJobsResult["startWorkerUpdate"];
+  renameWorker: UseMeshResult["renameWorker"];
+  refreshExecutionHosts: () => Promise<void>;
   chatActionModals: ReactNode;
 }
 
@@ -43,6 +47,7 @@ export interface ShellDialogComposition {
   openRenameTerminalSession: (target: TerminalSessionActionTarget) => void;
   openDeleteTerminalSession: (target: TerminalSessionActionTarget) => void;
   openUpdateWorker: (target: UpdateWorkerTarget) => void;
+  openRenameWorker: (target: RenameWorkerTarget) => void;
   setDeleteAutomationTarget: (automation: Automation) => void;
   setPurgeAutomationTarget: (automation: Automation) => void;
   quickChatCreating: boolean;
@@ -62,6 +67,8 @@ export function useShellDialogComposition({
   quickChatSettings,
   quickChatWorkspace,
   startWorkerUpdate,
+  renameWorker,
+  refreshExecutionHosts,
   chatActionModals,
 }: ShellDialogCompositionOptions): ShellDialogComposition {
   const [renameTerminalSessionTarget, setRenameTerminalSessionTarget] = useState<TerminalSessionActionTarget | null>(null);
@@ -69,6 +76,7 @@ export function useShellDialogComposition({
   const [deleteTerminalSessionPending, setDeleteTerminalSessionPending] = useState(false);
   const deleteTerminalSessionPendingRef = useRef(false);
   const [updateWorkerTarget, setUpdateWorkerTarget] = useState<UpdateWorkerTarget | null>(null);
+  const [renameWorkerTarget, setRenameWorkerTarget] = useState<RenameWorkerTarget | null>(null);
   const [editingAutomationId, setEditingAutomationId] = useState<string | null>(null);
   const [deleteAutomationTarget, setDeleteAutomationTarget] = useState<Automation | null>(null);
   const [deleteAutomationPending, setDeleteAutomationPending] = useState(false);
@@ -87,6 +95,18 @@ export function useShellDialogComposition({
   const openUpdateWorker = useCallback((target: UpdateWorkerTarget) => {
     setUpdateWorkerTarget(target);
   }, []);
+
+  const openRenameWorker = useCallback((target: RenameWorkerTarget) => {
+    setRenameWorkerTarget(target);
+  }, []);
+
+  const saveWorkerDisplayName = useCallback(async (
+    workerNodeId: string,
+    displayName: string | null,
+  ): Promise<void> => {
+    await renameWorker(workerNodeId, displayName);
+    await refreshExecutionHosts();
+  }, [refreshExecutionHosts, renameWorker]);
 
   const confirmUpdateWorker = useCallback(async (
     target: UpdateWorkerTarget,
@@ -262,6 +282,11 @@ export function useShellDialogComposition({
         onClose={() => setUpdateWorkerTarget(null)}
         onConfirm={confirmUpdateWorker}
       />
+      <RenameWorkerModal
+        target={renameWorkerTarget}
+        onClose={() => setRenameWorkerTarget(null)}
+        onSave={saveWorkerDisplayName}
+      />
       <ConfirmModal
         isOpen={Boolean(deleteTerminalSessionTarget)}
         onClose={closeDeleteTerminalSession}
@@ -322,6 +347,7 @@ export function useShellDialogComposition({
     openRenameTerminalSession,
     openDeleteTerminalSession,
     openUpdateWorker,
+    openRenameWorker,
     setDeleteAutomationTarget,
     setPurgeAutomationTarget,
     quickChatCreating,

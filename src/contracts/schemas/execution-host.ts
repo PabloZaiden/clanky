@@ -86,6 +86,8 @@ export const ExecutionHostDescriptorSchema = z.object({
   ref: ExecutionHostRefSchema,
   targetKey: RequiredIdSchema,
   name: RequiredIdSchema,
+  displayName: z.string().nullable().optional(),
+  reportedName: z.string().nullable().optional(),
   endpoint: z.string().nullable(),
   meshRouteKind: z.enum(["direct", "relay"]).nullable().optional().default(null),
   repositoriesBasePath: z.string().nullable(),

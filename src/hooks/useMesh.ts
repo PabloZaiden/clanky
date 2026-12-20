@@ -51,6 +51,7 @@ export interface UseMeshResult {
   ) => Promise<CreatedMeshEnrollment | null>;
   revokeWorker: (workerNodeId: string) => Promise<boolean>;
   killWorker: (workerNodeId: string) => Promise<MeshControllerStatus | null>;
+  renameWorker: (workerNodeId: string, displayName: string | null) => Promise<MeshControllerStatus>;
   checkHealth: () => Promise<MeshControllerStatus | null>;
 }
 
@@ -152,6 +153,36 @@ export function useMesh({ enabled = true }: { enabled?: boolean } = {}): UseMesh
     }
   }, [mutateQuery]);
 
+  const renameWorker = useCallback(async (
+    workerNodeId: string,
+    displayName: string | null,
+  ): Promise<MeshControllerStatus> => {
+    setSaving(true);
+    setMutationError(null);
+    try {
+      return await mutateQuery(async (signal) => {
+        const response = await apiRequest<MeshResponse>(
+          `/api/mesh/workers/${encodeURIComponent(workerNodeId)}/display-name`,
+          {
+            signal,
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ displayName }),
+            action: "Rename worker",
+            fallbackMessage: "Failed to rename worker",
+          },
+        );
+        return response.status ?? await apiRequest<MeshControllerStatus>("/api/mesh/status", {
+          signal,
+          action: "Load Mesh status",
+          fallbackMessage: "Failed to load Mesh status",
+        });
+      }, (previous, status) => previous ? { ...previous, status } : undefined);
+    } finally {
+      setSaving(false);
+    }
+  }, [mutateQuery]);
+
   return {
     status: query.data?.status ?? null,
     relayStatus: query.data?.relayStatus ?? null,
@@ -176,6 +207,7 @@ export function useMesh({ enabled = true }: { enabled?: boolean } = {}): UseMesh
     killWorker: async (workerNodeId) => (
       await mutate(`/api/mesh/workers/${encodeURIComponent(workerNodeId)}/kill`)
     ).status,
+    renameWorker,
     checkHealth: async () => (await mutate("/api/mesh/health")).status,
   };
 }

@@ -65,6 +65,8 @@ function buildSidebarNodes(options: ShellSidebarCompositionOptions, forHeader = 
     navigateWithinShell: handlers.navigateWithinShell,
     canUpdateWorkers: handlers.canUpdateWorkers,
     openUpdateWorker: handlers.openUpdateWorker,
+    canRenameWorkers: handlers.canRenameWorkers,
+    openRenameWorker: handlers.openRenameWorker,
   };
   const workspaceContext = {
     navigateWithinShell: handlers.navigateWithinShell,

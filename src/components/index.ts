@@ -14,3 +14,8 @@ export { ConsoleOutput } from "./console-output";
 export { JobListRow } from "./job-list-row";
 export { RenameChatModal } from "./RenameChatModal";
 export { RenameSessionModal } from "./RenameSessionModal";
+export {
+  RenameWorkerModal,
+  type RenameWorkerModalProps,
+  type RenameWorkerTarget,
+} from "./RenameWorkerModal";

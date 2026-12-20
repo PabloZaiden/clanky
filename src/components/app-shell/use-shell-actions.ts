@@ -33,6 +33,7 @@ interface UseShellActionsOptions {
   provisioning: UseProvisioningJobResult;
   workerUpdates: UseWorkerUpdateJobsResult;
   mesh: UseMeshResult;
+  refreshExecutionHosts: () => Promise<void>;
   createWorkspace: UseWorkspacesResult["createWorkspace"];
   refreshWorkspaces: UseWorkspacesResult["refresh"];
   pullLatestChanges: UseWorkspacesResult["pullLatestChanges"];
@@ -60,6 +61,7 @@ export function useShellActions({
   provisioning,
   workerUpdates,
   mesh,
+  refreshExecutionHosts,
   createWorkspace,
   refreshWorkspaces,
   pullLatestChanges,
@@ -192,6 +194,8 @@ export function useShellActions({
     quickChatSettings,
     quickChatWorkspace,
     startWorkerUpdate: workerUpdates.startWorkerUpdate,
+    renameWorker: mesh.renameWorker,
+    refreshExecutionHosts,
     chatActionModals: chatActions.modals,
   });
 

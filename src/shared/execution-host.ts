@@ -312,6 +312,8 @@ export interface ExecutionHostDescriptor {
   ref: ExecutionHostRef;
   targetKey: string;
   name: string;
+  displayName?: string | null;
+  reportedName?: string | null;
   endpoint: string | null;
   meshRouteKind: "direct" | "relay" | null;
   repositoriesBasePath: string | null;

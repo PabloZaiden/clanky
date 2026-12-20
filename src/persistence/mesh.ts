@@ -555,6 +555,28 @@ export async function getWorkerRegistrationByWorkspace(
   return row ? mapWorkerRegistrationRow(row) : null;
 }
 
+export async function updateWorkerDisplayName(input: {
+  workerNodeId: string;
+  localUserId: string;
+  displayName: string | null;
+}): Promise<MeshWorkerRegistration | null> {
+  const now = new Date().toISOString();
+  const row = await getSqlExecutor().get<WorkerRegistrationRow>(
+    `UPDATE mesh_worker_registrations
+     SET display_name = $1, updated_at = $2
+     WHERE worker_node_id = $3 AND local_user_id = $4
+       AND registration_scope = 'global' AND grant_status = 'active'
+     RETURNING *`,
+    [
+      input.displayName,
+      now,
+      input.workerNodeId,
+      input.localUserId,
+    ],
+  );
+  return row ? mapWorkerRegistrationRow(row) : null;
+}
+
 export async function updateWorkerRegistrationEndpoint(input: {
   workerNodeId: string;
   localUserId: string;
@@ -1077,6 +1099,7 @@ interface WorkerRegistrationRow {
   worker_node_id: string;
   local_user_id: string;
   worker_instance_name: string | null;
+  display_name: string | null;
   worker_endpoint: string;
   worker_transport: string;
   worker_public_key: string;
@@ -1236,6 +1259,7 @@ function mapWorkerRegistrationRow(
     workerNodeId: row.worker_node_id,
     localUserId: row.local_user_id,
     workerInstanceName: row.worker_instance_name,
+    displayName: row.display_name ?? null,
     workerEndpoint: row.worker_endpoint,
     workerTransport: row.worker_transport as MeshTransport,
     workerPublicKey: row.worker_public_key,

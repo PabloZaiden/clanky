@@ -10,6 +10,7 @@ import {
   RevokeMeshWorkerRequestSchema,
   UpdateMeshEndpointSchema,
   UpdateMeshInstanceNameSchema,
+  UpdateMeshWorkerDisplayNameSchema,
 } from "@/contracts/schemas/mesh";
 import { meshManager } from "../core/mesh-manager";
 import { getMeshCryptoMigrationStatus } from "../core/mesh-crypto-migration-status";
@@ -140,6 +141,47 @@ export const meshRoutes = defineRoutes({
       try {
         await meshManager.revokeWorker(ctx.requireOwner().id, parsed.data.workerNodeId);
         return successResponse();
+      } catch (error) {
+        return meshErrorResponse(error);
+      }
+    },
+  },
+  "/api/mesh/workers/:workerNodeId/display-name": {
+    auth: "owner",
+    sameOrigin: "mutations",
+    description: "Set or reset the controller display name for an enrolled standalone worker.",
+    operations: {
+      PATCH: {
+        requestSchema: UpdateMeshWorkerDisplayNameSchema,
+        querySchema: undefined,
+        automation: { policy: "write" },
+      },
+    },
+    tags: ["mesh", "workers", "identity"],
+    async PATCH(req, ctx): Promise<Response> {
+      const workerNodeId = ctx.params["workerNodeId"];
+      if (!workerNodeId) {
+        return domainErrorResponse(new Error("Worker node ID is required."), {
+          fallback: {
+            error: "mesh_worker_id_required",
+            message: "Worker node ID is required.",
+            status: 400,
+          },
+        });
+      }
+      const parsed = await parseAndValidate(UpdateMeshWorkerDisplayNameSchema, req);
+      if (!parsed.success) return parsed.response;
+      try {
+        const ownerId = ctx.requireOwner().id;
+        const worker = await meshManager.setWorkerDisplayName(
+          ownerId,
+          workerNodeId,
+          parsed.data.displayName,
+        );
+        return successResponse({
+          worker,
+          status: await meshManager.getControllerStatus(ownerId),
+        });
       } catch (error) {
         return meshErrorResponse(error);
       }

@@ -10,6 +10,7 @@ import {
   supportsExecutionHostCapability,
 } from "@/shared";
 import { ChatIcon, FolderTreeIcon, TerminalIcon } from "../common";
+import type { RenameWorkerTarget } from "../RenameWorkerModal";
 import type { UpdateWorkerTarget } from "../UpdateWorkerModal";
 import { sidebarActionItems } from "./shell-sidebar-utils";
 import { getClankyClientCapabilities } from "../../client-sdk/capabilities";
@@ -18,6 +19,8 @@ export interface ExecutionHostSidebarContext {
   navigateWithinShell: (route: WebAppRoute) => void;
   canUpdateWorkers: boolean;
   openUpdateWorker: (target: UpdateWorkerTarget) => void;
+  canRenameWorkers: boolean;
+  openRenameWorker: (target: RenameWorkerTarget) => void;
 }
 
 export function executionHostId(host: ExecutionHostDescriptor): string {
@@ -138,6 +141,19 @@ export function getExecutionHostSidebarActions(
         hostId: executionHostId(host),
       }),
     },
+    ...(context.canRenameWorkers && standaloneMeshWorkerNodeId ? [{
+      id: "rename-worker",
+      label: "Rename",
+      systemImage: "pencil",
+      group: "manage",
+      groupLabel: "Manage",
+      onClick: () => context.openRenameWorker({
+        workerNodeId: standaloneMeshWorkerNodeId,
+        currentName: host.name,
+        displayName: host.displayName ?? null,
+        reportedName: host.reportedName ?? null,
+      }),
+    }] : []),
     ...(context.canUpdateWorkers && standaloneMeshWorkerNodeId ? [{
       id: "update-worker",
       label: "Update",
