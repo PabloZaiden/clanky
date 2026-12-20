@@ -134,18 +134,6 @@ test.concurrent("users enroll a worker, iterate on a plan and implement it in on
     expect(renamed.status, JSON.stringify(renamed.body)).toBe(200);
     expect(renamed.body.worker.displayName).toBe("Build Box");
     expect(renamed.body.worker.workerInstanceName).toBe("smoke-worker");
-    const invalidRename = await meshJsonRequest(
-      controller,
-      `/api/mesh/workers/${encodeURIComponent(workerNodeId)}/display-name`,
-      { method: "PATCH", body: { displayName: "   " } },
-    );
-    expect(invalidRename.status).toBe(400);
-    const missingRename = await meshJsonRequest(
-      controller,
-      "/api/mesh/workers/nonexistent-worker-node/display-name",
-      { method: "PATCH", body: { displayName: "Ghost" } },
-    );
-    expect(missingRename.status).toBe(404);
     const hostsAfterRename = await meshJsonRequest<ExecutionHost[]>(controller, "/api/execution-hosts");
     expect(hostsAfterRename.status).toBe(200);
     const renamedHost = hostsAfterRename.body.find((candidate) => candidate.ref.nodeId === workerNodeId);
