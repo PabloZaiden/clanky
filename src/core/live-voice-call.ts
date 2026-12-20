@@ -10,7 +10,6 @@ import { LIVE_VOICE_MAX_SNAPSHOT_BYTES } from "@/shared/live-voice";
 import {
   getBase64DecodedByteLength,
   isValidAttachmentBase64,
-  type InlineMessageAttachment,
 } from "@/shared/message-attachments";
 import { DomainError } from "../domain/domain-error";
 import { runWithCurrentUser } from "../context/user-context";
@@ -37,7 +36,7 @@ import { LIVE_MAX_PARALLEL_TOOLS, LIVE_TOOL_BATCH_BYTES, liveToolOutput } from "
 import { readRevision } from "../client-sdk/collaboration/resource-read";
 import { LiveVoiceLatency } from "./live-voice-latency";
 import { controlUiActionService } from "./control-ui-action-service";
-import { LiveVoiceChatBridge } from "./live-voice-chat-bridge";
+import { LiveVoiceChatBridge, type LiveVoiceCapturedSnapshot } from "./live-voice-chat-bridge";
 
 const log = createLogger("core:live-voice");
 interface Delegation {
@@ -100,9 +99,13 @@ export class LiveVoiceCall {
   private outputBatch?: Delegation;
   private goodbyeAccepted = false;
   private goodbyeCloseRequested = false;
-  private cameraActive = false;
+  private videoSource: "off" | "camera" | "screen" = "off";
+  private videoLabel: string | null = null;
+  private appAudioActive = false;
+  private appAudioLabel: string | null = null;
   private readonly pendingSnapshots = new Map<string, {
-    resolve: (attachment: InlineMessageAttachment | null) => void;
+    source: "camera" | "screen";
+    resolve: (snapshot: LiveVoiceCapturedSnapshot | null) => void;
     timer: ReturnType<typeof setTimeout>;
   }>();
 
@@ -396,7 +399,8 @@ export class LiveVoiceCall {
                 this.delegationIntention = intention;
                 this.syncProcessing();
               },
-              sendToChat: (message, intention) => this.chatBridge!.dispatchRedactedMessage(message, intention),
+              sendToChat: (message, intention, includeVisualSnapshot) =>
+                this.chatBridge!.dispatchRedactedMessage(message, intention, { includeVisualSnapshot }),
             })
           : name === "clanky_list_operations" && itemBytes < LIVE_TOOL_BATCH_BYTES ? {
               ok: false, code: "voice_operation_index_requires_standalone_call", completion: "not_executed",
@@ -585,21 +589,85 @@ export class LiveVoiceCall {
   }
 
   setCameraActive(active: boolean): void {
-    this.cameraActive = active;
-    if (!active) this.clearPendingSnapshots();
+    this.setMediaState({ videoSource: active ? "camera" : "off" });
   }
 
-  private requestCameraSnapshot(): Promise<InlineMessageAttachment | null> {
-    if (!this.cameraActive || this.state.status !== "active" || this.pendingSnapshots.size >= 8) {
+  setMediaState(update: {
+    videoSource?: "off" | "camera" | "screen";
+    videoLabel?: string | null;
+    appAudioActive?: boolean;
+    appAudioLabel?: string | null;
+  }): void {
+    const previous = {
+      videoSource: this.videoSource,
+      videoLabel: this.videoLabel,
+      appAudioActive: this.appAudioActive,
+      appAudioLabel: this.appAudioLabel,
+    };
+
+    if (update.videoSource !== undefined) {
+      this.videoSource = update.videoSource;
+      this.videoLabel = update.videoSource === "off"
+        ? null
+        : (update.videoLabel?.replace(/[\r\n]+/gu, " ").trim().slice(0, 120) || null);
+      if (this.videoSource !== previous.videoSource) this.clearPendingSnapshots();
+    } else if (update.videoLabel !== undefined && this.videoSource !== "off") {
+      this.videoLabel = update.videoLabel?.replace(/[\r\n]+/gu, " ").trim().slice(0, 120) || null;
+    }
+
+    if (update.appAudioActive !== undefined) {
+      this.appAudioActive = update.appAudioActive;
+      this.appAudioLabel = update.appAudioActive
+        ? (update.appAudioLabel?.replace(/[\r\n]+/gu, " ").trim().slice(0, 120) || null)
+        : null;
+      this.chatBridge?.setGroupCallActive(this.appAudioActive);
+    } else if (update.appAudioLabel !== undefined && this.appAudioActive) {
+      this.appAudioLabel = update.appAudioLabel?.replace(/[\r\n]+/gu, " ").trim().slice(0, 120) || null;
+    }
+
+    const note = buildLiveMediaTransitionNote(previous, {
+      videoSource: this.videoSource,
+      videoLabel: this.videoLabel,
+      appAudioActive: this.appAudioActive,
+      appAudioLabel: this.appAudioLabel,
+    });
+    if (!note || this.state.status !== "active") return;
+    this.appendSilentContext(note);
+  }
+
+  private appendSilentContext(content: string): void {
+    const bounded = boundedLiveContext(content);
+    if (this.chatBridge) {
+      this.chatBridge.appendMediaContext(bounded);
+      return;
+    }
+    if (this.state.paused) {
+      if (this.pendingThinking.length >= 16) this.pendingThinking.shift();
+      this.pendingThinking.push(bounded);
+      return;
+    }
+    try {
+      this.connection.send({
+        type: "session.thinking.append", event_id: crypto.randomUUID(), delegation_id: null,
+        content: bounded,
+      });
+    } catch {
+      this.fail("The Live context could not be updated.");
+    }
+  }
+
+  private requestCameraSnapshot(): Promise<LiveVoiceCapturedSnapshot | null> {
+    if (this.videoSource === "off" || this.state.status !== "active" || this.pendingSnapshots.size >= 8) {
       return Promise.resolve(null);
     }
+    const source: "camera" | "screen" = this.videoSource;
     const requestId = crypto.randomUUID();
-    return new Promise<InlineMessageAttachment | null>((resolve) => {
+    return new Promise<LiveVoiceCapturedSnapshot | null>((resolve) => {
       const timer = setTimeout(() => {
         if (!this.pendingSnapshots.delete(requestId)) return;
         resolve(null);
       }, 1_500);
-      this.pendingSnapshots.set(requestId, { resolve, timer });
+      this.pendingSnapshots.set(requestId, { source, resolve, timer });
       clientActionEventEmitter.emit({
         type: "voice.snapshot_request",
         callId: this.scope.id,
@@ -625,12 +693,16 @@ export class LiveVoiceCall {
     if (!pending) return false;
     this.pendingSnapshots.delete(requestId);
     clearTimeout(pending.timer);
+    const prefix = pending.source === "screen" ? "live-screen" : "live-camera";
     pending.resolve({
-      id: `live_cam_${crypto.randomUUID().slice(0, 8)}`,
-      filename: `live-camera-${new Date().toISOString().replace(/[:.]/gu, "-")}.jpg`,
-      mimeType,
-      size,
-      data,
+      source: pending.source,
+      attachment: {
+        id: `live_cam_${crypto.randomUUID().slice(0, 8)}`,
+        filename: `${prefix}-${new Date().toISOString().replace(/[:.]/gu, "-")}.jpg`,
+        mimeType,
+        size,
+        data,
+      },
     });
     return true;
   }
@@ -658,6 +730,45 @@ export class LiveVoiceCall {
     this.scope.authority.release();
     this.scope.credentials.apiKey = "";
   }
+}
+
+export interface LiveVoiceMediaSnapshot {
+  videoSource: "off" | "camera" | "screen";
+  videoLabel: string | null;
+  appAudioActive: boolean;
+  appAudioLabel: string | null;
+}
+
+export function buildLiveMediaTransitionNote(
+  previous: LiveVoiceMediaSnapshot,
+  next: LiveVoiceMediaSnapshot,
+): string | null {
+  const parts: string[] = [];
+
+  if (previous.appAudioActive !== next.appAudioActive || previous.appAudioLabel !== next.appAudioLabel) {
+    if (next.appAudioActive) {
+      const target = next.appAudioLabel ? ` from "${next.appAudioLabel}"` : "";
+      parts.push(
+        `External app audio${target} is attached. Group-call mode is active: listen passively for full context, stay silent during human-to-human conversation, respond or delegate only when addressed directly as "Clanky" or clearly asked to act, and keep spoken replies to 1-2 brief sentences.`,
+      );
+    } else if (previous.appAudioActive) {
+      parts.push("External app audio is detached. Return to normal one-on-one conversation.");
+    }
+  }
+
+  if (previous.videoSource !== next.videoSource || previous.videoLabel !== next.videoLabel) {
+    if (next.videoSource === "screen") {
+      const label = next.videoLabel ? ` ("${next.videoLabel}")` : "";
+      parts.push(`Live video is now the user's shared screen${label}.`);
+    } else if (next.videoSource === "camera") {
+      const label = next.videoLabel ? ` ("${next.videoLabel}")` : "";
+      parts.push(`Live video is now the user's camera${label}.`);
+    } else if (previous.videoSource !== "off") {
+      parts.push("Live video is now off.");
+    }
+  }
+
+  return parts.length ? `Live media update: ${parts.join(" ")}` : null;
 }
 
 export function boundedLiveContext(content: string): string {

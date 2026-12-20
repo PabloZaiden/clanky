@@ -71,6 +71,9 @@ const chatRedactorSchemas = {
     intention: LiveVoiceIntentionSchema.describe(
       "A few words in the user's language describing the request being sent to the chat. Plain text, at most 80 characters; no credentials, API paths, JSON or claims of completion.",
     ),
+    includeVisualSnapshot: z.boolean().describe(
+      "Set true when live camera or shared screen video is active and attaching a current frame helps the coding agent fulfill this request (e.g. visible UI, layout, errors, code on screen, visual inspection, or references to what is shown). Set false for non-visual requests or when video is off.",
+    ),
   }).strict(),
   keep_in_voice: z.object({
     reason: z.string().min(1).max(500).describe(
@@ -110,7 +113,11 @@ export async function executeLiveVoiceChatRedactorTool(options: {
   name: string;
   rawArguments: string;
   onIntention?: (intention: string) => void;
-  sendToChat: (message: string, intention: string) => Promise<unknown>;
+  sendToChat: (
+    message: string,
+    intention: string,
+    includeVisualSnapshot: boolean,
+  ) => Promise<unknown>;
 }): Promise<unknown> {
   try {
     const args: unknown = JSON.parse(options.rawArguments);
@@ -127,7 +134,7 @@ export async function executeLiveVoiceChatRedactorTool(options: {
           };
         }
         options.onIntention?.(parsed.intention);
-        return await options.sendToChat(message, parsed.intention);
+        return await options.sendToChat(message, parsed.intention, parsed.includeVisualSnapshot);
       }
       case "keep_in_voice": {
         const parsed = chatRedactorSchemas.keep_in_voice.parse(args);
