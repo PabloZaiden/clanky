@@ -43,13 +43,14 @@ interface Chat {
   };
 }
 
-test("users enroll a worker, iterate on a plan and implement it in one chat", async () => {
+test.concurrent("users enroll a worker, iterate on a plan and implement it in one chat", async () => {
   const fixtureDirectory = await mkdtemp(join(tmpdir(), "clanky-mesh-e2e-"));
   const bin = join(fixtureDirectory, "bin");
   const controllerHome = join(fixtureDirectory, "controller-home");
   const workerHome = join(fixtureDirectory, "worker-home");
   const nodes: ManagedMeshNode[] = [];
   let failure: unknown;
+  const cleanupFailures: unknown[] = [];
   try {
     await Promise.all([
       installExternalNativeCopilotProvider(bin),
@@ -59,41 +60,50 @@ test("users enroll a worker, iterate on a plan and implement it in one chat", as
     ]);
     const git = await createGitFixture(fixtureDirectory);
     const command = await compiledClankyCommand();
-    const controller = await startMeshNode({
-      role: "controller",
-      command,
-      environment: { HOME: controllerHome, BASH_ENV: undefined, ENV: undefined },
-    });
-    nodes.push(controller);
-    await runProductionHttpSmoke({
-      baseUrl: controller.baseUrl,
-      ensureProcessRunning() {
-        if (controller.child.exitCode !== null) throw new Error("Compiled Clanky exited during HTTP smoke");
-      },
-    });
-    const discovery = await requireCommand([...command, "api"], {
-      cwd: fixtureDirectory,
-      env: currentEnvironment({
-        HOME: controllerHome,
-        CLANKY_API_KEY: undefined,
-        CLANKY_BASE_URL: controller.baseUrl,
+    const [controller, worker] = await Promise.all([
+      startMeshNode({
+        role: "controller",
+        command,
+        environment: { HOME: controllerHome, BASH_ENV: undefined, ENV: undefined },
+      }).then((node) => {
+        nodes.push(node);
+        return node;
       }),
-    });
-    expect(discovery.stdout).toContain("chats");
-    const worker = await startMeshNode({
-      role: "worker",
-      command,
-      outboundOnly: true,
-      instanceName: "smoke-worker",
-      environment: {
-        HOME: workerHome,
-        PATH: `${bin}${delimiter}${process.env["PATH"] ?? ""}`,
-        BASH_ENV: undefined,
-        ENV: undefined,
-      },
-    });
-    nodes.push(worker);
-    await enrollMeshWorker(controller, worker);
+      startMeshNode({
+        role: "worker",
+        command,
+        outboundOnly: true,
+        instanceName: "smoke-worker",
+        environment: {
+          HOME: workerHome,
+          PATH: `${bin}${delimiter}${process.env["PATH"] ?? ""}`,
+          BASH_ENV: undefined,
+          ENV: undefined,
+        },
+      }).then((node) => {
+        nodes.push(node);
+        return node;
+      }),
+    ]);
+    await Promise.all([
+      runProductionHttpSmoke({
+        baseUrl: controller.baseUrl,
+        ensureProcessRunning() {
+          if (controller.child.exitCode !== null) throw new Error("Compiled Clanky exited during HTTP smoke");
+        },
+      }),
+      requireCommand([...command, "api"], {
+        cwd: fixtureDirectory,
+        env: currentEnvironment({
+          HOME: controllerHome,
+          CLANKY_API_KEY: undefined,
+          CLANKY_BASE_URL: controller.baseUrl,
+        }),
+      }).then((discovery) => {
+        expect(discovery.stdout).toContain("chats");
+      }),
+      enrollMeshWorker(controller, worker),
+    ]);
 
     const hosts = await pollUntil(
       async () => await meshJsonRequest<ExecutionHost[]>(controller, "/api/execution-hosts"),
@@ -319,9 +329,7 @@ test("users enroll a worker, iterate on a plan and implement it in one chat", as
     failure = error;
     console.error("Mesh journey failure:", error);
     for (const node of nodes) console.error(meshNodeDiagnostics(node));
-    throw error;
   } finally {
-    const cleanupFailures: unknown[] = [];
     for (const node of nodes.reverse()) {
       try {
         await stopMeshNode(node);
@@ -334,12 +342,15 @@ test("users enroll a worker, iterate on a plan and implement it in one chat", as
     } catch (error) {
       cleanupFailures.push(error);
     }
-    if (cleanupFailures.length > 0) {
-      throw new AggregateError(
-        failure === undefined ? cleanupFailures : [failure, ...cleanupFailures],
-        "Failed to clean up Mesh chat fixtures",
-      );
-    }
+  }
+  if (cleanupFailures.length > 0) {
+    throw new AggregateError(
+      failure === undefined ? cleanupFailures : [failure, ...cleanupFailures],
+      "Failed to clean up Mesh chat fixtures",
+    );
+  }
+  if (failure !== undefined) {
+    throw failure;
   }
 }, 120_000);
 
@@ -366,7 +377,7 @@ interface WorkerUpdateJobSnapshot {
   logs: Array<{ source: string; text: string }>;
 }
 
-test("worker updates skip workers with streaming or background chat work while updating idle workers", async () => {
+test.concurrent("worker updates skip workers with streaming or background chat work while updating idle workers", async () => {
   const fixtureDirectory = await mkdtemp(join(tmpdir(), "clanky-mesh-worker-update-e2e-"));
   const bin = join(fixtureDirectory, "bin");
   const controllerHome = join(fixtureDirectory, "controller-home");
@@ -374,6 +385,7 @@ test("worker updates skip workers with streaming or background chat work while u
   const idleWorkerHome = join(fixtureDirectory, "idle-worker-home");
   const nodes: ManagedMeshNode[] = [];
   let failure: unknown;
+  const cleanupFailures: unknown[] = [];
   try {
     await Promise.all([
       installExternalNativeCopilotProvider(bin),
@@ -384,36 +396,46 @@ test("worker updates skip workers with streaming or background chat work while u
     ]);
     const git = await createGitFixture(fixtureDirectory);
     const command = await compiledClankyCommand();
-    const controller = await startMeshNode({
-      role: "controller",
-      command,
-      environment: { HOME: controllerHome, BASH_ENV: undefined, ENV: undefined },
-    });
-    nodes.push(controller);
     const workerEnv = (home: string) => ({
       HOME: home,
       PATH: `${bin}${delimiter}${process.env["PATH"] ?? ""}`,
       BASH_ENV: undefined,
       ENV: undefined,
     });
-    const busyWorker = await startMeshNode({
-      role: "worker",
-      command,
-      outboundOnly: true,
-      instanceName: "busy-worker",
-      environment: workerEnv(busyWorkerHome),
-    });
-    nodes.push(busyWorker);
-    const idleWorker = await startMeshNode({
-      role: "worker",
-      command,
-      outboundOnly: true,
-      instanceName: "idle-worker",
-      environment: workerEnv(idleWorkerHome),
-    });
-    nodes.push(idleWorker);
-    await enrollMeshWorker(controller, busyWorker);
-    await enrollMeshWorker(controller, idleWorker);
+    const [controller, busyWorker, idleWorker] = await Promise.all([
+      startMeshNode({
+        role: "controller",
+        command,
+        environment: { HOME: controllerHome, BASH_ENV: undefined, ENV: undefined },
+      }).then((node) => {
+        nodes.push(node);
+        return node;
+      }),
+      startMeshNode({
+        role: "worker",
+        command,
+        outboundOnly: true,
+        instanceName: "busy-worker",
+        environment: workerEnv(busyWorkerHome),
+      }).then((node) => {
+        nodes.push(node);
+        return node;
+      }),
+      startMeshNode({
+        role: "worker",
+        command,
+        outboundOnly: true,
+        instanceName: "idle-worker",
+        environment: workerEnv(idleWorkerHome),
+      }).then((node) => {
+        nodes.push(node);
+        return node;
+      }),
+    ]);
+    await Promise.all([
+      enrollMeshWorker(controller, busyWorker),
+      enrollMeshWorker(controller, idleWorker),
+    ]);
 
     const meshStatus = await pollUntil(
       async () => await meshJsonRequest<{
@@ -880,9 +902,7 @@ export default async function run() {
     failure = error;
     console.error("Mesh journey failure:", error);
     for (const node of nodes) console.error(meshNodeDiagnostics(node));
-    throw error;
   } finally {
-    const cleanupFailures: unknown[] = [];
     for (const node of nodes.reverse()) {
       try {
         await stopMeshNode(node);
@@ -895,11 +915,14 @@ export default async function run() {
     } catch (error) {
       cleanupFailures.push(error);
     }
-    if (cleanupFailures.length > 0) {
-      throw new AggregateError(
-        failure === undefined ? cleanupFailures : [failure, ...cleanupFailures],
-        "Failed to clean up Mesh worker update fixtures",
-      );
-    }
+  }
+  if (cleanupFailures.length > 0) {
+    throw new AggregateError(
+      failure === undefined ? cleanupFailures : [failure, ...cleanupFailures],
+      "Failed to clean up Mesh worker update fixtures",
+    );
+  }
+  if (failure !== undefined) {
+    throw failure;
   }
 }, 120_000);

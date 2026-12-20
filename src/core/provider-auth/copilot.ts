@@ -1,16 +1,14 @@
 /**
  * Official Copilot SDK authentication status and interactive device-code sign-in
- * via `session.rpc.accounts.login.{begin,advance,cancel}`.
+ * via `client.rpc.account.authenticate.{begin,advance,cancel}`.
  */
 
 import {
   CopilotClient,
   RuntimeConnection,
-  type AuthLoginStep,
-  type CopilotSession,
+  type AccountAuthenticateStep,
 } from "@microsoft/copilot-sdk";
 import type {
-  ProviderAuthAccountChoice,
   ProviderAuthSessionSnapshot,
   ProviderAuthStatus,
   StartProviderAuthSessionRequest,
@@ -129,8 +127,7 @@ class CopilotInteractiveAuthSession implements ActiveProviderAuthSession {
   terminalAtMs: number | null = null;
   private current: ProviderAuthSessionSnapshot;
   private client: CopilotClient | null;
-  private copilotSession: CopilotSession | null;
-  private readonly flowId: string;
+  private flowId: string | null;
   private advancing = false;
   private closing: Promise<void> | null = null;
 
@@ -139,23 +136,22 @@ class CopilotInteractiveAuthSession implements ActiveProviderAuthSession {
     readonly ownerScope: string,
     method: "copilot_github_device_code" | "copilot_ghec_device_code",
     client: CopilotClient,
-    copilotSession: CopilotSession,
-    flowId: string,
+    flowId: string | null,
   ) {
     this.client = client;
-    this.copilotSession = copilotSession;
     this.flowId = flowId;
     this.expiresAtMs = Date.now() + COPILOT_DEFAULT_TTL_MS;
     this.current = {
       sessionId,
       providerID: "copilot",
       method,
-      state: "pending",
+      state: flowId === null ? "input_required" : "pending",
+      ...(flowId === null ? { prompt: "Enter your GitHub Enterprise host" } : {}),
       expiresAt: new Date(this.expiresAtMs).toISOString(),
     };
   }
 
-  applyStep(step: AuthLoginStep): void {
+  applyStep(step: AccountAuthenticateStep): void {
     if (this.terminalAtMs !== null) return;
 
     switch (step.kind) {
@@ -175,15 +171,6 @@ class CopilotInteractiveAuthSession implements ActiveProviderAuthSession {
         this.startBackgroundAdvance();
         return;
       }
-      case "input-required": {
-        this.current = {
-          ...this.current,
-          state: "input_required",
-          prompt: step.prompt,
-          error: null,
-        };
-        return;
-      }
       case "open-url": {
         this.current = {
           ...this.current,
@@ -194,81 +181,60 @@ class CopilotInteractiveAuthSession implements ActiveProviderAuthSession {
         this.startBackgroundAdvance();
         return;
       }
-      case "awaiting": {
+      case "plaintext-consent-required": {
         this.current = {
           ...this.current,
-          state: this.current.userCode ? "device_code" : "pending",
+          state: "consent_required",
+          prompt: "No system keychain is available on this execution host. Store the GitHub token in plaintext?",
+          error: null,
         };
-        this.startBackgroundAdvance();
         return;
       }
       case "completed": {
-        const result = step.result;
-        if (result.status === "completed") {
-          this.current = {
-            ...this.current,
-            state: "completed",
-            account: {
-              login: result.login ?? null,
-              host: result.host ?? null,
-            },
-            prompt: null,
-            accounts: undefined,
-            error: null,
-          };
-          this.terminalAtMs = Date.now();
-          void this.close();
-          return;
-        }
-        if (result.status === "needs-plaintext-consent") {
-          this.current = {
-            ...this.current,
-            state: "consent_required",
-            prompt: "No system keychain is available on this execution host. Store the GitHub token in plaintext?",
-            error: null,
-          };
-          return;
-        }
-        if (result.status === "needs-account-selection") {
-          const accounts: ProviderAuthAccountChoice[] = (result.accounts ?? []).map((entry) => ({
-            id: entry.accountId,
-            label: entry.login
-              ? (entry.host ? `${entry.login} (${entry.host})` : entry.login)
-              : entry.accountId,
-            login: entry.login ?? null,
-            host: entry.host ?? null,
-          }));
-          this.current = {
-            ...this.current,
-            state: "account_selection",
-            accounts,
-            error: null,
-          };
-          return;
-        }
-        if (result.status === "declined") {
-          this.markTerminal("cancelled", "Plaintext credential storage was declined.");
-          return;
-        }
+        this.current = {
+          ...this.current,
+          state: "completed",
+          account: {
+            login: step.account.login ?? null,
+            host: step.account.host ?? null,
+          },
+          prompt: null,
+          accounts: undefined,
+          error: null,
+        };
+        this.terminalAtMs = Date.now();
+        void this.close();
         return;
       }
-      case "error": {
+      case "failed": {
+        if (step.reason === "storage-declined") {
+          this.markTerminal("cancelled", step.message || "Plaintext credential storage was declined.");
+          return;
+        }
+        if (step.reason === "cancelled") {
+          this.markTerminal("cancelled", step.message || "Copilot sign-in was cancelled.");
+          return;
+        }
+        if (step.reason === "interaction-required") {
+          this.markTerminal(
+            "failed",
+            step.message || "This Copilot sign-in method requires local broker interaction on the execution host.",
+          );
+          return;
+        }
         this.markTerminal("failed", step.message || "Copilot sign-in failed.");
-        return;
-      }
-      case "needs-interaction": {
-        this.markTerminal("failed", "This Copilot sign-in method requires local broker interaction on the execution host.");
         return;
       }
     }
   }
 
   private startBackgroundAdvance(): void {
-    if (this.advancing || this.terminalAtMs !== null || !this.copilotSession) return;
+    if (this.advancing || this.terminalAtMs !== null || !this.client || !this.flowId) return;
     this.advancing = true;
-    const session = this.copilotSession;
-    void session.rpc.accounts.login
-      .advance({ flowId: this.flowId })
+    const client = this.client;
+    const flowId = this.flowId;
+    void client.rpc.account.authenticate
+      .advance({ flowId })
       .then((nextStep) => {
         this.advancing = false;
         this.applyStep(nextStep);
@@ -306,41 +272,55 @@ class CopilotInteractiveAuthSession implements ActiveProviderAuthSession {
   }
 
   async submit(input: SubmitProviderAuthSessionInputRequest): Promise<ProviderAuthSessionSnapshot> {
-    if (this.terminalAtMs !== null || !this.copilotSession) {
+    if (this.terminalAtMs !== null || !this.client) {
       throw new DomainError("provider_auth_session_closed", "This sign-in session is no longer active.");
     }
     if (this.advancing) {
       throw new DomainError("provider_auth_busy", "This sign-in session is already advancing.");
     }
 
-    let advanceInput: string | undefined;
-    if (this.current.state === "input_required") {
-      if (!input.input?.trim()) {
+    if (this.current.state === "input_required" && this.flowId === null) {
+      const host = input.input?.trim();
+      if (!host) {
         throw new DomainError("provider_auth_input_invalid", "Input is required for this sign-in step.");
       }
-      advanceInput = input.input.trim();
-    } else if (this.current.state === "consent_required") {
-      if (!input.consent) {
-        throw new DomainError("provider_auth_input_invalid", "Consent decision is required.");
+      this.advancing = true;
+      try {
+        const begun = await this.client.rpc.account.authenticate.begin({
+          kind: "gitHubEnterpriseCloud",
+          host,
+          method: "device-code",
+        });
+        this.flowId = begun.flowId;
+        const firstStep = await this.client.rpc.account.authenticate.advance({ flowId: begun.flowId });
+        this.advancing = false;
+        this.applyStep(firstStep);
+        return this.snapshot();
+      } catch (error) {
+        this.advancing = false;
+        this.markTerminal(
+          "failed",
+          error instanceof Error ? error.message : "Failed to start Copilot Enterprise sign-in.",
+        );
+        return this.snapshot();
       }
-      advanceInput = input.consent === "allow" ? "yes" : "no";
-    } else if (this.current.state === "account_selection") {
-      if (!input.accountId?.trim()) {
-        throw new DomainError("provider_auth_input_invalid", "Account selection is required.");
-      }
-      advanceInput = input.accountId.trim();
-    } else {
+    }
+
+    if (this.current.state !== "consent_required" || !this.flowId) {
       throw new DomainError(
         "provider_auth_input_not_expected",
         "This sign-in step does not accept manual input.",
       );
     }
+    if (!input.consent) {
+      throw new DomainError("provider_auth_input_invalid", "Consent decision is required.");
+    }
 
     this.advancing = true;
     try {
-      const nextStep = await this.copilotSession.rpc.accounts.login.advance({
+      const nextStep = await this.client.rpc.account.authenticate.advance({
         flowId: this.flowId,
-        input: advanceInput,
+        allowPlaintext: input.consent === "allow",
       });
       this.advancing = false;
       this.applyStep(nextStep);
@@ -357,10 +337,11 @@ class CopilotInteractiveAuthSession implements ActiveProviderAuthSession {
 
   async cancel(): Promise<void> {
     if (this.terminalAtMs === null) {
-      const session = this.copilotSession;
-      if (session) {
+      const client = this.client;
+      const flowId = this.flowId;
+      if (client && flowId) {
         try {
-          await session.rpc.accounts.login.cancel({ flowId: this.flowId });
+          await client.rpc.account.authenticate.cancel({ flowId });
         } catch {
           // Best-effort cancellation before stopping the runtime.
         }
@@ -372,13 +353,8 @@ class CopilotInteractiveAuthSession implements ActiveProviderAuthSession {
 
   close(): Promise<void> {
     this.closing ??= (async () => {
-      const session = this.copilotSession;
       const client = this.client;
-      this.copilotSession = null;
       this.client = null;
-      if (session) {
-        await session.disconnect().catch(() => {});
-      }
       if (client) {
         await client.stop().catch(() => {});
       }
@@ -392,44 +368,50 @@ export async function startCopilotAuthSession(
   options: { sessionId: string; ownerScope: string; directory: string; signal?: AbortSignal },
 ): Promise<ActiveProviderAuthSession> {
   const client = await openUnauthenticatedCopilotClient(options.directory, options.signal);
-  let copilotSession: CopilotSession | undefined;
   try {
-    copilotSession = await client.createSession({
-      workingDirectory: options.directory,
-    });
-    const kind = request.method === "copilot_ghec_device_code"
-      ? "gitHubEnterpriseCloud"
-      : "gitHub";
-    const begun = await copilotSession.rpc.accounts.login.begin({
-      kind,
+    if (request.method === "copilot_ghec_device_code") {
+      const host = request.host?.trim();
+      if (!host) {
+        return new CopilotInteractiveAuthSession(
+          options.sessionId,
+          options.ownerScope,
+          request.method,
+          client,
+          null,
+        );
+      }
+      const begun = await client.rpc.account.authenticate.begin({
+        kind: "gitHubEnterpriseCloud",
+        host,
+        method: "device-code",
+      });
+      const firstStep = await client.rpc.account.authenticate.advance({ flowId: begun.flowId });
+      const active = new CopilotInteractiveAuthSession(
+        options.sessionId,
+        options.ownerScope,
+        request.method,
+        client,
+        begun.flowId,
+      );
+      active.applyStep(firstStep);
+      return active;
+    }
+
+    const begun = await client.rpc.account.authenticate.begin({
+      kind: "gitHub",
       method: "device-code",
     });
-
+    const firstStep = await client.rpc.account.authenticate.advance({ flowId: begun.flowId });
     const active = new CopilotInteractiveAuthSession(
       options.sessionId,
       options.ownerScope,
       request.method,
       client,
-      copilotSession,
       begun.flowId,
     );
-
-    if (
-      request.method === "copilot_ghec_device_code"
-      && request.host?.trim()
-      && begun.step.kind === "input-required"
-    ) {
-      active.applyStep(begun.step);
-      await active.submit({ input: request.host.trim() });
-    } else {
-      active.applyStep(begun.step);
-    }
-
+    active.applyStep(firstStep);
     return active;
   } catch (error) {
-    if (copilotSession) {
-      await copilotSession.disconnect().catch(() => {});
-    }
     await client.stop().catch(() => {});
     if (error instanceof DomainError) throw error;
     throw new DomainError(

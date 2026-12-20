@@ -659,7 +659,10 @@ export async function launchDeterministicAutomationOnHost(
   } = options;
 
   let tempDir: string | undefined;
+  let completedRun: AutomationRun | undefined;
   let executionError: unknown;
+  let hasExecutionError = false;
+  let cleanupError: unknown;
   const controlLifetime = new AbortController();
   const executionSignal = AbortSignal.any([signal, controlLifetime.signal]);
   const controlRequests = new Map<string, { abort: AbortController; operation: Promise<void> }>();
@@ -801,10 +804,10 @@ export async function launchDeterministicAutomationOnHost(
         || `exit code ${execResult.exitCode}`;
       throw new Error(`Runner process failed: ${detail}`);
     }
-    return output.run;
+    completedRun = output.run;
   } catch (error) {
     executionError = error;
-    throw error;
+    hasExecutionError = true;
   } finally {
     controlLifetime.abort();
     await Promise.allSettled([...controlRequests.values()].map((request) => request.operation));
@@ -815,24 +818,33 @@ export async function launchDeterministicAutomationOnHost(
           timeout: RUNNER_CLEANUP_TIMEOUT_MS,
         });
         if (!cleanupResult.success) {
-          throw new Error(
+          cleanupError = new Error(
             cleanupResult.stderr || cleanupResult.stdout || `exit code ${cleanupResult.exitCode}`,
           );
         }
-      } catch (cleanupError) {
+      } catch (error) {
+        cleanupError = error;
+      }
+      if (cleanupError !== undefined) {
         log.error("Failed to clean up deterministic automation runner directory", {
           runId: run.id,
           tempDir,
           error: String(cleanupError),
         });
-        if (executionError !== undefined) {
-          throw new AggregateError(
-            [executionError, cleanupError],
-            "Deterministic automation execution and workspace cleanup failed",
-          );
-        }
-        throw cleanupError;
       }
     }
   }
+  if (cleanupError !== undefined) {
+    if (hasExecutionError) {
+      throw new AggregateError(
+        [executionError, cleanupError],
+        "Deterministic automation execution and workspace cleanup failed",
+      );
+    }
+    throw cleanupError;
+  }
+  if (hasExecutionError) {
+    throw executionError;
+  }
+  return completedRun!;
 }

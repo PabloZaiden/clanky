@@ -37,7 +37,7 @@ async function createCodexQuotaChat(application: E2EApplication, name: string): 
   return { chat, url: `/api/chats/${chat.config.id}` };
 }
 
-test("users schedule a quota-blocked conversation to continue after a controller restart", async () => {
+test.concurrent("users schedule a quota-blocked conversation to continue after a controller restart", async () => {
   const application = await E2EApplication.create();
   try {
     await installExternalNativeClaudeProvider(application.providerBinDirectory);
@@ -61,7 +61,7 @@ test("users schedule a quota-blocked conversation to continue after a controller
     }, 201)).data;
     const url = `/api/chats/${chat.config.id}`;
     const readChat = async () => (await application.json<Chat>(url)).data;
-    const resetAt = new Date(Date.now() + 6000).toISOString();
+    const resetAt = new Date(Date.now() + 2000).toISOString();
     const original = `Wait for my plan quota to reset at ${resetAt}`;
     await application.json(`${url}/messages`, { method: "POST", body: JSON.stringify({ message: original }) });
     const blocked = await pollUntil(readChat, (value) => value.state.status === "blocked", {
@@ -93,7 +93,7 @@ test("users schedule a quota-blocked conversation to continue after a controller
   }
 });
 
-test("users continue a quota-blocked Codex conversation after systemError while a background process runs", async () => {
+test.concurrent("users continue a quota-blocked Codex conversation after systemError while a background process runs", async () => {
   const application = await E2EApplication.create();
   try {
     await installExternalCodexProvider(application.providerBinDirectory);
@@ -186,7 +186,7 @@ test("users continue a quota-blocked Codex conversation after systemError while 
   }
 });
 
-test("failed continuation retries stay out of history and auto-continue waits for live quota reset", async () => {
+test.concurrent("failed continuation retries stay out of history and auto-continue waits for live quota reset", async () => {
   const application = await E2EApplication.create();
   try {
     await installExternalCodexProvider(application.providerBinDirectory);
@@ -197,7 +197,7 @@ test("failed continuation retries stay out of history and auto-continue waits fo
       `${url}/snapshot?full=1`)).data.transcript.messages;
 
     await application.json(`${url}/messages`, {
-      method: "POST", body: JSON.stringify({ message: "Codex quota mid-turn for 4000ms" }),
+      method: "POST", body: JSON.stringify({ message: "Codex quota mid-turn for 1500ms" }),
     });
     const blocked = await pollUntil(readChat, (value) => value.state.status === "blocked", {
       description: "Codex mid-turn quota block", timeoutMs: 10_000, formatLastObserved: JSON.stringify,
@@ -241,7 +241,7 @@ test("failed continuation retries stay out of history and auto-continue waits fo
   }
 });
 
-test("quota-blocked and immediately quota-rejected manual messages accumulate in queuedMessages, preserve auto-continue, and retry once", async () => {
+test.concurrent("quota-blocked and immediately quota-rejected manual messages accumulate in queuedMessages, preserve auto-continue, and retry once", async () => {
   const application = await E2EApplication.create();
   try {
     await installExternalCodexProvider(application.providerBinDirectory);
@@ -253,7 +253,7 @@ test("quota-blocked and immediately quota-rejected manual messages accumulate in
 
     // 1. Mid-turn block: messages sent while blocked accumulate in queuedMessages without hitting the provider.
     await application.json(`${url}/messages`, {
-      method: "POST", body: JSON.stringify({ message: "Codex quota mid-turn for 4000ms" }),
+      method: "POST", body: JSON.stringify({ message: "Codex quota mid-turn for 1500ms" }),
     });
     await pollUntil(readChat, (value) => value.state.status === "blocked", {
       description: "first Codex quota block", timeoutMs: 10_000, formatLastObserved: JSON.stringify,
@@ -320,7 +320,7 @@ test("quota-blocked and immediately quota-rejected manual messages accumulate in
       message.role === "assistant" && message.content.includes(expectedCombined))).toBe(true);
 
     // 2. Manual message sent from idle and immediately rejected by quota is rolled back into queuedMessages until accepted.
-    const idleRejected = "Codex quota immediate for 2500ms";
+    const idleRejected = "Codex quota immediate for 1000ms";
     await application.json(`${url}/messages`, {
       method: "POST", body: JSON.stringify({ message: idleRejected }),
     });
@@ -350,7 +350,7 @@ test("quota-blocked and immediately quota-rejected manual messages accumulate in
   }
 });
 
-test("automatic continuation requires quota restoration info while manual Continue now remains available", async () => {
+test.concurrent("automatic continuation requires quota restoration info while manual Continue now remains available", async () => {
   const application = await E2EApplication.create();
   try {
     await installExternalCodexProvider(application.providerBinDirectory);
@@ -395,7 +395,7 @@ test("automatic continuation requires quota restoration info while manual Contin
   }
 });
 
-test("non-quota errors on deferred manual messages preserve the user message in history", async () => {
+test.concurrent("non-quota errors on deferred manual messages preserve the user message in history", async () => {
   const application = await E2EApplication.create();
   try {
     await installExternalCodexProvider(application.providerBinDirectory);
@@ -438,7 +438,7 @@ test("non-quota errors on deferred manual messages preserve the user message in 
   }
 });
 
-test("stale Claude rate_limit_event expires after reset and unrelated Opus quota does not block Sonnet recovery", async () => {
+test.concurrent("stale Claude rate_limit_event expires after reset and unrelated Opus quota does not block Sonnet recovery", async () => {
   const application = await E2EApplication.create();
   try {
     await installExternalNativeClaudeProvider(application.providerBinDirectory);
@@ -457,51 +457,56 @@ test("stale Claude rate_limit_event expires after reset and unrelated Opus quota
     const defaultModel = models.find((entry) => entry.connected)!;
     const sonnetModel = models.find((entry) => entry.modelID === "claude-sonnet-4-6")!;
 
-    // 1. Usage API unavailable: stale rate_limit_event must expire after resetsAt without a restart.
-    const chat1 = (await application.json<Chat>("/api/chats", {
-      method: "POST", body: JSON.stringify({
-        name: "Stale Claude rate_limit_event", workspaceId: workspace.id, useWorktree: false,
-        model: { providerID: defaultModel.providerID, modelID: defaultModel.modelID, variant: "" },
-      }),
-    }, 201)).data;
-    const url1 = `/api/chats/${chat1.config.id}`;
-    const readChat1 = async () => (await application.json<Chat>(url1)).data;
-    await application.json(`${url1}/messages`, {
-      method: "POST", body: JSON.stringify({ message: "Wait for Claude rate_limit_event without usage API for 1800ms" }),
-    });
-    await pollUntil(readChat1, (value) => value.state.status === "blocked", {
-      description: "Claude rate_limit_event block without usage API", timeoutMs: 10_000, formatLastObserved: JSON.stringify,
-    });
-    await application.json(`${url1}/provider-recovery`, {
-      method: "POST", body: JSON.stringify({ action: "schedule" }),
-    });
-    const recovered1 = await pollUntil(readChat1, (value) => value.state.status === "idle" || value.state.status === "failed", {
-      description: "Claude auto-continue after stale rate_limit_event expires", timeoutMs: 12_000, formatLastObserved: JSON.stringify,
-    });
-    expect(recovered1.state.status).toBe("idle");
-
-    // 2. Unrelated seven_day_opus=100% must not block a Sonnet chat from recovering.
-    const chat2 = (await application.json<Chat>("/api/chats", {
-      method: "POST", body: JSON.stringify({
-        name: "Sonnet ignores Opus quota", workspaceId: workspace.id, useWorktree: false,
-        model: { providerID: sonnetModel.providerID, modelID: sonnetModel.modelID, variant: "" },
-      }),
-    }, 201)).data;
-    const url2 = `/api/chats/${chat2.config.id}`;
-    const readChat2 = async () => (await application.json<Chat>(url2)).data;
-    await application.json(`${url2}/messages`, {
-      method: "POST", body: JSON.stringify({ message: "Wait for Claude Sonnet reset while Opus is exhausted for 1800ms" }),
-    });
-    await pollUntil(readChat2, (value) => value.state.status === "blocked", {
-      description: "Claude Sonnet quota block while Opus exhausted", timeoutMs: 10_000, formatLastObserved: JSON.stringify,
-    });
-    await application.json(`${url2}/provider-recovery`, {
-      method: "POST", body: JSON.stringify({ action: "schedule" }),
-    });
-    const recovered2 = await pollUntil(readChat2, (value) => value.state.status === "idle" || value.state.status === "failed", {
-      description: "Claude Sonnet auto-continue ignoring Opus limit", timeoutMs: 12_000, formatLastObserved: JSON.stringify,
-    });
-    expect(recovered2.state.status).toBe("idle");
+    await Promise.all([
+      (async () => {
+        // 1. Usage API unavailable: stale rate_limit_event must expire after resetsAt without a restart.
+        const chat1 = (await application.json<Chat>("/api/chats", {
+          method: "POST", body: JSON.stringify({
+            name: "Stale Claude rate_limit_event", workspaceId: workspace.id, useWorktree: false,
+            model: { providerID: defaultModel.providerID, modelID: defaultModel.modelID, variant: "" },
+          }),
+        }, 201)).data;
+        const url1 = `/api/chats/${chat1.config.id}`;
+        const readChat1 = async () => (await application.json<Chat>(url1)).data;
+        await application.json(`${url1}/messages`, {
+          method: "POST", body: JSON.stringify({ message: "Wait for Claude rate_limit_event without usage API for 1000ms" }),
+        });
+        await pollUntil(readChat1, (value) => value.state.status === "blocked", {
+          description: "Claude rate_limit_event block without usage API", timeoutMs: 10_000, formatLastObserved: JSON.stringify,
+        });
+        await application.json(`${url1}/provider-recovery`, {
+          method: "POST", body: JSON.stringify({ action: "schedule" }),
+        });
+        const recovered1 = await pollUntil(readChat1, (value) => value.state.status === "idle" || value.state.status === "failed", {
+          description: "Claude auto-continue after stale rate_limit_event expires", timeoutMs: 12_000, formatLastObserved: JSON.stringify,
+        });
+        expect(recovered1.state.status).toBe("idle");
+      })(),
+      (async () => {
+        // 2. Unrelated seven_day_opus=100% must not block a Sonnet chat from recovering.
+        const chat2 = (await application.json<Chat>("/api/chats", {
+          method: "POST", body: JSON.stringify({
+            name: "Sonnet ignores Opus quota", workspaceId: workspace.id, useWorktree: false,
+            model: { providerID: sonnetModel.providerID, modelID: sonnetModel.modelID, variant: "" },
+          }),
+        }, 201)).data;
+        const url2 = `/api/chats/${chat2.config.id}`;
+        const readChat2 = async () => (await application.json<Chat>(url2)).data;
+        await application.json(`${url2}/messages`, {
+          method: "POST", body: JSON.stringify({ message: "Wait for Claude Sonnet reset while Opus is exhausted for 1000ms" }),
+        });
+        await pollUntil(readChat2, (value) => value.state.status === "blocked", {
+          description: "Claude Sonnet quota block while Opus exhausted", timeoutMs: 10_000, formatLastObserved: JSON.stringify,
+        });
+        await application.json(`${url2}/provider-recovery`, {
+          method: "POST", body: JSON.stringify({ action: "schedule" }),
+        });
+        const recovered2 = await pollUntil(readChat2, (value) => value.state.status === "idle" || value.state.status === "failed", {
+          description: "Claude Sonnet auto-continue ignoring Opus limit", timeoutMs: 12_000, formatLastObserved: JSON.stringify,
+        });
+        expect(recovered2.state.status).toBe("idle");
+      })(),
+    ]);
   } catch (error) {
     console.error(await application.diagnostics());
     throw error;

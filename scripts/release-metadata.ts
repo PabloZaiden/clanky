@@ -85,6 +85,12 @@ export interface InstallerManifest {
   platforms: Record<ReleaseOs, ReleaseArchitecture[]>;
 }
 
+export interface DockerMatrixEntry {
+  platform: string;
+  targetArch: "amd64" | "arm64";
+  runner: string;
+}
+
 export interface DockerConfig {
   repository: string;
   platforms: string;
@@ -622,6 +628,31 @@ export function dockerConfig(
   };
 }
 
+export function dockerMatrix(
+  metadata: ReleaseMetadata,
+  channel: DockerChannelName,
+): DockerMatrixEntry[] {
+  const channelMetadata = metadata.docker.channels[channel];
+  if (channelMetadata === undefined) {
+    throw new Error(`Unknown Docker channel: ${channel}`);
+  }
+  return channelMetadata.platforms.map((platformName) => {
+    const platform = metadata.docker.platforms.find((candidate) => candidate.platform === platformName);
+    if (platform === undefined) {
+      throw new Error(`Unknown Docker platform in channel ${channel}: ${platformName}`);
+    }
+    const target = metadata.targets.find((candidate) => candidate.id === platform.targetId);
+    if (target === undefined) {
+      throw new Error(`Docker target ${platform.targetId} is not defined in release targets`);
+    }
+    return {
+      platform: platform.platform,
+      targetArch: platform.targetArch,
+      runner: target.runner,
+    };
+  });
+}
+
 export function dockerBunTarget(metadata: ReleaseMetadata, targetArch: string): string {
   const platform = metadata.docker.platforms.find((candidate) => candidate.targetArch === targetArch);
   if (platform === undefined) {
@@ -700,6 +731,12 @@ export async function runReleaseMetadataCommand(args: string[]): Promise<void> {
       return;
     case "docker-config":
       process.stdout.write(JSON.stringify(dockerConfig(
+        metadata,
+        parseDockerChannelName(requireArgument(args, 1, "Docker channel")),
+      )));
+      return;
+    case "docker-matrix":
+      process.stdout.write(JSON.stringify(dockerMatrix(
         metadata,
         parseDockerChannelName(requireArgument(args, 1, "Docker channel")),
       )));

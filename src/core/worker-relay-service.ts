@@ -2,11 +2,14 @@
  * Worker-owned persistent outbound connection lifecycle.
  */
 
+import { watch, type FSWatcher } from "node:fs";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { isMeshOutboundRoute, type MeshControllerGrant, type MeshOutboundPeerRoute, type MeshRelayPeerRoute } from "@/shared/mesh";
 import { normalizeMeshRelayOrigin } from "@/shared/mesh-relay";
+import { getDataDir } from "../persistence/database";
 import {
   listControllerGrants,
+  MESH_GRANTS_STAMP_FILENAME,
   migrateControllerGrantRelayFingerprint,
   migrateControllerGrantSigningKey,
 } from "../persistence/mesh";
@@ -83,7 +86,9 @@ export class WorkerRelayService {
   private dispatch?: RelayDispatch;
   private lifecycle = Promise.resolve();
   private refreshTimer?: ReturnType<typeof setInterval>;
+  private grantWatcher?: FSWatcher;
   private periodicRefresh?: Promise<void>;
+  private refreshQueued = false;
   private readonly directManagers = new Map<string, {
     manager: MeshRelayConnectorManager;
     endpoint: string;
@@ -96,6 +101,28 @@ export class WorkerRelayService {
       new MeshRelayConnectorManager(),
   ) {}
 
+  private scheduleRefresh(): void {
+    if (!this.dispatch) return;
+    if (this.periodicRefresh) {
+      this.refreshQueued = true;
+      return;
+    }
+    const refresh = this.refresh().catch((error: unknown) => {
+      log.error("Worker outbound grants could not be refreshed", {
+        error: String(error),
+      });
+    }).finally(() => {
+      if (this.periodicRefresh === refresh) {
+        this.periodicRefresh = undefined;
+      }
+      if (this.refreshQueued) {
+        this.refreshQueued = false;
+        this.scheduleRefresh();
+      }
+    });
+    this.periodicRefresh = refresh;
+  }
+
   async startRuntime(dispatch: RelayDispatch): Promise<void> {
     await this.runLifecycle(async () => {
       requireMeshRuntimeRole("worker");
@@ -103,17 +130,26 @@ export class WorkerRelayService {
       try {
         await this.reconcile();
         clearInterval(this.refreshTimer);
-        // CLI enrollment persists grants in another process.
-        this.refreshTimer = setInterval(() => {
-          if (this.periodicRefresh) return;
-          const refresh = this.refresh().catch((error: unknown) => {
-            log.error("Worker outbound grants could not be refreshed", {
-              error: String(error),
-            });
-          }).finally(() => {
-            if (this.periodicRefresh === refresh) this.periodicRefresh = undefined;
+        this.grantWatcher?.close();
+        this.grantWatcher = undefined;
+        // CLI enrollment persists grants in another process; watch the stamp file for
+        // immediate pickup and retain the periodic timer as a cross-platform fallback.
+        try {
+          this.grantWatcher = watch(getDataDir(), (_event, filename) => {
+            if (!filename || filename === MESH_GRANTS_STAMP_FILENAME) {
+              this.scheduleRefresh();
+            }
           });
-          this.periodicRefresh = refresh;
+          this.grantWatcher.on("error", () => {
+            this.grantWatcher?.close();
+            this.grantWatcher = undefined;
+          });
+          this.grantWatcher.unref?.();
+        } catch {
+          this.grantWatcher = undefined;
+        }
+        this.refreshTimer = setInterval(() => {
+          this.scheduleRefresh();
         }, GRANT_REFRESH_INTERVAL_MS);
         this.refreshTimer.unref();
       } catch (error) {
@@ -161,6 +197,9 @@ export class WorkerRelayService {
   async stopRuntime(): Promise<void> {
     clearInterval(this.refreshTimer);
     this.refreshTimer = undefined;
+    this.grantWatcher?.close();
+    this.grantWatcher = undefined;
+    this.refreshQueued = false;
     await this.runLifecycle(async () => {
       await this.stopConnections();
       this.dispatch = undefined;

@@ -14,6 +14,7 @@
     "build:client": "bun src/build-client.ts",
     "build:client-sdk": "bun src/build-client-sdk.ts",
     "build:pages": "bun src/build-pages.ts",
+    "lint": "bun lint",
     "build:linux:desktop": "bun --no-env-file scripts/build-linux-desktop.ts",
     "build:apple:assets": "bun scripts/build-apple.ts assets",
     "build:apple:macos": "bun scripts/build-apple.ts macos",
@@ -35,19 +36,19 @@
     "test:environments": "bun scripts/run-tests.ts environments",
     "test:ssh-keys": "bun scripts/run-tests.ts ssh-keys",
     "test:self-hosting": "bun tests/e2e/self-hosting.ts",
-    "typecheck": "mkdir -p .cache/tsc && bunx tsc --noEmit --pretty false --incremental --tsBuildInfoFile .cache/tsc/build.tsbuildinfo"
+    "typecheck": "bun check"
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.346",
-    "@anthropic-ai/sdk": "1.20.0",
-    "@microsoft/copilot-sdk": "2.0.9",
-    "@modelcontextprotocol/sdk": "1.32.2",
-    "@modelcontextprotocol/server": "2.5.0",
+    "@anthropic-ai/claude-agent-sdk": "0.3.353",
+    "@anthropic-ai/sdk": "1.23.0",
+    "@microsoft/copilot-sdk": "2.0.15",
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "@modelcontextprotocol/server": "2.6.0",
     "@monaco-editor/react": "4.7.0",
-    "@noble/hashes": "2.5.0",
-    "@opencode/client": "2.5.1",
+    "@noble/hashes": "2.5.1",
+    "@opencode/client": "2.6.6",
     "@pablozaiden/installer": "github:PabloZaiden/installer#v0.6.1",
-    "@pablozaiden/webapp": "github:PabloZaiden/webapp#65d5e1785c83955c09c0f999c74d1cd63bd69d92",
+    "@pablozaiden/webapp": "github:PabloZaiden/webapp#2dc6300c46a67ca93839e1e737a6781978834672",
     "@peculiar/x509": "2.2.0",
     "@tailwindcss/typography": "0.5.20",
     "@xterm/addon-fit": "0.11.0",
@@ -58,10 +59,10 @@
     "bun-plugin-tailwind": "0.1.2",
     "css-tree": "3.2.1",
     "franc-min": "6.2.0",
-    "highlight.js": "11.12.0",
+    "highlight.js": "11.13.0",
     "ipaddr.js": "2.5.0",
-    "jose": "6.3.0",
-    "mermaid": "12.4.1",
+    "jose": "6.3.1",
+    "mermaid": "13.0.0",
     "monaco-editor": "0.58.0",
     "parse5": "8.1.1",
     "png-to-ico": "3.0.2",
@@ -76,13 +77,12 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@simplewebauthn/server": "14.1.0",
-    "@types/bun": "1.4.5",
+    "@simplewebauthn/server": "14.2.1",
+    "@types/bun": "1.5.0",
     "@types/css-tree": "3.2.0",
     "@types/hast": "3.0.5",
     "@types/pngjs": "6.0.5",
-    "@types/react": "19.3.3",
-    "@types/react-dom": "19.3.0",
-    "typescript": "7.0.2"
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0"
   }
 }

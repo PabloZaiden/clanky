@@ -43,11 +43,10 @@ async function renderDiagram(request: MermaidRenderRequest): Promise<string> {
     logLevel: 5,
     theme: request.theme === "dark" ? "dark" : "default",
     fontFamily: "sans-serif",
-    htmlLabels: false,
     secure: [
       "secure", "securityLevel", "startOnLoad", "maxTextSize", "maxEdges",
       "suppressErrorRendering", "dompurifyConfig", "theme", "themeVariables",
-      "themeCSS", "fontFamily", "htmlLabels", "logLevel",
+      "themeCSS", "fontFamily", "logLevel",
     ],
   };
   mermaid.initialize(config);

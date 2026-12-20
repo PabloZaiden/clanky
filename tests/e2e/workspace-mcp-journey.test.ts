@@ -348,7 +348,7 @@ function startMockRemoteMcpAndIdp(): MockOAuthMcpState {
   };
 }
 
-test("workspace MCP supports discovery, PAT, PKCE callbacks, device code flow, rotating refresh, and workspace isolation", async () => {
+test.concurrent("workspace MCP supports discovery, PAT, PKCE callbacks, device code flow, rotating refresh, and workspace isolation", async () => {
   const application = await E2EApplication.create();
   const mock = startMockRemoteMcpAndIdp();
 
@@ -977,7 +977,7 @@ test("workspace MCP supports discovery, PAT, PKCE callbacks, device code flow, r
   }
 }, 60_000);
 
-test("private workspace-scoped Mesh execution hosts report available MCP support and run discovery", async () => {
+test.concurrent("private workspace-scoped Mesh execution hosts report available MCP support and run discovery", async () => {
   const mock = startMockRemoteMcpAndIdp();
   const directory = await mkdtemp(join(tmpdir(), "clanky-private-mesh-mcp-"));
   const home = join(directory, "home");
@@ -991,6 +991,7 @@ test("private workspace-scoped Mesh execution hosts report available MCP support
   };
   const nodes: ManagedMeshNode[] = [];
   let failure: unknown;
+  const cleanupFailures: unknown[] = [];
   try {
     const command = await compiledClankyCommand();
     const controller = await startMeshNode({
@@ -1322,9 +1323,7 @@ test("private workspace-scoped Mesh execution hosts report available MCP support
   } catch (error) {
     failure = error;
     for (const node of nodes) console.error(meshNodeDiagnostics(node));
-    throw error;
   } finally {
-    const cleanupFailures: unknown[] = [];
     for (const node of nodes.reverse()) {
       try {
         await stopMeshNode(node);
@@ -1342,8 +1341,11 @@ test("private workspace-scoped Mesh execution hosts report available MCP support
     } catch (error) {
       cleanupFailures.push(error);
     }
-    if (!failure && cleanupFailures.length > 0) {
-      throw cleanupFailures[0];
-    }
+  }
+  if (failure !== undefined) {
+    throw failure;
+  }
+  if (cleanupFailures.length > 0) {
+    throw cleanupFailures[0];
   }
 }, 60_000);

@@ -182,6 +182,8 @@ export class ConversationAttachmentService {
     }
     let published = false;
     let failure: unknown;
+    let hasFailure = false;
+    let cleanupError: unknown;
     try {
       await attachmentUploadService.writeAttachmentToExecutor(
         context.executor,
@@ -196,16 +198,18 @@ export class ConversationAttachmentService {
       published = true;
     } catch (error) {
       failure = error;
-      throw error;
+      hasFailure = true;
     } finally {
       if (!published && await context.executor.getFileMetadata(temporaryPath, { includeContentHash: false })) {
         if (!await context.executor.deletePath(temporaryPath, { kind: "file" })) {
-          throw new DomainError("attachment_cleanup_failed", "An incomplete attachment could not be removed.", {
+          cleanupError = new DomainError("attachment_cleanup_failed", "An incomplete attachment could not be removed.", {
             cause: failure,
           });
         }
       }
     }
+    if (cleanupError !== undefined) throw cleanupError;
+    if (hasFailure) throw failure;
   }
 
   private async assertManagedDirectories(executor: CommandExecutor, path: string, directory: string): Promise<void> {

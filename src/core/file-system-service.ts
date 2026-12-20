@@ -475,26 +475,34 @@ export class FileSystemService {
       path: joinExecutionPath(target.executor.pathStyle, dirnameExecutionPath(destination, target.executor.pathStyle), `.clanky-upload-${randomUUID()}.tmp`),
       committed: false,
     };
+    let result!: T;
     let failure: { error: unknown } | undefined;
+    let cleanupError: unknown;
     try {
-      return await action(stage);
+      result = await action(stage);
     } catch (error) {
       failure = { error };
-      throw error;
     } finally {
       if (!stage.committed) {
         try {
           if (!await target.executor.deletePath(stage.path, { kind, recursive: kind === "directory" })
             && await this.stat(target, stage.path)) {
-            throw new Error("The temporary transfer still exists.");
+            cleanupError = new DomainError("file_system_cleanup_failed", "Temporary transfer cleanup failed.", {
+              cause: failure
+                ? new AggregateError([failure.error, new Error("The temporary transfer still exists.")], "Transfer and cleanup failed.")
+                : new Error("The temporary transfer still exists."),
+            });
           }
         } catch (error) {
-          throw new DomainError("file_system_cleanup_failed", "Temporary transfer cleanup failed.", {
+          cleanupError = new DomainError("file_system_cleanup_failed", "Temporary transfer cleanup failed.", {
             cause: failure ? new AggregateError([failure.error, error], "Transfer and cleanup failed.") : error,
           });
         }
       }
     }
+    if (cleanupError !== undefined) throw cleanupError;
+    if (failure) throw failure.error;
+    return result;
   }
 }
 

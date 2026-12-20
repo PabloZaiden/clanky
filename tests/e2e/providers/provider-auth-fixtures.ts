@@ -240,7 +240,8 @@ interface CopilotAuthState {
 interface CopilotFlow {
   flowId: string;
   kind: string;
-  stage: "device_code" | "waiting_consent" | "waiting_input" | "completed" | "cancelled";
+  host?: string;
+  stage: "begin" | "device_code" | "waiting_consent" | "completed" | "cancelled";
 }
 
 async function runCopilot(): Promise<void> {
@@ -322,32 +323,38 @@ async function runCopilot(): Promise<void> {
           writeFrame({ id: frame.id, result: {} });
           break;
         }
-        case "session.accounts.login.begin": {
+        case "account.authenticate.begin": {
           const kind = typeof params["kind"] === "string" ? params["kind"] : "gitHub";
+          const host = typeof params["host"] === "string" ? params["host"].trim() : undefined;
           const flowId = `copilot-flow-${crypto.randomUUID()}`;
-          flows.set(flowId, { flowId, kind, stage: "device_code" });
+          flows.set(flowId, { flowId, kind, host, stage: "begin" });
           writeFrame({
             id: frame.id,
-            result: {
-              flowId,
-              step: {
-                kind: "device-code",
-                userCode: kind === "gitHubEnterpriseCloud" ? "GHEC-7777" : "GH-9001",
-                verificationUri: "https://github.com/login/device",
-                expiresIn: 600,
-                interval: 1,
-              },
-            },
+            result: { flowId },
           });
           break;
         }
-        case "session.accounts.login.advance": {
+        case "account.authenticate.advance": {
           const flowId = typeof params["flowId"] === "string" ? params["flowId"] : "";
           const flow = flows.get(flowId);
           if (!flow || flow.stage === "cancelled") {
             writeFrame({
               id: frame.id,
-              result: { kind: "error", message: "Flow not found or cancelled" },
+              result: { kind: "failed", reason: "cancelled", message: "Flow not found or cancelled" },
+            });
+            break;
+          }
+          if (flow.stage === "begin") {
+            flow.stage = "device_code";
+            writeFrame({
+              id: frame.id,
+              result: {
+                kind: "device-code",
+                userCode: flow.kind === "gitHubEnterpriseCloud" ? "GHEC-7777" : "GH-9001",
+                verificationUri: "https://github.com/login/device",
+                expiresIn: 600,
+                interval: 1,
+              },
             });
             break;
           }
@@ -356,36 +363,51 @@ async function runCopilot(): Promise<void> {
             if (flows.get(flowId)?.stage === "cancelled") {
               writeFrame({
                 id: frame.id,
-                result: { kind: "error", message: "Cancelled" },
+                result: { kind: "failed", reason: "cancelled", message: "Cancelled" },
               });
               break;
             }
             if (flow.kind === "gitHubEnterpriseCloud") {
-              flow.stage = "waiting_input";
+              const host = flow.host || "enterprise.ghe.com";
+              flow.stage = "completed";
+              await writeState("copilot", {
+                isAuthenticated: true,
+                authType: "user",
+                login: "octo-enterprise",
+                host,
+              });
               writeFrame({
                 id: frame.id,
                 result: {
-                  kind: "input-required",
-                  prompt: "Enter your GitHub Enterprise host",
+                  kind: "completed",
+                  account: {
+                    accountId: `ghec:${host}:octo-enterprise`,
+                    host,
+                    login: "octo-enterprise",
+                    kind: "gitHubEnterpriseCloud",
+                    supportsInference: true,
+                  },
                 },
               });
             } else {
               flow.stage = "waiting_consent";
               writeFrame({
                 id: frame.id,
-                result: {
-                  kind: "completed",
-                  result: { status: "needs-plaintext-consent" },
-                },
+                result: { kind: "plaintext-consent-required" },
               });
             }
             break;
           }
           if (flow.stage === "waiting_consent") {
-            if (params["input"] !== "yes") {
+            if (params["allowPlaintext"] !== true) {
+              flow.stage = "cancelled";
               writeFrame({
                 id: frame.id,
-                result: { kind: "completed", result: { status: "declined" } },
+                result: {
+                  kind: "failed",
+                  reason: "storage-declined",
+                  message: "Plaintext credential storage was declined.",
+                },
               });
               break;
             }
@@ -400,39 +422,12 @@ async function runCopilot(): Promise<void> {
               id: frame.id,
               result: {
                 kind: "completed",
-                result: {
-                  status: "completed",
-                  login: "octo-e2e",
+                account: {
+                  accountId: "github:octo-e2e",
                   host: "github.com",
-                },
-              },
-            });
-            break;
-          }
-          if (flow.stage === "waiting_input") {
-            const host = typeof params["input"] === "string" ? params["input"].trim() : "";
-            if (!host) {
-              writeFrame({
-                id: frame.id,
-                result: { kind: "error", message: "Host input is required." },
-              });
-              break;
-            }
-            flow.stage = "completed";
-            await writeState("copilot", {
-              isAuthenticated: true,
-              authType: "user",
-              login: "octo-enterprise",
-              host,
-            });
-            writeFrame({
-              id: frame.id,
-              result: {
-                kind: "completed",
-                result: {
-                  status: "completed",
-                  login: "octo-enterprise",
-                  host,
+                  login: "octo-e2e",
+                  kind: "gitHub",
+                  supportsInference: true,
                 },
               },
             });
@@ -442,12 +437,18 @@ async function runCopilot(): Promise<void> {
             id: frame.id,
             result: {
               kind: "completed",
-              result: { status: "completed", login: "octo-e2e", host: "github.com" },
+              account: {
+                accountId: "github:octo-e2e",
+                host: "github.com",
+                login: "octo-e2e",
+                kind: "gitHub",
+                supportsInference: true,
+              },
             },
           });
           break;
         }
-        case "session.accounts.login.cancel": {
+        case "account.authenticate.cancel": {
           const flowId = typeof params["flowId"] === "string" ? params["flowId"] : "";
           const flow = flows.get(flowId);
           if (flow) flow.stage = "cancelled";

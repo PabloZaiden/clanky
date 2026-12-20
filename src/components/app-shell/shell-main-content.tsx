@@ -197,28 +197,9 @@ function ProvisioningJobRouteView({
     }
   }, [navigateWithinShell, provisioning.notFoundJobId, provisioningJobId]);
 
-  if (!provisioningJobId) {
-    return missingRouteParameter(route.view, "provisioningJobId");
-  }
-
   const snapshot = provisioning.snapshot;
   const status = snapshot?.job.state.status;
   const isTerminal = status !== undefined && isProvisioningJobTerminal(status);
-  const returnRoute = getProvisioningReturnRoute(route);
-
-  async function handleDismiss(): Promise<void> {
-    setDismissing(true);
-    try {
-      const dismissed = await provisioning.dismissJob(provisioningJobId);
-      if (dismissed) {
-        setDismissConfirmOpen(false);
-        navigateWithinShell(returnRoute);
-      }
-    } finally {
-      setDismissing(false);
-    }
-  }
-
   const headerMenuActions = useMemo<ActionMenuItem[]>(() => {
     if (!snapshot || !provisioningJobId) {
       return [];
@@ -287,6 +268,25 @@ function ProvisioningJobRouteView({
     primary: primary && !primaryIsDismiss ? [primary] : undefined,
     overflow: primaryIsDismiss ? headerMenuActions : secondary,
   });
+
+  if (!provisioningJobId) {
+    return missingRouteParameter(route.view, "provisioningJobId");
+  }
+
+  const returnRoute = getProvisioningReturnRoute(route);
+
+  async function handleDismiss(): Promise<void> {
+    setDismissing(true);
+    try {
+      const dismissed = await provisioning.dismissJob(provisioningJobId);
+      if (dismissed) {
+        setDismissConfirmOpen(false);
+        navigateWithinShell(returnRoute);
+      }
+    } finally {
+      setDismissing(false);
+    }
+  }
 
   if (provisioning.notFoundJobId === provisioningJobId) {
     return null;

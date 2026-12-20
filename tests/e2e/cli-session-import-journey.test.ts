@@ -115,7 +115,7 @@ async function seedCopilotSession(
   );
 }
 
-test("discovers external CLI sessions, excludes Clanky sessions, and imports cross-provider into a workspace continuing from history", async () => {
+test.concurrent("discovers external CLI sessions, excludes Clanky sessions, and imports cross-provider into a workspace continuing from history", async () => {
   const application = await E2EApplication.create();
   try {
     await installExternalCodexProvider(application.providerBinDirectory);
@@ -356,7 +356,7 @@ test("discovers external CLI sessions, excludes Clanky sessions, and imports cro
   }
 });
 
-test("imports an external CLI session directly into a standalone execution host without a workspace and continues from history", async () => {
+test.concurrent("imports an external CLI session directly into a standalone execution host without a workspace and continues from history", async () => {
   const application = await E2EApplication.create();
   try {
     await installExternalCodexProvider(application.providerBinDirectory);
@@ -466,7 +466,7 @@ test("imports an external CLI session directly into a standalone execution host 
   }
 });
 
-test("lists external CLI sessions on a Mesh worker and imports cross-host into a local workspace", async () => {
+test.concurrent("lists external CLI sessions on a Mesh worker and imports cross-host into a local workspace", async () => {
   const fixtureDirectory = await mkdtemp(join(tmpdir(), "clanky-cli-import-mesh-"));
   const controllerBin = join(fixtureDirectory, "controller-bin");
   const workerBin = join(fixtureDirectory, "worker-bin");
@@ -512,31 +512,36 @@ test("lists external CLI sessions on a Mesh worker and imports cross-host into a
     const command = await compiledClankyCommand();
     const basePath = currentEnvironment()["PATH"] ?? "";
 
-    const controller = await startMeshNode({
-      role: "controller",
-      command,
-      environment: {
-        HOME: controllerHome,
-        PATH: `${controllerBin}${delimiter}${basePath}`,
-        BASH_ENV: undefined,
-        ENV: undefined,
-      },
-    });
-    nodes.push(controller);
-
-    const worker = await startMeshNode({
-      role: "worker",
-      command,
-      outboundOnly: true,
-      instanceName: "cli-session-worker",
-      environment: {
-        HOME: workerHome,
-        PATH: `${workerBin}${delimiter}${basePath}`,
-        BASH_ENV: undefined,
-        ENV: undefined,
-      },
-    });
-    nodes.push(worker);
+    const [controller, worker] = await Promise.all([
+      startMeshNode({
+        role: "controller",
+        command,
+        environment: {
+          HOME: controllerHome,
+          PATH: `${controllerBin}${delimiter}${basePath}`,
+          BASH_ENV: undefined,
+          ENV: undefined,
+        },
+      }).then((node) => {
+        nodes.push(node);
+        return node;
+      }),
+      startMeshNode({
+        role: "worker",
+        command,
+        outboundOnly: true,
+        instanceName: "cli-session-worker",
+        environment: {
+          HOME: workerHome,
+          PATH: `${workerBin}${delimiter}${basePath}`,
+          BASH_ENV: undefined,
+          ENV: undefined,
+        },
+      }).then((node) => {
+        nodes.push(node);
+        return node;
+      }),
+    ]);
 
     await enrollMeshWorker(controller, worker);
 

@@ -28,6 +28,9 @@ test("workspace grants filter a Mesh custodian agent and revoke new signatures l
   let agent: ReturnType<typeof Bun.spawn> | undefined;
   let agentOutput: Promise<string> | undefined;
   let failure: unknown;
+  let diagnostics = "";
+  let cleanup: PromiseSettledResult<void>[] = [];
+  let output: string | undefined;
   try {
     const home = join(directory, "home");
     await mkdir(home, { mode: 0o700 });
@@ -245,17 +248,17 @@ test("workspace grants filter a Mesh custodian agent and revoke new signatures l
   } catch (error) {
     failure = error;
   } finally {
-    const diagnostics = nodes.map(meshNodeDiagnostics).join("\n");
-    const cleanup = await Promise.allSettled(nodes.reverse().map(stopMeshNode));
+    diagnostics = nodes.map(meshNodeDiagnostics).join("\n");
+    cleanup = await Promise.allSettled(nodes.reverse().map(stopMeshNode));
     if (agent?.exitCode === null) agent.kill();
     if (agent) await agent.exited;
-    const output = await agentOutput;
+    output = await agentOutput;
     if (previousTmpdir === undefined) delete process.env["TMPDIR"]; else process.env["TMPDIR"] = previousTmpdir;
     await rm(directory, { recursive: true, force: true });
-    if (failure) throw new Error(`Scoped SSH-key workflow failed.\n${diagnostics}\n${output ?? ""}`, { cause: failure });
-    const failedCleanup = cleanup.find((result) => result.status === "rejected");
-    if (failedCleanup?.status === "rejected") throw failedCleanup.reason;
   }
+  if (failure) throw new Error(`Scoped SSH-key workflow failed.\n${diagnostics}\n${output ?? ""}`, { cause: failure });
+  const failedCleanup = cleanup.find((result) => result.status === "rejected");
+  if (failedCleanup?.status === "rejected") throw failedCleanup.reason;
 }, 120_000);
 
 test("ordinary workspaces and server work retain local keys alongside separately granted custodian keys", async () => {
@@ -268,6 +271,8 @@ test("ordinary workspaces and server work retain local keys alongside separately
   const agents: Array<{ child: ReturnType<typeof Bun.spawn>; output: Promise<string> }> = [];
   let terminal: WebSocket | undefined;
   let failure: unknown;
+  let diagnostics = "";
+  const errors: unknown[] = [];
   try {
     await mkdir(home, { mode: 0o700 });
     await mkdir(project, { mode: 0o700 });
@@ -409,8 +414,7 @@ test("ordinary workspaces and server work retain local keys alongside separately
   } catch (error) { failure = error; }
   finally {
     terminal?.close();
-    const diagnostics = nodes.map(meshNodeDiagnostics).join("\n");
-    const errors: unknown[] = [];
+    diagnostics = nodes.map(meshNodeDiagnostics).join("\n");
     for (const node of nodes) {
       try { await stopMeshNode(node); } catch (error) { errors.push(error); }
     }
@@ -421,7 +425,7 @@ test("ordinary workspaces and server work retain local keys alongside separately
     }
     if (previousTmpdir === undefined) delete process.env["TMPDIR"]; else process.env["TMPDIR"] = previousTmpdir;
     await rm(directory, { recursive: true, force: true });
-    if (failure) throw new Error(`General SSH-key workflow failed.\n${diagnostics}`, { cause: failure });
-    if (errors.length) throw new AggregateError(errors, "General SSH-key workflow cleanup failed.");
   }
+  if (failure) throw new Error(`General SSH-key workflow failed.\n${diagnostics}`, { cause: failure });
+  if (errors.length) throw new AggregateError(errors, "General SSH-key workflow cleanup failed.");
 }, 120_000);

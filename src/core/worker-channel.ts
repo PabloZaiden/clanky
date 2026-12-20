@@ -22,6 +22,8 @@ export async function writeWorkerChannel(
 ): Promise<void> {
   const staged = `${filePath}.pending-${crypto.randomUUID()}`;
   let operationError: unknown;
+  let hasOperationError = false;
+  let cleanupError: unknown;
   try {
     if (!await executor.writeFile(staged, `${channel}\n`)) {
       throw new DomainError("worker_release_channel_save_failed", "Cannot stage the worker release channel.");
@@ -32,17 +34,23 @@ export async function writeWorkerChannel(
     }
   } catch (error) {
     operationError = error;
-    throw error;
+    hasOperationError = true;
   } finally {
     try {
       if (await executor.fileExists(staged)
         && !await executor.deletePath(staged, { kind: "file", recursive: false })) {
-        throw new Error("Cannot delete the staged channel file.");
+        cleanupError = new DomainError("worker_release_channel_save_failed", "Cannot remove the staged worker release channel.", {
+          cause: operationError === undefined
+            ? new Error("Cannot delete the staged channel file.")
+            : new AggregateError([operationError, new Error("Cannot delete the staged channel file.")]),
+        });
       }
     } catch (error) {
-      throw new DomainError("worker_release_channel_save_failed", "Cannot remove the staged worker release channel.", {
+      cleanupError = new DomainError("worker_release_channel_save_failed", "Cannot remove the staged worker release channel.", {
         cause: operationError === undefined ? error : new AggregateError([operationError, error]),
       });
     }
   }
+  if (cleanupError !== undefined) throw cleanupError;
+  if (hasOperationError) throw operationError;
 }

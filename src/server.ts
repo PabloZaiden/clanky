@@ -292,24 +292,9 @@ async function stopMeshWorkerReconciliation(): Promise<void> {
 function startMacWorkerPermissionPreflight(): void {
   // Native FFI calls are synchronous; keep them off the Mesh server's event loop.
   let worker: Worker | undefined;
-  let workerSourceUrl: string | undefined;
-  const releaseWorkerSource = (): void => {
-    if (workerSourceUrl) {
-      URL.revokeObjectURL(workerSourceUrl);
-      workerSourceUrl = undefined;
-    }
-  };
 
   try {
-    const workerSource = typeof __CLANKY_MACOS_WORKER_PERMISSION_PREFLIGHT_SOURCE__ === "string"
-      ? __CLANKY_MACOS_WORKER_PERMISSION_PREFLIGHT_SOURCE__
-      : undefined;
-    const workerUrl = workerSource
-      ? (workerSourceUrl = URL.createObjectURL(
-          new Blob([workerSource], { type: "text/javascript" }),
-        ))
-      : new URL("./core/macos-worker-permissions.worker.ts", import.meta.url);
-    worker = new Worker(workerUrl, {
+    worker = new Worker(new URL("./core/macos-worker-permissions.worker.ts", import.meta.url), {
       name: "clanky-macos-worker-permission-preflight",
       ref: false,
     });
@@ -324,9 +309,6 @@ function startMacWorkerPermissionPreflight(): void {
         log.error("macOS worker permission preflight failed", {
           error: message.error,
         });
-        releaseWorkerSource();
-      } else {
-        releaseWorkerSource();
       }
     };
     permissionWorker.onerror = (event) => {
@@ -334,7 +316,6 @@ function startMacWorkerPermissionPreflight(): void {
         error: event.message,
       });
       permissionWorker.terminate();
-      releaseWorkerSource();
     };
     const request: MacWorkerPermissionPreflightRequest = {
       homeDirectory: process.env["HOME"]?.trim() || homedir(),
@@ -342,7 +323,6 @@ function startMacWorkerPermissionPreflight(): void {
     permissionWorker.postMessage(request);
   } catch (error) {
     worker?.terminate();
-    releaseWorkerSource();
     log.error("Unable to start macOS worker permission preflight", {
       error: String(error),
     });

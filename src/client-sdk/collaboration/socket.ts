@@ -97,34 +97,43 @@ export class CollaborationSocketBridge {
   private async pump(): Promise<void> {
     const stream = await this.runtime.client.openSocket({ ...this.operation, signal: this.abort.signal });
     this.stream = stream;
+    let pumpError: unknown;
+    let hasPumpError = false;
+    let cleanupError: unknown;
     try {
-      if (this.closed) return;
-      this.opening.resolve();
-      for (const frame of this.pending.splice(0)) stream.send(frame);
-      this.pendingBytes = 0;
-      while (!this.closed) {
-        const frame = await stream.next();
-        if (frame.kind === "closed") {
-          this.close(previewWebSocketCloseCode(frame.code), frame.reason);
-          return;
+      if (!this.closed) {
+        this.opening.resolve();
+        for (const frame of this.pending.splice(0)) stream.send(frame);
+        this.pendingBytes = 0;
+        while (!this.closed) {
+          const frame = await stream.next();
+          if (frame.kind === "closed") {
+            this.close(previewWebSocketCloseCode(frame.code), frame.reason);
+            break;
+          }
+          if (!this.socket || this.socket.getBufferedAmount() > COLLABORATION_SOCKET_MAX_PENDING_BYTES) {
+            throw new DomainError("collaboration_connection_capacity", "The local workspace socket is too slow.");
+          }
+          const result = this.socket.send(frame.kind === "text"
+            ? qualifyCollaborationSocketFrame(this.runtime.connection.id, this.operation.kind, frame.text) : frame.bytes);
+          if (result === 0) throw new DomainError("collaboration_disconnected", "The local workspace socket is closed.");
         }
-        if (!this.socket || this.socket.getBufferedAmount() > COLLABORATION_SOCKET_MAX_PENDING_BYTES) {
-          throw new DomainError("collaboration_connection_capacity", "The local workspace socket is too slow.");
-        }
-        const result = this.socket.send(frame.kind === "text"
-          ? qualifyCollaborationSocketFrame(this.runtime.connection.id, this.operation.kind, frame.text) : frame.bytes);
-        if (result === 0) throw new DomainError("collaboration_disconnected", "The local workspace socket is closed.");
       }
+    } catch (error) {
+      pumpError = error;
+      hasPumpError = true;
     } finally {
       stream.abort(1000, "Workspace socket stopped");
       try {
         await stream.waitUntilTransportClosed();
       } catch (cause) {
-        throw new DomainError("mesh_relay_transport_cleanup_failed", "The workspace socket transport did not close.", { cause });
+        cleanupError = new DomainError("mesh_relay_transport_cleanup_failed", "The workspace socket transport did not close.", { cause });
       } finally {
         stream.dispose();
       }
     }
+    if (cleanupError !== undefined) throw cleanupError;
+    if (hasPumpError) throw pumpError;
   }
 
   async stop(code = 1000, reason = "Local workspace socket closed"): Promise<void> {

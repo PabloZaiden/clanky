@@ -3,6 +3,9 @@
  */
 
 import "reflect-metadata";
+import { z } from "zod";
+
+z.config({ jitless: true });
 
 try {
   const args = Bun.argv.slice(2);
