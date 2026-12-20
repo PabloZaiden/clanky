@@ -242,6 +242,21 @@ export class LiveVoiceManager {
     return { ...call.state };
   }
 
+  setMediaState(
+    id: string,
+    clientId: string,
+    update: {
+      videoSource?: "off" | "camera" | "screen";
+      videoLabel?: string | null;
+      appAudioActive?: boolean;
+      appAudioLabel?: string | null;
+    },
+  ): LiveVoiceCallState {
+    const call = this.requireCall(id, clientId);
+    call.setMediaState(update);
+    return { ...call.state };
+  }
+
   submitCameraSnapshot(
     id: string,
     clientId: string,

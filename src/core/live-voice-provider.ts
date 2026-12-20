@@ -35,6 +35,35 @@ const LIVE_VOICE_DIRECT_REQUEST_GUIDANCE = [
   "Use reported speech only when the user explicitly requests a quotation, a summary or relaying another person's words.",
 ].join(" ");
 
+const LIVE_VOICE_GROUP_CALL_GUIDANCE = [
+  "External app audio & group-call policy:",
+  "- When external application audio (such as a video call in Microsoft Teams, Google Meet, Zoom, or another app) is attached to this call, treat the session as a multi-participant group call.",
+  "- Listen passively to the full ongoing conversation so you retain all context, decisions, and references, but stay completely silent during human-to-human discussion.",
+  "- Respond or delegate ONLY when someone addresses you directly (for example as 'Clanky') or clearly directs a request to you. Never interrupt, comment on, or answer side conversations between other participants.",
+  "- While in a group call, keep spoken replies extra brief (1-2 short sentences) so you never talk over the room; leave longer technical details in the chat.",
+  "- When external application audio is detached, return to normal one-on-one conversation with the user.",
+].join("\n");
+
+const LIVE_VOICE_VIDEO_POLICY_CHAT_CLIENT = [
+  "Camera policy:",
+  "- When the user shares live camera video or a live shared screen, answer questions about what is visible directly and concisely. When viewing a shared screen, read visible code, errors, UI, or logs carefully; if small text is unclear, ask the user to zoom in or focus that window.",
+  "- When video is off, treat earlier images as history and say you have no live view if asked what is visible now.",
+  "- While camera or screen sharing is active, a current frame is automatically attached whenever a request is sent to the chat agent.",
+].join("\n");
+
+const LIVE_VOICE_VIDEO_POLICY_CHAT_REDACTOR = [
+  "Camera policy:",
+  "- When the user shares live camera video or a live shared screen, answer questions about what is visible directly and concisely. When viewing a shared screen, read visible code, errors, UI, or logs carefully; if small text is unclear, ask the user to zoom in or focus that window.",
+  "- When video is off, treat earlier images as history and say you have no live view if asked what is visible now.",
+  "- While camera or screen sharing is active, the chat dispatcher decides per request whether to attach a live visual snapshot for the coding agent.",
+].join("\n");
+
+const LIVE_VOICE_VIDEO_POLICY_GLOBAL = [
+  "Camera policy:",
+  "- When the user shares live camera video or a live shared screen, answer questions about what is visible directly and concisely. When viewing a shared screen, read visible code, errors, UI, or logs carefully; if small text is unclear, ask the user to zoom in or focus that window.",
+  "- When video is off, treat earlier images as history and say you have no live view if asked what is visible now.",
+].join("\n");
+
 export interface LiveVoiceCredentials extends VoiceProviderCredentials {
   model: string;
   textModel?: string;
@@ -114,10 +143,9 @@ function buildChatBoundInstructions(
     "Interruption policy:",
     "- Interrupting your speech, muting, or ending this voice call does not stop work running in the chat.",
     "",
-    "Camera policy:",
-    "- When the user shares live camera video, answer questions about the camera view directly and concisely. If a detail or small text is unclear, ask for a closer look.",
-    "- When the camera is off, treat earlier images as history and say you have no live view if asked what is visible now.",
-    "- While the camera is active, a current camera frame is automatically attached whenever a request is sent to the chat agent.",
+    useRedactor ? LIVE_VOICE_VIDEO_POLICY_CHAT_REDACTOR : LIVE_VOICE_VIDEO_POLICY_CHAT_CLIENT,
+    "",
+    LIVE_VOICE_GROUP_CALL_GUIDANCE,
     "",
     ...delegationPolicy,
     "",
@@ -137,13 +165,14 @@ function buildChatRedactorInstructions(target: LiveVoiceChatSessionTarget): stri
     "On every delegated turn, you MUST call exactly one tool: either `send_to_chat` or `keep_in_voice`.",
     LIVE_VOICE_DIRECT_REQUEST_GUIDANCE,
     "Call `send_to_chat` when the user wants this chat's coding agent to act, investigate, inspect, edit, run commands, debug, plan, answer a technical question, continue the chat's work, OR when a previously agreed verbal or visual/camera trigger just occurred.",
-    "Call `keep_in_voice` when the user is still thinking aloud without asking to send yet, setting up or clarifying a deferred trigger rule (for example 'don't send yet' or 'wait until I say X / wink'), making small talk, or asking a quick conversational question already covered in the conversation.",
+    "Call `keep_in_voice` when the user is still thinking aloud without asking to send yet, setting up or clarifying a deferred trigger rule (for example 'don't send yet' or 'wait until I say X / wink'), making small talk, when external application audio is attached and participants are only talking to each other without directing a request to Clanky, or asking a quick conversational question already covered in the conversation.",
     "Visual and deferred trigger rule: if the conversation already agreed on a visual/camera trigger (such as winking, nodding, raising a hand, or showing an object) and Voice acknowledged the rule and delegated this turn — even with no new user speech — trust that Voice observed the trigger and call `send_to_chat` immediately with only the agreed task. Never doubt whether the visual trigger occurred.",
     "When composing `send_to_chat.message`:",
     "- Write a clean, self-contained direct imperative or first-person request in the user's language.",
     "- Strip filler words, false starts, discarded ideas/self-corrections, conversational meta-chatter ('don't send yet', 'okay send it now'), and trigger mechanics (never mention winking, the camera, gestures, or trigger phrases unless the task itself is about them).",
-    "- Resolve implicit references (such as 'the second one', 'that option', 'do that') into an explicit, self-contained instruction using the chat history and voice conversation.",
+    "- Resolve implicit references (such as 'the second one', 'that option', 'do that', or decisions participants just agreed on in a group call) into an explicit, self-contained instruction using the full chat history and voice conversation.",
     "- Strictly preserve the user's exact scope and constraints. Never broaden or escalate the task: for example, never expand 'investigate why X fails' into 'investigate and fix X', and never drop negative constraints such as 'without touching tests'.",
+    "Set `send_to_chat.includeVisualSnapshot` to `true` when live camera or shared screen video is active and seeing the current frame helps the coding agent fulfill the request (such as inspecting UI, layout, errors, code shown on screen, visual questions, or references to what is visible). Set it to `false` when video is off or the request is purely non-visual (such as git commands, backend logic, or text-only follow-ups that do not depend on the screen).",
     "Supply `send_to_chat.intention` as a few plain-text words in the user's language describing the request being sent, at most 80 characters, with no credentials, API paths, JSON, or claims of completion.",
     "After calling `send_to_chat`: if it succeeded, do NOT answer the user's technical request, invent results, or ask follow-up questions; finish with a single minimal acknowledgement ('Sent.') because the chat agent runs asynchronously and will report results later. If `send_to_chat` failed or returned status 'unknown', explain the failure concisely in the user's language without retrying.",
     "After calling `keep_in_voice`: respond concisely in the user's language based on `voiceReply` so Voice replies naturally without touching the chat.",
@@ -167,9 +196,9 @@ function buildGlobalInstructions(personalInstructions?: string): string {
     "Interruption policy:",
     "- Interrupting your speech, muting, or ending this call does not stop chat work.",
     "",
-    "Camera policy:",
-    "- When the user shares live camera video, answer questions about the camera view directly and concisely. If a detail or small text is unclear, ask for a closer look.",
-    "- When the camera is off, treat earlier images as history and say you have no live view if asked what is visible now.",
+    LIVE_VOICE_VIDEO_POLICY_GLOBAL,
+    "",
+    LIVE_VOICE_GROUP_CALL_GUIDANCE,
     "",
     "Delegation policy:",
     "- Backend tools: Clanky's Responses backend for app lookups, work status, chat/workspace/host operations, selective watching, client navigation, and ending the voice call.",

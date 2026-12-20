@@ -107,10 +107,25 @@ export const LiveVoiceHeartbeatSchema = z.object({
   context: ControlClientContextSchema,
 }).strict();
 export const LiveVoiceCloseSchema = z.object({ clientId: z.string().uuid() }).strict();
+export const LiveVoiceVideoSourceSchema = z.enum(["off", "camera", "screen"]);
+
 export const LiveVoiceCameraStateSchema = z.object({
   clientId: z.string().uuid(),
   active: z.boolean(),
+  source: LiveVoiceVideoSourceSchema.optional(),
+  label: z.string().trim().max(200).nullable().optional(),
 }).strict();
+
+export const LiveVoiceMediaStateSchema = z.object({
+  clientId: z.string().uuid(),
+  videoSource: LiveVoiceVideoSourceSchema.optional(),
+  videoLabel: z.string().trim().max(200).nullable().optional(),
+  appAudioActive: z.boolean().optional(),
+  appAudioLabel: z.string().trim().max(200).nullable().optional(),
+}).strict();
+
+export type LiveVoiceVideoSource = z.infer<typeof LiveVoiceVideoSourceSchema>;
+export type LiveVoiceMediaStateUpdate = Omit<z.infer<typeof LiveVoiceMediaStateSchema>, "clientId">;
 export const LiveVoiceSnapshotSchema = z.object({
   clientId: z.string().uuid(),
   requestId: z.string().uuid(),

@@ -222,8 +222,11 @@ final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDow
         webView.configuration.userContentController.removeScriptMessageHandler(
             forName: "webappToolbar", contentWorld: .page)
         #elseif os(macOS)
+        browser.nativeLiveVoiceMedia.stopAllSync()
         webView.configuration.userContentController.removeScriptMessageHandler(
             forName: NativeContextMenu.handlerName, contentWorld: .page)
+        webView.configuration.userContentController.removeScriptMessageHandler(
+            forName: NativeLiveVoiceMedia.handlerName, contentWorld: .page)
         #endif
         if webView === browser.webView {
             #if os(iOS)
@@ -436,6 +439,8 @@ final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDow
         browser.previews.documentClosed("The owning Clanky document navigated.")
         #if os(iOS)
         browser.nativeToolbar.clear()
+        #elseif os(macOS)
+        browser.nativeLiveVoiceMedia.stopAllSync()
         #endif
     }
 

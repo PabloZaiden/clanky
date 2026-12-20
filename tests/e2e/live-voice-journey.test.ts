@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
+import { AppAudioEchoSuppressor } from "../../src/lib/live-voice-audio-mixer";
 import { E2EApplication } from "./support/application";
 import { getMeshTestTls } from "./support/mesh-tls";
 import { pollUntil } from "./support/polling";
@@ -332,6 +333,7 @@ test("chat-bound Live Voice works without a separate text model, bridges real ch
     expect(chatInstructions).toContain("Backchannel policy:");
     expect(chatInstructions).toContain("Interruption policy:");
     expect(chatInstructions).toContain("Camera policy:");
+    expect(chatInstructions).toContain("External app audio & group-call policy:");
     expect(chatInstructions).toContain("Delegation policy:");
     expect(chatInstructions).not.toContain("<|SpawnThinking|>");
 
@@ -547,6 +549,98 @@ test("chat-bound Live Voice works without a separate text model, bridges real ch
         method: "POST",
         body: JSON.stringify({ clientId, active: false }),
       });
+
+      // Verify /media switches cleanly to screen sharing + external app audio (group-call mode)
+      // and attaches a screen-labeled JPEG snapshot on chat delegation.
+      await application.json(`/api/voice/live/${chatSession.call.id}/media`, {
+        method: "POST",
+        body: JSON.stringify({
+          clientId,
+          videoSource: "screen",
+          videoLabel: "Main Display",
+          appAudioActive: true,
+          appAudioLabel: "Microsoft Teams",
+        }),
+      });
+      await pollUntil(
+        () => fakeLive.sidebandEvents.filter((entry) => entry.callId === providerChatCallId),
+        (events) => events.some(
+          (entry) => entry.event["type"] === "session.thinking.append"
+            && String(entry.event["content"] ?? "").includes("Microsoft Teams")
+            && String(entry.event["content"] ?? "").includes("Clanky")
+            && String(entry.event["content"] ?? "").includes("Main Display"),
+        ),
+        { description: "group-call app audio and screen share context over sideband", timeoutMs: 5_000 },
+      );
+
+      // Group-call mode preserves full spoken context without regex stripping,
+      // and instructs the coding agent to keep spoken summaries extra brief.
+      const contextBeforeRequest = "We agreed to keep the header dark.";
+      const screenPrompt = "Clanky, check the build error on my shared screen.";
+      fakeLive.sendToSideband(providerChatCallId, {
+        type: "session.input_transcript.delta",
+        event_id: "evt-in-chatter-1",
+        delta: `${contextBeforeRequest} `,
+        start_ms: 2150,
+        end_ms: 2400,
+      });
+      fakeLive.sendToSideband(providerChatCallId, {
+        type: "session.input_transcript.delta",
+        event_id: "evt-in-screen-1",
+        delta: screenPrompt,
+        start_ms: 9000,
+        end_ms: 9400,
+      });
+      fakeLive.sendToSideband(providerChatCallId, {
+        type: "session.delegation.created",
+        delegation: {
+          id: "del-chat-screen",
+          target: "client",
+        },
+        offset_ms: 9400,
+      });
+      await pollUntil(
+        () => fakeLive.sidebandEvents.filter((entry) => entry.callId === providerChatCallId),
+        (events) => events.some(
+          (entry) => entry.event["type"] === "session.commentary.append"
+            && entry.event["delegation_id"] === "del-chat-screen",
+        ),
+        { description: "screen-attached chat commentary over sideband", timeoutMs: 12_000 },
+      );
+      const afterScreenSnapshot = await waitChatIdle();
+      expect(snapshotRequests.length).toBe(2);
+      const expectedCombined = `${contextBeforeRequest} ${screenPrompt}`;
+      const screenUserMessage = afterScreenSnapshot.transcript.messages.find(
+        (message) => message.role === "user" && message.content === expectedCombined,
+      );
+      expect(screenUserMessage?.content).toBe(expectedCombined);
+      expect(screenUserMessage?.attachments?.length).toBe(1);
+      expect(screenUserMessage?.attachments?.[0]?.filename).toMatch(/^live-screen-.*\.jpg$/u);
+      const assistantAfterScreen = afterScreenSnapshot.transcript.messages
+        .filter((message) => message.role === "assistant")
+        .at(-1);
+      expect(assistantAfterScreen?.content).toContain("A multi-person call is active: keep the spoken summary extra brief");
+      expect(assistantAfterScreen?.content).toContain("A current frame from the user's shared screen is attached to this turn.");
+      expect(assistantAfterScreen?.content).toContain("E2E image received: image/jpeg; JPEG signature OK");
+
+      await application.json(`/api/voice/live/${chatSession.call.id}/media`, {
+        method: "POST",
+        body: JSON.stringify({
+          clientId,
+          videoSource: "off",
+          videoLabel: null,
+          appAudioActive: false,
+          appAudioLabel: null,
+        }),
+      });
+      await pollUntil(
+        () => fakeLive.sidebandEvents.filter((entry) => entry.callId === providerChatCallId),
+        (events) => events.some(
+          (entry) => entry.event["type"] === "session.thinking.append"
+            && String(entry.event["content"] ?? "").includes("External app audio is detached"),
+        ),
+        { description: "app audio deactivation context over sideband", timeoutMs: 5_000 },
+      );
     } finally {
       realtimeSocket.close();
     }
@@ -668,6 +762,7 @@ test("chat-bound Live Voice works without a separate text model, bridges real ch
     expect(globalInstructions).toContain("Backchannel policy:");
     expect(globalInstructions).toContain("Interruption policy:");
     expect(globalInstructions).toContain("Camera policy:");
+    expect(globalInstructions).toContain("External app audio & group-call policy:");
     expect(globalInstructions).toContain("Delegation policy:");
     expect(globalInstructions).not.toContain("<|SpawnThinking|>");
 
@@ -1011,6 +1106,75 @@ test("chat-bound Live Voice uses the intent redactor when models.text is configu
         body: JSON.stringify({ clientId, active: true }),
       });
 
+      // 2a. When the redactor sets includeVisualSnapshot=false, no frame is requested or attached.
+      const nonVisualIntent = "Check git status in the repository.";
+      fakeLive.sendToSideband(providerCallId, {
+        type: "session.delegation.created",
+        delegation: { id: "del-red-novisual", target: "responses" },
+      });
+      fakeLive.sendToSideband(providerCallId, {
+        type: "response.event",
+        delegation_id: "del-red-novisual",
+        event: { type: "response.created", response: { id: "resp-novisual-1" } },
+      });
+      fakeLive.sendToSideband(providerCallId, {
+        type: "response.event",
+        delegation_id: "del-red-novisual",
+        event: {
+          type: "response.output_item.done",
+          item: {
+            type: "function_call",
+            call_id: "call-novisual-1",
+            name: "send_to_chat",
+            arguments: JSON.stringify({
+              message: nonVisualIntent,
+              intention: "Checking git status",
+              includeVisualSnapshot: false,
+            }),
+          },
+        },
+      });
+      fakeLive.sendToSideband(providerCallId, {
+        type: "response.event",
+        delegation_id: "del-red-novisual",
+        event: { type: "response.completed", response: { id: "resp-novisual-1" } },
+      });
+      await pollUntil(
+        () => fakeLive.sidebandEvents.filter((entry) => entry.callId === providerCallId),
+        (events) => events.some(
+          (entry) => entry.event["type"] === "response.item.create"
+            && (entry.event["item"] as Record<string, unknown> | undefined)?.["call_id"] === "call-novisual-1",
+        ),
+        { description: "non-visual send_to_chat tool admission output", timeoutMs: 8_000 },
+      );
+      fakeLive.sendToSideband(providerCallId, {
+        type: "response.event",
+        delegation_id: "del-red-novisual",
+        event: { type: "response.created", response: { id: "resp-novisual-2" } },
+      });
+      fakeLive.sendToSideband(providerCallId, {
+        type: "response.event",
+        delegation_id: "del-red-novisual",
+        event: { type: "response.completed", response: { id: "resp-novisual-2" } },
+      });
+      const snapshotAfterNonVisual = await waitChatIdle();
+      expect(snapshotRequests.length).toBe(0);
+      const nonVisualMessage = snapshotAfterNonVisual.transcript.messages.find(
+        (message) => message.role === "user" && message.content === nonVisualIntent,
+      );
+      expect(nonVisualMessage).toBeDefined();
+      expect(nonVisualMessage?.attachments?.length ?? 0).toBe(0);
+      // Wait for non-visual commentary to flush so subsequent commentary assertion starts clean.
+      await pollUntil(
+        () => fakeLive.sidebandEvents.filter((entry) => entry.callId === providerCallId),
+        (events) => events.some((entry) => entry.event["type"] === "session.commentary.append"),
+        { description: "non-visual commentary flush", timeoutMs: 8_000 },
+      );
+      const priorCommentaryCount = fakeLive.sidebandEvents.filter(
+        (entry) => entry.callId === providerCallId && entry.event["type"] === "session.commentary.append",
+      ).length;
+
+      // 2b. When includeVisualSnapshot=true, a live JPEG frame is captured and attached.
       const redactedIntent = [
         "List our workspaces, verify the attached camera image, and update the homepage title to Main panel,",
         "while summarizing the active workspace directory, repository layout, current execution host configuration,",
@@ -1037,6 +1201,7 @@ test("chat-bound Live Voice uses the intent redactor when models.text is configu
             arguments: JSON.stringify({
               message: redactedIntent,
               intention: "Updating homepage title",
+              includeVisualSnapshot: true,
             }),
           },
         },
@@ -1072,10 +1237,10 @@ test("chat-bound Live Voice uses the intent redactor when models.text is configu
       const snapshotAfterSend = await waitChatIdle();
       expect(snapshotRequests.length).toBe(1);
       const userMessages = snapshotAfterSend.transcript.messages.filter((message) => message.role === "user");
-      expect(userMessages.length).toBe(1);
-      expect(userMessages[0]?.content).toBe(redactedIntent);
-      expect(userMessages[0]?.attachments?.length).toBe(1);
-      expect(userMessages[0]?.attachments?.[0]?.mimeType).toBe("image/jpeg");
+      expect(userMessages.length).toBe(2);
+      expect(userMessages[1]?.content).toBe(redactedIntent);
+      expect(userMessages[1]?.attachments?.length).toBe(1);
+      expect(userMessages[1]?.attachments?.[0]?.mimeType).toBe("image/jpeg");
 
       await pollUntil(
         () => fakeLive.sidebandEvents.filter((entry) => entry.callId === providerCallId),
@@ -1092,7 +1257,7 @@ test("chat-bound Live Voice uses the intent redactor when models.text is configu
       const earlyCommentary = fakeLive.sidebandEvents.filter(
         (entry) => entry.callId === providerCallId && entry.event["type"] === "session.commentary.append",
       );
-      expect(earlyCommentary.length).toBe(0);
+      expect(earlyCommentary.length).toBe(priorCommentaryCount);
 
       // Complete the redactor continuation response -> commentary flushes with delegation_id: null.
       fakeLive.sendToSideband(providerCallId, {
@@ -1107,17 +1272,20 @@ test("chat-bound Live Voice uses the intent redactor when models.text is configu
       });
 
       await pollUntil(
-        () => fakeLive.sidebandEvents.filter((entry) => entry.callId === providerCallId),
-        (events) => events.some((entry) => entry.event["type"] === "session.commentary.append"),
+        () => fakeLive.sidebandEvents.filter(
+          (entry) => entry.callId === providerCallId && entry.event["type"] === "session.commentary.append",
+        ),
+        (events) => events.length > priorCommentaryCount,
         { description: "commentary flush after redactor response.completed", timeoutMs: 8_000 },
       );
 
       const commentaryEvents = fakeLive.sidebandEvents.filter(
         (entry) => entry.callId === providerCallId && entry.event["type"] === "session.commentary.append",
       );
-      expect(commentaryEvents.length).toBe(1);
-      expect(commentaryEvents[0]?.event["delegation_id"]).toBeNull();
-      expect(String(commentaryEvents[0]?.event["content"] ?? "")).toContain("— final):");
+      expect(commentaryEvents.length).toBe(priorCommentaryCount + 1);
+      const latestCommentary = commentaryEvents[commentaryEvents.length - 1];
+      expect(latestCommentary?.event["delegation_id"]).toBeNull();
+      expect(String(latestCommentary?.event["content"] ?? "")).toContain("— final):");
       const replySidebandText = fakeLive.sidebandEvents
         .filter((entry) => entry.callId === providerCallId
           && (entry.event["type"] === "session.thinking.append" || entry.event["type"] === "session.commentary.append"))
@@ -1234,4 +1402,106 @@ test("chat-bound Live Voice uses the intent redactor when models.text is configu
     fakeLive.close();
     await application.cleanup();
   }
+});
+
+test("AppAudioEchoSuppressor suppresses delayed echo while preserving quieter independent speech and double-talk", () => {
+  const sampleRate = 24_000;
+  const blockSamples = 480; // 20 ms chunks
+  const rmsOf = (buf: Float32Array): number => {
+    let sum = 0;
+    for (let i = 0; i < buf.length; i += 1) sum += buf[i]! * buf[i]!;
+    return Math.sqrt(sum / Math.max(1, buf.length));
+  };
+  const makeDeterministicSignal = (totalSamples: number, seedStart: number, targetRms: number): Float32Array => {
+    // Band-limited speech-like deterministic signal (LPF-smoothed PRNG with distinct seed).
+    let state = seedStart >>> 0;
+    const raw = new Float32Array(totalSamples);
+    let lp = 0;
+    for (let i = 0; i < totalSamples; i += 1) {
+      state = (Math.imul(1664525, state) + 1013904223) >>> 0;
+      const white = (state / 0xffffffff) * 2 - 1;
+      lp = lp * 0.72 + white * 0.28;
+      raw[i] = lp;
+    }
+    const scale = targetRms / Math.max(1e-6, rmsOf(raw));
+    for (let i = 0; i < totalSamples; i += 1) raw[i] = raw[i]! * scale;
+    return raw;
+  };
+
+  const totalBlocks = 80; // 1.6s
+  const totalSamples = totalBlocks * blockSamples;
+  const refSignal = makeDeterministicSignal(totalSamples, 0x12345678, 0.114);
+  const independentVoice = makeDeterministicSignal(totalSamples, 0x9abcdef1, 0.054);
+  const delaySamples = Math.round(0.08 * sampleRate); // 80 ms echo delay
+
+  // 1. Pure delayed echo is heavily suppressed via NLMS + residual suppression.
+  const echoSuppressor = new AppAudioEchoSuppressor();
+  const echoTailOut = new Float32Array(blockSamples * 25);
+  let echoTailOffset = 0;
+  for (let b = 0; b < totalBlocks; b += 1) {
+    const start = b * blockSamples;
+    const refChunk = refSignal.subarray(start, start + blockSamples);
+    echoSuppressor.pushReferenceSamples(refChunk, sampleRate);
+    const echoChunk = new Float32Array(new ArrayBuffer(blockSamples * 4));
+    for (let i = 0; i < blockSamples; i += 1) {
+      const idx = start + i - delaySamples;
+      echoChunk[i] = idx >= 0 ? refSignal[idx]! * 0.65 : 0;
+    }
+    const res = echoSuppressor.processBlock(echoChunk, sampleRate);
+    if (b >= totalBlocks - 25) {
+      echoTailOut.set(res.output, echoTailOffset);
+      echoTailOffset += blockSamples;
+    }
+  }
+  const echoOutRms = rmsOf(echoTailOut);
+  expect(echoOutRms).toBeLessThan(0.012);
+
+  // 2. Quieter independent uncorrelated participant passes through on BOTH NLMS and fallback paths.
+  const independentSuppressor = new AppAudioEchoSuppressor();
+  const fallbackSuppressor = new AppAudioEchoSuppressor();
+  const indepTailOut = new Float32Array(blockSamples * 25);
+  let indepTailOffset = 0;
+  let fallbackPassedBlocks = 0;
+  for (let b = 0; b < totalBlocks; b += 1) {
+    const start = b * blockSamples;
+    const refChunk = refSignal.subarray(start, start + blockSamples);
+    const voiceChunk = new Float32Array(new ArrayBuffer(blockSamples * 4));
+    voiceChunk.set(independentVoice.subarray(start, start + blockSamples));
+    independentSuppressor.pushReferenceSamples(refChunk, sampleRate);
+    fallbackSuppressor.pushReferenceSamples(refChunk, sampleRate);
+    const res = independentSuppressor.processBlock(voiceChunk, sampleRate);
+    const fb = fallbackSuppressor.evaluateFallbackGain(voiceChunk, sampleRate, 20);
+    if (b >= totalBlocks - 25) {
+      indepTailOut.set(res.output, indepTailOffset);
+      indepTailOffset += blockSamples;
+      if (fb.gain > 0.85) fallbackPassedBlocks += 1;
+    }
+  }
+  expect(rmsOf(indepTailOut)).toBeGreaterThan(0.045);
+  expect(fallbackPassedBlocks).toBeGreaterThanOrEqual(22);
+
+  // 3. Simultaneous double-talk (delayed echo + quieter independent participant) preserves speech.
+  const doubleTalkSuppressor = new AppAudioEchoSuppressor();
+  const dtTailOut = new Float32Array(blockSamples * 20);
+  let dtTailOffset = 0;
+  for (let b = 0; b < totalBlocks; b += 1) {
+    const start = b * blockSamples;
+    const refChunk = refSignal.subarray(start, start + blockSamples);
+    doubleTalkSuppressor.pushReferenceSamples(refChunk, sampleRate);
+    const mixedChunk = new Float32Array(new ArrayBuffer(blockSamples * 4));
+    for (let i = 0; i < blockSamples; i += 1) {
+      const idx = start + i - delaySamples;
+      const echo = idx >= 0 ? refSignal[idx]! * 0.55 : 0;
+      // First 50 blocks train NLMS on echo alone; final 30 blocks add quieter remote barge-in.
+      const speech = b >= 50 ? independentVoice[start + i]! : 0;
+      mixedChunk[i] = echo + speech;
+    }
+    const res = doubleTalkSuppressor.processBlock(mixedChunk, sampleRate);
+    if (b >= totalBlocks - 20) {
+      dtTailOut.set(res.output, dtTailOffset);
+      dtTailOffset += blockSamples;
+    }
+  }
+  expect(rmsOf(dtTailOut)).toBeGreaterThan(0.032);
+  expect(doubleTalkSuppressor.getStats().bargeInFrames).toBeGreaterThan(10);
 });
