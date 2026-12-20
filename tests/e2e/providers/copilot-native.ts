@@ -740,9 +740,6 @@ async function dispatch(frame: JsonRpcMessage): Promise<void> {
       await save();
       result = { success: true };
       break;
-    case "session.list":
-      result = { sessions: [] };
-      break;
     case "runtime.shutdown":
       await Promise.all([...background.keys()].map(stopBackground));
       await save();

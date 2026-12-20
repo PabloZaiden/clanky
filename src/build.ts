@@ -12,7 +12,7 @@ const target = getBunCompileTargetFromArgs();
 const releaseTarget = target?.startsWith("bun-") ? target.slice("bun-".length) : target;
 const outfile = releaseTarget ? `dist/clanky-${releaseTarget}` : "dist/clanky";
 // The shared webapp builder compiles one server entrypoint, so embed the worker
-// bundle for standalone binaries.
+// bundle so both AOT and cross-compiled non-AOT binaries can spawn it.
 const permissionWorkerBuild = await Bun.build({
   entrypoints: ["src/core/macos-worker-permissions.worker.ts"],
   target: "bun",

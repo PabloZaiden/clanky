@@ -44,13 +44,24 @@ import {
   buildMeshTargetKey,
   buildMeshWorkspaceTargetKey,
 } from "./workspace-target-key";
-import { getSqlConnection, getSqlExecutor } from "./database";
+import { join } from "node:path";
+import { writeFile } from "node:fs/promises";
+import { getDataDir, getSqlConnection, getSqlExecutor } from "./database";
 import type { SqlExecutor } from "./sql-connection";
 import { InvalidMeshRelayRouteError } from "./errors";
 import { assertActiveControllerWorkerIdentity } from "./controller-relay-pairing";
 
 const log = createLogger("persistence:mesh");
 const MAX_MESH_WORKER_KILL_NONCES = 256;
+export const MESH_GRANTS_STAMP_FILENAME = "mesh-grants.stamp";
+
+async function notifyControllerGrantsChanged(): Promise<void> {
+  try {
+    await writeFile(join(getDataDir(), MESH_GRANTS_STAMP_FILENAME), `${String(Date.now())}\n`, { mode: 0o600 });
+  } catch {
+    // Best-effort wakeup signal; the worker also reconciles grants on its periodic fallback timer.
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Worker registrations (controller side)
@@ -848,6 +859,7 @@ export async function saveControllerGrant(
     controllerNodeId: input.controllerNodeId,
     instanceName: input.controllerInstanceName,
   });
+  await notifyControllerGrantsChanged();
 
   return grant;
 }
@@ -1003,6 +1015,7 @@ export async function revokeControllerGrant(
     throw new Error(`Controller grant not found: ${controllerNodeId}`);
   }
   log.info("Revoked controller grant", { controllerNodeId });
+  await notifyControllerGrantsChanged();
 }
 
 export async function deleteRevokedControllerGrant(
@@ -1018,6 +1031,7 @@ export async function deleteRevokedControllerGrant(
     );
   }
   log.info("Deleted revoked controller grant", { controllerNodeId });
+  await notifyControllerGrantsChanged();
 }
 
 /**

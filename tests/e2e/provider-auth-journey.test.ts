@@ -86,7 +86,7 @@ async function installProviderAuthFixtures(binDirectory: string): Promise<void> 
   }
 }
 
-test("local execution host detects provider auth, runs interactive sign-in flows, and invalidates model cache", async () => {
+test.concurrent("local execution host detects provider auth, runs interactive sign-in flows, and invalidates model cache", async () => {
   const application = await E2EApplication.create();
   try {
     await installProviderAuthFixtures(application.providerBinDirectory);
@@ -381,7 +381,7 @@ test("local execution host detects provider auth, runs interactive sign-in flows
   }
 });
 
-test("mesh worker advertises providerAuth capability, completes sign-in over Mesh RPC, and cleans up on revocation", async () => {
+test.concurrent("mesh worker advertises providerAuth capability, completes sign-in over Mesh RPC, and cleans up on revocation", async () => {
   const fixtureDirectory = await mkdtemp(join(tmpdir(), "clanky-provider-auth-mesh-"));
   const workerBin = join(fixtureDirectory, "worker-bin");
   const controllerHome = join(fixtureDirectory, "controller-home");
@@ -399,30 +399,37 @@ test("mesh worker advertises providerAuth capability, completes sign-in over Mes
     const command = await compiledClankyCommand();
 
     // Controller has NO fake providers on PATH; only the Mesh worker does.
-    const controller = await startMeshNode({
-      role: "controller",
-      command,
-      environment: {
-        HOME: controllerHome,
-        BASH_ENV: undefined,
-        ENV: undefined,
-      },
-    });
-    nodes.push(controller);
-
-    const worker = await startMeshNode({
-      role: "worker",
-      command,
-      outboundOnly: true,
-      instanceName: "auth-mesh-worker",
-      environment: {
-        HOME: workerHome,
-        PATH: `${workerBin}${delimiter}${process.env["PATH"] ?? ""}`,
-        BASH_ENV: undefined,
-        ENV: undefined,
-      },
-    });
-    nodes.push(worker);
+    const startups = [
+      startMeshNode({
+        role: "controller",
+        command,
+        environment: {
+          HOME: controllerHome,
+          BASH_ENV: undefined,
+          ENV: undefined,
+        },
+      }).then((node) => {
+        nodes.push(node);
+        return node;
+      }),
+      startMeshNode({
+        role: "worker",
+        command,
+        outboundOnly: true,
+        instanceName: "auth-mesh-worker",
+        environment: {
+          HOME: workerHome,
+          PATH: `${workerBin}${delimiter}${process.env["PATH"] ?? ""}`,
+          BASH_ENV: undefined,
+          ENV: undefined,
+        },
+      }).then((node) => {
+        nodes.push(node);
+        return node;
+      }),
+    ] as const;
+    await Promise.allSettled(startups);
+    const [controller, worker] = await Promise.all(startups);
     await enrollMeshWorker(controller, worker);
 
     const hosts = await pollUntil(
@@ -584,7 +591,7 @@ test("mesh worker advertises providerAuth capability, completes sign-in over Mes
   }
 });
 
-test("private workspace-scoped Mesh worker supports provider auth status and interactive Codex sign-in", async () => {
+test.concurrent("private workspace-scoped Mesh worker supports provider auth status and interactive Codex sign-in", async () => {
   const fixtureDirectory = await mkdtemp(join(tmpdir(), "clanky-provider-auth-private-mesh-"));
   const workerBin = join(fixtureDirectory, "worker-bin");
   const controllerHome = join(fixtureDirectory, "controller-home");

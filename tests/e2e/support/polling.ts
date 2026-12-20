@@ -3,7 +3,7 @@
  */
 
 const DEFAULT_POLL_TIMEOUT_MS = 5_000;
-const DEFAULT_POLL_INTERVAL_MS = 50;
+const DEFAULT_POLL_INTERVAL_MS = 20;
 
 export interface PollUntilOptions<T> {
   description: string;

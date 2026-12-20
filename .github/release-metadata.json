@@ -29,7 +29,7 @@
       "id": "linux-arm64",
       "os": "linux",
       "architecture": "arm64",
-      "runner": "ubuntu-24.04",
+      "runner": "ubuntu-24.04-arm",
       "bunTarget": "bun-linux-arm64"
     },
     {

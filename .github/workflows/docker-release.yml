@@ -8,11 +8,14 @@ env:
   REGISTRY: ghcr.io
 
 jobs:
-  build-and-push:
+  prepare:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write
+    outputs:
+      config: ${{ steps.release_metadata.outputs.config }}
+      matrix: ${{ steps.release_metadata.outputs.matrix }}
+      version: ${{ steps.version.outputs.version }}
 
     steps:
       - name: Checkout repository
@@ -29,6 +32,7 @@ jobs:
           set -euo pipefail
           bun run release:metadata:check
           echo "config=$(bun scripts/release-metadata.ts docker-config release)" >> "$GITHUB_OUTPUT"
+          echo "matrix=$(bun scripts/release-metadata.ts docker-matrix release)" >> "$GITHUB_OUTPUT"
 
       - name: Resolve release version
         id: version
@@ -36,6 +40,21 @@ jobs:
         with:
           mode: release
           update_package_version: false
+
+  build:
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -53,47 +72,132 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Extract server metadata (tags, labels)
+      - name: Extract server metadata (labels)
         id: meta_server
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: ${{ env.REGISTRY }}/${{ fromJSON(steps.release_metadata.outputs.config).images.server.name }}
-          tags: ${{ fromJSON(steps.release_metadata.outputs.config).tags }}
+          images: ${{ env.REGISTRY }}/${{ fromJSON(needs.prepare.outputs.config).images.server.name }}
+          tags: ${{ fromJSON(needs.prepare.outputs.config).tags }}
 
-      - name: Extract relay metadata (tags, labels)
+      - name: Extract relay metadata (labels)
         id: meta_relay
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: ${{ env.REGISTRY }}/${{ fromJSON(steps.release_metadata.outputs.config).images.relay.name }}
-          tags: ${{ fromJSON(steps.release_metadata.outputs.config).tags }}
+          images: ${{ env.REGISTRY }}/${{ fromJSON(needs.prepare.outputs.config).images.relay.name }}
+          tags: ${{ fromJSON(needs.prepare.outputs.config).tags }}
 
-      - name: Build and push server image
+      - name: Build and push server image by digest
+        id: build_server
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: Dockerfile
-          target: ${{ fromJSON(steps.release_metadata.outputs.config).images.server.dockerfileTarget }}
-          push: true
-          tags: ${{ steps.meta_server.outputs.tags }}
+          target: ${{ fromJSON(needs.prepare.outputs.config).images.server.dockerfileTarget }}
+          platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta_server.outputs.labels }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ fromJSON(needs.prepare.outputs.config).images.server.name }},push-by-digest=true,name-canonical=true,push=true
           build-args: |
-            CLANKY_VERSION=${{ steps.version.outputs.version }}
+            CLANKY_VERSION=${{ needs.prepare.outputs.version }}
             CLANKY_REVISION=${{ github.sha }}
-          cache-from: type=gha,scope=clanky
-          cache-to: type=gha,mode=max,scope=clanky
-          platforms: ${{ fromJSON(steps.release_metadata.outputs.config).platforms }}
+          cache-from: type=gha,scope=clanky-${{ matrix.targetArch }}
+          cache-to: type=gha,mode=max,scope=clanky-${{ matrix.targetArch }}
 
-      - name: Build and push relay image
+      - name: Build and push relay image by digest
+        id: build_relay
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: Dockerfile
-          target: ${{ fromJSON(steps.release_metadata.outputs.config).images.relay.dockerfileTarget }}
-          push: true
-          tags: ${{ steps.meta_relay.outputs.tags }}
+          target: ${{ fromJSON(needs.prepare.outputs.config).images.relay.dockerfileTarget }}
+          platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta_relay.outputs.labels }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ fromJSON(needs.prepare.outputs.config).images.relay.name }},push-by-digest=true,name-canonical=true,push=true
           build-args: |
-            CLANKY_VERSION=${{ steps.version.outputs.version }}
+            CLANKY_VERSION=${{ needs.prepare.outputs.version }}
             CLANKY_REVISION=${{ github.sha }}
-          cache-from: type=gha,scope=clanky
-          platforms: ${{ fromJSON(steps.release_metadata.outputs.config).platforms }}
+          cache-from: type=gha,scope=clanky-${{ matrix.targetArch }}
+
+      - name: Export image digests
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/digests
+          printf '%s\n' "${{ steps.build_server.outputs.digest }}" > "/tmp/digests/server-${{ matrix.targetArch }}"
+          printf '%s\n' "${{ steps.build_relay.outputs.digest }}" > "/tmp/digests/relay-${{ matrix.targetArch }}"
+
+      - name: Upload image digests
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docker-digests-${{ matrix.targetArch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Download image digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: /tmp/digests
+          pattern: docker-digests-*
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract server metadata (tags)
+        id: meta_server
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.REGISTRY }}/${{ fromJSON(needs.prepare.outputs.config).images.server.name }}
+          tags: ${{ fromJSON(needs.prepare.outputs.config).tags }}
+
+      - name: Extract relay metadata (tags)
+        id: meta_relay
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.REGISTRY }}/${{ fromJSON(needs.prepare.outputs.config).images.relay.name }}
+          tags: ${{ fromJSON(needs.prepare.outputs.config).tags }}
+
+      - name: Create and push multi-arch manifests
+        env:
+          SERVER_IMAGE: ${{ env.REGISTRY }}/${{ fromJSON(needs.prepare.outputs.config).images.server.name }}
+          SERVER_TAGS: ${{ steps.meta_server.outputs.tags }}
+          RELAY_IMAGE: ${{ env.REGISTRY }}/${{ fromJSON(needs.prepare.outputs.config).images.relay.name }}
+          RELAY_TAGS: ${{ steps.meta_relay.outputs.tags }}
+        run: |
+          set -euo pipefail
+          publish_manifest() {
+            local prefix="$1"
+            local image="$2"
+            local raw_tags="$3"
+            local tag_args=()
+            while IFS= read -r tag; do
+              [ -n "$tag" ] && tag_args+=(-t "$tag")
+            done <<< "$raw_tags"
+            local source_args=()
+            for digest_file in "/tmp/digests/${prefix}-"*; do
+              local digest
+              digest="$(tr -d '[:space:]' < "$digest_file")"
+              test -n "$digest"
+              source_args+=("${image}@${digest}")
+            done
+            test "${#tag_args[@]}" -gt 0
+            test "${#source_args[@]}" -gt 0
+            docker buildx imagetools create "${tag_args[@]}" "${source_args[@]}"
+          }
+
+          publish_manifest server "$SERVER_IMAGE" "$SERVER_TAGS"
+          publish_manifest relay "$RELAY_IMAGE" "$RELAY_TAGS"

@@ -17,7 +17,18 @@ interface TestResult {
 }
 
 const rootDirectory = `${import.meta.dir}/..`;
-const DEFAULT_MAX_WORKERS = 6;
+const DEFAULT_MAX_WORKERS = 8;
+const HEAVY_TEST_PRIORITY = [
+  "tests/e2e/provider-quota-journey.test.ts",
+  "tests/e2e/mesh-journey.test.ts",
+  "tests/e2e/workspace-mcp-journey.test.ts",
+  "tests/e2e/provider-auth-journey.test.ts",
+  "tests/e2e/cli-session-import-journey.test.ts",
+  "tests/e2e/relay-persistence.test.ts",
+  "tests/e2e/multirepo-journey.test.ts",
+  "tests/e2e/live-voice-journey.test.ts",
+  "tests/e2e/native-provider-journey.test.ts",
+] as const;
 const E2E_PORT_RANGE_START = 16_000;
 const E2E_PORT_RANGE_END = 31_999;
 const testFilePattern = "tests/**/*.test.{ts,tsx,js,jsx}";
@@ -136,7 +147,11 @@ async function validateTestArchitecture(): Promise<void> {
   }
 }
 
-async function runFile(file: string, portRange: string): Promise<TestResult> {
+function resolveFileConcurrency(): number {
+  return Math.max(2, Math.min(4, Math.floor(availableParallelism() / 2)));
+}
+
+async function runFile(file: string, portRange: string, fileConcurrency: number): Promise<TestResult> {
   const startedAt = performance.now();
   const command = [
     process.execPath,
@@ -147,7 +162,7 @@ async function runFile(file: string, portRange: string): Promise<TestResult> {
     "--isolate",
     "--no-orphans",
     "--max-concurrency",
-    "1",
+    String(fileConcurrency),
     file,
   ];
   const directory = await mkdtemp(join(tmpdir(), "clanky-test-environment-"));
@@ -196,16 +211,26 @@ async function main(): Promise<void> {
   const mode = parseMode(process.argv[2]);
   await validateTestArchitecture();
   const discovered = await globFiles(e2eTestFilePattern);
-  const files = mode === "mesh"
+  const selected = mode === "mesh"
     ? discovered.filter((file) => file === meshTestFile)
     : mode === "all"
       ? discovered.filter((file) => !Object.values<string>(optionalTests).includes(file))
       : discovered.filter((file) => file === optionalTests[mode]);
+  const files = [...selected].sort((left, right) => {
+    const leftRank = HEAVY_TEST_PRIORITY.indexOf(left as (typeof HEAVY_TEST_PRIORITY)[number]);
+    const rightRank = HEAVY_TEST_PRIORITY.indexOf(right as (typeof HEAVY_TEST_PRIORITY)[number]);
+    if (leftRank !== -1 || rightRank !== -1) {
+      return (leftRank === -1 ? Number.MAX_SAFE_INTEGER : leftRank)
+        - (rightRank === -1 ? Number.MAX_SAFE_INTEGER : rightRank);
+    }
+    return left.localeCompare(right);
+  });
   if (files.length === 0) {
     throw new Error(`No E2E tests discovered for mode ${mode}`);
   }
 
   const workerCapacity = resolveWorkerCapacity(files.length);
+  const fileConcurrency = resolveFileConcurrency();
   console.log(
     `Running ${String(files.length)} sanity file(s) with ${String(workerCapacity)} worker(s).`,
   );
@@ -216,7 +241,7 @@ async function main(): Promise<void> {
     const portRange = workerPortRange(workerIndex, workerCapacity);
     while (nextFile < files.length) {
       const file = files[nextFile++]!;
-      results.push(await runFile(file, portRange));
+      results.push(await runFile(file, portRange, fileConcurrency));
     }
   }
   await Promise.all(Array.from({ length: workerCapacity }, (_, index) => runWorker(index)));

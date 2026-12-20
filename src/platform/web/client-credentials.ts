@@ -84,6 +84,11 @@ async function withNativeCredentialLock<T>(
   };
   signal?.addEventListener("abort", cancel, { once: true });
   if (signal?.aborted) cancel();
+  let result!: T;
+  let operationError: unknown;
+  let hasOperationError = false;
+  let cancelError: unknown;
+  let hasCancelError = false;
   try {
     let response: unknown;
     try {
@@ -97,9 +102,11 @@ async function withNativeCredentialLock<T>(
     if (value === null) await store.remove(baseUrl);
     else if (value !== undefined) await store.write(parseSavedCredentials(value, baseUrl));
     signal?.throwIfAborted();
-    const result = await operation();
+    result = await operation();
     completed = true;
-    return result;
+  } catch (error) {
+    operationError = error;
+    hasOperationError = true;
   } finally {
     signal?.removeEventListener("abort", cancel);
     try {
@@ -118,9 +125,15 @@ async function withNativeCredentialLock<T>(
       }
     } finally {
       const canceled = await cancellation;
-      if (canceled?.ok === false) throw canceled.error;
+      if (canceled?.ok === false) {
+        cancelError = canceled.error;
+        hasCancelError = true;
+      }
     }
   }
+  if (hasCancelError) throw cancelError;
+  if (hasOperationError) throw operationError;
+  return result;
 }
 
 export async function withClientCredentialLock<T>(

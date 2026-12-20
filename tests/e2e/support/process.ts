@@ -11,13 +11,14 @@ import {
 } from "./timeouts";
 
 const SHUTDOWN_TIMEOUT_MS = 3_000;
-const POLL_INTERVAL_MS = 50;
+const POLL_INTERVAL_MS = 20;
 // Stay below the Linux (32768-60999) and macOS/Windows (49152-65535) ephemeral ranges.
 const DEFAULT_PORT_RANGE_START = 16_000;
 const DEFAULT_PORT_RANGE_END = 31_999;
 
 let portCursorRangeKey: string | undefined;
 let portCursorOffset = 0;
+let portAllocationQueue: Promise<void> = Promise.resolve();
 
 export interface CommandResult {
   exitCode: number;
@@ -114,7 +115,7 @@ async function tryBindLoopbackPort(port: number): Promise<number | null> {
   return boundPort;
 }
 
-export async function findFreeLoopbackPort(): Promise<number> {
+async function allocateFreeLoopbackPort(): Promise<number> {
   const { start, end } = resolvePortRange();
   const span = end - start + 1;
   const rangeKey = `${String(start)}-${String(end)}`;
@@ -135,6 +136,12 @@ export async function findFreeLoopbackPort(): Promise<number> {
     throw new Error("Unable to determine a free loopback port");
   }
   return fallback;
+}
+
+export function findFreeLoopbackPort(): Promise<number> {
+  const result = portAllocationQueue.then(() => allocateFreeLoopbackPort());
+  portAllocationQueue = result.then(() => undefined, () => undefined);
+  return result;
 }
 
 export function startManagedProcess(

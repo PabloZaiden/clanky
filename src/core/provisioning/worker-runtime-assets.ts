@@ -100,6 +100,8 @@ export async function prepareWorkerRuntimeAssets(
   };
   let published = false;
   let operationError: unknown;
+  let hasOperationError = false;
+  let cleanupError: unknown;
   try {
     for (const asset of assets) {
       if (!await executor.writeFile(`${asset.path}${suffix}`, asset.content)) {
@@ -121,19 +123,17 @@ export async function prepareWorkerRuntimeAssets(
       const moved = await executor.movePath(`${asset.path}${suffix}`, asset.path, { overwrite: true });
       if (!moved.success) throw new DomainError("workspace_runtime_assets_failed", "Cannot publish workspace runtime assets.");
     }
-    return { rollback };
   } catch (error) {
     operationError = error;
+    hasOperationError = true;
     if (published) {
       try { await rollback(); }
       catch (rollbackError) {
         operationError = new DomainError("workspace_runtime_rollback_failed", "Workspace runtime publication and rollback failed.", {
           cause: new AggregateError([error, rollbackError]),
         });
-        throw operationError;
       }
     }
-    throw error;
   } finally {
     const results = await Promise.allSettled(assets.map(async (asset) => {
       const staged = `${asset.path}${suffix}`;
@@ -143,11 +143,14 @@ export async function prepareWorkerRuntimeAssets(
     }));
     const errors: unknown[] = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
     if (errors.length) {
-      throw new DomainError("workspace_runtime_assets_failed", "Cannot clean up staged workspace runtime assets.", {
+      cleanupError = new DomainError("workspace_runtime_assets_failed", "Cannot clean up staged workspace runtime assets.", {
         cause: new AggregateError(operationError === undefined ? errors : [operationError, ...errors]),
       });
     }
   }
+  if (cleanupError !== undefined) throw cleanupError;
+  if (hasOperationError) throw operationError;
+  return { rollback };
 }
 
 async function atomicWrite(executor: CommandExecutor, { path, content, suffix }: { path: string; content: string; suffix: string }): Promise<void> {

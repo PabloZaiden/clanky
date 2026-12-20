@@ -11,6 +11,7 @@ import {
   WEB_APP_CLIENT_CONFIG_PATH,
   type WebAppClientBootstrap,
 } from "@pablozaiden/webapp/contracts";
+import { getCompiledWebAppAssets } from "@pablozaiden/webapp/server";
 import type { WebAppBrowserBuild } from "@pablozaiden/webapp/build";
 import { renderPagesChooser } from "./pages-site";
 import { CLANKY_VERSION } from "./version";
@@ -18,8 +19,6 @@ import { CLANKY_VERSION } from "./version";
 export const FRONTEND_BUILD_INFO_PATH = "build-info.json";
 export const FRONTEND_MANIFEST_PATH = "frontend-update.json";
 const REVISION_PATTERN = /^[a-f0-9]{40}$/;
-const COMPILED_CLIENT_SYMBOL = Symbol.for("webapp.compiledClient");
-const COMPILED_PUBLIC_ASSETS_SYMBOL = Symbol.for("webapp.compiledPublicAssets");
 
 export interface FrontendPackageFile {
   readonly path: string;
@@ -264,65 +263,19 @@ function decodeBase64(value: string): Uint8Array {
   return new Uint8Array(Buffer.from(value, "base64"));
 }
 
-export function collectCompiledClientArtifacts(): FrontendPackageFile[] | undefined {
-  const compiledClient = (globalThis as { [key: symbol]: unknown })[COMPILED_CLIENT_SYMBOL];
-  if (compiledClient === undefined) {
+export async function collectCompiledClientArtifacts(): Promise<FrontendPackageFile[] | undefined> {
+  const compiledAssets = getCompiledWebAppAssets();
+  if (!compiledAssets) {
     return undefined;
   }
-  if (typeof compiledClient !== "object" || compiledClient === null) {
-    throw new Error("Invalid compiled client metadata.");
-  }
-  const clientAssets = (compiledClient as { assets?: unknown }).assets;
-  if (!Array.isArray(clientAssets)) {
-    throw new Error("Compiled client metadata is missing assets.");
-  }
   const artifacts: FrontendPackageFile[] = [];
-  for (const item of clientAssets) {
-    if (typeof item !== "object" || item === null) {
-      throw new Error("Invalid compiled client asset entry.");
-    }
-    const record = item as { path?: unknown; contentType?: unknown; body?: unknown };
-    if (
-      typeof record.path !== "string"
-      || typeof record.contentType !== "string"
-      || typeof record.body !== "string"
-    ) {
-      throw new Error("Invalid compiled client asset fields.");
-    }
+  for (const asset of compiledAssets) {
     artifacts.push({
-      path: normalizeRelativePackagePath(record.path),
-      contentType: record.contentType,
-      content: decodeBase64(record.body),
+      path: normalizeRelativePackagePath(asset.path),
+      contentType: asset.contentType,
+      content: await Bun.file(asset.filePath).bytes(),
     });
   }
-
-  const compiledPublic = (globalThis as { [key: symbol]: unknown })[COMPILED_PUBLIC_ASSETS_SYMBOL];
-  if (compiledPublic && typeof compiledPublic === "object") {
-    const bundles = (compiledPublic as { bundles?: unknown }).bundles;
-    if (Array.isArray(bundles)) {
-      for (const bundle of bundles) {
-        if (!bundle || typeof bundle !== "object") continue;
-        const bundleArtifacts = (bundle as { artifacts?: unknown }).artifacts;
-        if (!Array.isArray(bundleArtifacts)) continue;
-        for (const asset of bundleArtifacts) {
-          if (!asset || typeof asset !== "object") continue;
-          const record = asset as { path?: unknown; contentType?: unknown; body?: unknown };
-          if (
-            typeof record.path === "string"
-            && typeof record.contentType === "string"
-            && typeof record.body === "string"
-          ) {
-            artifacts.push({
-              path: normalizeRelativePackagePath(record.path),
-              contentType: record.contentType,
-              content: decodeBase64(record.body),
-            });
-          }
-        }
-      }
-    }
-  }
-
   return artifacts;
 }
 
@@ -376,15 +329,12 @@ export async function writeFrontendPackageToDisk(pkg: FrontendPackage, outdir: s
 let cachedServerFrontendPackagePromise: Promise<FrontendPackage> | undefined;
 
 async function synthesizeServerFrontendPackage(): Promise<FrontendPackage> {
-  const compiledArtifacts = collectCompiledClientArtifacts();
-  if (compiledArtifacts) {
-    const rawMeta = typeof __CLANKY_FRONTEND_PACKAGE_META__ === "string"
-      ? __CLANKY_FRONTEND_PACKAGE_META__
-      : undefined;
-    if (!rawMeta) {
-      throw new Error("Standalone binary is missing embedded frontend package metadata.");
+  if (typeof __CLANKY_FRONTEND_PACKAGE_META__ === "string") {
+    const compiledArtifacts = await collectCompiledClientArtifacts();
+    if (!compiledArtifacts) {
+      throw new Error("Standalone binary is missing compiled client assets.");
     }
-    const meta = JSON.parse(rawMeta) as EmbeddedFrontendPackageMeta;
+    const meta = JSON.parse(__CLANKY_FRONTEND_PACKAGE_META__) as EmbeddedFrontendPackageMeta;
     return buildFrontendPackage({
       version: CLANKY_VERSION,
       revision: meta.revision,
