@@ -109,7 +109,7 @@ export function UserManagement({ config }: { config: WebAppConfigResponse }) {
     return null;
   }
   return (
-    <FormSection title="Users">
+    <FormSection title="Users" settingId="clanky-admin-users">
       {error ? <p className="wapp-error">{error}</p> : null}
       <FormGroup title="Add user" layout="inline">
           <TextField label="Username" fieldWidth="short" value={username} disabled={setupLinkPending} onChange={(event) => setUsername(event.currentTarget.value)} placeholder="new-user" />

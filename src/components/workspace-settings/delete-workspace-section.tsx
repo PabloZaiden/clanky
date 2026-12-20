@@ -54,7 +54,7 @@ export function DeleteWorkspaceSection({
 
   return (
     <>
-      <SettingsFieldRow title="Delete workspace" danger
+      <SettingsFieldRow settingId="ws-delete-workspace" title="Delete workspace" danger
         description="Chats in Trash and their managed worktrees will be permanently deleted."
         actions={<Button
             type="button"

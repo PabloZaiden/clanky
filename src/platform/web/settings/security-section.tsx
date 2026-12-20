@@ -117,10 +117,10 @@ export function SecuritySection({ config, refresh }: SecuritySectionProps) {
     <>
       {config.passkeyAuth.passwordEnabled ? (
         getClientSession().enabled
-          ? <SettingsFieldRow title="Password" actions={<a href={appPath("/account")} target="_blank" rel="noopener noreferrer">Manage on server</a>} />
+          ? <SettingsFieldRow settingId="clanky-security-password" title="Password" actions={<a href={appPath("/account")} target="_blank" rel="noopener noreferrer">Manage on server</a>} />
           : <PasswordSection refresh={refresh} />
       ) : null}
-      <SettingsFieldRow title="Passkey" description={config.passkeyAuth.accountPasskeyConfigured ? "Configured" : "Not configured"} actions={
+      <SettingsFieldRow settingId="clanky-security-passkey" title="Passkey" description={config.passkeyAuth.accountPasskeyConfigured ? "Configured" : "Not configured"} actions={
         <div className="wapp-row-actions">
           {getClientSession().enabled ? (
             <a href={appPath("/account")} target="_blank" rel="noopener noreferrer">Manage on server</a>
@@ -137,7 +137,7 @@ export function SecuritySection({ config, refresh }: SecuritySectionProps) {
         </div>} />
       {config.apiKeys.enabled ? (
         <>
-          <SettingsFieldRow title="API keys" actions={<Button type="button" loading={createKeyPending} onClick={() => void createKey()}>Create key</Button>} />
+          <SettingsFieldRow settingId="clanky-security-api-keys" title="API keys" actions={<Button type="button" loading={createKeyPending} onClick={() => void createKey()}>Create key</Button>} />
           <div className="wapp-settings-row-content">
             {createdToken ? <CodeValue label="New API key" value={createdToken} /> : null}
             <ResourceState loading={apiKeysLoading} error={apiKeysLoadError} hasData={apiKeys !== undefined} refresh={refreshApiKeys} />

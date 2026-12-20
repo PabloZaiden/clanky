@@ -63,8 +63,9 @@ export function ShutdownSection({ config, setError }: { config: WebAppConfigResp
   }
   return (
     <>
-      <FormSection title="Server operations">
+      <FormSection title="Server operations" settingId="clanky-maintenance-server">
         <SettingsFieldRow
+          settingId="clanky-maintenance-stop-server"
           title="Server"
           actions={
             <Button type="button" tone="danger" disabled={killRequested} onClick={() => setConfirmKillServer(true)}>Stop server</Button>

@@ -1,7 +1,16 @@
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import type { WebAppConfigResponse } from "../../contracts";
-import { getClientSession } from "../client-session";
-import { FormSection, SettingsFieldRow, SettingsView as WebAppSettingsView, type SettingsCategoryContent, type WebAppExternalSession, type WebAppRoute } from "@pablozaiden/webapp/web";
+import { getClientConnectionPickerUrl } from "../api-client";
+import { getClientSession, subscribeClientSession } from "../client-session";
+import {
+  FormSection,
+  SettingsFieldRow,
+  SettingsView as WebAppSettingsView,
+  type SettingsCategoryContent,
+  type SettingsSearchEntry,
+  type WebAppExternalSession,
+  type WebAppRoute,
+} from "@pablozaiden/webapp/web";
 import type { SettingsScope, SettingsSection } from "../root-types";
 import { AccountSection } from "./account-section";
 import { SecuritySection } from "./security-section";
@@ -56,6 +65,8 @@ function MaintenancePanel({ config }: { config: WebAppConfigResponse }) {
 }
 
 export function SettingsView({ config, external, appName, uiVersion, refresh, customSections, route, navigate }: SettingsViewProps) {
+  const clientSession = useSyncExternalStore(subscribeClientSession, getClientSession, getClientSession);
+  const connectionPickerUrl = getClientConnectionPickerUrl();
   const visibleSections = customSections.filter((section) => isScopeVisible(section.scope, config, external)).map((section) => ({
     ...section,
     rows: section.rows?.filter((row) => isScopeVisible(row.scope, config, external)),
@@ -63,24 +74,157 @@ export function SettingsView({ config, external, appName, uiVersion, refresh, cu
   const showAppearance = isScopeVisible("user", config, external);
   const categories = new Map<string, SettingsCategoryContent>();
   const add = (category: SettingsCategoryContent) => categories.set(category.id, category);
-  add({ id: "general", title: "General", content: <RemoteClientSettings /> });
+
+  const generalSearchItems: SettingsSearchEntry[] = [
+    ...(clientSession.enabled ? [{
+      id: "connection-api-server",
+      title: "API server",
+      keywords: ["connection", "server", "endpoint", "sign out"],
+      targetId: "clanky-connection-api-server",
+      fallbackTargetId: "clanky-connection",
+    }] : []),
+    ...(connectionPickerUrl ? [{
+      id: "connection-client",
+      title: "Change connection",
+      keywords: ["client", "connection", "endpoint"],
+      targetId: "clanky-connection-client",
+      fallbackTargetId: "clanky-connection",
+    }] : []),
+  ];
+  add({
+    id: "general",
+    title: "General",
+    content: <RemoteClientSettings />,
+    ...(generalSearchItems.length > 0 ? { searchItems: generalSearchItems } : {}),
+  });
+
   if (showAppearance) add({ id: "appearance", title: "Appearance" });
-  if (config) add({ id: "account", title: "Account & access", content: <AccountPanels config={config} refresh={refresh} category="account" /> });
+
+  if (config) {
+    const accountSearchItems: SettingsSearchEntry[] = [
+      ...(config.currentUser ? [{
+        id: "account-summary",
+        title: "Account",
+        keywords: ["profile", "username", "role", "user"],
+        targetId: "clanky-account-summary",
+      }] : []),
+      ...(config.passkeyAuth.passwordEnabled ? [{
+        id: "security-password",
+        title: "Password",
+        keywords: ["security", "login", "credentials", "change password"],
+        targetId: "clanky-security-password",
+      }] : []),
+      {
+        id: "security-passkey",
+        title: "Passkey",
+        keywords: ["security", "webauthn", "biometric", "logout"],
+        targetId: "clanky-security-passkey",
+      },
+      ...(config.apiKeys.enabled ? [{
+        id: "security-api-keys",
+        title: "API keys",
+        keywords: ["security", "token", "bearer", "scripts", "cli"],
+        targetId: "clanky-security-api-keys",
+      }] : []),
+      ...(config.deviceAuth.enabled ? [{
+        id: "security-device-sessions",
+        title: "Device sessions",
+        keywords: ["security", "devices", "sessions", "revoke"],
+        targetId: "clanky-security-device-sessions",
+      }] : []),
+    ];
+    add({
+      id: "account",
+      title: "Account & access",
+      content: <AccountPanels config={config} refresh={refresh} category="account" />,
+      searchItems: accountSearchItems,
+    });
+  }
+
   for (const section of visibleSections) {
     if (section.category && !categories.has(section.category.id)) add(section.category);
   }
+
   if (config?.currentUser?.isAdmin) {
-    add({ id: "administration", title: "Administration", content: <AccountPanels config={config} refresh={refresh} category="administration" /> });
-    add({ id: "maintenance", title: "Maintenance", afterSections: <MaintenancePanel config={config} /> });
+    const adminSearchItems: SettingsSearchEntry[] = [
+      {
+        id: "admin-log-level",
+        title: "Log level",
+        keywords: ["logging", "debug", "diagnostics", "verbose"],
+        targetId: "clanky-admin-log-level",
+        fallbackTargetId: "clanky-admin-logging",
+      },
+      {
+        id: "admin-preserve-logs",
+        title: "Preserve logs",
+        keywords: ["logging", "server logs", "in-memory"],
+        targetId: "clanky-admin-preserve-logs",
+        fallbackTargetId: "clanky-admin-logging",
+      },
+      ...(config.userManagement.canManageUsers ? [{
+        id: "admin-users",
+        title: "Users",
+        keywords: ["accounts", "roles", "create user", "invite", "reset"],
+        targetId: "clanky-admin-users",
+      }] : []),
+    ];
+    add({
+      id: "administration",
+      title: "Administration",
+      content: <AccountPanels config={config} refresh={refresh} category="administration" />,
+      searchItems: adminSearchItems,
+    });
+    add({
+      id: "maintenance",
+      title: "Maintenance",
+      afterSections: <MaintenancePanel config={config} />,
+      searchItems: [
+        {
+          id: "maintenance-stop-server",
+          title: "Stop server",
+          keywords: ["server operations", "shutdown", "kill", "restart"],
+          targetId: "clanky-maintenance-stop-server",
+          fallbackTargetId: "clanky-maintenance-server",
+        },
+      ],
+    });
   }
-  add({ id: "about", title: "About", afterSections: <>
-    <FormSection title="Version">
-      <SettingsFieldRow title="UI version" content={uiVersion} />
-      {config && !getClientSession().demo ? <SettingsFieldRow title="Server version" content={config.version} /> : null}
-    </FormSection>
-    {config?.currentUser ? <PerformanceStatsSettings version={uiVersion} /> : null}
-    <PrivacyPolicyLink />
-  </> });
+
+  const showServerVersion = Boolean(config && !clientSession.demo);
+  const aboutSearchItems: SettingsSearchEntry[] = [
+    {
+      id: "about-ui-version",
+      title: "UI version",
+      keywords: ["version", "build", "release"],
+      targetId: "clanky-about-ui-version",
+    },
+    ...(showServerVersion ? [{
+      id: "about-server-version",
+      title: "Server version",
+      keywords: ["version", "build", "release"],
+      targetId: "clanky-about-server-version",
+    }] : []),
+    ...(config?.currentUser ? [{
+      id: "about-performance-stats",
+      title: "Performance Stats",
+      keywords: ["capture performance", "timing", "diagnostics", "export"],
+      targetId: "clanky-about-capture-performance",
+      fallbackTargetId: "clanky-about-performance-stats",
+    }] : []),
+  ];
+  add({
+    id: "about",
+    title: "About",
+    searchItems: aboutSearchItems,
+    afterSections: <>
+      <FormSection title="Version" settingId="clanky-about-version">
+        <SettingsFieldRow settingId="clanky-about-ui-version" title="UI version" content={uiVersion} />
+        {showServerVersion && config ? <SettingsFieldRow settingId="clanky-about-server-version" title="Server version" content={config.version} /> : null}
+      </FormSection>
+      {config?.currentUser ? <PerformanceStatsSettings version={uiVersion} /> : null}
+      <PrivacyPolicyLink />
+    </>,
+  });
   return <WebAppSettingsView appName={appName ?? config?.appName}
     categories={[...categories.values()]} showAppearance={showAppearance} customSections={visibleSections}
     route={route} navigate={navigate} />;

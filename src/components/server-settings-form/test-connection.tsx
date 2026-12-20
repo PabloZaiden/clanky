@@ -34,6 +34,6 @@ export function TestConnection({ layout, onTest, testing, disabled = false, test
       {feedback}
     </FormGroup>
   ) : (
-    <SettingsFieldRow title="Connection" feedback={feedback} actions={action} />
+    <SettingsFieldRow settingId="ws-connection-test" title="Connection" feedback={feedback} actions={action} />
   );
 }

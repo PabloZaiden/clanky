@@ -143,6 +143,10 @@ in app-owned adapters, not silently convert/reset them.
   synchronize with or fall back to local pin storage.
 - `WebAppRoot` composes shell/visual Settings, not login/admin/session screens.
   Supply Settings sections/rows or `routes.settings` for app composition.
+  `SettingsLayout` owns settings search and transient target scrolling/highlight
+  for both `SettingsView` and standalone categorized settings screens; supply
+  `keywords`/`searchItems` and `settingId` for custom panels instead of mounting
+  inactive categories.
 
 ## UI conventions
 

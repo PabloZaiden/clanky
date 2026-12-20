@@ -17,29 +17,29 @@ export function GeneralSettingsSection({ workspace, draft, onChange, icon, iconC
 }) {
   return (<>
     <FormSection title="General">
-      <SettingsFieldRow title="Name" labelFor={`${formId}-workspace-name`} content={
+      <SettingsFieldRow settingId="ws-name" title="Name" labelFor={`${formId}-workspace-name`} content={
         <Input id={`${formId}-workspace-name`} fieldWidth="normal" required value={draft.name}
           onChange={(event) => onChange({ name: event.currentTarget.value })} />
       } />
       {onIconChange ? <WorkspaceIconSection workspace={workspace} icon={icon}
         change={iconChange} onChange={onIconChange} onLoadingChange={onIconLoadingChange} /> : null}
-      <SettingsFieldRow title="Archived" labelFor={`${formId}-archived`}
+      <SettingsFieldRow settingId="ws-archived" title="Archived" labelFor={`${formId}-archived`}
         content={<CheckboxField id={`${formId}-archived`} label="" aria-label="Archived workspace"
           checked={draft.archived} onChange={(event) => onChange({ archived: event.currentTarget.checked })} />} />
-      <SettingsFieldRow title="Private" labelFor={`${formId}-private`}
+      <SettingsFieldRow settingId="ws-private" title="Private" labelFor={`${formId}-private`}
         content={<CheckboxField id={`${formId}-private`} label="" aria-label="Private workspace"
           checked={draft.isPrivate} onChange={(event) => onChange({ isPrivate: event.currentTarget.checked })} />} />
-      <SettingsFieldRow title="General Clanky access" labelFor={`${formId}-cli-access`}
+      <SettingsFieldRow settingId="ws-clanky-access" title="General Clanky access" labelFor={`${formId}-cli-access`}
         content={<CheckboxField id={`${formId}-cli-access`} label="" aria-label="Allow general Clanky access"
           checked={draft.allowClankyContext} onChange={(event) => onChange({ allowClankyContext: event.currentTarget.checked })} />} />
       {workspace.workspaceType === "git" ? (
-        <SettingsFieldRow title="Worktrees" labelFor={`${formId}-worktrees`}
+        <SettingsFieldRow settingId="ws-worktrees" title="Worktrees" labelFor={`${formId}-worktrees`}
           content={<CheckboxField id={`${formId}-worktrees`} label="" aria-label="Allow worktrees"
             checked={draft.allowWorktrees} onChange={(event) => onChange({ allowWorktrees: event.currentTarget.checked })} />} />
       ) : null}
     </FormSection>
     {workspace.workspaceType === "multi-git" ? (
-      <FormSection title="Default base branches">
+      <FormSection title="Default base branches" settingId="ws-repository-bases">
         <RepositoryBaseFields workspace={workspace} value={draft.repositoryBases}
           onChange={(repositoryBases) => onChange({ repositoryBases })} preferences />
       </FormSection>

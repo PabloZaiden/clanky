@@ -48,6 +48,7 @@ export function PasswordSection({ refresh }: { refresh: () => Promise<void> }) {
 
   return <>
     <SettingsFieldRow
+      settingId="clanky-security-password"
       title="Password"
       description={status.data ? status.data.configured ? "Configured" : "Not configured" : undefined}
       actions={<Button type="button" disabled={!status.data || status.loading || busy} onClick={() => setOpen(true)}>

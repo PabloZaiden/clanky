@@ -311,93 +311,103 @@ export function VoiceSettingsRowContent({ voiceSettings }: { voiceSettings: UseV
 
   return (
     <form id={formId} onSubmit={(event) => void save(event)} className="grid gap-5">
-      <FormGroup title="Provider">
-        <TextField label="Base URL" type="url" fieldWidth="full" value={draft.baseUrl} disabled={busy}
-          placeholder="https://api.openai.com/v1"
-          onChange={(event) => updateDraft({ baseUrl: event.currentTarget.value })} />
-        <ApiKeyField
-          label="API key"
-          value={draft.apiKey}
-          revealed={showApiKey}
-          disabled={busy}
-          error={keyStates.apiKey.error}
-          retrying={keyStates.apiKey.loading}
-          onChange={(apiKey) => updateDraft({ apiKey })}
-          onToggleReveal={() => setShowApiKey((visible) => !visible)}
-          onRetry={() => loadKey("apiKey")}
-        />
-      </FormGroup>
-
-      <FormGroup title="Models">
-        {VOICE_CAPABILITIES.map((capability) => {
-          const field = capability === "live" ? "liveModel" : capability;
-          const status = settings.capabilities[capability];
-          return (
-            <SettingsFieldRow key={capability} title={CAPABILITY_LABELS[capability]}
-              labelFor={`voice-model-${capability}`}
-              content={<Input id={`voice-model-${capability}`} value={draft[field]} disabled={busy}
-                onChange={(event) => updateDraft({ [field]: event.currentTarget.value })} />}
-              actions={<Button loading={validating === capability} disabled={busy || dirty || !status.configured}
-                title={dirty ? "Save changes to validate" : undefined}
-                onClick={() => void validate(capability)}>Validate</Button>}
-              feedback={!dirty ? <small role="status" className={status.error ? "text-red-600 dark:text-red-400" : "text-gray-500 dark:text-gray-400"}>
-                {status.validated ? "Validated" : status.error ?? (status.configured ? "Not validated" : "Not configured")}
-              </small> : undefined} />
-          );
-        })}
-      </FormGroup>
-
-      <FormGroup title="Live Voice connection">
-        <CheckboxField label="Use provider URL and key" checked={draft.liveUseVoiceProvider} disabled={busy}
-          onChange={(event) => {
-            const useProvider = event.currentTarget.checked;
-            updateDraft({ liveUseVoiceProvider: useProvider });
-            if (useProvider) setShowLiveApiKey(false);
-          }} />
-        {!draft.liveUseVoiceProvider ? <>
-          <TextField label="Live URL" type="url" fieldWidth="full" value={draft.liveBaseUrl} disabled={busy}
-            onChange={(event) => updateDraft({ liveBaseUrl: event.currentTarget.value })} />
+      <div data-wapp-setting-id="voice-provider">
+        <FormGroup title="Provider">
+          <TextField label="Base URL" type="url" fieldWidth="full" value={draft.baseUrl} disabled={busy}
+            placeholder="https://api.openai.com/v1"
+            onChange={(event) => updateDraft({ baseUrl: event.currentTarget.value })} />
           <ApiKeyField
-            label="Live API key"
-            value={draft.liveApiKey}
-            revealed={showLiveApiKey}
+            label="API key"
+            value={draft.apiKey}
+            revealed={showApiKey}
             disabled={busy}
-            error={keyStates.liveApiKey.error}
-            retrying={keyStates.liveApiKey.loading}
-            onChange={(liveApiKey) => updateDraft({ liveApiKey })}
-            onToggleReveal={() => setShowLiveApiKey((visible) => !visible)}
-            onRetry={() => loadKey("liveApiKey")}
+            error={keyStates.apiKey.error}
+            retrying={keyStates.apiKey.loading}
+            onChange={(apiKey) => updateDraft({ apiKey })}
+            onToggleReveal={() => setShowApiKey((visible) => !visible)}
+            onRetry={() => loadKey("apiKey")}
           />
-        </> : null}
-      </FormGroup>
+        </FormGroup>
+      </div>
 
-      <FormGroup title="Live Voice">
-        <SelectField id="voice-live-voice" label="Voice" value={draft.liveVoice} disabled={busy}
-          onChange={(event) => updateDraft({ liveVoice: event.currentTarget.value as LiveVoiceSelection })}>
-          <option value="">Provider default (Marin — English, US)</option>
-          {LIVE_VOICE_GROUPS.map((group) => (
-            <optgroup key={group.language} label={group.language}>
-              {group.options.map((option) => (
-                <option key={option.id} value={option.id}>{formatLiveVoiceLabel(option)}</option>
-              ))}
-            </optgroup>
-          ))}
-        </SelectField>
-        <TextAreaField label="Personal instructions" rows={6}
-          value={draft.livePersonalInstructions} disabled={busy}
-          maxLength={LIVE_VOICE_MAX_PERSONAL_INSTRUCTIONS_CHARS}
-          hint={`${draft.livePersonalInstructions.length.toLocaleString()} / ${LIVE_VOICE_MAX_PERSONAL_INSTRUCTIONS_CHARS.toLocaleString()} characters.`}
-          onChange={(event) => updateDraft({ livePersonalInstructions: event.currentTarget.value })} />
-      </FormGroup>
+      <div data-wapp-setting-id="voice-models">
+        <FormGroup title="Models">
+          {VOICE_CAPABILITIES.map((capability) => {
+            const field = capability === "live" ? "liveModel" : capability;
+            const status = settings.capabilities[capability];
+            return (
+              <SettingsFieldRow key={capability} settingId={`voice-model-${capability}-row`} title={CAPABILITY_LABELS[capability]}
+                labelFor={`voice-model-${capability}`}
+                content={<Input id={`voice-model-${capability}`} value={draft[field]} disabled={busy}
+                  onChange={(event) => updateDraft({ [field]: event.currentTarget.value })} />}
+                actions={<Button loading={validating === capability} disabled={busy || dirty || !status.configured}
+                  title={dirty ? "Save changes to validate" : undefined}
+                  onClick={() => void validate(capability)}>Validate</Button>}
+                feedback={!dirty ? <small role="status" className={status.error ? "text-red-600 dark:text-red-400" : "text-gray-500 dark:text-gray-400"}>
+                  {status.validated ? "Validated" : status.error ?? (status.configured ? "Not validated" : "Not configured")}
+                </small> : undefined} />
+            );
+          })}
+        </FormGroup>
+      </div>
 
-      <FormGroup title="Languages">
-        <div className="grid grid-cols-2 gap-x-5">
-          {VOICE_LANGUAGE_HINTS.map((language) => <CheckboxField key={language}
-            label={language === "es" ? "Spanish" : "English"} checked={draft.languageHints.includes(language)}
-            disabled={busy} onChange={(event) => toggleLanguage(language, event.currentTarget.checked)} />)}
-        </div>
-      </FormGroup>
-      <SettingsFieldRow title="Local speech" content={settings.piper.available ? "Available" : "Unavailable"} />
+      <div data-wapp-setting-id="voice-live-connection">
+        <FormGroup title="Live Voice connection">
+          <CheckboxField label="Use provider URL and key" checked={draft.liveUseVoiceProvider} disabled={busy}
+            onChange={(event) => {
+              const useProvider = event.currentTarget.checked;
+              updateDraft({ liveUseVoiceProvider: useProvider });
+              if (useProvider) setShowLiveApiKey(false);
+            }} />
+          {!draft.liveUseVoiceProvider ? <>
+            <TextField label="Live URL" type="url" fieldWidth="full" value={draft.liveBaseUrl} disabled={busy}
+              onChange={(event) => updateDraft({ liveBaseUrl: event.currentTarget.value })} />
+            <ApiKeyField
+              label="Live API key"
+              value={draft.liveApiKey}
+              revealed={showLiveApiKey}
+              disabled={busy}
+              error={keyStates.liveApiKey.error}
+              retrying={keyStates.liveApiKey.loading}
+              onChange={(liveApiKey) => updateDraft({ liveApiKey })}
+              onToggleReveal={() => setShowLiveApiKey((visible) => !visible)}
+              onRetry={() => loadKey("liveApiKey")}
+            />
+          </> : null}
+        </FormGroup>
+      </div>
+
+      <div data-wapp-setting-id="voice-live-settings">
+        <FormGroup title="Live Voice">
+          <SelectField id="voice-live-voice" label="Voice" value={draft.liveVoice} disabled={busy}
+            onChange={(event) => updateDraft({ liveVoice: event.currentTarget.value as LiveVoiceSelection })}>
+            <option value="">Provider default (Marin — English, US)</option>
+            {LIVE_VOICE_GROUPS.map((group) => (
+              <optgroup key={group.language} label={group.language}>
+                {group.options.map((option) => (
+                  <option key={option.id} value={option.id}>{formatLiveVoiceLabel(option)}</option>
+                ))}
+              </optgroup>
+            ))}
+          </SelectField>
+          <TextAreaField label="Personal instructions" rows={6}
+            value={draft.livePersonalInstructions} disabled={busy}
+            maxLength={LIVE_VOICE_MAX_PERSONAL_INSTRUCTIONS_CHARS}
+            hint={`${draft.livePersonalInstructions.length.toLocaleString()} / ${LIVE_VOICE_MAX_PERSONAL_INSTRUCTIONS_CHARS.toLocaleString()} characters.`}
+            onChange={(event) => updateDraft({ livePersonalInstructions: event.currentTarget.value })} />
+        </FormGroup>
+      </div>
+
+      <div data-wapp-setting-id="voice-languages">
+        <FormGroup title="Languages">
+          <div className="grid grid-cols-2 gap-x-5">
+            {VOICE_LANGUAGE_HINTS.map((language) => <CheckboxField key={language}
+              label={language === "es" ? "Spanish" : "English"} checked={draft.languageHints.includes(language)}
+              disabled={busy} onChange={(event) => toggleLanguage(language, event.currentTarget.checked)} />)}
+          </div>
+        </FormGroup>
+      </div>
+      <SettingsFieldRow settingId="voice-local-speech" title="Local speech" content={settings.piper.available ? "Available" : "Unavailable"} />
       {error ? <SettingsError>{error}</SettingsError> : null}
       <FormActions>
         <Button disabled={busy || !dirty} onClick={resetDraft}>Cancel</Button>
