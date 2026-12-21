@@ -3,7 +3,7 @@
  */
 
 import type { SubscriptionLimitItem, SubscriptionLimitsSnapshot } from "@/shared/harness-usage";
-import type { CopilotSession } from "@microsoft/copilot-sdk";
+import type { CopilotClient, CopilotSession } from "@microsoft/copilot-sdk";
 import {
   clampPercent,
   epochMsToIso,
@@ -13,6 +13,7 @@ import {
 } from "../subscription-limits";
 
 type SessionQuotaProjection = Awaited<ReturnType<CopilotSession["rpc"]["quota"]["get"]>>;
+type AccountQuotaResult = Awaited<ReturnType<CopilotClient["rpc"]["account"]["getQuota"]>>;
 
 const quantityFormat = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
 
@@ -153,4 +154,35 @@ export function mapCopilotQuotaProjection(
   if (items.length === 0) return undefined;
   const plan = projection.planTier ? PLAN_LABELS[projection.planTier] : undefined;
   return { observedAt, ...(plan ? { plan } : {}), items };
+}
+
+export function mapCopilotAccountQuota(
+  result: AccountQuotaResult | null | undefined,
+  observedAt: string,
+): SubscriptionLimitsSnapshot | undefined {
+  if (!result) return undefined;
+  const entries = Object.entries(result.quotaSnapshots ?? {})
+    .filter((entry): entry is [string, NonNullable<AccountQuotaResult["quotaSnapshots"][string]>] => Boolean(entry[1]));
+  const finite = entries.filter(([, snapshot]) => !snapshot.isUnlimitedEntitlement && snapshot.entitlementRequests > 0);
+  const items: SubscriptionLimitItem[] = [];
+
+  for (const [key, snapshot] of finite) {
+    const label = key === "premium_interactions" ? "Premium requests" : humanizeQuotaId(key);
+    const resetsAt = isoTimestamp(snapshot.resetDate);
+    const usedPercent = clampPercent(100 - snapshot.remainingPercentage);
+    const remaining = Math.max(0, snapshot.entitlementRequests - snapshot.usedRequests);
+    const overage = snapshot.overage > 0 ? ` (+${formatQuantity(snapshot.overage)} overage)` : "";
+    const detail = `${formatQuantity(remaining)} of ${formatQuantity(snapshot.entitlementRequests)} requests left${overage}`;
+    items.push({
+      id: key,
+      label,
+      usedPercent,
+      detail,
+      resetsAt,
+      status: limitStatusFromPercent(usedPercent, snapshot.remainingPercentage <= 0),
+    });
+  }
+
+  if (items.length === 0) return undefined;
+  return { observedAt, items };
 }

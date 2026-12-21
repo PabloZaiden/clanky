@@ -462,6 +462,38 @@ async function dispatch(frame: JsonRpcMessage): Promise<void> {
         supports: { vision: true, reasoningEffort: false }, limits: { max_prompt_tokens: 32_000 },
       } }] };
       break;
+    case "account.getQuota":
+      result = {
+        quotaSnapshots: {
+          premium_interactions: {
+            isUnlimitedEntitlement: false,
+            entitlementRequests: 200,
+            usedRequests: 70,
+            remainingPercentage: 65,
+            overage: 0,
+            overageAllowedWithExhaustedQuota: false,
+            resetDate: new Date(Date.now() + 86_400_000 * 10).toISOString(),
+          },
+          chat: {
+            isUnlimitedEntitlement: true,
+            entitlementRequests: -1,
+            usedRequests: 0,
+            remainingPercentage: 100,
+            overage: 0,
+            overageAllowedWithExhaustedQuota: false,
+          },
+          code_review: {
+            isUnlimitedEntitlement: false,
+            entitlementRequests: 100,
+            usedRequests: 20,
+            remainingPercentage: 80,
+            overage: 0,
+            overageAllowedWithExhaustedQuota: false,
+            resetDate: new Date(Date.now() + 86_400_000 * 10).toISOString(),
+          },
+        },
+      };
+      break;
     case "session.create": {
       const id = String(params["sessionId"] ?? crypto.randomUUID());
       const tools = params["tools"] as { definitions?: Session["tools"] } | undefined;

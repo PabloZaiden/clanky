@@ -232,6 +232,20 @@ test.concurrent("users enroll a worker, iterate on a plan and implement it in on
     expect(models.status).toBe(200);
     const connected = models.body.find((entry) => entry.connected && entry.providerID === "copilot");
     if (!connected) throw new Error("Deterministic Copilot model unavailable");
+    const refreshedWorkspaceLimits = await meshJsonRequest<{
+      supported: boolean;
+      limits: {
+        items: Array<{ id: string; label: string; usedPercent?: number; detail?: string }>;
+      } | null;
+    }>(controller, `/api/workspaces/${encodeURIComponent(workspace.body.id)}/subscription-limits/refresh`, {
+      method: "POST",
+    });
+    expect(refreshedWorkspaceLimits.status, JSON.stringify(refreshedWorkspaceLimits.body)).toBe(200);
+    expect(refreshedWorkspaceLimits.body.supported).toBe(true);
+    expect(refreshedWorkspaceLimits.body.limits?.items).toEqual([
+      expect.objectContaining({ label: "Premium requests", usedPercent: 35, detail: "130 of 200 requests left" }),
+      expect.objectContaining({ label: "Code review", usedPercent: 20, detail: "80 of 100 requests left" }),
+    ]);
     const chat = await meshJsonRequest<Chat>(controller, "/api/chats", {
       method: "POST",
       body: {

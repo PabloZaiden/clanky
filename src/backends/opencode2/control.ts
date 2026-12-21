@@ -29,6 +29,7 @@ export class OpenCodeControl implements HarnessControl {
     history: "completed",
     subagentHistory: "completed",
     usage: "tokens",
+    subscriptionLimits: 1,
   };
   constructor(private readonly resolve: () => {
     client: OpenCodeClient; sessions: OpenCodeSessionService; directory: string; controlTools: OpenCodeControlTools;

@@ -25,6 +25,8 @@ export {
   SubscriptionLimitsSnapshotSchema,
   HarnessUsageSnapshotSchema,
   TokenUsageSummarySchema,
+  WorkspaceSubscriptionLimitsResponseSchema,
+  type WorkspaceSubscriptionLimitsResponse,
 } from "./harness-usage";
 
 export {

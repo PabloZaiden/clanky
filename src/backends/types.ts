@@ -8,6 +8,7 @@ import type { ModelInfo } from "@/contracts";
 import type { HarnessEvent } from "@/shared/harness-events";
 import type { HarnessSessionHistory } from "@/shared/harness-history";
 import type { HarnessControl, HarnessConversationBinding } from "@/shared/harness-control";
+import type { SubscriptionLimitsSnapshot } from "@/shared/harness-usage";
 import type { PromptInput } from "@/shared/harness-input";
 import type { HarnessSubagentHistory } from "@/shared/subagent";
 import type { ControlToolConnection } from "../core/control-tool-transport";
@@ -264,4 +265,7 @@ export interface Backend {
 
   /** Get available variants for one model, when supported by the backend */
   getModelVariants?(directory: string, modelID: string): Promise<string[]>;
+
+  /** Read provider subscription limits without an active session, when supported. */
+  getSubscriptionLimits?(directory: string): Promise<SubscriptionLimitsSnapshot | null>;
 }

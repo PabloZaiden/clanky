@@ -1,5 +1,13 @@
-import { useEffect, useMemo, useState } from "react";
-import type { Automation, Chat, PublicWorkspace, Workspace } from "@/shared";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  supportsStandaloneSubscriptionLimits,
+  type Automation,
+  type Chat,
+  type PublicWorkspace,
+  type SubscriptionLimitsSnapshot,
+  type Workspace,
+} from "@/shared";
+import type { WorkspaceSubscriptionLimitsResponse } from "@/contracts/schemas/harness-usage";
 import type { useChats } from "../../hooks";
 import type { UseTerminalSessionsResult } from "../../hooks/useTerminalSessions";
 import { Badge, Button } from "../common";
@@ -126,44 +134,166 @@ function useWorkspaceScratchpadPreview(
     : { workspaceId, status: "loading" };
 }
 
+interface WorkspaceStandaloneSubscriptionLimitsState {
+  key: string;
+  limits: SubscriptionLimitsSnapshot | null;
+  checkedEmpty: boolean;
+}
+
+function useWorkspaceStandaloneSubscriptionLimits(
+  workspace: Workspace,
+  enabled: boolean,
+  onError: (message: string) => void,
+): {
+  limits: SubscriptionLimitsSnapshot | null;
+  checkedEmpty: boolean;
+  refreshing: boolean;
+  refresh: () => Promise<void>;
+} {
+  const scopeKey = `${workspace.id}:${workspace.executionHostBinding.targetKey}:${workspace.serverSettings.agent.adapter}:${workspace.directory}`;
+  const activeScopeKeyRef = useRef(scopeKey);
+  activeScopeKeyRef.current = scopeKey;
+
+  const [state, setState] = useState<WorkspaceStandaloneSubscriptionLimitsState>(() => ({
+    key: scopeKey,
+    limits: null,
+    checkedEmpty: false,
+  }));
+  const [refreshingKey, setRefreshingKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    setState({ key: scopeKey, limits: null, checkedEmpty: false });
+    if (!enabled) return;
+
+    const controller = new AbortController();
+    async function loadCached(): Promise<void> {
+      try {
+        const response = await apiRequest<WorkspaceSubscriptionLimitsResponse>(
+          `/api/workspaces/${encodeURIComponent(workspace.id)}/subscription-limits`,
+          {
+            signal: controller.signal,
+            action: "Load workspace subscription limits",
+            fallbackMessage: "Failed to load workspace subscription limits",
+          },
+        );
+        if (!controller.signal.aborted && activeScopeKeyRef.current === scopeKey) {
+          setState((current) => (
+            current.key === scopeKey && current.limits && !response.limits
+              ? current
+              : {
+                  key: scopeKey,
+                  limits: response.limits,
+                  checkedEmpty: current.key === scopeKey ? current.checkedEmpty : false,
+                }
+          ));
+        }
+      } catch {
+        // Cached read is opportunistic; explicit refresh surfaces actionable errors.
+      }
+    }
+
+    void loadCached();
+    return () => controller.abort();
+  }, [enabled, scopeKey, workspace.id]);
+
+  const refresh = useCallback(async () => {
+    if (!enabled) return;
+    const requestKey = scopeKey;
+    setRefreshingKey(requestKey);
+    try {
+      const response = await apiRequest<WorkspaceSubscriptionLimitsResponse>(
+        `/api/workspaces/${encodeURIComponent(workspace.id)}/subscription-limits/refresh`,
+        {
+          method: "POST",
+          action: "Refresh subscription limits",
+          fallbackMessage: "Failed to refresh subscription limits",
+        },
+      );
+      if (activeScopeKeyRef.current === requestKey) {
+        setState({
+          key: requestKey,
+          limits: response.limits,
+          checkedEmpty: response.limits === null,
+        });
+      }
+    } catch (error) {
+      if (activeScopeKeyRef.current === requestKey) {
+        onError(String(error));
+      }
+    } finally {
+      setRefreshingKey((current) => (current === requestKey ? null : current));
+    }
+  }, [enabled, onError, scopeKey, workspace.id]);
+
+  const active = state.key === scopeKey ? state : null;
+  return {
+    limits: enabled ? (active?.limits ?? null) : null,
+    checkedEmpty: enabled ? (active?.checkedEmpty ?? false) : false,
+    refreshing: refreshingKey === scopeKey,
+    refresh,
+  };
+}
+
 function WorkspaceSubscriptionPanel({
   usage,
+  canRefresh,
+  refreshing,
+  checkedEmpty,
+  onRefresh,
 }: {
-  usage: WorkspaceSubscriptionUsage;
+  usage: WorkspaceSubscriptionUsage | null;
+  canRefresh: boolean;
+  refreshing: boolean;
+  checkedEmpty: boolean;
+  onRefresh: () => Promise<void>;
 }) {
   const nowMs = useActiveWorkClock();
-  const relativeTime = formatSidebarRelativeTime(usage.limits.observedAt, nowMs);
+  const relativeTime = usage ? formatSidebarRelativeTime(usage.limits.observedAt, nowMs) : null;
   const updatedLabel = relativeTime
     ? `Updated ${relativeTime[0]!.toLowerCase()}${relativeTime.slice(1)}`
     : null;
-  const observedTitle = new Date(usage.limits.observedAt).toLocaleString();
+  const observedTitle = usage ? new Date(usage.limits.observedAt).toLocaleString() : undefined;
+  const hasHeaderActions = Boolean(usage?.limits.plan || updatedLabel || canRefresh);
 
   return (
     <Panel
       data-testid="workspace-subscription-usage-card"
       title="Subscription"
       actions={
-        (usage.limits.plan || updatedLabel) ? (
+        hasHeaderActions ? (
           <div className="flex flex-wrap items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
-            {usage.limits.plan ? (
+            {usage?.limits.plan ? (
               <Badge variant="default">{usage.limits.plan}</Badge>
             ) : null}
-            {updatedLabel ? (
+            {usage && updatedLabel ? (
               <time dateTime={usage.limits.observedAt} title={observedTitle}>
                 {updatedLabel}
               </time>
+            ) : null}
+            {canRefresh ? (
+              <Button
+                size="sm"
+                onClick={() => void onRefresh()}
+                loading={refreshing}
+              >
+                Refresh
+              </Button>
             ) : null}
           </div>
         ) : undefined
       }
       className="border-0"
     >
-      <SubscriptionLimitsList
-        limits={usage.limits}
-        stale={usage.stale}
-        nowMs={nowMs}
-        className={usage.limits.items.length > 1 ? "grid gap-x-6 gap-y-3 sm:grid-cols-2" : "space-y-2.5"}
-      />
+      {usage ? (
+        <SubscriptionLimitsList
+          limits={usage.limits}
+          stale={usage.stale}
+          nowMs={nowMs}
+          className={usage.limits.items.length > 1 ? "grid gap-x-6 gap-y-3 sm:grid-cols-2" : "space-y-2.5"}
+        />
+      ) : (
+        <EmptyState title={checkedEmpty ? "No subscription limits reported" : "Not checked yet"} />
+      )}
     </Panel>
   );
 }
@@ -205,9 +335,22 @@ export function WorkspaceView({
     () => buildWorkspaceWorkItems(workspace, relatedChats, relatedTerminalSessions),
     [relatedChats, relatedTerminalSessions, workspace],
   );
+  const standaloneSubscriptionSupported = !scratchpadPrivateHidden
+    && supportsStandaloneSubscriptionLimits(workspace.serverSettings.agent.adapter);
+  const standaloneSubscriptionLimits = useWorkspaceStandaloneSubscriptionLimits(
+    workspace,
+    standaloneSubscriptionSupported,
+    onError,
+  );
+  const canRefreshSubscriptionLimits = standaloneSubscriptionSupported && !isWorkspaceReadOnly(workspace);
   const subscriptionUsage = useMemo(
-    () => selectWorkspaceSubscriptionUsage(workspace, relatedChats, showPrivateItems),
-    [workspace, relatedChats, showPrivateItems],
+    () => selectWorkspaceSubscriptionUsage(
+      workspace,
+      relatedChats,
+      showPrivateItems,
+      standaloneSubscriptionLimits.limits,
+    ),
+    [workspace, relatedChats, showPrivateItems, standaloneSubscriptionLimits.limits],
   );
   const historyDescription = "Chats marked as done.";
 
@@ -281,8 +424,14 @@ export function WorkspaceView({
           <EmptyState title="No active items" description="There are no active chats or sessions in this workspace right now." />
         )}
       </Panel>
-      {subscriptionUsage ? (
-        <WorkspaceSubscriptionPanel usage={subscriptionUsage} />
+      {(subscriptionUsage || canRefreshSubscriptionLimits) ? (
+        <WorkspaceSubscriptionPanel
+          usage={subscriptionUsage}
+          canRefresh={canRefreshSubscriptionLimits}
+          refreshing={standaloneSubscriptionLimits.refreshing}
+          checkedEmpty={standaloneSubscriptionLimits.checkedEmpty}
+          onRefresh={standaloneSubscriptionLimits.refresh}
+        />
       ) : null}
 
       <Panel className="border-0">

@@ -56,6 +56,7 @@ export interface HarnessCapabilities {
   history?: "completed";
   subagentHistory?: "completed";
   usage?: "tokens";
+  subscriptionLimits?: 1;
   remoteContinuity?: 1;
 }
 

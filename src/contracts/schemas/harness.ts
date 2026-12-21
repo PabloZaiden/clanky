@@ -177,6 +177,7 @@ export const HarnessConversationStateSchema = z.object({
     history: z.literal("completed").optional(),
     subagentHistory: z.literal("completed").optional(),
     usage: z.literal("tokens").optional(),
+    subscriptionLimits: z.literal(1).optional(),
     remoteContinuity: z.literal(1).optional(),
   }).optional(),
   gitSafety: z.union([
