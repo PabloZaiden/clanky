@@ -37,6 +37,7 @@ import { readRevision } from "../client-sdk/collaboration/resource-read";
 import { LiveVoiceLatency } from "./live-voice-latency";
 import { controlUiActionService } from "./control-ui-action-service";
 import { LiveVoiceChatBridge, type LiveVoiceCapturedSnapshot } from "./live-voice-chat-bridge";
+import { preferencesManager } from "./preferences-manager";
 
 const log = createLogger("core:live-voice");
 interface Delegation {
@@ -165,6 +166,7 @@ export class LiveVoiceCall {
     this.actions = new ControlActions({
       clientId: scope.clientId,
       context: scope.context, authority: scope.authority, service: scope.service, notify,
+      requiresConfirmation: () => preferencesManager.getControlApprovalRequired(),
       remember: (operation, result) => this.conversation.rememberOperation(operation, result),
       interact: async (action, requestId, signal) => (await controlUiActionService.dispatch({
         ownerId: scope.user.id, clientId: scope.clientId,

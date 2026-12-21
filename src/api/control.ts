@@ -83,7 +83,7 @@ const EXCLUDED_HUMAN_ONLY = excludeFromAllAutomation(
 export const controlRoutes = defineRoutes({
   "/api/control/approval-policy": {
     auth: "user", sameOrigin: "always", tags: ["control"],
-    description: "Read the per-user nonvoice approval policy; workspace executions cannot change it. Voice always requires confirmation.",
+    description: "Read the per-user approval policy for agent operations and Live Voice; workspace executions cannot change it.",
     operations: {
       GET: { responseSchema: ControlApprovalPolicySchema, automation: executionAutomation("read", "Approval policy is readable by admitted general executions.") },
       PUT: { requestSchema: ControlApprovalPolicySchema, responseSchema: ControlApprovalPolicySchema, automation: EXCLUDED_HUMAN_ONLY },

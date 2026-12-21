@@ -16,7 +16,7 @@ test("an MCP client reads its project and a user approves a requested change", a
     await bootstrapOwner(application, cookies);
     async function human<T>(path: string, method = "GET", body?: unknown, expected = 200): Promise<T> {
       const response = await requestWithCookies(application, cookies, path, {
-        method, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        method, headers: { origin: application.baseUrl }, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
       const text = await response.text();
       if (response.status !== expected) throw new Error(`${method} ${path}: HTTP ${response.status}: ${text}`);
@@ -59,6 +59,9 @@ test("an MCP client reads its project and a user approves a requested change", a
     }
     const page = await call<{ items: Array<{ id: string }> }>("clanky_list_chats", {});
     expect(page.items.map((entry) => entry.id)).toContain(chat.config.id);
+    expect(await human<{ requireApproval: boolean }>("/api/control/approval-policy")).toEqual({ requireApproval: false });
+    expect(await human<{ requireApproval: boolean }>("/api/control/approval-policy", "PUT", { requireApproval: true }))
+      .toEqual({ requireApproval: true });
     const pending = await call<{ code: string; requestId: string }>("clanky_update_chat_lifecycle", {
       target: chat.config.id, action: "move_to_trash",
       confirmationDescription: "Move the finished project discussion to Trash.",
@@ -119,6 +122,13 @@ test("a general-access workspace chat discovers dedicated secret endpoints, pass
     await application.json("/api/preferences/notifications", {
       method: "PUT",
       body: JSON.stringify({ webhookUrl }),
+    });
+    expect((await application.json<{ requireApproval: boolean }>("/api/control/approval-policy", {
+      headers: { origin: application.baseUrl },
+    })).data).toEqual({ requireApproval: false });
+    await application.json("/api/control/approval-policy", {
+      method: "PUT",
+      body: JSON.stringify({ requireApproval: true }),
     });
 
     const model = (await application.json<Array<{ connected: boolean; providerID: string; modelID: string }>>(

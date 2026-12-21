@@ -124,10 +124,10 @@ do not wait indefinitely or auto-answer it. An interrupted or timed-out request
 can have an uncertain outcome and must not be automatically replayed.
 Humans can review requests in **Settings → Agents & integrations → Approvals**
 or Home's **Needs attention**, not only the returned link. The same Settings
-section contains the per-user **Require approval for agent operations**
-checkbox, enabled by default. Disabling it executes new nonvoice confirm-class
-operations directly within their existing grant; it leaves pending requests
-unchanged. Agents cannot change this policy. Live Voice always confirms.
+section contains the per-user **Require approval for agent and voice operations**
+checkbox, disabled by default. When disabled, new confirm-class agent and Live
+Voice operations execute directly within their existing grant; changing it
+leaves pending requests unchanged. Agents cannot change this policy.
 Native confirmations have a fixed one-hour deadline; each approval authorizes
 only its own frozen action. For bulk automatic-workspace restarts, adding or
 removing an eligible workspace, or changing its restart host binding while
