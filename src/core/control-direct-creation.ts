@@ -5,7 +5,7 @@ import { z } from "zod";
 import { DomainError } from "../domain/domain-error";
 import { CreateChatRequestSchema, CreateExecutionHostChatRequestSchema } from "@/contracts/schemas/chat";
 import { CreateWorkspaceRequestSchema } from "@/contracts/schemas/workspace";
-import { ModelConfigSchema, type ModelConfig } from "@/contracts/schemas/model";
+import { ModelConfigSchema, RecentWorkspaceModelResponseSchema, type ModelConfig } from "@/contracts/schemas/model";
 import { ExecutionHostRefSchema } from "@/contracts/schemas/execution-host";
 import { getExecutionHostSourceId } from "@/shared/execution-host";
 import { DEFAULT_CHAT_CONFIG } from "@/shared/chat";
@@ -27,26 +27,43 @@ const ModelsSchema = z.array(z.object({
 }));
 type Models = z.infer<typeof ModelsSchema>;
 
-function requireAvailable(models: Models, preference: ModelConfig | null): void {
-  if (!preference) return;
-  const available = models.find((model) => model.providerID === preference.providerID && model.modelID === preference.modelID && model.connected);
-  if (!available || preference.variant && available.variants?.length && !available.variants.includes(preference.variant)) {
-    throw new DomainError("voice_model_preference_unavailable", "The requested or remembered model is unavailable. Choose an available model explicitly.", {
+function matchConnectedModel(models: Models, candidate: ModelConfig): ModelConfig | null {
+  const available = models.find(
+    (entry) => entry.providerID === candidate.providerID && entry.modelID === candidate.modelID && entry.connected,
+  );
+  if (!available) return null;
+  if (candidate.variant && available.variants?.length && !available.variants.includes(candidate.variant)) {
+    return null;
+  }
+  return {
+    providerID: available.providerID,
+    modelID: available.modelID,
+    variant: candidate.variant || available.variants?.[0] || "",
+  };
+}
+
+function chooseExplicitModel(models: Models, preference: ModelConfig): ModelConfig {
+  const matched = matchConnectedModel(models, preference);
+  if (!matched) {
+    throw new DomainError("voice_model_preference_unavailable", "The requested model is unavailable. Choose an available model explicitly.", {
       details: { models: models.filter((model) => model.connected).slice(0, 8).map(({ providerID, modelID }) => ({ providerID, modelID })) },
     });
   }
+  return matched;
 }
 
-function chooseModel(models: Models, preference: ModelConfig | null): ModelConfig {
-  requireAvailable(models, preference);
-  const model = preference
-    ? models.find((entry) => entry.providerID === preference.providerID && entry.modelID === preference.modelID && entry.connected)
-    : models.find((entry) => entry.connected);
-  if (!model) throw new DomainError("voice_model_required", "No connected model is available for this target.");
+function chooseDefaultModel(models: Models, candidates: ReadonlyArray<ModelConfig | null | undefined>): ModelConfig {
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    const matched = matchConnectedModel(models, candidate);
+    if (matched) return matched;
+  }
+  const fallback = models.find((entry) => entry.connected);
+  if (!fallback) throw new DomainError("voice_model_required", "No connected model is available for this target.");
   return {
-    providerID: model.providerID,
-    modelID: model.modelID,
-    variant: preference?.variant || model.variants?.[0] || "",
+    providerID: fallback.providerID,
+    modelID: fallback.modelID,
+    variant: fallback.variants?.[0] || "",
   };
 }
 
@@ -95,18 +112,25 @@ export async function directCreateChat(context: ControlToolContext, input: Direc
   let operationId = "POST /api/chats";
   let parameters: Record<string, string> = {};
   let body: unknown;
+  const hasRepositoryBases = Boolean(input.repositoryBases?.length);
   if (workspaceTarget) {
     const workspaceId = String((await context.resolve("workspace", workspaceTarget))["id"]);
-    const [workspace, models, last] = await Promise.all([
+    const [workspace, rawModels, rawRecent] = await Promise.all([
       context.readExact("GET /api/workspaces/:id", { id: workspaceId }),
       context.readExact("GET /api/models", {}, { query: { workspaceId } }),
-      context.options.origin
-        ? Promise.resolve(context.options.origin.defaultModel ?? null)
-        : context.readExact("GET /api/preferences/last-model"),
+      input.model
+        ? Promise.resolve(null)
+        : context.readExact("GET /api/models/recent", {}, { query: { workspaceId } }),
     ]);
     const owned = directRecord(workspace);
-    const preference = input.model ?? (last ? ModelConfigSchema.parse(last) : null);
-    const model = chooseModel(ModelsSchema.parse(models), preference);
+    const models = ModelsSchema.parse(rawModels);
+    const recentModel = rawRecent ? RecentWorkspaceModelResponseSchema.parse(rawRecent).recent?.model ?? null : null;
+    const originModel = context.options.origin?.workspaceId === workspaceId
+      ? context.options.origin.defaultModel ?? null
+      : null;
+    const model = input.model
+      ? chooseExplicitModel(models, input.model)
+      : chooseDefaultModel(models, [recentModel, originModel]);
     const multiGit = owned["workspaceType"] === "multi-git";
     const worktreesAllowed = (owned["workspaceType"] === "git" || multiGit) && owned["allowWorktrees"] !== false;
     if (input.useWorktree === true && !worktreesAllowed) {
@@ -127,11 +151,11 @@ export async function directCreateChat(context: ControlToolContext, input: Direc
     body = CreateChatRequestSchema.parse({
       workspaceId, model, useWorktree, startWithPlan: input.startWithPlan, ...(input.name ? { name: input.name } : {}),
       ...(baseBranch ? { baseBranch } : {}), ...(input.directory ? { directory: input.directory } : {}),
-      ...(input.repositoryBases !== undefined ? { repositoryBases: input.repositoryBases } : {}),
+      ...(hasRepositoryBases ? { repositoryBases: input.repositoryBases } : {}),
     });
   } else {
     if (!input.directory) throw new DomainError("voice_directory_required", "Choose the directory on the selected execution host.");
-    if (input.useWorktree || input.baseBranch || input.repositoryBases !== undefined) throw new DomainError("voice_host_chat_worktree_unsupported", "A direct-host chat has no workspace worktree settings.");
+    if (input.useWorktree || input.baseBranch || hasRepositoryBases) throw new DomainError("voice_host_chat_worktree_unsupported", "A direct-host chat has no workspace worktree settings.");
     const host = await context.host(input.host!);
     const ref = ExecutionHostRefSchema.parse(host["ref"]);
     parameters = { kind: ref.kind, id: getExecutionHostSourceId(ref) };
@@ -146,20 +170,20 @@ export async function directCreateChat(context: ControlToolContext, input: Direc
     const preferredModel = preferred && preferred.providerID === providerID
       ? { ...preferred, providerID: models.find((model) => model.modelID === preferred.modelID)?.providerID ?? preferred.providerID }
       : preferred;
-    const preference = input.model ?? preferredModel;
-    if (!preference) throw new DomainError("voice_model_required", "Choose a model or configure the host's preferred model.");
+    const model = input.model
+      ? chooseExplicitModel(models, input.model)
+      : chooseDefaultModel(models, [preferredModel]);
     body = CreateExecutionHostChatRequestSchema.parse({
-      adapter, directory: input.directory, model: chooseModel(models, preference),
+      adapter, directory: input.directory, model,
       startWithPlan: input.startWithPlan, ...(input.name ? { name: input.name } : {}),
     });
     operationId = "POST /api/execution-hosts/:kind/:id/chats";
   }
   const compound = Boolean(input.initialMessage || input.open);
-  if (compound && !input.afterCreationDescription) {
-    throw new DomainError("voice_confirmation_description_required", "Describe the initial-message and navigation actions for the visual confirmation.");
-  }
-  const description = input.confirmationDescription && compound
-    ? `${input.confirmationDescription} ${input.afterCreationDescription}`
+  const description = compound
+    ? (input.confirmationDescription && input.afterCreationDescription
+        ? `${input.confirmationDescription} ${input.afterCreationDescription}`
+        : null)
     : input.confirmationDescription;
   return await context.execute({
     operationId, parameters, body, confirmationDescription: description,

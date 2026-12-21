@@ -186,9 +186,9 @@ export function buildShellSettingsSections({
       keywords: ["confirm", "permissions", "control requests", "pending"],
       rows: [{
         id: "require-control-approval",
-        title: "Require approval for agent operations",
+        title: "Require approval for agent and voice operations",
         labelFor: "require-control-approval",
-        keywords: ["confirm", "approval", "permissions"],
+        keywords: ["confirm", "approval", "permissions", "voice"],
         content: <ControlApprovalPolicyContent />,
         contentPlacement: "inline",
       }],

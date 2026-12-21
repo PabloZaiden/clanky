@@ -305,10 +305,10 @@ Restarting requires an explicit click and never automatically turns on the
 microphone. Pending approvals and watches do not carry over, and
 previous actions are never automatically repeated.
 
-Destructive actions, arbitrary commands, permission changes and autonomous
-execution require a **visual approval dialog** in the originating tab, even
-when **Require approval for agent operations** is disabled in Settings.
-That per-user setting controls only nonvoice operations. The
+When **Require approval for agent and voice operations** is enabled in
+**Settings → Agents & integrations → Approvals** (disabled by default),
+destructive actions, arbitrary commands, permission changes and autonomous
+execution require a **visual approval dialog** in the originating tab. The
 dialog shows a short model-written description in the user's language, with
 the named target and important consequences, plus **Approve** and **Reject**.
 It does not show API endpoints or JSON payloads. The model supplies the text
@@ -316,8 +316,11 @@ alongside the actual arguments in the same turn; both are frozen together.
 The original API validator, including cross-field requirements, is checked
 before approval is requested; hidden browser-supplied inputs are not model
 arguments. The server rechecks the target before dispatch. The model cannot
-approve the operation or override its arguments after approval. Chat creation
-resolves the selected workspace or host, effective defaults and connected models.
+approve the operation or override its arguments after approval. When approval
+is disabled, confirm-class Live Voice operations execute directly within the
+user's permissions. Chat creation resolves the selected workspace or host,
+the workspace's most recently used model (or default connected model when none
+is available), and effective defaults.
 
 ### Direct common operations
 

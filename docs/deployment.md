@@ -435,20 +435,20 @@ workspace/access policy or enumerate unrelated servers.
 ### Human interactions
 
 In **Settings → Agents & integrations → Approvals**, each user controls
-**Require approval for agent operations**. It is enabled by default for both
-existing and new users. Authorized account clients can change it using ordinary
+**Require approval for agent and voice operations**. It is disabled by default.
+Authorized account clients can change it using ordinary
 authentication, including API-key or passkey sessions. Native agents, scoped
 MCP clients and deterministic code cannot disable it through execution control.
 
 When enabled, destructive and other confirmation-class control operations
-return a frozen, expiring request and an authenticated Clanky link without
-performing the requested mutation. The human reviews the exact arguments;
-scope and target state are checked again before execution. When disabled,
-new nonvoice operations execute directly within their existing permissions.
+(including Live Voice) return a frozen, expiring request and an authenticated
+Clanky link or visual dialog without performing the requested mutation. The
+human reviews the exact arguments; scope and target state are checked again
+before execution. When disabled, new agent and Live Voice operations execute
+directly within their existing permissions.
 This does not expand grants, approve existing pending requests, configure
 providers' own terminal/file permissions.
 Changes apply to new operations immediately, without restarting chats.
-**Live Voice always requires visual confirmation**, regardless of this setting.
 
 The pending list is in the same **Approvals** Settings section, with individual
 links also available in Home's **Needs attention**. Each action is reviewed

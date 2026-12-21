@@ -41,7 +41,7 @@ export function ControlApprovalPolicyContent() {
     }}>Retry</Button>} />;
   if (!query.data) return <LoadingState title="Loading approval policy" />;
   return <>
-    <SettingsCheckbox id="require-control-approval" ariaLabel="Require approval for agent operations"
+    <SettingsCheckbox id="require-control-approval" ariaLabel="Require approval for agent and voice operations"
       checked={query.data.requireApproval} disabled={saving || query.loading}
       onChange={(event) => void save(event.currentTarget.checked)} />
     {saving ? <span role="status">Saving...</span> : null}

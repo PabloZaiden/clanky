@@ -161,8 +161,8 @@ export async function updateNotificationSettings(input: SetAgentNotificationSett
 
 export async function getControlApprovalRequired(): Promise<boolean> {
   const value = await getPreference("controlApprovalRequired");
-  if (value === null || value === "true") return true;
-  if (value === "false") return false;
+  if (value === null || value === "false") return false;
+  if (value === "true") return true;
   throw new Error("The stored control approval preference is invalid.");
 }
 

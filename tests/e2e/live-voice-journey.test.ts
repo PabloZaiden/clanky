@@ -828,6 +828,145 @@ test("chat-bound Live Voice works without a separate text model, bridges real ch
     )).data;
     expect(resumedHeartbeat.paused).toBe(false);
 
+    // Global Live Voice creates chats without visual confirmation by default,
+    // ignores an incompatible global last-model in favor of workspace recent or default connected model,
+    // and tolerates repositoryBases: [] / null on non-multirepo workspaces.
+    const freshWorkspace = (await application.json<{ id: string }>("/api/workspaces", {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Fresh default workspace",
+        directory: application.runDirectory,
+        executionHost: host.ref,
+        workspaceType: "directory",
+        allowWorktrees: false,
+        allowClankyContext: true,
+        serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
+      }),
+    }, 201)).data;
+
+    await application.json("/api/preferences/last-model", {
+      method: "PUT",
+      body: JSON.stringify({ providerID: "codex", modelID: "incompatible-global-model", variant: "" }),
+    });
+
+    const invokeGlobalTool = async (
+      delegationId: string,
+      responseId: string,
+      callId: string,
+      name: string,
+      args: Record<string, unknown>,
+    ): Promise<Record<string, unknown>> => {
+      fakeLive.sendToSideband(createdGlobalCall.callId, {
+        type: "session.delegation.created",
+        delegation: { id: delegationId, target: "responses" },
+      });
+      fakeLive.sendToSideband(createdGlobalCall.callId, {
+        type: "response.event",
+        delegation_id: delegationId,
+        event: { type: "response.created", response: { id: responseId } },
+      });
+      fakeLive.sendToSideband(createdGlobalCall.callId, {
+        type: "response.event",
+        delegation_id: delegationId,
+        event: {
+          type: "response.output_item.done",
+          item: {
+            type: "function_call",
+            call_id: callId,
+            name,
+            arguments: JSON.stringify(args),
+          },
+        },
+      });
+      fakeLive.sendToSideband(createdGlobalCall.callId, {
+        type: "response.event",
+        delegation_id: delegationId,
+        event: { type: "response.completed", response: { id: responseId } },
+      });
+      await pollUntil(
+        () => fakeLive.sidebandEvents.filter((entry) => entry.callId === createdGlobalCall.callId),
+        (events) => events.some(
+          (entry) => entry.event["type"] === "response.item.create"
+            && (entry.event["item"] as Record<string, unknown> | undefined)?.["call_id"] === callId,
+        ),
+        { description: `global tool output for ${callId}`, timeoutMs: 8_000 },
+      );
+      const item = fakeLive.sidebandEvents.find(
+        (entry) => entry.callId === createdGlobalCall.callId
+          && entry.event["type"] === "response.item.create"
+          && (entry.event["item"] as Record<string, unknown> | undefined)?.["call_id"] === callId,
+      );
+      fakeLive.sendToSideband(createdGlobalCall.callId, {
+        type: "response.event",
+        delegation_id: delegationId,
+        event: { type: "response.created", response: { id: `${responseId}-done` } },
+      });
+      fakeLive.sendToSideband(createdGlobalCall.callId, {
+        type: "response.event",
+        delegation_id: delegationId,
+        event: { type: "response.completed", response: { id: `${responseId}-done` } },
+      });
+      return JSON.parse(String((item?.event["item"] as Record<string, unknown>)["output"])) as Record<string, unknown>;
+    };
+
+    const createdFromVoice = await invokeGlobalTool("del-global-create-1", "resp-gc-1", "call-gc-1", "clanky_create_chat", {
+      name: "Created from global voice",
+      workspace: "Fresh default workspace",
+      host: null,
+      adapter: null,
+      directory: null,
+      model: null,
+      useWorktree: null,
+      baseBranch: null,
+      repositoryBases: [],
+      startWithPlan: false,
+      initialMessage: "Start fresh from voice.",
+      open: false,
+      confirmationDescription: null,
+      afterCreationDescription: null,
+      intention: "Creating chat",
+    });
+    expect(createdFromVoice["ok"]).toBe(true);
+    const createdData = createdFromVoice["data"] as { creation: { id: string }; message: { ok: boolean } };
+    expect(typeof createdData.creation.id).toBe("string");
+    expect(createdData.message.ok).toBe(true);
+    const createdChatDetails = (await application.json<{
+      config: { workspaceId: string; model: { providerID: string; modelID: string } };
+    }>(`/api/chats/${createdData.creation.id}`)).data;
+    expect(createdChatDetails.config.workspaceId).toBe(freshWorkspace.id);
+    expect(createdChatDetails.config.model.providerID).toBe("copilot");
+
+    // Enabling the approval policy makes Live Voice require confirmation again.
+    await application.json("/api/control/approval-policy", {
+      method: "PUT",
+      body: JSON.stringify({ requireApproval: true }),
+    });
+    const rejectedWithoutDescription = await invokeGlobalTool(
+      "del-global-create-2",
+      "resp-gc-2",
+      "call-gc-2",
+      "clanky_create_chat",
+      {
+        name: "Needs confirmation",
+        workspace: "Voice project",
+        host: null,
+        adapter: null,
+        directory: null,
+        model: null,
+        useWorktree: null,
+        baseBranch: null,
+        repositoryBases: null,
+        startWithPlan: false,
+        initialMessage: "Hello",
+        open: false,
+        confirmationDescription: "Create chat in Voice project.",
+        afterCreationDescription: null,
+        intention: "Creating chat",
+      },
+    );
+    expect(rejectedWithoutDescription["ok"]).toBe(false);
+    expect(rejectedWithoutDescription["code"]).toBe("voice_confirmation_description_required");
+
     const resetSession = (await application.json<LiveSessionResponse>(`/api/voice/live/${globalSession.call.id}/conversation`, {
       method: "POST",
       body: JSON.stringify({
