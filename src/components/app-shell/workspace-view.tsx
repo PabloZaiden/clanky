@@ -153,15 +153,17 @@ function useWorkspaceStandaloneSubscriptionLimits(
   const scopeKey = `${workspace.id}:${workspace.executionHostBinding.targetKey}:${workspace.serverSettings.agent.adapter}:${workspace.directory}`;
   const activeScopeKeyRef = useRef(scopeKey);
   activeScopeKeyRef.current = scopeKey;
+  const requestSeqRef = useRef(0);
 
   const [state, setState] = useState<WorkspaceStandaloneSubscriptionLimitsState>(() => ({
     key: scopeKey,
     limits: null,
     checkedEmpty: false,
   }));
-  const [refreshingKey, setRefreshingKey] = useState<string | null>(null);
+  const [refreshingRequest, setRefreshingRequest] = useState<{ key: string; seq: number } | null>(null);
 
   useEffect(() => {
+    const requestSeq = ++requestSeqRef.current;
     setState({ key: scopeKey, limits: null, checkedEmpty: false });
     if (!enabled) return;
 
@@ -176,16 +178,16 @@ function useWorkspaceStandaloneSubscriptionLimits(
             fallbackMessage: "Failed to load workspace subscription limits",
           },
         );
-        if (!controller.signal.aborted && activeScopeKeyRef.current === scopeKey) {
-          setState((current) => (
-            current.key === scopeKey && current.limits && !response.limits
-              ? current
-              : {
-                  key: scopeKey,
-                  limits: response.limits,
-                  checkedEmpty: current.key === scopeKey ? current.checkedEmpty : false,
-                }
-          ));
+        if (
+          !controller.signal.aborted
+          && activeScopeKeyRef.current === scopeKey
+          && requestSeqRef.current === requestSeq
+        ) {
+          setState({
+            key: scopeKey,
+            limits: response.limits,
+            checkedEmpty: false,
+          });
         }
       } catch {
         // Cached read is opportunistic; explicit refresh surfaces actionable errors.
@@ -199,7 +201,8 @@ function useWorkspaceStandaloneSubscriptionLimits(
   const refresh = useCallback(async () => {
     if (!enabled) return;
     const requestKey = scopeKey;
-    setRefreshingKey(requestKey);
+    const requestSeq = ++requestSeqRef.current;
+    setRefreshingRequest({ key: requestKey, seq: requestSeq });
     try {
       const response = await apiRequest<WorkspaceSubscriptionLimitsResponse>(
         `/api/workspaces/${encodeURIComponent(workspace.id)}/subscription-limits/refresh`,
@@ -209,7 +212,7 @@ function useWorkspaceStandaloneSubscriptionLimits(
           fallbackMessage: "Failed to refresh subscription limits",
         },
       );
-      if (activeScopeKeyRef.current === requestKey) {
+      if (activeScopeKeyRef.current === requestKey && requestSeqRef.current === requestSeq) {
         setState({
           key: requestKey,
           limits: response.limits,
@@ -217,11 +220,11 @@ function useWorkspaceStandaloneSubscriptionLimits(
         });
       }
     } catch (error) {
-      if (activeScopeKeyRef.current === requestKey) {
+      if (activeScopeKeyRef.current === requestKey && requestSeqRef.current === requestSeq) {
         onError(String(error));
       }
     } finally {
-      setRefreshingKey((current) => (current === requestKey ? null : current));
+      setRefreshingRequest((current) => (current?.seq === requestSeq ? null : current));
     }
   }, [enabled, onError, scopeKey, workspace.id]);
 
@@ -229,7 +232,7 @@ function useWorkspaceStandaloneSubscriptionLimits(
   return {
     limits: enabled ? (active?.limits ?? null) : null,
     checkedEmpty: enabled ? (active?.checkedEmpty ?? false) : false,
-    refreshing: refreshingKey === scopeKey,
+    refreshing: refreshingRequest?.key === scopeKey,
     refresh,
   };
 }
