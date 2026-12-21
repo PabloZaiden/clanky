@@ -59,10 +59,6 @@ export class ControlActions {
   get authority(): OperationAuthority { return this.options.authority; }
   get uiContext(): ControlClientContext { return this.context; }
 
-  async needsConfirmation(): Promise<boolean> {
-    return this.options.requiresConfirmation ? await this.options.requiresConfirmation() : true;
-  }
-
   async withInvocation<T>(
     context: { signal: AbortSignal; clientId?: string },
     invoke: () => Promise<T>,
@@ -150,7 +146,7 @@ export class ControlActions {
       if (prepared.metadata.automation!.policy === "read") return await this.perform(prepared);
       return await this.serial(async () => {
         if (prepared.metadata.automation!.policy !== "confirm") return await this.perform(prepared);
-        if (!await this.needsConfirmation()) {
+        if (this.options.requiresConfirmation && !await this.options.requiresConfirmation()) {
           return await this.performWithContinuation(prepared, options.afterConfirmed);
         }
         if (confirmationDescription === null) {

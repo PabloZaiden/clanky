@@ -180,11 +180,10 @@ export async function directCreateChat(context: ControlToolContext, input: Direc
     operationId = "POST /api/execution-hosts/:kind/:id/chats";
   }
   const compound = Boolean(input.initialMessage || input.open);
-  if (compound && !input.afterCreationDescription && await context.options.actions.needsConfirmation()) {
-    throw new DomainError("voice_confirmation_description_required", "Describe the initial-message and navigation actions for the visual confirmation.");
-  }
-  const description = input.confirmationDescription && compound && input.afterCreationDescription
-    ? `${input.confirmationDescription} ${input.afterCreationDescription}`
+  const description = compound
+    ? (input.confirmationDescription && input.afterCreationDescription
+        ? `${input.confirmationDescription} ${input.afterCreationDescription}`
+        : null)
     : input.confirmationDescription;
   return await context.execute({
     operationId, parameters, body, confirmationDescription: description,
