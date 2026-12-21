@@ -174,10 +174,13 @@ in app-owned adapters, not silently convert/reset them.
   belong inline. Do not create another toast queue/provider.
 - Preserve native toolbar/header actions and mobile safe-area layout. Under
   native toolbar presentation, primary header actions stay visible in the web
-  header when they fit and fall back to `snapshot.primary` only when collapsed,
-  without duplication. Use `max(spacing, inset)` rather than stacking duplicate
-  bottom clearance. Only top-band occlusions may replace top clearance;
-  full-height side regions retain the separate top safe area.
+  header when they fit and are always published in `snapshot.primary` (without
+  duplicating matching overflow IDs) so they also remain available in the native
+  menu. On the web, primary actions are included in the header menu whenever it
+  is shown (other overflow actions exist or primary collapses). Use
+  `max(spacing, inset)` rather than stacking duplicate bottom clearance. Only
+  top-band occlusions may replace top clearance; full-height side regions retain
+  the separate top safe area.
 - Use `useVisualViewport` and opt-in focus-preserving buttons when custom
   keyboard-driven content needs them; leave keyboard activation native.
 - Sidebar ready snapshots control pin retirement. Temporary loading/error
