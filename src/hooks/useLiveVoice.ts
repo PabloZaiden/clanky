@@ -19,6 +19,12 @@ import {
   type LiveVoiceNativeScreenTarget,
   type LiveVoiceShareableSources,
 } from "../lib/live-voice-native-bridge";
+import {
+  cancelLiveVoiceCues,
+  playLiveVoiceCloseCue,
+  playLiveVoiceStartCue,
+  primeLiveVoiceCues,
+} from "../lib/live-voice-cues";
 import { acquireVoiceAudio } from "../lib/voice-audio-ownership";
 import { getClankyClientId } from "../lib/clanky-client-id";
 import { useRealtime } from "@pablozaiden/webapp/web";
@@ -176,7 +182,7 @@ export function useLiveVoice(options: {
   const [callId, setCallId] = useState<string | null>(null);
   const active = useRef<BrowserCall | null>(null);
   const mounted = useRef(true);
-  const endRef = useRef<() => Promise<void>>(async () => {});
+  const endRef = useRef<(endOptions?: { playCue?: boolean }) => Promise<void>>(async () => {});
   const onConversationReplacedRef = useRef(options.onConversationReplaced);
   onConversationReplacedRef.current = options.onConversationReplaced;
   const context = useRef<ControlClientContext>({ revision: 0, route: { view: "home" } });
@@ -195,10 +201,16 @@ export function useLiveVoice(options: {
     return context.current;
   }, []);
 
-  const end = useCallback(async (): Promise<void> => {
+  const endSession = useCallback(async (endOptions?: { playCue?: boolean }): Promise<void> => {
+    if (endOptions?.playCue === false) {
+      cancelLiveVoiceCues();
+    }
     const call = active.current;
     if (!call) return;
     if (call.ending) return await call.ending;
+    if (endOptions?.playCue !== false) {
+      playLiveVoiceCloseCue();
+    }
     call.controller.abort();
     clearTimeout(call.timer);
     clearTimeout(call.mediaSyncRetryTimer);
@@ -234,7 +246,8 @@ export function useLiveVoice(options: {
     })();
     return await call.ending;
   }, [toast]);
-  endRef.current = end;
+  const end = useCallback((): Promise<void> => endSession({ playCue: true }), [endSession]);
+  endRef.current = endSession;
 
   const syncMediaState = useCallback((call: BrowserCall): void => {
     if (call.ending || call.starting || active.current !== call || !call.browser.callId) return;
@@ -314,9 +327,11 @@ export function useLiveVoice(options: {
     let releaseAudio: (() => void) | undefined;
     try {
       releaseAudio = acquireVoiceAudio("live");
+      primeLiveVoiceCues();
       let call!: BrowserCall;
       let prevCameraActive = false;
       let prevAppAudioActive = false;
+      let latestPaused = false;
       const browser = new LiveVoiceBrowser({
         speaking: (speaking) => { if (mounted.current) setState((current) => ({ ...current, speaking })); },
         inputLevel: (levels) => {
@@ -326,6 +341,7 @@ export function useLiveVoice(options: {
         paused: (paused) => {
           if (active.current !== call || call.ending) return;
           call.activityGeneration += 1;
+          latestPaused = paused;
           if (mounted.current) setState((current) => ({ ...current, paused }));
         },
         playbackBlocked: (playbackBlocked) => { if (mounted.current) setState((current) => ({ ...current, playbackBlocked })); },
@@ -430,6 +446,7 @@ export function useLiveVoice(options: {
       }
       call.starting = undefined;
       if (active.current !== call || call.ending || !mounted.current) return;
+      const initialPaused = call.activityGeneration === 0 ? (browser.callState?.paused ?? false) : latestPaused;
       setCallId(browser.callId!);
       setState((current) => ({
         ...current,
@@ -439,6 +456,9 @@ export function useLiveVoice(options: {
         chatName: browser.callState?.chatName ?? null,
         paused: call.activityGeneration === 0 ? (browser.callState?.paused ?? false) : current.paused,
       }));
+      if (!initialPaused) {
+        playLiveVoiceStartCue();
+      }
       let heartbeatInFlight = false;
       let heartbeatDirty = false;
       call.heartbeat = async (): Promise<void> => {
@@ -539,12 +559,12 @@ export function useLiveVoice(options: {
   useEffect(() => { void active.current?.heartbeat?.(); }, [routeJson]);
   useEffect(() => {
     mounted.current = true;
-    const pagehide = (): void => { void endRef.current(); };
+    const pagehide = (): void => { void endRef.current({ playCue: false }); };
     window.addEventListener("pagehide", pagehide);
     return () => {
       mounted.current = false;
       window.removeEventListener("pagehide", pagehide);
-      void endRef.current();
+      void endRef.current({ playCue: false });
     };
   }, []);
   useRealtime<LiveVoiceActivityEvent | LiveVoiceSnapshotRequestEvent>({
@@ -778,7 +798,10 @@ export function useLiveVoice(options: {
     if (!bridge) return;
     try { await bridge.openScreenRecordingSettings(); } catch { /* Best effort. */ }
   }, []);
-  const playAudio = useCallback(async (): Promise<void> => { await active.current?.browser.playAudio(); }, []);
+  const playAudio = useCallback(async (): Promise<void> => {
+    primeLiveVoiceCues();
+    await active.current?.browser.playAudio();
+  }, []);
   return {
     ...state,
     available: options.enabled,
