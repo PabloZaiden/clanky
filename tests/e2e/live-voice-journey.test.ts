@@ -15,7 +15,13 @@ interface RecordedSidebandEvent {
 }
 
 interface Chat {
-  config: { id: string; name: string };
+  config: {
+    id: string;
+    name: string;
+    workspaceId?: string;
+    liveVoiceGlobal?: boolean;
+    model: { providerID: string; modelID: string; variant?: string };
+  };
   state: { status: string };
 }
 
@@ -187,7 +193,7 @@ async function startFakeLiveVoiceServer(): Promise<FakeLiveVoiceServer> {
   };
 }
 
-test("chat-bound Live Voice works without a separate text model, bridges real chat turns, and preserves global Live mode", async () => {
+test("Live Voice runs chat-bound and Quick Chat-backed persistent global sessions with reset and visibility filtering", async () => {
   const tls = await getMeshTestTls();
   const fakeLive = await startFakeLiveVoiceServer();
   const application = await E2EApplication.create();
@@ -223,7 +229,7 @@ test("chat-bound Live Voice works without a separate text model, bridges real ch
       live: { configured: boolean; globalConfigured: boolean; voice: string };
     }>("/api/voice/settings")).data;
     expect(initialSettings.live.configured).toBe(true);
-    expect(initialSettings.live.globalConfigured).toBe(false);
+    expect(initialSettings.live.globalConfigured).toBe(true);
     expect(initialSettings.live.voice).toBe("calandria");
 
     const clientId = crypto.randomUUID();
@@ -244,7 +250,7 @@ test("chat-bound Live Voice works without a separate text model, bridges real ch
     expect(fakeLive.calls[0]!.session["audio"]).toEqual({ output: { voice: "calandria" } });
     expect(fakeLive.cancelledCallIds).toContain(fakeLive.calls[0]!.callId);
 
-    // Starting Live Voice outside a chat fails cleanly while models.text is empty.
+    // Starting Live Voice outside a chat fails cleanly while Quick Chat is unconfigured.
     const blockedGlobal = await application.json<{ error: string; message?: string }>("/api/voice/live", {
       method: "POST",
       body: JSON.stringify({
@@ -253,7 +259,7 @@ test("chat-bound Live Voice works without a separate text model, bridges real ch
         context: { revision: 1, route: { view: "home" } },
       }),
     }, 409);
-    expect(blockedGlobal.data.error).toBe("voice_capability_not_configured");
+    expect(blockedGlobal.data.error).toBe("voice_live_quick_chat_required");
 
     // Create a workspace and chat with an existing turn to seed into Live Voice.
     const host = (await application.json<Array<{ ref: Record<string, string> }>>("/api/execution-hosts"))
@@ -708,7 +714,73 @@ test("chat-bound Live Voice works without a separate text model, bridges real ch
     const chatAfterClose = (await application.json<Chat>(`/api/chats/${chat.config.id}`)).data;
     expect(chatAfterClose.state.status).toBe("waiting");
 
-    // Configuring models.text restores global Live Voice with responses delegation.
+    // Configure Quick Chat so global Live Voice can create and reuse its persistent workspace chat.
+    await application.json("/api/preferences/quick-chat", {
+      method: "PUT",
+      body: JSON.stringify({
+        workspaceId: workspace.id,
+        model: { providerID: connected.providerID, modelID: connected.modelID, variant: "" },
+        useWorktree: false,
+      }),
+    });
+
+    // Global Live Voice works even without models.text (using client delegation) and creates a persistent chat.
+    const globalClientSession = (await application.json<LiveSessionResponse>("/api/voice/live", {
+      method: "POST",
+      body: JSON.stringify({
+        sdp: FAKE_OFFER_SDP,
+        clientId,
+        context: { revision: 4, route: { view: "home" } },
+      }),
+    }, 201)).data;
+    expect(globalClientSession.call.mode).toBe("global");
+    expect(typeof globalClientSession.call.chatId).toBe("string");
+    expect(globalClientSession.call.paused).toBe(false);
+    const persistentChatId = globalClientSession.call.chatId!;
+
+    const persistentChat = (await application.json<Chat>(`/api/chats/${persistentChatId}`)).data;
+    expect(persistentChat.config.liveVoiceGlobal).toBe(true);
+    expect(persistentChat.config.workspaceId).toBe(workspace.id);
+    expect(persistentChat.config.name).toBe("Live Voice");
+
+    // Persistent Live Voice chat is visible in normal chat listings, but excluded when excludeLiveVoiceGlobal=true.
+    const allCompactChats = (await application.json<{ items: Array<{ id: string }> }>("/api/chats?view=compact")).data;
+    expect(allCompactChats.items.some((entry) => entry.id === persistentChatId)).toBe(true);
+    const recentWorkChats = (await application.json<{ items: Array<{ id: string }> }>(
+      "/api/chats?view=compact&excludeLiveVoiceGlobal=true",
+    )).data;
+    expect(recentWorkChats.items.some((entry) => entry.id === persistentChatId)).toBe(false);
+
+    const createdGlobalClientCall = fakeLive.calls[fakeLive.calls.length - 1]!;
+    expect((createdGlobalClientCall.session["delegation"] as Record<string, unknown>)["type"]).toBe("client");
+    await fakeLive.waitForSideband(createdGlobalClientCall.callId);
+
+    // Send a spoken turn in global Live Voice and confirm it persists in the backing workspace chat.
+    fakeLive.sendToSideband(createdGlobalClientCall.callId, {
+      type: "session.input_transcript.delta",
+      event_id: "evt-global-in-1",
+      delta: "Remember the codename lantern for our next voice call.",
+      start_ms: 1000,
+      end_ms: 1400,
+    });
+    fakeLive.sendToSideband(createdGlobalClientCall.callId, {
+      type: "session.delegation.created",
+      delegation: { id: "del-global-turn-1", target: "client" },
+      offset_ms: 1400,
+    });
+    await pollUntil(
+      async () => (await application.json<Snapshot>(`/api/chats/${persistentChatId}/snapshot?full=1`)).data,
+      (snapshot) => snapshot.transcript.messages.some((message) =>
+        message.role === "user" && message.content.includes("lantern"))
+        && snapshot.transcript.messages.some((message) => message.role === "assistant"),
+      { description: "persistent global Live Voice turn persisted", timeoutMs: 10_000 },
+    );
+    await application.json(`/api/voice/live/${globalClientSession.call.id}/close`, {
+      method: "POST",
+      body: JSON.stringify({ clientId }),
+    });
+
+    // Configuring models.text switches global Live Voice to redactor delegation while reusing the same persistent chat.
     await application.json("/api/voice/settings", {
       method: "PUT",
       body: JSON.stringify({
@@ -734,28 +806,42 @@ test("chat-bound Live Voice works without a separate text model, bridges real ch
     expect(updatedSettings.live.globalConfigured).toBe(true);
     expect(updatedSettings.live.voice).toBe("");
 
+    // Changing Quick Chat's model also syncs when opening Live Voice directly from the persistent chat route.
+    await application.json("/api/preferences/quick-chat", {
+      method: "PUT",
+      body: JSON.stringify({
+        workspaceId: workspace.id,
+        model: { providerID: connected.providerID, modelID: connected.modelID, variant: "high" },
+        useWorktree: false,
+      }),
+    });
+
+    // Opening Live Voice directly from the persistent Live Voice chat stays in global mode, reuses it, and syncs model.
     const globalSession = (await application.json<LiveSessionResponse>("/api/voice/live", {
       method: "POST",
       body: JSON.stringify({
         sdp: FAKE_OFFER_SDP,
         clientId,
-        context: { revision: 4, route: { view: "home" } },
+        context: { revision: 5, route: { view: "chat", chatId: persistentChatId } },
       }),
     }, 201)).data;
     expect(globalSession.call.mode).toBe("global");
-    expect(globalSession.call.chatId).toBeNull();
+    expect(globalSession.call.chatId).toBe(persistentChatId);
     expect(globalSession.call.paused).toBe(false);
+    const syncedPersistentChat = (await application.json<Chat>(`/api/chats/${persistentChatId}`)).data;
+    expect(syncedPersistentChat.config.model.variant).toBe("high");
 
     const createdGlobalCall = fakeLive.calls[fakeLive.calls.length - 1]!;
     const globalDelegation = createdGlobalCall.session["delegation"] as {
       type: string;
-      responses?: { model?: string };
+      responses?: { model?: string; tools?: Array<{ name: string }> };
     };
     expect(createdGlobalCall.session["model"]).toBe("gpt-live-1.1");
     expect(createdGlobalCall.session["wake_policy"]).toBeUndefined();
     expect(createdGlobalCall.session["idle_timeout_s"]).toBeUndefined();
     expect(globalDelegation.type).toBe("responses");
     expect(globalDelegation.responses?.model).toBe("gpt-5.4-mini");
+    expect(globalDelegation.responses?.tools?.map((tool) => tool.name)).toEqual(["send_to_chat", "keep_in_voice"]);
     expect(createdGlobalCall.session["audio"]).toBeUndefined();
     const globalInstructions = String(createdGlobalCall.session["instructions"] ?? "");
     expect(globalInstructions).toContain("Backchannel policy:");
@@ -767,7 +853,7 @@ test("chat-bound Live Voice works without a separate text model, bridges real ch
 
     await fakeLive.waitForSideband(createdGlobalCall.callId);
 
-    // Standby defers sideband context updates until session.resumed arrives.
+    // Standby works cleanly on the unified session.
     fakeLive.sendToSideband(createdGlobalCall.callId, {
       type: "session.paused",
       event_id: "evt-global-paused-1",
@@ -779,203 +865,69 @@ test("chat-bound Live Voice works without a separate text model, bridges real ch
           method: "POST",
           body: JSON.stringify({
             clientId,
-            context: { revision: 4, route: { view: "home" } },
+            context: { revision: 5, route: { view: "home" } },
           }),
         },
       )).data,
       (state) => state.paused === true,
       { description: "global call paused state", timeoutMs: 5_000 },
     );
-    const pausedContextUpdate = (await application.json<{ paused: boolean }>(
-      `/api/voice/live/${globalSession.call.id}/heartbeat`,
-      {
-        method: "POST",
-        body: JSON.stringify({
-          clientId,
-          context: { revision: 5, route: { view: "settings" } },
-        }),
-      },
-    )).data;
-    expect(pausedContextUpdate.paused).toBe(true);
-    const settingsContextWhilePaused = fakeLive.sidebandEvents.some(
-      (entry) => entry.callId === createdGlobalCall.callId
-        && entry.event["type"] === "session.thinking.append"
-        && String(entry.event["content"] ?? "").includes('"view":"settings"'),
-    );
-    expect(settingsContextWhilePaused).toBe(false);
-
     fakeLive.sendToSideband(createdGlobalCall.callId, {
       type: "session.resumed",
       event_id: "evt-global-resumed-1",
     });
     await pollUntil(
-      () => fakeLive.sidebandEvents.filter((entry) => entry.callId === createdGlobalCall.callId),
-      (events) => events.some(
-        (entry) => entry.event["type"] === "session.thinking.append"
-          && String(entry.event["content"] ?? "").includes('"view":"settings"'),
-      ),
-      { description: "deferred global context flush on session.resumed", timeoutMs: 5_000 },
-    );
-    const resumedHeartbeat = (await application.json<{ paused: boolean }>(
-      `/api/voice/live/${globalSession.call.id}/heartbeat`,
-      {
-        method: "POST",
-        body: JSON.stringify({
-          clientId,
-          context: { revision: 5, route: { view: "settings" } },
-        }),
-      },
-    )).data;
-    expect(resumedHeartbeat.paused).toBe(false);
-
-    // Global Live Voice creates chats without visual confirmation by default,
-    // ignores an incompatible global last-model in favor of workspace recent or default connected model,
-    // and tolerates repositoryBases: [] / null on non-multirepo workspaces.
-    const freshWorkspace = (await application.json<{ id: string }>("/api/workspaces", {
-      method: "POST",
-      body: JSON.stringify({
-        name: "Fresh default workspace",
-        directory: application.runDirectory,
-        executionHost: host.ref,
-        workspaceType: "directory",
-        allowWorktrees: false,
-        allowClankyContext: true,
-        serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
-      }),
-    }, 201)).data;
-
-    await application.json("/api/preferences/last-model", {
-      method: "PUT",
-      body: JSON.stringify({ providerID: "codex", modelID: "incompatible-global-model", variant: "" }),
-    });
-
-    const invokeGlobalTool = async (
-      delegationId: string,
-      responseId: string,
-      callId: string,
-      name: string,
-      args: Record<string, unknown>,
-    ): Promise<Record<string, unknown>> => {
-      fakeLive.sendToSideband(createdGlobalCall.callId, {
-        type: "session.delegation.created",
-        delegation: { id: delegationId, target: "responses" },
-      });
-      fakeLive.sendToSideband(createdGlobalCall.callId, {
-        type: "response.event",
-        delegation_id: delegationId,
-        event: { type: "response.created", response: { id: responseId } },
-      });
-      fakeLive.sendToSideband(createdGlobalCall.callId, {
-        type: "response.event",
-        delegation_id: delegationId,
-        event: {
-          type: "response.output_item.done",
-          item: {
-            type: "function_call",
-            call_id: callId,
-            name,
-            arguments: JSON.stringify(args),
-          },
+      async () => (await application.json<{ paused: boolean }>(
+        `/api/voice/live/${globalSession.call.id}/heartbeat`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            clientId,
+            context: { revision: 6, route: { view: "settings" } },
+          }),
         },
-      });
-      fakeLive.sendToSideband(createdGlobalCall.callId, {
-        type: "response.event",
-        delegation_id: delegationId,
-        event: { type: "response.completed", response: { id: responseId } },
-      });
-      await pollUntil(
-        () => fakeLive.sidebandEvents.filter((entry) => entry.callId === createdGlobalCall.callId),
-        (events) => events.some(
-          (entry) => entry.event["type"] === "response.item.create"
-            && (entry.event["item"] as Record<string, unknown> | undefined)?.["call_id"] === callId,
-        ),
-        { description: `global tool output for ${callId}`, timeoutMs: 8_000 },
-      );
-      const item = fakeLive.sidebandEvents.find(
-        (entry) => entry.callId === createdGlobalCall.callId
-          && entry.event["type"] === "response.item.create"
-          && (entry.event["item"] as Record<string, unknown> | undefined)?.["call_id"] === callId,
-      );
-      fakeLive.sendToSideband(createdGlobalCall.callId, {
-        type: "response.event",
-        delegation_id: delegationId,
-        event: { type: "response.created", response: { id: `${responseId}-done` } },
-      });
-      fakeLive.sendToSideband(createdGlobalCall.callId, {
-        type: "response.event",
-        delegation_id: delegationId,
-        event: { type: "response.completed", response: { id: `${responseId}-done` } },
-      });
-      return JSON.parse(String((item?.event["item"] as Record<string, unknown>)["output"])) as Record<string, unknown>;
-    };
-
-    const createdFromVoice = await invokeGlobalTool("del-global-create-1", "resp-gc-1", "call-gc-1", "clanky_create_chat", {
-      name: "Created from global voice",
-      workspace: "Fresh default workspace",
-      host: null,
-      adapter: null,
-      directory: null,
-      model: null,
-      useWorktree: null,
-      baseBranch: null,
-      repositoryBases: [],
-      startWithPlan: false,
-      initialMessage: "Start fresh from voice.",
-      open: false,
-      confirmationDescription: null,
-      afterCreationDescription: null,
-      intention: "Creating chat",
-    });
-    expect(createdFromVoice["ok"]).toBe(true);
-    const createdData = createdFromVoice["data"] as { creation: { id: string }; message: { ok: boolean } };
-    expect(typeof createdData.creation.id).toBe("string");
-    expect(createdData.message.ok).toBe(true);
-    const createdChatDetails = (await application.json<{
-      config: { workspaceId: string; model: { providerID: string; modelID: string } };
-    }>(`/api/chats/${createdData.creation.id}`)).data;
-    expect(createdChatDetails.config.workspaceId).toBe(freshWorkspace.id);
-    expect(createdChatDetails.config.model.providerID).toBe("copilot");
-
-    // Enabling the approval policy makes Live Voice require confirmation again.
-    await application.json("/api/control/approval-policy", {
-      method: "PUT",
-      body: JSON.stringify({ requireApproval: true }),
-    });
-    const rejectedWithoutDescription = await invokeGlobalTool(
-      "del-global-create-2",
-      "resp-gc-2",
-      "call-gc-2",
-      "clanky_create_chat",
-      {
-        name: "Needs confirmation",
-        workspace: "Voice project",
-        host: null,
-        adapter: null,
-        directory: null,
-        model: null,
-        useWorktree: null,
-        baseBranch: null,
-        repositoryBases: null,
-        startWithPlan: false,
-        initialMessage: "Hello",
-        open: false,
-        confirmationDescription: "Create chat in Voice project.",
-        afterCreationDescription: null,
-        intention: "Creating chat",
-      },
+      )).data,
+      (state) => state.paused === false,
+      { description: "global call resumed state", timeoutMs: 5_000 },
     );
-    expect(rejectedWithoutDescription["ok"]).toBe(false);
-    expect(rejectedWithoutDescription["code"]).toBe("voice_confirmation_description_required");
 
+    // Resetting the Live conversation moves the old persistent chat to Trash and binds a brand-new persistent chat.
     const resetSession = (await application.json<LiveSessionResponse>(`/api/voice/live/${globalSession.call.id}/conversation`, {
       method: "POST",
       body: JSON.stringify({
         sdp: FAKE_OFFER_SDP,
         clientId,
-        context: { revision: 6, route: { view: "home" } },
+        context: { revision: 7, route: { view: "home" } },
       }),
     }, 201)).data;
-    await application.json(`/api/voice/live/${resetSession.call.id}/close`, {
+    expect(resetSession.call.mode).toBe("global");
+    expect(typeof resetSession.call.chatId).toBe("string");
+    expect(resetSession.call.chatId).not.toBe(persistentChatId);
+
+    const newPersistentChat = (await application.json<Chat>(`/api/chats/${resetSession.call.chatId!}`)).data;
+    expect(newPersistentChat.config.liveVoiceGlobal).toBe(true);
+    expect(newPersistentChat.config.workspaceId).toBe(workspace.id);
+
+    await application.json(`/api/chats/${persistentChatId}`, {}, 404);
+    const trashedChats = (await application.json<{ items: Array<{ id: string }> }>("/api/trash")).data;
+    expect(trashedChats.items.some((entry) => entry.id === persistentChatId)).toBe(true);
+
+    // Restoring the previous Live Voice chat from Trash must NOT cause a subsequent reset to reuse it.
+    await application.json(`/api/trash/${persistentChatId}/restore`, { method: "POST" });
+    const secondResetSession = (await application.json<LiveSessionResponse>(`/api/voice/live/${resetSession.call.id}/conversation`, {
+      method: "POST",
+      body: JSON.stringify({
+        sdp: FAKE_OFFER_SDP,
+        clientId,
+        context: { revision: 8, route: { view: "home" } },
+      }),
+    }, 201)).data;
+    expect(secondResetSession.call.mode).toBe("global");
+    expect(typeof secondResetSession.call.chatId).toBe("string");
+    expect(secondResetSession.call.chatId).not.toBe(persistentChatId);
+    expect(secondResetSession.call.chatId).not.toBe(resetSession.call.chatId);
+
+    await application.json(`/api/voice/live/${secondResetSession.call.id}/close`, {
       method: "POST",
       body: JSON.stringify({ clientId }),
     });

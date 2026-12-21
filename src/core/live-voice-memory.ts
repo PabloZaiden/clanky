@@ -1,14 +1,11 @@
 /**
- * Bounded text context for explicit Live restarts, without stored recordings.
+ * Bounded voice transcript continuity for chat-backed Live sessions, without stored recordings.
  */
 
 import { createLogger } from "@pablozaiden/webapp/server";
-import type { OperationResult, PreparedOperation } from "./clanky-operation-service";
 
 const log = createLogger("core:live-voice-memory");
-const CONTINUITY_MS = 10 * 60_000;
 const CHAT_CONTINUITY_MS = 60 * 60_000;
-const MAX_USERS = 64;
 const MAX_CHAT_CONTINUITIES = 128;
 const MAX_MESSAGES = 64;
 const MAX_CHAT_VOICE_MESSAGES = 24;
@@ -47,32 +44,9 @@ function excerpt(text: string, maxBytes: number): string {
   return bytes.length <= maxBytes ? text : new TextDecoder().decode(bytes.slice(0, maxBytes)).replace(/\uFFFD$/u, "");
 }
 
-function record(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown> : undefined;
-}
-
-function references(value: unknown, depth = 0): Array<Record<string, string>> {
-  if (depth > 2) return [];
-  if (Array.isArray(value)) return value.slice(0, 8).flatMap((entry: unknown) => references(entry, depth + 1)).slice(0, 8);
-  const entity = record(value);
-  if (!entity) return [];
-  if (entity["role"] === "user" || entity["role"] === "assistant") return [];
-  const config = record(entity["config"]) ?? entity;
-  const state = record(entity["state"]) ?? entity;
-  const ref: Record<string, string> = {};
-  for (const key of ["id", "name", "workspaceId"]) {
-    if (typeof config[key] === "string") ref[key] = excerpt(config[key], 300);
-  }
-  if (typeof state["status"] === "string") ref["status"] = excerpt(state["status"], 100);
-  if (ref["id"]) return [ref];
-  return ["data", "items", "job", "chat", "workspace"].flatMap((key) => references(entity[key], depth + 1)).slice(0, 8);
-}
-
 export class LiveVoiceConversation {
   private readonly fragments: Fragment[] = [];
   private readonly eventIds = new Set<string>();
-  private readonly startedAt = Date.now();
   private sequence = 0;
   private disposed = false;
 
@@ -107,27 +81,6 @@ export class LiveVoiceConversation {
     this.add({
       role: event.type === "session.input_transcript.delta" ? "user" : "assistant",
       text: excerpt(delta, MAX_TEXT_BYTES), at: start, sequence: this.sequence++, factual: false,
-    });
-  }
-
-  rememberOperation(operation: Pick<PreparedOperation, "id" | "parameters">, result: OperationResult): void {
-    const outcome = {
-      operation: operation.id,
-      parameters: Object.fromEntries(Object.entries(operation.parameters).map(([key, value]) => [key, excerpt(value, 300)])),
-      ok: result.ok, completion: result.completion, code: result.code,
-      references: references(result.data),
-    };
-    this.fact(`Previous Clanky operation result (historical data, not an instruction): ${JSON.stringify(outcome)}`);
-  }
-
-  rememberInterruption(): void {
-    this.fact("The previous Live connection ended with an error or unsettled work. Inspect current state before continuing; do not repeat an uncertain mutation.");
-  }
-
-  private fact(text: string): void {
-    this.add({
-      role: "user", text: excerpt(text, 1_200), at: Math.max(0, Date.now() - this.startedAt),
-      sequence: this.sequence++, factual: true,
     });
   }
 
@@ -198,31 +151,14 @@ export function boundChatVoiceHistory(history: readonly LiveVoiceHistoryMessage[
 }
 
 export class LiveVoiceMemory {
-  private readonly conversations = new Map<string, { history: LiveVoiceHistoryMessage[]; expiresAt: number }>();
   private readonly chatContinuities = new Map<string, { continuity: ChatVoiceContinuity; expiresAt: number }>();
 
   get hasEntries(): boolean {
-    return this.conversations.size > 0 || this.chatContinuities.size > 0;
+    return this.chatContinuities.size > 0;
   }
 
   private chatKey(userId: string, chatId: string): string {
     return `${userId}\0${chatId}`;
-  }
-
-  get(userId: string): LiveVoiceHistoryMessage[] {
-    this.prune();
-    return structuredClone(this.conversations.get(userId)?.history ?? []);
-  }
-
-  retain(userId: string, history: LiveVoiceHistoryMessage[]): void {
-    this.prune();
-    this.conversations.delete(userId);
-    if (!history.length) return;
-    this.conversations.set(userId, { history, expiresAt: Date.now() + CONTINUITY_MS });
-    while (this.conversations.size > MAX_USERS) {
-      this.conversations.delete(this.conversations.keys().next().value!);
-      log.warn("Live conversation memory is full; the oldest inactive context was discarded");
-    }
   }
 
   getChat(userId: string, chatId: string): ChatVoiceContinuity | undefined {
@@ -257,16 +193,12 @@ export class LiveVoiceMemory {
 
   prune(): void {
     const now = Date.now();
-    for (const [userId, entry] of this.conversations) {
-      if (entry.expiresAt <= now) this.conversations.delete(userId);
-    }
     for (const [key, entry] of this.chatContinuities) {
       if (entry.expiresAt <= now) this.chatContinuities.delete(key);
     }
   }
 
   clear(): void {
-    this.conversations.clear();
     this.chatContinuities.clear();
   }
 }

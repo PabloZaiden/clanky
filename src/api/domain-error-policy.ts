@@ -328,6 +328,7 @@ const API_DOMAIN_ERROR_CODES = {
   voice_audio_too_large: true,
   voice_live_busy: true,
   voice_live_not_found: true,
+  voice_live_quick_chat_required: true,
   voice_confirmation_not_found: true,
   voice_credential_not_found: true,
   voice_capability_not_configured: true,
@@ -1554,6 +1555,10 @@ const POLICY_PROFILES = {
       },
       voice_live_busy: { status: 409, message: "A Live call is already active or call capacity is in use." },
       voice_live_not_found: { status: 404, message: "The Live call is unavailable." },
+      voice_live_quick_chat_required: {
+        status: 409,
+        message: "Configure Quick Chat in Settings before starting Live Voice outside a chat.",
+      },
       voice_confirmation_not_found: { status: 404, message: "The voice confirmation expired or was already consumed." },
       voice_credential_not_found: { status: 404, message: "The voice credential request expired." },
       voice_capability_not_configured: {

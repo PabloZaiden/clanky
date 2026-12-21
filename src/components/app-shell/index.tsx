@@ -115,26 +115,63 @@ export function AppShell() {
   } = useShellNavigation({
     setRoute,
   });
+  const [replacingLiveVoiceChatId, setReplacingLiveVoiceChatId] = useState<string | null>(null);
+  const replacingLiveVoiceChatIdRef = useRef<string | null>(null);
+  const conversationReplacedRef = useRef(false);
+  const setReplacingLiveVoiceChat = useCallback((nextId: string | null) => {
+    replacingLiveVoiceChatIdRef.current = nextId;
+    setReplacingLiveVoiceChatId(nextId);
+  }, []);
+
   useEffect(() => {
+    if (replacingLiveVoiceChatId && (route.view !== "chat" || chatId !== replacingLiveVoiceChatId)) {
+      setReplacingLiveVoiceChat(null);
+    }
+  }, [chatId, replacingLiveVoiceChatId, route.view, setReplacingLiveVoiceChat]);
+
+  useEffect(() => {
+    const isReplacingCurrentChat = route.view === "chat" && Boolean(chatId) && chatId === replacingLiveVoiceChatId;
     if (route.view === "chat" && chatId) {
-      if (missingRouteTarget) notePerformanceChatOpenFailure(chatId, "error");
+      if (missingRouteTarget && !isReplacingCurrentChat) notePerformanceChatOpenFailure(chatId, "error");
       else if (chatInspection?.chatId === chatId || (activityRoute?.view === "chat" && activityRoute["chatId"] === chatId)) {
         notePerformanceChatOpenFailure(chatId, "aborted");
       }
     }
-    if (missingRouteTarget) navigateWithinShell(HOME_ROUTE);
-  }, [activityRoute, chatId, chatInspection, missingRouteTarget, navigateWithinShell, route.view]);
+    if (missingRouteTarget && !isReplacingCurrentChat) navigateWithinShell(HOME_ROUTE);
+  }, [activityRoute, chatId, chatInspection, missingRouteTarget, navigateWithinShell, replacingLiveVoiceChatId, route.view]);
 
   const readOnly = isReadOnlyWorkspaceRoute(route, { workspaces, chats, automations: automations.automations, terminalSessions });
   const canUseChatLive = route.view === "chat"
     && Boolean(selectedChat)
     && !readOnly
+    && !selectedWorkspace?.collaboration
     && selectedChat?.config.scope === "workspace";
+  const liveVoiceQuickChatUnavailableReason = quickChatUnavailableReason
+    ?? (quickChatWorkspace?.collaboration
+      ? "Choose a local Quick Chat workspace for Live voice."
+      : null);
+  const canUseGlobalLive = voiceSettings.settings.live.configured && !liveVoiceQuickChatUnavailableReason;
+  const liveVoiceUnavailableLabel = voiceSettings.settings.live.configured && !canUseChatLive && liveVoiceQuickChatUnavailableReason
+    ? quickChatWorkspace?.collaboration
+      ? "Choose a local Quick Chat workspace for Live voice"
+      : "Configure Quick Chat for Live voice"
+    : "Configure Live voice";
   const liveVoiceCall = useLiveVoice({
     enabled: canUseChatLive
       ? voiceSettings.settings.live.configured
-      : voiceSettings.settings.live.globalConfigured,
+      : canUseGlobalLive,
     route,
+    onConversationReplaced: (previousChatId, nextChatId) => {
+      conversationReplacedRef.current = true;
+      if (!previousChatId || replacingLiveVoiceChatIdRef.current !== previousChatId || !nextChatId) {
+        return;
+      }
+      void refreshChats().then(() => {
+        if (replacingLiveVoiceChatIdRef.current !== previousChatId) return;
+        setReplacingLiveVoiceChat(null);
+        navigateWithinShell({ view: "chat", chatId: nextChatId });
+      });
+    },
   });
   const trash = useChatTrash(privateItemsPreference.showPrivateItems);
   const trashActions = useChatTrashActions(navigateWithinShell, refreshChats, workspaces);
@@ -143,7 +180,22 @@ export function AppShell() {
     webAppRootRef.current?.sidebar.close();
     await liveVoiceCall.start();
   }, [liveVoiceCall.start]);
-  const liveVoice = useMemo(() => ({ ...liveVoiceCall, start: startLiveVoice }), [liveVoiceCall, startLiveVoice]);
+  const startNewLiveVoiceConversation = useCallback(async (): Promise<void> => {
+    const currentChatId = route.view === "chat" && chatId && chatId === liveVoiceCall.chatId ? chatId : null;
+    conversationReplacedRef.current = false;
+    if (currentChatId) setReplacingLiveVoiceChat(currentChatId);
+    try {
+      await liveVoiceCall.startNewConversation();
+    } finally {
+      if (currentChatId && !conversationReplacedRef.current && replacingLiveVoiceChatIdRef.current === currentChatId) {
+        setReplacingLiveVoiceChat(null);
+      }
+    }
+  }, [chatId, liveVoiceCall.chatId, liveVoiceCall.startNewConversation, route.view, setReplacingLiveVoiceChat]);
+  const liveVoice = useMemo(
+    () => ({ ...liveVoiceCall, start: startLiveVoice, startNewConversation: startNewLiveVoiceConversation }),
+    [liveVoiceCall, startLiveVoice, startNewLiveVoiceConversation],
+  );
   const expandLiveVoice = useCallback((): void => {
     setLiveVoiceExpanded(true);
     webAppRootRef.current?.sidebar.close();
@@ -173,8 +225,10 @@ export function AppShell() {
   } = liveVoiceCall;
   const voiceClient = useVoiceClientActions({ voice: liveVoice, rootRef: webAppRootRef });
   const voiceActions = useMemo(() => capabilities.voice ? buildVoiceLauncherActions(
-    liveVoice, () => navigateWithinShell({ view: "settings" }),
-  ) : [], [capabilities.voice, liveVoice, navigateWithinShell]);
+    liveVoice,
+    () => navigateWithinShell({ view: "settings" }),
+    liveVoiceUnavailableLabel,
+  ) : [], [capabilities.voice, liveVoice, liveVoiceUnavailableLabel, navigateWithinShell]);
   const {
     pendingFileOpen: pendingControlFileOpen,
     reportFileOpenResult: onControlFileOpenResult,
@@ -325,11 +379,17 @@ export function AppShell() {
       return;
     }
 
-    if (voiceSettings.loading) return;
+    if (voiceSettings.loading || quickChatSettings.loading || workspacesLoading) return;
 
-    if (!voiceSettings.settings.live.globalConfigured) {
+    if (!voiceSettings.settings.live.configured) {
       finish();
-      toast.error(voiceSettings.error ?? "Configure global Live voice in Settings before starting Live voice.");
+      toast.error(voiceSettings.error ?? "Configure Live voice in Settings before starting Live voice.");
+      return;
+    }
+
+    if (liveVoiceQuickChatUnavailableReason) {
+      finish();
+      toast.error(`${liveVoiceQuickChatUnavailableReason} Configure Quick Chat in Settings before starting Live voice.`);
       return;
     }
 
@@ -357,16 +417,19 @@ export function AppShell() {
     endLiveVoice,
     liveVoiceBusy,
     liveVoiceMode,
+    liveVoiceQuickChatUnavailableReason,
     liveVoiceStatus,
     navigateWithinShell,
     pendingHomeLiveVoiceId,
+    quickChatSettings.loading,
     route.view,
     startLiveVoice,
     toast,
     voiceSettings.error,
     voiceSettings.loading,
-    voiceSettings.settings.live.globalConfigured,
+    voiceSettings.settings.live.configured,
     webAppRootRef,
+    workspacesLoading,
   ]);
 
   const routes = useMemo(() => buildShellRoutes({

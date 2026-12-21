@@ -32,6 +32,7 @@ export const WorkCollectionReadOptionsSchema = CollectionReadOptionsSchema.exten
   name: z.string().trim().min(1).max(500).optional(),
   status: z.string().min(1).max(100).optional(),
   needsInput: z.enum(["true", "false"]).optional(),
+  excludeLiveVoiceGlobal: z.enum(["true", "false"]).optional(),
   order: z.enum(["created", "activity"]).optional(),
 });
 

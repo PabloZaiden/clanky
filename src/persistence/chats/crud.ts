@@ -50,6 +50,7 @@ export const chatMetadataColumns = (db: SqlExecutor) => [
   "updated_at",
   "deleted_at",
   "is_private",
+  "is_live_voice_global",
   "model_provider_id",
   "model_model_id",
   "model_variant",

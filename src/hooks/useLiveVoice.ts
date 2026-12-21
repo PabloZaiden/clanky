@@ -166,13 +166,19 @@ export interface UseLiveVoiceResult extends LiveVoiceUiState {
   getContext: () => ControlClientContext;
 }
 
-export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }): UseLiveVoiceResult {
+export function useLiveVoice(options: {
+  enabled: boolean;
+  route: WebAppRoute;
+  onConversationReplaced?: (previousChatId: string | null, nextChatId: string | null) => void;
+}): UseLiveVoiceResult {
   const toast = useToast();
   const [state, setState] = useState<LiveVoiceUiState>(createInitialState);
   const [callId, setCallId] = useState<string | null>(null);
   const active = useRef<BrowserCall | null>(null);
   const mounted = useRef(true);
   const endRef = useRef<() => Promise<void>>(async () => {});
+  const onConversationReplacedRef = useRef(options.onConversationReplaced);
+  onConversationReplacedRef.current = options.onConversationReplaced;
   const context = useRef<ControlClientContext>({ revision: 0, route: { view: "home" } });
   const safeRoute = Object.fromEntries(Object.entries(options.route).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
   const routeJson = JSON.stringify(safeRoute);
@@ -498,6 +504,7 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
   const startNewConversation = useCallback(async (): Promise<void> => {
     const call = active.current;
     if (!call || call.starting || call.ending || !call.browser.callId) return;
+    const previousChatId = call.browser.callState?.chatId ?? null;
     clearTimeout(call.timer);
     clearTimeout(call.mediaSyncRetryTimer);
     call.mediaSyncRetryTimer = undefined;
@@ -515,7 +522,16 @@ export function useLiveVoice(options: { enabled: boolean; route: WebAppRoute }):
     if (active.current !== call || call.ending || !mounted.current) return;
     setCallId(call.browser.callId!);
     call.acknowledgedMediaKey = mediaStateKey(INITIAL_DESIRED_MEDIA);
-    setState((current) => ({ ...current, restarting: false, paused: call.browser.callState?.paused ?? false }));
+    const nextChatId = call.browser.callState?.chatId ?? null;
+    setState((current) => ({
+      ...current,
+      restarting: false,
+      mode: call.browser.callState?.mode ?? current.mode,
+      chatId: nextChatId,
+      chatName: call.browser.callState?.chatName ?? null,
+      paused: call.browser.callState?.paused ?? false,
+    }));
+    onConversationReplacedRef.current?.(previousChatId, nextChatId);
     if (call.acknowledgedMediaKey !== mediaStateKey(call.desiredMedia)) syncMediaState(call);
     await call.heartbeat?.();
   }, [getContext, syncMediaState]);

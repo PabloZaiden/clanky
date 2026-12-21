@@ -10,6 +10,7 @@ import {
 import { decodeCollaborationResourceReference } from "@/shared/collaboration-reference";
 import { ChatIcon, FolderTreeIcon, TerminalIcon } from "../common";
 import type { UpdateWorkerTarget } from "../UpdateWorkerModal";
+import { getChatSidebarItemType } from "./active-work-sidebar-item";
 import {
   getPrivateHidden,
   privateActions,
@@ -212,7 +213,7 @@ export function createWorkspaceSidebarNode(
         badgeAppearance: "text",
         itemLayout: "subtitle-above-title",
         render: renderActiveWorkSidebarItem(
-          "Chat",
+          getChatSidebarItemType(chatNode.chat),
           getWorkItemLastInteractionAt(chatNode.chat),
           workspaceNode.workspace,
         ),

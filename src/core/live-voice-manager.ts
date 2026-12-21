@@ -1,28 +1,39 @@
 /**
- * User-owned global Live call lifecycle, admission, leases and teardown.
+ * User-owned Live call lifecycle, admission, leases and teardown.
  */
 
 import { createLogger } from "@pablozaiden/webapp/server";
-import type { LiveVoiceCallState, LiveVoiceMode, LiveVoiceSessionResponse } from "@/shared/voice";
+import type { Chat, LiveVoiceCallState, LiveVoiceMode, LiveVoiceSessionResponse } from "@/shared";
+import { decodeCollaborationResourceReference } from "@/shared/collaboration-reference";
 import type { ControlClientContext } from "@/shared/control-interactions";
 import { DomainError, isDomainError } from "../domain/domain-error";
 import { requireCurrentUser, runWithCurrentUser } from "../context/user-context";
 import { chatEventEmitter } from "./event-emitter";
+import { chatManager } from "./chat-manager";
+import { preferencesManager } from "./preferences-manager";
+import { workspaceManager } from "./workspace-manager";
 import { voiceManager } from "./voice-manager";
 import { createLiveVoiceSession, type LiveVoiceCredentials } from "./live-voice-provider";
 import { LiveVoiceCall } from "./live-voice-call";
 import { LiveVoiceMemory } from "./live-voice-memory";
-import { resolveEligibleLiveVoiceChat } from "./live-voice-chat-bridge";
-import type { ClankyOperationService, OperationAuthority } from "./clanky-operation-service";
+import {
+  prepareLiveVoiceChatSession,
+  resolveEligibleLiveVoiceChat,
+} from "./live-voice-chat-bridge";
 import type { LiveVoiceAvailabilityResponse } from "@/contracts/schemas/voice";
 
 const log = createLogger("core:live-voice-manager");
 const LEASE_MS = 30_000;
 const RETENTION_MS = 10 * 60_000;
+const DEFAULT_GLOBAL_LIVE_VOICE_CHAT_NAME = "Live Voice";
 
 interface LiveVoiceSessionOptions {
-  sdp: string; clientId: string; context: ControlClientContext;
-  authority: OperationAuthority; signal: AbortSignal;
+  sdp: string;
+  clientId: string;
+  context: ControlClientContext;
+  signal: AbortSignal;
+  forceGlobal?: boolean;
+  forceCreateGlobalChat?: boolean;
 }
 
 export class LiveVoiceManager {
@@ -35,12 +46,6 @@ export class LiveVoiceManager {
   private maintenance?: ReturnType<typeof setInterval>;
   private unsubscribeChatEvents?: () => void;
   private readonly providerSessions = new Map<string, string>();
-  private service?: ClankyOperationService;
-
-  configure(service: ClankyOperationService): void {
-    this.service = service;
-    this.ensureChatDeletionListener();
-  }
 
   private ensureChatDeletionListener(): void {
     if (this.unsubscribeChatEvents) return;
@@ -64,8 +69,97 @@ export class LiveVoiceManager {
     return { supported: true };
   }
 
+  private async syncGlobalLiveVoiceChatModel(chat: Chat): Promise<Chat> {
+    if (!chat.config.liveVoiceGlobal || !chat.config.workspaceId) return chat;
+    const quickChat = await preferencesManager.getQuickChatSettings();
+    if (
+      quickChat.workspaceId !== chat.config.workspaceId
+      || !quickChat.model?.providerID
+      || !quickChat.model?.modelID
+    ) {
+      return chat;
+    }
+    const modelMismatch =
+      chat.config.model.providerID !== quickChat.model.providerID
+      || chat.config.model.modelID !== quickChat.model.modelID
+      || (chat.config.model.variant ?? "") !== (quickChat.model.variant ?? "");
+    if (!modelMismatch) return chat;
+    const updated = await chatManager.updateChat(chat.config.id, {
+      model: quickChat.model,
+    });
+    return updated ?? chat;
+  }
+
+  private async resolveOrCreateGlobalLiveVoiceChat(options?: { forceCreate?: boolean }): Promise<Chat> {
+    const quickChat = await preferencesManager.getQuickChatSettings();
+    if (!quickChat.workspaceId) {
+      throw new DomainError(
+        "voice_live_quick_chat_required",
+        "Choose a Quick Chat workspace in Settings before starting Live Voice outside a chat.",
+      );
+    }
+    if (decodeCollaborationResourceReference(quickChat.workspaceId)) {
+      throw new DomainError(
+        "voice_live_quick_chat_required",
+        "General Live Voice requires a local Quick Chat workspace. Choose a local workspace in Settings.",
+      );
+    }
+    if (!quickChat.model?.providerID || !quickChat.model?.modelID) {
+      throw new DomainError(
+        "voice_live_quick_chat_required",
+        "Choose a Quick Chat model in Settings before starting Live Voice outside a chat.",
+      );
+    }
+    const workspace = await workspaceManager.getWorkspace(quickChat.workspaceId);
+    if (!workspace || workspace.archived) {
+      throw new DomainError(
+        "voice_live_quick_chat_required",
+        "The configured Quick Chat workspace is unavailable. Choose a workspace in Settings.",
+      );
+    }
+    if (workspace.access === "read") {
+      throw new DomainError(
+        "voice_live_quick_chat_required",
+        "The configured Quick Chat workspace is read-only. Choose a writable workspace in Settings.",
+      );
+    }
+
+    if (!options?.forceCreate) {
+      const existingChats = await chatManager.getChatsByWorkspace(workspace.id);
+      const existing = existingChats
+        .filter((chat) =>
+          chat.config.liveVoiceGlobal === true
+          && !chat.config.deletedAt
+          && chat.state.status !== "done",
+        )
+        .sort((left, right) => {
+          const leftTime = left.state.lastActivityAt ?? left.config.updatedAt ?? left.config.createdAt;
+          const rightTime = right.state.lastActivityAt ?? right.config.updatedAt ?? right.config.createdAt;
+          return rightTime.localeCompare(leftTime);
+        })[0];
+
+      if (existing) {
+        const fullChat = await chatManager.getChat(existing.config.id);
+        if (fullChat && !fullChat.config.deletedAt && fullChat.state.status !== "done") {
+          return await this.syncGlobalLiveVoiceChatModel(fullChat);
+        }
+      }
+    }
+
+    return await chatManager.createChat({
+      name: DEFAULT_GLOBAL_LIVE_VOICE_CHAT_NAME,
+      workspaceId: workspace.id,
+      modelProviderID: quickChat.model.providerID,
+      modelID: quickChat.model.modelID,
+      modelVariant: quickChat.model.variant,
+      useWorktree: workspace.workspaceType === "multi-git",
+      syncBaseBranch: false,
+      liveVoiceGlobal: true,
+    });
+  }
+
   async create(options: LiveVoiceSessionOptions): Promise<LiveVoiceSessionResponse> {
-    const { sdp, clientId, context, authority } = options;
+    const { sdp, clientId, context } = options;
     let { signal } = options;
     signal = AbortSignal.any([signal, this.shutdown.signal]);
     if (signal.aborted) throw new DomainError("voice_provider_unreachable", "Live sessions are shutting down.");
@@ -82,31 +176,48 @@ export class LiveVoiceManager {
     let call: LiveVoiceCall | undefined;
     let creatingChat: { userId: string; chatId: string; deleted: boolean } | undefined;
     try {
-      if (!this.service) throw new DomainError("voice_live_unavailable", "The global operation service is unavailable.");
       this.ensureChatDeletionListener();
-      const routeChatId = context.route["view"] === "chat" && typeof context.route["chatId"] === "string"
+      const routeChatId = !options.forceGlobal
+        && context.route["view"] === "chat"
+        && typeof context.route["chatId"] === "string"
         ? context.route["chatId"]
         : null;
-      const priorChatContinuity = routeChatId ? this.memory.getChat(owner, routeChatId) : undefined;
-      const eligibleChat = routeChatId ? await resolveEligibleLiveVoiceChat(routeChatId, priorChatContinuity) : null;
-      if (eligibleChat) {
-        creatingChat = { userId: owner, chatId: eligibleChat.chat.config.id, deleted: false };
-        this.creatingChats.add(creatingChat);
+      let priorChatContinuity = routeChatId ? this.memory.getChat(owner, routeChatId) : undefined;
+      let resolvedSession = routeChatId ? await resolveEligibleLiveVoiceChat(routeChatId, priorChatContinuity) : null;
+      let mode: LiveVoiceMode;
+      if (resolvedSession) {
+        if (resolvedSession.chat.config.liveVoiceGlobal) {
+          const syncedChat = await this.syncGlobalLiveVoiceChatModel(resolvedSession.chat);
+          if (syncedChat !== resolvedSession.chat) {
+            resolvedSession = prepareLiveVoiceChatSession(syncedChat, priorChatContinuity);
+          }
+          mode = "global";
+        } else {
+          mode = "chat";
+        }
+      } else {
+        const globalChat = await this.resolveOrCreateGlobalLiveVoiceChat({
+          forceCreate: options.forceCreateGlobalChat,
+        });
+        priorChatContinuity = this.memory.getChat(owner, globalChat.config.id);
+        resolvedSession = prepareLiveVoiceChatSession(globalChat, priorChatContinuity);
+        mode = "global";
       }
-      const mode: LiveVoiceMode = eligibleChat ? "chat" : "global";
+      creatingChat = { userId: owner, chatId: resolvedSession.chat.config.id, deleted: false };
+      this.creatingChats.add(creatingChat);
+
       const { credentials, voice, personalInstructions } = await voiceManager.requireLiveConfiguration({
-        requireTextModel: mode === "global",
+        requireTextModel: false,
       });
       const limiter = this.admit(credentials);
-      const history = mode === "chat" ? eligibleChat!.history : this.memory.get(owner);
-      const conversationHistory = mode === "chat" ? (priorChatContinuity?.voiceHistory ?? []) : history;
+      const conversationHistory = priorChatContinuity?.voiceHistory ?? [];
       const started = await createLiveVoiceSession(credentials, sdp, {
         signal,
-        history,
+        history: resolvedSession.history,
         voice,
         personalInstructions,
         mode,
-        ...(eligibleChat ? { chatTarget: eligibleChat.target } : {}),
+        chatTarget: resolvedSession.target,
       }).catch((error: unknown) => {
         if (isDomainError(error) && error.code === "voice_provider_rate_limited") {
           const retryAfter = String(error.details["retryAfter"] ?? "");
@@ -122,45 +233,39 @@ export class LiveVoiceManager {
       call = new LiveVoiceCall({
         id,
         mode,
-        ...(eligibleChat ? {
-          chat: {
-            id: eligibleChat.chat.config.id,
-            name: eligibleChat.chat.config.name,
-            status: eligibleChat.chat.state.status,
-            priorSessionCount: priorChatContinuity?.sessionCount ?? 0,
-          },
-        } : {}),
+        chat: {
+          id: resolvedSession.chat.config.id,
+          name: resolvedSession.chat.config.name,
+          status: resolvedSession.chat.state.status,
+          priorSessionCount: priorChatContinuity?.sessionCount ?? 0,
+        },
         clientId,
         user,
         credentials,
-        authority,
-        context,
-        service: this.service,
       }, () => {
         // A provider close/error is a long-lived session event. Finalization
         // reports its own failures, independent of HTTP.
         void runWithCurrentUser(user, () => this.closeCall(this.requireCall(id, clientId))).catch(() => {
           log.error("Live call finalization failed", { callId: id });
         });
-      }, conversationHistory, eligibleChat?.chat.state.messages);
-      if (creatingChat?.deleted) call.chatDeleted = true;
+      }, conversationHistory, resolvedSession.chat.state.messages);
+      if (creatingChat.deleted) call.chatDeleted = true;
       this.calls.set(id, call);
       this.providerSessions.set(id, started.id);
       await call.connection.connect(credentials, started.id, signal);
-      if (call.chatDeleted || creatingChat?.deleted) {
+      if (call.chatDeleted || creatingChat.deleted) {
         call.chatDeleted = true;
         throw new DomainError("chat_not_found", "The chat was deleted while Live voice was connecting.");
       }
       if (call.state.error || signal.aborted) throw new DomainError("voice_provider_unreachable", "Live sideband could not be established.");
       call.state.status = "active";
-      call.sendContext();
       call.started = true;
       this.startMaintenance();
       log.info(mode === "chat" ? "Chat-bound Live call started" : "Global Live call started", {
         callId: id,
         clientId,
         mode,
-        ...(eligibleChat ? { chatId: eligibleChat.chat.config.id } : {}),
+        chatId: resolvedSession.chat.config.id,
       });
       return { call: { ...call.state }, sdp: started.sdp };
     } catch (error) {
@@ -178,7 +283,7 @@ export class LiveVoiceManager {
         call.closePromise ??= this.finalize(call);
         await call.closePromise;
         this.calls.delete(call.scope.id);
-      } else authority.release();
+      }
       throw error;
     } finally {
       if (creatingChat) this.creatingChats.delete(creatingChat);
@@ -199,42 +304,39 @@ export class LiveVoiceManager {
       controller: new AbortController(), settled: settled.promise,
     };
     call.replacement = replacement;
+    const previousChatId = call.state.chatId;
+    const userId = call.scope.user.id;
     try {
       const closed = await this.closeCall(call);
       if (closed.error) throw new DomainError("voice_provider_unreachable", closed.error);
       if (replacement.controller.signal.aborted || options.signal.aborted) {
         throw new DomainError("voice_provider_unreachable", "The conversation change was cancelled.");
       }
-      this.memory.retain(call.scope.user.id, []);
+      if (previousChatId) {
+        this.memory.deleteChat(userId, previousChatId);
+        await chatManager.trashChat(previousChatId).catch((error: unknown) => {
+          if (isDomainError(error) && (error.code === "chat_not_found" || error.code === "not_found")) return;
+          throw error;
+        });
+      }
       const session = await this.create({
-        ...options, signal: AbortSignal.any([options.signal, replacement.controller.signal]),
+        ...options,
+        forceGlobal: true,
+        forceCreateGlobalChat: true,
+        signal: AbortSignal.any([options.signal, replacement.controller.signal]),
       });
       replacement.callId = session.call.id;
       return session;
     } finally { settled.resolve(); }
   }
 
-  heartbeat(id: string, clientId: string, context: ControlClientContext, authority: OperationAuthority): LiveVoiceCallState {
-    let call: LiveVoiceCall;
-    try { call = this.requireCall(id, clientId); } catch (error) { authority.release(); throw error; }
-    call.scope.authority.refresh(authority);
+  heartbeat(id: string, clientId: string): LiveVoiceCallState {
+    const call = this.requireCall(id, clientId);
     call.lastHeartbeat = Date.now();
-    const revision = call.actions.uiContext.revision;
-    call.actions.updateContext(context);
-    if (call.state.status === "active" && call.actions.uiContext.revision > revision) call.sendContext();
     return { ...call.state };
   }
 
   getState(id: string): LiveVoiceCallState { return { ...this.requireCall(id).state }; }
-
-  refreshAuthority(id: string, clientId: string, authority: OperationAuthority): void {
-    try { this.requireCall(id, clientId).scope.authority.refresh(authority); }
-    catch (error) { authority.release(); throw error; }
-  }
-
-  async confirm(id: string, clientId: string, requestId: string, approved: boolean) {
-    return await this.requireCall(id, clientId).confirm(requestId, approved);
-  }
 
   setCameraActive(id: string, clientId: string, active: boolean): LiveVoiceCallState {
     const call = this.requireCall(id, clientId);
@@ -344,10 +446,7 @@ export class LiveVoiceManager {
       call.state.paused = false;
       call.state.intention = null;
       call.lastHeartbeat = Date.now();
-      if (remember && call.state.mode === "global") {
-        if (call.state.error) call.conversation.rememberInterruption();
-        this.memory.retain(call.scope.user.id, call.conversation.takeHistory());
-      } else if (remember && call.state.mode === "chat" && call.state.chatId) {
+      if (remember && call.state.chatId) {
         if (call.chatDeleted) {
           this.memory.deleteChat(call.scope.user.id, call.state.chatId);
         } else {
@@ -355,7 +454,7 @@ export class LiveVoiceManager {
           this.memory.retainChat(call.scope.user.id, call.state.chatId, {
             voiceHistory: call.conversation.takeHistory(),
             closedAt: Date.now(),
-            sessionCount: (call.scope.chat?.priorSessionCount ?? 0) + 1,
+            sessionCount: (call.scope.chat.priorSessionCount ?? 0) + 1,
             lastSeenMessageId: snapshot?.lastSeenMessageId ?? null,
             seenMessageIds: snapshot?.seenMessageIds ?? [],
             lastChatStatus: snapshot?.lastChatStatus ?? "idle",

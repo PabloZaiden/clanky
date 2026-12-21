@@ -117,9 +117,6 @@ import { workerRelayService } from "./core/worker-relay-service";
 import { controllerWorkerConnectionService } from "./core/controller-worker-connection-service";
 import { meshOutboundRoutes, meshOutboundHandlers } from "./api/mesh-outbound";
 import { meshHealthService } from "./core/mesh-health-service";
-import { ClankyOperationService } from "./core/clanky-operation-service";
-import { configureLiveVoiceApi } from "./api/live-voice";
-import { createVoiceOperationAuthority } from "./server/voice-operation-adapter";
 import { workspaceClientController } from "./core/workspace-client-controller";
 import { workspaceConnections } from "./core/workspace-connections";
 import { configureWorkspaceClientGateway } from "./api/workspace-client-gateway";
@@ -899,8 +896,6 @@ export async function getWebAppServer(
       runtimeChanged: (runtime) => workspaceRealtimeSources.update(runtime),
       runtimeStopped: (connectionId) => workspaceRealtimeSources.remove(connectionId),
     });
-    liveVoiceManager.configure(new ClankyOperationService(app.routeCatalog));
-    configureLiveVoiceApi((req, ctx) => createVoiceOperationAuthority(appServer, req, ctx));
     registerClankyRealtimeBridge(app);
     agentNotificationService.start((userId) =>
       appServer.realtime.publishChanged("notification-settings", { target: { userId } }));

@@ -14,7 +14,7 @@ clicked; later response text is not appended.
 Voice is optional and separate from workspace agent models and authentication.
 In **Settings → Voice**, configure the provider URL and API key and the
 capabilities you want: transcription for **Talk**, shared text generation for
-summary playback/translation, or Live and its shared text-model name for
+summary playback/translation and optional Live intent redaction, or Live for
 **Live Voice**. Unused model fields can remain blank. Validate the capabilities
 you configure after changing their settings. One **Save** persists
 the whole form, including optional independent Live credentials; it does not
@@ -58,62 +58,59 @@ reasoning. This does not change independent workspace agents' model preferences.
 
 ## Live voice
 
-Live has two modes selected automatically from your current view, separate from
-**Talk** (record, transcribe, send), Piper read aloud, Quick Chat and native
-Control chats. Start it with the microphone button immediately left of Quick
-Chat in the sidebar.
+Live runs over a workspace chat in two scopes selected automatically from your
+current view, separate from **Talk** (record, transcribe, send), Piper read
+aloud and Quick Chat. Start it with the microphone button immediately left of
+Quick Chat in the sidebar.
 
-- **Chat-bound Live voice:** When started inside an owned,
-  writable chat, Live binds directly to that chat and uses the chat's own agent,
-  model, workspace and tools as its reasoning and action backend. Recent chat
-  text seeds the initial voice context, messages sent to the chat are saved
-  cleanly in the transcript while the harness receives concise voice-turn
-  guidance (preferring spoken summaries and avoiding blocking interactive
-  prompts), and tool progress plus completed, cleaned assistant replies are
-  delivered back to GPT-Live via `session.thinking.append` and
-  `session.commentary.append`.
-  - When a shared text generation model (`models.text`) is configured,
-    chat-bound Live uses `responses` delegation with a lightweight intent
-    redactor (`send_to_chat` and `keep_in_voice`). Voice acts as a
-    conversational companion that strips filler, self-corrections, and
-    verbal/visual trigger rules before sending a clean, self-contained request
-    to the chat agent, while keeping brainstorming and deferred rules in voice.
-  - When `models.text` is blank, chat-bound Live falls back automatically to
-    `client` delegation and forwards spoken turns directly to the chat without
-    requiring a separate text model.
-  - Navigating to another view keeps the call bound to that chat; ending the
-    call never cancels running chat work.
-- **Global Live voice (`responses` delegation):** When started outside a chat
-  (such as on Home, a workspace, a server or Settings, or on a read-only chat),
-  Live runs as a global Clanky assistant backed by the configured shared text
-  model. No workspace agent or native adapter is required.
+- **Chat-bound Live voice:** When started inside an owned, writable workspace
+  chat, Live binds directly to that chat and uses the chat's own agent, model,
+  workspace and tools as its reasoning and action backend.
+- **General (global) Live voice:** When started outside a chat (such as on
+  Home, a workspace, a server or Settings, or on a read-only chat), Live
+  requires **Quick Chat** (workspace and model) to be configured in
+  **Settings → Chats → Quick Chat**. Clanky creates and reuses one persistent
+  workspace chat flagged as `Live Voice` in that Quick Chat workspace (syncing
+  its model when Quick Chat's model changes), so your voice conversation
+  continues seamlessly across sessions.
+  - The persistent `Live Voice` chat stays hidden from **Active Work**,
+    **Recent activity**, and `clanky_recent_work` while healthy so it does not
+    clutter routine work lists, while remaining visible inside its workspace
+    with a `Live Voice` badge and still surfacing in **Needs attention**
+    (as well as `clanky_waiting_work` for pending permissions/questions, or
+    `clanky_recent_work` when failed).
+  - Enabling **Clanky context** on the Quick Chat workspace is recommended so
+    the persistent chat can use Clanky tools (including `clanky_get_ui_state`
+    to inspect the originating browser tab's current screen when available). If
+    disabled, Settings shows a one-click link to that workspace's settings.
 
-The assistant can discover your chats, workspaces, servers and execution
-hosts; read their state and content; create and manage work; send or queue
-instructions; answer interactions; and navigate the originating client. Common
-intents are available immediately; uncommon operations discover exact per-method
-contracts from Clanky's real framework route catalog, not a separate endpoint
-list. Existing user ownership, scopes and selected-host
-execution still apply. Credential management, raw transports, uploads/downloads
-and browser media are not ordinary JSON assistant operations.
+In both scopes, recent chat text seeds the initial voice context, messages sent
+to the chat are saved cleanly in the transcript while the harness receives
+concise voice-turn guidance (preferring spoken summaries, checking
+`clanky_get_ui_state` when screen context helps, and avoiding blocking
+interactive prompts), and tool progress plus completed, cleaned assistant
+replies are delivered back to GPT-Live via `session.thinking.append` and
+`session.commentary.append`.
 
-The application-control contracts and execution are shared with native agents,
-external MCP clients and deterministic programs. Live combines the shared
-application tools with UI context, UI actions, selective watching and goodbye.
-Direct common requests add no mandatory discovery/model rounds and do not go
-through MCP. Visual approval and
-voice-specific result/presentation budgets retain their existing behavior.
-See [agent control and MCP](deployment.md#agent-control-and-mcp) for external
-authorization and nonvoice human requests.
+- When a shared text generation model (`models.text`) is configured, Live uses
+  `responses` delegation with a lightweight intent redactor (`send_to_chat` and
+  `keep_in_voice`). Voice acts as a conversational companion that strips filler,
+  self-corrections, and verbal/visual trigger rules before sending a clean,
+  self-contained request to the chat agent, while keeping brainstorming and
+  deferred rules in voice.
+- When `models.text` is blank, Live falls back automatically to `client`
+  delegation and forwards spoken turns directly to the backing chat without
+  requiring a separate text model.
+- Navigating to another view keeps the call bound to its chat; ending the call
+  never cancels running chat work.
 
-Live and its delegated model are instructed to express your requests directly
-to the recipient, not narrate them as "the user asks". For example, "Ask the
-Backend chat to review the timeouts" becomes "Review the timeouts". This applies
-to chat messages, initial messages and follow-ups,
-preserving your language, intent, details and constraints without adding
-requirements or commitments. Reported speech is reserved for an explicitly
-requested quotation, summary or relay of another person's words. Approval
-requirements and confirmed-result reporting are unchanged.
+For workspace chats with **Clanky context** enabled, the backing chat agent
+shares Clanky's standard application-control tools (including `clanky_get_ui_state`,
+which returns `{ status: "unavailable", reason: "no_originating_client" }` when
+no browser tab is attached, `clanky_ui_action`, direct chat/workspace/server
+operations, and the catalog-backed API tools). See
+[agent control and MCP](deployment.md#agent-control-and-mcp) for authorization
+and approval details.
 
 In **Settings → Voice → Live Voice**, **Voice** selects the GPT-Live output
 voice (by name, language/region, and presentation) sent in
@@ -140,20 +137,19 @@ it empty to keep the default behavior. The configured Live provider receives
 this text when you start a call; do not include credentials or secrets.
 
 In **Settings → Voice**, configure a Live model/deployment (and optionally a
-transcription model and shared text generation model). Chat-bound Live voice
-requires only the Live endpoint, API key and Live model; global Live voice
-outside a chat also requires the shared text generation model. Reuse the
+transcription model and shared text generation model). Both chat-bound and
+general Live voice require only the Live endpoint, API key and Live model
+(plus Quick Chat settings for general Live voice outside a chat). Reuse the
 existing voice provider URL and saved key, or configure an independent HTTPS
 endpoint and encrypted key for Live. When the Live endpoint is independent and
 a shared text model is configured, both the Live model and the shared text
-model must be accessible from that endpoint (for global Live voice and
-chat-bound intent redaction; leave the shared text model blank to use
-Live-only `client` delegation).
+model must be accessible from that endpoint for intent redaction; leave the
+shared text model blank to use Live-only `client` delegation.
 
 The endpoint must implement GPT-Live with WebRTC, authenticated sideband and
-delegation (`responses` for global calls and chat-bound intent redaction when a
-shared text model is configured; `client` for Live-only chat-bound calls), not
-merely offer a compatible `/responses` route.
+delegation (`responses` for intent redaction when a shared text model is
+configured; `client` otherwise), not merely offer a compatible `/responses`
+route.
 Compatible URL roots include `https://api.openai.com/v1` and an Azure OpenAI
 resource with `/openai/v1`. There is no Azure-only model or workspace setting.
 For Azure, use the deployment names. Live validation opens a temporary
@@ -218,13 +214,11 @@ audio-only Live models hide the video button and keep working normally.
   screens are shown unmirrored at full aspect ratio. When multiple cameras are
   available, the preview shows a **Next camera** button to cycle cameras on the
   fly.
-- **Delegation with video active:** In global Live mode (`responses`
-  delegation), the Live provider forwards sampled frames automatically. In
-  chat-bound Live mode with a text redactor model configured, the model decides
-  whether to attach a fresh JPEG snapshot (preserving higher resolution for
-  shared screens) via `send_to_chat`'s `includeVisualSnapshot` parameter; when
-  no text redactor model is configured, Clanky attaches a current frame
-  automatically on each delegated turn.
+- **Delegation with video active:** With a text redactor model configured, the
+  model decides whether to attach a fresh JPEG snapshot (preserving higher
+  resolution for shared screens) via `send_to_chat`'s `includeVisualSnapshot`
+  parameter; when no text redactor model is configured, Clanky attaches a
+  current frame automatically on each delegated turn.
 
 Active Live calls on desktop also expose an **App audio** picker next to mute
 to let Clanky listen to another application (for example, Microsoft Teams,
@@ -273,181 +267,29 @@ remains available while a conversation is active to queue a dictated message
 (which can then be steered like a typed queued message) and stays
 keyboard-accessible.
 
-### Continuing a recent Live conversation
+### Continuing and resetting a Live conversation
 
-If you start Live again less than **10 minutes after the previous call ended**,
-it continues your recent conversation, including references to work you created
-or discussed. Each subsequent Stop starts a new ten-minute window; at ten
-minutes or later, Live starts a fresh conversation. This works across tabs for
-the same signed-in user, but controls always belong to the new originating tab.
+Closing and reopening Live on the same chat (including the persistent general
+`Live Voice` chat) within **60 minutes** resumes seamlessly: Clanky retains
+bounded in-memory voice-only exchanges and the chat watermark per user and
+chat, separates prior context from any chat activity that happened while voice
+was closed, deduplicates already-settled assistant messages, and appends a
+startup/resume boundary so the assistant waits silently until you speak or a
+new live chat reply completes. Even after 60 minutes, the underlying chat
+transcript remains intact.
 
-For **chat-bound Live Voice**, closing and reopening Live on the same chat
-within **60 minutes** resumes seamlessly: Clanky retains bounded in-memory
-voice-only exchanges and the chat watermark per user and chat, separates prior
-context from any chat activity that happened while voice was closed, deduplicates
-already-settled assistant messages, and appends a startup/resume boundary so the
-assistant waits silently until you speak or a new live chat reply completes.
-
-To start over during an active call, use the circular-arrow **New Live
-conversation** button in the expanded bar. It is not shown in the minimized
-sidebar controls; expand Live voice to access it. The server closes the previous
-provider session and starts one without its conversation text or remembered work
-references. Audio briefly reconnects, but the browser keeps the same microphone
-capture, audio player and mute state without requesting microphone access again.
-GPT-Live does not support clearing history within an existing provider session.
-The controls stay in their current location; chats and delegated work are
-unaffected. The button is disabled while connecting, changing conversations or
-ending a call. Stop or leaving the page cancels the change without restarting
-the microphone.
-Subsequent ordinary starts continue this new conversation instead of the old one.
+To start a fresh general Live conversation during an active call, use the
+circular-arrow **New Live conversation** button in the expanded bar. It is not
+shown in the minimized sidebar controls; expand Live voice to access it. The
+server closes the previous provider session, moves the previous persistent
+`Live Voice` chat to recoverable Trash, creates a brand-new persistent
+`Live Voice` chat in the configured Quick Chat workspace, and reconnects audio
+without dropping microphone capture or mute state. You can also delete the
+persistent `Live Voice` chat directly from its workspace; the next general
+Live Voice session creates a new one automatically.
 
 Restarting requires an explicit click and never automatically turns on the
-microphone. Pending approvals and watches do not carry over, and
-previous actions are never automatically repeated.
-
-When **Require approval for agent and voice operations** is enabled in
-**Settings → Agents & integrations → Approvals** (disabled by default),
-destructive actions, arbitrary commands, permission changes and autonomous
-execution require a **visual approval dialog** in the originating tab. The
-dialog shows a short model-written description in the user's language, with
-the named target and important consequences, plus **Approve** and **Reject**.
-It does not show API endpoints or JSON payloads. The model supplies the text
-alongside the actual arguments in the same turn; both are frozen together.
-The original API validator, including cross-field requirements, is checked
-before approval is requested; hidden browser-supplied inputs are not model
-arguments. The server rechecks the target before dispatch. The model cannot
-approve the operation or override its arguments after approval. When approval
-is disabled, confirm-class Live Voice operations execute directly within the
-user's permissions. Chat creation resolves the selected workspace or host,
-the workspace's most recently used model (or default connected model when none
-is available), and effective defaults.
-
-### Direct common operations
-
-Common intents are available to the textual model before discovery.
-Their names below have the `clanky_` prefix:
-
-| Tool | Useful operation |
-| --- | --- |
-| `recent_work` | Recent chats by actual activity, with Voice status categories and bounded literal previews. |
-| `waiting_work` | Questions and permissions needing input, with Voice status categories. |
-| `list_chats` | Filter chats by workspace, exact name or raw status; results include a Voice status category. |
-| `read_chat` | Raw and Voice status, pending interactions and latest or earliest literal conversation. |
-| `send_chat_message` | Send one instruction to a named, identified or selected chat. |
-| `steer_queued_chat_message` | Steer an existing queued message into a streaming chat execution without resending it. |
-| `create_chat` | Create in a workspace or on an execution host; optional initial message and opening. |
-| `interrupt_chat` | Interrupt active chat work, independently of stopping voice. |
-| `update_chat_lifecycle` | Mark a standalone chat done or move it to recoverable Trash after visual approval. |
-| `respond_chat_interaction` | Answer a specific or uniquely pending question, or decide a permission. |
-| `list_workspaces` | Owned workspace metadata and execution context. |
-| `list_servers` | Local and Mesh hosts, without probing or credentials. |
-| `create_workspace` | Create at an explicit directory on a selected host with an explicit adapter/provider. |
-| `get_ui_state` | Fresh acknowledged route/selection and relevant browser preferences. |
-| `ui_action` | Open a named chat/workspace/server/host, or use canonical client actions. |
-
-Read/action targets accept an ID, exact name and optional workspace, or
-`current` for the originating client's acknowledged selection. Names are
-resolved locally through authorized reads; an ambiguous name returns safe
-candidates instead of choosing a match. The model should pass the user's name
-directly, not list resources just to obtain IDs. A query for pending questions
-and permissions uses one `waiting_work` call.
-
-Voice work results preserve the API's raw `status` and add `voiceStatus` for
-simple spoken categories. Chats map `streaming` and `waiting` to `active`,
-`idle` to `idle`, `done` to `done`, and `starting`, `interrupting`,
-`reconnecting`, `stopped` and `failed` to `error`. For broad category questions such as “active
-chats”, leave the exact raw `status` filter null and use `voiceStatus`; do not
-filter on a made-up raw state such as `working`.
-For hosts, `current` requires an execution-host selection.
-The fresh route's host kind and ID are
-matched against authorized resources, never guessed from a name.
-
-Creation resolves real connected models, branches and effective defaults.
-Unavailable remembered models
-require clarification rather than silent replacement. Workspace creation
-requires the execution host, directory and adapter/provider; cloning,
-provisioning and other uncovered operations use the catalog fallback.
-An explicit worktree request for a directory workspace or a workspace with
-worktrees disabled is rejected before visual approval, not silently changed.
-Compound chat creation freezes the optional message/open intent and its
-additional user-language description in the same visual approval as creation.
-Rejection executes no stage. Approved stages are individually authorized and
-occupy one mutation queue slot through the navigation acknowledgement. Other
-queued writes wait until the compound action completes or fails. Stages return
-their outcomes, including partial failure; they are never replayed.
-
-The session combines these direct intents with the existing
-selective `watch_work`, the generic list/find/describe/execute tools for
-uncovered intents, and the `clanky_accept_goodbye` lifecycle tool.
-For an uncovered intent, call `clanky_list_operations` alone to receive the
-complete authorized compact index in one result, then describe the selected
-operation's exact contract before executing it. The index abbreviates
-descriptions, not the set of operations, and fits the existing Live output
-budget. Mixing it with other calls returns an explicit request to call it alone;
-it never silently substitutes a paged catalog. Reuse the index instead of
-repeated keyword searches. This also exposes framework health/version and other
-ordinary operations within the user's real permissions; private authentication
-and credential protocols remain excluded.
-Direct tools skip model-side discovery, not authorization, credential exchange
-or visual approval. API results distinguish completed operations from admitted or
-queued background work. Entity navigation refreshes its shell data and reports
-opened only when the originating tab has committed the route and target data.
-Selective watches reread authorized state without streaming all chats'
-transcripts. Adding several watches either installs the complete authorized
-batch or leaves existing watches unchanged. If a mutation's result is uncertain,
-inspect its state before repeating it; Clanky never automatically replays mutations.
-The execute tool's required `confirmationDescription` is 1–500 trimmed
-characters for `confirm` operations and `null` for other automation policies.
-It is separate from the ordinary operation's API body.
-
-`update_chat_lifecycle` supports only `mark_done` and `move_to_trash` for
-standalone chats. Marking done does not interrupt active work; the chat API
-rejects busy or reconnecting chats. Moving a chat to Trash stops active work
-and keeps its history and worktree recoverable for 30 days, but requires the
-originating user's visual approval. This tool cannot set runtime statuses or
-permanently purge chats. Automation chats are
-excluded because their existing delete path is permanent.
-
-`steer_queued_chat_message` operates only on messages already in a chat queue.
-With `messageId: null`, it proceeds only when the chat has exactly one queued
-message; if several exist, it returns bounded candidates and requires a
-specific ID. Steering requires a streaming execution and a backend that
-supports native steering. The result reports admission, not delivery or
-completion; do not resend a message when admission is uncertain or rejected.
-
-After a clear farewell (such as “chau”, “chao”, “adiós” or “hasta luego”) or
-direct request to finish, call `clanky_accept_goodbye` by itself without a
-separate spoken response. Do not call it for an opening greeting or pause; a
-verbal promise to finish is not a substitute for the tool call. After calling
-it, do not use more tools or add speech.
-Delegated chat work continues.
-
-Live selects [compact API representations and literal conversation
-pages](API.md#compact-reads-and-literal-conversations) from the same route
-contracts used by ordinary API/CLI clients. Listings do not carry expanded
-runtime state. Large prompts, questions, files and tool outputs use targeted
-sections and resumable content parts. Conversation review returns the actual
-human-readable exchange, not tool events or an AI-generated summary. The model
-must follow `nextCursor` until it is null before claiming complete coverage.
-Operation descriptions can also be read as separate query/body contract pages;
-large client preferences use route/preferences sections.
-
-Direct conversation reads default to a bounded **latest** selection, not a
-walk through the whole history. `omittedEarlierMessages` distinguishes complete
-delivery of that selection from complete history. Recent-work previews select
-the last two messages. Work overviews select chats, expose coverage and
-`limitPerKind`, and continue that activity-ordered selection with `nextCursor`.
-Server listings use the execution-host collection and its cursor. These reads
-are not atomic cross-resource snapshots.
-If previews or persisted state are unavailable, the result says so explicitly.
-
-Each delegated response admits at most eight function calls. Clanky budgets
-**28,000 UTF-8 bytes for the complete serialized result batch**, including
-JSON escaping and provider envelopes, below the provider's 32,768-byte queue.
-The API read budget is allocated according to the number of calls in that
-batch. Only one batch is queued until the provider acknowledges its next
-response, including when delegations overlap. Selected-work observers read
-compact status/input counts instead of whole harness snapshots.
+microphone. Previous actions are never automatically repeated.
 
 An unexpected oversized result explicitly reports that its data was not
 delivered while retaining the operation outcome. Inspect the target with a

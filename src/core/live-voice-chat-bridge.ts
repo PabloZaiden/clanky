@@ -38,6 +38,7 @@ const VOICE_TURN_DIRECTIVE = [
   "[Live voice mode is active for this turn.]",
   "Reply concisely and conversationally so your answer works naturally when spoken aloud.",
   "If your reply includes code, commands, diffs, or tables for the screen, begin with 2-3 brief plain-language sentences summarizing the result or change before the detailed block.",
+  "When the user refers to what they are currently looking at in Clanky (a chat, workspace, host, or screen), call clanky_get_ui_state to check the active client route when available; do not pass target \"current\" expecting the browser route, because \"current\" refers to this chat itself.",
   "Do not invoke blocking interactive tools such as ask_user, AskUserQuestion, or clanky_request_secret during live voice: ask clarifying questions directly in plain text, and if a secret or manual on-screen approval is needed, explain briefly and end the turn.",
 ].join(" ");
 
@@ -361,6 +362,24 @@ export function buildChatSeedHistory(
   return history;
 }
 
+export function prepareLiveVoiceChatSession(
+  chat: Chat,
+  continuity?: ChatVoiceContinuity,
+): {
+  chat: Chat;
+  target: LiveVoiceChatSessionTarget;
+  history: LiveVoiceHistoryMessage[];
+} {
+  return {
+    chat,
+    target: {
+      chatName: chat.config.name,
+      statusSummary: buildChatStatusSummary(chat),
+    },
+    history: buildChatSeedHistory(chat, continuity),
+  };
+}
+
 export async function resolveEligibleLiveVoiceChat(
   chatId: string,
   continuity?: ChatVoiceContinuity,
@@ -373,14 +392,7 @@ export async function resolveEligibleLiveVoiceChat(
   if (!chat || chat.config.scope !== "workspace" || chat.config.deletedAt) {
     return null;
   }
-  return {
-    chat,
-    target: {
-      chatName: chat.config.name,
-      statusSummary: buildChatStatusSummary(chat),
-    },
-    history: buildChatSeedHistory(chat, continuity),
-  };
+  return prepareLiveVoiceChatSession(chat, continuity);
 }
 
 function summarizeToolIntention(name: string): string {

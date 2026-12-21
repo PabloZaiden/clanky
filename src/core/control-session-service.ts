@@ -119,7 +119,7 @@ export class ControlSessionService {
       || GENERAL_TOOLS.has(input.name) && !session.authority.general) {
       throw new DomainError("control_tool_unavailable", "This tool is outside the authorized catalog.");
     }
-    if (isControlUiToolName(input.name) && !input.browser?.clientId) {
+    if (isControlUiToolName(input.name) && input.name !== "clanky_get_ui_state" && !input.browser?.clientId) {
       throw new DomainError("control_client_unavailable", "This operation needs the real originating browser tab.");
     }
     const origin = await resolveControlOrigin(access.grant, input.browser);
@@ -300,6 +300,13 @@ export class ControlSessionService {
     }
     const browser = run.browser;
     if (!browser?.clientId) {
+      if (action.type === "get_context") {
+        return {
+          status: "unavailable",
+          reason: "no_originating_client",
+          message: "No originating browser tab is attached to this turn.",
+        };
+      }
       throw new DomainError("control_client_unavailable", "The originating browser tab is unavailable.");
     }
     await requireControlChat(await session.access.revalidate(), browser.chatId);

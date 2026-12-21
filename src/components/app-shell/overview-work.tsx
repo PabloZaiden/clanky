@@ -31,7 +31,10 @@ export function OverviewWork({
   const approvals = usePendingControlRequests();
   const approvalsInitiallyLoading = approvals.loading && approvals.data === undefined;
   const activeItems = useMemo(
-    () => buildActiveWorkSidebarItems(sidebarWorkspaceGroups, { executionHostNodes }),
+    () => buildActiveWorkSidebarItems(sidebarWorkspaceGroups, {
+      executionHostNodes,
+      includeLiveVoiceGlobal: true,
+    }),
     [executionHostNodes, sidebarWorkspaceGroups],
   );
   const attentionItems = useMemo(() => activeItems.flatMap((item) => {
@@ -44,11 +47,12 @@ export function OverviewWork({
     const history = buildChatHistorySidebarItems(sidebarWorkspaceGroups, { executionHostNodes });
     return [...activeItems, ...history]
       .filter((item) => {
-        const isDoneChat =
-          (item.kind === "chat" || item.kind === "execution-host-chat")
-          && item.chatNode.chat.state.status === "done";
+        const isChatItem = item.kind === "chat" || item.kind === "execution-host-chat";
+        const isDoneChat = isChatItem && item.chatNode.chat.state.status === "done";
+        const isLiveVoiceGlobalChat = isChatItem && item.chatNode.chat.config.liveVoiceGlobal === true;
         return !getOverviewAttention(item)
-          && !isDoneChat;
+          && !isDoneChat
+          && !isLiveVoiceGlobalChat;
       })
       .sort((left, right) => getOverviewActivityTimestamp(right).localeCompare(getOverviewActivityTimestamp(left)))
       .slice(0, RECENT_ACTIVITY_LIMIT);

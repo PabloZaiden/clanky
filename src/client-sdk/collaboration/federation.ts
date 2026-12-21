@@ -152,12 +152,14 @@ function filterCollection(source: unknown[], url: URL): unknown[] {
   const name = url.searchParams.get("name")?.toLocaleLowerCase();
   const status = url.searchParams.get("status");
   const needsInput = url.searchParams.get("needsInput");
+  const excludeLiveVoiceGlobal = url.searchParams.get("excludeLiveVoiceGlobal") === "true";
   const result = source.filter((value) => {
     const metadata = compactResource(value);
     if (!isReadRecord(metadata)) return true;
     return (!name || String(metadata["name"]).toLocaleLowerCase() === name)
       && (!status || metadata["status"] === status)
-      && (!needsInput || Boolean(metadata["needsInput"]) === (needsInput === "true"));
+      && (!needsInput || Boolean(metadata["needsInput"]) === (needsInput === "true"))
+      && (!excludeLiveVoiceGlobal || !metadata["liveVoiceGlobal"] || metadata["status"] === "failed");
   });
   if (url.searchParams.get("view") === "compact") {
     const order = url.searchParams.get("order") === "activity" ? "lastActivityAt" : "createdAt";

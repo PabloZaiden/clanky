@@ -1346,6 +1346,18 @@ export const migrations: Migration[] = [
       }
     },
   },
+  {
+    version: 119,
+    name: "add_chat_live_voice_global",
+    up(db) {
+      if (
+        tableExists(db, "chats")
+        && !getTableColumns(db, "chats").includes("is_live_voice_global")
+      ) {
+        db.run("ALTER TABLE chats ADD COLUMN is_live_voice_global INTEGER NOT NULL DEFAULT 0");
+      }
+    },
+  },
 ];
 
 function parseLegacyPendingInput(value: unknown): QueuedChatMessage | null {

@@ -253,6 +253,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
         skipBaseBranchSync: options.syncBaseBranch === false,
         baseBranch: isGitBackedWorkspace(workspace) ? options.baseBranch : undefined,
         ...(options.isPrivate === true ? { isPrivate: true } : {}),
+        ...(options.liveVoiceGlobal === true ? { liveVoiceGlobal: true } : {}),
         createdAt: now,
         updatedAt: now,
         mode: DEFAULT_CHAT_CONFIG.mode,
