@@ -204,13 +204,15 @@ function ImageAttachmentControlInner({
     const previous = attachmentsRef.current;
     attachmentsRef.current = attachments;
 
-    // Revoke object URLs for attachments that were removed or replaced.
-    const currentIds = new Set(attachments.map((a) => a.id));
+    // Revoke object URLs for attachments whose preview URL is no longer referenced.
+    const currentPreviewUrls = new Set(
+      attachments
+        .map((attachment) => attachment.previewUrl)
+        .filter((previewUrl): previewUrl is string => typeof previewUrl === "string"),
+    );
     for (const prev of previous) {
-      if (!currentIds.has(prev.id)) {
-        if (prev.previewUrl) {
-          URL.revokeObjectURL(prev.previewUrl);
-        }
+      if (prev.previewUrl && !currentPreviewUrls.has(prev.previewUrl)) {
+        URL.revokeObjectURL(prev.previewUrl);
       }
     }
   }, [attachments]);

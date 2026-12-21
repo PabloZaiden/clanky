@@ -136,6 +136,22 @@ export async function getAttachmentBlobForUser(
   return row ? mapBlobRow(row) : null;
 }
 
+export async function hasAttachmentBlobRef(input: {
+  blobId: string;
+  ownerKind: AttachmentBlobOwnerKind;
+  ownerId: string;
+}): Promise<boolean> {
+  const row = await getSqlExecutor().get<{ blob_id: string }>(
+    `
+      SELECT blob_id
+      FROM attachment_blob_refs
+      WHERE blob_id = $1 AND owner_kind = $2 AND owner_id = $3
+    `,
+    [input.blobId, input.ownerKind, input.ownerId],
+  );
+  return row !== null;
+}
+
 export async function appendAttachmentBlobChunk(input: {
   blobId: string;
   userId: string;
@@ -473,6 +489,48 @@ export async function claimStagedAttachmentBlobs(input: {
   return getSqlConnection().transaction((tx) => claimStagedAttachmentBlobsInTransaction(tx, input));
 }
 
+export async function revertClaimedAttachmentBlobsInTransaction(
+  tx: SqlExecutor,
+  input: {
+    userId: string;
+    ownerKind: AttachmentBlobOwnerKind;
+    ownerId: string;
+    blobIds: readonly string[];
+    expiresAt: string;
+  },
+): Promise<number> {
+  const uniqueIds = [...new Set(input.blobIds)];
+  if (uniqueIds.length === 0) {
+    return 0;
+  }
+  const now = new Date().toISOString();
+  let reverted = 0;
+  for (const blobId of uniqueIds) {
+    await tx.run(
+      `
+        DELETE FROM attachment_blob_refs
+        WHERE blob_id = $1 AND owner_kind = $2 AND owner_id = $3
+      `,
+      [blobId, input.ownerKind, input.ownerId],
+    );
+    const updated = await tx.run(
+      `
+        UPDATE attachment_blobs
+        SET state = 'staged', expires_at = $1, updated_at = $2
+        WHERE id = $3
+          AND user_id = $4
+          AND state = 'attached'
+          AND NOT EXISTS (
+            SELECT 1 FROM attachment_blob_refs WHERE blob_id = $3
+          )
+      `,
+      [input.expiresAt, now, blobId, input.userId],
+    );
+    reverted += updated.changes;
+  }
+  return reverted;
+}
+
 export async function revertClaimedAttachmentBlobs(input: {
   userId: string;
   ownerKind: AttachmentBlobOwnerKind;
@@ -484,34 +542,7 @@ export async function revertClaimedAttachmentBlobs(input: {
   if (uniqueIds.length === 0) {
     return 0;
   }
-  const now = new Date().toISOString();
-  return getSqlConnection().transaction(async (tx) => {
-    let reverted = 0;
-    for (const blobId of uniqueIds) {
-      await tx.run(
-        `
-          DELETE FROM attachment_blob_refs
-          WHERE blob_id = $1 AND owner_kind = $2 AND owner_id = $3
-        `,
-        [blobId, input.ownerKind, input.ownerId],
-      );
-      const updated = await tx.run(
-        `
-          UPDATE attachment_blobs
-          SET state = 'staged', expires_at = $1, updated_at = $2
-          WHERE id = $3
-            AND user_id = $4
-            AND state = 'attached'
-            AND NOT EXISTS (
-              SELECT 1 FROM attachment_blob_refs WHERE blob_id = $3
-            )
-        `,
-        [input.expiresAt, now, blobId, input.userId],
-      );
-      reverted += updated.changes;
-    }
-    return reverted;
-  });
+  return getSqlConnection().transaction((tx) => revertClaimedAttachmentBlobsInTransaction(tx, input));
 }
 
 export async function shareAttachedAttachmentBlobs(input: {

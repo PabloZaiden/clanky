@@ -410,6 +410,10 @@ export class ChatManager {
     return this.services.interaction.sendMessage(chatId, options);
   }
 
+  async editQueuedMessage(chatId: string, queuedMessageId: string) {
+    return this.services.interaction.editQueuedMessage(chatId, queuedMessageId);
+  }
+
   async removeQueuedMessage(chatId: string, queuedMessageId: string): Promise<Chat | null> {
     return this.services.interaction.removeQueuedMessage(chatId, queuedMessageId);
   }

@@ -183,6 +183,47 @@ export const chatsMessagingRoutes = defineRoutes({
     },
   },
 
+  "/api/chats/:id/queued-messages/:messageId/edit": {
+    delegation: workspaceOperation("chat"),
+    auth: "user",
+    sameOrigin: "mutations",
+    description: "Remove a queued chat message and preserve its attachments as staged so it can be edited in the composer.",
+    operations: {
+      POST: {
+        requestSchema: undefined,
+        querySchema: undefined,
+        automation: excludeFromAllAutomation("human-only", "Moving a queued message back to the interactive composer is a UI action."),
+      },
+    },
+    async POST(_req: Request, ctx): Promise<Response> {
+      try {
+        const result = await chatManager.editQueuedMessage(ctx.params["id"]!, ctx.params["messageId"]!);
+        if (!result) {
+          return errorResponse("not_found", "Queued message not found", 404);
+        }
+        return successResponse({
+          queuedMessage: result.queuedMessage,
+          chat: await toLightweightChat(result.chat),
+        });
+      } catch (error) {
+        const knownErrorResponse = chatActionErrorResponse(error);
+        if (knownErrorResponse) {
+          return knownErrorResponse;
+        }
+        log.error("Failed to edit queued chat message", {
+          chatId: ctx.params["id"]!,
+          messageId: ctx.params["messageId"]!,
+          error: String(error),
+        });
+        return internalErrorResponse(error, {
+          error: "edit_queued_message_failed",
+          message: "Failed to edit queued chat message",
+          status: 500,
+        }, undefined, "chats");
+      }
+    },
+  },
+
   "/api/chats/:id/queued-messages/:messageId": {
     delegation: workspaceOperation("chat"),
     auth: "user",

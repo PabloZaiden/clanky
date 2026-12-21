@@ -13,6 +13,7 @@ import { chatTranscriptStore } from "../transcripts/chat-store";
 import { chatMetadataColumns } from "./crud";
 import { beginChatMetadataWrite, invalidateChatMetadata } from "./metadata-cache";
 import { parseStoredHarnessState } from "../harness-binding";
+import { revertClaimedAttachmentBlobsInTransaction } from "../attachment-blobs";
 
 const log = createLogger("persistence:chats");
 const STREAM_STATE_FIELDS = new Set<PersistedChatStateField>(["lastActivityAt"]);
@@ -24,6 +25,10 @@ export interface UpdateChatStateOptions {
   transcriptChanges?: TranscriptChangeSet;
   expectedStatus?: ChatStatus;
   statusChangedAt?: string | null;
+  revertAttachmentBlobs?: {
+    blobIds: readonly string[];
+    expiresAt: string;
+  };
 }
 
 interface PersistedChatState {
@@ -158,6 +163,15 @@ export async function updateChatState(chatId: string, state: ChatState, options:
         ...state, ...await chatTranscriptStore.hydrateForUser(chatId, userId, tx),
       };
       await syncChatTranscriptEntriesInTransaction(tx, chatId, previousState, state);
+    }
+    if (options.revertAttachmentBlobs && options.revertAttachmentBlobs.blobIds.length > 0) {
+      await revertClaimedAttachmentBlobsInTransaction(tx, {
+        userId,
+        ownerKind: "chat",
+        ownerId: chatId,
+        blobIds: options.revertAttachmentBlobs.blobIds,
+        expiresAt: options.revertAttachmentBlobs.expiresAt,
+      });
     }
     log.debug("Chat state updated", { chatId, status: state.status });
     return {

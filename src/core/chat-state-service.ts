@@ -288,14 +288,25 @@ export class ChatStateService implements ChatStatePort {
   mutateState(
     chatId: string,
     update: (current: Chat) => ChatState | undefined,
-    options: { statusChangedAt?: string | null } = {},
+    options: {
+      statusChangedAt?: string | null;
+      revertAttachmentBlobs?: (nextState: ChatState, current: Chat) => {
+        blobIds: readonly string[];
+        expiresAt: string;
+      } | undefined;
+    } = {},
   ): Promise<Chat> {
     return this.mutations.run(chatId, async () => {
       const current = await this.getChat(chatId);
       if (!current) throw new HarnessError("harness_session_not_found", "The chat is unavailable.");
       // Keep the mutation synchronous so provider I/O never holds the state queue.
       const state = update(current);
-      return state ? await this.persistState(current, state, options) : current;
+      if (!state) return current;
+      const revertAttachmentBlobs = options.revertAttachmentBlobs?.(state, current);
+      return await this.persistState(current, state, {
+        statusChangedAt: options.statusChangedAt,
+        revertAttachmentBlobs,
+      });
     });
   }
 
@@ -340,6 +351,10 @@ export class ChatStateService implements ChatStatePort {
       streaming?: boolean;
       completedTurn?: boolean;
       statusChangedAt?: string | null;
+      revertAttachmentBlobs?: {
+        blobIds: readonly string[];
+        expiresAt: string;
+      };
     } = {},
   ): Promise<Chat> {
     const preserveQueuedMessages = state.queuedMessages === chat.state.queuedMessages;
@@ -395,6 +410,7 @@ export class ChatStateService implements ChatStatePort {
         transcriptChanges,
         expectedStatus: options.expectedStatus,
         statusChangedAt: options.statusChangedAt,
+        revertAttachmentBlobs: options.revertAttachmentBlobs,
       });
     if (!saved) {
       if (options.expectedStatus !== undefined) {

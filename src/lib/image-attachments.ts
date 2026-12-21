@@ -1,10 +1,15 @@
 import type {
   BlobMessageAttachment,
   ComposerAttachment,
+  LocalComposerAttachment,
+  MessageAttachment,
+  RestoredComposerAttachment,
 } from "@/shared/message-attachments";
 import {
   getCanonicalMessageAttachmentMimeType,
   getMessageAttachmentKind,
+  isInlineMessageAttachment,
+  isRestoredComposerAttachment,
   MESSAGE_ATTACHMENT_LIMIT,
   MESSAGE_IMAGE_ALLOWED_MIME_TYPES,
   MESSAGE_IMAGE_ACCEPT,
@@ -85,6 +90,76 @@ export function revokeComposerAttachments(attachments: ComposerAttachment[]): vo
   });
 }
 
+function createInlineImagePreviewUrl(data: string, mimeType: string): string | undefined {
+  try {
+    const binary = atob(data);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) {
+      bytes[index] = binary.charCodeAt(index);
+    }
+    return URL.createObjectURL(new Blob([bytes], { type: mimeType }));
+  } catch {
+    return undefined;
+  }
+}
+
+export const MAX_RESTORED_PREVIEW_IMAGE_BYTES = 5 * 1024 * 1024;
+export const MAX_RESTORED_PREVIEW_TOTAL_BYTES = 15 * 1024 * 1024;
+export const MAX_RESTORED_PREVIEW_CONCURRENCY = 2;
+
+export function createRestoredComposerAttachments(
+  attachments: readonly MessageAttachment[],
+): RestoredComposerAttachment[] {
+  let inlinePreviewBytes = 0;
+  return attachments.map((attachment) => {
+    const kind = getMessageAttachmentKind(attachment);
+    let previewUrl: string | undefined;
+    if (
+      kind === "image"
+      && isInlineMessageAttachment(attachment)
+      && attachment.size <= MAX_RESTORED_PREVIEW_IMAGE_BYTES
+      && inlinePreviewBytes + attachment.size <= MAX_RESTORED_PREVIEW_TOTAL_BYTES
+    ) {
+      previewUrl = createInlineImagePreviewUrl(attachment.data, attachment.mimeType);
+      if (previewUrl) {
+        inlinePreviewBytes += attachment.size;
+      }
+    }
+    return {
+      id: crypto.randomUUID(),
+      filename: attachment.filename,
+      mimeType: attachment.mimeType,
+      size: attachment.size,
+      existingAttachment: attachment,
+      ...(previewUrl ? { previewUrl } : {}),
+    };
+  });
+}
+
+export async function loadChatAttachmentBlobPreview(
+  chatId: string,
+  blobId: string,
+  options?: {
+    signal?: AbortSignal;
+    maxBytes?: number;
+  },
+): Promise<string | null> {
+  const maxBytes = options?.maxBytes ?? MAX_RESTORED_PREVIEW_IMAGE_BYTES;
+  const blob = await apiRequest(
+    `/api/chats/${encodeURIComponent(chatId)}/attachments/blobs/${encodeURIComponent(blobId)}`,
+    {
+      responseType: "blob",
+      signal: options?.signal,
+      action: "Load attachment preview",
+      fallbackMessage: "Failed to load attachment preview",
+    },
+  );
+  if (blob.size > maxBytes) {
+    return null;
+  }
+  return URL.createObjectURL(blob);
+}
+
 async function cancelStagedUpload(basePath: string, uploadId: string): Promise<void> {
   try {
     await apiRequest(`${basePath}/attachments/upload/cancel`, {
@@ -106,23 +181,34 @@ export async function uploadComposerAttachments(
     signal?: AbortSignal;
     onProgress?: (progress: AttachmentUploadProgress) => void;
   },
-): Promise<BlobMessageAttachment[]> {
+): Promise<MessageAttachment[]> {
   if (attachments.length === 0) {
     return [];
   }
 
-  const totalBytes = attachments.reduce((sum, attachment) => sum + attachment.size, 0);
-  const uploaded: BlobMessageAttachment[] = [];
+  const localAttachments = attachments.filter(
+    (attachment): attachment is LocalComposerAttachment => !isRestoredComposerAttachment(attachment),
+  );
+  const totalBytes = localAttachments.reduce((sum, attachment) => sum + attachment.size, 0);
+  const uploaded: MessageAttachment[] = [];
   const stagedIds: string[] = [];
   let activeUploadId: string | null = null;
   let completedBytes = 0;
+  let localFileIndex = 0;
 
   try {
-    for (const [fileIndex, attachment] of attachments.entries()) {
+    for (const attachment of attachments) {
+      if (isRestoredComposerAttachment(attachment)) {
+        uploaded.push(attachment.existingAttachment);
+        continue;
+      }
+
+      const fileIndex = localFileIndex;
+      localFileIndex += 1;
       options?.signal?.throwIfAborted();
       options?.onProgress?.({
         fileIndex,
-        fileCount: attachments.length,
+        fileCount: localAttachments.length,
         filename: attachment.filename,
         bytesUploaded: completedBytes,
         totalBytes,
@@ -179,7 +265,7 @@ export async function uploadComposerAttachments(
           onProgress: (fileProgress) => {
             options?.onProgress?.({
               fileIndex,
-              fileCount: attachments.length,
+              fileCount: localAttachments.length,
               filename: attachment.filename,
               bytesUploaded: completedBytes + fileProgress.bytesUploaded,
               totalBytes,

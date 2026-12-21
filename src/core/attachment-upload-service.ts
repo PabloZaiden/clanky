@@ -28,6 +28,7 @@ import {
   createAttachmentBlobUpload,
   getAttachmentBlobChunk,
   getAttachmentBlobForUser,
+  hasAttachmentBlobRef,
   openAttachmentBlobStream,
   readAttachmentBlobBytes,
   releaseAttachmentBlobRefs,
@@ -43,7 +44,8 @@ import type { CommandExecutor } from "./command-executor";
 const log = createLogger("core:attachment-upload-service");
 
 const UPLOAD_SESSION_TTL_MS = 2 * 60 * 60 * 1000;
-const STAGED_BLOB_TTL_MS = 24 * 60 * 60 * 1000;
+export const STAGED_ATTACHMENT_BLOB_TTL_MS = 24 * 60 * 60 * 1000;
+const STAGED_BLOB_TTL_MS = STAGED_ATTACHMENT_BLOB_TTL_MS;
 /** Upper bound on a single HTTP upload chunk request (2x default chunk size). */
 export const ATTACHMENT_UPLOAD_MAX_CHUNK_BYTES = FILE_UPLOAD_CHUNK_SIZE_BYTES * 2;
 
@@ -348,6 +350,31 @@ export class AttachmentUploadService {
     userId: string = requireExecutionOwnerUserId(),
   ): Promise<AttachmentBlobRecord | null> {
     return getAttachmentBlobForUser(blobId, userId);
+  }
+
+  async getScopedAttachmentBlob(
+    target: AttachmentUploadTarget,
+    blobId: string,
+  ): Promise<BlobMessageAttachment | null> {
+    const userId = await requireResourcePersistenceUserId(target.scopeKind, target.scopeId);
+    const blob = await getAttachmentBlobForUser(blobId, userId);
+    if (!blob || blob.state === "uploading" || blob.bytesWritten !== blob.size) {
+      return null;
+    }
+    const matchesScope = blob.scopeKind === target.scopeKind && blob.scopeId === target.scopeId;
+    const matchesOwner = !matchesScope
+      && target.scopeKind === "chat"
+      && await hasAttachmentBlobRef({ blobId: blob.id, ownerKind: "chat", ownerId: target.scopeId });
+    if (!matchesScope && !matchesOwner) {
+      return null;
+    }
+    return {
+      id: blob.id,
+      blobId: blob.id,
+      filename: blob.filename,
+      mimeType: blob.mimeType,
+      size: blob.size,
+    };
   }
 
   async openBlobStream(
