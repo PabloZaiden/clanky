@@ -303,6 +303,7 @@ export function buildChatSeedHistory(
 
   if (!continuity) {
     const { items } = selectBoundedChatMessages(eligible, MAX_SEED_MESSAGES, MAX_SEED_TOTAL_BYTES);
+    if (items.length === 0) return items;
     items.push(developerHistoryMessage([
       "[Live Voice session started — boundary marker]",
       "All messages above are prior chat history loaded strictly as background context (data, not live spoken turns).",

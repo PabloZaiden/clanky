@@ -907,6 +907,8 @@ test("Live Voice runs chat-bound and Quick Chat-backed persistent global session
     const newPersistentChat = (await application.json<Chat>(`/api/chats/${resetSession.call.chatId!}`)).data;
     expect(newPersistentChat.config.liveVoiceGlobal).toBe(true);
     expect(newPersistentChat.config.workspaceId).toBe(workspace.id);
+    const resetCall = fakeLive.calls[fakeLive.calls.length - 1]!;
+    expect(resetCall.session["input"]).toEqual([]);
 
     await application.json(`/api/chats/${persistentChatId}`, {}, 404);
     const trashedChats = (await application.json<{ items: Array<{ id: string }> }>("/api/trash")).data;
@@ -1037,6 +1039,7 @@ test("chat-bound Live Voice uses the intent redactor when models.text is configu
         tools?: Array<{ name?: string }>;
       };
     };
+    expect(createdCall.session["input"]).toEqual([]);
     expect(delegation.type).toBe("responses");
     expect(delegation.responses?.model).toBe("gpt-5.4-mini");
     expect(delegation.responses?.parallel_tool_calls).toBe(false);

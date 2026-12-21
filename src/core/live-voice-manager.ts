@@ -258,8 +258,7 @@ export class LiveVoiceManager {
         throw new DomainError("chat_not_found", "The chat was deleted while Live voice was connecting.");
       }
       if (call.state.error || signal.aborted) throw new DomainError("voice_provider_unreachable", "Live sideband could not be established.");
-      call.state.status = "active";
-      call.started = true;
+      call.activate();
       this.startMaintenance();
       log.info(mode === "chat" ? "Chat-bound Live call started" : "Global Live call started", {
         callId: id,

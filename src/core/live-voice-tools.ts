@@ -11,30 +11,30 @@ const log = createLogger("core:voice-tools");
 const chatRedactorSchemas = {
   send_to_chat: z.object({
     message: z.string().min(1).max(30_000).describe(
-      "Clean, self-contained direct request to send to the chat's coding agent in the user's language. Omit filler words, discarded ideas, conversational meta-chatter, and trigger mechanics (such as camera/wink or keyword rules). Preserve exact scope and constraints.",
+      "Direct request in the user's language (never third-person 'the user wants'). Remove filler, self-corrections, and trigger mechanics; keep exact scope and constraints.",
     ),
     intention: LiveVoiceIntentionSchema.describe(
-      "A few words in the user's language describing the request being sent to the chat. Plain text, at most 80 characters; no credentials, API paths, JSON or claims of completion.",
+      "Few plain-text words in the user's language describing the request (max 80 chars; no secrets, paths, JSON, or completion claims).",
     ),
     includeVisualSnapshot: z.boolean().describe(
-      "Set true when live camera or shared screen video is active and attaching a current frame helps the coding agent fulfill this request (e.g. visible UI, layout, errors, code on screen, visual inspection, or references to what is shown). Set false for non-visual requests or when video is off.",
+      "True only when live camera or shared screen video is active and the current frame helps fulfill this request.",
     ),
   }).strict(),
   keep_in_voice: z.object({
     reason: z.string().min(1).max(500).describe(
-      "Brief reason why nothing should be sent to the chat right now.",
+      "Brief reason nothing should be sent.",
     ),
     voiceReply: z.string().min(1).max(1_000).describe(
-      "Concise, natural spoken reply in the user's language to answer in voice without sending anything to the chat.",
+      "Brief natural spoken reply in the user's language, or minimal when silence is appropriate.",
     ),
   }).strict(),
 };
 
 const chatRedactorDescriptions: Record<keyof typeof chatRedactorSchemas, string> = {
   send_to_chat:
-    "Send one clean, intentional, self-contained request directly to this chat's coding agent when the user wants the chat to act or when an agreed verbal or visual trigger has fired.",
+    "Send a clean, self-contained request directly to this chat's agent.",
   keep_in_voice:
-    "Keep this turn strictly in the voice conversation without sending anything to the chat (for brainstorming, setting up or clarifying a deferred trigger rule, small talk, or questions already answered in conversation).",
+    "Keep this turn in voice without sending to the chat when there is no actionable request to send.",
 };
 
 export const liveVoiceChatRedactorToolDefinitions = Object.entries(chatRedactorSchemas).map(([name, schema]) => {
