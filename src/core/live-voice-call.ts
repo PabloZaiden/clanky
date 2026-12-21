@@ -283,6 +283,16 @@ export class LiveVoiceCall {
     group.requests.push({ callId, name, args, queuedAt: performance.now() });
   }
 
+  activate(): void {
+    if (this.state.status !== "connecting") return;
+    this.state.status = "active";
+    this.started = true;
+    for (const group of this.delegations.values()) {
+      if (group.requests.length) this.runPendingTools(group);
+      this.continueResponse(group);
+    }
+  }
+
   private runPendingTools(group: Delegation): void {
     if (group.collecting || this.state.status !== "active") return;
     while (group.requests.length && this.operations.size < LIVE_MAX_PARALLEL_TOOLS) {

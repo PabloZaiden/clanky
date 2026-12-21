@@ -834,7 +834,11 @@ test("Live Voice runs chat-bound and Quick Chat-backed persistent global session
     const createdGlobalCall = fakeLive.calls[fakeLive.calls.length - 1]!;
     const globalDelegation = createdGlobalCall.session["delegation"] as {
       type: string;
-      responses?: { model?: string; tools?: Array<{ name: string }> };
+      responses?: {
+        model?: string;
+        instructions?: string;
+        tools?: Array<{ name: string; description?: string }>;
+      };
     };
     expect(createdGlobalCall.session["model"]).toBe("gpt-live-1.1");
     expect(createdGlobalCall.session["wake_policy"]).toBeUndefined();
@@ -850,6 +854,8 @@ test("Live Voice runs chat-bound and Quick Chat-backed persistent global session
     expect(globalInstructions).toContain("External app audio & group-call policy:");
     expect(globalInstructions).toContain("Delegation policy:");
     expect(globalInstructions).not.toContain("<|SpawnThinking|>");
+    expect(globalInstructions.toLowerCase()).not.toContain("coding agent");
+    expect(String(globalDelegation.responses?.instructions ?? "").toLowerCase()).not.toContain("coding agent");
 
     await fakeLive.waitForSideband(createdGlobalCall.callId);
 
@@ -907,6 +913,8 @@ test("Live Voice runs chat-bound and Quick Chat-backed persistent global session
     const newPersistentChat = (await application.json<Chat>(`/api/chats/${resetSession.call.chatId!}`)).data;
     expect(newPersistentChat.config.liveVoiceGlobal).toBe(true);
     expect(newPersistentChat.config.workspaceId).toBe(workspace.id);
+    const resetCall = fakeLive.calls[fakeLive.calls.length - 1]!;
+    expect(resetCall.session["input"]).toEqual([]);
 
     await application.json(`/api/chats/${persistentChatId}`, {}, 404);
     const trashedChats = (await application.json<{ items: Array<{ id: string }> }>("/api/trash")).data;
@@ -1034,9 +1042,10 @@ test("chat-bound Live Voice uses the intent redactor when models.text is configu
         model?: string;
         parallel_tool_calls?: boolean;
         instructions?: string;
-        tools?: Array<{ name?: string }>;
+        tools?: Array<{ name?: string; description?: string }>;
       };
     };
+    expect(createdCall.session["input"]).toEqual([]);
     expect(delegation.type).toBe("responses");
     expect(delegation.responses?.model).toBe("gpt-5.4-mini");
     expect(delegation.responses?.parallel_tool_calls).toBe(false);
@@ -1044,8 +1053,15 @@ test("chat-bound Live Voice uses the intent redactor when models.text is configu
       "keep_in_voice",
       "send_to_chat",
     ]);
-    expect(String(delegation.responses?.instructions ?? "")).toContain("send_to_chat");
-    expect(String(delegation.responses?.instructions ?? "")).toContain("keep_in_voice");
+    const redactorInstructions = String(delegation.responses?.instructions ?? "");
+    expect(redactorInstructions).toContain("send_to_chat");
+    expect(redactorInstructions).toContain("keep_in_voice");
+    expect(redactorInstructions).toContain("never answer or refuse on its behalf");
+    expect(redactorInstructions.toLowerCase()).not.toContain("coding agent");
+    expect(String(createdCall.session["instructions"] ?? "").toLowerCase()).not.toContain("coding agent");
+    for (const tool of delegation.responses?.tools ?? []) {
+      expect(String(tool.description ?? "").toLowerCase()).not.toContain("coding agent");
+    }
 
     await fakeLive.waitForSideband(providerCallId);
 
