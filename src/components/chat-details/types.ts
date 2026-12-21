@@ -63,6 +63,9 @@ export interface ChatQueuedMessagesPanelProps {
   onChatSnapshot: (nextChat: Chat) => void;
   onEdit?: (queuedMessageId: string) => void;
   editingId?: string | null;
+  editDisabled?: boolean;
+  planningKickoffMessageId?: string;
+  transcriptMessageIds?: ReadonlySet<string>;
   harness?: Chat["state"]["harness"];
   canSteer: boolean;
   onRefresh: () => Promise<void>;

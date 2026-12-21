@@ -1,5 +1,9 @@
 import { clientScopedStorageKey, getClientStorageScope } from "@/platform/web/client-session";
 import { getDemoStorage } from "@/client-sdk/demo/storage";
+import {
+  isBlobMessageAttachment,
+  type MessageAttachment,
+} from "@/shared/message-attachments";
 import { createLogger } from "@pablozaiden/webapp/web";
 import { decodeCollaborationResourceReference } from "../shared/collaboration-reference";
 
@@ -13,9 +17,20 @@ type DraftTimeoutHandle = number | ReturnType<typeof setTimeout>;
 type DraftSetTimeout = (callback: () => void, delay: number) => DraftTimeoutHandle;
 type DraftClearTimeout = (timeoutId: DraftTimeoutHandle) => void;
 
+export interface StoredConversationComposerDraftData {
+  message: string;
+  attachments: MessageAttachment[];
+}
+
+export interface ConversationComposerDraftInput {
+  message: string;
+  attachments?: readonly MessageAttachment[];
+}
+
 interface StoredConversationComposerDraft {
   version: typeof CONVERSATION_COMPOSER_DRAFT_VERSION;
   message: string;
+  attachments?: MessageAttachment[];
 }
 
 export interface ConversationComposerDraftStorageLike {
@@ -35,10 +50,22 @@ export interface ConversationComposerDraftPersistenceDependencies
 }
 
 export interface ConversationComposerDraftPersistence {
-  schedule(message: string): void;
+  schedule(draft: string | ConversationComposerDraftInput): void;
   flush(): void;
   clear(): void;
   cancel(): void;
+}
+
+function normalizeDraftInput(
+  input: string | ConversationComposerDraftInput,
+): StoredConversationComposerDraftData {
+  if (typeof input === "string") {
+    return { message: input, attachments: [] };
+  }
+  return {
+    message: input.message,
+    attachments: input.attachments ? [...input.attachments] : [],
+  };
 }
 
 function resolveStorage(
@@ -70,6 +97,26 @@ function isSharedConversation(conversationId: string): boolean {
   return !!decodeCollaborationResourceReference(conversationId.slice(conversationId.indexOf(":") + 1));
 }
 
+function isStoredMessageAttachment(value: unknown): value is MessageAttachment {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  const candidate = value as Record<string, unknown>;
+  if (
+    typeof candidate["id"] !== "string"
+    || typeof candidate["filename"] !== "string"
+    || typeof candidate["mimeType"] !== "string"
+    || typeof candidate["size"] !== "number"
+    || !Number.isFinite(candidate["size"])
+    || candidate["size"] < 0
+  ) {
+    return false;
+  }
+  const hasBlobId = typeof candidate["blobId"] === "string" && candidate["blobId"].length > 0;
+  const hasData = typeof candidate["data"] === "string";
+  return hasBlobId !== hasData;
+}
+
 function isStoredConversationComposerDraft(
   value: unknown,
 ): value is StoredConversationComposerDraft {
@@ -78,10 +125,21 @@ function isStoredConversationComposerDraft(
   }
 
   const candidate = value as Record<string, unknown>;
-  return (
-    candidate["version"] === CONVERSATION_COMPOSER_DRAFT_VERSION
-    && typeof candidate["message"] === "string"
-  );
+  if (
+    candidate["version"] !== CONVERSATION_COMPOSER_DRAFT_VERSION
+    || typeof candidate["message"] !== "string"
+  ) {
+    return false;
+  }
+  if (candidate["attachments"] !== undefined) {
+    if (
+      !Array.isArray(candidate["attachments"])
+      || !candidate["attachments"].every((attachment) => isStoredMessageAttachment(attachment))
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function removeStoredDraft(
@@ -101,7 +159,7 @@ function removeStoredDraft(
 export function getStoredConversationComposerDraft(
   conversationId: string,
   dependencies: ConversationComposerDraftDependencies = {},
-): string | null {
+): StoredConversationComposerDraftData | null {
   if (!conversationId.trim()) {
     return null;
   }
@@ -141,12 +199,16 @@ export function getStoredConversationComposerDraft(
       return null;
     }
 
-    if (!parsed.message.trim()) {
+    const attachments = parsed.attachments ?? [];
+    if (!parsed.message.trim() && attachments.length === 0) {
       removeStoredDraft(storage, storageKey);
       return null;
     }
 
-    return parsed.message;
+    return {
+      message: parsed.message,
+      attachments,
+    };
   } catch (error) {
     log.warn("Removing invalid conversation composer draft", {
       storageKey,
@@ -159,7 +221,7 @@ export function getStoredConversationComposerDraft(
 
 export function saveStoredConversationComposerDraft(
   conversationId: string,
-  message: string,
+  input: string | ConversationComposerDraftInput,
   dependencies: ConversationComposerDraftDependencies = {},
 ): void {
   if (!conversationId.trim()) {
@@ -175,20 +237,42 @@ export function saveStoredConversationComposerDraft(
     return;
   }
 
+  const normalized = normalizeDraftInput(input);
   const storageKey = getStorageKey(conversationId);
-  if (!message.trim()) {
+  if (!normalized.message.trim() && normalized.attachments.length === 0) {
     removeStoredDraft(storage, storageKey);
     return;
   }
 
   const draft: StoredConversationComposerDraft = {
     version: CONVERSATION_COMPOSER_DRAFT_VERSION,
-    message,
+    message: normalized.message,
+    ...(normalized.attachments.length > 0 ? { attachments: normalized.attachments } : {}),
   };
 
   try {
     storage.setItem(storageKey, JSON.stringify(draft));
   } catch (error) {
+    // If inline base64 payloads exceed storage quota, fall back to preserving blob metadata and text.
+    const blobOnlyAttachments = normalized.attachments.filter((attachment) => (
+      isBlobMessageAttachment(attachment)
+    ));
+    if (
+      blobOnlyAttachments.length !== normalized.attachments.length
+      && (normalized.message.trim().length > 0 || blobOnlyAttachments.length > 0)
+    ) {
+      try {
+        const fallbackDraft: StoredConversationComposerDraft = {
+          version: CONVERSATION_COMPOSER_DRAFT_VERSION,
+          message: normalized.message,
+          ...(blobOnlyAttachments.length > 0 ? { attachments: blobOnlyAttachments } : {}),
+        };
+        storage.setItem(storageKey, JSON.stringify(fallbackDraft));
+        return;
+      } catch {
+        // Fall through to warning below.
+      }
+    }
     log.warn("Failed to persist conversation composer draft", {
       storageKey,
       error: String(error),
@@ -219,7 +303,7 @@ export function createConversationComposerDraftPersistence(
   const scheduleTimeout = dependencies.setTimeout ?? globalThis.setTimeout;
   const clearTimeout = dependencies.clearTimeout ?? globalThis.clearTimeout;
   const scope = getClientStorageScope();
-  let latestMessage = "";
+  let latestDraft: StoredConversationComposerDraftData = { message: "", attachments: [] };
   let timeoutHandle: DraftTimeoutHandle | null = null;
   let dirty = false;
 
@@ -239,12 +323,12 @@ export function createConversationComposerDraftPersistence(
     }
 
     dirty = false;
-    saveStoredConversationComposerDraft(conversationId, latestMessage, dependencies);
+    saveStoredConversationComposerDraft(conversationId, latestDraft, dependencies);
   }
 
   return {
-    schedule(message: string): void {
-      latestMessage = message;
+    schedule(draft: string | ConversationComposerDraftInput): void {
+      latestDraft = normalizeDraftInput(draft);
       dirty = true;
       cancelScheduledWrite();
       timeoutHandle = scheduleTimeout(() => {
@@ -256,7 +340,7 @@ export function createConversationComposerDraftPersistence(
     clear(): void {
       cancelScheduledWrite();
       dirty = false;
-      latestMessage = "";
+      latestDraft = { message: "", attachments: [] };
       clearStoredConversationComposerDraft(conversationId, dependencies);
     },
     cancel: cancelScheduledWrite,

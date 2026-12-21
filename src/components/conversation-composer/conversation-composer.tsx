@@ -91,15 +91,13 @@ function ConversationComposerInner(
     hasDraft,
     isBusy,
     restoreDraft,
-    updateAttachmentPreview,
   } = state;
 
   useImperativeHandle(ref, () => ({
     hasDraft,
     isBusy,
     restoreDraft,
-    updateAttachmentPreview,
-  }), [hasDraft, isBusy, restoreDraft, updateAttachmentPreview]);
+  }), [hasDraft, isBusy, restoreDraft]);
   const showVoicePanel = Boolean(voice && voice.status !== "idle");
   const hideForQuestionAnswer = questionAnswerInputFocused && isKeyboardVisible;
   const voicePanelWasVisibleRef = useRef(false);

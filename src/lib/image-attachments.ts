@@ -103,14 +103,28 @@ function createInlineImagePreviewUrl(data: string, mimeType: string): string | u
   }
 }
 
+export const MAX_RESTORED_PREVIEW_IMAGE_BYTES = 5 * 1024 * 1024;
+export const MAX_RESTORED_PREVIEW_TOTAL_BYTES = 15 * 1024 * 1024;
+export const MAX_RESTORED_PREVIEW_CONCURRENCY = 2;
+
 export function createRestoredComposerAttachments(
   attachments: readonly MessageAttachment[],
 ): RestoredComposerAttachment[] {
+  let inlinePreviewBytes = 0;
   return attachments.map((attachment) => {
     const kind = getMessageAttachmentKind(attachment);
-    const previewUrl = kind === "image" && isInlineMessageAttachment(attachment)
-      ? createInlineImagePreviewUrl(attachment.data, attachment.mimeType)
-      : undefined;
+    let previewUrl: string | undefined;
+    if (
+      kind === "image"
+      && isInlineMessageAttachment(attachment)
+      && attachment.size <= MAX_RESTORED_PREVIEW_IMAGE_BYTES
+      && inlinePreviewBytes + attachment.size <= MAX_RESTORED_PREVIEW_TOTAL_BYTES
+    ) {
+      previewUrl = createInlineImagePreviewUrl(attachment.data, attachment.mimeType);
+      if (previewUrl) {
+        inlinePreviewBytes += attachment.size;
+      }
+    }
     return {
       id: crypto.randomUUID(),
       filename: attachment.filename,
@@ -125,17 +139,24 @@ export function createRestoredComposerAttachments(
 export async function loadChatAttachmentBlobPreview(
   chatId: string,
   blobId: string,
-  signal?: AbortSignal,
-): Promise<string> {
+  options?: {
+    signal?: AbortSignal;
+    maxBytes?: number;
+  },
+): Promise<string | null> {
+  const maxBytes = options?.maxBytes ?? MAX_RESTORED_PREVIEW_IMAGE_BYTES;
   const blob = await apiRequest(
     `/api/chats/${encodeURIComponent(chatId)}/attachments/blobs/${encodeURIComponent(blobId)}`,
     {
       responseType: "blob",
-      signal,
+      signal: options?.signal,
       action: "Load attachment preview",
       fallbackMessage: "Failed to load attachment preview",
     },
   );
+  if (blob.size > maxBytes) {
+    return null;
+  }
   return URL.createObjectURL(blob);
 }
 

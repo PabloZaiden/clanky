@@ -20,7 +20,6 @@ export interface ConversationComposerHandle {
   hasDraft: () => boolean;
   isBusy: () => boolean;
   restoreDraft: (draft: ConversationComposerDraft) => void;
-  updateAttachmentPreview: (attachmentId: string, previewUrl: string) => boolean;
 }
 
 export interface ConversationComposerNotice {
@@ -67,6 +66,7 @@ export interface ConversationComposerProps {
   status?: ConversationComposerStatus;
   tokenUsage?: TokenUsageSummary | null;
   repositoryChatId?: string;
+  attachmentPreviewChatId?: string;
   questionAnswerInputFocused?: boolean;
   voice?: ConversationComposerVoice;
   onSubmit: (submission: ConversationComposerSubmission) => Promise<boolean | void>;

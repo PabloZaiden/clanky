@@ -44,7 +44,8 @@ import type { CommandExecutor } from "./command-executor";
 const log = createLogger("core:attachment-upload-service");
 
 const UPLOAD_SESSION_TTL_MS = 2 * 60 * 60 * 1000;
-const STAGED_BLOB_TTL_MS = 24 * 60 * 60 * 1000;
+export const STAGED_ATTACHMENT_BLOB_TTL_MS = 24 * 60 * 60 * 1000;
+const STAGED_BLOB_TTL_MS = STAGED_ATTACHMENT_BLOB_TTL_MS;
 /** Upper bound on a single HTTP upload chunk request (2x default chunk size). */
 export const ATTACHMENT_UPLOAD_MAX_CHUNK_BYTES = FILE_UPLOAD_CHUNK_SIZE_BYTES * 2;
 

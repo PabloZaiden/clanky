@@ -131,6 +131,9 @@ function QueuedMessageCard({
   isRemoving,
   isEditing,
   hasEditingInFlight,
+  editDisabled,
+  isInTranscript,
+  isPlanningKickoff,
   onEdit,
   onRemove,
   onRefresh,
@@ -146,6 +149,9 @@ function QueuedMessageCard({
   isRemoving: boolean;
   isEditing: boolean;
   hasEditingInFlight: boolean;
+  editDisabled: boolean;
+  isInTranscript: boolean;
+  isPlanningKickoff: boolean;
   onEdit?: (queuedMessageId: string) => void;
   onRemove: (queuedMessageId: string) => void;
   onRefresh: () => Promise<void>;
@@ -164,7 +170,12 @@ function QueuedMessageCard({
     : `${attachmentCount} attachment${attachmentCount === 1 ? "" : "s"}`;
   const effectiveAdmission = admission ?? receipt?.admission;
   const claimed = effectiveAdmission !== undefined && effectiveAdmission.status !== "rejected";
-  const canEdit = !readOnly && !claimed && !queuedMessage.transcriptMessage?.question && onEdit !== undefined;
+  const canEdit = !readOnly
+    && !claimed
+    && !queuedMessage.transcriptMessage?.question
+    && !isInTranscript
+    && !isPlanningKickoff
+    && onEdit !== undefined;
 
   useLayoutEffect(() => {
     const element = contentRef.current;
@@ -236,7 +247,8 @@ function QueuedMessageCard({
           <button
             type="button"
             onClick={() => onEdit(queuedMessage.id)}
-            disabled={isRemoving || isEditing || hasEditingInFlight}
+            disabled={isRemoving || isEditing || hasEditingInFlight || editDisabled}
+            aria-label={isEditing ? `Editing queued message #${index + 1}` : `Edit queued message #${index + 1}`}
             className="font-medium text-gray-500 underline decoration-dotted underline-offset-2 hover:text-gray-900 disabled:opacity-50 dark:text-gray-400 dark:hover:text-gray-100"
           >
             {isEditing ? "Editing" : "Edit"}
@@ -276,6 +288,9 @@ export function ChatQueuedMessagesPanel({
   onChatSnapshot,
   onEdit,
   editingId = null,
+  editDisabled = false,
+  planningKickoffMessageId,
+  transcriptMessageIds,
   harness,
   canSteer,
   onRefresh,
@@ -332,6 +347,17 @@ export function ChatQueuedMessagesPanel({
             isRemoving={removingIds.includes(queuedMessage.id)}
             isEditing={editingId === queuedMessage.id}
             hasEditingInFlight={editingId !== null}
+            editDisabled={editDisabled}
+            isInTranscript={Boolean(
+              queuedMessage.transcriptMessage && transcriptMessageIds?.has(queuedMessage.transcriptMessage.id),
+            )}
+            isPlanningKickoff={Boolean(
+              planningKickoffMessageId
+              && (
+                planningKickoffMessageId === queuedMessage.id
+                || planningKickoffMessageId === queuedMessage.transcriptMessage?.id
+              ),
+            )}
             onEdit={onEdit}
             onRemove={(id) => void handleRemove(id)}
             onRefresh={onRefresh}

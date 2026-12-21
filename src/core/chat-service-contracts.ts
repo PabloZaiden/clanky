@@ -199,7 +199,13 @@ export interface ChatStatePort {
   mutateState(
     chatId: string,
     update: (current: Chat) => ChatState | undefined,
-    options?: { statusChangedAt?: string | null },
+    options?: {
+      statusChangedAt?: string | null;
+      revertAttachmentBlobs?: (nextState: ChatState, current: Chat) => {
+        blobIds: readonly string[];
+        expiresAt: string;
+      } | undefined;
+    },
   ): Promise<Chat>;
   mutateMetadata(
     chatId: string,

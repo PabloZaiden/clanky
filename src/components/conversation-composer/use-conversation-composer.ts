@@ -10,7 +10,14 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from "react";
-import type { ComposerAttachment, ModelConfig } from "@/shared";
+import {
+  getMessageAttachmentKind,
+  isBlobMessageAttachment,
+  isRestoredComposerAttachment,
+  type ComposerAttachment,
+  type MessageAttachment,
+  type ModelConfig,
+} from "@/shared";
 import type { ImageAttachmentControlHandle } from "../ImageAttachmentControl";
 import {
   isModelEnabled,
@@ -21,6 +28,11 @@ import { isVisualViewportReduced, useVisualViewport } from "@pablozaiden/webapp/
 import { useComposerSizing } from "../common";
 import { useAvailableModels } from "../../hooks/useAvailableModels";
 import {
+  createRestoredComposerAttachments,
+  loadChatAttachmentBlobPreview,
+  MAX_RESTORED_PREVIEW_CONCURRENCY,
+  MAX_RESTORED_PREVIEW_IMAGE_BYTES,
+  MAX_RESTORED_PREVIEW_TOTAL_BYTES,
   MESSAGE_ATTACHMENT_LIMIT,
 } from "../../lib/image-attachments";
 import {
@@ -33,12 +45,28 @@ import type {
   ConversationComposerProps,
 } from "./types";
 
+function extractPersistableAttachments(
+  items: readonly ComposerAttachment[],
+): MessageAttachment[] {
+  return items
+    .filter(isRestoredComposerAttachment)
+    .map((item) => item.existingAttachment);
+}
+
+interface PendingBlobPreviewItem {
+  id: string;
+  blobId: string;
+  size: number;
+  maxBytes: number;
+}
+
 export function useConversationComposer({
   draftId,
   currentModel,
   modelWorkspaceId,
   modelEnabled = true,
   attachmentsEnabled = true,
+  attachmentPreviewChatId,
   active,
   externallyBusy = false,
   disabled = false,
@@ -52,21 +80,30 @@ export function useConversationComposer({
     () => createConversationComposerDraftPersistence(draftId),
     [draftId],
   );
+  const [initialDraft] = useState(() => getStoredConversationComposerDraft(draftId));
   const [message, setMessageState] = useState(
-    () => getStoredConversationComposerDraft(draftId) ?? "",
+    () => initialDraft?.message ?? "",
   );
   const [selectedTemplate, setSelectedTemplate] = useState("");
   const [selectedModel, setSelectedModel] = useState("");
-  const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
+  const [attachments, setAttachmentsState] = useState<ComposerAttachment[]>(
+    () => createRestoredComposerAttachments(initialDraft?.attachments ?? []),
+  );
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [submissionError, setSubmissionError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const attachmentControlRef = useRef<ImageAttachmentControlHandle>(null);
   const composerFormRef = useRef<HTMLFormElement>(null);
   const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const previousDraftIdRef = useRef(draftId);
   const messageRef = useRef(message);
   const attachmentsRef = useRef(attachments);
   const isBusyRef = useRef(false);
+  const previewAbortControllerRef = useRef<AbortController | null>(null);
+  const previewAttemptedIdsRef = useRef<Set<string>>(new Set());
+  const previewPendingQueueRef = useRef<PendingBlobPreviewItem[]>([]);
+  const previewActiveCountRef = useRef(0);
+  const previewInFlightBytesRef = useRef(0);
   const visualViewport = useVisualViewport(true);
   const isKeyboardVisible = isVisualViewportReduced(
     visualViewport,
@@ -77,14 +114,33 @@ export function useConversationComposer({
   });
 
   const setMessage = useCallback((nextMessage: string): void => {
+    messageRef.current = nextMessage;
     setMessageState(nextMessage);
     setSubmissionError(null);
-    draftPersistence.schedule(nextMessage);
+    draftPersistence.schedule({
+      message: nextMessage,
+      attachments: extractPersistableAttachments(attachmentsRef.current),
+    });
+  }, [draftPersistence]);
+
+  const setAttachments = useCallback((
+    update: ComposerAttachment[] | ((current: ComposerAttachment[]) => ComposerAttachment[]),
+  ): void => {
+    setAttachmentsState((current) => {
+      const next = typeof update === "function" ? update(current) : update;
+      attachmentsRef.current = next;
+      draftPersistence.schedule({
+        message: messageRef.current,
+        attachments: extractPersistableAttachments(next),
+      });
+      return next;
+    });
   }, [draftPersistence]);
 
   messageRef.current = message;
   attachmentsRef.current = attachments;
-  isBusyRef.current = isSubmitting || externallyBusy || disabled;
+  const isVoiceActive = Boolean(voice && voice.status !== "idle");
+  isBusyRef.current = isSubmitting || externallyBusy || disabled || isVoiceActive;
 
   const hasDraft = useCallback((): boolean => (
     messageRef.current.trim().length > 0 || attachmentsRef.current.length > 0
@@ -96,9 +152,12 @@ export function useConversationComposer({
     messageRef.current = draft.message;
     attachmentsRef.current = draft.attachments;
     setMessageState(draft.message);
-    draftPersistence.schedule(draft.message);
+    draftPersistence.schedule({
+      message: draft.message,
+      attachments: extractPersistableAttachments(draft.attachments),
+    });
     draftPersistence.flush();
-    setAttachments(draft.attachments);
+    setAttachmentsState(draft.attachments);
     setSelectedTemplate("");
     setAttachmentError(null);
     setSubmissionError(null);
@@ -117,27 +176,149 @@ export function useConversationComposer({
     if (!attachmentsRef.current.some((attachment) => attachment.id === attachmentId)) {
       return false;
     }
-    setAttachments((current) => {
+    setAttachmentsState((current) => {
       if (!current.some((attachment) => attachment.id === attachmentId)) {
         return current;
       }
-      return current.map((attachment) => (
+      const next = current.map((attachment) => (
         attachment.id === attachmentId
           ? { ...attachment, previewUrl }
           : attachment
       ));
+      attachmentsRef.current = next;
+      return next;
     });
     return true;
   }, []);
 
   useLayoutEffect(() => {
-    setMessageState(getStoredConversationComposerDraft(draftId) ?? "");
+    if (previousDraftIdRef.current === draftId) {
+      return;
+    }
+    previousDraftIdRef.current = draftId;
+    const stored = getStoredConversationComposerDraft(draftId);
+    const nextMessage = stored?.message ?? "";
+    const nextAttachments = createRestoredComposerAttachments(stored?.attachments ?? []);
+    messageRef.current = nextMessage;
+    attachmentsRef.current = nextAttachments;
+    setMessageState(nextMessage);
     setSelectedTemplate("");
     setSelectedModel("");
-    setAttachments([]);
+    setAttachmentsState(nextAttachments);
     setAttachmentError(null);
     setSubmissionError(null);
   }, [draftId]);
+
+  useEffect(() => {
+    previewAbortControllerRef.current?.abort();
+    const controller = new AbortController();
+    previewAbortControllerRef.current = controller;
+    previewAttemptedIdsRef.current.clear();
+    previewPendingQueueRef.current = [];
+    previewActiveCountRef.current = 0;
+    previewInFlightBytesRef.current = 0;
+    return () => {
+      controller.abort();
+      if (previewAbortControllerRef.current === controller) {
+        previewAbortControllerRef.current = null;
+      }
+      previewPendingQueueRef.current = [];
+      previewActiveCountRef.current = 0;
+      previewInFlightBytesRef.current = 0;
+    };
+  }, [attachmentPreviewChatId]);
+
+  useEffect(() => {
+    if (!attachmentPreviewChatId) {
+      return;
+    }
+    const controller = previewAbortControllerRef.current;
+    if (!controller || controller.signal.aborted) {
+      return;
+    }
+
+    let currentPreviewBytes = 0;
+    for (const attachment of attachments) {
+      if (
+        isRestoredComposerAttachment(attachment)
+        && getMessageAttachmentKind(attachment.existingAttachment) === "image"
+        && attachment.previewUrl
+      ) {
+        currentPreviewBytes += attachment.size;
+      }
+    }
+
+    let reservedBytes = currentPreviewBytes + previewInFlightBytesRef.current;
+    for (const attachment of attachments) {
+      if (
+        !isRestoredComposerAttachment(attachment)
+        || attachment.previewUrl
+        || previewAttemptedIdsRef.current.has(attachment.id)
+      ) {
+        continue;
+      }
+      const original = attachment.existingAttachment;
+      if (getMessageAttachmentKind(original) !== "image" || !isBlobMessageAttachment(original)) {
+        continue;
+      }
+      previewAttemptedIdsRef.current.add(attachment.id);
+      const remainingBytes = MAX_RESTORED_PREVIEW_TOTAL_BYTES - reservedBytes;
+      if (
+        original.size > MAX_RESTORED_PREVIEW_IMAGE_BYTES
+        || original.size > remainingBytes
+      ) {
+        continue;
+      }
+      reservedBytes += original.size;
+      previewInFlightBytesRef.current += original.size;
+      previewPendingQueueRef.current.push({
+        id: attachment.id,
+        blobId: original.blobId,
+        size: original.size,
+        maxBytes: Math.min(MAX_RESTORED_PREVIEW_IMAGE_BYTES, remainingBytes),
+      });
+    }
+
+    const pumpQueue = (): void => {
+      while (
+        !controller.signal.aborted
+        && previewActiveCountRef.current < MAX_RESTORED_PREVIEW_CONCURRENCY
+        && previewPendingQueueRef.current.length > 0
+      ) {
+        const item = previewPendingQueueRef.current.shift()!;
+        previewActiveCountRef.current += 1;
+        void loadChatAttachmentBlobPreview(attachmentPreviewChatId, item.blobId, {
+          signal: controller.signal,
+          maxBytes: item.maxBytes,
+        })
+          .then((previewUrl) => {
+            if (!previewUrl) {
+              return;
+            }
+            if (controller.signal.aborted) {
+              URL.revokeObjectURL(previewUrl);
+              return;
+            }
+            const applied = updateAttachmentPreview(item.id, previewUrl);
+            if (!applied) {
+              URL.revokeObjectURL(previewUrl);
+            }
+          })
+          .catch(() => {
+            // Keep the attachment card with its fallback badge if preview loading fails or is aborted.
+          })
+          .finally(() => {
+            previewActiveCountRef.current = Math.max(0, previewActiveCountRef.current - 1);
+            previewInFlightBytesRef.current = Math.max(0, previewInFlightBytesRef.current - item.size);
+            if (!controller.signal.aborted) {
+              pumpQueue();
+            }
+          });
+      }
+    };
+
+    pumpQueue();
+  }, [attachmentPreviewChatId, attachments, updateAttachmentPreview]);
 
   useEffect(() => {
     function flushOnPageHide(): void {
@@ -233,10 +414,12 @@ export function useConversationComposer({
         return;
       }
       draftPersistence.clear();
+      messageRef.current = "";
+      attachmentsRef.current = [];
       setMessageState("");
       setSelectedTemplate("");
       setSelectedModel("");
-      setAttachments([]);
+      setAttachmentsState([]);
       setAttachmentError(null);
     } catch (error) {
       if (!isAbortError(error)) {
@@ -378,6 +561,5 @@ export function useConversationComposer({
     hasDraft,
     isBusy,
     restoreDraft,
-    updateAttachmentPreview,
   };
 }
