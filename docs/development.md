@@ -223,10 +223,10 @@ publication updates the rolling `latest` binaries, signed apps, Docker images
 and Pages when main has changed or a later full publication attempt failed.
 Manual execution forces generation from current main and supports `scope=full`
 (default) or `scope=linux` (server Docker, Linux CLIs, and Pages only). The
-rolling version
-uses `YY.M.N-DD-HH-MM-<short-sha>` (UTC). `N` comes from the last stable
-release published that UTC day, or is `0` if none was published that day.
-See [Binary installation and update channels](binary-updates.md).
+rolling version uses `YY.M.N-DD-HH-MM-<short-sha>` (UTC), where `YY.M.N`
+matches the next stable release for the current UTC month (`0` before the first
+release of that month, and one higher than the highest `vYY.M.*` GitHub tag
+afterward). See [Binary installation and update channels](binary-updates.md).
 
 ## Release metadata
 
