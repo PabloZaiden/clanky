@@ -67,6 +67,57 @@ for (const provider of providers) {
         providerID: string; modelID: string; connected: boolean;
       }>>(`/api/models?workspaceId=${workspace.id}`)).data.find((entry) => entry.connected);
       if (!connected) throw new Error(`${provider.adapter} model unavailable`);
+
+      const initialWorkspaceLimits = (await application.json<{
+        supported: boolean;
+        limits: {
+          items: Array<{ id: string; label: string; usedPercent?: number; detail?: string }>;
+        } | null;
+      }>(`/api/workspaces/${workspace.id}/subscription-limits`)).data;
+      if (provider.adapter === "claude") {
+        expect(initialWorkspaceLimits).toEqual({ supported: false, limits: null });
+        const unsupportedRefresh = await application.json<{ error?: string }>(
+          `/api/workspaces/${workspace.id}/subscription-limits/refresh`,
+          { method: "POST" },
+          409,
+        );
+        expect(unsupportedRefresh.data.error).toBe("harness_unsupported_feature");
+      } else {
+        expect(initialWorkspaceLimits).toEqual({ supported: true, limits: null });
+        const refreshedWorkspaceLimits = (await application.json<{
+          supported: boolean;
+          limits: {
+            items: Array<{ id: string; label: string; usedPercent?: number; detail?: string }>;
+          } | null;
+        }>(`/api/workspaces/${workspace.id}/subscription-limits/refresh`, { method: "POST" })).data;
+        expect(refreshedWorkspaceLimits.supported).toBe(true);
+        const refreshedItems = refreshedWorkspaceLimits.limits?.items;
+        if (provider.adapter === "copilot") {
+          expect(refreshedItems).toEqual([
+            expect.objectContaining({ label: "Premium requests", usedPercent: 35, detail: "130 of 200 requests left" }),
+            expect.objectContaining({ label: "Code review", usedPercent: 20, detail: "80 of 100 requests left" }),
+          ]);
+        } else if (provider.adapter === "codex") {
+          expect(refreshedItems).toEqual([
+            expect.objectContaining({ label: "5-hour", usedPercent: 35 }),
+            expect.objectContaining({ label: "Weekly", usedPercent: 12 }),
+          ]);
+        } else {
+          expect(refreshedItems).toEqual([
+            expect.objectContaining({ label: "5-hour", usedPercent: 28 }),
+            expect.objectContaining({ label: "Weekly", usedPercent: 9 }),
+            expect.objectContaining({ label: "Monthly", usedPercent: 4 }),
+          ]);
+        }
+        const cachedWorkspaceLimits = (await application.json<{
+          supported: boolean;
+          limits: {
+            items: Array<{ id: string; label: string; usedPercent?: number; detail?: string }>;
+          } | null;
+        }>(`/api/workspaces/${workspace.id}/subscription-limits`)).data;
+        expect(cachedWorkspaceLimits).toEqual(refreshedWorkspaceLimits);
+      }
+
       const chat = (await application.json<Chat>("/api/chats", {
         method: "POST",
         body: JSON.stringify({

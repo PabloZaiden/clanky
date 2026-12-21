@@ -57,3 +57,9 @@ export const TokenUsageSummarySchema = TokenCountsSchema.extend({
   status: z.enum(["current", "stale"]),
   subscriptionLimits: SubscriptionLimitsSnapshotSchema.optional(),
 });
+
+export const WorkspaceSubscriptionLimitsResponseSchema = z.object({
+  supported: z.boolean(),
+  limits: SubscriptionLimitsSnapshotSchema.nullable(),
+});
+export type WorkspaceSubscriptionLimitsResponse = z.infer<typeof WorkspaceSubscriptionLimitsResponseSchema>;

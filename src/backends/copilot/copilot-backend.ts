@@ -11,6 +11,8 @@ import { HarnessError } from "../harness-errors";
 import { consumeHarnessPrompt } from "../harness-prompt";
 import { CopilotConnection } from "./connection";
 import { CopilotControl } from "./control";
+import { mapCopilotAccountQuota } from "./subscription-limits";
+import type { SubscriptionLimitsSnapshot } from "@/shared/harness-usage";
 import { readCopilotSessionHistory, readCopilotSubagentHistory } from "./session-history";
 import { NativeHistoryReader } from "../native-history-reader";
 import type { HarnessEvent } from "@/shared/harness-events";
@@ -113,6 +115,11 @@ export class CopilotBackend implements Backend {
   async getModelVariants(_directory: string, modelID: string): Promise<string[]> {
     const { model } = await this.connection.requireServices().catalog.requireModel(modelID);
     return model.supportedReasoningEfforts ? ["", ...model.supportedReasoningEfforts] : [];
+  }
+  async getSubscriptionLimits(_directory: string): Promise<SubscriptionLimitsSnapshot | null> {
+    const { runtime } = this.connection.requireServices();
+    const result = await runtime.client.rpc.account.getQuota({});
+    return mapCopilotAccountQuota(result, new Date().toISOString()) ?? null;
   }
 
 }

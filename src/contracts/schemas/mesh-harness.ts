@@ -95,6 +95,7 @@ export const MeshHarnessOperationSchema = z.discriminatedUnion("operation", [
   Session.extend({ operation: z.literal("secret.reply"), requestId: Id, value: ReplyToSecretSchema.shape.value }).strict(),
   z.object({ operation: z.literal("models"), directory: Path }),
   z.object({ operation: z.literal("variants"), directory: Path, modelId: Id }),
+  z.object({ operation: z.literal("subscription-limits"), directory: Path }),
 ]);
 export type MeshHarnessOperation = z.infer<typeof MeshHarnessOperationSchema>;
 

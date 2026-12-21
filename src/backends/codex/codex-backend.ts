@@ -10,6 +10,9 @@ import type { HarnessConversationBinding } from "@/shared/harness-control";
 import { HarnessError } from "../harness-errors";
 import { CodexConnection } from "./connection";
 import { CodexControl } from "./control";
+import { CodexRpcError } from "./rpc-session";
+import { collectCodexBuckets, mapCodexSubscriptionLimits } from "./subscription-limits";
+import type { SubscriptionLimitsSnapshot } from "@/shared/harness-usage";
 import { consumeHarnessPrompt } from "../harness-prompt";
 import { readCodexSessionHistory, readCodexSubagentHistory, isCodexSessionProcessing } from "./session-history";
 import { NativeHistoryReader } from "../native-history-reader";
@@ -99,6 +102,16 @@ export class CodexBackend implements Backend {
   async getModelVariants(_directory: string, modelID: string): Promise<string[]> {
     const { model } = await this.connection.requireServices().catalog.requireModel(modelID);
     return ["", ...model.supportedReasoningEfforts.map((option) => option.reasoningEffort)];
+  }
+  async getSubscriptionLimits(_directory: string): Promise<SubscriptionLimitsSnapshot | null> {
+    const { runtime } = this.connection.requireServices();
+    try {
+      const response = await runtime.rpc.request("account/rateLimits/read", undefined);
+      return mapCodexSubscriptionLimits(collectCodexBuckets(response), new Date().toISOString()) ?? null;
+    } catch (error) {
+      if (error instanceof CodexRpcError && error.rpcCode === -32601) return null;
+      throw error;
+    }
   }
 
 }

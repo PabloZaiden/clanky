@@ -11,6 +11,8 @@ import { HarnessError } from "../harness-errors";
 import { consumeHarnessPrompt } from "../harness-prompt";
 import { OpenCodeConnection } from "./connection";
 import { OpenCodeControl } from "./control";
+import { mapOpenCodeUsageLimits } from "./subscription-limits";
+import type { SubscriptionLimitsSnapshot } from "@/shared/harness-usage";
 import { readOpenCodeSessionHistory, readOpenCodeSubagentHistory } from "./session-history";
 import { NativeHistoryReader } from "../native-history-reader";
 import type { HarnessEvent } from "@/shared/harness-events";
@@ -97,6 +99,14 @@ export class OpenCodeBackend implements Backend {
   async getModelVariants(_directory: string, modelID: string): Promise<string[]> {
     const model = await this.connection.requireServices().catalog.requireModel(modelID);
     return ["", ...model.variants.map((variant) => variant.id)];
+  }
+  async getSubscriptionLimits(_directory: string): Promise<SubscriptionLimitsSnapshot | null> {
+    const { runtime, client, directory } = this.connection.requireServices();
+    const readLimits = client.experimental?.usage?.limits;
+    if (typeof readLimits !== "function") return null;
+    await runtime.ensureLocationReady();
+    const response = await readLimits({ location: { directory } });
+    return mapOpenCodeUsageLimits(response.data, new Date().toISOString()) ?? null;
   }
 
 }

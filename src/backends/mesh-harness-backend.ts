@@ -16,7 +16,8 @@ import type { ControlToolReply } from "@/contracts/schemas/control-tool-transpor
 import { requestControlTool, controlToolTransportFailure, type ControlToolConnection } from "../core/control-tool-transport";
 import { workspaceMcpService } from "../core/workspace-mcp-service";
 import { HarnessConversationBindingSchema, HarnessConversationStateSchema } from "@/contracts/schemas/harness";
-import { HarnessUsageSnapshotSchema } from "@/contracts/schemas/harness-usage";
+import { HarnessUsageSnapshotSchema, SubscriptionLimitsSnapshotSchema } from "@/contracts/schemas/harness-usage";
+import type { SubscriptionLimitsSnapshot } from "@/shared/harness-usage";
 import {
   MESSAGE_IMAGE_ALLOWED_MIME_TYPES,
   type InlineMessageAttachment,
@@ -922,6 +923,12 @@ export class MeshHarnessBackend implements Backend {
   }
   async getModels(directory: string): Promise<ModelInfo[]> { return Models.parse(await this.rpc({ operation: "models", directory })); }
   async getModelVariants(directory: string, modelId: string): Promise<string[]> { return z.array(z.string()).max(1000).parse(await this.rpc({ operation: "variants", directory, modelId })); }
+  async getSubscriptionLimits(directory: string): Promise<SubscriptionLimitsSnapshot | null> {
+    if (this.capabilities.subscriptionLimits !== 1) {
+      throw new HarnessError("harness_unsupported_feature", "Update the Mesh worker to check subscription limits without a session.");
+    }
+    return SubscriptionLimitsSnapshotSchema.nullable().parse(await this.rpc({ operation: "subscription-limits", directory }));
+  }
   isConnected(): boolean { try { this.connection(); return !this.controlFailure && this.observationFailures.size === 0; } catch { return false; } }
   abortAllSubscriptions(reason?: Error): void {
     if (reason) this.observationFailed(reason);

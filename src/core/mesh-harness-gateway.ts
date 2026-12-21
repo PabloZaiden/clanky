@@ -471,8 +471,14 @@ export class MeshHarnessGateway {
       return null;
     }
     if (operation.operation === "capabilities") return backend.harness.capabilities;
-    if (operation.operation === "models" || operation.operation === "variants") {
+    if (operation.operation === "models" || operation.operation === "variants" || operation.operation === "subscription-limits") {
       if (operation.directory !== host.config.bindingDirectory) throw new DomainError("harness_session_not_owned", "The catalog directory does not match this lease.");
+      if (operation.operation === "subscription-limits") {
+        if (!backend.getSubscriptionLimits) {
+          throw new DomainError("harness_unsupported_feature", "This provider does not support standalone subscription limit checks.");
+        }
+        return await backend.getSubscriptionLimits(host.config.directory);
+      }
       return operation.operation === "models" ? await backend.getModels(host.config.directory)
         : await backend.getModelVariants?.(host.config.directory, operation.modelId) ?? [];
     }

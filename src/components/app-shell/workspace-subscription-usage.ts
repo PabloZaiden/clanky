@@ -20,6 +20,7 @@ export function selectWorkspaceSubscriptionUsage(
   workspace: Workspace,
   chats: readonly Chat[],
   showPrivateItems: boolean,
+  standaloneLimits?: SubscriptionLimitsSnapshot | null,
 ): WorkspaceSubscriptionUsage | null {
   if (shouldObscurePrivateItem(isEffectivelyPrivate(workspace), showPrivateItems)) {
     return null;
@@ -75,6 +76,20 @@ export function selectWorkspaceSubscriptionUsage(
         usageObservedMs,
         chatUpdatedMs,
       };
+    }
+  }
+
+  if (standaloneLimits && standaloneLimits.items.length > 0) {
+    const standaloneObservedMs = Date.parse(standaloneLimits.observedAt);
+    if (
+      Number.isFinite(standaloneObservedMs)
+      && (
+        !best
+        || standaloneObservedMs > best.limitsObservedMs
+        || (standaloneObservedMs === best.limitsObservedMs && best.stale)
+      )
+    ) {
+      return { limits: standaloneLimits, stale: false };
     }
   }
 

@@ -2,9 +2,15 @@
  * Cumulative consumption, never context-window occupancy or billing estimates.
  */
 
+import type { HarnessAdapter } from "./settings";
+
 export const TOKEN_USAGE_FIELDS = [
   "inputTokens", "outputTokens", "reasoningTokens", "cacheReadTokens", "cacheWriteTokens",
 ] as const;
+
+export function supportsStandaloneSubscriptionLimits(adapter: HarnessAdapter): boolean {
+  return adapter === "codex" || adapter === "copilot" || adapter === "opencode2";
+}
 
 export type TokenCounts = Partial<Record<typeof TOKEN_USAGE_FIELDS[number], number>>;
 
