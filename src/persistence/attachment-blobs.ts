@@ -136,6 +136,22 @@ export async function getAttachmentBlobForUser(
   return row ? mapBlobRow(row) : null;
 }
 
+export async function hasAttachmentBlobRef(input: {
+  blobId: string;
+  ownerKind: AttachmentBlobOwnerKind;
+  ownerId: string;
+}): Promise<boolean> {
+  const row = await getSqlExecutor().get<{ blob_id: string }>(
+    `
+      SELECT blob_id
+      FROM attachment_blob_refs
+      WHERE blob_id = $1 AND owner_kind = $2 AND owner_id = $3
+    `,
+    [input.blobId, input.ownerKind, input.ownerId],
+  );
+  return row !== null;
+}
+
 export async function appendAttachmentBlobChunk(input: {
   blobId: string;
   userId: string;

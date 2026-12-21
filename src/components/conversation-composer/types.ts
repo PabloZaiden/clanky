@@ -11,6 +11,18 @@ export interface ConversationComposerSubmission {
   attachments: ComposerAttachment[];
 }
 
+export interface ConversationComposerDraft {
+  message: string;
+  attachments: ComposerAttachment[];
+}
+
+export interface ConversationComposerHandle {
+  hasDraft: () => boolean;
+  isBusy: () => boolean;
+  restoreDraft: (draft: ConversationComposerDraft) => void;
+  updateAttachmentPreview: (attachmentId: string, previewUrl: string) => boolean;
+}
+
 export interface ConversationComposerNotice {
   message: string;
   actionLabel: string;

@@ -114,11 +114,28 @@ export function formatAttachmentSize(bytes: number): string {
   return `${Number(gib.toFixed(2))} GB`;
 }
 
-export interface ComposerAttachment extends MessageAttachmentBase {
+export interface LocalComposerAttachment extends MessageAttachmentBase {
   /** Native File handle streamed in binary chunks on submit. */
   file: File;
+  existingAttachment?: never;
   /** Object URL used only for image previews; revoked when the attachment is removed. */
   previewUrl?: string;
+}
+
+export interface RestoredComposerAttachment extends MessageAttachmentBase {
+  file?: never;
+  /** Previously uploaded or inline attachment preserved without re-uploading. */
+  existingAttachment: MessageAttachment;
+  /** Object URL used only for image previews; revoked when the attachment is removed. */
+  previewUrl?: string;
+}
+
+export type ComposerAttachment = LocalComposerAttachment | RestoredComposerAttachment;
+
+export function isRestoredComposerAttachment(
+  attachment: ComposerAttachment,
+): attachment is RestoredComposerAttachment {
+  return attachment.existingAttachment !== undefined;
 }
 
 export const MESSAGE_IMAGE_ACCEPT = MESSAGE_IMAGE_ALLOWED_MIME_TYPES.join(",");

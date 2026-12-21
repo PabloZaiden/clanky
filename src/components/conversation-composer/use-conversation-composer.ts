@@ -28,7 +28,10 @@ import {
   getStoredConversationComposerDraft,
 } from "../../lib/conversation-composer-drafts";
 import { isAbortError } from "../../lib/request-lifecycle";
-import type { ConversationComposerProps } from "./types";
+import type {
+  ConversationComposerDraft,
+  ConversationComposerProps,
+} from "./types";
 
 export function useConversationComposer({
   draftId,
@@ -63,6 +66,7 @@ export function useConversationComposer({
   const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const messageRef = useRef(message);
   const attachmentsRef = useRef(attachments);
+  const isBusyRef = useRef(false);
   const visualViewport = useVisualViewport(true);
   const isKeyboardVisible = isVisualViewportReduced(
     visualViewport,
@@ -80,6 +84,51 @@ export function useConversationComposer({
 
   messageRef.current = message;
   attachmentsRef.current = attachments;
+  isBusyRef.current = isSubmitting || externallyBusy || disabled;
+
+  const hasDraft = useCallback((): boolean => (
+    messageRef.current.trim().length > 0 || attachmentsRef.current.length > 0
+  ), []);
+
+  const isBusy = useCallback((): boolean => isBusyRef.current, []);
+
+  const restoreDraft = useCallback((draft: ConversationComposerDraft): void => {
+    messageRef.current = draft.message;
+    attachmentsRef.current = draft.attachments;
+    setMessageState(draft.message);
+    draftPersistence.schedule(draft.message);
+    draftPersistence.flush();
+    setAttachments(draft.attachments);
+    setSelectedTemplate("");
+    setAttachmentError(null);
+    setSubmissionError(null);
+    requestAnimationFrame(() => {
+      const textarea = composerTextareaRef.current;
+      if (!textarea) {
+        return;
+      }
+      textarea.focus();
+      const end = textarea.value.length;
+      textarea.setSelectionRange(end, end);
+    });
+  }, [draftPersistence]);
+
+  const updateAttachmentPreview = useCallback((attachmentId: string, previewUrl: string): boolean => {
+    if (!attachmentsRef.current.some((attachment) => attachment.id === attachmentId)) {
+      return false;
+    }
+    setAttachments((current) => {
+      if (!current.some((attachment) => attachment.id === attachmentId)) {
+        return current;
+      }
+      return current.map((attachment) => (
+        attachment.id === attachmentId
+          ? { ...attachment, previewUrl }
+          : attachment
+      ));
+    });
+    return true;
+  }, []);
 
   useLayoutEffect(() => {
     setMessageState(getStoredConversationComposerDraft(draftId) ?? "");
@@ -326,5 +375,9 @@ export function useConversationComposer({
     handlePaste,
     handleComposerKeyDown,
     handleRemoveAttachment,
+    hasDraft,
+    isBusy,
+    restoreDraft,
+    updateAttachmentPreview,
   };
 }

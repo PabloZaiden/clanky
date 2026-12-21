@@ -1,14 +1,29 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type TranscriptFileLinkContext, type TranscriptFileLinkTarget } from "./log-viewer";
 import {
-  getChatWorkspaceId, getExecutionHostSourceId, isWorkspaceChat, type ExecutionHostDescriptor, type Workspace,
+  getChatWorkspaceId,
+  getExecutionHostSourceId,
+  getMessageAttachmentKind,
+  isBlobMessageAttachment,
+  isWorkspaceChat,
+  type Chat,
+  type ExecutionHostDescriptor,
+  type QueuedChatMessage,
+  type Workspace,
 } from "@/shared";
+import { apiRequest } from "../lib/api-client";
+import {
+  createRestoredComposerAttachments,
+  loadChatAttachmentBlobPreview,
+  revokeComposerAttachments,
+} from "../lib/image-attachments";
 import { appAbsoluteUrl } from "../lib/public-path";
-import { replaceWebAppRoute, routeToHash, useHeaderActions, useToast, type WebAppRoute } from "@pablozaiden/webapp/web";
-import { useChatLifecycle } from "./chat-details/chat-lifecycle";
+import { ConfirmDialog, replaceWebAppRoute, routeToHash, useHeaderActions, useToast, type WebAppRoute } from "@pablozaiden/webapp/web";
+import { getChatErrorMessage, useChatLifecycle } from "./chat-details/chat-lifecycle";
 import {
   ConversationComposer,
   useConversationVoice,
+  type ConversationComposerHandle,
 } from "./conversation-composer";
 import { useChatComposerAdapter } from "./chat-details/chat-composer-adapter";
 import {
@@ -89,8 +104,24 @@ export function ChatDetails({
     }
   }, [contentView]);
   const [questionAnswerInputFocused, setQuestionAnswerInputFocused] = useState(false);
+  const composerRef = useRef<ConversationComposerHandle>(null);
+  const activeChatIdRef = useRef(chatId);
+  activeChatIdRef.current = chatId;
+  const editingQueuedMessageRef = useRef(false);
+  const previewAbortControllerRef = useRef<AbortController | null>(null);
+  const [editingQueuedMessageId, setEditingQueuedMessageId] = useState<string | null>(null);
+  const [pendingEditQueuedMessageId, setPendingEditQueuedMessageId] = useState<string | null>(null);
   useEffect(() => {
     setQuestionAnswerInputFocused(false);
+    setPendingEditQueuedMessageId(null);
+    setEditingQueuedMessageId(null);
+    editingQueuedMessageRef.current = false;
+    previewAbortControllerRef.current?.abort();
+    previewAbortControllerRef.current = null;
+    return () => {
+      previewAbortControllerRef.current?.abort();
+      previewAbortControllerRef.current = null;
+    };
   }, [chatId]);
   const {
     chat,
@@ -186,6 +217,95 @@ export function ChatDetails({
     onSendMessage,
     voice: voice.composer,
   });
+
+  useEffect(() => {
+    if (
+      pendingEditQueuedMessageId
+      && !chat?.state.queuedMessages?.some((entry) => entry.id === pendingEditQueuedMessageId)
+    ) {
+      setPendingEditQueuedMessageId(null);
+    }
+  }, [chat?.state.queuedMessages, pendingEditQueuedMessageId]);
+
+  const performEditQueuedMessage = useCallback(async (queuedMessageId: string): Promise<void> => {
+    if (readOnly || editingQueuedMessageRef.current || composerRef.current?.isBusy()) {
+      return;
+    }
+
+    editingQueuedMessageRef.current = true;
+    setEditingQueuedMessageId(queuedMessageId);
+    const editChatId = chatId;
+    try {
+      const response = await apiRequest<{ queuedMessage: QueuedChatMessage; chat: Chat }>(
+        `/api/chats/${encodeURIComponent(editChatId)}/queued-messages/${encodeURIComponent(queuedMessageId)}/edit`,
+        {
+          method: "POST",
+          action: "Edit queued chat message",
+          fallbackMessage: "Failed to edit queued message",
+        },
+      );
+      if (activeChatIdRef.current !== editChatId) {
+        return;
+      }
+
+      applyChatSnapshot(response.chat);
+      const restoredAttachments = createRestoredComposerAttachments(
+        response.queuedMessage.attachments ?? [],
+      );
+      if (!composerRef.current) {
+        revokeComposerAttachments(restoredAttachments);
+        return;
+      }
+      composerRef.current.restoreDraft({
+        message: response.queuedMessage.content,
+        attachments: restoredAttachments,
+      });
+
+      previewAbortControllerRef.current?.abort();
+      const previewController = new AbortController();
+      previewAbortControllerRef.current = previewController;
+
+      for (const restored of restoredAttachments) {
+        const original = restored.existingAttachment;
+        if (getMessageAttachmentKind(original) !== "image" || !isBlobMessageAttachment(original)) {
+          continue;
+        }
+        void loadChatAttachmentBlobPreview(editChatId, original.blobId, previewController.signal)
+          .then((previewUrl) => {
+            if (previewController.signal.aborted || activeChatIdRef.current !== editChatId) {
+              URL.revokeObjectURL(previewUrl);
+              return;
+            }
+            const applied = composerRef.current?.updateAttachmentPreview(restored.id, previewUrl);
+            if (!applied) {
+              URL.revokeObjectURL(previewUrl);
+            }
+          })
+          .catch(() => {
+            // Keep the attachment card with its fallback badge if preview loading fails or is aborted.
+          });
+      }
+    } catch (editError) {
+      if (activeChatIdRef.current === editChatId) {
+        notifyError(getChatErrorMessage(editError));
+        void refreshChat();
+      }
+    } finally {
+      editingQueuedMessageRef.current = false;
+      setEditingQueuedMessageId((current) => (current === queuedMessageId ? null : current));
+    }
+  }, [applyChatSnapshot, chatId, notifyError, readOnly, refreshChat]);
+
+  const handleRequestEditQueuedMessage = useCallback((queuedMessageId: string): void => {
+    if (readOnly || editingQueuedMessageRef.current || composerRef.current?.isBusy()) {
+      return;
+    }
+    if (composerRef.current?.hasDraft()) {
+      setPendingEditQueuedMessageId(queuedMessageId);
+      return;
+    }
+    void performEditQueuedMessage(queuedMessageId);
+  }, [performEditQueuedMessage, readOnly]);
   const chatWorkingDirectory = chat?.state.worktree?.worktreePath
     ?? (chat?.state.worktree?.group ? "" : chat?.config.directory ?? "");
   const linkedChatId = chat?.config.id;
@@ -346,16 +466,34 @@ export function ChatDetails({
           messages={chat.state.queuedMessages ?? []}
           harness={chat.state.harness}
           canSteer={!readOnly && chat.state.status === "streaming"}
+          onEdit={!readOnly && composerProps ? handleRequestEditQueuedMessage : undefined}
+          editingId={editingQueuedMessageId}
           onRefresh={refreshInput}
           onChatSnapshot={applyChatSnapshot}
           readOnly={readOnly}
         />
         {!readOnly && composerProps && (
           <ConversationComposer
+            ref={composerRef}
             {...composerProps}
             questionAnswerInputFocused={contentView === "conversation" && !showActivity && !embeddedActivity && questionAnswerInputFocused}
           />
         )}
+        <ConfirmDialog
+          open={pendingEditQueuedMessageId !== null}
+          title="Replace current draft?"
+          message="Your current composer draft will be discarded."
+          confirmLabel="Replace"
+          loading={editingQueuedMessageId !== null}
+          onCancel={() => setPendingEditQueuedMessageId(null)}
+          onConfirm={() => {
+            const targetId = pendingEditQueuedMessageId;
+            setPendingEditQueuedMessageId(null);
+            if (targetId) {
+              void performEditQueuedMessage(targetId);
+            }
+          }}
+        />
         <VoicePlaybackOverlay
           recovery={voicePlayback.playbackRecovery}
           onPlay={voicePlayback.retryPlayback}

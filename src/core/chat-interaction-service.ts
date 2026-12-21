@@ -7,6 +7,7 @@ import type {
   Chat,
   ChatPermissionDecision,
   ChatPermissionRequest,
+  QueuedChatMessage,
 } from "@/shared";
 import {
   ChatBusyError,
@@ -14,7 +15,7 @@ import {
   ChatPermissionRequestNotFoundError,
   isChatBusyStatus,
 } from "@/shared/chat";
-import { isBlobMessageAttachment } from "@/shared/message-attachments";
+import { isBlobMessageAttachment, type BlobMessageAttachment } from "@/shared/message-attachments";
 import { createTimestamp } from "@/shared/events";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { HarnessError } from "../backends/harness-errors";
@@ -209,6 +210,64 @@ export class ChatInteractionService implements ChatInteractionPort {
       await this.revertUnretainedNewlyClaimedBlobs(chatId, claimResult.newlyClaimedBlobIds);
       throw error;
     }
+  }
+
+  editQueuedMessage(
+    chatId: string,
+    queuedMessageId: string,
+  ): Promise<{ chat: Chat; queuedMessage: QueuedChatMessage } | null> {
+    return this.serializeInput(chatId, () => this.editQueuedMessageUnlocked(chatId, queuedMessageId));
+  }
+
+  private async editQueuedMessageUnlocked(
+    chatId: string,
+    queuedMessageId: string,
+  ): Promise<{ chat: Chat; queuedMessage: QueuedChatMessage } | null> {
+    const chat = await this.state.getChat(chatId);
+    if (!chat) {
+      return null;
+    }
+
+    let removedMessage: QueuedChatMessage | null = null;
+    const updated = await this.state.mutateState(chatId, (current) => {
+      const queuedMessages = current.state.queuedMessages ?? [];
+      if (current.state.harness?.integrity === "invalid") {
+        throw new HarnessError("harness_request_failed", "Input admission history is corrupt.");
+      }
+      if (current.state.harness?.inputs?.some((receipt) => receipt.admission.inputId === queuedMessageId && receipt.admission.status !== "rejected")) {
+        throw new HarnessError("harness_input_unresolved", "This input has unknown native admission and cannot be edited as an unsent message.");
+      }
+      const target = queuedMessages.find((queuedMessage) => queuedMessage.id === queuedMessageId);
+      if (!target) {
+        return undefined;
+      }
+      if (target.transcriptMessage?.question) {
+        throw new HarnessError("harness_question_invalid", "Queued question answers must be removed rather than edited in the composer.");
+      }
+      removedMessage = target;
+      return {
+        ...current.state,
+        queuedMessages: queuedMessages.filter((queuedMessage) => queuedMessage.id !== queuedMessageId),
+        lastActivityAt: createTimestamp(),
+      };
+    });
+    if (!removedMessage) {
+      return null;
+    }
+    const target: QueuedChatMessage = removedMessage;
+    if (!target.transcriptMessage && target.attachments?.length) {
+      const retainedBlobIds = this.collectRetainedChatBlobIds(updated);
+      const revertibleBlobIds = target.attachments
+        .filter((attachment): attachment is BlobMessageAttachment => (
+          isBlobMessageAttachment(attachment) && !retainedBlobIds.has(attachment.blobId)
+        ))
+        .map((attachment) => attachment.blobId);
+      if (revertibleBlobIds.length > 0) {
+        await attachmentUploadService.revertClaimedAttachments("chat", chatId, revertibleBlobIds);
+      }
+    }
+    this.state.emitChatUpdated(updated);
+    return { chat: updated, queuedMessage: target };
   }
 
   removeQueuedMessage(chatId: string, queuedMessageId: string): Promise<Chat | null> {

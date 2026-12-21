@@ -2,6 +2,7 @@ import { workspaceOperation } from "../workspace-delegation";
 import { executionAutomation } from "../execution-automation";
 import { defineRoutes } from "@/platform/server";
 import { createLogger } from "@pablozaiden/webapp/server";
+import { attachmentUploadService } from "../../core/attachment-upload-service";
 import { chatManager } from "../../core/chat-manager";
 import { getTranscriptAttachment } from "../../core/transcript-attachment-service";
 import { projectTranscriptAttachments } from "@/shared";
@@ -113,6 +114,31 @@ export const chatsTranscriptRoutes = defineRoutes({
         return await transcriptAttachmentResponse(req, await getTranscriptAttachment(
           { kind: "chat", id: ctx.params["id"]! }, ctx.params["messageId"]!, ctx.params["attachmentId"]!,
         ));
+      } catch (error) {
+        return internalErrorResponse(error, { error: "attachment_failed", message: "Failed to load attachment", status: 500 });
+      }
+    },
+  },
+
+  "/api/chats/:id/attachments/blobs/:blobId": {
+    delegation: workspaceOperation("chat"),
+    auth: "user",
+    sameOrigin: "mutations",
+    description: "Read one staged or attached attachment blob scoped to an owned chat; non-image files download without rendering.",
+    operations: { GET: { requestSchema: undefined, querySchema: undefined, automation: executionAutomation("read", "Attachments require file delivery.", { responseFormat: "file" }) } },
+    async GET(req: Request, ctx): Promise<Response> {
+      ctx.server?.timeout(req, 0);
+      const chatId = ctx.params["id"]!;
+      try {
+        const chat = await chatManager.getChatSummary(chatId);
+        if (!chat) {
+          return errorResponse("not_found", "Chat not found", 404);
+        }
+        const attachment = await attachmentUploadService.getScopedAttachmentBlob(
+          { scopeKind: "chat", scopeId: chatId },
+          ctx.params["blobId"]!,
+        );
+        return await transcriptAttachmentResponse(req, attachment);
       } catch (error) {
         return internalErrorResponse(error, { error: "attachment_failed", message: "Failed to load attachment", status: 500 });
       }

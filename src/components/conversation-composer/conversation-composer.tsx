@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useRef, type ForwardedRef } from "react";
 import { getModelDisplayName, ModelSelector } from "../ModelSelector";
 import {
   ImageAttachmentControl,
@@ -20,7 +20,10 @@ import { ArrowUpIcon } from "../common/Icons";
 import { VoiceListeningPanel } from "./voice-listening-panel";
 import { ComposerSendButton } from "./composer-send-button";
 import { useConversationComposer } from "./use-conversation-composer";
-import type { ConversationComposerProps } from "./types";
+import type {
+  ConversationComposerHandle,
+  ConversationComposerProps,
+} from "./types";
 import { TokenUsage } from "../token-usage";
 import { ChatRepositorySection } from "../chat-details/chat-repository-section";
 
@@ -33,7 +36,10 @@ function ThinkingSpinner({ className = "border-blue-500" }: { className?: string
   );
 }
 
-export function ConversationComposer(props: ConversationComposerProps) {
+function ConversationComposerInner(
+  props: ConversationComposerProps,
+  ref: ForwardedRef<ConversationComposerHandle>,
+) {
   const {
     active,
     attachmentsEnabled = true,
@@ -82,7 +88,18 @@ export function ConversationComposer(props: ConversationComposerProps) {
     handlePaste,
     handleComposerKeyDown,
     handleRemoveAttachment,
+    hasDraft,
+    isBusy,
+    restoreDraft,
+    updateAttachmentPreview,
   } = state;
+
+  useImperativeHandle(ref, () => ({
+    hasDraft,
+    isBusy,
+    restoreDraft,
+    updateAttachmentPreview,
+  }), [hasDraft, isBusy, restoreDraft, updateAttachmentPreview]);
   const showVoicePanel = Boolean(voice && voice.status !== "idle");
   const hideForQuestionAnswer = questionAnswerInputFocused && isKeyboardVisible;
   const voicePanelWasVisibleRef = useRef(false);
@@ -310,3 +327,8 @@ export function ConversationComposer(props: ConversationComposerProps) {
     </div>
   );
 }
+
+export const ConversationComposer = forwardRef<
+  ConversationComposerHandle,
+  ConversationComposerProps
+>(ConversationComposerInner);

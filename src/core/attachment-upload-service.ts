@@ -28,6 +28,7 @@ import {
   createAttachmentBlobUpload,
   getAttachmentBlobChunk,
   getAttachmentBlobForUser,
+  hasAttachmentBlobRef,
   openAttachmentBlobStream,
   readAttachmentBlobBytes,
   releaseAttachmentBlobRefs,
@@ -348,6 +349,31 @@ export class AttachmentUploadService {
     userId: string = requireExecutionOwnerUserId(),
   ): Promise<AttachmentBlobRecord | null> {
     return getAttachmentBlobForUser(blobId, userId);
+  }
+
+  async getScopedAttachmentBlob(
+    target: AttachmentUploadTarget,
+    blobId: string,
+  ): Promise<BlobMessageAttachment | null> {
+    const userId = await requireResourcePersistenceUserId(target.scopeKind, target.scopeId);
+    const blob = await getAttachmentBlobForUser(blobId, userId);
+    if (!blob || blob.state === "uploading" || blob.bytesWritten !== blob.size) {
+      return null;
+    }
+    const matchesScope = blob.scopeKind === target.scopeKind && blob.scopeId === target.scopeId;
+    const matchesOwner = !matchesScope
+      && target.scopeKind === "chat"
+      && await hasAttachmentBlobRef({ blobId: blob.id, ownerKind: "chat", ownerId: target.scopeId });
+    if (!matchesScope && !matchesOwner) {
+      return null;
+    }
+    return {
+      id: blob.id,
+      blobId: blob.id,
+      filename: blob.filename,
+      mimeType: blob.mimeType,
+      size: blob.size,
+    };
   }
 
   async openBlobStream(
