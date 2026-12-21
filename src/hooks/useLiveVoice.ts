@@ -20,6 +20,7 @@ import {
   type LiveVoiceShareableSources,
 } from "../lib/live-voice-native-bridge";
 import {
+  cancelLiveVoiceCues,
   playLiveVoiceCloseCue,
   playLiveVoiceStartCue,
   primeLiveVoiceCues,
@@ -201,6 +202,9 @@ export function useLiveVoice(options: {
   }, []);
 
   const endSession = useCallback(async (endOptions?: { playCue?: boolean }): Promise<void> => {
+    if (endOptions?.playCue === false) {
+      cancelLiveVoiceCues();
+    }
     const call = active.current;
     if (!call) return;
     if (call.ending) return await call.ending;

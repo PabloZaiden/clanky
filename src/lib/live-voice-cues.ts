@@ -66,7 +66,9 @@ type AudioContextConstructor = typeof AudioContext;
 
 let cueContext: AudioContext | null = null;
 let cueSequence = 0;
+let cuesCancelled = false;
 let suspendTimer: ReturnType<typeof setTimeout> | undefined;
+const activeCueNodes = new Set<{ osc: OscillatorNode; gain: GainNode }>();
 
 function getAudioContextConstructor(): AudioContextConstructor | null {
   if (typeof globalThis === "undefined") return null;
@@ -103,6 +105,16 @@ function scheduleIdleSuspend(context: AudioContext, sequence: number, delayMs: n
   }, delayMs);
 }
 
+function stopActiveCueNodes(): void {
+  for (const entry of activeCueNodes) {
+    entry.osc.onended = null;
+    try { entry.osc.stop(); } catch { /* Best-effort cleanup. */ }
+    try { entry.osc.disconnect(); } catch { /* Best-effort cleanup. */ }
+    try { entry.gain.disconnect(); } catch { /* Best-effort cleanup. */ }
+  }
+  activeCueNodes.clear();
+}
+
 function scheduleTone(
   context: AudioContext,
   startTime: number,
@@ -113,6 +125,7 @@ function scheduleTone(
 ): void {
   const osc = context.createOscillator();
   const gain = context.createGain();
+  const entry = { osc, gain };
   osc.type = "sine";
   osc.frequency.setValueAtTime(frequencyHz, startTime);
   gain.gain.setValueAtTime(0.0001, startTime);
@@ -120,7 +133,9 @@ function scheduleTone(
   gain.gain.exponentialRampToValueAtTime(0.0001, startTime + attackSeconds + decaySeconds);
   osc.connect(gain);
   gain.connect(context.destination);
+  activeCueNodes.add(entry);
   osc.onended = () => {
+    activeCueNodes.delete(entry);
     try { osc.disconnect(); } catch { /* Best-effort cleanup. */ }
     try { gain.disconnect(); } catch { /* Best-effort cleanup. */ }
   };
@@ -169,17 +184,25 @@ function scheduleCueNotes(context: AudioContext, kind: LiveVoiceCueKind): number
  * so later async start or remote close cues can play reliably.
  */
 export function primeLiveVoiceCues(): void {
-  cueSequence += 1;
+  const sequence = ++cueSequence;
+  cuesCancelled = false;
   cancelPendingSuspend();
   const context = getOrCreateCueContext();
   if (!context) return;
   if (context.state === "suspended") {
-    void context.resume().catch(() => {});
+    void context.resume()
+      .then(() => {
+        if (cuesCancelled && cueSequence > sequence && cueContext === context && context.state === "running") {
+          void context.suspend().catch(() => {});
+        }
+      })
+      .catch(() => {});
   }
 }
 
 export function playLiveVoiceCue(kind: LiveVoiceCueKind): void {
   const sequence = ++cueSequence;
+  cuesCancelled = false;
   cancelPendingSuspend();
   const context = getOrCreateCueContext();
   if (!context) return;
@@ -201,6 +224,10 @@ export function playLiveVoiceCue(kind: LiveVoiceCueKind): void {
   if (context.state === "suspended") {
     void context.resume()
       .then(() => {
+        if (cuesCancelled && cueSequence > sequence && cueContext === context && context.state === "running") {
+          void context.suspend().catch(() => {});
+          return;
+        }
         if (Date.now() - requestedAt <= MAX_RESUME_DELAY_MS) {
           playNow();
         }
@@ -215,4 +242,18 @@ export function playLiveVoiceStartCue(): void {
 
 export function playLiveVoiceCloseCue(): void {
   playLiveVoiceCue("close");
+}
+
+/**
+ * Invalidates pending cues, stops scheduled cue audio, and suspends the cue
+ * AudioContext for silent teardown paths such as pagehide or unmount.
+ */
+export function cancelLiveVoiceCues(): void {
+  cueSequence += 1;
+  cuesCancelled = true;
+  cancelPendingSuspend();
+  stopActiveCueNodes();
+  if (cueContext && cueContext.state !== "closed") {
+    void cueContext.suspend().catch(() => {});
+  }
 }
