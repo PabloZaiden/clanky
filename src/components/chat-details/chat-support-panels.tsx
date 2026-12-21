@@ -1,6 +1,6 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { Chat, QueuedChatMessage } from "@/shared";
-import type { HarnessInputReceipt } from "@/shared/harness-control";
+import { getMessageAttachmentKind, type Chat, type QueuedChatMessage } from "@/shared";
+import type { HarnessInputAdmission, HarnessInputReceipt } from "@/shared/harness-control";
 import { useToast } from "@pablozaiden/webapp/web";
 import { apiRequest } from "../../lib/api-client";
 import { Button } from "../common";
@@ -125,9 +125,16 @@ function QueuedMessageCard({
   queuedMessage,
   index,
   receipt,
+  admission,
   canSteer,
   readOnly,
   isRemoving,
+  isEditing,
+  hasEditingInFlight,
+  editDisabled,
+  isInTranscript,
+  isPlanningKickoff,
+  onEdit,
   onRemove,
   onRefresh,
   onChatSnapshot,
@@ -136,9 +143,16 @@ function QueuedMessageCard({
   queuedMessage: QueuedChatMessage;
   index: number;
   receipt?: HarnessInputReceipt;
+  admission?: HarnessInputAdmission;
   canSteer: boolean;
   readOnly: boolean;
   isRemoving: boolean;
+  isEditing: boolean;
+  hasEditingInFlight: boolean;
+  editDisabled: boolean;
+  isInTranscript: boolean;
+  isPlanningKickoff: boolean;
+  onEdit?: (queuedMessageId: string) => void;
   onRemove: (queuedMessageId: string) => void;
   onRefresh: () => Promise<void>;
   onChatSnapshot: (nextChat: Chat) => void;
@@ -148,8 +162,20 @@ function QueuedMessageCard({
   const contentRef = useRef<HTMLParagraphElement>(null);
   const contentId = useId();
   const hasText = queuedMessage.content.trim().length > 0;
-  const attachmentCount = queuedMessage.attachments?.length ?? 0;
-  const claimed = receipt !== undefined && receipt.admission.status !== "rejected";
+  const attachments = queuedMessage.attachments ?? [];
+  const attachmentCount = attachments.length;
+  const allImages = attachmentCount > 0 && attachments.every((attachment) => getMessageAttachmentKind(attachment) === "image");
+  const attachmentLabel = allImages
+    ? `${attachmentCount} image${attachmentCount === 1 ? "" : "s"}`
+    : `${attachmentCount} attachment${attachmentCount === 1 ? "" : "s"}`;
+  const effectiveAdmission = admission ?? receipt?.admission;
+  const claimed = effectiveAdmission !== undefined && effectiveAdmission.status !== "rejected";
+  const canEdit = !readOnly
+    && !claimed
+    && !queuedMessage.transcriptMessage?.question
+    && !isInTranscript
+    && !isPlanningKickoff
+    && onEdit !== undefined;
 
   useLayoutEffect(() => {
     const element = contentRef.current;
@@ -193,7 +219,7 @@ function QueuedMessageCard({
       <div className="mb-1 flex items-center gap-2 text-xs text-amber-700 dark:text-amber-300">
         <span>Queue #{index + 1}</span>
         {attachmentCount > 0 && (
-          <span>{attachmentCount} image{attachmentCount === 1 ? "" : "s"}</span>
+          <span>{attachmentLabel}</span>
         )}
       </div>
       {hasText && (
@@ -217,6 +243,17 @@ function QueuedMessageCard({
           onChatSnapshot={onChatSnapshot}
           className="flex flex-wrap items-center gap-2"
         />
+        {canEdit && (
+          <button
+            type="button"
+            onClick={() => onEdit(queuedMessage.id)}
+            disabled={isRemoving || isEditing || hasEditingInFlight || editDisabled}
+            aria-label={isEditing ? `Editing queued message #${index + 1}` : `Edit queued message #${index + 1}`}
+            className="font-medium text-gray-500 underline decoration-dotted underline-offset-2 hover:text-gray-900 disabled:opacity-50 dark:text-gray-400 dark:hover:text-gray-100"
+          >
+            {isEditing ? "Editing" : "Edit"}
+          </button>
+        )}
         {isCollapsible && (
           <button
             type="button"
@@ -233,7 +270,7 @@ function QueuedMessageCard({
         <button
           type="button"
           onClick={() => onRemove(queuedMessage.id)}
-          disabled={readOnly || isRemoving}
+          disabled={readOnly || isRemoving || isEditing}
           className="absolute right-2 top-2 inline-flex h-6 w-6 items-center justify-center rounded-md text-gray-500 hover:bg-gray-100 hover:text-gray-900 disabled:cursor-not-allowed disabled:opacity-50 dark:text-gray-400 dark:hover:bg-neutral-800 dark:hover:text-gray-100"
           aria-label="Remove queued message"
           title="Remove queued message"
@@ -249,6 +286,11 @@ export function ChatQueuedMessagesPanel({
   chatId,
   messages,
   onChatSnapshot,
+  onEdit,
+  editingId = null,
+  editDisabled = false,
+  planningKickoffMessageId,
+  transcriptMessageIds,
   harness,
   canSteer,
   onRefresh,
@@ -264,7 +306,7 @@ export function ChatQueuedMessagesPanel({
   }), [harness?.inputs, messages, reconciliationStatuses]);
 
   async function handleRemove(queuedMessageId: string): Promise<void> {
-    if (readOnly || removingIds.includes(queuedMessageId)) {
+    if (readOnly || removingIds.includes(queuedMessageId) || editingId === queuedMessageId) {
       return;
     }
 
@@ -299,9 +341,24 @@ export function ChatQueuedMessagesPanel({
             queuedMessage={queuedMessage}
             index={index}
             receipt={harness?.inputs?.find((input) => input.admission.inputId === queuedMessage.id)}
+            admission={reconciliationStatuses.get(queuedMessage.id)?.admission}
             canSteer={steeringAvailable}
             readOnly={readOnly}
             isRemoving={removingIds.includes(queuedMessage.id)}
+            isEditing={editingId === queuedMessage.id}
+            hasEditingInFlight={editingId !== null}
+            editDisabled={editDisabled}
+            isInTranscript={Boolean(
+              queuedMessage.transcriptMessage && transcriptMessageIds?.has(queuedMessage.transcriptMessage.id),
+            )}
+            isPlanningKickoff={Boolean(
+              planningKickoffMessageId
+              && (
+                planningKickoffMessageId === queuedMessage.id
+                || planningKickoffMessageId === queuedMessage.transcriptMessage?.id
+              ),
+            )}
+            onEdit={onEdit}
             onRemove={(id) => void handleRemove(id)}
             onRefresh={onRefresh}
             onChatSnapshot={onChatSnapshot}

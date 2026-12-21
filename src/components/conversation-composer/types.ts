@@ -11,6 +11,17 @@ export interface ConversationComposerSubmission {
   attachments: ComposerAttachment[];
 }
 
+export interface ConversationComposerDraft {
+  message: string;
+  attachments: ComposerAttachment[];
+}
+
+export interface ConversationComposerHandle {
+  hasDraft: () => boolean;
+  isBusy: () => boolean;
+  restoreDraft: (draft: ConversationComposerDraft) => void;
+}
+
 export interface ConversationComposerNotice {
   message: string;
   actionLabel: string;
@@ -55,6 +66,7 @@ export interface ConversationComposerProps {
   status?: ConversationComposerStatus;
   tokenUsage?: TokenUsageSummary | null;
   repositoryChatId?: string;
+  attachmentPreviewChatId?: string;
   questionAnswerInputFocused?: boolean;
   voice?: ConversationComposerVoice;
   onSubmit: (submission: ConversationComposerSubmission) => Promise<boolean | void>;

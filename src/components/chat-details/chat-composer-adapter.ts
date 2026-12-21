@@ -181,6 +181,7 @@ export function useChatComposerAdapter({
     draftId: `chat:${chatId}`,
     tokenUsage: chat.state.usage ?? null,
     repositoryChatId: chat.state.worktree?.group ? undefined : chatId,
+    attachmentPreviewChatId: chatId,
     currentModel: chat.config.model,
     modelWorkspaceId: isEmbedded || chat.config.source?.kind === "execution_host"
       ? undefined
