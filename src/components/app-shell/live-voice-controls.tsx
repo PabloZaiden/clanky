@@ -59,14 +59,17 @@ function VoiceIndicator({ voice }: { voice: UseLiveVoiceResult }) {
   if (!voice.busy) return <MicrophoneIcon />;
   if (
     voice.restarting
-    || (voice.processing && !voice.speaking && !voice.paused)
     || voice.status === "connecting"
     || voice.status === "closing"
   ) {
-    return <span aria-hidden="true" className="h-4 w-4 rounded-full border-2 border-current border-t-transparent motion-safe:animate-spin" />;
+    return (
+      <span aria-hidden="true" className="inline-flex h-5 w-5 items-center justify-center">
+        <span className="h-4 w-4 rounded-full border-2 border-current border-t-transparent motion-safe:animate-spin" />
+      </span>
+    );
   }
-  const quiet = voice.muted || (voice.paused && !voice.speaking);
-  const level = quiet || voice.speaking ? 0 : Math.max(0, Math.min(1, voice.inputLevel));
+  const quiet = voice.muted || voice.paused;
+  const level = quiet ? 0 : Math.max(0, Math.min(1, voice.inputLevel));
   const barProfiles = [
     { base: 4, span: 10 },
     { base: 6, span: 13 },
@@ -76,14 +79,12 @@ function VoiceIndicator({ voice }: { voice: UseLiveVoiceResult }) {
   return (
     <span aria-hidden="true" className={`inline-flex h-5 w-5 items-center justify-center gap-0.5 ${quiet ? "opacity-50" : ""}`}>
       {barProfiles.map((profile, index) => {
-        const height = voice.speaking
-          ? (index === 0 ? 6 : index === 1 ? 12 : index === 2 ? 15 : 9)
-          : Math.round(profile.base + level * profile.span);
+        const height = Math.round(profile.base + level * profile.span);
         return (
           <span
             key={index}
-            className={`w-0.5 rounded-sm bg-current transition-[height] duration-75 ${voice.speaking ? "motion-safe:animate-bounce" : ""}`}
-            style={{ height: `${height}px`, animationDelay: voice.speaking ? `${index * 100}ms` : undefined }}
+            className="w-0.5 rounded-sm bg-current transition-[height] duration-75"
+            style={{ height: `${height}px` }}
           />
         );
       })}
@@ -96,9 +97,7 @@ function voiceStatusLabel(voice: UseLiveVoiceResult): string {
     : voice.status === "closing" ? "Ending"
     : voice.restarting ? "Starting new conversation"
     : voice.muted ? "Muted"
-    : voice.speaking ? "Speaking"
     : voice.paused ? "Standby"
-    : voice.processing ? "Processing"
     : "Listening";
   const parts = [base];
   if (voice.appAudioActive && voice.appAudioLabel) parts.push(voice.appAudioLabel);
@@ -616,15 +615,11 @@ export function LiveVoiceControls({ voice, expanded, onToggleExpanded }: {
       className={`flex min-w-0 items-center ${expanded
         ? "clanky-live-voice-bar absolute inset-x-0 bottom-0 min-h-14 flex-wrap gap-x-1.5 gap-y-1 rounded-none border-t pt-1.5 pb-[max(var(--wapp-safe-area-bottom),0.375rem)] pl-[max(var(--wapp-main-safe-area-left),0.75rem)] pr-[max(var(--wapp-safe-area-right),0.75rem)] sm:min-h-[var(--wapp-sidebar-tabs-height)]"
         : "flex-wrap gap-1.5 p-1.5"}`}>
-      <span className="inline-flex shrink-0"><VoiceIndicator voice={voice} /></span>
-      <div className={`min-w-24 flex-1 ${expanded ? "sm:flex-none sm:max-w-56" : ""}`} role="status">
+      <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center"><VoiceIndicator voice={voice} /></span>
+      <div className="min-w-0 flex-1" role="status">
         <span title={title} className="block truncate text-xs font-semibold">{title}</span>
         <span title={status} className="block truncate text-xs text-slate-500 dark:text-slate-400">{status}</span>
       </div>
-      {expanded ? <p role="status" title={voice.intention ?? undefined}
-        className="order-last m-0 min-h-8 w-full break-words text-xs leading-4 text-slate-500 sm:order-none sm:min-h-0 sm:w-auto sm:min-w-0 sm:flex-1 dark:text-slate-400">
-        {voice.intention}
-      </p> : null}
       {!expanded && voice.status === "active" && resumeLabel ? (
         <Button
           type="button"
@@ -724,7 +719,7 @@ export function LiveCameraPreview({ voice, barExpanded }: {
   const regionLabel = isScreen ? "Live screen preview" : "Live camera preview";
   const offLabel = isScreen ? "Stop sharing screen" : "Turn off Live camera";
   const bottomPosition = barExpanded
-    ? "bottom-[calc(max(var(--wapp-safe-area-bottom,0px),0.375rem)+9rem)] sm:bottom-[calc(max(var(--wapp-safe-area-bottom,0px),0.375rem)+4.25rem)]"
+    ? "bottom-[calc(max(var(--wapp-safe-area-bottom,0px),0.375rem)+4.25rem)]"
     : "bottom-[max(var(--wapp-safe-area-bottom,0px),0.75rem)]";
 
   if (voice.cameraPreviewMinimized) {
