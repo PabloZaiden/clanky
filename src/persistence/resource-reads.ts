@@ -61,7 +61,7 @@ async function sourceWhere(source: WorkReadSource, db: SqlExecutor): Promise<{ c
   if (source.resource === "chat") clauses.push("deleted_at IS NULL");
   if (source.resource === "chat" && !source.id) clauses.push("scope = 'workspace'");
   if (source.resource === "chat" && !source.id && source.options?.excludeLiveVoiceGlobal === "true") {
-    clauses.push("is_live_voice_global = 0");
+    clauses.push("(is_live_voice_global = 0 OR status = 'failed')");
   }
   if (source.id) { clauses.push(`id = $${values.push(source.id)}`); }
   const workspaceId = getPersistenceWorkspaceId() ?? source.workspaceId ?? source.options?.workspaceId;

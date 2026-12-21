@@ -15,7 +15,13 @@ interface RecordedSidebandEvent {
 }
 
 interface Chat {
-  config: { id: string; name: string; workspaceId?: string; liveVoiceGlobal?: boolean };
+  config: {
+    id: string;
+    name: string;
+    workspaceId?: string;
+    liveVoiceGlobal?: boolean;
+    model: { providerID: string; modelID: string; variant?: string };
+  };
   state: { status: string };
 }
 
@@ -800,7 +806,17 @@ test("Live Voice runs chat-bound and Quick Chat-backed persistent global session
     expect(updatedSettings.live.globalConfigured).toBe(true);
     expect(updatedSettings.live.voice).toBe("");
 
-    // Opening Live Voice directly from the persistent Live Voice chat stays in global mode and reuses it.
+    // Changing Quick Chat's model also syncs when opening Live Voice directly from the persistent chat route.
+    await application.json("/api/preferences/quick-chat", {
+      method: "PUT",
+      body: JSON.stringify({
+        workspaceId: workspace.id,
+        model: { providerID: connected.providerID, modelID: connected.modelID, variant: "high" },
+        useWorktree: false,
+      }),
+    });
+
+    // Opening Live Voice directly from the persistent Live Voice chat stays in global mode, reuses it, and syncs model.
     const globalSession = (await application.json<LiveSessionResponse>("/api/voice/live", {
       method: "POST",
       body: JSON.stringify({
@@ -812,6 +828,8 @@ test("Live Voice runs chat-bound and Quick Chat-backed persistent global session
     expect(globalSession.call.mode).toBe("global");
     expect(globalSession.call.chatId).toBe(persistentChatId);
     expect(globalSession.call.paused).toBe(false);
+    const syncedPersistentChat = (await application.json<Chat>(`/api/chats/${persistentChatId}`)).data;
+    expect(syncedPersistentChat.config.model.variant).toBe("high");
 
     const createdGlobalCall = fakeLive.calls[fakeLive.calls.length - 1]!;
     const globalDelegation = createdGlobalCall.session["delegation"] as {
@@ -894,7 +912,22 @@ test("Live Voice runs chat-bound and Quick Chat-backed persistent global session
     const trashedChats = (await application.json<{ items: Array<{ id: string }> }>("/api/trash")).data;
     expect(trashedChats.items.some((entry) => entry.id === persistentChatId)).toBe(true);
 
-    await application.json(`/api/voice/live/${resetSession.call.id}/close`, {
+    // Restoring the previous Live Voice chat from Trash must NOT cause a subsequent reset to reuse it.
+    await application.json(`/api/trash/${persistentChatId}/restore`, { method: "POST" });
+    const secondResetSession = (await application.json<LiveSessionResponse>(`/api/voice/live/${resetSession.call.id}/conversation`, {
+      method: "POST",
+      body: JSON.stringify({
+        sdp: FAKE_OFFER_SDP,
+        clientId,
+        context: { revision: 8, route: { view: "home" } },
+      }),
+    }, 201)).data;
+    expect(secondResetSession.call.mode).toBe("global");
+    expect(typeof secondResetSession.call.chatId).toBe("string");
+    expect(secondResetSession.call.chatId).not.toBe(persistentChatId);
+    expect(secondResetSession.call.chatId).not.toBe(resetSession.call.chatId);
+
+    await application.json(`/api/voice/live/${secondResetSession.call.id}/close`, {
       method: "POST",
       body: JSON.stringify({ clientId }),
     });

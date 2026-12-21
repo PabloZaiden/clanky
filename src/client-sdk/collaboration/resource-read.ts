@@ -96,7 +96,7 @@ const SUMMARY_FIELDS = [
   "current", "remote", "file", "changeType", "additions", "deletions", "number",
   "provider", "installed", "supported", "valid", "usable", "executionHostId",
   "canStop", "parentId", "principalProcessing", "mode", "loadOnExpand",
-  "timestamp", "text", "step",
+  "timestamp", "text", "step", "liveVoiceGlobal",
   "ownership", "workspaceWrites", "requestedModel", "effectiveModel", "lastActivity",
 ] as const;
 

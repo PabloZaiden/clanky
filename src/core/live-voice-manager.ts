@@ -4,6 +4,7 @@
 
 import { createLogger } from "@pablozaiden/webapp/server";
 import type { Chat, LiveVoiceCallState, LiveVoiceMode, LiveVoiceSessionResponse } from "@/shared";
+import { decodeCollaborationResourceReference } from "@/shared/collaboration-reference";
 import type { ControlClientContext } from "@/shared/control-interactions";
 import { DomainError, isDomainError } from "../domain/domain-error";
 import { requireCurrentUser, runWithCurrentUser } from "../context/user-context";
@@ -32,6 +33,7 @@ interface LiveVoiceSessionOptions {
   context: ControlClientContext;
   signal: AbortSignal;
   forceGlobal?: boolean;
+  forceCreateGlobalChat?: boolean;
 }
 
 export class LiveVoiceManager {
@@ -67,12 +69,39 @@ export class LiveVoiceManager {
     return { supported: true };
   }
 
-  private async resolveOrCreateGlobalLiveVoiceChat(): Promise<Chat> {
+  private async syncGlobalLiveVoiceChatModel(chat: Chat): Promise<Chat> {
+    if (!chat.config.liveVoiceGlobal || !chat.config.workspaceId) return chat;
+    const quickChat = await preferencesManager.getQuickChatSettings();
+    if (
+      quickChat.workspaceId !== chat.config.workspaceId
+      || !quickChat.model?.providerID
+      || !quickChat.model?.modelID
+    ) {
+      return chat;
+    }
+    const modelMismatch =
+      chat.config.model.providerID !== quickChat.model.providerID
+      || chat.config.model.modelID !== quickChat.model.modelID
+      || (chat.config.model.variant ?? "") !== (quickChat.model.variant ?? "");
+    if (!modelMismatch) return chat;
+    const updated = await chatManager.updateChat(chat.config.id, {
+      model: quickChat.model,
+    });
+    return updated ?? chat;
+  }
+
+  private async resolveOrCreateGlobalLiveVoiceChat(options?: { forceCreate?: boolean }): Promise<Chat> {
     const quickChat = await preferencesManager.getQuickChatSettings();
     if (!quickChat.workspaceId) {
       throw new DomainError(
         "voice_live_quick_chat_required",
         "Choose a Quick Chat workspace in Settings before starting Live Voice outside a chat.",
+      );
+    }
+    if (decodeCollaborationResourceReference(quickChat.workspaceId)) {
+      throw new DomainError(
+        "voice_live_quick_chat_required",
+        "General Live Voice requires a local Quick Chat workspace. Choose a local workspace in Settings.",
       );
     }
     if (!quickChat.model?.providerID || !quickChat.model?.modelID) {
@@ -95,33 +124,25 @@ export class LiveVoiceManager {
       );
     }
 
-    const existingChats = await chatManager.getChatsByWorkspace(workspace.id);
-    const existing = existingChats
-      .filter((chat) =>
-        chat.config.liveVoiceGlobal === true
-        && !chat.config.deletedAt
-        && chat.state.status !== "done",
-      )
-      .sort((left, right) => {
-        const leftTime = left.state.lastActivityAt ?? left.config.updatedAt ?? left.config.createdAt;
-        const rightTime = right.state.lastActivityAt ?? right.config.updatedAt ?? right.config.createdAt;
-        return rightTime.localeCompare(leftTime);
-      })[0];
+    if (!options?.forceCreate) {
+      const existingChats = await chatManager.getChatsByWorkspace(workspace.id);
+      const existing = existingChats
+        .filter((chat) =>
+          chat.config.liveVoiceGlobal === true
+          && !chat.config.deletedAt
+          && chat.state.status !== "done",
+        )
+        .sort((left, right) => {
+          const leftTime = left.state.lastActivityAt ?? left.config.updatedAt ?? left.config.createdAt;
+          const rightTime = right.state.lastActivityAt ?? right.config.updatedAt ?? right.config.createdAt;
+          return rightTime.localeCompare(leftTime);
+        })[0];
 
-    if (existing) {
-      const fullChat = await chatManager.getChat(existing.config.id);
-      if (fullChat && !fullChat.config.deletedAt && fullChat.state.status !== "done") {
-        const modelMismatch =
-          fullChat.config.model.providerID !== quickChat.model.providerID
-          || fullChat.config.model.modelID !== quickChat.model.modelID
-          || (fullChat.config.model.variant ?? "") !== (quickChat.model.variant ?? "");
-        if (modelMismatch) {
-          const updated = await chatManager.updateChat(fullChat.config.id, {
-            model: quickChat.model,
-          });
-          if (updated) return updated;
+      if (existing) {
+        const fullChat = await chatManager.getChat(existing.config.id);
+        if (fullChat && !fullChat.config.deletedAt && fullChat.state.status !== "done") {
+          return await this.syncGlobalLiveVoiceChatModel(fullChat);
         }
-        return fullChat;
       }
     }
 
@@ -165,9 +186,19 @@ export class LiveVoiceManager {
       let resolvedSession = routeChatId ? await resolveEligibleLiveVoiceChat(routeChatId, priorChatContinuity) : null;
       let mode: LiveVoiceMode;
       if (resolvedSession) {
-        mode = resolvedSession.chat.config.liveVoiceGlobal ? "global" : "chat";
+        if (resolvedSession.chat.config.liveVoiceGlobal) {
+          const syncedChat = await this.syncGlobalLiveVoiceChatModel(resolvedSession.chat);
+          if (syncedChat !== resolvedSession.chat) {
+            resolvedSession = prepareLiveVoiceChatSession(syncedChat, priorChatContinuity);
+          }
+          mode = "global";
+        } else {
+          mode = "chat";
+        }
       } else {
-        const globalChat = await this.resolveOrCreateGlobalLiveVoiceChat();
+        const globalChat = await this.resolveOrCreateGlobalLiveVoiceChat({
+          forceCreate: options.forceCreateGlobalChat,
+        });
         priorChatContinuity = this.memory.getChat(owner, globalChat.config.id);
         resolvedSession = prepareLiveVoiceChatSession(globalChat, priorChatContinuity);
         mode = "global";
@@ -291,6 +322,7 @@ export class LiveVoiceManager {
       const session = await this.create({
         ...options,
         forceGlobal: true,
+        forceCreateGlobalChat: true,
         signal: AbortSignal.any([options.signal, replacement.controller.signal]),
       });
       replacement.callId = session.call.id;

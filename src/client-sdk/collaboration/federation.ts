@@ -159,7 +159,7 @@ function filterCollection(source: unknown[], url: URL): unknown[] {
     return (!name || String(metadata["name"]).toLocaleLowerCase() === name)
       && (!status || metadata["status"] === status)
       && (!needsInput || Boolean(metadata["needsInput"]) === (needsInput === "true"))
-      && (!excludeLiveVoiceGlobal || !metadata["liveVoiceGlobal"]);
+      && (!excludeLiveVoiceGlobal || !metadata["liveVoiceGlobal"] || metadata["status"] === "failed");
   });
   if (url.searchParams.get("view") === "compact") {
     const order = url.searchParams.get("order") === "activity" ? "lastActivityAt" : "createdAt";
