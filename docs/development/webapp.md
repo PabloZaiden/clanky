@@ -130,9 +130,11 @@ Webapp, not Clanky renderers or CSS.
 
 Declare one primary header action per screen state through a semantic
 `HeaderPrimaryAction` descriptor. Reuse its existing callback or form; leave
-the slot empty when the screen has no suitable action. The framework moves
-the primary first into overflow on narrow screens while preserving native
-form validation and submission. Do not duplicate it in the header menu.
+the slot empty when the screen has no suitable action. The framework renders
+the primary action directly in the header whenever it fits and also includes it
+in the header menu (whenever other overflow actions exist or the primary
+collapses) and in the native iOS Duo `...` menu without duplicating matching
+IDs, while preserving native form validation and submission.
 
 The web header's action-menu trigger uses a bulleted-list glyph. Sidebar and
 inline menus retain their existing icons. Preserve the shell's contextual

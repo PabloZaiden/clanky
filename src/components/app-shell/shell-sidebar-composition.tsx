@@ -9,7 +9,6 @@ import {
 import {
   filterSidebarNodes,
   flattenSidebarNodes,
-  getSidebarNodePrimaryAction,
 } from "./shell-sidebar-utils";
 import {
   buildSidebarDomainNodes,
@@ -37,7 +36,7 @@ export const SIDEBAR_TABS: SidebarTab[] = [
   { id: "servers", title: "Workers", label: "Workers", icon: <ServerIcon size="h-5 w-5" /> },
 ];
 
-function buildSidebarNodes(options: ShellSidebarCompositionOptions, forHeader = false): SidebarNode[] {
+function buildSidebarNodes(options: ShellSidebarCompositionOptions): SidebarNode[] {
   const { handlers } = options;
   const chatContext = {
     openHarnessActivity: handlers.openHarnessActivity,
@@ -120,14 +119,10 @@ function buildSidebarNodes(options: ShellSidebarCompositionOptions, forHeader = 
   function applyWorkspacePermissions(node: SidebarNode, inherited = false): SidebarNode {
     const readOnly = inherited || Boolean(node.route && isReadOnlyWorkspaceRoute(node.route, accessResources));
     const actions = readOnly ? node.actions?.filter(isReadOnlyWorkspaceAction) : node.actions;
-    const primary = !readOnly && !forHeader ? getSidebarNodePrimaryAction(node, options.editingAutomationId) : undefined;
-    const contextActions = node.contextActions ?? (primary ? actions : undefined);
     return {
       ...node,
-      actions: primary
-        ? actions?.filter((action) => action.id !== primary.id)
-        : actions,
-      contextActions: readOnly ? contextActions?.filter(isReadOnlyWorkspaceAction) : contextActions,
+      actions,
+      contextActions: readOnly ? node.contextActions?.filter(isReadOnlyWorkspaceAction) : node.contextActions,
       swipeActions: readOnly ? node.swipeActions?.filter(isReadOnlyWorkspaceAction) : node.swipeActions,
       ...(readOnly ? {
         action: undefined,
@@ -203,6 +198,6 @@ export function buildShellSidebarComposition(
 
   return {
     sidebar,
-    headerNodes: flattenSidebarNodes(buildSidebarNodes(options, true)),
+    headerNodes: flattenSidebarNodes(buildSidebarNodes(options)),
   };
 }
