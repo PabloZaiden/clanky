@@ -17,7 +17,7 @@ export const controlUiToolSchemas = {
 };
 
 export const controlUiToolDescriptions = {
-  clanky_get_ui_state: "Read fresh acknowledged originating-client navigation context, not authoritative entity state. Start with section/cursor null; use the route section and nextCursor if the snapshot is large.",
+  clanky_get_ui_state: "Read fresh acknowledged originating-client navigation context when a browser client is attached, not authoritative entity state. Returns { status: 'unavailable', reason: 'no_originating_client' } if no browser tab is attached. Start with section/cursor null; use the route section and nextCursor if the snapshot is large.",
   clanky_ui_action: "Navigate or control the originating client's sidebar. open_named resolves an exact chat/workspace/host name or ID directly, with optional workspace. Other actions use known canonical IDs. Returns success only after that tab acknowledges the effect. Never supplies confirmation approval.",
   clanky_get_client_performance_stats: "Only on user request, read already enabled Performance Stats from this chat turn's originating client tab. Use summary first; recent returns bounded individual timing samples. Does not enable capture. sampleCount is the retained count; discarded counts samples dropped by the capture limit.",
 };

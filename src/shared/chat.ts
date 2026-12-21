@@ -78,6 +78,7 @@ export interface ChatConfig {
   updatedAt: string;
   deletedAt?: string;
   isPrivate?: boolean;
+  liveVoiceGlobal?: boolean;
   mode: "chat";
 }
 

@@ -220,8 +220,8 @@ for (const provider of providers) {
       const controlResults = JSON.parse(reportMessage.content.split("Background control results: ")[1]!) as Array<Record<string, unknown>>;
       expect(controlResults[0]).toMatchObject({ ok: true, completion: "completed", status: "accepted" });
       expect(controlResults[1]).toMatchObject({
-        ok: false,
-        error: expect.objectContaining({ code: "control_client_unavailable" }),
+        status: "unavailable",
+        reason: "no_originating_client",
       });
       expect(receivedNotifications).toEqual([{ contentType: "application/json", body: notificationPayload }]);
 

@@ -35,6 +35,7 @@ export interface HeaderModel {
   badge?: string;
   badgeVariant?: SidebarNode["badgeVariant"];
   badgeIsStatus?: boolean;
+  typeBadge?: string;
   detailSubtitleMobileHidden?: boolean;
 }
 
@@ -83,6 +84,11 @@ export function RouteHeaderTitle({ model, defaultTitle }: { model: HeaderModel; 
         {metadataBadge ? (
           <Badge variant={model.badgeVariant} size="sm" className="shrink-0">
             {metadataBadge}
+          </Badge>
+        ) : null}
+        {model.typeBadge ? (
+          <Badge variant="info" size="sm" className="shrink-0">
+            {model.typeBadge}
           </Badge>
         ) : null}
         {model.detailSubtitle ? (
@@ -268,7 +274,16 @@ export function useShellHeader({
         if (chatId && !selectedChat && !chatsLoading) {
           return { title: "Chat not found" };
         }
-        return nodeModel ? { ...nodeModel, scopeSubtitle } : { title: "Chat" };
+        return nodeModel
+          ? {
+              ...nodeModel,
+              scopeSubtitle,
+              ...(selectedChat?.config.liveVoiceGlobal ? { typeBadge: "Live Voice" } : {}),
+            }
+          : {
+              title: "Chat",
+              ...(selectedChat?.config.liveVoiceGlobal ? { typeBadge: "Live Voice" } : {}),
+            };
       case "chat-transcript":
         return nodeModel
           ? { title: nodeModel.title, scopeSubtitle, detailSubtitle: "Transcript" }

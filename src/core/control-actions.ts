@@ -24,7 +24,10 @@ const log = createLogger("core:control-actions");
 
 export type ConfirmedWriteExecutor = (input: ExecuteOperationInput, maxBytes?: number) => Promise<OperationResult>;
 export type ConfirmationContinuation = (result: OperationResult, executeWrite: ConfirmedWriteExecutor) => Promise<OperationResult>;
-export type ControlInteractionOutcome = ControlUiActionOutcome | { status: "pending"; url: string };
+export type ControlInteractionOutcome =
+  | ControlUiActionOutcome
+  | { status: "pending"; url: string }
+  | { status: "unavailable"; reason: "no_originating_client"; message: string };
 
 interface PendingConfirmation {
   operation: PreparedOperation;

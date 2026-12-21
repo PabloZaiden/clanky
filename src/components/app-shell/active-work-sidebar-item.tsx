@@ -9,7 +9,11 @@ import { formatSidebarRelativeTime } from "../../utils";
 import { ProviderIcon, WorkspaceIdentity } from "../common";
 import { SidebarPullRequestBadge } from "./sidebar-pull-requests";
 
-export type ActiveWorkSidebarItemType = "Chat" | "Terminal";
+export type ActiveWorkSidebarItemType = "Chat" | "Live Voice" | "Terminal";
+
+export function getChatSidebarItemType(chat: Chat): ActiveWorkSidebarItemType {
+  return chat.config.liveVoiceGlobal ? "Live Voice" : "Chat";
+}
 
 const ACTIVE_WORK_CLOCK_INTERVAL_MS = 60_000;
 const activeWorkClockSubscribers = new Set<() => void>();

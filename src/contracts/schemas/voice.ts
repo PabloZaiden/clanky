@@ -132,10 +132,6 @@ export const LiveVoiceSnapshotSchema = z.object({
   mimeType: z.literal("image/jpeg"),
   data: z.string().min(1).max(2_100_000),
 }).strict();
-export const LiveVoiceConfirmationResponseSchema = z.object({
-  clientId: z.string().uuid(),
-  approved: z.boolean(),
-}).strict();
 export const LiveVoiceAvailabilityResponseSchema = z.object({
   supported: z.boolean(),
 }).strict();

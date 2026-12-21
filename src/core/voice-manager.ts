@@ -183,7 +183,6 @@ function buildPublicSettings(
     && liveApiKeyConfigured
     && settings.live.model,
   );
-  const liveGlobalConfigured = liveConfigured && Boolean(settings.models.text);
   return {
     baseUrl: settings.baseUrl,
     apiKeyConfigured: Boolean(apiKey),
@@ -198,7 +197,7 @@ function buildPublicSettings(
       voice: settings.live.voice,
       personalInstructions: settings.live.personalInstructions,
       configured: liveConfigured,
-      globalConfigured: liveGlobalConfigured,
+      globalConfigured: liveConfigured,
     },
     capabilities: {
       transcription: publicCapabilityStatus(
@@ -258,7 +257,7 @@ export class VoiceManager {
     voice: LiveVoiceSelection;
     personalInstructions: string;
   }> {
-    const requireTextModel = options.requireTextModel ?? true;
+    const requireTextModel = options.requireTextModel ?? false;
     const settings = await getPersistedVoiceSettings() ?? emptySettings();
     const credentials = this.resolveLiveCredentials(settings, { requireTextModel });
     if (!credentials) {

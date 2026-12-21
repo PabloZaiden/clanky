@@ -8,7 +8,7 @@ import {
 import type { Chat } from "@/shared/chat";
 import { usePrivateItemReveal } from "../../hooks/usePrivateItemReveal";
 import { PRIVATE_SIDEBAR_BADGE } from "../../lib/private-items";
-import { ActiveWorkSidebarItem } from "./active-work-sidebar-item";
+import { ActiveWorkSidebarItem, getChatSidebarItemType } from "./active-work-sidebar-item";
 import { getOverviewActivityTimestamp, type OverviewAttention } from "./overview-activity";
 import { getChatSwipeActions } from "./shell-sidebar-chat";
 import type { SidebarActiveWorkItem } from "./shell-types";
@@ -66,7 +66,7 @@ export function OverviewWorkItem({
     >
       <ActiveWorkSidebarItem
         node={node}
-        itemType={isChat ? "Chat" : "Terminal"}
+        itemType={isChat ? getChatSidebarItemType(item.chatNode.chat) : "Terminal"}
         lastInteractionAt={getOverviewActivityTimestamp(item)}
         workspace={workspace}
         visibleChat={isChat && !privateHidden ? item.chatNode.chat : undefined}

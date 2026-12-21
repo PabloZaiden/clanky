@@ -271,6 +271,18 @@ export function buildShellSettingsSections({
                   </option>
                 ))}
               </SettingsSelect>
+              {selectedQuickChatWorkspace && selectedQuickChatWorkspace.allowClankyContext === false ? (
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-amber-700 dark:text-amber-300" role="status">
+                  <span>Clanky context is disabled on this workspace. Enable it in Workspace Settings so Live Voice can use Clanky tools.</span>
+                  <button
+                    type="button"
+                    className="font-medium underline hover:no-underline"
+                    onClick={() => onNavigate({ view: "workspace-settings", workspaceId: selectedQuickChatWorkspace.id })}
+                  >
+                    Open Workspace Settings
+                  </button>
+                </div>
+              ) : null}
               {quickChatSettings.error ? <SettingsError>{quickChatSettings.error}</SettingsError> : null}
             </div>
           ),

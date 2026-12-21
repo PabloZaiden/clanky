@@ -1,6 +1,6 @@
 import type { SqlExecutor } from "./sql-connection";
 
-export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 117;
+export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 118;
 
 // Captured from an empty SQLite Controller database upgraded through version 112
 // and initialized by the account store. No historical SQLite DDL runs here.
@@ -609,6 +609,7 @@ const schema = [
     harness_adapter TEXT COLLATE "C",
     last_status_changed_at TEXT COLLATE "C",
     worktree_group_json TEXT COLLATE "C",
+    is_live_voice_global INTEGER NOT NULL DEFAULT 0,
     FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
     CHECK (
       (source_kind = 'workspace' AND workspace_id IS NOT NULL)
@@ -1471,6 +1472,20 @@ export async function upgradeControllerPostgresFrom116(transaction: SqlExecutor)
   if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
   await transaction.run(
     "ALTER TABLE chats ADD COLUMN IF NOT EXISTS worktree_working_branch_created INTEGER NOT NULL DEFAULT 0",
+  );
+  const now = new Date().toISOString();
+  await transaction.run(
+    `INSERT INTO schema_migrations (version, name, applied_at)
+     VALUES (117, 'controller_postgres_baseline', $1)
+     ON CONFLICT(version) DO NOTHING`,
+    [now],
+  );
+}
+
+export async function upgradeControllerPostgresFrom117(transaction: SqlExecutor): Promise<void> {
+  if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
+  await transaction.run(
+    "ALTER TABLE chats ADD COLUMN IF NOT EXISTS is_live_voice_global INTEGER NOT NULL DEFAULT 0",
   );
   const now = new Date().toISOString();
   await transaction.run(

@@ -32,6 +32,7 @@ export const ALLOWED_CHAT_COLUMNS = new Set([
   "created_at",
   "updated_at",
   "is_private",
+  "is_live_voice_global",
   "model_provider_id",
   "model_model_id",
   "model_variant",
@@ -216,6 +217,7 @@ export async function chatToRow(chat: Chat, db: SqlExecutor): Promise<Record<str
     created_at: config.createdAt,
     updated_at: config.updatedAt,
     is_private: config.isPrivate ? 1 : 0,
+    is_live_voice_global: config.liveVoiceGlobal ? 1 : 0,
     model_provider_id: config.model.providerID,
     model_model_id: config.model.modelID,
     model_variant: config.model.variant ?? null,
@@ -267,6 +269,7 @@ export function rowToChat(row: Record<string, unknown>): Chat {
     updatedAt: row["updated_at"] as string,
     deletedAt: (row["deleted_at"] as string | null) ?? undefined,
     isPrivate: row["is_private"] === 1,
+    ...(row["is_live_voice_global"] === 1 ? { liveVoiceGlobal: true } : {}),
     mode: ((row["mode"] as ChatConfig["mode"] | null) ?? DEFAULT_CHAT_CONFIG.mode),
   };
 

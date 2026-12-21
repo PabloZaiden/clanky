@@ -571,9 +571,13 @@ function LiveAppAudioMenu({ voice }: { voice: UseLiveVoiceResult }) {
   );
 }
 
-export function buildVoiceLauncherActions(voice: UseLiveVoiceResult, onConfigure: () => void): SidebarAction[] {
+export function buildVoiceLauncherActions(
+  voice: UseLiveVoiceResult,
+  onConfigure: () => void,
+  unavailableLabel = "Configure Live voice",
+): SidebarAction[] {
   if (voice.busy) return [];
-  const label = voice.available ? "Start Live voice" : "Configure Live voice";
+  const label = voice.available ? "Start Live voice" : unavailableLabel;
   return [{
     id: "live-voice", title: label, label, icon: <MicrophoneIcon />, systemImage: "mic",
     onAction: () => {

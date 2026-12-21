@@ -60,6 +60,7 @@ export interface CreateChatOptions {
   useChatNameAsBranch?: boolean;
   startWithPlan?: boolean;
   isPrivate?: boolean;
+  liveVoiceGlobal?: boolean;
   baseBranch?: string;
   repositoryBases?: ChatRepositoryBaseSelection[];
   sharedGroup?: ChatWorktreeState;
