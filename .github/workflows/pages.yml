@@ -195,16 +195,33 @@ jobs:
         id: revision
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           SELECTED_SOURCES: ${{ needs.build.outputs.sources }}
+          SOURCE_REVISION: ${{ inputs.source_revision }}
+          BUILD_VERSION: ${{ inputs.build_version }}
         run: |
           set -euo pipefail
-          current="$(bun scripts/pages-sources.ts)"
+          selected_latest="$(jq -r .latest.revision <<< "$SELECTED_SOURCES")"
+          current="$(bun scripts/pages-sources.ts "$selected_latest")"
           if [ "$current" != "$SELECTED_SOURCES" ]; then
             echo "publish=false" >> "$GITHUB_OUTPUT"
             echo "::notice::Skipping superseded frontend channel sources."
-          else
-            echo "publish=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          if [ -n "$SOURCE_REVISION" ]; then
+            manifest="$(gh release download latest --pattern release.json --output - --repo "$GH_REPO")"
+            if ! jq -e --arg revision "$SOURCE_REVISION" --arg version "$BUILD_VERSION" '
+              .schemaVersion == 1
+              and .channel == "latest"
+              and .revision == $revision
+              and ($version == "" or .version == $version)
+            ' <<< "$manifest" > /dev/null; then
+              echo "publish=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::Skipping Pages deploy because latest release.json no longer matches $SOURCE_REVISION."
+              exit 0
+            fi
+          fi
+          echo "publish=true" >> "$GITHUB_OUTPUT"
 
       - name: Configure Pages
         if: steps.revision.outputs.publish == 'true'

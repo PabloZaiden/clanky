@@ -15,12 +15,6 @@ if ((event !== "schedule" && event !== "workflow_dispatch") || ref !== "refs/hea
   || !runId || !/^[1-9]\d*$/.test(runId) || !output) {
   throw new Error("Main publication requires a scheduled/manual run on main with valid GitHub context.");
 }
-const head = await github([
-  "api", `repos/${repository}/git/ref/heads/main`, "--jq", ".object.sha",
-]);
-if (head !== revision) {
-  throw new Error("Main changed before publication started; start a new run from current main.");
-}
 
 let publish = true;
 if (event === "schedule") {
