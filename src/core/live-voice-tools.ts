@@ -32,9 +32,9 @@ const chatRedactorSchemas = {
 
 const chatRedactorDescriptions: Record<keyof typeof chatRedactorSchemas, string> = {
   send_to_chat:
-    "Send a clean, self-contained request directly to this chat's agent.",
+    "Send one complete, self-contained request directly to this chat's agent after the user has finished their thought.",
   keep_in_voice:
-    "Keep this turn in voice without sending to the chat when there is no actionable request to send.",
+    "Keep this turn in voice without sending to the chat when there is no actionable request to send or the user has not finished speaking their complete idea yet.",
 };
 
 export const liveVoiceChatRedactorToolDefinitions = Object.entries(chatRedactorSchemas).map(([name, schema]) => {
