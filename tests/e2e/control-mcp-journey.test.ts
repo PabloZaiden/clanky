@@ -53,8 +53,29 @@ test("an MCP client reads its project and a user approves a requested change", a
       if (!text || result.isError) throw new Error(`MCP ${name} failed`);
       return JSON.parse(text) as T;
     }
+    const listedTools = await client.listTools(undefined, { timeout: OPERATION_TIMEOUT_MS });
+    const toolNames = listedTools.tools.map((entry) => entry.name);
+    expect(toolNames).toContain("clanky_exec_workspace");
+    expect(toolNames).not.toContain("clanky_exec_server");
     const page = await call<{ items: Array<{ id: string }> }>("clanky_list_chats", {});
     expect(page.items.map((entry) => entry.id)).toContain(chat.config.id);
+    const workspaceExec = await call<{
+      ok: boolean;
+      data: { workspaceId: string; success: boolean; stdout: string; exitCode: number };
+    }>("clanky_exec_workspace", {
+      workspace: workspace.id,
+      command: "echo",
+      args: ["workspace-exec-ok"],
+    });
+    expect(workspaceExec).toMatchObject({
+      ok: true,
+      data: {
+        workspaceId: workspace.id,
+        success: true,
+        stdout: "workspace-exec-ok\n",
+        exitCode: 0,
+      },
+    });
     expect(await human<{ requireApproval: boolean }>("/api/control/approval-policy")).toEqual({ requireApproval: false });
     expect(await human<{ requireApproval: boolean }>("/api/control/approval-policy", "PUT", { requireApproval: true }))
       .toEqual({ requireApproval: true });
@@ -275,7 +296,16 @@ test("a general-access workspace chat discovers dedicated secret endpoints, pass
           confirmationDescription: null,
         },
       },
-    ], "Read MCP server credentials.");
+      {
+        name: "clanky_exec_server",
+        input: {
+          host: "local",
+          command: "echo",
+          args: ["server-exec-ok"],
+          confirmationDescription: "Run echo on the local execution host.",
+        },
+      },
+    ], "Read MCP server credentials and run a server command.");
 
     const describedMcpCreds = mcpCredResults[0] as {
       policy: string;
@@ -296,6 +326,37 @@ test("a general-access workspace chat discovers dedicated secret endpoints, pass
       transport: "stdio",
       credentials: { kind: "stdio_env", env: { GITHUB_TOKEN: inlineToken } },
     });
+
+    const pendingServerExec = mcpCredResults[2] as {
+      ok: boolean;
+      code: string;
+      completion: string;
+      requestId?: string;
+    };
+    expect(pendingServerExec).toMatchObject({
+      ok: true,
+      code: "confirmation_required",
+      completion: "not_executed",
+    });
+    if (typeof pendingServerExec.requestId !== "string") throw new Error("Missing server exec approval request");
+    const decidedServerExec = (await application.json<{
+      ok: boolean;
+      completion: string;
+      data: { executionHost: string; success: boolean; stdout: string; exitCode: number };
+    }>(
+      `/api/control/requests/${pendingServerExec.requestId}/decision`,
+      { method: "POST", body: JSON.stringify({ approved: true }) },
+    )).data;
+    expect(decidedServerExec).toMatchObject({
+      ok: true,
+      completion: "completed",
+      data: {
+        success: true,
+        stdout: "server-exec-ok\n",
+        exitCode: 0,
+      },
+    });
+    expect(decidedServerExec.data.executionHost).toMatch(/^local:/u);
   } catch (error) {
     console.error(await application.diagnostics());
     throw error;
