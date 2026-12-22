@@ -31,9 +31,7 @@ import { useRealtime } from "@pablozaiden/webapp/web";
 import type { LiveVoiceActivityEvent, LiveVoiceSnapshotRequestEvent } from "@/shared/live-voice";
 
 export interface LastSessionAppAudio {
-  bundleId: string;
-  name: string;
-  iconDataUrl?: string;
+  label: string;
 }
 
 export type LastSessionVideo =
@@ -80,7 +78,6 @@ interface LiveVoiceUiState {
   appAudioActive: boolean;
   appAudioSwitching: boolean;
   appAudioLabel: string | null;
-  appAudioPid: number | null;
   lastSessionAppAudio: LastSessionAppAudio | null;
   lastSessionVideo: LastSessionVideo | null;
 }
@@ -103,7 +100,6 @@ function createInitialState(): LiveVoiceUiState {
     appAudioActive: INITIAL_APP_AUDIO_STATE.active,
     appAudioSwitching: INITIAL_APP_AUDIO_STATE.switching,
     appAudioLabel: INITIAL_APP_AUDIO_STATE.label,
-    appAudioPid: INITIAL_APP_AUDIO_STATE.pid,
     lastSessionAppAudio: sessionMediaMemory.appAudio,
     lastSessionVideo: sessionMediaMemory.video,
   };
@@ -158,7 +154,7 @@ export interface UseLiveVoiceResult extends LiveVoiceUiState {
   disableVideo: () => Promise<void>;
   switchCamera: () => Promise<void>;
   toggleCameraPreviewMinimized: () => void;
-  enableNativeAppAudio: (pid: number, remember?: LastSessionAppAudio) => Promise<void>;
+  enableNativeSystemAudio: () => Promise<void>;
   enableBrowserDisplayAudio: () => Promise<void>;
   disableAppAudio: () => Promise<void>;
   resumeLastAppAudio: () => Promise<void>;
@@ -406,7 +402,6 @@ export function useLiveVoice(options: {
               appAudioActive: appAudio.active,
               appAudioSwitching: appAudio.switching,
               appAudioLabel: appAudio.label,
-              appAudioPid: appAudio.pid,
               lastSessionAppAudio: endedMidCall ? null : current.lastSessionAppAudio,
             }));
           }
@@ -657,16 +652,14 @@ export function useLiveVoice(options: {
   const toggleCameraPreviewMinimized = useCallback((): void => {
     setState((current) => ({ ...current, cameraPreviewMinimized: !current.cameraPreviewMinimized }));
   }, []);
-  const enableNativeAppAudio = useCallback(async (
-    pid: number,
-    remember?: LastSessionAppAudio,
-  ): Promise<void> => {
+  const enableNativeSystemAudio = useCallback(async (): Promise<void> => {
     const call = active.current;
     if (!call || call.starting || call.ending) return;
-    const ok = await call.browser.enableNativeAppAudio(pid);
-    if (ok && remember && active.current === call && !call.ending && !call.controller.signal.aborted) {
-      sessionMediaMemory.appAudio = remember;
-      if (mounted.current) setState((current) => ({ ...current, lastSessionAppAudio: remember }));
+    const ok = await call.browser.enableNativeSystemAudio();
+    if (ok && active.current === call && !call.ending && !call.controller.signal.aborted) {
+      const remembered: LastSessionAppAudio = { label: "System audio" };
+      sessionMediaMemory.appAudio = remembered;
+      if (mounted.current) setState((current) => ({ ...current, lastSessionAppAudio: remembered }));
     }
   }, []);
   const enableBrowserDisplayAudio = useCallback(async (): Promise<void> => {
@@ -688,25 +681,8 @@ export function useLiveVoice(options: {
     const saved = sessionMediaMemory.appAudio;
     const call = active.current;
     if (!saved || !call || call.starting || call.ending) return;
-    const signal = call.controller.signal;
-    const sources = await listNativeMediaSources();
-    if (active.current !== call || call.starting || call.ending || signal.aborted) return;
-    if (!sources || sources.permission !== "granted") {
-      toast.error("Screen Recording permission is required to resume app audio.");
-      return;
-    }
-    const match = sources.apps.find((app) => saved.bundleId && app.bundleId === saved.bundleId)
-      ?? sources.apps.find((app) => app.name.toLowerCase() === saved.name.toLowerCase());
-    if (!match) {
-      toast.error(`${saved.name} is not running.`);
-      return;
-    }
-    await enableNativeAppAudio(match.pid, {
-      bundleId: match.bundleId,
-      name: match.name,
-      iconDataUrl: match.iconDataUrl ?? saved.iconDataUrl,
-    });
-  }, [enableNativeAppAudio, listNativeMediaSources, toast]);
+    await enableNativeSystemAudio();
+  }, [enableNativeSystemAudio]);
   const resumeLastVideo = useCallback(async (): Promise<void> => {
     const saved = sessionMediaMemory.video;
     const call = active.current;
@@ -770,7 +746,7 @@ export function useLiveVoice(options: {
   }, [enableNativeScreenShare, listNativeMediaSources, toast]);
   const resumeLastSessionMedia = useCallback(async (): Promise<void> => {
     const tasks: Promise<void>[] = [];
-    if (sessionMediaMemory.appAudio && !state.appAudioActive && state.appAudioNative) {
+    if (sessionMediaMemory.appAudio && !state.appAudioActive && state.appAudioNative && state.appAudioSupported) {
       tasks.push(resumeLastAppAudio());
     }
     if (sessionMediaMemory.video && !state.cameraActive) {
@@ -779,7 +755,7 @@ export function useLiveVoice(options: {
       }
     }
     await Promise.all(tasks);
-  }, [resumeLastAppAudio, resumeLastVideo, state.appAudioActive, state.appAudioNative, state.cameraActive, state.videoSupported]);
+  }, [resumeLastAppAudio, resumeLastVideo, state.appAudioActive, state.appAudioNative, state.appAudioSupported, state.cameraActive, state.videoSupported]);
   const checkNativeScreenPermission = useCallback(async (): Promise<LiveVoiceNativePermissionStatus | null> => {
     const bridge = getNativeLiveVoiceMediaBridge();
     if (!bridge) return null;
@@ -818,7 +794,7 @@ export function useLiveVoice(options: {
     disableVideo,
     switchCamera,
     toggleCameraPreviewMinimized,
-    enableNativeAppAudio,
+    enableNativeSystemAudio,
     enableBrowserDisplayAudio,
     disableAppAudio,
     resumeLastAppAudio,

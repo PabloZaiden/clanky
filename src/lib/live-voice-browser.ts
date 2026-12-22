@@ -47,7 +47,6 @@ export interface LiveVoiceAppAudioState {
   active: boolean;
   switching: boolean;
   label: string | null;
-  pid: number | null;
 }
 
 export function isScreenShareCapable(): boolean {
@@ -56,7 +55,13 @@ export function isScreenShareCapable(): boolean {
 }
 
 export function isAppAudioCapable(): { supported: boolean; native: boolean } {
-  if (getNativeLiveVoiceMediaBridge()) return { supported: true, native: true };
+  const bridge = getNativeLiveVoiceMediaBridge();
+  if (bridge) {
+    return {
+      supported: Boolean(bridge.systemAudioSupported && typeof bridge.startSystemAudio === "function"),
+      native: true,
+    };
+  }
   if (typeof navigator !== "undefined" && typeof navigator.mediaDevices?.getDisplayMedia === "function") {
     return { supported: true, native: false };
   }
@@ -82,7 +87,6 @@ export const INITIAL_APP_AUDIO_STATE: LiveVoiceAppAudioState = {
   active: false,
   switching: false,
   label: null,
-  pid: null,
 };
 
 function cleanCameraLabel(label: string): string {
@@ -285,10 +289,10 @@ export class LiveVoiceBrowser {
     if (nativeBridge) {
       this.nativeSourceEndedUnsub = nativeBridge.onSourceEnded((event) => {
         if (this.stopped || this.releasing) return;
-        if (event.kind === "appAudio" && this.appAudioState.active) {
+        if (event.kind === "systemAudio" && this.appAudioState.active) {
           void this.disableAppAudio().then(() => {
             if (!this.stopped && !this.releasing) {
-              this.update.cameraError(event.reason || "Application audio capture stopped.");
+              this.update.cameraError(event.reason || "System audio capture stopped.");
             }
           });
         } else if (event.kind === "screen" && (this.cameraState.source === "screen" || this.pendingNativeScreenShare)) {
@@ -686,8 +690,8 @@ export class LiveVoiceBrowser {
       });
     }
     const bridge = getNativeLiveVoiceMediaBridge();
-    if (bridge) {
-      await settleWithin(bridge.stopAppAudio().catch(() => {}), TEARDOWN_TIMEOUT_MS);
+    if (bridge && typeof bridge.stopSystemAudio === "function") {
+      await settleWithin(bridge.stopSystemAudio().catch(() => {}), TEARDOWN_TIMEOUT_MS);
     }
   }
 
@@ -1215,40 +1219,46 @@ export class LiveVoiceBrowser {
     }
   }
 
-  async enableNativeAppAudio(pid: number): Promise<boolean> {
+  async enableNativeSystemAudio(): Promise<boolean> {
     const bridge = getNativeLiveVoiceMediaBridge();
-    if (!bridge || this.stopped || this.releasing || !this.audioMixer) return false;
+    if (!bridge || !bridge.systemAudioSupported || this.stopped || this.releasing || !this.audioMixer) return false;
     if (this.appAudioOpInFlight) return false;
     this.appAudioOpInFlight = true;
     this.emitAppAudioState({ switching: true });
+    let audioUnsub: (() => void) | undefined;
     try {
       await this.stopAppAudioTracks();
       if (this.stopped || this.releasing) return false;
       this.audioMixer.resume();
-      const started = await bridge.startAppAudio(pid);
-      if (this.stopped || this.releasing) {
-        await bridge.stopAppAudio().catch(() => {});
-        return false;
-      }
-      this.nativeAppAudioUnsub = bridge.onAppAudioPcm((sampleRate, pcmBase64) => {
+      audioUnsub = bridge.onSystemAudioPcm((sampleRate, pcmBase64) => {
         if (this.stopped || this.releasing || !this.audioMixer) return;
         const samples = decodeInt16PcmBase64ToFloat32(pcmBase64);
         if (samples.length > 0) {
           this.audioMixer.pushExternalPcm(samples, sampleRate);
         }
       });
+      const started = await bridge.startSystemAudio();
+      if (this.stopped || this.releasing) {
+        audioUnsub();
+        audioUnsub = undefined;
+        await bridge.stopSystemAudio().catch(() => {});
+        return false;
+      }
+      this.nativeAppAudioUnsub = audioUnsub;
+      audioUnsub = undefined;
       this.emitAppAudioState({
         active: true,
         switching: false,
-        label: started.appName,
-        pid: started.pid,
+        label: started.label || "System audio",
       });
       return true;
     } catch (error) {
+      audioUnsub?.();
+      audioUnsub = undefined;
       await this.stopAppAudioTracks();
       if (!this.stopped && !this.releasing) {
-        this.emitAppAudioState({ active: false, switching: false, label: null, pid: null });
-        this.update.cameraError(error instanceof Error ? error.message : "Application audio could not be captured.");
+        this.emitAppAudioState({ active: false, switching: false, label: null });
+        this.update.cameraError(error instanceof Error ? error.message : "System audio could not be captured.");
       }
       return false;
     } finally {
@@ -1298,7 +1308,6 @@ export class LiveVoiceBrowser {
         active: true,
         switching: false,
         label: audioTrack.label.trim() || "Shared audio",
-        pid: null,
       });
       return true;
     } catch (error) {
@@ -1306,7 +1315,7 @@ export class LiveVoiceBrowser {
       await this.stopAppAudioTracks();
       const cancelled = error instanceof DOMException && (error.name === "NotAllowedError" || error.name === "AbortError");
       if (!this.stopped && !this.releasing) {
-        this.emitAppAudioState({ active: false, switching: false, label: null, pid: null });
+        this.emitAppAudioState({ active: false, switching: false, label: null });
         if (!cancelled) {
           this.update.cameraError(error instanceof Error ? error.message : "Shared audio could not be captured.");
         }
@@ -1322,7 +1331,7 @@ export class LiveVoiceBrowser {
     this.appAudioOpInFlight = true;
     try {
       await this.stopAppAudioTracks();
-      this.emitAppAudioState({ active: false, switching: false, label: null, pid: null });
+      this.emitAppAudioState({ active: false, switching: false, label: null });
     } finally {
       this.appAudioOpInFlight = false;
     }
@@ -1473,7 +1482,7 @@ export class LiveVoiceBrowser {
     }
 
     this.emitCameraState({ active: false, source: "off", switching: false, stream: null, label: null });
-    this.emitAppAudioState({ active: false, switching: false, label: null, pid: null });
+    this.emitAppAudioState({ active: false, switching: false, label: null });
     await Promise.allSettled(teardownTasks);
   }
 
