@@ -311,7 +311,21 @@ async function distribute() {
       if (!rel || rel.startsWith("..")) {
         throw new Error(`Loose Mach-O file is outside its owning bundle: ${child.path}.`);
       }
-      scopedArgs.push("--entitlements-xml-file", `${rel}:${childConfig.entitlementsPath}`);
+      // Sign owned loose Mach-O executables explicitly before --shallow (for newer rcodesign
+      // releases where --shallow skips loose files) and also pass scoped settings to --shallow
+      // (for rcodesign 0.29.0, which re-signs loose Mach-O files inside the bundle).
+      await run([
+        "rcodesign", "sign",
+        "--pem-file", linuxIdentity!.pemPath,
+        "--for-notarization",
+        ...(childConfig.identifier ? ["--binary-identifier", childConfig.identifier] : []),
+        "--entitlements-xml-file", childConfig.entitlementsPath,
+        child.path,
+      ]);
+      scopedArgs.push(
+        "--entitlements-xml-file", `${rel}:${childConfig.entitlementsPath}`,
+        "--code-signature-flags", `${rel}:runtime`,
+      );
       if (childConfig.identifier) {
         scopedArgs.push("--binary-identifier", `${rel}:${childConfig.identifier}`);
       }

@@ -91,7 +91,8 @@ jobs:
           CLANKY_APPLE_DARWIN_SDK_URL: ${{ secrets.darwin_sdk_url }}
           IOS_TOOLING: ${{ inputs.app_store && inputs.source_revision != github.sha && '../publication-tooling' || '.' }}
         shell: bash
-        run: "$IOS_TOOLING/.devcontainer/install-apple-toolchain.sh" --install-sdk
+        run: |
+          "$IOS_TOOLING/.devcontainer/install-apple-toolchain.sh" --install-sdk
 
       - name: Install release source dependencies
         working-directory: release-source
