@@ -45,6 +45,8 @@ export class LiveVoiceManager {
   private readonly calls = new Map<string, LiveVoiceCall>();
   private readonly memory = new LiveVoiceMemory();
   private readonly creating = new Map<string, PendingLiveCreation>();
+  private readonly slotSeq = new Map<string, number>();
+  private nextCreationSeq = 0;
   private readonly globalChatResolutions = new Map<string, Promise<unknown>>();
   private readonly creatingChats = new Set<{ userId: string; chatId: string; deleted: boolean }>();
   private readonly shutdown = new AbortController();
@@ -91,6 +93,7 @@ export class LiveVoiceManager {
     this.unsubscribeChatEvents = chatEventEmitter.subscribe((event, context) => {
       if (event.type !== "chat.deleted" || !context.userId) return;
       this.memory.deleteChat(context.userId, event.chatId);
+      this.slotSeq.delete(this.slotKey(context.userId, event.chatId));
       for (const call of this.calls.values()) {
         if (call.scope.user.id === context.userId && call.state.chatId === event.chatId) {
           call.chatDeleted = true;
@@ -204,6 +207,9 @@ export class LiveVoiceManager {
     if (signal.aborted) throw new DomainError("voice_provider_unreachable", "Live sessions are shutting down.");
     const user = requireCurrentUser();
     const owner = user.id;
+    // Capture request arrival order before any async resolution so a slower older request
+    // cannot supersede a newer request that resolved the same (userId, chatId) first.
+    const creationSeq = ++this.nextCreationSeq;
 
     this.ensureChatDeletionListener();
     const routeChatId = !options.forceGlobal
@@ -241,6 +247,11 @@ export class LiveVoiceManager {
 
     const targetChatId = targetChat.config.id;
     const key = this.slotKey(owner, targetChatId);
+    if (creationSeq < (this.slotSeq.get(key) ?? 0)) {
+      throw new DomainError("voice_provider_unreachable", "Live session creation was superseded.");
+    }
+    this.slotSeq.set(key, creationSeq);
+
     const creationController = new AbortController();
     const startup = Promise.withResolvers<void>();
     const pending: PendingLiveCreation = {
@@ -580,6 +591,7 @@ export class LiveVoiceManager {
     this.unsubscribeChatEvents?.();
     this.unsubscribeChatEvents = undefined;
     this.creatingChats.clear();
+    this.slotSeq.clear();
     this.calls.clear();
     this.memory.clear();
   }
