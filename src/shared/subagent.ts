@@ -57,15 +57,18 @@ export interface HarnessSubagentHistory {
   nextCursor?: string;
 }
 
-export type SubagentEvent = {
-  subagentId: string;
-  chatId?: string;
-  timestamp: string;
-} & (
-  | { type: "subagent.changed" }
+export type SubagentEvent =
+  | {
+      type: "subagent.changed";
+      subagentId?: string;
+      chatId?: string;
+      timestamp: string;
+    }
   | {
       type: "subagent.transcript";
+      subagentId: string;
+      chatId?: string;
+      timestamp: string;
       event: TranscriptStreamEvent;
       streamPosition: StreamDeltaPosition;
-    }
-);
+    };

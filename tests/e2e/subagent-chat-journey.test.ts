@@ -299,6 +299,20 @@ test("parent-linked subagent chats stay out of standalone listings, appear in pa
     const trashPage = (await application.json<{ items: Array<{ id: string }> }>("/api/trash")).data;
     expect(trashPage.items.map((item) => item.id)).toEqual([parent.config.id]);
 
+    // Creating a subagent chat under a trashed parent is rejected.
+    const trashedParentSpawn = await application.request("/api/chats", {
+      method: "POST",
+      body: JSON.stringify({
+        workspaceId: workspaceA.id,
+        name: "Should Not Publish Under Trashed Parent",
+        parentChatId: parent.config.id,
+        model: modelConfig,
+        useWorktree: false,
+      }),
+    });
+    expect(trashedParentSpawn.status).toBe(404);
+    await trashedParentSpawn.body?.cancel().catch(() => {});
+
     // Restoring the parent from Trash restores its descendants too.
     await application.json(`/api/trash/${parent.config.id}/restore`, {
       method: "POST",
@@ -328,6 +342,52 @@ test("parent-linked subagent chats stay out of standalone listings, appear in pa
     expect(purgedChild.status).toBe(404);
     await purgedChild.body?.cancel().catch(() => {});
     expect((await application.json<{ items: Array<{ id: string }> }>("/api/trash")).data.items).toEqual([]);
+
+    // Deleting a parent's workspace cleans up active cross-workspace child chats too.
+    const workspaceC = (await application.json<{ id: string; name: string }>("/api/workspaces", {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Transient Parent Workspace",
+        directory: dirB,
+        executionHost: host.ref,
+        workspaceType: "directory",
+        allowWorktrees: false,
+        allowClankyContext: false,
+        serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
+      }),
+    }, 201)).data;
+    const parentInC = (await application.json<ChatSummary>("/api/chats", {
+      method: "POST",
+      body: JSON.stringify({
+        workspaceId: workspaceC.id,
+        name: "Parent In Transient Workspace",
+        model: modelConfig,
+        useWorktree: false,
+      }),
+    }, 201)).data;
+    const crossWorkspaceChild = (await application.json<ChatSummary>("/api/chats", {
+      method: "POST",
+      body: JSON.stringify({
+        workspaceId: workspaceA.id,
+        name: "Cross Workspace Active Child",
+        parentChatId: parentInC.config.id,
+        model: modelConfig,
+        useWorktree: false,
+      }),
+    }, 201)).data;
+    await application.json(`/api/chats/${crossWorkspaceChild.config.id}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ message: `Hold cross-workspace work [wait-for-file:${holdFile}]` }),
+    });
+    await pollUntil(
+      async (signal) => (await application.json<ChatSummary>(`/api/chats/${crossWorkspaceChild.config.id}`, { signal })).data.state.status,
+      (status) => status === "streaming" || status === "waiting",
+      { description: "crossWorkspaceChild active streaming turn", timeoutMs: LIFECYCLE_TIMEOUT_MS },
+    );
+    await application.json(`/api/workspaces/${workspaceC.id}`, { method: "DELETE" });
+    const removedCrossWorkspaceChild = await application.request(`/api/chats/${crossWorkspaceChild.config.id}`);
+    expect(removedCrossWorkspaceChild.status).toBe(404);
+    await removedCrossWorkspaceChild.body?.cancel().catch(() => {});
   } catch (error) {
     console.error(await application.diagnostics());
     throw error;

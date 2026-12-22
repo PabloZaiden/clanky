@@ -73,6 +73,7 @@ export type {
 function createChatServices(emitter: SimpleEventEmitter<ChatEvent>): ChatServiceBundle {
   const state = new ChatStateService(emitter);
   const repositoryGroupOperations = new KeyedOperationQueue();
+  const parentLifecycleOperations = new KeyedOperationQueue();
   const worktree = new ChatWorktreeService({ state, repositoryGroupOperations });
   const historyExport = new ChatHistoryExportService({ state });
   const attachments = new ChatAttachmentService(state);
@@ -138,6 +139,7 @@ function createChatServices(emitter: SimpleEventEmitter<ChatEvent>): ChatService
     conversation: conversationService,
     historyExport,
     repositoryGroupOperations,
+    parentLifecycleOperations,
   });
   const historyRecovery = new ChatHistoryRecoveryService({
     state,
@@ -155,7 +157,7 @@ function createChatServices(emitter: SimpleEventEmitter<ChatEvent>): ChatService
   });
 
   return {
-    trash: new ChatTrashService(state, lifecycle, conversationService),
+    trash: new ChatTrashService(state, lifecycle, conversationService, parentLifecycleOperations),
     state,
     lifecycle,
     worktree,

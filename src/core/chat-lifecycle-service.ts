@@ -52,7 +52,7 @@ import {
 } from "@/shared/execution-host";
 import { DomainError } from "../domain/domain-error";
 import { hasRepositoryGroupDependents } from "../persistence/chats/trash";
-import { listAllChatsByWorkspace, listDescendantChats } from "../persistence/chats";
+import { listAllChatsByWorkspace, listAncestorChatIds, listDescendantChats } from "../persistence/chats";
 import { KeyedOperationQueue } from "../utils/keyed-operation-queue";
 import type { ChatHistoryExportService } from "./chat-history-export-service";
 import { conversationAttachmentService } from "./conversation-attachment-service";
@@ -67,10 +67,12 @@ export interface ChatLifecycleServiceDependencies {
   conversation: ChatConversationPort;
   historyExport: Pick<ChatHistoryExportService, "cleanup">;
   repositoryGroupOperations?: KeyedOperationQueue;
+  parentLifecycleOperations?: KeyedOperationQueue;
 }
 
 export class ChatLifecycleService implements ChatLifecyclePort {
   private readonly repositoryGroupOperations: KeyedOperationQueue;
+  private readonly parentLifecycleOperations: KeyedOperationQueue;
   private readonly state: ChatStatePort;
   private readonly worktree: ChatWorktreePort;
   private readonly session: ChatSessionPort;
@@ -87,6 +89,13 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     this.conversation = dependencies.conversation;
     this.historyExport = dependencies.historyExport;
     this.repositoryGroupOperations = dependencies.repositoryGroupOperations ?? new KeyedOperationQueue();
+    this.parentLifecycleOperations = dependencies.parentLifecycleOperations ?? new KeyedOperationQueue();
+  }
+
+  private async runWithParentLifecycleLock<T>(chatId: string, operation: () => Promise<T>): Promise<T> {
+    const ancestors = await listAncestorChatIds(chatId);
+    const rootId = ancestors.at(-1) ?? chatId;
+    return await this.parentLifecycleOperations.run(rootId, operation);
   }
 
   private async resolveParentChat(
@@ -319,8 +328,29 @@ export class ChatLifecycleService implements ChatLifecyclePort {
         }
       : initialChat;
 
-    await timer.measure("chat_persistence", () => this.state.saveNewChat(preparedChat));
-    this.state.emitChatCreated(preparedChat, now);
+    const persistAndEmit = async () => {
+      try {
+        await timer.measure("chat_persistence", () => this.state.saveNewChat(preparedChat));
+      } catch (error) {
+        if (prepareBeforeSave && preparedChat.state.worktree) {
+          try {
+            await this.worktree.cleanupWorktree(preparedChat);
+          } catch (cleanupError) {
+            log.warn("Failed to clean up worktree after aborted chat creation", {
+              chatId: id,
+              error: String(cleanupError),
+            });
+          }
+        }
+        throw error;
+      }
+      this.state.emitChatCreated(preparedChat, now);
+    };
+    if (parentChat) {
+      await this.runWithParentLifecycleLock(parentChat.config.id, persistAndEmit);
+    } else {
+      await persistAndEmit();
+    }
     if (groupExecution && shouldPrepareWorktreeOnCreate) {
       try {
         preparedChat = await this.worktree.ensureWorktree(preparedChat);
@@ -479,8 +509,15 @@ export class ChatLifecycleService implements ChatLifecyclePort {
       },
       state,
     };
-    await this.state.saveNewChat(chat);
-    this.state.emitChatCreated(chat, now);
+    const persistAndEmit = async () => {
+      await this.state.saveNewChat(chat);
+      this.state.emitChatCreated(chat, now);
+    };
+    if (parentChat) {
+      await this.runWithParentLifecycleLock(parentChat.config.id, persistAndEmit);
+    } else {
+      await persistAndEmit();
+    }
     return chat;
   }
 
@@ -657,23 +694,40 @@ export class ChatLifecycleService implements ChatLifecyclePort {
   async deleteChat(chatId: string, options: DeleteChatOptions = {}): Promise<boolean> {
     const snapshot = await this.state.getChatSummary(chatId);
     if (!snapshot) return false;
-    const descendants = await listDescendantChats(chatId, { includeTrashed: true });
-    for (const descendant of descendants) {
-      await this.deleteSingleChat(descendant, options);
-    }
-    return await this.deleteSingleChat(snapshot, options);
+    return await this.runWithParentLifecycleLock(chatId, async () => {
+      const current = await this.state.getChatSummary(chatId);
+      if (!current) return false;
+      const descendants = await listDescendantChats(chatId, { includeTrashed: true });
+      return await this.withPermanentChatRemoval([...descendants, current], async () => {
+        for (const descendant of descendants) {
+          await this.deleteSingleChat(descendant, options, { groupLockAlreadyHeld: true });
+        }
+        return await this.deleteSingleChat(current, options, { groupLockAlreadyHeld: true });
+      });
+    });
   }
 
   async deleteWorkspaceSubagentChats(workspaceId: string): Promise<void> {
-    const workspaceChats = (await listAllChatsByWorkspace(workspaceId, { includeTrashed: true }))
-      .filter(isSubagentChat);
+    const workspaceChats = await listAllChatsByWorkspace(workspaceId, { includeTrashed: true });
+    const toDelete: Chat[] = [];
+    const seen = new Set<string>();
+    const append = (chat: Chat) => {
+      if (seen.has(chat.config.id)) return;
+      seen.add(chat.config.id);
+      toDelete.push(chat);
+    };
     for (const chat of workspaceChats) {
+      const descendants = await listDescendantChats(chat.config.id, { includeTrashed: true });
+      for (const descendant of descendants) {
+        append(descendant);
+      }
+      if (isSubagentChat(chat)) {
+        append(chat);
+      }
+    }
+    for (const chat of toDelete) {
       try {
-        const descendants = await listDescendantChats(chat.config.id, { includeTrashed: true });
-        for (const descendant of descendants) {
-          await this.deleteSingleChat(descendant);
-        }
-        await this.deleteSingleChat(chat);
+        await this.runWithParentLifecycleLock(chat.config.id, () => this.deleteSingleChat(chat));
       } catch (error) {
         log.warn("Failed to clean up subagent chat during workspace deletion", {
           workspaceId,
@@ -684,10 +738,14 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     }
   }
 
-  private async deleteSingleChat(snapshot: Chat, options: DeleteChatOptions = {}): Promise<boolean> {
+  private async deleteSingleChat(
+    snapshot: Chat,
+    options: DeleteChatOptions = {},
+    internalOptions: { groupLockAlreadyHeld?: boolean } = {},
+  ): Promise<boolean> {
     const chatId = snapshot.config.id;
     const group = snapshot.state.worktree?.group;
-    return await this.withPermanentChatRemoval(snapshot, async () => {
+    const execute = async (): Promise<boolean> => {
       const chat = group ? (await this.state.getChatSummary(chatId) ?? snapshot) : snapshot;
       if (!chat) return false;
 
@@ -713,19 +771,42 @@ export class ChatLifecycleService implements ChatLifecyclePort {
       const deleted = await this.state.deletePersistedChat(chatId);
       if (deleted) this.state.emitChatDeleted(chat, createTimestamp());
       return deleted;
-    });
+    };
+    return internalOptions.groupLockAlreadyHeld
+      ? await execute()
+      : await this.withPermanentChatRemoval(snapshot, execute);
   }
 
-  async withPermanentChatRemoval<T>(chat: Chat, remove: () => Promise<T>): Promise<T> {
-    const group = chat.state.worktree?.group;
-    if (!group) return await remove();
-    return await this.repositoryGroupOperations.run(group.ownerChatId, async () => {
-      const { id, workspaceId } = chat.config;
-      if (id === group.ownerChatId && workspaceId && await hasRepositoryGroupDependents(id, workspaceId)) {
-        throw new DomainError("repository_group_in_use", "Other chats share this directory. Permanently delete them before deleting this chat.");
+  async withPermanentChatRemoval<T>(
+    chatOrChats: Chat | readonly Chat[],
+    remove: () => Promise<T>,
+  ): Promise<T> {
+    const chats = Array.isArray(chatOrChats) ? chatOrChats : [chatOrChats];
+    const ownerIds = [...new Set(
+      chats
+        .map((chat) => chat.state.worktree?.group?.ownerChatId)
+        .filter((ownerId): ownerId is string => Boolean(ownerId)),
+    )].sort();
+    const runWithLocks = async (index: number): Promise<T> => {
+      if (index >= ownerIds.length) {
+        const removingIds = new Set(chats.map((chat) => chat.config.id));
+        for (const chat of chats) {
+          const group = chat.state.worktree?.group;
+          if (!group) continue;
+          const { id, workspaceId } = chat.config;
+          if (
+            id === group.ownerChatId
+            && workspaceId
+            && await hasRepositoryGroupDependents(id, workspaceId, removingIds)
+          ) {
+            throw new DomainError("repository_group_in_use", "Other chats share this directory. Permanently delete them before deleting this chat.");
+          }
+        }
+        return await remove();
       }
-      return await remove();
-    });
+      return await this.repositoryGroupOperations.run(ownerIds[index]!, () => runWithLocks(index + 1));
+    };
+    return await runWithLocks(0);
   }
 
   private async cleanupChatRuntime(

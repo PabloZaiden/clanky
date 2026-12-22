@@ -32,14 +32,18 @@ const groupOwnerSql = (db: SqlExecutor) => db.dialect === "sqlite"
   ? "json_extract(worktree_group_json, '$.ownerChatId')"
   : "(CAST(worktree_group_json AS jsonb)->>'ownerChatId')";
 
-export async function hasRepositoryGroupDependents(chatId: string, workspaceId: string): Promise<boolean> {
+export async function hasRepositoryGroupDependents(
+  chatId: string,
+  workspaceId: string,
+  excludeIds?: ReadonlySet<string>,
+): Promise<boolean> {
   const db = getSqlConnection();
-  return await db.get(`
-    SELECT 1 FROM chats
+  const rows = await db.all<{ id: string }>(`
+    SELECT id FROM chats
     WHERE workspace_id = $1 AND user_id = $2 AND id <> $3
       AND ${groupOwnerSql(db)} = $3
-    LIMIT 1
-  `, [workspaceId, await requireResourcePersistenceUserId("chat", chatId, workspaceId), chatId]) !== null;
+  `, [workspaceId, await requireResourcePersistenceUserId("chat", chatId, workspaceId), chatId]);
+  return rows.some((row) => !excludeIds?.has(row.id));
 }
 
 export async function loadTrashedChat(

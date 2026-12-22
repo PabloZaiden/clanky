@@ -44,6 +44,7 @@ export {
   getActiveChatByDirectory,
   isStaleChatStatus,
   listActiveChatsByMeshWorkerForUser,
+  listRecoverableChats,
   resetStaleChat,
   resetStaleChats,
 } from "./chats/index";

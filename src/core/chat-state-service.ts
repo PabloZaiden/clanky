@@ -691,7 +691,6 @@ export class ChatStateService implements ChatStatePort {
     subagentEventEmitter.emit({
       type: "subagent.changed",
       chatId: directParentId,
-      subagentId: chat.config.id,
       timestamp,
     });
     void listAncestorChatIds(directParentId)
@@ -700,7 +699,6 @@ export class ChatStateService implements ChatStatePort {
           subagentEventEmitter.emit({
             type: "subagent.changed",
             chatId: ancestorId,
-            subagentId: chat.config.id,
             timestamp,
           });
         }

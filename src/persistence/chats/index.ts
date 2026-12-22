@@ -35,5 +35,5 @@ export {
   getChatMessageFromTranscript,
   getChatToolCallFromTranscript,
 } from "./transcript";
-export { getActiveChatByDirectory, isStaleChatStatus, listActiveChatsByMeshWorkerForUser, resetStaleChat, resetStaleChats } from "./queries";
+export { getActiveChatByDirectory, isStaleChatStatus, listActiveChatsByMeshWorkerForUser, listRecoverableChats, resetStaleChat, resetStaleChats } from "./queries";
 export { listChatTrash, loadTrashedChat, markChatTrashed, restoreTrashedChat, deleteTrashedChat, saveTrashedChatWorktree, listTrashCleanupCandidates } from "./trash";

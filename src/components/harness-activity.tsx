@@ -253,7 +253,7 @@ function HarnessActivityPage({ kind, entityId, snapshot, capabilities, onBack, b
             const nestingLabel = child.parentChatId !== entityId
               ? (nestedParent ? `From ${nestedParent.name}` : "Nested subagent")
               : undefined;
-            const childCanStop = !readOnly && isChatBusyStatus(child.status);
+            const childCanStop = !readOnly && (isChatBusyStatus(child.status) || child.status === "reconnecting");
             return (
               <DataListRow
                 key={`chat:${child.id}`}
@@ -261,7 +261,10 @@ function HarnessActivityPage({ kind, entityId, snapshot, capabilities, onBack, b
                   <button
                     type="button"
                     className="block w-full truncate text-left hover:underline"
-                    onClick={() => setSelectedChildChatId(child.id)}
+                    onClick={() => {
+                      setChildStopError(undefined);
+                      setSelectedChildChatId(child.id);
+                    }}
                     aria-label={`Open transcript for ${child.name}`}
                   >
                     {child.name}
@@ -312,8 +315,12 @@ function HarnessActivityPage({ kind, entityId, snapshot, capabilities, onBack, b
         key={selectedChildChat.id}
         initialChat={selectedChildChat}
         stopping={stoppingChildChatId === selectedChildChat.id}
+        stopError={childStopError}
         onStop={() => void stopChildChat(selectedChildChat.id)}
-        onBack={() => setSelectedChildChatId(null)}
+        onBack={() => {
+          setChildStopError(undefined);
+          setSelectedChildChatId(null);
+        }}
       />
     </div>}
     </div>

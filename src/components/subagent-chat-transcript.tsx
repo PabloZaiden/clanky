@@ -15,11 +15,13 @@ import { VoicePlaybackOverlay } from "./chat-details/voice-playback-overlay";
 export function SubagentChatTranscript({
   initialChat,
   stopping,
+  stopError,
   onStop,
   onBack,
 }: {
   initialChat: SubagentChatSummary;
   stopping: boolean;
+  stopError?: string;
   onStop: () => void;
   onBack: () => void;
 }) {
@@ -43,7 +45,7 @@ export function SubagentChatTranscript({
   const modelLabel = [model.modelID, model.variant].filter(Boolean).join(" ") || model.providerID;
   const locationLabel = initialChat.workspaceName ?? initialChat.executionHostName;
   const active = isChatBusyStatus(status);
-  const canStop = !readOnly && active;
+  const canStop = !readOnly && (active || status === "reconnecting");
   const speechAvailable = voice.settings.piper.available && voice.settings.capabilities.text.validated && !liveVoiceBusy;
 
   return (
@@ -82,6 +84,7 @@ export function SubagentChatTranscript({
           <p className="mt-2 text-xs text-red-700 dark:text-red-300">{chat.state.error.message}</p>
         )}
       </Panel>
+      {stopError && <ErrorState title="Subagent chat could not be stopped" description={stopError} />}
       {resource.error && <ErrorState title="Conversation could not be loaded" description={resource.error} />}
       {resource.loading && !resource.transcript.revision ? (
         <LoadingState title="Loading conversation" />
