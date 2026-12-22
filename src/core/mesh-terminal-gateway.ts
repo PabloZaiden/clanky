@@ -96,29 +96,6 @@ export interface MeshTerminalSessionResponse {
   expiresAt: string;
 }
 
-export function splitUtf8(value: string, maximumBytes: number): string[] {
-  if (Buffer.byteLength(value, "utf8") <= maximumBytes) {
-    return [value];
-  }
-  const chunks: string[] = [];
-  let currentChunk = "";
-  let currentBytes = 0;
-  for (const codePoint of value) {
-    const codePointBytes = Buffer.byteLength(codePoint, "utf8");
-    if (currentChunk && currentBytes + codePointBytes > maximumBytes) {
-      chunks.push(currentChunk);
-      currentChunk = "";
-      currentBytes = 0;
-    }
-    currentChunk += codePoint;
-    currentBytes += codePointBytes;
-  }
-  if (currentChunk) {
-    chunks.push(currentChunk);
-  }
-  return chunks;
-}
-
 export class MeshTerminalGateway {
   getProtocolSessionCounts() {
     return countMeshProtocolSessions(this.leases.values(), (lease) => ({
@@ -145,14 +122,7 @@ export class MeshTerminalGateway {
       throw new DomainError("mesh_terminal_handshake_too_large", "The Mesh terminal handshake exceeds the size limit.");
     }
     return await this.withSignedRequest(request, async (expiresAtRequest) => {
-      const pathStyle = executionPathStyleForPlatform(process.platform);
-      if (!pathStyle) {
-        throw new DomainError(
-          "mesh_execution_path_invalid",
-          "The worker operating system does not provide supported path semantics.",
-        );
-      }
-      const trustedRoot = await resolveTrustedExecutionRoot(getMeshWorkerDirectory(), request.executionRoot, pathStyle);
+      const trustedRoot = await resolveTrustedExecutionRoot(getMeshWorkerDirectory(), request.executionRoot);
       const directory = resolveMeshExecutionPath(trustedRoot, request.directory);
       request = { ...request, executionRoot: trustedRoot.executionRoot, directory };
       this.findRetainedRuntime(request);
@@ -369,7 +339,7 @@ export class MeshTerminalGateway {
     const pathStyle = executionPathStyleForPlatform(process.platform);
     if (
       !pathStyle
-      || !isAbsoluteExecutionPath(lease.request.directory, pathStyle)
+      || !isAbsoluteExecutionPath(lease.request.directory)
     ) {
       throw new DomainError(
         "mesh_execution_path_invalid",

@@ -73,7 +73,11 @@ restart/update fallback, replacement rebuild, emergency shell, stop/arise and
 the normal in-container install/build/sanity suite. It preserves pre-existing
 Docker volumes and cleans only its owned containers, image, new attached volumes,
 agent and temporary application directory. Private reports remain in the
-printed temporary evidence directory.
+printed temporary evidence directory. `provenance.json` records the source
+revision, the controller's published revision, and both binary digests. The
+controller and cloned checkout must match the source revision. For a separate
+Linux worker, retain its matching build record too: a digest identifies the
+installed artifact, not the source revision it was built from.
 
 On macOS, build the native controller first, then the matching Linux worker:
 
@@ -247,7 +251,11 @@ or temporary directories.
 
 Derive concurrency from discovered E2E files, available CPUs and
 `CLANKY_TEST_MAX_WORKERS`. Available workers take the next file instead of
-waiting for a fixed alphabetic shard. Do not maintain per-file runtime weights,
+waiting for a fixed alphabetic shard. Start long journeys first only while
+alternating four-worker runs show a shorter tail. The required Linux Mesh job
+measures the isolated run with info logs, unlike the concurrent suite.
+Report each failed file immediately and print the ordered summary without
+repeating its diagnostics. Do not maintain per-file runtime weights,
 arbitrary shard counts, or retries; serialize only for a documented
 resource/isolation constraint.
 

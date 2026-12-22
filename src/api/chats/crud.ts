@@ -313,7 +313,7 @@ export const chatsCrudRoutes = defineRoutes({
     },
 
     async PATCH(req: Request, ctx): Promise<Response> {
-      const existing = await chatManager.getChat(ctx.params["id"]!);
+      const existing = await chatManager.getChatSummary(ctx.params["id"]!);
       if (!existing) {
         return errorResponse("not_found", "Chat not found", 404);
       }
@@ -358,7 +358,7 @@ export const chatsCrudRoutes = defineRoutes({
     },
 
     async DELETE(_req: Request, ctx): Promise<Response> {
-      const chat = await chatManager.getChat(ctx.params["id"]!);
+      const chat = await chatManager.getChatSummary(ctx.params["id"]!);
       if (!chat) {
         return errorResponse("not_found", "Chat not found", 404);
       }

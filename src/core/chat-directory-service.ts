@@ -122,7 +122,7 @@ export class ChatDirectoryService {
 
   async getPlanningFile(chatId: string, file: "plan" | "status") {
     return this.withDirectory(chatId, async ({ executor, directory }) => {
-      const paths = new ManagedPathService(executor.pathStyle);
+      const paths = new ManagedPathService();
       const path = file === "plan"
         ? paths.getPlanFilePath(directory)
         : paths.getStatusFilePath(directory);
@@ -336,7 +336,7 @@ export class ChatDirectoryService {
       const group = chat.state.worktree?.group;
       if (group) {
         const canonical = await requireRepositoryGroupDirectory(executor, group, chat.state.worktree?.worktreePath);
-        if (!executionPathsEqual(directory, canonical, executor.pathStyle)) {
+        if (!executionPathsEqual(directory, canonical)) {
           throw new DomainError("chat_directory_unavailable", "The chat's execution directory no longer matches its repository group.");
         }
         directory = canonical;
@@ -348,7 +348,7 @@ export class ChatDirectoryService {
         const canonical = await GitService.withExecutor(executor).assertCanonicalManagedWorktreePath(
           chat.config.directory, chat.config.id, worktreePath,
         );
-        if (!executionPathsEqual(directory, canonical, executor.pathStyle)) {
+        if (!executionPathsEqual(directory, canonical)) {
           throw new DomainError("chat_directory_unavailable", "The chat's execution directory no longer matches its worktree.");
         }
         directory = canonical;

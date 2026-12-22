@@ -39,7 +39,7 @@ export function inferExecutionPathStyle(path: string): ExecutionPathStyle | null
   return value.startsWith("/") && !value.includes("\0") ? "posix" : null;
 }
 
-export function normalizeExecutionRoot(root: string, _style: ExecutionPathStyle): string {
+export function normalizeExecutionRoot(root: string): string {
   const value = assertPathValue(root, "Execution root");
   if (!posix.isAbsolute(value)) {
     throw new ExecutionPathError("invalid_root", "The execution root must be absolute.");
@@ -47,65 +47,65 @@ export function normalizeExecutionRoot(root: string, _style: ExecutionPathStyle)
   return posix.resolve(value);
 }
 
-export function isExecutionPathWithinRoot(root: string, candidate: string, _style: ExecutionPathStyle): boolean {
+export function isExecutionPathWithinRoot(root: string, candidate: string): boolean {
   const relative = posix.relative(root, candidate);
   return relative === ""
     || (relative !== ".." && !relative.startsWith("../") && !posix.isAbsolute(relative));
 }
 
-export function resolveExecutionPath(root: string, requested: string, style: ExecutionPathStyle): string {
-  const resolved = resolveExecutionPathUnscoped(root, requested, style);
-  if (!isExecutionPathWithinRoot(normalizeExecutionRoot(root, style), resolved, style)) {
+export function resolveExecutionPath(root: string, requested: string): string {
+  const resolved = resolveExecutionPathUnscoped(root, requested);
+  if (!isExecutionPathWithinRoot(normalizeExecutionRoot(root), resolved)) {
     throw new ExecutionPathError("outside_root", "Requested path must stay within the execution root.");
   }
   return resolved;
 }
 
-export function resolveExecutionPathUnscoped(root: string, requested: string, style: ExecutionPathStyle): string {
-  return posix.resolve(normalizeExecutionRoot(root, style), assertPathValue(requested, "Requested path"));
+export function resolveExecutionPathUnscoped(root: string, requested: string): string {
+  return posix.resolve(normalizeExecutionRoot(root), assertPathValue(requested, "Requested path"));
 }
 
-export function resolveExecutionPathFromDirectory(directory: string, requested: string, style: ExecutionPathStyle): string {
-  const normalizedDirectory = normalizeExecutionPath(directory, style);
-  const normalizedRequested = normalizeExecutionPath(requested, style);
+export function resolveExecutionPathFromDirectory(directory: string, requested: string): string {
+  const normalizedDirectory = normalizeExecutionPath(directory);
+  const normalizedRequested = normalizeExecutionPath(requested);
   return posix.isAbsolute(normalizedRequested)
     ? normalizedRequested
     : normalizePathValue(posix.join(normalizedDirectory, normalizedRequested));
 }
 
-export function resolveExecutionPathWithinDirectory(directory: string, requested: string, style: ExecutionPathStyle): string {
-  const normalizedDirectory = normalizeExecutionPath(directory, style);
-  const resolved = resolveExecutionPathFromDirectory(normalizedDirectory, requested, style);
-  if (!isExecutionPathWithinRoot(normalizedDirectory, resolved, style)) {
+export function resolveExecutionPathWithinDirectory(directory: string, requested: string): string {
+  const normalizedDirectory = normalizeExecutionPath(directory);
+  const resolved = resolveExecutionPathFromDirectory(normalizedDirectory, requested);
+  if (!isExecutionPathWithinRoot(normalizedDirectory, resolved)) {
     throw new ExecutionPathError("outside_root", "Requested path must stay within the execution directory.");
   }
   return resolved;
 }
 
-export function executionPathsEqual(left: string, right: string, _style: ExecutionPathStyle): boolean {
+export function executionPathsEqual(left: string, right: string): boolean {
   return normalizePathValue(left) === normalizePathValue(right);
 }
 
-export function normalizeExecutionPath(path: string, _style: ExecutionPathStyle): string {
+export function normalizeExecutionPath(path: string): string {
   return normalizePathValue(assertPathValue(path, "Path"));
 }
 
-export function joinExecutionPath(_style: ExecutionPathStyle, ...parts: string[]): string {
+export function joinExecutionPath(...parts: string[]): string {
   return posix.join(...parts);
 }
 
-export function isAbsoluteExecutionPath(path: string, _style: ExecutionPathStyle): boolean {
+export function isAbsoluteExecutionPath(path: string): boolean {
   return posix.isAbsolute(path);
 }
 
-export function dirnameExecutionPath(path: string, _style: ExecutionPathStyle): string {
+export function dirnameExecutionPath(path: string): string {
   return posix.dirname(path);
 }
 
-export function basenameExecutionPath(path: string, _style: ExecutionPathStyle): string {
+export function basenameExecutionPath(path: string): string {
   return posix.basename(path);
 }
 
-export function relativeExecutionPath(from: string, to: string, _style: ExecutionPathStyle): string {
+export function relativeExecutionPath(from: string, to: string): string {
   return posix.relative(from, to);
 }

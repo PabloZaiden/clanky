@@ -272,8 +272,7 @@ export const chatsMessagingRoutes = defineRoutes({
       },
     },
     async POST(req: Request, ctx): Promise<Response> {
-      const existing = await chatManager.getChat(ctx.params["id"]!);
-      if (!existing) {
+      if (!await chatManager.getChatSummary(ctx.params["id"]!)) {
         return errorResponse("not_found", "Chat not found", 404);
       }
 

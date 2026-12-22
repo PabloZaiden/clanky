@@ -212,7 +212,7 @@ export const crudRoutes = defineRoutes({
       if (!automation) {
         return errorResponse("automation_not_found", "Automation not found", 404);
       }
-      const code = await automationManager.getGenerationDraft(automation.config.id);
+      const code = await automationManager.getGenerationDraft(automation);
       return Response.json({ code: code ?? "" });
     },
   },

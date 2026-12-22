@@ -3,6 +3,7 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { E2EApplication } from "./support/application";
 import { pollUntil } from "./support/polling";
+import { LIFECYCLE_TIMEOUT_MS } from "./support/timeouts";
 
 test("a user keeps a published visual after its source is removed and the server restarts", async () => {
   const application = await E2EApplication.create();
@@ -30,7 +31,8 @@ test("a user keeps a published visual after its source is removed and the server
     }, 201)).data;
     const htmlPath = join(application.runDirectory, "comparison.html");
     const imagePath = join(application.runDirectory, "comparison.svg");
-    await Bun.write(imagePath, '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="40"><rect width="100" height="40" fill="royalblue"/></svg>');
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="40"><rect width="100" height="40" fill="royalblue"/></svg>';
+    await Bun.write(imagePath, svg);
     await Bun.write(htmlPath, '<!doctype html><html><head></head><body><h1>Project comparison</h1><img src="comparison.svg" alt="Comparison"><img src="https://images.example.com/external.png" alt="External"></body></html>');
     await application.json(`/api/chats/${chat.config.id}/messages`, {
       method: "POST", body: JSON.stringify({
@@ -40,25 +42,26 @@ test("a user keeps a published visual after its source is removed and the server
       }),
     });
     const snapshotPath = `/api/chats/${chat.config.id}/snapshot?full=1`;
-    type Snapshot = { transcript: { logs: Array<{ details?: { htmlRender?: { id: string; title: string } } }> } };
-    const published = await pollUntil(async () => (await application.json<Snapshot>(snapshotPath)).data,
-      (snapshot) => snapshot.transcript.logs.some((entry) => entry.details?.htmlRender !== undefined),
-      { description: "published inline comparison", timeoutMs: 10_000, formatLastObserved: JSON.stringify });
-    const reference = published.transcript.logs.find((entry) => entry.details?.htmlRender)?.details?.htmlRender;
-    if (!reference) throw new Error("Published artifact reference unavailable");
-    expect(reference.title).toBe("Project comparison");
-    const artifactPath = `/api/chats/${chat.config.id}/html-renders/${reference.id}`;
-    expect(await (await application.request(artifactPath)).text()).toContain("data:image/svg+xml;base64,");
+    type Reference = { chatId: string; id: string; title: string };
+    async function readReference(signal?: AbortSignal) {
+      const snapshot = (await application.json<{
+        transcript: { logs: Array<{ details?: { htmlRender?: Reference } }> };
+      }>(snapshotPath, { signal })).data;
+      return snapshot.transcript.logs.find((entry) => entry.details?.htmlRender)?.details?.htmlRender;
+    }
+    const published = await pollUntil(readReference, (value): value is Reference => value !== undefined,
+      { description: "published inline comparison", timeoutMs: LIFECYCLE_TIMEOUT_MS });
     await rm(htmlPath);
     await rm(imagePath);
     await application.restart();
-    const restored = (await application.json<Snapshot>(snapshotPath)).data;
-    expect(restored.transcript.logs.some((entry) => entry.details?.htmlRender?.id === reference.id)).toBe(true);
-    const response = await application.request(artifactPath);
+    const restored = await readReference();
+    if (!restored) throw new Error("Restored artifact reference unavailable");
+    expect(restored).toMatchObject({ chatId: chat.config.id, id: published.id, title: "Project comparison" });
+    const response = await application.request(`/api/chats/${restored.chatId}/html-renders/${restored.id}`);
     expect(response.status).toBe(200);
     const html = await response.text();
     expect(html).toContain("Project comparison");
-    expect(html).toContain("data:image/svg+xml;base64,");
+    expect(html).toContain(`data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")}`);
     expect(html).toContain("https://images.example.com/external.png");
   } catch (error) {
     console.error(await application.diagnostics());

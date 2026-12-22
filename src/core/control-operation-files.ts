@@ -30,10 +30,10 @@ export async function prepareControlOperationFiles(
   })();
   try {
     const absolutePath = (path: string): string => {
-      if (!isAbsoluteExecutionPath(path, executor.pathStyle)) {
+      if (!isAbsoluteExecutionPath(path)) {
         throw new DomainError("control_file_path_invalid", "Control file references must be absolute paths on the execution host.");
       }
-      return normalizeExecutionRoot(path, executor.pathStyle);
+      return normalizeExecutionRoot(path);
     };
     const source = input.bodyFile ? absolutePath(input.bodyFile.path) : undefined;
     const headerSource = input.headersFile ? absolutePath(input.headersFile.path) : undefined;
@@ -49,13 +49,13 @@ export async function prepareControlOperationFiles(
     if (existing && !input.responseFile?.overwrite) {
       throw new DomainError("control_file_exists", "The response destination already exists; explicitly allow overwrite or choose another path.");
     }
-    const root = destination ? dirnameExecutionPath(destination, executor.pathStyle)
+    const root = destination ? dirnameExecutionPath(destination)
       : absolutePath(await executor.getEnvironmentVariable("TMPDIR") || "/tmp");
-    const reservation = joinExecutionPath(executor.pathStyle, root, `clanky-control-${crypto.randomUUID()}`);
+    const reservation = joinExecutionPath(root, `clanky-control-${crypto.randomUUID()}`);
     const created = await executor.exec("mkdir", ["-m", "700", reservation], { signal, timeout: 5_000, logFailures: false });
     if (!created.success) throw new DomainError("control_files_unavailable", "A private operation directory could not be created on the execution host.");
     temporaryDirectory = reservation;
-    const frozenPath = joinExecutionPath(executor.pathStyle, reservation, "request");
+    const frozenPath = joinExecutionPath(reservation, "request");
     let body: unknown;
     let headers: Record<string, string> | undefined;
     const raw = automation.execution?.requestFormat === "raw";
@@ -113,7 +113,7 @@ export async function prepareControlOperationFiles(
     if (headerSource) {
       const allowed = automation.execution?.requestHeaders ?? [];
       if (!allowed.length) throw new DomainError("control_headers_invalid", "This operation does not declare request headers.");
-      const frozenHeaders = joinExecutionPath(executor.pathStyle, reservation, "headers");
+      const frozenHeaders = joinExecutionPath(reservation, "headers");
       await freeze(headerSource, frozenHeaders, CONTROL_PRIVATE_HEADERS_MAX_BYTES);
       const parsed = z.record(z.string(), z.string()).parse(await readJson(frozenHeaders, CONTROL_PRIVATE_HEADERS_MAX_BYTES));
       const validatedHeaders: Record<string, string> = Object.create(null);
@@ -138,7 +138,7 @@ export async function prepareControlOperationFiles(
         const responseSignal = response.signal;
         if (!destination) throw new DomainError("control_response_file_required", "Choose a responseFile for this response.");
         const stream = responseBody ?? new Blob().stream();
-        const staged = joinExecutionPath(executor.pathStyle, reservation, "response");
+        const staged = joinExecutionPath(reservation, "response");
         if (!await executor.writeFile(staged, "")) {
           await stream.cancel();
           throw new DomainError("control_response_file_failed", "The response file could not be initialized.");

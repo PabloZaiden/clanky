@@ -134,7 +134,7 @@ export class LocalFileSystem {
         return { success: false, bytesWritten: 0, error: "Write aborted" };
       }
 
-      await mkdir(dirnameExecutionPath(path, this.pathStyle), { recursive: true });
+      await mkdir(dirnameExecutionPath(path), { recursive: true });
       const expectedOffset = options?.expectedOffset;
       if (expectedOffset !== undefined) {
         let currentSize = 0;
@@ -190,7 +190,7 @@ export class LocalFileSystem {
   async copyFile(sourcePath: string, destinationPath: string): Promise<boolean> {
     try {
       await mkdir(
-        dirnameExecutionPath(destinationPath, this.pathStyle),
+        dirnameExecutionPath(destinationPath),
         { recursive: true },
       );
       await copyFile(sourcePath, destinationPath);
@@ -270,11 +270,7 @@ export class LocalFileSystem {
         };
       }
       try {
-        const target = await stat(joinExecutionPath(
-          this.pathStyle,
-          path,
-          entry.name,
-        ));
+        const target = await stat(joinExecutionPath(path, entry.name));
         return {
           name: entry.name,
           kind: target.isDirectory() ? "directory" as const : "file" as const,
@@ -292,7 +288,7 @@ export class LocalFileSystem {
 
   async writeFile(path: string, content: string): Promise<boolean> {
     try {
-      await mkdir(dirnameExecutionPath(path, this.pathStyle), { recursive: true });
+      await mkdir(dirnameExecutionPath(path), { recursive: true });
       await Bun.write(path, content);
       return true;
     } catch {
@@ -327,7 +323,7 @@ export class LocalFileSystem {
         }
       }
       const destinationParent = await this.getFileMetadata(
-        dirnameExecutionPath(destinationPath, this.pathStyle),
+        dirnameExecutionPath(destinationPath),
         { includeContentHash: false },
       );
       if (destinationParent && destinationParent.kind !== "directory") {
@@ -337,7 +333,7 @@ export class LocalFileSystem {
         };
       }
       await mkdir(
-        dirnameExecutionPath(destinationPath, this.pathStyle),
+        dirnameExecutionPath(destinationPath),
         { recursive: true },
       );
       // Pre-deleting would break the atomic replacement used by completed uploads.
@@ -366,7 +362,7 @@ export class LocalFileSystem {
         return { success: false, errorCode: "incompatible_type" };
       }
       const destinationParent = await this.getFileMetadata(
-        dirnameExecutionPath(destinationPath, this.pathStyle),
+        dirnameExecutionPath(destinationPath),
         { includeContentHash: false },
       ).catch(() => null);
       if (destinationParent && destinationParent.kind !== "directory") {

@@ -45,7 +45,7 @@ export async function walkDirectoryTree(
     const listings = await Promise.allSettled(directories.map(async (directory) => {
       try {
         const entries = await executor.listDirectoryEntries(
-          joinExecutionPath(executor.pathStyle, rootDirectory, directory),
+          joinExecutionPath(rootDirectory, directory),
           { includeHidden: options.includeHidden, signal: options.signal },
         );
         return { directory, entries };
@@ -66,7 +66,7 @@ export async function walkDirectoryTree(
       }
       for (const entry of entries) {
         options.signal?.throwIfAborted();
-        const path = joinExecutionPath(executor.pathStyle, directory, entry.name);
+        const path = joinExecutionPath(directory, entry.name);
         const node: FileSystemTreeEntry = {
           path,
           kind: entry.kind,

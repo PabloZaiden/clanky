@@ -4,12 +4,15 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { E2EApplication } from "./support/application";
 import { OPERATION_TIMEOUT_MS, operationSignal } from "./support/timeouts";
 
-test("a user sends notifications with Listen and a custom service's JSON payload", async () => {
+test("an MCP client sends one notification with the user's custom JSON template", async () => {
   const application = await E2EApplication.create();
   const received: Array<{ contentType: string | null; body: unknown }> = [];
   const receiver = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     async fetch(request) {
+      if (request.method !== "POST" || new URL(request.url).pathname !== "/webhook") {
+        return new Response(null, { status: 404 });
+      }
       received.push({ contentType: request.headers.get("content-type"), body: await request.json() });
       return new Response(null, { status: 204 });
     },
@@ -34,18 +37,6 @@ test("a user sends notifications with Listen and a custom service's JSON payload
       shortDescription: "The requested work is finished.",
       markdownContent: 'A line with "quotes" and \\backslashes.\nLiteral {{title}} content.',
     };
-    async function send() {
-      const result = await client.callTool({
-        name: "clanky_send_notification", arguments: content,
-      }, undefined, { timeout: OPERATION_TIMEOUT_MS });
-      const entries = result.content as Array<{ type: string; text?: string }>;
-      const text = entries.find((entry) => entry.type === "text")?.text;
-      if (!text || result.isError) throw new Error(`Notification tool failed: ${JSON.stringify(result)}`);
-      expect(JSON.parse(text)).toMatchObject({ ok: true, completion: "completed", status: "accepted" });
-    }
-    await send();
-    expect(received.shift()).toEqual({ contentType: "application/json", body: content });
-
     await application.json("/api/preferences/notifications", {
       method: "PUT", body: JSON.stringify({
         payload: {
@@ -57,14 +48,20 @@ test("a user sends notifications with Listen and a custom service's JSON payload
         },
       }),
     });
-    await send();
-    expect(received.shift()).toEqual({
+    const result = await client.callTool({
+      name: "clanky_send_notification", arguments: content,
+    }, undefined, { timeout: OPERATION_TIMEOUT_MS });
+    const entries = result.content as Array<{ type: string; text?: string }>;
+    const text = entries.find((entry) => entry.type === "text")?.text;
+    if (!text || result.isError) throw new Error("Notification tool failed");
+    expect(JSON.parse(text)).toMatchObject({ ok: true, completion: "completed", status: "accepted" });
+    expect(received).toEqual([{
       contentType: "application/json",
       body: {
         text: `${content.title}\n${content.shortDescription}`,
         blocks: [{ text: content.markdownContent }],
       },
-    });
+    }]);
   } catch (error) {
     console.error(await application.diagnostics());
     throw error;

@@ -116,7 +116,7 @@ function lineNumberAt(source: string, index: number): number {
   return source.slice(0, index).split("\n").length;
 }
 
-async function validateTestArchitecture(): Promise<void> {
+async function discoverTests(): Promise<string[]> {
   const [allTests, e2eTests, e2eSources] = await Promise.all([
     globFiles(testFilePattern),
     globFiles(e2eTestFilePattern),
@@ -145,6 +145,7 @@ async function validateTestArchitecture(): Promise<void> {
       ...violations.map((violation) => `- ${violation}`),
     ].join("\n"));
   }
+  return e2eTests;
 }
 
 function resolveFileConcurrency(): number {
@@ -209,8 +210,7 @@ async function runFile(file: string, portRange: string, fileConcurrency: number)
 
 async function main(): Promise<void> {
   const mode = parseMode(process.argv[2]);
-  await validateTestArchitecture();
-  const discovered = await globFiles(e2eTestFilePattern);
+  const discovered = await discoverTests();
   const selected = mode === "mesh"
     ? discovered.filter((file) => file === meshTestFile)
     : mode === "all"
@@ -241,18 +241,17 @@ async function main(): Promise<void> {
     const portRange = workerPortRange(workerIndex, workerCapacity);
     while (nextFile < files.length) {
       const file = files[nextFile++]!;
-      results.push(await runFile(file, portRange, fileConcurrency));
+      const result = await runFile(file, portRange, fileConcurrency);
+      results.push(result);
+      if (result.exitCode !== 0) console.error(`\n== Failure: ${file} ==\n${result.output}`);
     }
   }
   await Promise.all(Array.from({ length: workerCapacity }, (_, index) => runWorker(index)));
   for (const result of results.sort((left, right) => left.file.localeCompare(right.file))) {
     const status = result.exitCode === 0 ? "PASS" : "FAIL";
     console.log(`\n== ${status}: ${result.file} (${(result.elapsedMs / 1000).toFixed(1)}s) ==`);
-    if (result.output.length > 0) {
-      console.log(result.output);
-    }
+    if (result.exitCode === 0 && result.output) console.log(result.output);
   }
-
   if (results.some((result) => result.exitCode !== 0)) {
     process.exitCode = 1;
     return;

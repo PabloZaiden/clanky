@@ -6,7 +6,6 @@ import { basename, join, posix, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { E2EApplication } from "./support/application";
 import {
-  currentEnvironment,
   findFreeLoopbackPort,
   startManagedProcess,
   stopManagedProcess,
@@ -62,24 +61,26 @@ const hostKey = join(fixtures, "host-key");
 const agentSocket = join(fixtures, "agent.s");
 const sshImage = `clanky-self-hosting-sshd:${basename(app.runDirectory)}`;
 const sshName = `clanky-self-hosting-repository-${basename(app.runDirectory)}`;
-const environment = currentEnvironment({
-  ...Object.fromEntries(Object.keys(process.env).filter((name) => name.startsWith("CLANKY_WORKER_")).map((name) => [name, undefined])),
+const environment: Record<string, string> = {
   HOME: app.homeDirectory,
   CLANKY_DATA_DIR: app.dataDirectory,
-  CLANKY_DISABLE_PASSKEY: undefined,
-  GH_TOKEN: undefined,
-  GITHUB_TOKEN: undefined,
-  COPILOT_GITHUB_TOKEN: undefined,
   XDG_CONFIG_HOME: join(app.homeDirectory, ".config"),
+  XDG_CACHE_HOME: join(app.homeDirectory, ".cache"),
+  XDG_DATA_HOME: join(app.homeDirectory, ".local/share"),
+  XDG_STATE_HOME: join(app.homeDirectory, ".local/state"),
   DOCKER_CONFIG: join(app.homeDirectory, ".docker"),
-});
+};
+for (const name of ["PATH", "TMPDIR", "LANG", "LC_ALL", "TZ", "DOCKER_HOST"]) {
+  const value = process.env[name];
+  if (value !== undefined) environment[name] = value;
+}
 type Inspection = {
   Id: string;
   State: { Running: boolean };
   Mounts: Array<{ Type: string; Name?: string; Source: string; Destination: string }>;
 };
 type Snapshot = {
-  job: { config: { id: string }; state: { status: string; error?: { message: string } } };
+  job: { config: { id: string }; state: { status: string; currentStep?: string; error?: { message: string } } };
 };
 type Workspace = { id: string; name: string; executionHostBinding: unknown };
 const preexistingVolumes = new Set<string>();
@@ -188,7 +189,7 @@ if [ "$#" -eq 1 ] && [ "$1" = --version ]; then
   original=$(cat /var/lib/clanky/acceptance-release/vendor-copilot)
   exec "$original" "$@"
 fi
-exec bun ${quote(posix.join(sourceMount.Destination, "tests/e2e/providers/copilot-native.ts"))} "$@"
+exec bun --no-env-file ${quote(posix.join(sourceMount.Destination, "tests/e2e/providers/copilot-native.ts"))} "$@"
 `);
   // Only release bytes and external AI/auth traffic are deterministic. The real
   // pinned installer, its checksum, worker enrollment, TLS and Mesh stay intact.
@@ -244,8 +245,9 @@ async function finishJob(id: string) {
     if (seedingError) throw seedingError;
     lastSnapshot = await api<Snapshot>(`/api/provisioning-jobs/${id}`);
     const state = lastSnapshot.job.state;
-    assert(!["failed", "cancelled"].includes(state.status), `Provisioning ${state.status}: ${state.error?.message ?? "No error message"}`);
-    return state.status === "completed" ? lastSnapshot : undefined;
+    if (["pending", "running", "verifying"].includes(state.status)) return undefined;
+    assert(state.status === "completed", `Provisioning ${state.status} at ${state.currentStep ?? "unknown step"}: ${state.error?.message ?? "No error message"}`);
+    return lastSnapshot;
   }, 720_000);
 }
 async function verifyWorkspace() {
@@ -275,6 +277,8 @@ async function waitForWorkspace() {
 try {
   await Promise.all([mkdir(projectBase), mkdir(fixtures)]);
   assert(!(await command(["git", "-C", source, "status", "--porcelain"])).stdout.trim(), "Use a clean committed source checkout; Git clone would omit local changes.");
+  const sourceRevision = (await command(["git", "-C", source, "rev-parse", "HEAD"])).stdout.trim();
+  const controllerDigest = workerBinary === binary ? expectedDigest : createHash("sha256").update(await readFile(binary)).digest("hex");
   assert(await Bun.file(join(source, ".devcontainer/devcontainer.json")).exists(), "The source must include Clanky's real devcontainer.");
   for (const name of (await command(["docker", "volume", "ls", "-q"])).stdout.trim().split(/\s+/).filter(Boolean)) preexistingVolumes.add(name);
   const hostAddress = values["controller-host"] ?? (await command(["docker", "network", "inspect", "bridge", "--format", "{{(index .IPAM.Config 0).Gateway}}"])).stdout.trim();
@@ -356,6 +360,14 @@ exec ${quote(git)} "$@"
     const result = await command(["curl", "--silent", "--show-error", "--fail", "--cacert", certificate, `${baseUrl}/api/health`], { allowFailure: true });
     return result.exitCode === 0 ? true : undefined;
   });
+  const buildInfo = await api<{ revision: string }>("/api/frontend/build-info.json");
+  const provenance = {
+    platform: process.platform, sourceRevision,
+    controller: { revision: buildInfo.revision, sha256: controllerDigest },
+    worker: { binary: workerBinary, sha256: expectedDigest },
+  };
+  await writeFile(join(reportDirectory, "provenance.json"), JSON.stringify(provenance, null, 2));
+  assert(buildInfo.revision === sourceRevision, `Controller revision ${buildInfo.revision} does not match source ${sourceRevision}`);
   const login = await fetch(`${baseUrl}/api/auth/password/login`, {
     method: "POST", signal: AbortSignal.timeout(10_000), tls: { ca: trustedCertificate, rejectUnauthorized: true },
     headers: { origin: baseUrl, "content-type": "application/json" }, body: JSON.stringify({ username: "acceptance", password }),
@@ -401,6 +413,8 @@ exec ${quote(git)} "$@"
   const workspace = (await api<Workspace[]>("/api/workspaces?sensitive=true")).find((entry) => entry.name === provisionRequest.name);
   assert(workspace, "Provisioning did not publish its workspace");
   workspaceId = workspace.id;
+  const checkoutRevision = (await workspaceExec("git rev-parse HEAD")).stdout.trim();
+  assert(checkoutRevision === sourceRevision, `Cloned revision ${checkoutRevision} does not match source ${sourceRevision}`);
   const originalBinding = JSON.stringify(workspace.executionHostBinding);
   const initialContainer = containerId;
   await workspaceExec(`test -n "$COPILOT_HOME"
@@ -476,6 +490,8 @@ test "$(docker run --rm acceptance-dind)" = acceptance-dind`, false, 120_000);
   await hostCommand("exec", ["sh", "/var/lib/clanky/launcher.sh"]);
   await waitForWorkspace();
   await api(`/api/workspaces/${workspaceId}/environment/stop`, "POST");
+  const stopped = await api<{ running: boolean; containerId: string | null }>(`/api/workspaces/${workspaceId}/environment`);
+  assert(stopped.running === false && stopped.containerId === containerId, "Stop did not retain the same stopped environment");
   const arise = await api<Snapshot>("/api/provisioning-jobs", "POST", {
     name: "Recover owned environments", executionHost: host, mode: "arise",
     repoUrl: "", basePath: "", provider: "copilot", adapter: "copilot",

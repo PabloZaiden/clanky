@@ -93,11 +93,7 @@ export class CommandExecutorImpl implements CommandExecutor {
   }
 
   private async resolveExecutionDirectory(): Promise<string> {
-    return resolveExecutionPathUnscoped(
-      process.cwd(),
-      this.directory,
-      this.pathStyle,
-    );
+    return resolveExecutionPathUnscoped(process.cwd(), this.directory);
   }
 
   async getEnvironmentVariable(name: string): Promise<string | null> {

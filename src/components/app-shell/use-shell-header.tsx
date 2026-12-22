@@ -5,7 +5,7 @@ import {
   type SidebarNode,
   type WebAppRoute,
 } from "@pablozaiden/webapp/web";
-import type { UseAutomationsResult } from "../../hooks/useAutomations";
+import type { AutomationHistory } from "../../hooks/useAutomations";
 import type { ShellDialogComposition } from "./shell-dialog-composition";
 import {
   getChatCodeExplorerRootDirectory,
@@ -50,7 +50,8 @@ interface UseShellHeaderOptions {
   composeExecutionHost: ExecutionHostDescriptor | null;
   selectedAutomation: Automation | null;
   chatsLoading: boolean;
-  automations: UseAutomationsResult;
+  automationsLoading: boolean;
+  automationRuns: AutomationHistory["runs"];
   terminalSessions: import("@/shared").TerminalSession[];
   workspaces: Workspace[];
   editingAutomationId: ShellDialogComposition["editingAutomationId"];
@@ -218,7 +219,8 @@ export function useShellHeader({
   composeExecutionHost,
   selectedAutomation,
   chatsLoading,
-  automations,
+  automationsLoading,
+  automationRuns,
   terminalSessions,
   workspaces,
   editingAutomationId,
@@ -241,15 +243,8 @@ export function useShellHeader({
           badgeVariant: headerNode.badgeVariant,
         }
       : null;
-    const automationRun = route.view === "automation-run"
-      ? (() => {
-          const automationId = getRouteString(route, "automationId");
-          const runId = getRouteString(route, "runId");
-          return automationId && runId
-            ? (automations.runsByAutomationId[automationId] ?? []).find((item) => item.id === runId) ?? null
-            : null;
-        })()
-      : null;
+    const runId = route.view === "automation-run" ? getRouteString(route, "runId") : undefined;
+    const automationRun = runId ? automationRuns?.find((item) => item.id === runId) : null;
     const scopeSubtitle = getHeaderScopeSubtitle({
       route,
       composeKind,
@@ -320,7 +315,7 @@ export function useShellHeader({
         return { title: "Worker update" };
       case "automation": {
         const automationId = getRouteString(route, "automationId");
-        if (automationId && !selectedAutomation && !automations.loading) {
+        if (automationId && !selectedAutomation && !automationsLoading) {
           return { title: "Automation not found" };
         }
         const automation = selectedAutomation;
@@ -413,8 +408,8 @@ export function useShellHeader({
         return {};
     }
   }, [
-    automations.loading,
-    automations.runsByAutomationId,
+    automationsLoading,
+    automationRuns,
     chatId,
     chatsLoading,
     composeKind,

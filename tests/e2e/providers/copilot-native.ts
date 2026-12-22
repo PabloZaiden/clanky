@@ -1,5 +1,5 @@
 /**
- * External Copilot SDK stdio peer with durable sessions and immediate steering.
+ * External Copilot SDK stdio peer with durable sessions.
  */
 
 import { mkdir, readdir } from "node:fs/promises";
@@ -8,10 +8,9 @@ import { join } from "node:path";
 import { parseJsonRpcMessage, type JsonRpcId, type JsonRpcMessage } from "./codex-json-rpc";
 import { readCopilotImageReceipts } from "./image-input";
 import { inspectAttachedFiles } from "./file-input";
-import { createPng } from "../support/png-fixtures";
-import { SECRET_TOOL, consumeSecretFile, secretRequest, secretUnavailable } from "./secret-file";
+import { SECRET_TOOL, consumeSecretFile, secretRequest } from "./secret-file";
 import {
-  BACKGROUND_DELEGATED, backgroundControlRequests, backgroundFollowUp, backgroundWork, readBackgroundFile, type BackgroundWork,
+  BACKGROUND_DELEGATED, backgroundControlRequests, backgroundWork, readBackgroundFile, type BackgroundWork,
 } from "./background-work";
 
 const MAX_FRAME_BYTES = 96 * 1024 * 1024;
@@ -26,15 +25,13 @@ interface Session {
   processing: boolean;
   prompt: string;
   events: Array<Record<string, unknown>>;
-  result?: string;
   control?: {
     requests: Array<{ name: string; input: Record<string, unknown> }>;
     results: unknown[];
   };
-  backgroundResult?: string;
   usage: Record<string, { inputTokens: number; outputTokens: number; reasoningTokens: number; cacheReadTokens: number; cacheWriteTokens: number }>;
   children?: Array<{
-    id: string; toolCallId: string; description: string; prompt: string; status: string; startedAt: string; parentId?: string;
+    id: string; toolCallId: string; description: string; prompt: string; status: string; startedAt: string;
   }>;
 }
 
@@ -151,7 +148,7 @@ function extractMcpServerKeys(params: Record<string, unknown>): string[] {
 
 function execute(session: Session): void {
   if (session.prompt.includes("[mcp-check]")) {
-    finish(session, `MCP state: ${JSON.stringify({ pid: process.pid, mcpServerKeys: session.mcpServerKeys })}`);
+    finish(session, `MCP state: ${JSON.stringify({ mcpServerKeys: session.mcpServerKeys })}`);
     return;
   }
   const sshKey = /\[ssh-key-check:([^\]\r\n]+)\]/.exec(session.prompt)?.[1];
@@ -166,11 +163,7 @@ function execute(session: Session): void {
   const secret = secretRequest(session.prompt);
   if (secret) {
     if (session.tools.some((tool) => tool.name === SECRET_TOOL)) requestTool(session, SECRET_TOOL, secret);
-    else void secretUnavailable(session.prompt, session.directory).then((text) => { finish(session, text); return save(); });
-    return;
-  }
-  if (session.backgroundResult) {
-    finish(session, backgroundFollowUp(session.prompt, session.backgroundResult));
+    else finish(session, "Secret tool unavailable.");
     return;
   }
   const requests = session.prompt.split("\n")
@@ -222,76 +215,45 @@ async function toolResult(params: Record<string, unknown>): Promise<void> {
       return;
     }
     session.control = undefined;
-    let planningReceipt = "";
-    if (session.prompt.includes("<promise>PLAN_READY</promise>")) {
-      await mkdir(join(session.directory, ".clanky-planning"), { recursive: true });
-      await Bun.write(join(session.directory, ".clanky-planning", "plan.md"), "# Project collaboration plan\nUse the inspected project reference.");
-      await Bun.write(join(session.directory, ".clanky-planning", "status.md"), "Project reference inspected; awaiting plan approval.");
-      planningReceipt = "\n<promise>PLAN_READY</promise>";
-    }
-    finish(session, `Control results: ${JSON.stringify(control.results)}${planningReceipt}`);
+    finish(session, `Control results: ${JSON.stringify(control.results)}`);
     return;
   }
-  if (name === "clanky_list_workspaces") {
-    session.result = `Agent received: ${session.prompt}\nClanky workspace list: ${JSON.stringify(result)}`;
-    const workspace = result?.items?.[0];
-    if (session.prompt.includes("open the workspace") && workspace?.id) {
-      requestTool(session, "clanky_ui_action", {
-        action: { type: "open_workspace", workspaceId: workspace.id },
-      });
-      return;
-    }
-  } else {
-    session.result += `\nBrowser action: ${JSON.stringify(result)}`;
-  }
-  finish(session, session.result ?? `Tool failure: ${String(params["error"])}`);
+  finish(session, `Agent received: ${session.prompt}\nClanky workspace list: ${JSON.stringify(result)}`);
 }
 
 async function sendInput(session: Session | undefined, params: Record<string, unknown>, id: JsonRpcId): Promise<void> {
   if (!session) throw new Error("Copilot session unavailable.");
+  if (session.processing) throw new Error("The Copilot native journey sent overlapping turns.");
   const messageId = crypto.randomUUID();
   const prompt = String(params["prompt"]);
   const fileReceipt = await inspectAttachedFiles(prompt, session.directory, [session.prompt]);
-  const promptWithImages = [prompt, ...readCopilotImageReceipts(params["attachments"]), fileReceipt].filter(Boolean).join("\n");
-  if (session.processing && params["mode"] !== "immediate") throw new Error("Active input requires immediate mode.");
+  session.prompt = [prompt, ...readCopilotImageReceipts(params["attachments"]), fileReceipt].filter(Boolean).join("\n");
   write({ id, result: { messageId } });
   event(session, "user.message", { messageId, content: prompt });
-  if (session.processing) {
-    session.prompt += `\nSteered instruction: ${promptWithImages}`;
-    execute(session);
-  } else {
-    session.processing = true;
-    session.prompt = promptWithImages;
-    event(session, "assistant.turn_start", { turnId: crypto.randomUUID() });
-    const delegated = backgroundWork(prompt);
-    const releaseFile = /\[wait-for-file:([^\]\r\n]+)\]/.exec(prompt)?.[1];
-    if (delegated) {
-      if (prompt.includes("<promise>PLAN_READY</promise>")) {
-        void startBackground(session, delegated);
-      } else {
-        finish(session, BACKGROUND_DELEGATED);
-        await save();
-        void startBackground(session, delegated);
-      }
-    } else if (prompt.includes("[confirm-implementation]")) {
-      const requestId = crypto.randomUUID();
-      userQuestions.set(requestId, session);
-      write({ id: requestId, method: "userInput.request", params: {
-        sessionId: session.id, requestId, question: "Proceed with the approved implementation plan?",
-        choices: ["Proceed"], allowFreeform: false,
-      } });
-    } else if (releaseFile) {
-      const controller = new AbortController();
-      waiting.set(session.id, controller);
-      event(session, "assistant.message", { messageId: crypto.randomUUID(), content: "Waiting for the integration input file." });
-      void completeAfterInputFile(session, releaseFile, controller).catch((error: unknown) => {
-        event(session, "session.error", { errorType: "protocol", message: String(error) });
-        idle(session);
-      });
-    } else if (!prompt.startsWith("Wait for a steering instruction")) {
-      if (!await handleProjectInput(session)) execute(session);
-    }
-  }
+  session.processing = true;
+  event(session, "assistant.turn_start", { turnId: crypto.randomUUID() });
+  const delegated = backgroundWork(prompt);
+  const releaseFile = /\[wait-for-file:([^\]\r\n]+)\]/.exec(prompt)?.[1];
+  if (delegated) {
+    finish(session, BACKGROUND_DELEGATED);
+    await save();
+    void startBackground(session, delegated);
+  } else if (prompt.includes("[confirm-implementation]")) {
+    const requestId = crypto.randomUUID();
+    userQuestions.set(requestId, session);
+    write({ id: requestId, method: "userInput.request", params: {
+      sessionId: session.id, requestId, question: "Proceed with the approved implementation plan?",
+      choices: ["Proceed"], allowFreeform: false,
+    } });
+  } else if (releaseFile) {
+    const controller = new AbortController();
+    waiting.set(session.id, controller);
+    event(session, "assistant.message", { messageId: crypto.randomUUID(), content: "Waiting for the integration input file." });
+    void completeAfterInputFile(session, releaseFile, controller).catch((error: unknown) => {
+      event(session, "session.error", { errorType: "protocol", message: String(error) });
+      idle(session);
+    });
+  } else if (!await handleProjectInput(session)) execute(session);
   await save();
 }
 
@@ -329,24 +291,12 @@ function startBackground(session: Session, work: BackgroundWork): Promise<void> 
     id: crypto.randomUUID(), toolCallId: crypto.randomUUID(), description: "Workspace inventory",
     prompt: "Inspect the reusable modules and report the inventory.", status: "running", startedAt: new Date().toISOString(),
   };
-  const nested = {
-    id: crypto.randomUUID(), toolCallId: crypto.randomUUID(), description: "Inventory verification",
-    prompt: "Verify the inventory findings.", status: "completed", startedAt: new Date().toISOString(), parentId: child.id,
-  };
-  session.children = [child, nested];
-  for (const agent of session.children) {
-    event(session, "subagent.started", {
-      agentName: "explore", agentDescription: agent.description, agentDisplayName: agent.description,
-      toolCallId: agent.toolCallId, parentId: agent.parentId,
-    }, agent.id);
-    event(session, "user.message", { messageId: `${agent.id}:input`, content: agent.prompt }, agent.id);
-  }
-  event(session, "assistant.message", { messageId: `${nested.id}:response`, content: "Nested review complete." }, nested.id);
-  event(session, "assistant.idle", {}, nested.id);
-  event(session, "subagent.completed", { agentName: "explore", toolCallId: nested.toolCallId }, nested.id);
-  event(session, "assistant.message_start", { messageId: `${child.id}:response` }, child.id);
-  event(session, "assistant.message_delta", { messageId: `${child.id}:response`, deltaContent: "Inspecting reusable modules..." }, child.id);
-  event(session, "assistant.reasoning_delta", { reasoningId: `${child.id}:reasoning`, deltaContent: "Checking the reusable modules." }, child.id);
+  session.children = [child];
+  event(session, "subagent.started", {
+    agentName: "explore", agentDescription: child.description, agentDisplayName: child.description,
+    toolCallId: child.toolCallId,
+  }, child.id);
+  event(session, "user.message", { messageId: `${child.id}:input`, content: child.prompt }, child.id);
   const controller = new AbortController();
   // This owned native child outlives the admitting principal turn, not its session.
   const operation = continueBackground(session, work, controller.signal)
@@ -364,19 +314,13 @@ function startBackground(session: Session, work: BackgroundWork): Promise<void> 
 async function continueBackground(session: Session, work: BackgroundWork, signal: AbortSignal): Promise<void> {
   const report = await readBackgroundFile(work.resultPath, signal);
   if (report === undefined) return;
-  const child = session.children?.find((entry) => !entry.parentId);
+  const child = session.children?.[0];
   if (child) {
-    event(session, "tool.execution_start", { toolCallId: `${child.id}:read`, toolName: "read_file", arguments: { path: work.resultPath } }, child.id);
-    event(session, "tool.execution_complete", { toolCallId: `${child.id}:read`, result: {
-      contents: report, content: [{ type: "image", mimeType: "image/png", data: createPng(2, 2).toString("base64") }],
-    }, success: true }, child.id);
-    event(session, "assistant.reasoning", { reasoningId: `${child.id}:reasoning`, content: "Checking the reusable modules. The inventory is ready." }, child.id);
     event(session, "assistant.message", { messageId: `${child.id}:response`, content: `Subagent findings: ${report}` }, child.id);
     event(session, "assistant.idle", {}, child.id);
     child.status = "completed";
     event(session, "subagent.completed", { agentName: "explore", toolCallId: child.toolCallId }, child.id);
   }
-  session.backgroundResult = report;
   session.processing = true;
   event(session, "assistant.turn_start", { turnId: crypto.randomUUID() });
   const toolCallId = crypto.randomUUID();
@@ -389,15 +333,8 @@ async function continueBackground(session: Session, work: BackgroundWork, signal
     results.push(await requestToolAsync(session, request.name, request.input));
   }
   const controlLine = requests.length ? `\nBackground control results: ${JSON.stringify(results)}` : "";
-  event(session, "assistant.message", { messageId: crypto.randomUUID(), content: `Background report: ${report}${controlLine}` });
-  await save();
-  if (await readBackgroundFile(work.releasePath, signal) === undefined) return;
-  if (session.prompt.includes("<promise>PLAN_READY</promise>")) {
-    await mkdir(join(session.directory, ".clanky-planning"), { recursive: true });
-    await Bun.write(join(session.directory, ".clanky-planning", "plan.md"), "Use the reviewed inventory to implement the requested changes.");
-    await Bun.write(join(session.directory, ".clanky-planning", "status.md"), "Inventory reviewed; awaiting plan approval.");
-    finish(session, "The delegated inventory is reviewed.\n<promise>PLAN_READY</promise>");
-  } else idle(session);
+  if (signal.aborted) return;
+  finish(session, `Background report: ${report}${controlLine}`);
   await save();
 }
 
@@ -415,14 +352,7 @@ async function completeAfterInputFile(session: Session, path: string, controller
     }
     if (controller.signal.aborted) return;
     const input = await Bun.file(path).text();
-    if (session.prompt.includes("<promise>PLAN_READY</promise>")) {
-      await mkdir(join(session.directory, ".clanky-planning"), { recursive: true });
-      await Bun.write(join(session.directory, ".clanky-planning", "plan.md"), input);
-      await Bun.write(join(session.directory, ".clanky-planning", "status.md"), "Plan prepared for review.");
-      finish(session, `${input}\n<promise>PLAN_READY</promise>`);
-    } else {
-      finish(session, `Integration input: ${input}`);
-    }
+    finish(session, `Integration input: ${input}`);
     await save();
   } finally {
     if (waiting.get(session.id) === controller) waiting.delete(session.id);

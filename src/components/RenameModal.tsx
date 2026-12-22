@@ -1,28 +1,23 @@
-/**
- * Modal component for renaming a chat.
- */
-
 import { useEffect, useRef, useState } from "react";
 import { Modal } from "@pablozaiden/webapp/web";
 import { Button } from "./common";
 
-export interface RenameChatModalProps {
-  /** Whether the modal is open */
+interface RenameModalProps {
+  target: "Chat" | "Terminal";
   isOpen: boolean;
-  /** Callback when modal should close */
   onClose: () => void;
-  /** Current chat name */
   currentName: string;
-  /** Callback to rename the chat */
   onRename: (newName: string) => Promise<void>;
 }
 
-export function RenameChatModal({
+export function RenameModal({
+  target,
   isOpen,
   onClose,
   currentName,
   onRename,
-}: RenameChatModalProps) {
+}: RenameModalProps) {
+  const inputId = target === "Chat" ? "chat-name" : "session-name";
   const [name, setName] = useState(currentName);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -86,7 +81,7 @@ export function RenameChatModal({
     <Modal
       isOpen={isOpen}
       onClose={handleCancel}
-      title="Rename Chat"
+      title={`Rename ${target}`}
       size="sm"
       closeOnOverlayClick={!loading}
       footer={(
@@ -108,14 +103,14 @@ export function RenameChatModal({
       <form onSubmit={handleSubmit}>
         <div>
           <label
-            htmlFor="chat-name"
+            htmlFor={inputId}
             className="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300"
           >
-            Chat Name
+            {target} Name
           </label>
           <input
             ref={inputRef}
-            id="chat-name"
+            id={inputId}
             type="text"
             value={name}
             onChange={(e) => {
@@ -125,7 +120,7 @@ export function RenameChatModal({
             disabled={loading}
             maxLength={100}
             className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-neutral-700 dark:border-gray-600 dark:text-gray-100 disabled:cursor-not-allowed disabled:opacity-50"
-            placeholder="Enter chat name"
+            placeholder={`Enter ${target.toLowerCase()} name`}
           />
           {error && (
             <p className="mt-1 text-sm text-red-600 dark:text-red-400">

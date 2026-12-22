@@ -68,7 +68,8 @@ Quick Chat in the sidebar.
   workspace and tools as its reasoning and action backend.
 - **General (global) Live voice:** When started outside a chat (such as on
   Home, a workspace, a server or Settings, or on a read-only chat), Live
-  requires **Quick Chat** (workspace and model) to be configured in
+  requires **Quick Chat** (a writable, non-archived workspace on this
+  controller and a model) to be configured in
   **Settings → Chats → Quick Chat**. Clanky creates and reuses one persistent
   workspace chat flagged as `Live Voice` in that Quick Chat workspace (syncing
   its model when Quick Chat's model changes), so your voice conversation
@@ -404,12 +405,12 @@ browser replaces its WebRTC transport, not its microphone capture.
 Closing the previous call cancels an in-flight change or closes its successor
 if already created, even if the browser has not received the new call ID.
 
-`GET /api/voice/live/:callId` reads owned call state. POST `heartbeat` accepts
-`{ "clientId", "context" }`; POST `close` accepts `{ "clientId" }`.
-POST `confirmations/:requestId` accepts `{ "clientId", "approved": true |
-false }`. These suffixes are relative to
-`/api/voice/live/:callId`. Approval IDs are one-shot, expiring,
-call-bound capabilities; they are not model tools.
+`GET /api/voice/live/:callId` reads owned call state. Relative to that path,
+POST `heartbeat` accepts `{ "clientId", "context" }` and POST `close` accepts
+`{ "clientId" }`. POST `camera` updates camera or screen sharing, POST `media`
+updates video and application audio state, and POST `snapshot` supplies a
+requested JPEG frame. Review agent operations through the backing chat's
+[control approval flow](control-chats.md#what-the-agent-can-do), not the call.
 
 All call routes require authentication and normal same-origin mutation policy.
 Operations reuse the originating authorization, with an immutable role/scope
@@ -419,10 +420,10 @@ endpoints are removed rather than aliased.
 
 ### Validation scope
 
-The compiled-app global journey uses deterministic external Live and native
-providers, real persistence/Git boundaries, originating-tab UI
-acknowledgements and visual-approval protocols. Native
-Control journeys remain independent of Live. The protocol fixture is not proof
+The compiled-app journeys use deterministic external Live and native providers
+to exercise chat-bound and Quick Chat-backed calls, delegation, camera frames,
+continuity and reset. Agent approvals are checked separately in the control
+journeys. The protocol fixture is not proof
 of WebRTC audio quality. Layout and media behavior are manually checked with
 Bun.WebView; physical microphone/speaker quality, mobile OS suspension and
 provider-specific connectivity require device/provider validation.

@@ -123,7 +123,7 @@ export type OAuthAuthorizationRecord = z.infer<typeof oauthAuthorizationSchema>;
 export type OAuthSessionRecord = z.infer<typeof oauthSessionSchema>;
 
 export interface OAuthTransaction {
-  accounts: Pick<ClankyAccountStore, "getUserById" | "getOwnerUser" | "getPreference" | "getPasskeyByUserId">;
+  accounts: Pick<ClankyAccountStore, "getUserById" | "getOwnerUser" | "getPreference">;
   getClient(issuer: string, clientId: string, now: number): Promise<OAuthClient | undefined>;
   countUnapprovedClients(issuer: string): Promise<number>;
   saveClient(issuer: string, client: OAuthClient, expiresAt: number): Promise<void>;

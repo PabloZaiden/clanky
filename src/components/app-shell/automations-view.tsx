@@ -8,7 +8,7 @@ import type {
 } from "@/shared";
 import { isAutomationCodeEnabled } from "@/shared/automation";
 import type { BranchInfo, ModelInfo } from "@/contracts";
-import type { UseAutomationsResult } from "../../hooks/useAutomations";
+import type { AutomationHistory, UseAutomationsResult } from "../../hooks/useAutomations";
 import { useMarkdownPreference, useTranscriptResource } from "../../hooks";
 import { ConversationViewer } from "../log-viewer";
 import {
@@ -432,12 +432,12 @@ function AutomationDetail({
   onGenerateAutomationCode,
   onTestAutomationCode,
   onDeleteRun,
-  onRefreshRuns,
+  runsError,
   onSavedEdit,
   onNavigate,
 }: {
   automation: Automation;
-  runs: AutomationRun[];
+  runs: AutomationHistory["runs"];
   workspaces: Workspace[];
   workspacesLoading: boolean;
   workspaceError: string | null;
@@ -457,16 +457,12 @@ function AutomationDetail({
   onGenerateAutomationCode: UseAutomationsResult["generateAutomationCode"];
   onTestAutomationCode: UseAutomationsResult["testAutomationCode"];
   onDeleteRun: UseAutomationsResult["deleteRun"];
-  onRefreshRuns: UseAutomationsResult["refreshRuns"];
+  runsError: AutomationHistory["error"];
   onSavedEdit: (automation: Automation) => void;
   onNavigate: (route: WebAppRoute) => void;
 }) {
   const workspace = workspaces.find((item) => item.id === automation.config.workspaceId) ?? null;
   const readOnly = useWorkspaceReadOnly();
-
-  useEffect(() => {
-    void onRefreshRuns(automation.config.id);
-  }, [automation.config.id, onRefreshRuns]);
 
   if (editing && !readOnly) {
     return (
@@ -515,14 +511,15 @@ function AutomationDetail({
       </section>
       <section className="space-y-3">
         <h2 className="text-sm font-semibold text-gray-900 dark:text-gray-100">Runs</h2>
-        <div>
-        <AutomationRunsList
-          automation={automation}
-          runs={runs}
-          onDeleteRun={onDeleteRun}
-          onNavigate={onNavigate}
-        />
-        </div>
+        {runsError && <ErrorState description={runsError} />}
+        {runs ? (
+          <AutomationRunsList
+            automation={automation}
+            runs={runs}
+            onDeleteRun={onDeleteRun}
+            onNavigate={onNavigate}
+          />
+        ) : !runsError && <LoadingState title="Loading runs" />}
       </section>
     </div>
   );
@@ -730,8 +727,7 @@ export function AutomationsView({
   onGenerateAutomationCode,
   onTestAutomationCode,
   onDeleteRun,
-  onRefreshRuns,
-  runsByAutomationId,
+  history,
   route,
   navigateWithinShell,
   branches,
@@ -757,8 +753,7 @@ export function AutomationsView({
   onGenerateAutomationCode: UseAutomationsResult["generateAutomationCode"];
   onTestAutomationCode: UseAutomationsResult["testAutomationCode"];
   onDeleteRun: UseAutomationsResult["deleteRun"];
-  onRefreshRuns: UseAutomationsResult["refreshRuns"];
-  runsByAutomationId: Record<string, AutomationRun[]>;
+  history: AutomationHistory;
   route: WebAppRoute;
   navigateWithinShell: (route: WebAppRoute) => void;
   branches: BranchInfo[];
@@ -797,7 +792,8 @@ export function AutomationsView({
     return (
       <AutomationDetail
         automation={automation}
-        runs={runsByAutomationId[automation.config.id] ?? []}
+        runs={history.automationId === automationId ? history.runs : undefined}
+        runsError={history.automationId === automationId ? history.error : undefined}
         workspaces={workspaces}
         workspacesLoading={false}
         workspaceError={null}
@@ -817,7 +813,6 @@ export function AutomationsView({
         onGenerateAutomationCode={onGenerateAutomationCode}
         onTestAutomationCode={onTestAutomationCode}
         onDeleteRun={onDeleteRun}
-        onRefreshRuns={onRefreshRuns}
         onSavedEdit={onSavedAutomationEdit}
         onNavigate={navigateWithinShell}
       />
@@ -835,7 +830,7 @@ export function AutomationsView({
         />
       );
     }
-    const initialRun = (runsByAutomationId[automationId] ?? []).find((run) => run.id === runId) ?? null;
+    const initialRun = history.runs?.find((run) => run.id === runId && run.automationId === automationId) ?? null;
     return (
       <AutomationRunDetail
         key={`automation-run:${runId}`}

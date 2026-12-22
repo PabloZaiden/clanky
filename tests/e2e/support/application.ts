@@ -9,11 +9,9 @@ import {
   currentEnvironment,
   findFreeLoopbackPort,
   readProcessDiagnostics,
-  requireCommand,
   startManagedProcess,
   stopManagedProcess,
   waitForHttp,
-  type CommandResult,
   type ManagedProcess,
 } from "./process";
 import { operationSignal } from "./timeouts";
@@ -25,12 +23,12 @@ import {
 const ROOT_DIR = resolve(import.meta.dir, "../../..");
 const BINARY_PATH = resolve(ROOT_DIR, "dist", "clanky");
 
-export interface ApplicationRequestOptions extends RequestInit {
+interface ApplicationRequestOptions extends RequestInit {
   apiKey?: string;
   includeOrigin?: boolean;
 }
 
-export interface JsonResponse<T> {
+interface JsonResponse<T> {
   status: number;
   headers: Headers;
   data: T;
@@ -46,6 +44,7 @@ export class E2EApplication {
   private disablePasskey = true;
   private requestHostname = "127.0.0.1";
   private port = 0;
+  private startCount = 0;
 
   private constructor(runDirectory: string) {
     this.runDirectory = runDirectory;
@@ -58,16 +57,18 @@ export class E2EApplication {
   static async create(): Promise<E2EApplication> {
     const runDirectory = await mkdtemp(join(tmpdir(), "clanky-e2e-"));
     const application = new E2EApplication(runDirectory);
-    await Promise.all([
+    const setup = await Promise.allSettled([
       mkdir(application.dataDirectory, { recursive: true, mode: 0o700 }),
       mkdir(application.homeDirectory, { recursive: true, mode: 0o700 }),
-      mkdir(application.providerBinDirectory, { recursive: true, mode: 0o700 }),
       mkdir(application.logsDirectory, { recursive: true, mode: 0o700 }),
-    ]);
-    await Promise.all([
       installExternalNativeCopilotProvider(application.providerBinDirectory),
       installExternalGitHubProvider(application.providerBinDirectory),
     ]);
+    const failed = setup.find((result) => result.status === "rejected");
+    if (failed) {
+      await application.cleanup().catch((error) => console.error("Application setup cleanup failed", error));
+      throw failed.reason;
+    }
     return application;
   }
 
@@ -76,10 +77,6 @@ export class E2EApplication {
       throw new Error("Application has not been started");
     }
     return `http://${this.requestHostname}:${String(this.port)}`;
-  }
-
-  get isRunning(): boolean {
-    return this.server !== null && this.server.child.exitCode === null;
   }
 
   async start(options: {
@@ -94,14 +91,13 @@ export class E2EApplication {
     this.disablePasskey = options.disablePasskey ?? true;
     this.requestHostname = options.requestHostname ?? this.requestHostname;
     this.port = options.port ?? await findFreeLoopbackPort();
-    const stdoutPath = join(this.logsDirectory, `server-${String(this.port)}.stdout.log`);
-    const stderrPath = join(this.logsDirectory, `server-${String(this.port)}.stderr.log`);
+    const logPrefix = join(this.logsDirectory, `server-${++this.startCount}-${this.port}`);
     const environment = currentEnvironment({
       CLANKY_DATA_DIR: this.dataDirectory,
       CLANKY_DISABLE_PASSKEY: this.disablePasskey ? "true" : undefined,
       CLANKY_HOST: "127.0.0.1",
       CLANKY_PORT: String(this.port),
-      CLANKY_LOG_LEVEL: "warn",
+      CLANKY_LOG_LEVEL: process.env["CLANKY_LOG_LEVEL"] ?? "warn",
       HOME: this.homeDirectory,
       NODE_ENV: "production",
       PATH: `${this.providerBinDirectory}${delimiter}${process.env["PATH"] ?? ""}`,
@@ -112,45 +108,36 @@ export class E2EApplication {
       {
         cwd: ROOT_DIR,
         env: environment,
-        stdoutPath,
-        stderrPath,
+        stdoutPath: `${logPrefix}.stdout.log`,
+        stderrPath: `${logPrefix}.stderr.log`,
       },
     );
     try {
       await waitForHttp(`${this.baseUrl}/api/health`, this.server);
     } catch (error) {
-      await this.stop();
+      await this.stop().catch((stopError) => console.error("Application startup cleanup failed", stopError));
       throw error;
     }
   }
 
-  async restart(options: {
-    force?: boolean;
-    disablePasskey?: boolean;
-    env?: Record<string, string>;
-    requestHostname?: string;
-    port?: number;
-  } = {}): Promise<void> {
-    await this.stop({ force: options.force });
-    await this.start({
-      disablePasskey: options.disablePasskey ?? this.disablePasskey,
-      env: options.env,
-      requestHostname: options.requestHostname ?? this.requestHostname,
-      port: options.port,
-    });
+  async restart(options: { env?: Record<string, string>; port?: number } = {}): Promise<void> {
+    await this.stop();
+    await this.start({ disablePasskey: this.disablePasskey, ...options });
   }
 
-  async stop(options: { force?: boolean } = {}): Promise<void> {
+  private async stop(): Promise<void> {
     const server = this.server;
     this.server = null;
     if (server !== null) {
-      await stopManagedProcess(server, options);
+      await stopManagedProcess(server);
     }
   }
 
   async cleanup(): Promise<void> {
-    await this.stop();
-    await rm(this.runDirectory, { recursive: true, force: true });
+    const errors: unknown[] = [];
+    await this.stop().catch((error) => errors.push(error));
+    await rm(this.runDirectory, { recursive: true, force: true }).catch((error) => errors.push(error));
+    if (errors.length) throw new AggregateError(errors, "Application cleanup failed");
   }
 
   async diagnostics(): Promise<string> {
@@ -187,7 +174,7 @@ export class E2EApplication {
         signal: operationSignal(requestOptions.signal),
       });
     } catch (error) {
-      throw new Error(`${method} ${new URL(path, this.baseUrl).pathname} failed: ${String(error)}`, { cause: error });
+      throw new Error(`${method} ${new URL(path, this.baseUrl).pathname} failed`, { cause: error });
     }
   }
 
@@ -197,57 +184,19 @@ export class E2EApplication {
     expectedStatus = 200,
   ): Promise<JsonResponse<T>> {
     const response = await this.request(path, options);
-    const text = await response.text();
+    const label = `${options.method?.toUpperCase() ?? "GET"} ${new URL(path, this.baseUrl).pathname}`;
     if (response.status !== expectedStatus) {
+      await response.body?.cancel().catch(() => {});
       throw new Error(
-        `${options.method ?? "GET"} ${path} returned HTTP ${String(response.status)}, expected ${String(expectedStatus)}: ${text}`,
+        `${label} returned HTTP ${response.status}, expected ${expectedStatus}`,
       );
     }
     let data: T;
     try {
-      data = JSON.parse(text) as T;
+      data = await response.json() as T;
     } catch (error) {
-      throw new Error(`${path} returned invalid JSON: ${text}`, { cause: error });
+      throw new Error(`${label} HTTP ${response.status} failed to read JSON`, { cause: error });
     }
     return { status: response.status, headers: response.headers, data };
-  }
-
-  async cli(args: readonly string[], options: { apiKey?: string } = {}): Promise<CommandResult> {
-    return await requireCommand(
-      [BINARY_PATH, ...args],
-      {
-        cwd: ROOT_DIR,
-        env: currentEnvironment({
-          CLANKY_API_KEY: options.apiKey,
-          CLANKY_BASE_URL: this.baseUrl,
-          CLANKY_DATA_DIR: this.dataDirectory,
-          HOME: this.homeDirectory,
-        }),
-      },
-    );
-  }
-
-  startCliProcess(
-    args: readonly string[],
-    options: {
-      apiKey?: string;
-      name: string;
-    },
-  ): ManagedProcess {
-    const suffix = `${options.name}-${String(Date.now())}`;
-    return startManagedProcess(
-      [BINARY_PATH, ...args],
-      {
-        cwd: ROOT_DIR,
-        env: currentEnvironment({
-          CLANKY_API_KEY: options.apiKey,
-          CLANKY_BASE_URL: this.baseUrl,
-          CLANKY_DATA_DIR: this.dataDirectory,
-          HOME: this.homeDirectory,
-        }),
-        stdoutPath: join(this.logsDirectory, `${suffix}.stdout.log`),
-        stderrPath: join(this.logsDirectory, `${suffix}.stderr.log`),
-      },
-    );
   }
 }

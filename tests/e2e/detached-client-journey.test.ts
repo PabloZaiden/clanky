@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
+import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { E2EApplication } from "./support/application";
-import { createGitFixture } from "./support/git";
 import { bootstrapOwner, CookieJar, requestWithCookies } from "./support/passkey";
 import { operationSignal } from "./support/timeouts";
 
@@ -19,11 +19,16 @@ async function verifyStaticArtifacts(origin: string): Promise<void> {
     const references = [...html.matchAll(/\b(?:src|href)="([^"]+)"/g)]
       .map(match => new URL(match[1]!, page.url))
       .filter(url => url.origin === origin && !url.hash);
+    expect(references.some(url => /\.m?js$/.test(url.pathname)), `Entry script under ${mount}`).toBe(true);
     for (const asset of references) {
+      expect(asset.pathname).toStartWith(mount);
       const response = await fetch(asset, { signal: operationSignal() });
-      expect(response.status).toBe(200);
-      await response.body?.cancel();
+      expect(response.status, asset.pathname).toBe(200);
+      expect((await response.arrayBuffer()).byteLength, asset.pathname).toBeGreaterThan(0);
     }
+    const bootstrap = await fetch(new URL("webapp-client.json", page.url), { signal: operationSignal() });
+    expect(bootstrap.status).toBe(200);
+    expect(await bootstrap.json()).toMatchObject({ mode: "remote", version: expect.any(String) });
   }
 }
 
@@ -48,6 +53,7 @@ async function verifyControllerFrontendPackage(
   };
   expect(buildInfo.revision).toMatch(/^[a-f0-9]{40}$/);
   expect(buildInfo.version.length).toBeGreaterThan(0);
+  expect(buildInfo.builtAt.length).toBeGreaterThan(0);
   expect(buildInfo.update.manifest).toBe("frontend-update.json");
 
   const manifestResponse = await remote(`/api/frontend/${buildInfo.update.manifest}`);
@@ -132,9 +138,11 @@ test("a statically hosted client authorizes, works with private files and retire
     }
     async function remoteJson<T>(path: string, body: object, accessToken?: string): Promise<T> {
       const response = await remote(path, { method: "POST", body: JSON.stringify(body) }, accessToken);
-      const text = await response.text();
-      if (!response.ok) throw new Error(`${path} failed (${response.status}): ${text}`);
-      return JSON.parse(text) as T;
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new Error(`POST ${path.split("?")[0]} returned HTTP ${response.status}`);
+      }
+      return await response.json() as T;
     }
     await verifyStaticArtifacts(origin);
     await application.start({
@@ -157,6 +165,13 @@ test("a statically hosted client authorizes, works with private files and retire
       grant_type: "urn:ietf:params:oauth:grant-type:device_code",
       device_code: device.device_code, client_id: clientId,
     });
+    const jwtHeader = JSON.parse(Buffer.from(tokens.access_token.split(".")[0]!, "base64url").toString("utf8"));
+    expect(jwtHeader.alg).toBe("ES384");
+    const migration = await requestWithCookies(application, cookies, "/api/mesh/crypto-migration");
+    expect(migration.status).toBe(200);
+    expect(await migration.json()).toMatchObject({
+      complete: true, deviceAuthJwt: { activeAlgorithm: "ES384", migrated: true },
+    });
     const config = await remote("/api/config", {}, tokens.access_token);
     expect(config.headers.get("access-control-allow-origin")).toBe("*");
     expect(await config.json()).toMatchObject({ currentUser: { username: "e2e-owner" } });
@@ -170,15 +185,20 @@ test("a statically hosted client authorizes, works with private files and retire
     });
     expect(preflight.status).toBe(204);
     expect(preflight.headers.get("access-control-allow-origin")).toBe("*");
-    const fixture = await createGitFixture(application.runDirectory);
+    expect(preflight.headers.get("access-control-allow-methods")?.split(/\s*,\s*/)).toContain("POST");
+    const allowedHeaders = preflight.headers.get("access-control-allow-headers")?.toLowerCase().split(/\s*,\s*/);
+    expect(allowedHeaders).toContain("authorization");
+    expect(allowedHeaders).toContain("content-type");
+    const directory = join(application.runDirectory, "project");
+    await mkdir(directory);
     const document = "Private work from a detached client.\n";
-    await Bun.write(join(fixture.repositoryDirectory, "client.txt"), document);
+    await Bun.write(join(directory, "client.txt"), document);
     const hosts = await (await remote("/api/execution-hosts", {}, tokens.access_token)).json() as Array<{ ref: Record<string, string> }>;
     const host = hosts.find(host => host.ref["kind"] === "local");
     if (!host) throw new Error("Local execution host is unavailable.");
     const workspace = await remoteJson<{ id: string }>("/api/workspaces", {
       name: "Detached client workspace",
-      directory: fixture.repositoryDirectory,
+      directory, workspaceType: "directory",
       executionHost: host.ref,
       serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
     }, tokens.access_token);

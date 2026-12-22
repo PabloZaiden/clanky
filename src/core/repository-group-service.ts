@@ -18,11 +18,11 @@ function failure(message: string, cause?: unknown) {
   return new DomainError("repository_group_unavailable", message, { cause });
 }
 
-function child(executor: CommandExecutor, parent: string, name: string): string {
+function child(parent: string, name: string): string {
   if (!name || name === "." || name === ".." || name.includes("/") || name.includes("\0")) {
     throw failure("Invalid repository group directory entry.");
   }
-  return joinExecutionPath(executor.pathStyle, parent, name);
+  return joinExecutionPath(parent, name);
 }
 
 async function gitRoot(executor: CommandExecutor, directory: string): Promise<string | null> {
@@ -50,7 +50,7 @@ async function discover(executor: CommandExecutor, directory: string) {
   const configured = await resolveCommandExecutorDirectory(executor, directory);
   const physical = await executor.exec("pwd", ["-P"], { cwd: configured, logFailures: false });
   if (!physical.success) throw failure("Could not resolve the workspace directory on its host.");
-  const root = normalizeExecutionRoot(physical.stdout.replace(/\n$/, ""), executor.pathStyle);
+  const root = normalizeExecutionRoot(physical.stdout.replace(/\n$/, ""));
   if (/[\r\n]/.test(root)) throw failure("Multirepository workspace paths cannot contain line breaks.");
   if (await gitRoot(executor, root)) {
     throw failure("A multirepository workspace must be outside a Git working tree.");
@@ -60,11 +60,11 @@ async function discover(executor: CommandExecutor, directory: string) {
   const identities = new Set<string>();
   for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
     if (entry.kind !== "directory" || entry.isSymbolicLink || entry.name === MANAGED_WORKTREE_DIRECTORY_NAME) continue;
-    const directory = child(executor, root, entry.name);
+    const directory = child(root, entry.name);
     try {
-      if (!await executor.getFileMetadata(child(executor, directory, ".git"), { includeContentHash: false })) continue;
+      if (!await executor.getFileMetadata(child(directory, ".git"), { includeContentHash: false })) continue;
       const topLevel = await gitRoot(executor, directory);
-      if (!topLevel || !executionPathsEqual(topLevel, directory, executor.pathStyle)) continue;
+      if (!topLevel || !executionPathsEqual(topLevel, directory)) continue;
       const name = RepositoryNameSchema.parse(entry.name);
       const identity = await repositoryIdentity(executor, directory);
       if (identities.has(identity)) {
@@ -140,7 +140,7 @@ async function fastForwardLocalBase(
   }
   const git = GitService.withExecutor(executor);
   const worktrees = (await git.listWorktrees(directory)).filter((tree) => tree.branch === branch);
-  if (worktrees.some((tree) => !executionPathsEqual(tree.path, directory, executor.pathStyle))) {
+  if (worktrees.some((tree) => !executionPathsEqual(tree.path, directory))) {
     return `"${branch}" is checked out in another worktree.`;
   }
   if (worktrees.length) {
@@ -335,14 +335,14 @@ export async function planRepositoryGroup(
   return group;
 }
 
-export function getRepositoryGroupDirectory(executor: CommandExecutor, group: ChatWorktreeGroup): string {
-  return new ManagedPathService(executor.pathStyle).getManagedWorktreePath(group.sourceDirectory, group.ownerChatId);
+export function getRepositoryGroupDirectory(group: ChatWorktreeGroup): string {
+  return new ManagedPathService().getManagedWorktreePath(group.sourceDirectory, group.ownerChatId);
 }
 
 async function assertGroupDirectories(executor: CommandExecutor, group: ChatWorktreeGroup): Promise<boolean> {
-  const paths = new ManagedPathService(executor.pathStyle);
+  const paths = new ManagedPathService();
   const managed = paths.getManagedWorktreeRoot(group.sourceDirectory);
-  const directory = getRepositoryGroupDirectory(executor, group);
+  const directory = getRepositoryGroupDirectory(group);
   const [sourceInfo, managedInfo, directoryInfo] = await Promise.all([group.sourceDirectory, managed, directory].map(
     (path) => executor.getFileMetadata(path, { includeContentHash: false }),
   ));
@@ -356,16 +356,16 @@ async function assertGroupDirectories(executor: CommandExecutor, group: ChatWork
 }
 
 async function validateSource(executor: CommandExecutor, group: ChatWorktreeGroup, repo: ChatRepositoryWorktree) {
-  const source = child(executor, group.sourceDirectory, repo.name);
+  const source = child(group.sourceDirectory, repo.name);
   const info = await executor.getFileMetadata(source, { includeContentHash: false });
   if (!info || info.kind !== "directory" || info.isSymbolicLink) {
     throw failure(`Source repository "${repo.name}" is no longer available.`);
   }
   const root = await gitRoot(executor, source);
-  if (!root || !executionPathsEqual(source, root, executor.pathStyle) || await repositoryIdentity(executor, source) !== repo.identity) {
+  if (!root || !executionPathsEqual(source, root) || await repositoryIdentity(executor, source) !== repo.identity) {
     throw failure(`Source repository "${repo.name}" was removed or replaced.`);
   }
-  return { source, path: child(executor, getRepositoryGroupDirectory(executor, group), repo.name) };
+  return { source, path: child(getRepositoryGroupDirectory(group), repo.name) };
 }
 
 export async function requireRepositoryGroupDirectory(
@@ -373,7 +373,7 @@ export async function requireRepositoryGroupDirectory(
   group: ChatWorktreeGroup,
   recorded: string | undefined,
 ): Promise<string> {
-  const directory = getRepositoryGroupDirectory(executor, group);
+  const directory = getRepositoryGroupDirectory(group);
   if (recorded !== directory || !await assertGroupDirectories(executor, group)) {
     throw failure("The chat's repository group directory is not ready or no longer exists.");
   }
@@ -389,9 +389,9 @@ export async function requireGroupRepository(
   const { source, path } = await validateSource(executor, group, repo);
   const info = await executor.getFileMetadata(path, { includeContentHash: false });
   const trees = await GitService.withExecutor(executor).listWorktrees(source);
-  const entry = trees.find((tree) => executionPathsEqual(tree.path, path, executor.pathStyle));
+  const entry = trees.find((tree) => executionPathsEqual(tree.path, path));
   const root = info?.kind === "directory" && !info.isSymbolicLink ? await gitRoot(executor, path) : null;
-  if (!entry || !root || !executionPathsEqual(root, path, executor.pathStyle)
+  if (!entry || !root || !executionPathsEqual(root, path)
     || await repositoryIdentity(executor, path) !== repo.identity
     || (expectedBranch && entry.branch !== expectedBranch)) {
     throw failure(`The worktree for "${repo.name}" is missing or is no longer on the expected branch.`);
@@ -407,11 +407,11 @@ export async function cleanRepositoryGroup(executor: CommandExecutor, group: Cha
     try {
       const { source, path } = await validateSource(executor, group, repo);
       const entries = await git.listWorktrees(source);
-      const registered = entries.some((tree) => executionPathsEqual(tree.path, path, executor.pathStyle));
+      const registered = entries.some((tree) => executionPathsEqual(tree.path, path));
       const info = await executor.getFileMetadata(path, { includeContentHash: false });
       if (info) {
         const root = info.kind === "directory" && !info.isSymbolicLink ? await gitRoot(executor, path) : null;
-        if (!registered || !root || !executionPathsEqual(root, path, executor.pathStyle)
+        if (!registered || !root || !executionPathsEqual(root, path)
           || await repositoryIdentity(executor, path) !== repo.identity) {
           throw failure(`The worktree path for "${repo.name}" is no longer owned by this chat.`);
         }
@@ -426,7 +426,7 @@ export async function cleanRepositoryGroup(executor: CommandExecutor, group: Cha
     }
   }
   if (errors.length) throw failure(`Repository group cleanup needs attention: ${errors.join("; ")}`);
-  if (directoryExists && !await executor.deletePath(getRepositoryGroupDirectory(executor, group), { kind: "directory", recursive: true })) {
+  if (directoryExists && !await executor.deletePath(getRepositoryGroupDirectory(group), { kind: "directory", recursive: true })) {
     throw failure("Could not remove the chat's repository group directory.");
   }
 }
@@ -483,8 +483,8 @@ export async function prepareRepositoryGroup(
   group: ChatWorktreeGroup,
   signal?: AbortSignal,
 ): Promise<string> {
-  const directory = getRepositoryGroupDirectory(executor, group);
-  const managed = new ManagedPathService(executor.pathStyle).getManagedWorktreeRoot(group.sourceDirectory);
+  const directory = getRepositoryGroupDirectory(group);
+  const managed = new ManagedPathService().getManagedWorktreeRoot(group.sourceDirectory);
   const run = async (command: string, args: string[], message: string) => {
     if (!(await executor.exec(command, args, { cwd: group.sourceDirectory, signal, logFailures: false })).success) {
       throw failure(message);
@@ -500,8 +500,8 @@ export async function prepareRepositoryGroup(
     for (const file of files) {
       signal?.throwIfAborted();
       if (file.kind !== "file") continue;
-      const from = child(executor, group.sourceDirectory, file.name);
-      const to = child(executor, directory, file.name);
+      const from = child(group.sourceDirectory, file.name);
+      const to = child(directory, file.name);
       await run("test", ["-f", from], `Root file "${file.name}" is not readable as a regular file.`);
       await run("cp", ["-pL", "--", from, to], `Could not copy root file "${file.name}".`);
     }

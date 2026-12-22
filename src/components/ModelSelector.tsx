@@ -102,25 +102,6 @@ export function sortModelVariants(variants: readonly string[]): string[] {
   });
 }
 
-export function getPreferredModelVariant(
-  models: ModelInfo[],
-  providerID: string,
-  modelID: string,
-  variant: string,
-): string | null {
-  const model = models.find((entry) => entry.providerID === providerID && entry.modelID === modelID);
-  if (!model) {
-    return null;
-  }
-  if (!model.variants || model.variants.length === 0) {
-    return variant;
-  }
-  if (model.variants.includes(variant)) {
-    return variant;
-  }
-  return model.variants[0] ?? null;
-}
-
 // ─── Model grouping/sorting ──────────────────────────────────────────────────
 
 interface GroupedModels {

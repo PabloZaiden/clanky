@@ -20,7 +20,9 @@ export class HarnessEventHub {
       close: () => {
         producer.stream.close();
         subscribers.delete(producer);
-        if (subscribers.size === 0) this.subscribers.delete(sessionId);
+        if (subscribers.size === 0 && this.subscribers.get(sessionId) === subscribers) {
+          this.subscribers.delete(sessionId);
+        }
       },
     };
   }

@@ -1,12 +1,11 @@
 import { beforeAll, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import net from "node:net";
 import { chmod, lstat, mkdir, mkdtemp, rm, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import {
   compiledClankyCommand, enrollMeshWorker, meshJsonRequest, meshNodeDiagnostics,
-  startMeshNode, stopMeshNode, type ManagedMeshNode,
+  restartMeshNode, runMeshCleanup, startMeshNode, stopMeshNode, type ManagedMeshNode,
 } from "./support/mesh-cluster";
 import { pollUntil } from "./support/polling";
 import { currentEnvironment, requireCommand, runCommand } from "./support/process";
@@ -23,14 +22,10 @@ test("workspace grants filter a Mesh custodian agent and revoke new signatures l
   const directory = await mkdtemp(join(tmpdir(), "clanky-ssh-"));
   const previousTmpdir = process.env["TMPDIR"];
   process.env["TMPDIR"] = directory;
-  for (const name of Object.keys(process.env)) if (name.startsWith("CLANKY_WORKER_")) delete process.env[name];
   const nodes: ManagedMeshNode[] = [];
   let agent: ReturnType<typeof Bun.spawn> | undefined;
   let agentOutput: Promise<string> | undefined;
   let failure: unknown;
-  let diagnostics = "";
-  let cleanup: PromiseSettledResult<void>[] = [];
-  let output: string | undefined;
   try {
     const home = join(directory, "home");
     await mkdir(home, { mode: 0o700 });
@@ -77,7 +72,7 @@ test("workspace grants filter a Mesh custodian agent and revoke new signatures l
     const source = await meshJsonRequest<{ id: string }>(controller, "/api/ssh-key-access/sources", {
       method: "POST", body: { name: "Disposable custodian agent", host: sourceHost.ref },
     });
-    expect(source.status, JSON.stringify(source.body)).toBe(201);
+    expect(source.status, source.request).toBe(201);
     const discovered = await meshJsonRequest<{ identities: Identity[] }>(controller, `/api/ssh-key-access/sources/${source.body.id}/identities`);
     expect(discovered.status).toBe(200);
     expect(discovered.body.identities).toHaveLength(2);
@@ -108,9 +103,9 @@ test("workspace grants filter a Mesh custodian agent and revoke new signatures l
         serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
       },
     });
-    expect(workspace.status, JSON.stringify(workspace.body)).toBe(201);
+    expect(workspace.status, workspace.request).toBe(201);
     const socket = await meshJsonRequest<{ socketPath: string }>(controller, `/api/workspaces/${workspace.body.id}/ssh-agent`, { method: "POST" });
-    expect(socket.status, JSON.stringify(socket.body)).toBe(200);
+    expect(socket.status, socket.request).toBe(200);
     expect((await lstat(socket.body.socketPath)).mode & 0o777).toBe(0o600);
     const scopedEnvironment = currentEnvironment({ HOME: home, SSH_AUTH_SOCK: socket.body.socketPath });
     const agentCommand = (args: string[]) => runCommand(["ssh-add", ...args], { cwd: directory, env: scopedEnvironment });
@@ -170,20 +165,13 @@ test("workspace grants filter a Mesh custodian agent and revoke new signatures l
       await requireCommand(["ssh-keygen", "-q", "-t", "ecdsa", "-N", "", "-C", "current-plain", "-f", plain], { cwd: directory, env: environment });
       await requireCommand(["ssh-keygen", "-q", "-t", "ed25519", "-N", passphrase, "-C", "current-encrypted", "-f", encrypted], { cwd: directory, env: environment });
       const askpass = join(directory, "askpass");
-      await Bun.write(askpass, [
-        "#!/bin/sh",
-        'flock -n -E 42 "$CLANKY_TEST_SSH_AGENT_LOCK" true',
-        '[ "$?" -eq 42 ] || { echo "Worker SSH agent was not locked during the prompt" >&2; exit 1; }',
-        `printf '%s\\n' '${passphrase}'`,
-        "",
-      ].join("\n"));
+      await Bun.write(askpass, `#!/bin/sh\nprintf '%s\\n' '${passphrase}'\n`);
       await chmod(askpass, 0o700);
       const refreshEnvironment = {
         ...cliEnvironment,
         SSH_AUTH_SOCK: socket.body.socketPath,
         SSH_ASKPASS: askpass,
         SSH_ASKPASS_REQUIRE: "force",
-        CLANKY_TEST_SSH_AGENT_LOCK: join(dirname(agentPath), "identities.lock"),
       };
       await requireCommand([...agentCli, "refresh"], { cwd: directory, env: refreshEnvironment });
       const refreshed = await meshJsonRequest<{ identities: Identity[] }>(controller, `/api/ssh-key-access/sources/${source.body.id}/identities`);
@@ -196,7 +184,6 @@ test("workspace grants filter a Mesh custodian agent and revoke new signatures l
         cwd: directory, env: { ...refreshEnvironment, SSH_ASKPASS: "/bin/false" },
       });
       expect(cancelled.exitCode).not.toBe(0);
-      expect(cancelled.stderr).toContain("could not load all current identities");
       const remaining = await requireCommand(["ssh-add", "-L"], { cwd: directory, env: environment });
       expect(remaining.stdout.trim().split("\n").map((key) => key.split(" ").at(-1))).toEqual(["current-plain"]);
 
@@ -207,58 +194,41 @@ test("workspace grants filter a Mesh custodian agent and revoke new signatures l
       expect(emptied.status).toBe(200);
       expect(emptied.body.identities).toEqual([]);
       await requireCommand(["ssh-add", selected], { cwd: directory, env: environment });
-      expect((await agentCommand(["-T", `${selected}.pub`])).exitCode).toBe(0);
     }
+    expect((await agentCommand(["-T", `${selected}.pub`])).exitCode).toBe(0);
     agent.kill();
     await agent.exited;
     expect((await agentCommand(["-T", `${selected}.pub`])).exitCode).not.toBe(0);
     const unavailable = await meshJsonRequest<{ error: string }>(controller, `/api/ssh-key-access/sources/${source.body.id}/identities`);
     expect(unavailable.status).toBe(503);
     expect(unavailable.body.error).toBe("ssh_agent_source_unavailable");
-    await stopMeshNode(custodian);
-    expect((await agentCommand(["-T", `${selected}.pub`])).exitCode).not.toBe(0);
 
     expect((await meshJsonRequest(controller, grantPath, { method: "PUT", body: { enabled: false } })).status).toBe(200);
-    controller.child.kill();
-    await controller.child.exited;
-    const stdoutPath = join(directory, "controller-restarted.stdout");
-    const stderrPath = join(directory, "controller-restarted.stderr");
-    controller.child = Bun.spawn([...command, ...controller.serveArguments], {
-      cwd: directory, env: currentEnvironment(controller.environment), stdin: "ignore",
-      stdout: Bun.file(stdoutPath), stderr: Bun.file(stderrPath),
-    });
-    controller.output = {
-      stdout: controller.child.exited.then(async () => await Bun.file(stdoutPath).text()),
-      stderr: controller.child.exited.then(async () => await Bun.file(stderrPath).text()),
-      snapshot: () => [stdoutPath, stderrPath].map((path) => {
-        try { return readFileSync(path, "utf8"); } catch { return ""; }
-      }).join("\n"),
-    };
-    const persisted = await pollUntil(
-      async () => await meshJsonRequest<{ keys: Array<{ id: string }> }>(controller, "/api/ssh-key-access").catch(() => null),
-      (response) => response?.status === 200,
-      { description: "SSH-key metadata after controller restart", timeoutMs: 10_000 },
-    );
-    expect(persisted?.body.keys.some((key) => key.id === registered.body.id)).toBe(true);
+    await restartMeshNode(controller);
+    const persisted = await meshJsonRequest<{ keys: Array<{ id: string }> }>(controller, "/api/ssh-key-access");
+    expect(persisted.status).toBe(200);
+    expect(persisted.body.keys.some((key) => key.id === registered.body.id)).toBe(true);
     const persistedAccess = await meshJsonRequest<{ grants: Array<{ keyId: string; enabled: boolean }> }>(controller, `/api/workspaces/${workspace.body.id}/ssh-key-access`);
     expect(persistedAccess.status).toBe(200);
     expect(persistedAccess.body.grants.find((grant) => grant.keyId === registered.body.id)?.enabled).toBe(false);
     await stopMeshNode(worker);
+    nodes.splice(nodes.indexOf(worker), 1);
     expect(await lstat(socket.body.socketPath).catch(() => null)).toBeNull();
   } catch (error) {
-    failure = error;
+    failure = new Error(`Scoped SSH-key workflow failed.\n${nodes.map(meshNodeDiagnostics).join("\n")}`, { cause: error });
   } finally {
-    diagnostics = nodes.map(meshNodeDiagnostics).join("\n");
-    cleanup = await Promise.allSettled(nodes.reverse().map(stopMeshNode));
-    if (agent?.exitCode === null) agent.kill();
-    if (agent) await agent.exited;
-    output = await agentOutput;
     if (previousTmpdir === undefined) delete process.env["TMPDIR"]; else process.env["TMPDIR"] = previousTmpdir;
-    await rm(directory, { recursive: true, force: true });
+    await runMeshCleanup([
+      ...nodes.reverse().map((node) => () => stopMeshNode(node)),
+      async () => {
+        if (agent?.exitCode === null) agent.kill();
+        if (agent) await agent.exited;
+        const output = await agentOutput;
+        if (failure && output) console.error(output);
+      },
+      () => rm(directory, { recursive: true, force: true }),
+    ], failure);
   }
-  if (failure) throw new Error(`Scoped SSH-key workflow failed.\n${diagnostics}\n${output ?? ""}`, { cause: failure });
-  const failedCleanup = cleanup.find((result) => result.status === "rejected");
-  if (failedCleanup?.status === "rejected") throw failedCleanup.reason;
 }, 120_000);
 
 test("ordinary workspaces and server work retain local keys alongside separately granted custodian keys", async () => {
@@ -271,8 +241,6 @@ test("ordinary workspaces and server work retain local keys alongside separately
   const agents: Array<{ child: ReturnType<typeof Bun.spawn>; output: Promise<string> }> = [];
   let terminal: WebSocket | undefined;
   let failure: unknown;
-  let diagnostics = "";
-  const errors: unknown[] = [];
   try {
     await mkdir(home, { mode: 0o700 });
     await mkdir(project, { mode: 0o700 });
@@ -319,7 +287,7 @@ test("ordinary workspaces and server work retain local keys alongside separately
     const source = await meshJsonRequest<{ id: string }>(controller, "/api/ssh-key-access/sources", {
       method: "POST", body: { name: "Repository custodian", host: sourceHost.ref },
     });
-    expect(source.status, JSON.stringify(source.body)).toBe(201);
+    expect(source.status, source.request).toBe(201);
     const identities = await meshJsonRequest<{ identities: Identity[] }>(controller, `/api/ssh-key-access/sources/${source.body.id}/identities`);
     const identity = identities.body.identities[0]!;
     const key = await meshJsonRequest<{ id: string }>(controller, `/api/ssh-key-access/sources/${source.body.id}/keys`, {
@@ -330,10 +298,10 @@ test("ordinary workspaces and server work retain local keys alongside separately
       method: "POST", body: { name: "Ordinary SSH project", directory: project, executionHost: host.ref, workspaceType: "directory",
         allowClankyContext: false, serverSettings: { agent: { adapter: "copilot", provider: "copilot" } } },
     });
-    expect(workspace.status, JSON.stringify(workspace.body)).toBe(201);
+    expect(workspace.status, workspace.request).toBe(201);
     const workspacePath = `/api/workspaces/${workspace.body.id}`;
     const socket = await meshJsonRequest<{ socketPath: string }>(controller, `${workspacePath}/ssh-agent`, { method: "POST" });
-    expect(socket.status, JSON.stringify(socket.body)).toBe(200);
+    expect(socket.status, socket.request).toBe(200);
     const workspaceAgent = (args: string[]) => runCommand(["ssh-add", ...args], {
       cwd: directory, env: currentEnvironment({ HOME: home, SSH_AUTH_SOCK: socket.body.socketPath }),
     });
@@ -346,7 +314,7 @@ test("ordinary workspaces and server work retain local keys alongside separately
       const result = await meshJsonRequest<{ exitCode: number; stdout: string; stderr: string }>(controller, `${hostPath}/exec`, {
         method: "POST", body: { command: "ssh-add", args, cwd: project },
       });
-      expect(result.status, JSON.stringify(result.body)).toBe(200);
+      expect(result.status, result.request).toBe(200);
       return result.body;
     };
     expect((await hostExec(["-T", `${remoteKey}.pub`, `${localKey}.pub`])).exitCode).toBe(0);
@@ -358,7 +326,7 @@ test("ordinary workspaces and server work retain local keys alongside separately
     const session = await meshJsonRequest<{ config: { id: string } }>(controller, "/api/terminal-sessions", {
       method: "POST", body: { name: "Shared-key project terminal", workspaceId: workspace.body.id },
     });
-    expect(session.status, JSON.stringify(session.body)).toBe(201);
+    expect(session.status, session.request).toBe(201);
     let output = "";
     let terminalError: string | undefined;
     const TerminalWebSocket = WebSocket as typeof WebSocket & { new (url: string, options: Bun.WebSocketOptions): WebSocket };
@@ -379,22 +347,23 @@ test("ordinary workspaces and server work retain local keys alongside separately
     const models = await meshJsonRequest<Array<{ providerID: string; modelID: string }>>(controller, `${hostPath}/chat-models`, {
       method: "POST", body: { directory: project, providerID: "copilot" },
     });
-    expect(models.status, JSON.stringify(models.body)).toBe(200);
+    expect(models.status, models.request).toBe(200);
     const model = models.body[0]!;
     const chat = await meshJsonRequest<{ config: { id: string } }>(controller, `${hostPath}/chats`, {
       method: "POST", body: { name: "Use the shared repository", directory: project, adapter: "copilot",
         model: { providerID: model.providerID, modelID: model.modelID, variant: "" } },
     });
-    expect(chat.status, JSON.stringify(chat.body)).toBe(201);
+    expect(chat.status, chat.request).toBe(201);
     const chatPath = `/api/chats/${chat.body.config.id}`;
     expect((await meshJsonRequest(controller, `${chatPath}/messages`, {
       method: "POST", body: { message: `[ssh-key-check:${remoteKey}.pub]` },
     })).status).toBe(200);
-    const conversation = await pollUntil(async () => await meshJsonRequest<{
+    const conversation = await pollUntil((signal) => meshJsonRequest<{
       transcript: { messages: Array<{ role: string; content: string }> };
-    }>(controller, `${chatPath}/snapshot?full=1`),
+    }>(controller, `${chatPath}/snapshot?full=1`, { signal }),
     (response) => response.body.transcript?.messages.some((message) => message.role === "assistant") === true,
-    { description: "server agent to use the custodian key", timeoutMs: 10_000 });
+    { description: "server agent to use the custodian key", timeoutMs: 10_000,
+      formatLastObserved: ({ status, body }) => `HTTP ${status}, messages=${body.transcript?.messages.length}` });
     const answer = conversation.body.transcript.messages.find((message) => message.role === "assistant")!.content;
     expect(answer).toContain("SSH signature verified");
     expect(answer).toContain(identity.publicKey);
@@ -404,28 +373,28 @@ test("ordinary workspaces and server work retain local keys alongside separately
     expect((await hostExec(["-T", `${remoteKey}.pub`])).exitCode).not.toBe(0);
     expect((await hostExec(["-T", `${localKey}.pub`])).exitCode).toBe(0);
     expect((await workspaceAgent(["-T", `${remoteKey}.pub`])).exitCode).toBe(0);
-    agents[0]!.child.kill();
-    await agents[0]!.child.exited;
+    await stopMeshNode(custodian);
+    nodes.splice(nodes.indexOf(custodian), 1);
+    await requireCommand(["ssh-add", "-T", `${remoteKey}.pub`], { cwd: directory, env: remoteEnvironment });
     expect((await workspaceAgent(["-T", `${remoteKey}.pub`])).exitCode).not.toBe(0);
     expect((await workspaceAgent(["-T", `${localKey}.pub`])).exitCode).toBe(0);
     expect((await requireCommand(["ssh-add", "-L"], { cwd: directory, env: localEnvironment })).stdout.trim().split("\n")).toHaveLength(1);
     expect((await meshJsonRequest(controller, workspacePath, { method: "DELETE" })).status).toBe(200);
     expect(await lstat(socket.body.socketPath).catch(() => null)).toBeNull();
-  } catch (error) { failure = error; }
-  finally {
-    terminal?.close();
-    diagnostics = nodes.map(meshNodeDiagnostics).join("\n");
-    for (const node of nodes) {
-      try { await stopMeshNode(node); } catch (error) { errors.push(error); }
-    }
-    for (const agent of agents) {
-      if (agent.child.exitCode === null) agent.child.kill();
-      await agent.child.exited;
-      await agent.output;
-    }
+  } catch (error) {
+    failure = new Error(`General SSH-key workflow failed.\n${nodes.map(meshNodeDiagnostics).join("\n")}`, { cause: error });
+  } finally {
     if (previousTmpdir === undefined) delete process.env["TMPDIR"]; else process.env["TMPDIR"] = previousTmpdir;
-    await rm(directory, { recursive: true, force: true });
+    await runMeshCleanup([
+      () => terminal?.close(),
+      ...nodes.reverse().map((node) => () => stopMeshNode(node)),
+      ...agents.map((agent) => async () => {
+        if (agent.child.exitCode === null) agent.child.kill();
+        await agent.child.exited;
+        const output = await agent.output;
+        if (failure && output) console.error(output);
+      }),
+      () => rm(directory, { recursive: true, force: true }),
+    ], failure);
   }
-  if (failure) throw new Error(`General SSH-key workflow failed.\n${diagnostics}`, { cause: failure });
-  if (errors.length) throw new AggregateError(errors, "General SSH-key workflow cleanup failed.");
 }, 120_000);

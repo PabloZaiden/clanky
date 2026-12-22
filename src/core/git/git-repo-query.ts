@@ -74,7 +74,7 @@ export async function inspectGitWorkingTree(executor: CommandExecutor, directory
   for (const candidate of probe.stdout.slice(0, -1).split("\0")) {
     if (!candidate.startsWith("/")) throw failure;
     const exists = (name: string) => executor.getFileMetadata(
-      joinExecutionPath(executor.pathStyle, candidate, name), { includeContentHash: false },
+      joinExecutionPath(candidate, name), { includeContentHash: false },
     );
     if (await exists(".git") || (await exists("HEAD") && (await exists("objects"))?.kind === "directory")) {
       throw failure;
@@ -100,11 +100,7 @@ export async function getCommonGitDirectory(
   if (!commonGitDirectory) {
     throw new Error("Git did not return a common directory for the repository.");
   }
-  return resolveExecutionPathFromDirectory(
-    resolvedDirectory,
-    commonGitDirectory,
-    executor.pathStyle,
-  );
+  return resolveExecutionPathFromDirectory(resolvedDirectory, commonGitDirectory);
 }
 
 export async function getCurrentBranch(executor: CommandExecutor, directory: string): Promise<string> {

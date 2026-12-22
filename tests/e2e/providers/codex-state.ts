@@ -38,7 +38,6 @@ export interface PersistedThread {
   status: "active" | "idle" | "systemError";
   turns: PersistedTurn[];
   updatedAt: number;
-  backgroundResult?: string;
   parentThreadId?: string;
 }
 
@@ -136,14 +135,12 @@ function parseThread(value: unknown): PersistedThread {
     status,
     dynamicTools: Array.isArray(value["dynamicTools"]) ? value["dynamicTools"] : [],
     turns: Array.isArray(value["turns"]) ? value["turns"].map(parseTurn) : [],
-    backgroundResult: typeof value["backgroundResult"] === "string" ? value["backgroundResult"] : undefined,
     backgroundTerminals: backgroundTerminals?.length ? backgroundTerminals : undefined,
     parentThreadId: typeof value["parentThreadId"] === "string" ? value["parentThreadId"] : undefined,
   };
 }
 
 export class CodexFixtureStore {
-  private readonly steering = new Map<string, ReturnType<typeof Promise.withResolvers<string | undefined>>>();
   private readonly backgrounds = new Map<string, {
     controller: AbortController;
     finished: ReturnType<typeof Promise.withResolvers<void>>;
@@ -243,20 +240,7 @@ export class CodexFixtureStore {
     thread.updatedAt = now;
     thread.turns.push(turn);
     await this.persist();
-    if (JSON.stringify(params["input"]).includes("Wait for a steering instruction")) {
-      this.steering.set(turn.id, Promise.withResolvers<string | undefined>());
-    }
     return { thread, turn };
-  }
-
-  async waitForSteering(active: ActiveTurn): Promise<string | undefined> {
-    const pending = this.steering.get(active.turn.id);
-    if (!pending) return undefined;
-    try {
-      return await pending.promise;
-    } finally {
-      this.steering.delete(active.turn.id);
-    }
   }
 
   async interruptTurn(params: Record<string, unknown>): Promise<ActiveTurn | undefined> {
@@ -294,29 +278,6 @@ export class CodexFixtureStore {
     turn.completedAt = now;
     thread.status = "idle";
     thread.updatedAt = now;
-    this.steering.get(turn.id)?.resolve(undefined);
-    this.steering.delete(turn.id);
-  }
-
-  async steer(params: Record<string, unknown>): Promise<{ turnId: string }> {
-    const thread = this.getThread(params);
-    const turn = thread.turns.at(-1);
-    if (!turn || turn.status !== "inProgress" || turn.id !== params["expectedTurnId"]) {
-      throw Object.assign(new Error("The active turn changed."), { code: -32600 });
-    }
-    const content = Array.isArray(params["input"]) ? params["input"] : [];
-    turn.items.push({
-      type: "userMessage", id: randomUUID(), clientId: params["clientUserMessageId"], content,
-    });
-    await this.persist();
-    const instruction = content.flatMap((part) => {
-      if (!isRecord(part) || part["type"] !== "text" || typeof part["text"] !== "string") {
-        return [];
-      }
-      return [part["text"]];
-    }).join("\n");
-    this.steering.get(turn.id)?.resolve(instruction);
-    return { turnId: turn.id };
   }
 
   async completeTurn(active: ActiveTurn): Promise<void> {

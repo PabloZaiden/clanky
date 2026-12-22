@@ -17,10 +17,15 @@ test("a host creates, enters and recovers its non-root project environment witho
     remoteUser: "vscode",
     postCreateCommand: "printf preserved > /var/lib/clanky/project-hook",
   });
-  await Promise.all([mkdir(join(source, ".devcontainer"), { recursive: true }), mkdir(env["HOME"]!, { mode: 0o700 })]);
-  if (process.getuid?.() === 0) await chown(source, 1000, 1000);
+  let failure: unknown;
+  const errors: unknown[] = [];
+  let attemptedStartup = false;
   try {
+    await mkdir(join(source, ".devcontainer"), { recursive: true });
+    await mkdir(env["HOME"]!, { mode: 0o700 });
+    if (process.getuid?.() === 0) await chown(source, 1000, 1000);
     await writeFile(join(source, ".devcontainer", "devcontainer.json"), definition);
+    attemptedStartup = true;
     await cli("up", "--startup-command", "id -u >> /var/lib/clanky/starts");
     const initial = JSON.parse((await cli("status")).stdout);
     expect(initial.running).toBe(true);
@@ -32,18 +37,28 @@ test("a host creates, enters and recovers its non-root project environment witho
     await cli("arise");
     const recovered = JSON.parse((await cli("status")).stdout);
     expect(recovered.containerId).toBe(initial.containerId);
-    const starts = await cli("shell", "--", "cat", "/var/lib/clanky/starts");
-    expect(starts.stdout.trim().split("\n")).toHaveLength(2);
+    const starts = await cli("shell", "--", "sh", "-ec", "id -u vscode; cat /var/lib/clanky/starts");
+    const [uid = "", ...initialStarts] = starts.stdout.trim().split("\n");
+    expect(uid).toMatch(/^[1-9]\d*$/);
+    expect(initialStarts).toEqual([uid, uid]);
     await cli("rebuild");
     const rebuilt = JSON.parse((await cli("status")).stdout);
     expect(rebuilt.containerId).not.toBe(initial.containerId);
-    await cli("restart");
-    expect(JSON.parse((await cli("status")).stdout).containerId).toBe(rebuilt.containerId);
-    expect((await cli("exec", "--", "cat", "/var/lib/clanky/starts")).stdout.trim().split("\n")).toHaveLength(4);
+    const restarted = JSON.parse((await cli("restart")).stdout);
+    expect(restarted.containerId).toBe(rebuilt.containerId);
+    expect((await cli("exec", "--", "cat", "/var/lib/clanky/starts")).stdout.trim().split("\n"))
+      .toEqual([uid, uid, uid, uid]);
     expect((await cli("exec", "--", "sh", "-c", 'cat "$CODEX_HOME/acceptance-profile"')).stdout).toBe("retained");
     expect(await readFile(join(source, ".devcontainer", "devcontainer.json"), "utf8")).toBe(definition);
+  } catch (error) {
+    failure = error;
   } finally {
-    try { await cli("remove", "--reset-credentials"); }
-    finally { await rm(directory, { recursive: true, force: true }); }
+    if (attemptedStartup) await cli("remove", "--reset-credentials").catch((error) => errors.push(error));
+    await rm(directory, { recursive: true, force: true }).catch((error) => errors.push(error));
   }
+  if (errors.length) {
+    if (failure !== undefined) errors.unshift(failure);
+    throw new AggregateError(errors, "Environment cleanup failed");
+  }
+  if (failure !== undefined) throw failure;
 }, 120_000);

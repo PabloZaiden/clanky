@@ -10,7 +10,6 @@ import {
   joinExecutionPath,
   normalizeExecutionPath,
   relativeExecutionPath,
-  type ExecutionPathStyle,
 } from "../execution-path";
 import {
   CHAT_HISTORY_EXPORT_DIRECTORY_NAME,
@@ -40,9 +39,7 @@ export async function createWorktree(
   baseBranch?: string
 ): Promise<void> {
   const absoluteRepoDirectory = await resolveGitDirectory(executor, repoDirectory);
-  const managedWorktreePath = new ManagedPathService(
-    executor.pathStyle,
-  ).assertManagedWorktreePath(absoluteRepoDirectory, worktreePath);
+  const managedWorktreePath = new ManagedPathService().assertManagedWorktreePath(absoluteRepoDirectory, worktreePath);
   await ensureWorktreeExcluded(executor, absoluteRepoDirectory);
 
   let args = ["worktree", "add", managedWorktreePath, "-b", branchName];
@@ -88,9 +85,7 @@ export async function addWorktreeForExistingBranch(
   options: { force?: boolean } = {},
 ): Promise<void> {
   const absoluteRepoDirectory = await resolveGitDirectory(executor, repoDirectory);
-  const managedWorktreePath = new ManagedPathService(
-    executor.pathStyle,
-  ).assertManagedWorktreePath(absoluteRepoDirectory, worktreePath);
+  const managedWorktreePath = new ManagedPathService().assertManagedWorktreePath(absoluteRepoDirectory, worktreePath);
   await ensureWorktreeExcluded(executor, absoluteRepoDirectory);
 
   const args = ["worktree", "add"];
@@ -114,9 +109,7 @@ export async function addWorktreeForRemoteBranch(
   remoteBranchRef: string,
 ): Promise<void> {
   const absoluteRepoDirectory = await resolveGitDirectory(executor, repoDirectory);
-  const managedWorktreePath = new ManagedPathService(
-    executor.pathStyle,
-  ).assertManagedWorktreePath(absoluteRepoDirectory, worktreePath);
+  const managedWorktreePath = new ManagedPathService().assertManagedWorktreePath(absoluteRepoDirectory, worktreePath);
   await ensureWorktreeExcluded(executor, absoluteRepoDirectory);
 
   const args = [
@@ -149,9 +142,7 @@ export async function removeWorktree(
   options?: { force?: boolean }
 ): Promise<void> {
   const absoluteRepoDirectory = await resolveGitDirectory(executor, repoDirectory);
-  const managedWorktreePath = new ManagedPathService(
-    executor.pathStyle,
-  ).assertManagedWorktreePath(absoluteRepoDirectory, worktreePath);
+  const managedWorktreePath = new ManagedPathService().assertManagedWorktreePath(absoluteRepoDirectory, worktreePath);
   const args = ["worktree", "remove", managedWorktreePath];
   if (options?.force) {
     args.push("--force");
@@ -172,9 +163,7 @@ export async function ensureWorktreeRemoved(
   options?: { force?: boolean }
 ): Promise<void> {
   const absoluteRepoDirectory = await resolveGitDirectory(executor, repoDirectory);
-  const managedWorktreePath = new ManagedPathService(
-    executor.pathStyle,
-  ).assertManagedWorktreePath(absoluteRepoDirectory, worktreePath);
+  const managedWorktreePath = new ManagedPathService().assertManagedWorktreePath(absoluteRepoDirectory, worktreePath);
   const registeredBefore = await worktreeExists(executor, absoluteRepoDirectory, managedWorktreePath);
 
   if (registeredBefore) {
@@ -262,13 +251,11 @@ export async function worktreeExists(
   worktreePath: string
 ): Promise<boolean> {
   const absoluteRepoDirectory = await resolveGitDirectory(executor, repoDirectory);
-  const managedWorktreePath = new ManagedPathService(
-    executor.pathStyle,
-  ).assertManagedWorktreePath(absoluteRepoDirectory, worktreePath);
+  const managedWorktreePath = new ManagedPathService().assertManagedWorktreePath(absoluteRepoDirectory, worktreePath);
   const worktrees = await listWorktrees(executor, absoluteRepoDirectory);
   const comparablePaths = await getComparableWorktreePaths(executor, managedWorktreePath);
   return worktrees.some((wt) => comparablePaths.has(
-    worktreePathComparisonKey(wt.path, executor.pathStyle),
+    worktreePathComparisonKey(wt.path),
   ));
 }
 
@@ -290,7 +277,6 @@ export async function ensureWorktreeExcluded(
     { allowFailure: true },
   );
   const fallbackPath = joinExecutionPath(
-    executor.pathStyle,
     absoluteRepoDirectory,
     ".git",
     "info",
@@ -298,7 +284,7 @@ export async function ensureWorktreeExcluded(
   );
   const resolvedPath = result.success ? result.stdout.trim() : "";
   const excludePath = resolvedPath
-    ? normalizeExecutionPath(resolvedPath, executor.pathStyle)
+    ? normalizeExecutionPath(resolvedPath)
     : fallbackPath;
   const content = await executor.readFile(excludePath);
 
@@ -335,18 +321,8 @@ export async function ensureWorktreeExcluded(
 
 // ─── Path-comparison helpers (exported for use in GitService facade) ─────────
 
-export function normalizeWorktreePath(
-  worktreePath: string,
-  pathStyle: ExecutionPathStyle,
-): string {
-  return normalizeExecutionPath(worktreePath, pathStyle);
-}
-
-export function worktreePathComparisonKey(
-  worktreePath: string,
-  pathStyle: ExecutionPathStyle,
-): string {
-  return normalizeWorktreePath(worktreePath, pathStyle);
+export function worktreePathComparisonKey(worktreePath: string): string {
+  return normalizeExecutionPath(worktreePath);
 }
 
 export async function getComparableWorktreePaths(
@@ -354,12 +330,12 @@ export async function getComparableWorktreePaths(
   worktreePath: string
 ): Promise<Set<string>> {
   const comparablePaths = new Set<string>([
-    worktreePathComparisonKey(worktreePath, executor.pathStyle),
+    worktreePathComparisonKey(worktreePath),
   ]);
 
   const canonicalPath = await resolvePathThroughExistingParent(executor, worktreePath);
   if (canonicalPath) {
-    comparablePaths.add(worktreePathComparisonKey(canonicalPath, executor.pathStyle));
+    comparablePaths.add(worktreePathComparisonKey(canonicalPath));
   }
 
   if (await executor.directoryExists(worktreePath)) {
@@ -382,9 +358,7 @@ export async function getComparableWorktreePaths(
     );
     const resolvedTopLevel = result.stdout.trim();
     if (result.success && resolvedTopLevel) {
-      comparablePaths.add(
-        worktreePathComparisonKey(resolvedTopLevel, executor.pathStyle),
-      );
+      comparablePaths.add(worktreePathComparisonKey(resolvedTopLevel));
     }
   }
 
@@ -395,11 +369,11 @@ async function resolvePathThroughExistingParent(
   executor: CommandExecutor,
   worktreePath: string
 ): Promise<string | null> {
-  const normalizedPath = normalizeWorktreePath(worktreePath, executor.pathStyle);
+  const normalizedPath = normalizeExecutionPath(worktreePath);
   let existingParent = normalizedPath;
 
   while (!(await executor.directoryExists(existingParent))) {
-    const parentPath = dirnameExecutionPath(existingParent, executor.pathStyle);
+    const parentPath = dirnameExecutionPath(existingParent);
     if (parentPath === existingParent) return null;
     existingParent = parentPath;
   }
@@ -407,13 +381,9 @@ async function resolvePathThroughExistingParent(
   const canonicalParent = await resolveExistingDirectory(executor, existingParent);
   if (!canonicalParent) return null;
 
-  const relativeSuffix = relativeExecutionPath(
-    existingParent,
-    normalizedPath,
-    executor.pathStyle,
-  );
+  const relativeSuffix = relativeExecutionPath(existingParent, normalizedPath);
   return relativeSuffix
-    ? joinExecutionPath(executor.pathStyle, canonicalParent, relativeSuffix)
+    ? joinExecutionPath(canonicalParent, relativeSuffix)
     : canonicalParent;
 }
 
@@ -447,12 +417,9 @@ async function resolveExistingDirectory(
     return null;
   }
 
-  const topLevel = normalizeWorktreePath(
-    topLevelResult.stdout.trim(),
-    executor.pathStyle,
-  );
+  const topLevel = normalizeExecutionPath(topLevelResult.stdout.trim());
   const prefix = prefixResult.stdout.trim();
   return prefix
-    ? joinExecutionPath(executor.pathStyle, topLevel, prefix)
+    ? joinExecutionPath(topLevel, prefix)
     : topLevel;
 }
