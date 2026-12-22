@@ -83,9 +83,21 @@ export function WorkspaceSecretEditorModal({
 
   const busy = saving || loadingValue;
   const valueHasLineBreak = hasLineBreak(value);
+  const shouldLoadOnShow = isEditing && loadedCurrentValue === null && value.length === 0;
+  const showVisibilityButton = !multiline || shouldLoadOnShow;
 
-  async function handleLoadCurrentValue(): Promise<void> {
-    if (!secret || busy) return;
+  async function handleToggleShowValue(): Promise<void> {
+    if (busy) return;
+    if (showValue && !multiline) {
+      setShowValue(false);
+      return;
+    }
+    if (!shouldLoadOnShow) {
+      setShowValue(true);
+      return;
+    }
+    if (!secret) return;
+
     const generation = contextGenerationRef.current;
     loadAbortRef.current?.abort();
     const controller = new AbortController();
@@ -97,6 +109,7 @@ export function WorkspaceSecretEditorModal({
       if (contextGenerationRef.current !== generation || controller.signal.aborted) return;
       setLoadedCurrentValue(current.value);
       setValue(current.value);
+      setShowValue(true);
       if (hasLineBreak(current.value)) {
         setMultiline(true);
       }
@@ -270,31 +283,18 @@ export function WorkspaceSecretEditorModal({
               onChange={(event) => setMultiline(event.currentTarget.checked)}
             />
 
-            <div className="flex items-center gap-1">
-              {!multiline ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  disabled={busy}
-                  onClick={() => setShowValue((prev) => !prev)}
-                >
-                  {showValue ? "Hide" : "Show"}
-                </Button>
-              ) : null}
-              {isEditing && loadedCurrentValue === null ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  loading={loadingValue}
-                  disabled={busy}
-                  onClick={() => void handleLoadCurrentValue()}
-                >
-                  Load value
-                </Button>
-              ) : null}
-            </div>
+            {showVisibilityButton ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                loading={loadingValue}
+                disabled={busy}
+                onClick={() => void handleToggleShowValue()}
+              >
+                {showValue && !multiline ? "Hide" : "Show"}
+              </Button>
+            ) : null}
           </div>
         </div>
       </form>
