@@ -4,6 +4,14 @@ import { basename, dirname, join } from "node:path";
 import { importPKCS8, SignJWT } from "jose";
 import { z } from "zod";
 
+export type RcodesignCmsCertificate = {
+  subject?: string;
+  apple_team_id?: string;
+  is_apple_root_ca?: boolean;
+  is_apple_intermediate_ca?: boolean;
+  chains_to_apple_root_ca?: boolean;
+};
+
 export type RcodesignSignatureEntry = {
   path?: string;
   sub_path?: string;
@@ -18,10 +26,7 @@ export type RcodesignSignatureEntry = {
         };
         entitlements_plist?: string | string[] | null;
         cms?: {
-          certificates?: Array<{
-            subject?: string;
-            apple_team_id?: string;
-          }>;
+          certificates?: RcodesignCmsCertificate[];
           signers?: Array<{
             signature_verifies?: boolean;
             time_stamp_token?: unknown;
@@ -31,6 +36,20 @@ export type RcodesignSignatureEntry = {
     };
   };
 };
+
+export function findAppleLeafSigningCertificate(
+  certificates: RcodesignCmsCertificate[] | undefined,
+  expectedCommonNamePrefix: "Developer ID Application:" | "Apple Distribution:",
+  expectedTeamId: string,
+): RcodesignCmsCertificate | undefined {
+  return certificates?.find((cert) =>
+    !cert.is_apple_root_ca
+    && !cert.is_apple_intermediate_ca
+    && cert.chains_to_apple_root_ca === true
+    && cert.subject?.includes(expectedCommonNamePrefix)
+    && cert.apple_team_id === expectedTeamId,
+  );
+}
 
 export type LinuxSigningIdentity = {
   pemPath: string;

@@ -1,0 +1,55 @@
+name: Mesh E2E (darwin)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mesh-e2e-darwin:
+    name: Mesh E2E (darwin)
+    runs-on: macos-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.x
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build native binary
+        run: bun run build
+
+      - name: Verify macOS build UUID and codesign compatibility
+        run: |
+          set -euo pipefail
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"' EXIT
+          cp dist/clanky "$tmp_dir/clanky"
+          cat > "$tmp_dir/entitlements.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict><key>com.apple.security.cs.allow-jit</key><true/></dict></plist>
+          PLIST
+          python3 scripts/macos-build-uuid.py "$tmp_dir/clanky"
+          cmp -s dist/clanky "$tmp_dir/clanky"
+          codesign --force --sign - --identifier com.clanky.cli --options runtime --entitlements "$tmp_dir/entitlements.plist" "$tmp_dir/clanky"
+          "$tmp_dir/clanky" version
+
+      - name: Run distributed Mesh E2E
+        run: bun run test:mesh
+        env:
+          CLANKY_TEST_MAX_WORKERS: 1
+          CLANKY_LOG_LEVEL: info

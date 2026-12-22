@@ -1,4 +1,5 @@
 import { appendFile } from "node:fs/promises";
+import { z } from "zod";
 import { github } from "./release-version";
 
 const [workflow, ...extra] = process.argv.slice(2);
@@ -15,11 +16,32 @@ if ((event !== "schedule" && event !== "workflow_dispatch") || ref !== "refs/hea
   || !runId || !/^[1-9]\d*$/.test(runId) || !output) {
   throw new Error("Main publication requires a scheduled/manual run on main with valid GitHub context.");
 }
-const head = await github([
-  "api", `repos/${repository}/git/ref/heads/main`, "--jq", ".object.sha",
+
+const latestManifestAsset = await github([
+  "api",
+  `repos/${repository}/releases?per_page=100`,
+  "--paginate",
+  "--jq",
+  '.[] | select(.tag_name == "latest") | (.assets // [])[] | select(.name == "release.json") | .id',
 ]);
-if (head !== revision) {
-  throw new Error("Main changed before publication started; start a new run from current main.");
+if (latestManifestAsset) {
+  const manifest = z.object({
+    schemaVersion: z.literal(1),
+    channel: z.literal("latest"),
+    revision: z.string().regex(/^[a-f0-9]{40}$/),
+  }).parse(JSON.parse(await github([
+    "release", "download", "latest", "--repo", repository, "--pattern", "release.json", "--output", "-",
+  ])));
+  if (manifest.revision !== revision) {
+    const status = await github([
+      "api", `repos/${repository}/compare/${manifest.revision}...${revision}`, "--jq", ".status",
+    ]);
+    if (status !== "ahead" && status !== "identical") {
+      throw new Error(
+        `Main revision ${revision} was superseded by already-published latest revision ${manifest.revision} (${status}).`,
+      );
+    }
+  }
 }
 
 let publish = true;

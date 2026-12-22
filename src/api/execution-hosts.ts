@@ -307,7 +307,7 @@ export const executionHostRoutes = defineRoutes({
   "/api/execution-hosts/:kind/:id/chats": {
     auth: "user",
     sameOrigin: "mutations",
-    description: "Create a direct chat on an execution host; permission requests are automatically approved.",
+    description: "Create a direct chat on an execution host (pass parentChatId to attach it as a dependent subagent chat); permission requests are automatically approved.",
     requestSchema: CreateExecutionHostChatRequestSchema,
     operations: {
       POST: {
@@ -347,6 +347,7 @@ export const executionHostRoutes = defineRoutes({
         );
         const chat = await chatManager.createExecutionHostChat({
           name: validation.data.name,
+          parentChatId: validation.data.parentChatId,
           adapter: validation.data.adapter,
           executionHost: binding,
           directory: validation.data.directory,

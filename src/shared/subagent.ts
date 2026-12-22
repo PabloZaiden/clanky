@@ -1,12 +1,29 @@
+import type { ChatStatus } from "./chat";
 import type { ChatTranscript } from "./chat-transcript";
 import type { HarnessActivity, HarnessConversationBinding } from "./harness-control";
 import type { HarnessEvent } from "./harness-events";
+import type { ModelConfig } from "./model";
 import type { StreamDeltaPosition } from "./stream-position";
 import type { TranscriptStreamEvent } from "./transcript-events";
 
 export interface SubagentContext {
   kind: "chat";
   id: string;
+}
+
+export interface SubagentChatSummary {
+  id: string;
+  parentChatId: string;
+  name: string;
+  status: ChatStatus;
+  workspaceId?: string;
+  workspaceName?: string;
+  executionHostName?: string;
+  directory: string;
+  model: ModelConfig;
+  createdAt: string;
+  updatedAt: string;
+  lastActivityAt?: string;
 }
 
 export interface Subagent {
@@ -30,6 +47,7 @@ export interface SubagentSnapshot {
 
 export interface SubagentList {
   items: Subagent[];
+  childChats?: SubagentChatSummary[];
   nextCursor?: string;
 }
 
@@ -39,15 +57,18 @@ export interface HarnessSubagentHistory {
   nextCursor?: string;
 }
 
-export type SubagentEvent = {
-  subagentId: string;
-  chatId?: string;
-  timestamp: string;
-} & (
-  | { type: "subagent.changed" }
+export type SubagentEvent =
+  | {
+      type: "subagent.changed";
+      subagentId?: string;
+      chatId?: string;
+      timestamp: string;
+    }
   | {
       type: "subagent.transcript";
+      subagentId: string;
+      chatId?: string;
+      timestamp: string;
       event: TranscriptStreamEvent;
       streamPosition: StreamDeltaPosition;
-    }
-);
+    };

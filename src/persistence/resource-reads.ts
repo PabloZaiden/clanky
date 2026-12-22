@@ -17,6 +17,7 @@ export interface StoredWorkReadRow {
   creator?: CollaborationCreator;
   name: string;
   workspaceId: string | null;
+  parentChatId: string | null;
   directory: string | null;
   status: string;
   createdAt: string;
@@ -59,7 +60,14 @@ async function sourceWhere(source: WorkReadSource, db: SqlExecutor): Promise<{ c
   const clauses = ["user_id = $1"];
   const values = [source.userId];
   if (source.resource === "chat") clauses.push("deleted_at IS NULL");
-  if (source.resource === "chat" && !source.id) clauses.push("scope = 'workspace'");
+  if (source.resource === "chat" && !source.id) {
+    if (source.options?.parentChatId) {
+      clauses.push("scope = 'subagent'");
+      clauses.push(`parent_chat_id = $${values.push(source.options.parentChatId)}`);
+    } else {
+      clauses.push("scope = 'workspace'");
+    }
+  }
   if (source.resource === "chat" && !source.id && source.options?.excludeLiveVoiceGlobal === "true") {
     clauses.push("(is_live_voice_global = 0 OR status = 'failed')");
   }
@@ -127,6 +135,7 @@ async function workQuery(source: WorkReadSource, db: SqlExecutor): Promise<{ sql
   const select = run ? `
     ${extract(snapshot, "name")} AS name,
     ${extract(snapshot, "workspaceId")} AS "workspaceId",
+    NULL AS "parentChatId",
     ${extract(snapshot, "directory")} AS directory,
     ${extract(snapshot, "model", "providerID")} AS "providerID",
     ${extract(snapshot, "model", "modelID")} AS "modelID",
@@ -138,7 +147,7 @@ async function workQuery(source: WorkReadSource, db: SqlExecutor): Promise<{ sql
     CASE WHEN ${valid("config_snapshot")} AND ${type(snapshot)} = 'object' AND ${harnessAvailable}
       AND ${permissionsAvailable} THEN 1 ELSE 0 END AS "stateAvailable"
   ` : `
-    name, workspace_id AS "workspaceId", directory,
+    name, workspace_id AS "workspaceId", parent_chat_id AS "parentChatId", directory,
     model_provider_id AS "providerID", model_model_id AS "modelID", model_variant AS variant,
     NULL AS "automationId", NULL AS "chatId",
     source_kind AS "sourceKind",

@@ -20,6 +20,7 @@ export const ChatDiffFileQuerySchema = z.object({
 export const CreateChatRequestSchema = z.object({
   name: z.string().trim().max(100, "name cannot exceed 100 characters").optional(),
   workspaceId: z.string().min(1, "workspaceId is required"),
+  parentChatId: z.string().trim().min(1, "parentChatId must be non-empty when provided").max(500).optional(),
   directory: z.string().trim().min(1, "directory is required").optional(),
   model: ModelConfigSchema,
   useWorktree: z.boolean({ error: "useWorktree is required and must be a boolean (true or false)" }),
@@ -59,6 +60,7 @@ export const CreateChatRequestSchema = z.object({
 
 export const CreateExecutionHostChatRequestSchema = z.object({
   name: z.string().trim().max(100, "name cannot exceed 100 characters").optional(),
+  parentChatId: z.string().trim().min(1, "parentChatId must be non-empty when provided").max(500).optional(),
   directory: z.string().trim().min(1, "directory is required"),
   adapter: z.enum(HARNESS_ADAPTER_IDS),
   model: ModelConfigSchema,

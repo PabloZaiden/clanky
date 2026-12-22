@@ -87,7 +87,7 @@ export const chatsCrudRoutes = defineRoutes({
     requestSchema: CreateChatRequestSchema,
     operations: {
       GET: {
-        description: "List chats, optionally filtered by workspace.",
+        description: "List standalone chats, optionally filtered by workspace, or pass parentChatId to list a parent chat's dependent subagent chats.",
         requestSchema: undefined,
         querySchema: WorkspaceFilterQuerySchema.safeExtend(WorkCollectionReadOptionsSchema.shape).extend({
           includePrivatePullRequests: z.enum(["true", "false"]).optional(),
@@ -95,7 +95,7 @@ export const chatsCrudRoutes = defineRoutes({
         automation: { policy: "read" },
       },
       POST: {
-        description: "Create a chat; permission requests are automatically approved.",
+        description: "Create a chat (pass parentChatId to attach it as a dependent subagent chat); permission requests are automatically approved.",
         requestSchema: CreateChatRequestSchema,
         querySchema: undefined,
         automation: { policy: "confirm", reason: "Creates agent work with automatic permission approval." },
@@ -104,6 +104,7 @@ export const chatsCrudRoutes = defineRoutes({
     async GET(req: Request, _ctx): Promise<Response> {
       const url = new URL(req.url);
       const workspaceId = url.searchParams.get("workspaceId");
+      const parentChatId = url.searchParams.get("parentChatId");
       if (url.searchParams.get("view") === "compact" && url.searchParams.get("section") === "details" && url.searchParams.has("item")) {
         return Response.json(await readWorkCollectionItem({
           resource: "chat", workspaceId: workspaceId ?? undefined,
@@ -117,9 +118,13 @@ export const chatsCrudRoutes = defineRoutes({
           scope: readScope(_ctx.requireUser().id, url),
         }));
       }
-      const chats = workspaceId
-        ? await chatManager.getChatSummariesByWorkspace(workspaceId)
-        : await chatManager.getChatSummaries();
+      const chats = parentChatId
+        ? (await chatManager.getChildChatSummaries(parentChatId)).filter((chat) =>
+            !workspaceId || chat.config.workspaceId === workspaceId,
+          )
+        : workspaceId
+          ? await chatManager.getChatSummariesByWorkspace(workspaceId)
+          : await chatManager.getChatSummaries();
       if (getCollaborationActor()?.kind !== "user" || getWorkspaceAccessAuthority()) return Response.json(chats);
       return Response.json(await chatManager.withCachedPullRequests(
         chats, url.searchParams.get("includePrivatePullRequests") === "true",
@@ -149,6 +154,7 @@ export const chatsCrudRoutes = defineRoutes({
         const chat = await chatManager.createChat({
           name: body.name,
           workspaceId: workspace.id,
+          parentChatId: body.parentChatId,
           modelProviderID: body.model.providerID,
           modelID: body.model.modelID,
           modelVariant: body.model.variant,

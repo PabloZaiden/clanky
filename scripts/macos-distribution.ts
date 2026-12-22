@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import {
   createAppleDistributionCommands,
+  findAppleLeafSigningCertificate,
   type LinuxSigningIdentity,
   normalizeEntitlementsPlist,
   validAppleApiIdentifiers,
@@ -207,8 +208,10 @@ async function distribute() {
       if (!signer?.signature_verifies || !signer.time_stamp_token) {
         throw new Error(`Invalid CMS signature or missing timestamp token on ${target}.`);
       }
-      const leaf = sig.cms?.certificates?.[0];
-      if (!leaf?.subject?.includes("Developer ID Application:") || leaf.apple_team_id !== teamId) {
+      const leaf = teamId
+        ? findAppleLeafSigningCertificate(sig.cms?.certificates, "Developer ID Application:", teamId)
+        : undefined;
+      if (!leaf) {
         throw new Error(`Unexpected Developer ID certificate or Team ID on ${target}.`);
       }
       const cdBlob = sig.blobs?.find((blob) => blob.slot?.startsWith("CodeDirectory"));

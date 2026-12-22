@@ -29,6 +29,7 @@ export const ConversationReadOptionsSchema = CollectionReadOptionsSchema.extend(
 
 export const WorkCollectionReadOptionsSchema = CollectionReadOptionsSchema.extend({
   workspaceId: z.string().min(1).max(COLLABORATION_RESOURCE_REFERENCE_MAX_LENGTH).optional(),
+  parentChatId: z.string().min(1).max(COLLABORATION_RESOURCE_REFERENCE_MAX_LENGTH).optional(),
   name: z.string().trim().min(1).max(500).optional(),
   status: z.string().min(1).max(100).optional(),
   needsInput: z.enum(["true", "false"]).optional(),

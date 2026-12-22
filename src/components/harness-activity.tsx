@@ -1,4 +1,4 @@
-import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
 import {
   DataList,
   DataListRow,
@@ -8,6 +8,7 @@ import {
   Page,
   Panel,
 } from "@pablozaiden/webapp/web";
+import { isChatBusyStatus } from "@/shared/chat";
 import type {
   HarnessActivity,
   HarnessActivitySnapshot,
@@ -15,6 +16,7 @@ import type {
   HarnessInputReceipt,
   HarnessConversationBinding,
 } from "@/shared/harness-control";
+import { apiRequest } from "../lib/api-client";
 import { BackBar, StateText, StatusBadge } from "./common";
 import {
   getEffectiveHarnessInputAdmission,
@@ -24,8 +26,9 @@ import {
 } from "./harness-input-reconciliation";
 import { useHarnessActivity } from "./use-harness-activity";
 import { useWorkspaceReadOnly } from "../context/workspace-access-context";
-import type { Subagent } from "@/shared/subagent";
+import type { Subagent, SubagentChatSummary } from "@/shared/subagent";
 import type { TranscriptFileLinkContext } from "./log-viewer";
+import { SubagentChatTranscript } from "./subagent-chat-transcript";
 import { SubagentTranscript } from "./subagent-transcript";
 import { useSavedSubagents } from "./use-saved-subagents";
 
@@ -144,9 +147,33 @@ function ActivityRow({
 
 function HarnessActivityPage({ kind, entityId, snapshot, capabilities, onBack, binding, fileLinkContext }: HarnessActivityProps) {
   const readOnly = useWorkspaceReadOnly();
+  const nativeActivitySupported = capabilities !== undefined && capabilities.activity !== "unavailable";
   const { activity, loaded, error, stoppingId, unconfirmedId, stop } = useHarnessActivity({ kind, entityId, snapshot });
   const saved = useSavedSubagents(kind, entityId);
   const [selected, setSelected] = useState<Subagent | null>(null);
+  const [selectedChildChatId, setSelectedChildChatId] = useState<string | null>(null);
+  const [stoppingChildChatId, setStoppingChildChatId] = useState<string | undefined>();
+  const [childStopError, setChildStopError] = useState<string | undefined>();
+  const selectedChildChat = useMemo(
+    () => selectedChildChatId ? saved.childChats.find((chat) => chat.id === selectedChildChatId) ?? null : null,
+    [saved.childChats, selectedChildChatId],
+  );
+  const stopChildChat = useCallback(async (childChatId: string) => {
+    setStoppingChildChatId(childChatId);
+    setChildStopError(undefined);
+    try {
+      await apiRequest(`/api/chats/${encodeURIComponent(childChatId)}/interrupt`, {
+        method: "POST",
+        body: JSON.stringify({}),
+        action: "Stop subagent chat",
+      });
+      await saved.refresh();
+    } catch (failure) {
+      setChildStopError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setStoppingChildChatId((current) => current === childChatId ? undefined : current);
+    }
+  }, [saved]);
   const nativeItems = activity?.observation === "available" ? activity.activities : [];
   const savedCurrent = new Set(saved.items.filter((item) => item.binding.nativeId === binding?.nativeId).map((item) => item.activity.id));
   const canStop = (item: HarnessActivity) => !readOnly && item.ownership === "owned"
@@ -163,12 +190,16 @@ function HarnessActivityPage({ kind, entityId, snapshot, capabilities, onBack, b
     }
     return { byTool, inputs: new Map<string, HarnessInputReceipt>(), onOpenActivity: () => setSelected(null) };
   }, [saved.items, selected]);
+  const hasOverlay = Boolean(selected || selectedChildChat);
+  const showNativeActivityPanel = nativeActivitySupported || saved.childChats.length === 0;
+  const hasAnySubagentConversations = saved.items.length > 0 || saved.childChats.length > 0;
   return (
     <div className="relative flex h-full min-h-0 min-w-0 flex-col">
-    <div className={`flex h-full min-h-0 flex-col ${selected ? "invisible" : ""}`} inert={selected ? true : undefined} aria-hidden={selected ? true : undefined}>
+    <div className={`flex h-full min-h-0 flex-col ${hasOverlay ? "invisible" : ""}`} inert={hasOverlay ? true : undefined} aria-hidden={hasOverlay ? true : undefined}>
     <BackBar label={`Back to ${kind}`} onBack={onBack} />
     <div className="dark-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
     <Page>
+      {showNativeActivityPanel && (
       <Panel title="Activity">
         {!loaded ? <LoadingState title="Observing activity" /> : error ? (
           <ErrorState
@@ -206,11 +237,55 @@ function HarnessActivityPage({ kind, entityId, snapshot, capabilities, onBack, b
           </div>
         )}
       </Panel>
+      )}
       <Panel title="Subagent conversations">
         {!saved.loaded && <LoadingState title="Loading saved subagents" />}
         {saved.error && <ErrorState title="Saved subagents could not be loaded" description={saved.error} />}
-        {saved.loaded && !saved.error && !saved.items.length && <EmptyState title="No saved subagent conversations" />}
+        {childStopError && <ErrorState title="Subagent chat could not be stopped" description={childStopError} />}
+        {saved.loaded && !saved.error && !hasAnySubagentConversations && <EmptyState title="No saved subagent conversations" />}
         <DataList>
+          {saved.childChats.map((child: SubagentChatSummary) => {
+            const modelLabel = [child.model.modelID, child.model.variant].filter(Boolean).join(" ") || child.model.providerID;
+            const locationLabel = child.workspaceName ?? child.executionHostName;
+            const nestedParent = child.parentChatId !== entityId
+              ? saved.childChats.find((candidate) => candidate.id === child.parentChatId)
+              : undefined;
+            const nestingLabel = child.parentChatId !== entityId
+              ? (nestedParent ? `From ${nestedParent.name}` : "Nested subagent")
+              : undefined;
+            const childCanStop = !readOnly && (isChatBusyStatus(child.status) || child.status === "reconnecting");
+            return (
+              <DataListRow
+                key={`chat:${child.id}`}
+                title={(
+                  <button
+                    type="button"
+                    className="block w-full truncate text-left hover:underline"
+                    onClick={() => {
+                      setChildStopError(undefined);
+                      setSelectedChildChatId(child.id);
+                    }}
+                    aria-label={`Open transcript for ${child.name}`}
+                  >
+                    {child.name}
+                  </button>
+                )}
+                description={[nestingLabel, modelLabel, locationLabel].filter(Boolean).join(" / ")}
+                descriptionClassName="!mt-0"
+                badge={<StatusBadge size="sm"><StateText>{child.status}</StateText></StatusBadge>}
+                actions={childCanStop ? (
+                  <button
+                    type="button"
+                    className="shrink-0 py-1 text-xs text-gray-500 underline decoration-dotted underline-offset-2 hover:text-red-600 disabled:opacity-50 dark:text-gray-400"
+                    disabled={stoppingChildChatId !== undefined}
+                    onClick={() => void stopChildChat(child.id)}
+                  >
+                    {stoppingChildChatId === child.id ? "Stopping" : "Stop"}
+                  </button>
+                ) : undefined}
+              />
+            );
+          })}
           {saved.items.map((item) => {
             const currentSession = item.binding.nativeId === binding?.nativeId;
             const native = currentSession ? nativeItems.find((candidate) => candidate.id === item.activity.id) : undefined;
@@ -234,6 +309,19 @@ function HarnessActivityPage({ kind, entityId, snapshot, capabilities, onBack, b
         <SubagentTranscript key={selected.id} kind={kind} entityId={entityId} initialSubagent={selected}
           binding={binding} fileLinkContext={fileLinkContext} onBack={() => setSelected(null)} />
       </ToolActivityContext.Provider>
+    </div>}
+    {selectedChildChat && <div className="absolute inset-0 flex min-h-0 flex-col">
+      <SubagentChatTranscript
+        key={selectedChildChat.id}
+        initialChat={selectedChildChat}
+        stopping={stoppingChildChatId === selectedChildChat.id}
+        stopError={childStopError}
+        onStop={() => void stopChildChat(selectedChildChat.id)}
+        onBack={() => {
+          setChildStopError(undefined);
+          setSelectedChildChatId(null);
+        }}
+      />
     </div>}
     </div>
   );

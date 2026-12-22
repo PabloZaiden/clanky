@@ -6,6 +6,7 @@ import { z } from "zod";
 import {
   createAppleDistributionCommands,
   createAppStoreConnectClient,
+  findAppleLeafSigningCertificate,
   normalizeEntitlementsPlist,
 } from "./apple-distribution";
 import { ensureAppStoreVersion, submitAppStoreVersion } from "./ios-app-store";
@@ -275,8 +276,8 @@ print(json.dumps({k: p[k] for k in keys if k in p}))
       if (!signer?.signature_verifies || !signer.time_stamp_token) {
         throw new Error(`Invalid CMS signature or missing timestamp token on ${binaryPath}.`);
       }
-      const leaf = sig.cms?.certificates?.[0];
-      if (!leaf?.subject?.includes("Apple Distribution:") || leaf.apple_team_id !== team) {
+      const leaf = findAppleLeafSigningCertificate(sig.cms?.certificates, "Apple Distribution:", team);
+      if (!leaf) {
         throw new Error(`Unexpected Apple Distribution certificate or Team ID on ${binaryPath}.`);
       }
       const slots = new Set((sig.blobs ?? []).map((blob) => blob.slot ?? ""));

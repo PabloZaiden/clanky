@@ -193,7 +193,9 @@ export function publishClankyDomainEvent(
   switch (event.type) {
     case "subagent.changed":
       publisher.publishResource(owner, {
-        resource: CLANKY_REALTIME_RESOURCES.subagents, action: "changed", id: event.subagentId,
+        resource: CLANKY_REALTIME_RESOURCES.subagents,
+        action: "changed",
+        ...(event.subagentId ? { id: event.subagentId } : {}),
         chatId: event.chatId,
       });
       return;

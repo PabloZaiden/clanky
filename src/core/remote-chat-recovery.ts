@@ -8,7 +8,7 @@ import { chatEventEmitter } from "./event-emitter";
 import { chatManager } from "./chat-manager";
 import { loadAutomationRunSummaryByChatId } from "../persistence/automations";
 import { isAutomationCodeEnabled, isAutomationRunActiveStatus } from "@/shared/automation";
-import { listPendingRemoteInterruptions } from "../persistence/chats/queries";
+import { listPendingRemoteInterruptions, listRecoverableChats } from "../persistence/chats/queries";
 
 const log = createLogger("core:remote-chat-recovery");
 
@@ -40,8 +40,8 @@ class RemoteChatRecovery {
       if (event.type === "chat.updated") this.schedule(event.chat);
     });
     await runForEachActiveUser(async () => {
-      for (const chat of await chatManager.getChatSummaries()) {
-        if (chat.state.status !== "idle") this.schedule(chat, true);
+      for (const chat of await listRecoverableChats()) {
+        this.schedule(chat, true);
       }
       for (const chat of await listPendingRemoteInterruptions()) {
         if (chat.config.scope !== "automation") this.schedule(chat, true);

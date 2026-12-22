@@ -27,7 +27,7 @@ export function createSubagentRoutes(kind: "chat") {
   return defineRoutes({
     [base]: {
       ...common,
-      description: "List saved subagents belonging to this conversation, including completed and disconnected children.",
+      description: "List saved harness subagents and dependent child chats belonging to this conversation, including completed and disconnected children.",
       operations: { GET: { requestSchema: undefined, querySchema: SubagentListQuerySchema, automation: { policy: "read" as const } } },
       async GET(req: Request, ctx: RouteContext) {
         try {

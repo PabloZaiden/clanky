@@ -115,6 +115,8 @@ const API_DOMAIN_ERROR_CODES = {
   harness_connection_timed_out: true,
   [CHAT_WORKTREE_BRANCH_CONFLICT_CODE]: true,
   chat_context_unavailable: true,
+  parent_chat_not_found: true,
+  parent_chat_invalid: true,
   chat_history_export_cleanup_failed: true,
   chat_history_export_expired: true,
   chat_history_export_failed: true,
@@ -655,6 +657,14 @@ const POLICY_PROFILES = {
         status: 409,
         message: "The source chat's workspace directory or execution target is unavailable.",
       },
+      parent_chat_not_found: {
+        status: 404,
+        message: "Parent chat not found.",
+      },
+      parent_chat_invalid: {
+        status: 400,
+        messageFromDetails: (error) => error.message,
+      },
       chat_directory_unavailable: { status: 409, messageFromDetails: (error) => error.message },
       chat_history_export_cleanup_failed: {
         status: 502,
@@ -799,6 +809,14 @@ const POLICY_PROFILES = {
       execution_host_private: {
         status: 400,
         message: "This execution host is private to its workspace.",
+      },
+      parent_chat_not_found: {
+        status: 404,
+        message: "Parent chat not found.",
+      },
+      parent_chat_invalid: {
+        status: 400,
+        messageFromDetails: (error) => error.message,
       },
       mesh_control_request_rejected: {
         status: 502,
