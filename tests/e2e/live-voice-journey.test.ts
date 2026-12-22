@@ -700,6 +700,68 @@ test("Live Voice runs chat-bound and Quick Chat-backed persistent global session
     const trashedChats = (await application.json<{ items: Array<{ id: string }> }>("/api/trash")).data;
     expect(trashedChats.items.some((entry) => entry.id === persistentChatId)).toBe(true);
 
+    // The same user can hold concurrent Live calls on different chats simultaneously.
+    const secondClientId = crypto.randomUUID();
+    const concurrentChatSession = (await application.json<LiveSessionResponse>("/api/voice/live", {
+      method: "POST",
+      body: JSON.stringify({
+        sdp: FAKE_OFFER_SDP,
+        clientId: secondClientId,
+        context: { revision: 8, route: { view: "chat", chatId: chat.config.id } },
+      }),
+    }, 201)).data;
+    expect(concurrentChatSession.call.mode).toBe("chat");
+    expect(concurrentChatSession.call.chatId).toBe(chat.config.id);
+    const concurrentProviderCallId = fakeLive.calls.at(-1)!.callId;
+    await fakeLive.waitForSideband(concurrentProviderCallId);
+
+    const activeGlobalHeartbeat = (await application.json<{ status: string }>(`/api/voice/live/${resetSession.call.id}/heartbeat`, {
+      method: "POST",
+      body: JSON.stringify({ clientId, context: { revision: 8, route: { view: "home" } } }),
+    })).data;
+    const activeChatHeartbeat = (await application.json<{ status: string }>(`/api/voice/live/${concurrentChatSession.call.id}/heartbeat`, {
+      method: "POST",
+      body: JSON.stringify({ clientId: secondClientId, context: { revision: 8, route: { view: "chat", chatId: chat.config.id } } }),
+    })).data;
+    expect(activeGlobalHeartbeat.status).toBe("active");
+    expect(activeChatHeartbeat.status).toBe("active");
+
+    // Starting a new Live call on the same (user, chat) supersedes and closes the previous call automatically.
+    const thirdClientId = crypto.randomUUID();
+    const replacementChatSession = (await application.json<LiveSessionResponse>("/api/voice/live", {
+      method: "POST",
+      body: JSON.stringify({
+        sdp: FAKE_OFFER_SDP,
+        clientId: thirdClientId,
+        context: { revision: 9, route: { view: "chat", chatId: chat.config.id } },
+      }),
+    }, 201)).data;
+    expect(replacementChatSession.call.id).not.toBe(concurrentChatSession.call.id);
+    expect(replacementChatSession.call.chatId).toBe(chat.config.id);
+    expect(replacementChatSession.call.status).toBe("active");
+    expect(fakeLive.cancelledCallIds).toContain(concurrentProviderCallId);
+
+    const supersededHeartbeat = (await application.json<{ status: string; error: string | null }>(
+      `/api/voice/live/${concurrentChatSession.call.id}/heartbeat`,
+      {
+        method: "POST",
+        body: JSON.stringify({ clientId: secondClientId, context: { revision: 9, route: { view: "chat", chatId: chat.config.id } } }),
+      },
+    )).data;
+    expect(supersededHeartbeat.status).toBe("closed");
+    expect(supersededHeartbeat.error).toBeNull();
+
+    // The call on the other chat remains active and unaffected.
+    const stillActiveGlobalHeartbeat = (await application.json<{ status: string }>(`/api/voice/live/${resetSession.call.id}/heartbeat`, {
+      method: "POST",
+      body: JSON.stringify({ clientId, context: { revision: 9, route: { view: "home" } } }),
+    })).data;
+    expect(stillActiveGlobalHeartbeat.status).toBe("active");
+
+    await application.json(`/api/voice/live/${replacementChatSession.call.id}/close`, {
+      method: "POST",
+      body: JSON.stringify({ clientId: thirdClientId }),
+    });
     await application.json(`/api/voice/live/${resetSession.call.id}/close`, {
       method: "POST",
       body: JSON.stringify({ clientId }),

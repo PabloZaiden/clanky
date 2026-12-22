@@ -400,12 +400,8 @@ function LiveVideoSourceMenu({ voice }: { voice: UseLiveVoiceResult }) {
 function LiveSystemAudioToggle({ voice }: { voice: UseLiveVoiceResult }) {
   const disabled = voice.appAudioSwitching || voice.restarting;
   const label = voice.appAudioActive
-    ? voice.appAudioNative
-      ? "Stop listening to system audio"
-      : "Stop shared audio"
-    : voice.appAudioNative
-      ? "Listen to system audio"
-      : "Listen to tab or system audio";
+    ? "Stop listening to system audio"
+    : "Listen to system audio";
 
   return (
     <button
@@ -418,10 +414,8 @@ function LiveSystemAudioToggle({ voice }: { voice: UseLiveVoiceResult }) {
       onClick={() => {
         if (voice.appAudioActive) {
           void voice.disableAppAudio();
-        } else if (voice.appAudioNative) {
-          void voice.enableNativeSystemAudio();
         } else {
-          void voice.enableBrowserDisplayAudio();
+          void voice.enableNativeSystemAudio();
         }
       }}
     >

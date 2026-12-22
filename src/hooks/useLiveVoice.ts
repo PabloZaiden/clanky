@@ -155,7 +155,6 @@ export interface UseLiveVoiceResult extends LiveVoiceUiState {
   switchCamera: () => Promise<void>;
   toggleCameraPreviewMinimized: () => void;
   enableNativeSystemAudio: () => Promise<void>;
-  enableBrowserDisplayAudio: () => Promise<void>;
   disableAppAudio: () => Promise<void>;
   resumeLastAppAudio: () => Promise<void>;
   resumeLastVideo: () => Promise<void>;
@@ -662,11 +661,6 @@ export function useLiveVoice(options: {
       if (mounted.current) setState((current) => ({ ...current, lastSessionAppAudio: remembered }));
     }
   }, []);
-  const enableBrowserDisplayAudio = useCallback(async (): Promise<void> => {
-    const call = active.current;
-    if (!call || call.starting || call.ending) return;
-    await call.browser.enableBrowserDisplayAudio();
-  }, []);
   const disableAppAudio = useCallback(async (): Promise<void> => {
     const call = active.current;
     if (!call || call.starting || call.ending) return;
@@ -795,7 +789,6 @@ export function useLiveVoice(options: {
     switchCamera,
     toggleCameraPreviewMinimized,
     enableNativeSystemAudio,
-    enableBrowserDisplayAudio,
     disableAppAudio,
     resumeLastAppAudio,
     resumeLastVideo,
