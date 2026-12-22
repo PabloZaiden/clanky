@@ -546,12 +546,12 @@ export function buildLiveMediaTransitionNote(
 
   if (previous.appAudioActive !== next.appAudioActive || previous.appAudioLabel !== next.appAudioLabel) {
     if (next.appAudioActive) {
-      const target = next.appAudioLabel ? ` from "${next.appAudioLabel}"` : "";
+      const target = next.appAudioLabel ? ` (${next.appAudioLabel})` : "";
       parts.push(
-        `External app audio${target} is attached. Group-call mode is active: listen passively for full context, stay silent during human-to-human conversation, respond or delegate only when addressed directly as "Clanky" or clearly asked to act, and keep spoken replies to 1-2 brief sentences.`,
+        `External audio${target} is attached. Group-call mode is active: listen passively for full context, stay silent during human-to-human conversation, respond or delegate only when addressed directly as "Clanky" or clearly asked to act, and keep spoken replies to 1-2 brief sentences.`,
       );
     } else if (previous.appAudioActive) {
-      parts.push("External app audio is detached. Return to normal one-on-one conversation.");
+      parts.push("External audio is detached. Return to normal one-on-one conversation.");
     }
   }
 

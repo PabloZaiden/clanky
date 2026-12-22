@@ -1,15 +1,9 @@
 /**
  * Production native macOS Live Voice media bridge contract.
  * Implemented by `native/macOS/NativeLiveVoiceMedia.swift` using an origin-scoped
- * `WKScriptMessageHandlerWithReply` and unified `ScreenCaptureKit` permissions.
+ * `WKScriptMessageHandlerWithReply`, `ScreenCaptureKit` for display/window sharing,
+ * and Core Audio Process Tap (macOS 14.2+) for system audio excluding Clanky.
  */
-
-export interface LiveVoiceShareableApp {
-  pid: number;
-  bundleId: string;
-  name: string;
-  iconDataUrl?: string;
-}
 
 export interface LiveVoiceShareableDisplay {
   id: number;
@@ -31,7 +25,6 @@ export interface LiveVoiceShareableWindow {
 
 export interface LiveVoiceShareableSources {
   permission: "granted" | "denied";
-  apps: LiveVoiceShareableApp[];
   displays: LiveVoiceShareableDisplay[];
   windows: LiveVoiceShareableWindow[];
 }
@@ -41,7 +34,7 @@ export type LiveVoiceNativeScreenTarget =
   | { kind: "window"; windowId: number };
 
 export interface LiveVoiceNativeSourceEndedEvent {
-  kind: "appAudio" | "screen";
+  kind: "systemAudio" | "screen";
   reason: string;
 }
 
@@ -52,18 +45,19 @@ export interface LiveVoiceNativePermissionStatus {
 
 export interface ClankyNativeLiveVoiceMediaBridge {
   version: 1;
+  systemAudioSupported: boolean;
   getPermission: () => Promise<LiveVoiceNativePermissionStatus>;
   requestPermission: () => Promise<{ granted: boolean }>;
   openScreenRecordingSettings: () => Promise<void>;
   listSources: () => Promise<LiveVoiceShareableSources>;
-  startAppAudio: (pid: number) => Promise<{ active: boolean; appName: string; pid: number }>;
-  stopAppAudio: () => Promise<void>;
+  startSystemAudio: () => Promise<{ active: boolean; label: string }>;
+  stopSystemAudio: () => Promise<void>;
   startScreenShare: (
     target: LiveVoiceNativeScreenTarget,
   ) => Promise<{ active: boolean; label: string; width: number; height: number }>;
   stopScreenShare: () => Promise<void>;
   stopAll: () => Promise<void>;
-  onAppAudioPcm: (listener: (sampleRate: number, pcmBase64: string) => void) => () => void;
+  onSystemAudioPcm: (listener: (sampleRate: number, pcmBase64: string) => void) => () => void;
   onScreenFrame: (listener: (jpegBase64: string, width: number, height: number) => void) => () => void;
   onSourceEnded: (listener: (event: LiveVoiceNativeSourceEndedEvent) => void) => () => void;
 }

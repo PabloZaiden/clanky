@@ -397,152 +397,36 @@ function LiveVideoSourceMenu({ voice }: { voice: UseLiveVoiceResult }) {
   );
 }
 
-function LiveAppAudioMenu({ voice }: { voice: UseLiveVoiceResult }) {
-  const [open, setOpen] = useState(false);
-  const { loading, permission, sources, refreshNative } = useNativeMediaSources(voice, open);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const menuId = useId();
-
+function LiveSystemAudioToggle({ voice }: { voice: UseLiveVoiceResult }) {
   const disabled = voice.appAudioSwitching || voice.restarting;
-  const triggerLabel = voice.appAudioActive && voice.appAudioLabel
-    ? `App audio: ${voice.appAudioLabel}`
-    : "Listen to app audio";
+  const label = voice.appAudioActive
+    ? voice.appAudioNative
+      ? "Stop listening to system audio"
+      : "Stop shared audio"
+    : voice.appAudioNative
+      ? "Listen to system audio"
+      : "Listen to tab or system audio";
 
   return (
-    <>
-      <button
-        ref={triggerRef}
-        type="button"
-        className={`${CONTROL_BUTTON_CLASS_NAME} ${voice.appAudioActive ? "clanky-live-camera-active" : ""}`}
-        title={triggerLabel}
-        aria-label={triggerLabel}
-        aria-pressed={voice.appAudioActive}
-        aria-expanded={open}
-        aria-haspopup="true"
-        aria-controls={open ? menuId : undefined}
-        disabled={disabled}
-        onClick={() => setOpen((current) => !current)}
-      >
-        <span aria-hidden="true" className="inline-flex"><AppAudioIcon /></span>
-      </button>
-      <FloatingPanel
-        open={open}
-        anchorRef={triggerRef}
-        onClose={() => setOpen(false)}
-        ariaLabel="Live application audio"
-        role="group"
-        id={menuId}
-        placement="top-end"
-        focusSelector="[data-live-app-audio-panel]"
-        restoreFocusOnClose
-        className="clanky-composer-panel max-h-[min(24rem,calc(100vh-1rem))] w-[min(19rem,calc(100vw-1rem))] overflow-y-auto rounded-lg border p-2.5"
-      >
-        <div data-live-app-audio-panel tabIndex={-1} className="space-y-2.5 outline-none">
-          <div className="flex items-center justify-between gap-2">
-            <p className="clanky-composer-label m-0 text-[11px] font-medium uppercase tracking-wide">App audio</p>
-            {voice.appAudioNative ? (
-              <button
-                type="button"
-                className="inline-flex h-6 w-6 items-center justify-center rounded transition hover:bg-black/5 disabled:opacity-50 dark:hover:bg-white/10"
-                title="Refresh apps"
-                aria-label="Refresh running apps"
-                disabled={loading}
-                onClick={() => void refreshNative()}
-              >
-                <RefreshIcon size="h-3.5 w-3.5" />
-              </button>
-            ) : null}
-          </div>
-
-          {voice.appAudioNative && !voice.appAudioActive && voice.lastSessionAppAudio ? (
-            <button
-              type="button"
-              className={`${MENU_ITEM_CLASS_NAME} bg-black/5 font-medium dark:bg-white/10`}
-              disabled={disabled}
-              onClick={() => { setOpen(false); void voice.resumeLastAppAudio(); }}
-            >
-              <span className="flex min-w-0 items-center gap-2">
-                <AppIconBadge
-                  iconDataUrl={voice.lastSessionAppAudio.iconDataUrl}
-                  fallback={<AppAudioIcon size="h-3.5 w-3.5" />}
-                />
-                <span className="truncate">Resume {voice.lastSessionAppAudio.name}</span>
-              </span>
-            </button>
-          ) : null}
-
-          {voice.appAudioNative ? (
-            permission && !permission.granted ? (
-              <NativeScreenPermissionActions
-                permission={permission}
-                onRequest={() => refreshNative(true)}
-                onOpenSettings={voice.openNativeScreenSettings}
-              />
-            ) : loading && !sources ? (
-              <p className="m-0 py-1 text-xs text-slate-500 dark:text-slate-400">Loading apps…</p>
-            ) : sources && sources.apps.length > 0 ? (
-              <div className="space-y-0.5">
-                {sources.apps.map((app) => {
-                  const selected = voice.appAudioActive && voice.appAudioPid === app.pid;
-                  return (
-                    <button
-                      key={app.pid}
-                      type="button"
-                      className={MENU_ITEM_CLASS_NAME}
-                      disabled={disabled}
-                      onClick={() => {
-                        setOpen(false);
-                        void voice.enableNativeAppAudio(app.pid, {
-                          bundleId: app.bundleId,
-                          name: app.name,
-                          iconDataUrl: app.iconDataUrl,
-                        });
-                      }}
-                    >
-                      <span className="flex min-w-0 items-center gap-2">
-                        <AppIconBadge
-                          iconDataUrl={app.iconDataUrl}
-                          fallback={<AppAudioIcon size="h-3.5 w-3.5" />}
-                        />
-                        <span className="truncate">{app.name}</span>
-                      </span>
-                      {selected ? <CheckMark /> : null}
-                    </button>
-                  );
-                })}
-              </div>
-            ) : (
-              <p className="m-0 py-1 text-xs text-slate-500 dark:text-slate-400">No apps available</p>
-            )
-          ) : (
-            <button
-              type="button"
-              className={MENU_ITEM_CLASS_NAME}
-              disabled={disabled}
-              onClick={() => {
-                setOpen(false);
-                void voice.enableBrowserDisplayAudio();
-              }}
-            >
-              <span className="truncate">Share tab or system audio</span>
-              {voice.appAudioActive ? <CheckMark /> : null}
-            </button>
-          )}
-
-          {voice.appAudioActive ? (
-            <div className="border-t pt-1.5" style={{ borderColor: "var(--wapp-border-soft)" }}>
-              <button
-                type="button"
-                className={`${MENU_ITEM_CLASS_NAME} text-rose-600 dark:text-rose-400`}
-                onClick={() => { setOpen(false); void voice.disableAppAudio(); }}
-              >
-                <span>Stop app audio</span>
-              </button>
-            </div>
-          ) : null}
-        </div>
-      </FloatingPanel>
-    </>
+    <button
+      type="button"
+      className={`${CONTROL_BUTTON_CLASS_NAME} ${voice.appAudioActive ? "clanky-live-camera-active" : ""}`}
+      title={label}
+      aria-label={label}
+      aria-pressed={voice.appAudioActive}
+      disabled={disabled}
+      onClick={() => {
+        if (voice.appAudioActive) {
+          void voice.disableAppAudio();
+        } else if (voice.appAudioNative) {
+          void voice.enableNativeSystemAudio();
+        } else {
+          void voice.enableBrowserDisplayAudio();
+        }
+      }}
+    >
+      <span aria-hidden="true" className="inline-flex"><AppAudioIcon /></span>
+    </button>
   );
 }
 
@@ -575,8 +459,8 @@ export function LiveVoiceControls({ voice, expanded, onToggleExpanded }: {
   const placementLabel = expanded ? "Minimize Live voice to sidebar" : "Expand Live voice";
   const title = voice.mode === "chat" && voice.chatName ? `Live · ${voice.chatName}` : "Live";
   const resumeTargets: string[] = [];
-  if (voice.appAudioNative && !voice.appAudioActive && voice.lastSessionAppAudio) {
-    resumeTargets.push(voice.lastSessionAppAudio.name);
+  if (voice.appAudioNative && voice.appAudioSupported && !voice.appAudioActive && voice.lastSessionAppAudio) {
+    resumeTargets.push(voice.lastSessionAppAudio.label);
   }
   if (
     !voice.cameraActive
@@ -635,7 +519,7 @@ export function LiveVoiceControls({ voice, expanded, onToggleExpanded }: {
             {voice.muted ? <span className="absolute inset-x-0 top-1/2 h-0.5 -rotate-45 bg-current" /> : null}
           </span>
         </button> : null}
-        {voice.status === "active" && voice.appAudioSupported ? <LiveAppAudioMenu voice={voice} /> : null}
+        {voice.status === "active" && voice.appAudioSupported ? <LiveSystemAudioToggle voice={voice} /> : null}
         {voice.status === "active" && voice.videoSupported ? <LiveVideoSourceMenu voice={voice} /> : null}
         {voice.status === "active" && voice.playbackBlocked ? <button type="button"
           className={CONTROL_BUTTON_CLASS_NAME} title="Enable Live audio playback" aria-label="Enable Live audio playback"

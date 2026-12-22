@@ -191,7 +191,7 @@ normal interrupt/stop operation explicitly. Talk and Piper cannot start while
 global Live owns audio. Starting Live stops active summary playback; it reports
 a conflict instead of discarding an ongoing Talk recording or transcription.
 
-### Live video and app audio
+### Live video and system audio
 
 When the configured Live model negotiates WebRTC video (for example,
 `gpt-live-1.2`), the active Live controls expose a video source picker next to
@@ -217,32 +217,40 @@ audio-only Live models hide the video button and keep working normally.
   parameter; when no text redactor model is configured, Clanky attaches a
   current frame automatically on each delegated turn.
 
-Active Live calls on desktop also expose an **App audio** picker next to mute
-to let Clanky listen to another application (for example, Microsoft Teams,
-Google Meet, or a browser tab) alongside your microphone:
+Active Live calls on desktop also expose a **System audio** toggle next to mute
+to let Clanky listen to audio playing on your computer (for example, FaceTime,
+Microsoft Teams, Google Meet, or a browser tab) alongside your microphone:
 
-- **Mixed audio, anti-echo, and Mute:** Your microphone and captured app audio
-  are mixed into a single Live input stream with delay-tracking adaptive echo
-  cancellation (NLMS) and residual suppression so Clanky's own spoken replies
-  do not loop back when relayed through a call, while still allowing remote
-  participants to barge in naturally. The Live voice indicator reacts in real
-  time to incoming microphone and app-audio levels. The single **Mute** button
-  mutes both your microphone and captured app audio together without stopping
-  Clanky's spoken playback.
-- **Group-call behavior:** Whenever external app audio is active, Live hears
-  the full conversation as background context, stays silent during
-  human-to-human discussion, and replies concisely (1–2 sentences) when
-  addressed as **"Clanky"** or asked to act. Stopping app audio (or closing the
-  captured app on macOS) returns immediately to normal one-on-one conversation.
-- **macOS Screen Recording permission and quick resume:** On Clanky Desktop for
-  macOS, per-app audio capture and display/window sharing use a single macOS
+- **macOS system audio excluding Clanky:** On Clanky Desktop for macOS 14.2+,
+  toggling **System audio** captures global macOS output through a Core Audio
+  Process Tap while excluding Clanky and its WebKit audio processes (including
+  dynamically updating exclusions if WebKit restarts a helper). Because capture
+  runs at the system mix level instead of filtering a single app PID, call audio
+  rendered by system daemons (such as FaceTime) is included automatically.
+  Desktop web browsers open the browser tab/system audio picker
+  (`getDisplayMedia`).
+- **Mixed audio, anti-echo, and Mute:** Your microphone and captured system
+  audio are mixed into a single Live input stream with delay-tracking adaptive
+  echo cancellation (NLMS) and residual suppression so Clanky's own spoken
+  replies do not loop back when relayed through speakers or a call, while still
+  allowing remote participants to barge in naturally. The Live voice indicator
+  reacts in real time to incoming microphone and system-audio levels. The single
+  **Mute** button mutes both your microphone and captured system audio together
+  without stopping Clanky's spoken playback.
+- **Group-call behavior:** Whenever external audio is active, Live hears the
+  full conversation as background context, stays silent during human-to-human
+  discussion, and replies concisely (1–2 sentences) when addressed as
+  **"Clanky"** or asked to act. Turning off system audio returns immediately to
+  normal one-on-one conversation.
+- **macOS permissions and quick resume:** On Clanky Desktop for macOS, system
+  audio capture uses macOS **System Audio Recording Only** permission
+  (`NSAudioCaptureUsageDescription`), while display and window sharing use
   **Screen Recording** permission, display native application icons, filter out
-  system/auxiliary windows, and stop automatically when a captured app or
-  individual shared window closes. If you restart Live during the same app
-  session, a one-click **Resume** action restores your previous camera, macOS
-  screen/window, and app-audio selection without reattaching automatically.
-  Ending the call immediately releases the microphone, camera, screen stream,
-  and app-audio capture.
+  system/auxiliary windows, and stop automatically when a shared window closes.
+  If you restart Live during the same app session, a one-click **Resume** action
+  restores your previous camera, macOS screen/window, and system-audio state
+  without reattaching automatically. Ending the call immediately releases the
+  microphone, camera, screen stream, and system-audio tap.
 
 ### Talk from the composer
 
