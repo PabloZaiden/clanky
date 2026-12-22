@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Loopline Studio</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; min-height: 100svh; display: grid; place-items: center; color: #f9f8ef;
+    background: radial-gradient(ellipse at 70% 0, #233128, transparent 60%), #101312;
+    font: 500 clamp(12px, 1.6vw, 18px) system-ui }
+  main { width: min(94%, 1100px); padding: 5% 0 }
+  header, footer { display: flex; align-items: center; justify-content: space-between }
+  h1 { font-size: clamp(32px, 6vw, 78px); letter-spacing: -.07em; margin: 0 }
+  strong, output { color: #b6ff80; font-variant-numeric: tabular-nums }
+  p { color: #9ea69f; letter-spacing: .15em; font-size: .8em; margin: 0 0 8px }
+  #grid { display: grid; grid-template-columns: 3.5em repeat(16, 1fr); align-items: center;
+    gap: clamp(2px, .55vw, 7px); margin: 6% 0 5% }
+  button { font: inherit; cursor: pointer; color: inherit; border: 0; border-radius: 5px }
+  #grid button { padding: 0; height: clamp(42px, 6.8vw, 82px); background: #292f2f }
+  #grid button:nth-child(17n+2), #grid button:nth-child(17n+6),
+  #grid button:nth-child(17n+10), #grid button:nth-child(17n+14) { background: #394040 }
+  #grid button[aria-pressed=true] { background: var(--ink) }
+  #grid button.live { box-shadow: inset 0 0 0 3px white; filter: brightness(1.3) }
+  #play { background: #b6ff80; color: #162213; padding: .8em 2.4em; border-radius: 3em; font-weight: 700 }
+</style>
+<main>
+  <header><div><p>LOOPLINE &nbsp; / &nbsp; 01</p><h1>Night Shift</h1></div><strong>120 BPM</strong></header>
+  <div id="grid"></div>
+  <footer><button id="play">Play</button><span>4 / 4 &nbsp; &middot; &nbsp; 1 / 16</span><output>01 / 16</output></footer>
+</main>
+<script type="module">
+  import { playStep } from "./clock.js";
+  const grid = document.querySelector("#grid");
+  const play = document.querySelector("#play");
+  const rows = [
+    ["Kick", "#b6ff80", [1,5,9,13]],
+    ["Clap", "#ff9471", [5,13]],
+    ["Hat", "#85d8ff", [3,7,10,11,15,16]],
+    ["Bass", "#ae9aff", [1,4,7,9,12,15]],
+  ];
+  const pads = rows.map(([name, ink, steps]) => {
+    const label = document.createElement("span");
+    label.textContent = name;
+    grid.append(label);
+    return Array.from({ length: 16 }, (_, i) => {
+      const pad = document.createElement("button");
+      pad.style.setProperty("--ink", ink);
+      pad.ariaLabel = `${name} ${i + 1}`;
+      pad.ariaPressed = String(steps.includes(i + 1));
+      pad.onclick = () => { pad.ariaPressed = String(pad.ariaPressed !== "true"); };
+      grid.append(pad);
+      return pad;
+    });
+  });
+  let audio, timer, tick, start;
+  function sound(track, step, time) {
+    const gain = audio.createGain();
+    let source;
+    if (track === 0 || track === 3) {
+      source = audio.createOscillator();
+      source.frequency.setValueAtTime(track === 0 ? 150 : [110, 130.81, 98, 82.41][step >> 2], time);
+      if (track === 0) source.frequency.exponentialRampToValueAtTime(45, time + .06);
+    } else {
+      source = audio.createBufferSource();
+      const noise = audio.createBuffer(1, audio.sampleRate / 4, audio.sampleRate);
+      const samples = noise.getChannelData(0);
+      for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1;
+      source.buffer = noise;
+      const filter = audio.createBiquadFilter();
+      filter.type = "highpass";
+      filter.frequency.value = track === 1 ? 1300 : 7000;
+      source.connect(filter).connect(gain);
+    }
+    if (track === 0 || track === 3) source.connect(gain);
+    gain.gain.setValueAtTime([.45,.18,.1,.22][track], time);
+    gain.gain.exponentialRampToValueAtTime(.001, time + [.23,.12,.06,.2][track]);
+    gain.connect(audio.destination);
+    source.start(time);
+    source.stop(time + .25);
+  }
+  function schedule() {
+    const now = audio.currentTime;
+    while (start + tick / 8 < now + .1) {
+      const time = start + tick / 8;
+      playStep(tick++, 16, step => pads.forEach((row, i) => {
+        if (row[step].ariaPressed === "true") sound(i, step, time);
+      }));
+    }
+    const step = Math.floor((now - start) * 8) % 16;
+    if (step < 0) return;
+    pads.forEach(row => row.forEach((pad, i) => pad.classList.toggle("live", i === step)));
+    document.querySelector("output").value = `${String(step + 1).padStart(2, "0")} / 16`;
+  }
+  play.onclick = async () => {
+    if (timer) {
+      clearInterval(timer);
+      timer = null;
+      play.textContent = "Play";
+      await audio.close();
+      return;
+    }
+    audio = new AudioContext();
+    tick = 0;
+    start = audio.currentTime + .05;
+    timer = setInterval(schedule, 25);
+    play.textContent = "Stop";
+  };
+</script>
+</html>
