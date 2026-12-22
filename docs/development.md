@@ -31,34 +31,27 @@ for development servers and manual experiments as well as tests; a disposable
 
 ## Local-only information
 
-Keep personal, environment-specific, or otherwise non-shareable local guidance
-in `$HOME/.clanky-personal-guidance.md`, outside repository checkouts. Read it
-when present at the start of work and before environment-specific actions,
-using only the notes relevant to the current repository and task, including
-configured remote development hosts.
+Keep personal, environment-specific, or otherwise non-shareable operational
+parameters in Clanky's workspace custom instructions or private configuration
+files outside repository checkouts.
 
-Create or update that file when recording verified local facts, preserving
-unrelated notes. Keep it private to the user and identify which repository or
-host each note applies to. All checkouts and worktrees using the same user home
-share this one file; do not keep separate worktree copies.
+Workspace custom instructions and private configuration contain parameters
+only: selected hosts, paths, network addresses and signing identifiers. No
+commands, procedures, embedded scripts or task history belong there. Implement
+repeatable build, signing, transfer and deployment processes as versioned
+repository scripts; shared guides document their entrypoints, prerequisites and
+safety policies, not a second hand-maintained implementation. Scripts must accept
+private values as parameters rather than hard-coding them or depending on files
+from a previous chat. Remove obsolete observations and duplicated procedures.
 
-Personal guidance and private configuration contain parameters only: selected
-hosts, paths, network addresses and signing identifiers. No commands, procedures,
-embedded scripts or task history belong there. Implement repeatable build,
-signing, transfer and deployment processes as versioned repository scripts;
-shared guides document their entrypoints, prerequisites and safety policies,
-not a second hand-maintained implementation. Scripts must accept private values
-as parameters rather than hard-coding them or depending on files from a previous
-chat. Remove obsolete observations and duplicated procedures.
+Never commit or publish private details, copy them into tracked files, or link
+to private notes from shared documentation. Keep tracked guides, examples and
+configuration reusable, using placeholders instead of personal values. Keep
+binary artifacts and private source patches outside repository checkouts.
 
-Never commit or publish the file, copy private details into tracked files, or
-link to private notes from shared documentation. Keep tracked guides, examples
-and configuration reusable, using placeholders instead of personal values.
-Keep binary artifacts and private source patches outside repository checkouts,
-separate from the Markdown guidance.
-
-Personal guidance is not a secret manager. Keep passwords, tokens and private
-keys in approved secret storage, not documentation or personal notes.
+Workspace custom instructions and private configuration are not a secret
+manager. Keep passwords, tokens, private keys and credential backups in
+approved secret storage, not documentation or agent instructions.
 
 ## Choose a development guide
 
