@@ -22,18 +22,6 @@ export function isRemoteOnlyMode(): boolean {
 }
 
 /**
- * Check if same-origin request protection should be bypassed.
- *
- * Intended for development setups where the browser origin differs from the
- * backend origin on purpose.
- *
- * Set CLANKY_DISABLE_SAME_ORIGIN_CHECK=true, 1, or yes to disable.
- */
-export function isSameOriginCheckDisabled(): boolean {
-  return isTruthyEnvFlag("CLANKY_DISABLE_SAME_ORIGIN_CHECK");
-}
-
-/**
  * Get the current application configuration.
  */
 export function getAppConfig(): AppConfig {

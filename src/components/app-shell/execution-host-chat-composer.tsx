@@ -10,31 +10,19 @@ import {
 import type {
   Chat,
   ExecutionHostDescriptor,
-  RecentExecutionHostChatModel,
   Workspace,
 } from "@/shared";
-import { getExecutionHostSourceId } from "@/shared";
-import { createAgentSettings, getHarnessAdapterForProvider, isAgentProvider } from "@/shared/settings";
+import { getHarnessAdapterForProvider, isAgentProvider } from "@/shared/settings";
 import type {
   CreateExecutionHostChatRequest,
   ExecutionHostWorkingDirectory,
 } from "@/contracts";
 import { apiRequest } from "../../lib/api-client";
-import {
-  getAvailableModelKey,
-  ModelSelector,
-  parseModelKey,
-} from "../ModelSelector";
-import { getMostRecentChat, getWorkItemLastInteractionAt } from "./shell-types";
+import { ModelSelector, parseModelKey } from "../ModelSelector";
 import { useExecutionHostModelDiscovery } from "./use-execution-host-model-discovery";
 import { ProviderAuthBanner } from "../provider-auth";
 import type { UseChatsResult } from "../../hooks/useChats";
 import { ImportCliSessionModal } from "./import-cli-session-modal";
-
-function executionHostApiPath(host: ExecutionHostDescriptor): string {
-  const id = getExecutionHostSourceId(host.ref);
-  return `/api/execution-hosts/${host.ref.kind}/${encodeURIComponent(id)}`;
-}
 
 export function ExecutionHostChatComposer({
   host,
@@ -55,31 +43,6 @@ export function ExecutionHostChatComposer({
   importCliSession: UseChatsResult["importCliSession"];
   navigateWithinShell: (route: WebAppRoute) => void;
 }) {
-  const apiPath = useMemo(() => executionHostApiPath(host), [host.ref]);
-  const recentChat = useMemo(() => getMostRecentChat(chats, (chat) =>
-    chat.config.source?.kind === "execution_host"
-    && chat.config.source.executionHost.targetKey === host.targetKey), [chats, host.targetKey]);
-  const recentSource = recentChat?.config.source;
-  const recentAdapter = recentSource?.kind === "execution_host" ? recentSource.adapter : null;
-  const recentChatId = recentChat?.config.id ?? "";
-  const recentLastInteractionAt = recentChat ? getWorkItemLastInteractionAt(recentChat) : "";
-  const { providerID, modelID, variant = "" } = recentChat?.config.model ?? {};
-  const liveRecentModel = useMemo(
-    () => (providerID && modelID ? { providerID, modelID, variant } : undefined),
-    [modelID, providerID, variant],
-  );
-  const liveRecentSelection = useMemo<RecentExecutionHostChatModel | undefined>(() => {
-    if (!recentChatId || !recentLastInteractionAt || !liveRecentModel) return undefined;
-    const provider = recentAdapter ? createAgentSettings(recentAdapter).provider : liveRecentModel.providerID;
-    return isAgentProvider(provider)
-      ? {
-          chatId: recentChatId,
-          provider,
-          model: liveRecentModel,
-          lastInteractionAt: recentLastInteractionAt,
-        }
-      : undefined;
-  }, [liveRecentModel, recentAdapter, recentChatId, recentLastInteractionAt]);
   const [name, setName] = useState("");
   const [startWithPlan, setStartWithPlan] = useState(false);
   const [directory, setDirectory] = useState(host.repositoriesBasePath ?? "");
@@ -89,47 +52,18 @@ export function ExecutionHostChatComposer({
   const [discoveryDirectory, setDiscoveryDirectory] = useState(
     host.repositoriesBasePath ?? "",
   );
-  const [manualModel, setManualModel] = useState<{
-    key: string;
-    recent: RecentExecutionHostChatModel | undefined;
-  }>();
   const [submitting, setSubmitting] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const recentOverride = useMemo(
-    () => (manualModel ? { recent: manualModel.recent } : undefined),
-    [manualModel],
-  );
-  const discovery = useExecutionHostModelDiscovery(
-    host,
-    discoveryDirectory,
-    {
-      useRecentChatHistory: true,
-      liveRecent: liveRecentSelection,
-      recentOverride,
-    },
-  );
-  const recent = manualModel ? manualModel.recent : discovery.recent;
-  const preferred = host.preferredModel;
-  // The host stores a harness provider; its catalog can use a model provider ID.
-  const configuredModel = preferred?.providerID === discovery.provider
-    ? discovery.models.find((model) => model.connected && model.modelID === preferred.modelID)
-    : undefined;
-  const manualSelection = manualModel ? parseModelKey(manualModel.key) : null;
-  const selectedModel = manualModel?.key === "" ? "" :
-    (manualSelection && getAvailableModelKey(discovery.models, manualSelection))
-      || (recent?.provider === discovery.provider && getAvailableModelKey(discovery.models, recent.model))
-      || (preferred && configuredModel && getAvailableModelKey(discovery.models, {
-        ...preferred, providerID: configuredModel.providerID,
-      }))
-      || getAvailableModelKey(discovery.models);
+  const discovery = useExecutionHostModelDiscovery(host, discoveryDirectory, chats);
+  const { apiPath, selectedModelKey: selectedModel, resetModel } = discovery;
 
   useEffect(() => {
     const controller = new AbortController();
     setDirectory(host.repositoriesBasePath ?? "");
     setDiscoveryDirectory(host.repositoriesBasePath ?? "");
     setDirectoryLoading(host.repositoriesBasePath === null);
-    setManualModel(undefined);
+    resetModel();
     setError(null);
     void (async () => {
       try {
@@ -163,6 +97,7 @@ export function ExecutionHostChatComposer({
   }, [
     apiPath,
     host.repositoriesBasePath,
+    resetModel,
   ]);
 
   const handleSubmit = useCallback(async () => {
@@ -271,7 +206,6 @@ export function ExecutionHostChatComposer({
           onChange={(event) => {
             const provider = event.target.value;
             if (isAgentProvider(provider)) {
-              setManualModel(undefined);
               discovery.setProvider(provider);
             }
           }}
@@ -309,7 +243,7 @@ export function ExecutionHostChatComposer({
           <ModelSelector
             id="execution-host-chat-model"
             value={selectedModel}
-            onChange={(key) => setManualModel({ key, recent })}
+            onChange={discovery.selectModel}
             models={discovery.models}
             loading={discovery.modelsLoading}
             showDisconnected

@@ -4,7 +4,6 @@ import { requireCommand } from "./process";
 
 export interface GitFixture {
   repositoryDirectory: string;
-  remoteDirectory: string;
   branch: string;
 }
 
@@ -26,7 +25,7 @@ export async function createGitFixture(rootDirectory: string): Promise<GitFixtur
   await git(repositoryDirectory, ["remote", "add", "origin", remoteDirectory]);
   const branch = await git(repositoryDirectory, ["branch", "--show-current"]);
   await git(repositoryDirectory, ["push", "--set-upstream", "origin", branch]);
-  return { repositoryDirectory, remoteDirectory, branch };
+  return { repositoryDirectory, branch };
 }
 
 export async function gitStatus(fixture: GitFixture): Promise<string> {

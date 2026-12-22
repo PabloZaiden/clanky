@@ -96,20 +96,20 @@ async function cleanupWorktrees(userId: string, inventory: RetiredTaskInventory)
     });
     try {
       const repository = await resolveCommandExecutorDirectory(executor, resource.repositoryDirectory);
-      const paths = new ManagedPathService(executor.pathStyle);
+      const paths = new ManagedPathService();
       const git = GitService.withExecutor(executor);
       let shared = false;
       if (resource.path) {
         const path = paths.assertCanonicalManagedWorktreePath(repository, resource.taskId, resource.path);
         shared = (await getRetirementProtectedDirectories(binding.targetKey))
-          .some((directory) => isExecutionPathWithinRoot(path, directory, executor.pathStyle));
+          .some((directory) => isExecutionPathWithinRoot(path, directory));
         if (shared) {
           log.warn("Preserving a retired worktree that is now shared with a current resource", { taskId: resource.taskId });
           preserved.push(`worktree ${resource.taskId}`);
           continue;
         } else {
           const trees = await git.listWorktrees(repository);
-          const registered = trees.find((tree) => executionPathsEqual(tree.path, path, executor.pathStyle));
+          const registered = trees.find((tree) => executionPathsEqual(tree.path, path));
           if (registered && registered.branch !== resource.workingBranch) {
             throw new Error("A retired worktree now belongs to a different branch; cleanup requires review.");
           }

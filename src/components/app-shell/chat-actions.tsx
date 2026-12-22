@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import { ConfirmModal, Modal, getWebAppClientMode, useToast, type ActionMenuItem, type WebAppRoute } from "@pablozaiden/webapp/web";
 import { Button, FolderTreeIcon, TrashIcon } from "../common";
-import { RenameChatModal } from "../RenameChatModal";
+import { RenameModal } from "../RenameModal";
 import { appResourceUrl, appSaveResource } from "../../lib/public-path";
 import { apiRequest } from "../../lib/api-client";
 import type { Chat } from "@/shared";
@@ -253,7 +253,8 @@ export function useChatActions({
 
   const modals = (
     <>
-      <RenameChatModal
+      <RenameModal
+        target="Chat"
         isOpen={renameTarget !== null}
         onClose={() => setRenameTarget(null)}
         currentName={renameTarget?.config.name ?? ""}

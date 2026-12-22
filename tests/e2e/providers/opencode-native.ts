@@ -5,11 +5,8 @@
 import { mkdir, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { inspectAttachedFiles } from "./file-input";
-import { createPng } from "../support/png-fixtures";
-import { SECRET_TOOL, consumeSecretFile, secretRequest, secretUnavailable } from "./secret-file";
 import {
-  BACKGROUND_DELEGATED, backgroundControlRequests, backgroundFollowUp, backgroundWork, readBackgroundFile, type BackgroundWork,
+  BACKGROUND_DELEGATED, backgroundControlRequests, backgroundWork, readBackgroundFile, type BackgroundWork,
 } from "./background-work";
 
 interface Session {
@@ -121,11 +118,6 @@ async function save(session: Session): Promise<void> {
   await Bun.write(join(stateDirectory, `${session.id}.json`), JSON.stringify(session));
 }
 
-async function waitForVoiceEndRelease(directory: string, signal: AbortSignal): Promise<void> {
-  const releasePath = join(directory, ".clanky-e2e-voice-end-release");
-  while (!signal.aborted && !await Bun.file(releasePath).exists()) await Bun.sleep(20);
-}
-
 function broadcast(event: Record<string, unknown>): void {
   const data = new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`);
   for (const stream of streams) stream.enqueue(data);
@@ -190,8 +182,6 @@ async function reviewBackground(options: {
   const controlLine = requests.length ? `\nBackground control results: ${JSON.stringify(results)}` : "";
   emit(session, "session.text.ended", { assistantMessageID: messageID, ordinal: 0, text: `Background report: ${report}${controlLine}` });
   emit(session, "session.step.ended", { assistantMessageID: messageID });
-  await save(session);
-  if (await readBackgroundFile(work.releasePath, signal) === undefined) return;
   active.delete(session.id);
   emit(session, "session.execution.succeeded");
 }
@@ -217,33 +207,15 @@ async function execute(session: Session): Promise<void> {
       await reviewBackground({ session, messageID, work: execution.background, signal: execution.abort.signal });
       return;
     }
-    if (session.backgroundResult) {
-      emit(session, "session.text.ended", {
-        assistantMessageID: messageID, ordinal: 0, text: backgroundFollowUp(execution.prompt, session.backgroundResult),
-      });
-      emit(session, "session.step.ended", { assistantMessageID: messageID });
-      active.delete(session.id);
-      emit(session, "session.execution.succeeded");
-      return;
-    }
     for (const hook of promptHooks) await hook({ sessionID: session.id });
     const event: ContextEvent = {
       sessionID: session.id,
       tools: Object.fromEntries([...tools].map(([name, tool]) => [name, { description: tool.description, input: tool.input }])),
     };
     for (const hook of contextHooks) await hook(event);
-    if (execution.prompt.includes("[voice-end-wait]")) {
-      await waitForVoiceEndRelease(session.location.directory, execution.abort.signal);
-      if (execution.abort.signal.aborted) return;
-    }
     const requests: Array<{ name: string; input: unknown }> = execution.prompt.split("\n")
       .filter((line) => line.startsWith("Control request: "))
       .flatMap((line) => JSON.parse(line.slice("Control request: ".length)));
-    const secret = secretRequest(execution.prompt);
-    if (secret && event.tools[SECRET_TOOL]) requests.push({ name: SECRET_TOOL, input: secret });
-    if (execution.prompt.includes("then list workspaces for the Live caller.")) {
-      requests.push({ name: "clanky_list_workspaces", input: {} });
-    }
     const results: unknown[] = [];
     for (const request of requests) {
       const tool = tools.get(request.name);
@@ -258,13 +230,7 @@ async function execute(session: Session): Promise<void> {
       });
     }
     if (execution.abort.signal.aborted) return;
-    const fileReceipt = await inspectAttachedFiles(execution.prompt, session.location.directory);
-    const text = [
-      secret ? event.tools[SECRET_TOOL] ? await consumeSecretFile(results[0])
-        : await secretUnavailable(execution.prompt, session.location.directory)
-        : requests.length > 0 ? `Control results: ${JSON.stringify(results)}` : `Agent received: ${execution.prompt}`,
-      fileReceipt,
-    ].filter(Boolean).join("\n");
+    const text = `Control results: ${JSON.stringify(results)}`;
     emit(session, "session.text.ended", { assistantMessageID: messageID, ordinal: 0, text });
     emit(session, "session.step.ended", { assistantMessageID: messageID });
     active.delete(session.id);
@@ -298,8 +264,6 @@ function startBackground(session: Session, work: BackgroundWork): void {
   active.set(child.id, { prompt: "Inventory", abort: new AbortController() });
   emit(child, "session.execution.started");
   emit(child, "session.step.started", { assistantMessageID: childMessageID });
-  emit(child, "session.text.delta", { assistantMessageID: childMessageID, ordinal: 0, delta: "Inspecting reusable modules..." });
-  emit(child, "session.reasoning.delta", { assistantMessageID: childMessageID, ordinal: 1, delta: "Checking the reusable modules." });
   const controller = new AbortController();
   // The native child remains owned while the principal is idle.
   const operation = (async () => {
@@ -307,13 +271,6 @@ function startBackground(session: Session, work: BackgroundWork): void {
       await save(child);
       const report = await readBackgroundFile(work.resultPath, controller.signal);
       if (report === undefined || controller.signal.aborted) return;
-      emit(child, "session.tool.input.started", { id: `${child.id}:read`, name: "read_file" });
-      emit(child, "session.tool.called", { id: `${child.id}:read`, input: { path: work.resultPath } });
-      emit(child, "session.tool.success", { id: `${child.id}:read`, content: [
-        { type: "text", text: report }, { type: "image", mimeType: "image/png", data: createPng(2, 2).toString("base64") },
-      ] });
-      emit(child, "session.reasoning.ended", { assistantMessageID: childMessageID, ordinal: 1,
-        text: "Checking the reusable modules. The inventory is ready." });
       emit(child, "session.text.ended", { assistantMessageID: childMessageID, ordinal: 0, text: `Subagent findings: ${report}` });
       emit(child, "session.step.ended", { assistantMessageID: childMessageID });
       active.delete(child.id);
@@ -486,18 +443,12 @@ const server = Bun.serve({
     }
     if (operation === "prompt") {
       const input = await request.json();
-      const current = active.get(session.id);
-      if (current && input.delivery !== "steer") return new Response(null, { status: 409 });
+      if (active.has(session.id)) return new Response(null, { status: 409 });
       const message = { id: crypto.randomUUID(), type: "user" };
       session.messages = [...session.messages.slice(-999), message];
-      if (current) {
-        current.prompt += `\n${input.text}`;
-        if (input.text.includes("Continue.") || input.text.startsWith("Live steering request ")) startExecution(session);
-      } else {
-        active.set(session.id, { prompt: input.text, abort: new AbortController() });
-        emit(session, "session.execution.started");
-        if (!input.text.startsWith("Wait for steering.") && !input.text.startsWith("Wait for a steering instruction")) startExecution(session);
-      }
+      active.set(session.id, { prompt: input.text, abort: new AbortController() });
+      emit(session, "session.execution.started");
+      startExecution(session);
       await save(session);
       return Response.json({ data: message });
     }
@@ -522,5 +473,7 @@ function close(): Promise<void> {
 process.on("SIGTERM", async () => {
   try { await close(); process.exit(0); } catch (error) { console.error(String(error)); process.exit(1); }
 });
-for await (const _chunk of Bun.stdin.stream()) {}
+for await (const _chunk of Bun.stdin.stream()) {
+  // The parent closes stdin to stop the HTTP server.
+}
 await close();

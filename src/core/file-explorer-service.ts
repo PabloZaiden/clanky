@@ -39,7 +39,6 @@ import {
   normalizeExecutionRoot,
   relativeExecutionPath,
   resolveExecutionPathUnscoped,
-  type ExecutionPathStyle,
 } from "./execution-path";
 import { MANAGED_WORKTREE_DIRECTORY_NAME } from "./managed-path-service";
 
@@ -203,22 +202,12 @@ interface FileExplorerMetadataOptions {
   signal?: AbortSignal;
 }
 
-function normalizeRootDirectory(
-  directory: string,
-  pathStyle: ExecutionPathStyle,
-): string {
-  return normalizeExecutionRoot(directory, pathStyle);
-}
-
 export async function resolveFileExplorerRootDirectory(
   executor: CommandExecutor,
   defaultRootDirectory: string,
   requestedStartDirectory?: string,
 ): Promise<string> {
-  const normalizedDefaultRootDirectory = normalizeRootDirectory(
-    defaultRootDirectory,
-    executor.pathStyle,
-  );
+  const normalizedDefaultRootDirectory = normalizeExecutionRoot(defaultRootDirectory);
   const trimmedStartDirectory = requestedStartDirectory?.trim();
   if (!trimmedStartDirectory) {
     return normalizedDefaultRootDirectory;
@@ -227,7 +216,6 @@ export async function resolveFileExplorerRootDirectory(
   const normalizedRootDirectory = resolveExecutionPathUnscoped(
     normalizedDefaultRootDirectory,
     trimmedStartDirectory,
-    executor.pathStyle,
   );
   if (normalizedRootDirectory === normalizedDefaultRootDirectory) {
     return normalizedRootDirectory;
@@ -251,14 +239,10 @@ export async function resolveFileExplorerRootDirectory(
   );
 }
 
-function toRelativePath(
-  rootDirectory: string,
-  absolutePath: string,
-  pathStyle: ExecutionPathStyle,
-): string {
-  const root = normalizeRootDirectory(rootDirectory, pathStyle);
-  const normalizedPath = normalizeExecutionPath(absolutePath, pathStyle);
-  const relativePath = relativeExecutionPath(root, normalizedPath, pathStyle);
+function toRelativePath(rootDirectory: string, absolutePath: string): string {
+  const root = normalizeExecutionRoot(rootDirectory);
+  const normalizedPath = normalizeExecutionPath(absolutePath);
+  const relativePath = relativeExecutionPath(root, normalizedPath);
   return relativePath === "." ? "" : relativePath;
 }
 
@@ -322,10 +306,7 @@ async function throwMoveFailure(
 }
 
 function resolveTargetPath(target: FileExplorerTarget, requestedPath: string): string {
-  const root = normalizeRootDirectory(
-    target.rootDirectory,
-    target.executor.pathStyle,
-  );
+  const root = normalizeExecutionRoot(target.rootDirectory);
   const trimmedPath = requestedPath.trim();
   if (!trimmedPath || trimmedPath === ".") {
     return root;
@@ -338,11 +319,7 @@ function resolveTargetPath(target: FileExplorerTarget, requestedPath: string): s
   }
 
   try {
-    return resolveExecutionPathUnscoped(
-      root,
-      trimmedPath,
-      target.executor.pathStyle,
-    );
+    return resolveExecutionPathUnscoped(root, trimmedPath);
   } catch (error) {
     throw new FileExplorerError(
       "invalid_path",
@@ -387,14 +364,7 @@ function assertMutablePath(requestedPath: string): void {
 function assertSameUploadTarget(target: FileExplorerTarget, session: FileExplorerUploadSession): void {
   if (
     session.targetId !== target.id
-    || !executionPathsEqual(
-      session.rootDirectory,
-      normalizeRootDirectory(
-        target.rootDirectory,
-        target.executor.pathStyle,
-      ),
-      target.executor.pathStyle,
-    )
+    || !executionPathsEqual(session.rootDirectory, normalizeExecutionRoot(target.rootDirectory))
   ) {
     throw new FileExplorerError(
       "upload_session_target_mismatch",
@@ -431,12 +401,8 @@ function toFileNode(
   options?: { loadOnExpand?: boolean },
 ): WorkspaceFileNode {
   return {
-    name: basenameExecutionPath(absolutePath, target.executor.pathStyle),
-    path: toRelativePath(
-      target.rootDirectory,
-      absolutePath,
-      target.executor.pathStyle,
-    ),
+    name: basenameExecutionPath(absolutePath),
+    path: toRelativePath(target.rootDirectory, absolutePath),
     kind,
     ...(options?.loadOnExpand ? { loadOnExpand: true } : {}),
   };
@@ -549,14 +515,10 @@ async function loadFullTree(
   const entries = await target.executor.walkDirectoryTree?.(target.rootDirectory, options)
     ?? await walkDirectoryTree(target.executor, target.rootDirectory, options);
   return entries.map((entry) => {
-    const absolutePath = joinExecutionPath(
-      target.executor.pathStyle,
-      target.rootDirectory,
-      entry.path,
-    );
+    const absolutePath = joinExecutionPath(target.rootDirectory, entry.path);
     return toFileNode(target, absolutePath, entry.kind, {
       loadOnExpand: entry.kind === "directory"
-        && shouldDeferFullTreeDirectory(basenameExecutionPath(absolutePath, target.executor.pathStyle)),
+        && shouldDeferFullTreeDirectory(basenameExecutionPath(absolutePath)),
     });
   });
 }
@@ -604,20 +566,12 @@ export class FileExplorerService {
     );
     const entries = directoryEntries.map((entry) => toFileNode(
       target,
-      joinExecutionPath(
-        target.executor.pathStyle,
-        absolutePath,
-        entry.name,
-      ),
+      joinExecutionPath(absolutePath, entry.name),
       entry.kind,
     ));
 
     return {
-      directory: toRelativePath(
-        target.rootDirectory,
-        absolutePath,
-        target.executor.pathStyle,
-      ),
+      directory: toRelativePath(target.rootDirectory, absolutePath),
       entries: sortEntries(entries),
     };
   }
@@ -860,11 +814,7 @@ export class FileExplorerService {
       target,
       pathPosix.join(pathPosix.dirname(sourceFile.path), safeName),
     );
-    if (executionPathsEqual(
-      sourceAbsolutePath,
-      destinationAbsolutePath,
-      target.executor.pathStyle,
-    )) {
+    if (executionPathsEqual(sourceAbsolutePath, destinationAbsolutePath)) {
       return {
         success: true,
         file: sourceFile,
@@ -903,11 +853,7 @@ export class FileExplorerService {
 
     const updatedFile = await this.getMetadata(
       target,
-      toRelativePath(
-        target.rootDirectory,
-        destinationAbsolutePath,
-        target.executor.pathStyle,
-      ),
+      toRelativePath(target.rootDirectory, destinationAbsolutePath),
     );
     if (!updatedFile) {
       throw fileExplorerOperationError("File was renamed but metadata could not be read");
@@ -981,14 +927,7 @@ export class FileExplorerService {
     const activeSessionsForTarget = Array.from(uploadSessions.values()).filter(
       (session) => (
         session.targetId === target.id
-        && executionPathsEqual(
-          session.rootDirectory,
-          normalizeRootDirectory(
-            target.rootDirectory,
-            target.executor.pathStyle,
-          ),
-          target.executor.pathStyle,
-        )
+        && executionPathsEqual(session.rootDirectory, normalizeExecutionRoot(target.rootDirectory))
       ),
     ).length;
     if (activeSessionsForTarget >= MAX_UPLOAD_SESSIONS) {
@@ -1011,11 +950,7 @@ export class FileExplorerService {
     }
 
     const finalAbsolutePath = resolveTargetPath(target, pathPosix.join(normalizedDirectory, safeName));
-    const relativePath = toRelativePath(
-      target.rootDirectory,
-      finalAbsolutePath,
-      target.executor.pathStyle,
-    );
+    const relativePath = toRelativePath(target.rootDirectory, finalAbsolutePath);
     const existingFile = await getFileMetadata(target.executor, finalAbsolutePath, {
       includeContentHash: false,
     });
@@ -1030,22 +965,14 @@ export class FileExplorerService {
     const uploadId = randomUUID();
     const now = Date.now();
     const tempAbsolutePath = joinExecutionPath(
-      target.executor.pathStyle,
       resolveUploadTempDirectory(target),
       `${uploadId}-${safeName}`,
     );
     const session: FileExplorerUploadSession = {
       id: uploadId,
       targetId: target.id,
-      rootDirectory: normalizeRootDirectory(
-        target.rootDirectory,
-        target.executor.pathStyle,
-      ),
-      directory: toRelativePath(
-        target.rootDirectory,
-        directoryAbsolutePath,
-        target.executor.pathStyle,
-      ),
+      rootDirectory: normalizeExecutionRoot(target.rootDirectory),
+      directory: toRelativePath(target.rootDirectory, directoryAbsolutePath),
       fileName: safeName,
       relativePath,
       finalAbsolutePath,
@@ -1216,17 +1143,10 @@ export class FileExplorerService {
 
   private async cleanupExpiredUploadSessions(target: FileExplorerTarget): Promise<void> {
     const now = Date.now();
-    const normalizedRootDirectory = normalizeRootDirectory(
-      target.rootDirectory,
-      target.executor.pathStyle,
-    );
+    const normalizedRootDirectory = normalizeExecutionRoot(target.rootDirectory);
     const expiredSessions = Array.from(uploadSessions.values()).filter((session) => {
       return session.targetId === target.id
-        && executionPathsEqual(
-          session.rootDirectory,
-          normalizedRootDirectory,
-          target.executor.pathStyle,
-        )
+        && executionPathsEqual(session.rootDirectory, normalizedRootDirectory)
         && now - session.lastTouchedAt > UPLOAD_SESSION_TTL_MS;
     });
     for (const session of expiredSessions) {
@@ -1249,11 +1169,7 @@ export class FileExplorerService {
       if (entry.kind !== "file") {
         continue;
       }
-      const path = joinExecutionPath(
-        target.executor.pathStyle,
-        tempDirectory,
-        entry.name,
-      );
+      const path = joinExecutionPath(tempDirectory, entry.name);
       const metadata = await getFileMetadata(target.executor, path, {
         includeContentHash: false,
       });

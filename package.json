@@ -35,7 +35,7 @@
     "test:mesh": "bun scripts/run-tests.ts mesh",
     "test:environments": "bun scripts/run-tests.ts environments",
     "test:ssh-keys": "bun scripts/run-tests.ts ssh-keys",
-    "test:self-hosting": "bun tests/e2e/self-hosting.ts",
+    "test:self-hosting": "bun --no-env-file tests/e2e/self-hosting.ts",
     "typecheck": "bun check"
   },
   "dependencies": {

@@ -81,7 +81,6 @@ import { parseManagedContextEnvironment } from "./managed-context-environment";
 import {
   executionPathStyleForPlatform,
   resolveExecutionPathUnscoped,
-  type ExecutionPathStyle,
 } from "./execution-path";
 import {
   DIRECTORY_TREE_BASE_VERSION,
@@ -196,7 +195,6 @@ interface MeshExecutionSession {
   callerNodeId: string;
   workspaceId: string;
   executionRoot: string;
-  pathStyle: ExecutionPathStyle;
   directory: string;
   bindingDirectory: string;
   provider: AgentProvider;
@@ -287,13 +285,9 @@ function assertStringSize(value: string, field: string): void {
   }
 }
 
-export function assertMeshExecutionPath(
-  root: string,
-  requested: string,
-  pathStyle: ExecutionPathStyle,
-): string {
+function assertMeshExecutionPath(root: string, requested: string): string {
   try {
-    return resolveExecutionPathUnscoped(root, requested, pathStyle);
+    return resolveExecutionPathUnscoped(root, requested);
   } catch (error) {
     throw new DomainError(
       "mesh_execution_path_invalid",
@@ -303,14 +297,6 @@ export function assertMeshExecutionPath(
   }
 }
 
-export function assertMeshExecutionCwd(
-  root: string,
-  cwd: string,
-  pathStyle: ExecutionPathStyle,
-): string {
-  return assertMeshExecutionPath(root, cwd, pathStyle);
-}
-
 interface SessionOperation {
   signal: AbortSignal;
   cleanup: () => void;
@@ -318,7 +304,6 @@ interface SessionOperation {
 
 export interface TrustedExecutionRoot {
   executionRoot: string;
-  pathStyle: ExecutionPathStyle;
 }
 
 const MESH_EXECUTION_SESSION_CAPABILITIES = [
@@ -390,26 +375,21 @@ export function getMeshExecutionOperationCapability(
 export async function resolveTrustedExecutionRoot(
   workerRoot: string,
   requestedRoot: string,
-  pathStyle: ExecutionPathStyle,
 ): Promise<TrustedExecutionRoot> {
-  return {
-    executionRoot: assertMeshExecutionCwd(workerRoot, requestedRoot, pathStyle),
-    pathStyle,
-  };
+  if (!executionPathStyleForPlatform(process.platform)) {
+    throw new DomainError(
+      "mesh_execution_path_invalid",
+      "The worker operating system does not provide supported path semantics.",
+    );
+  }
+  return { executionRoot: assertMeshExecutionPath(workerRoot, requestedRoot) };
 }
 
 export function resolveMeshExecutionPath(
-  session: Pick<
-    MeshExecutionSession,
-    "executionRoot" | "pathStyle"
-  >,
+  session: TrustedExecutionRoot,
   requested: string,
 ): string {
-  return assertMeshExecutionPath(
-    session.executionRoot,
-    requested,
-    session.pathStyle,
-  );
+  return assertMeshExecutionPath(session.executionRoot, requested);
 }
 
 async function assertTrustedCaller(
@@ -427,18 +407,7 @@ async function assertTrustedCaller(
     encryptionPublicKey: request.callerEncryptionPublicKey,
     context: "execution caller",
   });
-  const pathStyle = executionPathStyleForPlatform(process.platform);
-  if (!pathStyle) {
-    throw new DomainError(
-      "mesh_execution_path_invalid",
-      "The worker operating system does not provide supported path semantics.",
-    );
-  }
-  return await resolveTrustedExecutionRoot(
-    getMeshWorkerDirectory(),
-    request.directory,
-    pathStyle,
-  );
+  return await resolveTrustedExecutionRoot(getMeshWorkerDirectory(), request.directory);
 }
 
 export class MeshExecutionGateway {
@@ -633,7 +602,7 @@ export class MeshExecutionGateway {
       throw new DomainError("mesh_peer_signature_invalid", "The execution session signature is invalid.");
     }
 
-    const { executionRoot, pathStyle } = await assertTrustedCaller(request);
+    const { executionRoot } = await assertTrustedCaller(request);
     const environment = parseManagedContextEnvironment(request.environment);
     this.usedNonces.set(request.nonce, new Date(request.expiresAt).getTime());
     const sessionId = crypto.randomUUID();
@@ -649,7 +618,6 @@ export class MeshExecutionGateway {
       protocolVersion: request.protocolVersion,
       workspaceId: request.workspaceId,
       executionRoot,
-      pathStyle,
       directory: executionRoot,
       bindingDirectory: request.directory,
       provider: request.provider,

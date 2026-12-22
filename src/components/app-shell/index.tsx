@@ -30,6 +30,7 @@ import { useLiveVoice } from "../../hooks/useLiveVoice";
 import { buildVoiceLauncherActions, LiveCameraPreview, LiveVoiceControls } from "./live-voice-controls";
 import { useVoiceClientActions } from "./use-voice-client-actions";
 import { useChatTrash } from "../../hooks/useChatTrash";
+import { useAutomationHistory } from "../../hooks/useAutomations";
 import { useNotificationSettings } from "../../hooks/useNotificationSettings";
 import { useChatTrashActions } from "./use-chat-trash-actions";
 import { getClankyClientCapabilities } from "../../client-sdk/capabilities";
@@ -344,6 +345,9 @@ export function AppShell() {
     quickChatWorkspace,
   });
 
+  const editingAutomation = route.view === "automation" && !readOnly
+    && dialogs.editingAutomationId === selectedAutomation?.config.id;
+  const automationHistory = useAutomationHistory(editingAutomation ? undefined : selectedAutomation?.config.id);
   const { dismissModals: dismissShellModals } = dialogs;
   const { dismissDialogs: dismissTrashDialogs } = trashActions;
 
@@ -464,6 +468,7 @@ export function AppShell() {
     deleteWorkspace,
     dashboardData,
     automations,
+    automationHistory,
     editingAutomationId: dialogs.editingAutomationId,
     onSavedAutomationEdit: dialogs.handleAutomationSaved,
     createChat,
@@ -487,6 +492,7 @@ export function AppShell() {
     closeHarnessActivity,
     openHarnessActivity,
     automations,
+    automationHistory,
     chats,
     chatsLoading,
     createChat,
@@ -655,7 +661,8 @@ export function AppShell() {
     composeExecutionHost,
     selectedAutomation,
     chatsLoading,
-    automations,
+    automationsLoading: automations.loading,
+    automationRuns: automationHistory.runs,
     terminalSessions,
     workspaces,
     editingAutomationId: dialogs.editingAutomationId,

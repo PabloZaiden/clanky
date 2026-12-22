@@ -329,13 +329,10 @@ its own browser provenance.
 
 ## Live voice
 
-[Live voice](voice.md#live-voice) is now an independent global assistant,
-started from the sidebar rather than a chat. It can operate chats,
-workspaces and servers through authorized API contracts and navigate its
-originating tab. It requires neither a native adapter nor a Quick Chat workspace.
-Native executions use the same common control operations while keeping their
-turn-based browser provenance; they do not become global voice sessions. Ending
-voice does not interrupt their agent work.
+[Live voice](voice.md#live-voice) uses the current eligible workspace chat
+or, for a global call, a persistent chat in the configured Quick Chat workspace.
+The backing agent uses the chat's control grant and approval settings. Ending
+the call does not interrupt its work.
 
 ## Provider limitations
 

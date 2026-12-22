@@ -1,4 +1,4 @@
-import type { Automation, AutomationConfig, AutomationRun, AutomationRunStatus } from "@/shared/automation";
+import type { Automation, AutomationConfig, AutomationRun } from "@/shared/automation";
 import type { MessageAttachment } from "@/shared/message-attachments";
 import { isChatBusyStatus } from "@/shared/chat";
 import { createInitialAutomationState, isAutomationRunActiveStatus } from "@/shared/automation";
@@ -8,13 +8,15 @@ import type { RepositoryBaseSelection } from "@/shared/repository-group";
 import { DomainError } from "../domain/domain-error";
 import { getWorkspace, touchWorkspace } from "../persistence/workspaces";
 import {
+  clearMissingGenerationChat,
   deleteAutomation,
   deleteAutomationRun,
-  deleteAutomationRuns,
+  hasActiveAutomationRun,
+  type AutomationRunPurgeOptions,
+  listAutomationRunsForDeletion,
   listAutomationRuns,
   listAutomations,
   listAutomationsByWorkspace,
-  listActiveAutomationRuns,
   loadAutomation,
   loadAutomationRun,
   loadAutomationRunSummary,
@@ -83,11 +85,6 @@ export interface UpdateAutomationOptions {
 export interface ListAutomationRunsOptions {
   limit?: number;
   offset?: number;
-}
-
-export interface PurgeAutomationRunsOptions {
-  before?: string;
-  statuses?: AutomationRunStatus[];
 }
 
 export class AutomationManager {
@@ -192,31 +189,28 @@ export class AutomationManager {
     return loadAutomation(automationId);
   }
 
-  async getGenerationChat(automationId: string): Promise<Awaited<ReturnType<typeof chatManager.getChat>>> {
+  async getGenerationChat(automationId: string, mode: "summary" | "full") {
     const automation = await loadAutomation(automationId);
-    if (!automation?.config.generationChatId) {
-      return null;
-    }
-    const chat = await chatManager.getChat(automation.config.generationChatId);
-    if (chat) {
-      return chat;
-    }
+    return automation ? this.loadGenerationChat(automation, mode) : null;
+  }
 
-    const updated: Automation = {
-      config: {
-        ...automation.config,
-        generationChatId: undefined,
-        updatedAt: createTimestamp(),
-      },
-      state: automation.state,
-    };
-    await saveAutomation(updated);
-    automationEventEmitter.emit({
-      type: "automation.updated",
-      automationId,
-      automation: updated,
-      timestamp: updated.config.updatedAt,
-    });
+  private async loadGenerationChat(automation: Automation, mode: "summary" | "full") {
+    const { id, generationChatId } = automation.config;
+    if (!generationChatId) return null;
+    const chat = mode === "full"
+      ? await chatManager.getChat(generationChatId)
+      : await chatManager.getChatSummary(generationChatId);
+    if (chat) return chat;
+
+    const updated = await clearMissingGenerationChat(id, generationChatId, createTimestamp());
+    if (updated) {
+      automationEventEmitter.emit({
+        type: "automation.updated",
+        automationId: id,
+        automation: updated,
+        timestamp: updated.config.updatedAt,
+      });
+    }
     return null;
   }
 
@@ -237,7 +231,7 @@ export class AutomationManager {
         automation.config.workspaceId,
         automation.config.directory,
       );
-      const previousChat = await chatManager.getChat(previousChatId);
+      const previousChat = await chatManager.getChatSummary(previousChatId);
       if (previousChat && isChatBusyStatus(previousChat.state.status)) {
         try {
           await chatManager.interruptChat(previousChatId, "Generation conversation replaced");
@@ -293,12 +287,8 @@ export class AutomationManager {
     return chat;
   }
 
-  async getGenerationDraft(automationId: string): Promise<string | null> {
-    const automation = await loadAutomation(automationId);
-    if (!automation?.config.generationChatId) {
-      return null;
-    }
-    const chat = await this.getGenerationChat(automationId);
+  async getGenerationDraft(automation: Automation): Promise<string | null> {
+    const chat = await this.loadGenerationChat(automation, "summary");
     if (!chat) {
       return null;
     }
@@ -319,7 +309,7 @@ export class AutomationManager {
 
   private async syncGenerationDraft(automation: Automation, code: string | undefined): Promise<void> {
     const chatId = automation.config.generationChatId;
-    if (!chatId || !(await chatManager.getChat(chatId))) {
+    if (!chatId || !(await chatManager.getChatSummary(chatId))) {
       return;
     }
     const executor = await backendManager.getCommandExecutorAsync(
@@ -454,8 +444,7 @@ export class AutomationManager {
         details: { automationId },
       });
     }
-    const activeRuns = await listActiveAutomationRuns(automationId);
-    if (activeRuns.length > 0 || automation.state.activeRunId) {
+    if (automation.state.activeRunId || await hasActiveAutomationRun(automationId)) {
       throw new DomainError("automation_already_running", "Automation already has an active run", {
         details: { automationId },
       });
@@ -505,18 +494,22 @@ export class AutomationManager {
     return loadAutomationRunSummary(runId);
   }
 
-  async deleteRun(runId: string): Promise<boolean> {
-    const run = await loadAutomationRun(runId);
-    if (!run) {
-      return false;
-    }
+  private async removeRun(run: AutomationRun): Promise<boolean> {
     const identity = await managedContextIdentityResolver.forAutomationRun(
       run.id,
       run.configSnapshot.workspaceId,
     );
     await managedCredentialService.revokeContextIfConfigured(identity);
     await chatManager.deleteChat(run.chatId ?? run.id);
-    const deleted = await deleteAutomationRun(runId);
+    return deleteAutomationRun(run.id);
+  }
+
+  async deleteRun(runId: string): Promise<boolean> {
+    const run = await loadAutomationRun(runId);
+    if (!run) {
+      return false;
+    }
+    const deleted = await this.removeRun(run);
     if (deleted) {
       automationEventEmitter.emit({
         type: "automation.run.deleted",
@@ -528,38 +521,33 @@ export class AutomationManager {
     return deleted;
   }
 
-  async purgeRuns(automationId: string, options: PurgeAutomationRunsOptions = {}): Promise<string[]> {
-    const runs = await listAutomationRuns(automationId, { limit: 10000, offset: 0 });
-    const selectedRuns = runs.filter((run) => {
-      if (options.before && run.createdAt >= options.before) {
-        return false;
+  private async removeRuns(automationId: string, selection: AutomationRunPurgeOptions | "all"): Promise<string[]> {
+    const deletedRunIds: string[] = [];
+    try {
+      while (true) {
+        const runs = await listAutomationRunsForDeletion(automationId, selection);
+        if (!runs.length) return deletedRunIds;
+        for (const run of runs) {
+          if (selection === "all" && isAutomationRunActiveStatus(run.status)) {
+            await automationRunner.interruptRun(run, "Automation deleted");
+          }
+          if (await this.removeRun(run)) deletedRunIds.push(run.id);
+        }
       }
-      if (options.statuses && options.statuses.length > 0 && !options.statuses.includes(run.status)) {
-        return false;
+    } finally {
+      if (deletedRunIds.length > 0) {
+        automationEventEmitter.emit({
+          type: "automation.runs.purged",
+          automationId,
+          deletedRunIds,
+          timestamp: createTimestamp(),
+        });
       }
-      return run.status !== "starting" && run.status !== "running" && run.status !== "scheduled";
-    });
-    for (const run of selectedRuns) {
-      const identity = await managedContextIdentityResolver.forAutomationRun(
-        run.id,
-        run.configSnapshot.workspaceId,
-      );
-      await managedCredentialService.revokeContextIfConfigured(identity);
-      await chatManager.deleteChat(run.chatId ?? run.id);
     }
-    const deletedRunIds = await deleteAutomationRuns(automationId, {
-      before: options.before,
-      statuses: options.statuses,
-    });
-    if (deletedRunIds.length > 0) {
-      automationEventEmitter.emit({
-        type: "automation.runs.purged",
-        automationId,
-        deletedRunIds,
-        timestamp: createTimestamp(),
-      });
-    }
-    return deletedRunIds;
+  }
+
+  async purgeRuns(automationId: string, options: AutomationRunPurgeOptions = {}): Promise<string[]> {
+    return this.removeRuns(automationId, options);
   }
 
   async deleteAutomation(automationId: string): Promise<boolean> {
@@ -567,24 +555,13 @@ export class AutomationManager {
     if (!automation) {
       return false;
     }
-    const runs = await listAutomationRuns(automationId, { limit: 10000, offset: 0 });
-    for (const run of runs) {
-      if (run.status === "starting" || run.status === "running" || run.status === "scheduled") {
-        await automationRunner.interruptRun(run, "Automation deleted");
-      }
-      const identity = await managedContextIdentityResolver.forAutomationRun(
-        run.id,
-        run.configSnapshot.workspaceId,
-      );
-      await managedCredentialService.revokeContextIfConfigured(identity);
-      await chatManager.deleteChat(run.chatId ?? run.id);
-    }
+    await this.removeRuns(automationId, "all");
     if (automation.config.generationChatId) {
       const generationExecutor = await backendManager.getCommandExecutorAsync(
         automation.config.workspaceId,
         automation.config.directory,
       );
-      const generationChat = await chatManager.getChat(automation.config.generationChatId);
+      const generationChat = await chatManager.getChatSummary(automation.config.generationChatId);
       if (generationChat && isChatBusyStatus(generationChat.state.status)) {
         try {
           await chatManager.interruptChat(automation.config.generationChatId, "Automation deleted");

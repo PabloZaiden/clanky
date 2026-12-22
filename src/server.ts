@@ -38,7 +38,6 @@ import type {
   MacWorkerPermissionPreflightWorkerMessage,
 } from "./core/macos-worker-permissions";
 import { isServerEvent, type ServerEvent } from "./core/backend/backend-state";
-import { getServerStartupMessages } from "./core/server-config";
 import { automationScheduler } from "./core/automation-scheduler";
 import { getAppConfig } from "./core/config";
 import { managedCredentialService } from "./core/managed-credential-service";
@@ -378,16 +377,12 @@ async function completeStartup(
     startChatTrashMaintenance();
   }
 
-  for (const message of getServerStartupMessages({
-    host: appServer.config.host,
-    port: appServer.config.port,
-    protocol: serverUrl.protocol === "https:" ? "https" : "http",
-    hostSource: process.env["CLANKY_HOST"]?.trim() ? "CLANKY_HOST" : "default",
-    sameOriginProtection: { disabled: appServer.config.sameOriginDisabled },
-  })) {
-    log.info(message);
+  if (appServer.config.sameOriginDisabled) {
+    log.warn(
+      "Same-origin protection is disabled because CLANKY_DISABLE_SAME_ORIGIN_CHECK was set. "
+      + "Use this only for development setups where browser and backend origins intentionally differ.",
+    );
   }
-  log.info(`Clanky server running at ${server.url}`);
   const desktopReadyFile = process.env["CLANKY_DESKTOP_READY_FILE"];
   if (desktopReadyFile) {
     delete process.env["CLANKY_DESKTOP_READY_FILE"];

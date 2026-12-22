@@ -1,9 +1,7 @@
 import type { Chat } from "@/shared";
 import { mergeToolCallRecords } from "@/shared/tool-call";
 
-type ChatSnapshotKind = "full" | "summary";
-
-function mergeChatSnapshotByKind(current: Chat, incoming: Chat, kind: ChatSnapshotKind): Chat {
+export function mergeChatSummarySnapshot(current: Chat, incoming: Chat): Chat {
   if (
     current.config.id !== incoming.config.id
     || current.state.id !== incoming.state.id
@@ -32,27 +30,17 @@ function mergeChatSnapshotByKind(current: Chat, incoming: Chat, kind: ChatSnapsh
         && (!incoming.state.lastUserMessageAt || current.state.lastUserMessageAt > incoming.state.lastUserMessageAt)
         ? current.state.lastUserMessageAt
         : incoming.state.lastUserMessageAt,
-      messages: kind === "summary" && incoming.state.messages.length === 0
+      messages: incoming.state.messages.length === 0
         ? current.state.messages
         : incoming.state.messages,
-      logs: kind === "summary" && incoming.state.logs.length === 0
+      logs: incoming.state.logs.length === 0
         ? current.state.logs
         : incoming.state.logs,
       toolCalls: incoming.state.toolCalls.length > 0
         ? mergeToolCallRecords(current.state.toolCalls, incoming.state.toolCalls)
-        : kind === "summary"
-          ? current.state.toolCalls
-          : incoming.state.toolCalls,
+        : current.state.toolCalls,
     },
   };
-}
-
-export function mergeChatSnapshot(current: Chat, incoming: Chat): Chat {
-  return mergeChatSnapshotByKind(current, incoming, "full");
-}
-
-export function mergeChatSummarySnapshot(current: Chat, incoming: Chat): Chat {
-  return mergeChatSnapshotByKind(current, incoming, "summary");
 }
 
 export function reuseChatSnapshotPresentation(current: Chat, incoming: Chat): Chat {

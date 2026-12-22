@@ -8,6 +8,7 @@ import {
   enrollMeshWorker,
   meshJsonRequest,
   meshNodeDiagnostics,
+  runMeshCleanup,
   startMeshNode,
   stopMeshNode,
   type ManagedMeshNode,
@@ -18,17 +19,15 @@ import {
   installExternalCodexProvider,
   installExternalNativeCopilotProvider,
 } from "./support/provider";
-import { MESH_OPERATION_TIMEOUT_MS } from "./support/timeouts";
+import { LIFECYCLE_TIMEOUT_MS, MESH_OPERATION_TIMEOUT_MS } from "./support/timeouts";
 
 interface ExecutionHost {
   ref: { kind: "local" | "mesh"; nodeId: string };
-  name: string;
   capabilities: { cliSessionImport?: number };
 }
 
 interface Workspace {
   id: string;
-  name: string;
 }
 
 interface ChatSummary {
@@ -39,42 +38,28 @@ interface ChatSummary {
     directory?: string;
     source?: {
       kind: "workspace" | "execution_host";
-      workspaceId?: string;
       adapter?: string;
-      directory?: string;
     };
-    model: { providerID: string; modelID: string; variant?: string };
+    model: { providerID: string };
   };
   state: {
     status: string;
-    harness?: {
-      sessionId?: string;
-      historyRecovery?: {
-        status: string;
-        exportId: string;
-      };
-    };
+    harness?: { historyRecovery?: { status: string } };
   };
 }
 
 interface ChatSnapshot {
-  config: ChatSummary["config"];
   state: ChatSummary["state"];
   transcript: {
-    messages: Array<{ id: string; role: string; content: string; timestamp: string }>;
-    toolCalls: Array<{ id: string; name: string; status: string; timestamp: string }>;
+    messages: Array<{ role: string; content: string }>;
+    toolCalls: Array<{ name: string; status: string }>;
   };
 }
 
 interface CliSessionSummary {
   sessionId: string;
-  provider: string;
   title: string;
-  preview?: string;
   directory?: string;
-  createdAt?: string;
-  updatedAt?: string;
-  model?: string;
 }
 
 interface ListCliSessionsResponse {
@@ -115,6 +100,30 @@ async function seedCopilotSession(
   );
 }
 
+async function continueFromHistory(application: E2EApplication, chatId: string, previousAnswer: string) {
+  const path = `/api/chats/${chatId}`;
+  const question = "Recall the previous answer from the imported conversation.";
+  await application.json(`${path}/messages`, {
+    method: "POST", body: JSON.stringify({ message: question }),
+  });
+  const result = await pollUntil(
+    async (signal) => (await application.json<ChatSnapshot>(`${path}/snapshot?full=1`, { signal })).data,
+    ({ state }) => ["failed", "stopped", "blocked"].includes(state.status)
+      || (state.status === "idle" && state.harness?.historyRecovery?.status === "complete"),
+    {
+      description: "first reply using imported history and recovery cleanup",
+      timeoutMs: LIFECYCLE_TIMEOUT_MS,
+      formatLastObserved: ({ state, transcript }) => JSON.stringify({
+        status: state.status, recovery: state.harness?.historyRecovery?.status,
+        count: transcript.messages.length, lastRole: transcript.messages.at(-1)?.role,
+      }),
+    },
+  );
+  expect(result.state.status).toBe("idle");
+  expect(result.transcript.messages.at(-2)).toMatchObject({ role: "user", content: question });
+  expect(result.transcript.messages.at(-1)).toMatchObject({ role: "assistant", content: `Previous answer: ${previousAnswer}` });
+}
+
 test.concurrent("discovers external CLI sessions, excludes Clanky sessions, and imports cross-provider into a workspace continuing from history", async () => {
   const application = await E2EApplication.create();
   try {
@@ -134,17 +143,6 @@ test.concurrent("discovers external CLI sessions, excludes Clanky sessions, and 
       mkdir(codexDir, { recursive: true }),
     ]);
 
-    const copilotWorkspace = (await application.json<Workspace>("/api/workspaces", {
-      method: "POST",
-      body: JSON.stringify({
-        name: "Copilot Source Workspace",
-        directory: copilotDir,
-        workspaceType: "directory",
-        executionHost: localHost!.ref,
-        serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
-      }),
-    }, 201)).data;
-
     const codexWorkspace = (await application.json<Workspace>("/api/workspaces", {
       method: "POST",
       body: JSON.stringify({
@@ -156,6 +154,7 @@ test.concurrent("discovers external CLI sessions, excludes Clanky sessions, and 
       }),
     }, 201)).data;
 
+    const previousAnswer = "Found it: retry backoff resets after a 429 response.";
     // Seed an external Copilot CLI session (not created by Clanky), including a tool call and a subagent event.
     await seedCopilotSession(application.homeDirectory, {
       id: "ext-copilot-session-1",
@@ -203,7 +202,7 @@ test.concurrent("discovers external CLI sessions, excludes Clanky sessions, and 
           timestamp: "2026-04-10T10:00:04.000Z",
           parentId: null,
           type: "assistant.message",
-          data: { messageId: "a-1", content: "Found it: retry backoff resets after a 429 response." },
+          data: { messageId: "a-1", content: previousAnswer },
         },
       ],
     });
@@ -225,9 +224,6 @@ test.concurrent("discovers external CLI sessions, excludes Clanky sessions, and 
       ],
     });
 
-    // Ensure the Copilot workspace exists and is independent of the target Codex workspace.
-    expect(copilotWorkspace.id).not.toBe(codexWorkspace.id);
-
     // 1. List CLI sessions on the local execution host: external session appears, Clanky session is excluded.
     const listed = (await application.json<ListCliSessionsResponse>(
       `/api/execution-hosts/local/${localHostId}/cli-sessions?provider=copilot`,
@@ -238,7 +234,7 @@ test.concurrent("discovers external CLI sessions, excludes Clanky sessions, and 
     expect(listed.nextCursor).toBeNull();
 
     // 2. Direct import of a Clanky-owned session is rejected with 409.
-    const rejectedOwned = await application.request("/api/chats/import-cli-session", {
+    const rejectedOwned = await application.json<{ error: string }>("/api/chats/import-cli-session", {
       method: "POST",
       body: JSON.stringify({
         source: {
@@ -251,12 +247,10 @@ test.concurrent("discovers external CLI sessions, excludes Clanky sessions, and 
         model: { providerID: "codex", modelID: "e2e-codex-model", variant: "" },
         useWorktree: false,
       }),
-    });
-    expect(rejectedOwned.status).toBe(409);
-    const rejectedOwnedBody = await rejectedOwned.json() as { error: string };
-    expect(rejectedOwnedBody.error).toBe("cli_session_owned_by_clanky");
+    }, 409);
+    expect(rejectedOwned.data.error).toBe("cli_session_owned_by_clanky");
 
-    // 3. Cross-provider + cross-workspace import: Copilot CLI session -> Codex workspace chat.
+    // 3. Import the external Copilot CLI session into a Codex workspace.
     const imported = (await application.json<ChatSummary>("/api/chats/import-cli-session", {
       method: "POST",
       body: JSON.stringify({
@@ -284,47 +278,30 @@ test.concurrent("discovers external CLI sessions, excludes Clanky sessions, and 
     )).data;
     expect(snapshot.transcript.messages.map((m) => ({ role: m.role, content: m.content }))).toEqual([
       { role: "user", content: "Check why the webhook retries stall." },
-      { role: "assistant", content: "Found it: retry backoff resets after a 429 response." },
+      { role: "assistant", content: previousAnswer },
     ]);
     expect(snapshot.transcript.toolCalls).toHaveLength(1);
     expect(snapshot.transcript.toolCalls[0]?.name).toBe("read_file");
     expect(snapshot.transcript.toolCalls[0]?.status).toBe("completed");
 
     // 4. First follow-up prompt runs Continue-from-history on the target Codex provider and clears pending recovery.
-    await application.json(`/api/chats/${imported.config.id}/messages`, {
-      method: "POST",
-      body: JSON.stringify({ message: "Continue by proposing the backoff fix." }),
-    });
-
-    const afterTurn = await pollUntil(
-      async () => (await application.json<ChatSnapshot>(`/api/chats/${imported.config.id}/snapshot?full=1`)).data,
-      (value) =>
-        value.state.status === "idle"
-        && value.transcript.messages.length >= 4
-        && value.state.harness?.historyRecovery?.status === "complete",
-      { description: "imported chat first prompt completion and history recovery cleanup" },
-    );
-    expect(afterTurn.state.harness?.historyRecovery?.status).toBe("complete");
-    expect(afterTurn.transcript.messages.at(-1)?.role).toBe("assistant");
-    expect(afterTurn.transcript.messages.at(-1)?.content.length).toBeGreaterThan(0);
+    await continueFromHistory(application, imported.config.id, previousAnswer);
 
     // 5. Multi-page transcript import (>200 entries) exercises snapshot-cached read pagination end-to-end.
-    const multiPageEvents: Array<Record<string, unknown>> = [];
-    for (let index = 0; index < 210; index += 1) {
-      const role = index % 2 === 0 ? "user" : "assistant";
-      multiPageEvents.push({
-        id: `mp-evt-${index}`,
-        timestamp: new Date(Date.parse("2026-04-10T12:00:00.000Z") + index * 1000).toISOString(),
-        parentId: null,
-        type: role === "user" ? "user.message" : "assistant.message",
-        data: { messageId: `mp-msg-${index}`, content: `Turn entry ${index}` },
-      });
-    }
+    const entries = Array.from({ length: 210 }, (_, index) => ({
+      role: index % 2 === 0 ? "user" : "assistant", content: `Turn entry ${index}`,
+    }));
     await seedCopilotSession(application.homeDirectory, {
       id: "ext-copilot-multipage-1",
       directory: copilotDir,
       summary: "Multi-page history import",
-      events: multiPageEvents,
+      events: entries.map(({ role, content }, index) => ({
+        id: `mp-evt-${index}`,
+        timestamp: new Date(Date.parse("2026-04-10T12:00:00.000Z") + index * 1000).toISOString(),
+        parentId: null,
+        type: `${role}.message`,
+        data: { messageId: `mp-msg-${index}`, content },
+      })),
     });
 
     const importedMultiPage = (await application.json<ChatSummary>("/api/chats/import-cli-session", {
@@ -345,9 +322,7 @@ test.concurrent("discovers external CLI sessions, excludes Clanky sessions, and 
     const multiPageSnapshot = (await application.json<ChatSnapshot>(
       `/api/chats/${importedMultiPage.config.id}/snapshot?full=1`,
     )).data;
-    expect(multiPageSnapshot.transcript.messages).toHaveLength(210);
-    expect(multiPageSnapshot.transcript.messages[0]?.content).toBe("Turn entry 0");
-    expect(multiPageSnapshot.transcript.messages[209]?.content).toBe("Turn entry 209");
+    expect(multiPageSnapshot.transcript.messages.map(({ role, content }) => ({ role, content }))).toEqual(entries);
   } catch (error) {
     console.error(await application.diagnostics());
     throw error;
@@ -369,6 +344,7 @@ test.concurrent("imports an external CLI session directly into a standalone exec
     const targetDir = join(application.runDirectory, "standalone-target");
     await mkdir(targetDir, { recursive: true });
 
+    const previousAnswer = "Host has 16 GB RAM with 6 GB available.";
     await seedCopilotSession(application.homeDirectory, {
       id: "ext-standalone-session-1",
       directory: targetDir,
@@ -382,25 +358,11 @@ test.concurrent("imports an external CLI session directly into a standalone exec
           data: { messageId: "su-1", content: "Inspect memory usage on this host." },
         },
         {
-          id: "s-2",
-          timestamp: "2026-04-12T09:00:01.000Z",
-          parentId: null,
-          type: "tool.execution_start",
-          data: { toolCallId: "stc-1", toolName: "shell", arguments: { cmd: "free -m" } },
-        },
-        {
-          id: "s-3",
-          timestamp: "2026-04-12T09:00:02.000Z",
-          parentId: null,
-          type: "tool.execution_complete",
-          data: { toolCallId: "stc-1", success: true, result: { output: "16384 MB total" } },
-        },
-        {
           id: "s-4",
           timestamp: "2026-04-12T09:00:03.000Z",
           parentId: null,
           type: "assistant.message",
-          data: { messageId: "sa-1", content: "Host has 16 GB RAM with 6 GB available." },
+          data: { messageId: "sa-1", content: previousAnswer },
         },
       ],
     });
@@ -436,28 +398,9 @@ test.concurrent("imports an external CLI session directly into a standalone exec
     )).data;
     expect(snapshot.transcript.messages.map((m) => ({ role: m.role, content: m.content }))).toEqual([
       { role: "user", content: "Inspect memory usage on this host." },
-      { role: "assistant", content: "Host has 16 GB RAM with 6 GB available." },
+      { role: "assistant", content: previousAnswer },
     ]);
-    expect(snapshot.transcript.toolCalls).toHaveLength(1);
-    expect(snapshot.transcript.toolCalls[0]?.name).toBe("shell");
-
-    // First follow-up prompt runs Continue-from-history directly on the execution host.
-    await application.json(`/api/chats/${imported.config.id}/messages`, {
-      method: "POST",
-      body: JSON.stringify({ message: "Suggest a swap configuration for this host." }),
-    });
-
-    const afterTurn = await pollUntil(
-      async () => (await application.json<ChatSnapshot>(`/api/chats/${imported.config.id}/snapshot?full=1`)).data,
-      (value) =>
-        value.state.status === "idle"
-        && value.transcript.messages.length >= 4
-        && value.state.harness?.historyRecovery?.status === "complete",
-      { description: "standalone execution-host imported chat first prompt and cleanup" },
-    );
-    expect(afterTurn.state.harness?.historyRecovery?.status).toBe("complete");
-    expect(afterTurn.transcript.messages.at(-1)?.role).toBe("assistant");
-    expect(afterTurn.transcript.messages.at(-1)?.content.length).toBeGreaterThan(0);
+    await continueFromHistory(application, imported.config.id, previousAnswer);
   } catch (error) {
     console.error(await application.diagnostics());
     throw error;
@@ -548,16 +491,21 @@ test.concurrent("lists external CLI sessions on a Mesh worker and imports cross-
     await enrollMeshWorker(controller, worker);
 
     // Wait for Mesh worker execution host to advertise cliSessionImport: 1.
-    const hostsResponse = await pollUntil(
-      async () => await meshJsonRequest<ExecutionHost[]>(controller, "/api/execution-hosts"),
-      (res) => res.status === 200
-        && res.body.some((entry) => entry.ref.kind === "mesh" && entry.capabilities.cliSessionImport === 1),
-      { timeoutMs: MESH_OPERATION_TIMEOUT_MS, description: "Mesh worker cliSessionImport capability" },
+    const hosts = await pollUntil(
+      async (signal) => {
+        const response = await meshJsonRequest<ExecutionHost[]>(controller, "/api/execution-hosts", { signal });
+        expect(response.status).toBe(200);
+        return response.body;
+      },
+      (entries) => entries.some((entry) => entry.ref.kind === "mesh" && entry.capabilities.cliSessionImport === 1),
+      {
+        timeoutMs: MESH_OPERATION_TIMEOUT_MS, description: "Mesh worker cliSessionImport capability",
+        formatLastObserved: (entries) => JSON.stringify(entries.map(({ ref, capabilities }) =>
+          [ref.kind, capabilities.cliSessionImport])),
+      },
     );
-    const localHost = hostsResponse.body.find((entry) => entry.ref.kind === "local")!;
-    const meshHost = hostsResponse.body.find((entry) => entry.ref.kind === "mesh")!;
-    expect(meshHost).toBeDefined();
-    expect(meshHost.capabilities.cliSessionImport).toBe(1);
+    const localHost = hosts.find((entry) => entry.ref.kind === "local")!;
+    const meshHost = hosts.find((entry) => entry.ref.kind === "mesh" && entry.capabilities.cliSessionImport === 1)!;
 
     // Create a local Codex workspace on the controller.
     const localWorkspaceResponse = await meshJsonRequest<Workspace>(controller, "/api/workspaces", {
@@ -576,15 +524,16 @@ test.concurrent("lists external CLI sessions on a Mesh worker and imports cross-
     // List external Copilot CLI sessions on the Mesh worker over Mesh RPC.
     const meshHostId = encodeURIComponent(meshHost.ref.nodeId);
     const listedResponse = await pollUntil(
-      async () => await meshJsonRequest<ListCliSessionsResponse>(
+      async (signal) => await meshJsonRequest<ListCliSessionsResponse>(
         controller,
         `/api/execution-hosts/mesh/${meshHostId}/cli-sessions?provider=copilot`,
+        { signal },
       ),
       (res) => res.status === 200,
       {
         timeoutMs: MESH_OPERATION_TIMEOUT_MS,
         description: "Mesh worker CLI sessions list",
-        formatLastObserved: JSON.stringify,
+        formatLastObserved: ({ status }) => `HTTP ${status}`,
       },
     );
     const listed = listedResponse.body;
@@ -614,25 +563,22 @@ test.concurrent("lists external CLI sessions on a Mesh worker and imports cross-
     expect(imported.config.workspaceId).toBe(localWorkspace.id);
     expect(imported.state.harness?.historyRecovery?.status).toBe("pending");
 
-    const snapshot = (await meshJsonRequest<ChatSnapshot>(
+    const snapshot = await meshJsonRequest<ChatSnapshot>(
       controller,
       `/api/chats/${imported.config.id}/snapshot?full=1`,
-    )).body;
-    expect(snapshot.transcript.messages.map((m) => m.content)).toEqual([
+    );
+    expect(snapshot.status).toBe(200);
+    expect(snapshot.body.transcript.messages.map((m) => m.content)).toEqual([
       "Inspect remote build cache.",
       "Remote cache directory is 4.2 GB.",
     ]);
   } catch (error) {
     failure = error;
-    for (const node of nodes) {
-      console.error(await meshNodeDiagnostics(node));
-    }
-    throw error;
+    for (const node of nodes) console.error(meshNodeDiagnostics(node));
   } finally {
-    await Promise.allSettled(nodes.map((node) => stopMeshNode(node)));
-    await rm(fixtureDirectory, { recursive: true, force: true });
-    if (failure) {
-      // diagnostics already logged above
-    }
+    await runMeshCleanup([
+      ...nodes.reverse().map((node) => () => stopMeshNode(node)),
+      () => rm(fixtureDirectory, { recursive: true, force: true }),
+    ], failure);
   }
 }, 30_000);

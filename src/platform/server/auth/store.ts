@@ -175,8 +175,8 @@ export interface ClankyAccountStore {
   saveAuditEvent(record: AuditEventRecord): Promise<void>;
   listAuditEvents(limit?: number): Promise<AuditEventRecord[]>;
 
-  listPasskeys(userId?: string): Promise<StoredPasskey[]>;
-  getPasskeyByUserId(userId: string): Promise<StoredPasskey | undefined>;
+  listPasskeys(): Promise<StoredPasskey[]>;
+  hasPasskeys(userId?: string): Promise<boolean>;
   getPasskeyByCredentialId(credentialId: string): Promise<StoredPasskey | undefined>;
   savePasskey(passkey: StoredPasskey): Promise<void>;
   savePasskeyAndIncrementUserAuthVersion(passkey: StoredPasskey, updatedAt: string, expectedAuthVersion?: number, requireUninitialized?: boolean): Promise<PasskeyPersistenceResult>;

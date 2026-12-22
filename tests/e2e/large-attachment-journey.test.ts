@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { readdir, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { stat } from "node:fs/promises";
 import { E2E_IMAGE_DATA, IMAGE_RECEIPT } from "./providers/image-input";
 import { E2EApplication } from "./support/application";
 import { pollUntil } from "./support/polling";
+import { LIFECYCLE_TIMEOUT_MS } from "./support/timeouts";
 
 interface SnapshotMessage {
   id: string;
@@ -22,32 +22,10 @@ interface SnapshotMessage {
 }
 
 interface ChatSnapshot {
-  state: { status: string };
+  state: { status: string; error?: { message: string } };
   transcript: {
     messages: SnapshotMessage[];
   };
-}
-
-async function findFilesByName(root: string, targetName: string): Promise<string[]> {
-  const matches: string[] = [];
-  async function walk(directory: string): Promise<void> {
-    let entries;
-    try {
-      entries = await readdir(directory, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      const fullPath = join(directory, entry.name);
-      if (entry.isDirectory()) {
-        await walk(fullPath);
-      } else if (entry.isFile() && entry.name === targetName) {
-        matches.push(fullPath);
-      }
-    }
-  }
-  await walk(root);
-  return matches;
 }
 
 async function uploadAttachmentInChunks(
@@ -56,6 +34,7 @@ async function uploadAttachmentInChunks(
   filename: string,
   mimeType: string,
   bytes: Uint8Array<ArrayBuffer>,
+  replayFirstChunk = false,
 ): Promise<{
   id: string;
   blobId: string;
@@ -80,41 +59,27 @@ async function uploadAttachmentInChunks(
 
   expect(created.receivedBytes).toBe(0);
   expect(created.size).toBe(bytes.byteLength);
+  expect(created.chunkSize).toBeGreaterThan(0);
 
-  let offset = 0;
-  let replayedFirstChunk = false;
+  let offset = created.receivedBytes;
   while (offset < bytes.byteLength) {
     const end = Math.min(bytes.byteLength, offset + created.chunkSize);
     const slice = bytes.subarray(offset, end);
-    const chunkRes = (await application.json<{
-      uploadId: string;
-      bytesWritten: number;
-      receivedBytes: number;
-      nextOffset: number;
-    }>(`${basePath}/chunk?uploadId=${encodeURIComponent(created.uploadId)}&offset=${offset}`, {
+    const path = `${basePath}/chunk?uploadId=${encodeURIComponent(created.uploadId)}&offset=${offset}`;
+    const send = async () => (await application.json<{
+      bytesWritten: number; receivedBytes: number; nextOffset: number;
+    }>(path, {
       method: "POST",
       headers: { "Content-Type": "application/octet-stream" },
       body: slice,
     })).data;
+    // Simulate a lost response by replaying the same committed slice once.
+    if (replayFirstChunk && offset === 0) await send();
+    const chunkRes = await send();
     expect(chunkRes.bytesWritten).toBe(slice.byteLength);
     expect(chunkRes.nextOffset).toBe(end);
-    // Simulate a lost HTTP response by replaying the first committed chunk identically.
-    if (!replayedFirstChunk) {
-      replayedFirstChunk = true;
-      const replayRes = (await application.json<{
-        uploadId: string;
-        bytesWritten: number;
-        receivedBytes: number;
-        nextOffset: number;
-      }>(`${basePath}/chunk?uploadId=${encodeURIComponent(created.uploadId)}&offset=${offset}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/octet-stream" },
-        body: slice,
-      })).data;
-      expect(replayRes.bytesWritten).toBe(slice.byteLength);
-      expect(replayRes.nextOffset).toBe(end);
-    }
-    offset = chunkRes.nextOffset;
+    expect(chunkRes.receivedBytes).toBe(end);
+    offset = chunkRes.receivedBytes;
   }
 
   const completed = (await application.json<{
@@ -133,7 +98,7 @@ async function uploadAttachmentInChunks(
   return completed.attachment;
 }
 
-test("a user uploads a >20 MiB video and image in binary chunks, downloads them across restarts, and cleans up on permanent deletion", async () => {
+test("a user uploads a 25 MiB video and image in binary chunks, downloads them across restarts, and cleans up on permanent deletion", async () => {
   const application = await E2EApplication.create();
   try {
     await application.start();
@@ -188,7 +153,7 @@ test("a user uploads a >20 MiB video and image in binary chunks, downloads them 
     });
     expect(completeCancelled.status).toBe(404);
 
-    // 2. Upload a 25 MiB synthetic video (> old 20 MiB cap) and a PNG image via chunked upload.
+    // 2. Upload a 25 MiB synthetic video and a PNG image via chunked upload.
     const videoSize = 25 * 1024 * 1024;
     const videoBytes = new Uint8Array(videoSize);
     for (let i = 0; i < videoSize; i += 4096) {
@@ -211,6 +176,7 @@ test("a user uploads a >20 MiB video and image in binary chunks, downloads them 
       "frame.png",
       "image/png",
       pngBytes,
+      true,
     );
 
     expect(videoAttachment.size).toBe(videoSize);
@@ -220,23 +186,39 @@ test("a user uploads a >20 MiB video and image in binary chunks, downloads them 
     await application.json(`/api/chats/${encodeURIComponent(chatId)}/messages`, {
       method: "POST",
       body: JSON.stringify({
-        message: "Analyze this large video and thumbnail.",
+        message: "Inspect the attached files and thumbnail.",
         attachments: [videoAttachment, imageAttachment],
       }),
     });
 
     const snapshotPath = `/api/chats/${encodeURIComponent(chatId)}/snapshot?full=1`;
-    const completedSnapshot = await pollUntil(
-      async () => (await application.json<ChatSnapshot>(snapshotPath)).data,
-      (snapshot) => snapshot.state.status === "idle"
-        && snapshot.transcript.messages.some((message) => message.role === "assistant"),
-      { description: "chat completion with >20 MiB attachment", timeoutMs: 20_000 },
-    );
+    async function waitForReply(filename: string) {
+      const { userMessage, assistantMessage } = await pollUntil(
+        async (signal) => {
+          const { state, transcript: { messages } } = (await application.json<ChatSnapshot>(snapshotPath, { signal })).data;
+          if (["failed", "stopped", "blocked"].includes(state.status)) {
+            throw new Error(`Attachment turn ${filename} ${state.status}: ${state.error?.message ?? "no error reported"}`);
+          }
+          const index = messages.findIndex((message) => message.role === "user"
+            && message.attachments?.some((attachment) => attachment.filename === filename));
+          return {
+            status: state.status,
+            userMessage: messages[index],
+            assistantMessage: index < 0 ? undefined : messages.slice(index + 1).find((message) => message.role === "assistant"),
+          };
+        },
+        (result) => result.status === "idle" && result.assistantMessage !== undefined,
+        {
+          description: `reply to ${filename}`, timeoutMs: LIFECYCLE_TIMEOUT_MS,
+          formatLastObserved: ({ status, userMessage, assistantMessage }) =>
+            JSON.stringify({ status, user: userMessage?.id, assistant: assistantMessage?.id }),
+        },
+      );
+      expect(assistantMessage?.content).toContain(IMAGE_RECEIPT);
+      return { userMessage, assistantMessage };
+    }
 
-    const assistantMessage = completedSnapshot.transcript.messages.find((m) => m.role === "assistant");
-    expect(assistantMessage?.content).toContain(IMAGE_RECEIPT);
-
-    const userMessage = completedSnapshot.transcript.messages.find((m) => m.role === "user");
+    const { userMessage, assistantMessage } = await waitForReply("demo-video.mp4");
     expect(userMessage?.attachments?.length).toBe(2);
     const projectedVideo = userMessage!.attachments!.find((a) => a.filename === "demo-video.mp4");
     const projectedImage = userMessage!.attachments!.find((a) => a.filename === "frame.png");
@@ -244,17 +226,17 @@ test("a user uploads a >20 MiB video and image in binary chunks, downloads them 
     expect(projectedVideo?.data).toBeUndefined();
     expect(projectedVideo?.blobId).toBeUndefined();
     expect(projectedImage?.resourceUrl).toBeTruthy();
+    expect(projectedImage?.data).toBeUndefined();
     expect(projectedImage?.blobId).toBeUndefined();
 
-    // 4. Verify the 25 MiB video was materialized byte-for-byte on the execution host.
-    const materializedFiles = await findFilesByName(
-      join(application.runDirectory, ".clanky-attachments"),
-      "demo-video.mp4",
-    );
-    expect(materializedFiles.length).toBe(1);
-    const materializedBytes = await readFile(materializedFiles[0]!);
-    expect(materializedBytes.byteLength).toBe(videoSize);
-    expect(createHash("sha256").update(materializedBytes).digest("hex")).toBe(expectedVideoSha256);
+    // 4. The provider must be able to find and read the materialized video.
+    const receipt = assistantMessage?.content.match(/^Inspected files: (.+)$/m)?.[1];
+    if (!receipt) throw new Error("Provider did not report any inspected files");
+    const files = JSON.parse(receipt) as Array<{ name: string; path: string; size: number; sha256: string }>;
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatchObject({ name: "demo-video.mp4", size: videoSize, sha256: expectedVideoSha256 });
+    const materializedVideo = files[0]!.path;
+    expect((await stat(materializedVideo)).size).toBe(videoSize);
 
     // 5. Verify legacy inline Base64 attachment submission still works.
     await application.json(`/api/chats/${encodeURIComponent(chatId)}/messages`, {
@@ -270,12 +252,7 @@ test("a user uploads a >20 MiB video and image in binary chunks, downloads them 
         }],
       }),
     });
-    await pollUntil(
-      async () => (await application.json<ChatSnapshot>(snapshotPath)).data,
-      (snapshot) => snapshot.state.status === "idle"
-        && snapshot.transcript.messages.filter((message) => message.role === "assistant").length >= 2,
-      { description: "legacy inline attachment turn completion", timeoutMs: 15_000 },
-    );
+    await waitForReply("legacy.png");
 
     // 6. Restart server and verify streaming download of the 25 MiB video + image ETag 304.
     await application.restart();
@@ -297,6 +274,7 @@ test("a user uploads a >20 MiB video and image in binary chunks, downloads them 
 
     const imageDownload = await application.request(projectedImage!.resourceUrl!);
     expect(imageDownload.status).toBe(200);
+    expect(new Uint8Array(await imageDownload.arrayBuffer())).toEqual(pngBytes);
     const imageEtag = imageDownload.headers.get("etag");
     expect(imageEtag).toBeTruthy();
     const imageNotModified = await application.request(projectedImage!.resourceUrl!, {
@@ -308,11 +286,7 @@ test("a user uploads a >20 MiB video and image in binary chunks, downloads them 
     await application.json(`/api/chats/${encodeURIComponent(chatId)}`, { method: "DELETE" });
     await application.json(`/api/trash/${encodeURIComponent(chatId)}`, { method: "DELETE" });
 
-    const remainingFiles = await findFilesByName(
-      join(application.runDirectory, ".clanky-attachments"),
-      "demo-video.mp4",
-    );
-    expect(remainingFiles.length).toBe(0);
+    await expect(stat(materializedVideo)).rejects.toMatchObject({ code: "ENOENT" });
 
     const deletedDownload = await application.request(projectedVideo!.resourceUrl!);
     expect(deletedDownload.status).toBe(404);

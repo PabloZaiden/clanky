@@ -13,15 +13,7 @@ const CLAUDE_NATIVE_PATH = resolve(ROOT_DIR, "tests", "e2e", "providers", "claud
 const GITHUB_PATH = resolve(ROOT_DIR, "tests", "e2e", "providers", "github.ts");
 
 export async function installExternalCodexProvider(binDirectory: string): Promise<void> {
-  await mkdir(binDirectory, { recursive: true, mode: 0o700 });
-  const executable = process.execPath;
-  const wrapperPath = join(binDirectory, "codex");
-  const quote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
-  await Bun.write(
-    wrapperPath,
-    `#!/bin/sh\nexec ${quote(executable)} ${quote(CODEX_PATH)} "$@"\n`,
-  );
-  await chmod(wrapperPath, 0o700);
+  await installProviderExecutable(binDirectory, "codex", CODEX_PATH);
 }
 
 export async function installExternalNativeCopilotProvider(binDirectory: string): Promise<void> {
@@ -36,14 +28,21 @@ export async function installExternalNativeClaudeProvider(binDirectory: string):
   await installProviderExecutable(binDirectory, "claude", CLAUDE_NATIVE_PATH);
 }
 
-async function installProviderExecutable(binDirectory: string, name: string, providerPath: string): Promise<void> {
+export async function installProviderAuthFixtures(binDirectory: string): Promise<void> {
+  const fixture = resolve(ROOT_DIR, "tests", "e2e", "providers", "provider-auth-fixtures.ts");
+  for (const name of ["copilot", "codex", "opencode2", "claude"]) {
+    await installProviderExecutable(binDirectory, name, fixture, name);
+  }
+}
+
+async function installProviderExecutable(binDirectory: string, name: string, providerPath: string, ...args: string[]): Promise<void> {
   await mkdir(binDirectory, { recursive: true, mode: 0o700 });
   const executable = process.execPath;
   const wrapperPath = join(binDirectory, name);
   const quote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
   await Bun.write(
     wrapperPath,
-    `#!/bin/sh\nexec ${quote(executable)} ${quote(providerPath)} "$@"\n`,
+    `#!/bin/sh\nexec ${[executable, providerPath, ...args].map(quote).join(" ")} "$@"\n`,
   );
   await chmod(wrapperPath, 0o700);
 }

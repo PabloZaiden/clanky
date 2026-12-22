@@ -12,24 +12,16 @@ The port can be configured via the `CLANKY_PORT` environment variable, and the b
 
 ## Message attachments
 
-A message can include up to 20 files of any type. Each file can be up to
-20 MiB. The combined
-attachments for one provider turn, including queued messages and images steered
-into an active turn, can total up to 60 MiB.
+See [Conversation attachments](attachments.md) for limits and provider delivery.
+Each `attachments` entry includes `id`, `filename`, `mimeType`, `size` in bytes
+and exactly one of:
 
-PNG, JPEG, WebP and GIF are delivered inline to the model. All other files,
-including TXT, Markdown and PDF, are copied unchanged to the conversation's
-execution host. The agent receives absolute file paths, not extracted text,
-embedded documents or `attachment://` URIs. A model must use its own filesystem
-tools to inspect them. See [Conversation attachments](attachments.md).
+- `blobId`: send the `attachment` returned by completing a chunked upload
+  for this chat or automation. Use this form for large files.
+- `data`: canonical padded Base64 for inline input. `size` is the decoded byte count.
 
-Uploaded and persisted `attachments` retain `{ id, filename, mimeType, data, size }`;
-`data` is canonical padded base64 and `size` is its decoded byte count.
-Missing/empty MIME defaults to `application/octet-stream`. Empty non-image
-files are accepted. Browser file chips download the saved original, not a
-potentially edited execution-host copy.
-
-Transcript snapshots and live message events replace attachment `data` with
+Missing or empty MIME defaults to `application/octet-stream`.
+Transcript snapshots and live message events replace `blobId` or `data` with
 `resourceUrl`, retaining `id`, `filename`, `mimeType` and `size`. Read that
 authenticated URL to retrieve the original bytes. It points to
 `messages/:messageId/attachments/:attachmentId` under the conversation's API
@@ -901,11 +893,11 @@ fields may use an empty array. Numeric bounds and supported string/selection
 constraints are validated before native admission.
 
 An optional `attachments` array has the same question ordering as `answers`:
-each entry is an array of `{ id, filename, mimeType, data, size }` images, or
+each entry is an array of [image attachments](#message-attachments), or
 `[]` for an answer without images. Only custom text answers accept PNG, JPEG,
 WebP and GIF; an empty text answer may contain images unless explicit text or
-selection constraints require a value. The 20-attachment and 60-MiB limits
-apply to the whole response, not separately to each question. Images are
+selection constraints require a value. The attachment count applies to the
+whole response, not separately to each question. Images are
 retained in the answer transcript. Message-based questions deliver them inline;
 text-only native callbacks receive references to copies on the selected
 execution host. See [Images in question answers](attachments.md#images-in-question-answers).

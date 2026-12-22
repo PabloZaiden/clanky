@@ -56,7 +56,7 @@ export const chatsLifecycleRoutes = defineRoutes({
     },
     async POST(_req: Request, ctx): Promise<Response> {
       const chatId = ctx.params["id"]!;
-      const existing = await chatManager.getChat(chatId);
+      const existing = await chatManager.getChatSummary(chatId);
       if (!existing) {
         return errorResponse("not_found", "Chat not found", 404);
       }
@@ -99,8 +99,7 @@ export const chatsLifecycleRoutes = defineRoutes({
       POST: { requestSchema: InterruptChatRequestSchema, querySchema: undefined, automation: { policy: "write", completion: "admission" } },
     },
     async POST(req: Request, ctx): Promise<Response> {
-      const existing = await chatManager.getChat(ctx.params["id"]!);
-      if (!existing) {
+      if (!await chatManager.getChatSummary(ctx.params["id"]!)) {
         return errorResponse("not_found", "Chat not found", 404);
       }
 
@@ -147,8 +146,7 @@ export const chatsLifecycleRoutes = defineRoutes({
       },
     },
     async POST(req: Request, ctx): Promise<Response> {
-      const chat = await chatManager.getChat(ctx.params["id"]!);
-      if (!chat) {
+      if (!await chatManager.getChatSummary(ctx.params["id"]!)) {
         return errorResponse("not_found", "Chat not found", 404);
       }
 

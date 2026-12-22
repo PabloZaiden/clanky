@@ -71,7 +71,10 @@ describe("scripts/macos-build-uuid.py", () => {
       const firstRun = runUuidHelper([first]);
       expect(firstRun.exitCode).toBe(0);
       expect(firstRun.stdout).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-      expect(runUuidHelper([first]).stdout).toBe(firstRun.stdout);
+      expect(readFileSync(first).subarray(40, 56).toString("hex")).toBe(firstRun.stdout.replaceAll("-", ""));
+      const repeated = runUuidHelper([first]);
+      expect(repeated.exitCode).toBe(0);
+      expect(repeated.stdout).toBe(firstRun.stdout);
 
       const secondRun = runUuidHelper([second]);
       expect(secondRun.exitCode).toBe(0);

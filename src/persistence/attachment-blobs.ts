@@ -591,57 +591,46 @@ export async function releaseAttachmentBlobRefs(
   ownerId: string,
   blobIds?: readonly string[],
 ): Promise<number> {
-  return getSqlConnection().transaction(async (tx) => {
-    let candidateIds: string[];
-    if (blobIds !== undefined) {
-      candidateIds = [...new Set(blobIds)];
-      for (const blobId of candidateIds) {
-        await tx.run(
-          `
-            DELETE FROM attachment_blob_refs
-            WHERE blob_id = $1 AND owner_kind = $2 AND owner_id = $3
-          `,
-          [blobId, ownerKind, ownerId],
-        );
-      }
-    } else {
-      const rows = await tx.all<{ blob_id: string }>(
-        `
-          SELECT blob_id
-          FROM attachment_blob_refs
-          WHERE owner_kind = $1 AND owner_id = $2
-        `,
-        [ownerKind, ownerId],
-      );
-      candidateIds = rows.map((row) => row.blob_id);
-      if (candidateIds.length > 0) {
-        await tx.run(
-          `
-            DELETE FROM attachment_blob_refs
-            WHERE owner_kind = $1 AND owner_id = $2
-          `,
-          [ownerKind, ownerId],
-        );
-      }
-    }
+  return getSqlConnection().transaction((tx) => releaseAttachmentBlobRefsInTransaction(tx, ownerKind, ownerId, blobIds));
+}
 
-    let pruned = 0;
+export async function releaseAttachmentBlobRefsInTransaction(
+  tx: SqlExecutor,
+  ownerKind: AttachmentBlobOwnerKind,
+  ownerId: string,
+  blobIds?: readonly string[],
+): Promise<number> {
+  let candidateIds: string[];
+  if (blobIds !== undefined) {
+    candidateIds = [...new Set(blobIds)];
     for (const blobId of candidateIds) {
-      const deleted = await tx.run(
-        `
-          DELETE FROM attachment_blobs
-          WHERE id = $1
-            AND state = 'attached'
-            AND NOT EXISTS (
-              SELECT 1 FROM attachment_blob_refs WHERE blob_id = $1
-            )
-        `,
-        [blobId],
-      );
-      pruned += deleted.changes;
+      await tx.run(`
+        DELETE FROM attachment_blob_refs
+        WHERE blob_id = $1 AND owner_kind = $2 AND owner_id = $3
+      `, [blobId, ownerKind, ownerId]);
     }
-    return pruned;
-  });
+  } else {
+    const rows = await tx.all<{ blob_id: string }>(`
+      DELETE FROM attachment_blob_refs
+      WHERE owner_kind = $1 AND owner_id = $2
+      RETURNING blob_id
+    `, [ownerKind, ownerId]);
+    candidateIds = rows.map((row) => row.blob_id);
+  }
+
+  let pruned = 0;
+  for (const blobId of candidateIds) {
+    const deleted = await tx.run(`
+      DELETE FROM attachment_blobs
+      WHERE id = $1
+        AND state = 'attached'
+        AND NOT EXISTS (
+          SELECT 1 FROM attachment_blob_refs WHERE blob_id = $1
+        )
+    `, [blobId]);
+    pruned += deleted.changes;
+  }
+  return pruned;
 }
 
 export async function deleteUnattachedScopedAttachmentBlobs(

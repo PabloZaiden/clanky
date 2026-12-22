@@ -20,7 +20,6 @@ export {
   type PreviewSessionScope,
   type UsePreviewSessionsResult,
 } from "./usePreviewSessions";
-export { useWorkspacePreviews, type UseWorkspacePreviewsResult } from "./useWorkspacePreviews";
 export { useWorkspaceServerSettings, type UseWorkspaceServerSettingsResult } from "./useWorkspaceServerSettings";
 export { useExecutionHostAddresses } from "./workspace-server-settings";
 export { useMarkdownPreference, type UseMarkdownPreferenceResult } from "./useMarkdownPreference";
@@ -99,9 +98,4 @@ export {
   getFileExplorerVideoPreviewUrl,
   getFileExplorerFileMetadataApi,
   writeFileExplorerFileApi,
-  listWorkspaceFilesApi,
-  readWorkspaceFileApi,
-  downloadWorkspaceFileApi,
-  getWorkspaceFileMetadataApi,
-  writeWorkspaceFileApi,
 } from "./workspaceFileActions";

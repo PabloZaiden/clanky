@@ -49,10 +49,10 @@ export function resolveCommandWorkingDirectory(
   errors: Pick<CommandExecutionErrorCodes, "cwdInvalid">,
 ): string {
   try {
-    const root = normalizeExecutionRoot(rootDirectory.trim(), pathStyle);
+    const root = normalizeExecutionRoot(rootDirectory.trim());
     return requestedCwd === undefined
       ? root
-      : resolveExecutionPathFromDirectory(root, requestedCwd.trim(), pathStyle);
+      : resolveExecutionPathFromDirectory(root, requestedCwd.trim());
   } catch (error) {
     throwCommandPathError(error, pathStyle, errors);
   }

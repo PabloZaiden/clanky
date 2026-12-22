@@ -65,7 +65,7 @@ export function buildTurn(turn: PersistedTurn): Record<string, unknown> {
 export function buildTurnSummary(turn: PersistedTurn): Record<string, unknown> {
   return {
     ...buildTurn(turn),
-    // Input was already delivered with turn/start or turn/steer; avoid echoing inline image bytes.
+    // Input was already delivered with turn/start.
     items: turn.items.filter((item) => !isRecord(item) || item["type"] !== "userMessage"),
     itemsView: "summary",
   };

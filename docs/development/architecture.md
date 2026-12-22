@@ -137,7 +137,8 @@ user-facing operations: only verified, currently general-access managed
 workspace executions may select a route's execution policy. They can administer
 the real user's accounts, integrations, workspace MCP servers, configuration and
 transfers, but cannot approve requests, supply private user secrets, or change
-approval policy. External integrations and Live Voice keep the default policy.
+approval policy. External integrations keep the default policy. Live Voice
+delegates work to its backing chat, subject to that chat's grant.
 Every catalogued method must declare a read/write/confirmation policy or an
 exclusion reason; missing classification fails initialization instead of
 silently hiding a new operation. At the TypeScript level, `policy: "excluded"`
@@ -174,23 +175,22 @@ and its persistence belong to Clanky; the control core validates workspace/gener
 selection and owns operation policy. See
 [deployment and MCP authorization](../deployment.md#agent-control-and-mcp).
 
-Nonvoice control sessions own bounded, expiring confirmation requests.
+Control sessions own bounded, expiring confirmation requests.
 Return pending human interaction without blocking an unattended
 agent indefinitely; the session owns detached work, cancellation and cleanup.
 Only a separate authorized account interaction can approve frozen work
 for execution; its authentication method is irrelevant. A per-user persisted
-preference, enabled by default and excluded from execution control writes,
-decides whether new nonvoice confirm-class operations need that interaction.
+preference, disabled by default and excluded from execution control writes,
+decides whether new confirm-class operations, including those delegated by
+Live Voice, need that interaction.
 The shared action owner reads it at admission, executes directly when disabled
 and reuses the same continuation-aware execution path; it does not create and
 auto-decide requests. Existing pending work is untouched. Invalid preference
-data fails explicitly rather than disabling approval. Voice never receives this
-bypass, and grants, live authority and private credentials remain enforced.
-Pending requests are single-use and do not
-survive restart. Voice retains its existing call-bound presentation and direct paths.
-Nonvoice confirmations have a fixed one-hour review deadline; idle session
-cleanup retains sessions that own pending requests or running work. Live Voice
-confirmations retain their one-minute limits.
+data fails explicitly rather than disabling approval. Grants, current authority,
+target revalidation, private credential entry and provider-specific permissions
+remain independent of this preference. Pending requests are single-use and do
+not survive restart. Confirmations have a fixed one-hour review deadline; idle
+session cleanup retains sessions that own pending requests or running work.
 The user-scoped pending collection drives both Settings' Approvals section and Home's
 Needs attention through the same user-scoped realtime resource. It excludes
 frozen arguments and operation results; individual request reads retain them.

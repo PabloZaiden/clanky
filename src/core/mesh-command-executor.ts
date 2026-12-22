@@ -75,37 +75,32 @@ export interface MeshCommandExecutorConfig {
 }
 
 export class MeshCommandExecutor implements CommandExecutor {
-  private readonly configuredPathStyle: ExecutionPathStyle | null;
+  readonly pathStyle: ExecutionPathStyle;
   private readonly configuredDirectory: string;
   private readonly capabilities: ExecutionHostCapabilities;
   private readonly client: MeshCommandExecutorClient;
 
   constructor(config: MeshCommandExecutorConfig) {
-    this.configuredPathStyle = config.pathStyle;
-    this.configuredDirectory = config.directory;
-    this.capabilities = config.capabilities;
-    this.client = new MeshCommandExecutorClient(config);
-  }
-
-  get pathStyle(): ExecutionPathStyle {
-    const pathStyle = this.configuredPathStyle
-      ?? inferExecutionPathStyle(this.configuredDirectory);
+    const pathStyle = config.pathStyle ?? inferExecutionPathStyle(config.directory);
     if (!pathStyle) {
       throw new DomainError(
         "execution_host_unavailable",
         "The selected Mesh execution host has no supported path semantics.",
       );
     }
-    return pathStyle;
+    this.pathStyle = pathStyle;
+    this.configuredDirectory = config.directory;
+    this.capabilities = config.capabilities;
+    this.client = new MeshCommandExecutorClient(config);
   }
 
   async getExecutionDirectory(): Promise<string> {
     const executionDirectory = await this.client.getExecutionDirectory();
     if (executionDirectory) {
-      return normalizeExecutionRoot(executionDirectory, this.pathStyle);
+      return normalizeExecutionRoot(executionDirectory);
     }
-    if (isAbsoluteExecutionPath(this.configuredDirectory, this.pathStyle)) {
-      return normalizeExecutionRoot(this.configuredDirectory, this.pathStyle);
+    if (isAbsoluteExecutionPath(this.configuredDirectory)) {
+      return normalizeExecutionRoot(this.configuredDirectory);
     }
     throw new DomainError(
       "mesh_execution_response_invalid",
@@ -325,7 +320,7 @@ export class MeshCommandExecutor implements CommandExecutor {
     for (const entry of entries) {
       const segments = entry.path.split("/");
       if (
-        isAbsoluteExecutionPath(entry.path, this.pathStyle)
+        isAbsoluteExecutionPath(entry.path)
         || segments.some((segment) => !segment || segment === "." || segment === "..")
         || paths.has(entry.path)
       ) {

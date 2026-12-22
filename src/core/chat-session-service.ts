@@ -15,6 +15,7 @@ import { createTimestamp } from "@/shared/events";
 import { executionHostBindingsEqual } from "@/shared/execution-host";
 import { createAgentSettings } from "@/shared/settings";
 import { backendManager, buildConnectionConfig } from "./backend";
+import { raceWithAbort, throwIfAborted } from "./chat-startup-abort";
 import { sshKeyAccessService } from "./ssh-key-access-service";
 import { managedContextIdentityResolver } from "./managed-context-identity";
 import { createExecutionControlConnection } from "./control-tool-transport";
@@ -918,37 +919,6 @@ export class ChatSessionService implements ChatSessionPort {
         ...(retainedRemote ? {} : { lastActivityAt: createTimestamp() }),
       };
     }, { statusChangedAt: retainedRemote || preserveDoneTimestamp ? null : undefined });
-  }
-}
-
-function throwIfAborted(signal: AbortSignal | undefined): void {
-  if (signal?.aborted) {
-    throw signal.reason instanceof Error
-      ? signal.reason
-      : new Error("Chat startup was aborted.");
-  }
-}
-
-async function raceWithAbort<T>(operation: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (!signal) {
-    return await operation;
-  }
-  throwIfAborted(signal);
-  let abortHandler: (() => void) | undefined;
-  const abortPromise = new Promise<never>((_, reject) => {
-    abortHandler = () => reject(
-      signal.reason instanceof Error
-        ? signal.reason
-        : new Error("Chat startup was aborted."),
-    );
-    signal.addEventListener("abort", abortHandler, { once: true });
-  });
-  try {
-    return await Promise.race([operation, abortPromise]);
-  } finally {
-    if (abortHandler) {
-      signal.removeEventListener("abort", abortHandler);
-    }
   }
 }
 

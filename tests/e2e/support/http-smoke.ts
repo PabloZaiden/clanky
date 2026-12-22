@@ -6,10 +6,7 @@
  * process or follows discovered URLs to another origin.
  */
 
-const REQUEST_TIMEOUT_MS = 5_000;
-const RESPONSE_BODY_CANCEL_TIMEOUT_MS = 1_000;
-const HEALTH_TIMEOUT_MS = 10_000;
-const HEALTH_INTERVAL_MS = 250;
+import { operationSignal } from "./timeouts";
 
 type AssetKind =
   | "html-document"
@@ -26,46 +23,21 @@ interface RawDocumentReferences {
   htmlIcon: string[];
 }
 
-interface HealthResponse {
-  ok: true;
-  version: string;
-}
-
 interface ProductionHttpSmokeOptions {
   baseUrl: string;
-  signal?: AbortSignal;
-  healthTimeoutMs?: number;
   ensureProcessRunning?: () => void;
-}
-
-type ResponseBodyReader<T> = (response: Response) => Promise<T>;
-
-interface TimedResponse<T> {
-  response: Response;
-  body: T;
-}
-
-function formatError(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function abortError(signal?: AbortSignal): Error {
-  const reason = signal?.reason;
-  return reason instanceof Error
-    ? reason
-    : new Error("HTTP smoke check was interrupted");
 }
 
 function normalizeBaseUrl(value: string): URL {
   let parsed: URL;
   try {
     parsed = new URL(value);
-  } catch (error) {
-    throw new Error(`Invalid smoke base URL: ${value}`, { cause: error });
+  } catch {
+    throw new Error("Invalid smoke base URL");
   }
 
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error(`Smoke base URL must use HTTP or HTTPS: ${value}`);
+    throw new Error("Smoke base URL must use HTTP or HTTPS");
   }
   if (parsed.username || parsed.password) {
     throw new Error("Smoke base URL must not contain credentials");
@@ -77,10 +49,6 @@ function normalizeBaseUrl(value: string): URL {
   return parsed;
 }
 
-function urlForPath(baseUrl: URL, path: string): URL {
-  return new URL(path, baseUrl);
-}
-
 function mediaType(response: Response): string {
   return response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
 }
@@ -89,196 +57,50 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-async function fetchWithTimeout<T>(
-  url: URL,
-  init: RequestInit,
-  parentSignal: AbortSignal | undefined,
-  label: string,
-  readBody: ResponseBodyReader<T>,
-): Promise<TimedResponse<T>> {
-  const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-
-  const abortFromParent = () => {
-    controller.abort(parentSignal?.reason);
-  };
-
-  if (parentSignal) {
-    if (parentSignal.aborted) {
-      controller.abort(parentSignal.reason);
-    } else {
-      parentSignal.addEventListener("abort", abortFromParent, { once: true });
-    }
-  }
-
-  timer = setTimeout(() => {
-    controller.abort(new Error(`${label} request timed out after ${String(REQUEST_TIMEOUT_MS)}ms`));
-  }, REQUEST_TIMEOUT_MS);
-
+async function fetchBody(url: URL, kind?: AssetKind): Promise<ArrayBuffer> {
+  const label = `GET ${url.pathname}`;
+  let response: Response;
+  let body: ArrayBuffer;
   try {
-    const response = await fetch(url, {
-      ...init,
-      signal: controller.signal,
+    response = await fetch(url, {
+      headers: { accept: kind ? "*/*" : "application/json" },
+      signal: operationSignal(),
+      redirect: "error",
     });
-    let body: T;
-    try {
-      body = await readBody(response);
-    } catch (error) {
-      controller.abort(error);
-      await cancelResponseBody(response, label, error);
-      throw error;
-    }
-    return { response, body };
-  } finally {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-    }
-    parentSignal?.removeEventListener("abort", abortFromParent);
-  }
-}
-
-async function cancelResponseBody(
-  response: Response,
-  label: string,
-  reason: unknown,
-): Promise<void> {
-  if (response.body === null || response.body.locked) {
-    return;
-  }
-
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const cancellation = response.body.cancel(reason).then(
-      () => undefined,
-      (error: unknown) => {
-        console.warn(
-          `${label} response-body cancellation failed: ${formatError(error)}`,
-        );
-      },
-    );
-    await Promise.race([
-      cancellation,
-      new Promise<void>((resolvePromise) => {
-        timer = setTimeout(() => {
-          console.warn(
-            `${label} response-body cancellation timed out after ${String(RESPONSE_BODY_CANCEL_TIMEOUT_MS)}ms`,
-          );
-          resolvePromise();
-        }, RESPONSE_BODY_CANCEL_TIMEOUT_MS);
-      }),
-    ]);
+    body = await response.arrayBuffer();
   } catch (error) {
-    console.warn(
-      `${label} response-body cleanup failed: ${formatError(error)}`,
-    );
-  } finally {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-    }
+    throw new Error(`${label} failed`, { cause: error });
   }
+  if (!response.ok) {
+    throw new Error(`${label} returned HTTP ${response.status}`);
+  }
+  if (kind && !acceptsAssetContentType(kind, mediaType(response))) {
+    throw new Error(`${label} expected ${kind}, got Content-Type ${mediaType(response) || "(missing)"}`);
+  }
+  if (body.byteLength === 0) throw new Error(`${label} returned an empty response`);
+  return body;
 }
 
-function bodyPreview(body: unknown): string {
-  if (typeof body === "string") {
-    return body.slice(0, 500);
-  }
-  if (body instanceof ArrayBuffer) {
-    return new TextDecoder().decode(new Uint8Array(body)).slice(0, 500);
-  }
-  return String(body).slice(0, 500);
-}
-
-function waitForInterval(milliseconds: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) {
-    return Promise.reject(abortError(signal));
-  }
-
-  return new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, Math.max(0, milliseconds));
-
-    const onAbort = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
-      reject(abortError(signal));
-    };
-
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
-}
-
-function parseHealthResponse(body: string, url: URL): HealthResponse {
-  let parsed: unknown;
+async function fetchJson(url: URL, kind?: "manifest"): Promise<unknown> {
+  const body = await fetchBody(url, kind);
   try {
-    parsed = JSON.parse(body) as unknown;
+    return JSON.parse(new TextDecoder().decode(body));
   } catch (error) {
-    throw new Error(`Health response from ${url.href} was not valid JSON`, { cause: error });
+    throw new Error(`GET ${url.pathname} returned invalid JSON`, { cause: error });
   }
+}
 
+async function checkHealth(baseUrl: URL): Promise<void> {
+  const parsed = await fetchJson(new URL("/api/health", baseUrl));
   if (
     !isRecord(parsed)
     || parsed["ok"] !== true
     || typeof parsed["version"] !== "string"
     || parsed["version"].trim().length === 0
   ) {
-    throw new Error(`Health response from ${url.href} did not match the healthy contract`);
+    throw new Error("GET /api/health did not match the healthy contract");
   }
-
-  return {
-    ok: true,
-    version: parsed["version"],
-  };
-}
-
-async function waitForHealth(
-  baseUrl: URL,
-  options: ProductionHttpSmokeOptions,
-): Promise<void> {
-  const healthUrl = urlForPath(baseUrl, "/api/health");
-  const deadline = Date.now() + (options.healthTimeoutMs ?? HEALTH_TIMEOUT_MS);
-  let lastFailure = "no response received";
-
-  while (true) {
-    options.ensureProcessRunning?.();
-
-    try {
-      const response = await fetchWithTimeout(
-        healthUrl,
-        { headers: { accept: "application/json" } },
-        options.signal,
-        "Health",
-        (healthResponse) => healthResponse.text(),
-      );
-      if (!response.response.ok) {
-        throw new Error(
-          `HTTP ${String(response.response.status)}: ${bodyPreview(response.body)}`,
-        );
-      }
-
-      const health = parseHealthResponse(response.body, healthUrl);
-      console.log(`Health check passed (version ${health.version})`);
-      return;
-    } catch (error) {
-      if (options.signal?.aborted) {
-        throw abortError(options.signal);
-      }
-      lastFailure = formatError(error);
-    }
-
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) {
-      throw new Error(
-        `Application did not become healthy at ${healthUrl.href} within ${String(options.healthTimeoutMs ?? HEALTH_TIMEOUT_MS)}ms; last failure: ${lastFailure}`,
-      );
-    }
-
-    await waitForInterval(
-      Math.min(HEALTH_INTERVAL_MS, remaining),
-      options.signal,
-    );
-  }
+  console.log(`Health check passed (version ${parsed["version"]})`);
 }
 
 function collectDocumentReferences(html: string): RawDocumentReferences {
@@ -344,12 +166,12 @@ function resolveSameOriginReference(
   let resolved: URL;
   try {
     resolved = new URL(trimmedReference, baseUrl);
-  } catch (error) {
-    throw new Error(`Invalid ${label} reference: ${rawReference}`, { cause: error });
+  } catch {
+    throw new Error(`Invalid ${label} reference`);
   }
 
   if (resolved.origin !== baseUrl.origin) {
-    console.log(`Skipping external ${label} reference: ${rawReference}`);
+    console.log(`Skipping external ${label} reference`);
     return undefined;
   }
 
@@ -390,63 +212,17 @@ function acceptsAssetContentType(kind: AssetKind, value: string): boolean {
   }
 }
 
-async function fetchAsset<T>(
-  url: URL,
-  kind: AssetKind,
-  label: string,
-  signal: AbortSignal | undefined,
-  readBody: ResponseBodyReader<T>,
-): Promise<TimedResponse<T>> {
-  const result = await fetchWithTimeout(
-    url,
-    { headers: { accept: "*/*" } },
-    signal,
-    label,
-    readBody,
-  );
-  if (!result.response.ok) {
-    throw new Error(
-      `${label} ${url.href} returned HTTP ${String(result.response.status)}: ${bodyPreview(result.body)}`,
-    );
-  }
-
-  const contentType = mediaType(result.response);
-  if (!acceptsAssetContentType(kind, contentType)) {
-    throw new Error(
-      `${label} ${url.href} returned Content-Type ${contentType || "(missing)"}`,
-    );
-  }
-
-  return result;
-}
-
-async function checkManifest(
-  manifestUrl: URL,
-  signal?: AbortSignal,
-): Promise<void> {
-  const result = await fetchAsset(
-    manifestUrl,
-    "manifest",
-    "Web manifest",
-    signal,
-    (manifestResponse) => manifestResponse.text(),
-  );
-
-  let manifest: unknown;
-  try {
-    manifest = JSON.parse(result.body) as unknown;
-  } catch (error) {
-    throw new Error(`Web manifest ${manifestUrl.href} was not valid JSON`, { cause: error });
-  }
+async function checkManifest(manifestUrl: URL): Promise<void> {
+  const manifest = await fetchJson(manifestUrl, "manifest");
 
   if (!isRecord(manifest) || !Array.isArray(manifest["icons"]) || manifest["icons"].length === 0) {
-    throw new Error(`Web manifest ${manifestUrl.href} did not contain a non-empty icons array`);
+    throw new Error(`GET ${manifestUrl.pathname} did not contain a non-empty icons array`);
   }
 
   const iconUrls = new Map<string, URL>();
   for (const [index, icon] of manifest["icons"].entries()) {
     if (!isRecord(icon) || typeof icon["src"] !== "string") {
-      throw new Error(`Web manifest ${manifestUrl.href} has an invalid icon at index ${String(index)}`);
+      throw new Error(`GET ${manifestUrl.pathname} has an invalid icon at index ${String(index)}`);
     }
 
     const iconUrl = resolveSameOriginReference(
@@ -460,43 +236,22 @@ async function checkManifest(
   }
 
   if (iconUrls.size === 0) {
-    throw new Error(`Web manifest ${manifestUrl.href} did not contain a same-origin icon`);
+    throw new Error(`GET ${manifestUrl.pathname} did not contain a same-origin icon`);
   }
 
   for (const iconUrl of iconUrls.values()) {
-    await fetchAsset(
-      iconUrl,
-      "manifest-icon",
-      "Manifest icon",
-      signal,
-      (iconResponse) => iconResponse.arrayBuffer(),
-    );
+    await fetchBody(iconUrl, "manifest-icon");
     console.log(`Checked manifest icon: ${iconUrl.pathname}`);
   }
 }
 
-async function checkDocumentAndAssets(
-  baseUrl: URL,
-  signal?: AbortSignal,
-): Promise<void> {
-  const documentUrl = urlForPath(baseUrl, "/");
-  const documentResult = await fetchAsset(
-    documentUrl,
-    "html-document",
-    "HTML document",
-    signal,
-    (htmlResponse) => htmlResponse.text(),
-  );
-  if (mediaType(documentResult.response) !== "text/html") {
-    throw new Error(`HTML document ${documentUrl.href} did not return text/html`);
-  }
-
-  const html = documentResult.body;
+async function checkDocumentAndAssets(documentUrl: URL): Promise<void> {
+  const html = new TextDecoder().decode(await fetchBody(documentUrl, "html-document"));
   let references: RawDocumentReferences;
   try {
     references = collectDocumentReferences(html);
   } catch (error) {
-    throw new Error(`Unable to parse HTML document ${documentUrl.href}`, { cause: error });
+    throw new Error(`Unable to parse HTML from GET ${documentUrl.pathname}`, { cause: error });
   }
 
   const javascriptUrls = resolveUniqueReferences(
@@ -534,66 +289,26 @@ async function checkDocumentAndAssets(
   }
 
   for (const javascriptUrl of javascriptUrls) {
-    await fetchAsset(
-      javascriptUrl,
-      "javascript",
-      "JavaScript asset",
-      signal,
-      (javascriptResponse) => javascriptResponse.arrayBuffer(),
-    );
+    await fetchBody(javascriptUrl, "javascript");
     console.log(`Checked JavaScript asset: ${javascriptUrl.pathname}`);
   }
   for (const stylesheetUrl of stylesheetUrls) {
-    await fetchAsset(
-      stylesheetUrl,
-      "stylesheet",
-      "Stylesheet",
-      signal,
-      (stylesheetResponse) => stylesheetResponse.arrayBuffer(),
-    );
+    await fetchBody(stylesheetUrl, "stylesheet");
     console.log(`Checked stylesheet: ${stylesheetUrl.pathname}`);
   }
   for (const htmlIconUrl of htmlIconUrls) {
-    await fetchAsset(
-      htmlIconUrl,
-      "html-icon",
-      "HTML icon",
-      signal,
-      (iconResponse) => iconResponse.arrayBuffer(),
-    );
+    await fetchBody(htmlIconUrl, "html-icon");
     console.log(`Checked HTML icon: ${htmlIconUrl.pathname}`);
   }
   for (const manifestUrl of manifestUrls) {
-    await checkManifest(manifestUrl, signal);
+    await checkManifest(manifestUrl);
   }
 }
 
-async function checkInitialWorkspaces(
-  baseUrl: URL,
-  signal?: AbortSignal,
-): Promise<void> {
-  const url = urlForPath(baseUrl, "/api/workspaces");
-  const response = await fetchWithTimeout(
-    url,
-    { headers: { accept: "application/json" } },
-    signal,
-    "Workspace list",
-    (workspaceResponse) => workspaceResponse.text(),
-  );
-  if (!response.response.ok) {
-    throw new Error(
-      `Workspace list ${url.href} returned HTTP ${String(response.response.status)}: ${bodyPreview(response.body)}`,
-    );
-  }
-
-  let workspaces: unknown;
-  try {
-    workspaces = JSON.parse(response.body) as unknown;
-  } catch (error) {
-    throw new Error(`Workspace list ${url.href} was not valid JSON`, { cause: error });
-  }
+async function checkInitialWorkspaces(baseUrl: URL): Promise<void> {
+  const workspaces = await fetchJson(new URL("/api/workspaces", baseUrl));
   if (!Array.isArray(workspaces) || workspaces.length !== 0) {
-    throw new Error("Workspace list did not return the expected empty initial array");
+    throw new Error("GET /api/workspaces did not return the expected empty initial array");
   }
   console.log("Checked initial workspace API response: empty list");
 }
@@ -603,9 +318,10 @@ export async function runProductionHttpSmoke(
 ): Promise<void> {
   const baseUrl = normalizeBaseUrl(options.baseUrl);
   console.log(`Checking production HTTP surface at ${baseUrl.origin}`);
-  await waitForHealth(baseUrl, options);
-  await checkDocumentAndAssets(baseUrl, options.signal);
-  await checkInitialWorkspaces(baseUrl, options.signal);
+  options.ensureProcessRunning?.();
+  await checkHealth(baseUrl);
+  await checkDocumentAndAssets(baseUrl);
+  await checkInitialWorkspaces(baseUrl);
   console.log("Production HTTP surface checks passed");
 }
 
@@ -622,7 +338,7 @@ if (import.meta.main) {
       baseUrl: parseBaseUrlArguments(process.argv.slice(2)),
     });
   } catch (error) {
-    console.error(`Production HTTP smoke failed: ${formatError(error)}`);
+    console.error("Production HTTP smoke failed:", error);
     process.exitCode = 1;
   }
 }

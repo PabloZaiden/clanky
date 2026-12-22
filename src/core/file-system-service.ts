@@ -15,9 +15,9 @@ import type { FileExplorerTarget } from "./file-explorer-service";
 import { MESH_EXECUTION_MAX_IN_FLIGHT_REQUESTS } from "../shared/mesh-execution";
 import {
   basenameExecutionPath, dirnameExecutionPath, executionPathsEqual, joinExecutionPath,
-  normalizeExecutionRoot, resolveExecutionPathUnscoped,
+  isExecutionPathWithinRoot, normalizeExecutionRoot, resolveExecutionPathUnscoped,
 } from "./execution-path";
-import { containsExecutionPath, FileSystemLocks } from "./file-system-locks";
+import { FileSystemLocks } from "./file-system-locks";
 
 export const FILE_SYSTEM_MAX_ENTRIES = 10_000;
 export const FILE_SYSTEM_MAX_DEPTH = 128;
@@ -36,17 +36,17 @@ export function fileSystemTargetFingerprint(values: readonly unknown[]): string 
 
 function pathFor(target: FileExplorerTarget, path: string): string {
   try {
-    return resolveExecutionPathUnscoped(target.rootDirectory, path, target.executor.pathStyle);
+    return resolveExecutionPathUnscoped(target.rootDirectory, path);
   } catch (error) {
     throw new DomainError("file_system_invalid_path", "Invalid filesystem path.", { cause: error });
   }
 }
 
-function entryFor(target: FileExplorerTarget, path: string, metadata: FileSystemMetadata): FileSystemEntry {
+function entryFor(path: string, metadata: FileSystemMetadata): FileSystemEntry {
   return {
     ...metadata,
     path,
-    name: basenameExecutionPath(path, target.executor.pathStyle),
+    name: basenameExecutionPath(path),
     etag: metadata.contentHash
       ? `"${metadata.contentHash}"`
       : weakEtag(metadata),
@@ -133,7 +133,7 @@ export class FileSystemService {
 
   info(target: FileExplorerTarget): FileSystemInfo {
     return {
-      directory: normalizeExecutionRoot(target.rootDirectory, target.executor.pathStyle),
+      directory: normalizeExecutionRoot(target.rootDirectory),
       pathStyle: target.executor.pathStyle,
       target: target.fileSystemTarget ?? target.id,
       commandExecution: target.commandExecutionAvailable === true,
@@ -152,7 +152,7 @@ export class FileSystemService {
       }
       metadata = await target.executor.getFileMetadata(path, { includeContentHash: true, signal });
     }
-    return metadata ? entryFor(target, path, metadata) : null;
+    return metadata ? entryFor(path, metadata) : null;
   }
 
   private async requireEntry(
@@ -164,7 +164,7 @@ export class FileSystemService {
   }
 
   private async parent(target: FileExplorerTarget, path: string): Promise<void> {
-    const entry = await this.stat(target, dirnameExecutionPath(path, target.executor.pathStyle));
+    const entry = await this.stat(target, dirnameExecutionPath(path));
     if (entry?.kind !== "directory") {
       throw new DomainError("file_system_conflict", "The destination parent must exist.");
     }
@@ -184,7 +184,6 @@ export class FileSystemService {
   private async conditionTokens(
     { target, path, entry, conditions }: FileConditionContext & { entry: FileSystemEntry | null },
   ): Promise<Set<string>> {
-    const style = target.executor.pathStyle;
     const normalized = {
       davIf: conditions?.davIf?.map((list) => ({
         ...list, ...(list.path === undefined ? {} : { path: pathFor(target, list.path) }),
@@ -192,16 +191,16 @@ export class FileSystemService {
     };
     const tags = (node: FileSystemEntry | null) => node ? [node.etag, weakEtag(node)] : [];
     const key = this.key(target);
-    const tokens = this.locks.tokens({ key, path, etags: tags(entry), conditions: normalized, style });
+    const tokens = this.locks.tokens({ key, path, etags: tags(entry), conditions: normalized });
     const taggedPaths = new Set(normalized.davIf?.flatMap((list) => (
-      list.path !== undefined && !executionPathsEqual(list.path, path, style)
+      list.path !== undefined && !executionPathsEqual(list.path, path)
         ? [list.path] : []
     )));
     for (const tagged of taggedPaths) {
       const lists = normalized.davIf?.filter((list) => list.path !== undefined);
       const node = await this.stat(target, tagged, requiresHash({ davIf: lists }));
       for (const token of this.locks.tokens({
-        key, path: tagged, etags: tags(node), conditions: { davIf: lists }, style,
+        key, path: tagged, etags: tags(node), conditions: { davIf: lists },
       })) {
         tokens.add(token);
       }
@@ -246,7 +245,7 @@ export class FileSystemService {
       const batch = await Promise.all(nodes.slice(
         offset, offset + MESH_EXECUTION_MAX_IN_FLIGHT_REQUESTS,
       ).map(async (node) => {
-        const path = joinExecutionPath(target.executor.pathStyle, entry.path, node.name);
+        const path = joinExecutionPath(entry.path, node.name);
         return await this.stat(target, path, false, signal);
       }));
       bytes += Buffer.byteLength(JSON.stringify(batch));
@@ -282,7 +281,7 @@ export class FileSystemService {
       if (count > FILE_SYSTEM_MAX_ENTRIES) throw new DomainError("file_system_limit", "Recursive entry limit exceeded.");
       for (const node of entries) {
         if (node.kind === "directory" && !node.isSymbolicLink) pending.push({
-          path: joinExecutionPath(target.executor.pathStyle, directory.path, node.name),
+          path: joinExecutionPath(directory.path, node.name),
           depth: directory.depth + 1,
         });
       }
@@ -325,7 +324,7 @@ export class FileSystemService {
         return { entry: await this.requireEntry(target, path), created: true };
       }
       if (!entry) throw new DomainError("file_system_not_found", "The resource does not exist.");
-      if (executionPathsEqual(path, dirnameExecutionPath(path, target.executor.pathStyle), target.executor.pathStyle)) {
+      if (executionPathsEqual(path, dirnameExecutionPath(path))) {
         throw new DomainError("file_system_forbidden", "The host filesystem root cannot be deleted.");
       }
       await this.assertRecursiveBudget({ target, entry, signal });
@@ -333,7 +332,7 @@ export class FileSystemService {
       if (!await target.executor.deletePath(path, { kind: entry.kind, recursive: entry.kind === "directory" })) {
         throw new DomainError("file_system_operation_failed", "Deletion failed.");
       }
-      this.locks.remove(key, path, target.executor.pathStyle);
+      this.locks.remove(key, path);
       return {};
     }, signal);
   }
@@ -348,7 +347,7 @@ export class FileSystemService {
     assertActive(signal);
     const lock = this.locks.create({
       key: this.key(target), path, ownerId: command.ownerId, scope: command.scope,
-      depth: command.depth, owner: command.owner, pathStyle: target.executor.pathStyle,
+      depth: command.depth, owner: command.owner,
     }, command.timeoutSeconds);
     try {
       if (!entry) {
@@ -385,14 +384,14 @@ export class FileSystemService {
       await this.conditionTokens({ target, path, entry: source, conditions: command.conditions });
     }
     const destination = pathFor(target, command.destination);
-    if (executionPathsEqual(path, destination, target.executor.pathStyle)) {
+    if (executionPathsEqual(path, destination)) {
       throw new DomainError("file_system_forbidden", "Source and destination must differ.");
     }
     if (command.operation === "move"
-      && executionPathsEqual(path, dirnameExecutionPath(path, target.executor.pathStyle), target.executor.pathStyle)) {
+      && executionPathsEqual(path, dirnameExecutionPath(path))) {
       throw new DomainError("file_system_forbidden", "The host filesystem root cannot be moved.");
     }
-    if (source.kind === "directory" && containsExecutionPath(path, destination, target.executor.pathStyle)) {
+    if (source.kind === "directory" && isExecutionPathWithinRoot(path, destination)) {
       throw new DomainError("file_system_forbidden", "A directory cannot be copied or moved into itself.");
     }
     await this.parent(target, destination);
@@ -413,7 +412,7 @@ export class FileSystemService {
       assertActive(signal);
       const result = await target.executor.movePath(path, destination, { overwrite: command.overwrite });
       if (!result.success) throw new DomainError("file_system_conflict", "The resource could not be moved.");
-      this.locks.remove(this.key(target), path, target.executor.pathStyle);
+      this.locks.remove(this.key(target), path);
     } else {
       await this.withStagedPath({ target, destination, kind: source.kind }, async (stage) => {
         if (source.kind === "directory" && command.depth === "0") await this.mkdir(target, stage.path, signal);
@@ -472,7 +471,7 @@ export class FileSystemService {
     action: (stage: StagedPath) => Promise<T>,
   ): Promise<T> {
     const stage = {
-      path: joinExecutionPath(target.executor.pathStyle, dirnameExecutionPath(destination, target.executor.pathStyle), `.clanky-upload-${randomUUID()}.tmp`),
+      path: joinExecutionPath(dirnameExecutionPath(destination), `.clanky-upload-${randomUUID()}.tmp`),
       committed: false,
     };
     let result!: T;

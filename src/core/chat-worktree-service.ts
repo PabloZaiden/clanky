@@ -5,6 +5,7 @@
 import type { Chat, ChatMetadata, ChatWorktreeState } from "@/shared";
 import { ChatBranchCheckoutError, getChatWorkspaceId, InvalidChatBaseBranchError } from "@/shared/chat";
 import { backendManager } from "./backend";
+import { raceWithAbort, throwIfAborted } from "./chat-startup-abort";
 import { closeCommandExecutor, type CommandExecutor } from "./command-executor";
 import { executionHostService } from "./execution-host-service";
 import { getChatExecutionHostBinding } from "./chat-history-export-service";
@@ -75,7 +76,7 @@ export class ChatWorktreeService implements ChatWorktreePort {
     );
     const git = GitService.withExecutor(executor);
     const commonGitDirectory = await git.getCommonGitDirectory(chat.config.directory);
-    const repositoryKey = normalizeWorktreeRepositoryKey(commonGitDirectory, executor.pathStyle);
+    const repositoryKey = normalizeExecutionPath(commonGitDirectory);
     const branchName = this.buildWorkingBranchName(chat);
     const [worktrees, chats] = await Promise.all([
       git.listWorktrees(chat.config.directory),
@@ -119,9 +120,8 @@ export class ChatWorktreeService implements ChatWorktreePort {
           existingChat.config.directory,
         );
         const existingGit = GitService.withExecutor(existingExecutor);
-        existingRepositoryKey = normalizeWorktreeRepositoryKey(
+        existingRepositoryKey = normalizeExecutionPath(
           await existingGit.getCommonGitDirectory(existingChat.config.directory),
-          existingExecutor.pathStyle,
         );
       }
       if (existingRepositoryKey === repositoryKey) {
@@ -846,13 +846,6 @@ export class ChatWorktreeService implements ChatWorktreePort {
   }
 }
 
-function normalizeWorktreeRepositoryKey(
-  repositoryRoot: string,
-  pathStyle: "posix",
-): string {
-  return normalizeExecutionPath(repositoryRoot, pathStyle);
-}
-
 const MAX_BRANCH_RENAME_COLLISION_ATTEMPTS = 10;
 
 function buildBranchRenameCandidates(baseSlug: string, chatId: string): string[] {
@@ -907,36 +900,5 @@ async function rollbackSingleRepoBranchRename(
       toBranch,
       error: String(rollbackError),
     });
-  }
-}
-
-function throwIfAborted(signal: AbortSignal | undefined): void {
-  if (signal?.aborted) {
-    throw signal.reason instanceof Error
-      ? signal.reason
-      : new Error("Chat startup was aborted.");
-  }
-}
-
-async function raceWithAbort<T>(operation: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (!signal) {
-    return await operation;
-  }
-  throwIfAborted(signal);
-  let abortHandler: (() => void) | undefined;
-  const abortPromise = new Promise<never>((_, reject) => {
-    abortHandler = () => reject(
-      signal.reason instanceof Error
-        ? signal.reason
-        : new Error("Chat startup was aborted."),
-    );
-    signal.addEventListener("abort", abortHandler, { once: true });
-  });
-  try {
-    return await Promise.race([operation, abortPromise]);
-  } finally {
-    if (abortHandler) {
-      signal.removeEventListener("abort", abortHandler);
-    }
   }
 }

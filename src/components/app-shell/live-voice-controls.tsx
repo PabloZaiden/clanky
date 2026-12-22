@@ -133,40 +133,51 @@ function NativeScreenPermissionActions({
   );
 }
 
-function LiveVideoSourceMenu({ voice }: { voice: UseLiveVoiceResult }) {
-  const [open, setOpen] = useState(false);
+function useNativeMediaSources(voice: UseLiveVoiceResult, open: boolean) {
   const [loading, setLoading] = useState(false);
   const [permission, setPermission] = useState<LiveVoiceNativePermissionStatus | null>(null);
   const [sources, setSources] = useState<LiveVoiceShareableSources | null>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const refreshSeqRef = useRef(0);
-  const menuId = useId();
-  const { appAudioNative, checkNativeScreenPermission, listNativeMediaSources } = voice;
+  const activeRefresh = useRef<symbol | null>(null);
+  const { appAudioNative, checkNativeScreenPermission, requestNativeScreenPermission, listNativeMediaSources } = voice;
 
-  const refreshNative = useCallback(async () => {
-    if (!appAudioNative) return;
-    const seq = ++refreshSeqRef.current;
+  const refreshNative = useCallback(async (requestPermission = false) => {
+    if (!open || !appAudioNative) return;
+    const token = Symbol();
+    activeRefresh.current = token;
     setLoading(true);
     try {
+      if (requestPermission) {
+        await requestNativeScreenPermission();
+        if (activeRefresh.current !== token) return;
+      }
       const perm = await checkNativeScreenPermission();
-      if (refreshSeqRef.current !== seq) return;
+      if (activeRefresh.current !== token) return;
       setPermission(perm);
       if (perm?.granted) {
         const nextSources = await listNativeMediaSources();
-        if (refreshSeqRef.current !== seq) return;
+        if (activeRefresh.current !== token) return;
         setSources(nextSources);
       } else {
         setSources(null);
       }
     } finally {
-      if (refreshSeqRef.current === seq) setLoading(false);
+      if (activeRefresh.current === token) setLoading(false);
     }
-  }, [appAudioNative, checkNativeScreenPermission, listNativeMediaSources]);
+  }, [open, appAudioNative, checkNativeScreenPermission, requestNativeScreenPermission, listNativeMediaSources]);
 
   useEffect(() => {
-    if (!open || !appAudioNative) return;
     void refreshNative();
-  }, [open, appAudioNative, refreshNative]);
+    return () => { activeRefresh.current = null; };
+  }, [refreshNative]);
+
+  return { loading, permission, sources, refreshNative };
+}
+
+function LiveVideoSourceMenu({ voice }: { voice: UseLiveVoiceResult }) {
+  const [open, setOpen] = useState(false);
+  const { loading, permission, sources, refreshNative } = useNativeMediaSources(voice, open);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuId = useId();
 
   const disabled = voice.cameraSwitching || voice.restarting;
   const triggerLabel = voice.cameraActive
@@ -291,10 +302,7 @@ function LiveVideoSourceMenu({ voice }: { voice: UseLiveVoiceResult }) {
             permission && !permission.granted ? (
               <NativeScreenPermissionActions
                 permission={permission}
-                onRequest={async () => {
-                  await voice.requestNativeScreenPermission();
-                  await refreshNative();
-                }}
+                onRequest={() => refreshNative(true)}
                 onOpenSettings={voice.openNativeScreenSettings}
               />
             ) : loading && !sources ? (
@@ -391,38 +399,9 @@ function LiveVideoSourceMenu({ voice }: { voice: UseLiveVoiceResult }) {
 
 function LiveAppAudioMenu({ voice }: { voice: UseLiveVoiceResult }) {
   const [open, setOpen] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [permission, setPermission] = useState<LiveVoiceNativePermissionStatus | null>(null);
-  const [sources, setSources] = useState<LiveVoiceShareableSources | null>(null);
+  const { loading, permission, sources, refreshNative } = useNativeMediaSources(voice, open);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const refreshSeqRef = useRef(0);
   const menuId = useId();
-  const { appAudioNative, checkNativeScreenPermission, listNativeMediaSources } = voice;
-
-  const refreshNative = useCallback(async () => {
-    if (!appAudioNative) return;
-    const seq = ++refreshSeqRef.current;
-    setLoading(true);
-    try {
-      const perm = await checkNativeScreenPermission();
-      if (refreshSeqRef.current !== seq) return;
-      setPermission(perm);
-      if (perm?.granted) {
-        const nextSources = await listNativeMediaSources();
-        if (refreshSeqRef.current !== seq) return;
-        setSources(nextSources);
-      } else {
-        setSources(null);
-      }
-    } finally {
-      if (refreshSeqRef.current === seq) setLoading(false);
-    }
-  }, [appAudioNative, checkNativeScreenPermission, listNativeMediaSources]);
-
-  useEffect(() => {
-    if (!open || !appAudioNative) return;
-    void refreshNative();
-  }, [open, appAudioNative, refreshNative]);
 
   const disabled = voice.appAudioSwitching || voice.restarting;
   const triggerLabel = voice.appAudioActive && voice.appAudioLabel
@@ -496,10 +475,7 @@ function LiveAppAudioMenu({ voice }: { voice: UseLiveVoiceResult }) {
             permission && !permission.granted ? (
               <NativeScreenPermissionActions
                 permission={permission}
-                onRequest={async () => {
-                  await voice.requestNativeScreenPermission();
-                  await refreshNative();
-                }}
+                onRequest={() => refreshNative(true)}
                 onOpenSettings={voice.openNativeScreenSettings}
               />
             ) : loading && !sources ? (

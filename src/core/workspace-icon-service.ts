@@ -402,7 +402,6 @@ async function readCandidate(
 ): Promise<WorkspaceIconCandidateContent> {
   const mimeType = getCandidateMimeType(relativePath)!;
   const sourcePath = joinExecutionPath(
-    executor.pathStyle,
     directory,
     ...relativePath.split("/"),
   );
@@ -940,7 +939,7 @@ async function isRegularRepositoryFile(
 ): Promise<boolean> {
   const segments = path.split("/");
   for (const [index, segment] of segments.entries()) {
-    directory = joinExecutionPath(executor.pathStyle, directory, segment);
+    directory = joinExecutionPath(directory, segment);
     const metadata = await executor.getFileMetadata(directory, { includeContentHash: false, signal });
     signal.throwIfAborted();
     const expectedKind = index === segments.length - 1 ? "file" : "directory";
@@ -968,7 +967,7 @@ export async function initializeWorkspaceIcon(
   } as const;
   const rootResult = await executor.execGit(directory, ["rev-parse", "--show-toplevel"], gitOptions);
   const repository = rootResult.stdout.replace(/\r?\n$/, "");
-  if (!rootResult.success || !isAbsoluteExecutionPath(repository, executor.pathStyle)) {
+  if (!rootResult.success || !isAbsoluteExecutionPath(repository)) {
     throw new DomainError("not_git_repo", "The workspace directory is not a Git repository.");
   }
   const files = await executor.execGit(repository, ICON_CANDIDATE_GIT_ARGS, {

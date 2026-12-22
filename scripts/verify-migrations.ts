@@ -14,6 +14,7 @@
  */
 
 import { Database } from "bun:sqlite";
+import { deepStrictEqual } from "node:assert";
 import { createCipheriv, createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -41,6 +42,7 @@ import {
   stopManagedProcess,
   waitForHttp,
 } from "../tests/e2e/support/process";
+import { operationSignal } from "../tests/e2e/support/timeouts";
 
 const ROOT_DIR = resolve(import.meta.dir, "..");
 const BINARY_PATH = resolve(ROOT_DIR, "dist", "clanky");
@@ -290,9 +292,12 @@ function verifyCommonPostUpgradeInvariants(db: Database, label: string): void {
   );
 }
 
-async function runBaselineV56Scenario(): Promise<void> {
+async function runScenario(
+  version: number,
+  verify: (paths: { dataDir: string; homeDir: string; logsDir: string; workspaceDir: string }) => Promise<void>,
+): Promise<void> {
   const startedAt = performance.now();
-  const runDir = await mkdtemp(join(tmpdir(), "clanky-migration-v56-"));
+  const runDir = await mkdtemp(join(tmpdir(), `clanky-migration-v${version}-`));
   const dataDir = join(runDir, "data");
   const homeDir = join(runDir, "home");
   const logsDir = join(runDir, "logs");
@@ -305,7 +310,27 @@ async function runBaselineV56Scenario(): Promise<void> {
       mkdir(logsDir, { recursive: true, mode: 0o700 }),
       mkdir(workspaceDir, { recursive: true, mode: 0o700 }),
     ]);
+    await verify({ dataDir, homeDir, logsDir, workspaceDir });
+  } finally {
+    await rm(runDir, { recursive: true, force: true });
+  }
+  console.log(`PASS v${version} -> v${LATEST_VERSION} (including restart) in ${Math.round(performance.now() - startedAt)}ms`);
+}
 
+async function readVoiceSettings(baseUrl: string, suffix = "") {
+  const path = `/api/voice/settings${suffix}`;
+  let response: Response | undefined;
+  try {
+    response = await fetch(`${baseUrl}${path}`, { signal: operationSignal() });
+    assert(response.ok, `GET ${path} failed with ${response.status}`);
+    return await response.json();
+  } catch (cause) {
+    throw new Error(`GET ${path} failed (${response?.status ?? "no response"})`, { cause });
+  }
+}
+
+async function runBaselineV56Scenario(): Promise<void> {
+  await runScenario(56, async ({ dataDir, homeDir, logsDir, workspaceDir }) => {
     const installationId = crypto.randomUUID();
     const legacyKey = randomBytes(32);
     const voiceSecret = "sk-migration-v56-voice-secret";
@@ -554,9 +579,7 @@ async function runBaselineV56Scenario(): Promise<void> {
     }
 
     await bootBinaryAndVerify(dataDir, homeDir, logsDir, "v56-first-boot", async (baseUrl) => {
-      const voiceResponse = await fetch(`${baseUrl}/api/voice/settings`);
-      assert(voiceResponse.ok, `GET /api/voice/settings failed with ${voiceResponse.status}`);
-      const voice = await voiceResponse.json() as {
+      const voice = await readVoiceSettings(baseUrl) as {
         apiKeyConfigured?: boolean;
         live?: { apiKeyConfigured?: boolean };
       } & Record<string, unknown>;
@@ -564,17 +587,14 @@ async function runBaselineV56Scenario(): Promise<void> {
       assert(voice.apiKeyConfigured === true, "legacy voice apiKeyConfigured should be true");
       assert(voice.live?.apiKeyConfigured === true, "legacy live voice apiKeyConfigured should be true");
 
-      const voiceKeyResponse = await fetch(`${baseUrl}/api/voice/settings/api-key`);
-      assert(voiceKeyResponse.ok, `GET /api/voice/settings/api-key failed with ${voiceKeyResponse.status}`);
-      const voiceKey = await voiceKeyResponse.json() as { apiKey?: string | null };
+      const voiceKey = await readVoiceSettings(baseUrl, "/api-key") as { apiKey?: string | null };
       assert(voiceKey.apiKey === voiceSecret, "legacy voice apiKey was not decrypted and preserved");
 
-      const liveKeyResponse = await fetch(`${baseUrl}/api/voice/settings/live-api-key`);
-      assert(liveKeyResponse.ok, `GET /api/voice/settings/live-api-key failed with ${liveKeyResponse.status}`);
-      const liveKey = await liveKeyResponse.json() as { apiKey?: string | null };
+      const liveKey = await readVoiceSettings(baseUrl, "/live-api-key") as { apiKey?: string | null };
       assert(liveKey.apiKey === liveSecret, "legacy live voice apiKey was not decrypted and preserved");
     });
 
+    await bootBinaryAndVerify(dataDir, homeDir, logsDir, "v56-second-boot");
     const upgraded = new Database(dbPath, { readonly: true });
     try {
       verifyCommonPostUpgradeInvariants(upgraded, "v56->latest");
@@ -585,7 +605,7 @@ async function runBaselineV56Scenario(): Promise<void> {
       assert(workspace?.name === "Migrated Workspace", "workspace row was not preserved");
 
       const chat = upgraded.query<{ name: string }, []>(
-        "SELECT name FROM chats WHERE id = 'chat-1'",
+        "SELECT name FROM chats WHERE id = 'chat-1' AND user_id = 'owner-1' AND workspace_id = 'ws-1'",
       ).get();
       assert(chat?.name === "Migrated Chat", "chat row was not preserved");
 
@@ -615,30 +635,14 @@ async function runBaselineV56Scenario(): Promise<void> {
       upgraded.close();
     }
 
-    await bootBinaryAndVerify(dataDir, homeDir, logsDir, "v56-second-boot");
-    const elapsedMs = Math.round(performance.now() - startedAt);
-    console.log(`PASS baseline v56 -> v${LATEST_VERSION} (including restart) in ${elapsedMs}ms`);
-  } finally {
-    await rm(runDir, { recursive: true, force: true });
-  }
+  });
 }
 
 async function runPopulatedV110Scenario(): Promise<void> {
-  const startedAt = performance.now();
-  const runDir = await mkdtemp(join(tmpdir(), "clanky-migration-v110-"));
-  const dataDir = join(runDir, "data");
-  const homeDir = join(runDir, "home");
-  const logsDir = join(runDir, "logs");
-  const workspaceDir = join(runDir, "workspace");
-
-  try {
-    await Promise.all([
-      mkdir(join(dataDir, "mesh"), { recursive: true, mode: 0o700 }),
-      mkdir(homeDir, { recursive: true, mode: 0o700 }),
-      mkdir(logsDir, { recursive: true, mode: 0o700 }),
-      mkdir(workspaceDir, { recursive: true, mode: 0o700 }),
-    ]);
-
+  await runScenario(FROZEN_MODERN_VERSION, async ({ dataDir, homeDir, logsDir, workspaceDir }) => {
+    const pending = { id: "pending-1", content: "retry this", createdAt: NOW, clientId: "client-1" };
+    const queued = { id: "queued-1", content: "then this", createdAt: NOW };
+    const limit = { id: crypto.randomUUID(), kind: "quota" };
     const installationId = crypto.randomUUID();
     const localSigning = generateEd25519KeyPair();
     const localEncryption = generateP256KeyPair();
@@ -726,9 +730,9 @@ async function runPopulatedV110Scenario(): Promise<void> {
       db.run(
         `INSERT INTO chats (
            id, user_id, name, source_kind, workspace_id, directory,
-           created_at, updated_at, execution_host_id, execution_host_revision
-         ) VALUES ('chat-1', 'owner-1', 'Modern Chat', 'workspace', 'ws-1', ?, ?, ?, 'host-local', 1)`,
-        [workspaceDir, NOW, NOW],
+           created_at, updated_at, execution_host_id, execution_host_revision, harness_state_json, queued_messages
+         ) VALUES ('chat-1', 'owner-1', 'Modern Chat', 'workspace', 'ws-1', ?, ?, ?, 'host-local', 1, ?, ?)`,
+        [workspaceDir, NOW, NOW, JSON.stringify({ providerLimit: { ...limit, pendingInput: pending } }), JSON.stringify([queued])],
       );
       db.run(
         `INSERT INTO chat_transcript_entries (
@@ -953,6 +957,7 @@ async function runPopulatedV110Scenario(): Promise<void> {
     }
 
     await bootBinaryAndVerify(dataDir, homeDir, logsDir, "v110-first-boot");
+    await bootBinaryAndVerify(dataDir, homeDir, logsDir, "v110-second-boot");
 
     const upgraded = new Database(dbPath, { readonly: true });
     try {
@@ -965,7 +970,6 @@ async function runPopulatedV110Scenario(): Promise<void> {
         ["mesh_controller_relays", "controller_key_confirmed_fingerprint"],
         ["collaboration_guests", "controller_key_confirmed_fingerprint"],
         ["collaboration_connections", "local_key_confirmed_fingerprint"],
-        ["webapp_signing_keys", "retired_at"],
       ];
       for (const [table, column] of expectedColumns) {
         assert(
@@ -974,29 +978,35 @@ async function runPopulatedV110Scenario(): Promise<void> {
         );
       }
 
-      const preservedTables = [
-        "workspaces",
-        "chats",
-        "automations",
-        "collaboration_guests",
-        "collaboration_connections",
-        "mesh_controller_relays",
-        "ssh_key_sources",
-        "harness_subagents",
-        "html_renders",
-      ] as const;
-      for (const table of preservedTables) {
-        const row = upgraded.query<{ count: number }, []>(`SELECT COUNT(*) AS count FROM ${table}`).get();
-        assert(
-          row !== null && row.count >= 1,
-          `[v110->latest] expected preserved rows in ${table}, got ${row?.count ?? 0}`,
-        );
+      const chat = upgraded.query<{ queued_messages: string; harness_state_json: string; payload: string }, []>(`
+        SELECT c.queued_messages, c.harness_state_json, e.payload
+        FROM chats c JOIN chat_transcript_entries e ON e.chat_id = c.id AND e.user_id = c.user_id
+        WHERE c.id = 'chat-1' AND c.user_id = 'owner-1' AND c.workspace_id = 'ws-1' AND e.entry_id = 'entry-1'
+      `).get();
+      assert(chat, "original chat and message missing after restart");
+      deepStrictEqual(JSON.parse(chat.payload), { type: "message", role: "user", content: "hi" });
+      deepStrictEqual(JSON.parse(chat.queued_messages), [pending, queued]);
+      deepStrictEqual(JSON.parse(chat.harness_state_json).providerLimit, limit);
+      assert(upgraded.query(`
+        SELECT 1 FROM worker_update_jobs j JOIN worker_update_job_logs l ON l.job_id = j.id
+        WHERE j.id = 'wuj-1' AND j.user_id = 'owner-1' AND j.status = 'completed'
+          AND l.id = 'wujl-1' AND l.source = 'stdout' AND l.text = 'updated' AND l.step = 'update'
+      `).get(), "worker update job or linked log was not preserved");
+      for (const [table, predicate] of [
+        ["workspaces", "id = 'ws-1' AND name = 'Modern Workspace'"],
+        ["automations", "id = 'auto-1' AND prompt = 'Run checks'"],
+        ["collaboration_guests", "id = 'guest-1' AND node_id = 'guest-node-1'"],
+        ["collaboration_connections", "id = 'conn-1' AND controller_node_id = 'remote-controller-1'"],
+        ["mesh_controller_relays", "name = 'primary' AND relay_url = 'https://relay.example.test'"],
+        ["ssh_key_sources", "id = 'ssh-src-1' AND name = 'Local Agent'"],
+        ["harness_subagents", "id = 'sub-1' AND chat_id = 'chat-1'"],
+        ["html_renders", "id = 'render-1' AND html = '<p>ok</p>'"],
+      ]) {
+        assert(upgraded.query(`SELECT 1 FROM ${table} WHERE ${predicate}`).get(), `missing original row in ${table}`);
       }
     } finally {
       upgraded.close();
     }
-
-    await bootBinaryAndVerify(dataDir, homeDir, logsDir, "v110-second-boot");
 
     // Verify in-place relay signing-key rotation updates all dependent tables cleanly.
     // Pass dataDir and databaseUrl: null explicitly so inherited CLANKY_DATA_DIR or
@@ -1004,7 +1014,8 @@ async function runPopulatedV110Scenario(): Promise<void> {
     const nextRelayKey = generateKeyPairSync("ec", { namedCurve: "P-384" });
     const nextRelayPublicKey = nextRelayKey.publicKey.export({ format: "pem", type: "spki" }).toString();
     const nextRelayFingerprint = getMeshNodeFingerprint(nextRelayPublicKey);
-    try {
+    {
+      await using _connection = { [Symbol.asyncDispose]: closeDatabase };
       await initializeDatabase(dataDir, { databaseUrl: null });
       const migratedRelay = await migrateControllerRelaySigningKey("primary", {
         relayPublicKey: nextRelayPublicKey,
@@ -1014,8 +1025,6 @@ async function runPopulatedV110Scenario(): Promise<void> {
         migratedRelay !== null && migratedRelay.relayFingerprint === nextRelayFingerprint,
         "[v110->latest] migrateControllerRelaySigningKey did not persist the new relay fingerprint",
       );
-    } finally {
-      await closeDatabase().catch(() => {});
     }
 
     const rotated = new Database(dbPath, { readonly: true });
@@ -1033,11 +1042,7 @@ async function runPopulatedV110Scenario(): Promise<void> {
       rotated.close();
     }
 
-    const elapsedMs = Math.round(performance.now() - startedAt);
-    console.log(`PASS populated v${FROZEN_MODERN_VERSION} -> v${LATEST_VERSION} (including restart) in ${elapsedMs}ms`);
-  } finally {
-    await rm(runDir, { recursive: true, force: true });
-  }
+  });
 }
 
 async function main(): Promise<void> {

@@ -227,11 +227,6 @@ export function createAccountStore(connection: SqlConnection): ClankyAccountStor
     return row ? mapUser(row) : undefined;
   }
 
-  async function readPasskeyByUserId(db: SqlExecutor, userId: string): Promise<StoredPasskey | undefined> {
-    const row = await db.get<Row>("SELECT * FROM webapp_passkeys WHERE user_id = $1", [userId]);
-    return row ? mapPasskey(row) : undefined;
-  }
-
   async function savePasskeyRecord(db: SqlExecutor, passkey: StoredPasskey): Promise<void> {
     await db.run(`
       INSERT INTO webapp_passkeys
@@ -644,7 +639,6 @@ export function createAccountStore(connection: SqlConnection): ClankyAccountStor
           getUserById: (id) => readUserById(db, id),
           getOwnerUser: () => readOwnerUser(db),
           getPreference: (key, userId) => readPreference(db, key, userId),
-          getPasskeyByUserId: (id) => readPasskeyByUserId(db, id),
         },
       })),
     },
@@ -736,13 +730,10 @@ export function createAccountStore(connection: SqlConnection): ClankyAccountStor
     },
     listAuditEvents: async (limit = 100) => (await db.all<Row>("SELECT * FROM webapp_audit_events ORDER BY created_at DESC LIMIT $1", [limit])).map(mapAudit),
 
-    listPasskeys: async (userId) => {
-      const rows = userId
-        ? (await db.all<Row>("SELECT * FROM webapp_passkeys WHERE user_id = $1 ORDER BY created_at ASC", [userId]))
-        : (await db.all<Row>("SELECT * FROM webapp_passkeys ORDER BY created_at ASC"));
-      return rows.map(mapPasskey);
-    },
-    getPasskeyByUserId: (id) => readPasskeyByUserId(db, id),
+    listPasskeys: async () => (await db.all<Row>("SELECT * FROM webapp_passkeys ORDER BY created_at ASC")).map(mapPasskey),
+    hasPasskeys: async (userId) => userId === undefined
+      ? Boolean(await db.get("SELECT 1 FROM webapp_passkeys LIMIT 1"))
+      : Boolean(await db.get("SELECT 1 FROM webapp_passkeys WHERE user_id = $1 LIMIT 1", [userId])),
     getPasskeyByCredentialId: async (credentialId) => {
       const row = await db.get<Row>("SELECT * FROM webapp_passkeys WHERE credential_id = $1", [credentialId]);
       return row ? mapPasskey(row) : undefined;

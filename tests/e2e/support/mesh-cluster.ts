@@ -8,7 +8,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pollUntil } from "./polling";
-import { currentEnvironment, findFreeLoopbackPort } from "./process";
+import { currentEnvironment, findFreeLoopbackPort, waitForExit } from "./process";
 import { getMeshTestTls } from "./mesh-tls";
 import {
   MESH_OPERATION_TIMEOUT_MS,
@@ -33,20 +33,22 @@ interface CapturedProcessOutput {
   snapshot(): string;
 }
 
-export interface ManagedMeshNode extends MeshHttpNode {
+interface MeshProcess {
+  child: ReturnType<typeof Bun.spawn>;
+  output: CapturedProcessOutput;
+}
+
+export interface ManagedMeshNode extends MeshHttpNode, MeshProcess {
   role: "controller" | "worker";
   command: string[];
-  child: ReturnType<typeof Bun.spawn>;
   environment: Record<string, string | undefined>;
   serveArguments: string[];
-  output: CapturedProcessOutput;
-  tlsProxy?: {
-    child: ReturnType<typeof Bun.spawn>;
-    output: CapturedProcessOutput;
-  };
+  previousDiagnostics?: string;
+  tlsProxy?: MeshProcess;
 }
 
 export interface MeshJsonResponse<T> {
+  request: string;
   status: number;
   headers: Headers;
   body: T;
@@ -120,10 +122,7 @@ function capturedOutput(child: ReturnType<typeof Bun.spawn>): CapturedProcessOut
 function spawnNodeServer(node: Pick<
   ManagedMeshNode,
   "command" | "environment" | "serveArguments"
->): {
-  child: ReturnType<typeof Bun.spawn>;
-  output: CapturedProcessOutput;
-} {
+>): MeshProcess {
   const child = Bun.spawn([...node.command, ...node.serveArguments], {
     cwd: rootDirectory,
     env: node.environment,
@@ -137,42 +136,49 @@ function spawnNodeServer(node: Pick<
   };
 }
 
-async function readProcessOutput(node: ManagedMeshNode): Promise<string> {
-  const [stdout, stderr] = await Promise.all([
-    node.output.stdout,
-    node.output.stderr,
-  ]);
-  return [stdout.trim(), stderr.trim()]
-    .filter((value) => value.length > 0)
-    .join("\n");
-}
-
 const MAX_MESH_DIAGNOSTICS_CHARS = 16_384;
 
-export function meshNodeDiagnostics(node: ManagedMeshNode): string {
+function processDiagnostics(node: MeshProcess, label: string): string {
   const raw = node.output.snapshot();
   const body = raw.length > MAX_MESH_DIAGNOSTICS_CHARS
     ? `[... truncated ${raw.length - MAX_MESH_DIAGNOSTICS_CHARS} chars ...]\n${raw.slice(-MAX_MESH_DIAGNOSTICS_CHARS)}`
     : raw;
   return [
-    `Mesh ${node.role}: pid=${node.child.pid} exitCode=${String(node.child.exitCode)} signalCode=${String(node.child.signalCode)}`,
+    `Mesh ${label}: pid=${node.child.pid} exitCode=${String(node.child.exitCode)} signalCode=${String(node.child.signalCode)}`,
     body,
   ].join("\n");
 }
 
-async function stopNodeServer(node: ManagedMeshNode): Promise<string> {
-  if (node.child.exitCode === null) {
-    node.child.kill();
+export function meshNodeDiagnostics(node: ManagedMeshNode): string {
+  return [
+    node.previousDiagnostics,
+    processDiagnostics(node, node.role),
+    node.tlsProxy && processDiagnostics(node.tlsProxy, "TLS proxy"),
+  ].filter(Boolean).join("\n");
+}
+
+export async function runMeshCleanup(actions: Array<() => void | Promise<void>>, failure?: unknown): Promise<void> {
+  const errors: unknown[] = [];
+  for (const action of actions) {
+    try { await action(); } catch (error) { errors.push(error); }
   }
-  await node.child.exited;
-  return await readProcessOutput(node);
+  if (errors.length) {
+    if (failure !== undefined) errors.unshift(failure);
+    throw new AggregateError(errors, "Mesh fixture cleanup failed");
+  }
+  if (failure !== undefined) throw failure;
+}
+
+async function stopMeshProcess({ child, output }: MeshProcess): Promise<void> {
+  if (child.exitCode === null && child.signalCode === null) {
+    child.kill();
+    if (!await waitForExit(child, 3_000)) child.kill("SIGKILL");
+  }
+  await Promise.all([child.exited, output.stdout, output.stderr]);
 }
 
 export async function stopTlsProxy(node: Pick<ManagedMeshNode, "tlsProxy">): Promise<void> {
-  if (!node.tlsProxy) return;
-  if (node.tlsProxy.child.exitCode === null) node.tlsProxy.child.kill();
-  await node.tlsProxy.child.exited;
-  await Promise.all([node.tlsProxy.output.stdout, node.tlsProxy.output.stderr]);
+  if (node.tlsProxy) await stopMeshProcess(node.tlsProxy);
 }
 
 export async function startTlsProxy(
@@ -182,31 +188,43 @@ export async function startTlsProxy(
   const port = await availablePort();
   node.meshEndpoint = `https://127.0.0.1:${String(port)}`;
   const child = Bun.spawn([
-    process.execPath, join(import.meta.dir, "mesh-tls-proxy.ts"),
+    process.execPath, "--no-env-file", join(import.meta.dir, "mesh-tls-proxy.ts"),
     String(port), String(upstreamPort), tls.certificatePath, tls.privateKeyPath,
   ], { stdout: "pipe", stderr: "pipe" });
   node.tlsProxy = { child, output: capturedOutput(child) };
   await waitForNodeHealth({
     baseUrl: node.meshEndpoint, dataDir: node.dataDir, tlsCertificate: tls.certificate,
-  }, "Mesh TLS proxy to become healthy", MESH_STARTUP_TIMEOUT_MS);
-}
-
-async function removeMeshDataDirectory(dataDir: string): Promise<void> {
-  await rm(dataDir, { recursive: true, force: true });
+  }, node.tlsProxy, "TLS proxy", MESH_STARTUP_TIMEOUT_MS);
 }
 
 async function waitForNodeHealth(
   node: MeshHttpNode,
-  description: string,
+  server: MeshProcess,
+  label: string,
   timeoutMs: number,
 ): Promise<void> {
   await pollUntil(
-    async () => await fetch(`${node.baseUrl}/api/health`, {
-      signal: operationSignal(undefined, MESH_OPERATION_TIMEOUT_MS),
-      tls: node.tlsCertificate ? { ca: node.tlsCertificate } : undefined,
-    }).then((response) => response.ok).catch(() => false),
-    (ready) => ready,
-    { description, timeoutMs },
+    async (signal) => {
+      if (server.child.exitCode !== null || server.child.signalCode !== null) {
+        await Promise.all([server.output.stdout, server.output.stderr]);
+        throw new Error(`Exited before GET /api/health succeeded\n${processDiagnostics(server, label)}`);
+      }
+      try {
+        const response = await fetch(`${node.baseUrl}/api/health`, {
+          signal: operationSignal(signal, MESH_OPERATION_TIMEOUT_MS),
+          tls: node.tlsCertificate ? { ca: node.tlsCertificate } : undefined,
+        });
+        await response.body?.cancel();
+        return response.status;
+      } catch (error) {
+        return String(error);
+      }
+    },
+    (status) => status === 200,
+    {
+      description: `Mesh ${label} GET /api/health`, timeoutMs,
+      formatLastObserved: (value) => `${typeof value === "number" ? `HTTP ${value}` : value}\n${processDiagnostics(server, label)}`,
+    },
   );
 }
 
@@ -233,8 +251,11 @@ function parseBootstrapApiKey(stdout: string): string {
 
 async function readWorkerTlsCertificate(port: number, timeoutMs: number): Promise<string> {
   const certificate = await pollUntil(
-    () => new Promise<string | undefined>((resolveCertificate, reject) => {
+    (signal) => new Promise<string | undefined>((resolveCertificate, reject) => {
       const socket = connect({ host: "127.0.0.1", port, rejectUnauthorized: false });
+      const abort = () => socket.destroy(new Error("Worker TLS certificate read cancelled"));
+      signal.addEventListener("abort", abort, { once: true });
+      socket.once("close", () => signal.removeEventListener("abort", abort));
       socket.setTimeout(MESH_OPERATION_TIMEOUT_MS, () => {
         socket.destroy(new Error("Timed out reading the disposable worker's TLS certificate."));
       });
@@ -354,51 +375,44 @@ export async function startMeshNode(options: {
     if (role === "worker" && !outboundOnly) {
       node.tlsCertificate = await readWorkerTlsCertificate(port, options.timeoutMs ?? MESH_STARTUP_TIMEOUT_MS);
     }
-    await waitForNodeHealth(
-      node,
-      `${role} to become healthy`,
-      options.timeoutMs ?? MESH_STARTUP_TIMEOUT_MS,
-    );
+    await waitForNodeHealth(node, node, role, options.timeoutMs ?? MESH_STARTUP_TIMEOUT_MS);
     if (role === "controller") {
       await startTlsProxy(node, port);
       const endpoint = await meshJsonRequest(node, "/api/mesh/endpoint", {
         method: "POST", body: { meshEndpoint: node.meshEndpoint },
       });
       if (endpoint.status !== 200) {
-        throw new Error(`Failed to configure controller TLS endpoint: ${JSON.stringify(endpoint)}`);
+        throw new Error(`POST /api/mesh/endpoint returned HTTP ${endpoint.status}`);
       }
     }
     return node;
   } catch (error) {
-    let output = "";
-    if (node) {
-      await stopTlsProxy(node);
-      output = await stopNodeServer(node);
+    const failure = new Error(`Failed to start ${role} Mesh node${node ? `\n${meshNodeDiagnostics(node)}` : ""}`, { cause: error });
+    try {
+      if (node) await stopMeshNode(node);
+      else await rm(dataDir, { recursive: true, force: true });
+    } catch (cleanupError) {
+      throw new AggregateError([failure, cleanupError], `Failed to start and clean up ${role} Mesh node`);
     }
-    await removeMeshDataDirectory(dataDir);
-    throw new Error(
-      `Failed to start ${role} Mesh node${output ? `:\n${output}` : ""}`,
-      { cause: error },
-    );
+    throw failure;
   }
 }
 
 export async function stopMeshNode(node: ManagedMeshNode): Promise<void> {
-  await stopTlsProxy(node);
-  await stopNodeServer(node);
-  await removeMeshDataDirectory(node.dataDir);
+  await runMeshCleanup([
+    () => stopTlsProxy(node),
+    () => stopMeshProcess(node),
+    () => rm(node.dataDir, { recursive: true, force: true }),
+  ]);
 }
 
 export async function restartMeshNode(node: ManagedMeshNode): Promise<void> {
-  const previous = await stopNodeServer(node);
+  await stopMeshProcess(node);
+  node.previousDiagnostics = [node.previousDiagnostics, processDiagnostics(node, `previous ${node.role}`)].filter(Boolean).join("\n");
   const started = spawnNodeServer(node);
   node.child = started.child;
-  node.output = {
-    stdout: started.output.stdout,
-    stderr: started.output.stderr.then((output) => `${previous}\n${output}`),
-    snapshot: () => `${previous}\n${started.output.snapshot()}`,
-  };
-  await waitForNodeHealth(node, `restarted ${node.role} to become healthy`, MESH_STARTUP_TIMEOUT_MS);
+  node.output = started.output;
+  await waitForNodeHealth(node, node, `restarted ${node.role}`, MESH_STARTUP_TIMEOUT_MS);
 }
 
 export async function meshJsonRequest<T>(
@@ -408,18 +422,13 @@ export async function meshJsonRequest<T>(
     method?: string;
     headers?: Record<string, string>;
     body?: unknown;
-    rawBody?: BodyInit;
-    responseType?: "json" | "text";
     signal?: AbortSignal;
     timeoutMs?: number;
   } = {},
 ): Promise<MeshJsonResponse<T>> {
-  if (options.body !== undefined && options.rawBody !== undefined) {
-    throw new Error("Mesh requests cannot include both JSON and raw bodies");
-  }
-  const method = options.method
-    ?? (options.body === undefined && options.rawBody === undefined ? "GET" : "POST");
-  let response: Response;
+  const method = options.method ?? (options.body === undefined ? "GET" : "POST");
+  const request = `${method} ${new URL(path, node.baseUrl).pathname}`;
+  let response: Response | undefined;
   try {
     response = await fetch(`${node.baseUrl}${path}`, {
       method,
@@ -429,23 +438,15 @@ export async function meshJsonRequest<T>(
         ...(options.body === undefined ? {} : { "content-type": "application/json" }),
         ...options.headers,
       },
-      body: options.rawBody
-        ?? (options.body === undefined ? undefined : JSON.stringify(options.body)),
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
       signal: operationSignal(options.signal, options.timeoutMs ?? MESH_OPERATION_TIMEOUT_MS),
       tls: node.tlsCertificate ? { ca: node.tlsCertificate } : undefined,
     });
+    return { request, status: response.status, headers: response.headers, body: await response.json() as T };
   } catch (error) {
-    throw new Error(`Mesh request ${method} ${path} failed: ${String(error)}`, {
-      cause: error,
-    });
+    const status = response ? ` (HTTP ${response.status})` : "";
+    throw new Error(`Mesh request ${request} failed${status}`, { cause: error });
   }
-  return {
-    status: response.status,
-    headers: response.headers,
-    body: options.responseType === "text"
-      ? await response.text() as T
-      : await response.json() as T,
-  };
 }
 
 export async function enrollMeshWorker(
@@ -462,7 +463,7 @@ export async function enrollMeshWorker(
   );
   if (created.status !== 201) {
     throw new Error(
-      `Failed to create Mesh enrollment token: ${created.status} ${JSON.stringify(created.body)}`,
+      `POST /api/mesh/enrollment-tokens returned HTTP ${created.status}`,
     );
   }
   const fingerprint = created.body.enrollment?.controllerFingerprint;

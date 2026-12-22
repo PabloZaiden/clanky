@@ -120,8 +120,6 @@ export class CodexMethodDispatcher {
         return { result: {}, deletedThreadId: await this.store.deleteThread(params) };
       case "turn/start":
         return this.startTurn(params);
-      case "turn/steer":
-        return { result: await this.store.steer(params) };
       case "turn/interrupt":
         return { result: {}, interruptedTurn: await this.store.interruptTurn(params) };
       default:

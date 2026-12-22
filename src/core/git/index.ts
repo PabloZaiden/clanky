@@ -107,7 +107,7 @@ export class GitService {
    */
   constructor(executor: CommandExecutor) {
     this.executor = executor;
-    this.managedPaths = new ManagedPathService(executor.pathStyle);
+    this.managedPaths = new ManagedPathService();
   }
 
   /**
@@ -443,7 +443,7 @@ export class GitService {
     const worktrees = await this.listWorktrees(absoluteRepoDirectory);
     const comparablePaths = await getComparableWorktreePaths(this.executor, managedWorktreePath);
     return worktrees.some((wt) => comparablePaths.has(
-      worktreePathComparisonKey(wt.path, this.executor.pathStyle),
+      worktreePathComparisonKey(wt.path),
     ));
   }
 
