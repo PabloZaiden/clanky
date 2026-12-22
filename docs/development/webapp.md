@@ -482,6 +482,15 @@ env -i PATH="$PATH" HOME=<disposable-home> CLANKY_DISABLE_PASSKEY=true \
   --data-dir <disposable-data-directory>
 ```
 
+Run the generator before starting the server. It adds four Loopline workspaces
+with distinct icons, historical conversations, offline Mesh registrations and
+a paused automation.
+Only Loopline Studio has a local Git repository. Compare `bun check.js` on
+`main` and in `loopline-studio/.clanky-worktrees/demo-downbeat` under the
+data directory. Serve the latter directory on an unused loopback port to try
+the sequencer through **Previews**. Reloading the fixture replaces demo
+history but preserves local edits; use a fresh directory to reset the files.
+
 The devcontainer installs SF Pro regular/italic for Apple-platform previews,
 not production distribution. Liberation and Noto Color Emoji remain fallbacks.
 Rerun `.devcontainer/install-prerequisites.sh` for existing containers. Installed

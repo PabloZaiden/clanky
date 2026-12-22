@@ -10,15 +10,16 @@ software tasks with Copilot, Codex, OpenCode 2 and Claude Agent.
 It combines a web dashboard, an authenticated CLI, isolated workspaces, live
 conversation visibility, planning, and iteration in one application.
 
-**Promo**
+**Clanky in 46 seconds**
 
-https://github.com/user-attachments/assets/25427c86-2b8b-41c0-a77f-4aad427dee93
+https://github.com/user-attachments/assets/f1ef65d1-bbcf-48f3-9e6c-d17868c7ee6d
 
-**Hands-on tutorial (2 minutes)**
+**Hands-on tutorial: From Mac to phone (2 minutes)**
 
-Local setup, three OpenCode chats, Code Explorer, and live Preview.
+Start a task on your Mac, follow two subagents in Activity, and reply from
+your phone. Then review the diff and try the change in a live preview.
 
-https://github.com/user-attachments/assets/c5245a2d-0a66-4632-b437-a502e8629726
+https://github.com/user-attachments/assets/00af1592-1119-4566-8350-bf91a1f444fd
 
 ## Why Clanky
 
@@ -29,22 +30,22 @@ https://github.com/user-attachments/assets/c5245a2d-0a66-4632-b437-a502e8629726
 - **Local or remote execution:** run locally or use a remote Mesh host
   when the repository and agent should live elsewhere.
 
-![Clanky dashboard](assets/screenshots/desktop/home-promo.png)
+![Recent activity and four Loopline workspaces in Clanky on Mac](assets/screenshots/desktop/home-promo.png)
 
-*Active work, scheduled automations, workspaces, and execution hosts in one place.*
+*Pick up a conversation from Active or browse work by workspace.*
 
 <details>
 <summary><strong>More screenshots</strong></summary>
 
-![Chat with an agent](assets/screenshots/desktop/chat-promo.png)
+![The chat diff shows a one-line fix in clock.js](assets/screenshots/desktop/chat-promo.png)
 
-*Discuss the requirements, iterate on a plan, and implement in one conversation.*
+*Review the agent's changes without leaving the conversation.*
 </details>
 
 <details>
 <summary><strong>Mobile screenshots</strong></summary>
 
-![Clanky dashboard on mobile](assets/screenshots/mobile/home-promo.png)
+![Answering the agent's question in the same Loopline chat on a phone](assets/screenshots/mobile/home-promo.png)
 </details>
 
 ## Install
