@@ -29,7 +29,7 @@ const MAX_SESSIONS = 128;
 const MAX_REQUESTS = 256;
 const MAX_IN_FLIGHT = 16;
 const MAX_RESULT_BYTES = 200_000;
-const GENERAL_TOOLS = new Set(["clanky_list_servers", "clanky_create_workspace"]);
+const GENERAL_TOOLS = new Set(["clanky_list_servers", "clanky_create_workspace", "clanky_exec_server"]);
 
 export interface ControlAccess {
   readonly grant: ControlGrant;
