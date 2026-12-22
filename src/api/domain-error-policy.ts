@@ -1534,7 +1534,7 @@ const POLICY_PROFILES = {
         status: 413,
         message: "The voice audio payload is too large.",
       },
-      voice_live_busy: { status: 409, message: "A Live call is already active or call capacity is in use." },
+      voice_live_busy: { status: 409, message: "The Live voice operation is unavailable right now." },
       voice_live_not_found: { status: 404, message: "The Live call is unavailable." },
       voice_live_quick_chat_required: {
         status: 409,

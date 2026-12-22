@@ -36,16 +36,55 @@ interface LiveVoiceSessionOptions {
   forceCreateGlobalChat?: boolean;
 }
 
+interface PendingLiveCreation {
+  controller: AbortController;
+  done: Promise<void>;
+}
+
 export class LiveVoiceManager {
   private readonly calls = new Map<string, LiveVoiceCall>();
   private readonly memory = new LiveVoiceMemory();
-  private readonly creating = new Map<string, Promise<void>>();
+  private readonly creating = new Map<string, PendingLiveCreation>();
+  private readonly globalChatResolutions = new Map<string, Promise<unknown>>();
   private readonly creatingChats = new Set<{ userId: string; chatId: string; deleted: boolean }>();
   private readonly shutdown = new AbortController();
   private readonly attempts = new Map<string, { times: number[]; retryAt: number }>();
   private maintenance?: ReturnType<typeof setInterval>;
   private unsubscribeChatEvents?: () => void;
   private readonly providerSessions = new Map<string, string>();
+
+  private slotKey(userId: string, chatId: string): string {
+    return `${userId}:${chatId}`;
+  }
+
+  private async serializeGlobalChatResolution<T>(owner: string, run: () => Promise<T>): Promise<T> {
+    const prior = this.globalChatResolutions.get(owner);
+    const next = (prior ? prior.catch(() => {}) : Promise.resolve()).then(run);
+    const marker = next.then(() => {}, () => {});
+    this.globalChatResolutions.set(owner, marker);
+    try {
+      return await next;
+    } finally {
+      if (this.globalChatResolutions.get(owner) === marker) {
+        this.globalChatResolutions.delete(owner);
+      }
+    }
+  }
+
+  private async supersedeChatCalls(owner: string, chatId: string, signal: AbortSignal): Promise<void> {
+    const existingCalls = [...this.calls.values()].filter((existing) =>
+      existing.scope.user.id === owner
+      && existing.state.chatId === chatId
+      && !["closed", "failed"].includes(existing.state.status),
+    );
+    if (existingCalls.length === 0) return;
+    await Promise.all(existingCalls.map((existing) =>
+      this.close(existing.scope.id, existing.scope.clientId).catch(() => {}),
+    ));
+    if (signal.aborted) {
+      throw new DomainError("voice_provider_unreachable", "Live session creation was cancelled.");
+    }
+  }
 
   private ensureChatDeletionListener(): void {
     if (this.unsubscribeChatEvents) return;
@@ -165,44 +204,78 @@ export class LiveVoiceManager {
     if (signal.aborted) throw new DomainError("voice_provider_unreachable", "Live sessions are shutting down.");
     const user = requireCurrentUser();
     const owner = user.id;
-    if (this.creating.has(owner) || [...this.calls.values()].some((call) =>
-      call.scope.user.id === user.id && !["closed", "failed"].includes(call.state.status),
-    )) throw new DomainError("voice_live_busy", "You already have a Live call in another tab.");
-    if (this.creating.size + [...this.calls.values()].filter((call) => !["closed", "failed"].includes(call.state.status)).length >= 8) {
-      throw new DomainError("voice_live_busy", "Live call capacity is in use.");
+
+    this.ensureChatDeletionListener();
+    const routeChatId = !options.forceGlobal
+      && context.route["view"] === "chat"
+      && typeof context.route["chatId"] === "string"
+      ? context.route["chatId"]
+      : null;
+
+    let targetChat: Chat;
+    let mode: LiveVoiceMode;
+    const eligibleRouteSession = routeChatId ? await resolveEligibleLiveVoiceChat(routeChatId) : null;
+    if (eligibleRouteSession) {
+      if (eligibleRouteSession.chat.config.liveVoiceGlobal) {
+        targetChat = await this.syncGlobalLiveVoiceChatModel(eligibleRouteSession.chat);
+        mode = "global";
+      } else {
+        targetChat = eligibleRouteSession.chat;
+        mode = "chat";
+      }
+    } else {
+      targetChat = await this.serializeGlobalChatResolution(owner, () => {
+        if (signal.aborted) {
+          throw new DomainError("voice_provider_unreachable", "Live session creation was cancelled.");
+        }
+        return this.resolveOrCreateGlobalLiveVoiceChat({
+          forceCreate: options.forceCreateGlobalChat,
+        });
+      });
+      mode = "global";
     }
+
+    if (signal.aborted) {
+      throw new DomainError("voice_provider_unreachable", "Live session creation was cancelled.");
+    }
+
+    const targetChatId = targetChat.config.id;
+    const key = this.slotKey(owner, targetChatId);
+    const creationController = new AbortController();
     const startup = Promise.withResolvers<void>();
-    this.creating.set(owner, startup.promise);
+    const pending: PendingLiveCreation = {
+      controller: creationController,
+      done: startup.promise,
+    };
+
+    // Claim this (userId, chatId) slot: the newest request always supersedes any older one.
+    const previous = this.creating.get(key);
+    this.creating.set(key, pending);
+    const effectiveSignal = AbortSignal.any([signal, creationController.signal]);
+
     let call: LiveVoiceCall | undefined;
     let creatingChat: { userId: string; chatId: string; deleted: boolean } | undefined;
     try {
-      this.ensureChatDeletionListener();
-      const routeChatId = !options.forceGlobal
-        && context.route["view"] === "chat"
-        && typeof context.route["chatId"] === "string"
-        ? context.route["chatId"]
-        : null;
-      let priorChatContinuity = routeChatId ? this.memory.getChat(owner, routeChatId) : undefined;
-      let resolvedSession = routeChatId ? await resolveEligibleLiveVoiceChat(routeChatId, priorChatContinuity) : null;
-      let mode: LiveVoiceMode;
-      if (resolvedSession) {
-        if (resolvedSession.chat.config.liveVoiceGlobal) {
-          const syncedChat = await this.syncGlobalLiveVoiceChatModel(resolvedSession.chat);
-          if (syncedChat !== resolvedSession.chat) {
-            resolvedSession = prepareLiveVoiceChatSession(syncedChat, priorChatContinuity);
-          }
-          mode = "global";
-        } else {
-          mode = "chat";
-        }
-      } else {
-        const globalChat = await this.resolveOrCreateGlobalLiveVoiceChat({
-          forceCreate: options.forceCreateGlobalChat,
-        });
-        priorChatContinuity = this.memory.getChat(owner, globalChat.config.id);
-        resolvedSession = prepareLiveVoiceChatSession(globalChat, priorChatContinuity);
-        mode = "global";
+      if (previous) {
+        previous.controller.abort();
+        await previous.done;
       }
+      if (effectiveSignal.aborted || this.creating.get(key) !== pending) {
+        throw new DomainError("voice_provider_unreachable", "Live session creation was superseded.");
+      }
+
+      await this.supersedeChatCalls(owner, targetChatId, effectiveSignal);
+      if (effectiveSignal.aborted || this.creating.get(key) !== pending) {
+        throw new DomainError("voice_provider_unreachable", "Live session creation was superseded.");
+      }
+
+      const freshChat = await chatManager.getChat(targetChatId);
+      if (!freshChat || freshChat.config.deletedAt) {
+        throw new DomainError("chat_not_found", "The chat was deleted while Live voice was connecting.");
+      }
+      const priorChatContinuity = this.memory.getChat(owner, targetChatId);
+      const resolvedSession = prepareLiveVoiceChatSession(freshChat, priorChatContinuity);
+
       creatingChat = { userId: owner, chatId: resolvedSession.chat.config.id, deleted: false };
       this.creatingChats.add(creatingChat);
 
@@ -212,7 +285,7 @@ export class LiveVoiceManager {
       const limiter = this.admit(credentials);
       const conversationHistory = priorChatContinuity?.voiceHistory ?? [];
       const started = await createLiveVoiceSession(credentials, sdp, {
-        signal,
+        signal: effectiveSignal,
         history: resolvedSession.history,
         voice,
         personalInstructions,
@@ -252,12 +325,14 @@ export class LiveVoiceManager {
       if (creatingChat.deleted) call.chatDeleted = true;
       this.calls.set(id, call);
       this.providerSessions.set(id, started.id);
-      await call.connection.connect(credentials, started.id, signal);
+      await call.connection.connect(credentials, started.id, effectiveSignal);
       if (call.chatDeleted || creatingChat.deleted) {
         call.chatDeleted = true;
         throw new DomainError("chat_not_found", "The chat was deleted while Live voice was connecting.");
       }
-      if (call.state.error || signal.aborted) throw new DomainError("voice_provider_unreachable", "Live sideband could not be established.");
+      if (call.state.error || effectiveSignal.aborted || this.creating.get(key) !== pending) {
+        throw new DomainError("voice_provider_unreachable", "Live sideband could not be established.");
+      }
       call.activate();
       this.startMaintenance();
       log.info(mode === "chat" ? "Chat-bound Live call started" : "Global Live call started", {
@@ -286,7 +361,9 @@ export class LiveVoiceManager {
       throw error;
     } finally {
       if (creatingChat) this.creatingChats.delete(creatingChat);
-      this.creating.delete(owner);
+      if (this.creating.get(key) === pending) {
+        this.creating.delete(key);
+      }
       startup.resolve();
     }
   }
@@ -494,7 +571,7 @@ export class LiveVoiceManager {
 
   async closeAll(): Promise<void> {
     this.shutdown.abort();
-    await Promise.all([...this.creating.values()]);
+    await Promise.all([...this.creating.values()].map((entry) => entry.done));
     await Promise.all([...this.calls.values()].map((call) =>
       runWithCurrentUser(call.scope.user, () => this.close(call.scope.id, call.scope.clientId)),
     ));

@@ -56,16 +56,13 @@ export function isScreenShareCapable(): boolean {
 
 export function isAppAudioCapable(): { supported: boolean; native: boolean } {
   const bridge = getNativeLiveVoiceMediaBridge();
-  if (bridge) {
-    return {
-      supported: Boolean(bridge.systemAudioSupported && typeof bridge.startSystemAudio === "function"),
-      native: true,
-    };
+  if (!bridge) {
+    return { supported: false, native: false };
   }
-  if (typeof navigator !== "undefined" && typeof navigator.mediaDevices?.getDisplayMedia === "function") {
-    return { supported: true, native: false };
-  }
-  return { supported: false, native: false };
+  return {
+    supported: Boolean(bridge.systemAudioSupported && typeof bridge.startSystemAudio === "function"),
+    native: true,
+  };
 }
 
 export const INITIAL_CAMERA_STATE: LiveVoiceCameraState = {
@@ -240,7 +237,6 @@ export class LiveVoiceBrowser {
   private pendingNativeScreenShare = false;
   private nativeAppAudioUnsub?: () => void;
   private nativeSourceEndedUnsub?: () => void;
-  private browserExternalAudioStream?: MediaStream;
   private videoDevices: MediaDeviceInfo[] = [];
   private activeDeviceId: string | null = null;
   private preferredDeviceId: string | null = null;
@@ -681,14 +677,6 @@ export class LiveVoiceBrowser {
     this.nativeAppAudioUnsub?.();
     this.nativeAppAudioUnsub = undefined;
     this.audioMixer?.detachExternalAudio();
-    const browserStream = this.browserExternalAudioStream;
-    this.browserExternalAudioStream = undefined;
-    if (browserStream) {
-      browserStream.getTracks().forEach((track) => {
-        track.onended = null;
-        track.stop();
-      });
-    }
     const bridge = getNativeLiveVoiceMediaBridge();
     if (bridge && typeof bridge.stopSystemAudio === "function") {
       await settleWithin(bridge.stopSystemAudio().catch(() => {}), TEARDOWN_TIMEOUT_MS);
@@ -1259,66 +1247,6 @@ export class LiveVoiceBrowser {
       if (!this.stopped && !this.releasing) {
         this.emitAppAudioState({ active: false, switching: false, label: null });
         this.update.cameraError(error instanceof Error ? error.message : "System audio could not be captured.");
-      }
-      return false;
-    } finally {
-      this.appAudioOpInFlight = false;
-    }
-  }
-
-  async enableBrowserDisplayAudio(): Promise<boolean> {
-    if (
-      this.stopped ||
-      this.releasing ||
-      !this.audioMixer ||
-      typeof navigator.mediaDevices?.getDisplayMedia !== "function"
-    ) {
-      return false;
-    }
-    if (this.appAudioOpInFlight) return false;
-    this.appAudioOpInFlight = true;
-    this.emitAppAudioState({ switching: true });
-    let captured: MediaStream | undefined;
-    try {
-      await this.stopAppAudioTracks();
-      if (this.stopped || this.releasing) return false;
-      captured = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
-      const audioTrack = captured.getAudioTracks()[0];
-      // Discard video track from audio-only capture; screen video uses its own picker.
-      captured.getVideoTracks().forEach((track) => track.stop());
-      if (!audioTrack) {
-        captured.getTracks().forEach((track) => track.stop());
-        throw new Error("No audio track was shared. Enable \"Share audio\" in the browser prompt.");
-      }
-      if (this.stopped || this.releasing) {
-        audioTrack.stop();
-        return false;
-      }
-      const audioOnlyStream = new MediaStream([audioTrack]);
-      this.browserExternalAudioStream = audioOnlyStream;
-      this.audioMixer.resume();
-      this.audioMixer.attachExternalAudioStream(audioOnlyStream);
-      audioTrack.onended = () => {
-        if (this.stopped || this.releasing) return;
-        if (this.browserExternalAudioStream === audioOnlyStream) {
-          void this.disableAppAudio();
-        }
-      };
-      this.emitAppAudioState({
-        active: true,
-        switching: false,
-        label: audioTrack.label.trim() || "Shared audio",
-      });
-      return true;
-    } catch (error) {
-      captured?.getTracks().forEach((track) => track.stop());
-      await this.stopAppAudioTracks();
-      const cancelled = error instanceof DOMException && (error.name === "NotAllowedError" || error.name === "AbortError");
-      if (!this.stopped && !this.releasing) {
-        this.emitAppAudioState({ active: false, switching: false, label: null });
-        if (!cancelled) {
-          this.update.cameraError(error instanceof Error ? error.message : "Shared audio could not be captured.");
-        }
       }
       return false;
     } finally {

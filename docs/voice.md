@@ -217,18 +217,19 @@ audio-only Live models hide the video button and keep working normally.
   parameter; when no text redactor model is configured, Clanky attaches a
   current frame automatically on each delegated turn.
 
-Active Live calls on desktop also expose a **System audio** toggle next to mute
-to let Clanky listen to audio playing on your computer (for example, FaceTime,
-Microsoft Teams, Google Meet, or a browser tab) alongside your microphone:
+Active Live calls in **Clanky Desktop for macOS** (macOS 14.2+) also expose a
+**System audio** toggle next to mute to let Clanky listen to audio playing on
+your computer (for example, FaceTime, Microsoft Teams, Google Meet, or a
+browser tab) alongside your microphone (this control is macOS-only and is
+hidden in regular web browsers and on iOS, while screen sharing in place of
+camera remains available across platforms):
 
-- **macOS system audio excluding Clanky:** On Clanky Desktop for macOS 14.2+,
-  toggling **System audio** captures global macOS output through a Core Audio
-  Process Tap while excluding Clanky and its WebKit audio processes (including
-  dynamically updating exclusions if WebKit restarts a helper). Because capture
-  runs at the system mix level instead of filtering a single app PID, call audio
-  rendered by system daemons (such as FaceTime) is included automatically.
-  Desktop web browsers open the browser tab/system audio picker
-  (`getDisplayMedia`).
+- **macOS system audio excluding Clanky:** Toggling **System audio** captures
+  global macOS output through a Core Audio Process Tap while excluding Clanky
+  and its WebKit audio processes (including dynamically updating exclusions if
+  WebKit restarts a helper). Because capture runs at the system mix level
+  instead of filtering a single app PID, call audio rendered by system daemons
+  (such as FaceTime) is included automatically.
 - **Mixed audio, anti-echo, and Mute:** Your microphone and captured system
   audio are mixed into a single Live input stream with delay-tracking adaptive
   echo cancellation (NLMS) and residual suppression so Clanky's own spoken
@@ -386,8 +387,11 @@ user. The server retains at most 64 recent user conversations; if that capacity
 is reached, the oldest inactive context is discarded. These limits do not
 remove ordinary chat data, which Live can read again.
 
-There is one active call per user, a server capacity of eight calls and a
-limit of ten session openings per minute per endpoint/key. Provider `429`
+A user can run multiple concurrent Live calls across different chats, with no
+server-wide call cap. Starting a new Live call on a chat that already has an
+active or connecting call for the same user automatically closes the previous
+call and activates the new one (the newest request always wins). Session
+openings are rate-limited to ten per minute per endpoint/key. Provider `429`
 responses establish a cooldown and expose `Retry-After`; the browser does not
 automatically retry. Start a new call after a connection failure, checking the
 target first if an instruction's outcome is unclear. A 30-second browser lease,
