@@ -81,7 +81,17 @@ async function runCodex(): Promise<void> {
     process.stdout.write(`${JSON.stringify(message)}\n`);
   };
 
-  const pendingLogins = new Map<string, ReturnType<typeof setTimeout>>();
+  const pendingLogins = new Set<string>();
+  const completeDeviceLogin = async (loginId: string) => {
+    while (pendingLogins.has(loginId) && !await Bun.file(statePath("codex-approved")).exists()) {
+      await Bun.sleep(20);
+    }
+    if (!pendingLogins.delete(loginId)) return;
+    await writeState("codex", {
+      account: { type: "chatgpt", email: "codex-e2e@example.com", planType: "plus" },
+    });
+    writeLine({ method: "account/login/completed", params: { loginId, success: true, error: null } });
+  };
 
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
   for await (const rawLine of rl) {
@@ -158,26 +168,7 @@ async function runCodex(): Promise<void> {
           if (loginType === "chatgptDeviceCode") {
             const loginId = `codex-login-${crypto.randomUUID()}`;
             const expiresAt = Math.floor(Date.now() / 1000) + 600;
-            const delayFile = Bun.file(statePath("codex-delay"));
-            const delayMs = await delayFile.exists()
-              ? Number.parseInt((await delayFile.text()).trim(), 10) || 150
-              : 150;
-            const timer = setTimeout(() => {
-              pendingLogins.delete(loginId);
-              void writeState("codex", {
-                account: {
-                  type: "chatgpt",
-                  email: "codex-e2e@example.com",
-                  planType: "plus",
-                },
-              }).then(() => {
-                writeLine({
-                  method: "account/login/completed",
-                  params: { loginId, success: true, error: null },
-                });
-              });
-            }, delayMs);
-            pendingLogins.set(loginId, timer);
+            pendingLogins.add(loginId);
             writeLine({
               id: message.id,
               result: {
@@ -188,6 +179,7 @@ async function runCodex(): Promise<void> {
                 expiresAt,
               },
             });
+            void completeDeviceLogin(loginId);
             break;
           }
           writeLine({
@@ -198,14 +190,7 @@ async function runCodex(): Promise<void> {
         }
         case "account/login/cancel": {
           const loginId = typeof params["loginId"] === "string" ? params["loginId"] : "";
-          const timer = pendingLogins.get(loginId);
-          if (timer) {
-            clearTimeout(timer);
-            pendingLogins.delete(loginId);
-            writeLine({ id: message.id, result: { status: "canceled" } });
-          } else {
-            writeLine({ id: message.id, result: { status: "notFound" } });
-          }
+          writeLine({ id: message.id, result: { status: pendingLogins.delete(loginId) ? "canceled" : "notFound" } });
           break;
         }
         default: {
@@ -223,7 +208,7 @@ async function runCodex(): Promise<void> {
       });
     }
   }
-  for (const timer of pendingLogins.values()) clearTimeout(timer);
+  pendingLogins.clear();
 }
 
 // =============================================================================
@@ -238,9 +223,6 @@ interface CopilotAuthState {
 }
 
 interface CopilotFlow {
-  flowId: string;
-  kind: string;
-  host?: string;
   stage: "begin" | "device_code" | "waiting_consent" | "completed" | "cancelled";
 }
 
@@ -324,10 +306,9 @@ async function runCopilot(): Promise<void> {
           break;
         }
         case "account.authenticate.begin": {
-          const kind = typeof params["kind"] === "string" ? params["kind"] : "gitHub";
-          const host = typeof params["host"] === "string" ? params["host"].trim() : undefined;
+          if (params["kind"] !== "gitHub") throw new Error("Expected GitHub sign-in.");
           const flowId = `copilot-flow-${crypto.randomUUID()}`;
-          flows.set(flowId, { flowId, kind, host, stage: "begin" });
+          flows.set(flowId, { stage: "begin" });
           writeFrame({
             id: frame.id,
             result: { flowId },
@@ -350,7 +331,7 @@ async function runCopilot(): Promise<void> {
               id: frame.id,
               result: {
                 kind: "device-code",
-                userCode: flow.kind === "gitHubEnterpriseCloud" ? "GHEC-7777" : "GH-9001",
+                userCode: "GH-9001",
                 verificationUri: "https://github.com/login/device",
                 expiresIn: 600,
                 interval: 1,
@@ -359,43 +340,11 @@ async function runCopilot(): Promise<void> {
             break;
           }
           if (flow.stage === "device_code") {
-            await Bun.sleep(50);
-            if (flows.get(flowId)?.stage === "cancelled") {
-              writeFrame({
-                id: frame.id,
-                result: { kind: "failed", reason: "cancelled", message: "Cancelled" },
-              });
-              break;
-            }
-            if (flow.kind === "gitHubEnterpriseCloud") {
-              const host = flow.host || "enterprise.ghe.com";
-              flow.stage = "completed";
-              await writeState("copilot", {
-                isAuthenticated: true,
-                authType: "user",
-                login: "octo-enterprise",
-                host,
-              });
-              writeFrame({
-                id: frame.id,
-                result: {
-                  kind: "completed",
-                  account: {
-                    accountId: `ghec:${host}:octo-enterprise`,
-                    host,
-                    login: "octo-enterprise",
-                    kind: "gitHubEnterpriseCloud",
-                    supportsInference: true,
-                  },
-                },
-              });
-            } else {
-              flow.stage = "waiting_consent";
-              writeFrame({
-                id: frame.id,
-                result: { kind: "plaintext-consent-required" },
-              });
-            }
+            flow.stage = "waiting_consent";
+            writeFrame({
+              id: frame.id,
+              result: { kind: "plaintext-consent-required" },
+            });
             break;
           }
           if (flow.stage === "waiting_consent") {
@@ -418,20 +367,6 @@ async function runCopilot(): Promise<void> {
               login: "octo-e2e",
               host: "github.com",
             });
-            writeFrame({
-              id: frame.id,
-              result: {
-                kind: "completed",
-                account: {
-                  accountId: "github:octo-e2e",
-                  host: "github.com",
-                  login: "octo-e2e",
-                  kind: "gitHub",
-                  supportsInference: true,
-                },
-              },
-            });
-            break;
           }
           writeFrame({
             id: frame.id,
@@ -505,11 +440,8 @@ interface OpenCodeAuthState {
 }
 
 interface OpenCodeAttempt {
-  attemptID: string;
-  integrationID: string;
   mode: "auto" | "code";
-  polls: number;
-  status: "pending" | "complete" | "failed" | "expired";
+  status: "pending" | "complete";
 }
 
 async function runOpenCode(): Promise<void> {
@@ -666,7 +598,6 @@ async function runOpenCode(): Promise<void> {
               name: "OpenAI",
               methods: [
                 { type: "oauth", id: "oauth-code", label: "Browser OAuth code" },
-                { type: "key", label: "API key" },
               ],
               connections: has("openai") ? [{ id: "conn-oa", label: "OpenAI" }] : [],
             },
@@ -674,32 +605,12 @@ async function runOpenCode(): Promise<void> {
         });
       }
 
-      const keyMatch = /^\/api\/integration\/([^/]+)\/connect\/key$/.exec(path);
-      if (keyMatch && request.method === "POST") {
-        const integrationID = decodeURIComponent(keyMatch[1]!);
-        const body = (await request.json()) as { key?: string };
-        if (!body.key) return Response.json({ message: "Missing key" }, { status: 400 });
-        const state = await readState<OpenCodeAuthState>("opencode", { connected: [] });
-        if (!state.connected.includes(integrationID)) {
-          state.connected.push(integrationID);
-          await writeState("opencode", state);
-        }
-        return new Response(null, { status: 204 });
-      }
-
       const oauthStartMatch = /^\/api\/integration\/([^/]+)\/connect\/oauth$/.exec(path);
       if (oauthStartMatch && request.method === "POST") {
-        const integrationID = decodeURIComponent(oauthStartMatch[1]!);
         const body = (await request.json()) as { methodID?: string };
         const attemptID = `oc-attempt-${crypto.randomUUID()}`;
         const mode: "auto" | "code" = body.methodID === "oauth-code" ? "code" : "auto";
-        attempts.set(attemptID, {
-          attemptID,
-          integrationID,
-          mode,
-          polls: 0,
-          status: "pending",
-        });
+        attempts.set(attemptID, { mode, status: "pending" });
         const now = Date.now();
         return Response.json({
           data: {
@@ -746,14 +657,11 @@ async function runOpenCode(): Promise<void> {
         }
         if (request.method === "GET") {
           if (attempt.mode === "auto" && attempt.status === "pending") {
-            attempt.polls += 1;
-            if (attempt.polls >= 1) {
-              attempt.status = "complete";
-              const state = await readState<OpenCodeAuthState>("opencode", { connected: [] });
-              if (!state.connected.includes(integrationID)) {
-                state.connected.push(integrationID);
-                await writeState("opencode", state);
-              }
+            attempt.status = "complete";
+            const state = await readState<OpenCodeAuthState>("opencode", { connected: [] });
+            if (!state.connected.includes(integrationID)) {
+              state.connected.push(integrationID);
+              await writeState("opencode", state);
             }
           }
           return Response.json({ data: { status: attempt.status } });

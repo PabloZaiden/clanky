@@ -2,9 +2,9 @@ import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 
-const [app, mode, ...extra] = process.argv.slice(2);
-if (!app?.trim() || extra.length || (mode !== undefined && mode !== "--app-store")) {
-  throw new Error("Usage: bun scripts/verify-ios-settings.ts /path/to/Clanky.app [--app-store]");
+const [app, ...extra] = process.argv.slice(2);
+if (!app?.trim() || extra.length) {
+  throw new Error("Usage: bun scripts/verify-ios-settings.ts /path/to/Clanky.app");
 }
 const privacy = join(app, "PrivacyInfo.xcprivacy");
 if (!(await readFile(privacy)).equals(await readFile("native/Shared/PrivacyInfo.xcprivacy"))) {

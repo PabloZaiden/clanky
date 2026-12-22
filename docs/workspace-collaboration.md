@@ -121,9 +121,11 @@ Workspace-scoped control does not grant account, API-key, session or
 collaborator administration. General-access managed executions can use
 catalogued administration operations within the real user's permissions,
 including private file transport where required. They cannot approve requests
-or change approval policy. Confirm-class operations require human approval
-unless the user's nonvoice approval setting is disabled; Live Voice always
-requires visual approval. External integrations do not receive the managed
+or change approval policy. For new confirm-class operations, including those
+delegated by Live Voice, the user's **Require approval for agent and voice
+operations** setting determines whether human approval is needed. It is
+disabled by default and does not change the grant or pending requests.
+External integrations do not receive the managed
 execution policy. Reducing the grant constrains subsequent operations and
 pending approvals. See
 [agent control and MCP](deployment.md#agent-control-and-mcp) for external

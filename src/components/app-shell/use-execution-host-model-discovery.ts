@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { createLogger } from "@pablozaiden/webapp/web";
 import type { ModelInfo } from "@/contracts";
 import type {
+  Chat,
   ExecutionHostDescriptor,
   RecentExecutionHostChatModel,
 } from "@/shared";
@@ -11,12 +12,14 @@ import {
   supportsExecutionHostCapability,
 } from "@/shared";
 import {
+  createAgentSettings,
   isAgentProvider,
   type AgentProvider,
 } from "@/shared/settings";
 import { AGENT_PROVIDER_OPTIONS } from "../../constants/agent-providers";
 import { apiRequest } from "../../lib/api-client";
-import { getAvailableModelKey } from "../ModelSelector";
+import { getAvailableModelKey, parseModelKey } from "../ModelSelector";
+import { getMostRecentChat, getWorkItemLastInteractionAt } from "./shell-types";
 
 interface ProviderAvailability {
   providerID: AgentProvider;
@@ -31,42 +34,51 @@ function executionHostApiPath(host: ExecutionHostDescriptor): string {
   return `/api/execution-hosts/${host.ref.kind}/${encodeURIComponent(id)}`;
 }
 
-export interface UseExecutionHostModelDiscoveryOptions {
-  useRecentChatHistory?: boolean;
-  liveRecent?: RecentExecutionHostChatModel;
-  recentOverride?: { recent: RecentExecutionHostChatModel | undefined };
+function recentHostModel(chats: readonly Chat[], targetKey: string): RecentExecutionHostChatModel | undefined {
+  const chat = getMostRecentChat(chats, (item) =>
+    item.config.source?.kind === "execution_host"
+    && item.config.source.executionHost.targetKey === targetKey);
+  if (!chat?.config.id) return undefined;
+  const { source, model } = chat.config;
+  const lastInteractionAt = getWorkItemLastInteractionAt(chat);
+  if (!lastInteractionAt || !model?.providerID || !model.modelID) return undefined;
+  const provider = source?.kind === "execution_host" && source.adapter
+    ? createAgentSettings(source.adapter).provider : model.providerID;
+  return isAgentProvider(provider) ? {
+    chatId: chat.config.id,
+    provider,
+    model: { providerID: model.providerID, modelID: model.modelID, variant: model.variant ?? "" },
+    lastInteractionAt,
+  } : undefined;
 }
 
 export function useExecutionHostModelDiscovery(
   host: ExecutionHostDescriptor,
   directory: string,
-  options?: UseExecutionHostModelDiscoveryOptions,
+  chats?: readonly Chat[],
 ) {
-  const useRecentChatHistory = options?.useRecentChatHistory === true;
-  const liveRecent = options?.liveRecent;
-  const recentOverride = options?.recentOverride;
+  const useRecentChatHistory = chats !== undefined;
   const enabled = supportsExecutionHostCapability(host.capabilities, "commandExecution");
-  const [providerSelection, setProvider] = useState<AgentProvider | null>(null);
+  const [providerSelection, setProviderSelection] = useState<AgentProvider | null>(null);
+  const [manualModel, setManualModel] = useState<{
+    key: string;
+    recent: RecentExecutionHostChatModel | undefined;
+  }>();
+  const resetModel = useCallback(() => setManualModel(undefined), []);
   const [availableProviders, setAvailableProviders] = useState<AgentProvider[]>([]);
   const [serverRecent, setServerRecent] = useState<RecentExecutionHostChatModel | null>(null);
   const [providersLoading, setProvidersLoading] = useState(enabled);
   const [providersError, setProvidersError] = useState<string | null>(null);
   const [refreshToken, setRefreshToken] = useState(0);
   const refreshModels = () => setRefreshToken((value) => value + 1);
-  const apiPath = useMemo(
-    () => executionHostApiPath(host),
-    [
-      host.ref.kind,
-      getExecutionHostSourceId(host.ref),
-    ],
-  );
+  const apiPath = executionHostApiPath(host);
 
   useEffect(() => {
     const controller = new AbortController();
     setProvidersLoading(true);
     setAvailableProviders([]);
     setServerRecent(null);
-    setProvider(null);
+    setProviderSelection(null);
     setProvidersError(null);
     if (!enabled) {
       setProvidersLoading(false);
@@ -123,8 +135,10 @@ export function useExecutionHostModelDiscovery(
     return () => controller.abort();
   }, [apiPath, enabled, useRecentChatHistory]);
 
-  const resolvedRecent = useMemo<RecentExecutionHostChatModel | undefined>(() => {
-    if (!useRecentChatHistory) return undefined;
+  const recent = useMemo(() => {
+    if (manualModel) return manualModel.recent;
+    if (!chats) return undefined;
+    const liveRecent = recentHostModel(chats, host.targetKey);
     if (
       liveRecent
       && (
@@ -136,8 +150,7 @@ export function useExecutionHostModelDiscovery(
       return liveRecent;
     }
     return serverRecent ?? undefined;
-  }, [liveRecent, serverRecent, useRecentChatHistory]);
-  const recent = recentOverride ? recentOverride.recent : resolvedRecent;
+  }, [chats, host.targetKey, manualModel, serverRecent]);
   const configuredProvider = getExecutionHostAgentProvider(host);
   const defaultProvider = availableProviders.includes(configuredProvider)
     ? configuredProvider : availableProviders[0] ?? configuredProvider;
@@ -145,21 +158,11 @@ export function useExecutionHostModelDiscovery(
     ? providerSelection : null;
   const recentAvailable = recent && availableProviders.includes(recent.provider) ? recent : undefined;
   const requestedProvider = manualProvider ?? recentAvailable?.provider ?? defaultProvider;
-  const recentModelCandidate = !manualProvider && recentAvailable && requestedProvider !== defaultProvider
-    ? recentAvailable.model : undefined;
+  const { providerID, modelID, variant = "" } = !manualProvider && recentAvailable && requestedProvider !== defaultProvider
+    ? recentAvailable.model : {};
   const recentModel = useMemo(
-    () => (recentModelCandidate
-      ? {
-          providerID: recentModelCandidate.providerID,
-          modelID: recentModelCandidate.modelID,
-          variant: recentModelCandidate.variant ?? "",
-        }
-      : undefined),
-    [
-      recentModelCandidate?.providerID,
-      recentModelCandidate?.modelID,
-      recentModelCandidate?.variant,
-    ],
+    () => providerID !== undefined && modelID !== undefined ? { providerID, modelID, variant } : undefined,
+    [providerID, modelID, variant],
   );
   const resolvedDirectory = directory.trim();
   const canLoadModels = enabled && !providersLoading && resolvedDirectory !== "" && availableProviders.includes(requestedProvider);
@@ -221,15 +224,36 @@ export function useExecutionHostModelDiscovery(
   const activeCatalog = catalog?.request === request ? catalog : null;
   const providerOptions = AGENT_PROVIDER_OPTIONS.filter((option) =>
     availableProviders.includes(option.id));
+  const provider = activeCatalog?.provider ?? requestedProvider;
+  const models = activeCatalog?.models ?? EMPTY_MODELS;
+  const preferred = host.preferredModel;
+  // The host stores a harness provider; its catalog can use a model provider ID.
+  const configuredModel = preferred?.providerID === provider
+    ? models.find((model) => model.connected && model.modelID === preferred.modelID)
+    : undefined;
+  const manualSelection = manualModel ? parseModelKey(manualModel.key) : null;
+  const selectedModelKey = manualModel?.key === "" ? "" :
+    (manualSelection && getAvailableModelKey(models, manualSelection))
+      || (recent?.provider === provider && getAvailableModelKey(models, recent.model))
+      || (preferred && configuredModel && getAvailableModelKey(models, {
+        ...preferred, providerID: configuredModel.providerID,
+      }))
+      || getAvailableModelKey(models);
 
   return {
-    provider: activeCatalog?.provider ?? requestedProvider,
-    setProvider,
+    apiPath,
+    provider,
+    setProvider(next: AgentProvider) {
+      resetModel();
+      setProviderSelection(next);
+    },
     refreshModels,
     providerOptions,
     providersLoading,
-    recent: resolvedRecent,
-    models: activeCatalog?.models ?? EMPTY_MODELS,
+    selectedModelKey,
+    resetModel,
+    selectModel: (key: string) => setManualModel({ key, recent }),
+    models,
     modelsLoading: request !== null && activeCatalog === null,
     error: providersError ?? activeCatalog?.error ?? null,
   };

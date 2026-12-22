@@ -14,11 +14,9 @@ import {
   type CliSessionSummary,
   type ExecutionHostDescriptor,
   type ModelConfig,
-  type RecentExecutionHostChatModel,
   type Workspace,
 } from "@/shared";
 import {
-  createAgentSettings,
   getHarnessAdapterForProvider,
   isAgentProvider,
   type HarnessAdapter,
@@ -78,11 +76,6 @@ export interface ImportCliSessionModalProps {
   onImported: (chat: Chat) => void;
 }
 
-function executionHostApiPath(host: ExecutionHostDescriptor): string {
-  const id = getExecutionHostSourceId(host.ref);
-  return `/api/execution-hosts/${host.ref.kind}/${encodeURIComponent(id)}`;
-}
-
 function defaultHostKey(
   executionHosts: readonly ExecutionHostDescriptor[],
   initialWorkspace: Workspace | null,
@@ -138,41 +131,11 @@ function ExecutionHostTargetFields({
   disabled: boolean;
   onStateChange: (state: ExecutionHostDestinationState) => void;
 }) {
-  const apiPath = useMemo(() => executionHostApiPath(host), [host.ref]);
-  const recentChat = useMemo(() => getMostRecentChat(chats, (chat) =>
-    chat.config.source?.kind === "execution_host"
-    && chat.config.source.executionHost.targetKey === host.targetKey), [chats, host.targetKey]);
-  const recentSource = recentChat?.config.source;
-  const recentAdapter = recentSource?.kind === "execution_host" ? recentSource.adapter : null;
-  const recentChatId = recentChat?.config.id ?? "";
-  const recentLastInteractionAt = recentChat ? getWorkItemLastInteractionAt(recentChat) : "";
-  const { providerID, modelID, variant = "" } = recentChat?.config.model ?? {};
-  const liveRecentModel = useMemo(
-    () => (providerID && modelID ? { providerID, modelID, variant } : undefined),
-    [modelID, providerID, variant],
-  );
-  const liveRecentSelection = useMemo<RecentExecutionHostChatModel | undefined>(() => {
-    if (!recentChatId || !recentLastInteractionAt || !liveRecentModel) return undefined;
-    const provider = recentAdapter ? createAgentSettings(recentAdapter).provider : liveRecentModel.providerID;
-    return isAgentProvider(provider)
-      ? {
-          chatId: recentChatId,
-          provider,
-          model: liveRecentModel,
-          lastInteractionAt: recentLastInteractionAt,
-        }
-      : undefined;
-  }, [liveRecentModel, recentAdapter, recentChatId, recentLastInteractionAt]);
-
   const [defaultDirectory, setDefaultDirectory] = useState(host.repositoriesBasePath ?? "");
   const [directoryLoading, setDirectoryLoading] = useState(host.repositoriesBasePath === null);
   const [directoryError, setDirectoryError] = useState<string | null>(null);
   const [manualDirectory, setManualDirectory] = useState<string | null>(null);
   const [blurredManualDirectory, setBlurredManualDirectory] = useState<string | null>(null);
-  const [manualModel, setManualModel] = useState<{
-    key: string;
-    recent: RecentExecutionHostChatModel | undefined;
-  }>();
 
   const normalizedSuggestedDirectory = suggestedDirectory?.trim() || undefined;
   const effectiveDirectory = manualDirectory ?? normalizedSuggestedDirectory ?? defaultDirectory;
@@ -180,32 +143,8 @@ function ExecutionHostTargetFields({
     ? (blurredManualDirectory ?? normalizedSuggestedDirectory ?? defaultDirectory)
     : (normalizedSuggestedDirectory ?? defaultDirectory);
 
-  const recentOverride = useMemo(
-    () => (manualModel ? { recent: manualModel.recent } : undefined),
-    [manualModel],
-  );
-  const discovery = useExecutionHostModelDiscovery(
-    host,
-    discoveryDirectory,
-    {
-      useRecentChatHistory: true,
-      liveRecent: liveRecentSelection,
-      recentOverride,
-    },
-  );
-  const recent = manualModel ? manualModel.recent : discovery.recent;
-  const preferred = host.preferredModel;
-  const configuredModel = preferred?.providerID === discovery.provider
-    ? discovery.models.find((model) => model.connected && model.modelID === preferred.modelID)
-    : undefined;
-  const manualSelection = manualModel ? parseModelKey(manualModel.key) : null;
-  const selectedModelKey = manualModel?.key === "" ? "" :
-    (manualSelection && getAvailableModelKey(discovery.models, manualSelection))
-      || (recent?.provider === discovery.provider && getAvailableModelKey(discovery.models, recent.model))
-      || (preferred && configuredModel && getAvailableModelKey(discovery.models, {
-        ...preferred, providerID: configuredModel.providerID,
-      }))
-      || getAvailableModelKey(discovery.models);
+  const discovery = useExecutionHostModelDiscovery(host, discoveryDirectory, chats);
+  const { apiPath, selectedModelKey, resetModel } = discovery;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -214,7 +153,7 @@ function ExecutionHostTargetFields({
     setDirectoryError(null);
     setManualDirectory(null);
     setBlurredManualDirectory(null);
-    setManualModel(undefined);
+    resetModel();
     if (!host.acceptRemoteExecution) {
       setDirectoryLoading(false);
       return;
@@ -246,7 +185,7 @@ function ExecutionHostTargetFields({
       }
     })();
     return () => controller.abort();
-  }, [apiPath, host.acceptRemoteExecution, host.repositoriesBasePath]);
+  }, [apiPath, host.acceptRemoteExecution, host.repositoriesBasePath, resetModel]);
 
   useEffect(() => {
     const parsedModel = parseModelKey(selectedModelKey);
@@ -324,7 +263,6 @@ function ExecutionHostTargetFields({
         onChange={(event) => {
           const nextProvider = event.target.value;
           if (isAgentProvider(nextProvider)) {
-            setManualModel(undefined);
             discovery.setProvider(nextProvider);
           }
         }}
@@ -359,7 +297,7 @@ function ExecutionHostTargetFields({
         <ModelSelector
           id="import-cli-target-host-model"
           value={selectedModelKey}
-          onChange={(key) => setManualModel({ key, recent })}
+          onChange={discovery.selectModel}
           models={discovery.models}
           loading={discovery.modelsLoading}
           showDisconnected

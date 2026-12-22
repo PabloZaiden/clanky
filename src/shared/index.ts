@@ -13,7 +13,6 @@ export * from "./cli-session-import";
 export * from "./transcript-events";
 export * from "./transcript-attachments";
 export * from "./stream-position";
-export * from "./commit-scope";
 export * from "./context-api-key";
 export * from "./events";
 export * from "./execution-host";

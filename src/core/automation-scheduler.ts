@@ -1,6 +1,7 @@
 import type { Automation, AutomationRun } from "@/shared/automation";
 import { createTimestamp } from "@/shared/events";
 import {
+  hasActiveAutomationRun,
   listActiveAutomationRuns,
   listAutomations,
   listDueAutomations,
@@ -159,8 +160,7 @@ export class AutomationScheduler {
       return;
     }
 
-    const activeRuns = await listActiveAutomationRuns(automation.config.id);
-    if (activeRuns.length > 0 || latest.state.activeRunId) {
+    if (latest.state.activeRunId || await hasActiveAutomationRun(latest.config.id)) {
       const skippedRun = createSkippedRun(latest, scheduledFor, "Previous automation run is still active");
       await saveAutomationRun(skippedRun);
       automationEventEmitter.emit({

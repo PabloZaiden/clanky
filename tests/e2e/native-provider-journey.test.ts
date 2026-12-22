@@ -2,13 +2,13 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { E2EApplication } from "./support/application";
 import { pollUntil } from "./support/polling";
+import { LIFECYCLE_TIMEOUT_MS } from "./support/timeouts";
 import {
   installExternalCodexProvider,
-  installExternalNativeCopilotProvider,
   installExternalNativeOpenCodeProvider,
   installExternalNativeClaudeProvider,
 } from "./support/provider";
-import { BACKGROUND_DELEGATED } from "./providers/background-work";
+import { BACKGROUND_DELEGATED, publishBackgroundResult } from "./providers/background-work";
 
 interface Chat {
   config: { id: string };
@@ -25,11 +25,19 @@ interface Chat {
 }
 
 interface Snapshot {
+  state: Chat["state"];
   transcript: { messages: Array<{ role: string; content: string }> };
 }
 
+function describeChat({ state }: Chat): string {
+  return JSON.stringify({
+    status: state.status, limits: state.usage?.subscriptionLimits?.items,
+    questions: state.harness?.questions?.map((entry) => entry.status),
+  });
+}
+
 const providers = [
-  { adapter: "copilot", provider: "copilot", install: installExternalNativeCopilotProvider },
+  { adapter: "copilot", provider: "copilot" },
   { adapter: "codex", provider: "codex", install: installExternalCodexProvider },
   { adapter: "opencode2", provider: "opencode", install: installExternalNativeOpenCodeProvider },
   { adapter: "claude", provider: "claude", install: installExternalNativeClaudeProvider },
@@ -38,16 +46,19 @@ const providers = [
 for (const provider of providers) {
   test(`${provider.adapter} users chat with their native provider and read their project`, async () => {
     const application = await E2EApplication.create();
-    const receivedNotifications: Array<{ contentType: string | null; body: unknown }> = [];
+    const receivedNotifications: Array<{ method: string; path: string; contentType: string | null; body: unknown }> = [];
     const receiver = Bun.serve({
       hostname: "127.0.0.1", port: 0,
       async fetch(request) {
-        receivedNotifications.push({ contentType: request.headers.get("content-type"), body: await request.json() });
+        receivedNotifications.push({
+          method: request.method, path: new URL(request.url).pathname,
+          contentType: request.headers.get("content-type"), body: await request.json(),
+        });
         return new Response(null, { status: 204 });
       },
     });
     try {
-      await provider.install(application.providerBinDirectory);
+      if ("install" in provider) await provider.install(application.providerBinDirectory);
       await application.start();
       await application.json("/api/preferences/notifications", {
         method: "PUT", body: JSON.stringify({ webhookUrl: `http://127.0.0.1:${receiver.port}/webhook` }),
@@ -125,15 +136,17 @@ for (const provider of providers) {
           model: { providerID: connected.providerID, modelID: connected.modelID, variant: "" },
         }),
       }, 201)).data;
-      const readChat = async () => (await application.json<Chat>(`/api/chats/${chat.config.id}`)).data;
+      const path = `/api/chats/${chat.config.id}`;
+      const readChat = async (signal: AbortSignal) => (await application.json<Chat>(path, { signal })).data;
+      const readSnapshot = async (signal?: AbortSignal) => (await application.json<Snapshot>(`${path}/snapshot?full=1`, { signal })).data;
       const idle = async () => {
         const state = await pollUntil(readChat,
           (value) => ["idle", "failed", "stopped"].includes(value.state.status),
-          { description: `${provider.adapter} native response`, timeoutMs: 10_000, formatLastObserved: JSON.stringify });
+          { description: `${provider.adapter} native response`, timeoutMs: LIFECYCLE_TIMEOUT_MS, formatLastObserved: describeChat });
         expect(state.state.status).toBe("idle");
-        return (await application.json<Snapshot>(`/api/chats/${chat.config.id}/snapshot?full=1`)).data;
+        return await readSnapshot();
       };
-      await application.json(`/api/chats/${chat.config.id}/messages`, {
+      await application.json(`${path}/messages`, {
         method: "POST",
         body: JSON.stringify({
           message: 'List this project.\nControl request: [{"name":"clanky_list_workspaces","input":{}}]',
@@ -145,7 +158,7 @@ for (const provider of providers) {
       const chatWithLimits = await pollUntil(
         readChat,
         (value) => (value.state.usage?.subscriptionLimits?.items.length ?? 0) > 0,
-        { description: `${provider.adapter} subscription limits`, timeoutMs: 10_000, formatLastObserved: JSON.stringify },
+        { description: `${provider.adapter} subscription limits`, timeoutMs: LIFECYCLE_TIMEOUT_MS, formatLastObserved: describeChat },
       );
       const limitItems = chatWithLimits.state.usage!.subscriptionLimits!.items;
       if (provider.adapter === "copilot") {
@@ -172,17 +185,16 @@ for (const provider of providers) {
       }
 
       const resultPath = join(application.runDirectory, `${provider.adapter}-background-result.txt`);
-      const releasePath = join(application.runDirectory, `${provider.adapter}-continuation-release.txt`);
       const notificationPayload = {
         title: `${provider.adapter} build finished`,
         shortDescription: "Background monitor completed.",
         markdownContent: "Pipeline **10701150** succeeded.",
       };
-      await application.json(`/api/chats/${chat.config.id}/messages`, {
+      await application.json(`${path}/messages`, {
         method: "POST",
         body: JSON.stringify({
           message: [
-            `Monitor the background task. [background-result:${resultPath}] [continuation-release:${releasePath}]`,
+            `Monitor the background task. [background-result:${resultPath}]`,
             `Background control request: ${JSON.stringify([
               { name: "clanky_send_notification", input: notificationPayload },
               { name: "clanky_get_ui_state", input: { section: null, cursor: null } },
@@ -196,52 +208,55 @@ for (const provider of providers) {
         const resetChat = await pollUntil(
           readChat,
           (value) => value.state.usage?.subscriptionLimits?.items.some((item) => item.label === "5-hour" && item.usedPercent === 5) === true,
-          { description: "codex subscription limit reset/decrease", timeoutMs: 10_000, formatLastObserved: JSON.stringify },
+          { description: "codex subscription limit reset/decrease", timeoutMs: LIFECYCLE_TIMEOUT_MS, formatLastObserved: describeChat },
         );
         expect(resetChat.state.usage!.subscriptionLimits!.items).toEqual([
           expect.objectContaining({ label: "5-hour", usedPercent: 5 }),
           expect.objectContaining({ label: "Weekly", usedPercent: 12 }),
         ]);
       }
-      await Bun.write(resultPath, "Pipeline 10701150 succeeded.");
-      await Bun.write(releasePath, "release");
-      const continuationSnapshot = await pollUntil(
-        async () => {
-          const current = await readChat();
-          const snapshot = (await application.json<Snapshot>(`/api/chats/${chat.config.id}/snapshot?full=1`)).data;
-          return { status: current.state.status, snapshot };
+      await publishBackgroundResult(resultPath, "Pipeline 10701150 succeeded.");
+      const report = await pollUntil(
+        async (signal) => {
+          const { state, transcript } = await readSnapshot(signal);
+          if (["failed", "stopped"].includes(state.status)) throw new Error(`Background turn ${state.status}`);
+          const reply = transcript.messages.findLast((message) => message.role === "assistant");
+          return { status: state.status, reply: reply?.content };
         },
-        (observed) => observed.status === "idle" && observed.snapshot.transcript.messages.some((message) =>
-          message.role === "assistant" && message.content.includes("Background control results: ")),
-        { description: `${provider.adapter} background continuation control tools`, timeoutMs: 10_000, formatLastObserved: JSON.stringify },
+        ({ status, reply }) => status === "idle" && reply?.includes("Background control results: ") === true,
+        {
+          description: `${provider.adapter} background continuation control tools`, timeoutMs: LIFECYCLE_TIMEOUT_MS,
+          formatLastObserved: ({ status, reply }) => `status: ${status}, reply length: ${reply?.length ?? 0}`,
+        },
       );
-      const reportMessage = continuationSnapshot.snapshot.transcript.messages.find((message) =>
-        message.role === "assistant" && message.content.includes("Background control results: "))!;
-      const controlResults = JSON.parse(reportMessage.content.split("Background control results: ")[1]!) as Array<Record<string, unknown>>;
+      expect(report.reply).toContain("Pipeline 10701150 succeeded.");
+      const controlResults = JSON.parse(report.reply!.split("Background control results: ")[1]!) as Array<Record<string, unknown>>;
       expect(controlResults[0]).toMatchObject({ ok: true, completion: "completed", status: "accepted" });
       expect(controlResults[1]).toMatchObject({
         status: "unavailable",
         reason: "no_originating_client",
       });
-      expect(receivedNotifications).toEqual([{ contentType: "application/json", body: notificationPayload }]);
+      expect(receivedNotifications).toEqual([{
+        method: "POST", path: "/webhook", contentType: "application/json", body: notificationPayload,
+      }]);
 
       if (provider.adapter === "copilot" || provider.adapter === "claude") {
         const identifier = "project-cli-token";
-        await application.json(`/api/chats/${chat.config.id}/messages`, {
+        await application.json(`${path}/messages`, {
           method: "POST", body: JSON.stringify({
             message: `Secret request: ${JSON.stringify({
               identifier, label: "CLI token", reason: "Authenticate the project CLI.",
             })}`,
           }),
         });
-        const waiting = await pollUntil(readChat,
-          (value) => value.state.harness?.questions?.some((question) =>
-            question.status === "pending" && question.secretIdentifier === identifier) === true,
-          { description: "private CLI input request", timeoutMs: 10_000, formatLastObserved: JSON.stringify });
-        const question = waiting.state.harness!.questions!.find((entry) =>
-          entry.status === "pending" && entry.secretIdentifier === identifier)!;
+        const question = await pollUntil(
+          async (signal) => (await readChat(signal)).state.harness?.questions?.find((entry) =>
+            entry.status === "pending" && entry.secretIdentifier === identifier),
+          (entry) => entry !== undefined,
+          { description: "private CLI input request", timeoutMs: LIFECYCLE_TIMEOUT_MS },
+        );
         const secret = `sanity-private-${crypto.randomUUID()}`;
-        await application.json(`/api/chats/${chat.config.id}/secrets/${question.requestId}`, {
+        await application.json(`${path}/secrets/${question.requestId}`, {
           method: "POST", body: JSON.stringify({ value: secret }),
         });
         const snapshot = await idle();

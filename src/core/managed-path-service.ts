@@ -9,7 +9,6 @@ import {
   normalizeExecutionPath,
   normalizeExecutionRoot,
   relativeExecutionPath,
-  type ExecutionPathStyle,
 } from "./execution-path";
 
 export const MANAGED_WORKTREE_DIRECTORY_NAME = ".clanky-worktrees";
@@ -36,8 +35,6 @@ export class InvalidManagedWorktreePathError extends Error {
 }
 
 export class ManagedPathService {
-  constructor(readonly pathStyle: ExecutionPathStyle) {}
-
   normalizeManagedWorktreeIdentifier(identifier: string): string {
     return this.normalizeManagedIdentifier(identifier, "Managed worktree");
   }
@@ -58,7 +55,7 @@ export class ManagedPathService {
     }
 
     try {
-      normalizeExecutionPath(normalizedIdentifier, this.pathStyle);
+      normalizeExecutionPath(normalizedIdentifier);
     } catch (error) {
       throw new InvalidManagedWorktreePathError(
         identifier,
@@ -71,16 +68,11 @@ export class ManagedPathService {
 
   getManagedWorktreeRoot(repoDirectory: string): string {
     const normalizedRepoDirectory = this.normalizeRepositoryDirectory(repoDirectory);
-    return joinExecutionPath(
-      this.pathStyle,
-      normalizedRepoDirectory,
-      MANAGED_WORKTREE_DIRECTORY_NAME,
-    );
+    return joinExecutionPath(normalizedRepoDirectory, MANAGED_WORKTREE_DIRECTORY_NAME);
   }
 
   getManagedWorktreePath(repoDirectory: string, identifier: string): string {
     return joinExecutionPath(
-      this.pathStyle,
       this.getManagedWorktreeRoot(repoDirectory),
       this.normalizeManagedWorktreeIdentifier(identifier),
     );
@@ -92,8 +84,7 @@ export class ManagedPathService {
     recoveryId: string,
   ): string {
     return joinExecutionPath(
-      this.pathStyle,
-      normalizeExecutionRoot(directory, this.pathStyle),
+      normalizeExecutionRoot(directory),
       CHAT_HISTORY_EXPORT_DIRECTORY_NAME,
       this.normalizeManagedIdentifier(chatId, "Chat"),
       this.normalizeManagedIdentifier(recoveryId, "Recovery"),
@@ -102,8 +93,7 @@ export class ManagedPathService {
 
   getConversationAttachmentDirectory(directory: string, context: string): string {
     return joinExecutionPath(
-      this.pathStyle,
-      normalizeExecutionRoot(directory, this.pathStyle),
+      normalizeExecutionRoot(directory),
       CONVERSATION_ATTACHMENT_DIRECTORY_NAME,
       this.normalizeManagedIdentifier(context, "Attachment context"),
     );
@@ -129,7 +119,6 @@ export class ManagedPathService {
       filename = `${stem.join("")}${extension}`;
     }
     return joinExecutionPath(
-      this.pathStyle,
       this.getConversationAttachmentDirectory(options.directory, options.context),
       this.normalizeManagedIdentifier(options.message, "Attachment message"),
       this.normalizeManagedIdentifier(options.attachment, "Attachment"),
@@ -143,7 +132,6 @@ export class ManagedPathService {
     recoveryId: string,
   ): string {
     return joinExecutionPath(
-      this.pathStyle,
       this.getChatHistoryExportDirectoryPath(directory, chatId, recoveryId),
       CHAT_HISTORY_TRANSCRIPT_FILE_NAME,
     );
@@ -156,7 +144,6 @@ export class ManagedPathService {
     fileName: string,
   ): string {
     return joinExecutionPath(
-      this.pathStyle,
       this.getChatHistoryExportDirectoryPath(directory, chatId, recoveryId),
       "attachments",
       this.normalizeManagedIdentifier(fileName, "Attachment"),
@@ -170,22 +157,21 @@ export class ManagedPathService {
 
     try {
       const root = this.getManagedWorktreeRoot(repoDirectory);
-      const normalizedPath = normalizeExecutionPath(worktreePath, this.pathStyle);
+      const normalizedPath = normalizeExecutionPath(worktreePath);
       if (
-        !isExecutionPathWithinRoot(root, normalizedPath, this.pathStyle)
-        || executionPathsEqual(root, normalizedPath, this.pathStyle)
+        !isExecutionPathWithinRoot(root, normalizedPath)
+        || executionPathsEqual(root, normalizedPath)
       ) {
         return false;
       }
 
-      const identifier = relativeExecutionPath(root, normalizedPath, this.pathStyle);
+      const identifier = relativeExecutionPath(root, normalizedPath);
       if (identifier !== this.normalizeManagedWorktreeIdentifier(identifier)) {
         return false;
       }
       return executionPathsEqual(
         normalizedPath,
         this.getManagedWorktreePath(repoDirectory, identifier),
-        this.pathStyle,
       );
     } catch {
       // Invalid host-specific forms cannot identify a managed worktree.
@@ -201,7 +187,7 @@ export class ManagedPathService {
       );
     }
 
-    return normalizeExecutionPath(worktreePath, this.pathStyle);
+    return normalizeExecutionPath(worktreePath);
   }
 
   assertCanonicalManagedWorktreePath(
@@ -221,27 +207,15 @@ export class ManagedPathService {
   }
 
   getPlanningDirectoryPath(directory: string): string {
-    return joinExecutionPath(
-      this.pathStyle,
-      normalizeExecutionRoot(directory, this.pathStyle),
-      PLANNING_DIRECTORY_NAME,
-    );
+    return joinExecutionPath(normalizeExecutionRoot(directory), PLANNING_DIRECTORY_NAME);
   }
 
   getPlanFilePath(directory: string): string {
-    return joinExecutionPath(
-      this.pathStyle,
-      this.getPlanningDirectoryPath(directory),
-      PLAN_FILE_NAME,
-    );
+    return joinExecutionPath(this.getPlanningDirectoryPath(directory), PLAN_FILE_NAME);
   }
 
   getStatusFilePath(directory: string): string {
-    return joinExecutionPath(
-      this.pathStyle,
-      this.getPlanningDirectoryPath(directory),
-      STATUS_FILE_NAME,
-    );
+    return joinExecutionPath(this.getPlanningDirectoryPath(directory), STATUS_FILE_NAME);
   }
 
   private normalizeRepositoryDirectory(repoDirectory: string): string {
@@ -253,7 +227,7 @@ export class ManagedPathService {
     }
 
     try {
-      return normalizeExecutionRoot(repoDirectory, this.pathStyle);
+      return normalizeExecutionRoot(repoDirectory);
     } catch (error) {
       throw new InvalidManagedWorktreePathError(
         repoDirectory,

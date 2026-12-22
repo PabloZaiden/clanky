@@ -5,19 +5,11 @@
 import { randomUUID } from "node:crypto";
 import type { FileSystemConditions, FileSystemLock } from "../contracts/schemas/file-system";
 import { DomainError } from "../domain/domain-error";
-import { executionPathsEqual, relativeExecutionPath, type ExecutionPathStyle } from "./execution-path";
+import { executionPathsEqual, isExecutionPathWithinRoot } from "./execution-path";
 
 interface StoredLock extends FileSystemLock {
   key: string;
   ownerId: string;
-  pathStyle: ExecutionPathStyle;
-}
-
-export function containsExecutionPath(parent: string, child: string, style: ExecutionPathStyle): boolean {
-  const relative = relativeExecutionPath(parent, child, style);
-  return relative === "" || (
-    relative !== ".." && !relative.startsWith("../") && !relative.startsWith("/")
-  );
 }
 
 export class FileSystemLocks {
@@ -32,20 +24,20 @@ export class FileSystemLocks {
 
   applicable(key: string, path: string): FileSystemLock[] {
     return this.active(key).filter((lock) => (
-      executionPathsEqual(lock.path, path, lock.pathStyle)
-      || (lock.depth === "infinity" && containsExecutionPath(lock.path, path, lock.pathStyle))
+      executionPathsEqual(lock.path, path)
+      || (lock.depth === "infinity" && isExecutionPathWithinRoot(lock.path, path))
     )).map(({ path: root, token, scope, depth, owner, expiresAt }) => ({
       path: root, token, scope, depth, owner, expiresAt,
     }));
   }
 
   tokens(
-    { key, path, etags, conditions, style }: {
-      key: string; path: string; etags: readonly string[]; conditions?: FileSystemConditions; style: ExecutionPathStyle;
+    { key, path, etags, conditions }: {
+      key: string; path: string; etags: readonly string[]; conditions?: FileSystemConditions;
     },
   ): Set<string> {
     const lists = conditions?.davIf?.filter((list) => (
-      list.path === undefined || executionPathsEqual(list.path, path, style)
+      list.path === undefined || executionPathsEqual(list.path, path)
     ));
     const supplied = new Set<string>();
     if (!lists?.length) return supplied;
@@ -79,13 +71,13 @@ export class FileSystemLocks {
     },
   ): void {
     const locks = this.active(key).filter((lock) => (
-      executionPathsEqual(lock.path, path, lock.pathStyle)
-      || (lock.depth === "infinity" && containsExecutionPath(lock.path, path, lock.pathStyle))
-      || (recursive && containsExecutionPath(path, lock.path, lock.pathStyle))
+      executionPathsEqual(lock.path, path)
+      || (lock.depth === "infinity" && isExecutionPathWithinRoot(lock.path, path))
+      || (recursive && isExecutionPathWithinRoot(path, lock.path))
     ));
     for (const lock of locks) {
       const satisfied = lock.scope === "exclusive" ? supplied.has(lock.token) : locks.some((other) => (
-        other.scope === "shared" && executionPathsEqual(other.path, lock.path, lock.pathStyle)
+        other.scope === "shared" && executionPathsEqual(other.path, lock.path)
         && supplied.has(other.token)
       ));
       if (!satisfied) throw new DomainError("file_system_locked", "A DAV lock token is required.");
@@ -99,9 +91,9 @@ export class FileSystemLocks {
     }
     if (active.some((lock) => (
       (lock.scope === "exclusive" || input.scope === "exclusive")
-      && (executionPathsEqual(lock.path, input.path, input.pathStyle)
-        || (lock.depth === "infinity" && containsExecutionPath(lock.path, input.path, input.pathStyle))
-        || (input.depth === "infinity" && containsExecutionPath(input.path, lock.path, input.pathStyle)))
+      && (executionPathsEqual(lock.path, input.path)
+        || (lock.depth === "infinity" && isExecutionPathWithinRoot(lock.path, input.path))
+        || (input.depth === "infinity" && isExecutionPathWithinRoot(input.path, lock.path)))
     ))) {
       throw new DomainError("file_system_locked", "The resource is already locked.");
     }
@@ -119,7 +111,7 @@ export class FileSystemLocks {
   }): FileSystemLock {
     const lock = this.active(key).find((entry) => (
       entry.ownerId === ownerId && tokens.has(entry.token)
-      && executionPathsEqual(entry.path, path, entry.pathStyle)
+      && executionPathsEqual(entry.path, path)
     ));
     if (!lock) throw new DomainError("file_system_precondition_failed", "No matching DAV lock.");
     lock.expiresAt = Date.now() + seconds * 1_000;
@@ -134,7 +126,7 @@ export class FileSystemLocks {
   unlock({ key, path, token, ownerId }: { key: string; path: string; token: string; ownerId: string }): void {
     const lock = this.active(key).find((entry) => (
       entry.token === token && entry.ownerId === ownerId
-      && executionPathsEqual(entry.path, path, entry.pathStyle)
+      && executionPathsEqual(entry.path, path)
     ));
     if (!lock) throw new DomainError("file_system_conflict", "No matching DAV lock.");
     this.locks.delete(token);
@@ -156,9 +148,9 @@ export class FileSystemLocks {
     }
   }
 
-  remove(key: string, path: string, style: ExecutionPathStyle): void {
+  remove(key: string, path: string): void {
     for (const lock of this.active(key)) {
-      if (containsExecutionPath(path, lock.path, style)) this.locks.delete(lock.token);
+      if (isExecutionPathWithinRoot(path, lock.path)) this.locks.delete(lock.token);
     }
   }
 }

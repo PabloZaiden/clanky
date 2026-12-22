@@ -1,20 +1,9 @@
-import { mkdir } from "node:fs/promises";
-import { join } from "node:path";
-
 export const SECRET_TOOL = "clanky_request_secret";
 const PREFIX = "Secret request: ";
 
 export function secretRequest(prompt: string): Record<string, unknown> | undefined {
   const line = prompt.split("\n").find((value) => value.includes(PREFIX));
   return line ? JSON.parse(line.slice(line.indexOf(PREFIX) + PREFIX.length)) : undefined;
-}
-
-export async function secretUnavailable(prompt: string, directory: string): Promise<string> {
-  if (!prompt.includes("<promise>PLAN_READY</promise>")) return "Secret tool unavailable.";
-  await mkdir(join(directory, ".clanky-planning"), { recursive: true });
-  await Bun.write(join(directory, ".clanky-planning", "plan.md"), "# CLI integration\nUse only provisioned credentials in autonomous execution.");
-  await Bun.write(join(directory, ".clanky-planning", "status.md"), "No secret requested; awaiting plan review.");
-  return "Secret tool unavailable.\n<promise>PLAN_READY</promise>";
 }
 
 export async function consumeSecretFile(result: unknown): Promise<string> {

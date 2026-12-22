@@ -6,6 +6,7 @@ import {
   availablePort,
   compiledClankyCommand,
   meshJsonRequest,
+  runMeshCleanup,
   startMeshNode,
   startTlsProxy,
   stopMeshNode,
@@ -29,13 +30,14 @@ test("an upgraded relay reconnects to its paired controller without the legacy i
   const proxy: Pick<ManagedMeshNode, "dataDir" | "meshEndpoint" | "tlsProxy"> = { dataDir };
   let relay: { child: Bun.Subprocess; stderr: Promise<string> } | undefined;
   let controller: ManagedMeshNode | undefined;
+  let failure: unknown;
   async function stopRelay(): Promise<void> {
     if (!relay) return;
     if (relay.child.exitCode === null) {
       relay.child.kill();
       if (!await waitForExit(relay.child, 3_000)) relay.child.kill("SIGKILL");
     }
-    await relay.child.exited;
+    await Promise.all([relay.child.exited, relay.stderr]);
   }
   try {
     const relayHome = join(directory, "relay-home");
@@ -97,10 +99,10 @@ test("an upgraded relay reconnects to its paired controller without the legacy i
     const paired = await meshJsonRequest<PairingStatus>(controller, "/api/mesh/relay", {
       body: { name: "test-relay", relayUrl },
     });
-    expect(paired.status, JSON.stringify(paired.body)).toBe(201);
+    expect(paired.status).toBe(201);
     const migratedRelayFingerprint = paired.body.relays[0]?.relayFingerprint;
     if (!migratedRelayFingerprint) {
-      throw new Error(`Missing relay fingerprint after pairing: ${JSON.stringify(paired.body)}`);
+      throw new Error("Missing relay fingerprint after pairing");
     }
     expect(migratedRelayFingerprint).toMatch(/^sha256:[a-f0-9]{64}$/);
     expect(migratedRelayFingerprint).not.toBe(fingerprint);
@@ -108,14 +110,14 @@ test("an upgraded relay reconnects to its paired controller without the legacy i
     const pairedController = controller;
     async function waitForConnection(connected: boolean): Promise<void> {
       await pollUntil(
-        () => meshJsonRequest<PairingStatus>(pairedController, "/api/mesh/relay"),
+        (signal) => meshJsonRequest<PairingStatus>(pairedController, "/api/mesh/relay", { signal }),
         ({ status, body }) => status === 200 && body.relays.some((entry) =>
           entry.name === "test-relay" && entry.relayFingerprint === migratedRelayFingerprint
           && entry.connected === connected),
         {
           description: `existing relay pairing to be ${connected ? "connected" : "disconnected"}`,
           timeoutMs: MESH_OPERATION_TIMEOUT_MS,
-          formatLastObserved: ({ body }) => JSON.stringify(body),
+          formatLastObserved: ({ status, body }) => `HTTP ${status}, connected: ${body.relays?.map((entry) => entry.connected).join(", ")}`,
         },
       );
     }
@@ -140,19 +142,19 @@ test("an upgraded relay reconnects to its paired controller without the legacy i
     expect(descriptor.body.fingerprint).toBe(migratedRelayFingerprint);
     expect(descriptor.body.signingKeyMigration?.previousFingerprint).toBe(fingerprint);
     expect(descriptor.body.signingKeyMigration?.nextFingerprint).toBe(migratedRelayFingerprint);
-    const relayHealth = await fetch(`http://127.0.0.1:${port}/api/health`).then((res) => res.json()) as {
+    const relayHealth = await meshJsonRequest<{
       ok: boolean;
       cryptoMigration?: {
         relaySigningAlgorithm: string;
-        relayLegacyKeyRetained: boolean;
         controllerMigrated: boolean;
         controllerKeyAlgorithm: string | null;
       };
-    };
-    expect(relayHealth.ok).toBe(true);
-    expect(relayHealth.cryptoMigration?.relaySigningAlgorithm).toBe("p384");
-    expect(relayHealth.cryptoMigration?.controllerKeyAlgorithm).toBe("p384");
-    expect(relayHealth.cryptoMigration?.controllerMigrated).toBe(true);
+    }>({ baseUrl: `http://127.0.0.1:${port}`, dataDir }, "/api/health");
+    expect(relayHealth.status).toBe(200);
+    expect(relayHealth.body.ok).toBe(true);
+    expect(relayHealth.body.cryptoMigration?.relaySigningAlgorithm).toBe("p384");
+    expect(relayHealth.body.cryptoMigration?.controllerKeyAlgorithm).toBe("p384");
+    expect(relayHealth.body.cryptoMigration?.controllerMigrated).toBe(true);
     await waitForConnection(true);
 
     // A v8 worker discovering the upgraded relay must see generation 8 advertised
@@ -195,13 +197,22 @@ test("an upgraded relay reconnects to its paired controller without the legacy i
       stdout: "ignore",
       stderr: "pipe",
     });
-    const exited = await waitForExit(mismatch, 5_000);
-    if (!exited) mismatch.kill("SIGKILL");
-    const exitCode = await mismatch.exited;
-    expect(exitCode).not.toBe(0);
+    const stderr = new Response(mismatch.stderr).text();
+    try {
+      expect(await waitForExit(mismatch, 5_000), "Relay must reject an unrelated controller on its own").toBe(true);
+      expect(mismatch.signalCode).toBeNull();
+      expect(await mismatch.exited).not.toBe(0);
+    } finally {
+      if (mismatch.exitCode === null && mismatch.signalCode === null) mismatch.kill("SIGKILL");
+      await Promise.all([mismatch.exited, stderr]);
+    }
+  } catch (error) {
+    failure = error;
   } finally {
-    await Promise.all([stopTlsProxy(proxy), stopRelay(), controller && stopMeshNode(controller)]);
-    await rm(directory, { recursive: true, force: true });
+    await runMeshCleanup([
+      () => stopTlsProxy(proxy), stopRelay, () => controller && stopMeshNode(controller),
+      () => rm(directory, { recursive: true, force: true }),
+    ], failure);
   }
 });
 
@@ -211,6 +222,7 @@ test("relay preserves migrated P-384 worker across stale Ed25519 authorization s
   const relayHome = join(directory, "relay-home");
   let relay: { child: Bun.Subprocess; stderr: Promise<string> } | undefined;
   const sockets: WebSocket[] = [];
+  let failure: unknown;
 
   function makeSigningKey(algorithm: "ed25519" | "p384") {
     const pair = algorithm === "ed25519"
@@ -267,6 +279,11 @@ test("relay preserves migrated P-384 worker across stale Ed25519 authorization s
     relayFingerprint?: string;
     expiresAt?: string;
     path?: string;
+    transactionId?: string;
+    workerCount?: number;
+    clientCount?: number;
+    requestId?: string;
+    streamId?: string;
   }
 
   interface ControlPeer {
@@ -381,7 +398,7 @@ test("relay preserves migrated P-384 worker across stale Ed25519 authorization s
       signature: key.signPayload(payload),
     }));
     const ack = await peer.nextFrame();
-    expect(ack.type, JSON.stringify(ack)).toBe("auth.ok");
+    expect(ack.type).toBe("auth.ok");
   }
 
   async function replaceAuthorization(
@@ -412,7 +429,10 @@ test("relay preserves migrated P-384 worker across stale Ed25519 authorization s
       transactionId,
     }));
     const ack = await controllerPeer.nextFrame();
-    expect(ack.type, JSON.stringify(ack)).toBe("authorization.ack");
+    expect(ack.type).toBe("authorization.ack");
+    expect(ack.transactionId).toBe(transactionId);
+    expect(ack.workerCount).toBe(workers.length);
+    expect(ack.clientCount).toBe(0);
   }
 
   try {
@@ -497,9 +517,13 @@ test("relay preserves migrated P-384 worker across stale Ed25519 authorization s
     }));
     const offer = await worker1Peer.nextFrame();
     expect(offer.type).toBe("stream.offer");
+    expect(offer.requestId).toBe(requestId);
+    expect(offer.streamId).toBeTruthy();
     expect(offer.path).toBe("/api/mesh/internal/protocol");
     const ticket = await controllerPeer.nextFrame();
     expect(ticket.type).toBe("stream.ticket");
+    expect(ticket.requestId).toBe(requestId);
+    expect(ticket.streamId).toBe(offer.streamId);
 
     // Revoking worker2 while still sending stale Ed25519 for worker1 disconnects worker2 only.
     const worker2Close = worker2Peer.waitForClose();
@@ -520,21 +544,20 @@ test("relay preserves migrated P-384 worker across stale Ed25519 authorization s
       { nodeId: worker1NodeId, publicKey: worker1Other.publicKey, fingerprint: worker1Other.fingerprint },
     ]);
     expect(await worker1Close).toEqual({ code: 4401, reason: "Worker identity changed" });
+  } catch (error) {
+    failure = error;
   } finally {
-    for (const ws of sockets) {
-      try {
-        ws.close();
-      } catch {
-        // Ignore already-closed test sockets.
-      }
-    }
-    if (relay) {
-      if (relay.child.exitCode === null) {
-        relay.child.kill();
-        if (!await waitForExit(relay.child, 3_000)) relay.child.kill("SIGKILL");
-      }
-      await relay.child.exited;
-    }
-    await rm(directory, { recursive: true, force: true });
+    await runMeshCleanup([
+      ...sockets.map((socket) => () => socket.close()),
+      async () => {
+        if (!relay) return;
+        if (relay.child.exitCode === null) {
+          relay.child.kill();
+          if (!await waitForExit(relay.child, 3_000)) relay.child.kill("SIGKILL");
+        }
+        await Promise.all([relay.child.exited, relay.stderr]);
+      },
+      () => rm(directory, { recursive: true, force: true }),
+    ], failure);
   }
 });

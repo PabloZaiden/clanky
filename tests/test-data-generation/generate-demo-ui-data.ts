@@ -13,19 +13,6 @@
 
 import { mkdir } from "fs/promises";
 import { join, resolve } from "path";
-import { migrations } from "../../src/persistence/migrations";
-
-interface DatabaseModule {
-  closeDatabase: () => void;
-  getDatabase: () => {
-    exec: (sql: string) => void;
-    query: (sql: string) => {
-      all: () => unknown[];
-      get: () => unknown;
-    };
-  };
-  initializeDatabase: () => Promise<void>;
-}
 
 interface CliOptions {
   dataDir: string;
@@ -79,18 +66,14 @@ async function writeRuntimeArtifacts(dataDir: string): Promise<{
   };
 }
 
-async function loadDatabaseModule(): Promise<DatabaseModule> {
-  return await import("../../src/persistence/database");
-}
-
 async function applySeedToDatabase(dataDir: string, sqlPath: string): Promise<void> {
-  process.env["CLANKY_DATA_DIR"] = dataDir;
-  const database = await loadDatabaseModule();
-  await database.initializeDatabase();
-
-  try {
+  const { closeDatabase, getDatabase, initializeDatabase } = await import("../../src/persistence/database");
+  const { getSchemaVersion, migrations } = await import("../../src/persistence/migrations");
+  await initializeDatabase(dataDir, { databaseUrl: null });
+  {
+    await using _connection = { [Symbol.asyncDispose]: closeDatabase };
     const sql = await Bun.file(sqlPath).text();
-    const db = database.getDatabase();
+    const db = getDatabase();
     db.exec(sql);
 
     const foreignKeyFailures = db.query("PRAGMA foreign_key_check").all();
@@ -100,24 +83,19 @@ async function applySeedToDatabase(dataDir: string, sqlPath: string): Promise<vo
       );
     }
 
-    const obsoleteTables = db.query(`
+    const obsoleteTables = db.query<{ name: string }, []>(`
       SELECT name
       FROM sqlite_master
       WHERE type = 'table'
         AND name IN ('ssh_server_sessions', 'port_forwards', 'execution_nodes')
       ORDER BY name
-    `).all() as Array<{ name?: unknown }>;
+    `).all();
     if (obsoleteTables.length > 0) {
-      const names = obsoleteTables
-        .map((row) => row.name)
-        .filter((name): name is string => typeof name === "string");
+      const names = obsoleteTables.map((row) => row.name);
       throw new Error(`Demo seed requires the consolidated schema; obsolete tables remain: ${names.join(", ")}`);
     }
 
-    const schemaVersionRow = db.query(
-      "SELECT MAX(version) AS version FROM schema_migrations",
-    ).get() as { version?: unknown };
-    const schemaVersion = schemaVersionRow.version;
+    const schemaVersion = getSchemaVersion(db);
     const currentSchemaVersion = migrations.at(-1)?.version;
     if (schemaVersion !== currentSchemaVersion) {
       throw new Error(
@@ -139,15 +117,10 @@ async function applySeedToDatabase(dataDir: string, sqlPath: string): Promise<vo
       ["automation_run_transcript_entries", "user_id = 'demo-user' AND automation_run_id LIKE 'demo-%'"],
     ];
     for (const [table, predicate] of requiredDemoRows) {
-      const row = db.query(`SELECT COUNT(*) AS count FROM ${table} WHERE ${predicate}`).get() as {
-        count?: unknown;
-      };
-      if (typeof row.count !== "number" || row.count === 0) {
+      if (!db.query(`SELECT 1 FROM ${table} WHERE ${predicate} LIMIT 1`).get()) {
         throw new Error(`Demo seed did not create required rows in ${table}`);
       }
     }
-  } finally {
-    database.closeDatabase();
   }
 }
 

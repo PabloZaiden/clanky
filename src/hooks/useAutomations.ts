@@ -18,38 +18,8 @@ function sortAutomations(automations: Automation[]): Automation[] {
   return [...automations].sort((left, right) => right.config.updatedAt.localeCompare(left.config.updatedAt));
 }
 
-function upsertAutomation(automations: Automation[], automation: Automation): Automation[] {
-  return sortAutomations([...automations.filter((item) => item.config.id !== automation.config.id), automation]);
-}
-
-function sortRuns(runs: AutomationRun[]): AutomationRun[] {
-  return [...runs].sort((left, right) => right.createdAt.localeCompare(left.createdAt));
-}
-
-function upsertRun(runs: AutomationRun[], run: AutomationRun): AutomationRun[] {
-  return sortRuns([...runs.filter((item) => item.id !== run.id), run]);
-}
-
-interface AutomationCollection {
-  automations: Automation[];
-  runsByAutomationId: Record<string, AutomationRun[]>;
-}
-
-function reconcileAutomation(previous: AutomationCollection | undefined, automation: Automation | null): AutomationCollection | undefined {
-  return automation ? {
-    automations: upsertAutomation(previous?.automations ?? [], automation),
-    runsByAutomationId: previous?.runsByAutomationId ?? {},
-  } : previous;
-}
-
-function reconcileRun(previous: AutomationCollection | undefined, run: AutomationRun | null): AutomationCollection | undefined {
-  return run ? {
-    automations: previous?.automations ?? [],
-    runsByAutomationId: {
-      ...previous?.runsByAutomationId,
-      [run.automationId]: upsertRun(previous?.runsByAutomationId[run.automationId] ?? [], run),
-    },
-  } : previous;
+function reconcileAutomation(previous: Automation[] = [], automation: Automation): Automation[] {
+  return sortAutomations([...previous.filter((item) => item.config.id !== automation.config.id), automation]);
 }
 
 function getDownloadFilename(response: Response): string {
@@ -60,11 +30,9 @@ function getDownloadFilename(response: Response): string {
 
 export interface UseAutomationsResult {
   automations: Automation[];
-  runsByAutomationId: Record<string, AutomationRun[]>;
   loading: boolean;
   error: string | null;
   refresh: () => Promise<void>;
-  refreshRuns: (automationId: string) => Promise<void>;
   createAutomation: (request: CreateAutomationRequest) => Promise<Automation | null>;
   exportAutomation: (id: string) => Promise<void>;
   importAutomation: (workspaceId: string, payload: unknown) => Promise<Automation | null>;
@@ -100,46 +68,49 @@ export interface UseAutomationsResult {
   purgeRuns: (automationId: string, request?: Partial<DeleteAutomationRunsRequest>) => Promise<string[]>;
 }
 
+export interface AutomationHistory {
+  automationId: string | undefined;
+  runs: AutomationRun[] | undefined;
+  error: string | undefined;
+}
+
+export function useAutomationHistory(automationId: string | undefined): AutomationHistory {
+  const history = useLiveQuery({
+    enabled: Boolean(automationId),
+    deps: [automationId],
+    load: async (signal) => {
+      if (!automationId) return undefined;
+      const runs = await apiRequest<AutomationRun[]>(`/api/automations/${encodeURIComponent(automationId)}/runs`, {
+        signal,
+        action: "Fetch automation runs",
+        fallbackMessage: "Failed to fetch automation runs",
+      });
+      return { automationId, runs: runs.sort((left, right) => right.createdAt.localeCompare(left.createdAt)) };
+    },
+    realtime: { resources: ["automation-runs"], scopes: automationId ? [automationId] : undefined },
+  });
+  return {
+    automationId,
+    runs: history.data?.automationId === automationId ? history.data?.runs : undefined,
+    error: history.error?.message,
+  };
+}
+
 export function useAutomations(): UseAutomationsResult {
   const [error, setError] = useState<string | null>(null);
-  const query = useLiveQuery<AutomationCollection>({
-    load: async (signal, previous) => {
-      const automations = await apiRequest<Automation[]>("/api/automations", {
-        signal,
-        action: "Fetch automations",
-        fallbackMessage: "Failed to fetch automations",
-      });
-      const existingIds = new Set(automations.map((automation) => automation.config.id));
-      const runs = await Promise.all(Object.keys(previous?.runsByAutomationId ?? {})
-        .filter((id) => existingIds.has(id))
-        .map(async (automationId) => [automationId, sortRuns(await apiRequest<AutomationRun[]>(`/api/automations/${automationId}/runs`, {
-          signal,
-          action: "Fetch automation runs",
-          fallbackMessage: "Failed to fetch automation runs",
-        }))] as const));
-      return { automations: sortAutomations(automations), runsByAutomationId: Object.fromEntries(runs) };
-    },
-    realtime: { resources: ["automations", "automation-runs"] },
+  const query = useLiveQuery<Automation[]>({
+    load: async (signal) => sortAutomations(await apiRequest<Automation[]>("/api/automations", {
+      signal,
+      action: "Fetch automations",
+      fallbackMessage: "Failed to fetch automations",
+    })),
+    realtime: { resources: ["automations"] },
   });
-  const automations = query.data?.automations ?? [];
-  const runsByAutomationId = query.data?.runsByAutomationId ?? {};
-  const mutate = query.mutate;
+  const { mutate, refresh: refreshList } = query;
   const refresh = useCallback(async () => {
     setError(null);
-    await query.refresh();
-  }, [query.refresh]);
-
-  const refreshRuns = useCallback(async (automationId: string): Promise<void> => {
-    try {
-      setError(null);
-      await mutate(async () => automationId, (previous, id) => previous ? {
-        ...previous,
-        runsByAutomationId: { ...previous.runsByAutomationId, [id]: previous.runsByAutomationId[id] ?? [] },
-      } : { automations: [], runsByAutomationId: { [id]: [] } });
-    } catch (error) {
-      setError(String(error));
-    }
-  }, [mutate]);
+    await refreshList();
+  }, [refreshList]);
 
   const requestAutomation = useCallback(async <T>(
     path: string,
@@ -147,7 +118,7 @@ export function useAutomations(): UseAutomationsResult {
     fallback: string,
     requestOptions: {
       rethrowErrors?: boolean;
-      reconcile?: (previous: AutomationCollection | undefined, result: T) => AutomationCollection | undefined;
+      reconcile?: (previous: Automation[] | undefined, result: T) => Automation[] | undefined;
     } = {},
   ): Promise<T | null> => {
     try {
@@ -363,12 +334,8 @@ export function useAutomations(): UseAutomationsResult {
     const result = await requestAutomation<{ success: boolean }>(`/api/automations/${id}`, {
       method: "DELETE",
     }, "Failed to delete automation", {
-      reconcile: (previous, result) => {
-        if (!previous || !result.success) return previous;
-        const runsByAutomationId = { ...previous.runsByAutomationId };
-        delete runsByAutomationId[id];
-        return { automations: previous.automations.filter((automation) => automation.config.id !== id), runsByAutomationId };
-      },
+      reconcile: (previous, result) => result.success
+        ? previous?.filter((automation) => automation.config.id !== id) : previous,
     });
     return result?.success ?? false;
   }, [requestAutomation]);
@@ -377,14 +344,14 @@ export function useAutomations(): UseAutomationsResult {
     return await requestAutomation<AutomationRun>(`/api/automations/${id}/run`, {
       method: "POST",
       body: JSON.stringify(request),
-    }, "Failed to run automation", { reconcile: reconcileRun });
+    }, "Failed to run automation");
   }, [requestAutomation]);
 
   const interruptAutomation = useCallback(async (id: string) => {
     return await requestAutomation<AutomationRun>(`/api/automations/${id}/interrupt`, {
       method: "POST",
       body: JSON.stringify({}),
-    }, "Failed to interrupt automation", { reconcile: reconcileRun });
+    }, "Failed to interrupt automation");
   }, [requestAutomation]);
 
   const pauseAutomation = useCallback(async (id: string) => {
@@ -404,43 +371,27 @@ export function useAutomations(): UseAutomationsResult {
   const deleteRun = useCallback(async (runId: string) => {
     const result = await requestAutomation<{ success: boolean }>(`/api/automation-runs/${runId}`, {
       method: "DELETE",
-    }, "Failed to delete automation run", {
-      reconcile: (previous, result) => previous && result.success ? {
-        ...previous,
-        runsByAutomationId: Object.fromEntries(Object.entries(previous.runsByAutomationId)
-          .map(([automationId, runs]) => [automationId, runs.filter((run) => run.id !== runId)])),
-      } : previous,
-    });
+    }, "Failed to delete automation run");
     return result?.success ?? false;
   }, [requestAutomation]);
 
   const purgeRuns = useCallback(async (automationId: string, request: Partial<DeleteAutomationRunsRequest> = {}) => {
-    const result = await requestAutomation<{ success: boolean; deletedRunIds: string[] }>(`/api/automations/${automationId}/runs`, {
+    setError(null);
+    const result = await mutate((signal) => apiRequest<{ deletedRunIds: string[] }>(`/api/automations/${automationId}/runs`, {
       method: "DELETE",
+      signal,
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(request),
-    }, "Failed to purge automation runs", {
-      reconcile: (previous, result) => {
-        if (!previous) return previous;
-        const deleted = new Set(result.deletedRunIds);
-        return {
-          ...previous,
-          runsByAutomationId: {
-            ...previous.runsByAutomationId,
-            [automationId]: (previous.runsByAutomationId[automationId] ?? []).filter((run) => !deleted.has(run.id)),
-          },
-        };
-      },
-    });
-    return result?.deletedRunIds ?? [];
-  }, [requestAutomation]);
+      action: "Purge automation runs",
+    }));
+    return result.deletedRunIds;
+  }, [mutate]);
 
   return {
-    automations,
-    runsByAutomationId,
+    automations: query.data ?? [],
     loading: query.data === undefined && query.loading,
     error: error ?? (query.error ? String(query.error) : null),
     refresh,
-    refreshRuns,
     createAutomation,
     exportAutomation,
     importAutomation,

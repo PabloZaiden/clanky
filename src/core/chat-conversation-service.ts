@@ -36,7 +36,6 @@ import { createTimestamp } from "@/shared/events";
 import {
   AgentStreamCheckpointPolicy,
   type AgentStreamEventResult,
-  type AgentStreamHandle,
 } from "./agent-stream-controller";
 import { chatEventEmitter, SimpleEventEmitter } from "./event-emitter";
 import { TranscriptMemoryIndex } from "./transcript-memory-index";
@@ -130,7 +129,7 @@ function isTurnProgressEvent(event: AgentEvent): boolean {
 interface ActiveChatStream {
   owner: CurrentUser;
   execution?: WorkspaceExecutionContext;
-  handle: Pick<AgentStreamHandle, "close">;
+  handle: { close(): void };
   generation: number;
   completion: Promise<void>;
   streamState?: ChatStreamConsumptionState;

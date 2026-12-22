@@ -22,7 +22,7 @@ import {
 import { KeyedOperationQueue } from "../utils/keyed-operation-queue";
 import { attachmentUploadService } from "./attachment-upload-service";
 import { closeCommandExecutor, resolveCommandExecutorDirectory, type CommandExecutor } from "./command-executor";
-import { dirnameExecutionPath, executionPathsEqual, type ExecutionPathStyle } from "./execution-path";
+import { dirnameExecutionPath, executionPathsEqual } from "./execution-path";
 import { executionHostService } from "./execution-host-service";
 import { GitService } from "./git";
 import { ManagedPathService } from "./managed-path-service";
@@ -66,10 +66,9 @@ export class ConversationAttachmentService {
   references(options: {
     context: AttachmentContext;
     directory: string;
-    pathStyle: ExecutionPathStyle;
     message: AttachmentMessage;
   }): AttachmentFileReference[] {
-    const paths = new ManagedPathService(options.pathStyle);
+    const paths = new ManagedPathService();
     return (options.message.attachments ?? []).flatMap((attachment, index) =>
       getMessageAttachmentKind(attachment) === "image" && options.message.question?.imageDelivery !== "file" ? [] : [{
         attachmentIndex: index,
@@ -117,7 +116,7 @@ export class ConversationAttachmentService {
         return {
           files,
           ...(context ? {
-            directory: new ManagedPathService(context.executor.pathStyle)
+            directory: new ManagedPathService()
               .getConversationAttachmentDirectory(context.directory, this.token(options.context)),
           } : {}),
         };
@@ -138,7 +137,7 @@ export class ConversationAttachmentService {
     const executor = await this.getExecutor(options);
     try {
       const directory = await resolveCommandExecutorDirectory(executor, options.directory);
-      const paths = new ManagedPathService(executor.pathStyle);
+      const paths = new ManagedPathService();
       const token = this.token(options.context);
       await this.assertManagedDirectories(executor, paths.getConversationAttachmentDirectory(directory, token), directory);
       await rememberAttachmentLocation(options.context, {
@@ -157,13 +156,12 @@ export class ConversationAttachmentService {
 
   private async materializeMessage(context: MaterializationContext, message: AttachmentMessage): Promise<AttachmentFileReference[]> {
     const files = this.references({
-      context: context.context, directory: context.directory,
-      pathStyle: context.executor.pathStyle, message,
+      context: context.context, directory: context.directory, message,
     });
     for (const { attachmentIndex, path } of files) {
       context.signal?.throwIfAborted();
       const attachment = message.attachments![attachmentIndex]!;
-      await this.assertManagedDirectories(context.executor, dirnameExecutionPath(path, context.executor.pathStyle), context.directory);
+      await this.assertManagedDirectories(context.executor, dirnameExecutionPath(path), context.directory);
       const existing = await context.executor.getFileMetadata(path, { includeContentHash: false, signal: context.signal });
       if (existing && (existing.kind !== "file" || existing.isSymbolicLink)) {
         throw new DomainError("attachment_location_invalid", "An attachment destination is not an owned regular file.");
@@ -213,13 +211,13 @@ export class ConversationAttachmentService {
   }
 
   private async assertManagedDirectories(executor: CommandExecutor, path: string, directory: string): Promise<void> {
-    for (let current = path; !executionPathsEqual(current, directory, executor.pathStyle);) {
+    for (let current = path; !executionPathsEqual(current, directory);) {
       const metadata = await executor.getFileMetadata(current, { includeContentHash: false });
       if (metadata && (metadata.kind !== "directory" || metadata.isSymbolicLink)) {
         throw new DomainError("attachment_location_invalid", "The managed attachment directory is not valid.");
       }
-      const parent = dirnameExecutionPath(current, executor.pathStyle);
-      if (executionPathsEqual(parent, current, executor.pathStyle)) {
+      const parent = dirnameExecutionPath(current);
+      if (executionPathsEqual(parent, current)) {
         throw new DomainError("attachment_location_invalid", "The attachment path is outside its managed directory.");
       }
       current = parent;
@@ -227,7 +225,7 @@ export class ConversationAttachmentService {
   }
 
   async cleanupLocation(executor: CommandExecutor, directory: string, contextToken: string): Promise<void> {
-    const root = new ManagedPathService(executor.pathStyle).getConversationAttachmentDirectory(directory, contextToken);
+    const root = new ManagedPathService().getConversationAttachmentDirectory(directory, contextToken);
     await this.assertManagedDirectories(executor, root, directory);
     const metadata = await executor.getFileMetadata(root, { includeContentHash: false });
     if (metadata && !await executor.deletePath(root, { kind: "directory", recursive: true })) {

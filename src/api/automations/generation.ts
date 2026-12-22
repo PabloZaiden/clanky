@@ -133,7 +133,7 @@ async function prepareGenerateAutomationCode(
     if (chatId !== automation.config.generationChatId) {
       return errorResponse("generation_chat_mismatch", "The generation conversation is no longer current", 409);
     }
-    const chat = await automationManager.getGenerationChat(automation.config.id);
+    const chat = await automationManager.getGenerationChat(automation.config.id, "summary");
     if (!chat || chat.config.id !== chatId) {
       return errorResponse("generation_chat_not_found", "The generation conversation no longer exists", 404);
     }
@@ -287,7 +287,7 @@ function createGenerateAutomationCodeStream(
             ...prepared,
             signal: executionController.signal,
           });
-          const chat = await automationManager.getGenerationChat(automationId);
+          const chat = await automationManager.getGenerationChat(automationId, "full");
           if (!chat || chat.config.id !== prepared.chatId) {
             throw new Error("Generation chat disappeared before the result was returned");
           }

@@ -16,7 +16,7 @@ import type {
   UseTerminalSessionsResult,
   UseWorkerUpdateJobsResult,
 } from "../../hooks";
-import { RenameSessionModal } from "../RenameSessionModal";
+import { RenameModal } from "../RenameModal";
 import { RenameWorkerModal, type RenameWorkerTarget } from "../RenameWorkerModal";
 import { UpdateWorkerModal, type UpdateWorkerTarget } from "../UpdateWorkerModal";
 import { getRouteString } from "./route-fields";
@@ -85,7 +85,13 @@ export function useShellDialogComposition({
   const [deleteAutomationPending, setDeleteAutomationPending] = useState(false);
   const [purgeAutomationTarget, setPurgeAutomationTarget] = useState<Automation | null>(null);
   const [purgeAutomationPending, setPurgeAutomationPending] = useState(false);
+  const [purgeError, setPurgeError] = useState<string | null>(null);
   const [quickChatCreating, setQuickChatCreating] = useState(false);
+
+  const openPurgeAutomation = useCallback((automation: Automation) => {
+    setPurgeError(null);
+    setPurgeAutomationTarget(automation);
+  }, []);
 
   const openRenameTerminalSession = useCallback((target: TerminalSessionActionTarget) => {
     setRenameTerminalSessionTarget(target);
@@ -217,15 +223,16 @@ export function useShellDialogComposition({
       return;
     }
     setPurgeAutomationPending(true);
+    setPurgeError(null);
     try {
       await automations.purgeRuns(purgeAutomationTarget.config.id);
       setPurgeAutomationTarget(null);
     } catch (error) {
-      onError(String(error));
+      setPurgeError(error instanceof Error ? error.message : String(error));
     } finally {
       setPurgeAutomationPending(false);
     }
-  }, [automations, onError, purgeAutomationTarget]);
+  }, [automations, purgeAutomationTarget]);
 
   const handleQuickChat = useCallback(async (): Promise<void> => {
     if (quickChatSettings.loading || quickChatCreating) {
@@ -274,7 +281,8 @@ export function useShellDialogComposition({
 
   const modals = (
     <>
-      <RenameSessionModal
+      <RenameModal
+        target="Terminal"
         isOpen={Boolean(renameTerminalSessionTarget)}
         onClose={() => setRenameTerminalSessionTarget(null)}
         currentName={renameTerminalSessionTarget?.name ?? ""}
@@ -314,14 +322,18 @@ export function useShellDialogComposition({
       />
       <ConfirmModal
         isOpen={Boolean(purgeAutomationTarget)}
-        onClose={() => setPurgeAutomationTarget(null)}
+        onClose={() => {
+          if (!purgeAutomationPending) setPurgeAutomationTarget(null);
+        }}
         onConfirm={() => void purgeAutomationRuns()}
         title="Purge automation runs"
         message={purgeAutomationTarget ? `Purge all completed, failed, skipped, interrupted, and cancelled runs for "${purgeAutomationTarget.config.name}"? This cannot be undone.` : ""}
         confirmLabel="Purge runs"
         variant="danger"
         loading={purgeAutomationPending}
-      />
+      >
+        {purgeError && <p role="alert" className="mt-2 text-sm text-red-600 dark:text-red-400">{purgeError}</p>}
+      </ConfirmModal>
       <Modal
         isOpen={quickChatCreating}
         onClose={() => {}}
@@ -368,7 +380,7 @@ export function useShellDialogComposition({
     openUpdateWorker,
     openRenameWorker,
     setDeleteAutomationTarget,
-    setPurgeAutomationTarget,
+    setPurgeAutomationTarget: openPurgeAutomation,
     dismissModals,
     quickChatCreating,
     handleQuickChat,

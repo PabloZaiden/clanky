@@ -6,17 +6,11 @@ import type { ActiveTurn, CodexFixtureStore } from "./codex-state";
 import type { CodexJsonRpcSession } from "./codex-json-rpc";
 import { buildThread, buildTurn, buildTurnSummary } from "./codex-protocol";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
-import { readCodexImageReceipts } from "./image-input";
-import { createPng } from "../support/png-fixtures";
-import { inspectAttachedFiles } from "./file-input";
-import { SECRET_TOOL, consumeSecretFile, secretRequest, secretUnavailable } from "./secret-file";
 import {
-  BACKGROUND_DELEGATED, backgroundControlRequests, backgroundFollowUp, backgroundWork, readBackgroundFile, type BackgroundWork,
+  BACKGROUND_DELEGATED, backgroundControlRequests, backgroundWork, readBackgroundFile, type BackgroundWork,
 } from "./background-work";
 
 const TOOL_NAME = "clanky_list_workspaces";
-const GENERATED_IMAGE_PROMPT = "Generate a PNG larger than two MiB.";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -26,17 +20,6 @@ function persistedTool(thread: ActiveTurn["thread"]): boolean {
   return thread.dynamicTools.some(
     (definition) => isRecord(definition) && definition["name"] === TOOL_NAME,
   );
-}
-
-function imageReceipts(turn: ActiveTurn["turn"]): string[] {
-  return turn.items.flatMap((item) => {
-    if (!isRecord(item) || item["type"] !== "userMessage") return [];
-    return readCodexImageReceipts(item["content"]);
-  });
-}
-
-function requestsGeneratedImage(turn: ActiveTurn["turn"]): boolean {
-  return JSON.stringify(turn.items).includes(GENERATED_IMAGE_PROMPT);
 }
 
 function readToolText(value: unknown): { contentItems: unknown[]; success: boolean; text: string } {
@@ -56,8 +39,6 @@ function readToolText(value: unknown): { contentItems: unknown[]; success: boole
 async function runWorkspaceListTool(
   active: ActiveTurn,
   rpc: CodexJsonRpcSession,
-  tool = TOOL_NAME,
-  argumentsValue: Record<string, unknown> = {},
 ): Promise<string> {
   const { thread, turn } = active;
   const callId = randomUUID();
@@ -66,8 +47,8 @@ async function runWorkspaceListTool(
     type: "dynamicToolCall",
     id: callId,
     namespace: null,
-    tool,
-    arguments: argumentsValue,
+    tool: TOOL_NAME,
+    arguments: {},
     status: "inProgress",
     contentItems: null,
     success: null,
@@ -85,8 +66,8 @@ async function runWorkspaceListTool(
     turnId: turn.id,
     callId,
     namespace: null,
-    tool,
-    arguments: argumentsValue,
+    tool: TOOL_NAME,
+    arguments: {},
   });
   const toolResult = readToolText(response.result);
   const completedToolItem = {
@@ -104,8 +85,7 @@ async function runWorkspaceListTool(
     turnId: turn.id,
     completedAtMs: Date.now(),
   });
-  return tool === SECRET_TOOL ? await consumeSecretFile(JSON.parse(toolResult.text))
-    : `Clanky workspace list: ${toolResult.text}`;
+  return `Clanky workspace list: ${toolResult.text}`;
 }
 
 function emitAssistantMessage(active: ActiveTurn, text: string, rpc: CodexJsonRpcSession): void {
@@ -135,43 +115,17 @@ function emitAssistantMessage(active: ActiveTurn, text: string, rpc: CodexJsonRp
   });
 }
 
-async function emitGeneratedImage(active: ActiveTurn, rpc: CodexJsonRpcSession): Promise<void> {
-  const { thread, turn } = active;
-  const image = createPng(768, 700);
-  const savedPath = join(thread.cwd, ".clanky-e2e-generated-image.png");
-  const id = randomUUID();
-  await Bun.write(savedPath, image);
-  if (turn.status !== "inProgress") return;
-  rpc.notify("item/started", {
-    item: {
-      type: "imageGeneration",
-      id,
-      status: "inProgress",
-      revisedPrompt: null,
-      result: "",
-      failure: null,
-    },
-    threadId: thread.id,
-    turnId: turn.id,
-    startedAtMs: Date.now(),
-  });
-  const item = {
-    type: "imageGeneration",
-    id,
-    status: "completed",
-    revisedPrompt: null,
-    result: image.toString("base64"),
-    failure: null,
-    savedPath,
-  };
-  turn.items.push(item);
-  turn.itemTimes[id] = { startedAtMs: Date.now(), completedAtMs: Date.now() };
-  rpc.notify("item/completed", {
-    item,
-    threadId: thread.id,
-    turnId: turn.id,
-    completedAtMs: Date.now(),
-  });
+async function readPreviousAnswer(prompt: string): Promise<string> {
+  const reference = /"(?:[^"\\\n]|\\.)*\/conversation\.jsonl"/.exec(prompt);
+  if (!reference) throw new Error("The provider did not receive a history reference.");
+  const history = await Bun.file(JSON.parse(reference[0])).text();
+  for (const line of history.trim().split("\n")) {
+    const entry = JSON.parse(line);
+    if (entry.kind === "message" && entry.message.role === "assistant") {
+      return `Previous answer: ${entry.message.content}`;
+    }
+  }
+  throw new Error("No assistant answer in the referenced history.");
 }
 
 export async function runCodexTurn(
@@ -196,16 +150,12 @@ export async function runCodexTurn(
     notifyCodexTurnCompleted(active, rpc);
     return;
   }
-  const quotaMatch = /Codex quota (mid-turn|immediate) (?:until (\S+)|for (\d+)ms)/.exec(prompt);
+  const quotaMatch = /Codex quota (mid-turn|immediate) for (\d+)ms/.exec(prompt);
   if (quotaMatch) {
-    const durationMs = quotaMatch[3] ? Number.parseInt(quotaMatch[3], 10) : undefined;
     const samePromptAlreadyFailed = thread.turns.slice(0, -1).some(
       (entry) => entry.error?.codexErrorInfo === "usageLimitExceeded" && JSON.stringify(entry.items).includes(prompt),
     );
-    const resetMs = durationMs !== undefined
-      ? (store.getQuotaExhaustedUntilMs() ?? (samePromptAlreadyFailed ? 0 : Date.now() + durationMs))
-      : Date.parse(quotaMatch[2]!);
-    if (!Number.isFinite(resetMs)) throw new Error("A quota reset timestamp is required.");
+    const resetMs = store.getQuotaExhaustedUntilMs() ?? (samePromptAlreadyFailed ? 0 : Date.now() + Number(quotaMatch[2]));
     if (Date.now() < resetMs) {
       if (quotaMatch[1] === "mid-turn") {
         emitAssistantMessage(active, "Partial Codex progress before quota limit.", rpc);
@@ -238,14 +188,8 @@ export async function runCodexTurn(
     notifyCodexTurnCompleted(active, rpc);
     return;
   }
-  if (store.getQuotaExhaustedUntilMs() && !prompt.startsWith("Continue the interrupted task") && !prompt.includes("Hit Codex quota")) {
-    await store.failTurn(active, "You've hit your usage limit. Try again when quota resets.", "usageLimitExceeded");
-    notifyCodexTurnCompleted(active, rpc);
-    return;
-  }
-  if (store.getQuotaExhaustedUntilMs() && prompt.startsWith("Continue the interrupted task")) {
-    const hasBackgroundServer = (thread.backgroundTerminals?.length ?? 0) > 0;
-    if (!hasBackgroundServer) {
+  if (store.getQuotaExhaustedUntilMs()) {
+    if (!thread.backgroundTerminals?.length || !prompt.startsWith("Continue the interrupted task")) {
       await store.failTurn(active, "You've hit your usage limit. Try again when quota resets.", "usageLimitExceeded");
       notifyCodexTurnCompleted(active, rpc);
       return;
@@ -254,17 +198,6 @@ export async function runCodexTurn(
   }
   if (prompt.includes("Echo prompt after quota:")) {
     emitAssistantMessage(active, `Codex received manual message: ${prompt}`, rpc);
-    await store.completeTurn(active);
-    notifyCodexTurnCompleted(active, rpc);
-    return;
-  }
-  const secret = secretRequest(prompt);
-  if (secret) {
-    const available = thread.dynamicTools.some((tool) => isRecord(tool) && tool["name"] === SECRET_TOOL);
-    const text = available ? await runWorkspaceListTool(active, rpc, SECRET_TOOL, secret)
-      : await secretUnavailable(prompt, thread.cwd);
-    if (turn.status !== "inProgress") return;
-    emitAssistantMessage(active, text, rpc);
     await store.completeTurn(active);
     notifyCodexTurnCompleted(active, rpc);
     return;
@@ -278,50 +211,19 @@ export async function runCodexTurn(
     rpc.notify("turn/started", { threadId: childThread.id, turn: buildTurn(child.turn) });
     rpc.notify("item/started", { threadId: childThread.id, turnId: child.turn.id, item: child.turn.items[0], startedAtMs: Date.now() });
     rpc.notify("item/completed", { threadId: childThread.id, turnId: child.turn.id, item: child.turn.items[0], completedAtMs: Date.now() });
-    rpc.notify("item/agentMessage/delta", { threadId: childThread.id, turnId: child.turn.id,
-      itemId: `${childThread.id}:response`, delta: "Inspecting reusable modules..." });
-    rpc.notify("item/reasoning/textDelta", { threadId: childThread.id, turnId: child.turn.id,
-      itemId: `${childThread.id}:reasoning`, contentIndex: 0, delta: "Checking the reusable modules." });
     emitAssistantMessage(active, BACKGROUND_DELEGATED, rpc);
     await store.completeTurn(active);
     notifyCodexTurnCompleted(active, rpc);
     await continueCodexBackground(thread.id, prompt, delegated, store, rpc, child);
     return;
   }
-  if (thread.backgroundResult) {
-    emitAssistantMessage(active, backgroundFollowUp(prompt, thread.backgroundResult), rpc);
-    await store.completeTurn(active);
-    notifyCodexTurnCompleted(active, rpc);
-    return;
-  }
-  const steering = await store.waitForSteering(active);
+  const assistantText = prompt.includes("Recall the previous answer")
+    ? await readPreviousAnswer(prompt)
+    : persistedTool(thread)
+      ? await runWorkspaceListTool(active, rpc)
+      : "The persisted control tool definition was unavailable after resume.";
   if (turn.status !== "inProgress") return;
-  let answer = "";
-  if (JSON.stringify(turn.items).includes("Ask one Live question")) {
-    const response = await rpc.requestClient("item/tool/requestUserInput", {
-      threadId: thread.id, turnId: turn.id, itemId: randomUUID(), isBlocking: true,
-      questions: [{ id: "format", header: "Result format", question: "Which format should I use?",
-        isOther: false, isSecret: false, options: [{ label: "Names only", description: "Workspace names" }] }],
-    });
-    const value = isRecord(response.result) ? response.result["answers"] : undefined;
-    const format = isRecord(value) ? value["format"] : undefined;
-    answer = isRecord(format) && Array.isArray(format["answers"]) ? format["answers"].join(", ") : "No answer confirmed";
-  }
-  if (turn.status !== "inProgress") return;
-  const assistantText = persistedTool(thread)
-    ? await runWorkspaceListTool(active, rpc)
-    : "The persisted control tool definition was unavailable after resume.";
-  if (turn.status !== "inProgress") return;
-  const responseText = steering
-    ? `${assistantText}\nSteered instruction: ${steering}`
-    : answer
-      ? `${assistantText}\nQuestion answer: ${answer}`
-      : assistantText;
-  const imageReceiptText = imageReceipts(turn).join("\n");
-  const fileReceipt = await inspectAttachedFiles(prompt, thread.cwd);
-  emitAssistantMessage(active, [responseText, imageReceiptText, fileReceipt].filter(Boolean).join("\n"), rpc);
-  if (requestsGeneratedImage(turn)) await emitGeneratedImage(active, rpc);
-  if (turn.status !== "inProgress") return;
+  emitAssistantMessage(active, assistantText, rpc);
   await store.completeTurn(active);
   notifyCodexTurnCompleted(active, rpc);
 }
@@ -339,25 +241,10 @@ async function continueCodexBackground(
   try {
     const report = await readBackgroundFile(work.resultPath, controller.signal);
     if (report === undefined) return;
-    const childItem = { type: "dynamicToolCall", id: `${child.thread.id}:read`, namespace: null,
-      tool: "read_file", arguments: { path: work.resultPath }, status: "completed", contentItems: [
-        { type: "inputText", text: report }, { type: "inputImage", imageUrl: `data:image/png;base64,${createPng(2, 2).toString("base64")}` },
-      ],
-      success: true, durationMs: 0 };
-    child.turn.items.push(childItem);
-    child.turn.itemTimes[childItem.id] = { startedAtMs: Date.now(), completedAtMs: Date.now() };
-    rpc.notify("item/started", { threadId: child.thread.id, turnId: child.turn.id, item: { ...childItem, status: "inProgress", contentItems: null }, startedAtMs: Date.now() });
-    rpc.notify("item/completed", { threadId: child.thread.id, turnId: child.turn.id, item: childItem, completedAtMs: Date.now() });
-    const reasoning = { type: "reasoning", id: `${child.thread.id}:reasoning`, summary: [], content: ["Checking the reusable modules. The inventory is ready."] };
-    child.turn.items.push(reasoning);
-    rpc.notify("item/completed", { threadId: child.thread.id, turnId: child.turn.id, item: reasoning, completedAtMs: Date.now() });
-    const response = { type: "agentMessage", id: `${child.thread.id}:response`, text: `Subagent findings: ${report}`, phase: null, memoryCitation: null, delivery: null, questions: null };
-    child.turn.items.push(response);
-    rpc.notify("item/completed", { threadId: child.thread.id, turnId: child.turn.id, item: response, completedAtMs: Date.now() });
+    emitAssistantMessage(child, `Subagent findings: ${report}`, rpc);
     await store.completeTurn(child);
     notifyCodexTurnCompleted(child, rpc);
     active = await store.beginTurn({ threadId, input: [] });
-    active.thread.backgroundResult = report;
     rpc.notify("turn/started", { threadId, turn: buildTurn(active.turn) });
     const item = {
       type: "dynamicToolCall", id: randomUUID(), namespace: null,
@@ -388,8 +275,6 @@ async function continueCodexBackground(
     }
     const controlLine = requests.length ? `\nBackground control results: ${JSON.stringify(results)}` : "";
     emitAssistantMessage(active, `Background report: ${report}${controlLine}`, rpc);
-    await store.persist();
-    if (await readBackgroundFile(work.releasePath, controller.signal) === undefined) return;
     if (active.turn.status !== "inProgress") return;
     await store.completeTurn(active);
     notifyCodexTurnCompleted(active, rpc);

@@ -12,13 +12,6 @@ import { CHAT_WORKTREE_BRANCH_CONFLICT_CODE } from "../domain/chat-worktree-erro
 import { MANAGED_WORKTREES_SELECTED_BRANCH_VERSION } from "@/shared/execution-host";
 import { COLLABORATION_ERROR_MAPPINGS, isCollaborationErrorCode } from "./collaboration-error-policy";
 
-export type DomainErrorBoundary =
-  | "authenticated"
-  | "mesh"
-  | "mesh-internal"
-  | "mesh-relay"
-  | "transport";
-
 export type DomainErrorPolicyName =
   | "authenticated"
   | "automations"
@@ -67,7 +60,6 @@ interface DomainErrorHttpPolicyEntry {
 }
 
 interface DomainErrorPolicyProfile {
-  boundary: DomainErrorBoundary;
   mappings: Readonly<Partial<Record<ApiDomainErrorCode, DomainErrorHttpPolicyEntry>>>;
   unknownStatus?: (code: string) => number | undefined;
 }
@@ -585,13 +577,38 @@ const COMMON_MAPPINGS = {
   },
 } satisfies Partial<Record<ApiDomainErrorCode, DomainErrorHttpPolicyEntry>>;
 
+const WORKSPACE_WORKER_MAPPINGS = {
+  workspace_worker_already_attached: {
+    status: 409,
+    message: "The workspace worker is already attached.",
+  },
+  workspace_worker_enrollment_claimed: {
+    status: 409,
+    message: "The workspace worker enrollment has already been claimed.",
+  },
+  workspace_worker_enrollment_expired: {
+    status: 410,
+    message: "The workspace worker enrollment has expired.",
+  },
+  workspace_worker_enrollment_not_found: {
+    status: 404,
+    message: "Workspace worker enrollment not found.",
+  },
+  workspace_worker_enrollment_unavailable: {
+    status: 409,
+    message: "Workspace worker enrollment is unavailable.",
+  },
+  workspace_worker_not_connected: {
+    status: 409,
+    message: "The workspace worker is not connected.",
+  },
+} satisfies Partial<Record<ApiDomainErrorCode, DomainErrorHttpPolicyEntry>>;
+
 const POLICY_PROFILES = {
   authenticated: {
-    boundary: "authenticated",
     mappings: COMMON_MAPPINGS,
   },
   automations: {
-    boundary: "authenticated",
     mappings: {
       ...COMMON_MAPPINGS,
       automation_already_running: {
@@ -632,7 +649,6 @@ const POLICY_PROFILES = {
     },
   },
   chats: {
-    boundary: "authenticated",
     mappings: {
       ...COMMON_MAPPINGS,
       chat_context_unavailable: {
@@ -749,7 +765,6 @@ const POLICY_PROFILES = {
     },
   },
   "execution-hosts": {
-    boundary: "authenticated",
     mappings: {
       ...COMMON_MAPPINGS,
       execution_host_addresses_unavailable: {
@@ -812,7 +827,6 @@ const POLICY_PROFILES = {
     },
   },
   "file-explorer": {
-    boundary: "authenticated",
     mappings: {
       ...COMMON_MAPPINGS,
       conflict: {
@@ -877,7 +891,6 @@ const POLICY_PROFILES = {
     },
   },
   mesh: {
-    boundary: "mesh",
     mappings: {
       ...COMMON_MAPPINGS,
       mesh_control_request_rejected: {
@@ -1039,7 +1052,6 @@ const POLICY_PROFILES = {
     unknownStatus: (code) => code.startsWith("mesh_") ? 400 : undefined,
   },
   "mesh-internal": {
-    boundary: "mesh-internal",
     mappings: {
       directory_listing_unavailable: {
         status: 409,
@@ -1266,7 +1278,6 @@ const POLICY_PROFILES = {
         : undefined,
   },
   "mesh-relay": {
-    boundary: "mesh-relay",
     mappings: {
       ...COMMON_MAPPINGS,
       mesh_relay_authorization_failed: {
@@ -1324,7 +1335,6 @@ const POLICY_PROFILES = {
     },
   },
   previews: {
-    boundary: "authenticated",
     mappings: {
       ...COMMON_MAPPINGS,
       preview_target_invalid: { status: 400, messageFromDetails: (error) => error.message },
@@ -1375,9 +1385,9 @@ const POLICY_PROFILES = {
     },
   },
   provisioning: {
-    boundary: "authenticated",
     mappings: {
       ...COMMON_MAPPINGS,
+      ...WORKSPACE_WORKER_MAPPINGS,
       execution_host_addresses_unavailable: {
         status: 409,
         message: "Execution-host addresses are unavailable.",
@@ -1427,34 +1437,9 @@ const POLICY_PROFILES = {
         status: 409,
         message: "The provisioning target is busy.",
       },
-      workspace_worker_already_attached: {
-        status: 409,
-        message: "The workspace worker is already attached.",
-      },
-      workspace_worker_enrollment_claimed: {
-        status: 409,
-        message: "The workspace worker enrollment has already been claimed.",
-      },
-      workspace_worker_enrollment_expired: {
-        status: 410,
-        message: "The workspace worker enrollment has expired.",
-      },
-      workspace_worker_enrollment_not_found: {
-        status: 404,
-        message: "Workspace worker enrollment not found.",
-      },
-      workspace_worker_enrollment_unavailable: {
-        status: 409,
-        message: "Workspace worker enrollment is unavailable.",
-      },
-      workspace_worker_not_connected: {
-        status: 409,
-        message: "The workspace worker is not connected.",
-      },
     },
   },
   terminal: {
-    boundary: "authenticated",
     mappings: {
       ...COMMON_MAPPINGS,
       execution_host_capability_unavailable: {
@@ -1470,7 +1455,6 @@ const POLICY_PROFILES = {
     },
   },
   settings: {
-    boundary: "authenticated",
     mappings: {
       ...COMMON_MAPPINGS,
       reset_failed: {
@@ -1480,7 +1464,6 @@ const POLICY_PROFILES = {
     },
   },
   transcript: {
-    boundary: "authenticated",
     mappings: {
       ...COMMON_MAPPINGS,
       transcript_cursor_invalid: {
@@ -1491,7 +1474,6 @@ const POLICY_PROFILES = {
     },
   },
   transport: {
-    boundary: "transport",
     mappings: {
       ...COMMON_MAPPINGS,
       mesh_terminal_connection_unavailable: {
@@ -1546,7 +1528,6 @@ const POLICY_PROFILES = {
     },
   },
   voice: {
-    boundary: "authenticated",
     mappings: {
       ...COMMON_MAPPINGS,
       voice_audio_too_large: {
@@ -1649,9 +1630,9 @@ const POLICY_PROFILES = {
     },
   },
   workspaces: {
-    boundary: "authenticated",
     mappings: {
       ...COMMON_MAPPINGS,
+      ...WORKSPACE_WORKER_MAPPINGS,
       workspace_runtime_assets_failed: {
         status: 502,
         message: "Cannot persist the automatic workspace runtime configuration.",
@@ -1749,30 +1730,6 @@ const POLICY_PROFILES = {
       workspace_execution_target_not_trusted: {
         status: 400,
         message: "The workspace execution target is not trusted.",
-      },
-      workspace_worker_already_attached: {
-        status: 409,
-        message: "The workspace worker is already attached.",
-      },
-      workspace_worker_enrollment_claimed: {
-        status: 409,
-        message: "The workspace worker enrollment has already been claimed.",
-      },
-      workspace_worker_enrollment_expired: {
-        status: 410,
-        message: "The workspace worker enrollment has expired.",
-      },
-      workspace_worker_enrollment_not_found: {
-        status: 404,
-        message: "Workspace worker enrollment not found.",
-      },
-      workspace_worker_enrollment_unavailable: {
-        status: 409,
-        message: "Workspace worker enrollment is unavailable.",
-      },
-      workspace_worker_not_connected: {
-        status: 409,
-        message: "The workspace worker is not connected.",
       },
       workspace_exec_cwd_invalid: {
         status: 400,
@@ -1886,10 +1843,4 @@ export function getSafeDomainErrorMessage(
     return fallback;
   }
   return getPolicyProfile(policy).mappings[code]?.message ?? fallback;
-}
-
-export function getDomainErrorPolicyBoundary(
-  policy: DomainErrorPolicyName = "authenticated",
-): DomainErrorBoundary {
-  return getPolicyProfile(policy).boundary;
 }

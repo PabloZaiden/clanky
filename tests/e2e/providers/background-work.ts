@@ -1,12 +1,12 @@
 /**
  * External native peers coordinate background work through real result files.
  */
+import { rename } from "node:fs/promises";
 
 export const BACKGROUND_DELEGATED = "Background work delegated; the report will arrive independently.";
 
 export interface BackgroundWork {
   resultPath: string;
-  releasePath: string;
 }
 
 export interface BackgroundControlRequest {
@@ -16,8 +16,13 @@ export interface BackgroundControlRequest {
 
 export function backgroundWork(prompt: string): BackgroundWork | undefined {
   const resultPath = /\[background-result:([^\]\r\n]+)\]/.exec(prompt)?.[1];
-  const releasePath = /\[continuation-release:([^\]\r\n]+)\]/.exec(prompt)?.[1];
-  return resultPath && releasePath ? { resultPath, releasePath } : undefined;
+  return resultPath ? { resultPath } : undefined;
+}
+
+export async function publishBackgroundResult(path: string, report: string): Promise<void> {
+  const pending = `${path}.pending`;
+  await Bun.write(pending, report);
+  await rename(pending, path);
 }
 
 export function backgroundControlRequests(prompt: string): BackgroundControlRequest[] {
@@ -44,8 +49,4 @@ export async function readBackgroundFile(path: string, signal: AbortSignal): Pro
     });
   }
   return undefined;
-}
-
-export function backgroundFollowUp(prompt: string, report: string): string {
-  return `Requested next step: ${prompt}\nBackground report available: ${report}`;
 }

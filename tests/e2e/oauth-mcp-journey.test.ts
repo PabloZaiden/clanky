@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { auth, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { OAuthClientInformationMixed, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
 import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { E2EApplication } from "./support/application";
-import { createGitFixture } from "./support/git";
 import { bootstrapOwner, CookieJar, requestWithCookies } from "./support/passkey";
 import { findFreeLoopbackPort } from "./support/process";
 import { OPERATION_TIMEOUT_MS, operationSignal } from "./support/timeouts";
@@ -23,25 +24,34 @@ test("an unknown OAuth MCP client obtains project consent and reconnects after r
       const response = await requestWithCookies(application, cookies, path, {
         method, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
-      if (response.status !== expected) throw new Error(`${method} ${path.split("?", 1)[0]}: HTTP ${response.status}`);
+      if (response.status !== expected) {
+        await response.body?.cancel().catch(() => {});
+        throw new Error(`${method} ${new URL(path, application.baseUrl).pathname} returned HTTP ${response.status}, expected ${expected}`);
+      }
       return await response.json() as T;
     }
-    const git = await createGitFixture(application.runDirectory);
     const host = (await human<Array<{ ref: Record<string, string> }>>("/api/execution-hosts"))
       .find(entry => entry.ref["kind"] === "local");
     if (!host) throw new Error("Local execution host unavailable");
-    const workspace = await human<{ id: string }>("/api/workspaces", "POST", {
-      name: "OAuth project", directory: git.repositoryDirectory, executionHost: host.ref,
-      serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
-    }, 201);
+    const createProject = async (name: string) => {
+      const directory = join(application.runDirectory, name);
+      await mkdir(directory);
+      return await human<{ id: string }>("/api/workspaces", "POST", {
+        name, directory, executionHost: host.ref, workspaceType: "directory", allowWorktrees: false,
+        serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
+      }, 201);
+    };
+    const workspace = await createProject("OAuth project");
+    const other = await createProject("Other project");
     let information: OAuthClientInformationMixed | undefined;
     let tokens: OAuthTokens | undefined;
     let verifier: string | undefined;
     let authorizationUrl: URL | undefined;
+    const redirectUrl = "http://127.0.0.1/callback";
     const provider: OAuthClientProvider = {
-      redirectUrl: "http://127.0.0.1/callback",
+      redirectUrl,
       clientMetadata: {
-        client_name: "Unconfigured MCP client", redirect_uris: ["http://127.0.0.1/callback"],
+        client_name: "Unconfigured MCP client", redirect_uris: [redirectUrl],
         grant_types: ["authorization_code", "refresh_token"], response_types: ["code"],
         token_endpoint_auth_method: "none",
       },
@@ -68,11 +78,19 @@ test("an unknown OAuth MCP client obtains project consent and reconnects after r
     if (!location) throw new Error("Consent redirect unavailable");
     const handle = new URL(location).searchParams.get("request");
     if (!handle) throw new Error("Consent request unavailable");
-    await human(`/api/oauth/consent?${new URLSearchParams({ request: handle })}`);
+    const review = await human<{ consentContext: { workspaces: Array<{ id: string }> } }>(
+      `/api/oauth/consent?${new URLSearchParams({ request: handle })}`,
+    );
+    expect(review.consentContext.workspaces.map((entry) => entry.id)).toContain(other.id);
+    const selection = review.consentContext.workspaces.find((entry) => entry.id === workspace.id);
+    if (!selection) throw new Error("Project unavailable for consent");
     const decision = await human<{ redirectUri: string }>("/api/oauth/consent", "POST", {
-      request: handle, decision: "approve", approval: { level: "workspace", workspaceId: workspace.id },
+      request: handle, decision: "approve", approval: { level: "workspace", workspaceId: selection.id },
     });
     const callback = new URL(decision.redirectUri);
+    const destination = new URL(redirectUrl);
+    expect(callback.origin).toBe(destination.origin);
+    expect(callback.pathname).toBe(destination.pathname);
     expect(callback.searchParams.get("iss")).toBe(application.baseUrl);
     const code = callback.searchParams.get("code");
     if (!code) throw new Error("Authorization code unavailable");

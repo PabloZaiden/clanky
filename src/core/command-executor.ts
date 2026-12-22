@@ -403,13 +403,10 @@ export async function resolveCommandExecutorDirectory(
   executor: CommandExecutor,
   directory: string,
 ): Promise<string> {
-  if (isAbsoluteExecutionPath(directory, executor.pathStyle)) {
-    return normalizeExecutionRoot(directory, executor.pathStyle);
+  if (isAbsoluteExecutionPath(directory)) {
+    return normalizeExecutionRoot(directory);
   }
-  return normalizeExecutionRoot(
-    await executor.getExecutionDirectory(),
-    executor.pathStyle,
-  );
+  return normalizeExecutionRoot(await executor.getExecutionDirectory());
 }
 
 export function closeCommandExecutor(executor: CommandExecutor): void {

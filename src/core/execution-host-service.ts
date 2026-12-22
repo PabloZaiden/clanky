@@ -240,7 +240,7 @@ export class ExecutionHostService {
         if (!persisted || persisted.revokedAt) {
           continue;
         }
-        descriptors.push(await this.describeMeshWorker(worker, userId));
+        descriptors.push(await this.describeMeshWorker(worker, userId, persisted));
       }
     }
 
@@ -259,9 +259,13 @@ export class ExecutionHostService {
     return descriptors;
   }
 
-  private async describeMeshWorker(worker: MeshWorkerRegistration, userId: string): Promise<ExecutionHostDescriptor> {
+  private async describeMeshWorker(
+    worker: MeshWorkerRegistration,
+    userId: string,
+    privateHost?: PersistedExecutionHost,
+  ): Promise<ExecutionHostDescriptor> {
     const ref = getWorkerRegistrationExecutionHostRef(worker);
-    const persisted = await getExecutionHostByRef(userId, ref);
+    const persisted = privateHost ?? await getExecutionHostByRef(userId, ref);
     if (isPrivateMeshExecutionHostRef(ref) && !persisted) {
       throw new DomainError("execution_host_unavailable", "The workspace worker execution host is unavailable.");
     }
@@ -500,11 +504,7 @@ export class ExecutionHostService {
     const directoryExists = await (async () => {
       try {
         const executionDirectory = await executor.getExecutionDirectory();
-        const absoluteDirectory = resolveExecutionPathUnscoped(
-          executionDirectory,
-          directory,
-          executor.pathStyle,
-        );
+        const absoluteDirectory = resolveExecutionPathUnscoped(executionDirectory, directory);
         return await executor.directoryExists(absoluteDirectory);
       } finally {
         closeCommandExecutor(executor);

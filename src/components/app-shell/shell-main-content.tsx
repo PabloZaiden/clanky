@@ -25,7 +25,7 @@ import {
   type Workspace,
 } from "@/shared";
 import type { UseDashboardDataResult } from "../../hooks/useDashboardData";
-import type { UseAutomationsResult } from "../../hooks/useAutomations";
+import type { AutomationHistory, UseAutomationsResult } from "../../hooks/useAutomations";
 import type { UseChatsResult } from "../../hooks/useChats";
 import type { UseProvisioningJobResult } from "../../hooks/useProvisioningJob";
 import type { UseWorkerUpdateJobsResult } from "../../hooks/useWorkerUpdateJobs";
@@ -100,6 +100,7 @@ export interface ShellMainContentProps {
   // Dashboard data
   dashboardData: UseDashboardDataResult;
   automations: UseAutomationsResult;
+  automationHistory: AutomationHistory;
   editingAutomationId: string | null;
   onSavedAutomationEdit: (automation: import("@/shared").Automation) => void;
 
@@ -489,8 +490,7 @@ function renderMainContent(props: ShellMainContentProps) {
         onGenerateAutomationCode={automations.generateAutomationCode}
         onTestAutomationCode={automations.testAutomationCode}
         onDeleteRun={automations.deleteRun}
-        onRefreshRuns={automations.refreshRuns}
-        runsByAutomationId={automations.runsByAutomationId}
+        history={props.automationHistory}
         route={route}
         navigateWithinShell={navigateWithinShell}
         branches={dashboardData.branches}

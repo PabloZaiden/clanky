@@ -29,24 +29,6 @@ function validateImage(mimeType: unknown, data: unknown): string {
   return JPEG_IMAGE_RECEIPT;
 }
 
-export function readCodexImageReceipts(input: unknown): string[] {
-  if (!Array.isArray(input)) return [];
-  return input.flatMap((part) => {
-    if (!isRecord(part) || part["type"] !== "image") return [];
-    const url = part["url"];
-    if (typeof url !== "string") {
-      throw new Error("Codex image input must use an inline image data URL.");
-    }
-    for (const mimeType of ["image/png", "image/jpeg"] as const) {
-      const prefix = `data:${mimeType};base64,`;
-      if (url.startsWith(prefix)) {
-        return [validateImage(mimeType, url.slice(prefix.length))];
-      }
-    }
-    throw new Error("Codex image input must use an inline PNG or JPEG data URL.");
-  });
-}
-
 export function readCopilotImageReceipts(attachments: unknown): string[] {
   if (!Array.isArray(attachments)) return [];
   return attachments.flatMap((attachment) => {

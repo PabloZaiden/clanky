@@ -8,7 +8,10 @@ every operating-system clipboard format.
 Up to 20 attachments can be included per message. Clanky does not enforce a
 per-file or per-turn byte cap: attachments upload in binary chunks and persist
 as chunked binary blobs in the database, streaming to the execution host and on
-download. Empty non-image files are supported. Model and provider limits still
+download. Use the `chunkSize` returned when starting an upload. Each chunk
+request is bounded separately; JSON requests carrying inline data or prompt
+metadata also have body limits. Neither limit caps the total chunked upload.
+Empty non-image files are supported. Model and provider limits still
 apply when a provider receives inline images or inspects materialized files.
 These rules do not restrict
 [provider-generated images](harnesses.md#provider-generated-images).

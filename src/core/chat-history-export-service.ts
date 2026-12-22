@@ -282,7 +282,7 @@ export class ChatHistoryExportService {
         }
       } else if (chat.config.useWorktree) {
         let repositoryDirectory = chat.config.directory;
-        if (!isAbsoluteExecutionPath(repositoryDirectory, executor.pathStyle)) {
+        if (!isAbsoluteExecutionPath(repositoryDirectory)) {
           const repositoryExecutor = await this.getExecutor(
             chat, executionHost, repositoryDirectory, `${recoveryId}:repository`,
           );
@@ -308,7 +308,7 @@ export class ChatHistoryExportService {
           );
         }
       }
-      const managedPaths = new ManagedPathService(executor.pathStyle);
+      const managedPaths = new ManagedPathService();
       exportDirectory = managedPaths.getChatHistoryExportDirectoryPath(
         directory,
         chat.config.id,
@@ -562,7 +562,7 @@ export class ChatHistoryExportService {
           "This chat's execution host changed after its history was exported. Choose Continue from history again.",
         );
       }
-      const paths = this.assertCanonicalPaths(executor, chat, recovery);
+      const paths = this.assertCanonicalPaths(chat, recovery);
       if (recovery.status === "cleaning") {
         await this.deleteExportDirectory(executor, paths.exportDirectory);
         options.signal?.throwIfAborted();
@@ -640,7 +640,7 @@ export class ChatHistoryExportService {
     options.signal?.addEventListener("abort", abort, { once: true });
     try {
       options.signal?.throwIfAborted();
-      const paths = this.assertCanonicalPaths(executor, chat, recovery);
+      const paths = this.assertCanonicalPaths(chat, recovery);
       await this.deleteExportDirectory(executor, paths.exportDirectory);
       options.signal?.throwIfAborted();
       if (options.markComplete !== false) {
@@ -747,9 +747,7 @@ export class ChatHistoryExportService {
           ...fileOptions, executionHost: context.executionHost,
           signal,
         })).files
-      : conversationAttachmentService.references({
-          ...fileOptions, pathStyle: executor.pathStyle,
-        });
+      : conversationAttachmentService.references(fileOptions);
     const filePaths = new Map(fileReferences.map((file) => [file.attachmentIndex, file.path]));
     const exportedAttachments: ExportedAttachment[] = [];
     for (const [index, attachment] of attachments.entries()) {
@@ -825,11 +823,10 @@ export class ChatHistoryExportService {
   }
 
   private assertCanonicalPaths(
-    executor: CommandExecutor,
     chat: Chat,
     recovery: HarnessHistoryRecovery,
   ): { exportDirectory: string; transcriptPath: string } {
-    const paths = new ManagedPathService(executor.pathStyle);
+    const paths = new ManagedPathService();
     const exportDirectory = paths.getChatHistoryExportDirectoryPath(
       recovery.directory,
       chat.config.id,
@@ -841,16 +838,8 @@ export class ChatHistoryExportService {
       recovery.id,
     );
     if (
-      !executionPathsEqual(
-        exportDirectory,
-        recovery.exportDirectory,
-        executor.pathStyle,
-      )
-      || !executionPathsEqual(
-        transcriptPath,
-        recovery.transcriptPath,
-        executor.pathStyle,
-      )
+      !executionPathsEqual(exportDirectory, recovery.exportDirectory)
+      || !executionPathsEqual(transcriptPath, recovery.transcriptPath)
     ) {
       throw new DomainError(
         "chat_history_export_invalid",

@@ -14,7 +14,7 @@ import {
 import { requireResourcePersistenceUserId, workspacePersistenceParameters } from "../ownership";
 import {
   deleteUnattachedScopedAttachmentBlobs,
-  releaseAttachmentBlobRefs,
+  releaseAttachmentBlobRefsInTransaction,
 } from "../attachment-blobs";
 import { automationRunTranscriptStore } from "../transcripts/automation-run-store";
 
@@ -93,6 +93,21 @@ export async function loadAutomation(automationId: string): Promise<Automation |
   return row ? rowToAutomation(row) : null;
 }
 
+export async function clearMissingGenerationChat(
+  automationId: string,
+  chatId: string,
+  updatedAt: string,
+): Promise<Automation | null> {
+  const userId = await requireResourcePersistenceUserId("automation", automationId);
+  const row = await getSqlConnection().get<Record<string, unknown>>(`
+    UPDATE automations SET generation_chat_id = NULL, updated_at = $4
+    WHERE id = $1 AND user_id = $2 AND generation_chat_id = $3
+      AND NOT EXISTS (SELECT 1 FROM chats WHERE id = $3 AND user_id = $2 AND deleted_at IS NULL)
+    RETURNING *
+  `, [automationId, userId, chatId, updatedAt]);
+  return row ? rowToAutomation(row) : null;
+}
+
 export async function listAutomations(): Promise<Automation[]> {
   const userId = await requireResourcePersistenceUserId("automation");
   const rows = await getSqlConnection().all<Record<string, unknown>>(
@@ -121,16 +136,15 @@ export async function listDueAutomations(now: string): Promise<Automation[]> {
 export async function deleteAutomation(automationId: string): Promise<boolean> {
   const userId = await requireResourcePersistenceUserId("automation", automationId);
   const db = getSqlConnection();
-  const runs = await db.all<{ id: string }>(
-    "SELECT id FROM automation_runs WHERE automation_id = $1 AND user_id = $2",
-    [automationId, userId],
-  );
-  const result = await db.run("DELETE FROM automations WHERE id = $1 AND user_id = $2", [automationId, userId]);
+  // Do not cascade over a run admitted while the manager was cleaning up.
+  const result = await db.run(`
+    DELETE FROM automations WHERE id = $1 AND user_id = $2
+      AND NOT EXISTS (SELECT 1 FROM automation_runs WHERE automation_id = $1)
+  `, [automationId, userId]);
   if (result.changes > 0) {
-    for (const run of runs) {
-      await releaseAttachmentBlobRefs("automation_run", run.id);
-    }
     await deleteUnattachedScopedAttachmentBlobs("automation", automationId);
+  } else if (await loadAutomation(automationId)) {
+    throw new Error("The automation still has runs to clean up.");
   }
   return result.changes > 0;
 }
@@ -311,12 +325,21 @@ export async function listActiveAutomationRunsByMeshWorkerForUser(
   return byWorker;
 }
 
+const ACTIVE_AUTOMATION_RUN_FILTER = "automation_id = $1 AND user_id = $2 AND status IN ('scheduled', 'starting', 'running')";
+
+export async function hasActiveAutomationRun(automationId: string): Promise<boolean> {
+  const userId = await requireResourcePersistenceUserId("automation", automationId);
+  return await getSqlConnection().get(
+    `SELECT 1 FROM automation_runs WHERE ${ACTIVE_AUTOMATION_RUN_FILTER} LIMIT 1`, [automationId, userId],
+  ) !== null;
+}
+
 export async function listActiveAutomationRuns(automationId: string): Promise<AutomationRun[]> {
   return getSqlConnection().transaction(async (tx) => {
     const userId = await requireResourcePersistenceUserId("automation", automationId, undefined, tx);
     const rows = await tx.all<Record<string, unknown>>(`
       SELECT ${AUTOMATION_RUN_LOAD_COLUMNS} FROM automation_runs
-      WHERE automation_id = $1 AND user_id = $2 AND status IN ('scheduled', 'starting', 'running')
+      WHERE ${ACTIVE_AUTOMATION_RUN_FILTER}
       ORDER BY created_at DESC
     `, [automationId, userId]);
     const runs: AutomationRun[] = [];
@@ -326,41 +349,33 @@ export async function listActiveAutomationRuns(automationId: string): Promise<Au
 }
 
 export async function deleteAutomationRun(runId: string): Promise<boolean> {
-  const userId = await requireResourcePersistenceUserId("automation-run", runId);
-  const result = await getSqlConnection().run("DELETE FROM automation_runs WHERE id = $1 AND user_id = $2", [runId, userId]);
-  if (result.changes > 0) {
-    await releaseAttachmentBlobRefs("automation_run", runId);
-  }
-  return result.changes > 0;
+  return getSqlConnection().transaction(async (tx) => {
+    const userId = await requireResourcePersistenceUserId("automation-run", runId, undefined, tx);
+    const result = await tx.run("DELETE FROM automation_runs WHERE id = $1 AND user_id = $2", [runId, userId]);
+    if (result.changes === 0) return false;
+    await releaseAttachmentBlobRefsInTransaction(tx, "automation_run", runId);
+    return true;
+  });
 }
 
-export async function deleteAutomationRuns(
+export async function listAutomationRunsForDeletion(
   automationId: string,
-  options: AutomationRunPurgeOptions = {},
-): Promise<string[]> {
+  selection: AutomationRunPurgeOptions | "all",
+): Promise<AutomationRun[]> {
   const userId = await requireResourcePersistenceUserId("automation", automationId);
   const clauses = ["automation_id = $1", "user_id = $2"];
-  const values: Array<string> = [automationId, userId];
-  if (options.before) {
-    clauses.push(`created_at < $${values.push(options.before)}`);
-  }
-  if (options.statuses && options.statuses.length > 0) {
-    clauses.push(`status IN (${options.statuses.map((status) => `$${values.push(status)}`).join(", ")})`);
-  }
-
-  const where = clauses.join(" AND ");
-  const runIds = await getSqlConnection().transaction(async (tx) => {
-    const rows = await tx.all<{ id: string }>(`SELECT id FROM automation_runs WHERE ${where}`, values);
-    const ids = rows.map((row) => row.id);
-    for (let index = 0; index < ids.length; index += DELETE_AUTOMATION_RUN_BATCH_SIZE) {
-      const batch = ids.slice(index, index + DELETE_AUTOMATION_RUN_BATCH_SIZE);
-      await tx.run(`DELETE FROM automation_runs WHERE user_id = $1 AND id IN (${batch.map((_, i) => `$${i + 2}`).join(", ")})`,
-        [userId, ...batch]);
+  const values: Array<string | number> = [automationId, userId];
+  if (selection !== "all") {
+    clauses.push("status NOT IN ('scheduled', 'starting', 'running')");
+    if (selection.before) clauses.push(`created_at < $${values.push(selection.before)}`);
+    if (selection.statuses?.length) {
+      clauses.push(`status IN (${selection.statuses.map((status) => `$${values.push(status)}`).join(", ")})`);
     }
-    return ids;
-  });
-  for (const runId of runIds) {
-    await releaseAttachmentBlobRefs("automation_run", runId);
   }
-  return runIds;
+  const rows = await getSqlConnection().all<Record<string, unknown>>(`
+    SELECT ${AUTOMATION_RUN_METADATA_COLUMNS} FROM automation_runs
+    WHERE ${clauses.join(" AND ")}
+    ORDER BY created_at DESC, id DESC LIMIT $${values.push(DELETE_AUTOMATION_RUN_BATCH_SIZE)}
+  `, values);
+  return rows.map(rowToAutomationRun);
 }

@@ -40,22 +40,7 @@ type CborValue =
   | Map<string | number, CborValue>;
 
 function base64Url(bytes: Uint8Array): string {
-  return Buffer.from(bytes)
-    .toString("base64")
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/, "");
-}
-
-function concatenate(...arrays: Uint8Array[]): Uint8Array {
-  const length = arrays.reduce((total, array) => total + array.byteLength, 0);
-  const combined = new Uint8Array(length);
-  let offset = 0;
-  for (const array of arrays) {
-    combined.set(array, offset);
-    offset += array.byteLength;
-  }
-  return combined;
+  return Buffer.from(bytes).toString("base64url");
 }
 
 function uint16(value: number): Uint8Array {
@@ -64,7 +49,7 @@ function uint16(value: number): Uint8Array {
   return bytes;
 }
 
-export async function createPasskeyRegistration(
+async function createPasskeyRegistration(
   options: RegistrationOptions,
   origin: string,
 ): Promise<RegistrationResponse> {
@@ -99,7 +84,7 @@ export async function createPasskeyRegistration(
   const rpIdHash = new Uint8Array(
     await crypto.subtle.digest("SHA-256", new TextEncoder().encode(rpId)),
   );
-  const authenticatorData = concatenate(
+  const authenticatorData = Buffer.concat([
     rpIdHash,
     new Uint8Array([0x45]),
     new Uint8Array(4),
@@ -107,7 +92,7 @@ export async function createPasskeyRegistration(
     uint16(credentialId.byteLength),
     credentialId,
     credentialPublicKey,
-  );
+  ]);
   const clientData = new TextEncoder().encode(JSON.stringify({
     type: "webauthn.create",
     challenge: options.challenge,
@@ -182,32 +167,38 @@ export async function requestWithCookies(
   return response;
 }
 
-export async function bootstrapOwner(app: E2EApplication, jar: CookieJar): Promise<void> {
-  const response = await requestWithCookies(app, jar, "/api/passkey-auth/bootstrap/options", {
-    method: "POST", body: JSON.stringify({ username: "e2e-owner" }),
+async function post(
+  app: E2EApplication, jar: CookieJar, path: string, body: object, expectedStatus = 200,
+): Promise<Response> {
+  const response = await requestWithCookies(app, jar, path, {
+    method: "POST", body: JSON.stringify(body),
   });
-  const body = await response.text();
-  if (response.status !== 200) throw new Error(`Owner bootstrap options failed (${response.status}): ${body}`);
-  const options = JSON.parse(body) as { challenge: string; rp: { id?: string } };
-  const verification = await requestWithCookies(app, jar, "/api/passkey-auth/bootstrap/verify", {
-    method: "POST", body: JSON.stringify(await createPasskeyRegistration(options, app.baseUrl)),
-  });
-  if (verification.status !== 200) {
-    throw new Error(`Owner bootstrap verification failed (${verification.status}): ${await verification.text()}`);
+  if (response.status !== expectedStatus) {
+    throw new Error(`POST ${path} returned HTTP ${response.status}, expected ${expectedStatus}`);
   }
+  return response;
 }
 
-export async function completeUserSetup(app: E2EApplication, jar: CookieJar, token: string): Promise<void> {
-  const response = await requestWithCookies(app, jar, "/api/user-setup/options", {
-    method: "POST", body: JSON.stringify({ token }),
+export async function bootstrapOwner(app: E2EApplication, jar: CookieJar): Promise<void> {
+  const base = "/api/passkey-auth/bootstrap";
+  const options = await post(app, jar, `${base}/options`, { username: "e2e-owner" });
+  await post(app, jar, `${base}/verify`, await createPasskeyRegistration(await options.json() as RegistrationOptions, app.baseUrl));
+}
+
+export async function createMemberAndApiKeys(app: E2EApplication, owner: CookieJar) {
+  const created = await post(app, owner, "/api/users", { username: "project-member", role: "user" }, 201);
+  const user = await created.json() as { setupLink: { url: string } };
+  const token = new URL(user.setupLink.url).searchParams.get("token");
+  if (!token) throw new Error("Member setup token unavailable");
+  const member = new CookieJar();
+  const options = await post(app, member, "/api/user-setup/options", { token });
+  await post(app, member, "/api/user-setup/verify", {
+    token, response: await createPasskeyRegistration(await options.json() as RegistrationOptions, app.baseUrl),
   });
-  if (response.status !== 200) throw new Error(`User setup options failed (${response.status}): ${await response.text()}`);
-  const options = await response.json() as { challenge: string; rp: { id?: string } };
-  const verification = await requestWithCookies(app, jar, "/api/user-setup/verify", {
-    method: "POST",
-    body: JSON.stringify({ token, response: await createPasskeyRegistration(options, app.baseUrl) }),
-  });
-  if (verification.status !== 200) {
-    throw new Error(`User setup verification failed (${verification.status}): ${await verification.text()}`);
+
+  async function key(jar: CookieJar): Promise<string> {
+    const response = await post(app, jar, "/api/api-keys", { name: "Sanity client", scopes: ["*"] });
+    return (await response.json() as { token: string }).token;
   }
+  return { ownerKey: await key(owner), memberKey: await key(member) };
 }

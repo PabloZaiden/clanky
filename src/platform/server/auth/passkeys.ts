@@ -197,12 +197,11 @@ async function persistPasskey(store: ClankyAccountStore, passkey: StoredPasskey,
   throw new AuthError("registration_failed", "Passkey registration could not be saved", 400);
 }
 
-type BrowserSessionStore = Pick<ClankyAccountStore, "getOwnerUser" | "getPreference" | "getUserById" | "getPasskeyByUserId">;
+type BrowserSessionStore = Pick<ClankyAccountStore, "getOwnerUser" | "getPreference" | "getUserById">;
 
 export async function getPasskeySession(req: Request, store: BrowserSessionStore, config: RuntimeConfig): Promise<{
   user: CurrentUser;
   authVersion: number;
-  passkeyId?: string;
 } | undefined> {
   if (config.passkeyDisabled) {
     const owner = await store.getOwnerUser();
@@ -220,17 +219,11 @@ export async function getPasskeySession(req: Request, store: BrowserSessionStore
   if (!user || user.disabledAt || user.authVersion !== session.authVersion) {
     return undefined;
   }
-  const passkey = typeof session.passkeyId === "string" ? await store.getPasskeyByUserId(user.id) : undefined;
-  const passkeyId = passkey?.id === session.passkeyId ? passkey?.id : undefined;
-  return { user: toCurrentUser(user), authVersion: user.authVersion, passkeyId };
+  return { user: toCurrentUser(user), authVersion: user.authVersion };
 }
 
 export async function getPasskeySessionUser(req: Request, store: BrowserSessionStore, config: RuntimeConfig) {
   return (await getPasskeySession(req, store, config))?.user;
-}
-
-export async function hasPasskeySession(req: Request, store: ClankyAccountStore, config: RuntimeConfig): Promise<boolean> {
-  return Boolean(await getPasskeySessionUser(req, store, config));
 }
 
 export async function isPasskeyAuthRequired(store: ClankyAccountStore, config: RuntimeConfig): Promise<boolean> {
@@ -242,12 +235,12 @@ export async function passkeyStatus(req: Request, store: ClankyAccountStore, con
   userId ??= sessionUser?.id;
   const users = await store.countUsers();
   const owner = await store.getOwnerUser();
-  const passkeyConfigured = (await store.listPasskeys()).length > 0;
+  const passkeyConfigured = await store.hasPasskeys();
   const ownerPasskeySetupRequired = enabled && !config.passkeyDisabled && users > 0 && Boolean(owner && !owner.authInitialized);
   return {
     enabled,
     passkeyConfigured,
-    accountPasskeyConfigured: Boolean(userId && await store.getPasskeyByUserId(userId)),
+    accountPasskeyConfigured: Boolean(userId && await store.hasPasskeys(userId)),
     passkeyDisabled: config.passkeyDisabled,
     passkeyRequired: enabled && users > 0 && !config.passkeyDisabled,
     authenticated: !enabled || config.passkeyDisabled || Boolean(sessionUser),

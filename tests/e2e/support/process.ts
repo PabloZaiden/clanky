@@ -204,15 +204,11 @@ function signalManagedProcess(process: ManagedProcess, signal: NodeJS.Signals, g
   }
 }
 
-export async function stopManagedProcess(process: ManagedProcess, options: { force?: boolean } = {}): Promise<void> {
-  if (process.child.exitCode !== null) {
-    return;
-  }
+export async function stopManagedProcess(process: ManagedProcess): Promise<void> {
   // Let the application own provider teardown before cleaning up its process group.
-  signalManagedProcess(process, options.force ? "SIGKILL" : "SIGTERM", options.force === true);
-  if (await waitForExit(process.child, SHUTDOWN_TIMEOUT_MS)) {
-    signalManagedProcess(process, "SIGKILL");
-    return;
+  if (process.child.exitCode === null) {
+    signalManagedProcess(process, "SIGTERM", false);
+    await waitForExit(process.child, SHUTDOWN_TIMEOUT_MS);
   }
   signalManagedProcess(process, "SIGKILL");
   if (!(await waitForExit(process.child, SHUTDOWN_TIMEOUT_MS))) {
@@ -309,12 +305,16 @@ export async function waitForHttp(
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   let lastFailure = "no request attempted";
-  while (Date.now() <= deadline) {
+  const endpoint = `GET ${new URL(url).pathname}`;
+  while (Date.now() < deadline) {
     if (process.child.exitCode !== null) {
       throw new Error(`Process exited during startup\n${await readProcessDiagnostics(process)}`);
     }
     try {
-      const response = await fetch(url, { signal: operationSignal() });
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      const response = await fetch(url, { signal: operationSignal(undefined, Math.min(remaining, OPERATION_TIMEOUT_MS)) });
+      await response.body?.cancel();
       if (response.ok) {
         return;
       }
@@ -322,9 +322,10 @@ export async function waitForHttp(
     } catch (error) {
       lastFailure = String(error);
     }
-    await Bun.sleep(POLL_INTERVAL_MS);
+    const remaining = deadline - Date.now();
+    if (remaining > 0) await Bun.sleep(Math.min(POLL_INTERVAL_MS, remaining));
   }
   throw new Error(
-    `Timed out waiting for ${url}: ${lastFailure}\n${await readProcessDiagnostics(process)}`,
+    `Timed out waiting for ${endpoint}: ${lastFailure}\n${await readProcessDiagnostics(process)}`,
   );
 }

@@ -452,27 +452,6 @@ function sliceTranscriptPageAtOffset(
   };
 }
 
-export function paginateTranscriptEntries(
-  entries: readonly CliSessionTranscriptEntry[],
-  options: {
-    cursor?: string;
-    limit?: number;
-    maxPageBytes?: number;
-  },
-): {
-  entries: CliSessionTranscriptEntry[];
-  nextCursor: string | null;
-  totalEntries: number;
-} {
-  const { offset } = parseTranscriptReadCursor(options.cursor);
-  const sliced = sliceTranscriptPageAtOffset(entries, offset, options);
-  return {
-    entries: sliced.entries,
-    nextCursor: sliced.nextOffset !== null ? String(sliced.nextOffset) : null,
-    totalEntries: sliced.totalEntries,
-  };
-}
-
 export function readCachedTranscriptPage(
   operation: Extract<WorkerCliSessionOperation, { operation: "read" }>,
 ): ReadCliSessionResult | null {
