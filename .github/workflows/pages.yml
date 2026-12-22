@@ -59,7 +59,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'pull_request' && github.ref || inputs.source_revision || 'main' }}
+          ref: ${{ github.event_name == 'pull_request' && github.ref || inputs.source_revision || github.sha }}
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -219,6 +219,30 @@ jobs:
               echo "publish=false" >> "$GITHUB_OUTPUT"
               echo "::notice::Skipping Pages deploy because latest release.json no longer matches $SOURCE_REVISION."
               exit 0
+            fi
+          else
+            page_url="$(gh api "repos/$GH_REPO/pages" --jq '.html_url // ""')"
+            if [ -n "$page_url" ]; then
+              response="$(curl --silent --show-error --location --max-time 15 \
+                --header 'Cache-Control: no-cache' \
+                --write-out $'\n%{http_code}' \
+                "${page_url%/}/latest/build-info.json")"
+              http_status="${response##*$'\n'}"
+              body="${response%$'\n'*}"
+              if [ "$http_status" = "200" ]; then
+                deployed_latest="$(jq -er '.revision | select(type == "string" and test("^[a-f0-9]{40}$"))' <<< "$body")"
+                if [ "$deployed_latest" != "$selected_latest" ]; then
+                  compare_status="$(gh api "repos/$GH_REPO/compare/${deployed_latest}...${selected_latest}" --jq '.status')"
+                  if [ "$compare_status" != "ahead" ] && [ "$compare_status" != "identical" ]; then
+                    echo "publish=false" >> "$GITHUB_OUTPUT"
+                    echo "::notice::Skipping Pages deploy because deployed latest revision $deployed_latest supersedes $selected_latest ($compare_status)."
+                    exit 0
+                  fi
+                fi
+              elif [ "$http_status" != "404" ]; then
+                echo "::error::Cannot check deployed Pages latest revision: HTTP $http_status." >&2
+                exit 1
+              fi
             fi
           fi
           echo "publish=true" >> "$GITHUB_OUTPUT"
