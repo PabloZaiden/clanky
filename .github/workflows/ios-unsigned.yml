@@ -8,10 +8,9 @@ permissions:
 
 jobs:
   ios-device:
-    runs-on: xcode-27
-    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
       APPLE_BUILD_CONFIGURATION: Release
     steps:
       - name: Checkout selected source
@@ -24,6 +23,17 @@ jobs:
         with:
           bun-version: latest
 
+      - name: Cache Apple Linux build toolchain
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: /opt/clanky-apple-toolchain
+          key: apple-linux-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Configuration/apple-linux-toolchain.json') }}
+
+      - name: Install Apple Linux build toolchain and Darwin SDK
+        env:
+          CLANKY_APPLE_DARWIN_SDK_URL: ${{ secrets.CLANKY_APPLE_DARWIN_SDK_URL }}
+        run: .devcontainer/install-apple-toolchain.sh --install-sdk
+
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
@@ -31,18 +41,23 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          xcode_version="$(xcodebuild -version)"
-          xcrun --sdk iphoneos --show-sdk-version
+          toolchain_version="linux $(xtool --version | head -n 1 | tr -d '\r') / $(swift --version | head -n 1 | tr -d '\r') / $(rcodesign --version | head -n 1 | tr -d '\r')"
           version="$(bun -p 'require("./package.json").version')"
           if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]; then
             version="${GITHUB_REF_NAME#v}"
           fi
-          bun run build:apple:ios:device --configuration "$APPLE_BUILD_CONFIGURATION" --frontend-version "$version"
-          root="dist/apple/build/Build/Products/$APPLE_BUILD_CONFIGURATION-iphoneos"
+          bun run build:apple:ios:linux --configuration "$APPLE_BUILD_CONFIGURATION" --frontend-version "$version"
+          root="dist/apple/ios-linux/xtool"
           app="$root/Clanky.app"
           bun scripts/verify-apple-frontend.ts "$app/Web" "$GITHUB_SHA" "$version"
-          /usr/bin/lipo -verify_arch arm64 "$app/Clanky"
-          actual_sdk="$(/usr/bin/plutil -extract CFBundleSupportedPlatforms.0 raw -o - "$app/Info.plist")"
+          bun scripts/verify-ios-settings.ts "$app"
+          bun -e '
+            import { assertThinArm64MachO } from "./scripts/ios-build-upload";
+            const path = "dist/apple/ios-linux/xtool/Clanky.app/Clanky";
+            const header = new Uint8Array(await Bun.file(path).slice(0, 8).arrayBuffer());
+            assertThinArm64MachO(header, path);
+          '
+          actual_sdk="$(python3 -c 'import plistlib, sys; p = plistlib.load(open(sys.argv[1], "rb")); print(p["CFBundleSupportedPlatforms"][0])' "$app/Info.plist")"
           if [[ "$actual_sdk" != iPhoneOS ]]; then
             echo "::error::Expected iPhoneOS app, got $actual_sdk." >&2
             exit 1
@@ -50,16 +65,16 @@ jobs:
           output="$RUNNER_TEMP/apple-app-ios-arm64"
           mkdir -p "$output"
           archive="Clanky-ios-arm64-unsigned.tar.gz"
-          COPYFILE_DISABLE=1 tar -czf "$output/$archive" -C "$root" Clanky.app
+          tar -czf "$output/$archive" -C "$root" Clanky.app
           (
             cd "$output"
-            shasum -a 256 "$archive" > "$archive.sha256"
+            sha256sum "$archive" > "$archive.sha256"
           )
           jq -n \
             --arg revision "$GITHUB_SHA" \
             --arg ref "$GITHUB_REF" \
             --arg archive "$archive" \
-            --arg xcode "$xcode_version" \
+            --arg xcode "$toolchain_version" \
             --arg configuration "$APPLE_BUILD_CONFIGURATION" \
             --arg version "$version" \
             '{sourceRevision: $revision, sourceRef: $ref, platform: "ios",

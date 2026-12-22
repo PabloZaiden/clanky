@@ -36,14 +36,14 @@
       "id": "darwin-x64",
       "os": "darwin",
       "architecture": "x64",
-      "runner": "xcode-27",
+      "runner": "ubuntu-24.04",
       "bunTarget": "bun-darwin-x64"
     },
     {
       "id": "darwin-arm64",
       "os": "darwin",
       "architecture": "arm64",
-      "runner": "xcode-27",
+      "runner": "ubuntu-24.04",
       "bunTarget": "bun-darwin-arm64"
     }
   ],
