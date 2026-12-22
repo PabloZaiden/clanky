@@ -19,7 +19,8 @@ import type { CopilotRuntime } from "./runtime";
 import type { CopilotModelCatalog } from "./model-catalog";
 import type { CopilotQuestionCoordinator } from "./question-coordinator";
 import { COPILOT_WORK_RPC_TIMEOUT_MS, settleCopilotWork, withCopilotWorkTimeout } from "./work-service";
-import { SecretCoordinator, secretToolDefinition } from "../secret-coordinator";
+import { listSecretsToolDefinition, SecretCoordinator, secretToolDefinition } from "../secret-coordinator";
+import type { WorkspaceSecretResolver } from "@/shared/harness-secrets";
 import { buildAgentInstructions } from "@/shared/agent-instructions";
 import { controlResultContent, readControlImageResult } from "@/shared/control-tool-result";
 import type { HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
@@ -42,6 +43,7 @@ interface SessionServiceDependencies {
   questions: CopilotQuestionCoordinator;
   control?: ControlToolConnection;
   mcpServers?: readonly HarnessMcpProxyEndpoint[];
+  workspaceSecrets?: WorkspaceSecretResolver;
 }
 
 export class CopilotSessionService {
@@ -65,7 +67,7 @@ export class CopilotSessionService {
     this.questions = dependencies.questions;
     this.control = dependencies.control;
     this.mcpServers = dependencies.mcpServers ?? [];
-    this.secrets = new SecretCoordinator(this.events);
+    this.secrets = new SecretCoordinator(this.events, dependencies.workspaceSecrets);
   }
 
   private buildMcpOptions() {
@@ -387,7 +389,7 @@ export class CopilotSessionService {
     const binding = conversation.info.binding;
     if (binding?.controlTools !== true) {
       if (context) throw new HarnessError("harness_session_not_owned", "Clanky control context is not enabled for this conversation.");
-      if (binding?.questionPolicy !== "interactive") return;
+      if (binding?.questionPolicy !== "interactive" && binding?.secretFiles !== 1) return;
     }
     if (context && (context.chatId !== binding?.controlChatId || !context.workspaceId || !context.turnId)) {
       throw new HarnessError("harness_session_not_owned", "The active Clanky control turn does not match its native conversation.");
@@ -406,23 +408,42 @@ export class CopilotSessionService {
 
   private async nativeTools(binding: Pick<HarnessConversationBinding, "controlTools" | "controlChatId" | "questionPolicy" | "secretFiles">): Promise<Tool[]> {
     const tools = binding.controlTools ? await this.nativeControlTools(binding.controlChatId) : [];
-    if (binding.questionPolicy === "interactive" && binding.secretFiles === 1) tools.push({
-      name: secretToolDefinition.name,
-      description: secretToolDefinition.description,
-      parameters: secretToolDefinition.inputSchema,
-      skipPermission: true,
-      handler: async (input, invocation) => {
-        const conversation = this.conversations.get(invocation.sessionId);
-        const active = conversation?.activeControlTurn;
-        const binding = conversation?.info.binding;
-        if (!binding || !active || invocation.agentId || this.closing) {
-          throw new HarnessError("harness_session_not_owned", "Secret requests require an active interactive root conversation.");
-        }
-        return await this.secrets.request(binding, input, AbortSignal.any([
-          active.abort.signal, ...(invocation.signal ? [invocation.signal] : []),
-        ]));
-      },
-    });
+    if (binding.secretFiles === 1) {
+      tools.push({
+        name: secretToolDefinition.name,
+        description: secretToolDefinition.description,
+        parameters: secretToolDefinition.inputSchema,
+        skipPermission: true,
+        handler: async (input, invocation) => {
+          const conversation = this.conversations.get(invocation.sessionId);
+          const active = conversation?.activeControlTurn;
+          const binding = conversation?.info.binding;
+          if (!binding || !active || this.closing) {
+            throw new HarnessError("harness_session_not_owned", "Secret requests require an active owned conversation.");
+          }
+          return await this.secrets.request(binding, input, AbortSignal.any([
+            active.abort.signal, ...(invocation.signal ? [invocation.signal] : []),
+          ]), { interactivePromptAllowed: !invocation.agentId });
+        },
+      });
+      tools.push({
+        name: listSecretsToolDefinition.name,
+        description: listSecretsToolDefinition.description,
+        parameters: listSecretsToolDefinition.inputSchema,
+        skipPermission: true,
+        handler: async (input, invocation) => {
+          const conversation = this.conversations.get(invocation.sessionId);
+          const active = conversation?.activeControlTurn;
+          const binding = conversation?.info.binding;
+          if (!binding || !active || this.closing) {
+            throw new HarnessError("harness_session_not_owned", "Secret listing requires an active owned conversation.");
+          }
+          return await this.secrets.listNames(binding, input, AbortSignal.any([
+            active.abort.signal, ...(invocation.signal ? [invocation.signal] : []),
+          ]));
+        },
+      });
+    }
     return tools;
   }
 

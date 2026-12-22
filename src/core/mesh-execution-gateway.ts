@@ -205,6 +205,7 @@ interface MeshExecutionSession {
   environment?: Record<string, string>;
   controlTools?: typeof MESH_EXECUTION_CONTROL_VERSION;
   workspaceMcp?: 1;
+  workspaceSecrets?: 1;
   continuity?: MeshExecutionSessionRequest["continuity"];
   executor: CommandExecutor;
   requestIds: Set<string>;
@@ -628,6 +629,7 @@ export class MeshExecutionGateway {
       environment,
       controlTools: request.controlTools,
       workspaceMcp: request.workspaceMcp,
+      workspaceSecrets: request.workspaceSecrets,
       continuity: request.continuity,
       executor: new CommandExecutorImpl({
         directory: executionRoot,
@@ -706,6 +708,7 @@ export class MeshExecutionGateway {
     executionNodeId: string;
     adapter: HarnessAdapter; directory: string; bindingDirectory: string; environment?: Record<string, string>; controlTools?: typeof MESH_EXECUTION_CONTROL_VERSION;
     workspaceMcp?: 1;
+    workspaceSecrets?: 1;
     continuity?: MeshExecutionSessionRequest["continuity"];
   }> {
     const { session } = await this.requireValidatedSession(sessionId, sessionToken, {
@@ -726,6 +729,7 @@ export class MeshExecutionGateway {
       continuity: session.continuity,
       controlTools: session.controlTools,
       workspaceMcp: session.workspaceMcp,
+      workspaceSecrets: session.workspaceSecrets,
     };
   }
 

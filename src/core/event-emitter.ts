@@ -146,3 +146,12 @@ export interface WorkspaceMcpStateEvent {
 }
 
 export const workspaceMcpEventEmitter = new SimpleEventEmitter<WorkspaceMcpStateEvent>();
+
+export interface WorkspaceSecretStateEvent {
+  type: "workspace-secret.changed";
+  workspaceId: string;
+  secretId?: string;
+  timestamp: string;
+}
+
+export const workspaceSecretEventEmitter = new SimpleEventEmitter<WorkspaceSecretStateEvent>();

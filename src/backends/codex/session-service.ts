@@ -26,8 +26,8 @@ import { toCodexInput } from "./prompt";
 import { codexQuestionConfig } from "./question-policy";
 import { ClankyControlToolService } from "../clanky-control-tools";
 import type { ControlToolConnection } from "../../core/control-tool-transport";
-import { SecretCoordinator, secretToolDefinition } from "../secret-coordinator";
-import { SECRET_TOOL_NAME } from "@/shared/harness-secrets";
+import { listSecretsToolDefinition, SecretCoordinator, secretToolDefinition } from "../secret-coordinator";
+import { LIST_SECRETS_TOOL_NAME, SECRET_TOOL_NAME, type WorkspaceSecretResolver } from "@/shared/harness-secrets";
 import { z } from "zod";
 import type { HarnessUsageSnapshot, SubscriptionLimitsSnapshot, TokenCounts } from "@/shared/harness-usage";
 import { buildAgentInstructions } from "@/shared/agent-instructions";
@@ -94,8 +94,9 @@ export class CodexSessionService {
     events: HarnessEventHub;
     control?: ControlToolConnection;
     mcpServers?: readonly HarnessMcpProxyEndpoint[];
+    workspaceSecrets?: WorkspaceSecretResolver;
   }) {
-    this.secrets = new SecretCoordinator(dependencies.events);
+    this.secrets = new SecretCoordinator(dependencies.events, dependencies.workspaceSecrets);
     this.unsubscribe = dependencies.runtime.rpc.onNotification((event) => {
       try { this.receive(event); } catch (error) {
         const failure = new HarnessError("harness_event_gap", "Codex event observation failed.", { cause: error });
@@ -124,12 +125,22 @@ export class CodexSessionService {
     if (this.conversations.size >= 128) throw new HarnessError("harness_request_failed", "Native thread capacity reached.");
     if (options.model) await this.dependencies.catalog.requireModel(options.model);
     const dynamicTools = options.ownership.controlTools ? await this.nativeControlTools(options.ownership.controlChatId) : [];
-    if (options.ownership.questionPolicy === "interactive" && options.ownership.secretFiles === 1) dynamicTools.push({
-      type: "function",
-      name: secretToolDefinition.name,
-      description: secretToolDefinition.description,
-      inputSchema: secretToolDefinition.inputSchema,
-    });
+    if (options.ownership.secretFiles === 1) {
+      dynamicTools.push(
+        {
+          type: "function",
+          name: secretToolDefinition.name,
+          description: secretToolDefinition.description,
+          inputSchema: secretToolDefinition.inputSchema,
+        },
+        {
+          type: "function",
+          name: listSecretsToolDefinition.name,
+          description: listSecretsToolDefinition.description,
+          inputSchema: listSecretsToolDefinition.inputSchema,
+        },
+      );
+    }
     const threadConfig = await this.buildThreadConfig(options.ownership.questionPolicy);
     const result = await this.dependencies.runtime.rpc.request("thread/start", {
       cwd: options.directory, model: options.model, ephemeral: false,
@@ -247,9 +258,12 @@ export class CodexSessionService {
         "## Questions in Clanky",
         "When you need a decision or clarification, call request_user_input and wait for the answer. Put the question only in the tool arguments, not in an assistant message before or after the call. Use request_user_input_async only when the user explicitly asks you to continue while waiting for the answer.",
         ...(binding.secretFiles === 1 ? [
-          "For credentials, call clanky_request_secret directly. It shows a private form and waits; do not precede it with a question or a request for the value in chat.",
+          "For credentials, call clanky_list_secrets to see saved workspace secret names and clanky_request_secret directly. Matching workspace secrets are delivered automatically; otherwise it shows a private form and waits. Do not precede it with a question or a request for the value in chat.",
         ] : []),
-      ].join("\n\n") : undefined,
+      ].join("\n\n") : (binding.secretFiles === 1 ? [
+        "## Secrets in Clanky",
+        "For credentials, call clanky_list_secrets to see saved workspace secret names and clanky_request_secret to obtain a matching saved workspace secret as a private file.",
+      ].join("\n\n") : undefined),
     ].filter(Boolean);
     if (!guidance.length) return undefined;
     const { config } = await this.dependencies.runtime.rpc.request("config/read", {
@@ -399,9 +413,8 @@ export class CodexSessionService {
     }
     const params = DynamicToolCallParamsSchema.parse(request.params);
     const tracked = this.threads.get(params.threadId);
-    const conversation = tracked?.rootId === params.threadId
-      ? this.conversations.get(params.threadId)
-      : undefined;
+    const isRootThread = tracked !== undefined && tracked.rootId === params.threadId;
+    const conversation = tracked ? this.conversations.get(tracked.rootId) : undefined;
     const active = conversation?.activeControlTurn;
     if (
       !tracked
@@ -423,11 +436,22 @@ export class CodexSessionService {
         conversation.info.binding,
         params.arguments,
         AbortSignal.any([request.signal, active.abort.signal]),
+        { interactivePromptAllowed: isRootThread },
       ));
     }
-    if (!conversation.info.binding.controlTools) {
+    if (params.tool === LIST_SECRETS_TOOL_NAME) {
+      return dynamicToolResponse(await this.secrets.listNames(
+        conversation.info.binding,
+        params.arguments,
+        AbortSignal.any([request.signal, active.abort.signal]),
+      ));
+    }
+    if (!isRootThread || !conversation.info.binding.controlTools) {
       return dynamicToolResponse({ ok: false, error: {
-        code: "control_context_unavailable", message: "Clanky Control is unavailable for this conversation.",
+        code: "control_context_unavailable",
+        message: isRootThread
+          ? "Clanky Control is unavailable for this conversation."
+          : "This Clanky tool call is not correlated with an active owned turn.",
       } });
     }
     return dynamicToolResponse(await this.getControlToolService().invoke(
@@ -612,7 +636,7 @@ export class CodexSessionService {
     const binding = conversation.info.binding;
     if (binding?.controlTools !== true) {
       if (context) throw new HarnessError("harness_session_not_owned", "Clanky control context is not enabled for this conversation.");
-      if (binding?.questionPolicy !== "interactive") return;
+      if (binding?.questionPolicy !== "interactive" && binding?.secretFiles !== 1) return;
     }
     if (context && (context.chatId !== binding?.controlChatId || !context.workspaceId || !context.turnId)) {
       throw new HarnessError("harness_session_not_owned", "The active Clanky control turn does not match its native conversation.");

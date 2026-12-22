@@ -31,6 +31,7 @@ import {
   WorkerMcpStdioTargetSchema,
 } from "@/contracts/schemas/workspace-mcp";
 import { computeWorkspaceMcpSignature, type HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
+import type { WorkspaceSecretResolver } from "@/shared/harness-secrets";
 
 const log = createLogger("core:mesh-harness-gateway");
 const MAX_SUBSCRIBERS = 8;
@@ -54,6 +55,7 @@ interface Host {
   config: Awaited<ReturnType<MeshExecutionGateway["getHarnessSessionConfig"]>>;
   readonly launchControlTools: boolean;
   readonly launchWorkspaceMcp: boolean;
+  readonly launchWorkspaceSecrets: boolean;
   readonly mcpSignature: string;
   mcpCheckedLeaseId: string;
   configStale: boolean;
@@ -69,6 +71,18 @@ const WorkerMcpTargetsResponseSchema = z.object({
   stdioTargets: z.array(WorkerMcpStdioTargetSchema).optional(),
 });
 type WorkerMcpTargetsResponse = z.infer<typeof WorkerMcpTargetsResponseSchema>;
+
+const WorkerWorkspaceSecretNamesResponseSchema = z.object({
+  secrets: z.array(z.string()),
+});
+
+const WorkerWorkspaceSecretResolveResponseSchema = z.object({
+  secret: z.object({
+    name: z.string().min(1),
+    value: z.string().min(1),
+    updatedAt: z.string().min(1),
+  }).nullable(),
+});
 
 export class MeshHarnessGateway {
   private readonly hosts = new Map<string, Host>();
@@ -172,7 +186,10 @@ export class MeshHarnessGateway {
     }
     const desiredControlTools = Boolean(config.controlTools);
     const desiredWorkspaceMcp = config.workspaceMcp === 1;
-    let stale = host.launchControlTools !== desiredControlTools || host.launchWorkspaceMcp !== desiredWorkspaceMcp;
+    const desiredWorkspaceSecrets = config.workspaceSecrets === 1;
+    let stale = host.launchControlTools !== desiredControlTools
+      || host.launchWorkspaceMcp !== desiredWorkspaceMcp
+      || host.launchWorkspaceSecrets !== desiredWorkspaceSecrets;
     let prefetchedMcp: WorkerMcpTargetsResponse | undefined;
     if (!stale && desiredWorkspaceMcp) {
       const controlChannel = this.controls.get(host.key)?.connection;
@@ -202,7 +219,9 @@ export class MeshHarnessGateway {
       await this.retiring.get(host.key);
       return { retired: true };
     }
-    await this.close(id, { preserveControl: desiredControlTools || desiredWorkspaceMcp });
+    await this.close(id, {
+      preserveControl: desiredControlTools || desiredWorkspaceMcp || desiredWorkspaceSecrets,
+    });
     return { retired: true, prefetchedMcp };
   }
 
@@ -236,12 +255,30 @@ export class MeshHarnessGateway {
     let mcpProxy: WorkerMcpProxy | undefined;
     const promise = (async (): Promise<Host> => {
       try {
-        const needsControlChannel = Boolean(config.controlTools || config.workspaceMcp === 1);
+        const needsControlChannel = Boolean(config.controlTools || config.workspaceMcp === 1 || config.workspaceSecrets === 1);
         const controlChannel = needsControlChannel ? this.controls.get(key)?.connection : undefined;
         if (needsControlChannel && !controlChannel) {
           throw new DomainError("control_unavailable", "The execution control channel must be ready before provider connection.");
         }
         const control = config.controlTools ? controlChannel : undefined;
+        const workspaceSecrets: WorkspaceSecretResolver | undefined = config.workspaceSecrets === 1 && controlChannel
+          ? {
+              listNames: async (reqSignal) => {
+                const response = await controlChannel.request(
+                  { operation: "secrets.list" },
+                  reqSignal ? AbortSignal.any([controller.signal, reqSignal]) : controller.signal,
+                );
+                return WorkerWorkspaceSecretNamesResponseSchema.parse(response).secrets;
+              },
+              resolve: async (name, reqSignal) => {
+                const response = await controlChannel.request(
+                  { operation: "secrets.resolve", name },
+                  reqSignal ? AbortSignal.any([controller.signal, reqSignal]) : controller.signal,
+                );
+                return WorkerWorkspaceSecretResolveResponseSchema.parse(response).secret;
+              },
+            }
+          : undefined;
         let mcpServers: HarnessMcpProxyEndpoint[] | undefined = undefined;
         let mcpSignature = "";
         if (config.workspaceMcp === 1 && controlChannel) {
@@ -286,6 +323,7 @@ export class MeshHarnessGateway {
           env: config.environment, managedEnvironment: config.environment,
           control,
           mcpServers,
+          workspaceSecrets,
         }, controller.signal);
         await this.leases.getHarnessSessionConfig(id, token);
         if (controller.signal.aborted) throw new DomainError("harness_connection_aborted", "The native host connection was aborted.");
@@ -297,6 +335,7 @@ export class MeshHarnessGateway {
           config,
           launchControlTools: Boolean(config.controlTools),
           launchWorkspaceMcp: config.workspaceMcp === 1,
+          launchWorkspaceSecrets: config.workspaceSecrets === 1,
           mcpSignature,
           mcpCheckedLeaseId: id,
           configStale: false,
@@ -432,7 +471,7 @@ export class MeshHarnessGateway {
   async execute(id: string, token: string, operation: MeshHarnessOperation, signal?: AbortSignal): Promise<unknown> {
     if (operation.operation === "control.result" || operation.operation === "control.dispatch") {
       const config = await this.leases.getHarnessSessionConfig(id, token);
-      if (!config.controlTools && config.workspaceMcp !== 1) throw new DomainError("control_scope_required", "This execution lease has no control channel.");
+      if (!config.controlTools && config.workspaceMcp !== 1 && config.workspaceSecrets !== 1) throw new DomainError("control_scope_required", "This execution lease has no control channel.");
       const key = this.key(config, id);
       if (this.leaseKeys.get(id) !== key) throw new DomainError("control_unavailable", "The execution control channel has not been attached.");
       const control = this.controls.get(key);
@@ -700,7 +739,7 @@ export class MeshHarnessGateway {
 
   async subscribeControl(id: string, token: string): Promise<EventStream<MeshHarnessControlEvent>> {
     const config = await this.leases.getHarnessSessionConfig(id, token);
-    if (!config.controlTools && config.workspaceMcp !== 1) throw new DomainError("control_scope_required", "This execution lease has no control channel.");
+    if (!config.controlTools && config.workspaceMcp !== 1 && config.workspaceSecrets !== 1) throw new DomainError("control_scope_required", "This execution lease has no control channel.");
     this.leases.getSessionProtocolVersion(id, token);
     const key = this.key(config, id);
     await this.retiring.get(key);

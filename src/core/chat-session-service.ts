@@ -20,7 +20,9 @@ import { sshKeyAccessService } from "./ssh-key-access-service";
 import { managedContextIdentityResolver } from "./managed-context-identity";
 import { createExecutionControlConnection } from "./control-tool-transport";
 import { workspaceMcpService } from "./workspace-mcp-service";
+import { workspaceSecretService } from "./workspace-secret-service";
 import { workspaceMcpEventEmitter, harnessEventEmitter } from "./event-emitter";
+import type { WorkspaceSecretResolver } from "@/shared/harness-secrets";
 import { WorkerMcpProxy } from "./worker-mcp-proxy";
 import { computeWorkspaceMcpSignature, type HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
 import { MeshHarnessBackend } from "../backends/mesh-harness-backend";
@@ -297,6 +299,12 @@ export class ChatSessionService implements ChatSessionPort {
           mcpServers = endpoints;
         }
       }
+      const workspaceSecrets: WorkspaceSecretResolver | undefined = options.releaseOnly
+        ? undefined
+        : {
+            listNames: () => workspaceSecretService.listSecretNames(workspaceId, ownerUserId),
+            resolve: (name) => workspaceSecretService.resolveSecretByName(workspaceId, name, ownerUserId),
+          };
       try {
         await runHarnessOperation({ adapter: backend.harness.capabilities.adapter, operation: "connect", chatId: chat.config.id }, async () => backend.connect({
           ...buildConnectionConfig(
@@ -308,6 +316,7 @@ export class ChatSessionService implements ChatSessionPort {
           controlTools,
           mcpServers,
           workspaceMcp,
+          workspaceSecrets,
           continuity: await this.continuityConfig(chat, options.releaseOnly),
         }, options.signal));
       } catch (error) {
@@ -814,7 +823,7 @@ export class ChatSessionService implements ChatSessionPort {
       ownerId: requireExecutionOwnerUserId(),
       contextId: chat.config.id,
       questionPolicy: unattended ? "unattended" as const : "interactive" as const,
-      ...(!unattended && backend.harness.capabilities.secretFiles === 1 ? { secretFiles: 1 as const } : {}),
+      ...(backend.harness.capabilities.secretFiles === 1 ? { secretFiles: 1 as const } : {}),
       directory: backend.getDirectory(),
       executionHost: chat.config.source?.kind === "execution_host" ? chat.config.source.executionHost : chat.config.executionHostBinding,
       ...(controlTools ? {

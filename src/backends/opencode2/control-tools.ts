@@ -13,8 +13,8 @@ import { ClankyControlToolService, type ClankyControlToolDefinition } from "../c
 import { HarnessError } from "../harness-errors";
 import { OPENCODE_CONTROL_PLUGIN_ID, OPENCODE_CONTROL_PLUGIN_SOURCE } from "./control-plugin";
 import type { ControlToolConnection } from "../../core/control-tool-transport";
-import { SecretCoordinator, secretToolDefinition } from "../secret-coordinator";
-import { SECRET_TOOL_NAME } from "@/shared/harness-secrets";
+import { listSecretsToolDefinition, SecretCoordinator, secretToolDefinition } from "../secret-coordinator";
+import { LIST_SECRETS_TOOL_NAME, SECRET_TOOL_NAME } from "@/shared/harness-secrets";
 import { resolveStdioCommandWithCwd, type HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
 
 const log = createLogger("opencode2-control-tools");
@@ -47,6 +47,7 @@ export class OpenCodeControlTools {
   private closing?: Promise<void>;
   private definitions: readonly ClankyControlToolDefinition[] = [];
   private isSessionActive?: (id: string) => Promise<boolean>;
+  private resolveRootSession?: (id: string) => Promise<string | undefined>;
 
   constructor(
     private readonly secrets: SecretCoordinator,
@@ -58,6 +59,7 @@ export class OpenCodeControlTools {
     this.definitions = [
       ...(this.control ? await this.getToolService().listTools({ signal }) : []),
       secretToolDefinition,
+      listSecretsToolDefinition,
     ];
     const profile = join(resolveAppDataDir({ envPrefix: "CLANKY", appDirectoryName: ".clanky" }), "native", "opencode2");
     await mkdir(profile, { recursive: true, mode: 0o700 });
@@ -158,13 +160,13 @@ export class OpenCodeControlTools {
 
   async register(binding: HarnessConversationBinding): Promise<void> {
     this.end(binding.nativeId);
-    if (binding.controlTools || binding.questionPolicy === "interactive") {
+    if (binding.controlTools || binding.secretFiles === 1) {
       if (!this.conversations.has(binding.nativeId) && this.conversations.size >= 128) {
         throw new HarnessError("harness_request_failed", "OpenCode Control conversation capacity reached.");
       }
       const definitions = [
         ...(binding.controlTools ? await this.getToolService().listTools({ chatId: binding.controlChatId }) : []),
-        ...(binding.questionPolicy === "interactive" && binding.secretFiles === 1 ? [secretToolDefinition] : []),
+        ...(binding.secretFiles === 1 ? [secretToolDefinition, listSecretsToolDefinition] : []),
       ];
       this.conversations.set(binding.nativeId, { binding, definitions, interrupting: false, generation: 0 });
     } else {
@@ -174,6 +176,10 @@ export class OpenCodeControlTools {
 
   attachActiveCheck(check: (id: string) => Promise<boolean>): void {
     this.isSessionActive = check;
+  }
+
+  attachSessionResolver(resolver: (id: string) => Promise<string | undefined>): void {
+    this.resolveRootSession = resolver;
   }
 
   begin(id: string, context: ClankyControlContext | undefined): void {
@@ -312,43 +318,64 @@ export class OpenCodeControlTools {
     }
     const parsed = (path === "/invoke" ? InvocationSchema : SessionInputSchema).safeParse(input);
     if (!parsed.success) return Response.json({ error: "invalid_bridge_input" }, { status: 400 });
-    const conversation = this.conversations.get(parsed.data.sessionId);
-    if (conversation && !conversation.active && !conversation.interrupting && !this.closing && this.isSessionActive) {
+    const requestedSessionId = parsed.data.sessionId;
+    let rootId: string | undefined;
+    let isChild = false;
+    if (this.conversations.has(requestedSessionId)) {
+      rootId = requestedSessionId;
+    } else if (this.resolveRootSession) {
+      const resolved = await this.resolveRootSession(requestedSessionId);
+      if (resolved && resolved !== requestedSessionId && this.conversations.has(resolved)) {
+        rootId = resolved;
+        isChild = true;
+      }
+    }
+    const conversation = rootId ? this.conversations.get(rootId) : undefined;
+    if (conversation && rootId && !conversation.active && !conversation.interrupting && !this.closing && this.isSessionActive) {
       const generation = conversation.generation;
       try {
-        if (await this.isSessionActive(parsed.data.sessionId)
-          && this.conversations.get(parsed.data.sessionId) === conversation
+        if (await this.isSessionActive(rootId)
+          && this.conversations.get(rootId) === conversation
           && conversation.generation === generation) {
-          this.beginContinuation(parsed.data.sessionId);
+          this.beginContinuation(rootId);
         }
       } catch (error) {
         log.warn("OpenCode continuation activity check failed", {
-          sessionId: parsed.data.sessionId,
+          sessionId: rootId,
           error: error instanceof Error ? error.message : String(error),
         });
       }
     }
     const active = conversation?.active;
+    const permittedTools = !conversation
+      ? []
+      : isChild
+        ? (conversation.binding.secretFiles === 1 ? [secretToolDefinition, listSecretsToolDefinition] : [])
+        : conversation.definitions;
     if (path === "/context") return Response.json({
-      enabled: active !== undefined,
-      tools: active ? conversation!.definitions : [],
+      enabled: active !== undefined && permittedTools.length > 0,
+      tools: active ? permittedTools : [],
     });
     if (!active) return Response.json({
       ok: false,
       error: { code: "control_context_unavailable", message: "The control tool call is not correlated with an active owned turn." },
     });
     const invocation = InvocationSchema.parse(input);
-    if (!conversation!.definitions.some((definition) => definition.name === invocation.name)) {
+    if (!permittedTools.some((definition) => definition.name === invocation.name)) {
       return Response.json({
         ok: false,
-        error: { code: "unknown_control_tool", message: "The requested Clanky tool is not available for this root." },
+        error: { code: "unknown_control_tool", message: "The requested Clanky tool is not available for this session." },
       });
     }
     const signal = AbortSignal.any([request.signal, active.abort.signal]);
-    if (invocation.name === SECRET_TOOL_NAME) server.timeout(request, 0);
+    if (invocation.name === SECRET_TOOL_NAME && !isChild) server.timeout(request, 0);
     const result = invocation.name === SECRET_TOOL_NAME
-      ? await this.secrets.request(conversation!.binding, invocation.input, signal)
-      : await this.getToolService().invoke(invocation.name, invocation.input, active.context, signal);
+      ? await this.secrets.request(conversation!.binding, invocation.input, signal, {
+        interactivePromptAllowed: !isChild,
+      })
+      : invocation.name === LIST_SECRETS_TOOL_NAME
+        ? await this.secrets.listNames(conversation!.binding, invocation.input, signal)
+        : await this.getToolService().invoke(invocation.name, invocation.input, active.context, signal);
     return Response.json(result);
   }
 }

@@ -4,7 +4,14 @@
 import { createInterface } from "node:readline";
 import { appendFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { SECRET_TOOL, consumeSecretFile, secretRequest } from "./secret-file";
+import {
+  LIST_SECRETS_TOOL,
+  SECRET_TOOL,
+  consumeSecretFile,
+  formatListedSecrets,
+  isListSecretsRequest,
+  secretRequest,
+} from "./secret-file";
 import {
   BACKGROUND_DELEGATED, backgroundControlRequests, backgroundWork, readBackgroundFile, type BackgroundWork,
 } from "./background-work";
@@ -30,6 +37,8 @@ const model = argument("--model") ?? "claude-sanity";
 let appendedSystemPrompt: string | null = argument("--append-system-prompt") ?? null;
 const pending = new Map<string, ReturnType<typeof Promise.withResolvers<Record<string, unknown>>>>();
 let hooks: Array<{ hookCallbackIds: string[] }> = [];
+let subagentStartHooks: Array<{ hookCallbackIds: string[] }> = [];
+let subagentStopHooks: Array<{ hookCallbackIds: string[] }> = [];
 let tools: Array<{ name: string }> = [];
 let parentUuid: string | null = null;
 let processing = false;
@@ -61,7 +70,11 @@ async function request(value: Record<string, unknown>): Promise<Record<string, u
   return await response.promise;
 }
 
-async function call(name: string, input: Record<string, unknown>, options?: { allowDenied?: boolean }): Promise<unknown> {
+async function call(
+  name: string,
+  input: Record<string, unknown>,
+  options?: { allowDenied?: boolean; agentId?: string },
+): Promise<unknown> {
   if (!tools.some((tool) => tool.name === name)) throw new Error(`Claude native tool ${name} is unavailable. Advertised tools: ${tools.map((tool) => tool.name).join(", ")}.`);
   const id = crypto.randomUUID();
   const nativeName = `mcp__clanky__${name}`;
@@ -77,6 +90,7 @@ async function call(name: string, input: Record<string, unknown>, options?: { al
       input: {
         hook_event_name: "PreToolUse", session_id: sessionId, cwd: directory,
         transcript_path: path, tool_name: nativeName, tool_input: input, tool_use_id: id,
+        ...(options?.agentId ? { agent_id: options.agentId } : {}),
         mcp_server: { name: "clanky", source: "sdk" },
       },
     });
@@ -167,6 +181,39 @@ async function execute(frame: Record<string, unknown>): Promise<void> {
   let answer: string;
   const secret = secretRequest(prompt);
   if (prompt.includes("[agent-instructions-check]")) answer = `Agent instructions: ${JSON.stringify(appendedSystemPrompt)}`;
+  else if (prompt.startsWith("Subagent secret check: ")) {
+    const spec = JSON.parse(prompt.slice("Subagent secret check: ".length)) as { saved: string; missing: string };
+    const agentId = `subagent-${crypto.randomUUID()}`;
+    for (const hook of subagentStartHooks) for (const callback_id of hook.hookCallbackIds) {
+      await request({
+        subtype: "hook_callback", callback_id,
+        input: {
+          hook_event_name: "SubagentStart", session_id: sessionId, cwd: directory,
+          transcript_path: path, agent_id: agentId, agent_type: "general-purpose",
+        },
+      });
+    }
+    const listed = await call(LIST_SECRETS_TOOL, {}, { agentId });
+    const savedOutcome = await consumeSecretFile(await call(SECRET_TOOL, {
+      identifier: spec.saved, label: "Saved", reason: "Subagent secret check",
+    }, { agentId }));
+    const missingOutcome = await consumeSecretFile(await call(SECRET_TOOL, {
+      identifier: spec.missing, label: "Missing", reason: "Subagent missing secret check",
+    }, { agentId }));
+    const controlAttempt = await call("clanky_list_workspaces", {}, { agentId, allowDenied: true });
+    for (const hook of subagentStopHooks) for (const callback_id of hook.hookCallbackIds) {
+      await request({
+        subtype: "hook_callback", callback_id,
+        input: {
+          hook_event_name: "SubagentStop", session_id: sessionId, cwd: directory,
+          transcript_path: path, agent_id: agentId, agent_type: "general-purpose",
+          stop_hook_active: false, agent_transcript_path: path,
+        },
+      });
+    }
+    answer = `Subagent secrets: ${JSON.stringify({ listed, savedOutcome, missingOutcome, controlAttempt })}`;
+  }
+  else if (isListSecretsRequest(prompt)) answer = formatListedSecrets(await call(LIST_SECRETS_TOOL, {}));
   else if (secret) answer = await consumeSecretFile(await call(SECRET_TOOL, secret));
   else {
     const requests = prompt.split("\n").filter((line) => line.startsWith("Control request: "))
@@ -243,10 +290,14 @@ async function dispatch(frame: Record<string, unknown>): Promise<void> {
         appendedSystemPrompt = input["appendSystemPrompt"];
       }
       const nativeHooks = input["hooks"];
-      if (record(nativeHooks) && Array.isArray(nativeHooks["PreToolUse"])) {
-        hooks = nativeHooks["PreToolUse"].filter((hook): hook is { hookCallbackIds: string[] } =>
-          record(hook) && Array.isArray(hook["hookCallbackIds"]));
-      }
+      const readHookList = (key: string): Array<{ hookCallbackIds: string[] }> =>
+        record(nativeHooks) && Array.isArray(nativeHooks[key])
+          ? nativeHooks[key].filter((hook): hook is { hookCallbackIds: string[] } =>
+            record(hook) && Array.isArray(hook["hookCallbackIds"]))
+          : [];
+      hooks = readHookList("PreToolUse");
+      subagentStartHooks = readHookList("SubagentStart");
+      subagentStopHooks = readHookList("SubagentStop");
       const manifests = input["sdkMcpServerManifests"];
       const manifest = record(manifests) ? manifests["clanky"] : undefined;
       const catalog = record(manifest) ? manifest["toolsListResult"] : undefined;

@@ -9,6 +9,7 @@ import {
 } from "@pablozaiden/webapp/web";
 import { ServerSettingsForm } from "../server-settings-form";
 import { WorkspaceMcpSection } from "../workspace-mcp";
+import { WorkspaceSecretsSection } from "../workspace-secrets";
 import {
   AGENT_INSTRUCTIONS_MAX_LENGTH,
   AGENT_INSTRUCTIONS_TOO_LONG_MESSAGE,
@@ -25,6 +26,7 @@ const CATEGORIES: SettingsCategory[] = [
   { id: "instructions", title: "Instructions" },
   { id: "execution", title: "Execution" },
   { id: "mcp", title: "MCP Servers" },
+  { id: "secrets", title: "Secrets" },
   { id: "maintenance", title: "Maintenance" },
 ];
 
@@ -237,6 +239,13 @@ export function WorkspaceSettingsForm({
       keywords: ["tools", "model context protocol", "integrations", "servers"],
       targetId: "ws-mcp-servers",
     },
+    {
+      id: "ws-secrets",
+      categoryId: "secrets",
+      title: "Secrets",
+      keywords: ["tokens", "keys", "credentials", "passwords", "certificates"],
+      targetId: "ws-secrets",
+    },
     ...(onDeleteWorkspace ? [{
       id: "ws-delete-workspace",
       categoryId: "maintenance",
@@ -291,6 +300,9 @@ export function WorkspaceSettingsForm({
       </form>
       <div hidden={category !== "mcp"}>
         {category === "mcp" ? <WorkspaceMcpSection workspaceId={workspace.id} /> : null}
+      </div>
+      <div hidden={category !== "secrets"}>
+        {category === "secrets" ? <WorkspaceSecretsSection workspaceId={workspace.id} /> : null}
       </div>
       <div hidden={category !== "maintenance"}>
         <FormSection title="Maintenance" settingId="ws-maintenance">

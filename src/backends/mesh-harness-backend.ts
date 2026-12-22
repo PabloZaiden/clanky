@@ -142,14 +142,20 @@ export class MeshHarnessBackend implements Backend {
       managedEnvironment: config.managedEnvironment,
       controlTools: config.control !== undefined,
       workspaceMcp: config.workspaceMcp !== undefined,
+      workspaceSecrets: config.workspaceSecrets !== undefined,
       continuity: config.continuity,
     });
     this.client = client;
     try {
       await client.openSession(signal);
       client.startSessionRenewal();
-      if (config.control || config.workspaceMcp) {
-        await this.observeControl({ connection: config.control, workspaceMcp: config.workspaceMcp }, signal);
+      const workspaceSecrets = client.usesWorkspaceSecrets ? config.workspaceSecrets : undefined;
+      if (config.control || config.workspaceMcp || workspaceSecrets) {
+        await this.observeControl({
+          connection: config.control,
+          workspaceMcp: config.workspaceMcp,
+          workspaceSecrets,
+        }, signal);
       }
       this.capabilities = Capabilities.parse(await this.rpc({ operation: "capabilities" }, signal));
       if (client.usesContinuity) this.capabilities = { ...this.capabilities, remoteContinuity: 1 };
@@ -340,7 +346,11 @@ export class MeshHarnessBackend implements Backend {
   }
 
   private async observeControl(
-    handlers: { connection?: ControlToolConnection; workspaceMcp?: BackendConnectionConfig["workspaceMcp"] },
+    handlers: {
+      connection?: ControlToolConnection;
+      workspaceMcp?: BackendConnectionConfig["workspaceMcp"];
+      workspaceSecrets?: BackendConnectionConfig["workspaceSecrets"];
+    },
     signal?: AbortSignal,
   ): Promise<void> {
     const controller = new AbortController();
@@ -363,7 +373,11 @@ export class MeshHarnessBackend implements Backend {
   }
 
   private controlEvent(
-    handlers: { connection?: ControlToolConnection; workspaceMcp?: BackendConnectionConfig["workspaceMcp"] },
+    handlers: {
+      connection?: ControlToolConnection;
+      workspaceMcp?: BackendConnectionConfig["workspaceMcp"];
+      workspaceSecrets?: BackendConnectionConfig["workspaceSecrets"];
+    },
     signal: AbortSignal,
     event: MeshHarnessControlEvent,
   ): void {
@@ -413,6 +427,18 @@ export class MeshHarnessBackend implements Backend {
             forceRefresh: event.request.forceRefresh,
           });
           reply = { ok: true, result: refreshed };
+        } else if (event.request.operation === "secrets.list") {
+          if (!handlers.workspaceSecrets) {
+            throw new DomainError("control_scope_required", "This execution lease has no workspace secret scope.");
+          }
+          const secrets = await handlers.workspaceSecrets.listNames(requestSignal);
+          reply = { ok: true, result: { secrets } };
+        } else if (event.request.operation === "secrets.resolve") {
+          if (!handlers.workspaceSecrets) {
+            throw new DomainError("control_scope_required", "This execution lease has no workspace secret scope.");
+          }
+          const secret = await handlers.workspaceSecrets.resolve(event.request.name, requestSignal);
+          reply = { ok: true, result: { secret } };
         } else {
           if (!handlers.connection) {
             throw new DomainError("control_scope_required", "This execution lease has no control tools.");

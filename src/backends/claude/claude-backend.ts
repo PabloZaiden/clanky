@@ -27,7 +27,7 @@ import type { ClankyControlContext } from "@/shared/clanky-control";
 import type { ControlToolConnection } from "../../core/control-tool-transport";
 import { buildAgentInstructions } from "@/shared/agent-instructions";
 import { controlResultContent } from "@/shared/control-tool-result";
-import { RequestSecretSchema } from "@/contracts/schemas/harness-secret";
+import { ListSecretsSchema, RequestSecretSchema } from "@/contracts/schemas/harness-secret";
 import { HarnessError } from "../harness-errors";
 import { logHarnessFailure } from "../harness-diagnostics";
 import { HarnessEventHub } from "../harness-event-hub";
@@ -37,7 +37,7 @@ import { NativeHistoryReader } from "../native-history-reader";
 import { NativeSessionHistory } from "../native-session-history";
 import { NativeSubagentHistory } from "../native-subagent-history";
 import { ClankyControlToolService } from "../clanky-control-tools";
-import { SecretCoordinator, secretToolDefinition } from "../secret-coordinator";
+import { listSecretsToolDefinition, SecretCoordinator, secretToolDefinition } from "../secret-coordinator";
 import { ClaudeRuntime, type ClaudeProcess } from "./runtime";
 import { ClaudeEventTranslator, isRecord } from "./event-translator";
 import {
@@ -50,6 +50,14 @@ import {
   SUBSCRIPTION_LIMIT_POLL_INTERVAL_MS,
 } from "../subscription-limits";
 
+function secretCallArgsKey(input: unknown): string {
+  const parsed = RequestSecretSchema.safeParse(input);
+  if (parsed.success) {
+    return JSON.stringify([parsed.data.identifier, parsed.data.label, parsed.data.reason]);
+  }
+  return JSON.stringify(input ?? null);
+}
+
 const log = createLogger("backend:claude");
 const QuestionSchema = z.object({
   questions: z.array(z.object({
@@ -59,6 +67,12 @@ const QuestionSchema = z.object({
   })).min(1),
 });
 
+interface PendingSecretCall {
+  toolUseId: string;
+  argsKey: string;
+  interactivePromptAllowed: boolean;
+}
+
 interface Conversation {
   info: AgentSession & { binding: HarnessConversationBinding };
   native: ClaudeProcess;
@@ -67,6 +81,8 @@ interface Conversation {
   closing: boolean;
   admitting: boolean;
   active?: { context?: ClankyControlContext; abort: AbortController };
+  ownedSubagents: Set<string>;
+  pendingSecretCalls: PendingSecretCall[];
   modelUsage?: Extract<SDKMessage, { type: "result" }>["modelUsage"];
   subscriptionLimits?: SubscriptionLimitsSnapshot;
   limitsObservedAtMs: number;
@@ -130,6 +146,7 @@ export class ClaudeBackend implements Backend {
     this.directory = config.directory;
     this.control = config.control;
     this.mcpServers = config.mcpServers ?? [];
+    this.secrets.setWorkspaceSecrets(config.workspaceSecrets);
     this.startupAbort = new AbortController();
     const abort = () => this.startupAbort?.abort();
     signal?.addEventListener("abort", abort, { once: true });
@@ -171,6 +188,7 @@ export class ClaudeBackend implements Backend {
       try { await Promise.all([this.history.close(), this.childHistory.close()]); } catch (error) { errors.push(error); }
       this.runtime = undefined;
       this.controlTools = undefined;
+      this.secrets.setWorkspaceSecrets(undefined);
       this.events.closeAll();
       if (errors.length) throw new AggregateError(errors, "Claude teardown failed.");
     })().finally(() => { this.closing = undefined; });
@@ -375,8 +393,38 @@ export class ClaudeBackend implements Backend {
       }
       if (!input.tool_name.startsWith("mcp__clanky__")) return {};
       const active = conversation?.active;
-      if (input.agent_id || !active || active.abort.signal.aborted || input.mcp_server?.source !== "sdk") {
+      const toolName = input.tool_name.slice("mcp__clanky__".length);
+      const isSecretTool = binding.secretFiles === 1
+        && (toolName === secretToolDefinition.name || toolName === listSecretsToolDefinition.name);
+      if (!conversation || !active || active.abort.signal.aborted || input.mcp_server?.source !== "sdk") {
         return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "Clanky tools require an active owned root turn." } };
+      }
+      if (input.agent_id) {
+        if (!isSecretTool) {
+          return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "Clanky tools require an active owned root turn." } };
+        }
+        if (!this.isOwnedSubagent(conversation, input.agent_id)) {
+          return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "Secret tools require an owned subagent." } };
+        }
+      }
+      if (toolName === secretToolDefinition.name && isSecretTool) {
+        conversation.pendingSecretCalls.push({
+          toolUseId: input.tool_use_id,
+          argsKey: secretCallArgsKey(input.tool_input),
+          interactivePromptAllowed: !input.agent_id,
+        });
+        if (conversation.pendingSecretCalls.length > 128) {
+          conversation.pendingSecretCalls.shift();
+        }
+      }
+      return {};
+    };
+    const subagentLifecycle: HookCallback = async (input) => {
+      if (input.session_id !== binding.nativeId || !conversation) return {};
+      if (input.hook_event_name === "SubagentStart" && input.agent_id) {
+        conversation.ownedSubagents.add(input.agent_id);
+      } else if (input.hook_event_name === "SubagentStop" && input.agent_id) {
+        conversation.ownedSubagents.delete(input.agent_id);
       }
       return {};
     };
@@ -430,6 +478,8 @@ export class ClaudeBackend implements Backend {
       } : {}),
       hooks: {
         PreToolUse: [{ matcher: "^(mcp__clanky__.*|AskUserQuestion)$", hooks: [guard], onFailure: "block" }],
+        SubagentStart: [{ hooks: [subagentLifecycle] }],
+        SubagentStop: [{ hooks: [subagentLifecycle] }],
       },
     };
     const native = runtime.open(options, (state, sessionId) => {
@@ -447,7 +497,9 @@ export class ClaudeBackend implements Backend {
     });
     conversation = {
       native, translator, info: { id: binding.nativeId, binding, model, title, createdAt: new Date().toISOString() },
-      pump: Promise.resolve(), closing: false, admitting: false, receivedInputs: new Set(), activityChanged: new Set(),
+      pump: Promise.resolve(), closing: false, admitting: false,
+      ownedSubagents: new Set(), pendingSecretCalls: [],
+      receivedInputs: new Set(), activityChanged: new Set(),
       limitsObservedAtMs: 0, rateLimitEvents: new Map(), limitsFetchedAt: 0, limitsDirty: false, limitsUnavailable: false,
       initialState: "running",
     };
@@ -527,22 +579,40 @@ export class ClaudeBackend implements Backend {
 
   private async nativeTools(binding: HarnessConversationBinding, current: () => Conversation) {
     const definitions = binding.controlTools ? await this.getControlTools().listTools({ chatId: binding.controlChatId }) : [];
-    const secret = binding.questionPolicy === "interactive" && binding.secretFiles === 1;
+    const secret = binding.secretFiles === 1;
     if (!definitions.length && !secret) return undefined;
-    const tools = [...definitions, ...(secret ? [{ ...secretToolDefinition, inputSchema: z.toJSONSchema(RequestSecretSchema) }] : [])];
+    const tools = [
+      ...definitions,
+      ...(secret ? [
+        { ...secretToolDefinition, inputSchema: z.toJSONSchema(RequestSecretSchema) },
+        { ...listSecretsToolDefinition, inputSchema: z.toJSONSchema(ListSecretsSchema) },
+      ] : []),
+    ];
     const server = createSdkMcpServer({ name: "clanky", version: "1.0.0" });
     server.instance.server.registerCapabilities({ tools: {} });
     server.instance.server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
-    server.instance.server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    server.instance.server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       if (!tools.some((tool) => tool.name === request.params.name)) {
         throw new HarnessError("harness_session_not_owned", "The Clanky tool is not enabled for this conversation.");
       }
       const conversation = current();
       const active = conversation.active;
       if (!active || active.abort.signal.aborted || conversation.closing) throw new HarnessError("harness_session_not_owned", "Clanky tool calls require an active owned turn.");
-      const value = request.params.name === secretToolDefinition.name && secret
-        ? await this.secrets.request(binding, request.params.arguments, active.abort.signal)
-        : await this.getControlTools().invoke(request.params.name, request.params.arguments, active.context, active.abort.signal);
+      let value: unknown;
+      if (request.params.name === secretToolDefinition.name && secret) {
+        const interactivePromptAllowed = this.consumeSecretPromptPermission(
+          conversation,
+          String(extra.requestId),
+          request.params.arguments,
+        );
+        value = await this.secrets.request(binding, request.params.arguments, active.abort.signal, {
+          interactivePromptAllowed,
+        });
+      } else if (request.params.name === listSecretsToolDefinition.name && secret) {
+        value = await this.secrets.listNames(binding, request.params.arguments, active.abort.signal);
+      } else {
+        value = await this.getControlTools().invoke(request.params.name, request.params.arguments, active.context, active.abort.signal);
+      }
       return { content: controlResultContent(value), isError: isRecord(value) && value["ok"] === false };
     });
     return {
@@ -609,9 +679,33 @@ export class ClaudeBackend implements Backend {
     conversation.active = { context, abort: new AbortController() };
   }
 
+  private isOwnedSubagent(conversation: Conversation, agentId: string): boolean {
+    if (conversation.ownedSubagents.has(agentId)) return true;
+    const activity = conversation.translator.activities.get(agentId);
+    return activity?.kind === "subagent" && activity.ownership === "owned";
+  }
+
+  private consumeSecretPromptPermission(
+    conversation: Conversation,
+    requestId: string,
+    args: unknown,
+  ): boolean {
+    const byId = conversation.pendingSecretCalls.findIndex((entry) => entry.toolUseId === requestId);
+    if (byId >= 0) {
+      return conversation.pendingSecretCalls.splice(byId, 1)[0]!.interactivePromptAllowed;
+    }
+    const argsKey = secretCallArgsKey(args);
+    const byArgs = conversation.pendingSecretCalls.findIndex((entry) => entry.argsKey === argsKey);
+    if (byArgs >= 0) {
+      return conversation.pendingSecretCalls.splice(byArgs, 1)[0]!.interactivePromptAllowed;
+    }
+    return false;
+  }
+
   private endTurn(conversation: Conversation): void {
     conversation.active?.abort.abort();
     conversation.active = undefined;
+    conversation.pendingSecretCalls.length = 0;
     this.secrets.cancel(conversation.info.id);
   }
 

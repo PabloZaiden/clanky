@@ -13,6 +13,11 @@ export const ControlToolRequestSchema = z.discriminatedUnion("operation", [
     expectedTokenVersion: z.number().int().nonnegative(),
     forceRefresh: z.boolean().optional(),
   }).strict(),
+  z.object({ operation: z.literal("secrets.list") }).strict(),
+  z.object({
+    operation: z.literal("secrets.resolve"),
+    name: z.string().trim().min(1).max(128),
+  }).strict(),
 ]);
 export type ControlToolRequest = z.infer<typeof ControlToolRequestSchema>;
 

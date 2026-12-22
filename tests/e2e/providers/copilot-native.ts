@@ -8,7 +8,14 @@ import { join } from "node:path";
 import { parseJsonRpcMessage, type JsonRpcId, type JsonRpcMessage } from "./codex-json-rpc";
 import { readCopilotImageReceipts } from "./image-input";
 import { inspectAttachedFiles } from "./file-input";
-import { SECRET_TOOL, consumeSecretFile, secretRequest } from "./secret-file";
+import {
+  LIST_SECRETS_TOOL,
+  SECRET_TOOL,
+  consumeSecretFile,
+  formatListedSecrets,
+  isListSecretsRequest,
+  secretRequest,
+} from "./secret-file";
 import {
   BACKGROUND_DELEGATED, backgroundControlRequests, backgroundWork, readBackgroundFile, type BackgroundWork,
 } from "./background-work";
@@ -165,6 +172,11 @@ function execute(session: Session): void {
       : `SSH signing failed\n${signed.stderr.toString()}\n${listed.stderr.toString()}`);
     return;
   }
+  if (isListSecretsRequest(session.prompt)) {
+    if (session.tools.some((tool) => tool.name === LIST_SECRETS_TOOL)) requestTool(session, LIST_SECRETS_TOOL, {});
+    else finish(session, "List secrets tool unavailable.");
+    return;
+  }
   const secret = secretRequest(session.prompt);
   if (secret) {
     if (session.tools.some((tool) => tool.name === SECRET_TOOL)) requestTool(session, SECRET_TOOL, secret);
@@ -199,6 +211,16 @@ async function toolResult(params: Record<string, unknown>): Promise<void> {
   event(session, "external_tool.completed", { requestId: id });
   if (request.resolve) {
     request.resolve(params["error"] ? { ok: false, error: params["error"], result } : result);
+    return;
+  }
+  if (name === LIST_SECRETS_TOOL) {
+    if (params["error"]) {
+      idle(session, { aborted: true });
+      await save();
+      return;
+    }
+    finish(session, formatListedSecrets(result));
+    await save();
     return;
   }
   if (name === SECRET_TOOL) {

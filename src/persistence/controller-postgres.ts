@@ -12,6 +12,7 @@ import {
   upgradeControllerPostgresFrom117,
   upgradeControllerPostgresFrom118,
   upgradeControllerPostgresFrom119,
+  upgradeControllerPostgresFrom120,
 } from "./postgres-schema";
 import { getFreshSchemaTableNames, getResettableTableNames } from "./schema-inventory";
 import {
@@ -93,88 +94,28 @@ export async function initializeControllerPostgres(connection: SqlConnection): P
     const marker = await transaction.get<{ version: number; name: string }>(`
       SELECT version, name FROM schema_migrations ORDER BY version DESC LIMIT 1
     `);
-    if (marker?.version === 110 && marker.name === "controller_postgres_baseline") {
-      await upgradeControllerPostgresFrom110(transaction);
-      await upgradeControllerPostgresFrom111(transaction);
-      await upgradeControllerPostgresFrom112(transaction);
-      await upgradeControllerPostgresFrom113(transaction);
-      await upgradeControllerPostgresFrom114(transaction);
-      await upgradeControllerPostgresFrom115(transaction);
-      await upgradeControllerPostgresFrom116(transaction);
-      await upgradeControllerPostgresFrom117(transaction);
-      await upgradeControllerPostgresFrom118(transaction);
-      await upgradeControllerPostgresFrom119(transaction);
-      tableNames.add("workspace_mcp_servers");
-      tableNames.add("attachment_blobs");
-      tableNames.add("attachment_blob_chunks");
-      tableNames.add("attachment_blob_refs");
-    } else if (marker?.version === 111 && marker.name === "controller_postgres_baseline") {
-      await upgradeControllerPostgresFrom111(transaction);
-      await upgradeControllerPostgresFrom112(transaction);
-      await upgradeControllerPostgresFrom113(transaction);
-      await upgradeControllerPostgresFrom114(transaction);
-      await upgradeControllerPostgresFrom115(transaction);
-      await upgradeControllerPostgresFrom116(transaction);
-      await upgradeControllerPostgresFrom117(transaction);
-      await upgradeControllerPostgresFrom118(transaction);
-      await upgradeControllerPostgresFrom119(transaction);
-      tableNames.add("workspace_mcp_servers");
-      tableNames.add("attachment_blobs");
-      tableNames.add("attachment_blob_chunks");
-      tableNames.add("attachment_blob_refs");
-    } else if (marker?.version === 112 && marker.name === "controller_postgres_baseline") {
-      await upgradeControllerPostgresFrom112(transaction);
-      await upgradeControllerPostgresFrom113(transaction);
-      await upgradeControllerPostgresFrom114(transaction);
-      await upgradeControllerPostgresFrom115(transaction);
-      await upgradeControllerPostgresFrom116(transaction);
-      await upgradeControllerPostgresFrom117(transaction);
-      await upgradeControllerPostgresFrom118(transaction);
-      await upgradeControllerPostgresFrom119(transaction);
-      tableNames.add("attachment_blobs");
-      tableNames.add("attachment_blob_chunks");
-      tableNames.add("attachment_blob_refs");
-    } else if (marker?.version === 113 && marker.name === "controller_postgres_baseline") {
-      await upgradeControllerPostgresFrom113(transaction);
-      await upgradeControllerPostgresFrom114(transaction);
-      await upgradeControllerPostgresFrom115(transaction);
-      await upgradeControllerPostgresFrom116(transaction);
-      await upgradeControllerPostgresFrom117(transaction);
-      await upgradeControllerPostgresFrom118(transaction);
-      await upgradeControllerPostgresFrom119(transaction);
-      tableNames.add("attachment_blobs");
-      tableNames.add("attachment_blob_chunks");
-      tableNames.add("attachment_blob_refs");
-    } else if (marker?.version === 114 && marker.name === "controller_postgres_baseline") {
-      await upgradeControllerPostgresFrom114(transaction);
-      await upgradeControllerPostgresFrom115(transaction);
-      await upgradeControllerPostgresFrom116(transaction);
-      await upgradeControllerPostgresFrom117(transaction);
-      await upgradeControllerPostgresFrom118(transaction);
-      await upgradeControllerPostgresFrom119(transaction);
-      tableNames.add("attachment_blobs");
-      tableNames.add("attachment_blob_chunks");
-      tableNames.add("attachment_blob_refs");
-    } else if (marker?.version === 115 && marker.name === "controller_postgres_baseline") {
-      await upgradeControllerPostgresFrom115(transaction);
-      await upgradeControllerPostgresFrom116(transaction);
-      await upgradeControllerPostgresFrom117(transaction);
-      await upgradeControllerPostgresFrom118(transaction);
-      await upgradeControllerPostgresFrom119(transaction);
-    } else if (marker?.version === 116 && marker.name === "controller_postgres_baseline") {
-      await upgradeControllerPostgresFrom116(transaction);
-      await upgradeControllerPostgresFrom117(transaction);
-      await upgradeControllerPostgresFrom118(transaction);
-      await upgradeControllerPostgresFrom119(transaction);
-    } else if (marker?.version === 117 && marker.name === "controller_postgres_baseline") {
-      await upgradeControllerPostgresFrom117(transaction);
-      await upgradeControllerPostgresFrom118(transaction);
-      await upgradeControllerPostgresFrom119(transaction);
-    } else if (marker?.version === 118 && marker.name === "controller_postgres_baseline") {
-      await upgradeControllerPostgresFrom118(transaction);
-      await upgradeControllerPostgresFrom119(transaction);
-    } else if (marker?.version === 119 && marker.name === "controller_postgres_baseline") {
-      await upgradeControllerPostgresFrom119(transaction);
+    if (marker?.name === "controller_postgres_baseline" && marker.version >= 110 && marker.version < CONTROLLER_POSTGRES_SCHEMA_VERSION) {
+      const upgrades: Array<{ from: number; run: (tx: SqlExecutor) => Promise<void>; tables?: string[] }> = [
+        { from: 110, run: upgradeControllerPostgresFrom110 },
+        { from: 111, run: upgradeControllerPostgresFrom111, tables: ["workspace_mcp_servers"] },
+        { from: 112, run: upgradeControllerPostgresFrom112 },
+        { from: 113, run: upgradeControllerPostgresFrom113 },
+        { from: 114, run: upgradeControllerPostgresFrom114, tables: ["attachment_blobs", "attachment_blob_chunks", "attachment_blob_refs"] },
+        { from: 115, run: upgradeControllerPostgresFrom115 },
+        { from: 116, run: upgradeControllerPostgresFrom116 },
+        { from: 117, run: upgradeControllerPostgresFrom117 },
+        { from: 118, run: upgradeControllerPostgresFrom118 },
+        { from: 119, run: upgradeControllerPostgresFrom119 },
+        { from: 120, run: upgradeControllerPostgresFrom120, tables: ["workspace_secrets"] },
+      ];
+      for (const step of upgrades) {
+        if (marker.version <= step.from) {
+          await step.run(transaction);
+          for (const added of step.tables ?? []) {
+            tableNames.add(added);
+          }
+        }
+      }
     } else if (marker?.version !== CONTROLLER_POSTGRES_SCHEMA_VERSION || marker.name !== "controller_postgres_baseline") {
       throw new Error("The PostgreSQL Controller schema version is unsupported.");
     }

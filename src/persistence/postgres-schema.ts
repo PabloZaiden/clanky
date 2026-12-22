@@ -1,6 +1,6 @@
 import type { SqlExecutor } from "./sql-connection";
 
-export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 120;
+export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 121;
 
 // Captured from an empty SQLite Controller database upgraded through version 112
 // and initialized by the account store. No historical SQLite DDL runs here.
@@ -855,6 +855,19 @@ const schema = [
     UNIQUE(workspace_id, name)
   )`,
 
+  `CREATE TABLE workspace_secrets (
+    id TEXT COLLATE "C" PRIMARY KEY,
+    workspace_id TEXT COLLATE "C" NOT NULL
+      REFERENCES workspaces(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
+    user_id TEXT COLLATE "C" NOT NULL
+      REFERENCES webapp_users(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
+    name TEXT COLLATE "C" NOT NULL,
+    value TEXT COLLATE "C" NOT NULL,
+    created_at TEXT COLLATE "C" NOT NULL,
+    updated_at TEXT COLLATE "C" NOT NULL,
+    UNIQUE(workspace_id, name)
+  )`,
+
   `CREATE TABLE collaboration_invitation_workspaces (
     invitation_id TEXT COLLATE "C" NOT NULL,
     owner_user_id TEXT COLLATE "C" NOT NULL,
@@ -1106,6 +1119,9 @@ const schema = [
 
   `CREATE INDEX idx_workspace_mcp_servers_workspace
     ON workspace_mcp_servers(workspace_id, user_id, created_at ASC, id ASC)`,
+
+  `CREATE INDEX idx_workspace_secrets_workspace
+    ON workspace_secrets(workspace_id, user_id, name ASC, id ASC)`,
 
   `CREATE INDEX idx_chats_trash
     ON chats(user_id, deleted_at DESC, id DESC) WHERE deleted_at IS NOT NULL`,
@@ -1531,6 +1547,35 @@ export async function upgradeControllerPostgresFrom119(transaction: SqlExecutor)
   await transaction.run(
     "ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS include_user_instructions INTEGER NOT NULL DEFAULT 0",
   );
+  const now = new Date().toISOString();
+  await transaction.run(
+    `INSERT INTO schema_migrations (version, name, applied_at)
+     VALUES (120, 'controller_postgres_baseline', $1)
+     ON CONFLICT(version) DO NOTHING`,
+    [now],
+  );
+}
+
+export async function upgradeControllerPostgresFrom120(transaction: SqlExecutor): Promise<void> {
+  if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
+  await transaction.run(`
+    CREATE TABLE IF NOT EXISTS workspace_secrets (
+      id TEXT COLLATE "C" PRIMARY KEY,
+      workspace_id TEXT COLLATE "C" NOT NULL
+        REFERENCES workspaces(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
+      user_id TEXT COLLATE "C" NOT NULL
+        REFERENCES webapp_users(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
+      name TEXT COLLATE "C" NOT NULL,
+      value TEXT COLLATE "C" NOT NULL,
+      created_at TEXT COLLATE "C" NOT NULL,
+      updated_at TEXT COLLATE "C" NOT NULL,
+      UNIQUE(workspace_id, name)
+    )
+  `);
+  await transaction.run(`
+    CREATE INDEX IF NOT EXISTS idx_workspace_secrets_workspace
+      ON workspace_secrets(workspace_id, user_id, name ASC, id ASC)
+  `);
   const now = new Date().toISOString();
   await transaction.run(
     `INSERT INTO schema_migrations (version, name, applied_at)

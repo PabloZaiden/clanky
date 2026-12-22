@@ -65,6 +65,7 @@ export const EXECUTION_HOST_CAPABILITY_IDS = [
   "tcpTunnel",
   "serverHealth",
   "workspaceMcp",
+  "workspaceSecrets",
   "providerAuth",
   "cliSessionImport",
 ] as const;
@@ -85,6 +86,7 @@ export const MANAGED_WORKTREES_SELECTED_BRANCH_VERSION = 3;
 export const INTERACTIVE_TERMINAL_RETENTION_VERSION = 3;
 export const WORKSPACE_MCP_BASE_VERSION = 1;
 export const WORKSPACE_MCP_STDIO_VERSION = 2;
+export const WORKSPACE_SECRETS_BASE_VERSION = 1;
 export const PROVIDER_AUTH_BASE_VERSION = 1;
 export const CLI_SESSION_IMPORT_BASE_VERSION = 1;
 
@@ -102,6 +104,7 @@ export const EXECUTION_HOST_CAPABILITY_VERSIONS = {
   tcpTunnel: 1,
   serverHealth: 1,
   workspaceMcp: WORKSPACE_MCP_STDIO_VERSION,
+  workspaceSecrets: WORKSPACE_SECRETS_BASE_VERSION,
   providerAuth: PROVIDER_AUTH_BASE_VERSION,
   cliSessionImport: CLI_SESSION_IMPORT_BASE_VERSION,
 } as const satisfies Record<ExecutionHostCapabilityId, number>;
@@ -183,6 +186,7 @@ export const POSIX_EXECUTION_HOST_CAPABILITIES: ExecutionHostCapabilities = {
   tcpTunnel: 1,
   serverHealth: 1,
   workspaceMcp: WORKSPACE_MCP_STDIO_VERSION,
+  workspaceSecrets: WORKSPACE_SECRETS_BASE_VERSION,
   providerAuth: PROVIDER_AUTH_BASE_VERSION,
   cliSessionImport: CLI_SESSION_IMPORT_BASE_VERSION,
 };

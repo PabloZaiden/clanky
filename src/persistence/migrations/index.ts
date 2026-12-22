@@ -1392,6 +1392,28 @@ export const migrations: Migration[] = [
       }
     },
   },
+  {
+    version: 122,
+    name: "add_workspace_secrets",
+    up(db) {
+      db.run(`
+        CREATE TABLE IF NOT EXISTS workspace_secrets (
+          id TEXT PRIMARY KEY,
+          workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+          user_id TEXT NOT NULL,
+          name TEXT NOT NULL,
+          value TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE(workspace_id, name)
+        )
+      `);
+      db.run(`
+        CREATE INDEX IF NOT EXISTS idx_workspace_secrets_workspace
+        ON workspace_secrets(workspace_id, user_id, name ASC, id ASC)
+      `);
+    },
+  },
 ];
 
 function parseLegacyPendingInput(value: unknown): QueuedChatMessage | null {
