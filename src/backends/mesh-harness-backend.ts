@@ -3,7 +3,7 @@
  */
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
-import type { Backend, BackendConnectionConfig, AgentSession, AgentResponse, CreateSessionOptions, ConfigOption, ConnectionInfo, PromptInput } from "./types";
+import type { Backend, BackendConnectionConfig, AgentSession, AgentResponse, CreateSessionOptions, ResumeSessionOptions, ConfigOption, ConnectionInfo, PromptInput } from "./types";
 import type { HarnessAdapter } from "@/shared/settings";
 import type { MeshPeerRoute } from "@/shared/mesh";
 import type { HarnessControl, HarnessCapabilities, HarnessConversationBinding, HarnessActivitySnapshot, HarnessActivityStopResult, HarnessInputAdmission, HarnessSteerRequest, HarnessInputRecoveryRequest, HarnessCleanupResult } from "@/shared/harness-control";
@@ -241,12 +241,26 @@ export class MeshHarnessBackend implements Backend {
   async createSession(options: CreateSessionOptions): Promise<AgentSession> {
     if (!options.ownership) throw new HarnessError("harness_session_not_owned", "Native Mesh sessions require Clanky ownership.");
     this.requireQuestionPolicy(options.ownership.questionPolicy);
-    const session = Session.parse(await this.rpc({ operation: "create", options: { ...options, ownership: options.ownership } }));
+    this.requireCustomInstructions(options.customInstructions);
+    const { customInstructions, ...rest } = options;
+    const session = Session.parse(await this.rpc({
+      operation: "create",
+      options: {
+        ...rest,
+        ownership: options.ownership,
+        ...(customInstructions ? { customInstructions } : {}),
+      },
+    }));
     return await this.adopt(session);
   }
-  async resumeSession(binding: HarnessConversationBinding): Promise<AgentSession> {
+  async resumeSession(binding: HarnessConversationBinding, options?: ResumeSessionOptions): Promise<AgentSession> {
     this.requireQuestionPolicy(binding.questionPolicy);
-    const session = Session.parse(await this.rpc({ operation: "resume", binding }));
+    this.requireCustomInstructions(options?.customInstructions);
+    const session = Session.parse(await this.rpc({
+      operation: "resume",
+      binding,
+      ...(options?.customInstructions ? { customInstructions: options.customInstructions } : {}),
+    }));
     requireMatchingHarnessBinding(JSON.stringify(session.binding), binding);
     return await this.adopt(session);
   }
@@ -254,6 +268,12 @@ export class MeshHarnessBackend implements Backend {
   private requireQuestionPolicy(policy: HarnessConversationBinding["questionPolicy"]): void {
     if (policy && this.capabilities.questionPolicy !== "session") {
       throw new HarnessError("harness_unsupported_feature", "Update the Mesh worker to support interactive and unattended conversation question policies.");
+    }
+  }
+
+  private requireCustomInstructions(customInstructions: string | undefined): void {
+    if (customInstructions && this.capabilities.customInstructions !== 1) {
+      throw new HarnessError("harness_unsupported_feature", "Update the Mesh worker to support custom agent instructions.");
     }
   }
 

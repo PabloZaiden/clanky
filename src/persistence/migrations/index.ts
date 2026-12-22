@@ -1376,6 +1376,22 @@ export const migrations: Migration[] = [
       }
     },
   },
+  {
+    version: 121,
+    name: "add_workspace_agent_instructions",
+    up(db) {
+      if (!tableExists(db, "workspaces")) {
+        return;
+      }
+      const columns = getTableColumns(db, "workspaces");
+      if (!columns.includes("agent_instructions")) {
+        db.run("ALTER TABLE workspaces ADD COLUMN agent_instructions TEXT NOT NULL DEFAULT ''");
+      }
+      if (!columns.includes("include_user_instructions")) {
+        db.run("ALTER TABLE workspaces ADD COLUMN include_user_instructions INTEGER NOT NULL DEFAULT 0");
+      }
+    },
+  },
 ];
 
 function parseLegacyPendingInput(value: unknown): QueuedChatMessage | null {

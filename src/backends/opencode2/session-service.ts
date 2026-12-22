@@ -4,7 +4,7 @@
 
 import type { SessionInfo as NativeSession, OpenCodeClient, OpenCodeEvent } from "@opencode/client";
 import { ClientError } from "@opencode/client";
-import type { AgentSession, ConfigOption, CreateSessionOptions, PromptInput } from "../types";
+import type { AgentSession, ConfigOption, CreateSessionOptions, PromptInput, ResumeSessionOptions } from "../types";
 import type { HarnessConversationBinding } from "@/shared/harness-control";
 import type { HarnessEventScope } from "@/shared/harness-events";
 import type { HarnessEventHub } from "../harness-event-hub";
@@ -68,7 +68,7 @@ export class OpenCodeSessionService {
       const binding: HarnessConversationBinding = { ...options.ownership, adapter: "opencode2", nativeId: native.id, directory: options.directory };
       try {
         await this.dependencies.client.session.update({ sessionID: native.id, metadata: { "clanky/binding": JSON.stringify(binding) } });
-        return await this.attach(native, binding);
+        return await this.attach(native, binding, options.customInstructions);
       } catch (error) {
         try { await this.dependencies.client.session.remove({ sessionID: native.id }); } catch (cleanupError) {
           throw new AggregateError([error, cleanupError], "Native session creation and rollback failed.");
@@ -78,7 +78,7 @@ export class OpenCodeSessionService {
     });
   }
 
-  resume(binding: HarnessConversationBinding): Promise<AgentSession> {
+  resume(binding: HarnessConversationBinding, options?: ResumeSessionOptions): Promise<AgentSession> {
     const pending = this.resumes.get(binding.nativeId);
     if (pending) {
       requireMatchingHarnessBinding(JSON.stringify(pending.binding), binding);
@@ -111,9 +111,9 @@ export class OpenCodeSessionService {
         metadata: { "clanky/binding": JSON.stringify(binding) },
       });
       const existing = this.conversations.get(native.id);
-      const info = existing?.info ?? await this.attach(native, binding);
+      const info = existing?.info ?? await this.attach(native, binding, options?.customInstructions);
       if (existing && existing.info.binding?.controlTools !== binding.controlTools) await this.dependencies.controlTools.register(binding);
-      if (existing) await this.instructions(native.id, binding);
+      if (existing) await this.instructions(native.id, binding, options?.customInstructions);
       info.binding = binding;
       if (binding.questionPolicy !== "interactive") {
         // Persisted children retain their own permission snapshots on resume.
@@ -133,7 +133,11 @@ export class OpenCodeSessionService {
     return promise;
   }
 
-  private async instructions(sessionID: string, binding: HarnessConversationBinding): Promise<void> {
+  private async instructions(
+    sessionID: string,
+    binding: HarnessConversationBinding,
+    customInstructions?: string,
+  ): Promise<void> {
     const entries = this.dependencies.client.experimental.session.instructions.entry;
     const key = "clanky.guidance";
     const value = buildAgentInstructions({
@@ -141,6 +145,7 @@ export class OpenCodeSessionService {
       operationTools: this.dependencies.controlTools.hasOperationTools(sessionID),
       htmlArtifacts: this.dependencies.controlTools.hasHtmlTools(sessionID),
       chatId: binding.controlChatId,
+      customInstructions,
     });
     const current = (await entries.list({ sessionID })).find((entry) => entry.key === key);
     if (value) {
@@ -254,14 +259,18 @@ export class OpenCodeSessionService {
     for (const [key, entry] of this.tracked) if (entry.rootId === id) this.tracked.delete(key);
     this.dependencies.events.closeSession(id);
   }
-  private async attach(native: NativeSession, binding: HarnessConversationBinding): Promise<AgentSession> {
+  private async attach(
+    native: NativeSession,
+    binding: HarnessConversationBinding,
+    customInstructions?: string,
+  ): Promise<AgentSession> {
     if (this.observationFailure) throw this.observationFailure;
     const conversation: Conversation = {
       native, info: { id: native.id, binding, title: native.title, createdAt: new Date(native.time.created).toISOString() },
     };
     await this.updateInfo(conversation);
     await this.dependencies.controlTools.register(binding);
-    await this.instructions(native.id, binding);
+    await this.instructions(native.id, binding, customInstructions);
     this.conversations.set(native.id, conversation);
     this.track(native, native.id);
     return conversation.info;

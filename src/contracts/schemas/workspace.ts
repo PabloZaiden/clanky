@@ -9,6 +9,8 @@
 
 import { z } from "zod";
 import {
+  AGENT_INSTRUCTIONS_MAX_LENGTH,
+  AGENT_INSTRUCTIONS_TOO_LONG_MESSAGE,
   AGENT_PROVIDER_IDS,
   HARNESS_ADAPTER_IDS,
   isAgentSettings,
@@ -93,6 +95,10 @@ export const CreateWorkspaceRequestSchema = z.object({
   workspaceWorkerEnrollmentId: z.string().trim().min(1).optional(),
   allowClankyContext: z.boolean().optional(),
   allowWorktrees: z.boolean().optional(),
+  agentInstructions: z.string()
+    .max(AGENT_INSTRUCTIONS_MAX_LENGTH, AGENT_INSTRUCTIONS_TOO_LONG_MESSAGE)
+    .optional(),
+  includeUserInstructions: z.boolean().optional(),
   workspaceType: WorkspaceTypeSchema.default("git"),
 }).refine(
   (value) => [
@@ -126,6 +132,10 @@ export const UpdateWorkspaceRequestSchema = z.object({
   scratchpad: z.string()
     .max(WORKSPACE_SCRATCHPAD_MAX_LENGTH, WORKSPACE_SCRATCHPAD_TOO_LONG_MESSAGE)
     .optional(),
+  agentInstructions: z.string()
+    .max(AGENT_INSTRUCTIONS_MAX_LENGTH, AGENT_INSTRUCTIONS_TOO_LONG_MESSAGE)
+    .optional(),
+  includeUserInstructions: z.boolean().optional(),
   repositoryBases: RepositoryBasesSchema.optional(),
 });
 

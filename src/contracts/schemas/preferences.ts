@@ -8,6 +8,8 @@
 
 import { z } from "zod";
 import {
+  AGENT_INSTRUCTIONS_MAX_LENGTH,
+  AGENT_INSTRUCTIONS_TOO_LONG_MESSAGE,
   DEFAULT_QUICK_CHAT_SETTINGS,
   isValidIanaTimeZone,
   PROMPT_TEMPLATE_LIMITS,
@@ -118,6 +120,17 @@ export const SetPromptTemplatesRequestSchema = z.object({
   planningTemplateEnabled: z.boolean().optional(),
   planningTemplateIndex: z.number().int().min(0).max(PROMPT_TEMPLATE_LIMITS.count).optional(),
 });
+
+export const AgentInstructionsSchema = z.object({
+  instructions: z.string().max(
+    AGENT_INSTRUCTIONS_MAX_LENGTH,
+    AGENT_INSTRUCTIONS_TOO_LONG_MESSAGE,
+  ),
+});
+
+export type AgentInstructions = z.infer<typeof AgentInstructionsSchema>;
+
+export const SetAgentInstructionsRequestSchema = AgentInstructionsSchema;
 
 export function normalizeQuickChatSettings(value: unknown): QuickChatSettings {
   const validation = QuickChatSettingsSchema.safeParse(value);

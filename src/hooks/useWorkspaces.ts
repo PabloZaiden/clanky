@@ -56,7 +56,11 @@ export function useWorkspaces(): UseWorkspacesResult {
         action: "Load workspaces",
         fallbackMessage: "Failed to fetch workspaces",
       });
-      return workspaces.map((workspace) => ({ ...workspace, scratchpad: "" }));
+      return workspaces.map((workspace) => ({
+        ...workspace,
+        scratchpad: "",
+        agentInstructions: "",
+      }));
     },
     realtime: { resources: ["workspaces"] },
   });

@@ -20,6 +20,7 @@ import {
   SettingsSelect,
   VoiceSettingsRowContent,
   PromptTemplatesSettingsContent,
+  AgentInstructionsSettingsContent,
 } from "../app-settings";
 import type {
   PrivateItemsPreference,
@@ -148,6 +149,23 @@ export function buildShellSettingsSections({
           </SettingsSelect>,
         })),
       ],
+    },
+    {
+      id: "agent-instructions",
+      title: "Agent instructions",
+      category: { id: "integrations", title: "Agents & integrations" },
+      scope: "user" as const,
+      keywords: ["instructions", "agent", "prompt", "guidance", "custom"],
+      searchItems: [
+        {
+          id: "user-agent-instructions",
+          title: "User instructions",
+          keywords: ["instructions", "agent", "prompt", "guidance", "custom"],
+          targetId: "user-agent-instructions",
+        },
+      ],
+      // Multiline user instructions use an explicit Save/Cancel draft with unsaved-changes protection.
+      render: () => <AgentInstructionsSettingsContent />,
     },
     {
       id: "agent-notifications",
@@ -554,7 +572,7 @@ export function buildShellSettingsSections({
     },
   ];
   const capabilities = getClankyClientCapabilities();
-  const controllerSections = new Set(["mesh", "controller", "relays", "automations", "github", "agent-notifications", "control-approvals", "control-oauth-grants", "control-credentials", "clanky-danger-zone"]);
+  const controllerSections = new Set(["mesh", "controller", "relays", "automations", "github", "agent-instructions", "agent-notifications", "control-approvals", "control-oauth-grants", "control-credentials", "clanky-danger-zone"]);
   return sections.filter((section) => section.id === "voice" || section.id === "translation"
     ? capabilities.voice
     : capabilities.controllerAdministration || !controllerSections.has(section.id));

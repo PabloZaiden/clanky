@@ -39,6 +39,8 @@ import { closeOpenQuestions, isQuestionOpen } from "@/shared/harness-questions";
 import { isAutomationCodeEnabled } from "@/shared/automation";
 import { loadAutomationRunSummaryByChatId } from "../persistence/automations";
 import { isClankyControlChat } from "@/shared/clanky-control";
+import { composeCustomAgentInstructions } from "@/shared/agent-instructions";
+import { preferencesManager } from "./preferences-manager";
 import type {
   ChatSessionPort,
   ChatStatePort,
@@ -335,9 +337,15 @@ export class ChatSessionService implements ChatSessionPort {
       let existing: Awaited<ReturnType<typeof resumeOwnedHarnessSession>>;
       try {
         const context = await this.sessionContext(chat, backend);
+        const customInstructions = await this.resolveCustomInstructions(chat);
         existing = await raceWithAbort(
           runHarnessOperation({ adapter: backend.harness.capabilities.adapter, operation: "resume", chatId: chat.config.id },
-            () => resumeOwnedHarnessSession(backend, chat.state.session!, context)),
+            () => resumeOwnedHarnessSession(
+              backend,
+              chat.state.session!,
+              context,
+              customInstructions ? { customInstructions } : undefined,
+            )),
           options?.signal,
         );
         throwIfAborted(options?.signal);
@@ -401,10 +409,12 @@ export class ChatSessionService implements ChatSessionPort {
     };
     throwIfAborted(options.signal);
     const context = await this.sessionContext(stagedWorking.chat, backend);
+    const customInstructions = await this.resolveCustomInstructions(stagedWorking.chat);
     const sessionPromise = runHarnessOperation({ adapter: backend.harness.capabilities.adapter, operation: "create", chatId: chat.config.id }, () => createOwnedHarnessSession(backend, {
       title: `Clanky Chat: ${stagedWorking.chat.config.name}`,
       directory: stagedWorking.directory,
       model: stagedWorking.chat.config.model.modelID,
+      ...(customInstructions ? { customInstructions } : {}),
     }, context));
     let session: Awaited<typeof sessionPromise>;
     try {
@@ -500,11 +510,13 @@ export class ChatSessionService implements ChatSessionPort {
       }
 
       const context = await this.sessionContext(reconnectingChat, backend);
+      const customInstructions = await this.resolveCustomInstructions(reconnectingChat);
       const savedSession = reconnectingChat.state.session;
       const existing = await runHarnessOperation({ adapter: backend.harness.capabilities.adapter, operation: "resume", chatId: chat.config.id }, () => resumeOwnedHarnessSession(
         backend,
         savedSession,
         context,
+        customInstructions ? { customInstructions } : undefined,
       ));
       if (!existing) {
         throw new HarnessError("harness_session_not_found", "The saved harness session is unavailable.");
@@ -768,6 +780,23 @@ export class ChatSessionService implements ChatSessionPort {
     } catch (error) {
       log.warn("Failed to stop local MCP proxy", { chatId, error: String(error) });
     }
+  }
+
+  private async resolveCustomInstructions(chat: Chat): Promise<string | undefined> {
+    if (isExecutionHostChat(chat)) {
+      return undefined;
+    }
+    const workspace = await this.state.getWorkspace(getChatWorkspaceId(chat));
+    if (!workspace) {
+      return undefined;
+    }
+    const userInstructions = workspace.includeUserInstructions
+      ? await preferencesManager.getAgentInstructions(requireExecutionOwnerUserId())
+      : undefined;
+    return composeCustomAgentInstructions({
+      userInstructions,
+      workspaceInstructions: workspace.agentInstructions,
+    });
   }
 
   private async sessionContext(chat: Chat, backend: Backend): Promise<Omit<HarnessConversationBinding, "adapter" | "nativeId">> {

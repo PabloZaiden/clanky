@@ -1,6 +1,6 @@
 import type { SqlExecutor } from "./sql-connection";
 
-export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 119;
+export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 120;
 
 // Captured from an empty SQLite Controller database upgraded through version 112
 // and initialized by the account store. No historical SQLite DDL runs here.
@@ -549,6 +549,8 @@ const schema = [
     provisioning_host_revision BIGINT,
     allow_worktrees INTEGER NOT NULL DEFAULT 1,
     scratchpad TEXT COLLATE "C" NOT NULL DEFAULT '',
+    agent_instructions TEXT COLLATE "C" NOT NULL DEFAULT '',
+    include_user_instructions INTEGER NOT NULL DEFAULT 0,
     repository_bases_json TEXT COLLATE "C"
   )`,
 
@@ -1512,6 +1514,23 @@ export async function upgradeControllerPostgresFrom118(transaction: SqlExecutor)
     CREATE INDEX IF NOT EXISTS idx_chats_parent_chat_id
       ON chats(user_id, parent_chat_id) WHERE parent_chat_id IS NOT NULL
   `);
+  const now = new Date().toISOString();
+  await transaction.run(
+    `INSERT INTO schema_migrations (version, name, applied_at)
+     VALUES (119, 'controller_postgres_baseline', $1)
+     ON CONFLICT(version) DO NOTHING`,
+    [now],
+  );
+}
+
+export async function upgradeControllerPostgresFrom119(transaction: SqlExecutor): Promise<void> {
+  if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
+  await transaction.run(
+    `ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS agent_instructions TEXT COLLATE "C" NOT NULL DEFAULT ''`,
+  );
+  await transaction.run(
+    "ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS include_user_instructions INTEGER NOT NULL DEFAULT 0",
+  );
   const now = new Date().toISOString();
   await transaction.run(
     `INSERT INTO schema_migrations (version, name, applied_at)

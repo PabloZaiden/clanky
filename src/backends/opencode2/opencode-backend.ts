@@ -3,7 +3,7 @@
  */
 
 import type {
-  Backend, BackendConnectionConfig, CreateSessionOptions, AgentSession, AgentResponse,
+  Backend, BackendConnectionConfig, CreateSessionOptions, ResumeSessionOptions, AgentSession, AgentResponse,
   ConfigOption, PromptInput,
 } from "../types";
 import type { HarnessConversationBinding } from "@/shared/harness-control";
@@ -36,7 +36,7 @@ export class OpenCodeBackend implements Backend {
   }
   isConnected(): boolean { return this.connection.isConnected(); }
   createSession(options: CreateSessionOptions): Promise<AgentSession> { return this.connection.requireServices().sessions.create(options); }
-  resumeSession(binding: HarnessConversationBinding): Promise<AgentSession> { return this.connection.requireServices().sessions.resume(binding); }
+  resumeSession(binding: HarnessConversationBinding, options?: ResumeSessionOptions): Promise<AgentSession> { return this.connection.requireServices().sessions.resume(binding, options); }
   sendPromptAsync(id: string, prompt: PromptInput): Promise<void> { return this.connection.requireServices().sessions.send(id, prompt); }
   sendPrompt(id: string, prompt: PromptInput): Promise<AgentResponse> { return consumeHarnessPrompt(this, id, prompt); }
   abortSession(id: string): Promise<void> { return this.harness.abort(id); }

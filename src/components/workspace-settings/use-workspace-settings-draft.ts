@@ -11,6 +11,8 @@ export interface WorkspaceSettingsDraft {
   isPrivate: boolean;
   allowClankyContext: boolean;
   allowWorktrees: boolean;
+  agentInstructions: string;
+  includeUserInstructions: boolean;
   repositoryBases: RepositoryBaseSelection[];
   settings: ServerSettings;
   executionHost: ExecutionHostRef | null;
@@ -23,6 +25,8 @@ function readDraft(workspace: Workspace): WorkspaceSettingsDraft {
     isPrivate: workspace.isPrivate === true,
     allowClankyContext: workspace.allowClankyContext === true,
     allowWorktrees: workspace.allowWorktrees !== false,
+    agentInstructions: workspace.agentInstructions ?? "",
+    includeUserInstructions: workspace.includeUserInstructions === true,
     repositoryBases: workspace.repositoryBases ?? [],
     settings: workspace.serverSettings,
     executionHost: workspace.executionHostBinding.host,

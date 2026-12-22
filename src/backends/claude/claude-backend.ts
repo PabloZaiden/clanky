@@ -12,7 +12,7 @@ import { z } from "zod";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { resolveStdioCommandWithCwd } from "../../shared/workspace-mcp";
 import type {
-  Backend, BackendConnectionConfig, AgentSession, CreateSessionOptions, ConfigOption,
+  Backend, BackendConnectionConfig, AgentSession, CreateSessionOptions, ResumeSessionOptions, ConfigOption,
   PromptInput, AgentResponse,
 } from "../types";
 import type {
@@ -114,7 +114,7 @@ export class ClaudeBackend implements Backend {
       adapter: "claude", experimental: true, steering: "active-session", activity: "native",
       stopScopes: ["child-execution", "command"], questionPolicy: "session",
       clankyControlTools: true, secretFiles: 1, history: "completed",
-      subagentHistory: "completed", usage: "tokens",
+      subagentHistory: "completed", usage: "tokens", customInstructions: 1,
     } satisfies HarnessCapabilities,
     getUsage: (id, options) => this.getUsage(id, options),
     getActivity: (id) => this.getActivity(id),
@@ -192,14 +192,14 @@ export class ClaudeBackend implements Backend {
         ...options.ownership, adapter: "claude", nativeId: crypto.randomUUID(), directory: options.directory,
       };
       await this.saveBinding(binding);
-      try { return await this.attach(binding, options.model, false, options.title); } catch (error) {
+      try { return await this.attach(binding, options.model, false, options.title, options.customInstructions); } catch (error) {
         await unlink(this.bindingPath(binding.nativeId));
         throw error;
       }
     });
   }
 
-  resumeSession(binding: HarnessConversationBinding): Promise<AgentSession> {
+  resumeSession(binding: HarnessConversationBinding, options?: ResumeSessionOptions): Promise<AgentSession> {
     if (binding.adapter !== "claude" || binding.directory !== this.directory) {
       throw new HarnessError("harness_session_not_owned", "The Claude binding does not match this runtime.");
     }
@@ -224,7 +224,7 @@ export class ClaudeBackend implements Backend {
         throw new HarnessError("harness_session_not_found", "The native Claude transcript is unavailable.");
       }
       await this.saveBinding(binding);
-      return await this.attach(binding, undefined, true);
+      return await this.attach(binding, undefined, true, undefined, options?.customInstructions);
     }).finally(() => this.resuming.delete(binding.nativeId));
     this.resuming.set(binding.nativeId, pending);
     return pending;
@@ -345,7 +345,13 @@ export class ClaudeBackend implements Backend {
     return { events: page.events, processing: page.principalProcessing, nextCursor: page.nextCursor };
   }
 
-  private async attach(binding: HarnessConversationBinding, model?: string, resume = false, title?: string): Promise<AgentSession> {
+  private async attach(
+    binding: HarnessConversationBinding,
+    model?: string,
+    resume = false,
+    title?: string,
+    customInstructions?: string,
+  ): Promise<AgentSession> {
     const runtime = this.requireRuntime();
     const translator = new ClaudeEventTranslator(binding.nativeId);
     let conversation: Conversation | undefined;
@@ -382,6 +388,7 @@ export class ClaudeBackend implements Backend {
           operationTools: mcp?.operationTools === true,
           htmlArtifacts: mcp?.htmlArtifacts === true,
           chatId: binding.controlChatId,
+          customInstructions,
         }),
       },
       ...(model ? { model } : {}),

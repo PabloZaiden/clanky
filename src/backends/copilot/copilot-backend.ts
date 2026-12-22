@@ -3,7 +3,7 @@
  */
 
 import type {
-  Backend, BackendConnectionConfig, CreateSessionOptions, AgentSession,
+  Backend, BackendConnectionConfig, CreateSessionOptions, ResumeSessionOptions, AgentSession,
   PromptInput, AgentResponse, ConfigOption,
 } from "../types";
 import type { HarnessConversationBinding } from "@/shared/harness-control";
@@ -38,8 +38,8 @@ export class CopilotBackend implements Backend {
   createSession(options: CreateSessionOptions): Promise<AgentSession> {
     return this.connection.requireServices().sessions.create(options);
   }
-  resumeSession(binding: HarnessConversationBinding): Promise<AgentSession> {
-    return this.connection.requireServices().sessions.resume(binding);
+  resumeSession(binding: HarnessConversationBinding, options?: ResumeSessionOptions): Promise<AgentSession> {
+    return this.connection.requireServices().sessions.resume(binding, options);
   }
   async sendPromptAsync(sessionId: string, prompt: PromptInput): Promise<void> {
     await this.connection.requireServices().sessions.send(sessionId, prompt);

@@ -73,6 +73,16 @@ export interface CreateSessionOptions {
   directory: string;
   /** Default model for the session */
   model?: string;
+  /** Optional custom instructions appended to harness system/developer instructions */
+  customInstructions?: string;
+}
+
+/**
+ * Optional settings supplied when resuming an owned harness session.
+ */
+export interface ResumeSessionOptions {
+  /** Optional custom instructions appended to harness system/developer instructions */
+  customInstructions?: string;
 }
 
 /**
@@ -201,7 +211,7 @@ export interface Backend {
 
   /** Create a new agent session */
   createSession(options: CreateSessionOptions): Promise<AgentSession>;
-  resumeSession(binding: HarnessConversationBinding): Promise<AgentSession>;
+  resumeSession(binding: HarnessConversationBinding, options?: ResumeSessionOptions): Promise<AgentSession>;
 
   /** Send a prompt synchronously and wait for response */
   sendPrompt(sessionId: string, prompt: PromptInput): Promise<AgentResponse>;

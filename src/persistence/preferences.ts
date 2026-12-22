@@ -334,6 +334,26 @@ export async function setGithubUsername(username: string | null | undefined): Pr
 }
 
 /**
+ * Get the user's global custom agent instructions.
+ */
+export async function getAgentInstructions(ownerUserId?: string): Promise<string> {
+  log.debug("Getting user agent instructions preference");
+  return (await getPreference("agentInstructions", ownerUserId)) ?? "";
+}
+
+/**
+ * Set or clear the user's global custom agent instructions.
+ */
+export async function setAgentInstructions(instructions: string): Promise<void> {
+  log.debug("Setting user agent instructions preference", { length: instructions.length });
+  if (instructions.length === 0) {
+    await deletePreference("agentInstructions");
+    return;
+  }
+  await setPreference("agentInstructions", instructions);
+}
+
+/**
  * Get whether markdown rendering is enabled.
  * Defaults to true if not set.
  */

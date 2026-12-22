@@ -32,6 +32,7 @@ export interface PersistedThread {
   backgroundTerminals?: PersistedBackgroundTerminal[];
   createdAt: number;
   cwd: string;
+  developerInstructions?: string;
   dynamicTools: unknown[];
   id: string;
   model: string;
@@ -129,6 +130,9 @@ function parseThread(value: unknown): PersistedThread {
   return {
     id: requireString(value["id"], "thread id"),
     cwd: requireString(value["cwd"], "thread cwd"),
+    developerInstructions: typeof value["developerInstructions"] === "string"
+      ? value["developerInstructions"]
+      : undefined,
     model: requireString(value["model"], "thread model"),
     createdAt: typeof value["createdAt"] === "number" ? value["createdAt"] : 0,
     updatedAt: typeof value["updatedAt"] === "number" ? value["updatedAt"] : 0,
@@ -202,6 +206,9 @@ export class CodexFixtureStore {
     const thread: PersistedThread = {
       id: randomUUID(),
       cwd: typeof params["cwd"] === "string" ? params["cwd"] : process.cwd(),
+      developerInstructions: typeof params["developerInstructions"] === "string"
+        ? params["developerInstructions"]
+        : undefined,
       model: typeof params["model"] === "string" ? params["model"] : defaultModel,
       createdAt: now,
       updatedAt: now,
@@ -218,6 +225,9 @@ export class CodexFixtureStore {
   resumeThread(params: Record<string, unknown>): PersistedThread {
     const thread = this.getThread(params);
     if (thread.status === "active") thread.status = "idle";
+    thread.developerInstructions = typeof params["developerInstructions"] === "string"
+      ? params["developerInstructions"]
+      : undefined;
     return thread;
   }
 

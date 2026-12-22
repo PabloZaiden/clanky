@@ -9,14 +9,20 @@ import {
 } from "@pablozaiden/webapp/web";
 import { ServerSettingsForm } from "../server-settings-form";
 import { WorkspaceMcpSection } from "../workspace-mcp";
+import {
+  AGENT_INSTRUCTIONS_MAX_LENGTH,
+  AGENT_INSTRUCTIONS_TOO_LONG_MESSAGE,
+} from "@/shared/agent-instructions";
 import { DeleteWorkspaceSection } from "./delete-workspace-section";
 import { GeneralSettingsSection } from "./general-settings-section";
+import { InstructionsSettingsSection } from "./instructions-settings-section";
 import { useWorkspaceSettingsDraft } from "./use-workspace-settings-draft";
 import { saveWorkspaceIcon } from "./workspace-icon-actions";
 import type { WorkspaceSettingsFormProps } from "./types";
 
 const CATEGORIES: SettingsCategory[] = [
   { id: "general", title: "General" },
+  { id: "instructions", title: "Instructions" },
   { id: "execution", title: "Execution" },
   { id: "mcp", title: "MCP Servers" },
   { id: "maintenance", title: "Maintenance" },
@@ -84,6 +90,11 @@ export function WorkspaceSettingsForm({
       setValidationError("Enter a workspace name.");
       return;
     }
+    if (model.draft.agentInstructions.length > AGENT_INSTRUCTIONS_MAX_LENGTH) {
+      setCategory("instructions");
+      setValidationError(AGENT_INSTRUCTIONS_TOO_LONG_MESSAGE);
+      return;
+    }
     if (model.runtimeDirty && !model.runtimeValid) {
       setCategory("execution");
       setValidationError("Select an available execution host and supported runtime.");
@@ -103,6 +114,8 @@ export function WorkspaceSettingsForm({
           allowClankyContext: submitted.allowClankyContext,
           allowWorktrees: submitted.allowWorktrees,
           isPrivate: submitted.isPrivate,
+          agentInstructions: submitted.agentInstructions,
+          includeUserInstructions: submitted.includeUserInstructions,
           ...(workspace.workspaceType === "multi-git" ? { repositoryBases: submitted.repositoryBases } : {}),
           ...(model.runtimeDirty ? {
             serverSettings: submitted.settings,
@@ -169,6 +182,22 @@ export function WorkspaceSettingsForm({
       keywords: ["git", "repositories", "branches", "multi-git"],
       targetId: "ws-repository-bases",
     }] : []),
+    {
+      id: "ws-include-user-instructions",
+      categoryId: "instructions",
+      title: "Include user instructions",
+      subtitle: "Instructions",
+      keywords: ["instructions", "agent", "prompt", "guidance", "user", "custom"],
+      targetId: "ws-include-user-instructions",
+    },
+    {
+      id: "ws-agent-instructions",
+      categoryId: "instructions",
+      title: "Workspace instructions",
+      subtitle: "Instructions",
+      keywords: ["instructions", "agent", "prompt", "guidance", "custom", "agents.md"],
+      targetId: "ws-agent-instructions",
+    },
     {
       id: "ws-execution-host",
       categoryId: "execution",
@@ -244,6 +273,9 @@ export function WorkspaceSettingsForm({
                 model.setIconChange(change);
                 setIconError(null);
               } : undefined} formId={formId} />
+          </div>
+          <div hidden={category !== "instructions"} data-workspace-settings-category="instructions">
+            <InstructionsSettingsSection draft={model.draft} onChange={model.patch} formId={formId} />
           </div>
           <div hidden={category !== "execution"} data-workspace-settings-category="execution">
             <FormSection title="Execution">

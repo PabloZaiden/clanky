@@ -45,6 +45,10 @@ export interface Workspace {
   directory: string;
   /** Workspace-scoped Markdown notes */
   scratchpad: string;
+  /** Workspace-scoped custom agent instructions injected into sessions */
+  agentInstructions: string;
+  /** Whether sessions in this workspace also include user-level agent instructions */
+  includeUserInstructions: boolean;
   /** Whether the workspace exposes Git branch capabilities */
   workspaceType: WorkspaceType;
   /** Whether new worktree-backed execution contexts may be created */
@@ -105,4 +109,4 @@ export interface PublicWorkspace extends Omit<Workspace, "serverSettings"> {
   serverSettings: PublicServerSettings;
 }
 
-export type PublicWorkspaceSummary = Omit<PublicWorkspace, "scratchpad">;
+export type PublicWorkspaceSummary = Omit<PublicWorkspace, "scratchpad" | "agentInstructions">;

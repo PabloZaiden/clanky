@@ -12,6 +12,7 @@ import {
   getControlApprovalRequired,
   setControlApprovalRequired,
   getFileExplorerFullTreeEnabled as getFileExplorerFullTreeEnabledRecord,
+  getAgentInstructions as getAgentInstructionsRecord,
   getGithubUsername as getGithubUsernameRecord,
   getLastDirectory as getLastDirectoryRecord,
   getLastModel as getLastModelRecord,
@@ -24,6 +25,7 @@ import {
   getSchedulerTimezone as getSchedulerTimezoneRecord,
   getWorkerUpdatePreferences as getWorkerUpdatePreferencesRecord,
   setFileExplorerFullTreeEnabled as setFileExplorerFullTreeEnabledRecord,
+  setAgentInstructions as setAgentInstructionsRecord,
   setGithubUsername as setGithubUsernameRecord,
   setLastDirectory as setLastDirectoryRecord,
   setLastModel as setLastModelRecord,
@@ -118,6 +120,14 @@ export class PreferencesManager {
 
   async setGithubUsername(username: string): Promise<void> {
     await setGithubUsernameRecord(username);
+  }
+
+  async getAgentInstructions(ownerUserId?: string): Promise<string> {
+    return await getAgentInstructionsRecord(ownerUserId);
+  }
+
+  async setAgentInstructions(instructions: string): Promise<void> {
+    await setAgentInstructionsRecord(instructions);
   }
 
   async getMarkdownRenderingEnabled(): Promise<boolean> {

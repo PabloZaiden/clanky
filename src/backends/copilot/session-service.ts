@@ -3,7 +3,7 @@
  */
 
 import { approveAll, convertMcpCallToolResult, type CopilotSession, type Tool } from "@microsoft/copilot-sdk";
-import type { AgentSession, CreateSessionOptions, ConfigOption, PromptInput } from "../types";
+import type { AgentSession, CreateSessionOptions, ResumeSessionOptions, ConfigOption, PromptInput } from "../types";
 import type { HarnessConversationBinding } from "@/shared/harness-control";
 import type { ClankyControlContext } from "@/shared/clanky-control";
 import { ClankyControlToolService } from "../clanky-control-tools";
@@ -113,6 +113,7 @@ export class CopilotSessionService {
           operationTools: tools.some((tool) => tool.name === "clanky_list_operations"),
           htmlArtifacts: tools.some((tool) => tool.name === "clanky_html_render"),
           chatId: options.ownership.controlChatId,
+          customInstructions: options.customInstructions,
         }),
       },
       model: choice?.model.id,
@@ -144,7 +145,7 @@ export class CopilotSessionService {
     }
   }
 
-  resume(binding: HarnessConversationBinding): Promise<AgentSession> {
+  resume(binding: HarnessConversationBinding, options?: ResumeSessionOptions): Promise<AgentSession> {
     if (binding.adapter !== "copilot" || binding.directory !== this.runtime.directory) {
       throw new HarnessError("harness_session_not_owned", "The native conversation binding does not match this runtime.");
     }
@@ -158,12 +159,12 @@ export class CopilotSessionService {
       requireMatchingHarnessBinding(JSON.stringify(session.binding), binding);
       return session;
     });
-    const resumed = this.runOperation(() => this.resumeNative(binding)).finally(() => { this.resuming.delete(binding.nativeId); });
+    const resumed = this.runOperation(() => this.resumeNative(binding, options)).finally(() => { this.resuming.delete(binding.nativeId); });
     this.resuming.set(binding.nativeId, resumed);
     return resumed;
   }
 
-  private async resumeNative(binding: HarnessConversationBinding): Promise<AgentSession> {
+  private async resumeNative(binding: HarnessConversationBinding, options?: ResumeSessionOptions): Promise<AgentSession> {
     const tools = await this.nativeTools(binding);
     const metadata = await this.runtime.client.getSessionMetadata(binding.nativeId);
     if (!metadata) {
@@ -182,6 +183,7 @@ export class CopilotSessionService {
           operationTools: tools.some((tool) => tool.name === "clanky_list_operations"),
           htmlArtifacts: tools.some((tool) => tool.name === "clanky_html_render"),
           chatId: binding.controlChatId,
+          customInstructions: options?.customInstructions,
         }),
       },
       events: { streaming: true },
