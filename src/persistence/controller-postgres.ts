@@ -10,6 +10,7 @@ import {
   upgradeControllerPostgresFrom115,
   upgradeControllerPostgresFrom116,
   upgradeControllerPostgresFrom117,
+  upgradeControllerPostgresFrom118,
 } from "./postgres-schema";
 import { getFreshSchemaTableNames, getResettableTableNames } from "./schema-inventory";
 import {
@@ -100,6 +101,7 @@ export async function initializeControllerPostgres(connection: SqlConnection): P
       await upgradeControllerPostgresFrom115(transaction);
       await upgradeControllerPostgresFrom116(transaction);
       await upgradeControllerPostgresFrom117(transaction);
+      await upgradeControllerPostgresFrom118(transaction);
       tableNames.add("workspace_mcp_servers");
       tableNames.add("attachment_blobs");
       tableNames.add("attachment_blob_chunks");
@@ -112,6 +114,7 @@ export async function initializeControllerPostgres(connection: SqlConnection): P
       await upgradeControllerPostgresFrom115(transaction);
       await upgradeControllerPostgresFrom116(transaction);
       await upgradeControllerPostgresFrom117(transaction);
+      await upgradeControllerPostgresFrom118(transaction);
       tableNames.add("workspace_mcp_servers");
       tableNames.add("attachment_blobs");
       tableNames.add("attachment_blob_chunks");
@@ -123,6 +126,7 @@ export async function initializeControllerPostgres(connection: SqlConnection): P
       await upgradeControllerPostgresFrom115(transaction);
       await upgradeControllerPostgresFrom116(transaction);
       await upgradeControllerPostgresFrom117(transaction);
+      await upgradeControllerPostgresFrom118(transaction);
       tableNames.add("attachment_blobs");
       tableNames.add("attachment_blob_chunks");
       tableNames.add("attachment_blob_refs");
@@ -132,6 +136,7 @@ export async function initializeControllerPostgres(connection: SqlConnection): P
       await upgradeControllerPostgresFrom115(transaction);
       await upgradeControllerPostgresFrom116(transaction);
       await upgradeControllerPostgresFrom117(transaction);
+      await upgradeControllerPostgresFrom118(transaction);
       tableNames.add("attachment_blobs");
       tableNames.add("attachment_blob_chunks");
       tableNames.add("attachment_blob_refs");
@@ -140,6 +145,7 @@ export async function initializeControllerPostgres(connection: SqlConnection): P
       await upgradeControllerPostgresFrom115(transaction);
       await upgradeControllerPostgresFrom116(transaction);
       await upgradeControllerPostgresFrom117(transaction);
+      await upgradeControllerPostgresFrom118(transaction);
       tableNames.add("attachment_blobs");
       tableNames.add("attachment_blob_chunks");
       tableNames.add("attachment_blob_refs");
@@ -147,11 +153,16 @@ export async function initializeControllerPostgres(connection: SqlConnection): P
       await upgradeControllerPostgresFrom115(transaction);
       await upgradeControllerPostgresFrom116(transaction);
       await upgradeControllerPostgresFrom117(transaction);
+      await upgradeControllerPostgresFrom118(transaction);
     } else if (marker?.version === 116 && marker.name === "controller_postgres_baseline") {
       await upgradeControllerPostgresFrom116(transaction);
       await upgradeControllerPostgresFrom117(transaction);
+      await upgradeControllerPostgresFrom118(transaction);
     } else if (marker?.version === 117 && marker.name === "controller_postgres_baseline") {
       await upgradeControllerPostgresFrom117(transaction);
+      await upgradeControllerPostgresFrom118(transaction);
+    } else if (marker?.version === 118 && marker.name === "controller_postgres_baseline") {
+      await upgradeControllerPostgresFrom118(transaction);
     } else if (marker?.version !== CONTROLLER_POSTGRES_SCHEMA_VERSION || marker.name !== "controller_postgres_baseline") {
       throw new Error("The PostgreSQL Controller schema version is unsupported.");
     }

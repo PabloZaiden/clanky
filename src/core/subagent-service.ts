@@ -1,8 +1,9 @@
-import type { PersistedMessage, TranscriptSnapshotOptions } from "@/shared";
-import type { Subagent, SubagentContext, SubagentList, SubagentSnapshot } from "@/shared/subagent";
+import type { Chat, PersistedMessage, TranscriptSnapshotOptions } from "@/shared";
+import type { Subagent, SubagentChatSummary, SubagentContext, SubagentList, SubagentSnapshot } from "@/shared/subagent";
 import { getSubagentForContext, listSubagents } from "../persistence/subagents";
 import { subagentTranscriptStore } from "../persistence/transcripts/subagent-store";
-import { loadChatMetadata } from "../persistence/chats";
+import { listAuthorizedDescendantChatSummaries, loadChatMetadata } from "../persistence/chats";
+import { getWorkspace } from "../persistence/workspaces";
 import { requireResourcePersistenceUserId } from "../persistence/ownership";
 import { DomainError } from "../domain/domain-error";
 import { createTranscriptFromStoragePage } from "./transcript-service";
@@ -17,10 +18,46 @@ function observed(record: Subagent): Subagent {
     ? { ...record, observation: "disconnected" } : record;
 }
 
+async function toSubagentChatSummaries(children: Chat[]): Promise<SubagentChatSummary[]> {
+  const workspaceNames = new Map<string, string>();
+  const uniqueWorkspaceIds = [...new Set(
+    children.flatMap((chat) => chat.config.workspaceId ? [chat.config.workspaceId] : []),
+  )];
+  await Promise.all(uniqueWorkspaceIds.map(async (workspaceId) => {
+    const workspace = await getWorkspace(workspaceId);
+    if (workspace) {
+      workspaceNames.set(workspaceId, workspace.name);
+    }
+  }));
+  return children.map((chat) => ({
+    id: chat.config.id,
+    parentChatId: chat.config.parentChatId!,
+    name: chat.config.name,
+    status: chat.state.status,
+    ...(chat.config.workspaceId ? { workspaceId: chat.config.workspaceId } : {}),
+    ...(chat.config.workspaceId && workspaceNames.has(chat.config.workspaceId)
+      ? { workspaceName: workspaceNames.get(chat.config.workspaceId) }
+      : {}),
+    ...(chat.config.source?.kind === "execution_host"
+      ? { executionHostName: chat.config.source.executionHost.targetKey }
+      : {}),
+    directory: chat.config.directory,
+    model: chat.config.model,
+    createdAt: chat.config.createdAt,
+    updatedAt: chat.config.updatedAt,
+    ...(chat.state.lastActivityAt ? { lastActivityAt: chat.state.lastActivityAt } : {}),
+  }));
+}
+
 export async function getSavedSubagents(context: SubagentContext, before?: string): Promise<SubagentList | null> {
   if (!await parentExists(context)) return null;
   const page = await listSubagents(context, before);
-  return { ...page, items: page.items.map(observed) };
+  const childChats = before ? undefined : await toSubagentChatSummaries(await listAuthorizedDescendantChatSummaries(context.id));
+  return {
+    ...page,
+    items: page.items.map(observed),
+    ...(childChats ? { childChats } : {}),
+  };
 }
 
 export async function getSavedSubagentSnapshot(

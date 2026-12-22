@@ -38,6 +38,7 @@ import { ChatHistoryRecoveryAction } from "./chat-details/chat-history-recovery-
 import { BackBar } from "./common";
 import { HarnessEntityView } from "./harness-activity";
 import { harnessActivityActions } from "./app-shell/harness-actions";
+import { useSavedSubagents } from "./use-saved-subagents";
 import { ChatDiffView, ChatPlanView } from "./chat-details/chat-inspection";
 import {
   chatInspectionViewActions,
@@ -149,22 +150,52 @@ export function ChatDetails({
     setEmbeddedInspectionView(view);
   }, [onCloseActivity]);
   const embeddedWorkspaceId = isEmbedded ? getChatInspectionWorkspaceId(chat) : undefined;
-  const embeddedCapabilities = isEmbedded ? chat?.state.harness?.capabilities : undefined;
-  const embeddedActions = useMemo(() => isEmbedded && isVisible ? [
-    ...chatInspectionViewActions(showEmbeddedInspection),
-    ...harnessActivityActions({
-      route: { view: "chat", chatId },
-      capabilities: embeddedCapabilities,
-      onOpenActivity: openActivity,
-      embeddedChat: true,
-    }),
-    ...chatWorkspaceNavigationActions(
-      embeddedWorkspaceId,
-      (workspaceId) => replaceWebAppRoute({ view: "workspace", workspaceId }),
-    ),
-  ] : [], [isVisible, isEmbedded, chatId, embeddedWorkspaceId, embeddedCapabilities, openActivity, showEmbeddedInspection]);
+  const chatCapabilities = chat?.state.harness?.capabilities;
+  const nativeActivityAvailable = Boolean(chatCapabilities && chatCapabilities.activity !== "unavailable");
+  const fallbackSubagents = useSavedSubagents("chat", chatId, {
+    enabled: Boolean(isVisible && chat && !nativeActivityAvailable),
+  });
+  const hasSubagentChats = fallbackSubagents.childChats.length > 0;
+  const headerActions = useMemo(() => {
+    if (!isVisible) return [];
+    if (isEmbedded) {
+      return [
+        ...chatInspectionViewActions(showEmbeddedInspection),
+        ...harnessActivityActions({
+          route: { view: "chat", chatId },
+          capabilities: chatCapabilities,
+          hasSubagentChats,
+          onOpenActivity: openActivity,
+          embeddedChat: true,
+        }),
+        ...chatWorkspaceNavigationActions(
+          embeddedWorkspaceId,
+          (workspaceId) => replaceWebAppRoute({ view: "workspace", workspaceId }),
+        ),
+      ];
+    }
+    if (!nativeActivityAvailable && hasSubagentChats) {
+      return harnessActivityActions({
+        route: { view: "chat", chatId },
+        capabilities: chatCapabilities,
+        hasSubagentChats,
+        onOpenActivity: openActivity,
+      });
+    }
+    return [];
+  }, [
+    isVisible,
+    isEmbedded,
+    chatId,
+    embeddedWorkspaceId,
+    chatCapabilities,
+    nativeActivityAvailable,
+    hasSubagentChats,
+    openActivity,
+    showEmbeddedInspection,
+  ]);
   useHeaderActions({
-    overflow: embeddedActions,
+    overflow: headerActions,
   });
   const voice = useConversationVoice();
   const liveVoiceBusy = useLiveVoiceBusy();

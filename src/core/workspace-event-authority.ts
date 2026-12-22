@@ -42,6 +42,8 @@ export async function resolveWorkspaceEventAuthority(
   if (!resource || (publication.kind === "content" && !id)) return undefined;
   const workspaceId = target["workspaceId"]
     ?? (id ? await findGuestResourceWorkspace(guest, resource, id) : undefined)
+    ?? (resource === "subagent" && target["chatId"]
+      ? await findGuestResourceWorkspace(guest, "chat", target["chatId"]) : undefined)
     ?? (resource === "automation-run" && target.scope
       ? await findGuestResourceWorkspace(guest, "automation", target.scope) : undefined)
     ?? (resource === "preview" && target.scope && guest.workspaceIds.includes(target.scope)

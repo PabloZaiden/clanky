@@ -105,10 +105,19 @@ async function afterChatCreation(options: {
 }
 
 export async function directCreateChat(context: ControlToolContext, input: DirectToolInput<"clanky_create_chat">): Promise<unknown> {
+  if (input.parentChat && input.open) {
+    throw new DomainError(
+      "voice_subagent_open_unsupported",
+      "Subagent chats cannot be opened as standalone chats; inspect them in the parent chat's Activity view.",
+    );
+  }
   const workspaceTarget = input.workspace ?? (input.host ? null : context.options.origin?.workspaceId);
   if (Boolean(workspaceTarget) === Boolean(input.host)) {
     throw new DomainError("voice_creation_target_required", "Choose exactly one workspace or execution host.");
   }
+  const parentChatId = input.parentChat
+    ? String((await context.resolve("chat", input.parentChat))["id"])
+    : undefined;
   let operationId = "POST /api/chats";
   let parameters: Record<string, string> = {};
   let body: unknown;
@@ -150,6 +159,7 @@ export async function directCreateChat(context: ControlToolContext, input: Direc
     }
     body = CreateChatRequestSchema.parse({
       workspaceId, model, useWorktree, startWithPlan: input.startWithPlan, ...(input.name ? { name: input.name } : {}),
+      ...(parentChatId ? { parentChatId } : {}),
       ...(baseBranch ? { baseBranch } : {}), ...(input.directory ? { directory: input.directory } : {}),
       ...(hasRepositoryBases ? { repositoryBases: input.repositoryBases } : {}),
     });
@@ -176,6 +186,7 @@ export async function directCreateChat(context: ControlToolContext, input: Direc
     body = CreateExecutionHostChatRequestSchema.parse({
       adapter, directory: input.directory, model,
       startWithPlan: input.startWithPlan, ...(input.name ? { name: input.name } : {}),
+      ...(parentChatId ? { parentChatId } : {}),
     });
     operationId = "POST /api/execution-hosts/:kind/:id/chats";
   }

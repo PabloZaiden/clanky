@@ -7,6 +7,7 @@ import type { CollaborationResourceKind } from "@/shared/collaboration-reference
 const REFERENCE_FIELDS = {
   workspaceId: "workspace",
   chatId: "chat",
+  parentChatId: "chat",
   subagentId: "subagent",
   automationId: "automation",
   runId: "automation-run",
@@ -190,6 +191,11 @@ export function qualifyWorkspaceResponse(
   if (Array.isArray(result["items"])) {
     result["items"] = result["items"].map((entry: unknown) => isReadRecord(entry) && isEntity(entry)
       ? qualifyEntity(entry, context.resource, context) : entry);
+  }
+  if (Array.isArray(result["childChats"])) {
+    result["childChats"] = result["childChats"].map((entry: unknown) =>
+      isReadRecord(entry) ? qualifyEntity(entry, "chat", context) : entry,
+    );
   }
   if (Array.isArray(result["deletedRunIds"])) {
     result["deletedRunIds"] = result["deletedRunIds"].map((id: unknown) => (

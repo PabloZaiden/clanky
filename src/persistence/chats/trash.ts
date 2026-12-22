@@ -22,29 +22,51 @@ import { chatTranscriptStore } from "../transcripts/chat-store";
 import { invalidateChatMetadata } from "./metadata-cache";
 
 const STANDALONE = "scope = 'workspace'";
+const STANDALONE_OR_SUBAGENT = "scope IN ('workspace', 'subagent')";
+
+function trashScopeCondition(allowSubagent?: boolean): string {
+  return allowSubagent ? STANDALONE_OR_SUBAGENT : STANDALONE;
+}
 
 const groupOwnerSql = (db: SqlExecutor) => db.dialect === "sqlite"
   ? "json_extract(worktree_group_json, '$.ownerChatId')"
   : "(CAST(worktree_group_json AS jsonb)->>'ownerChatId')";
 
-export async function hasRepositoryGroupDependents(chatId: string, workspaceId: string): Promise<boolean> {
+export async function hasRepositoryGroupDependents(
+  chatId: string,
+  workspaceId: string,
+  excludeIds?: ReadonlySet<string>,
+): Promise<boolean> {
   const db = getSqlConnection();
-  return await db.get(`
-    SELECT 1 FROM chats
+  const rows = await db.all<{ id: string }>(`
+    SELECT id FROM chats
     WHERE workspace_id = $1 AND user_id = $2 AND id <> $3
       AND ${groupOwnerSql(db)} = $3
-    LIMIT 1
-  `, [workspaceId, await requireResourcePersistenceUserId("chat", chatId, workspaceId), chatId]) !== null;
+  `, [workspaceId, await requireResourcePersistenceUserId("chat", chatId, workspaceId), chatId]);
+  return rows.some((row) => !excludeIds?.has(row.id));
 }
 
-export async function loadTrashedChat(chatId: string): Promise<Chat | null> {
-  return selectTrashedChat(getSqlConnection(), chatId, await requireResourcePersistenceUserId("chat", chatId));
+export async function loadTrashedChat(
+  chatId: string,
+  options: { allowSubagent?: boolean } = {},
+): Promise<Chat | null> {
+  return selectTrashedChat(
+    getSqlConnection(),
+    chatId,
+    await requireResourcePersistenceUserId("chat", chatId),
+    options,
+  );
 }
 
-async function selectTrashedChat(db: SqlExecutor, chatId: string, userId: string): Promise<Chat | null> {
+async function selectTrashedChat(
+  db: SqlExecutor,
+  chatId: string,
+  userId: string,
+  options: { allowSubagent?: boolean } = {},
+): Promise<Chat | null> {
   const row = await db.get<Record<string, unknown>>(`
     SELECT ${chatMetadataColumns(db)} FROM chats
-    WHERE id = $1 AND user_id = $2 AND deleted_at IS NOT NULL AND ${STANDALONE}
+    WHERE id = $1 AND user_id = $2 AND deleted_at IS NOT NULL AND ${trashScopeCondition(options.allowSubagent)}
   `, [chatId, userId]);
   return row ? rowToChat(row) : null;
 }
@@ -96,20 +118,24 @@ export async function listChatTrash(options: ChatTrashQuery): Promise<ChatTrashP
   };
 }
 
-export async function markChatTrashed(chatId: string, checkpoint?: TranscriptChangeSet): Promise<Chat | null> {
+export async function markChatTrashed(
+  chatId: string,
+  checkpoint?: TranscriptChangeSet,
+  options: { allowSubagent?: boolean; deletedAt?: string } = {},
+): Promise<Chat | null> {
   const db = getSqlConnection();
   const userId = await requireResourcePersistenceUserId("chat", chatId);
   const result = await db.transaction(async (tx) => {
     const row = await tx.get<Record<string, unknown>>(`
       SELECT ${chatMetadataColumns(tx)} FROM chats
-      WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL AND ${STANDALONE}
+      WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL AND ${trashScopeCondition(options.allowSubagent)}
     `, [chatId, userId]);
     if (!row) return null;
     const chat = rowToChat(row);
     if (checkpoint) {
       await chatTranscriptStore.applyChangeSetInTransaction(tx, chatId, userId, checkpoint);
     }
-    const now = new Date().toISOString();
+    const now = options.deletedAt ?? new Date().toISOString();
     const questions = closeOpenQuestions(chat.state.harness?.questions, "cancelled", { includeQueued: true });
     if (questions?.some((question) => question.transcript)) {
       const transcript = await chatTranscriptStore.hydrateForUser(chatId, userId, tx);
@@ -131,28 +157,36 @@ export async function markChatTrashed(chatId: string, checkpoint?: TranscriptCha
         harness_state_json = $2
       WHERE id = $3 AND user_id = $4 AND deleted_at IS NULL
     `, [now, harness ? JSON.stringify(harness) : null, chatId, userId]);
-    return selectTrashedChat(tx, chatId, userId);
+    return selectTrashedChat(tx, chatId, userId, options);
   });
   invalidateChatMetadata(db, userId, chatId);
   return result;
 }
 
-export async function restoreTrashedChat(chatId: string, deletedAt: string): Promise<boolean> {
+export async function restoreTrashedChat(
+  chatId: string,
+  deletedAt: string,
+  options: { allowSubagent?: boolean } = {},
+): Promise<boolean> {
   const db = getSqlConnection();
   const userId = await requireResourcePersistenceUserId("chat", chatId);
   const result = await db.run(`
     UPDATE chats SET deleted_at = NULL, state_revision = state_revision + 1
-    WHERE id = $1 AND user_id = $2 AND deleted_at = $3 AND ${STANDALONE}
+    WHERE id = $1 AND user_id = $2 AND deleted_at = $3 AND ${trashScopeCondition(options.allowSubagent)}
   `, [chatId, userId, deletedAt]);
   invalidateChatMetadata(db, userId, chatId);
   return result.changes > 0;
 }
 
-export async function deleteTrashedChat(chatId: string, deletedAt: string): Promise<boolean> {
+export async function deleteTrashedChat(
+  chatId: string,
+  deletedAt: string,
+  options: { allowSubagent?: boolean } = {},
+): Promise<boolean> {
   const db = getSqlConnection();
   const userId = await requireResourcePersistenceUserId("chat", chatId);
   const result = await db.run(`
-    DELETE FROM chats WHERE id = $1 AND user_id = $2 AND deleted_at = $3 AND ${STANDALONE}
+    DELETE FROM chats WHERE id = $1 AND user_id = $2 AND deleted_at = $3 AND ${trashScopeCondition(options.allowSubagent)}
   `, [chatId, userId, deletedAt]);
   invalidateChatMetadata(db, userId, chatId);
   if (result.changes > 0) {
@@ -162,14 +196,18 @@ export async function deleteTrashedChat(chatId: string, deletedAt: string): Prom
   return result.changes > 0;
 }
 
-export async function saveTrashedChatWorktree(chatId: string, worktree: ChatWorktreeState): Promise<boolean> {
+export async function saveTrashedChatWorktree(
+  chatId: string,
+  worktree: ChatWorktreeState,
+  options: { allowSubagent?: boolean } = {},
+): Promise<boolean> {
   const db = getSqlConnection();
   const userId = await requireResourcePersistenceUserId("chat", chatId);
   const result = await db.run(`
     UPDATE chats SET worktree_original_branch = $1, worktree_working_branch = $2,
       worktree_working_branch_created = $3, worktree_path = $4, worktree_group_json = $5,
       state_revision = state_revision + 1
-    WHERE id = $6 AND user_id = $7 AND deleted_at IS NOT NULL AND ${STANDALONE}
+    WHERE id = $6 AND user_id = $7 AND deleted_at IS NOT NULL AND ${trashScopeCondition(options.allowSubagent)}
   `, [
     worktree.originalBranch ?? null,
     worktree.workingBranch ?? null,

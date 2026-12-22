@@ -6,15 +6,17 @@ import { ActivityIcon } from "../common";
 export function harnessActivityActions({
   route,
   capabilities,
+  hasSubagentChats = false,
   onOpenActivity,
   embeddedChat = false,
 }: {
   route: WebAppRoute;
   capabilities?: HarnessCapabilities;
+  hasSubagentChats?: boolean;
   onOpenActivity: (route: WebAppRoute) => void;
   embeddedChat?: boolean;
 }): ActionMenuItem[] {
-  return capabilities && capabilities.activity !== "unavailable" ? [{
+  return (capabilities && capabilities.activity !== "unavailable") || hasSubagentChats ? [{
     id: embeddedChat ? "chat-harness-activity" : "harness-activity",
     label: embeddedChat ? "Chat activity" : "Activity",
     icon: createElement(ActivityIcon),

@@ -155,6 +155,7 @@ async function deleteWorkspaceWithOptionsUnlocked(
       );
     }
 
+    await chatManager.deleteWorkspaceSubagentChats(id);
     await terminalSessionManager.deleteSessionsForWorkspace(id, { lockAlreadyHeld: true });
     await managedCredentialService.revokeWorkspace(id);
     const { removeWorkspaceSshKeyAccess } = await import("./ssh-key-access-service");

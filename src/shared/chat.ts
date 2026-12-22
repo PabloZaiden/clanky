@@ -25,7 +25,7 @@ import type { HarnessAdapter } from "./harness-events";
 
 export type { ModelConfig };
 
-export type ChatScope = "workspace" | "automation";
+export type ChatScope = "workspace" | "automation" | "subagent";
 
 export function hasRemoteChatContinuity(chat: { state: Pick<ChatState, "harness" | "session"> }): boolean {
   return chat.state.harness?.capabilities?.remoteContinuity === 1
@@ -64,6 +64,7 @@ export interface ChatConfig {
   source?: ChatSource;
   executionHostBinding?: ExecutionHostBinding;
   scope: ChatScope;
+  parentChatId?: string;
   directory: string;
   model: ModelConfig;
   useWorktree: boolean;
@@ -309,8 +310,13 @@ export function isAutomationChat(chat: Pick<Chat, "config"> | Pick<ChatConfig, "
   return "config" in chat ? chat.config.scope === "automation" : chat.scope === "automation";
 }
 
+export function isSubagentChat(chat: Pick<Chat, "config"> | Pick<ChatConfig, "scope">): boolean {
+  return "config" in chat ? chat.config.scope === "subagent" : chat.scope === "subagent";
+}
+
 export function isStandaloneChat(chat: Pick<Chat, "config"> | Pick<ChatConfig, "scope">): boolean {
-  return !isAutomationChat(chat);
+  const scope = "config" in chat ? chat.config.scope : chat.scope;
+  return scope === "workspace";
 }
 
 export function isWorkspaceChat(chat: Pick<Chat, "config"> | ChatConfig): boolean {

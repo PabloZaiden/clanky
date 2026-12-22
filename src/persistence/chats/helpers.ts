@@ -28,6 +28,7 @@ export const ALLOWED_CHAT_COLUMNS = new Set([
   "harness_adapter",
   "workspace_id",
   "scope",
+  "parent_chat_id",
   "directory",
   "created_at",
   "updated_at",
@@ -213,6 +214,7 @@ export async function chatToRow(chat: Chat, db: SqlExecutor): Promise<Record<str
     harness_adapter: source.kind === "execution_host" ? source.adapter : null,
     workspace_id: source.kind === "workspace" ? source.workspaceId : null,
     scope: config.scope,
+    parent_chat_id: config.parentChatId ?? null,
     directory: config.directory,
     created_at: config.createdAt,
     updated_at: config.updatedAt,
@@ -249,6 +251,9 @@ export function rowToChat(row: Record<string, unknown>): Chat {
     source,
     executionHostBinding: executionHostBindingFromRow(row) ?? undefined,
     scope: ((row["scope"] as ChatConfig["scope"] | null) ?? DEFAULT_CHAT_CONFIG.scope),
+    ...(typeof row["parent_chat_id"] === "string" && row["parent_chat_id"].length > 0
+      ? { parentChatId: row["parent_chat_id"] }
+      : {}),
     directory: requireChatString(row, "directory", rowId),
     model: {
       providerID: (row["model_provider_id"] as string) ?? "unknown",

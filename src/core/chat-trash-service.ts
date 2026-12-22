@@ -2,10 +2,11 @@
  * Recoverable standalone chat deletion; Automation cleanup stays permanent.
  */
 import { createLogger } from "@pablozaiden/webapp/server";
-import { CHAT_TRASH_RETENTION_MS, isStandaloneChat, hasRemoteChatContinuity } from "@/shared/chat";
+import { CHAT_TRASH_RETENTION_MS, isChatBusyStatus, isStandaloneChat, hasRemoteChatContinuity } from "@/shared/chat";
 import { createTimestamp } from "@/shared/events";
 import type { ChatTrashQuery, ChatTrashResult } from "@/contracts/schemas/chat-trash";
 import { DomainError } from "../domain/domain-error";
+import { listDescendantChats } from "../persistence/chats";
 import {
   deleteTrashedChat,
   listChatTrash,
@@ -27,7 +28,8 @@ export class ChatTrashService {
   constructor(
     private readonly state: ChatStatePort,
     private readonly lifecycle: Pick<ChatLifecycleService, "cleanupTrashResources" | "withPermanentChatRemoval">,
-    private readonly conversation: Pick<ChatConversationPort, "checkpointForDeletion" | "interruptChat">,
+    private readonly conversation: Pick<ChatConversationPort, "checkpointForDeletion" | "interruptChat" | "hasActiveStream">,
+    private readonly parentLifecycleOperations = new KeyedOperationQueue(),
   ) {}
 
   list(options: ChatTrashQuery) {
@@ -36,51 +38,139 @@ export class ChatTrashService {
 
   async move(chatId: string): Promise<void> {
     await this.run(chatId, async () => {
-      if (await loadTrashedChat(chatId)) return;
-      const chat = await this.state.getChatSummary(chatId);
-      if (!chat || !isStandaloneChat(chat)) throw this.notFound();
-      if (chat.state.harness?.providerLimit?.continuation) {
-        await this.state.mutateMetadata(chatId, (current) => ({
-          ...current.state,
-          harness: {
-            ...current.state.harness,
-            providerLimit: current.state.harness?.providerLimit
-              ? { ...current.state.harness.providerLimit, continuation: undefined } : undefined,
-          },
-        }));
-      }
-      if (hasRemoteChatContinuity(chat)) await this.conversation.interruptChat(chatId);
-      const trashed = await this.conversation.checkpointForDeletion(chatId, markChatTrashed);
-      if (!trashed) throw this.notFound();
-      this.state.emitChatDeleted(chat, createTimestamp());
-      this.changed(chatId, chat.config.workspaceId);
-      // The persisted deletion fence keeps the chat unavailable even if its host
-      // cannot finish disconnecting; restore retries quiescence before admission.
-      try {
-        const complete = await this.lifecycle.cleanupTrashResources(trashed, {
-          preserveWorktree: true,
-        });
-        if (!complete) log.warn("Chat is in Trash with incomplete external cleanup", { chatId });
-      } catch (error) {
-        log.warn("Chat is in Trash with incomplete runtime cleanup", { chatId, error: String(error) });
-      }
-      log.info("Chat moved to Trash", { chatId });
+      await this.parentLifecycleOperations.run(chatId, async () => {
+        if (await loadTrashedChat(chatId)) return;
+        const chat = await this.state.getChatSummary(chatId);
+        if (!chat || !isStandaloneChat(chat)) throw this.notFound();
+        if (chat.state.harness?.providerLimit?.continuation) {
+          await this.state.mutateMetadata(chatId, (current) => ({
+            ...current.state,
+            harness: {
+              ...current.state.harness,
+              providerLimit: current.state.harness?.providerLimit
+                ? { ...current.state.harness.providerLimit, continuation: undefined } : undefined,
+            },
+          }));
+        }
+        if (hasRemoteChatContinuity(chat)) await this.conversation.interruptChat(chatId);
+        const trashed = await this.conversation.checkpointForDeletion(chatId, markChatTrashed);
+        if (!trashed?.config.deletedAt) throw this.notFound();
+        const deletedAt = trashed.config.deletedAt;
+        const descendants = await listDescendantChats(chatId);
+        this.state.emitChatDeleted(chat, createTimestamp());
+        this.changed(chatId, chat.config.workspaceId);
+        // The persisted deletion fence keeps the chat unavailable even if its host
+        // cannot finish disconnecting; restore retries quiescence before admission.
+        try {
+          const complete = await this.lifecycle.cleanupTrashResources(trashed, {
+            preserveWorktree: true,
+          });
+          if (!complete) log.warn("Chat is in Trash with incomplete external cleanup", { chatId });
+        } catch (error) {
+          log.warn("Chat is in Trash with incomplete runtime cleanup", { chatId, error: String(error) });
+        }
+        for (const descendant of descendants) {
+          const childId = descendant.config.id;
+          if (
+            hasRemoteChatContinuity(descendant)
+            || isChatBusyStatus(descendant.state.status)
+            || descendant.state.status === "reconnecting"
+            || this.conversation.hasActiveStream(childId)
+          ) {
+            try {
+              await this.conversation.interruptChat(childId, "Parent chat moved to Trash");
+            } catch (error) {
+              log.warn("Failed to interrupt subagent chat while moving parent to Trash", {
+                parentChatId: chatId,
+                childId,
+                error: String(error),
+              });
+            }
+          }
+          try {
+            const trashedChild = await this.conversation.checkpointForDeletion(
+              childId,
+              (id, checkpoint) => markChatTrashed(id, checkpoint, { allowSubagent: true, deletedAt }),
+            );
+            if (trashedChild) {
+              this.state.emitChatDeleted(descendant, createTimestamp());
+              try {
+                const complete = await this.lifecycle.cleanupTrashResources(trashedChild, {
+                  preserveWorktree: true,
+                });
+                if (!complete) {
+                  log.warn("Subagent chat trashed with incomplete external cleanup", { parentChatId: chatId, childId });
+                }
+              } catch (error) {
+                log.warn("Subagent chat trashed with incomplete runtime cleanup", {
+                  parentChatId: chatId,
+                  childId,
+                  error: String(error),
+                });
+              }
+            }
+          } catch (error) {
+            log.warn("Failed to persist Trash fence for subagent chat", {
+              parentChatId: chatId,
+              childId,
+              error: String(error),
+            });
+          }
+        }
+        log.info("Chat moved to Trash", { chatId });
+      });
     });
   }
 
   async restore(chatId: string): Promise<void> {
     await this.run(chatId, async () => {
-      const chat = await loadTrashedChat(chatId);
-      if (!chat?.config.deletedAt) throw this.notFound();
-      if (chat.config.workspaceId && !await this.state.getWorkspace(chat.config.workspaceId)) {
-        throw this.notFound();
-      }
-      const complete = await this.lifecycle.cleanupTrashResources(chat, { preserveWorktree: true });
-      if (!complete) throw new DomainError("trash_cleanup_failed", "The chat could not be safely disconnected. Try restoring it again.");
-      if (!await restoreTrashedChat(chatId, chat.config.deletedAt)) throw this.notFound();
-      this.changed(chatId, chat.config.workspaceId);
-      this.state.emitChatUpdated({ ...chat, config: { ...chat.config, deletedAt: undefined } });
-      log.info("Chat restored from Trash", { chatId });
+      await this.parentLifecycleOperations.run(chatId, async () => {
+        const chat = await loadTrashedChat(chatId);
+        if (!chat?.config.deletedAt) throw this.notFound();
+        const deletedAt = chat.config.deletedAt;
+        if (chat.config.workspaceId && !await this.state.getWorkspace(chat.config.workspaceId)) {
+          throw this.notFound();
+        }
+        const complete = await this.lifecycle.cleanupTrashResources(chat, { preserveWorktree: true });
+        if (!complete) throw new DomainError("trash_cleanup_failed", "The chat could not be safely disconnected. Try restoring it again.");
+        const descendants = await listDescendantChats(chatId, { trashedAt: deletedAt });
+        const topDownDescendants = [...descendants].reverse();
+        const orphanedIds = new Set<string>();
+        const orphanedDescendants: typeof descendants = [];
+        const restorableDescendants: typeof descendants = [];
+        for (const descendant of topDownDescendants) {
+          const parentOrphaned = Boolean(descendant.config.parentChatId && orphanedIds.has(descendant.config.parentChatId));
+          const missingWorkspace = Boolean(descendant.config.workspaceId && !await this.state.getWorkspace(descendant.config.workspaceId));
+          if (parentOrphaned || missingWorkspace) {
+            orphanedIds.add(descendant.config.id);
+            orphanedDescendants.push(descendant);
+          } else {
+            restorableDescendants.push(descendant);
+          }
+        }
+        for (const descendant of restorableDescendants) {
+          const childComplete = await this.lifecycle.cleanupTrashResources(descendant, { preserveWorktree: true });
+          if (!childComplete) {
+            throw new DomainError(
+              "trash_cleanup_failed",
+              "A subagent chat could not be safely disconnected. Try restoring the chat again.",
+            );
+          }
+        }
+        for (const descendant of [...orphanedDescendants].reverse()) {
+          await deleteTrashedChat(descendant.config.id, deletedAt, { allowSubagent: true });
+        }
+        if (!await restoreTrashedChat(chatId, deletedAt)) throw this.notFound();
+        this.changed(chatId, chat.config.workspaceId);
+        this.state.emitChatUpdated({ ...chat, config: { ...chat.config, deletedAt: undefined } });
+        for (const descendant of restorableDescendants) {
+          const childId = descendant.config.id;
+          if (await restoreTrashedChat(childId, deletedAt, { allowSubagent: true })) {
+            this.state.emitChatUpdated({ ...descendant, config: { ...descendant.config, deletedAt: undefined } });
+          }
+        }
+        log.info("Chat restored from Trash", { chatId });
+      });
     });
   }
 
@@ -88,28 +178,58 @@ export class ChatTrashService {
     deletedAt?: string; bestEffort?: boolean;
   } = {}): Promise<boolean> {
     return await this.operations.run(chatId, async () => {
-      const chat = await loadTrashedChat(chatId);
-      const deletedAt = chat?.config.deletedAt;
-      if (!chat || !deletedAt || (options.deletedAt && deletedAt !== options.deletedAt)) return false;
-      return await this.lifecycle.withPermanentChatRemoval(chat, async () => {
-        let complete = false;
-        try {
-          complete = await this.lifecycle.cleanupTrashResources(chat, { preserveWorktree: true });
-          if (complete) {
-            const latest = await loadTrashedChat(chatId);
-            if (!latest) return false;
-            complete = await this.lifecycle.cleanupTrashResources(latest);
+      return await this.parentLifecycleOperations.run(chatId, async () => {
+        const chat = await loadTrashedChat(chatId);
+        const deletedAt = chat?.config.deletedAt;
+        if (!chat || !deletedAt || (options.deletedAt && deletedAt !== options.deletedAt)) return false;
+        const descendants = await listDescendantChats(chatId, { includeTrashed: true });
+        return await this.lifecycle.withPermanentChatRemoval([...descendants, chat], async () => {
+          for (const descendant of descendants) {
+            const childId = descendant.config.id;
+            let childComplete = false;
+            try {
+              childComplete = await this.lifecycle.cleanupTrashResources(descendant, { preserveWorktree: true });
+              if (childComplete) {
+                const latestChild = await loadTrashedChat(childId, { allowSubagent: true })
+                  ?? await this.state.getChatSummary(childId);
+                if (latestChild) {
+                  childComplete = await this.lifecycle.cleanupTrashResources(latestChild);
+                }
+              }
+            } catch (error) {
+              log.warn("Trashed subagent child external cleanup failed", { parentChatId: chatId, childId, error: String(error) });
+            }
+            if (!childComplete && (!options.bestEffort || descendant.state.worktree?.group && descendant.config.useWorktree)) {
+              throw new DomainError("trash_cleanup_failed", "The chat remains in Trash because external cleanup of a subagent chat failed. Try again when its host is available.");
+            }
+            if (!childComplete) {
+              log.warn("Permanently deleting trashed subagent child with incomplete external cleanup", { parentChatId: chatId, childId });
+            }
+            if (descendant.config.deletedAt) {
+              await deleteTrashedChat(childId, descendant.config.deletedAt, { allowSubagent: true });
+            } else {
+              await this.state.deletePersistedChat(childId);
+            }
           }
-        } catch (error) {
-          log.warn("Trashed chat external cleanup failed", { chatId, error: String(error) });
-        }
-        if (!complete && (!options.bestEffort || chat.state.worktree?.group && chat.config.useWorktree)) {
-          throw new DomainError("trash_cleanup_failed", "The chat remains in Trash because external cleanup failed. Try again when its host is available.");
-        }
-        if (!complete) log.warn("Permanently deleting trashed chat with incomplete external cleanup", { chatId });
-        const deleted = await deleteTrashedChat(chatId, deletedAt);
-        if (deleted) this.changed(chatId, chat.config.workspaceId);
-        return deleted;
+          let complete = false;
+          try {
+            complete = await this.lifecycle.cleanupTrashResources(chat, { preserveWorktree: true });
+            if (complete) {
+              const latest = await loadTrashedChat(chatId);
+              if (!latest) return false;
+              complete = await this.lifecycle.cleanupTrashResources(latest);
+            }
+          } catch (error) {
+            log.warn("Trashed chat external cleanup failed", { chatId, error: String(error) });
+          }
+          if (!complete && (!options.bestEffort || chat.state.worktree?.group && chat.config.useWorktree)) {
+            throw new DomainError("trash_cleanup_failed", "The chat remains in Trash because external cleanup failed. Try again when its host is available.");
+          }
+          if (!complete) log.warn("Permanently deleting trashed chat with incomplete external cleanup", { chatId });
+          const deleted = await deleteTrashedChat(chatId, deletedAt);
+          if (deleted) this.changed(chatId, chat.config.workspaceId);
+          return deleted;
+        });
       });
     });
   }

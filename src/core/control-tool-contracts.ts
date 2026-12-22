@@ -36,7 +36,11 @@ export const controlDirectSchemas = {
   clanky_waiting_work: z.object({
     workspace, ...page,
   }).strict(),
-  clanky_list_chats: z.object({ ...listing, name: optionalText }).strict(),
+  clanky_list_chats: z.object({
+    ...listing,
+    name: optionalText,
+    parentChat: optionalText.describe("Parent chat ID, exact name, or 'current' to list that parent's dependent subagent chats instead of standalone chats. Leave null for standalone chats."),
+  }).strict(),
   clanky_read_chat: z.object({
     ...selection, range: z.enum(["latest", "earliest"]).default("latest"), ...page,
   }).strict(),
@@ -47,6 +51,7 @@ export const controlDirectSchemas = {
   }).strict(),
   clanky_create_chat: z.object({
     name: optionalText, workspace, host: optionalText,
+    parentChat: optionalText.describe("Parent chat ID, exact name, or 'current' to attach this chat as a dependent subagent chat. Pass 'current' when delegating subtask work from this conversation so it appears in the parent's Activity view and stays out of Active Work and workspace chat lists. Leave null only when creating a standalone user chat. Cannot be combined with open: true."),
     adapter: z.enum(HARNESS_ADAPTER_IDS).nullable().default(null).describe("Direct-host harness selection; null uses the host's preferred harness. Workspace chats use their workspace adapter."),
     directory: z.string().trim().min(1).max(16_384).nullable().default(null),
     model, useWorktree: z.boolean().nullable().default(null), baseBranch: optionalText,
@@ -88,13 +93,13 @@ export type DirectToolInput<T extends DirectToolName> = z.infer<typeof controlDi
 export const controlDirectDescriptions: Record<DirectToolName, string> = {
   clanky_recent_work: "Recent authorized chats ordered by real activity, with raw status, Voice status category and literal last-exchange previews. For chats, voiceStatus is active for streaming/waiting, idle for idle/blocked, done for done, and error for all other chat statuses. Direct: no discovery. Cursor continues the selected chats.",
   clanky_waiting_work: "Chats needing the user: pending questions and permissions. Includes actionable pending interactions, raw status and voiceStatus using the same chat categories as clanky_recent_work. Unavailable state is explicit. Direct, no discovery.",
-  clanky_list_chats: "List compact chats by workspace, exact name and raw status, activity ordered. Each item retains status and includes voiceStatus: active for streaming/waiting, idle for idle/blocked, done for done, error for starting/interrupting/reconnecting/stopped/failed. Leave status null for Voice-category queries; do not filter active chats using a made-up raw status such as working. Direct, no discovery.",
+  clanky_list_chats: "List compact standalone chats by workspace, exact name and raw status, activity ordered — or pass parentChat (ID, exact name, or 'current') to list a parent chat's dependent subagent chats. Each item retains status and includes voiceStatus: active for streaming/waiting, idle for idle/blocked, done for done, error for starting/interrupting/reconnecting/stopped/failed. Leave status null for Voice-category queries; do not filter active chats using a made-up raw status such as working. Direct, no discovery.",
   clanky_read_chat: "Read a named/ID/current chat's raw status, Voice status category, pending interactions and literal conversation together. latest selects the final messages directly; earliest starts history. Follow cursor for the selected range. Direct, no discovery.",
   clanky_send_chat_message: "Send one instruction to an existing named/ID/current chat. Resolves the target internally. Reports admission, not completed work. Never replay an uncertain mutation. Direct, no discovery.",
   clanky_steer_queued_chat_message: "Steer one existing queued chat message into a streaming native execution; this does not send new content. If messageId is null, proceeds only when exactly one message is queued. When several are queued, choose one of the returned candidates and pass its messageId. Reports native admission, not delivery or completion. Direct, no discovery.",
-  clanky_create_chat: "Create a workspace or direct-host chat with real models/defaults. Choose workspace OR host. Direct-host adapter selects the harness independently of model.providerID; null uses the host's preferred harness. Optional initialMessage/open run after successful creation and are included in its confirmation when the user's approval setting is enabled. Direct, no discovery.",
+  clanky_create_chat: "Create a workspace or direct-host chat with real models/defaults. Choose workspace OR host. Pass parentChat: 'current' (or a parent chat ID/exact name) when spawning a delegated subagent chat so it stays under the parent chat's Activity view and inherits its lifecycle instead of appearing in Active Work or workspace chat lists; leave parentChat null only for standalone user chats (open: true is not allowed with parentChat). Direct-host adapter selects the harness independently of model.providerID; null uses the host's preferred harness. Optional initialMessage/open run after successful creation and are included in its confirmation when the user's approval setting is enabled. Direct, no discovery.",
   clanky_interrupt_chat: "Interrupt an active named/ID/current chat. Stopping voice is different. Direct, no discovery.",
-  clanky_update_chat_lifecycle: "Change a standalone chat's lifecycle only: mark_done uses the supported done action and does not interrupt busy work; move_to_trash stops work and keeps the chat recoverable for 30 days. Trash confirmation follows the user's approval setting. Never set runtime statuses or permanently purge. Automation chats are not supported. Direct, no discovery.",
+  clanky_update_chat_lifecycle: "Change a standalone chat's lifecycle only: mark_done uses the supported done action (does not interrupt the parent's own busy work, but stops active dependent subagent chats); move_to_trash stops work and moves the chat and its dependent subagent chats to Trash recoverable for 30 days. Trash confirmation follows the user's approval setting. Never set runtime statuses or permanently purge. Automation and subagent chats are not supported directly. Direct, no discovery.",
   clanky_respond_chat_interaction: "Answer a pending chat question (answers) or decide permission (decision). requestId=null selects only an unambiguous pending interaction. Permission decisions follow the user's approval setting. Direct, no discovery.",
   clanky_list_workspaces: "List owned workspace metadata and execution context. Direct, no discovery.",
   clanky_list_servers: "List available local and Mesh execution hosts, known capabilities and availability without probing. Direct, no discovery.",

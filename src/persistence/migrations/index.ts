@@ -1358,6 +1358,24 @@ export const migrations: Migration[] = [
       }
     },
   },
+  {
+    version: 120,
+    name: "add_chat_parent_chat_id",
+    up(db) {
+      if (
+        tableExists(db, "chats")
+        && !getTableColumns(db, "chats").includes("parent_chat_id")
+      ) {
+        db.run("ALTER TABLE chats ADD COLUMN parent_chat_id TEXT REFERENCES chats(id) ON DELETE CASCADE");
+      }
+      if (tableExists(db, "chats")) {
+        db.run(`
+          CREATE INDEX IF NOT EXISTS idx_chats_parent_chat_id
+          ON chats(user_id, parent_chat_id) WHERE parent_chat_id IS NOT NULL
+        `);
+      }
+    },
+  },
 ];
 
 function parseLegacyPendingInput(value: unknown): QueuedChatMessage | null {
