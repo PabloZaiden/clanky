@@ -270,7 +270,7 @@ jobs:
   binaries:
     needs: metadata
     if: needs.metadata.outputs.publish == 'true'
-    uses: pablozaiden/installer/.github/workflows/reusable-binary-release.yml@v0.7.0
+    uses: pablozaiden/installer/.github/workflows/reusable-binary-release.yml@v0.7.1
     permissions:
       contents: write
     secrets:
