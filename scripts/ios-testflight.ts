@@ -1,10 +1,20 @@
 import { X509Certificate } from "node:crypto";
-import { chmod, mkdir, mkdtemp, open, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, open, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
-import { createAppleDistributionCommands, createAppStoreConnectClient } from "./apple-distribution";
+import {
+  createAppleDistributionCommands,
+  createAppStoreConnectClient,
+  normalizeEntitlementsPlist,
+} from "./apple-distribution";
 import { ensureAppStoreVersion, submitAppStoreVersion } from "./ios-app-store";
+import {
+  assertThinArm64MachO,
+  buildIosDistributionEntitlements,
+  isEntitlementPermitted,
+  uploadIosIpaToAppStoreConnect,
+} from "./ios-build-upload";
 import { verifyAppleFrontend } from "./verify-apple-frontend";
 
 const [tag, ...options] = process.argv.slice(2);
@@ -17,12 +27,18 @@ if (!tag || !version || (uploadOnly && completeOnly) || options.length !== Numbe
 }
 if (appStore && tag !== `v${version}`) throw new Error("App Store publication requires a stable versioned release.");
 const frontendVersion = tag.slice(1);
-if (!completeOnly && process.platform !== "darwin") throw new Error("iOS archiving and upload require macOS and Xcode.");
+const isLinux = process.platform === "linux";
+if (!completeOnly && process.platform !== "darwin" && !isLinux) {
+  throw new Error("iOS archiving and upload require macOS or Linux.");
+}
 const expectedSource = process.env["IOS_SOURCE_REVISION"] ?? (!appStore && !completeOnly ? process.env["GITHUB_SHA"] : undefined);
 if ((appStore || completeOnly || uploadOnly) && !/^[a-f0-9]{40}$/.test(expectedSource ?? "")) {
   throw new Error("iOS publication requires an exact IOS_SOURCE_REVISION.");
 }
-const { secret, redact, safe, run, importIdentity } = createAppleDistributionCommands();
+const {
+  secret, redact, safe, run, importIdentity,
+  prepareLinuxIdentity, readPlistJson, parsePlistXmlJson, writePlistXml, inspectRcodesign,
+} = createAppleDistributionCommands();
 const keyId = secret("IOS_APP_STORE_KEY_ID");
 const issuer = secret("IOS_APP_STORE_ISSUER_ID");
 const privateKey = secret("IOS_APP_STORE_KEY_P8");
@@ -67,6 +83,26 @@ let installedProfile: string | undefined;
 let ownsProfile = false;
 let profileBytes: Buffer | undefined;
 
+async function readLinuxIosProjectSettings(): Promise<{ bundleId: string; product: string }> {
+  const project = await Bun.file("native/Clanky.xcodeproj/project.pbxproj").text();
+  const configurations = [...project.matchAll(
+    /isa = XCBuildConfiguration;\s*(?:baseConfigurationReference = [A-F0-9]+;\s*)?buildSettings = \{([^{}]*)\};\s*name = Release;/g,
+  )].map((match) => match[1]!);
+  const common = configurations[0];
+  const target = configurations.find((settings) => /\bSDKROOT = iphoneos;/.test(settings));
+  if (!common || !target) throw new Error("Unable to read the Xcode Release iOS configuration.");
+  const combined = `${target}\n${common}`;
+  const getSetting = (name: string) => {
+    const value = combined.match(new RegExp(`^\\s*${name} = ([^;]+);`, "m"))?.[1]?.trim();
+    if (!value) throw new Error(`Missing Xcode iOS build setting: ${name}`);
+    return value.replace(/^"(.*)"$/, "$1");
+  };
+  return {
+    bundleId: getSetting("PRODUCT_BUNDLE_IDENTIFIER"),
+    product: getSetting("PRODUCT_NAME"),
+  };
+}
+
 async function archiveAndUpload(work: string, keychain: string): Promise<UploadReceipt> {
   const sourceRevision = (await run(["git", "rev-parse", "HEAD"], true)).trim();
   if (expectedSource && sourceRevision !== expectedSource) {
@@ -74,14 +110,20 @@ async function archiveAndUpload(work: string, keychain: string): Promise<UploadR
   }
   const native: string[] = ["-project", "native/Clanky.xcodeproj", "-scheme", "Clanky-iOS",
     "-configuration", "Release", "-destination", "generic/platform=iOS"];
-  const settings = z.array(z.object({
-    target: z.string(),
-    buildSettings: z.object({ PRODUCT_BUNDLE_IDENTIFIER: z.string(), PRODUCT_NAME: z.string() }),
-  })).parse(JSON.parse(await run(["xcodebuild", "-showBuildSettings", "-json", ...native, "CODE_SIGNING_ALLOWED=NO"], true)));
-  const target = settings.filter((setting) => setting.target === "Clanky-iOS");
-  if (target.length !== 1 || !target[0]) throw new Error("Expected exactly one Clanky-iOS build target.");
-  const bundleId = target[0].buildSettings.PRODUCT_BUNDLE_IDENTIFIER;
-  const product = target[0].buildSettings.PRODUCT_NAME;
+  let bundleId: string;
+  let product: string;
+  if (isLinux) {
+    ({ bundleId, product } = await readLinuxIosProjectSettings());
+  } else {
+    const settings = z.array(z.object({
+      target: z.string(),
+      buildSettings: z.object({ PRODUCT_BUNDLE_IDENTIFIER: z.string(), PRODUCT_NAME: z.string() }),
+    })).parse(JSON.parse(await run(["xcodebuild", "-showBuildSettings", "-json", ...native, "CODE_SIGNING_ALLOWED=NO"], true)));
+    const target = settings.filter((setting) => setting.target === "Clanky-iOS");
+    if (target.length !== 1 || !target[0]) throw new Error("Expected exactly one Clanky-iOS build target.");
+    bundleId = target[0].buildSettings.PRODUCT_BUNDLE_IDENTIFIER;
+    product = target[0].buildSettings.PRODUCT_NAME;
+  }
   if (!/^[A-Za-z0-9.-]+$/.test(bundleId) || !/^[A-Za-z0-9._-]+$/.test(product)) {
     throw new Error("Invalid iOS bundle identifier or product name.");
   }
@@ -93,7 +135,12 @@ async function archiveAndUpload(work: string, keychain: string): Promise<UploadR
   const profilePath = join(work, "profile.mobileprovision");
   await writeFile(profilePath, profileBytes, { mode: 0o600 });
   const decoded = join(work, "decoded-profile.plist");
-  await writeFile(decoded, await run(["security", "cms", "-D", "-i", profilePath], true), { mode: 0o600 });
+  if (isLinux) {
+    await run(["openssl", "cms", "-verify", "-noverify", "-inform", "DER", "-in", profilePath, "-out", decoded]);
+    await chmod(decoded, 0o600);
+  } else {
+    await writeFile(decoded, await run(["security", "cms", "-D", "-i", profilePath], true), { mode: 0o600 });
+  }
   const profile = profileSchema.parse(JSON.parse(await run(["python3", "-c", `
 import base64, datetime, json, plistlib, sys
 with open(sys.argv[1], "rb") as stream:
@@ -154,6 +201,126 @@ print(json.dumps({k: p[k] for k in keys if k in p}))
   const buildNumber = String(greatest + 1);
   if (greatest >= 9999) throw new Error("This marketing version has exhausted Apple's four-digit major build component.");
   console.error(`Preparing iOS ${version} (${buildNumber}) from ${sourceRevision} for ${appStore ? "App Store review and automatic release" : "internal TestFlight"}.`);
+
+  const receipt = receiptSchema.parse({
+    appId: app.id, bundleId, releaseTag: tag, sourceRevision, buildNumber,
+    ...(appStore ? { internalOnly: false, draftId } : {
+      internalOnly: true, groupId: group?.id, appName: app.attributes.name,
+      signingCertificateSHA1: identity, teamId: team, profileUUID: profile.UUID,
+    }),
+  });
+
+  if (isLinux) {
+    const linuxIdentity = await prepareLinuxIdentity(work, "IOS", "Apple Distribution:");
+    if (linuxIdentity.sha1 !== identity || linuxIdentity.teamId !== team) {
+      throw new Error("Exactly the profile's valid Apple Distribution identity must match the CI signing certificate.");
+    }
+    await run([
+      process.execPath, "scripts/build-apple.ts", "ios-linux",
+      "--configuration", "Release", "--frontend-version", frontendVersion,
+    ], false, {
+      ...process.env,
+      IOS_MARKETING_VERSION: version!,
+      IOS_BUILD_NUMBER: buildNumber,
+      IOS_NON_EXEMPT_ENCRYPTION: "false",
+      IOS_INTERNAL_TESTING_ONLY: appStore ? "" : "true",
+    });
+    const builtApp = resolve("dist/apple/ios-linux/xtool", `${product}.app`);
+    const payloadRoot = join(work, "ipa-stage");
+    const stagedApp = join(payloadRoot, "Payload", `${product}.app`);
+    await mkdir(join(payloadRoot, "Payload"), { recursive: true });
+    await cp(builtApp, stagedApp, { recursive: true, dereference: false, verbatimSymlinks: true });
+    await writeFile(join(stagedApp, "embedded.mobileprovision"), profileBytes, { mode: 0o644 });
+    const expectedEntitlements = buildIosDistributionEntitlements(team, bundleId, profile.Entitlements);
+    const entitlementsPath = join(work, "ios-distribution.entitlements");
+    await writePlistXml(expectedEntitlements, entitlementsPath);
+    await chmod(entitlementsPath, 0o600);
+    await run([
+      "rcodesign", "sign",
+      "--pem-file", linuxIdentity.pemPath,
+      "--entitlements-xml-file", entitlementsPath,
+      "--timestamp-url", "http://timestamp.apple.com/ts01",
+      stagedApp,
+    ]);
+
+    async function verifyLinuxIosApp(appPath: string) {
+      const infoRaw = await readPlistJson(join(appPath, "Info.plist"));
+      const info = z.object({
+        CFBundleIdentifier: z.literal(bundleId),
+        CFBundleShortVersionString: z.literal(version!),
+        CFBundleVersion: z.literal(buildNumber),
+        CFBundleExecutable: z.string().regex(/^[A-Za-z0-9._-]+$/),
+        CFBundleSupportedPlatforms: z.tuple([z.literal("iPhoneOS")]),
+        ITSAppUsesNonExemptEncryption: z.literal(false),
+        TFInternalTestingOnly: appStore ? z.undefined() : z.literal(true),
+      }).parse(infoRaw);
+      await run([process.execPath, "scripts/verify-ios-settings.ts", appPath]);
+      await verifyAppleFrontend(join(appPath, "Web"), sourceRevision, frontendVersion);
+      const binaryPath = join(appPath, info.CFBundleExecutable);
+      const header = new Uint8Array(await Bun.file(binaryPath).slice(0, 8).arrayBuffer());
+      assertThinArm64MachO(header, binaryPath);
+      if (!(await readFile(join(appPath, "embedded.mobileprovision"))).equals(profileBytes!)) {
+        throw new Error("The signed app embeds a different provisioning profile.");
+      }
+      if (!(await Bun.file(join(appPath, "_CodeSignature/CodeResources")).exists())) {
+        throw new Error("The signed iOS app is missing _CodeSignature/CodeResources.");
+      }
+      const entries = await inspectRcodesign(binaryPath);
+      const machos = entries.map((entry) => entry.entity?.mach_o?.signature).filter((sig) => sig !== undefined);
+      if (machos.length !== 1 || !machos[0]) {
+        throw new Error(`Expected exactly one arm64 Mach-O signature on ${binaryPath}.`);
+      }
+      const sig = machos[0];
+      const signer = sig.cms?.signers?.[0];
+      if (!signer?.signature_verifies || !signer.time_stamp_token) {
+        throw new Error(`Invalid CMS signature or missing timestamp token on ${binaryPath}.`);
+      }
+      const leaf = sig.cms?.certificates?.[0];
+      if (!leaf?.subject?.includes("Apple Distribution:") || leaf.apple_team_id !== team) {
+        throw new Error(`Unexpected Apple Distribution certificate or Team ID on ${binaryPath}.`);
+      }
+      const slots = new Set((sig.blobs ?? []).map((blob) => blob.slot ?? ""));
+      if (![...slots].some((slot) => slot.startsWith("Entitlements"))
+        || ![...slots].some((slot) => slot.startsWith("DER Entitlements"))) {
+        throw new Error(`Signed iOS executable is missing XML or DER entitlements blobs: ${binaryPath}.`);
+      }
+      const xml = normalizeEntitlementsPlist(sig.entitlements_plist).trim();
+      if (!xml) throw new Error(`Missing signed entitlements on ${binaryPath}.`);
+      const entitlements = await parsePlistXmlJson(xml);
+      if (entitlements["application-identifier"] !== appIdentifier || entitlements["get-task-allow"] !== false
+        || entitlements["beta-reports-active"] !== true
+        || entitlements["com.apple.developer.team-identifier"] !== team) {
+        throw new Error("Invalid App Store Connect distribution entitlements.");
+      }
+      if (Object.entries(entitlements).some(([name, value]) => !isEntitlementPermitted(value, profile.Entitlements[name]))) {
+        throw new Error("The signed app requests entitlements not authorized by the profile.");
+      }
+    }
+
+    await verifyLinuxIosApp(stagedApp);
+    const ipa = join(work, `${product}.ipa`);
+    const zipChild = Bun.spawn(["zip", "-ryq", ipa, "Payload"], { cwd: payloadRoot, stdout: "pipe", stderr: "pipe" });
+    const [zipStderr, zipCode] = await Promise.all([new Response(zipChild.stderr).text(), zipChild.exited]);
+    if (zipCode !== 0) throw new Error(`zip failed (${zipCode}): ${safe(zipStderr)}`);
+    const extracted = join(work, "verified-ipa");
+    await mkdir(extracted, { recursive: true });
+    await run(["unzip", "-q", ipa, "-d", extracted]);
+    await verifyLinuxIosApp(join(extracted, "Payload", `${product}.app`));
+
+    console.error(`Uploading verified iOS ${version} (${buildNumber}) via App Store Connect API; ${appStore ? "App Review submission and automatic release will follow processing" : "no external distribution or App Store submission"}.`);
+    const ipaBytes = new Uint8Array(await Bun.file(ipa).arrayBuffer());
+    const uploadResult = await uploadIosIpaToAppStoreConnect({
+      client,
+      appId: app.id,
+      version: version!,
+      buildNumber,
+      ipaPath: ipa,
+      ipaBytes,
+    });
+    console.error(`App Store Connect build upload ${uploadResult.buildUploadId} reached state ${uploadResult.state}.`);
+    return receipt;
+  }
+
   originalSearchList = (await run(["security", "list-keychains", "-d", "user"], true))
     .split("\n").map((line) => line.trim()).filter(Boolean).map((line) => z.string().parse(JSON.parse(line)));
   await importIdentity(keychain, "IOS");
@@ -210,16 +377,7 @@ print(json.dumps({k: p[k] for k in keys if k in p}))
       || entitlements["com.apple.developer.team-identifier"] !== team) {
       throw new Error("Invalid App Store Connect distribution entitlements.");
     }
-    function permitted(actual: unknown, allowed: unknown): boolean {
-      if (typeof actual === "string" && typeof allowed === "string") {
-        return allowed.endsWith("*") ? actual.startsWith(allowed.slice(0, -1)) : actual === allowed;
-      }
-      if (Array.isArray(actual) && Array.isArray(allowed)) {
-        return actual.every((value) => allowed.some((candidate) => permitted(value, candidate)));
-      }
-      return actual === allowed;
-    }
-    if (Object.entries(entitlements).some(([name, value]) => !permitted(value, profile.Entitlements[name]))) {
+    if (Object.entries(entitlements).some(([name, value]) => !isEntitlementPermitted(value, profile.Entitlements[name]))) {
       throw new Error("The signed app requests entitlements not authorized by the profile.");
     }
   }
@@ -244,13 +402,6 @@ print(json.dumps({k: p[k] for k in keys if k in p}))
   const keys = join(work, "private_keys");
   await mkdir(keys, { mode: 0o700 });
   await writeFile(join(keys, `AuthKey_${keyId}.p8`), `${privateKey}\n`, { mode: 0o600 });
-  const receipt = receiptSchema.parse({
-    appId: app.id, bundleId, releaseTag: tag, sourceRevision, buildNumber,
-    ...(appStore ? { internalOnly: false, draftId } : {
-      internalOnly: true, groupId: group?.id, appName: app.attributes.name,
-      signingCertificateSHA1: identity, teamId: team, profileUUID: profile.UUID,
-    }),
-  });
   console.error(`Uploading verified iOS ${version} (${buildNumber}); ${appStore ? "App Review submission and automatic release will follow processing" : "no external distribution or App Store submission"}.`);
   await run(["xcrun", "altool", "--upload-package", ipa, "--api-key", keyId, "--api-issuer", issuer],
     false, { ...process.env, API_PRIVATE_KEYS_DIR: keys });

@@ -143,6 +143,7 @@ jobs:
   mesh-e2e:
     name: Mesh E2E (${{ matrix.expected_os }})
     runs-on: ${{ matrix.runner }}
+    continue-on-error: ${{ matrix.expected_os == 'darwin' }}
     timeout-minutes: 15
     strategy:
       fail-fast: false

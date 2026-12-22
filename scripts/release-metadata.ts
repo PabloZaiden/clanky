@@ -385,7 +385,7 @@ function validateTargets(targets: ReleaseTarget[]): void {
     }
     const supportedRunnerPrefixes = {
       linux: ["ubuntu-", "macos-", "xcode-"],
-      darwin: ["macos-", "xcode-"],
+      darwin: ["ubuntu-", "macos-", "xcode-"],
     }[target.os];
     if (!supportedRunnerPrefixes.some((prefix) => target.runner.startsWith(prefix))) {
       throw new Error(`${path}.runner does not support its target OS`);

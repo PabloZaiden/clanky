@@ -1,0 +1,53 @@
+{
+  "swift": {
+    "version": "6.4.2",
+    "releaseKeyFingerprint": "52BB7E3DE28A71BE22EC05FFEF80A866B47A981F"
+  },
+  "xtool": {
+    "version": "1.26.0",
+    "sha256": {
+      "amd64": "1db531d39dcc96e18d7365b990f4803b896b20bbb5c2b4c9aac4da860460f26d",
+      "arm64": "81075219339d1dc766dee6f1317bfd2713db6c2ea1642bf6e26943491a0f7616"
+    }
+  },
+  "rcodesign": {
+    "version": "0.29.0",
+    "sha256": {
+      "amd64": "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002",
+      "arm64": "4af92c87ddf52f5f2d1258a3b4e56c7dcb8f1b2468df744976c5f139e031961f"
+    }
+  },
+  "darwinSdk": {
+    "version": "27.2",
+    "archive": "darwin-sdk-27.2-x86_64.tar.gz",
+    "sha256": {
+      "amd64": "90aef211475009c66af43360a700da343173d97f71d640fb4d917a0b2ad2b575"
+    }
+  },
+  "iosBuildMetadata": {
+    "DTCompiler": "com.apple.compilers.llvm.clang.1_0",
+    "DTXcode": "2730",
+    "DTXcodeBuild": "27C47",
+    "BuildMachineOSBuild": "26C62",
+    "sourceAppIconSha256": "8806ca6bf9102453ba09b911c37b73e7fb6b302eb664db982e493afe804c2546",
+    "iconPlist": {
+      "CFBundleIcons": {
+        "CFBundlePrimaryIcon": {
+          "CFBundleIconFiles": [
+            "AppIcon60x60"
+          ],
+          "CFBundleIconName": "AppIcon"
+        }
+      },
+      "CFBundleIcons~ipad": {
+        "CFBundlePrimaryIcon": {
+          "CFBundleIconFiles": [
+            "AppIcon60x60",
+            "AppIcon76x76"
+          ],
+          "CFBundleIconName": "AppIcon"
+        }
+      }
+    }
+  }
+}

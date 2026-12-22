@@ -84,3 +84,4 @@ jobs:
       apple_key: ${{ secrets.CLANKY_APP_STORE_KEY_P8 }}
       apple_key_id: ${{ secrets.CLANKY_APP_STORE_KEY_ID }}
       apple_issuer_id: ${{ secrets.CLANKY_APP_STORE_ISSUER_ID }}
+      darwin_sdk_url: ${{ secrets.CLANKY_APPLE_DARWIN_SDK_URL }}

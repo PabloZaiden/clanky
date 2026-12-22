@@ -100,32 +100,36 @@ Clanky CLI.
 ## CI builds for main and releases
 
 The [binary build workflow](../.github/workflows/binary-release.yml) builds the
-Mac app during nightly/manual main publication and published releases,
-excluding the rolling `latest` release event. Ordinary main merges do not build,
-sign or publish apps. See the [nightly/manual publication entrypoint](binary-updates.md).
-The Mac job uses GitHub's Apple Silicon `xcode-27` runner and its installed
-Xcode 27.1, as do the Darwin CLI builds. Linux CLI targets build separately on
-Ubuntu. Mac distribution signing and notarization run after compilation with
-protected CI credentials.
+Mac app and all CLI targets on `ubuntu-24.04` Linux runners during nightly/manual
+main publication and published releases, excluding the rolling `latest` release
+event. Ordinary main merges do not build, sign or publish apps. See the
+[nightly/manual publication entrypoint](binary-updates.md). Darwin CLI builds
+cross-compile with Bun on Ubuntu (`linux-arm64` runs on `ubuntu-24.04-arm`), and
+Mac/iOS native apps cross-compile on Ubuntu using Swift, `xtool`, `rcodesign`,
+and the private Darwin SDK configured in
+`native/Configuration/apple-linux-toolchain.json`. Mac distribution signing,
+notarization, stapling, and Sparkle Ed25519 appcast generation all run on Linux
+with protected CI credentials. The only remaining macOS runner in CI is the
+non-blocking `mesh-e2e (darwin)` matrix entry in `.github/workflows/pr.yml`.
 
-The job runs `bun run build:apple:macos`, bundling the standalone controller and
-shared web UI. Nightly/manual main runs use Xcode's Debug configuration;
-published versioned releases use Release. Mac archives embed an increasing
-native build number and their distribution channel/version. Mac and CLI
-builds start independently with one shared version: the release tag without
+The job runs `bun run build:apple:macos:linux`, bundling the standalone
+controller and shared web UI. Nightly/manual main runs use the Debug
+configuration; published versioned releases use Release. Mac archives embed an
+increasing native build number and their distribution channel/version. Mac and
+CLI builds start independently with one shared version: the release tag without
 `v` or the rolling main version. Upload still waits for CLI publication and
 rejects a version mismatch or skips a superseded main commit. Before signing
-and packaging, both connection-mode bootstraps,
-frontend metadata and the integrity manifest must match that version and
-source, and the controller must report that version. Publication rejects a
-version or configuration mismatch.
+and packaging, both connection-mode bootstraps, frontend metadata, the integrity
+manifest, and the thin arm64 Mach-O headers for `Clanky` and `Helpers/clanky`
+must match that version and source. Publication rejects a version or
+configuration mismatch.
 
 Download `apple-app-macos-arm64` from the workflow run's Actions artifacts. It
 contains `Clanky-macos-arm64-notarized.zip`, its `.sha256` file and `build.json`.
 Metadata records the source revision/ref, distribution version, target,
-configuration, Xcode version, verified signing certificate, team, accepted
-notarization submission and stapled ticket. Verify and extract the Mac archive
-preserving bundle metadata:
+configuration, Linux toolchain versions (`xtool`, `swift`, `rcodesign`),
+verified signing certificate, team, accepted notarization submission and stapled
+ticket. Verify and extract the Mac archive preserving bundle metadata:
 
 ```bash
 shasum -a 256 -c Clanky-macos-arm64-notarized.zip.sha256
@@ -167,6 +171,9 @@ Public App Store submission uses a separate manual workflow.
 
 Configure these repository secrets before running either channel:
 
+- `CLANKY_APPLE_DARWIN_SDK_URL`: private read-only HTTPS URL (Azure Storage SAS)
+  for the compressed `darwin.artifactbundle` archive verified against the
+  SHA-256 recorded in `native/Configuration/apple-linux-toolchain.json`.
 - `CLANKY_MACOS_DEVELOPER_ID_CERT_BASE64`: Base64-encoded encrypted PKCS#12
   containing one valid Developer ID Application certificate, its private key
   and the Apple intermediate chain.
@@ -180,13 +187,19 @@ Apple must issue the Developer ID Application certificate through an authorized
 Developer Program account. Development, Distribution and self-signed
 certificates are not substitutes. Use an authorized App Store Connect API key
 for notarization; never put private values in tracked configuration or logs.
-CI imports the identity into a job-owned keychain and removes temporary
-credentials/keychains. It does not depend on a private Mac or login session.
+On Linux CI runners, `scripts/macos-distribution.ts` extracts the PKCS#12 via
+OpenSSL (with automatic `-legacy` fallback) into a job-owned `0600` PEM file,
+signs bottom-up with `rcodesign` (Hardened Runtime, DER entitlements, Apple
+timestamp), submits and verifies all Mach-O CDHashes via Apple's Notary API
+(`rcodesign notary-submit` and `notary-log`), staples `.app` bundles with
+`rcodesign staple`, and deletes all temporary credentials afterward. When run on
+macOS, it continues to use a job-owned Keychain, `codesign`, `notarytool`, and
+`stapler`. `scripts/macos-appcast.ts` signs Sparkle 2.x `appcast.xml` files
+cross-platform using Ed25519 directly in Bun/Node. Neither flow depends on a
+private Mac or login session.
 The old `CLANKY_MACOS_SIGNING_CERT_*` secrets are not used by this workflow.
-Use an Apple Security-compatible PKCS#12 export: SHA1 MAC and legacy 3DES
-key/certificate encryption. A package can parse correctly in OpenSSL yet fail
-Apple's import with a MAC verification error. Verify an import into a temporary
-Mac keychain before storing the package in CI; preserve the usual keychains.
+Use an Apple Security-compatible PKCS#12 export (SHA1 MAC and 3DES or modern
+AES-256-CBC/PBES2); verify importability before storing the package in CI.
 
 `scripts/macos-distribution.ts --notarize <app-or-binary-paths>` owns both
 native-app and standalone-CLI distribution verification. All signed Clanky CLI
@@ -252,12 +265,19 @@ group and build APIs. Keep unrelated signing/OTA credentials and profiles intact
 
 `bun scripts/ios-testflight.ts vX.Y.Z[-prerelease]` owns the publication:
 it passes the full release version to the canonical bundled-web build without
-changing `package.json`, creates a native Release
-`xcodebuild archive`, and exports with `app-store-connect` and
-`testFlightInternalTestingOnly=true`. Native marketing version is the numeric
-release core; the next major build number comes from Apple's existing builds
-for that version. The shared CI concurrency queue serializes uploads, including
-reruns, so the same marketing/build pair is never deliberately reused.
+changing `package.json`. On Linux CI (`ubuntu-24.04`), it builds the Release
+arm64 bundle with `build:apple:ios:linux`, embeds the compiled icon assets from
+`native/Configuration/ios-assets/` and App Store `DT*` / `TFInternalTestingOnly`
+metadata into `Info.plist`, decodes the provisioning profile with `openssl cms`,
+signs with `rcodesign` (producing XML + DER entitlements and an Apple
+timestamp), packages `Payload/Clanky.app` into `Clanky.ipa`, and uploads via
+App Store Connect's `POST /v1/buildUploads` and `buildUploadFiles` REST API
+(committing with an MD5 file checksum). On macOS, it preserves the native
+`xcodebuild archive` / `-exportArchive` / `xcrun altool` path. Native marketing
+version is the numeric release core; the next major build number comes from
+Apple's existing builds for that version. The shared CI concurrency queue
+serializes uploads, including reruns, so the same marketing/build pair is never
+deliberately reused.
 Xcode's automatic version/build management is disabled.
 
 Both archive and extracted IPA must match the actual iOS Bundle ID, release
@@ -433,6 +453,24 @@ Keep secret values out of tracked files, logs and public artifacts; local
 paths, hosts, account identifiers and backup locations belong only in private
 configuration, as described in [local-only information](development.md#local-only-information).
 
+### Version upgrades and maintenance checklist
+
+All Linux Apple build and distribution versions are pinned in
+`native/Configuration/apple-linux-toolchain.json` and consumed by
+`.devcontainer/install-apple-toolchain.sh` and `scripts/build-apple.ts`. Review
+the items below whenever upgrading Apple SDKs, toolchains, icons, or
+credentials:
+
+| Component | Source of truth | When to update | Procedure & verification |
+| --- | --- | --- | --- |
+| **Darwin SDK archive** (`darwin.artifactbundle`) | `apple-linux-toolchain.json` (`darwinSdk`, `iosBuildMetadata`) + secret `CLANKY_APPLE_DARWIN_SDK_URL` | Yearly when Apple raises the minimum Xcode/iOS SDK requirement, or when adopting new Apple OS APIs | Build an `x86_64` `darwin.artifactbundle` from the target Xcode via `xtool sdk build` (note: `ubuntu-24.04` runners require an `x86_64` bundle). Compress it (`tar -czf`), compute its SHA-256, upload to private Azure Storage (`clankybuild` / `apple-build-assets`), update `darwinSdk.version`, `darwinSdk.archive`, `darwinSdk.sha256.amd64`, and `iosBuildMetadata` (`DTCompiler`, `DTXcode`, `DTXcodeBuild`, `BuildMachineOSBuild`) in `apple-linux-toolchain.json`, and update `CLANKY_APPLE_DARWIN_SDK_URL` if the blob name changes. |
+| **Swift, `xtool`, and `rcodesign`** | `apple-linux-toolchain.json` (`swift`, `xtool`, `rcodesign`) | When upgrading Swift, adopting newer `xtool` / `rcodesign` releases, or fixing SDK/signing compatibility | Check that the target `xtool` release supports the chosen Swift toolchain and Darwin SDK. Update versions and both `amd64` and `arm64` SHA-256 checksums in `apple-linux-toolchain.json` (plus `swift.releaseKeyFingerprint` if Swift rotates its GPG release key). Test `.devcontainer/install-apple-toolchain.sh --install-sdk`, `bun run build:apple:macos:linux --configuration Release`, `bun run build:apple:ios:linux --configuration Release`, and `bun test tests/e2e/apple-linux-distribution.test.ts`. |
+| **Compiled iOS icon assets (`Assets.car`)** | `native/Configuration/ios-assets/` + `apple-linux-toolchain.json` (`iosBuildMetadata`) | Whenever `src/logo.png` or `native/Shared/Assets.xcassets/AppIcon.appiconset` changes | Run `swift scripts/generate-apple-icons.swift` on macOS, compile `AppIcon.appiconset` with `xcrun actool --platform iphoneos --minimum-deployment-target 18.0 --app-icon AppIcon --output-partial-info-plist ...`, copy the generated `Assets.car` and fallback `AppIcon*.png` files into `native/Configuration/ios-assets/`, and update `iosBuildMetadata.sourceAppIconSha256` and `iosBuildMetadata.iconPlist` in `apple-linux-toolchain.json`. `scripts/build-apple.ts` fails Linux iOS builds if `ios-1024.png` diverges from the recorded hash. |
+| **Sparkle updater framework** | `native/Configuration/sparkle.json` | When upgrading Sparkle 2.x | Update version and SHA-256 in `sparkle.json`. Verify `scripts/macos-distribution.ts` signs all nested Sparkle binaries/XPCs on Linux (`Versions/Current`, `Autoupdate`, `Updater.app`, `Downloader.xpc`, `Installer.xpc`), verify the notarized `.app` on macOS with `codesign --verify --deep --strict` and `spctl --assess -vv`, and confirm `scripts/macos-appcast.ts` passes `verifyUpdateArchive`. |
+| **Private Azure Storage SAS URL** | Secret `CLANKY_APPLE_DARWIN_SDK_URL` (RG/account `clankybuild`, private container `apple-build-assets`) | Before the SAS expiry date or after rotating storage account keys | Keep `allow-blob-public-access: false`, HTTPS-only, and TLS 1.2+. Mint a new read-only (`r`) blob SAS URL via `az storage blob generate-sas`, store it in `CLANKY_APPLE_DARWIN_SDK_URL`, verify an unauthenticated `curl` returns 403/404, and verify an authenticated download matches `darwinSdk.sha256`. |
+| **Apple certificates, profiles & API keys** | `CLANKY_MACOS_DEVELOPER_ID_CERT_*`, `CLANKY_IOS_DISTRIBUTION_CERT_*`, `CLANKY_IOS_TESTFLIGHT_PROFILE_BASE64`, `CLANKY_APPLE_NOTARY_KEY_*`, `CLANKY_APP_STORE_KEY_*` | Before certificate/profile expiry, after adding iOS capabilities, or on key rotation | Renew in Apple Developer Portal / App Store Connect, export PKCS#12 with private key + intermediate chain, regenerate the App Store Connect provisioning profile if the certificate or entitlements changed, update GitHub secrets together, and test with `binary-release.yml` (`workflow_dispatch`, `scope=full`) before running TestFlight or App Store publication. |
+| **Reusable binary release workflow** | `.github/workflows/binary-release.yml` (`pablozaiden/installer@v0.7.0`) | When upgrading `pablozaiden/installer` | Ensure the pinned tag supports `darwin-*` targets on Linux runners (skipping macOS Keychain setup and forwarding `MACOS_SIGNING_CERTIFICATE_*` secrets to `macos_finalize_command`). |
+
 ## Build for Mac
 
 From the repository root:
@@ -571,11 +609,15 @@ by simply changing the public key in a new ZIP.
 Both Xcode targets use the checked-in `AppIcon` asset catalog for Clanky's
 native app icon, including Finder/Dock on Mac and the iPhone/iPad Home Screen.
 These native icons are separate from web favicon and manifest assets.
-The Linux build packages the iOS PNG from that same catalog through xtool.
-After changing `src/logo.png`, regenerate those native assets on macOS with
-`swift scripts/generate-apple-icons.swift` and rebuild the apps. The generator
-keeps transparent clearance for Mac and produces an opaque square for iOS,
-which applies its own icon mask. It does not sign or launch apps.
+The Linux iOS build packages the precompiled `Assets.car` and fallback PNGs
+checked into `native/Configuration/ios-assets/` and verifies their source hash
+against `native/Configuration/apple-linux-toolchain.json`.
+After changing `src/logo.png`, regenerate the catalog on macOS with
+`swift scripts/generate-apple-icons.swift`, recompile `native/Configuration/ios-assets/`
+with `actool` (see [Version upgrades and maintenance checklist](#version-upgrades-and-maintenance-checklist)),
+and rebuild the apps. The generator keeps transparent clearance for Mac and
+produces an opaque square for iOS, which applies its own icon mask. It does not
+sign or launch apps.
 
 ### Windows and local controller
 

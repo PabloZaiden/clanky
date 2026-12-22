@@ -1,7 +1,24 @@
-import { chmod, cp, mkdir, rm } from "node:fs/promises";
+import { chmod, cp, mkdir, readdir, rm } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
+import { z } from "zod";
 import { embedSparkle, macOSBuildSettings, prepareSparkle } from "./sparkle";
+import appleLinuxToolchainRaw from "../native/Configuration/apple-linux-toolchain.json";
+
+const appleLinuxToolchain = z.object({
+  swift: z.object({ version: z.string().min(1) }),
+  xtool: z.object({ version: z.string().min(1) }),
+  rcodesign: z.object({ version: z.string().min(1) }),
+  darwinSdk: z.object({ version: z.string().min(1) }),
+  iosBuildMetadata: z.object({
+    DTCompiler: z.string().min(1),
+    DTXcode: z.string().min(1),
+    DTXcodeBuild: z.string().min(1),
+    BuildMachineOSBuild: z.string().min(1),
+    sourceAppIconSha256: z.string().regex(/^[a-f0-9]{64}$/),
+    iconPlist: z.record(z.string(), z.unknown()),
+  }),
+}).parse(appleLinuxToolchainRaw);
 
 const [platform, ...options] = process.argv.slice(2);
 const linux = platform === "macos-linux" || platform === "ios-linux" || platform === "ios-simulator-linux";
@@ -22,8 +39,8 @@ for (let index = 0; index < options.length; index += 2) {
   if (flag === "--frontend-version") {
     frontendVersion = value;
   } else if (flag === "--configuration" && (value === "Debug" || value === "Release")) {
-    if (linux || platform === "assets") {
-      throw new Error("--configuration is only supported for native macos, ios and ios-device builds.");
+    if (platform === "assets") {
+      throw new Error("--configuration is not supported for assets builds.");
     }
     configuration = value;
   } else {
@@ -40,6 +57,56 @@ if (!linux && process.platform !== "darwin") {
 async function run(command: string[], cwd?: string): Promise<void> {
   const child = Bun.spawn(command, { cwd, stdout: "inherit", stderr: "inherit", stdin: "inherit" });
   if (await child.exited !== 0) throw new Error(`Apple build failed: ${command.join(" ")}`);
+}
+
+async function readSdkProductBuildVersion(
+  sdk: string,
+  sdkPlatform: "MacOSX" | "iPhoneOS" | "iPhoneSimulator",
+  sdkVersion: string,
+): Promise<string> {
+  const swiftSubdir = sdkPlatform === "MacOSX" ? "macosx" : sdkPlatform === "iPhoneSimulator" ? "iphonesimulator" : "iphoneos";
+  const plistPath = `${sdk}/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/${swiftSubdir}/prebuilt-modules/${sdkVersion}/SystemVersion.plist`;
+  if (!(await Bun.file(plistPath).exists())) {
+    throw new Error(`Missing SDK SystemVersion.plist at ${plistPath}.`);
+  }
+  const child = Bun.spawn([
+    "python3", "-c",
+    "import plistlib, sys\nwith open(sys.argv[1], 'rb') as f:\n    print(plistlib.load(f)['ProductBuildVersion'])\n",
+    plistPath,
+  ], { stdout: "pipe", stderr: "pipe" });
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
+  ]);
+  const buildVersion = stdout.trim();
+  if (code !== 0 || !buildVersion) {
+    throw new Error(`Unable to read SDK ProductBuildVersion from ${plistPath}: ${stderr.trim()}`);
+  }
+  return buildVersion;
+}
+
+async function mergePlist(plistPath: string, updates: Record<string, unknown>, removeKeys: string[] = []): Promise<void> {
+  const child = Bun.spawn([
+    "python3", "-c",
+    [
+      "import json, plistlib, sys",
+      "path = sys.argv[1]",
+      "payload = json.loads(sys.stdin.read())",
+      "with open(path, 'rb') as f:",
+      "    data = plistlib.load(f)",
+      "for key in payload['remove']:",
+      "    data.pop(key, None)",
+      "data.update(payload['updates'])",
+      "with open(path, 'wb') as f:",
+      "    plistlib.dump(data, f, fmt=plistlib.FMT_XML, sort_keys=True)",
+    ].join("\n"),
+    plistPath,
+  ], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+  child.stdin.write(JSON.stringify({ updates, remove: removeKeys }));
+  child.stdin.end();
+  const [stderr, code] = await Promise.all([new Response(child.stderr).text(), child.exited]);
+  if (code !== 0) {
+    throw new Error(`Unable to update Info.plist at ${plistPath}: ${stderr.trim()}`);
+  }
 }
 
 // Use the existing two-mode site, including its chooser, without a second frontend.
@@ -81,16 +148,28 @@ if (linux) {
   }
 
   const project = await Bun.file("native/Clanky.xcodeproj/project.pbxproj").text();
-  const configurations = [...project.matchAll(
-    /isa = XCBuildConfiguration;\s*(?:baseConfigurationReference = [A-F0-9]+;\s*)?buildSettings = \{([^{}]*)\};\s*name = Debug;/g,
-  )].map(match => match[1]!);
+  const configurationPattern = new RegExp(
+    `isa = XCBuildConfiguration;\\s*(?:baseConfigurationReference = [A-F0-9]+;\\s*)?buildSettings = \\{([^{}]*)\\};\\s*name = ${configuration};`,
+    "g",
+  );
+  const configurations = [...project.matchAll(configurationPattern)].map(match => match[1]!);
   const common = configurations[0];
   const target = configurations.find(settings => mac
     ? /\bSDKROOT = macosx;/.test(settings) : /\bSDKROOT = iphoneos;/.test(settings));
-  if (!common || !target) throw new Error("Unable to read the Xcode Debug Apple configuration.");
+  if (!common || !target) throw new Error(`Unable to read the Xcode ${configuration} Apple configuration.`);
   const inheritedSettings = `${target}\n${common}`;
+  const iosOverrides: Record<string, string> = {};
+  if (!mac) {
+    if (process.env["IOS_MARKETING_VERSION"]?.trim()) {
+      iosOverrides["MARKETING_VERSION"] = process.env["IOS_MARKETING_VERSION"].trim();
+    }
+    if (process.env["IOS_BUILD_NUMBER"]?.trim()) {
+      iosOverrides["CURRENT_PROJECT_VERSION"] = process.env["IOS_BUILD_NUMBER"].trim();
+    }
+  }
   function setting(name: string): string {
     if (mac && macSettings[name] !== undefined) return macSettings[name]!;
+    if (!mac && iosOverrides[name] !== undefined) return iosOverrides[name]!;
     const pattern = new RegExp(`^\\s*${name} = ([^;]+);`, "m");
     const value = inheritedSettings.match(pattern)?.[1]?.trim();
     if (!value) throw new Error(`Missing Xcode build setting: ${name}`);
@@ -144,6 +223,9 @@ if (linux) {
       (_, name: string) => Bun.escapeHTML(name === "EXECUTABLE_NAME" ? product : setting(name)),
     );
     await Bun.write(`${contents}/Info.plist`, plist);
+    await mergePlist(`${contents}/Info.plist`, {
+      CFBundleSupportedPlatforms: ["MacOSX"],
+    });
     const catalog = resolve("native/Shared/Assets.xcassets/AppIcon.appiconset");
     const artwork: unknown = await Bun.file(`${catalog}/Contents.json`).json();
     if (typeof artwork !== "object" || artwork === null || !("images" in artwork)
@@ -181,8 +263,25 @@ if (linux) {
     header.write("icns", 0, "ascii");
     header.writeUInt32BE(8 + chunks.reduce((size, chunk) => size + chunk.length, 0), 4);
     await Bun.write(`${contents}/Resources/AppIcon.icns`, Buffer.concat([header, ...chunks]));
+    await run(["chmod", "-R", "a+rX", app]);
     console.log(`App (macOS arm64, requires native signing): ${app}`);
   } else {
+    const sourceIcon = resolve("native/Shared/Assets.xcassets/AppIcon.appiconset/ios-1024.png");
+    const sourceIconHash = new Bun.CryptoHasher("sha256")
+      .update(await Bun.file(sourceIcon).arrayBuffer())
+      .digest("hex");
+    if (sourceIconHash !== appleLinuxToolchain.iosBuildMetadata.sourceAppIconSha256) {
+      throw new Error(
+        `iOS source icon changed (${sourceIconHash} != ${appleLinuxToolchain.iosBuildMetadata.sourceAppIconSha256}). `
+        + "Regenerate native/Configuration/ios-assets/ with Xcode actool and update native/Configuration/apple-linux-toolchain.json (see docs/apple-apps.md).",
+      );
+    }
+    const iosAssetsDir = resolve("native/Configuration/ios-assets");
+    const iosAssetFiles = (await readdir(iosAssetsDir)).filter((name) => !name.startsWith("."));
+    if (!iosAssetFiles.includes("Assets.car")) {
+      throw new Error("Missing precompiled iOS Assets.car in native/Configuration/ios-assets/.");
+    }
+    const sdkBuild = await readSdkProductBuildVersion(sdk, sdkPlatform, metadata.Version);
     await rm(`${staging}/Shared`, { recursive: true, force: true });
     await cp(resolve("native/Shared"), `${staging}/Shared`, { recursive: true });
     const plist = (await Bun.file("native/Configuration/iOS.plist").text()).replace(
@@ -211,18 +310,52 @@ let package = Package(
 bundleID: ${JSON.stringify(setting("PRODUCT_BUNDLE_IDENTIFIER"))}
 product: ${JSON.stringify(product)}
 infoPath: Info.plist
-iconPath: Shared/Assets.xcassets/AppIcon.appiconset/ios-1024.png
 resources:
   - ../Web
   - Shared/PrivacyInfo.xcprivacy
 skipLSP: true
 `);
     await run([
-      "xtool", "dev", "build", "--triple",
-      simulator ? "arm64-apple-ios-simulator" : "arm64-apple-ios",
+      "xtool", "dev", "build",
+      "--configuration", configuration.toLowerCase(),
+      "--triple", simulator ? "arm64-apple-ios-simulator" : "arm64-apple-ios",
     ], staging);
-    await run([process.execPath, "scripts/verify-ios-settings.ts", `${staging}/xtool/${product}.app`]);
-    console.log(`App (${simulator ? "iOS simulator" : "requires development signing"}): ${staging}/xtool/${product}.app`);
+    const appPath = `${staging}/xtool/${product}.app`;
+    for (const file of iosAssetFiles) {
+      await cp(join(iosAssetsDir, file), join(appPath, file));
+    }
+    const deviceFamilies = setting("TARGETED_DEVICE_FAMILY")
+      .split(",")
+      .map((item) => Number(item.trim()))
+      .filter((item) => Number.isInteger(item));
+    const nonExempt = process.env["IOS_NON_EXEMPT_ENCRYPTION"]?.trim().toLowerCase();
+    const internalOnly = process.env["IOS_INTERNAL_TESTING_ONLY"]?.trim().toLowerCase();
+    const platformName = simulator ? "iphonesimulator" : "iphoneos";
+    await mergePlist(
+      join(appPath, "Info.plist"),
+      {
+        ...appleLinuxToolchain.iosBuildMetadata.iconPlist,
+        CFBundleSupportedPlatforms: [sdkPlatform],
+        MinimumOSVersion: deploymentTarget,
+        UIDeviceFamily: deviceFamilies,
+        ...(simulator ? {} : { UIRequiredDeviceCapabilities: ["arm64"] }),
+        DTPlatformName: platformName,
+        DTPlatformVersion: metadata.Version,
+        DTPlatformBuild: sdkBuild,
+        DTSDKName: `${platformName}${metadata.Version}`,
+        DTSDKBuild: sdkBuild,
+        DTCompiler: appleLinuxToolchain.iosBuildMetadata.DTCompiler,
+        DTXcode: appleLinuxToolchain.iosBuildMetadata.DTXcode,
+        DTXcodeBuild: appleLinuxToolchain.iosBuildMetadata.DTXcodeBuild,
+        BuildMachineOSBuild: appleLinuxToolchain.iosBuildMetadata.BuildMachineOSBuild,
+        ...(nonExempt === "false" || nonExempt === "no" ? { ITSAppUsesNonExemptEncryption: false } : {}),
+        ...(internalOnly === "true" || internalOnly === "yes" ? { TFInternalTestingOnly: true } : {}),
+      },
+      ["CFBundleIconFiles", "CFBundleIconFile"],
+    );
+    await run(["chmod", "-R", "a+rX", appPath]);
+    await run([process.execPath, "scripts/verify-ios-settings.ts", appPath]);
+    console.log(`App (${simulator ? "iOS simulator" : "iOS arm64"}, ${configuration}): ${appPath}`);
   }
 } else if (platform !== "assets") {
   const mac = platform === "macos";

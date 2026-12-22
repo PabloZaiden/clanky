@@ -118,19 +118,19 @@ jobs:
       apple_key: ${{ secrets.CLANKY_APPLE_NOTARY_KEY_P8 }}
       apple_key_id: ${{ secrets.CLANKY_APPLE_NOTARY_KEY_ID }}
       apple_issuer_id: ${{ secrets.CLANKY_APPLE_NOTARY_ISSUER_ID }}
+      darwin_sdk_url: ${{ secrets.CLANKY_APPLE_DARWIN_SDK_URL }}
 
   apple-apps:
     name: Build macOS app
     needs: metadata
     if: needs.metadata.outputs.publish == 'true' && needs.metadata.outputs.scope == 'full'
-    runs-on: xcode-27
-    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     permissions:
       contents: read
     outputs:
       signing_certificate_sha1: ${{ steps.macos_signing.outputs.signing_certificate_sha1 }}
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
       APPLE_BUILD_CONFIGURATION: ${{ needs.metadata.outputs.apple_configuration }}
       APPLE_BUILD_VERSION: ${{ needs.metadata.outputs.version }}
       CLANKY_MACOS_CHANNEL: ${{ github.event_name == 'release' && 'stable' || 'latest' }}
@@ -149,15 +149,16 @@ jobs:
         with:
           bun-version: latest
 
-      - name: Verify Apple build tools
-        run: |
-          set -euo pipefail
-          if [[ "$(uname -m)" != arm64 ]]; then
-            echo "::error::Apple app builds require an Apple Silicon runner." >&2
-            exit 1
-          fi
-          xcodebuild -version
-          xcrun --sdk macosx --show-sdk-version
+      - name: Cache Apple Linux build toolchain
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: /opt/clanky-apple-toolchain
+          key: apple-linux-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Configuration/apple-linux-toolchain.json') }}
+
+      - name: Install Apple Linux build toolchain and Darwin SDK
+        env:
+          CLANKY_APPLE_DARWIN_SDK_URL: ${{ secrets.CLANKY_APPLE_DARWIN_SDK_URL }}
+        run: .devcontainer/install-apple-toolchain.sh --install-sdk
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
@@ -170,18 +171,23 @@ jobs:
           await Bun.write(path, JSON.stringify(value, null, 2) + "\n");'
 
       - name: Build macOS app and bundled controller
-        run: bun run build:apple:macos --configuration "$APPLE_BUILD_CONFIGURATION"
+        run: bun run build:apple:macos:linux --configuration "$APPLE_BUILD_CONFIGURATION"
 
       - name: Verify embedded macOS distribution versions
         run: |
           set -euo pipefail
-          app="dist/apple/build/Build/Products/$APPLE_BUILD_CONFIGURATION/Clanky.app"
+          app="dist/apple/macos-linux/Clanky.app"
           bun scripts/verify-apple-frontend.ts "$app/Contents/Resources/Web" "$GITHUB_SHA" "$APPLE_BUILD_VERSION"
-          controller="$app/Contents/Helpers/clanky"
-          if [[ "$("$controller" version)" != "$APPLE_BUILD_VERSION" ]]; then
-            echo "::error::Bundled Mac controller does not match the Apple distribution version." >&2
-            exit 1
-          fi
+          bun -e '
+            import { assertThinArm64MachO } from "./scripts/ios-build-upload";
+            for (const path of [
+              "dist/apple/macos-linux/Clanky.app/Contents/MacOS/Clanky",
+              "dist/apple/macos-linux/Clanky.app/Contents/Helpers/clanky",
+            ]) {
+              const header = new Uint8Array(await Bun.file(path).slice(0, 8).arrayBuffer());
+              assertThinArm64MachO(header, path);
+            }
+          '
 
       - name: Sign and notarize macOS app
         id: macos_signing
@@ -194,7 +200,7 @@ jobs:
         run: |
           set -euo pipefail
           bun scripts/macos-distribution.ts --notarize \
-            "dist/apple/build/Build/Products/$APPLE_BUILD_CONFIGURATION/Clanky.app" \
+            "dist/apple/macos-linux/Clanky.app" \
             > "$RUNNER_TEMP/apple-macos-signing.json"
           jq -e '.distributionSigned == true and .notarized == true and .stapled == true
             and (.signingCertificateSHA1 | test("^[A-F0-9]{40}$"))
@@ -206,32 +212,33 @@ jobs:
       - name: Archive macOS app
         run: |
           set -euo pipefail
-          xcode_version="$(xcodebuild -version)"
-          app="dist/apple/build/Build/Products/$APPLE_BUILD_CONFIGURATION/Clanky.app"
+          toolchain_version="linux $(xtool --version | head -n 1 | tr -d '\r') / $(swift --version | head -n 1 | tr -d '\r') / $(rcodesign --version | head -n 1 | tr -d '\r')"
+          app="dist/apple/macos-linux/Clanky.app"
           if [[ ! -d "$app" ]]; then
             echo "::error::Missing macOS app: $app" >&2
             exit 1
           fi
-          /usr/bin/lipo -verify_arch arm64 "$app/Contents/MacOS/Clanky"
-          actual_sdk="$(/usr/bin/plutil -extract CFBundleSupportedPlatforms.0 raw -o - "$app/Contents/Info.plist")"
+          actual_sdk="$(python3 -c 'import plistlib, sys; p = plistlib.load(open(sys.argv[1], "rb")); print(p["CFBundleSupportedPlatforms"][0])' "$app/Contents/Info.plist")"
           if [[ "$actual_sdk" != MacOSX ]]; then
             echo "::error::Expected MacOSX app, got $actual_sdk." >&2
             exit 1
           fi
-          /usr/bin/lipo -verify_arch arm64 "$app/Contents/Helpers/clanky"
           output="$RUNNER_TEMP/apple-apps/macos"
           mkdir -p "$output"
           archive="Clanky-macos-arm64-notarized.zip"
-          ditto -c -k --keepParent "$app" "$output/$archive"
+          (
+            cd "$(dirname "$app")"
+            zip -ryq "$output/$archive" Clanky.app
+          )
           (
             cd "$output"
-            shasum -a 256 "$archive" > "$archive.sha256"
+            sha256sum "$archive" > "$archive.sha256"
           )
           jq -n \
             --arg revision "$GITHUB_SHA" \
             --arg ref "$GITHUB_REF" \
             --arg archive "$archive" \
-            --arg xcode "$xcode_version" \
+            --arg xcode "$toolchain_version" \
             --arg configuration "$APPLE_BUILD_CONFIGURATION" \
             --arg version "$APPLE_BUILD_VERSION" \
             --slurpfile signing "$RUNNER_TEMP/apple-macos-signing.json" \
@@ -263,7 +270,7 @@ jobs:
   binaries:
     needs: metadata
     if: needs.metadata.outputs.publish == 'true'
-    uses: pablozaiden/installer/.github/workflows/reusable-binary-release.yml@v0.6.1
+    uses: pablozaiden/installer/.github/workflows/reusable-binary-release.yml@v0.7.0
     permissions:
       contents: write
     secrets:
@@ -286,7 +293,9 @@ jobs:
         if [[ "$RUNNER_OS" == Linux ]]; then
           bun run typecheck && bun run build:client-sdk
         fi
-      macos_finalize_command: bun scripts/macos-distribution.ts --notarize
+      macos_finalize_command: |
+        .devcontainer/install-apple-toolchain.sh --rcodesign-only
+        bun scripts/macos-distribution.ts --notarize
       targets: ${{ needs.metadata.outputs.targets }}
       binaries: ${{ needs.metadata.outputs.binaries }}
       generate_checksums: ${{ needs.metadata.outputs.generate_checksums == 'true' }}
