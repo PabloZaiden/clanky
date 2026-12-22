@@ -4,7 +4,7 @@ const image = "mcr.microsoft.com/devcontainers/base:noble";
 const definitions = [
   { name: "base", description: "General-purpose development tools", languages: [], feature: null, version: "system" },
   { name: "node", description: "Node.js and TypeScript", languages: ["JavaScript", "TypeScript"], feature: "ghcr.io/devcontainers/features/node:2", version: "lts" },
-  { name: "bun", description: "Bun and TypeScript", languages: ["JavaScript", "TypeScript"], feature: "ghcr.io/shyim/devcontainers-features/bun:1", version: "latest" },
+  { name: "bun", description: "Bun and TypeScript", languages: ["JavaScript", "TypeScript"], feature: "ghcr.io/devcontainers-extra/features/bun:1", version: "latest" },
   { name: "python", description: "Python development", languages: ["Python"], feature: "ghcr.io/devcontainers/features/python:1", version: "latest" },
   { name: "go", description: "Go development", languages: ["Go"], feature: "ghcr.io/devcontainers/features/go:1", version: "latest" },
   { name: "rust", description: "Rust development", languages: ["Rust"], feature: "ghcr.io/devcontainers/features/rust:1", version: "latest" },
