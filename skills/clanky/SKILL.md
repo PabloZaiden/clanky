@@ -125,6 +125,25 @@ executing Git against another workspace. Browser-opening tools require the real
 originating tab and do not return file contents. Unattended execution does not
 supply browser authority; never invent a tab or session to bypass that boundary.
 
+When delegating work by creating another Clanky chat (in the same workspace,
+another workspace, or a direct execution host), pass `parentChat: "current"` to
+`clanky_create_chat` (or `parentChatId` on `POST /api/chats` and
+`POST /api/execution-hosts/:kind/:id/chats`) so the spawned chat runs as a
+dependent subagent chat instead of a standalone user chat. Dependent subagent
+chats are excluded from Active Work, workspace/host sidebars, and default
+`GET /api/chats` / `clanky_list_chats` listings; they appear in the parent
+chat's Activity view as read-only conversations with a Stop control, and their
+lifecycle follows the parent (marking the parent done stops active children;
+moving the parent to Trash, restoring, purging, or deleting it cascades to
+descendants; interrupting the parent alone does not stop children; deleting a
+child's target workspace cleans up and removes that child chat). Leave
+`parentChat` / `parentChatId` omitted only when the user explicitly wants a
+standalone chat in their sidebar, and do not combine `parentChat` with
+`open: true`. Use `clanky_list_chats` with `parentChat: "current"` (or
+`GET /api/chats?parentChatId=<id>`) to list spawned children, and pass a child
+chat's ID to `clanky_read_chat`, `clanky_send_chat_message`, or
+`clanky_interrupt_chat` to monitor, follow up on, or stop it.
+
 For interrupted native chats, discover and use the normal reconnect operation
 to resume the original conversation. Recovery retains unfinished partial text
 and reconciles completed messages by native ID; a partial checkpoint does not

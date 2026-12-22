@@ -7,8 +7,10 @@ import {
   getMostRecentExecutionHostChatModel,
   getMostRecentWorkspaceChatModel,
   getWorkspaceChatNameStats,
+  listAncestorChatIds,
   listChatSummaries,
   listChatSummariesByWorkspace,
+  listChildChatSummaries,
   listChats,
   listChatsByWorkspace,
   loadChat,
@@ -51,7 +53,7 @@ import type { ChatSnapshot, ToolCallRecord } from "@/shared";
 import type { ChatEvent } from "@/shared/events";
 import { createTimestamp } from "@/shared/events";
 import { ChatBusyError, hasRemoteChatContinuity, isStandaloneChat, shouldIncludeConversationTranscriptLog } from "@/shared";
-import { chatEventEmitter, SimpleEventEmitter } from "./event-emitter";
+import { chatEventEmitter, SimpleEventEmitter, subagentEventEmitter } from "./event-emitter";
 import type { ChatStatePort, MarkChatErrorOptions } from "./chat-service-contracts";
 import { closeOpenQuestions, formatHarnessQuestions, reconcileQuestionAnswerAdmissions } from "@/shared/harness-questions";
 import { KeyedOperationQueue } from "../utils/keyed-operation-queue";
@@ -463,14 +465,16 @@ export class ChatStateService implements ChatStatePort {
       }
     }
     if (saved.previousStatus !== updated.state.status) {
+      const statusTimestamp = state.lastActivityAt ?? createTimestamp();
       this.emitter.emit({
         type: "chat.status",
         chatId: chat.config.id,
         scope: chat.config.scope,
         status: updated.state.status,
         revision: updated.state.revision,
-        timestamp: state.lastActivityAt ?? createTimestamp(),
+        timestamp: statusTimestamp,
       });
+      this.emitParentSubagentChanged(updated, statusTimestamp);
     }
     if (options.completedTurn) {
       void new ChatDirectoryService(this).refreshPullRequests(updated, { completedTurn: true }).catch((error: unknown) => {
@@ -679,6 +683,37 @@ export class ChatStateService implements ChatStatePort {
     return deleteChat(chatId);
   }
 
+  private emitParentSubagentChanged(chat: Pick<ChatMetadata, "config">, timestamp: string): void {
+    const directParentId = chat.config.parentChatId;
+    if (!directParentId) {
+      return;
+    }
+    subagentEventEmitter.emit({
+      type: "subagent.changed",
+      chatId: directParentId,
+      subagentId: chat.config.id,
+      timestamp,
+    });
+    void listAncestorChatIds(directParentId)
+      .then((ancestors) => {
+        for (const ancestorId of ancestors) {
+          subagentEventEmitter.emit({
+            type: "subagent.changed",
+            chatId: ancestorId,
+            subagentId: chat.config.id,
+            timestamp,
+          });
+        }
+      })
+      .catch(() => {
+        // Parent may already be deleted or outside the current user context.
+      });
+  }
+
+  async getChildChatSummaries(parentChatId: string): Promise<Chat[]> {
+    return listChildChatSummaries(parentChatId);
+  }
+
   emitChatCreated(chat: Chat, timestamp: string): void {
     this.emitter.emit({
       type: "chat.created",
@@ -686,15 +721,18 @@ export class ChatStateService implements ChatStatePort {
       config: chat.config,
       timestamp,
     });
+    this.emitParentSubagentChanged(chat, timestamp);
   }
 
   emitChatUpdated(chat: ChatMetadata, timestamp?: string): void {
+    const eventTimestamp = timestamp ?? chat.state.lastActivityAt ?? createTimestamp();
     this.emitter.emit({
       type: "chat.updated",
       chatId: chat.config.id,
       chat,
-      timestamp: timestamp ?? chat.state.lastActivityAt ?? createTimestamp(),
+      timestamp: eventTimestamp,
     });
+    this.emitParentSubagentChanged(chat, eventTimestamp);
   }
 
   emitChatDeleted(chat: Chat, timestamp: string): void {
@@ -705,6 +743,7 @@ export class ChatStateService implements ChatStatePort {
       scope: chat.config.scope,
       timestamp,
     });
+    this.emitParentSubagentChanged(chat, timestamp);
   }
 
   emit(event: ChatEvent): void {

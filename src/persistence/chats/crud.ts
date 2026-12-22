@@ -45,6 +45,7 @@ export const chatMetadataColumns = (db: SqlExecutor) => [
   "harness_adapter",
   "workspace_id",
   "scope",
+  "parent_chat_id",
   "directory",
   "created_at",
   "updated_at",
@@ -232,6 +233,114 @@ export async function listChatSummariesByWorkspace(workspaceId: string): Promise
     [workspaceId, await requireResourcePersistenceUserId("chat", undefined, workspaceId)],
   );
   return rows.map((row) => createChatListSnapshot(rowToChat(row)));
+}
+
+export async function listAllChatsByWorkspace(
+  workspaceId: string,
+  options: { includeTrashed?: boolean } = {},
+): Promise<Chat[]> {
+  const db = getSqlConnection();
+  const rows = await db.all<Record<string, unknown>>(
+    `SELECT ${chatMetadataColumns(db)} FROM chats
+     WHERE workspace_id = $1 AND user_id = $2 ${options.includeTrashed ? "" : "AND deleted_at IS NULL"}
+     ORDER BY created_at DESC`,
+    [workspaceId, await requireResourcePersistenceUserId("chat", undefined, workspaceId)],
+  );
+  return rows.map((row) => createChatListSnapshot(rowToChat(row)));
+}
+
+export async function listChildChatSummaries(parentChatId: string): Promise<Chat[]> {
+  const db = getSqlConnection();
+  const rows = await db.all<Record<string, unknown>>(
+    `SELECT ${chatMetadataColumns(db)} FROM chats
+     WHERE parent_chat_id = $1 AND scope = 'subagent' AND deleted_at IS NULL
+       AND user_id = $2 AND (CAST($3 AS TEXT) IS NULL OR workspace_id = $4)
+     ORDER BY created_at DESC`,
+    [parentChatId, await requireResourcePersistenceUserId("chat", parentChatId), ...workspacePersistenceParameters()],
+  );
+  return rows.map((row) => createChatListSnapshot(rowToChat(row)));
+}
+
+export async function listAuthorizedDescendantChatSummaries(parentChatId: string): Promise<Chat[]> {
+  const db = getSqlConnection();
+  const userId = await requireResourcePersistenceUserId("chat", parentChatId);
+  const rows = await db.all<Record<string, unknown>>(
+    `WITH RECURSIVE descendants(descendant_id, depth) AS (
+       SELECT c.id, 1
+       FROM chats c
+       WHERE c.parent_chat_id = $1 AND c.user_id = $2 AND c.scope = 'subagent' AND c.deleted_at IS NULL
+       UNION ALL
+       SELECT c.id, d.depth + 1
+       FROM chats c
+       JOIN descendants d ON c.parent_chat_id = d.descendant_id
+       WHERE c.user_id = $2 AND c.scope = 'subagent' AND c.deleted_at IS NULL AND d.depth < 64
+     )
+     SELECT ${chatMetadataColumns(db)}
+     FROM chats
+     JOIN descendants d ON chats.id = d.descendant_id
+     WHERE chats.user_id = $2 AND (CAST($3 AS TEXT) IS NULL OR chats.workspace_id = $4)
+     ORDER BY chats.created_at DESC`,
+    [parentChatId, userId, ...workspacePersistenceParameters()],
+  );
+  return rows.map((row) => createChatListSnapshot(rowToChat(row)));
+}
+
+/**
+ * Returns descendant subagent chats ordered deepest-first so cleanup and deletion
+ * process nested children before their parents.
+ */
+export async function listDescendantChats(
+  parentChatId: string,
+  options: { includeTrashed?: boolean; trashedAt?: string } = {},
+): Promise<Chat[]> {
+  const db = getSqlConnection();
+  const userId = await requireResourcePersistenceUserId("chat", parentChatId);
+  const trashFilter = options.trashedAt !== undefined
+    ? "AND c.deleted_at = $3"
+    : options.includeTrashed
+      ? ""
+      : "AND c.deleted_at IS NULL";
+  const values: SqlParameter[] = options.trashedAt !== undefined
+    ? [parentChatId, userId, options.trashedAt]
+    : [parentChatId, userId];
+  const rows = await db.all<Record<string, unknown>>(
+    `WITH RECURSIVE descendants(descendant_id, depth) AS (
+       SELECT c.id, 1
+       FROM chats c
+       WHERE c.parent_chat_id = $1 AND c.user_id = $2 AND c.scope = 'subagent' ${trashFilter}
+       UNION ALL
+       SELECT c.id, d.depth + 1
+       FROM chats c
+       JOIN descendants d ON c.parent_chat_id = d.descendant_id
+       WHERE c.user_id = $2 AND c.scope = 'subagent' ${trashFilter}
+     )
+     SELECT ${chatMetadataColumns(db)}, d.depth AS descendant_depth
+     FROM chats
+     JOIN descendants d ON chats.id = d.descendant_id
+     WHERE chats.user_id = $2
+     ORDER BY d.depth DESC, chats.created_at DESC`,
+    values,
+  );
+  return rows.map((row) => createChatListSnapshot(rowToChat(row)));
+}
+
+export async function listAncestorChatIds(chatId: string): Promise<string[]> {
+  const db = getSqlConnection();
+  const userId = await requireResourcePersistenceUserId("chat", chatId);
+  const rows = await db.all<{ parent_chat_id: string }>(`
+    WITH RECURSIVE ancestors(id, parent_chat_id, depth) AS (
+      SELECT id, parent_chat_id, 0
+      FROM chats
+      WHERE id = $1 AND user_id = $2
+      UNION ALL
+      SELECT c.id, c.parent_chat_id, a.depth + 1
+      FROM chats c
+      JOIN ancestors a ON c.id = a.parent_chat_id
+      WHERE c.user_id = $2 AND a.parent_chat_id IS NOT NULL AND a.depth < 64
+    )
+    SELECT parent_chat_id FROM ancestors WHERE parent_chat_id IS NOT NULL ORDER BY depth ASC
+  `, [chatId, userId]);
+  return rows.map((row) => row.parent_chat_id);
 }
 
 export async function getWorkspaceChatNameStats(

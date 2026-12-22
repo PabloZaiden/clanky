@@ -303,6 +303,15 @@ export class ChatManager {
       .map((chat) => this.services.conversation.withLiveActivity(chat));
   }
 
+  async getChildChatSummaries(parentChatId: string): Promise<Chat[]> {
+    return (await this.services.state.getChildChatSummaries(parentChatId))
+      .map((chat) => this.services.conversation.withLiveActivity(chat));
+  }
+
+  async deleteWorkspaceSubagentChats(workspaceId: string): Promise<void> {
+    await this.services.lifecycle.deleteWorkspaceSubagentChats(workspaceId);
+  }
+
   async getMostRecentWorkspaceChatModel(workspaceId: string) {
     return this.services.state.getMostRecentWorkspaceChatModel(workspaceId);
   }

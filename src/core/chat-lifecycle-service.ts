@@ -11,6 +11,7 @@ import {
   getCurrentChatDirectory,
   isChatBusyStatus,
   isStandaloneChat,
+  isSubagentChat,
   getChatWorkspaceId,
   isWorkspaceChat,
   hasRemoteChatContinuity,
@@ -51,6 +52,7 @@ import {
 } from "@/shared/execution-host";
 import { DomainError } from "../domain/domain-error";
 import { hasRepositoryGroupDependents } from "../persistence/chats/trash";
+import { listAllChatsByWorkspace, listDescendantChats } from "../persistence/chats";
 import { KeyedOperationQueue } from "../utils/keyed-operation-queue";
 import type { ChatHistoryExportService } from "./chat-history-export-service";
 import { conversationAttachmentService } from "./conversation-attachment-service";
@@ -87,12 +89,39 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     this.repositoryGroupOperations = dependencies.repositoryGroupOperations ?? new KeyedOperationQueue();
   }
 
+  private async resolveParentChat(
+    parentChatId: string | undefined,
+    childChatId: string,
+    requestedScope?: ChatConfig["scope"],
+  ): Promise<Chat | undefined> {
+    if (parentChatId === undefined) {
+      return undefined;
+    }
+    const normalized = parentChatId.trim();
+    if (!normalized) {
+      throw new DomainError("parent_chat_invalid", "parentChatId must be a non-empty chat ID.");
+    }
+    if (normalized === childChatId) {
+      throw new DomainError("parent_chat_invalid", "A chat cannot be its own parent.");
+    }
+    if (requestedScope === "automation") {
+      throw new DomainError("parent_chat_invalid", "Automation chats cannot be linked to a parent chat.");
+    }
+    const parent = await this.state.getChatSummary(normalized);
+    if (!parent) {
+      throw new DomainError("parent_chat_not_found", "Parent chat not found.");
+    }
+    return parent;
+  }
+
   async createChat(options: CreateChatOptions): Promise<Chat> {
     const timer = createChatLatencyTimer();
     const workspace = await timer.measure("workspace_lookup", () => this.state.getWorkspace(options.workspaceId));
     if (!workspace) {
       throw new Error(`Workspace not found: ${options.workspaceId}`);
     }
+    const id = options.chatId ?? crypto.randomUUID();
+    const parentChat = await this.resolveParentChat(options.parentChatId, id, options.scope);
     if (
       options.expectedExecutionHostBinding
       && !executionHostBindingsEqual(
@@ -111,7 +140,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
       undefined,
       1,
     );
-    const scope = options.scope ?? DEFAULT_CHAT_CONFIG.scope;
+    const scope: ChatConfig["scope"] = parentChat ? "subagent" : (options.scope ?? DEFAULT_CHAT_CONFIG.scope);
     const multiGit = workspace.workspaceType === "multi-git";
     const groupExecution = multiGit && !options.sharedGroup
       && !(scope === "automation" && options.useWorktree === false && options.prepareWorktreeOnCreate === false);
@@ -177,7 +206,6 @@ export class ChatLifecycleService implements ChatLifecyclePort {
       );
     }
 
-    const id = options.chatId ?? crypto.randomUUID();
     const state = createInitialChatState(id);
     if (options.initialStatus !== undefined) {
       state.status = options.initialStatus;
@@ -238,6 +266,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
         },
         executionHostBinding: workspace.executionHostBinding,
         scope,
+        ...(parentChat ? { parentChatId: parentChat.config.id } : {}),
         directory: options.directory ?? workspace.directory,
         model: {
           providerID: options.modelProviderID,
@@ -252,7 +281,9 @@ export class ChatLifecycleService implements ChatLifecyclePort {
         autoApprovePermissions: true,
         skipBaseBranchSync: options.syncBaseBranch === false,
         baseBranch: isGitBackedWorkspace(workspace) ? options.baseBranch : undefined,
-        ...(options.isPrivate === true ? { isPrivate: true } : {}),
+        ...(options.isPrivate === true || (options.isPrivate === undefined && parentChat?.config.isPrivate === true)
+          ? { isPrivate: true }
+          : {}),
         ...(options.liveVoiceGlobal === true ? { liveVoiceGlobal: true } : {}),
         createdAt: now,
         updatedAt: now,
@@ -399,6 +430,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
       1,
     );
     const id = options.chatId ?? crypto.randomUUID();
+    const parentChat = await this.resolveParentChat(options.parentChatId, id);
     const state = {
       ...createInitialChatState(id),
       connectionStatus: "disconnected" as const,
@@ -427,7 +459,8 @@ export class ChatLifecycleService implements ChatLifecyclePort {
           directory: options.directory,
         },
         executionHostBinding: options.executionHost,
-        scope: "workspace",
+        scope: parentChat ? "subagent" : "workspace",
+        ...(parentChat ? { parentChatId: parentChat.config.id } : {}),
         directory: options.directory,
         model: {
           providerID: options.modelProviderID,
@@ -436,7 +469,9 @@ export class ChatLifecycleService implements ChatLifecyclePort {
         },
         useWorktree: false,
         startWithPlan: options.startWithPlan === true,
-        ...(options.isPrivate === true ? { isPrivate: true } : {}),
+        ...(options.isPrivate === true || (options.isPrivate === undefined && parentChat?.config.isPrivate === true)
+          ? { isPrivate: true }
+          : {}),
         autoApprovePermissions: true,
         createdAt: now,
         updatedAt: now,
@@ -493,7 +528,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     }
 
     const now = createTimestamp();
-    return this.state.updateState(
+    const updated = await this.state.updateState(
       chat,
       {
         ...chat.state,
@@ -512,6 +547,27 @@ export class ChatLifecycleService implements ChatLifecyclePort {
       },
       { expectedStatus: chat.state.status, statusChangedAt: null },
     );
+
+    const descendants = await listDescendantChats(chatId);
+    for (const descendant of descendants) {
+      if (
+        this.conversation.hasActiveStream(descendant.config.id)
+        || isChatBusyStatus(descendant.state.status)
+        || descendant.state.status === "reconnecting"
+      ) {
+        try {
+          await this.conversation.interruptChat(descendant.config.id, "Parent chat marked done");
+        } catch (error) {
+          log.warn("Failed to interrupt subagent child chat when parent marked done", {
+            parentChatId: chatId,
+            childChatId: descendant.config.id,
+            error: String(error),
+          });
+        }
+      }
+    }
+
+    return updated;
   }
 
   async attachSession(chatId: string, session: SessionInfo): Promise<Chat | null> {
@@ -601,12 +657,47 @@ export class ChatLifecycleService implements ChatLifecyclePort {
   async deleteChat(chatId: string, options: DeleteChatOptions = {}): Promise<boolean> {
     const snapshot = await this.state.getChatSummary(chatId);
     if (!snapshot) return false;
+    const descendants = await listDescendantChats(chatId, { includeTrashed: true });
+    for (const descendant of descendants) {
+      await this.deleteSingleChat(descendant, options);
+    }
+    return await this.deleteSingleChat(snapshot, options);
+  }
+
+  async deleteWorkspaceSubagentChats(workspaceId: string): Promise<void> {
+    const workspaceChats = (await listAllChatsByWorkspace(workspaceId, { includeTrashed: true }))
+      .filter(isSubagentChat);
+    for (const chat of workspaceChats) {
+      try {
+        const descendants = await listDescendantChats(chat.config.id, { includeTrashed: true });
+        for (const descendant of descendants) {
+          await this.deleteSingleChat(descendant);
+        }
+        await this.deleteSingleChat(chat);
+      } catch (error) {
+        log.warn("Failed to clean up subagent chat during workspace deletion", {
+          workspaceId,
+          chatId: chat.config.id,
+          error: String(error),
+        });
+      }
+    }
+  }
+
+  private async deleteSingleChat(snapshot: Chat, options: DeleteChatOptions = {}): Promise<boolean> {
+    const chatId = snapshot.config.id;
     const group = snapshot.state.worktree?.group;
     return await this.withPermanentChatRemoval(snapshot, async () => {
-      const chat = group ? await this.state.getChatSummary(chatId) : snapshot;
+      const chat = group ? (await this.state.getChatSummary(chatId) ?? snapshot) : snapshot;
       if (!chat) return false;
 
-      if (hasRemoteChatContinuity(chat)) await this.conversation.interruptChat(chatId);
+      if (hasRemoteChatContinuity(chat) || isChatBusyStatus(chat.state.status) || this.conversation.hasActiveStream(chatId)) {
+        try {
+          await this.conversation.interruptChat(chatId);
+        } catch (error) {
+          log.warn("Failed to interrupt chat before deletion", { chatId, error: String(error) });
+        }
+      }
       if (options.deferCleanup && !group) {
         const result = await this.deleteChatDeferred(chat);
         return result.deleted;

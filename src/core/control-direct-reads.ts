@@ -109,12 +109,14 @@ export async function directList(
   input: DirectToolInput<"clanky_list_chats">,
 ): Promise<unknown> {
   const workspaceId = input.workspace ? String((await context.resolve("workspace", input.workspace))["id"]) : null;
+  const parentChatId = input.parentChat ? String((await context.resolve("chat", input.parentChat))["id"]) : null;
   const pageOptions = statusAwarePageOptions(context.options.maxBytes, input.limit ?? 8);
   const page = directRecord(await context.read({
     operationId: "GET /api/chats",
     query: {
       order: "activity", limit: pageOptions.limit,
-      ...(workspaceId ? { workspaceId } : {}), ...(input.name ? { name: input.name } : {}),
+      ...(workspaceId ? { workspaceId } : {}), ...(parentChatId ? { parentChatId } : {}),
+      ...(input.name ? { name: input.name } : {}),
       ...(input.status ? { status: input.status } : {}), ...(input.cursor ? { cursor: input.cursor } : {}),
     },
     maxBytes: pageOptions.maxBytes,

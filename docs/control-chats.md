@@ -112,11 +112,23 @@ Pending work is not restored after an abrupt termination; protected staging
 directories may remain on the execution host after an unclean shutdown.
 
 For work on another repository, an authorized agent delegates by sending an
-instruction to that repository's chat. It does not run Git commands directly
-against another workspace. To read a file's contents, use the file-reading
-operation; opening a file in the UI only displays it and does not send its
-contents to the model. Browser tools are available only when the server can
-reliably associate the current turn with its originating tab.
+instruction to that repository's chat or by creating a dependent subagent chat
+with `clanky_create_chat` (`parentChat: "current"`) or `POST /api/chats` /
+`POST /api/execution-hosts/:kind/:id/chats` (`parentChatId`). Dependent
+subagent chats stay out of Active Work and workspace/host sidebars, appear in
+the parent chat's Activity view as read-only conversations with a Stop control,
+and couple their lifecycle to the parent chat (marking the parent done stops
+active children; Trash, restore, purge and deletion cascade to descendants;
+interrupting the parent alone does not stop children; deleting the child's
+target workspace cleans up and deletes the child chat). Leave `parentChat`
+unset only when the user explicitly wants a standalone chat. Use
+`clanky_list_chats` with `parentChat: "current"` to inspect spawned children,
+and target a child chat by ID with `clanky_read_chat`,
+`clanky_send_chat_message` or `clanky_interrupt_chat`. Agents do not run Git
+commands directly against another workspace. To read a file's contents, use the
+file-reading operation; opening a file in the UI only displays it and does not
+send its contents to the model. Browser tools are available only when the
+server can reliably associate the current turn with its originating tab.
 
 An admitted message is not completed agent work. Required human approval is a
 pending result, never implicit approval; unattended scheduled runs

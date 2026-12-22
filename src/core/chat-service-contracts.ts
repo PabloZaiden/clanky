@@ -52,6 +52,7 @@ export interface CreateChatOptions {
   name?: string;
   workspaceId: string;
   scope?: ChatConfig["scope"];
+  parentChatId?: string;
   modelProviderID: string;
   modelID: string;
   modelVariant?: string;
@@ -80,6 +81,7 @@ export interface CreateAutomationRunChatOptions extends Omit<CreateChatOptions, 
 export interface CreateExecutionHostChatOptions {
   chatId?: string;
   name?: string;
+  parentChatId?: string;
   adapter: HarnessAdapter;
   executionHost: ExecutionHostBinding;
   directory: string;
@@ -175,6 +177,7 @@ export interface ChatStatePort {
   getChatSummaries(): Promise<Chat[]>;
   getChatsByWorkspace(workspaceId: string): Promise<Chat[]>;
   getChatSummariesByWorkspace(workspaceId: string): Promise<Chat[]>;
+  getChildChatSummaries(parentChatId: string): Promise<Chat[]>;
   getWorkspace(workspaceId: string): Promise<Workspace | null>;
   touchWorkspace(workspaceId: string): Promise<void>;
   getWorkspaceChatNameStats(workspaceId: string, namePrefix: string): Promise<{
@@ -353,6 +356,7 @@ export interface ChatLifecyclePort {
   markChatDone(chatId: string): Promise<Chat | null>;
   attachSession(chatId: string, session: SessionInfo): Promise<Chat | null>;
   deleteChat(chatId: string, options?: DeleteChatOptions): Promise<boolean>;
+  deleteWorkspaceSubagentChats(workspaceId: string): Promise<void>;
 }
 
 export interface ChatHistoryRecoveryPort {

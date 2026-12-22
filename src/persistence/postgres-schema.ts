@@ -1,6 +1,6 @@
 import type { SqlExecutor } from "./sql-connection";
 
-export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 118;
+export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 119;
 
 // Captured from an empty SQLite Controller database upgraded through version 112
 // and initialized by the account store. No historical SQLite DDL runs here.
@@ -610,6 +610,8 @@ const schema = [
     last_status_changed_at TEXT COLLATE "C",
     worktree_group_json TEXT COLLATE "C",
     is_live_voice_global INTEGER NOT NULL DEFAULT 0,
+    parent_chat_id TEXT COLLATE "C"
+      REFERENCES chats(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
     FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
     CHECK (
       (source_kind = 'workspace' AND workspace_id IS NOT NULL)
@@ -1106,6 +1108,9 @@ const schema = [
   `CREATE INDEX idx_chats_trash
     ON chats(user_id, deleted_at DESC, id DESC) WHERE deleted_at IS NOT NULL`,
 
+  `CREATE INDEX idx_chats_parent_chat_id
+    ON chats(user_id, parent_chat_id) WHERE parent_chat_id IS NOT NULL`,
+
   `CREATE INDEX idx_worker_update_jobs_user_updated
     ON worker_update_jobs(user_id, updated_at DESC, created_at DESC)`,
 
@@ -1487,6 +1492,26 @@ export async function upgradeControllerPostgresFrom117(transaction: SqlExecutor)
   await transaction.run(
     "ALTER TABLE chats ADD COLUMN IF NOT EXISTS is_live_voice_global INTEGER NOT NULL DEFAULT 0",
   );
+  const now = new Date().toISOString();
+  await transaction.run(
+    `INSERT INTO schema_migrations (version, name, applied_at)
+     VALUES (118, 'controller_postgres_baseline', $1)
+     ON CONFLICT(version) DO NOTHING`,
+    [now],
+  );
+}
+
+export async function upgradeControllerPostgresFrom118(transaction: SqlExecutor): Promise<void> {
+  if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
+  await transaction.run(`
+    ALTER TABLE chats
+      ADD COLUMN IF NOT EXISTS parent_chat_id TEXT COLLATE "C"
+      REFERENCES chats(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE
+  `);
+  await transaction.run(`
+    CREATE INDEX IF NOT EXISTS idx_chats_parent_chat_id
+      ON chats(user_id, parent_chat_id) WHERE parent_chat_id IS NOT NULL
+  `);
   const now = new Date().toISOString();
   await transaction.run(
     `INSERT INTO schema_migrations (version, name, applied_at)

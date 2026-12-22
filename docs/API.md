@@ -43,8 +43,13 @@ See [Chat Trash](chat-trash.md) for pagination, cleanup and recovery semantics.
 
 Chat APIs expose saved children under
 `/api/chats/:id/subagents`. The collection uses
-`{items,nextCursor}` with an optional opaque `before` cursor. A child ID is a
-persistent Clanky resource ID, not the native Activity ID used by Stop.
+`{items,nextCursor,childChats?}` with an optional opaque `before` cursor. A
+harness subagent child ID is a persistent Clanky resource ID, not the native
+Activity ID used by Stop. On page 1 (when `before` is omitted), `childChats`
+lists authorized parent-linked subagent chats created with `parentChatId`
+(scope `"subagent"`), which render alongside harness subagents in the parent
+chat's Activity view as read-only conversations with a Stop button
+(`POST /api/chats/:childId/interrupt`).
 
 Under `/:subagentId`, read `snapshot` with the normal transcript `before`,
 `since` or `full=1` window, and `tool-calls/:toolCallId` for a full lazy tool
@@ -303,6 +308,7 @@ Compact **chat collections** additionally accept:
 | Parameter | Meaning |
 | --- | --- |
 | `workspaceId` | Filter by workspace ID. |
+| `parentChatId` | List dependent subagent chats (`scope: "subagent"`) belonging to this parent chat instead of standalone chats. |
 | `name` | Exact name, using SQLite's case-insensitive comparison, not fuzzy search. |
 | `status` | Exact public status. |
 | `needsInput=true` or `false` | Required intervention, not optional completed-work actions. |
@@ -790,6 +796,25 @@ conversation. The generated name
 is persisted only while the chat still has one user message and retains its
 provisional name; manually chosen names are preserved. If generation fails,
 the provisional name remains and the failure is logged.
+
+### Parent-linked subagent chats
+
+`POST /api/chats` and `POST /api/execution-hosts/:kind/:id/chats` accept an
+optional `parentChatId`. When provided, Clanky validates that the parent exists,
+is not trashed, and is owned by the caller (cross-workspace parents are
+supported), then creates the child with `scope: "subagent"` and
+`config.parentChatId` set (inheriting `isPrivate` from the parent).
+
+Dependent subagent chats are excluded from Active Work, workspace/host
+sidebars, Chat Trash listings, and default `GET /api/chats` responses. Query
+them explicitly with `GET /api/chats?parentChatId=<id>` (including
+`view=compact`) or read them in `GET /api/chats/:id/subagents` (`childChats`).
+Their lifecycle follows the parent chat: marking the parent done stops active
+children; moving the parent to Trash, restoring, purging or deleting it
+cascades to descendants; interrupting the parent alone does not stop children;
+and deleting a child chat's target workspace stops and deletes that child chat
+(including worktree cleanup). Direct `DELETE /api/chats/:childId` deletes the
+subagent chat permanently rather than adding an independent Trash entry.
 
 ### Chat worktree branch names
 
