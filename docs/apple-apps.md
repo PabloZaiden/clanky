@@ -110,7 +110,7 @@ and the private Darwin SDK configured in
 `native/Configuration/apple-linux-toolchain.json`. Mac distribution signing,
 notarization, stapling, and Sparkle Ed25519 appcast generation all run on Linux
 with protected CI credentials. The only remaining macOS runner in CI is the
-non-blocking `mesh-e2e (darwin)` matrix entry in `.github/workflows/pr.yml`.
+manual-only `.github/workflows/mesh-e2e-darwin.yml` workflow (`workflow_dispatch`).
 
 The job runs `bun run build:apple:macos:linux`, bundling the standalone
 controller and shared web UI. Nightly/manual main runs use the Debug
