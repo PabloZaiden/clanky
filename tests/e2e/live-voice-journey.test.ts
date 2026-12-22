@@ -334,6 +334,7 @@ test("Live Voice runs chat-bound and Quick Chat-backed persistent global session
     const chatInstructions = String(createdChatCall.session["instructions"] ?? "");
     expect(chatInstructions).toContain("Voice test chat");
     expect(chatInstructions).toContain("Keep replies crisp.");
+    expect(chatInstructions).toContain("Turn-taking policy:");
     expect(chatInstructions).toContain("Startup and resume silence policy:");
     expect(chatInstructions).toContain("Backchannel policy:");
     expect(chatInstructions).toContain("Interruption policy:");
@@ -844,6 +845,7 @@ test("Live Voice runs chat-bound and Quick Chat-backed persistent global session
     expect(globalDelegation.responses?.tools?.map((tool) => tool.name)).toEqual(["send_to_chat", "keep_in_voice"]);
     expect(createdGlobalCall.session["audio"]).toBeUndefined();
     const globalInstructions = String(createdGlobalCall.session["instructions"] ?? "");
+    expect(globalInstructions).toContain("Turn-taking policy:");
     expect(globalInstructions).toContain("Backchannel policy:");
     expect(globalInstructions).toContain("Interruption policy:");
     expect(globalInstructions).toContain("Camera policy:");
