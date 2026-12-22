@@ -3,6 +3,7 @@
  */
 import { z } from "zod";
 import { ModelConfigSchema } from "@/contracts/schemas/model";
+import { CommandExecRequestSchema } from "@/contracts/schemas/command-execution";
 import { AgentSettingsSchema, WorkspaceTypeSchema } from "@/contracts/schemas/workspace";
 import { ChatRepositoryBasesSchema } from "@/contracts/schemas/repository-group";
 import { ControlConfirmationDescriptionSchema } from "@/shared/control-interactions";
@@ -28,6 +29,13 @@ const exactStatus = optionalText.describe(
 );
 const selection = { target, workspace };
 const listing = { workspace, status: exactStatus, ...page };
+const commandExecFields = {
+  command: CommandExecRequestSchema.shape.command.describe("Executable name or path to run directly without a shell wrapper."),
+  args: CommandExecRequestSchema.shape.args.describe("Argument array passed directly to the executable."),
+  cwd: CommandExecRequestSchema.shape.cwd.unwrap().nullable().default(null).describe("Optional working directory on the target execution host; null uses the default directory."),
+  timeoutMs: CommandExecRequestSchema.shape.timeoutMs.unwrap().nullable().default(null).describe("Optional execution timeout in milliseconds; null uses the default timeout."),
+  confirmationDescription: confirmation,
+};
 
 export const controlDirectSchemas = {
   clanky_recent_work: z.object({
@@ -85,6 +93,14 @@ export const controlDirectSchemas = {
     allowClankyContext: z.boolean().nullable().default(null),
     confirmationDescription: confirmation,
   }).strict(),
+  clanky_exec_workspace: z.object({
+    workspace: target,
+    ...commandExecFields,
+  }).strict(),
+  clanky_exec_server: z.object({
+    host: target,
+    ...commandExecFields,
+  }).strict(),
 };
 
 export type DirectToolName = keyof typeof controlDirectSchemas;
@@ -104,6 +120,8 @@ export const controlDirectDescriptions: Record<DirectToolName, string> = {
   clanky_list_workspaces: "List owned workspace metadata and execution context. Direct, no discovery.",
   clanky_list_servers: "List available local and Mesh execution hosts, known capabilities and availability without probing. Direct, no discovery.",
   clanky_create_workspace: "Create a workspace at an explicit directory on an exact host ID/name. Explicit adapter/provider and supported repository type. Uses the selected host, never server-local path guesses. Confirmation follows the user's approval setting. Direct, no discovery.",
+  clanky_exec_workspace: "Execute one bounded, non-interactive command on the host selected by a workspace (by workspace ID, exact name, or 'current'). Invokes the executable with separate args without a shell wrapper. Confirmation follows the user's approval setting. Direct, no discovery.",
+  clanky_exec_server: "Execute one bounded, non-interactive command on a registered local or Mesh execution host (by host ID, exact name, 'local', or 'current'). Invokes the executable with separate args without a shell wrapper. Confirmation follows the user's approval setting. Direct, no discovery.",
 };
 
 export const controlToolSchemas = {

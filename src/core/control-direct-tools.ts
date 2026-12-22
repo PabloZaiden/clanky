@@ -4,6 +4,7 @@
 import { z } from "zod";
 import { DomainError } from "../domain/domain-error";
 import { ControlNavigationActionSchema } from "@/shared/clanky-control";
+import { CommandExecRequestSchema } from "@/contracts/schemas/command-execution";
 import { ExecutionHostRefSchema } from "@/contracts/schemas/execution-host";
 import { getExecutionHostSourceId } from "@/shared/execution-host";
 import { directRecord, ControlToolContext } from "./control-tool-context";
@@ -56,6 +57,41 @@ export async function executeDirectControlTool(context: ControlToolContext, name
       return await directCreateChat(context, controlDirectSchemas[name].parse(args));
     case "clanky_create_workspace":
       return await directCreateWorkspace(context, controlDirectSchemas[name].parse(args));
+    case "clanky_exec_workspace": {
+      const input = controlDirectSchemas[name].parse(args);
+      const id = String((await context.resolve("workspace", input.workspace))["id"]);
+      const body = CommandExecRequestSchema.parse({
+        command: input.command,
+        args: input.args,
+        ...(input.cwd !== null ? { cwd: input.cwd } : {}),
+        ...(input.timeoutMs !== null ? { timeoutMs: input.timeoutMs } : {}),
+      });
+      return await context.execute({
+        operationId: "POST /api/workspaces/:id/exec",
+        parameters: { id },
+        body,
+        confirmationDescription: input.confirmationDescription,
+        maxBytes: 16_384,
+      });
+    }
+    case "clanky_exec_server": {
+      const input = controlDirectSchemas[name].parse(args);
+      const host = await context.host(input.host);
+      const ref = ExecutionHostRefSchema.parse(host["ref"]);
+      const body = CommandExecRequestSchema.parse({
+        command: input.command,
+        args: input.args,
+        ...(input.cwd !== null ? { cwd: input.cwd } : {}),
+        ...(input.timeoutMs !== null ? { timeoutMs: input.timeoutMs } : {}),
+      });
+      return await context.execute({
+        operationId: "POST /api/execution-hosts/:kind/:id/exec",
+        parameters: { kind: ref.kind, id: getExecutionHostSourceId(ref) },
+        body,
+        confirmationDescription: input.confirmationDescription,
+        maxBytes: 16_384,
+      });
+    }
     case "clanky_list_workspaces": {
       const input = controlDirectSchemas[name].parse(args);
       return await context.read({
