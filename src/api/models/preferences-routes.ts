@@ -38,6 +38,8 @@ import {
   SetQuickChatSettingsRequestSchema,
   SetPromptTemplatesRequestSchema,
   TranslationSettingsSchema,
+  AgentInstructionsSchema,
+  SetAgentInstructionsRequestSchema,
 } from "@/contracts/schemas";
 
 const log = createLogger("api:preferences");
@@ -53,6 +55,46 @@ function logPreferenceSaveFailure(preference: string, error: unknown): void {
  * Preferences API routes.
  */
 export const preferencesRoutes = defineRoutes({
+  "/api/preferences/agent-instructions": {
+    auth: "user",
+    sameOrigin: "mutations",
+    tags: ["preferences"],
+    description: "Read or update user-level custom agent instructions.",
+    operations: {
+      GET: {
+        requestSchema: undefined,
+        querySchema: undefined,
+        responseSchema: AgentInstructionsSchema,
+        automation: { policy: "read" },
+      },
+      PUT: {
+        requestSchema: SetAgentInstructionsRequestSchema,
+        querySchema: undefined,
+        responseSchema: AgentInstructionsSchema,
+        automation: { policy: "write" },
+      },
+    },
+    async GET(): Promise<Response> {
+      return Response.json({ instructions: await preferencesManager.getAgentInstructions() });
+    },
+    async PUT(req: Request, ctx): Promise<Response> {
+      const result = await parseAndValidate(SetAgentInstructionsRequestSchema, req);
+      if (!result.success) return result.response;
+      try {
+        await preferencesManager.setAgentInstructions(result.data.instructions);
+        ctx.userRealtime.publishChanged(CLANKY_REALTIME_RESOURCES.agentInstructions);
+        return Response.json({ instructions: result.data.instructions });
+      } catch (error) {
+        logPreferenceSaveFailure("agent-instructions", error);
+        return internalErrorResponse(error, {
+          error: "save_failed",
+          message: "Failed to save agent instructions",
+          status: 500,
+        });
+      }
+    },
+  },
+
   "/api/preferences/translation": {
     auth: "user",
     sameOrigin: "mutations",

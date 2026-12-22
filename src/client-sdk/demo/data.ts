@@ -79,6 +79,8 @@ export function demoWorkspace(now: string): Workspace {
   return {
     id: "demo-workspace", name: "Demo Observatory", directory: DEMO_DIRECTORY,
     scratchpad: "# Demo Observatory\n\nA fictional project for exploring Clanky. Nothing runs on a real server.",
+    agentInstructions: "",
+    includeUserInstructions: false,
     workspaceType: "git", allowWorktrees: true, executionTargetRevision: 1,
     executionHostBinding: { host: DEMO_HOST.ref, targetKey: DEMO_HOST.targetKey, revision: 1 },
     serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },

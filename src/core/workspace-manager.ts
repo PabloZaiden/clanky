@@ -83,6 +83,8 @@ export interface CreateWorkspaceInput {
   isPrivate?: boolean;
   allowClankyContext?: boolean;
   allowWorktrees?: boolean;
+  agentInstructions?: string;
+  includeUserInstructions?: boolean;
   sourceDirectory?: string;
   repoUrl?: string;
   basePath?: string;
@@ -90,7 +92,7 @@ export interface CreateWorkspaceInput {
 }
 
 export type UpdateWorkspaceInput = Partial<
-  Pick<Workspace, "name" | "directory" | "scratchpad" | "serverSettings" | "executionTargetRevision" | "executionHostBinding" | "isPrivate" | "archived" | "allowClankyContext" | "devcontainerSubpath" | "repositoryBases">
+  Pick<Workspace, "name" | "directory" | "scratchpad" | "agentInstructions" | "includeUserInstructions" | "serverSettings" | "executionTargetRevision" | "executionHostBinding" | "isPrivate" | "archived" | "allowClankyContext" | "devcontainerSubpath" | "repositoryBases">
 > & {
   executionHost?: ExecutionHostRef;
   allowExecutionTargetChangeWithTerminals?: boolean;
@@ -115,6 +117,8 @@ interface NormalizedCreateWorkspaceInput {
   isPrivate?: boolean;
   allowClankyContext: boolean;
   allowWorktrees: boolean;
+  agentInstructions: string;
+  includeUserInstructions: boolean;
   sourceDirectory?: string;
   repoUrl?: string;
   basePath?: string;
@@ -136,6 +140,8 @@ function normalizeCreateInput(input: CreateWorkspaceInput): NormalizedCreateWork
     isPrivate: input.isPrivate,
     allowClankyContext: input.allowClankyContext === true,
     allowWorktrees: input.allowWorktrees !== false,
+    agentInstructions: input.agentInstructions ?? "",
+    includeUserInstructions: input.includeUserInstructions === true,
     sourceDirectory: input.sourceDirectory,
     repoUrl: input.repoUrl,
     basePath: input.basePath,
@@ -265,6 +271,8 @@ function createWorkspaceRecordFromInput(
     name: input.name,
     directory: input.directory,
     scratchpad: "",
+    agentInstructions: input.agentInstructions,
+    includeUserInstructions: input.includeUserInstructions,
     workspaceType: input.workspaceType,
     allowWorktrees: input.allowWorktrees,
     executionTargetRevision: 1,
@@ -620,13 +628,17 @@ export class WorkspaceManager {
         && updates.devcontainerSubpath !== current.devcontainerSubpath;
       const scratchpadChanged = updates.scratchpad !== undefined
         && updates.scratchpad !== current.scratchpad;
+      const agentInstructionsChanged = updates.agentInstructions !== undefined
+        && updates.agentInstructions !== current.agentInstructions;
+      const includeUserInstructionsChanged = updates.includeUserInstructions !== undefined
+        && updates.includeUserInstructions !== (current.includeUserInstructions === true);
       const repositoryBasesChanged = updates.repositoryBases !== undefined
         && JSON.stringify(updates.repositoryBases) !== JSON.stringify(current.repositoryBases ?? []);
       if (updates.repositoryBases !== undefined && current.workspaceType !== "multi-git") {
         throw new DomainError("repository_group_unavailable", "Per-repository bases require a multirepository workspace.");
       }
 
-      if (!nameChanged && !directoryChanged && !scratchpadChanged && !serverSettingsChanged && !executionTargetChanged && !privateChanged && !archivedChanged && !allowClankyContextChanged && !allowWorktreesChanged && !devcontainerSubpathChanged && !repositoryBasesChanged) {
+      if (!nameChanged && !directoryChanged && !scratchpadChanged && !agentInstructionsChanged && !includeUserInstructionsChanged && !serverSettingsChanged && !executionTargetChanged && !privateChanged && !archivedChanged && !allowClankyContextChanged && !allowWorktreesChanged && !devcontainerSubpathChanged && !repositoryBasesChanged) {
         return current;
       }
 
@@ -639,6 +651,12 @@ export class WorkspaceManager {
       }
       if (scratchpadChanged) {
         normalizedUpdates.scratchpad = updates.scratchpad;
+      }
+      if (agentInstructionsChanged) {
+        normalizedUpdates.agentInstructions = updates.agentInstructions;
+      }
+      if (includeUserInstructionsChanged) {
+        normalizedUpdates.includeUserInstructions = updates.includeUserInstructions;
       }
       if (repositoryBasesChanged && updates.repositoryBases) {
         normalizedUpdates.repositoryBases = updates.repositoryBases;

@@ -213,6 +213,17 @@ async function execute(session: Session): Promise<void> {
       tools: Object.fromEntries([...tools].map(([name, tool]) => [name, { description: tool.description, input: tool.input }])),
     };
     for (const hook of contextHooks) await hook(event);
+    if (execution.prompt.includes("[agent-instructions-check]")) {
+      const guidance = typeof session.instructions?.["clanky.guidance"] === "string"
+        ? session.instructions["clanky.guidance"]
+        : null;
+      const text = `Agent instructions: ${JSON.stringify(guidance)}`;
+      emit(session, "session.text.ended", { assistantMessageID: messageID, ordinal: 0, text });
+      emit(session, "session.step.ended", { assistantMessageID: messageID });
+      active.delete(session.id);
+      emit(session, "session.execution.succeeded");
+      return;
+    }
     const requests: Array<{ name: string; input: unknown }> = execution.prompt.split("\n")
       .filter((line) => line.startsWith("Control request: "))
       .flatMap((line) => JSON.parse(line.slice("Control request: ".length)));

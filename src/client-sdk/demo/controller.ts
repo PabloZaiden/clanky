@@ -61,6 +61,7 @@ export class DemoController {
     ["last-model", DEMO_MODEL],
     ["prompt-templates", { templates: [], planningTemplateEnabled: true, planningTemplateIndex: 0 }], ["sidebar-pins", { pins: [] }],
     ["scheduler-timezone", { timezone: "UTC" }], ["github-username", { githubUsername: "" }],
+    ["agent-instructions", { instructions: "" }],
   ]);
   private disposed = false;
 

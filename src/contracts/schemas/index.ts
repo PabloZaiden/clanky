@@ -156,6 +156,9 @@ export {
   PromptTemplateSchema,
   PromptTemplateListSchema,
   SetPromptTemplatesRequestSchema,
+  AgentInstructionsSchema,
+  SetAgentInstructionsRequestSchema,
+  type AgentInstructions,
   normalizeQuickChatSettings,
 } from "./preferences";
 

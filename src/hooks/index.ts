@@ -31,6 +31,7 @@ export {
 export { useQuickChatSettings, type UseQuickChatSettingsResult } from "./useQuickChatSettings";
 export { useSchedulerTimezone, type UseSchedulerTimezoneResult } from "./useSchedulerTimezone";
 export { useGithubUsername, type UseGithubUsernameResult } from "./useGithubUsername";
+export { useAgentInstructions, type UseAgentInstructionsResult } from "./useAgentInstructions";
 export { usePromptTemplates, type UsePromptTemplatesResult } from "./usePromptTemplates";
 export { usePrivateItemsPreference, type PrivateItemsPreference } from "./usePrivateItemsPreference";
 export { usePrivateItemReveal, type PrivateItemReveal, type PrivateItemRevealPhase } from "./usePrivateItemReveal";

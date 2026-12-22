@@ -33,6 +33,7 @@ export const CLANKY_REALTIME_RESOURCES = {
   controlCredentials: "control-credentials",
   notificationSettings: "notification-settings",
   translationSettings: "translation-settings",
+  agentInstructions: "agent-instructions",
   promptTemplates: PROMPT_TEMPLATES_REALTIME_RESOURCE,
   sidebarPins: "sidebar-pins",
   theme: "theme",

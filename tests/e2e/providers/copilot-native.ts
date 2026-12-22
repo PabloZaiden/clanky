@@ -21,6 +21,7 @@ interface Session {
   model: string;
   tools: Array<{ name: string }>;
   mcpServerKeys: string[];
+  systemMessageContent?: string;
   metadata: Record<string, string>;
   processing: boolean;
   prompt: string;
@@ -147,6 +148,10 @@ function extractMcpServerKeys(params: Record<string, unknown>): string[] {
 }
 
 function execute(session: Session): void {
+  if (session.prompt.includes("[agent-instructions-check]")) {
+    finish(session, `Agent instructions: ${JSON.stringify(session.systemMessageContent ?? null)}`);
+    return;
+  }
   if (session.prompt.includes("[mcp-check]")) {
     finish(session, `MCP state: ${JSON.stringify({ mcpServerKeys: session.mcpServerKeys })}`);
     return;
@@ -427,11 +432,13 @@ async function dispatch(frame: JsonRpcMessage): Promise<void> {
     case "session.create": {
       const id = String(params["sessionId"] ?? crypto.randomUUID());
       const tools = params["tools"] as { definitions?: Session["tools"] } | undefined;
+      const systemMessage = params["systemMessage"] as { content?: unknown } | undefined;
       sessions.set(id, {
         id, directory: String(params["workingDirectory"] ?? process.cwd()),
         model: String(params["model"] ?? "e2e-copilot-model"),
         tools: tools?.definitions ?? [],
         mcpServerKeys: extractMcpServerKeys(params),
+        systemMessageContent: typeof systemMessage?.content === "string" ? systemMessage.content : undefined,
         metadata: {}, processing: false, prompt: "", events: [], usage: {},
       });
       event(sessions.get(id)!, "session.start", {});
@@ -442,8 +449,11 @@ async function dispatch(frame: JsonRpcMessage): Promise<void> {
     case "session.resume": {
       if (!session) throw new Error("Copilot session unavailable.");
       const tools = params["tools"] as { definitions?: Session["tools"] } | undefined;
+      const systemMessage = params["systemMessage"] as { content?: unknown } | undefined;
       session.tools = tools?.definitions ?? session.tools;
       session.mcpServerKeys = extractMcpServerKeys(params);
+      session.systemMessageContent = typeof systemMessage?.content === "string" ? systemMessage.content : undefined;
+      await save();
       result = { sessionId: session.id, capabilities: {} };
       break;
     }

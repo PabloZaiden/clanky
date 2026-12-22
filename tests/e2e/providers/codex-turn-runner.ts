@@ -196,6 +196,12 @@ export async function runCodexTurn(
     }
     await store.setQuotaExhaustedUntilMs(undefined);
   }
+  if (prompt.includes("[agent-instructions-check]")) {
+    emitAssistantMessage(active, `Agent instructions: ${JSON.stringify(thread.developerInstructions ?? null)}`, rpc);
+    await store.completeTurn(active);
+    notifyCodexTurnCompleted(active, rpc);
+    return;
+  }
   if (prompt.includes("Echo prompt after quota:")) {
     emitAssistantMessage(active, `Codex received manual message: ${prompt}`, rpc);
     await store.completeTurn(active);

@@ -2,7 +2,7 @@
  * Authorizes persisted identities before any adapter attempts native recovery.
  */
 
-import type { AgentSession, Backend, CreateSessionOptions } from "../backends/types";
+import type { AgentSession, Backend, CreateSessionOptions, ResumeSessionOptions } from "../backends/types";
 import { requireMatchingHarnessBinding } from "../backends/harness-binding";
 import { HarnessError } from "../backends/harness-errors";
 import type { HarnessConversationBinding } from "@/shared/harness-control";
@@ -46,13 +46,14 @@ export async function resumeOwnedHarnessSession(
   backend: Pick<Backend, "harness" | "resumeSession" | "getSession">,
   stored: SessionInfo,
   context: SessionContext,
+  options?: ResumeSessionOptions,
 ): Promise<AgentSession | null> {
   const expected: HarnessConversationBinding = {
     ...context, adapter: backend.harness.capabilities.adapter, nativeId: stored.id,
     ...(stored.binding?.htmlArtifacts === 1 ? { htmlArtifacts: 1 as const } : {}),
   };
   requireMatchingHarnessBinding(JSON.stringify(stored.binding), expected);
-  const session = await backend.resumeSession(expected);
+  const session = await backend.resumeSession(expected, options);
   if (!session) return null;
   if (session.id !== stored.id || !session.binding) {
     throw new HarnessError("harness_session_not_owned", "Native recovery changed the owned conversation identity.");

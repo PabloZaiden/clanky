@@ -28,6 +28,8 @@ export async function workspaceToRow(workspace: Workspace, db: SqlExecutor): Pro
     name: workspace.name,
     directory: workspace.directory,
     scratchpad: workspace.scratchpad,
+    agent_instructions: workspace.agentInstructions,
+    include_user_instructions: workspace.includeUserInstructions ? 1 : 0,
     workspace_type: workspace.workspaceType,
     repository_bases_json: workspace.repositoryBases ? JSON.stringify(workspace.repositoryBases) : null,
     allow_worktrees: workspace.allowWorktrees !== false ? 1 : 0,
@@ -58,6 +60,8 @@ export function rowToWorkspace(row: Record<string, unknown>): Workspace {
     name: row["name"] as string,
     directory: row["directory"] as string,
     scratchpad: typeof row["scratchpad"] === "string" ? row["scratchpad"] : "",
+    agentInstructions: typeof row["agent_instructions"] === "string" ? row["agent_instructions"] : "",
+    includeUserInstructions: row["include_user_instructions"] === 1,
     workspaceType: row["workspace_type"] === "directory" || row["workspace_type"] === "multi-git"
       ? row["workspace_type"]
       : DEFAULT_WORKSPACE_TYPE,

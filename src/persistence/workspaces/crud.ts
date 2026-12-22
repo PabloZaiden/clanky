@@ -55,7 +55,7 @@ export async function updateWorkspace(
   id: string,
   updates: Partial<Pick<
     Workspace,
-    "name" | "directory" | "scratchpad" | "serverSettings" | "executionTargetRevision" | "executionHostBinding" | "provisioningHostBinding" | "devcontainerSubpath" | "isPrivate" | "archived" | "allowClankyContext" | "allowWorktrees" | "repositoryBases"
+    "name" | "directory" | "scratchpad" | "agentInstructions" | "includeUserInstructions" | "serverSettings" | "executionTargetRevision" | "executionHostBinding" | "provisioningHostBinding" | "devcontainerSubpath" | "isPrivate" | "archived" | "allowClankyContext" | "allowWorktrees" | "repositoryBases"
   >>
 ): Promise<Workspace | null> {
   log.debug("Updating workspace", {
@@ -63,6 +63,8 @@ export async function updateWorkspace(
     hasNameUpdate: updates.name !== undefined,
     hasDirectoryUpdate: updates.directory !== undefined,
     hasScratchpadUpdate: updates.scratchpad !== undefined,
+    hasAgentInstructionsUpdate: updates.agentInstructions !== undefined,
+    hasIncludeUserInstructionsUpdate: updates.includeUserInstructions !== undefined,
     hasSettingsUpdate: updates.serverSettings !== undefined,
     hasExecutionTargetRevisionUpdate: updates.executionTargetRevision !== undefined,
     hasDevcontainerSubpathUpdate: updates.devcontainerSubpath !== undefined,
@@ -97,6 +99,12 @@ async function updateWorkspaceFields(
 
   if (updates.scratchpad !== undefined) {
     set("scratchpad", updates.scratchpad);
+  }
+  if (updates.agentInstructions !== undefined) {
+    set("agent_instructions", updates.agentInstructions);
+  }
+  if (updates.includeUserInstructions !== undefined) {
+    set("include_user_instructions", updates.includeUserInstructions ? 1 : 0);
   }
   if (updates.repositoryBases !== undefined) {
     set("repository_bases_json", JSON.stringify(updates.repositoryBases));

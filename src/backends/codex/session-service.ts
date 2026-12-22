@@ -2,7 +2,7 @@
  * Owns created roots, descendant lineage, turn identity and native listeners.
  */
 
-import type { AgentSession, ConfigOption, CreateSessionOptions, PromptInput } from "../types";
+import type { AgentSession, ConfigOption, CreateSessionOptions, PromptInput, ResumeSessionOptions } from "../types";
 import type { HarnessConversationBinding } from "@/shared/harness-control";
 import type { HarnessEventScope } from "@/shared/harness-events";
 import type { Thread } from "./generated/v2/Thread";
@@ -138,7 +138,7 @@ export class CodexSessionService {
       developerInstructions: await this.instructions({
         ...options.ownership,
         htmlArtifacts: dynamicTools.some((tool) => tool.name === "clanky_html_render") ? 1 : undefined,
-      }, dynamicTools.some((tool) => tool.name === "clanky_list_operations")),
+      }, dynamicTools.some((tool) => tool.name === "clanky_list_operations"), options.customInstructions),
       ...(dynamicTools ? { dynamicTools } : {}),
     });
     const binding: HarnessConversationBinding = {
@@ -155,7 +155,7 @@ export class CodexSessionService {
     }
   }
 
-  resume(binding: HarnessConversationBinding): Promise<AgentSession> {
+  resume(binding: HarnessConversationBinding, options?: ResumeSessionOptions): Promise<AgentSession> {
     if (binding.adapter !== "codex" || binding.directory !== this.dependencies.runtime.directory) {
       throw new HarnessError("harness_session_not_owned", "The native thread binding does not match this execution host.");
     }
@@ -169,7 +169,7 @@ export class CodexSessionService {
       requireMatchingHarnessBinding(JSON.stringify(session.binding), binding);
       return session;
     });
-    const resumed = this.runOperation(() => this.resumeNative(binding)).finally(() => {
+    const resumed = this.runOperation(() => this.resumeNative(binding, options)).finally(() => {
       this.resuming.delete(binding.nativeId);
       this.resumingUsage.delete(binding.nativeId);
     });
@@ -177,7 +177,7 @@ export class CodexSessionService {
     return resumed;
   }
 
-  private async resumeNative(binding: HarnessConversationBinding): Promise<AgentSession> {
+  private async resumeNative(binding: HarnessConversationBinding, options?: ResumeSessionOptions): Promise<AgentSession> {
     const dynamicTools = binding.controlTools ? await this.nativeControlTools(binding.controlChatId) : [];
     // Core supplies only its persisted owned binding; no native directory/session import.
     const threadConfig = await this.buildThreadConfig(binding.questionPolicy);
@@ -188,6 +188,7 @@ export class CodexSessionService {
       developerInstructions: await this.instructions(
         binding,
         dynamicTools.some((tool) => tool.name === "clanky_list_operations"),
+        options?.customInstructions,
       ),
     });
     if (result.thread.cwd !== binding.directory || result.thread.parentThreadId !== null) {
@@ -232,6 +233,7 @@ export class CodexSessionService {
   private async instructions(
     binding: Pick<HarnessConversationBinding, "controlTools" | "controlChatId" | "htmlArtifacts" | "questionPolicy" | "secretFiles">,
     operationTools = false,
+    customInstructions?: string,
   ): Promise<string | undefined> {
     const guidance = [
       buildAgentInstructions({
@@ -239,6 +241,7 @@ export class CodexSessionService {
         operationTools,
         htmlArtifacts: binding.htmlArtifacts === 1,
         chatId: binding.controlChatId,
+        customInstructions,
       }),
       binding.questionPolicy === "interactive" ? [
         "## Questions in Clanky",

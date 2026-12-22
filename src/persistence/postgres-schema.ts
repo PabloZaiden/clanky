@@ -549,6 +549,8 @@ const schema = [
     provisioning_host_revision BIGINT,
     allow_worktrees INTEGER NOT NULL DEFAULT 1,
     scratchpad TEXT COLLATE "C" NOT NULL DEFAULT '',
+    agent_instructions TEXT COLLATE "C" NOT NULL DEFAULT '',
+    include_user_instructions INTEGER NOT NULL DEFAULT 0,
     repository_bases_json TEXT COLLATE "C"
   )`,
 

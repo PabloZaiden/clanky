@@ -37,11 +37,12 @@ export function sanitizeWorkspace(workspace: Workspace): PublicWorkspace {
   };
 }
 
-export function omitWorkspaceScratchpad<T extends { scratchpad: string }>(
+export function omitWorkspaceScratchpad<T extends { scratchpad: string; agentInstructions: string }>(
   workspace: T,
-): Omit<T, "scratchpad"> {
-  const { scratchpad, ...summary } = workspace;
+): Omit<T, "scratchpad" | "agentInstructions"> {
+  const { scratchpad, agentInstructions, ...summary } = workspace;
   void scratchpad;
+  void agentInstructions;
   return summary;
 }
 

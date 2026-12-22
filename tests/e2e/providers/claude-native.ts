@@ -27,6 +27,7 @@ const project = join(process.env["CLAUDE_CONFIG_DIR"] ?? join(process.env["HOME"
 const path = join(project, `${sessionId}.jsonl`);
 const persistent = !process.argv.includes("--no-session-persistence");
 const model = argument("--model") ?? "claude-sanity";
+let appendedSystemPrompt: string | null = argument("--append-system-prompt") ?? null;
 const pending = new Map<string, ReturnType<typeof Promise.withResolvers<Record<string, unknown>>>>();
 let hooks: Array<{ hookCallbackIds: string[] }> = [];
 let tools: Array<{ name: string }> = [];
@@ -165,7 +166,8 @@ async function execute(frame: Record<string, unknown>): Promise<void> {
   }
   let answer: string;
   const secret = secretRequest(prompt);
-  if (secret) answer = await consumeSecretFile(await call(SECRET_TOOL, secret));
+  if (prompt.includes("[agent-instructions-check]")) answer = `Agent instructions: ${JSON.stringify(appendedSystemPrompt)}`;
+  else if (secret) answer = await consumeSecretFile(await call(SECRET_TOOL, secret));
   else {
     const requests = prompt.split("\n").filter((line) => line.startsWith("Control request: "))
       .flatMap((line): Array<{ name: string; input: Record<string, unknown> }> => JSON.parse(line.slice("Control request: ".length)));
@@ -237,6 +239,9 @@ async function dispatch(frame: Record<string, unknown>): Promise<void> {
   let response: Record<string, unknown> = {};
   switch (input["subtype"]) {
     case "initialize": {
+      if (typeof input["appendSystemPrompt"] === "string") {
+        appendedSystemPrompt = input["appendSystemPrompt"];
+      }
       const nativeHooks = input["hooks"];
       if (record(nativeHooks) && Array.isArray(nativeHooks["PreToolUse"])) {
         hooks = nativeHooks["PreToolUse"].filter((hook): hook is { hookCallbackIds: string[] } =>
