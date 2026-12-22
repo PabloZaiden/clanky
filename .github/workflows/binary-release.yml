@@ -351,12 +351,6 @@ jobs:
           mkdir -p "$output"
 
           if [[ "$GITHUB_EVENT_NAME" != release ]]; then
-            default_branch="$(gh api "repos/$GH_REPO" --jq '.default_branch')"
-            head_sha="$(gh api "repos/$GH_REPO/commits/$default_branch" --jq '.sha')"
-            if [[ "$head_sha" != "$GITHUB_SHA" ]]; then
-              echo "::notice::Skipping superseded Apple main build $GITHUB_SHA."
-              exit 0
-            fi
             gh release download latest --pattern release.json --dir "$output" --repo "$GH_REPO"
             if ! version="$(jq -er --arg revision "$GITHUB_SHA" '
               select(.schemaVersion == 1 and .channel == "latest" and .revision == $revision)
@@ -414,13 +408,6 @@ jobs:
             '. + {archive: $archive}' "$input/build.json" \
             > "$output/$prefix-build.json"
 
-          if [[ "$GITHUB_EVENT_NAME" != release ]]; then
-            head_sha="$(gh api "repos/$GH_REPO/commits/$default_branch" --jq '.sha')"
-            if [[ "$head_sha" != "$GITHUB_SHA" ]]; then
-              echo "::notice::Skipping superseded Apple main build $GITHUB_SHA."
-              exit 0
-            fi
-          fi
           gh release upload "$RELEASE_TAG" \
             "$output/$name" "$output/$name.sha256" "$output/$prefix-build.json" \
             --clobber --repo "$GH_REPO"
