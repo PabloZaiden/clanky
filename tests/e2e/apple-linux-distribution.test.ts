@@ -3,7 +3,11 @@ import { createPublicKey, generateKeyPairSync, verify } from "node:crypto";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createAppleDistributionCommands, normalizeEntitlementsPlist } from "../../scripts/apple-distribution";
+import {
+  createAppleDistributionCommands,
+  findAppleLeafSigningCertificate,
+  normalizeEntitlementsPlist,
+} from "../../scripts/apple-distribution";
 import {
   assertThinArm64MachO,
   buildIosDistributionEntitlements,
@@ -261,5 +265,25 @@ describe("Linux Apple distribution helpers", () => {
       else process.env["MACOS_SIGNING_CERTIFICATE_PASSWORD"] = prevPass;
       await rm(work, { recursive: true, force: true });
     }
+  });
+
+  test("locates Apple leaf signing certificates regardless of CMS chain ordering", () => {
+    const chain = [
+      { subject: "CN=Apple Root CA", is_apple_root_ca: true, is_apple_intermediate_ca: false, chains_to_apple_root_ca: true },
+      { subject: "CN=Developer ID Certification Authority", is_apple_root_ca: false, is_apple_intermediate_ca: true, chains_to_apple_root_ca: true },
+      {
+        subject: "CN=Developer ID Application: Clanky (TEAM123456), OU=TEAM123456",
+        apple_team_id: "TEAM123456",
+        is_apple_root_ca: false,
+        is_apple_intermediate_ca: false,
+        chains_to_apple_root_ca: true,
+      },
+    ];
+    expect(findAppleLeafSigningCertificate(chain, "Developer ID Application:", "TEAM123456")?.apple_team_id).toBe("TEAM123456");
+    expect(findAppleLeafSigningCertificate(chain, "Developer ID Application:", "OTHER99999")).toBeUndefined();
+    expect(findAppleLeafSigningCertificate(chain, "Apple Distribution:", "TEAM123456")).toBeUndefined();
+    expect(findAppleLeafSigningCertificate([
+      { ...chain[2]!, chains_to_apple_root_ca: false },
+    ], "Developer ID Application:", "TEAM123456")).toBeUndefined();
   });
 });
