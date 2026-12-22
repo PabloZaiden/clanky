@@ -114,7 +114,7 @@ export class ClaudeBackend implements Backend {
       adapter: "claude", experimental: true, steering: "active-session", activity: "native",
       stopScopes: ["child-execution", "command"], questionPolicy: "session",
       clankyControlTools: true, secretFiles: 1, history: "completed",
-      subagentHistory: "completed", usage: "tokens",
+      subagentHistory: "completed", usage: "tokens", customInstructions: 1,
     } satisfies HarnessCapabilities,
     getUsage: (id, options) => this.getUsage(id, options),
     getActivity: (id) => this.getActivity(id),

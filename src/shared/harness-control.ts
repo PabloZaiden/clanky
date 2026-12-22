@@ -58,6 +58,7 @@ export interface HarnessCapabilities {
   usage?: "tokens";
   subscriptionLimits?: 1;
   remoteContinuity?: 1;
+  customInstructions?: 1;
 }
 
 export interface HarnessActivity {

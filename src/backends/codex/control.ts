@@ -27,6 +27,7 @@ export class CodexControl implements HarnessControl {
     subagentHistory: "completed",
     usage: "tokens",
     subscriptionLimits: 1,
+    customInstructions: 1,
   };
   constructor(private readonly resolve: () => { runtime: CodexRuntime; sessions: CodexSessionService }) {}
 

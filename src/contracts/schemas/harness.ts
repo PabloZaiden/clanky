@@ -179,6 +179,7 @@ export const HarnessConversationStateSchema = z.object({
     usage: z.literal("tokens").optional(),
     subscriptionLimits: z.literal(1).optional(),
     remoteContinuity: z.literal(1).optional(),
+    customInstructions: z.literal(1).optional(),
   }).optional(),
   gitSafety: z.union([
     z.object({ status: z.literal("safe"), observedAt: z.string() }),

@@ -572,7 +572,7 @@ export function buildShellSettingsSections({
     },
   ];
   const capabilities = getClankyClientCapabilities();
-  const controllerSections = new Set(["mesh", "controller", "relays", "automations", "github", "agent-notifications", "control-approvals", "control-oauth-grants", "control-credentials", "clanky-danger-zone"]);
+  const controllerSections = new Set(["mesh", "controller", "relays", "automations", "github", "agent-instructions", "agent-notifications", "control-approvals", "control-oauth-grants", "control-credentials", "clanky-danger-zone"]);
   return sections.filter((section) => section.id === "voice" || section.id === "translation"
     ? capabilities.voice
     : capabilities.controllerAdministration || !controllerSections.has(section.id));

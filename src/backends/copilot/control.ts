@@ -39,6 +39,7 @@ export class CopilotControl implements HarnessControl {
       subagentHistory: "completed",
       usage: "tokens",
       subscriptionLimits: 1,
+      customInstructions: 1,
     };
   }
 
