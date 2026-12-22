@@ -190,17 +190,40 @@ private final class SystemAudioProcessTap: SystemAudioCaptureController, @unchec
         return unsafeBitCast(sym, to: ResponsibilityGetPidFn.self)
     }()
 
+    private static let hostTickSeconds: Double = {
+        var info = mach_timebase_info_data_t()
+        mach_timebase_info(&info)
+        guard info.denom > 0 else { return 1e-9 }
+        return (Double(info.numer) / Double(info.denom)) * 1e-9
+    }()
+
+    private static let standardSampleRates: [Double] = [
+        8000, 11025, 12000, 16000, 22050, 24000,
+        32000, 44100, 48000, 88200, 96000, 176400, 192000,
+    ]
+
     private let controlQueue = DispatchQueue(label: "dev.clanky.live-voice.tap-control", qos: .userInitiated)
     private let audioQueue: DispatchQueue
     private let onBuffers: ([Data], AudioStreamBasicDescription) -> Void
+    private let formatLock = NSLock()
 
     private var tapUUID = UUID()
     private var tapID: AudioObjectID = kAudioObjectUnknown
     private var aggregateDeviceID: AudioObjectID = kAudioObjectUnknown
     private var ioProcID: AudioDeviceIOProcID?
     private var processListListener: AudioObjectPropertyListenerBlock?
+    private var defaultOutputListener: AudioObjectPropertyListenerBlock?
+    private var tapFormatListener: AudioObjectPropertyListenerBlock?
+    private var sampleRateListener: AudioObjectPropertyListenerBlock?
+    private var exclusionRetryWorkItem: DispatchWorkItem?
     private var lastExcludedObjectIDs: [AudioObjectID] = []
-    private var streamFormat = AudioStreamBasicDescription()
+    private var reportedStreamFormat = AudioStreamBasicDescription()
+    private var inferredSampleRate: Double?
+    private var pendingMeasuredRate: Double?
+    private var rateWindowStartSec: Double?
+    private var rateLastCallbackSec: Double?
+    private var rateWindowFrames: Int = 0
+    private var rateWindowCallbacks: Int = 0
     private var active = false
 
     private init(
@@ -250,34 +273,63 @@ private final class SystemAudioProcessTap: SystemAudioCaptureController, @unchec
         return false
     }
 
-    private static func clankyProcessObjectIDs() -> [AudioObjectID] {
+    private struct CoreAudioStatusError: Error {
+        let status: OSStatus
+    }
+
+    private static func clankyProcessObjectIDs() -> Result<[AudioObjectID], CoreAudioStatusError> {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyProcessObjectList,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
-        var byteSize: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(
-            AudioObjectID(kAudioObjectSystemObject),
-            &address,
-            0,
-            nil,
-            &byteSize
-        ) == noErr, byteSize > 0 else {
-            return []
+
+        var objects: [AudioObjectID] = []
+        var lastStatus: OSStatus = noErr
+        var readSucceeded = false
+
+        // Retry briefly if the audio process list grows between the size query and data read.
+        for _ in 0..<3 {
+            var byteSize: UInt32 = 0
+            let sizeStatus = AudioObjectGetPropertyDataSize(
+                AudioObjectID(kAudioObjectSystemObject),
+                &address,
+                0,
+                nil,
+                &byteSize
+            )
+            guard sizeStatus == noErr else {
+                lastStatus = sizeStatus
+                continue
+            }
+            if byteSize == 0 {
+                objects = []
+                readSucceeded = true
+                break
+            }
+
+            let count = Int(byteSize) / MemoryLayout<AudioObjectID>.size
+            var buffer = [AudioObjectID](repeating: kAudioObjectUnknown, count: count)
+            var actualSize = byteSize
+            let dataStatus = AudioObjectGetPropertyData(
+                AudioObjectID(kAudioObjectSystemObject),
+                &address,
+                0,
+                nil,
+                &actualSize,
+                &buffer
+            )
+            if dataStatus == noErr {
+                let actualCount = min(count, Int(actualSize) / MemoryLayout<AudioObjectID>.size)
+                objects = Array(buffer.prefix(actualCount))
+                readSucceeded = true
+                break
+            }
+            lastStatus = dataStatus
         }
 
-        let count = Int(byteSize) / MemoryLayout<AudioObjectID>.size
-        var objects = [AudioObjectID](repeating: kAudioObjectUnknown, count: count)
-        guard AudioObjectGetPropertyData(
-            AudioObjectID(kAudioObjectSystemObject),
-            &address,
-            0,
-            nil,
-            &byteSize,
-            &objects
-        ) == noErr else {
-            return []
+        guard readSucceeded else {
+            return .failure(CoreAudioStatusError(status: lastStatus))
         }
 
         let myPid = ProcessInfo.processInfo.processIdentifier
@@ -326,18 +378,102 @@ private final class SystemAudioProcessTap: SystemAudioCaptureController, @unchec
             }
         }
 
-        return excluded.sorted()
+        return .success(excluded.sorted())
     }
 
     private static let ioProcCallback: AudioDeviceIOProc = {
-        _, _, inInputData, _, _, _, inClientData in
+        _, inNow, inInputData, inInputTime, _, _, inClientData in
         guard let inClientData else { return noErr }
         let tap = Unmanaged<SystemAudioProcessTap>.fromOpaque(inClientData).takeUnretainedValue()
-        tap.handleInputBufferList(inInputData)
+        tap.handleInputBufferList(inInputData, inputTime: inInputTime, nowTime: inNow)
         return noErr
     }
 
-    private func handleInputBufferList(_ inputPtr: UnsafePointer<AudioBufferList>) {
+    private static func snapSampleRate(_ measured: Double) -> Double {
+        for standard in standardSampleRates {
+            if abs(measured - standard) / standard <= 0.03 {
+                return standard
+            }
+        }
+        return measured.rounded()
+    }
+
+    private func resetRateEstimatorLocked() {
+        rateWindowStartSec = nil
+        rateLastCallbackSec = nil
+        rateWindowFrames = 0
+        rateWindowCallbacks = 0
+        pendingMeasuredRate = nil
+    }
+
+    private func resolveEffectiveFormatLocked(
+        frameCount: Int,
+        hostSeconds: Double
+    ) -> AudioStreamBasicDescription {
+        var asbd = reportedStreamFormat
+        guard frameCount > 0, asbd.mSampleRate > 0 else {
+            return asbd
+        }
+
+        if let startSec = rateWindowStartSec, let lastSec = rateLastCallbackSec {
+            let callbackDelta = hostSeconds - lastSec
+            if callbackDelta <= 0 || callbackDelta > 0.25 {
+                rateWindowStartSec = hostSeconds
+                rateLastCallbackSec = hostSeconds
+                rateWindowFrames = 0
+                rateWindowCallbacks = 0
+                pendingMeasuredRate = nil
+            } else {
+                rateLastCallbackSec = hostSeconds
+                rateWindowFrames += frameCount
+                rateWindowCallbacks += 1
+
+                let windowElapsed = hostSeconds - startSec
+                if windowElapsed >= 0.20 && rateWindowCallbacks >= 4 {
+                    let rawRate = Double(rateWindowFrames) / windowElapsed
+                    rateWindowStartSec = hostSeconds
+                    rateWindowFrames = 0
+                    rateWindowCallbacks = 0
+
+                    if rawRate >= 4000.0 && rawRate <= 384000.0 {
+                        let candidateRate = Self.snapSampleRate(rawRate)
+                        let currentRate = inferredSampleRate ?? asbd.mSampleRate
+                        if abs(candidateRate - currentRate) / currentRate > 0.05 {
+                            if let prev = pendingMeasuredRate,
+                               abs(candidateRate - prev) / prev <= 0.05 {
+                                if abs(candidateRate - asbd.mSampleRate) / asbd.mSampleRate <= 0.05 {
+                                    inferredSampleRate = nil
+                                } else {
+                                    inferredSampleRate = candidateRate
+                                }
+                                pendingMeasuredRate = nil
+                            } else {
+                                pendingMeasuredRate = candidateRate
+                            }
+                        } else {
+                            pendingMeasuredRate = nil
+                        }
+                    }
+                }
+            }
+        } else {
+            rateWindowStartSec = hostSeconds
+            rateLastCallbackSec = hostSeconds
+            rateWindowFrames = 0
+            rateWindowCallbacks = 0
+        }
+
+        if let overrideRate = inferredSampleRate, overrideRate > 0 {
+            asbd.mSampleRate = overrideRate
+        }
+        return asbd
+    }
+
+    private func handleInputBufferList(
+        _ inputPtr: UnsafePointer<AudioBufferList>,
+        inputTime: UnsafePointer<AudioTimeStamp>,
+        nowTime: UnsafePointer<AudioTimeStamp>
+    ) {
         let abl = UnsafeMutablePointer(mutating: inputPtr)
         let bufferList = UnsafeMutableAudioBufferListPointer(abl)
         var copies: [Data] = []
@@ -347,16 +483,74 @@ private final class SystemAudioProcessTap: SystemAudioCaptureController, @unchec
             copies.append(Data(bytes: mData, count: Int(buf.mDataByteSize)))
         }
         guard !copies.isEmpty else { return }
-        let asbd = streamFormat
+
+        let hostTicks: UInt64
+        if inputTime.pointee.mFlags.contains(.hostTimeValid), inputTime.pointee.mHostTime > 0 {
+            hostTicks = inputTime.pointee.mHostTime
+        } else if nowTime.pointee.mFlags.contains(.hostTimeValid), nowTime.pointee.mHostTime > 0 {
+            hostTicks = nowTime.pointee.mHostTime
+        } else {
+            hostTicks = mach_absolute_time()
+        }
+        let hostSeconds = Double(hostTicks) * Self.hostTickSeconds
+
+        formatLock.lock()
+        let bytesPerFrame = Int(reportedStreamFormat.mBytesPerFrame)
+        let frameCount = bytesPerFrame > 0 ? copies[0].count / bytesPerFrame : 0
+        let asbd = resolveEffectiveFormatLocked(frameCount: frameCount, hostSeconds: hostSeconds)
+        formatLock.unlock()
+
         let callback = onBuffers
         audioQueue.async {
             callback(copies, asbd)
         }
     }
 
+    private func readTapStreamFormat(tapObjectID: AudioObjectID) -> Result<AudioStreamBasicDescription, CoreAudioStatusError> {
+        var formatAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioTapPropertyFormat,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var asbd = AudioStreamBasicDescription()
+        var formatSize = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        let status = AudioObjectGetPropertyData(tapObjectID, &formatAddr, 0, nil, &formatSize, &asbd)
+        guard status == noErr else {
+            return .failure(CoreAudioStatusError(status: status))
+        }
+        return .success(asbd)
+    }
+
+    private func refreshStreamFormatOnControlQueue() {
+        guard active, tapID != kAudioObjectUnknown else { return }
+        guard case .success(let asbd) = readTapStreamFormat(tapObjectID: tapID),
+              asbd.mSampleRate > 0,
+              asbd.mBytesPerFrame > 0 else {
+            return
+        }
+
+        formatLock.lock()
+        let reportedRateChanged = abs(asbd.mSampleRate - reportedStreamFormat.mSampleRate) > 1.0
+        reportedStreamFormat = asbd
+        if reportedRateChanged {
+            inferredSampleRate = nil
+        }
+        resetRateEstimatorLocked()
+        formatLock.unlock()
+    }
+
     private func startSync() throws {
         try controlQueue.sync {
-            let initialExcluded = Self.clankyProcessObjectIDs()
+            let initialExcluded: [AudioObjectID]
+            switch Self.clankyProcessObjectIDs() {
+            case .success(let excluded):
+                initialExcluded = excluded
+            case .failure(let error):
+                throw Self.makeCoreAudioError(
+                    step: "enumerate audio processes",
+                    status: error.status
+                )
+            }
             let uuid = UUID()
             tapUUID = uuid
 
@@ -376,21 +570,21 @@ private final class SystemAudioProcessTap: SystemAudioCaptureController, @unchec
             tapID = createdTapID
             lastExcludedObjectIDs = initialExcluded
 
-            var formatAddr = AudioObjectPropertyAddress(
-                mSelector: kAudioTapPropertyFormat,
-                mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain
-            )
-            var asbd = AudioStreamBasicDescription()
-            var formatSize = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-            let formatStatus = AudioObjectGetPropertyData(createdTapID, &formatAddr, 0, nil, &formatSize, &asbd)
-            guard formatStatus == noErr else {
+            let asbd: AudioStreamBasicDescription
+            switch readTapStreamFormat(tapObjectID: createdTapID) {
+            case .success(let format):
+                asbd = format
+            case .failure(let error):
                 throw Self.makeCoreAudioError(
                     step: "read system audio format",
-                    status: formatStatus
+                    status: error.status
                 )
             }
-            streamFormat = asbd
+            formatLock.lock()
+            reportedStreamFormat = asbd
+            inferredSampleRate = nil
+            resetRateEstimatorLocked()
+            formatLock.unlock()
 
             let aggregateUID = "dev.clanky.live-voice.system-audio.\(uuid.uuidString)"
             let aggregateDesc: [String: Any] = [
@@ -450,17 +644,67 @@ private final class SystemAudioProcessTap: SystemAudioCaptureController, @unchec
                 mScope: kAudioObjectPropertyScopeGlobal,
                 mElement: kAudioObjectPropertyElementMain
             )
-            let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            let procListener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
                 self?.refreshExcludedProcessesOnControlQueue()
             }
-            let listenerStatus = AudioObjectAddPropertyListenerBlock(
+            if AudioObjectAddPropertyListenerBlock(
                 AudioObjectID(kAudioObjectSystemObject),
                 &processListAddr,
                 controlQueue,
-                listener
+                procListener
+            ) == noErr {
+                processListListener = procListener
+            }
+
+            var tapFormatAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioTapPropertyFormat,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
             )
-            if listenerStatus == noErr {
-                processListListener = listener
+            let formatListener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+                self?.refreshStreamFormatOnControlQueue()
+            }
+            if AudioObjectAddPropertyListenerBlock(
+                createdTapID,
+                &tapFormatAddr,
+                controlQueue,
+                formatListener
+            ) == noErr {
+                tapFormatListener = formatListener
+            }
+
+            var sampleRateAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyNominalSampleRate,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            let rateListener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+                self?.refreshStreamFormatOnControlQueue()
+            }
+            if AudioObjectAddPropertyListenerBlock(
+                createdAggregateID,
+                &sampleRateAddr,
+                controlQueue,
+                rateListener
+            ) == noErr {
+                sampleRateListener = rateListener
+            }
+
+            var defaultOutputAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            let outputListener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+                self?.refreshStreamFormatOnControlQueue()
+            }
+            if AudioObjectAddPropertyListenerBlock(
+                AudioObjectID(kAudioObjectSystemObject),
+                &defaultOutputAddr,
+                controlQueue,
+                outputListener
+            ) == noErr {
+                defaultOutputListener = outputListener
             }
 
             // Re-check once immediately in case WebKit GPU registered while the tap was starting.
@@ -468,9 +712,33 @@ private final class SystemAudioProcessTap: SystemAudioCaptureController, @unchec
         }
     }
 
-    private func refreshExcludedProcessesOnControlQueue() {
+    private func scheduleExclusionRefreshRetryOnControlQueue(nextAttempt: Int) {
+        guard active, nextAttempt <= 4 else { return }
+        exclusionRetryWorkItem?.cancel()
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.exclusionRetryWorkItem = nil
+            self.refreshExcludedProcessesOnControlQueue(retryAttempt: nextAttempt)
+        }
+        exclusionRetryWorkItem = workItem
+        controlQueue.asyncAfter(deadline: .now() + 0.15, execute: workItem)
+    }
+
+    private func refreshExcludedProcessesOnControlQueue(retryAttempt: Int = 0) {
         guard active, tapID != kAudioObjectUnknown else { return }
-        let nextExcluded = Self.clankyProcessObjectIDs()
+        exclusionRetryWorkItem?.cancel()
+        exclusionRetryWorkItem = nil
+
+        let nextExcluded: [AudioObjectID]
+        switch Self.clankyProcessObjectIDs() {
+        case .success(let excluded):
+            nextExcluded = excluded
+        case .failure:
+            // Preserve the current exclusion set on enumeration failure and retry shortly.
+            scheduleExclusionRefreshRetryOnControlQueue(nextAttempt: retryAttempt + 1)
+            return
+        }
+
         guard nextExcluded != lastExcludedObjectIDs else { return }
 
         let updated = CATapDescription(monoGlobalTapButExcludeProcesses: nextExcluded)
@@ -496,6 +764,8 @@ private final class SystemAudioProcessTap: SystemAudioCaptureController, @unchec
         }
         if status == noErr {
             lastExcludedObjectIDs = nextExcluded
+        } else {
+            scheduleExclusionRefreshRetryOnControlQueue(nextAttempt: retryAttempt + 1)
         }
     }
 
@@ -506,6 +776,9 @@ private final class SystemAudioProcessTap: SystemAudioCaptureController, @unchec
     func stop() {
         controlQueue.sync {
             active = false
+            exclusionRetryWorkItem?.cancel()
+            exclusionRetryWorkItem = nil
+
             if let listener = processListListener {
                 var processListAddr = AudioObjectPropertyAddress(
                     mSelector: kAudioHardwarePropertyProcessObjectList,
@@ -519,6 +792,48 @@ private final class SystemAudioProcessTap: SystemAudioCaptureController, @unchec
                     listener
                 )
                 processListListener = nil
+            }
+            if let listener = defaultOutputListener {
+                var defaultOutputAddr = AudioObjectPropertyAddress(
+                    mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                    mScope: kAudioObjectPropertyScopeGlobal,
+                    mElement: kAudioObjectPropertyElementMain
+                )
+                AudioObjectRemovePropertyListenerBlock(
+                    AudioObjectID(kAudioObjectSystemObject),
+                    &defaultOutputAddr,
+                    controlQueue,
+                    listener
+                )
+                defaultOutputListener = nil
+            }
+            if tapID != kAudioObjectUnknown, let listener = tapFormatListener {
+                var tapFormatAddr = AudioObjectPropertyAddress(
+                    mSelector: kAudioTapPropertyFormat,
+                    mScope: kAudioObjectPropertyScopeGlobal,
+                    mElement: kAudioObjectPropertyElementMain
+                )
+                AudioObjectRemovePropertyListenerBlock(
+                    tapID,
+                    &tapFormatAddr,
+                    controlQueue,
+                    listener
+                )
+                tapFormatListener = nil
+            }
+            if aggregateDeviceID != kAudioObjectUnknown, let listener = sampleRateListener {
+                var sampleRateAddr = AudioObjectPropertyAddress(
+                    mSelector: kAudioDevicePropertyNominalSampleRate,
+                    mScope: kAudioObjectPropertyScopeGlobal,
+                    mElement: kAudioObjectPropertyElementMain
+                )
+                AudioObjectRemovePropertyListenerBlock(
+                    aggregateDeviceID,
+                    &sampleRateAddr,
+                    controlQueue,
+                    listener
+                )
+                sampleRateListener = nil
             }
             if aggregateDeviceID != kAudioObjectUnknown, let procID = ioProcID {
                 AudioDeviceStop(aggregateDeviceID, procID)
@@ -534,6 +849,10 @@ private final class SystemAudioProcessTap: SystemAudioCaptureController, @unchec
                 tapID = kAudioObjectUnknown
             }
             lastExcludedObjectIDs.removeAll(keepingCapacity: false)
+            formatLock.lock()
+            inferredSampleRate = nil
+            resetRateEstimatorLocked()
+            formatLock.unlock()
         }
     }
 
