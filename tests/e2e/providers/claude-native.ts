@@ -4,7 +4,14 @@
 import { createInterface } from "node:readline";
 import { appendFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { SECRET_TOOL, consumeSecretFile, secretRequest } from "./secret-file";
+import {
+  LIST_SECRETS_TOOL,
+  SECRET_TOOL,
+  consumeSecretFile,
+  formatListedSecrets,
+  isListSecretsRequest,
+  secretRequest,
+} from "./secret-file";
 import {
   BACKGROUND_DELEGATED, backgroundControlRequests, backgroundWork, readBackgroundFile, type BackgroundWork,
 } from "./background-work";
@@ -167,6 +174,7 @@ async function execute(frame: Record<string, unknown>): Promise<void> {
   let answer: string;
   const secret = secretRequest(prompt);
   if (prompt.includes("[agent-instructions-check]")) answer = `Agent instructions: ${JSON.stringify(appendedSystemPrompt)}`;
+  else if (isListSecretsRequest(prompt)) answer = formatListedSecrets(await call(LIST_SECRETS_TOOL, {}));
   else if (secret) answer = await consumeSecretFile(await call(SECRET_TOOL, secret));
   else {
     const requests = prompt.split("\n").filter((line) => line.startsWith("Control request: "))

@@ -13,8 +13,8 @@ import { ClankyControlToolService, type ClankyControlToolDefinition } from "../c
 import { HarnessError } from "../harness-errors";
 import { OPENCODE_CONTROL_PLUGIN_ID, OPENCODE_CONTROL_PLUGIN_SOURCE } from "./control-plugin";
 import type { ControlToolConnection } from "../../core/control-tool-transport";
-import { SecretCoordinator, secretToolDefinition } from "../secret-coordinator";
-import { SECRET_TOOL_NAME } from "@/shared/harness-secrets";
+import { listSecretsToolDefinition, SecretCoordinator, secretToolDefinition } from "../secret-coordinator";
+import { LIST_SECRETS_TOOL_NAME, SECRET_TOOL_NAME } from "@/shared/harness-secrets";
 import { resolveStdioCommandWithCwd, type HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
 
 const log = createLogger("opencode2-control-tools");
@@ -58,6 +58,7 @@ export class OpenCodeControlTools {
     this.definitions = [
       ...(this.control ? await this.getToolService().listTools({ signal }) : []),
       secretToolDefinition,
+      listSecretsToolDefinition,
     ];
     const profile = join(resolveAppDataDir({ envPrefix: "CLANKY", appDirectoryName: ".clanky" }), "native", "opencode2");
     await mkdir(profile, { recursive: true, mode: 0o700 });
@@ -158,13 +159,13 @@ export class OpenCodeControlTools {
 
   async register(binding: HarnessConversationBinding): Promise<void> {
     this.end(binding.nativeId);
-    if (binding.controlTools || binding.questionPolicy === "interactive") {
+    if (binding.controlTools || binding.secretFiles === 1) {
       if (!this.conversations.has(binding.nativeId) && this.conversations.size >= 128) {
         throw new HarnessError("harness_request_failed", "OpenCode Control conversation capacity reached.");
       }
       const definitions = [
         ...(binding.controlTools ? await this.getToolService().listTools({ chatId: binding.controlChatId }) : []),
-        ...(binding.questionPolicy === "interactive" && binding.secretFiles === 1 ? [secretToolDefinition] : []),
+        ...(binding.secretFiles === 1 ? [secretToolDefinition, listSecretsToolDefinition] : []),
       ];
       this.conversations.set(binding.nativeId, { binding, definitions, interrupting: false, generation: 0 });
     } else {
@@ -348,7 +349,9 @@ export class OpenCodeControlTools {
     if (invocation.name === SECRET_TOOL_NAME) server.timeout(request, 0);
     const result = invocation.name === SECRET_TOOL_NAME
       ? await this.secrets.request(conversation!.binding, invocation.input, signal)
-      : await this.getToolService().invoke(invocation.name, invocation.input, active.context, signal);
+      : invocation.name === LIST_SECRETS_TOOL_NAME
+        ? await this.secrets.listNames(conversation!.binding, invocation.input, signal)
+        : await this.getToolService().invoke(invocation.name, invocation.input, active.context, signal);
     return Response.json(result);
   }
 }

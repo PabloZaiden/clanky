@@ -14,6 +14,10 @@ export function secretNamespace(binding: HarnessConversationBinding, identifier:
   return JSON.stringify([binding.ownerId, binding.contextId, binding.executionHost, binding.directory, identifier]);
 }
 
+export function workspaceSecretNamespace(binding: HarnessConversationBinding, identifier: string): string {
+  return JSON.stringify(["workspace", binding.ownerId, binding.contextId, binding.executionHost, binding.directory, identifier]);
+}
+
 class HarnessSecretFiles {
   private readonly files = new Map<string, SecretFileReference>();
   private readonly operations = new KeyedOperationQueue();

@@ -46,7 +46,7 @@ export class OpenCodeConnection {
     if (signal?.aborted) abort();
     this.opening = (async () => {
       await this.closing;
-      const secrets = new SecretCoordinator(this.events);
+      const secrets = new SecretCoordinator(this.events, config.workspaceSecrets);
       const controlTools = new OpenCodeControlTools(secrets, config.control, config.mcpServers);
       let runtime: OpenCodeRuntime;
       try {

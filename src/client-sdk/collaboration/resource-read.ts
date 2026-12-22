@@ -161,7 +161,7 @@ export function fitCompactMetadata(value: Record<string, unknown>, maxBytes: num
 
 const COLLECTION_SECTIONS = [
   "items", "jobs", "runs", "automations", "models", "providers", "files", "directories",
-  "entries", "branches", "templates", "addresses", "sessions", "servers",
+  "entries", "branches", "templates", "addresses", "sessions", "servers", "secrets",
   "workspaces", "chats", "workers", "enrollments", "questions", "permissions",
   "inputs", "activity", "activities", "variants", "previews", "nodes", "grants", "candidates", "issues",
   "comments", "logs",

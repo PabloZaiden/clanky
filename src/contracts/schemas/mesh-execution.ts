@@ -42,6 +42,7 @@ export const MeshExecutionSessionRequestSchema = z.object({
   environment: z.record(z.string(), z.string()).optional(),
   controlTools: z.literal(MESH_EXECUTION_CONTROL_VERSION).optional(),
   workspaceMcp: z.literal(1).optional(),
+  workspaceSecrets: z.literal(1).optional(),
   continuity: z.object({
     version: z.literal(1),
     contextId: z.string().min(1).max(500),
@@ -59,6 +60,9 @@ export const MeshExecutionSessionRequestSchema = z.object({
   }
   if (value.workspaceMcp !== undefined && value.channel !== MESH_HARNESS_CHANNEL) {
     ctx.addIssue({ code: "custom", path: ["workspaceMcp"], message: "Workspace MCP proxy requires a native harness lease." });
+  }
+  if (value.workspaceSecrets !== undefined && value.channel !== MESH_HARNESS_CHANNEL) {
+    ctx.addIssue({ code: "custom", path: ["workspaceSecrets"], message: "Workspace secrets require a native harness lease." });
   }
   if (value.continuity && (value.channel !== MESH_HARNESS_CHANNEL
     || value.continuity.binding && (

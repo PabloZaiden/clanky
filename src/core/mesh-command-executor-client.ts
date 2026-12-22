@@ -105,6 +105,7 @@ export interface MeshCommandExecutorClientConfig {
   managedEnvironment?: Record<string, string>;
   controlTools?: boolean;
   workspaceMcp?: boolean;
+  workspaceSecrets?: boolean;
   continuity?: { contextId: string; binding?: import("@/shared/harness-control").HarnessConversationBinding };
 }
 
@@ -301,7 +302,9 @@ export class MeshCommandExecutorClient {
   private readonly managedEnvironment?: Record<string, string>;
   private readonly controlTools: boolean;
   private readonly workspaceMcp: boolean;
+  private readonly workspaceSecrets: boolean;
   private readonly continuity: MeshCommandExecutorClientConfig["continuity"];
+  private workspaceSecretsNegotiated = false;
 
   private session: MeshExecutionSession | null = null;
   private route: MeshPeerRoute | null = null;
@@ -321,6 +324,10 @@ export class MeshCommandExecutorClient {
     return this.continuity !== undefined;
   }
 
+  get usesWorkspaceSecrets(): boolean {
+    return this.workspaceSecretsNegotiated;
+  }
+
   constructor(config: MeshCommandExecutorClientConfig) {
     this.workspaceId = config.workspaceId;
     this.directory = config.directory;
@@ -338,6 +345,7 @@ export class MeshCommandExecutorClient {
     this.managedEnvironment = config.managedEnvironment;
     this.controlTools = config.controlTools === true;
     this.workspaceMcp = config.workspaceMcp === true;
+    this.workspaceSecrets = config.workspaceSecrets === true;
     this.continuity = config.continuity;
   }
 
@@ -479,6 +487,10 @@ export class MeshCommandExecutorClient {
     }
 
     const channel = this.channel;
+    const supportsWorkspaceSecrets = channel === MESH_HARNESS_CHANNEL
+      && this.workspaceSecrets
+      && supportsExecutionHostCapability(registration.workerCapabilities ?? {}, "workspaceSecrets", 1);
+    this.workspaceSecretsNegotiated = supportsWorkspaceSecrets;
     const buildSessionRequest = async (
       sessionTtlMs: number,
     ): Promise<MeshExecutionSessionRequest> => {
@@ -499,6 +511,7 @@ export class MeshCommandExecutorClient {
         environment: this.managedEnvironment,
         ...(this.controlTools ? { controlTools: MESH_EXECUTION_CONTROL_VERSION } : {}),
         ...(this.workspaceMcp ? { workspaceMcp: 1 as const } : {}),
+        ...(supportsWorkspaceSecrets ? { workspaceSecrets: 1 as const } : {}),
         ...(this.continuity
           ? { continuity: { version: 1 as const, ...this.continuity } } : {}),
         nonce: crypto.randomUUID(),

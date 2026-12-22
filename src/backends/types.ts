@@ -13,6 +13,7 @@ import type { PromptInput } from "@/shared/harness-input";
 import type { HarnessSubagentHistory } from "@/shared/subagent";
 import type { ControlToolConnection } from "../core/control-tool-transport";
 import type { HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
+import type { WorkspaceSecretResolver } from "@/shared/harness-secrets";
 export type { HarnessEvent, QuestionInfo, QuestionOption } from "@/shared/harness-events";
 export type {
   PromptInput,
@@ -52,6 +53,8 @@ export interface BackendConnectionConfig {
   mcpServers?: readonly HarnessMcpProxyEndpoint[];
   /** Controller-side workspace MCP metadata enabling worker proxy negotiation over Mesh. */
   workspaceMcp?: { workspaceId: string; ownerUserId: string };
+  /** Workspace-scoped saved secret resolver for automatic fulfillment and name listing. */
+  workspaceSecrets?: WorkspaceSecretResolver;
   continuity?: { contextId: string; binding?: HarnessConversationBinding };
   /** Working directory for the backend */
   directory: string;

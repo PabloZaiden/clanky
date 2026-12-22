@@ -55,6 +55,7 @@ export class CopilotConnection {
         questions,
         control: config.control,
         mcpServers: config.mcpServers,
+        workspaceSecrets: config.workspaceSecrets,
       });
       this.services = { runtime, catalog, questions, sessions };
     })().finally(() => {

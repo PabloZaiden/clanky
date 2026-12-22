@@ -57,6 +57,7 @@ import {
   clientActionEventEmitter,
   workerUpdateEventEmitter,
   workspaceMcpEventEmitter,
+  workspaceSecretEventEmitter,
 } from "./core/event-emitter";
 import type { EventContext } from "./core/event-emitter";
 import {
@@ -209,6 +210,7 @@ function registerClankyRealtimeBridge(appServer: WebAppServer<ClankyRealtimeEven
     clientActionEventEmitter.subscribe(publishEvent),
     workerUpdateEventEmitter.subscribe(publishEvent),
     workspaceMcpEventEmitter.subscribe(publishEvent),
+    workspaceSecretEventEmitter.subscribe(publishEvent),
   ];
 }
 

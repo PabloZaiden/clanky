@@ -49,6 +49,7 @@ export class CodexConnection {
         events: this.events,
         control: config.control,
         mcpServers: config.mcpServers,
+        workspaceSecrets: config.workspaceSecrets,
       });
       const questions = new CodexQuestionCoordinator({ sessions, events: this.events, runtime });
       runtime.rpc.setRequestHandler((request) => request.method === "item/tool/call"

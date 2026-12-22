@@ -27,7 +27,7 @@ import type { ClankyControlContext } from "@/shared/clanky-control";
 import type { ControlToolConnection } from "../../core/control-tool-transport";
 import { buildAgentInstructions } from "@/shared/agent-instructions";
 import { controlResultContent } from "@/shared/control-tool-result";
-import { RequestSecretSchema } from "@/contracts/schemas/harness-secret";
+import { ListSecretsSchema, RequestSecretSchema } from "@/contracts/schemas/harness-secret";
 import { HarnessError } from "../harness-errors";
 import { logHarnessFailure } from "../harness-diagnostics";
 import { HarnessEventHub } from "../harness-event-hub";
@@ -37,7 +37,7 @@ import { NativeHistoryReader } from "../native-history-reader";
 import { NativeSessionHistory } from "../native-session-history";
 import { NativeSubagentHistory } from "../native-subagent-history";
 import { ClankyControlToolService } from "../clanky-control-tools";
-import { SecretCoordinator, secretToolDefinition } from "../secret-coordinator";
+import { listSecretsToolDefinition, SecretCoordinator, secretToolDefinition } from "../secret-coordinator";
 import { ClaudeRuntime, type ClaudeProcess } from "./runtime";
 import { ClaudeEventTranslator, isRecord } from "./event-translator";
 import {
@@ -130,6 +130,7 @@ export class ClaudeBackend implements Backend {
     this.directory = config.directory;
     this.control = config.control;
     this.mcpServers = config.mcpServers ?? [];
+    this.secrets.setWorkspaceSecrets(config.workspaceSecrets);
     this.startupAbort = new AbortController();
     const abort = () => this.startupAbort?.abort();
     signal?.addEventListener("abort", abort, { once: true });
@@ -171,6 +172,7 @@ export class ClaudeBackend implements Backend {
       try { await Promise.all([this.history.close(), this.childHistory.close()]); } catch (error) { errors.push(error); }
       this.runtime = undefined;
       this.controlTools = undefined;
+      this.secrets.setWorkspaceSecrets(undefined);
       this.events.closeAll();
       if (errors.length) throw new AggregateError(errors, "Claude teardown failed.");
     })().finally(() => { this.closing = undefined; });
@@ -527,9 +529,15 @@ export class ClaudeBackend implements Backend {
 
   private async nativeTools(binding: HarnessConversationBinding, current: () => Conversation) {
     const definitions = binding.controlTools ? await this.getControlTools().listTools({ chatId: binding.controlChatId }) : [];
-    const secret = binding.questionPolicy === "interactive" && binding.secretFiles === 1;
+    const secret = binding.secretFiles === 1;
     if (!definitions.length && !secret) return undefined;
-    const tools = [...definitions, ...(secret ? [{ ...secretToolDefinition, inputSchema: z.toJSONSchema(RequestSecretSchema) }] : [])];
+    const tools = [
+      ...definitions,
+      ...(secret ? [
+        { ...secretToolDefinition, inputSchema: z.toJSONSchema(RequestSecretSchema) },
+        { ...listSecretsToolDefinition, inputSchema: z.toJSONSchema(ListSecretsSchema) },
+      ] : []),
+    ];
     const server = createSdkMcpServer({ name: "clanky", version: "1.0.0" });
     server.instance.server.registerCapabilities({ tools: {} });
     server.instance.server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
@@ -542,7 +550,9 @@ export class ClaudeBackend implements Backend {
       if (!active || active.abort.signal.aborted || conversation.closing) throw new HarnessError("harness_session_not_owned", "Clanky tool calls require an active owned turn.");
       const value = request.params.name === secretToolDefinition.name && secret
         ? await this.secrets.request(binding, request.params.arguments, active.abort.signal)
-        : await this.getControlTools().invoke(request.params.name, request.params.arguments, active.context, active.abort.signal);
+        : request.params.name === listSecretsToolDefinition.name && secret
+          ? await this.secrets.listNames(binding, request.params.arguments, active.abort.signal)
+          : await this.getControlTools().invoke(request.params.name, request.params.arguments, active.context, active.abort.signal);
       return { content: controlResultContent(value), isError: isRecord(value) && value["ok"] === false };
     });
     return {
