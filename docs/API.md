@@ -791,11 +791,11 @@ Already tracked files are not untracked.
 
 Workspace chats created without a name start with `<workspace name> - <number>`.
 After the first user message is accepted by the backend, Clanky generates a
-short name asynchronously using the chat's model without delaying the
-conversation. The generated name
-is persisted only while the chat still has one user message and retains its
-provisional name; manually chosen names are preserved. If generation fails,
-the provisional name remains and the failure is logged.
+short name asynchronously from the user's message using the chat's model
+without delaying the conversation. The generated name is persisted as long as
+the chat still retains its provisional name; manually chosen names are
+preserved. If generation fails, the provisional name remains and the failure is
+logged.
 
 ### Parent-linked subagent chats
 
