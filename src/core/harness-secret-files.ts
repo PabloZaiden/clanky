@@ -18,8 +18,12 @@ export function workspaceSecretNamespace(binding: HarnessConversationBinding, id
   return JSON.stringify(["workspace", binding.ownerId, binding.contextId, binding.executionHost, binding.directory, identifier]);
 }
 
+interface StoredSecretFileEntry extends SecretFileReference {
+  version?: string;
+}
+
 class HarnessSecretFiles {
-  private readonly files = new Map<string, SecretFileReference>();
+  private readonly files = new Map<string, StoredSecretFileEntry>();
   private readonly operations = new KeyedOperationQueue();
   private opening?: Promise<void>;
   private directory?: string;
@@ -78,25 +82,70 @@ class HarnessSecretFiles {
     }
   }
 
+  private async readValidEntry(key: string, entry: StoredSecretFileEntry): Promise<SecretFileReference | undefined> {
+    if (Date.now() >= entry.expiresAt) {
+      await this.remove(key, entry);
+      return undefined;
+    }
+    try {
+      const metadata = await lstat(entry.path);
+      if (metadata.isFile() && !metadata.isSymbolicLink()
+        && (metadata.mode & 0o777) === 0o600) {
+        return { path: entry.path, expiresAt: entry.expiresAt };
+      }
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+    }
+    await this.remove(key, entry);
+    return undefined;
+  }
+
+  private async writeEntry(
+    directory: string,
+    key: string,
+    value: string,
+    version: string | undefined,
+    signal: AbortSignal,
+  ): Promise<SecretFileReference> {
+    signal.throwIfAborted();
+    if (!this.files.has(key) && this.files.size >= 1024) {
+      throw new DomainError("secret_file_capacity", "Too many private secret files are in use.");
+    }
+    const path = join(directory, crypto.randomUUID());
+    let published = false;
+    try {
+      const file = await open(path, "wx", 0o600);
+      try {
+        await file.chmod(0o600);
+        if (((await file.stat()).mode & 0o777) !== 0o600) {
+          throw new DomainError("secret_file_unavailable", "The private secret file permissions could not be secured.");
+        }
+        await file.writeFile(value, "utf8");
+        await file.sync();
+      } finally { await file.close(); }
+      signal.throwIfAborted();
+      const entry: StoredSecretFileEntry = {
+        path,
+        expiresAt: Date.now() + SECRET_FILE_TTL_MS,
+        ...(version !== undefined ? { version } : {}),
+      };
+      const previous = this.files.get(key);
+      if (previous) await this.remove(key, previous);
+      this.files.set(key, entry);
+      published = true;
+      return { path: entry.path, expiresAt: entry.expiresAt };
+    } finally {
+      if (!published) await rm(path, { recursive: true, force: true });
+    }
+  }
+
   async get(key: string): Promise<SecretFileReference | undefined> {
     await this.initialize();
     if (!this.directory) throw new DomainError("secret_file_unavailable", "The private secret directory is unavailable.");
     return await this.operations.run(key, async () => {
       const entry = this.files.get(key);
       if (!entry) return undefined;
-      if (Date.now() >= entry.expiresAt) {
-        await this.remove(key, entry);
-        return undefined;
-      }
-      try {
-        const metadata = await lstat(entry.path);
-        if (metadata.isFile() && !metadata.isSymbolicLink()
-          && (metadata.mode & 0o777) === 0o600) return { ...entry };
-      } catch (error) {
-        if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
-      }
-      await this.remove(key, entry);
-      return undefined;
+      return await this.readValidEntry(key, entry);
     });
   }
 
@@ -104,35 +153,39 @@ class HarnessSecretFiles {
     await this.initialize();
     const directory = this.directory;
     if (!directory) throw new DomainError("secret_file_unavailable", "The private secret directory is unavailable.");
+    return await this.operations.run(key, () => this.writeEntry(directory, key, value, undefined, signal));
+  }
+
+  async ensureVersioned(
+    key: string,
+    version: string,
+    value: string,
+    signal: AbortSignal,
+  ): Promise<SecretFileReference> {
+    await this.initialize();
+    const directory = this.directory;
+    if (!directory) throw new DomainError("secret_file_unavailable", "The private secret directory is unavailable.");
     return await this.operations.run(key, async () => {
       signal.throwIfAborted();
-      if (this.files.size >= 1024) throw new DomainError("secret_file_capacity", "Too many private secret files are in use.");
-      const path = join(directory, crypto.randomUUID());
-      let published = false;
-      try {
-        const file = await open(path, "wx", 0o600);
-        try {
-          await file.chmod(0o600);
-          if (((await file.stat()).mode & 0o777) !== 0o600) {
-            throw new DomainError("secret_file_unavailable", "The private secret file permissions could not be secured.");
-          }
-          await file.writeFile(value, "utf8");
-          await file.sync();
-        } finally { await file.close(); }
-        signal.throwIfAborted();
-        const reference = { path, expiresAt: Date.now() + SECRET_FILE_TTL_MS };
-        const previous = this.files.get(key);
-        if (previous) await this.remove(key, previous);
-        this.files.set(key, reference);
-        published = true;
-        return { ...reference };
-      } finally {
-        if (!published) await rm(path, { recursive: true, force: true });
+      const entry = this.files.get(key);
+      if (entry && entry.version === version) {
+        const valid = await this.readValidEntry(key, entry);
+        if (valid) return valid;
       }
+      return await this.writeEntry(directory, key, value, version, signal);
     });
   }
 
-  private async remove(key: string, entry: SecretFileReference): Promise<void> {
+  async delete(key: string): Promise<void> {
+    await this.initialize();
+    if (!this.directory) return;
+    await this.operations.run(key, async () => {
+      const entry = this.files.get(key);
+      if (entry) await this.remove(key, entry);
+    });
+  }
+
+  private async remove(key: string, entry: StoredSecretFileEntry): Promise<void> {
     await rm(entry.path, { recursive: true, force: true });
     this.files.delete(key);
   }

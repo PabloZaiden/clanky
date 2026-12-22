@@ -2,7 +2,7 @@
  * Modal form for adding or editing a workspace-scoped saved secret.
  */
 
-import { useEffect, useState, type ClipboardEvent, type FormEvent } from "react";
+import { useEffect, useRef, useState, type ClipboardEvent, type FormEvent } from "react";
 import {
   CheckboxField,
   ErrorState,
@@ -57,37 +57,59 @@ export function WorkspaceSecretEditorModal({
   const [loadingValue, setLoadingValue] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const contextGenerationRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    if (!isOpen) return;
-    setName(secret?.name ?? "");
-    setValue("");
-    setMultiline(false);
-    setShowValue(false);
-    setLoadedCurrentValue(null);
-    setLoadingValue(false);
-    setSaving(false);
-    setError(null);
-  }, [isOpen, secret]);
+    contextGenerationRef.current += 1;
+    loadAbortRef.current?.abort();
+    loadAbortRef.current = null;
+    if (isOpen) {
+      setName(secret?.name ?? "");
+      setValue("");
+      setMultiline(false);
+      setShowValue(false);
+      setLoadedCurrentValue(null);
+      setLoadingValue(false);
+      setSaving(false);
+      setError(null);
+    }
+    return () => {
+      contextGenerationRef.current += 1;
+      loadAbortRef.current?.abort();
+      loadAbortRef.current = null;
+    };
+  }, [isOpen, workspaceId, secret?.id, secret?.name]);
 
   const busy = saving || loadingValue;
   const valueHasLineBreak = hasLineBreak(value);
 
   async function handleLoadCurrentValue(): Promise<void> {
     if (!secret || busy) return;
+    const generation = contextGenerationRef.current;
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     setLoadingValue(true);
     setError(null);
     try {
-      const current = await getWorkspaceSecretValue(workspaceId, secret.id);
+      const current = await getWorkspaceSecretValue(workspaceId, secret.id, controller.signal);
+      if (contextGenerationRef.current !== generation || controller.signal.aborted) return;
       setLoadedCurrentValue(current.value);
       setValue(current.value);
       if (hasLineBreak(current.value)) {
         setMultiline(true);
       }
     } catch (failure) {
+      if (contextGenerationRef.current !== generation || controller.signal.aborted) return;
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally {
-      setLoadingValue(false);
+      if (loadAbortRef.current === controller) {
+        loadAbortRef.current = null;
+      }
+      if (contextGenerationRef.current === generation && !controller.signal.aborted) {
+        setLoadingValue(false);
+      }
     }
   }
 

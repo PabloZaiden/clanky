@@ -389,7 +389,7 @@ export class CopilotSessionService {
     const binding = conversation.info.binding;
     if (binding?.controlTools !== true) {
       if (context) throw new HarnessError("harness_session_not_owned", "Clanky control context is not enabled for this conversation.");
-      if (binding?.questionPolicy !== "interactive") return;
+      if (binding?.questionPolicy !== "interactive" && binding?.secretFiles !== 1) return;
     }
     if (context && (context.chatId !== binding?.controlChatId || !context.workspaceId || !context.turnId)) {
       throw new HarnessError("harness_session_not_owned", "The active Clanky control turn does not match its native conversation.");

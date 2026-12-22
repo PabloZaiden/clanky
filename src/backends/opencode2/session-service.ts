@@ -58,7 +58,7 @@ export class OpenCodeSessionService {
         throw new HarnessError("harness_session_not_owned", "Native sessions require matching Clanky ownership.");
       }
       await this.ready.promise;
-      if (options.ownership.controlTools || options.ownership.questionPolicy === "interactive") await this.dependencies.controlTools.requireAvailable(this.dependencies.client, this.dependencies.directory, this.dependencies.ensureLocationReady);
+      if (options.ownership.controlTools || options.ownership.questionPolicy === "interactive" || options.ownership.secretFiles === 1) await this.dependencies.controlTools.requireAvailable(this.dependencies.client, this.dependencies.directory, this.dependencies.ensureLocationReady);
       const model = options.model ? await this.dependencies.catalog.requireModel(options.model) : undefined;
       const native = await this.dependencies.client.session.create({
         title: options.title, location: { directory: options.directory },
@@ -105,14 +105,14 @@ export class OpenCodeSessionService {
       const raw = native.metadata?.["clanky/binding"];
       requireMatchingHarnessBinding(typeof raw === "string" ? raw : undefined, binding);
       if (native.location.directory !== binding.directory || native.parentID) throw new HarnessError("harness_session_not_owned", "The native root does not match this binding.");
-      if (binding.controlTools || binding.questionPolicy === "interactive") await this.dependencies.controlTools.requireAvailable(this.dependencies.client, this.dependencies.directory, this.dependencies.ensureLocationReady);
+      if (binding.controlTools || binding.questionPolicy === "interactive" || binding.secretFiles === 1) await this.dependencies.controlTools.requireAvailable(this.dependencies.client, this.dependencies.directory, this.dependencies.ensureLocationReady);
       await this.dependencies.client.session.update({
         sessionID: native.id, permissions: this.questionPermissions(binding, native.permissions),
         metadata: { "clanky/binding": JSON.stringify(binding) },
       });
       const existing = this.conversations.get(native.id);
       const info = existing?.info ?? await this.attach(native, binding, options?.customInstructions);
-      if (existing && existing.info.binding?.controlTools !== binding.controlTools) await this.dependencies.controlTools.register(binding);
+      if (existing && (existing.info.binding?.controlTools !== binding.controlTools || existing.info.binding?.secretFiles !== binding.secretFiles)) await this.dependencies.controlTools.register(binding);
       if (existing) await this.instructions(native.id, binding, options?.customInstructions);
       info.binding = binding;
       if (binding.questionPolicy !== "interactive") {
@@ -168,6 +168,38 @@ export class OpenCodeSessionService {
   }
   getInfo(id: string): AgentSession | null { return this.conversations.get(id)?.info ?? null; }
   getTracked(id: string): TrackedSession | undefined { return this.tracked.get(id); }
+  async resolveOwnedRoot(id: string): Promise<string | undefined> {
+    const existing = this.tracked.get(id);
+    if (existing) {
+      return this.conversations.has(existing.rootId) ? existing.rootId : undefined;
+    }
+    const chain: NativeSession[] = [];
+    const visited = new Set<string>();
+    let currentId: string | undefined = id;
+    for (let depth = 0; depth < 16 && currentId; depth += 1) {
+      if (visited.has(currentId)) return undefined;
+      visited.add(currentId);
+      const tracked = this.tracked.get(currentId);
+      if (tracked) {
+        if (!this.conversations.has(tracked.rootId)) return undefined;
+        for (let index = chain.length - 1; index >= 0; index -= 1) {
+          this.track(chain[index]!, tracked.rootId);
+        }
+        return tracked.rootId;
+      }
+      let session: NativeSession;
+      try {
+        session = await this.dependencies.client.session.get({ sessionID: currentId });
+      } catch (error) {
+        if (isSessionNotFoundHttpError(error)) return undefined;
+        throw error;
+      }
+      if (session.location.directory !== this.dependencies.directory) return undefined;
+      chain.push(session);
+      currentId = session.parentID;
+    }
+    return undefined;
+  }
   roots(): string[] { return [...this.conversations.keys()]; }
   descendants(rootId: string): ActivitySession[] {
     this.get(rootId);

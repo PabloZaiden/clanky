@@ -139,19 +139,13 @@ class WorkspaceSecretService {
     ownerUserId?: string,
   ): Promise<WorkspaceSecretMetadata> {
     const userId = ownerUserId ?? requireResourceOwnerUserId(workspaceId);
-    const existing = await getWorkspaceSecretById(userId, workspaceId, secretId);
-    if (!existing) {
-      throw new DomainError("workspace_secret_not_found", "Secret not found.");
-    }
-    const nextName = input.name ?? existing.name;
-    const nextValue = input.value ?? existing.value;
     try {
       const updated = await updateWorkspaceSecret({
         userId,
         workspaceId,
         secretId,
-        name: nextName,
-        value: nextValue,
+        name: input.name,
+        value: input.value,
         updatedAt: new Date().toISOString(),
       });
       if (!updated) {

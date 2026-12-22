@@ -13,7 +13,10 @@ import {
 } from "./support/mesh-cluster";
 import { pollUntil } from "./support/polling";
 import { LIFECYCLE_TIMEOUT_MS, MESH_OPERATION_TIMEOUT_MS } from "./support/timeouts";
-import { installExternalNativeCopilotProvider } from "./support/provider";
+import {
+  installExternalNativeClaudeProvider,
+  installExternalNativeCopilotProvider,
+} from "./support/provider";
 import { currentEnvironment, requireCommand } from "./support/process";
 
 interface WorkspaceSecretMetadata {
@@ -157,6 +160,7 @@ async function runAutomationPrompt(
 test("workspace secrets API, interactive auto-resolution, multiline PEM, rotation, deletion, Clanky Control, and unattended automations", async () => {
   const application = await E2EApplication.create();
   try {
+    await installExternalNativeClaudeProvider(application.providerBinDirectory);
     await application.start();
 
     const host = (await application.json<ExecutionHost[]>("/api/execution-hosts"))
@@ -225,6 +229,26 @@ test("workspace secrets API, interactive auto-resolution, multiline PEM, rotatio
     expect(revealResp.headers.get("cache-control")).toContain("no-store");
     const revealedPem = await revealResp.json() as WorkspaceSecretValue;
     expect(revealedPem).toEqual({ name: "pem-cert", value: pemV1 });
+
+    // Concurrent name-only and value-only PATCH requests preserve both updates.
+    const createdConcurrent = (await application.json<WorkspaceSecretMetadata>(secretsPath, {
+      method: "POST",
+      body: JSON.stringify({ name: "concurrent-old", value: "value-v1" }),
+    }, 201)).data;
+    const concurrentPath = `${secretsPath}/${encodeURIComponent(createdConcurrent.id)}`;
+    await Promise.all([
+      application.json<WorkspaceSecretMetadata>(concurrentPath, {
+        method: "PATCH",
+        body: JSON.stringify({ name: "concurrent-new" }),
+      }),
+      application.json<WorkspaceSecretMetadata>(concurrentPath, {
+        method: "PATCH",
+        body: JSON.stringify({ value: "value-v2" }),
+      }),
+    ]);
+    const afterConcurrent = (await application.json<WorkspaceSecretValue>(`${concurrentPath}/value`)).data;
+    expect(afterConcurrent).toEqual({ name: "concurrent-new", value: "value-v2" });
+    await application.json<{ deleted: true }>(concurrentPath, { method: "DELETE" });
 
     // Select a connected Copilot model.
     const models = (await application.json<Array<{ providerID: string; modelID: string; connected: boolean }>>(
@@ -426,6 +450,68 @@ test("workspace secrets API, interactive auto-resolution, multiline PEM, rotatio
       "direct host list secrets",
     );
     expect(parseListedSecrets(directListSnapshot)).toEqual({ secrets: [] });
+
+    // 8. Claude native subagent can list and auto-resolve workspace secrets, declines missing ones,
+    // and remains blocked from application-control tools.
+    const claudeWorkspace = (await application.json<{ id: string }>("/api/workspaces", {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Claude Secrets Workspace",
+        directory: application.runDirectory,
+        executionHost: host.ref,
+        workspaceType: "directory",
+        allowClankyContext: true,
+        serverSettings: { agent: { adapter: "claude", provider: "claude" } },
+      }),
+    }, 201)).data;
+    const claudeSecretValue = "claude-subagent-secret-4242";
+    await application.json<WorkspaceSecretMetadata>(
+      `/api/workspaces/${encodeURIComponent(claudeWorkspace.id)}/secrets`,
+      { method: "POST", body: JSON.stringify({ name: "subagent-token", value: claudeSecretValue }) },
+      201,
+    );
+    const claudeModels = (await application.json<Array<{ providerID: string; modelID: string; connected: boolean }>>(
+      `/api/models?workspaceId=${encodeURIComponent(claudeWorkspace.id)}`,
+    )).data;
+    const claudeModelEntry = claudeModels.find((entry) => entry.connected && entry.providerID === "claude");
+    if (!claudeModelEntry) throw new Error("Connected Claude model unavailable");
+    const claudeChat = (await application.json<Chat>("/api/chats", {
+      method: "POST",
+      body: JSON.stringify({
+        workspaceId: claudeWorkspace.id,
+        name: "Claude subagent secrets",
+        model: { providerID: claudeModelEntry.providerID, modelID: claudeModelEntry.modelID, variant: "" },
+        useWorktree: false,
+      }),
+    }, 201)).data;
+    await application.json(`/api/chats/${encodeURIComponent(claudeChat.config.id)}/messages`, {
+      method: "POST",
+      body: JSON.stringify({
+        message: `Subagent secret check: ${JSON.stringify({ saved: "subagent-token", missing: "absent-token" })}`,
+      }),
+    });
+    const claudeSubagentSnapshot = await waitForIdleSnapshot(
+      application,
+      claudeChat.config.id,
+      "claude subagent secret check",
+    );
+    const subagentText = lastAssistantMessage(claudeSubagentSnapshot);
+    expect(subagentText.startsWith("Subagent secrets: "), subagentText).toBe(true);
+    const subagentResult = JSON.parse(subagentText.slice("Subagent secrets: ".length)) as {
+      listed: { secrets: string[] };
+      savedOutcome: string;
+      missingOutcome: string;
+      controlAttempt: { ok?: boolean; error?: { code?: string } };
+    };
+    expect(subagentResult.listed).toEqual({ secrets: ["subagent-token"] });
+    expect(subagentResult.savedOutcome.startsWith("Secret file used: "), subagentResult.savedOutcome).toBe(true);
+    const subagentSecretReport = JSON.parse(subagentResult.savedOutcome.slice("Secret file used: ".length)) as SecretFileReport;
+    expect(subagentSecretReport.mode).toBe(0o600);
+    expect(subagentSecretReport.sha256).toBe(sha256(claudeSecretValue));
+    expect(subagentResult.missingOutcome).toBe("Secret declined.");
+    expect(subagentResult.controlAttempt.ok).toBe(false);
+    expect(subagentResult.controlAttempt.error?.code).toBe("pre_tool_use_denied");
+    expect(JSON.stringify(claudeSubagentSnapshot)).not.toContain(claudeSecretValue);
   } finally {
     await application.cleanup();
   }

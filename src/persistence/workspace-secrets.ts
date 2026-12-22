@@ -170,23 +170,32 @@ export async function updateWorkspaceSecret(params: {
   userId: string;
   workspaceId: string;
   secretId: string;
-  name: string;
-  value: string;
+  name?: string;
+  value?: string;
   updatedAt: string;
 }, db: SqlExecutor = getSqlConnection()): Promise<StoredWorkspaceSecret | null> {
+  const assignments: string[] = [];
+  const values: string[] = [];
+  if (params.name !== undefined) {
+    values.push(params.name);
+    assignments.push(`name = $${values.length}`);
+  }
+  if (params.value !== undefined) {
+    values.push(params.value);
+    assignments.push(`value = $${values.length}`);
+  }
+  values.push(params.updatedAt);
+  assignments.push(`updated_at = $${values.length}`);
+  values.push(params.secretId, params.workspaceId, params.userId);
+  const idIndex = values.length - 2;
+  const workspaceIndex = values.length - 1;
+  const userIndex = values.length;
   const row = await db.get<WorkspaceSecretRow>(
     `UPDATE workspace_secrets
-     SET name = $1, value = $2, updated_at = $3
-     WHERE id = $4 AND workspace_id = $5 AND user_id = $6
+     SET ${assignments.join(", ")}
+     WHERE id = $${idIndex} AND workspace_id = $${workspaceIndex} AND user_id = $${userIndex}
      RETURNING id, workspace_id, user_id, name, value, created_at, updated_at`,
-    [
-      params.name,
-      params.value,
-      params.updatedAt,
-      params.secretId,
-      params.workspaceId,
-      params.userId,
-    ],
+    values,
   );
   return row ? rowToStored(row) : null;
 }

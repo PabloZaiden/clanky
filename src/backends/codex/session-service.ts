@@ -413,9 +413,8 @@ export class CodexSessionService {
     }
     const params = DynamicToolCallParamsSchema.parse(request.params);
     const tracked = this.threads.get(params.threadId);
-    const conversation = tracked?.rootId === params.threadId
-      ? this.conversations.get(params.threadId)
-      : undefined;
+    const isRootThread = tracked !== undefined && tracked.rootId === params.threadId;
+    const conversation = tracked ? this.conversations.get(tracked.rootId) : undefined;
     const active = conversation?.activeControlTurn;
     if (
       !tracked
@@ -437,6 +436,7 @@ export class CodexSessionService {
         conversation.info.binding,
         params.arguments,
         AbortSignal.any([request.signal, active.abort.signal]),
+        { interactivePromptAllowed: isRootThread },
       ));
     }
     if (params.tool === LIST_SECRETS_TOOL_NAME) {
@@ -446,9 +446,12 @@ export class CodexSessionService {
         AbortSignal.any([request.signal, active.abort.signal]),
       ));
     }
-    if (!conversation.info.binding.controlTools) {
+    if (!isRootThread || !conversation.info.binding.controlTools) {
       return dynamicToolResponse({ ok: false, error: {
-        code: "control_context_unavailable", message: "Clanky Control is unavailable for this conversation.",
+        code: "control_context_unavailable",
+        message: isRootThread
+          ? "Clanky Control is unavailable for this conversation."
+          : "This Clanky tool call is not correlated with an active owned turn.",
       } });
     }
     return dynamicToolResponse(await this.getControlToolService().invoke(
@@ -633,7 +636,7 @@ export class CodexSessionService {
     const binding = conversation.info.binding;
     if (binding?.controlTools !== true) {
       if (context) throw new HarnessError("harness_session_not_owned", "Clanky control context is not enabled for this conversation.");
-      if (binding?.questionPolicy !== "interactive") return;
+      if (binding?.questionPolicy !== "interactive" && binding?.secretFiles !== 1) return;
     }
     if (context && (context.chatId !== binding?.controlChatId || !context.workspaceId || !context.turnId)) {
       throw new HarnessError("harness_session_not_owned", "The active Clanky control turn does not match its native conversation.");

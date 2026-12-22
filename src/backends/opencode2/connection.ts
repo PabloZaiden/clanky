@@ -63,6 +63,7 @@ export class OpenCodeConnection {
       controlTools.attachActiveCheck(async (id) => (await client.session.active())[id] !== undefined);
       const catalog = new OpenCodeModelCatalog({ client, directory, ensureLocationReady });
       const sessions = new OpenCodeSessionService({ client, directory, catalog, events: this.events, controlTools, ensureLocationReady });
+      controlTools.attachSessionResolver((id) => sessions.resolveOwnedRoot(id));
       const questions = new OpenCodeQuestionCoordinator({ client, sessions, events: this.events });
       this.unsubscribeFailure = runtime.onFailure((error) => {
         controlTools.cancelAll();

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { createLogger } from "@pablozaiden/webapp/server";
 import type { HarnessConversationBinding } from "@/shared/harness-control";
@@ -50,7 +51,6 @@ export interface SecretRequestOptions {
 
 export class SecretCoordinator {
   private readonly pending = new Map<string, PendingSecret>();
-  private readonly workspaceVersions = new Map<string, string>();
   private workspaceSecrets?: WorkspaceSecretResolver;
 
   constructor(
@@ -62,7 +62,6 @@ export class SecretCoordinator {
 
   setWorkspaceSecrets(resolver?: WorkspaceSecretResolver): void {
     this.workspaceSecrets = resolver;
-    this.workspaceVersions.clear();
   }
 
   async listNames(
@@ -104,18 +103,14 @@ export class SecretCoordinator {
       const resolved = await this.workspaceSecrets.resolve(parsed.data.identifier, signal);
       signal.throwIfAborted();
       if (resolved) {
-        const cachedVersion = this.workspaceVersions.get(workspaceKey);
-        if (cachedVersion === resolved.updatedAt) {
-          const existingFile = await harnessSecretFiles.get(workspaceKey);
-          signal.throwIfAborted();
-          if (existingFile) {
-            return { status: "saved", ...existingFile };
-          }
-        }
+        const version = createHash("sha256")
+          .update(resolved.updatedAt)
+          .update("\0")
+          .update(resolved.value)
+          .digest("hex");
         try {
-          const saved = await harnessSecretFiles.save(workspaceKey, resolved.value, signal);
+          const saved = await harnessSecretFiles.ensureVersioned(workspaceKey, version, resolved.value, signal);
           signal.throwIfAborted();
-          this.workspaceVersions.set(workspaceKey, resolved.updatedAt);
           return { status: "saved", ...saved };
         } catch (error) {
           if (signal.aborted) throw error;
@@ -123,7 +118,7 @@ export class SecretCoordinator {
           throw new HarnessError("harness_request_failed", "The private secret file could not be delivered.");
         }
       }
-      this.workspaceVersions.delete(workspaceKey);
+      await harnessSecretFiles.delete(workspaceKey);
     }
 
     const canPrompt = binding.questionPolicy === "interactive" && (options?.interactivePromptAllowed ?? true);

@@ -219,7 +219,9 @@ export class MeshHarnessGateway {
       await this.retiring.get(host.key);
       return { retired: true };
     }
-    await this.close(id, { preserveControl: desiredControlTools || desiredWorkspaceMcp });
+    await this.close(id, {
+      preserveControl: desiredControlTools || desiredWorkspaceMcp || desiredWorkspaceSecrets,
+    });
     return { retired: true, prefetchedMcp };
   }
 
