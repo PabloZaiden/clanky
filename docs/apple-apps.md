@@ -1259,7 +1259,8 @@ macOS signing tools. Only this standalone driver, parameter JSON and built
 artifacts go to the Mac, never the application checkout or Bun dependencies.
 Keep environment values in a private parameter file outside the repository,
 using [`ios-ota.example.json`](../scripts/ios-ota.example.json) as the shape.
-The [personal guidance](development.md#local-only-information) supplies its
+Workspace custom instructions or
+[local-only configuration](development.md#local-only-information) supplies its
 location. It contains values only, not commands or copies of this implementation.
 
 This is private Ad Hoc distribution using the existing app identity, profile,

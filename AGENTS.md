@@ -35,10 +35,10 @@ you found, what remains and what to do next.
   text, to decide behavior. Add compatibility only with explicit approval or
   an established policy such as [Mesh protocol evolution](docs/mesh-worker.md#protocol-evolution).
   For persistence, follow [shared SQL](docs/development/architecture.md#shared-sql).
-- **Development hosts:** Use [configured hosts](docs/development.md#local-only-information)
-  for everyday work, including investigations, builds, tests and native UI
-  checks. Check availability before declaring a platform blocked. On every
-  host, respect approval, credential and publication rules.
+- **Development hosts:** Use configured hosts for everyday work, including
+  investigations, builds, tests and native UI checks. Check availability before
+  declaring a platform blocked. On every host, respect approval, credential and
+  publication rules.
 - **Running Clanky:** [Isolate servers, tests and experiments](docs/development/testing.md#isolation-synchronization-and-cleanup)
   before running application commands. Never use an installed instance as a fixture.
 - **UI:** Read [product presentation](docs/development/webapp.md#product-presentation)
