@@ -93,12 +93,16 @@ After all selected target builds succeed, the shared installer workflow updates
 the prerelease tagged `latest`. Each target in `release.json` records its
 version and revision so partial Linux-only builds preserve prior macOS CLI
 assets and checksums while replacing only obsolete assets for rebuilt targets.
-The workflow skips superseded main commits, preserves macOS signing, and
+Clanky's publication gate and the reusable installer workflow
+(`pablozaiden/installer`) reject or skip commits already superseded by a newer
+published `latest` revision before writing rolling artifacts, while downstream
+desktop and Pages jobs verify the published `latest` manifest rather than
+aborting on unpublished `main` merges. The workflow preserves macOS signing and
 removes obsolete rolling assets without deleting versioned releases.
 After CLI publication and the native Mac build succeed, the same release
 receives the Mac archive, checksum and build metadata. Their filenames use
 that release's exact version; rolling publication shares the CLI publisher's
-lock and freshness checks. Unsigned iOS builds are
+lock and manifest checks. Unsigned iOS builds are
 [on demand only](apple-apps.md#deploy-an-existing-ci-build).
 The Mac bundle is not an input to the CLI installer or updater. Public Mac apps
 use their own signed Sparkle updates, with independent stable/latest feeds and

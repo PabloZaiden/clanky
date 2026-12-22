@@ -118,7 +118,7 @@ configuration; published versioned releases use Release. Mac archives embed an
 increasing native build number and their distribution channel/version. Mac and
 CLI builds start independently with one shared version: the release tag without
 `v` or the rolling main version. Upload still waits for CLI publication and
-rejects a version mismatch or skips a superseded main commit. Before signing
+rejects a revision or version mismatch against the published `latest` manifest. Before signing
 and packaging, both connection-mode bootstraps, frontend metadata, the integrity
 manifest, and the thin arm64 Mach-O headers for `Clanky` and `Helpers/clanky`
 must match that version and source. Publication rejects a version or
@@ -144,7 +144,7 @@ with its `.sha256` file and `Clanky-v<version>-macos-arm64-build.json`.
 Download the matching archive and checksum together and verify with
 `shasum -a 256 -c <archive>.sha256` before extraction. Metadata identifies the
 source revision, release version and archive filename. Main uses the CLI
-publisher's exact build version and skips superseded source commits; publication
+publisher's exact build version and verifies the published `latest` manifest; publication
 shares its lock so rolling cleanup preserves the current Apple assets.
 Existing Actions artifacts keep their original names. Historical releases are
 not backfilled.

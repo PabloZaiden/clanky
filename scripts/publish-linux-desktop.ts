@@ -62,9 +62,6 @@ if (process.env["CLANKY_RELEASE_VALIDATE_ONLY"] === "1") {
   process.exit(0);
 }
 if (tag === "latest") {
-  const defaultBranch = await github(["api", `repos/${repository}`, "--jq", ".default_branch"]);
-  const head = await github(["api", `repos/${repository}/commits/${defaultBranch}`, "--jq", ".sha"]);
-  if (head !== revision) throw new Error("The current default-branch revision superseded this Linux desktop build.");
   const manifest = z.object({ schemaVersion: z.literal(1), channel: z.literal("latest"), revision: z.string(), version: z.string() })
     .parse(JSON.parse(await github(["release", "download", "latest", "--repo", repository, "--pattern", "release.json", "--output", "-"])));
   if (manifest.revision !== revision || manifest.version !== version) {
