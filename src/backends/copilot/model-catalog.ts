@@ -10,6 +10,7 @@ import type { CopilotRuntime } from "./runtime";
 export class CopilotModelCatalog {
   private cachedModels?: CopilotModel[];
   private inflightModels?: Promise<CopilotModel[]>;
+  private requestVersion = 0;
 
   constructor(private readonly runtime: CopilotRuntime) {}
 
@@ -20,8 +21,9 @@ export class CopilotModelCatalog {
     if (!forceRefresh && this.inflightModels) {
       return this.inflightModels;
     }
+    const version = ++this.requestVersion;
     const request = this.runtime.client.listModels().then((models) => {
-      if (this.runtime.isOpen()) {
+      if (this.runtime.isOpen() && version === this.requestVersion) {
         this.cachedModels = models;
       }
       return models;
@@ -34,8 +36,8 @@ export class CopilotModelCatalog {
     return request;
   }
 
-  async getModels(): Promise<ModelInfo[]> {
-    const models = await this.listNativeModels();
+  async getModels(forceRefresh = false): Promise<ModelInfo[]> {
+    const models = await this.listNativeModels(forceRefresh);
     return models.map((model) => ({
       providerID: "copilot",
       providerName: "GitHub Copilot",
@@ -49,12 +51,14 @@ export class CopilotModelCatalog {
   async requireModel(
     modelID: string,
     variant?: string,
+    options?: { forceRefresh?: boolean },
   ): Promise<{
     model: CopilotModel;
     reasoningEffort?: NonNullable<CopilotModel["supportedReasoningEfforts"]>[number];
   }> {
-    const usedCache = Boolean(this.cachedModels && this.runtime.isOpen());
-    let models = await this.listNativeModels();
+    const forceRefresh = options?.forceRefresh === true;
+    const usedCache = !forceRefresh && Boolean(this.cachedModels && this.runtime.isOpen());
+    let models = await this.listNativeModels(forceRefresh);
     let model = models.find((entry) => entry.id === modelID);
     const missingModel = !model || (model.policy && model.policy.state !== "enabled");
     const missingVariant = Boolean(

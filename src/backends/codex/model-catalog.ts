@@ -11,6 +11,7 @@ import { HarnessError } from "../harness-errors";
 export class CodexModelCatalog {
   private cachedModels?: Model[];
   private inflightModels?: Promise<Model[]>;
+  private requestVersion = 0;
 
   constructor(private readonly rpc: CodexRpcSession) {}
 
@@ -21,6 +22,7 @@ export class CodexModelCatalog {
     if (!forceRefresh && this.inflightModels) {
       return this.inflightModels;
     }
+    const version = ++this.requestVersion;
     const request = (async () => {
       const models: Model[] = [];
       let cursor: string | null | undefined;
@@ -28,7 +30,7 @@ export class CodexModelCatalog {
         const result = await this.rpc.request("model/list", { cursor, limit: 50, includeHidden: false });
         models.push(...result.data);
         if (!result.nextCursor) {
-          if (this.rpc.isOpen()) {
+          if (this.rpc.isOpen() && version === this.requestVersion) {
             this.cachedModels = models;
           }
           return models;
@@ -49,8 +51,8 @@ export class CodexModelCatalog {
     return Boolean(this.cachedModels && this.rpc.isOpen());
   }
 
-  async getModels(): Promise<ModelInfo[]> {
-    return (await this.list()).map((model) => ({
+  async getModels(forceRefresh = false): Promise<ModelInfo[]> {
+    return (await this.list(forceRefresh)).map((model) => ({
       providerID: "codex",
       providerName: "Codex",
       modelID: model.model,
@@ -60,9 +62,14 @@ export class CodexModelCatalog {
     }));
   }
 
-  async requireModel(modelID: string, variant?: string): Promise<{ model: Model; effort?: ReasoningEffort }> {
-    const usedCache = this.hasCachedModels();
-    let models = await this.list();
+  async requireModel(
+    modelID: string,
+    variant?: string,
+    options?: { forceRefresh?: boolean },
+  ): Promise<{ model: Model; effort?: ReasoningEffort }> {
+    const forceRefresh = options?.forceRefresh === true;
+    const usedCache = !forceRefresh && this.hasCachedModels();
+    let models = await this.list(forceRefresh);
     let model = models.find((entry) => entry.model === modelID);
     const missingEffort = Boolean(
       variant && model && !model.supportedReasoningEfforts.some((option) => option.reasoningEffort === variant),

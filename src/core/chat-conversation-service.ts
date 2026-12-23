@@ -96,6 +96,7 @@ const log = createLogger("chat-conversation-service");
 const DEFAULT_CHAT_IDLE_WAIT_TIMEOUT_MS = 15 * 60 * 1000;
 const CHAT_STREAM_STATUS_RELOAD_INTERVAL_MS = 500;
 const CHAT_INTERRUPT_ABORT_TIMEOUT_MS = 5_000;
+const CHAT_INTERRUPT_TERMINAL_WAIT_TIMEOUT_MS = 3_000;
 const CHAT_INTERRUPT_STARTUP_SETTLE_TIMEOUT_MS = 5_000;
 
 interface ActiveTurnState {
@@ -148,6 +149,7 @@ interface ActiveChatStream {
     retainedMessages: Map<string, AgentEventTranscriptInterpreter | undefined>;
     unfinishedMessageIds: Set<string>;
     currentMessageId?: string;
+    terminalWaiters?: Set<{ resolve: () => void; reject: (error: Error) => void }>;
   };
 }
 
@@ -789,6 +791,9 @@ export class ChatConversationService implements ChatConversationPort {
       let abortAttempted = false;
       if (canAttemptRetention && backend && binding && activeStream?.native && chat.state.session?.id) {
         const sessionId = chat.state.session.id;
+        const waitForTerminal = activeStream.native.executing || Boolean(activeStream.native.activeTurn)
+          ? this.waitForNativePrincipalTerminal(activeStream.native)
+          : null;
         try {
           abortAttempted = true;
           await withTimeout(
@@ -814,6 +819,13 @@ export class ChatConversationService implements ChatConversationPort {
               throw new HarnessError("harness_request_failed", "Native activity remained active after interrupt.");
             }
           }
+          if (waitForTerminal) {
+            await withTimeout(
+              waitForTerminal.promise,
+              CHAT_INTERRUPT_TERMINAL_WAIT_TIMEOUT_MS,
+              "Interrupted turn terminal event did not arrive before session reuse",
+            );
+          }
           if (
             !backend.isConnected()
             || this.activeStreams.get(chatId) !== activeStream
@@ -824,6 +836,9 @@ export class ChatConversationService implements ChatConversationPort {
           await activeStream.native.observer.serialize(async () => {
             if (this.activeStreams.get(chatId) !== activeStream || activeStream.native!.observer.isClosed) {
               throw new HarnessError("harness_transport_closed", "Native observation closed during interrupt.");
+            }
+            if (activeStream.native!.executing || activeStream.native!.activeTurn) {
+              throw new HarnessError("harness_request_failed", "Native turn remained active after interrupt.");
             }
             await this.checkpointNativeMessages(chatId, activeStream);
             const streamState = activeStream.streamState;
@@ -854,6 +869,8 @@ export class ChatConversationService implements ChatConversationPort {
             sessionId,
             error: String(error),
           });
+        } finally {
+          waitForTerminal?.cancel();
         }
       }
 
@@ -1127,6 +1144,10 @@ export class ChatConversationService implements ChatConversationPort {
           await backend.acknowledgeEvent?.(binding.nativeId, event, "conversation");
         }),
         onFailure: (error) => this.runStreamExecution(entry, async () => {
+          this.settleNativePrincipalTerminalWaiters(
+            entry.native!,
+            error instanceof Error ? error : new HarnessError("harness_transport_closed", "Native observation failed."),
+          );
           try { await this.handleNativeObservationFailure(chatId, entry, error); }
           finally {
             if (backend.harness.capabilities.remoteContinuity === 1) {
@@ -1135,6 +1156,10 @@ export class ChatConversationService implements ChatConversationPort {
           }
         }),
         onClosed: () => this.runStreamExecution(entry, () => {
+          this.settleNativePrincipalTerminalWaiters(
+            entry.native!,
+            new HarnessError("harness_transport_closed", "Native observation closed."),
+          );
           if (this.activeStreams.get(chatId) === entry) this.closeActiveStream(chatId);
         }),
       }));
@@ -1424,9 +1449,43 @@ export class ChatConversationService implements ChatConversationPort {
       entry.streamState = this.createChatStreamState(streamState.chat, 1000, streamState.transcriptMemory);
       entry.streamState.completedResponse = completedResponse;
       entry.stopTranscriptSynchronization = this.synchronizePersistedMessages(chatId, entry.streamState);
+      this.settleNativePrincipalTerminalWaiters(native);
       if (!this.interruptingChats.has(chatId)) {
         this.scheduleQueuedMessageDrain(chatId);
       }
+    }
+  }
+
+  private waitForNativePrincipalTerminal(
+    native: NonNullable<ActiveChatStream["native"]>,
+  ): { promise: Promise<void>; cancel: () => void } {
+    let waiter!: { resolve: () => void; reject: (error: Error) => void };
+    const promise = new Promise<void>((resolve, reject) => {
+      waiter = { resolve, reject };
+      if (!native.terminalWaiters) {
+        native.terminalWaiters = new Set();
+      }
+      native.terminalWaiters.add(waiter);
+    });
+    promise.catch(() => {});
+    return {
+      promise,
+      cancel: () => {
+        native.terminalWaiters?.delete(waiter);
+      },
+    };
+  }
+
+  private settleNativePrincipalTerminalWaiters(
+    native: NonNullable<ActiveChatStream["native"]>,
+    error?: Error,
+  ): void {
+    const waiters = native.terminalWaiters;
+    if (!waiters || waiters.size === 0) return;
+    native.terminalWaiters = undefined;
+    for (const waiter of waiters) {
+      if (error) waiter.reject(error);
+      else waiter.resolve();
     }
   }
 
@@ -2148,6 +2207,7 @@ export class ChatConversationService implements ChatConversationPort {
       case "session.status":
         if (
           event.status === "idle"
+          && !this.interruptingChats.has(chatId)
           && (streamState.chat.state.status === "interrupting" || streamState.chat.state.interruptRequested)
         ) {
           streamState.chat = await this.completeInterruptedChat(

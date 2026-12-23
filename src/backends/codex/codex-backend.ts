@@ -98,9 +98,9 @@ export class CodexBackend implements Backend {
     await services.runtime.rpc.request("thread/delete", { threadId: id });
     services.sessions.forget(id);
   }
-  async getModels(_directory: string) { return this.connection.requireServices().catalog.getModels(); }
+  async getModels(_directory: string) { return this.connection.requireServices().catalog.getModels(true); }
   async getModelVariants(_directory: string, modelID: string): Promise<string[]> {
-    const { model } = await this.connection.requireServices().catalog.requireModel(modelID);
+    const { model } = await this.connection.requireServices().catalog.requireModel(modelID, undefined, { forceRefresh: true });
     return ["", ...model.supportedReasoningEfforts.map((option) => option.reasoningEffort)];
   }
   async getSubscriptionLimits(_directory: string): Promise<SubscriptionLimitsSnapshot | null> {

@@ -95,9 +95,9 @@ export class OpenCodeBackend implements Backend {
     await services.client.session.remove({ sessionID: id });
     services.sessions.forget(id);
   }
-  async getModels(_directory: string) { return this.connection.requireServices().catalog.getModels(); }
+  async getModels(_directory: string) { return this.connection.requireServices().catalog.getModels(true); }
   async getModelVariants(_directory: string, modelID: string): Promise<string[]> {
-    const model = await this.connection.requireServices().catalog.requireModel(modelID);
+    const model = await this.connection.requireServices().catalog.requireModel(modelID, undefined, undefined, { forceRefresh: true });
     return ["", ...model.variants.map((variant) => variant.id)];
   }
   async getSubscriptionLimits(_directory: string): Promise<SubscriptionLimitsSnapshot | null> {
