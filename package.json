@@ -48,7 +48,7 @@
     "@noble/hashes": "2.5.1",
     "@opencode/client": "2.6.6",
     "@pablozaiden/installer": "github:PabloZaiden/installer#v0.6.1",
-    "@pablozaiden/webapp": "github:PabloZaiden/webapp#3a0f600227b0f86d3911bad57bf5ff342281bced",
+    "@pablozaiden/webapp": "github:PabloZaiden/webapp#d0fbfc4ae99b15f225375f634cbf4aa7d1fc492b",
     "@peculiar/x509": "2.2.0",
     "@tailwindcss/typography": "0.5.20",
     "@xterm/addon-fit": "0.11.0",
