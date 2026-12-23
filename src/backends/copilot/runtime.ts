@@ -106,13 +106,22 @@ export class CopilotRuntime {
         throw new HarnessError("harness_connection_aborted", "Copilot runtime startup was cancelled.");
       }
       await client.start();
-      const authenticated = await client.getAuthStatus();
-      if (!authenticated.isAuthenticated) {
+      const [authResult, statusResult] = await Promise.allSettled([
+        client.getAuthStatus(),
+        client.getStatus(),
+      ]);
+      if (authResult.status === "rejected") {
+        throw authResult.reason;
+      }
+      if (!authResult.value.isAuthenticated) {
         throw new HarnessError("harness_authentication_required", "Copilot CLI requires authentication.", {
           details: { provider: "copilot", adapter: "copilot" },
         });
       }
-      return client.getStatus();
+      if (statusResult.status === "rejected") {
+        throw statusResult.reason;
+      }
+      return statusResult.value;
     };
     try {
       const status = await Promise.race([startup(), aborted.promise]);

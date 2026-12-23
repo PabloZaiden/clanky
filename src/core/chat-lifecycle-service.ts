@@ -368,6 +368,13 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     }
     if (!shouldPrepareWorktreeOnCreate && preparedChat.config.useWorktree) {
       this.worktree.prepareWorktreeInBackground(preparedChat);
+    } else if (preparedChat.state.status === "idle") {
+      const prewarmDir = preparedChat.config.useWorktree
+        ? preparedChat.state.worktree?.worktreePath
+        : preparedChat.config.directory;
+      if (prewarmDir) {
+        this.session.prewarmChatBackend(preparedChat, { chat: preparedChat, directory: prewarmDir });
+      }
     }
     const timing = timer.complete();
     log.info("Chat creation timing", {
@@ -518,6 +525,9 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     } else {
       await persistAndEmit();
     }
+    if (chat.state.status === "idle") {
+      this.session.prewarmChatBackend(chat, { chat, directory: options.directory });
+    }
     return chat;
   }
 
@@ -561,9 +571,11 @@ export class ChatLifecycleService implements ChatLifecyclePort {
       throw new ChatBusyError();
     }
     if (chat.state.status === "done") {
+      await this.session.cancelPrewarm(chatId, { disconnectIfUnused: true });
       return chat;
     }
 
+    await this.session.cancelPrewarm(chatId, { disconnectIfUnused: true });
     const now = createTimestamp();
     const updated = await this.state.updateState(
       chat,

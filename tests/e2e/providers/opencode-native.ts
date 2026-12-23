@@ -22,7 +22,7 @@ interface Session {
   permissions: Array<{ action: string; resource: string; effect: string }>;
   time: { created: number; updated: number };
   sequence: number;
-  messages: Array<{ id: string; type: string }>;
+  messages: Array<Record<string, unknown>>;
   events: Array<Record<string, unknown>>;
   backgroundResult?: string;
   backgroundPrompt?: string;
@@ -242,6 +242,20 @@ async function execute(session: Session): Promise<void> {
     }
     if (execution.abort.signal.aborted) return;
     const text = `Control results: ${JSON.stringify(results)}`;
+    const now = Date.now();
+    session.messages = [...session.messages.slice(-999), {
+      id: messageID,
+      type: "assistant",
+      agent: session.agent,
+      model: session.model,
+      time: { created: now, completed: now },
+      content: [{ type: "text", text }],
+      finish: "stop",
+    }];
+    if (process.env["OPENCODE_E2E_EMPTY_LOG"] === "1") {
+      // Simulate OpenCode 2.6.7 internal storage-only sequence consumption.
+      session.sequence += 1;
+    }
     emit(session, "session.text.ended", { assistantMessageID: messageID, ordinal: 0, text });
     emit(session, "session.step.ended", { assistantMessageID: messageID });
     active.delete(session.id);
@@ -409,7 +423,9 @@ const server = Bun.serve({
       const session = sessions.get(logSessionId);
       if (!session) return new Response(null, { status: 404 });
       const after = Number(url.searchParams.get("after") ?? 0);
-      const events = session.events.filter((event) => (event["durable"] as { seq: number }).seq > after);
+      const events = process.env["OPENCODE_E2E_EMPTY_LOG"] === "1"
+        ? []
+        : session.events.filter((event) => (event["durable"] as { seq: number }).seq > after);
       const synced = { type: "log.synced", aggregateID: session.id, seq: session.sequence };
       return new Response([...events, synced].map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), {
         headers: { "content-type": "text/event-stream" },
@@ -436,7 +452,23 @@ const server = Bun.serve({
       await Bun.file(join(stateDirectory, `${session.id}.json`)).delete();
       return new Response(null, { status: 204 });
     }
-    if (operation === "message") return Response.json({ data: session.messages, cursor: {} });
+    if (operation === "message") {
+      const cursorParam = url.searchParams.get("cursor");
+      const orderParam = url.searchParams.get("order");
+      if (cursorParam && orderParam) {
+        return Response.json(
+          { _tag: "InvalidCursorError", message: "Cursor cannot be combined with order" },
+          { status: 400 },
+        );
+      }
+      if (process.env["OPENCODE_E2E_EMPTY_LOG"] === "1") {
+        const offset = cursorParam ? Number(cursorParam) : 0;
+        const page = session.messages.slice(offset, offset + 1);
+        const next = offset + 1 < session.messages.length ? String(offset + 1) : null;
+        return Response.json({ data: page, cursor: { next } });
+      }
+      return Response.json({ data: session.messages, cursor: {} });
+    }
     if (operation === "model") {
       session.model = (await request.json()).model;
       await save(session);
@@ -455,7 +487,7 @@ const server = Bun.serve({
     if (operation === "prompt") {
       const input = await request.json();
       if (active.has(session.id)) return new Response(null, { status: 409 });
-      const message = { id: crypto.randomUUID(), type: "user" };
+      const message = { id: crypto.randomUUID(), type: "user", text: input.text ?? "", time: { created: Date.now() } };
       session.messages = [...session.messages.slice(-999), message];
       active.set(session.id, { prompt: input.text, abort: new AbortController() });
       emit(session, "session.execution.started");

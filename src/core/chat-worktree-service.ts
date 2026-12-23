@@ -40,6 +40,7 @@ export interface ChatWorktreeServiceDependencies {
   state: ChatStatePort;
   executorProvider?: Pick<typeof backendManager, "getCommandExecutorAsync">;
   repositoryGroupOperations?: KeyedOperationQueue;
+  onWorktreeReady?: (chat: Chat, directory: string) => void;
 }
 
 interface SelectedWorktreeBranch {
@@ -47,16 +48,60 @@ interface SelectedWorktreeBranch {
   remoteRef?: string;
 }
 
+interface CachedManagedWorktree {
+  sourceDirectory: string;
+  persistedPath: string;
+  canonicalPath: string;
+}
+
 export class ChatWorktreeService implements ChatWorktreePort {
   private readonly pendingWorktreePreparations = new Map<string, Promise<Chat>>();
+  private readonly validatedWorktrees = new Map<string, CachedManagedWorktree>();
   private readonly state: ChatStatePort;
   private readonly executorProvider: Pick<typeof backendManager, "getCommandExecutorAsync">;
   private readonly repositoryGroupOperations: KeyedOperationQueue;
+  private onWorktreeReady?: (chat: Chat, directory: string) => void;
 
   constructor(dependencies: ChatWorktreeServiceDependencies) {
     this.state = dependencies.state;
     this.executorProvider = dependencies.executorProvider ?? backendManager;
     this.repositoryGroupOperations = dependencies.repositoryGroupOperations ?? new KeyedOperationQueue();
+    this.onWorktreeReady = dependencies.onWorktreeReady;
+  }
+
+  setWorktreeReadyHandler(handler: (chat: Chat, directory: string) => void): void {
+    this.onWorktreeReady = handler;
+  }
+
+  invalidateCachedWorktree(chatId: string): void {
+    this.validatedWorktrees.delete(chatId);
+  }
+
+  private getCachedManagedWorktreePath(chat: Chat): string | undefined {
+    const persistedPath = chat.state.worktree?.worktreePath;
+    if (!persistedPath || chat.state.worktree?.group) {
+      return undefined;
+    }
+    const cached = this.validatedWorktrees.get(chat.config.id);
+    if (
+      cached
+      && cached.sourceDirectory === chat.config.directory
+      && cached.persistedPath === persistedPath
+    ) {
+      return cached.canonicalPath;
+    }
+    return undefined;
+  }
+
+  private rememberValidatedWorktree(chat: Chat, persistedPath: string, canonicalPath: string): void {
+    if (chat.state.worktree?.group) {
+      return;
+    }
+    this.validatedWorktrees.set(chat.config.id, {
+      sourceDirectory: chat.config.directory,
+      persistedPath,
+      canonicalPath,
+    });
   }
 
   hasEstablishedWorkspaceContext(chat: Chat): boolean {
@@ -159,13 +204,24 @@ export class ChatWorktreeService implements ChatWorktreePort {
       if (!worktreePath) {
         throw new DomainError("chat_directory_unavailable", "The chat worktree has not been prepared. Nothing was created.");
       }
+      const cachedPath = this.getCachedManagedWorktreePath(chat);
+      if (cachedPath) {
+        return { chat, directory: cachedPath };
+      }
       const executor = await this.executorProvider.getCommandExecutorAsync(getChatWorkspaceId(chat), chat.config.directory);
       throwIfAborted(options.signal);
       const git = GitService.withExecutor(executor);
+      const canonicalPath = await git.assertCanonicalManagedWorktreePath(chat.config.directory, chat.config.id, worktreePath);
+      this.rememberValidatedWorktree(chat, worktreePath, canonicalPath);
       return {
         chat,
-        directory: await git.assertCanonicalManagedWorktreePath(chat.config.directory, chat.config.id, worktreePath),
+        directory: canonicalPath,
       };
+    }
+
+    const cachedPath = this.getCachedManagedWorktreePath(chat);
+    if (cachedPath && !this.pendingWorktreePreparations.has(chat.config.id)) {
+      return { chat, directory: cachedPath };
     }
 
     const prepared = await this.ensureWorktree(chat, { signal: options.signal });
@@ -262,6 +318,7 @@ export class ChatWorktreeService implements ChatWorktreePort {
       }
     }
 
+    this.rememberValidatedWorktree(chat, worktreePath, worktreePath);
     return {
       originalBranch,
       workingBranch,
@@ -286,7 +343,12 @@ export class ChatWorktreeService implements ChatWorktreePort {
   prepareWorktreeInBackground(chat: Chat): void {
     // Worktree preparation is intentionally detached from chat creation, but
     // owns its error state so a rejected promise cannot become silent.
-    void this.prepareAndPersistWorktree(chat).catch(async (error) => {
+    void this.prepareAndPersistWorktree(chat).then((prepared) => {
+      const directory = prepared.state.worktree?.worktreePath;
+      if (directory && prepared.state.status === "idle" && !prepared.state.session?.id) {
+        this.onWorktreeReady?.(prepared, directory);
+      }
+    }).catch(async (error) => {
       try {
         await this.persistPreparationFailure(chat, error);
       } catch (failureError) {
@@ -299,6 +361,7 @@ export class ChatWorktreeService implements ChatWorktreePort {
   }
 
   async cleanupWorktree(chat: Chat): Promise<void> {
+    this.invalidateCachedWorktree(chat.config.id);
     const group = chat.state.worktree?.group;
     if (group && chat.config.useWorktree) {
       if (group.ownerChatId !== chat.config.id) throw new Error("Cannot remove a repository group owned by another chat.");

@@ -33,6 +33,8 @@ interface Conversation {
   translator: CopilotEventTranslator;
   unsubscribe: () => void;
   activeControlTurn?: { context?: ClankyControlContext; abort: AbortController };
+  currentModelId?: string;
+  currentReasoningEffort?: string;
   admitting?: boolean;
 }
 
@@ -103,8 +105,10 @@ export class CopilotSessionService {
   private async createNative(options: CreateSessionOptions): Promise<AgentSession> {
     if (!options.ownership) throw new HarnessError("harness_session_not_owned", "Native conversations require Clanky ownership.");
     if (options.directory !== this.runtime.directory) throw new HarnessError("harness_session_not_owned", "Native conversations must use their selected execution host directory.");
-    const choice = options.model ? await this.catalog.requireModel(options.model) : undefined;
-    const tools = await this.nativeTools(options.ownership);
+    const [choice, tools] = await Promise.all([
+      options.model ? this.catalog.requireModel(options.model) : Promise.resolve(undefined),
+      this.nativeTools(options.ownership),
+    ]);
     const session = await this.runtime.client.createSession({
       workingDirectory: options.directory,
       enableConfigDiscovery: true,
@@ -241,8 +245,10 @@ export class CopilotSessionService {
   async send(sessionId: string, prompt: PromptInput): Promise<void> {
     await this.admit(sessionId, async (conversation) => {
       await this.requireIdle(conversation);
-      if (prompt.model) await this.applyModel(conversation, prompt.model.modelID, prompt.model.variant);
-      await this.requireIdle(conversation);
+      if (prompt.model) {
+        const changed = await this.applyModel(conversation, prompt.model.modelID, prompt.model.variant, { alreadyIdle: true });
+        if (changed) await this.requireIdle(conversation);
+      }
       this.beginControlTurn(conversation, prompt.controlContext);
       conversation.translator.beginPrompt();
       try {
@@ -255,20 +261,36 @@ export class CopilotSessionService {
   }
 
   async setModel(sessionId: string, modelID: string, variant?: string): Promise<ConfigOption[]> {
-    return await this.admit(sessionId, (conversation) => this.applyModel(conversation, modelID, variant));
+    return await this.admit(sessionId, async (conversation) => {
+      await this.applyModel(conversation, modelID, variant);
+      return conversation.info.configOptions ?? [];
+    });
   }
 
-  private async applyModel(conversation: Conversation, modelID: string, variant?: string): Promise<ConfigOption[]> {
+  private async applyModel(
+    conversation: Conversation,
+    modelID: string,
+    variant?: string,
+    options?: { alreadyIdle?: boolean },
+  ): Promise<boolean> {
     const choice = await this.catalog.requireModel(modelID, variant);
+    if (
+      conversation.currentModelId === choice.model.id
+      && (variant === undefined || (conversation.currentReasoningEffort ?? "") === (choice.reasoningEffort ?? ""))
+    ) {
+      return false;
+    }
     const current = await conversation.native.rpc.model.getCurrent();
+    conversation.currentModelId = current.modelId;
+    conversation.currentReasoningEffort = current.reasoningEffort ?? "";
     if (current.modelId === choice.model.id
       && (variant === undefined || (current.reasoningEffort ?? "") === (choice.reasoningEffort ?? ""))) {
-      return conversation.info.configOptions ?? [];
+      return false;
     }
-    await this.requireIdle(conversation);
+    if (!options?.alreadyIdle) await this.requireIdle(conversation);
     await conversation.native.setModel(choice.model.id, { reasoningEffort: choice.reasoningEffort });
     await this.refreshInfo(conversation);
-    return conversation.info.configOptions ?? [];
+    return true;
   }
 
   private async requireIdle(conversation: Conversation): Promise<void> {
@@ -358,8 +380,12 @@ export class CopilotSessionService {
   }
 
   private async refreshInfo(conversation: Conversation): Promise<void> {
-    const current = await conversation.native.rpc.model.getCurrent();
-    const models = await this.catalog.getModels();
+    const [current, models] = await Promise.all([
+      conversation.native.rpc.model.getCurrent(),
+      this.catalog.getModels(),
+    ]);
+    conversation.currentModelId = current.modelId;
+    conversation.currentReasoningEffort = current.reasoningEffort ?? "";
     const model = models.find((entry) => entry.modelID === current.modelId);
     conversation.info.model = current.modelId;
     conversation.info.configOptions = [{

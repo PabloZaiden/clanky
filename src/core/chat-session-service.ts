@@ -27,8 +27,10 @@ import { WorkerMcpProxy } from "./worker-mcp-proxy";
 import { computeWorkspaceMcpSignature, type HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
 import { MeshHarnessBackend } from "../backends/mesh-harness-backend";
 import { createLogger } from "@pablozaiden/webapp/server";
-import { requireExecutionOwnerUserId } from "../context/user-context";
+import { requireExecutionOwnerUser, requireExecutionOwnerUserId, runWithExecutionOwner } from "../context/user-context";
+import type { CurrentUser } from "@/platform/contracts";
 import { createOwnedHarnessSession, resumeOwnedHarnessSession } from "./harness-session";
+import { requireMatchingHarnessBinding } from "../backends/harness-binding";
 import { HarnessError } from "../backends/harness-errors";
 import { logHarnessFailure, runHarnessOperation } from "../backends/harness-diagnostics";
 import { harnessActivityService } from "./harness-activity-service";
@@ -53,6 +55,23 @@ import type {
 
 const log = createLogger("chat-session-service");
 
+const PREWARM_IDLE_TTL_MS = 3 * 60_000;
+const MAX_CONCURRENT_PREWARMS = 2;
+
+interface InflightConnection {
+  promise: Promise<Backend>;
+  directory: string;
+  controlTools: boolean;
+  mcpSignature: string;
+  controller: AbortController;
+  background: boolean;
+}
+
+interface PrewarmedChatEntry {
+  timer: ReturnType<typeof setTimeout>;
+  owner: CurrentUser;
+}
+
 export interface ChatSessionServiceDependencies {
   state: ChatStatePort;
   worktree: ChatWorktreePort;
@@ -61,6 +80,7 @@ export interface ChatSessionServiceDependencies {
     "getBackendAsync" | "getChatBackend" | "getInitializedContextBackend" | "disconnectChat" | "createBackendForExecutionHost" | "getConnectedExecutionHostBackend" | "getWorkspaceSettings"
   >;
   hasActiveStream?: (chatId: string) => boolean;
+  isLiveObservedSession?: (chatId: string, backend: Backend, binding: HarnessConversationBinding) => boolean;
   onHarnessEvent?: (chatId: string, binding: HarnessConversationBinding, event: HarnessEvent) => Promise<void>;
   onNativeSession?: (chat: Chat, backend: Backend, binding: HarnessConversationBinding, recover: boolean | "live", signal?: AbortSignal) => Promise<void>;
   onNativeDisconnect?: (chatId: string) => Promise<void>;
@@ -74,9 +94,15 @@ export class ChatSessionService implements ChatSessionPort {
     "getBackendAsync" | "getChatBackend" | "getInitializedContextBackend" | "disconnectChat" | "createBackendForExecutionHost" | "getConnectedExecutionHostBackend" | "getWorkspaceSettings"
   >;
   private readonly hasActiveStream: (chatId: string) => boolean;
+  private readonly isLiveObservedSession?: (chatId: string, backend: Backend, binding: HarnessConversationBinding) => boolean;
   private readonly directChatBackends = new Map<string, Backend>();
   private readonly connectedControlStates = new WeakMap<Backend, boolean>();
   private readonly connectedMcpSignatures = new WeakMap<Backend, string>();
+  private readonly sessionCustomInstructions = new WeakMap<Backend, Map<string, string | undefined>>();
+  private readonly inflightConnections = new Map<string, InflightConnection>();
+  private readonly prewarmedChats = new Map<string, PrewarmedChatEntry>();
+  private activeBackgroundPrewarms = 0;
+  private shuttingDown = false;
   private readonly localMcpProxies = new Map<string, { workspaceId: string; proxy: WorkerMcpProxy }>();
   private readonly onHarnessEvent: ChatSessionServiceDependencies["onHarnessEvent"];
   private readonly onNativeSession: ChatSessionServiceDependencies["onNativeSession"];
@@ -87,6 +113,7 @@ export class ChatSessionService implements ChatSessionPort {
     this.worktree = dependencies.worktree;
     this.backendManager = dependencies.backendManager ?? backendManager;
     this.hasActiveStream = dependencies.hasActiveStream ?? (() => false);
+    this.isLiveObservedSession = dependencies.isLiveObservedSession;
     this.onHarnessEvent = dependencies.onHarnessEvent;
     this.onNativeSession = dependencies.onNativeSession;
     this.onNativeDisconnect = dependencies.onNativeDisconnect;
@@ -184,16 +211,189 @@ export class ChatSessionService implements ChatSessionPort {
     return harnessActivityService.stopActivity({ kind: "chat", id: chatId }, binding, backend, activityId);
   }
 
+  prewarmChatBackend(chat: Chat, workingDirectory?: ChatDirectoryResolution): void {
+    const chatId = chat.config.id;
+    if (this.shuttingDown || this.activeBackgroundPrewarms >= MAX_CONCURRENT_PREWARMS) {
+      return;
+    }
+    if (chat.state.status !== "idle" || chat.state.session?.id || this.hasActiveStream(chatId)) {
+      return;
+    }
+    if (this.inflightConnections.has(chatId) || this.getInitializedChatBackend(chatId)?.isConnected()) {
+      return;
+    }
+    let resolvedWorking = workingDirectory;
+    if (!isExecutionHostChat(chat)) {
+      if (chat.config.useWorktree) {
+        const worktreePath = workingDirectory?.directory ?? chat.state.worktree?.worktreePath;
+        if (!worktreePath || chat.state.worktree?.group) {
+          return;
+        }
+        resolvedWorking = { chat, directory: worktreePath };
+      } else {
+        if (chat.config.baseBranch?.trim()) {
+          return;
+        }
+        resolvedWorking = { chat, directory: chat.config.directory };
+      }
+    }
+
+    let owner: CurrentUser;
+    try {
+      owner = requireExecutionOwnerUser();
+    } catch {
+      return;
+    }
+
+    this.activeBackgroundPrewarms += 1;
+    const controller = new AbortController();
+    void runWithExecutionOwner(owner, async () => {
+      try {
+        await this.ensureBackendConnected(
+          chat,
+          { signal: controller.signal, background: true },
+          resolvedWorking,
+        );
+        if (controller.signal.aborted || this.shuttingDown) {
+          return;
+        }
+        const latest = await this.state.getChatSummary(chatId);
+        if (!latest || latest.state.status === "done" || this.shuttingDown) {
+          if (!latest?.state.session?.id && !this.hasActiveStream(chatId)) {
+            await this.disconnectChat(chatId).catch(() => undefined);
+          }
+          return;
+        }
+        if (latest.state.status !== "idle" || latest.state.session?.id || this.hasActiveStream(chatId)) {
+          return;
+        }
+        this.armPrewarmIdleTimer(chatId, owner);
+      } catch (error) {
+        log.debug("Background chat backend pre-warm did not complete", {
+          chatId,
+          error: String(error),
+        });
+      } finally {
+        this.activeBackgroundPrewarms = Math.max(0, this.activeBackgroundPrewarms - 1);
+      }
+    });
+  }
+
+  private armPrewarmIdleTimer(chatId: string, owner: CurrentUser): void {
+    this.clearPrewarmTimer(chatId);
+    const timer = setTimeout(() => {
+      const entry = this.prewarmedChats.get(chatId);
+      if (!entry || entry.timer !== timer) {
+        return;
+      }
+      this.prewarmedChats.delete(chatId);
+      void runWithExecutionOwner(entry.owner, async () => {
+        try {
+          if (this.hasActiveStream(chatId) || this.inflightConnections.has(chatId)) {
+            return;
+          }
+          const latest = await this.state.getChatSummary(chatId);
+          if (latest && (latest.state.session?.id || latest.state.status !== "idle")) {
+            return;
+          }
+          await this.disconnectChat(chatId);
+        } catch (error) {
+          log.debug("Pre-warmed chat idle cleanup failed", { chatId, error: String(error) });
+        }
+      });
+    }, PREWARM_IDLE_TTL_MS);
+    timer.unref?.();
+    this.prewarmedChats.set(chatId, { timer, owner });
+  }
+
+  private clearPrewarmTimer(chatId: string): boolean {
+    const entry = this.prewarmedChats.get(chatId);
+    if (!entry) {
+      return false;
+    }
+    clearTimeout(entry.timer);
+    this.prewarmedChats.delete(chatId);
+    return true;
+  }
+
+  async cancelPrewarm(chatId: string, options: { disconnectIfUnused?: boolean } = {}): Promise<void> {
+    const hadPrewarmed = this.clearPrewarmTimer(chatId);
+    const inflight = this.inflightConnections.get(chatId);
+    let cancelledInflight = false;
+    if (inflight?.background) {
+      cancelledInflight = true;
+      inflight.controller.abort();
+      await inflight.promise.catch(() => undefined);
+    }
+    if (options.disconnectIfUnused && (hadPrewarmed || cancelledInflight) && !this.hasActiveStream(chatId)) {
+      const latest = await this.state.getChatSummary(chatId);
+      if (!latest || !latest.state.session?.id) {
+        await this.disconnectChat(chatId).catch(() => undefined);
+      }
+    }
+  }
+
+  async shutdown(): Promise<void> {
+    this.shuttingDown = true;
+    const prewarmedEntries = [...this.prewarmedChats.entries()];
+    for (const [chatId, entry] of prewarmedEntries) {
+      clearTimeout(entry.timer);
+      this.prewarmedChats.delete(chatId);
+    }
+    const backgroundInflights: Array<{ chatId: string; inflight: InflightConnection }> = [];
+    for (const [chatId, inflight] of this.inflightConnections.entries()) {
+      if (inflight.background) {
+        inflight.controller.abort();
+        backgroundInflights.push({ chatId, inflight });
+      }
+    }
+    await Promise.allSettled(backgroundInflights.map(({ inflight }) => inflight.promise));
+    await Promise.allSettled(
+      prewarmedEntries.map(([chatId, entry]) =>
+        runWithExecutionOwner(entry.owner, async () => {
+          if (!this.hasActiveStream(chatId)) {
+            await this.disconnectChat(chatId).catch(() => undefined);
+          }
+        }),
+      ),
+    );
+  }
+
   async ensureBackendConnected(
     chat: Chat,
-    options: ReconnectChatOptions & { releaseOnly?: boolean } = {},
+    options: ReconnectChatOptions & { releaseOnly?: boolean; background?: boolean } = {},
     workingDirectory?: ChatDirectoryResolution,
   ): Promise<Backend> {
+    const chatId = chat.config.id;
+    if (!options.background) {
+      this.clearPrewarmTimer(chatId);
+    }
     if (isExecutionHostChat(chat)) {
-      if (!options.releaseOnly) await this.state.updateStartupStage(chat, "connecting_provider", {
-        expectedStatus: chat.state.status,
-      });
-      return await this.ensureExecutionHostBackendConnected(chat, options);
+      const source = chat.config.source;
+      const directory = source?.kind === "execution_host"
+        ? (source.directory || chat.config.directory)
+        : chat.config.directory;
+      const existingInflight = this.inflightConnections.get(chatId);
+      if (existingInflight) {
+        if (existingInflight.directory === directory) {
+          return await this.joinInflightConnection(existingInflight, options);
+        }
+        if (!options.background && existingInflight.background) {
+          existingInflight.controller.abort();
+        }
+        await existingInflight.promise.catch(() => undefined);
+      }
+      if (!options.releaseOnly && !options.background) {
+        await this.state.updateStartupStage(chat, "connecting_provider", {
+          expectedStatus: chat.state.status,
+        });
+      }
+      return await this.runTrackedConnection(
+        chatId,
+        { directory, controlTools: false, mcpSignature: "", background: Boolean(options.background) },
+        options.signal,
+        (signal) => this.ensureExecutionHostBackendConnected(chat, { ...options, signal }),
+      );
     }
     const workspaceId = getChatWorkspaceId(chat);
     const workspace = await this.state.getWorkspace(workspaceId);
@@ -207,7 +407,7 @@ export class ChatSessionService implements ChatSessionPort {
       prepareWorkspace: !this.worktree.hasEstablishedWorkspaceContext(chat),
       signal: options.signal,
     }));
-    const stagedWorking = workingDirectory || options.releaseOnly
+    const stagedWorking = workingDirectory || options.releaseOnly || options.background
       ? working
       : {
           ...working,
@@ -225,6 +425,22 @@ export class ChatSessionService implements ChatSessionPort {
     const mcpTargets = runtimeMcp.targets;
     const stdioTargets = runtimeMcp.stdioTargets;
     const mcpSignature = computeWorkspaceMcpSignature(mcpTargets, stdioTargets);
+
+    const existingInflight = this.inflightConnections.get(chatId);
+    if (existingInflight) {
+      if (
+        existingInflight.directory === stagedWorking.directory
+        && existingInflight.controlTools === controlTools
+        && existingInflight.mcpSignature === mcpSignature
+      ) {
+        return await this.joinInflightConnection(existingInflight, options);
+      }
+      if (!options.background && existingInflight.background) {
+        existingInflight.controller.abort();
+      }
+      await existingInflight.promise.catch(() => undefined);
+    }
+
     const backendConnected = backend.isConnected();
     const directoryChanged = backendConnected && backend.getDirectory() !== stagedWorking.directory;
     const controlModeDiffers = backendConnected
@@ -237,99 +453,196 @@ export class ChatSessionService implements ChatSessionPort {
     const controlModeChanged = controlModeDiffers && canReloadConnectedBackend;
     const mcpModeChanged = mcpModeDiffers && canReloadConnectedBackend;
     if (!backendConnected || directoryChanged || controlModeChanged || mcpModeChanged) {
-      await this.onNativeDisconnect?.(chat.config.id);
-      await harnessActivityService.close({ kind: "chat", id: chat.config.id });
-      await this.stopLocalMcpProxy(chat.config.id);
-      const requiresRemoteReset = backendConnected
-        && (directoryChanged || controlModeChanged || mcpModeChanged);
-      if (requiresRemoteReset && backend.harness.capabilities.remoteContinuity === 1) {
-        if (!backend.releaseRemoteExecution) {
-          throw new HarnessError("harness_unsupported_feature", "The retained remote runtime cannot be explicitly released.");
-        }
-        try {
-          await backend.releaseRemoteExecution(options.signal);
-        } finally {
-          await backend.disconnect();
-        }
-      } else {
-        await backend.disconnect();
-      }
-      const control = controlTools ? await createExecutionControlConnection(
-        await managedContextIdentityResolver.forChat(stagedWorking.chat.config.id, workspaceId),
-      ) : undefined;
-      const workspaceSettings = await this.backendManager.getWorkspaceSettings(workspaceId);
-      let localProxy: WorkerMcpProxy | undefined;
-      let mcpServers: HarnessMcpProxyEndpoint[] | undefined;
-      let workspaceMcp: { workspaceId: string; ownerUserId: string } | undefined;
-      if (mcpTargets.length > 0 || stdioTargets.length > 0) {
-        if (backend instanceof MeshHarnessBackend) {
-          if (stdioTargets.length > 0) {
-            await workspaceMcpService.assertExecutionHostSupportsStdio(workspaceId, ownerUserId, options.signal);
-          }
-          workspaceMcp = { workspaceId, ownerUserId };
-        } else {
-          const endpoints: HarnessMcpProxyEndpoint[] = [];
-          if (mcpTargets.length > 0) {
-            localProxy = new WorkerMcpProxy(mcpTargets, {
-              refreshTarget: (serverId, expectedTokenVersion, forceRefresh) =>
-                workspaceMcpService.refreshProxyTarget({
-                  workspaceId,
-                  ownerUserId,
-                  serverId,
-                  expectedTokenVersion,
-                  forceRefresh,
-                }),
-            });
-            await localProxy.start();
-            this.localMcpProxies.set(chat.config.id, { workspaceId, proxy: localProxy });
-            endpoints.push(...localProxy.getEndpoints());
-          }
-          for (const target of stdioTargets) {
-            endpoints.push({
-              transport: "stdio",
-              serverId: target.serverId,
-              serverKey: target.serverKey,
-              name: target.name,
-              command: target.command,
-              args: target.args,
-              ...(target.cwd ? { cwd: target.cwd } : {}),
-              env: target.env,
-            });
-          }
-          mcpServers = endpoints;
-        }
-      }
-      const workspaceSecrets: WorkspaceSecretResolver | undefined = options.releaseOnly
-        ? undefined
-        : {
-            listNames: () => workspaceSecretService.listSecretNames(workspaceId, ownerUserId),
-            resolve: (name) => workspaceSecretService.resolveSecretByName(workspaceId, name, ownerUserId),
-          };
-      try {
-        await runHarnessOperation({ adapter: backend.harness.capabilities.adapter, operation: "connect", chatId: chat.config.id }, async () => backend.connect({
-          ...buildConnectionConfig(
-            workspaceSettings,
-            stagedWorking.directory,
-            await sshKeyAccessService.environment(ownerUserId, { kind: "workspace", id: workspaceId }),
-          ),
-          control,
+      return await this.runTrackedConnection(
+        chatId,
+        {
+          directory: stagedWorking.directory,
           controlTools,
-          mcpServers,
-          workspaceMcp,
-          workspaceSecrets,
-          continuity: await this.continuityConfig(chat, options.releaseOnly),
-        }, options.signal));
-      } catch (error) {
-        if (localProxy) {
+          mcpSignature,
+          background: Boolean(options.background),
+        },
+        options.signal,
+        async (signal) => {
+          await this.onNativeDisconnect?.(chat.config.id);
+          await harnessActivityService.close({ kind: "chat", id: chat.config.id });
           await this.stopLocalMcpProxy(chat.config.id);
-        }
-        throw error;
-      }
-      this.connectedControlStates.set(backend, controlTools);
-      this.connectedMcpSignatures.set(backend, mcpSignature);
+          const requiresRemoteReset = backendConnected
+            && (directoryChanged || controlModeChanged || mcpModeChanged);
+          if (requiresRemoteReset && backend.harness.capabilities.remoteContinuity === 1) {
+            if (!backend.releaseRemoteExecution) {
+              throw new HarnessError("harness_unsupported_feature", "The retained remote runtime cannot be explicitly released.");
+            }
+            try {
+              await backend.releaseRemoteExecution(signal);
+            } finally {
+              await backend.disconnect();
+            }
+          } else {
+            await backend.disconnect();
+          }
+          const control = controlTools ? await createExecutionControlConnection(
+            await managedContextIdentityResolver.forChat(stagedWorking.chat.config.id, workspaceId),
+          ) : undefined;
+          const workspaceSettings = await this.backendManager.getWorkspaceSettings(workspaceId);
+          let localProxy: WorkerMcpProxy | undefined;
+          let mcpServers: HarnessMcpProxyEndpoint[] | undefined;
+          let workspaceMcp: { workspaceId: string; ownerUserId: string } | undefined;
+          if (mcpTargets.length > 0 || stdioTargets.length > 0) {
+            if (backend instanceof MeshHarnessBackend) {
+              if (stdioTargets.length > 0) {
+                await workspaceMcpService.assertExecutionHostSupportsStdio(workspaceId, ownerUserId, signal);
+              }
+              workspaceMcp = { workspaceId, ownerUserId };
+            } else {
+              const endpoints: HarnessMcpProxyEndpoint[] = [];
+              if (mcpTargets.length > 0) {
+                localProxy = new WorkerMcpProxy(mcpTargets, {
+                  refreshTarget: (serverId, expectedTokenVersion, forceRefresh) =>
+                    workspaceMcpService.refreshProxyTarget({
+                      workspaceId,
+                      ownerUserId,
+                      serverId,
+                      expectedTokenVersion,
+                      forceRefresh,
+                    }),
+                });
+                await localProxy.start();
+                this.localMcpProxies.set(chat.config.id, { workspaceId, proxy: localProxy });
+                endpoints.push(...localProxy.getEndpoints());
+              }
+              for (const target of stdioTargets) {
+                endpoints.push({
+                  transport: "stdio",
+                  serverId: target.serverId,
+                  serverKey: target.serverKey,
+                  name: target.name,
+                  command: target.command,
+                  args: target.args,
+                  ...(target.cwd ? { cwd: target.cwd } : {}),
+                  env: target.env,
+                });
+              }
+              mcpServers = endpoints;
+            }
+          }
+          const workspaceSecrets: WorkspaceSecretResolver | undefined = options.releaseOnly
+            ? undefined
+            : {
+                listNames: () => workspaceSecretService.listSecretNames(workspaceId, ownerUserId),
+                resolve: (name) => workspaceSecretService.resolveSecretByName(workspaceId, name, ownerUserId),
+              };
+          try {
+            await runHarnessOperation({ adapter: backend.harness.capabilities.adapter, operation: "connect", chatId: chat.config.id }, async () => backend.connect({
+              ...buildConnectionConfig(
+                workspaceSettings,
+                stagedWorking.directory,
+                await sshKeyAccessService.environment(ownerUserId, { kind: "workspace", id: workspaceId }),
+              ),
+              control,
+              controlTools,
+              mcpServers,
+              workspaceMcp,
+              workspaceSecrets,
+              continuity: await this.continuityConfig(chat, options.releaseOnly),
+            }, signal));
+          } catch (error) {
+            if (localProxy) {
+              await this.stopLocalMcpProxy(chat.config.id);
+            }
+            if (chat.config.useWorktree) {
+              this.worktree.invalidateCachedWorktree(chat.config.id);
+            }
+            throw error;
+          }
+          this.connectedControlStates.set(backend, controlTools);
+          this.connectedMcpSignatures.set(backend, mcpSignature);
+          return backend;
+        },
+      );
     }
 
     return backend;
+  }
+
+  private async joinInflightConnection(
+    inflight: InflightConnection,
+    options: ReconnectChatOptions & { background?: boolean },
+  ): Promise<Backend> {
+    if (!options.background && inflight.background) {
+      inflight.background = false;
+    }
+    const onAbort = options.signal
+      ? () => {
+          inflight.controller.abort(options.signal?.reason);
+        }
+      : undefined;
+    if (options.signal && onAbort) {
+      if (options.signal.aborted) {
+        onAbort();
+      } else {
+        options.signal.addEventListener("abort", onAbort, { once: true });
+      }
+    }
+    try {
+      return await raceWithAbort(inflight.promise, options.signal);
+    } finally {
+      if (options.signal && onAbort) {
+        options.signal.removeEventListener("abort", onAbort);
+      }
+    }
+  }
+
+  private async runTrackedConnection(
+    chatId: string,
+    meta: { directory: string; controlTools: boolean; mcpSignature: string; background: boolean },
+    externalSignal: AbortSignal | undefined,
+    connect: (signal: AbortSignal) => Promise<Backend>,
+  ): Promise<Backend> {
+    const controller = new AbortController();
+    const onAbort = externalSignal
+      ? () => {
+          controller.abort(externalSignal.reason);
+        }
+      : undefined;
+    if (externalSignal && onAbort) {
+      if (externalSignal.aborted) {
+        onAbort();
+      } else {
+        externalSignal.addEventListener("abort", onAbort, { once: true });
+      }
+    }
+    let entry!: InflightConnection;
+    const promise = (async () => {
+      try {
+        return await connect(controller.signal);
+      } finally {
+        if (externalSignal && onAbort) {
+          externalSignal.removeEventListener("abort", onAbort);
+        }
+        if (this.inflightConnections.get(chatId) === entry) {
+          this.inflightConnections.delete(chatId);
+        }
+      }
+    })();
+    entry = {
+      promise,
+      directory: meta.directory,
+      controlTools: meta.controlTools,
+      mcpSignature: meta.mcpSignature,
+      controller,
+      background: meta.background,
+    };
+    this.inflightConnections.set(chatId, entry);
+    return await promise;
+  }
+
+  private rememberSessionCustomInstructions(backend: Backend, nativeId: string, customInstructions: string | undefined): void {
+    let sessions = this.sessionCustomInstructions.get(backend);
+    if (!sessions) {
+      sessions = new Map();
+      this.sessionCustomInstructions.set(backend, sessions);
+    }
+    sessions.set(nativeId, customInstructions);
   }
 
   async ensureSession(
@@ -344,9 +657,29 @@ export class ChatSessionService implements ChatSessionPort {
     throwIfAborted(options?.signal);
     if (chat.state.session?.id) {
       let existing: Awaited<ReturnType<typeof resumeOwnedHarnessSession>>;
+      let customInstructions: string | undefined;
       try {
         const context = await this.sessionContext(chat, backend);
-        const customInstructions = await this.resolveCustomInstructions(chat);
+        customInstructions = await this.resolveCustomInstructions(chat);
+        const storedBinding = chat.state.session.binding;
+        const expectedBinding: HarnessConversationBinding = {
+          ...context,
+          adapter: backend.harness.capabilities.adapter,
+          nativeId: chat.state.session.id,
+          ...(storedBinding?.htmlArtifacts === 1 ? { htmlArtifacts: 1 as const } : {}),
+        };
+        const recordedInstructions = this.sessionCustomInstructions.get(backend);
+        if (
+          storedBinding
+          && backend.isConnected()
+          && this.connectedMcpSignatures.get(backend) !== "\0stale"
+          && this.isLiveObservedSession?.(chat.config.id, backend, expectedBinding)
+          && recordedInstructions?.has(expectedBinding.nativeId)
+          && recordedInstructions.get(expectedBinding.nativeId) === customInstructions
+        ) {
+          requireMatchingHarnessBinding(JSON.stringify(storedBinding), expectedBinding);
+          return chat;
+        }
         existing = await raceWithAbort(
           runHarnessOperation({ adapter: backend.harness.capabilities.adapter, operation: "resume", chatId: chat.config.id },
             () => resumeOwnedHarnessSession(
@@ -369,6 +702,7 @@ export class ChatSessionService implements ChatSessionPort {
         await this.failLostSession(chat, error);
         throw error;
       }
+      this.rememberSessionCustomInstructions(backend, existing.id, customInstructions);
       if (existing.binding) chat = await this.state.updateState(chat, {
         ...chat.state, session: { id: existing.id, binding: existing.binding },
         ...(existing.continuity === "cold" ? {
@@ -470,6 +804,7 @@ export class ChatSessionService implements ChatSessionPort {
     }, {
       expectedStatus: options.signal ? stagedWorking.chat.state.status : undefined,
     });
+    this.rememberSessionCustomInstructions(backend, session.id, customInstructions);
     if (session.binding) await this.observe(chat.config.id, session.binding, backend);
     return await this.state.getChat(chat.config.id) ?? created;
   }
@@ -530,6 +865,7 @@ export class ChatSessionService implements ChatSessionPort {
       if (!existing) {
         throw new HarnessError("harness_session_not_found", "The saved harness session is unavailable.");
       }
+      this.rememberSessionCustomInstructions(backend, existing.id, customInstructions);
       if (existing.continuity === "cold" || hasRemoteChatContinuity(reconnectingChat)
         && backend.harness.capabilities.remoteContinuity !== 1) {
         reconnectingChat = await this.state.mutateState(chat.config.id, (current) => ({
@@ -703,6 +1039,7 @@ export class ChatSessionService implements ChatSessionPort {
   }
 
   async disconnectChat(chatId: string, options: { preserveRemote?: boolean; signal?: AbortSignal } = {}): Promise<boolean> {
+    await this.cancelPrewarm(chatId, { disconnectIfUnused: false });
     const chat = await this.state.getChat(chatId);
     let backend = this.getInitializedChatBackend(chatId);
     if (!options.preserveRemote && chat && hasRemoteChatContinuity(chat) && !backend?.isConnected()) {

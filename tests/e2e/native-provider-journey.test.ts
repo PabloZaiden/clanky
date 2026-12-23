@@ -278,3 +278,69 @@ for (const provider of providers) {
     }
   });
 }
+
+test("opencode2 reconnects and recovers history via paginated message.list when /log emits only log.synced", async () => {
+  const application = await E2EApplication.create();
+  const emptyLogEnv = { OPENCODE_E2E_EMPTY_LOG: "1" };
+  try {
+    await installExternalNativeOpenCodeProvider(application.providerBinDirectory);
+    await application.start({ env: emptyLogEnv });
+    const host = (await application.json<Array<{ ref: Record<string, string> }>>("/api/execution-hosts"))
+      .data.find((entry) => entry.ref["kind"] === "local");
+    if (!host) throw new Error("Local execution host unavailable");
+    const workspace = (await application.json<{ id: string }>("/api/workspaces", {
+      method: "POST",
+      body: JSON.stringify({
+        name: "OpenCode 2.6.7 project", directory: application.runDirectory, executionHost: host.ref,
+        workspaceType: "directory", allowWorktrees: false, allowClankyContext: false,
+        serverSettings: { agent: { adapter: "opencode2", provider: "opencode" } },
+      }),
+    }, 201)).data;
+    const connected = (await application.json<Array<{
+      providerID: string; modelID: string; connected: boolean;
+    }>>(`/api/models?workspaceId=${workspace.id}`)).data.find((entry) => entry.connected);
+    if (!connected) throw new Error("opencode2 model unavailable");
+    const chat = (await application.json<Chat>("/api/chats", {
+      method: "POST",
+      body: JSON.stringify({
+        name: "OpenCode reconnect", workspaceId: workspace.id, useWorktree: false,
+        model: { providerID: connected.providerID, modelID: connected.modelID, variant: "" },
+      }),
+    }, 201)).data;
+    const path = `/api/chats/${chat.config.id}`;
+    const readChat = async (signal: AbortSignal) => (await application.json<Chat>(path, { signal })).data;
+    const readSnapshot = async () => (await application.json<Snapshot>(`${path}/snapshot?full=1`)).data;
+    const waitForIdle = async () => {
+      const state = await pollUntil(
+        readChat,
+        (value) => ["idle", "failed", "stopped"].includes(value.state.status),
+        { description: "opencode2 turn completion", timeoutMs: LIFECYCLE_TIMEOUT_MS, formatLastObserved: describeChat },
+      );
+      expect(state.state.status).toBe("idle");
+      return await readSnapshot();
+    };
+
+    // Turn 1 exercises live sequence-gap reconciliation when /log returns only log.synced.
+    await application.json(`${path}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ message: "First turn" }),
+    });
+    const turn1 = await waitForIdle();
+    expect(turn1.transcript.messages.some((m) => m.role === "assistant" && m.content.includes("Control results:"))).toBe(true);
+
+    // Cold restart forces resumeSession + readSessionHistory via paginated message.list.
+    await application.restart({ env: emptyLogEnv });
+    await application.json(`${path}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ message: "Second turn after cold restart" }),
+    });
+    const turn2 = await waitForIdle();
+    const assistantMessages = turn2.transcript.messages.filter((m) => m.role === "assistant");
+    expect(assistantMessages.length).toBeGreaterThanOrEqual(2);
+  } catch (error) {
+    console.error(await application.diagnostics());
+    throw error;
+  } finally {
+    await application.cleanup();
+  }
+});

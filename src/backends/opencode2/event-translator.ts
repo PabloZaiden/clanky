@@ -21,6 +21,12 @@ export class OpenCodeEventTranslator {
 
   get sequence(): number | undefined { return this.lastSequence; }
 
+  advanceSequence(sequence: number): void {
+    if (this.lastSequence === undefined || sequence > this.lastSequence) {
+      this.lastSequence = sequence;
+    }
+  }
+
   translate(event: OpenCodeEvent | SessionEventDurable, scope: HarnessEventScope): HarnessEvent[] {
     if ("durable" in event) {
       if (this.lastSequence !== undefined && event.durable.seq <= this.lastSequence) return [];
@@ -59,7 +65,7 @@ export class OpenCodeEventTranslator {
       case "session.execution.interrupted":
         return [wrap({ type: "prompt.complete", outcome: "interrupted" }), wrap({ type: "activity.changed" })];
       case "session.execution.failed":
-        return [wrap({ type: "error", ...this.translateFailure(event.data.error), message: event.data.error.message }), wrap({ type: "activity.changed" })];
+        return [wrap({ type: "error", ...translateOpenCodeFailure(event.data.error), message: event.data.error.message }), wrap({ type: "activity.changed" })];
       case "session.step.started":
         return this.startMessage(event.data.assistantMessageID).map(wrap);
       case "session.text.delta":
@@ -81,6 +87,9 @@ export class OpenCodeEventTranslator {
         this.messages.delete(event.data.assistantMessageID);
         return [wrap({ type: "message.complete", content, messageId: event.data.assistantMessageID })];
       }
+      case "session.step.failed":
+        this.messages.delete(event.data.assistantMessageID);
+        return [];
       case "session.reasoning.delta":
         return [wrap({ type: "reasoning.delta", content: event.data.delta,
           reasoningId: `${event.data.assistantMessageID}:${event.data.ordinal}` })];
@@ -122,40 +131,6 @@ export class OpenCodeEventTranslator {
     }
   }
 
-  private translateFailure(error: { type: string; status?: number; response?: { body: string }; retryAfterMs?: number }): {
-    code: string; details: Record<string, unknown>;
-  } {
-    let code = error.type;
-    if (error.response?.body.trimStart().startsWith("{")) {
-      try {
-        const body: unknown = JSON.parse(error.response.body);
-        const detail = isReadRecord(body) ? body["error"] : undefined;
-        if (isReadRecord(detail) && typeof detail["code"] === "string") code = detail["code"];
-      } catch (cause) {
-        if (!(cause instanceof SyntaxError)) throw cause;
-        createLogger("backends:opencode2").warn("Provider error response contains invalid JSON.");
-      }
-    }
-    if (
-      error.status === 401
-      || ["authentication_error", "invalid_api_key", "unauthorized", "auth_error"].includes(code)
-    ) {
-      return {
-        code: "harness_authentication_required",
-        details: { provider: "opencode", adapter: "opencode2", nativeCode: code, status: error.status },
-      };
-    }
-    const kind = ["insufficient_quota", "billing_error", "credit_balance_exhausted"].includes(code) ? "billing"
-      : ["usage_limit_exceeded", "quota_exceeded"].includes(code) ? "quota"
-        : error.status === 429 || ["rate_limit_exceeded", "rate_limit_error"].includes(code) ? "rate_limit" : undefined;
-    const failure = providerFailure(kind ? {
-      kind,
-      retryAt: providerRetryAt(error.retryAfterMs !== undefined && error.retryAfterMs >= 0
-        ? Date.now() + error.retryAfterMs : undefined),
-    } : undefined);
-    return { ...failure, details: { ...failure.details, nativeCode: code, status: error.status } };
-  }
-
   private startMessage(id: string): HarnessEventPayload[] {
     if (this.messages.has(id)) return [];
     if (this.messages.size >= 128) throw new HarnessError("harness_event_gap", "Native active-message observation capacity reached.");
@@ -167,4 +142,38 @@ export class OpenCodeEventTranslator {
     if (!name) throw new HarnessError("harness_event_gap", "A native tool has no observed identity.");
     return name;
   }
+}
+
+export function translateOpenCodeFailure(error: { type: string; status?: number; response?: { body: string }; retryAfterMs?: number }): {
+  code: string; details: Record<string, unknown>;
+} {
+  let code = error.type;
+  if (error.response?.body.trimStart().startsWith("{")) {
+    try {
+      const body: unknown = JSON.parse(error.response.body);
+      const detail = isReadRecord(body) ? body["error"] : undefined;
+      if (isReadRecord(detail) && typeof detail["code"] === "string") code = detail["code"];
+    } catch (cause) {
+      if (!(cause instanceof SyntaxError)) throw cause;
+      createLogger("backends:opencode2").warn("Provider error response contains invalid JSON.");
+    }
+  }
+  if (
+    error.status === 401
+    || ["authentication_error", "invalid_api_key", "unauthorized", "auth_error"].includes(code)
+  ) {
+    return {
+      code: "harness_authentication_required",
+      details: { provider: "opencode", adapter: "opencode2", nativeCode: code, status: error.status },
+    };
+  }
+  const kind = ["insufficient_quota", "billing_error", "credit_balance_exhausted"].includes(code) ? "billing"
+    : ["usage_limit_exceeded", "quota_exceeded"].includes(code) ? "quota"
+      : error.status === 429 || ["rate_limit_exceeded", "rate_limit_error"].includes(code) ? "rate_limit" : undefined;
+  const failure = providerFailure(kind ? {
+    kind,
+    retryAt: providerRetryAt(error.retryAfterMs !== undefined && error.retryAfterMs >= 0
+      ? Date.now() + error.retryAfterMs : undefined),
+  } : undefined);
+  return { ...failure, details: { ...failure.details, nativeCode: code, status: error.status } };
 }

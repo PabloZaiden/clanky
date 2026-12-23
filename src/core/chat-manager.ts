@@ -85,6 +85,8 @@ function createChatServices(emitter: SimpleEventEmitter<ChatEvent>): ChatService
     state,
     worktree,
     hasActiveStream: (chatId: string) => conversation?.hasActiveStream(chatId) ?? false,
+    isLiveObservedSession: (chatId, backend, binding) =>
+      conversation?.isLiveObservedSession(chatId, backend, binding) ?? false,
     onNativeSession: async (chat, backend, binding, recover, signal) => {
       if (!conversation) throw new Error("Chat conversation service is not initialized");
       await conversation.observeNativeSession({ chat, backend, binding, recover, signal });
@@ -92,6 +94,9 @@ function createChatServices(emitter: SimpleEventEmitter<ChatEvent>): ChatService
     onNativeDisconnect: async (chatId) => {
       await conversation?.stopNativeObservation(chatId);
     },
+  });
+  worktree.setWorktreeReadyHandler((chat, directory) => {
+    session.prewarmChatBackend(chat, { chat, directory });
   });
   const conversationService = new ChatConversationService({
     state,
@@ -190,6 +195,7 @@ export class ChatManager {
     for (const shutdown of [
       () => this.services.interaction.shutdown(),
       () => this.services.conversation.shutdown(),
+      () => this.services.session.shutdown(),
     ]) {
       try {
         await shutdown();

@@ -123,8 +123,11 @@ export class CodexSessionService {
       throw new HarnessError("harness_session_not_owned", "Native threads require a matching Clanky ownership binding.");
     }
     if (this.conversations.size >= 128) throw new HarnessError("harness_request_failed", "Native thread capacity reached.");
-    if (options.model) await this.dependencies.catalog.requireModel(options.model);
-    const dynamicTools = options.ownership.controlTools ? await this.nativeControlTools(options.ownership.controlChatId) : [];
+    const [, dynamicTools, threadConfig] = await Promise.all([
+      options.model ? this.dependencies.catalog.requireModel(options.model) : Promise.resolve(undefined),
+      options.ownership.controlTools ? this.nativeControlTools(options.ownership.controlChatId) : Promise.resolve([]),
+      this.buildThreadConfig(options.ownership.questionPolicy),
+    ]);
     if (options.ownership.secretFiles === 1) {
       dynamicTools.push(
         {
@@ -141,15 +144,15 @@ export class CodexSessionService {
         },
       );
     }
-    const threadConfig = await this.buildThreadConfig(options.ownership.questionPolicy);
+    const developerInstructions = await this.instructions({
+      ...options.ownership,
+      htmlArtifacts: dynamicTools.some((tool) => tool.name === "clanky_html_render") ? 1 : undefined,
+    }, dynamicTools.some((tool) => tool.name === "clanky_list_operations"), options.customInstructions);
     const result = await this.dependencies.runtime.rpc.request("thread/start", {
       cwd: options.directory, model: options.model, ephemeral: false,
       approvalPolicy: "never", sandbox: "danger-full-access", allowProviderModelFallback: false,
       config: threadConfig,
-      developerInstructions: await this.instructions({
-        ...options.ownership,
-        htmlArtifacts: dynamicTools.some((tool) => tool.name === "clanky_html_render") ? 1 : undefined,
-      }, dynamicTools.some((tool) => tool.name === "clanky_list_operations"), options.customInstructions),
+      developerInstructions,
       ...(dynamicTools ? { dynamicTools } : {}),
     });
     const binding: HarnessConversationBinding = {
@@ -375,9 +378,12 @@ export class CodexSessionService {
   async send(id: string, prompt: PromptInput): Promise<void> {
     await this.admit(id, async (conversation) => {
       await this.requireIdle(id);
+      const catalogWasCached = this.dependencies.catalog.hasCachedModels();
       const choice = prompt.model ? await this.dependencies.catalog.requireModel(prompt.model.modelID, prompt.model.variant) : undefined;
       const input = toCodexInput(prompt);
-      await this.requireIdle(id);
+      if (prompt.model && !catalogWasCached) {
+        await this.requireIdle(id);
+      }
       conversation.interrupting = false;
       this.beginControlTurn(conversation, prompt.controlContext);
       try {
