@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, type DependencyList } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, type DependencyList } from "react";
+import { ChatReadingPositions } from "../../hooks/chat-state-context";
+import type { ConversationViewerProps } from "./types";
 import { isDocumentVisible, useDocumentVisibility } from "../../hooks/useDocumentVisibility";
 import { isEditableShortcutTarget } from "../app-shell/shell-shortcuts";
 
@@ -8,8 +10,12 @@ function isNearBottom(element: HTMLElement): boolean {
   return element.scrollHeight - element.scrollTop - element.clientHeight <= BOTTOM_THRESHOLD_PX;
 }
 
-export function useStickyBottomScroll(dependencies: DependencyList) {
+export function useStickyBottomScroll(dependencies: DependencyList, readingWindow?: ConversationViewerProps["readingWindow"]) {
   const visible = useDocumentVisibility();
+  const positions = useContext(ChatReadingPositions);
+  const scrollKey = readingWindow?.chatId;
+  const cursor = useRef(readingWindow?.nextCursor);
+  useLayoutEffect(() => { cursor.current = readingWindow?.nextCursor; }, [readingWindow?.nextCursor]);
   const containerRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const isPinnedToBottomRef = useRef(true);
@@ -86,6 +92,33 @@ export function useStickyBottomScroll(dependencies: DependencyList) {
   const cancelPreservedScrollPosition = useCallback(() => {
     pendingPrependScrollRef.current = null;
   }, []);
+
+  useLayoutEffect(() => {
+    const container = containerRef.current;
+    if (!container || !scrollKey || !positions) return;
+    const position = positions.get(scrollKey);
+    const anchor = position && container.querySelector<HTMLElement>(`[data-message-anchor="${CSS.escape(position.message)}"]`);
+    isPinnedToBottomRef.current = true;
+    if (position && anchor) {
+      container.scrollTop += anchor.getBoundingClientRect().top - container.getBoundingClientRect().top - position.offset;
+      lastVisibleScrollTopRef.current = container.scrollTop;
+      isPinnedToBottomRef.current = false;
+    }
+    return () => {
+      positions.delete(scrollKey);
+      if (isPinnedToBottomRef.current) return;
+      const top = container.getBoundingClientRect().top;
+      const message = Array.from(container.querySelectorAll<HTMLElement>("[data-message-anchor]"))
+        .find((node) => node.getBoundingClientRect().bottom > top);
+      if (!message?.dataset["messageAnchor"]) return;
+      positions.set(scrollKey, {
+        message: message.dataset["messageAnchor"],
+        offset: message.getBoundingClientRect().top - top,
+        nextCursor: cursor.current,
+      });
+      if (positions.size > 50) positions.delete(positions.keys().next().value!);
+    };
+  }, [positions, scrollKey]);
 
   useLayoutEffect(() => {
     // WebKit can deliver a resumed scroll before its visibility event.

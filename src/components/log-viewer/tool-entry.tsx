@@ -25,7 +25,6 @@ interface ToolEntryProps {
   spacingClass: string;
   isActive?: boolean;
   toolPathDisplayRoot?: string;
-  fullWidth?: boolean;
   onLoadToolDetails?: (toolCallId: string) => Promise<ToolCallData | null>;
 }
 
@@ -184,7 +183,6 @@ export const ToolEntry = memo(function ToolEntry({
   spacingClass,
   isActive = false,
   toolPathDisplayRoot,
-  fullWidth = false,
   onLoadToolDetails,
 }: ToolEntryProps) {
   const isSummary = isToolCallSummary(tool);
@@ -228,7 +226,7 @@ export const ToolEntry = memo(function ToolEntry({
         ? "text-amber-950 dark:text-amber-200"
         : "text-amber-600 dark:text-amber-400";
   const shouldShowStatus = tool.status !== "completed";
-  const toolSummaryClassName = "rounded-md py-0.5 text-base leading-6 text-gray-400 transition hover:text-gray-600 dark:text-white/28 dark:hover:text-white/48";
+  const toolSummaryClassName = "rounded-md py-0.5 text-base leading-6 text-[var(--wapp-muted)]";
 
   const inputSummary = (
     <ActivityIndicator
@@ -342,7 +340,7 @@ export const ToolEntry = memo(function ToolEntry({
           {formatTime(timestamp, showDate)}
         </time>
       )}
-      <div className={fullWidth ? "min-w-0 w-full" : "min-w-0 max-w-[min(96%,72rem)]"}>
+      <div className="min-w-0 w-full">
         {isSummary || hasMeaningfulInput || hasOutput ? (
           <LazyDetails
             summary={inputSummary}

@@ -57,7 +57,7 @@ export const MessageEntry = memo(function MessageEntry({
   const answerStatus = isUser && msg.question ? getQuestionAnswerStatus(msg.question.status) : undefined;
   const shouldRenderMarkdown = markdownEnabled && msg.role === "assistant";
   const contentWidthClassName = isUser
-    ? "min-w-0 max-w-[min(88%,64rem)] space-y-2"
+    ? "min-w-0 max-w-[87%] space-y-2"
     : "min-w-0 w-full space-y-2";
   const sourceText = msg.content;
   const [translation, setTranslation] = useState<{ source: string; text: string } | null>(null);
@@ -123,10 +123,10 @@ export const MessageEntry = memo(function MessageEntry({
   }
 
   return (
-    <div className={`group ${spacingClass}`.trim()} data-message-role={msg.role}>
+    <div className={`group ${spacingClass}`.trim()} data-message-role={msg.role} data-message-anchor={msg.id}>
       {showTimestamp && (
         <time
-          className={`mb-1 block text-[11px] text-gray-500 ${isUser ? "text-right pr-1" : ""}`}
+          className={isUser ? "text-right" : undefined}
           dateTime={msg.timestamp}
         >
           {formatTime(msg.timestamp, showDate)}

@@ -1,11 +1,11 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useContext, useRef, useState } from "react";
 import { useToast } from "@pablozaiden/webapp/web";
 import type {
   Chat,
   ChatSnapshot,
 } from "@/shared";
 import { useTranscriptResource } from "../../hooks";
-import { useChatResourceState } from "../../hooks/chat-state-context";
+import { ChatReadingPositions, useChatResourceState } from "../../hooks/chat-state-context";
 import { apiRequest } from "../../lib/api-client";
 import {
   hasSameChatPresentation,
@@ -56,6 +56,7 @@ function mergeOperationalChatSnapshot(current: Chat | null, incoming: Chat): Cha
 export function useChatLifecycle(chatId: string, performanceDiagnostics: boolean): ChatLifecycleResult {
   const toast = useToast();
   const resourceState = useChatResourceState(chatId);
+  const position = useContext(ChatReadingPositions)?.get(chatId);
   const [isContinuingFromHistory, setIsContinuingFromHistory] = useState(false);
   const mountedChatIdRef = useRef(chatId);
   mountedChatIdRef.current = chatId;
@@ -68,6 +69,7 @@ export function useChatLifecycle(chatId: string, performanceDiagnostics: boolean
     baseUrl: `/api/chats/${encodeURIComponent(chatId)}`,
     metadataUrl: `/api/chats/${encodeURIComponent(chatId)}`,
     resourceState,
+    initialWindow: position && (position.nextCursor ? { since: position.nextCursor } : { full: true }),
     decodeSnapshot: decodeChatSnapshot,
     mergeResource: mergeOperationalChatSnapshot,
     isResourcePresentationEqual: hasSameChatPresentation,

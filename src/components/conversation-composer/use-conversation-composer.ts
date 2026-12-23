@@ -25,7 +25,6 @@ import {
   parseModelKey,
 } from "../ModelSelector";
 import { isVisualViewportReduced, useVisualViewport } from "@pablozaiden/webapp/web";
-import { useComposerSizing } from "../common";
 import { useAvailableModels } from "../../hooks/useAvailableModels";
 import {
   createRestoredComposerAttachments,
@@ -105,10 +104,8 @@ export function useConversationComposer({
   const previewActiveCountRef = useRef(0);
   const previewInFlightBytesRef = useRef(0);
   const visualViewport = useVisualViewport(true);
-  const isKeyboardVisible = isVisualViewportReduced(
-    visualViewport,
-    typeof window === "undefined" ? 0 : window.innerHeight,
-  );
+  const layoutHeight = typeof window === "undefined" ? 0 : window.innerHeight;
+  const isKeyboardVisible = isVisualViewportReduced(visualViewport, layoutHeight);
   const { models, modelsLoading } = useAvailableModels({
     workspaceId: modelEnabled ? modelWorkspaceId : undefined,
   });
@@ -358,14 +355,12 @@ export function useConversationComposer({
     && selectedModel.length > 0
     && selectedModel !== currentModelKey;
 
-  const submitMessage = useCallback(async (
-    messageOverride?: string,
-  ): Promise<void> => {
+  async function submitMessage(): Promise<void> {
     if (isSubmitting || externallyBusy || disabled) {
       return;
     }
 
-    const trimmedMessage = (messageOverride ?? messageRef.current).trim();
+    const trimmedMessage = messageRef.current.trim();
     const currentAttachments = attachmentsRef.current;
     const hasContent = trimmedMessage.length > 0 || currentAttachments.length > 0;
     if (active && !hasContent) {
@@ -428,42 +423,16 @@ export function useConversationComposer({
     } finally {
       setIsSubmitting(false);
     }
-  }, [
-    active,
-    attachmentsEnabled,
-    disabled,
-    draftPersistence,
-    externallyBusy,
-    hasModelChange,
-    isSubmitting,
-    onSubmit,
-    requireMessage,
-    requireMessageForAttachments,
-    selectedModel,
-    selectedModelEnabled,
-  ]);
+  }
 
-  useEffect(() => {
-    if (!voice) {
-      return;
-    }
-    return voice.registerDraft(
-      (transcript: string) => {
-        setMessage(transcript);
-      },
-      () => (
-        messageRef.current.trim()
-        || (attachmentsRef.current.length > 0 ? "attachment" : "")
-      ),
-      submitMessage,
-    );
-  }, [setMessage, submitMessage, voice]);
+  const registerDraft = voice?.registerDraft;
+  const cancelVoice = voice?.cancel;
+  useEffect(() => registerDraft?.((text) => {
+    const current = messageRef.current.trim();
+    setMessage(current ? `${current}\n\n${text}` : text);
+  }, hasDraft), [setMessage, registerDraft, hasDraft]);
 
-  useEffect(() => {
-    return () => {
-      voice?.cancel();
-    };
-  }, [voice?.cancel]);
+  useEffect(() => cancelVoice, [cancelVoice, draftId]);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
@@ -501,12 +470,6 @@ export function useConversationComposer({
     }
   }
 
-  const {
-    composerRef,
-    composerRows,
-    composerMinHeightClass,
-    composerPaddingClass,
-  } = useComposerSizing(message);
   const composerInstanceId = useId();
   const hasContent = message.trim().length > 0 || attachments.length > 0;
   const hasAttachmentWithoutMessage = requireMessageForAttachments
@@ -543,10 +506,8 @@ export function useConversationComposer({
     composerFormRef,
     composerTextareaRef,
     isKeyboardVisible,
-    composerRef,
-    composerRows,
-    composerMinHeightClass,
-    composerPaddingClass,
+    viewportHeight: visualViewport?.height ?? layoutHeight,
+    hasModelChange,
     modelSelectId: `${composerInstanceId}-model`,
     messageInputId: `${composerInstanceId}-message`,
     hasContent,

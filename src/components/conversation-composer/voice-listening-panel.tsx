@@ -1,179 +1,119 @@
-import { useEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
-import { Button, CloseIcon, RefreshIcon } from "../common";
-import type { VoiceRecorderStatus } from "../../hooks/useVoiceRecorder";
+import { useEffect, useRef, type KeyboardEvent } from "react";
+import { CloseIcon } from "../common";
 import { VOICE_MAX_RECORDING_MS } from "../../hooks/useVoiceRecorder";
+import type { ConversationComposerVoice } from "./types";
 
 function formatElapsed(milliseconds: number): string {
   const seconds = Math.floor(milliseconds / 1_000);
-  const minutes = Math.floor(seconds / 60);
-  return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-function VoiceActionButton({
-  label,
-  onClick,
-  children,
-}: {
-  label: string;
-  onClick: () => void;
-  children: ReactNode;
-}) {
+function MicrophoneLevels({ stream }: { stream: MediaStream }) {
+  const path = useRef<SVGPathElement>(null);
+
+  useEffect(() => {
+    if (!window.AudioContext || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    let context: AudioContext | undefined;
+    let frame = 0;
+    try {
+      context = new AudioContext();
+      const source = context.createMediaStreamSource(stream);
+      const analyser = context.createAnalyser();
+      analyser.fftSize = 1024;
+      source.connect(analyser);
+      const samples = new Float32Array(analyser.fftSize);
+      const levels = new Array<number>(27).fill(0);
+      let last = 0;
+      const draw = (time: number) => {
+        frame = requestAnimationFrame(draw);
+        if (time - last < 50) return;
+        last = time;
+        analyser.getFloatTimeDomainData(samples);
+        let peak = 0;
+        for (const sample of samples) peak = Math.max(peak, Math.abs(sample));
+        levels.shift();
+        levels.push(Math.min(12, 1 + Math.sqrt(peak) * 13));
+        path.current?.setAttribute("d", levels.map((level, i) => `M${i * 6 + 2} ${14 - level}v${2 * level}`).join(""));
+      };
+      frame = requestAnimationFrame(draw);
+    } catch {
+      // The recorder can run even when Web Audio metering isn't supported.
+    }
+    return () => {
+      cancelAnimationFrame(frame);
+      void context?.close();
+    };
+  }, [stream]);
+
   return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="sm"
-      className="wapp-action-menu-trigger wapp-action-menu-trigger-compact !h-8 !w-8 !p-0"
-      aria-label={label}
-      title={label}
-      onClick={onClick}
-    >
-      <span aria-hidden="true">{children}</span>
-    </Button>
+    <svg aria-hidden="true" className="max-w-full motion-reduce:hidden" width="160" height="28"
+      viewBox="0 0 160 28" stroke="var(--wapp-primary)" strokeWidth="3" strokeLinecap="round">
+      <path ref={path} />
+    </svg>
   );
 }
 
-export function VoiceListeningPanel({
-  className = "",
-  status,
-  elapsedMs,
-  error,
-  canRetryTranscription,
-  onStop,
-  onCancel,
-  onRetry,
-  onDismissError,
-}: {
-  className?: string;
-  status: VoiceRecorderStatus;
-  elapsedMs: number;
-  error: string | null;
-  canRetryTranscription: boolean;
-  onStop: () => void;
-  onCancel: () => void;
-  onRetry: () => Promise<void>;
-  onDismissError: () => void;
-}) {
+export function VoiceListeningPanel({ voice }: { voice: ConversationComposerVoice }) {
+  const { status, elapsedMs, stream, error, canRetryTranscription } = voice;
   const panelRef = useRef<HTMLElement>(null);
+  const listening = status === "listening";
+  const failed = status === "error";
+  const cancel = failed ? voice.dismissError : voice.cancel;
+  const cancelLabel = failed ? "Dismiss voice input error" : "Cancel voice input";
 
   useEffect(() => {
-    if (status !== "idle") {
-      panelRef.current?.focus();
-    }
+    panelRef.current?.focus({ preventScroll: true });
   }, [status]);
 
-  if (status === "idle") {
-    return null;
-  }
-
-  const listening = status === "listening";
-  const requesting = status === "requesting";
-  const transcribing = status === "transcribing";
-  const pending = requesting || transcribing;
-  let title = "Voice input failed";
-  if (listening) {
-    title = "Listening";
-  } else if (requesting) {
-    title = "Requesting microphone…";
-  } else if (transcribing) {
-    title = "Transcribing…";
-  }
-
   function handleKeyDown(event: KeyboardEvent<HTMLElement>): void {
-    if (event.key !== "Escape") {
-      return;
-    }
-    event.preventDefault();
-    if (listening || pending) {
-      onCancel();
-    } else {
-      onDismissError();
+    if (event.key === "Escape") {
+      event.preventDefault();
+      cancel();
     }
   }
 
   return (
-    <section
-      ref={panelRef}
-      aria-label="Voice input"
-      aria-busy={pending || undefined}
-      tabIndex={-1}
-      onKeyDown={handleKeyDown}
-      className={`border-t border-[var(--wapp-border-soft)] bg-[var(--wapp-surface)] px-3 py-2.5 text-[var(--wapp-text)] shadow-[var(--wapp-shadow)] sm:px-4 ${className}`}
-    >
-      <div className="mx-auto flex w-full max-w-7xl items-center gap-3">
-        <div
-          className={`flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full ${
-            listening
-              ? "bg-red-100 text-red-600 dark:bg-red-950/60 dark:text-red-300"
-              : status === "error"
-                ? "bg-red-100 text-red-600 dark:bg-red-950/60 dark:text-red-300"
-                : "bg-gray-100 text-gray-600 dark:bg-white/10 dark:text-gray-300"
-          }`}
-          aria-hidden="true"
-        >
-          {listening ? (
-            <span className="animate-pulse text-base leading-none">●</span>
-          ) : pending ? (
-            <span className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
-          ) : (
-            <span className="text-sm font-semibold leading-none">!</span>
-          )}
-        </div>
+    <div className="clanky-composer-dock">
+      <section
+        ref={panelRef}
+        aria-label="Voice input"
+        aria-busy={status === "requesting" || status === "transcribing"}
+        tabIndex={-1}
+        onKeyDown={handleKeyDown}
+        className="clanky-composer-box clanky-composer-voice"
+      >
+        <button type="button" aria-label={cancelLabel} title={cancelLabel} onClick={cancel}>
+          <CloseIcon size="h-5 w-5" />
+        </button>
         <div className="min-w-0 flex-1">
-          <p aria-live="polite" className="text-sm font-medium">
-            {title}
-          </p>
           {listening ? (
-            <p className="font-mono text-xs text-[var(--wapp-muted)]">
-              {formatElapsed(elapsedMs)} / {formatElapsed(VOICE_MAX_RECORDING_MS)}
-            </p>
-          ) : status === "error" ? (
-            <p role="alert" className="break-words text-xs text-red-600 dark:text-red-400">
+            <>
+              <p>Listening · <span title={`Limit: ${formatElapsed(VOICE_MAX_RECORDING_MS)}`}>{formatElapsed(elapsedMs)}</span></p>
+              {stream && <MicrophoneLevels stream={stream} />}
+            </>
+          ) : failed ? (
+            <p role="alert" className="max-h-24 overflow-auto break-words text-sm text-red-600 dark:text-red-400">
               {error ?? "The recording could not be transcribed."}
             </p>
-          ) : null}
-        </div>
-        <div className="flex flex-shrink-0 items-center gap-1.5">
-          {listening ? (
-            <>
-              <VoiceActionButton
-                label="Cancel voice input"
-                onClick={onCancel}
-              >
-                <CloseIcon />
-              </VoiceActionButton>
-              <VoiceActionButton
-                label="Stop recording"
-                onClick={onStop}
-              >
-                <span className="text-lg leading-none">↑</span>
-              </VoiceActionButton>
-            </>
-          ) : pending ? (
-            <VoiceActionButton
-              label="Cancel voice input"
-              onClick={onCancel}
-            >
-              <CloseIcon />
-            </VoiceActionButton>
           ) : (
-            <>
-              <VoiceActionButton
-                label="Dismiss voice input error"
-                onClick={onDismissError}
-              >
-                <CloseIcon />
-              </VoiceActionButton>
-              <VoiceActionButton
-                label={canRetryTranscription ? "Retry transcription" : "Retry microphone"}
-                onClick={() => void onRetry()}
-              >
-                <RefreshIcon />
-              </VoiceActionButton>
-            </>
+            <p role="status">{status === "requesting" ? "Requesting microphone…" : "Transcribing…"}</p>
           )}
         </div>
-      </div>
-    </section>
+        {listening && (
+          <button type="button" aria-label="Confirm recording" title="Confirm recording" onClick={voice.stop}>
+            <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none"
+              stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="m4 12 5 5L20 6" />
+            </svg>
+          </button>
+        )}
+        {failed && (
+          <button type="button" aria-label={canRetryTranscription ? "Retry transcription" : "Retry microphone"}
+            onClick={() => void voice.retry()}>
+            Retry
+          </button>
+        )}
+      </section>
+    </div>
   );
 }

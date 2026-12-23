@@ -1,6 +1,7 @@
 import { memo, useState } from "react";
 import type { WebAppRoute } from "@pablozaiden/webapp/web";
-import { ConfirmModal, DataList, Panel, useToast } from "@pablozaiden/webapp/web";
+import { ConfirmModal, DataList, useToast } from "@pablozaiden/webapp/web";
+import { DestinationIcon, DestinationSection } from "./destination-section";
 import { isWorkerUpdateJobTerminal, type WorkerUpdateJob } from "@/shared/worker-update";
 import type { DismissAllWorkerUpdateJobsResult } from "../../hooks/useWorkerUpdateJobs";
 import {
@@ -48,14 +49,14 @@ export const WorkerUpdateJobsSection = memo(function WorkerUpdateJobsSection({
   }
   return (
     <>
-      <Panel
+      <DestinationSection
         title="Worker updates"
+        icon={<DestinationIcon name="history" />}
         actions={hasTerminalJobs ? (
           <Button
             type="button"
             variant="ghost"
             size="xs"
-            tone="danger"
             loading={dismissingAll}
             onClick={() => setDismissConfirmOpen(true)}
           >
@@ -78,7 +79,7 @@ export const WorkerUpdateJobsSection = memo(function WorkerUpdateJobsSection({
             />
           ))}
         </DataList>
-      </Panel>
+      </DestinationSection>
       <ConfirmModal
         isOpen={dismissConfirmOpen}
         onClose={() => {

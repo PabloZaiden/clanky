@@ -124,6 +124,14 @@ export function MicrophoneIcon({ className = "", size = "h-4 w-4" }: IconProps) 
   );
 }
 
+export function WaveformIcon({ className = "", size = "h-4 w-4" }: IconProps) {
+  return (
+    <svg aria-hidden="true" className={`${size} ${className}`.trim()} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeWidth="2">
+      <path d="M2 10v4M7 5v14M12 2v20M17 7v10M22 10v4" />
+    </svg>
+  );
+}
+
 export function BellIcon({ className = "", size = "h-4 w-4", disabled = false }: IconProps & { disabled?: boolean }) {
   return (
     <svg

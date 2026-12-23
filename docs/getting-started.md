@@ -121,13 +121,14 @@ Open **Plan** in the chat's top-right menu to read the plan followed by
 stays visible below the documents on desktop and mobile. Switching back to the
 conversation preserves your draft and attachments; the files remain accessible
 during implementation, even in chats not started with planning.
-Use **Back to chat** above Plan, Diff, Activity, or a chat's Code Explorer to return
-to the messages without adding a separate title row.
+Use **Back to chat** above Plan, Diff or a chat's Code Explorer to return
+to the messages. Open **Activity** from the header to inspect subagent
+conversations, and close the panel to return to the chat.
 
-**Diff**, beside **Activity**, shows committed branch changes and pending
+**Diff**, in the chat's top-right menu, shows committed branch changes and pending
 changes, including new files. Individual patches load only when you expand a
-file; new-file line counts appear after opening it. Repository details live in
-the composer options panel containing **Usage**. A single compact row shows the
+file; new-file line counts appear after opening it. Select the chat title to
+open **Chat info** for repository details and **Usage**. A compact row shows the
 actual branch, truncated when needed; select it to copy the complete name.
 An existing PR appears as a linked number with a green open, red closed or
 purple merged icon. An open PR takes priority; otherwise the most recently

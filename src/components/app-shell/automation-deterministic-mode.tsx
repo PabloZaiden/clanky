@@ -27,15 +27,15 @@ export function AutomationDeterministicMode({
   testing,
 }: AutomationDeterministicModeProps) {
   return (
-    <section className="space-y-3 rounded-xl border border-gray-200 p-4 dark:border-gray-800">
+    <section className="space-y-3">
       <div>
-        <h2 className="text-sm font-semibold text-gray-900 dark:text-gray-100">Deterministic Mode (optional)</h2>
-        <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-          Deterministic Mode code replaces the scheduled prompt. Leave it empty to keep prompt mode
+        <h2 className="text-[17px] font-semibold tracking-tight">Deterministic mode</h2>
+        <p className="mt-1 text-sm text-(--wapp-muted)">
+          Code replaces the scheduled prompt. Leave the editor empty to run the prompt instead.
         </p>
       </div>
-      <div className="rounded-md border border-blue-200 bg-blue-50 px-3 py-3 text-xs text-blue-950 dark:border-blue-900/60 dark:bg-blue-950/30 dark:text-blue-100">
-        <p className="font-medium">Code contract</p>
+      <details className="rounded-xl bg-(--wapp-surface) px-4 py-2 text-sm">
+        <summary className="cursor-pointer py-2 font-medium">Code contract and examples</summary>
         <p className="mt-1">{DETERMINISTIC_AUTOMATION_CODE_CONTRACT.exportRule} {DETERMINISTIC_AUTOMATION_CODE_CONTRACT.asyncRule}</p>
         <div className="mt-3 space-y-3">
           <div>
@@ -67,7 +67,7 @@ export function AutomationDeterministicMode({
             </div>
           </div>
         </div>
-      </div>
+      </details>
       <div>
         <label htmlFor="automation-code" className="block text-sm font-medium text-gray-700 dark:text-gray-300">
           TypeScript code

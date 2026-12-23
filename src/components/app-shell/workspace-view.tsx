@@ -10,7 +10,7 @@ import {
 import type { WorkspaceSubscriptionLimitsResponse } from "@/contracts/schemas/harness-usage";
 import type { useChats } from "../../hooks";
 import type { UseTerminalSessionsResult } from "../../hooks/useTerminalSessions";
-import { Badge, Button } from "../common";
+import { ActivityIcon, Badge, Button, EditIcon, SlidersIcon } from "../common";
 import {
   DataList,
   EmptyState,
@@ -18,6 +18,7 @@ import {
   LoadingState,
   Panel,
   SelectField,
+  useLiveQuery,
   type ActionMenuItem,
   type WebAppRoute,
 } from "@pablozaiden/webapp/web";
@@ -28,7 +29,8 @@ import {
 } from "../../lib/private-items";
 import { OverviewWorkItem } from "./overview-work-item";
 import { apiRequest } from "../../lib/api-client";
-import { MarkdownRenderer } from "../MarkdownRenderer";
+import { DestinationIcon, DestinationSection } from "./destination-section";
+import { ScratchpadContent } from "./scratchpad-content";
 import { normalizeGitHubRepositoryUrl } from "../../lib/github-repository-url";
 import { isWorkspaceReadOnly } from "@/shared/workspace";
 import { buildWorkspaceWorkItems, type SidebarActiveWorkItem } from "./shell-types";
@@ -256,15 +258,12 @@ function WorkspaceSubscriptionPanel({
     ? `Updated ${relativeTime[0]!.toLowerCase()}${relativeTime.slice(1)}`
     : null;
   const observedTitle = usage ? new Date(usage.limits.observedAt).toLocaleString() : undefined;
-  const hasHeaderActions = Boolean(usage?.limits.plan || updatedLabel || canRefresh);
-
   return (
-    <Panel
-      data-testid="workspace-subscription-usage-card"
-      title="Subscription"
-      actions={
-        hasHeaderActions ? (
-          <div className="flex flex-wrap items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
+    <div data-testid="workspace-subscription-usage-card">
+      <div className="flex min-h-[57px] flex-wrap items-center justify-between gap-x-3 px-2.5">
+        <span className="font-medium">Subscription</span>
+        <div className="flex flex-wrap items-center gap-2 text-sm text-(--wapp-muted)">
+            {!usage ? <span>{checkedEmpty ? "No subscription limits reported" : "Not checked yet"}</span> : null}
             {usage?.limits.plan ? (
               <Badge variant="default">{usage.limits.plan}</Badge>
             ) : null}
@@ -282,11 +281,8 @@ function WorkspaceSubscriptionPanel({
                 Refresh
               </Button>
             ) : null}
-          </div>
-        ) : undefined
-      }
-      className="border-0"
-    >
+        </div>
+      </div>
       {usage ? (
         <SubscriptionLimitsList
           limits={usage.limits}
@@ -294,10 +290,8 @@ function WorkspaceSubscriptionPanel({
           nowMs={nowMs}
           className={usage.limits.items.length > 1 ? "grid gap-x-6 gap-y-3 sm:grid-cols-2" : "space-y-2.5"}
         />
-      ) : (
-        <EmptyState title={checkedEmpty ? "No subscription limits reported" : "Not checked yet"} />
-      )}
-    </Panel>
+      ) : null}
+    </div>
   );
 }
 
@@ -355,7 +349,18 @@ export function WorkspaceView({
     ),
     [workspace, relatedChats, showPrivateItems, standaloneSubscriptionLimits.limits],
   );
-  const historyDescription = "Chats marked as done.";
+  const branch = useLiveQuery({
+    enabled: workspace.workspaceType === "git" && !scratchpadPrivateHidden,
+    deps: [workspace.id, workspace.directory, workspace.executionHostBinding.targetKey],
+    load: async (signal) => {
+      const result = await apiRequest<{ currentBranch?: string }>(
+        `/api/git/branches?workspaceId=${encodeURIComponent(workspace.id)}`,
+        { signal, action: "Load workspace branch" },
+      );
+      return { workspaceId: workspace.id, name: result.currentBranch };
+    },
+  });
+  const openScratchpad = () => onNavigate({ view: "scratchpad", workspaceId: workspace.id });
 
   useEffect(() => {
     setOpenSwipeId(null);
@@ -376,18 +381,25 @@ export function WorkspaceView({
   }
 
   return (
-    <div className="min-w-0 space-y-6">
+    <div className="@container mx-auto min-w-0 max-w-[960px] space-y-5">
       {workspace.workspaceType === "git" && !scratchpadPrivateHidden ? (
-        <div className="flex flex-wrap justify-end gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-x-2">
+          {branch.data?.workspaceId === workspace.id && branch.data.name ? (
+            <span className="mr-auto flex min-w-0 max-w-full items-center gap-2.5">
+              <DestinationIcon name="branch" />
+              <code className="truncate rounded-md bg-(--wapp-surface) px-1.5 py-0.5 text-sm">{branch.data.name}</code>
+            </span>
+          ) : null}
           {!isWorkspaceReadOnly(workspace) ? (
             <Button
+              icon={<DestinationIcon name="down" />}
               onClick={() => void onPullLatestChanges()}
               loading={pullingLatestChanges}
             >
               {pullingLatestChanges ? "Pulling Latest Changes..." : "Pull Latest Changes"}
             </Button>
           ) : null}
-          <Button onClick={() => void openWorkspaceGitHubUrl(workspace, onError)}>
+          <Button icon={<DestinationIcon name="open" />} onClick={() => void openWorkspaceGitHubUrl(workspace, onError)}>
             Open in GitHub
           </Button>
         </div>
@@ -418,66 +430,67 @@ export function WorkspaceView({
               </div>
             </Panel>
           ) : null}
-      <Panel data-testid="workspace-activity-card" title="Activity" className="border-0">
-        {activityItems.length > 0 ? (
-          <DataList>
-            {activityItems.map(renderWorkItem)}
-          </DataList>
-        ) : (
-          <EmptyState title="No active items" description="There are no active chats or sessions in this workspace right now." />
-        )}
-      </Panel>
-      {(subscriptionUsage || canRefreshSubscriptionLimits) ? (
-        <WorkspaceSubscriptionPanel
-          usage={subscriptionUsage}
-          canRefresh={canRefreshSubscriptionLimits}
-          refreshing={standaloneSubscriptionLimits.refreshing}
-          checkedEmpty={standaloneSubscriptionLimits.checkedEmpty}
-          onRefresh={standaloneSubscriptionLimits.refresh}
-        />
-      ) : null}
-
-      <Panel className="border-0">
-        <h2 className="mb-3 text-base font-semibold leading-7">
-          {scratchpadPrivateHidden ? (
-            "Scratchpad"
-          ) : (
-            <button
-              type="button"
-              className="cursor-pointer text-left hover:text-blue-600 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:hover:text-blue-400 dark:focus-visible:outline-blue-400"
-              onClick={() => onNavigate({ view: "scratchpad", workspaceId: workspace.id })}
-            >
-              Scratchpad
-            </button>
-          )}
-        </h2>
-        <div className="max-h-96 min-h-20 min-w-0 overflow-auto rounded-lg border border-gray-200 bg-gray-50 p-4 dark:border-gray-800 dark:bg-neutral-950">
-          {scratchpadPrivateHidden ? (
-            <p className="text-sm text-gray-500 dark:text-gray-400">
-              Scratchpad content is hidden while private items are hidden.
-            </p>
-          ) : scratchpadPreview === null || scratchpadPreview.status === "loading" ? (
-            <LoadingState title="Loading Scratchpad" />
-          ) : scratchpadPreview.status === "error" ? (
-            <ErrorState
-              title="Unable to load Scratchpad preview"
-              description={scratchpadPreview.error}
-            />
-          ) : scratchpadPreview.content.trim().length === 0 ? (
-            <p className="text-sm text-gray-500 dark:text-gray-400">Scratchpad is empty.</p>
-          ) : (
-            <MarkdownRenderer content={scratchpadPreview.content} />
-          )}
+      <div className="grid items-start gap-5 @min-[740px]:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] @min-[740px]:gap-12">
+        <div className="min-w-0 space-y-5">
+          <DestinationSection data-testid="workspace-activity-card" title="Activity" icon={<ActivityIcon />}>
+            {activityItems.length > 0 ? (
+              <DataList>{activityItems.map(renderWorkItem)}</DataList>
+            ) : <EmptyState title="No active items" />}
+          </DestinationSection>
+          {historyItems.length > 0 ? (
+            <DestinationSection data-testid="workspace-history-card" title="History" icon={<DestinationIcon name="check" />}>
+              <DataList>{historyItems.map(renderWorkItem)}</DataList>
+            </DestinationSection>
+          ) : null}
         </div>
-      </Panel>
+        <DestinationSection
+          title={scratchpadPrivateHidden ? "Scratchpad" : (
+            <button type="button" className="hover:underline" onClick={openScratchpad}>Scratchpad</button>
+          )}
+          icon={<EditIcon />}
+          actions={scratchpadPrivateHidden ? null : (
+            <Button icon={<DestinationIcon name="open" />} onClick={openScratchpad}>Open</Button>
+          )}
+        >
+          <div className="max-h-96 min-h-20 min-w-0 overflow-auto rounded-xl bg-(--wapp-surface) px-5 py-4">
+            {scratchpadPrivateHidden ? (
+              <p className="text-sm text-(--wapp-muted)">
+                Scratchpad content is hidden while private items are hidden.
+              </p>
+            ) : scratchpadPreview === null || scratchpadPreview.status === "loading" ? (
+              <LoadingState title="Loading Scratchpad" />
+            ) : scratchpadPreview.status === "error" ? (
+              <ErrorState
+                title="Unable to load Scratchpad preview"
+                description={scratchpadPreview.error}
+              />
+            ) : scratchpadPreview.content.trim().length === 0 ? (
+              <p className="text-sm text-(--wapp-muted)">Scratchpad is empty.</p>
+            ) : (
+              <ScratchpadContent content={scratchpadPreview.content} />
+            )}
+          </div>
+        </DestinationSection>
+      </div>
 
       {workspace.sourceDirectory && workspace.provisioningHostBinding && (!workspace.access || workspace.access === "admin") ? (
         <WorkspaceEnvironmentPanel workspaceId={workspace.id} name={workspace.name} />
       ) : null}
-      {!workspace.access || workspace.access === "admin" ? (
-        <Panel title="Shared SSH keys">
-          <SshKeyAccess path={`/api/workspaces/${encodeURIComponent(workspace.id)}/ssh-key-access`} contextLabel="workspace" />
-        </Panel>
+      {subscriptionUsage || canRefreshSubscriptionLimits || !workspace.access || workspace.access === "admin" ? (
+        <DestinationSection title="Workspace" icon={<SlidersIcon />}>
+          {subscriptionUsage || canRefreshSubscriptionLimits ? (
+            <WorkspaceSubscriptionPanel
+              usage={subscriptionUsage}
+              canRefresh={canRefreshSubscriptionLimits}
+              refreshing={standaloneSubscriptionLimits.refreshing}
+              checkedEmpty={standaloneSubscriptionLimits.checkedEmpty}
+              onRefresh={standaloneSubscriptionLimits.refresh}
+            />
+          ) : null}
+          {!workspace.access || workspace.access === "admin" ? (
+            <SshKeyAccess path={`/api/workspaces/${encodeURIComponent(workspace.id)}/ssh-key-access`} contextLabel="workspace" />
+          ) : null}
+        </DestinationSection>
       ) : null}
 
       <ConfiguredAutomationsSection
@@ -490,13 +503,6 @@ export function WorkspaceView({
         isAutomationPrivateHidden={(automation) => shouldObscurePrivateItem(isEffectivelyPrivate(automation.config, [workspace]), showPrivateItems)}
       />
 
-      {historyItems.length > 0 ? (
-        <Panel data-testid="workspace-history-card" title="History" description={historyDescription} className="border-0">
-          <DataList>
-            {historyItems.map(renderWorkItem)}
-          </DataList>
-        </Panel>
-      ) : null}
     </div>
   );
 }

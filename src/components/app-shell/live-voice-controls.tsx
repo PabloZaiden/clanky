@@ -9,7 +9,7 @@ import type {
   LiveVoiceNativePermissionStatus,
   LiveVoiceShareableSources,
 } from "../../lib/live-voice-native-bridge";
-import { CloseIcon, MicrophoneIcon, RefreshIcon, SwitchCameraIcon, VideoCameraIcon } from "../common";
+import { CloseIcon, MicrophoneIcon, RefreshIcon, SwitchCameraIcon, VideoCameraIcon, WaveformIcon } from "../common";
 
 const CONTROL_BUTTON_CLASS_NAME = "wapp-action-menu-trigger wapp-action-menu-trigger-compact h-11 w-11 shrink-0";
 const PIP_OVERLAY_BUTTON_CLASS_NAME =
@@ -56,7 +56,6 @@ function AppIconBadge({
 }
 
 function VoiceIndicator({ voice }: { voice: UseLiveVoiceResult }) {
-  if (!voice.busy) return <MicrophoneIcon />;
   if (
     voice.restarting
     || voice.status === "connecting"
@@ -71,15 +70,16 @@ function VoiceIndicator({ voice }: { voice: UseLiveVoiceResult }) {
   const quiet = voice.muted || voice.paused;
   const level = quiet ? 0 : Math.max(0, Math.min(1, voice.inputLevel));
   const barProfiles = [
-    { base: 4, span: 10 },
-    { base: 6, span: 13 },
-    { base: 7, span: 12 },
-    { base: 5, span: 10 },
+    { base: 4, span: 6 },
+    { base: 10, span: 7 },
+    { base: 14, span: 6 },
+    { base: 8, span: 9 },
+    { base: 4, span: 6 },
   ];
   return (
     <span aria-hidden="true" className={`inline-flex h-5 w-5 items-center justify-center gap-0.5 ${quiet ? "opacity-50" : ""}`}>
       {barProfiles.map((profile, index) => {
-        const height = Math.round(profile.base + level * profile.span);
+        const height = quiet ? 4 : Math.round(profile.base + level * profile.span);
         return (
           <span
             key={index}
@@ -432,7 +432,7 @@ export function buildVoiceLauncherActions(
   if (voice.busy) return [];
   const label = voice.available ? "Start Live voice" : unavailableLabel;
   return [{
-    id: "live-voice", title: label, label, icon: <MicrophoneIcon />, systemImage: "mic",
+    id: "live-voice", title: label, label, icon: <WaveformIcon size="size-5" />, systemImage: "waveform",
     onAction: () => {
       if (voice.available) void voice.start();
       else onConfigure();
@@ -466,13 +466,13 @@ export function LiveVoiceControls({ voice, expanded, onToggleExpanded }: {
   const resumeLabel = resumeTargets.length > 0 ? `Resume ${resumeTargets.join(" · ")}` : null;
   return (
     <div role="group" aria-label="Live voice controls"
-      className={`flex min-w-0 items-center ${expanded
-        ? "clanky-live-voice-bar absolute inset-x-0 bottom-0 min-h-14 flex-wrap gap-x-1.5 gap-y-1 rounded-none border-t pt-1.5 pb-[max(var(--wapp-safe-area-bottom),0.375rem)] pl-[max(var(--wapp-main-safe-area-left),0.75rem)] pr-[max(var(--wapp-safe-area-right),0.75rem)] sm:min-h-[var(--wapp-sidebar-dock-height)]"
-        : "flex-wrap gap-1.5 p-1.5"}`}>
-      <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center"><VoiceIndicator voice={voice} /></span>
-      <div className="min-w-0 flex-1" role="status">
-        <span title={title} className="block truncate text-xs font-semibold">{title}</span>
-        <span title={status} className="block truncate text-xs text-slate-500 dark:text-slate-400">{status}</span>
+      className={`clanky-live-voice-bar flex min-w-0 flex-wrap items-center gap-1.5 ${expanded
+        ? "min-h-14 border-t pt-1.5 pb-[max(var(--wapp-safe-area-bottom),0.375rem)] pl-[max(var(--wapp-main-safe-area-left),0.75rem)] pr-[max(var(--wapp-safe-area-right),0.75rem)]"
+        : "clanky-live-dock rounded-xl p-1.5"}`}>
+      <span className="inline-flex size-5 shrink-0 items-center justify-center text-[var(--wapp-primary)]"><VoiceIndicator voice={voice} /></span>
+      <div className="min-w-16 flex-1" role="status">
+        <span title={title} className="block truncate text-sm font-semibold">{title}</span>
+        <span title={status} className={`block truncate text-[13px] ${voice.status === "active" && !voice.muted && !voice.paused && !voice.restarting ? "text-emerald-700 dark:text-emerald-300" : "text-[var(--wapp-muted)]"}`}>{status}</span>
       </div>
       {!expanded && voice.status === "active" && resumeLabel ? (
         <Button
@@ -487,7 +487,7 @@ export function LiveVoiceControls({ voice, expanded, onToggleExpanded }: {
           {resumeLabel}
         </Button>
       ) : null}
-      <div className="flex shrink-0 items-center gap-1.5">
+      <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1">
         {expanded && voice.status === "active" && resumeLabel ? (
           <Button
             type="button"
@@ -522,7 +522,7 @@ export function LiveVoiceControls({ voice, expanded, onToggleExpanded }: {
             <path strokeLinecap="round" strokeLinejoin="round" d="M11 5 6 9H3v6h3l5 4V5Zm4 3a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14" />
           </svg>
         </button> : null}
-        <button type="button" className={CONTROL_BUTTON_CLASS_NAME} title={stopLabel} aria-label={stopLabel}
+        <button type="button" className={`${CONTROL_BUTTON_CLASS_NAME} clanky-live-end`} title={stopLabel} aria-label={stopLabel}
           disabled={voice.status === "closing"} onClick={() => void voice.end()}>
           <CloseIcon />
         </button>

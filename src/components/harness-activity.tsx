@@ -1,12 +1,11 @@
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   DataList,
   DataListRow,
   EmptyState,
   ErrorState,
   LoadingState,
-  Page,
-  Panel,
+  Modal,
 } from "@pablozaiden/webapp/web";
 import { isChatBusyStatus } from "@/shared/chat";
 import type {
@@ -17,7 +16,10 @@ import type {
   HarnessConversationBinding,
 } from "@/shared/harness-control";
 import { apiRequest } from "../lib/api-client";
-import { BackBar, StateText, StatusBadge } from "./common";
+import { formatStatusLabel, StateText, StatusBadge, WorkspaceIconMark } from "./common";
+import { NameMark } from "./common/WorkspaceIdentity";
+import type { Workspace } from "@/shared";
+import "./chat-details/chat-sheet.css";
 import {
   getEffectiveHarnessInputAdmission,
   HarnessInputReconciliationProvider,
@@ -30,7 +32,7 @@ import type { Subagent, SubagentChatSummary } from "@/shared/subagent";
 import type { TranscriptFileLinkContext } from "./log-viewer";
 import { SubagentChatTranscript } from "./subagent-chat-transcript";
 import { SubagentTranscript } from "./subagent-transcript";
-import { useSavedSubagents } from "./use-saved-subagents";
+import type { useSavedSubagents } from "./use-saved-subagents";
 
 interface HarnessActivityProps {
   kind: "chat";
@@ -43,6 +45,8 @@ interface HarnessActivityProps {
   onInputUpdated?: () => Promise<void>;
   binding?: HarnessConversationBinding | null;
   fileLinkContext?: TranscriptFileLinkContext;
+  workspaces?: readonly Workspace[];
+  saved: ReturnType<typeof useSavedSubagents>;
 }
 
 const ToolActivityContext = createContext<{
@@ -110,6 +114,42 @@ export function HarnessToolActivity({ toolIds }: { toolIds: readonly string[] })
   );
 }
 
+function SubagentRow({ title, subtitle, status, workspace, location, onOpen, actions }: {
+  title: string;
+  subtitle: string;
+  status: string;
+  workspace?: Workspace;
+  location?: string;
+  onOpen: (trigger: HTMLButtonElement) => void;
+  actions?: ReactNode;
+}) {
+  return (
+    <div className="flex min-w-0 items-center">
+      <button
+        type="button"
+        className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-1 py-2.5 text-left hover:bg-[var(--wapp-surface-pill)]"
+        onClick={(event) => onOpen(event.currentTarget)}
+        aria-label={`Open transcript for ${title}`}
+        aria-description={`${subtitle} · ${formatStatusLabel(status)}`}
+      >
+        {workspace ? <WorkspaceIconMark workspace={workspace} size="size-6" /> : <NameMark name={location || title} size="size-6" />}
+        <span className="min-w-0 flex-1">
+          <span className="block truncate">{title}</span>
+          <span className="mt-0.5 block truncate text-[13px] text-[var(--wapp-muted)]">{subtitle}</span>
+        </span>
+        <StateText className={`shrink-0 text-[13px] ${
+          status === "done" || status === "completed" ? "text-[var(--wapp-toast-success)]"
+            : status === "failed" ? "text-[var(--wapp-danger)]" : "text-[var(--wapp-muted)]"
+        }`}>{formatStatusLabel(status)}</StateText>
+        <svg aria-hidden="true" className="size-5 shrink-0 text-[var(--wapp-primary)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6">
+          <path d="m9 5 7 7-7 7" />
+        </svg>
+      </button>
+      {actions}
+    </div>
+  );
+}
+
 function ActivityRow({
   activity,
   canStop,
@@ -118,38 +158,44 @@ function ActivityRow({
   onStop,
   onOpen,
   parentDescription,
+  workspace,
 }: {
   activity: HarnessActivity;
   canStop: boolean;
   stopping: boolean;
   disabled: boolean;
   onStop: () => void;
-  onOpen?: () => void;
+  onOpen?: (trigger: HTMLButtonElement) => void;
   parentDescription?: string;
+  workspace?: Workspace;
 }) {
+  const actions = canStop ? (
+    <button type="button" className="min-h-11 shrink-0 px-2 text-sm text-[var(--wapp-primary)] disabled:opacity-50" disabled={disabled || stopping} onClick={onStop}>
+      {stopping ? "Stopping" : "Stop"}
+    </button>
+  ) : undefined;
+  const model = activity.effectiveModel ?? activity.requestedModel ?? "Model not reported";
+  if (onOpen) {
+    return <SubagentRow title={activity.description} status={activity.status} workspace={workspace}
+      subtitle={[workspace?.name, model, parentDescription].filter(Boolean).join(" · ")}
+      actions={actions} onOpen={onOpen} />;
+  }
   return (
     <DataListRow
-      title={onOpen ? <button type="button" className="block w-full truncate text-left hover:underline" onClick={onOpen}
-        aria-label={`Open transcript for ${activity.description}`}>{activity.description}</button>
-        : <span className="block truncate">{activity.description}</span>}
-      description={activity.kind === "subagent" ? [activity.effectiveModel ?? activity.requestedModel ?? "Model not reported", parentDescription].filter(Boolean).join(" / ")
+      title={<span className="block truncate">{activity.description}</span>}
+      description={activity.kind === "subagent" ? model
         : activity.kind === "process" ? "Process" : "External activity"}
       descriptionClassName="!mt-0"
       badge={<StatusBadge size="sm"><StateText>{activity.status}</StateText></StatusBadge>}
-      actions={canStop ? (
-        <button type="button" className="shrink-0 py-1 text-xs text-gray-500 underline decoration-dotted underline-offset-2 hover:text-red-600 disabled:opacity-50 dark:text-gray-400" disabled={disabled || stopping} onClick={onStop}>
-          {stopping ? "Stopping" : "Stop"}
-        </button>
-      ) : undefined}
+      actions={actions}
     />
   );
 }
 
-function HarnessActivityPage({ kind, entityId, snapshot, capabilities, onBack, binding, fileLinkContext }: HarnessActivityProps) {
+function HarnessActivityPage({ kind, entityId, snapshot, capabilities, onBack, binding, fileLinkContext, workspaces, saved }: HarnessActivityProps) {
   const readOnly = useWorkspaceReadOnly();
   const nativeActivitySupported = capabilities !== undefined && capabilities.activity !== "unavailable";
   const { activity, loaded, error, stoppingId, unconfirmedId, stop } = useHarnessActivity({ kind, entityId, snapshot });
-  const saved = useSavedSubagents(kind, entityId);
   const [selected, setSelected] = useState<Subagent | null>(null);
   const [selectedChildChatId, setSelectedChildChatId] = useState<string | null>(null);
   const [stoppingChildChatId, setStoppingChildChatId] = useState<string | undefined>();
@@ -191,16 +237,16 @@ function HarnessActivityPage({ kind, entityId, snapshot, capabilities, onBack, b
     return { byTool, inputs: new Map<string, HarnessInputReceipt>(), onOpenActivity: () => setSelected(null) };
   }, [saved.items, selected]);
   const hasOverlay = Boolean(selected || selectedChildChat);
-  const showNativeActivityPanel = nativeActivitySupported || saved.childChats.length === 0;
   const hasAnySubagentConversations = saved.items.length > 0 || saved.childChats.length > 0;
-  return (
-    <div className="relative flex h-full min-h-0 min-w-0 flex-col">
-    <div className={`flex h-full min-h-0 flex-col ${hasOverlay ? "invisible" : ""}`} inert={hasOverlay ? true : undefined} aria-hidden={hasOverlay ? true : undefined}>
-    <BackBar label={`Back to ${kind}`} onBack={onBack} />
-    <div className="dark-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
-    <Page>
-      {showNativeActivityPanel && (
-      <Panel title="Activity">
+  const showNativeActivityPanel = nativeActivitySupported || (saved.loaded && !hasAnySubagentConversations);
+  const lastTrigger = useRef<HTMLButtonElement | null>(null);
+  useLayoutEffect(() => {
+    if (hasOverlay || !lastTrigger.current) return;
+    lastTrigger.current.focus({ preventScroll: true });
+    lastTrigger.current = null;
+  }, [hasOverlay]);
+  const nativeSection = showNativeActivityPanel && (
+      <section>
         {!loaded ? <LoadingState title="Observing activity" /> : error ? (
           <ErrorState
             title="Activity could not be observed"
@@ -224,26 +270,28 @@ function HarnessActivityPage({ kind, entityId, snapshot, capabilities, onBack, b
             )}
             <DataList>
               {nativeItems.filter((item) => !savedCurrent.has(item.id)).map((item) => (
-                  <ActivityRow
-                    key={item.id}
-                    activity={item}
-                    canStop={canStop(item)}
-                    stopping={stoppingId === item.id}
-                    disabled={stoppingId !== undefined && stoppingId !== item.id}
-                    onStop={() => void stop(item.id)}
-                  />
-                ))}
+                <ActivityRow
+                  key={item.id}
+                  activity={item}
+                  canStop={canStop(item)}
+                  stopping={stoppingId === item.id}
+                  disabled={stoppingId !== undefined && stoppingId !== item.id}
+                  onStop={() => void stop(item.id)}
+                />
+              ))}
             </DataList>
           </div>
         )}
-      </Panel>
-      )}
-      <Panel title="Subagent conversations">
+      </section>
+  );
+  const savedSection = (
+      <section>
+        <h3 className="clanky-chat-heading px-1">Subagent conversations</h3>
         {!saved.loaded && <LoadingState title="Loading saved subagents" />}
         {saved.error && <ErrorState title="Saved subagents could not be loaded" description={saved.error} />}
         {childStopError && <ErrorState title="Subagent chat could not be stopped" description={childStopError} />}
         {saved.loaded && !saved.error && !hasAnySubagentConversations && <EmptyState title="No saved subagent conversations" />}
-        <DataList>
+        <div>
           {saved.childChats.map((child: SubagentChatSummary) => {
             const modelLabel = [child.model.modelID, child.model.variant].filter(Boolean).join(" ") || child.model.providerID;
             const locationLabel = child.workspaceName ?? child.executionHostName;
@@ -255,28 +303,22 @@ function HarnessActivityPage({ kind, entityId, snapshot, capabilities, onBack, b
               : undefined;
             const childCanStop = !readOnly && (isChatBusyStatus(child.status) || child.status === "reconnecting");
             return (
-              <DataListRow
+              <SubagentRow
                 key={`chat:${child.id}`}
-                title={(
-                  <button
-                    type="button"
-                    className="block w-full truncate text-left hover:underline"
-                    onClick={() => {
-                      setChildStopError(undefined);
-                      setSelectedChildChatId(child.id);
-                    }}
-                    aria-label={`Open transcript for ${child.name}`}
-                  >
-                    {child.name}
-                  </button>
-                )}
-                description={[nestingLabel, modelLabel, locationLabel].filter(Boolean).join(" / ")}
-                descriptionClassName="!mt-0"
-                badge={<StatusBadge size="sm"><StateText>{child.status}</StateText></StatusBadge>}
+                title={child.name}
+                location={locationLabel}
+                workspace={workspaces?.find(({ id }) => id === child.workspaceId)}
+                subtitle={[locationLabel, modelLabel, nestingLabel].filter(Boolean).join(" · ")}
+                status={child.status}
+                onOpen={(trigger) => {
+                  lastTrigger.current = trigger;
+                  setChildStopError(undefined);
+                  setSelectedChildChatId(child.id);
+                }}
                 actions={childCanStop ? (
                   <button
                     type="button"
-                    className="shrink-0 py-1 text-xs text-gray-500 underline decoration-dotted underline-offset-2 hover:text-red-600 disabled:opacity-50 dark:text-gray-400"
+                    className="min-h-11 shrink-0 px-2 text-sm text-[var(--wapp-primary)] disabled:opacity-50"
                     disabled={stoppingChildChatId !== undefined}
                     onClick={() => void stopChildChat(child.id)}
                   >
@@ -291,39 +333,59 @@ function HarnessActivityPage({ kind, entityId, snapshot, capabilities, onBack, b
             const native = currentSession ? nativeItems.find((candidate) => candidate.id === item.activity.id) : undefined;
             const parent = item.activity.parentId ? saved.items.find((candidate) => candidate.binding.nativeId === item.binding.nativeId && candidate.activity.id === item.activity.parentId) : undefined;
             return <ActivityRow key={item.id} activity={native ?? item.activity}
+              workspace={workspaces?.find(({ id }) => id === item.workspaceId)}
               parentDescription={[parent ? `From ${parent.activity.description}` : item.activity.parentId ? "Nested subagent" : undefined,
                 !currentSession ? "Previous session" : undefined, item.coverage === "partial" ? "Partial history" : undefined].filter(Boolean).join(" / ")}
               canStop={Boolean(native && canStop(native))} stopping={currentSession && stoppingId === item.activity.id}
               disabled={stoppingId !== undefined && stoppingId !== item.activity.id}
-              onStop={() => void stop(item.activity.id)} onOpen={() => setSelected(item)} />;
+              onStop={() => void stop(item.activity.id)} onOpen={(trigger) => {
+                lastTrigger.current = trigger;
+                setSelected(item);
+              }} />;
           })}
-        </DataList>
+        </div>
         {saved.hasMore && <button type="button" className="mt-3 text-xs underline decoration-dotted underline-offset-2 disabled:opacity-50"
           disabled={saved.loading} onClick={saved.loadMore}>{saved.loading ? "Loading" : "Load older subagents"}</button>}
-      </Panel>
-    </Page>
-    </div>
-    </div>
-    {selected && <div className="absolute inset-0 flex min-h-0 flex-col">
-      <ToolActivityContext.Provider value={childToolContext}>
-        <SubagentTranscript key={selected.id} kind={kind} entityId={entityId} initialSubagent={selected}
-          binding={binding} fileLinkContext={fileLinkContext} onBack={() => setSelected(null)} />
-      </ToolActivityContext.Provider>
-    </div>}
-    {selectedChildChat && <div className="absolute inset-0 flex min-h-0 flex-col">
-      <SubagentChatTranscript
-        key={selectedChildChat.id}
-        initialChat={selectedChildChat}
-        stopping={stoppingChildChatId === selectedChildChat.id}
-        stopError={childStopError}
-        onStop={() => void stopChildChat(selectedChildChat.id)}
-        onBack={() => {
-          setChildStopError(undefined);
-          setSelectedChildChatId(null);
-        }}
-      />
-    </div>}
-    </div>
+      </section>
+  );
+  return (
+    <Modal isOpen title="Activity" onClose={onBack} className="clanky-chat-sheet">
+      <div className="relative flex h-full min-h-0 min-w-0 flex-col">
+        <div
+          className={`dark-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto transition-none ${hasOverlay ? "opacity-0" : ""}`}
+          inert={hasOverlay || undefined}
+          aria-hidden={hasOverlay || undefined}
+        >
+          {nativeSection}
+          {savedSection}
+        </div>
+        {hasOverlay && (
+          <div className="absolute inset-0 flex min-h-0 flex-col">
+            <ToolActivityContext.Provider value={childToolContext}>
+              {selected && (
+                <SubagentTranscript key={selected.id} kind={kind} entityId={entityId} initialSubagent={selected}
+                  workspace={workspaces?.find(({ id }) => id === selected.workspaceId)}
+                  binding={binding} fileLinkContext={fileLinkContext} onBack={() => setSelected(null)} />
+              )}
+              {selectedChildChat && (
+                <SubagentChatTranscript
+                  key={selectedChildChat.id}
+                  initialChat={selectedChildChat}
+                  workspace={workspaces?.find(({ id }) => id === selectedChildChat.workspaceId)}
+                  stopping={stoppingChildChatId === selectedChildChat.id}
+                  stopError={childStopError}
+                  onStop={() => void stopChildChat(selectedChildChat.id)}
+                  onBack={() => {
+                    setChildStopError(undefined);
+                    setSelectedChildChatId(null);
+                  }}
+                />
+              )}
+            </ToolActivityContext.Provider>
+          </div>
+        )}
+      </div>
+    </Modal>
   );
 }
 
@@ -361,22 +423,12 @@ export function HarnessEntityView({
     >
       <ToolActivityContext.Provider value={toolActivity}>
         <div className="relative flex h-full min-h-0 flex-col">
-          <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-            <div
-              className={`flex min-h-0 flex-1 flex-col ${showActivity ? "invisible" : ""}`}
-              inert={showActivity || undefined}
-              aria-hidden={showActivity || undefined}
-            >
-              {children}
-            </div>
-            {showActivity && (
-              <div className="absolute inset-0 flex min-h-0 flex-col">
-                <HarnessActivityPage key={`${props.kind}:${props.entityId}`} {...props} />
-              </div>
-            )}
+          <div data-chat-reading-area className="relative flex min-h-0 min-w-0 flex-1 basis-6 flex-col">
+            {children}
           </div>
           {footer}
         </div>
+        {showActivity && <HarnessActivityPage key={`${props.kind}:${props.entityId}`} {...props} />}
       </ToolActivityContext.Provider>
     </HarnessInputReconciliationProvider>
   );

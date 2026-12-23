@@ -1,0 +1,163 @@
+.clanky-thread {
+  color: var(--wapp-text);
+  font-size: 18px;
+  line-height: 1.5;
+  overscroll-behavior: contain;
+}
+
+.clanky-thread-history {
+  --thread-gutter: 14px;
+  padding: 4px var(--thread-gutter) 10px;
+}
+
+/* A non-overlay scrollbar consumes part of the composer's end gutter. */
+[data-chat-reading-area] .clanky-thread-history {
+  padding-inline-end: max(0px, var(--thread-gutter) - (100cqw - 100%));
+}
+
+.clanky-thread-history > [data-message-role="assistant"]:last-child {
+  margin-bottom: 20px;
+}
+
+[data-chat-reading-area]:has(~ [data-clanky-composer][data-compact]) .clanky-thread-history {
+  padding-bottom: 4px;
+
+  > [data-message-role="assistant"]:last-child {
+    margin-bottom: 0;
+  }
+}
+
+.clanky-thread-history .group > time {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 13px;
+  color: var(--wapp-muted);
+}
+
+.clanky-message-body {
+  overflow-wrap: anywhere;
+}
+
+.clanky-message-body[data-message-bubble] {
+  margin-left: auto;
+  width: fit-content;
+  max-width: 100%;
+  border-radius: 19px 19px 5px 19px;
+  padding: 12px 16px;
+  background: var(--wapp-action-bg);
+  color: var(--wapp-action-text);
+}
+
+.clanky-message-body .markdown-renderer {
+  --tw-prose-body: var(--wapp-text);
+  --tw-prose-bold: var(--wapp-text);
+  --tw-prose-headings: var(--wapp-text);
+  --tw-prose-bullets: var(--wapp-muted);
+  --tw-prose-counters: var(--wapp-muted);
+  --tw-prose-links: var(--wapp-primary);
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.clanky-message-body .markdown-renderer > p {
+  margin: 0 0 13px;
+  overflow-wrap: anywhere;
+}
+
+.clanky-message-body .markdown-renderer > p:last-child {
+  margin-bottom: 0;
+}
+
+.clanky-message-body :not(pre) > code {
+  word-break: normal;
+  overflow-wrap: anywhere;
+  padding: 2px 5px;
+  border-radius: 5px;
+  background: var(--wapp-surface);
+  color: var(--wapp-text);
+  font-size: 16px;
+  font-weight: 400;
+}
+
+.clanky-message-body .markdown-renderer .markdown-table {
+  display: table;
+  min-width: min(495px, 100%);
+  margin: 0 0 18px;
+  color: var(--wapp-text);
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.clanky-message-body .markdown-table :is(thead, tbody tr:not(:last-child)) {
+  border-bottom: 1px solid var(--wapp-border);
+}
+
+.clanky-message-body .markdown-table .markdown-table-cell {
+  padding: 8px 7px 8px 0;
+  color: inherit;
+}
+
+.clanky-message-body .markdown-table th.markdown-table-cell {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--wapp-muted);
+}
+
+.clanky-message-body .markdown-table th:first-child:nth-last-child(2) {
+  width: 51%;
+}
+
+.clanky-work-disclosure {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  min-height: 44px;
+  max-width: 100%;
+  text-align: left;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--wapp-muted);
+}
+
+.clanky-work-disclosure:hover {
+  color: var(--wapp-text);
+}
+
+.clanky-work-disclosure::before {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-inline: 4px;
+  border-top: 1.5px solid var(--wapp-primary);
+  border-right: 1.5px solid var(--wapp-primary);
+  transform: rotate(45deg);
+}
+
+.clanky-work-disclosure[aria-expanded="true"]::before {
+  transform: rotate(135deg);
+}
+
+@container (width < 600px) {
+  .clanky-thread-history {
+    --thread-gutter: 10px;
+    line-height: 1.41;
+  }
+
+  .clanky-message-body[data-message-bubble] {
+    padding: 10px 13px;
+  }
+
+  .clanky-message-body .markdown-renderer .markdown-table {
+    font-size: 14px;
+  }
+
+  .clanky-message-body .markdown-table th:first-child:nth-last-child(2) {
+    width: 56%;
+  }
+}
+
+.clanky-chat-sheet .clanky-thread-history {
+  padding-inline: 0;
+}

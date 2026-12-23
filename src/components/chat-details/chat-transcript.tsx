@@ -67,7 +67,7 @@ export function ChatTranscript({
 
   return (
     <div
-      className="flex min-h-0 min-w-0 flex-1 flex-col"
+      className="@container flex min-h-0 min-w-0 flex-1 flex-col"
       onClick={previewLinks.onClick}
     >
       {lifecycleError && (
@@ -95,6 +95,7 @@ export function ChatTranscript({
       )}
       <ConversationTranscript
         id="chat-transcript"
+        readingWindow={{ chatId: chat.config.id, nextCursor: transcript.nextCursor }}
         transcript={visibleTranscript}
         onLoadToolDetails={onLoadToolDetails}
         isActive={isActive}

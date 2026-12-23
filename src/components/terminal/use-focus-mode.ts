@@ -5,9 +5,9 @@ const STORAGE_KEY = "clanky-terminal-focus-mode";
 
 function readStoredValue(): boolean {
   try {
-    return (getDemoStorage() ?? localStorage).getItem(STORAGE_KEY) !== "false";
+    return (getDemoStorage() ?? localStorage).getItem(STORAGE_KEY) === "true";
   } catch {
-    return true;
+    return false;
   }
 }
 

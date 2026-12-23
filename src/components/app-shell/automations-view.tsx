@@ -13,6 +13,8 @@ import { useMarkdownPreference, useTranscriptResource } from "../../hooks";
 import { ConversationViewer } from "../log-viewer";
 import {
   ConfirmModal,
+  DataList,
+  DataListRow,
   EmptyState,
   ErrorState,
   LoadingState,
@@ -22,7 +24,10 @@ import {
   type ActionMenuItem,
   type WebAppRoute,
 } from "@pablozaiden/webapp/web";
-import { Button, getAutomationStatusBadgeVariant, StateText, StatusBadge } from "../common";
+import { ActivityIcon, Button, formatStatusLabel, getAutomationStatusBadgeVariant, StateText, StatusBadge, TrashIcon } from "../common";
+import { AutomationIcon } from "../common/Icons";
+import { DestinationBack, DestinationIcon, DestinationSection } from "./destination-section";
+import { ResultPreview } from "./result-preview";
 import { getRouteString } from "./route-fields";
 import { ClankyListRow } from "./clanky-list-row";
 import { AutomationDeterministicMode } from "./automation-deterministic-mode";
@@ -46,7 +51,7 @@ function formatDate(value?: string): string {
 function AutomationStatusPill({ status }: { status: string }) {
   return (
     <StatusBadge variant={getAutomationStatusBadgeVariant(status)} size="md">
-      <StateText>{status}</StateText>
+      <StateText>{formatStatusLabel(status)}</StateText>
     </StatusBadge>
   );
 }
@@ -238,7 +243,7 @@ function AutomationForm({
   useHeaderActions({ primary: headerActions, overflow: headerMenuActions });
 
   return (
-    <div className="space-y-5">
+    <div className="mx-auto max-w-[690px] space-y-6 pt-2 sm:pt-5">
       {form.schedulerError && (
         <ErrorState
           title="Scheduling defaults unavailable"
@@ -281,6 +286,15 @@ function AutomationForm({
       />
     </div>
   );
+}
+
+function runMetadata(run: AutomationRun) {
+  const parts = [run.trigger === "schedule" ? "Scheduled" : "Manual", formatDate(run.scheduledFor)];
+  if (run.startedAt && run.completedAt) {
+    const seconds = Math.round((Date.parse(run.completedAt) - Date.parse(run.startedAt)) / 1000);
+    if (seconds >= 0) parts.push(seconds >= 60 ? `${Math.round(seconds / 60)} min` : `${seconds} sec`);
+  }
+  return parts.join(" · ");
 }
 
 function AutomationRunsList({
@@ -329,37 +343,32 @@ function AutomationRunsList({
 
   return (
     <>
-      <div className="divide-y divide-gray-200 rounded-xl border border-gray-200 bg-white dark:divide-gray-800 dark:border-gray-800 dark:bg-neutral-950">
+      <DataList>
         {runs.slice(0, 25).map((run) => (
-          <div key={run.id} className="flex flex-col gap-3 p-3 sm:flex-row sm:items-center sm:justify-between">
-            <button
-              type="button"
-              className="min-w-0 flex-1 text-left"
-              onClick={() => onNavigate({ view: "automation-run", automationId: automation.config.id, runId: run.id })}
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                <AutomationStatusPill status={run.status} />
-                <span className="text-xs text-gray-500 dark:text-gray-400">{run.trigger}</span>
-              </div>
-              <p className="mt-1 truncate text-sm text-gray-700 dark:text-gray-200">
-                {formatDate(run.scheduledFor)}
-              </p>
-              {run.error && (
-                <p className="mt-1 truncate text-xs text-red-600 dark:text-red-300">{run.error.message}</p>
-              )}
-            </button>
-            <Button
-              type="button"
-              size="sm"
-              tone="danger"
-              disabled={readOnly || deletePending}
-              onClick={() => setDeleteRun(run)}
-            >
-              Delete
-            </Button>
-          </div>
+          <DataListRow
+            key={run.id}
+            title={<span className="flex items-center gap-3">
+              {run.status === "completed" ? <DestinationIcon name="check" /> : <ActivityIcon className="shrink-0 text-(--wapp-primary)" />}
+              <span className="truncate">{run.status === "completed" ? (
+                <ResultPreview resource="automation-runs" id={run.id} updatedAt={run.updatedAt} fallback={run.configSnapshot.name} />
+              ) : run.configSnapshot.name}</span>
+            </span>}
+            description={<span className="block pl-[30px]">
+              {runMetadata(run)}
+              {run.error ? <span className="block text-(--wapp-danger)">{run.error.message}</span> : null}
+            </span>}
+            badge={<span className="flex items-center gap-2">
+              <AutomationStatusPill status={run.status} />
+              <DestinationIcon name="next" />
+            </span>}
+            onClick={() => onNavigate({ view: "automation-run", automationId: automation.config.id, runId: run.id })}
+            actions={!readOnly ? (
+              <Button variant="ghost" size="sm" disabled={deletePending} icon={<TrashIcon />}
+                aria-label={`Delete run: ${runMetadata(run)}`} title="Delete run" onClick={() => setDeleteRun(run)} />
+            ) : null}
+          />
         ))}
-      </div>
+      </DataList>
       <ConfirmModal
         isOpen={!readOnly && Boolean(deleteRun)}
         onClose={closeDeleteRunConfirmation}
@@ -386,7 +395,7 @@ function AutomationWorkspaceList({
   onNavigate: (route: WebAppRoute) => void;
 }) {
   return (
-    <Panel>
+    <Panel variant="plain" className="mx-auto max-w-[960px]">
       {error ? <ErrorState title="Unable to load automations" description={error} /> : null}
       {loading ? <LoadingState title="Loading automations" /> : null}
       <div className="space-y-2">
@@ -403,7 +412,7 @@ function AutomationWorkspaceList({
           />
         ))}
         {!loading && automations.length === 0 && (
-          <EmptyState title="No automations yet" description="Create one to automate tasks on a schedule." />
+          <EmptyState title="No automations yet" />
         )}
       </div>
     </Panel>
@@ -495,22 +504,17 @@ function AutomationDetail({
     );
   }
 
+  const { value, unit } = automation.config.schedule.interval;
+  const schedule = value === 1 && unit === "days" ? "Daily"
+    : value === 1 ? `Every ${unit.slice(0, -1)}` : `Every ${value} ${unit}`;
+
   return (
-    <div className="space-y-6">
-      <section className="rounded-xl border border-gray-200 bg-white p-4 dark:border-gray-800 dark:bg-neutral-950">
-        <p className="whitespace-pre-wrap text-sm text-gray-700 dark:text-gray-200">{automation.config.prompt}</p>
-        <div className="mt-4 flex flex-wrap gap-x-6 gap-y-2 text-xs text-gray-500 dark:text-gray-400">
-          <span>Next run: {formatDate(automation.state.nextRunAt)}</span>
-          <span>Every {automation.config.schedule.interval.value} {automation.config.schedule.interval.unit}</span>
-          <span>Execution: {isAutomationCodeEnabled(automation.config) ? "deterministic code" : "prompt"}</span>
-          <span>{automation.config.repositoryBases
-            ? `Base branches: ${automation.config.repositoryBases.length || "no"} overrides`
-            : `Base branch: ${automation.config.baseBranch ?? "default"}`}</span>
-          <span>Worktree: {automation.config.useWorktree ? "yes" : "no"}</span>
-        </div>
-      </section>
-      <section className="space-y-3">
-        <h2 className="text-sm font-semibold text-gray-900 dark:text-gray-100">Runs</h2>
+    <div className="mx-auto max-w-[960px] space-y-5">
+      <DestinationSection title="Schedule" icon={<DestinationIcon name="history" />}>
+        <DataListRow title={schedule} description={`Next run: ${formatDate(automation.state.nextRunAt)}`}
+          badge={<AutomationStatusPill status={automation.state.status} />} />
+      </DestinationSection>
+      <DestinationSection title="Runs" icon={<ActivityIcon />}>
         {runsError && <ErrorState description={runsError} />}
         {runs ? (
           <AutomationRunsList
@@ -520,7 +524,22 @@ function AutomationDetail({
             onNavigate={onNavigate}
           />
         ) : !runsError && <LoadingState title="Loading runs" />}
-      </section>
+      </DestinationSection>
+      <DestinationSection title="Task" icon={<AutomationIcon />}>
+        <p className="whitespace-pre-wrap text-lg leading-relaxed">{automation.config.prompt}</p>
+        <div className="mt-5 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-(--wapp-muted)">
+          <span className="flex min-w-0 items-center gap-2">
+            <DestinationIcon name="branch" />
+            {automation.config.repositoryBases
+              ? `Base branches: ${automation.config.repositoryBases.length || "no"} overrides`
+              : automation.config.baseBranch ?? "Default branch"}
+          </span>
+          <span>·</span>
+          <span>{automation.config.useWorktree ? "Worktree" : "No worktree"}</span>
+          <span>·</span>
+          <span>{isAutomationCodeEnabled(automation.config) ? "Deterministic code" : automation.config.model.modelID}</span>
+        </div>
+      </DestinationSection>
     </div>
   );
 }
@@ -563,10 +582,12 @@ function AutomationRunDetail({
   runId,
   initialRun,
   onMissingEntity,
+  onBack,
 }: {
   runId: string;
   initialRun: AutomationRun | null;
   onMissingEntity: () => void;
+  onBack: () => void;
 }) {
   const { enabled: markdownEnabled } = useMarkdownPreference();
   const transcriptResource = useTranscriptResource<AutomationRun, AutomationRunSnapshotResponse>({
@@ -613,7 +634,11 @@ function AutomationRunDetail({
 
   const isActive = run.status === "scheduled" || run.status === "starting" || run.status === "running";
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="mx-auto flex h-full min-h-0 w-full max-w-[718px] flex-col pt-2 sm:pt-10">
+      <div className="shrink-0 px-3.5">
+        <DestinationBack label="Back to automation" onBack={onBack} />
+        <p className="mb-2 text-sm text-(--wapp-muted)">{runMetadata(run)}</p>
+      </div>
       {run.error && (
         <div className="mx-4 mt-3 rounded-md bg-red-50 p-3 text-sm text-red-800 dark:bg-red-900/20 dark:text-red-300">
           {run.error.message}
@@ -837,6 +862,7 @@ export function AutomationsView({
         runId={runId}
         initialRun={initialRun}
         onMissingEntity={navigateHome}
+        onBack={() => navigateWithinShell({ view: "automation", automationId })}
       />
     );
   }

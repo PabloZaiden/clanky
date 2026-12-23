@@ -679,14 +679,21 @@ export function AppShell() {
         mainOverlay={<>
           <ShellRuntimeObserver onOwnerChange={setIsOwner} onConfigChange={setFrameworkConfig} />
           <LiveCameraPreview voice={liveVoice} barExpanded={liveVoiceExpanded} />
-          {liveVoice.busy && liveVoiceExpanded
-            ? <LiveVoiceControls voice={liveVoice} expanded onToggleExpanded={() => setLiveVoiceExpanded(false)} />
-            : null}
         </>}
+        mainFooter={liveVoice.busy && liveVoiceExpanded
+          ? <LiveVoiceControls voice={liveVoice} expanded onToggleExpanded={() => setLiveVoiceExpanded(false)} />
+          : null}
         routes={routes}
         onRouteChange={handleRouteChange}
         header={{
-          renderTitle: ({ defaultTitle }) => <RouteHeaderTitle key={routeToHash(header.headerOwnerRoute ?? route)} model={header.headerModel} defaultTitle={defaultTitle} />,
+          renderTitle: ({ defaultTitle }) => <RouteHeaderTitle
+            key={routeToHash(header.headerOwnerRoute ?? route)}
+            model={header.headerModel}
+            defaultTitle={defaultTitle}
+            onInfo={route.view === "chat" && chatId && selectedChat?.config.id === chatId
+              ? () => openChatInspection({ chatId, view: "info" })
+              : undefined}
+          />,
           getHeaderActions: () => ({
             primary: readOnly ? [] : header.directHeaderActions,
             overflow: readOnly ? header.headerActions?.filter(isReadOnlyWorkspaceAction) : header.headerActions,

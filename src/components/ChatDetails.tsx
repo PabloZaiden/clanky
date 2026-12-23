@@ -16,7 +16,7 @@ import {
   revokeComposerAttachments,
 } from "../lib/image-attachments";
 import { appAbsoluteUrl } from "../lib/public-path";
-import { ConfirmDialog, replaceWebAppRoute, routeToHash, useHeaderActions, useToast, type WebAppRoute } from "@pablozaiden/webapp/web";
+import { ConfirmDialog, LoadingState, replaceWebAppRoute, routeToHash, useHeaderActions, useToast, type WebAppRoute } from "@pablozaiden/webapp/web";
 import { getChatErrorMessage, useChatLifecycle } from "./chat-details/chat-lifecycle";
 import {
   ConversationComposer,
@@ -40,6 +40,7 @@ import { HarnessEntityView } from "./harness-activity";
 import { harnessActivityActions } from "./app-shell/harness-actions";
 import { useSavedSubagents } from "./use-saved-subagents";
 import { ChatDiffView, ChatPlanView } from "./chat-details/chat-inspection";
+import { ChatInfo } from "./chat-details/chat-info";
 import {
   chatInspectionViewActions,
   chatWorkspaceNavigationActions,
@@ -74,6 +75,7 @@ export function ChatDetails({
   onMissingEntity,
   isVisible = true,
   previewWorkspace,
+  workspaces,
   executionHosts = [],
 }: {
   chatId: string;
@@ -88,6 +90,7 @@ export function ChatDetails({
   onMissingEntity?: () => void;
   isVisible?: boolean;
   previewWorkspace?: Workspace;
+  workspaces?: readonly Workspace[];
   executionHosts?: readonly ExecutionHostDescriptor[];
 }) {
   const { error: notifyError } = useToast();
@@ -95,7 +98,8 @@ export function ChatDetails({
   const isEmbedded = embedded;
   const [embeddedActivity, setEmbeddedActivity] = useState(false);
   const [embeddedInspectionView, setEmbeddedInspectionView] = useState<ChatInspectionView>();
-  const contentView = (isEmbedded ? embeddedInspectionView : inspectionView) ?? "conversation";
+  const inspection = isEmbedded ? embeddedInspectionView : inspectionView;
+  const contentView = inspection === "plan" || inspection === "diff" ? inspection : "conversation";
   const [visitedViews, setVisitedViews] = useState({ plan: false, diff: false });
   useEffect(() => {
     if (contentView !== "conversation") {
@@ -152,51 +156,42 @@ export function ChatDetails({
   const embeddedWorkspaceId = isEmbedded ? getChatInspectionWorkspaceId(chat) : undefined;
   const chatCapabilities = chat?.state.harness?.capabilities;
   const nativeActivityAvailable = Boolean(chatCapabilities && chatCapabilities.activity !== "unavailable");
-  const fallbackSubagents = useSavedSubagents("chat", chatId, {
-    enabled: Boolean(isVisible && chat && !nativeActivityAvailable),
+  const activityVisible = isVisible && (showActivity || (isEmbedded && embeddedActivity));
+  const saved = useSavedSubagents("chat", chatId, {
+    enabled: Boolean(isVisible && chat && (!nativeActivityAvailable || activityVisible)),
   });
-  const hasSubagentChats = fallbackSubagents.childChats.length > 0;
+  const hasSubagentChats = saved.childChats.length > 0 || saved.items.length > 0;
   const headerActions = useMemo(() => {
-    if (!isVisible) return [];
-    if (isEmbedded) {
-      return [
+    if (!isVisible) return {};
+    const activity = harnessActivityActions({
+      route: { view: "chat", chatId },
+      capabilities: chatCapabilities,
+      hasSubagentChats,
+      onOpenActivity: openActivity,
+      embeddedChat: isEmbedded,
+    });
+    if (!isEmbedded) return { primary: activity };
+    return {
+      overflow: [
         ...chatInspectionViewActions(showEmbeddedInspection),
-        ...harnessActivityActions({
-          route: { view: "chat", chatId },
-          capabilities: chatCapabilities,
-          hasSubagentChats,
-          onOpenActivity: openActivity,
-          embeddedChat: true,
-        }),
+        ...activity,
         ...chatWorkspaceNavigationActions(
           embeddedWorkspaceId,
           (workspaceId) => replaceWebAppRoute({ view: "workspace", workspaceId }),
         ),
-      ];
-    }
-    if (!nativeActivityAvailable && hasSubagentChats) {
-      return harnessActivityActions({
-        route: { view: "chat", chatId },
-        capabilities: chatCapabilities,
-        hasSubagentChats,
-        onOpenActivity: openActivity,
-      });
-    }
-    return [];
+      ],
+    };
   }, [
     isVisible,
     isEmbedded,
     chatId,
     embeddedWorkspaceId,
     chatCapabilities,
-    nativeActivityAvailable,
     hasSubagentChats,
     openActivity,
     showEmbeddedInspection,
   ]);
-  useHeaderActions({
-    overflow: headerActions,
-  });
+  useHeaderActions(headerActions);
   const voice = useConversationVoice();
   const liveVoiceBusy = useLiveVoiceBusy();
   const refreshInput = useCallback(
@@ -385,7 +380,7 @@ export function ChatDetails({
   }, [linkedChatId, fileExplorerTargetId, executionHostKind, chatWorkingDirectory, notifyError]);
 
   if (loading && (!chat || !transcript.revision)) {
-    return <div className="p-6 text-sm text-gray-500 dark:text-gray-400">Loading chat…</div>;
+    return <LoadingState title="Loading chat" routePending={!isEmbedded} />;
   }
 
   if (!chat) {
@@ -443,7 +438,9 @@ export function ChatDetails({
     <HarnessEntityView
       kind="chat"
       entityId={chatId}
-      showActivity={showActivity || (isEmbedded && embeddedActivity)}
+      showActivity={activityVisible}
+      saved={saved}
+      workspaces={workspaces}
       snapshot={chat.state.harness?.activity}
       capabilities={chat.state.harness?.capabilities}
       inputs={chat.state.harness?.inputs}
@@ -525,6 +522,14 @@ export function ChatDetails({
         />
       </>}
     >
+      {isVisible && inspection === "info" && (
+        <ChatInfo
+          chat={chat}
+          workspace={previewWorkspace}
+          hostName={executionHosts.find((entry) => executionHost && executionHostRefsEqual(entry.ref, executionHost))?.name}
+          onClose={isEmbedded ? () => showEmbeddedInspection() : () => onCloseInspection?.()}
+        />
+      )}
       {contentView !== "conversation" ? (
         <BackBar
           label="Back to chat"

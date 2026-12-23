@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { DataList, ErrorState, LoadingState, Panel, type ActionMenuItem, type WebAppRoute } from "@pablozaiden/webapp/web";
+import { useMemo, useState, type ReactNode } from "react";
+import { DataList, ErrorState, LoadingState, type ActionMenuItem, type WebAppRoute } from "@pablozaiden/webapp/web";
 import type { Automation, Chat, Workspace } from "@/shared";
 import {
   buildActiveWorkSidebarItems,
@@ -13,12 +13,17 @@ import { OverviewWorkItem } from "./overview-work-item";
 import { ControlRequestRow } from "../control/control-requests";
 import { usePendingControlRequests } from "../control/use-pending-control-requests";
 import { Button } from "../common";
+import { DestinationIcon, DestinationSection } from "./destination-section";
 
 const RECENT_ACTIVITY_LIMIT = 10;
 
 export function OverviewWork({
   sidebarWorkspaceGroups, executionHostNodes, automations, workspaces, onNavigate, getChatActions, showPrivateItems,
+  failedJobs, attentionAction, children,
 }: {
+  failedJobs: ReactNode[];
+  attentionAction: ReactNode;
+  children: ReactNode;
   sidebarWorkspaceGroups: SidebarWorkspaceGroupNode[];
   executionHostNodes: SidebarExecutionHostNode[];
   automations: Automation[];
@@ -42,7 +47,7 @@ export function OverviewWork({
     return attention ? [{ item, attention }] : [];
   }), [activeItems]);
   const attentionAutomations = useMemo(() => automations.filter((automation) => automation.state.status === "error"), [automations]);
-  const hasAttentionItems = attentionItems.length > 0 || attentionAutomations.length > 0 || Boolean(approvals.data?.length);
+  const hasAttentionItems = attentionItems.length > 0 || attentionAutomations.length > 0 || failedJobs.length > 0 || Boolean(approvals.data?.length);
   const recentItems = useMemo(() => {
     const history = buildChatHistorySidebarItems(sidebarWorkspaceGroups, { executionHostNodes });
     return [...activeItems, ...history]
@@ -61,7 +66,7 @@ export function OverviewWork({
   return (
     <>
       {hasAttentionItems || approvalsInitiallyLoading || approvals.error ? (
-        <Panel title="Needs attention">
+        <DestinationSection title="Needs attention" icon={<DestinationIcon name="alert" />} actions={attentionAction}>
           {approvals.error ? <ErrorState title="Could not load approvals" description={String(approvals.error)}
             action={<Button disabled={approvals.loading} onClick={() => void approvals.refresh()}>Retry</Button>} /> : null}
           {approvalsInitiallyLoading ? <LoadingState title="Loading approvals" /> : null}
@@ -70,6 +75,7 @@ export function OverviewWork({
               {approvals.data?.map((request) => (
                 <ControlRequestRow key={request.id} request={request} onNavigate={onNavigate} showPrivateItems={showPrivateItems} />
               ))}
+              {failedJobs}
               {attentionItems.map(({ item, attention }) => (
                 <OverviewWorkItem
                   key={item.key}
@@ -93,25 +99,29 @@ export function OverviewWork({
               ))}
             </DataList>
           ) : null}
-        </Panel>
+        </DestinationSection>
       ) : null}
       {recentItems.length > 0 ? (
-        <Panel title="Recent activity">
-          <DataList>
-            {recentItems.map((item) => (
-              <OverviewWorkItem
-                key={item.key}
-                item={item}
-                onNavigate={onNavigate}
-                getChatActions={getChatActions}
-                swipeOpen={openSwipeId === item.key}
-                onSwipeOpenChange={(open) => setOpenSwipeId((current) => (open ? item.key : current === item.key ? null : current))}
-                showPrivateItems={showPrivateItems}
-              />
-            ))}
-          </DataList>
-        </Panel>
-      ) : null}
+        <div className="grid items-start gap-5 @min-[740px]:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)] @min-[740px]:gap-12">
+          <DestinationSection title="Recent activity" icon={<DestinationIcon name="history" />}>
+            <DataList>
+              {recentItems.map((item) => (
+                <OverviewWorkItem
+                  key={item.key}
+                  item={item}
+                  recent
+                  onNavigate={onNavigate}
+                  getChatActions={getChatActions}
+                  swipeOpen={openSwipeId === item.key}
+                  onSwipeOpenChange={(open) => setOpenSwipeId((current) => (open ? item.key : current === item.key ? null : current))}
+                  showPrivateItems={showPrivateItems}
+                />
+              ))}
+            </DataList>
+          </DestinationSection>
+          {children}
+        </div>
+      ) : children}
     </>
   );
 }

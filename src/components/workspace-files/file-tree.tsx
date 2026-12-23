@@ -1,5 +1,5 @@
 import { memo, useCallback, useMemo, useState, type ReactNode } from "react";
-import { ActionMenu, ContextMenu, type ActionMenuItem, type ContextMenuPosition } from "@pablozaiden/webapp/web";
+import { ActionMenu, ContextMenu, Panel, type ActionMenuItem, type ContextMenuPosition } from "@pablozaiden/webapp/web";
 import type { WorkspaceFileNode } from "@/shared";
 import {
   Button,
@@ -270,11 +270,11 @@ function WorkspaceFileTreeComponent({
   );
 
   return (
-    <section className={`flex h-full min-h-0 min-w-0 overflow-hidden rounded-2xl border border-gray-200 bg-white dark:border-gray-800 dark:bg-neutral-900 ${collapsed ? "flex-col" : "flex-row md:flex-col"}`}>
+    <Panel padding="none" className={`flex h-full min-h-0 min-w-0 overflow-hidden ${collapsed ? "flex-col" : "flex-row md:flex-col"}`}>
       <div
         data-testid="workspace-file-tree-header"
         className={[
-          "shrink-0 border-gray-200 dark:border-gray-800",
+          "shrink-0 border-(--wapp-border-soft)",
           collapsed
             ? "flex items-center justify-between gap-2 px-3 py-2 md:h-full md:flex-col md:items-center md:gap-2 md:px-2 md:py-3"
             : "flex min-h-0 flex-col items-center gap-1.5 overflow-y-auto border-r px-1 py-2 md:flex-row md:justify-between md:border-r-0 md:border-b md:px-3",
@@ -371,7 +371,7 @@ function WorkspaceFileTreeComponent({
         ariaLabel={contextMenu ? `Actions for ${contextMenu.node.name}` : "File actions"}
         onClose={closeContextMenu}
       />
-    </section>
+    </Panel>
   );
 }
 

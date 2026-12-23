@@ -3,7 +3,7 @@ import { useRealtime, type ResourceRealtimeEvent } from "@pablozaiden/webapp/web
 import type { Subagent, SubagentChatSummary, SubagentList } from "@/shared/subagent";
 import { apiRequest } from "../lib/api-client";
 import { createRefreshCoordinator } from "../lib/refresh-coordinator";
-import { SNAPSHOT_REQUEST_TIMEOUT_MS } from "../lib/request-lifecycle";
+import { isAbortError, SNAPSHOT_REQUEST_TIMEOUT_MS } from "../lib/request-lifecycle";
 
 export function useSavedSubagents(
   kind: "chat",
@@ -52,6 +52,9 @@ export function useSavedSubagents(
     } finally {
       if (!signal.aborted) { setLoaded(true); setLoading(false); }
     }
+  }).catch((failure: unknown) => {
+    // Reset can cancel a queued refresh before its request callback runs.
+    if (!isAbortError(failure)) throw failure;
   }), [coordinator, enabled, entityId, kind, pages]);
   useEffect(() => {
     if (!enabled) {

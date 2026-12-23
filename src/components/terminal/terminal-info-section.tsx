@@ -1,31 +1,12 @@
-import { useState } from "react";
 import { DateTimeValue } from "@pablozaiden/webapp/web";
 import type { TerminalSession } from "@/shared";
-import { StatusBadge } from "../common";
-import { CompactBar } from "./compact-bar";
 
 export interface TerminalInfoSectionProps {
   session: TerminalSession;
 }
 
 export function TerminalInfoSection({ session }: TerminalInfoSectionProps) {
-  const [expanded, setExpanded] = useState(false);
-
-  const summary = session.state.error ? (
-    <div className="flex justify-end">
-      <StatusBadge variant="error" className="shrink-0">
-        error
-      </StatusBadge>
-    </div>
-  ) : null;
-
   return (
-    <CompactBar
-      title="Terminal Info"
-      expanded={expanded}
-      onToggle={() => setExpanded((current) => !current)}
-      summary={summary}
-    >
       <dl className="grid gap-3 text-sm sm:grid-cols-2">
         <div className="min-w-0">
           <dt className="text-gray-500 dark:text-gray-400">Directory</dt>
@@ -50,6 +31,5 @@ export function TerminalInfoSection({ session }: TerminalInfoSectionProps) {
           </div>
         )}
       </dl>
-    </CompactBar>
   );
 }
