@@ -12,14 +12,14 @@ conversation visibility, planning, and iteration in one application.
 
 **Clanky in 46 seconds**
 
-https://github.com/user-attachments/assets/8c9c74b3-c106-4d6b-accf-d13cde001935
+https://github.com/user-attachments/assets/82c70030-13af-4f5a-855c-362e5b0bfecb
 
 **Hands-on tutorial: From Mac to phone (2 minutes)**
 
 Start a task on your Mac, follow two subagents in Activity, and reply from
 your phone. Then review the diff and try the change in a live preview.
 
-https://github.com/user-attachments/assets/edce8af4-9636-4622-8ae1-6aee5aad3642
+https://github.com/user-attachments/assets/c6631864-429e-4c67-8fb6-af664705ea11
 
 ## Why Clanky
 
@@ -32,7 +32,7 @@ https://github.com/user-attachments/assets/edce8af4-9636-4622-8ae1-6aee5aad3642
 
 ![Recent activity and four Loopline workspaces in Clanky on Mac](assets/screenshots/desktop/home-promo.png)
 
-*Pick up a chat in Active work or open a pinned workspace.*
+*Pick up a chat in Active Work or open a pinned workspace.*
 
 <details>
 <summary><strong>More screenshots</strong></summary>
@@ -45,7 +45,7 @@ https://github.com/user-attachments/assets/edce8af4-9636-4622-8ae1-6aee5aad3642
 
 *Review the agent's changes without leaving the conversation.*
 
-![Search finds a completed chat without returning it to Active work](assets/screenshots/desktop/search.png)
+![Search finds a completed chat without returning it to Active Work](assets/screenshots/desktop/search.png)
 </details>
 
 <details>
@@ -53,7 +53,7 @@ https://github.com/user-attachments/assets/edce8af4-9636-4622-8ae1-6aee5aad3642
 
 ![Answering the agent's question in the same Loopline chat on a phone](assets/screenshots/mobile/home-promo.png)
 
-<img src="assets/screenshots/mobile/active-work.png" alt="Active work and four pinned workspaces" width="32%">
+<img src="assets/screenshots/mobile/active-work.png" alt="Active Work and four pinned workspaces" width="32%">
 <img src="assets/screenshots/mobile/workspace.png" alt="Loopline Studio overview on a phone" width="32%">
 <img src="assets/screenshots/mobile/scoped.png" alt="The drawer reopens with the workspace selected" width="32%">
 </details>
