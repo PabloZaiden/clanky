@@ -12,14 +12,14 @@ conversation visibility, planning, and iteration in one application.
 
 **Clanky in 46 seconds**
 
-https://github.com/user-attachments/assets/f1ef65d1-bbcf-48f3-9e6c-d17868c7ee6d
+https://github.com/user-attachments/assets/8c9c74b3-c106-4d6b-accf-d13cde001935
 
 **Hands-on tutorial: From Mac to phone (2 minutes)**
 
 Start a task on your Mac, follow two subagents in Activity, and reply from
 your phone. Then review the diff and try the change in a live preview.
 
-https://github.com/user-attachments/assets/00af1592-1119-4566-8350-bf91a1f444fd
+https://github.com/user-attachments/assets/edce8af4-9636-4622-8ae1-6aee5aad3642
 
 ## Why Clanky
 
@@ -32,20 +32,30 @@ https://github.com/user-attachments/assets/00af1592-1119-4566-8350-bf91a1f444fd
 
 ![Recent activity and four Loopline workspaces in Clanky on Mac](assets/screenshots/desktop/home-promo.png)
 
-*Pick up a conversation from Active or browse work by workspace.*
+*Pick up a chat in Active work or open a pinned workspace.*
 
 <details>
 <summary><strong>More screenshots</strong></summary>
 
+![Loopline Studio and its chats, completed work and terminals](assets/screenshots/desktop/workspace.png)
+
+![Two subagent conversations in the chat's Activity view](assets/screenshots/desktop/activity.png)
+
 ![The chat diff shows a one-line fix in clock.js](assets/screenshots/desktop/chat-promo.png)
 
 *Review the agent's changes without leaving the conversation.*
+
+![Search finds a completed chat without returning it to Active work](assets/screenshots/desktop/search.png)
 </details>
 
 <details>
 <summary><strong>Mobile screenshots</strong></summary>
 
 ![Answering the agent's question in the same Loopline chat on a phone](assets/screenshots/mobile/home-promo.png)
+
+<img src="assets/screenshots/mobile/active-work.png" alt="Active work and four pinned workspaces" width="32%">
+<img src="assets/screenshots/mobile/workspace.png" alt="Loopline Studio overview on a phone" width="32%">
+<img src="assets/screenshots/mobile/scoped.png" alt="The drawer reopens with the workspace selected" width="32%">
 </details>
 
 ## Install

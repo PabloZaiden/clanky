@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { SidebarItemContent } from "@pablozaiden/webapp/web";
+import { routeToHash, SidebarItemContent } from "@pablozaiden/webapp/web";
 import type {
   ActionMenuItem,
   SidebarItemRenderContext,
@@ -157,16 +157,24 @@ export function filterSidebarNodes(nodes: SearchableSidebarNode[], search: strin
     }
     return `${node.title} ${node.subtitle ?? ""} ${node.searchText ?? ""}`.toLowerCase().includes(normalized);
   };
-  return nodes.flatMap((node) => {
-    const children = node.children
-      ? filterSidebarNodes(node.children as SearchableSidebarNode[], search)
-      : undefined;
-    const childMatches = children !== undefined && children.length > 0;
-    if (childMatches || (node.type !== "section" && matches(node))) {
-      return [{ ...node, children, defaultCollapsed: false }];
+  // The same destination can have different pin IDs in global and scoped lists.
+  const seen = new Set<string>();
+  const results = nodes.map((section) => ({ ...section, action: undefined, badge: undefined, children: [] as SidebarNode[] }));
+  function collect(section: SidebarNode, items: SidebarNode[]) {
+    for (const node of items) {
+      if (node.type !== "item" || !matches(node)) continue;
+      const key = node.route ? routeToHash(node.route) : node.id;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      section.children?.push({ ...node, children: undefined });
     }
-    return [];
-  });
+  }
+  for (const [index, section] of nodes.entries()) collect(results[index]!, section.children ?? []);
+  // Archived workspaces and scoped-only items have no corresponding inbox row.
+  for (const [index, section] of nodes.entries()) {
+    for (const parent of section.children ?? []) collect(results[index]!, flattenSidebarNodes(parent.children ?? []));
+  }
+  return results.filter((section) => section.children.length);
 }
 
 export function flattenSidebarNodes(nodes: SidebarNode[]): SidebarNode[] {

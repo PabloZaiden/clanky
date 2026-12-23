@@ -135,10 +135,17 @@ export function buildAutomationSidebarNodes(
   automations: Automation[],
   workspaces: Workspace[],
   context: AutomationSidebarContext,
-): SidebarNode[] {
+) {
   const workspaceById = new Map(workspaces.map((workspace) => [workspace.id, workspace]));
-  return automations.flatMap((automation) => {
+  const byWorkspace = new Map<string, SidebarNode[]>();
+  const nodes = automations.flatMap((automation) => {
     const workspace = workspaceById.get(automation.config.workspaceId);
-    return workspace ? [createAutomationSidebarNode(automation, workspace, context)] : [];
+    if (!workspace) return [];
+    const node = createAutomationSidebarNode(automation, workspace, context);
+    const group = byWorkspace.get(workspace.id) ?? [];
+    group.push(node);
+    byWorkspace.set(workspace.id, group);
+    return [node];
   });
+  return { nodes, byWorkspace };
 }

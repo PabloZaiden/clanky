@@ -8,7 +8,7 @@ import {
   isWorkspaceMeshExecutionHostRef,
 } from "@/shared";
 import { decodeCollaborationResourceReference } from "@/shared/collaboration-reference";
-import { ChatIcon, FolderTreeIcon, TerminalIcon } from "../common";
+import { ChatIcon, FolderTreeIcon, TerminalIcon, WorkspaceIconMark } from "../common";
 import type { UpdateWorkerTarget } from "../UpdateWorkerModal";
 import { getChatSidebarItemType } from "./active-work-sidebar-item";
 import {
@@ -255,6 +255,10 @@ export function createWorkspaceSidebarNode(
     render: renderWorkspaceSidebarItem(workspaceNode.workspace),
     searchText: `${workspaceNode.workspace.directory} ${workspaceNode.workspace.workspaceType}`,
     route: { view: "workspace", workspaceId },
+    drillDown: true,
+    pinIcon: workspaceNode.workspace.workspaceIcon
+      ? createElement(WorkspaceIconMark, { workspace: workspaceNode.workspace, size: "h-5 w-5" })
+      : workspaceNode.workspace.name.slice(0, 1).toUpperCase(),
     actions,
     pinnable: true,
     pinId: `workspace:${workspaceId}`,

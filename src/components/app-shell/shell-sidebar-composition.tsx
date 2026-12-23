@@ -1,11 +1,6 @@
-import type { SidebarAction, SidebarNode, SidebarNodeSnapshot, SidebarTab } from "@pablozaiden/webapp/web";
+import type { SidebarAction, SidebarNode, SidebarNodeSnapshot } from "@pablozaiden/webapp/web";
 import type { WebAppRootProps } from "@/platform/web/root-types";
-import {
-  ActivityIcon,
-  BellIcon,
-  FolderTreeIcon,
-  ServerIcon,
-} from "../common";
+import { BellIcon } from "../common";
 import {
   filterSidebarNodes,
   flattenSidebarNodes,
@@ -15,7 +10,6 @@ import {
   type SidebarDomainBuilderContexts,
 } from "./shell-sidebar-groups";
 import type {
-  SearchableSidebarNode,
   ShellSidebarComposition,
   ShellSidebarCompositionOptions,
 } from "./shell-sidebar-types";
@@ -26,15 +20,8 @@ export type {
   ShellSidebarActionHandlers,
   ShellSidebarComposition,
   ShellSidebarCompositionOptions,
-  SidebarTabId,
   TerminalSessionActionTarget,
 } from "./shell-sidebar-types";
-
-export const SIDEBAR_TABS: SidebarTab[] = [
-  { id: "active", title: "Active", label: "Active", icon: <ActivityIcon size="h-5 w-5" /> },
-  { id: "workspaces", title: "Workspaces", label: "Workspaces", icon: <FolderTreeIcon size="h-5 w-5" /> },
-  { id: "servers", title: "Workers", label: "Workers", icon: <ServerIcon size="h-5 w-5" /> },
-];
 
 function buildSidebarNodes(options: ShellSidebarCompositionOptions): SidebarNode[] {
   const { handlers } = options;
@@ -97,9 +84,8 @@ function buildSidebarNodes(options: ShellSidebarCompositionOptions): SidebarNode
     automations: options.automations,
     contexts,
   });
-  const trashIndex = nodes.findIndex((node) => node.id === "execution-hosts");
-  nodes.splice(trashIndex < 0 ? nodes.length : trashIndex, 0, {
-    type: "section", id: "trash", title: "Trash",
+  nodes.push({
+    type: "section", id: "trash", title: "Trash", destination: "explore",
     action: { id: "open-trash", title: "Open Trash", label: "Open", route: { view: "trash" } },
     children: [
       {
@@ -133,18 +119,6 @@ function buildSidebarNodes(options: ShellSidebarCompositionOptions): SidebarNode
   return nodes.map((node) => applyWorkspacePermissions(node));
 }
 
-function selectSidebarTabNodes(nodes: SidebarNode[], activeTab: string | undefined): SidebarNode[] {
-  switch (activeTab) {
-    case "workspaces":
-      return nodes.filter((node) => node.id === "workspaces" || node.id === "archived-workspaces" || node.id === "automations" || node.id === "trash");
-    case "servers":
-      return nodes.filter((node) => node.id === "execution-hosts");
-    case "active":
-    default:
-      return nodes.filter((node) => node.id === "active-work");
-  }
-}
-
 export function buildShellSidebarComposition(
   options: ShellSidebarCompositionOptions,
 ): ShellSidebarComposition {
@@ -168,16 +142,19 @@ export function buildShellSidebarComposition(
       });
     },
   }] : [];
-  const getNodes = ({ search, activeTab }: { search: string; activeTab?: string }): SidebarNodeSnapshot => {
-    const nodes = selectSidebarTabNodes(buildSidebarNodes(options), activeTab);
+  const nodes = buildSidebarNodes(options);
+  const getNodes = ({ search }: { search: string }): SidebarNodeSnapshot => {
     return {
-      nodes: search ? filterSidebarNodes(nodes as SearchableSidebarNode[], search) : nodes,
+      nodes: search ? filterSidebarNodes(nodes, search) : nodes,
       ready: options.sidebarSnapshotReady,
     };
   };
   const sidebar = {
     search: true,
-    tabs: SIDEBAR_TABS.filter((tab) => tab.id !== "servers" || getClankyClientCapabilities().executionHosts),
+    homeTitle: "Active work",
+    footerAction: getClankyClientCapabilities().workspaceCreation ? {
+      id: "new-workspace", title: "New workspace", icon: "+", route: { view: "compose", kind: "workspace" },
+    } : undefined,
     pinning: { sectionTitle: "Pinned", storageKey: "clanky.frameworkSidebarPins" },
     topActions: [
       ...notificationActions,
@@ -198,6 +175,6 @@ export function buildShellSidebarComposition(
 
   return {
     sidebar,
-    headerNodes: flattenSidebarNodes(buildSidebarNodes(options)),
+    headerNodes: flattenSidebarNodes(nodes),
   };
 }

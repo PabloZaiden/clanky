@@ -64,7 +64,7 @@ your other devices.
 
 A workspace brings together your project and its conversations.
 
-1. Open **Workspaces** and create a workspace with **Manual** setup.
+1. Choose **New workspace** at the bottom of the sidebar and select **Manual** setup.
 2. Give it a name and enter your project folder in **Directory**. Choose **Git
    repository**, **Multiple Git repositories**, or **Directory**.
 3. Choose your computer as the **Execution host** and select **GitHub Copilot**,

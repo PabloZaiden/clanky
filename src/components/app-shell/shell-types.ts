@@ -182,7 +182,7 @@ function sortByDesc<T>(items: T[], getValue: (item: T) => string): T[] {
   return [...items].sort((left, right) => getValue(right).localeCompare(getValue(left)));
 }
 
-function sortActiveWorkItems(items: SidebarActiveWorkItem[]): SidebarActiveWorkItem[] {
+export function sortActiveWorkItems<T extends SidebarActiveWorkItem>(items: T[]): T[] {
   return [...items].sort((left, right) => {
     const timestampComparison = getActiveWorkItemTimestamp(right).localeCompare(
       getActiveWorkItemTimestamp(left),

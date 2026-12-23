@@ -1,6 +1,6 @@
 ---
 name: webapp
-version: 0.6.11
+version: 0.7.0
 description: 'Build and validate Bun/React apps with @pablozaiden/webapp: storage-free server/client framing, app policy and optional auth bonuses, explicit preferences, UI, realtime, assets, lifecycle and Bun.WebView.'
 ---
 
@@ -192,8 +192,12 @@ in app-owned adapters, not silently convert/reset them.
   Keep item-child indentation fixed instead of accumulating depth-based margins.
 - Reuse `SidebarItemContent` for a custom subtitle or metadata instead of
   rebuilding badge markup or targeting internal row geometry.
-- Let sidebar defaults reset tree/search scroll on every tab activation, including
-  the selected tab, without changing main-content scroll or adding app workarounds.
+- Supply the complete authorized tree to `sidebar.getNodes` for empty search.
+  Keep frequent work at the root, mark secondary sections `destination: "explore"`
+  or `"shortcut"`, and use `drillDown` on route-backed parents. The shell owns
+  search, scoped navigation, return position, the pin shelf and footer action.
+  Search across destinations. Use `pinIcon` for compact pins and `hidePin` to
+  suppress a shortcut without removing its source or stored preference.
 - Opt sidebar items into `swipeActions`, or wrap list rows outside the sidebar
   in `SwipeActions`, for a small set of quick actions. Webapp owns gestures and
   click suppression; callbacks target the item without activating its route.

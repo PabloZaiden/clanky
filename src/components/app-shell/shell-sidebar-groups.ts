@@ -7,7 +7,10 @@ import type {
 } from "@/shared";
 import {
   buildActiveWorkSidebarItems,
+  buildChatHistorySidebarItems,
   getActiveWorkItemTimestamp,
+  sortActiveWorkItems,
+  type SidebarActiveWorkItem,
   type SidebarExecutionHostNode,
   type SidebarWorkspaceGroupNode,
 } from "./shell-types";
@@ -70,7 +73,13 @@ export function buildSidebarDomainNodes({
   contexts,
 }: BuildSidebarDomainNodesOptions): SidebarNode[] {
   const capabilities = getClankyClientCapabilities();
-  const activeWork = buildActiveWorkSidebarItems(sidebarWorkspaceGroups, { executionHostNodes }).map((item): SidebarNode => {
+  const visibleHosts = capabilities.executionHosts
+    ? executionHostNodes.filter(({ host }) => !remoteOnly || host.ref.kind !== "local")
+    : [];
+  const sources = { executionHostNodes: visibleHosts };
+  const active = buildActiveWorkSidebarItems(sidebarWorkspaceGroups, sources);
+  const history = sortActiveWorkItems(buildChatHistorySidebarItems(sidebarWorkspaceGroups, sources));
+  function workNode(item: SidebarActiveWorkItem): SidebarNode {
     if (item.kind === "chat" || item.kind === "execution-host-chat") {
       const workspace = item.kind === "chat" ? item.workspace : undefined;
       return createChatSidebarNode({
@@ -124,8 +133,10 @@ export function buildSidebarDomainNodes({
       ...ACTIVE_WORK_ITEM_PRESENTATION,
       render: renderActiveWorkSidebarItem("Terminal", getActiveWorkItemTimestamp(item)),
     }, contexts.terminal);
-  });
-  const automationNodes = buildAutomationSidebarNodes(
+  }
+  const activeChats = active.filter((item) => item.kind === "chat" || item.kind === "execution-host-chat");
+  const terminals = active.filter((item) => item.kind === "terminal-session" || item.kind === "execution-host-terminal");
+  const { nodes: automationNodes, byWorkspace: automationsByWorkspace } = buildAutomationSidebarNodes(
     automations,
     workspaces,
     contexts.automation,
@@ -135,6 +146,31 @@ export function buildSidebarDomainNodes({
     chat: contexts.chat,
     terminal: contexts.terminal,
   };
+  const doneIds = new Set(history.map((item) => item.chatNode.chat.config.id));
+  function scoped(node: SidebarNode): SidebarNode {
+    const workspaceId = node.route?.["workspaceId"];
+    const items = node.children ?? [];
+    const chats = items.filter((item) => item.route?.view === "chat");
+    const done = (item: SidebarNode) => doneIds.has(item.route?.["chatId"] ?? "");
+    const open = chats.filter((item) => !done(item));
+    const newChat = workspaceId && !node.onActivate ? {
+      id: "new-chat", title: "New Chat", label: "New Chat",
+      route: { view: "compose", kind: "chat", scopeId: workspaceId },
+    } : undefined;
+    const secondary = (key: string, title: string, children: SidebarNode[]): SidebarNode[] => children.length ? [{
+      type: "section", id: `${node.id}:${key}`, title, children, badge: String(children.length), defaultCollapsed: true,
+    }] : [];
+    return {
+      ...node, drillDown: true,
+      children: [
+        { type: "section", id: `${node.id}:chats`, title: "Chats", children: open,
+          action: newChat, emptyLabel: "No active chats" },
+        ...secondary("done", "Done", chats.filter(done)),
+        ...secondary("automations", "Automations", workspaceId ? automationsByWorkspace.get(workspaceId) ?? [] : []),
+        ...secondary("terminals", "Terminals", items.filter((item) => item.route?.view === "terminal")),
+      ],
+    };
+  }
   const workspaceNodes = sidebarWorkspaceGroups.flatMap((group) => group.workspaces
     .filter((workspaceNode) => workspaceNode.workspace.archived !== true)
     .map((workspaceNode) => createWorkspaceSidebarNode(workspaceNode, workspaceContext)));
@@ -150,38 +186,46 @@ export function buildSidebarDomainNodes({
   });
 
   return [
-    ...(activeWork.length > 0
-      ? [{ type: "section" as const, id: "active-work", title: "Active work", children: activeWork }]
-      : []),
+    {
+      type: "section", id: "active-work", title: "Active work", badge: String(activeChats.length),
+      action: { title: "Done", sectionId: "done", icon: "Done" },
+      children: activeChats.map(workNode), emptyLabel: "All caught up",
+    },
+    {
+      type: "section", id: "done", title: "Done", destination: "shortcut",
+      children: history.map(workNode), emptyLabel: "No completed chats",
+    },
     {
       type: "section" as const,
       id: "workspaces",
       title: "Workspaces",
-      action: capabilities.workspaceCreation ? {
-        id: "new-workspace",
-        title: "New workspace",
-        label: "New",
-        route: { view: "compose", kind: "workspace" },
-      } : undefined,
-      children: workspaceNodes,
+      destination: "explore",
+      children: workspaceNodes.map(scoped),
     },
     ...(archivedWorkspaceNodes.length > 0 ? [{
       type: "section" as const,
       id: "archived-workspaces",
-      title: "Archived",
-      children: archivedWorkspaceNodes,
+      title: "Archived workspaces",
+      destination: "explore" as const,
+      children: archivedWorkspaceNodes.map(scoped),
     }] : []),
     {
       type: "section" as const,
       id: "automations",
       title: "Automations",
+      destination: "explore",
       children: automationNodes,
     },
+    ...(capabilities.terminalManagement || terminals.length ? [{
+      type: "section" as const, id: "terminals", title: "Terminals", destination: "explore" as const,
+      children: terminals.map(workNode),
+    }] : []),
     ...(capabilities.executionHosts ? [{
       type: "section" as const,
       id: "execution-hosts",
       title: "Workers",
-      children: unifiedServerNodes,
+      destination: "explore" as const,
+      children: unifiedServerNodes.map(scoped),
     }] : []),
   ];
 }

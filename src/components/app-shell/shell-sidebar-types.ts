@@ -76,5 +76,3 @@ export interface ShellSidebarComposition {
   sidebar: NonNullable<WebAppRootProps["sidebar"]>;
   headerNodes: SidebarNode[];
 }
-
-export type SidebarTabId = "active" | "workspaces" | "servers";
