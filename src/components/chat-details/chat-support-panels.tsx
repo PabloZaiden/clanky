@@ -6,6 +6,7 @@ import { apiRequest } from "../../lib/api-client";
 import { Button, CloseIcon } from "../common";
 import { HarnessInputActions } from "../harness-input-actions";
 import { useHarnessInputReconciliationStatuses } from "../harness-input-reconciliation";
+import { ActivitySpinner } from "../log-viewer/activity-spinner";
 import { getChatErrorMessage } from "./chat-lifecycle";
 import type {
   ChatPermissionPanelProps,
@@ -270,10 +271,11 @@ function QueuedMessageCard({
           onClick={() => onRemove(queuedMessage.id)}
           disabled={readOnly || isRemoving || isEditing}
           className="clanky-queued-remove"
-          aria-label="Remove queued message"
+          aria-busy={isRemoving || undefined}
+          aria-label={isRemoving ? "Removing queued message" : "Remove queued message"}
           title="Remove queued message"
         >
-          <CloseIcon />
+          {isRemoving ? <ActivitySpinner className="h-4 w-4" /> : <CloseIcon />}
         </button>
       )}
     </div>

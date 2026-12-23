@@ -157,7 +157,8 @@
   color: var(--wapp-muted);
 }
 
-.clanky-composer-actions button:disabled:has(.clanky-composer-submit) {
+.clanky-composer-actions button:disabled:has(.clanky-composer-submit),
+.clanky-queued-message .clanky-queued-remove:disabled[aria-busy="true"] {
   opacity: 1;
 }
 
