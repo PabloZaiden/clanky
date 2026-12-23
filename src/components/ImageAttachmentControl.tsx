@@ -10,6 +10,7 @@ import {
   type ClipboardEvent,
   type ForwardedRef,
 } from "react";
+import { FocusPreservingButton, Modal } from "@pablozaiden/webapp/web";
 import type { ComposerAttachment } from "@/shared/message-attachments";
 import {
   formatAttachmentSize,
@@ -24,7 +25,7 @@ import {
   revokeComposerAttachments,
 } from "../lib/image-attachments";
 import { readClipboardContent } from "../utils";
-import { ClipboardPasteIcon } from "./common";
+import { ClipboardPasteIcon, CloseIcon, PaperclipIcon } from "./common";
 import { ImageViewerModal } from "./ImageViewerModal";
 
 interface ImageAttachmentControlProps {
@@ -61,6 +62,7 @@ interface ImageAttachmentPreviewListProps {
   attachments: ComposerAttachment[];
   onRemoveAttachment: (attachmentId: string) => void;
   disabled?: boolean;
+  strip?: boolean;
 }
 
 type PreviewableComposerAttachment = ComposerAttachment & { previewUrl: string };
@@ -71,20 +73,38 @@ function isPreviewableImage(
   return getMessageAttachmentKind(attachment) === "image" && typeof attachment.previewUrl === "string";
 }
 
+function FilePreview({ attachment }: { attachment: ComposerAttachment }) {
+  const [text, setText] = useState("");
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    const file = attachment.file;
+    if (!file || !file.type.startsWith("text/")) return;
+    let active = true;
+    const preview = file.slice(0, 64 * 1024);
+    void preview.text().then((content) => {
+      if (active) setText(preview.size < file.size ? `${content}…` : content);
+    }).catch(() => { if (active) setError(true); });
+    return () => { active = false; };
+  }, [attachment.file]);
+  return (
+    <>
+      <p>{attachment.filename}</p>
+      <p className="text-sm text-[var(--wapp-muted)]">{formatAttachmentSize(attachment.size)}</p>
+      {error && <p role="alert">Could not read the file preview.</p>}
+      {text && <pre className="mt-3 whitespace-pre-wrap break-words">{text}</pre>}
+    </>
+  );
+}
+
 export function ImageAttachmentPreviewList({
   attachments,
   onRemoveAttachment,
   disabled = false,
+  strip = false,
 }: ImageAttachmentPreviewListProps) {
-  const [selectedAttachment, setSelectedAttachment] = useState<PreviewableComposerAttachment | null>(null);
-
-  useEffect(() => {
-    if (selectedAttachment && !attachments.some((attachment) => attachment.id === selectedAttachment.id)) {
-      setSelectedAttachment(null);
-    }
-  }, [attachments, selectedAttachment]);
-
-  const selectedImage = useMemo(() => selectedAttachment ? {
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selectedAttachment = attachments.find((attachment) => attachment.id === selectedId);
+  const selectedImage = useMemo(() => selectedAttachment && isPreviewableImage(selectedAttachment) ? {
     src: selectedAttachment.previewUrl,
     alt: selectedAttachment.filename,
     title: selectedAttachment.filename,
@@ -97,9 +117,26 @@ export function ImageAttachmentPreviewList({
 
   return (
     <>
-      <div className="flex flex-wrap gap-2">
+      <div className={strip ? "clanky-composer-strip" : "flex flex-wrap gap-2"}>
         {attachments.map((attachment) => {
           const imageAttachment = isPreviewableImage(attachment) ? attachment : null;
+          if (strip) {
+            return (
+              <div key={attachment.id}>
+                <button type="button" onClick={() => setSelectedId(attachment.id)}
+                  aria-label={`Preview ${attachment.filename}`} title={attachment.filename}>
+                  {imageAttachment
+                    ? <img src={imageAttachment.previewUrl} alt="" />
+                    : <PaperclipIcon />}
+                  <span className="truncate">{attachment.filename}</span>
+                </button>
+                <FocusPreservingButton type="button" onClick={() => onRemoveAttachment(attachment.id)}
+                  disabled={disabled} aria-label={`Remove ${attachment.filename}`}>
+                  <CloseIcon />
+                </FocusPreservingButton>
+              </div>
+            );
+          }
           const extension = getMessageAttachmentExtension(attachment.filename)
             .replace(".", "")
             .toUpperCase();
@@ -111,7 +148,7 @@ export function ImageAttachmentPreviewList({
               {imageAttachment ? (
                 <button
                   type="button"
-                  onClick={() => setSelectedAttachment(imageAttachment)}
+                  onClick={() => setSelectedId(imageAttachment.id)}
                   className="flex min-w-0 items-center gap-2 rounded text-left focus:outline-none focus:ring-2 focus:ring-gray-400 dark:focus:ring-gray-500"
                   aria-label={`View ${attachment.filename}`}
                 >
@@ -166,8 +203,14 @@ export function ImageAttachmentPreviewList({
 
       <ImageViewerModal
         image={selectedImage}
-        onClose={() => setSelectedAttachment(null)}
+        onClose={() => setSelectedId(null)}
       />
+      {strip && (
+        <Modal title="Attachment" isOpen={!!selectedAttachment && !selectedImage}
+          onClose={() => setSelectedId(null)} className="clanky-chat-sheet">
+          {selectedAttachment && <FilePreview key={selectedAttachment.id} attachment={selectedAttachment} />}
+        </Modal>
+      )}
     </>
   );
 }

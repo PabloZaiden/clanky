@@ -26,11 +26,12 @@ import type {
   ExecutionHostDescriptor,
   Workspace,
 } from "@/shared";
-import { Badge, formatStatusLabel, getAutomationStatusBadgeVariant, StateText, StatusBadge } from "../common";
+import { Badge, formatStatusLabel, getAutomationStatusBadgeVariant, StateText, StatusBadge, WorkspaceIconMark } from "../common";
 
 export interface HeaderModel {
   title?: string;
   scopeSubtitle?: string;
+  scopeWorkspace?: Workspace;
   detailSubtitle?: string;
   badge?: string;
   badgeVariant?: SidebarNode["badgeVariant"];
@@ -58,16 +59,22 @@ interface UseShellHeaderOptions {
   navigateWithinShell: (route: WebAppRoute) => void;
 }
 
-export function RouteHeaderTitle({ model, defaultTitle }: { model: HeaderModel; defaultTitle: string }) {
+export function RouteHeaderTitle({ model, defaultTitle, onInfo }: {
+  model: HeaderModel;
+  defaultTitle: string;
+  onInfo?: () => void;
+}) {
   const statusBadge = model.badgeIsStatus === false ? undefined : model.badge;
   const metadataBadge = model.badgeIsStatus === false ? model.badge : undefined;
 
-  return (
-    <span className="flex min-w-0 max-w-full flex-1 flex-col items-start overflow-hidden whitespace-normal">
-      {model.scopeSubtitle || statusBadge ? (
-        <span className="flex max-w-full min-w-0 items-center gap-1.5">
+  const title = model.title ?? defaultTitle;
+  const content = (
+    <span className="flex min-w-0 max-w-full flex-1 flex-col items-start gap-0.5 overflow-hidden whitespace-normal">
+      {model.scopeSubtitle || statusBadge || onInfo ? (
+        <span className="flex max-w-full min-w-0 items-center gap-1.5 text-[13px] font-normal leading-4 text-[var(--wapp-muted)]">
+          {model.scopeWorkspace && <WorkspaceIconMark workspace={model.scopeWorkspace} />}
           {model.scopeSubtitle ? (
-            <span className="min-w-0 truncate text-[11px] font-normal leading-4 text-gray-500 dark:text-gray-400">
+            <span className="min-w-0 truncate">
               {model.scopeSubtitle}
             </span>
           ) : null}
@@ -76,11 +83,14 @@ export function RouteHeaderTitle({ model, defaultTitle }: { model: HeaderModel; 
               <StateText>{statusBadge}</StateText>
             </StatusBadge>
           ) : null}
+          {onInfo && <svg aria-hidden="true" className="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="m6 9 6 6 6-6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>}
         </span>
       ) : null}
       <span className="flex min-w-0 max-w-full items-center gap-1.5 overflow-hidden">
-        <span className="min-w-0 flex-shrink truncate whitespace-nowrap text-lg font-bold text-gray-900 dark:text-gray-100">
-          {model.title ?? defaultTitle}
+        <span className="min-w-0 flex-shrink truncate whitespace-nowrap text-lg leading-tight font-semibold tracking-[-0.015em] text-[var(--wapp-text)] sm:text-xl">
+          {title}
         </span>
         {metadataBadge ? (
           <Badge variant={model.badgeVariant} size="sm" className="shrink-0">
@@ -100,6 +110,12 @@ export function RouteHeaderTitle({ model, defaultTitle }: { model: HeaderModel; 
       </span>
     </span>
   );
+  return onInfo ? (
+    <button type="button" onClick={onInfo} aria-label={`${title}, Chat info`} aria-haspopup="dialog"
+      className="flex min-h-11 max-w-full cursor-pointer items-center rounded-lg px-1.5 py-1 text-left hover:bg-[var(--wapp-surface-pill)] focus-visible:outline-2 focus-visible:-outline-offset-2">
+      {content}
+    </button>
+  ) : content;
 }
 
 function getWorkspaceScopeSubtitle(workspaceId: string | undefined, workspaces: Workspace[]): string | undefined {
@@ -113,10 +129,10 @@ function getWorkspaceScopeSubtitle(workspaceId: string | undefined, workspaces: 
   return getWorkspaceDisplayName(workspace);
 }
 
-function getChatScopeSubtitle(
+function getChatScopeWorkspace(
   chat: Chat | null,
   workspaces: Workspace[],
-): string | undefined {
+): Workspace | undefined {
   if (!chat) {
     return undefined;
   }
@@ -124,7 +140,12 @@ function getChatScopeSubtitle(
   const sourceWorkspaceId = source && "workspaceId" in source
     ? source.workspaceId
     : undefined;
-  return getWorkspaceScopeSubtitle(sourceWorkspaceId ?? chat.config.workspaceId, workspaces);
+  return workspaces.find(({ id }) => id === (sourceWorkspaceId ?? chat.config.workspaceId));
+}
+
+function getChatScopeSubtitle(chat: Chat | null, workspaces: Workspace[]): string | undefined {
+  const workspace = getChatScopeWorkspace(chat, workspaces);
+  return workspace && getWorkspaceDisplayName(workspace);
 }
 
 function getTerminalSessionScopeSubtitle(
@@ -273,10 +294,13 @@ export function useShellHeader({
           ? {
               ...nodeModel,
               scopeSubtitle,
+              scopeWorkspace: getChatScopeWorkspace(selectedChat, workspaces),
               ...(selectedChat?.config.liveVoiceGlobal ? { typeBadge: "Live Voice" } : {}),
             }
           : {
-              title: "Chat",
+              title: selectedChat?.config.name ?? "Chat",
+              scopeSubtitle,
+              scopeWorkspace: getChatScopeWorkspace(selectedChat, workspaces),
               ...(selectedChat?.config.liveVoiceGlobal ? { typeBadge: "Live Voice" } : {}),
             };
       case "chat-transcript":
@@ -351,6 +375,7 @@ export function useShellHeader({
           title: workspace ? `Automations in ${getWorkspaceDisplayName(workspace)}` : "Automations",
           scopeSubtitle,
           detailSubtitle: workspace?.directory,
+          detailSubtitleMobileHidden: true,
         };
       }
       case "code-explorer": {
@@ -367,6 +392,7 @@ export function useShellHeader({
           title: headerNode ? `${headerNode.title} code explorer` : "Code Explorer",
           scopeSubtitle,
           detailSubtitle: explorerDirectory,
+          detailSubtitleMobileHidden: true,
         };
       }
       case "compose": {
@@ -375,23 +401,19 @@ export function useShellHeader({
           || composeKind === "execution-host-chat"
         ) {
           return {
-            title: composeExecutionHost
-              ? `Start a new chat on ${composeExecutionHost.name}`
-              : composeWorkspace ? `Start a new chat in ${composeWorkspace.name}` : "Start a new chat",
+            title: "New Chat",
             scopeSubtitle,
           };
         }
         if (composeKind === "execution-host-terminal") {
           return {
-            title: composeExecutionHost
-              ? `Create a new terminal on ${composeExecutionHost.name}`
-              : "Create a new terminal",
+            title: "New Terminal",
             scopeSubtitle,
           };
         }
         if (composeKind === "automation") {
           return {
-            title: composeWorkspace ? `Start a new automation in ${composeWorkspace.name}` : "Start a new automation",
+            title: "New Automation",
             scopeSubtitle,
           };
         }

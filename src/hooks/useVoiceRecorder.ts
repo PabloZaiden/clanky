@@ -21,6 +21,7 @@ interface UseVoiceRecorderOptions {
 
 export interface UseVoiceRecorderResult {
   status: VoiceRecorderStatus;
+  stream: MediaStream | null;
   elapsedMs: number;
   error: string | null;
   canRetryTranscription: boolean;
@@ -198,7 +199,7 @@ export function useVoiceRecorder({
       if (controller.signal.aborted || isAbortError(transcriptionError)) {
         return;
       }
-      fail(String(transcriptionError));
+      fail(transcriptionError instanceof Error ? transcriptionError.message : String(transcriptionError));
     } finally {
       if (requestControllerRef.current === controller) {
         requestControllerRef.current = null;
@@ -453,6 +454,7 @@ export function useVoiceRecorder({
 
   return {
     status,
+    stream: status === "listening" ? streamRef.current : null,
     elapsedMs,
     error,
     canRetryTranscription,

@@ -31,7 +31,7 @@ function Chevron({ expanded }: { expanded: boolean }) {
 
 function EntryIcon({ directory }: { directory: boolean }) {
   return (
-    <svg className={`h-4 w-4 shrink-0 ${directory ? "text-amber-500" : "text-gray-400"}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+    <svg className={`h-4 w-4 shrink-0 ${directory ? "text-(--wapp-primary)" : "text-(--wapp-muted)"}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
       <path strokeLinecap="round" strokeLinejoin="round" d={directory
         ? "M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z"
         : "M7 3h7l5 5v13a1 1 0 01-1 1H7a1 1 0 01-1-1V4a1 1 0 011-1z"} />
@@ -71,8 +71,8 @@ function WorkspaceFileTreeNodesComponent(props: WorkspaceFileTreeNodesProps) {
           className={[
             "flex min-w-full items-center rounded-lg transition",
             isSelected
-              ? "bg-gray-900 text-white dark:bg-neutral-100 dark:text-neutral-900"
-              : "text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-neutral-800",
+              ? "bg-(--wapp-action-bg) text-(--wapp-action-text)"
+              : "text-(--wapp-text) hover:bg-(--wapp-surface)",
             isDropTarget
               ? "ring-2 ring-inset ring-blue-500 bg-blue-50/80 dark:ring-blue-400 dark:bg-blue-950/50"
               : "",
@@ -88,6 +88,8 @@ function WorkspaceFileTreeNodesComponent(props: WorkspaceFileTreeNodesProps) {
         >
           <button
             type="button"
+            aria-expanded={isDirectory ? isExpanded : undefined}
+            aria-current={isSelected ? "true" : undefined}
             onClick={() => {
               if (isDirectory) {
                 void onToggleDirectory(entry.path);
@@ -102,7 +104,7 @@ function WorkspaceFileTreeNodesComponent(props: WorkspaceFileTreeNodesProps) {
                 onContextMenu(entry, { x: bounds.left, y: bounds.bottom });
               }
             }}
-            className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm whitespace-nowrap"
+            className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm whitespace-nowrap md:min-h-9"
             style={{ paddingLeft: `${depth * 14 + 8}px` }}
           >
             {isDirectory ? <Chevron expanded={isExpanded} /> : <span className="w-4 shrink-0" />}

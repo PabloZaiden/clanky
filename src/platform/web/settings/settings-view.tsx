@@ -20,8 +20,34 @@ import { UserManagement } from "./user-management";
 import { RemoteClientSettings } from "../remote-client";
 import { PrivacyPolicyLink } from "../privacy-policy-link";
 import { PerformanceStatsSettings } from "../performance-stats-panel";
+import {
+  ChatIcon, CloudIcon, CodeIcon, DownloadIcon, GearIcon, GridIcon, ListIcon,
+  MeshIcon, RefreshIcon, ServerIcon, SlidersIcon, TerminalIcon, WaveformIcon,
+} from "../../../components/common/Icons";
 
 export type { SettingsAction, SettingsRow, SettingsSection } from "../root-types";
+
+const categoryIcons: Record<string, SettingsCategoryContent["icon"]> = {
+  general: <SlidersIcon />,
+  appearance: <GridIcon />,
+  account: <svg className="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+    <circle cx="12" cy="7" r="4" /><path d="M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2" />
+  </svg>,
+  chats: <ChatIcon />,
+  integrations: <CodeIcon />,
+  collaboration: <MeshIcon />,
+  workers: <ServerIcon />,
+  controller: <TerminalIcon />,
+  relays: <CloudIcon />,
+  voice: <WaveformIcon />,
+  downloads: <DownloadIcon />,
+  content: <ListIcon />,
+  maintenance: <RefreshIcon />,
+  administration: <GearIcon />,
+  about: <svg className="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+    <circle cx="12" cy="12" r="9" /><path d="M12 11v6m0-10v2" />
+  </svg>,
+};
 
 function isScopeVisible(scope: SettingsScope | undefined, config: WebAppConfigResponse | undefined, external?: WebAppExternalSession): boolean {
   if (external) return !scope || scope === "user";
@@ -73,7 +99,9 @@ export function SettingsView({ config, external, appName, uiVersion, refresh, cu
   }));
   const showAppearance = isScopeVisible("user", config, external);
   const categories = new Map<string, SettingsCategoryContent>();
-  const add = (category: SettingsCategoryContent) => categories.set(category.id, category);
+  const add = (category: SettingsCategoryContent) => categories.set(category.id, {
+    ...category, icon: category.icon ?? categoryIcons[category.id],
+  });
 
   const generalSearchItems: SettingsSearchEntry[] = [
     ...(clientSession.enabled ? [{

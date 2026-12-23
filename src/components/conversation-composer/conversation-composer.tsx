@@ -1,31 +1,28 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef, type ForwardedRef } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type ForwardedRef } from "react";
+import { FocusPreservingButton, Modal } from "@pablozaiden/webapp/web";
+import { useLiveVoiceBusy } from "../../lib/voice-audio-ownership";
 import { getModelDisplayName, ModelSelector } from "../ModelSelector";
 import {
   ImageAttachmentControl,
   ImageAttachmentPreviewList,
 } from "../ImageAttachmentControl";
-import {
-  ComposerActionsMenu,
-  ComposerActionsMenuButton,
-  ComposerActionsMenuSection,
-} from "../ComposerActionsMenu";
 import { ConversationTemplateSelector } from "../conversation-template-selector";
 import {
   Button,
-  ComposerInterruptButton,
   MicrophoneIcon,
   PaperclipIcon,
+  SlidersIcon,
 } from "../common";
 import { ArrowUpIcon } from "../common/Icons";
 import { VoiceListeningPanel } from "./voice-listening-panel";
 import { ComposerSendButton } from "./composer-send-button";
 import { useConversationComposer } from "./use-conversation-composer";
+import { useComposerLayout } from "./use-composer-layout";
 import type {
   ConversationComposerHandle,
   ConversationComposerProps,
 } from "./types";
-import { TokenUsage } from "../token-usage";
-import { ChatRepositorySection } from "../chat-details/chat-repository-section";
+import "./composer.css";
 
 function ThinkingSpinner({ className = "border-blue-500" }: { className?: string }) {
   return (
@@ -43,7 +40,6 @@ function ConversationComposerInner(
   const {
     active,
     attachmentsEnabled = true,
-    disabled = false,
     modelEnabled = true,
     modelWorkspaceId,
     notice,
@@ -73,10 +69,8 @@ function ConversationComposerInner(
     composerFormRef,
     composerTextareaRef,
     isKeyboardVisible,
-    composerRef,
-    composerRows,
-    composerMinHeightClass,
-    composerPaddingClass,
+    viewportHeight,
+    hasModelChange,
     modelSelectId,
     messageInputId,
     hasContent,
@@ -100,34 +94,38 @@ function ConversationComposerInner(
   }), [hasDraft, isBusy, restoreDraft]);
   const showVoicePanel = Boolean(voice && voice.status !== "idle");
   const hideForQuestionAnswer = questionAnswerInputFocused && isKeyboardVisible;
+  const { surfaceRef, measureRef } = useComposerLayout(
+    composerTextareaRef, message, !showVoicePanel && !hideForQuestionAnswer,
+  );
+  const [showModel, setShowModel] = useState(false);
+  const currentModel = getModelDisplayName(models, currentModelKey);
+  const modelLabel = selectedModel ? getModelDisplayName(models, selectedModel) : currentModel;
+  const liveVoiceBusy = useLiveVoiceBusy();
+  const canDictate = voice?.available && !liveVoiceBusy && !controlsDisabled && !hasContent;
   const voicePanelWasVisibleRef = useRef(false);
 
   useEffect(() => {
     if (voicePanelWasVisibleRef.current && !showVoicePanel) {
-      composerTextareaRef.current?.focus();
+      const field = composerTextareaRef.current;
+      field?.focus({ preventScroll: true });
+      field?.setSelectionRange(field.value.length, field.value.length);
     }
     voicePanelWasVisibleRef.current = showVoicePanel;
   }, [composerTextareaRef, showVoicePanel]);
 
   return (
     <div
+      ref={surfaceRef}
       hidden={hideForQuestionAnswer}
       aria-hidden={hideForQuestionAnswer || undefined}
       className="clanky-conversation-composer-surface"
       data-clanky-composer
+      data-keyboard={isKeyboardVisible || undefined}
+      data-compact={viewportHeight < 390 || undefined}
+      data-short={viewportHeight < 235 || undefined}
     >
       {showVoicePanel && voice ? (
-        <VoiceListeningPanel
-          className={isKeyboardVisible ? "" : "pb-[max(var(--wapp-safe-area-bottom),0.625rem)]"}
-          status={voice.status}
-          elapsedMs={voice.elapsedMs}
-          error={voice.error}
-          canRetryTranscription={voice.canRetryTranscription}
-          onStop={voice.stop}
-          onCancel={voice.cancel}
-          onRetry={voice.retry}
-          onDismissError={voice.dismissError}
-        />
+        <VoiceListeningPanel voice={voice} />
       ) : (
         <form
           ref={composerFormRef}
@@ -135,10 +133,7 @@ function ConversationComposerInner(
             void handleSubmit(event);
           }}
         >
-          <div className={`p-3 ${isKeyboardVisible ? "" : "pb-[max(var(--wapp-safe-area-bottom),0.75rem)]"}`}>
-            {modelEnabled && (
-              <label htmlFor={modelSelectId} className="sr-only">Model</label>
-            )}
+          <div className="clanky-composer-dock">
             <label htmlFor={messageInputId} className="sr-only">Message</label>
             {attachmentsEnabled && (
               <ImageAttachmentControl
@@ -153,7 +148,7 @@ function ConversationComposerInner(
                 onErrorChange={setAttachmentError}
               />
             )}
-            <div className="space-y-2">
+            <div className="clanky-composer-feedback">
               {notice && (
                 <div className="flex items-center justify-between gap-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-100">
                   <span>{notice.message}</span>
@@ -187,30 +182,77 @@ function ConversationComposerInner(
                   )}
                 </div>
               )}
-              {attachments.length > 0 && (
-                <div className="min-w-0">
-                  <ImageAttachmentPreviewList
-                    attachments={attachments}
-                    onRemoveAttachment={handleRemoveAttachment}
-                    disabled={isComposerBusy}
-                  />
-                </div>
+              {(attachmentError || submissionError) && (
+                <p role="alert" className="text-xs text-red-600 dark:text-red-400">
+                  {attachmentError ?? submissionError}
+                </p>
               )}
-              <div className="flex min-w-0 items-end gap-2 sm:gap-3">
-                <ComposerActionsMenu
-                  ariaLabel="Conversation options"
+              {modelEnabled && selectedModel && !selectedModelEnabled && (
+                <p role="alert" className="text-xs text-red-600 dark:text-red-400">
+                  The selected model's provider is not connected. Please select a different model.
+                </p>
+              )}
+            </div>
+            <div className="clanky-composer-box">
+              <ImageAttachmentPreviewList
+                strip
+                attachments={attachments}
+                onRemoveAttachment={handleRemoveAttachment}
+                disabled={controlsDisabled}
+              />
+              <div className="clanky-composer-editor">
+                <textarea
+                  ref={composerTextareaRef}
+                  id={messageInputId}
+                  placeholder="Message"
+                  value={message}
+                  onChange={(event) => setMessage(event.target.value)}
+                  onKeyDown={handleComposerKeyDown}
+                  onPaste={handlePaste}
                   disabled={controlsDisabled}
-                >
-                  {props.tokenUsage !== undefined && (
-                    <ComposerActionsMenuSection label="Usage">
-                      <TokenUsage usage={props.tokenUsage} />
-                    </ComposerActionsMenuSection>
-                  )}
-                  {props.repositoryChatId ? <ChatRepositorySection chatId={props.repositoryChatId} /> : null}
-                  {modelEnabled && (
-                    <ComposerActionsMenuSection label="Model">
+                  rows={2}
+                />
+                <textarea ref={measureRef} readOnly aria-hidden="true" tabIndex={-1} />
+              </div>
+              <div className="clanky-composer-actions">
+                {attachmentsEnabled && (
+                  <button type="button" aria-label="Attach" title={attachmentLimitReached ? "Attachment limit reached" : "Attach"}
+                    disabled={controlsDisabled || attachmentLimitReached}
+                    onClick={() => attachmentControlRef.current?.openFilePicker()}>
+                    <PaperclipIcon size="h-5 w-5" />
+                  </button>
+                )}
+                <ConversationTemplateSelector
+                  selectedTemplate={selectedTemplate}
+                  onChange={setSelectedTemplate}
+                  onPromptChange={(prompt) => {
+                    setMessage(prompt);
+                    const field = composerTextareaRef.current;
+                    // The sheet keeps the editor inert until the choice closes it.
+                    requestAnimationFrame(() => field?.focus({ preventScroll: true }));
+                  }}
+                  currentPrompt={message}
+                  disabled={controlsDisabled}
+                />
+                {modelEnabled && (
+                  <>
+                    <button type="button" className="clanky-composer-model" aria-label="Model" title={modelLabel}
+                      aria-haspopup="dialog" disabled={controlsDisabled} onClick={() => setShowModel(true)}>
+                      <SlidersIcon size="h-5 w-5" />
+                      <span>{modelLabel}</span>
+                      <svg width="15" height="15" aria-hidden="true" viewBox="0 0 24 24" fill="none"
+                        stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="m6 9 6 6 6-6" />
+                      </svg>
+                    </button>
+                    <Modal isOpen={showModel} onClose={() => setShowModel(false)} title="Model" className="clanky-chat-sheet">
+                      <div className="mb-3 flex justify-between gap-2">
+                        <span>Current model</span>
+                        <span className="text-right text-[var(--wapp-muted)]">{currentModel}</span>
+                      </div>
                       <ModelSelector
                         id={modelSelectId}
+                        ariaLabel="Model"
                         value={selectedModel}
                         onChange={setSelectedModel}
                         models={models}
@@ -218,77 +260,39 @@ function ConversationComposerInner(
                         disabled={controlsDisabled || active}
                         showDisconnected
                         currentModelKey={currentModelKey}
-                        variantDiscovery={modelWorkspaceId
-                          ? { workspaceId: modelWorkspaceId }
-                          : undefined}
-                        placeholder={currentModelKey
-                          ? getModelDisplayName(models, currentModelKey)
-                          : "Select model..."}
+                        variantDiscovery={modelWorkspaceId ? { workspaceId: modelWorkspaceId } : undefined}
+                        placeholder={currentModel}
                         loadingText="Loading..."
                         emptyText="No models available"
-                        className="clanky-composer-field clanky-composer-select block w-full rounded-md px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-60"
+                        className="clanky-composer-field clanky-composer-select block w-full rounded-md px-3 py-2 disabled:opacity-60"
                       />
-                    </ComposerActionsMenuSection>
-                  )}
-                  <ComposerActionsMenuSection label="Template">
-                    <ConversationTemplateSelector
-                      selectedTemplate={selectedTemplate}
-                      onChange={setSelectedTemplate}
-                      onPromptChange={setMessage}
-                      currentPrompt={message}
-                      disabled={controlsDisabled}
-                      actions={(attachmentsEnabled || voice?.available) && (
-                        <div className="flex shrink-0 items-center gap-3" role="group" aria-label="Message tools">
-                          {voice?.available && (
-                            <ComposerActionsMenuButton
-                              label="Talk"
-                              disabled={
-                                controlsDisabled
-                                || voice.status !== "idle"
-                                || hasContent
-                              }
-                              onClick={() => void voice.start()}
-                            >
-                              <span aria-hidden="true">
-                                <MicrophoneIcon />
-                              </span>
-                            </ComposerActionsMenuButton>
-                          )}
-                          {attachmentsEnabled && (
-                            <ComposerActionsMenuButton
-                              label={attachmentLimitReached ? "Attachment limit reached" : "Attach file"}
-                              disabled={controlsDisabled || attachmentLimitReached}
-                              onClick={() => attachmentControlRef.current?.openFilePicker()}
-                            >
-                              <PaperclipIcon />
-                            </ComposerActionsMenuButton>
-                          )}
-                        </div>
-                      )}
-                    />
-                  </ComposerActionsMenuSection>
-                </ComposerActionsMenu>
-                <textarea
-                  ref={(node) => {
-                    composerTextareaRef.current = node;
-                    composerRef(node);
-                  }}
-                  id={messageInputId}
-                  value={message}
-                  onChange={(event) => setMessage(event.target.value)}
-                  onKeyDown={handleComposerKeyDown}
-                  onPaste={handlePaste}
-                  disabled={controlsDisabled}
-                  rows={composerRows}
-                  className={`clanky-composer-field ${composerMinHeightClass} ${composerPaddingClass} min-w-0 w-full flex-1 resize-y rounded-md px-3 text-sm disabled:cursor-not-allowed disabled:opacity-60`}
-                />
+                    </Modal>
+                  </>
+                )}
+                <div className="flex-1" />
+                {voice && (
+                  <button type="button" aria-label="Dictate" title="Dictate" disabled={!canDictate}
+                    onClick={() => void voice.start()}>
+                    <MicrophoneIcon size="h-5 w-5" />
+                  </button>
+                )}
                 {active && !hasContent && props.onInterrupt ? (
-                  <ComposerInterruptButton
+                  <FocusPreservingButton
+                    type="button"
                     onClick={() => void handleInterrupt()}
-                    disabled={isComposerBusy || disabled}
-                    busy={isComposerBusy}
-                    ariaLabel="Interrupt"
-                  />
+                    disabled={controlsDisabled}
+                    aria-busy={isComposerBusy || undefined}
+                    aria-label="Interrupt"
+                    title="Interrupt"
+                  >
+                    <span className="clanky-composer-submit" aria-hidden="true">
+                      {isComposerBusy ? <ThinkingSpinner className="border-current" /> : (
+                        <svg width="20" height="20" viewBox="0 0 20 20">
+                          <rect x="4" y="4" width="12" height="12" rx="2" fill="currentColor" />
+                        </svg>
+                      )}
+                    </span>
+                  </FocusPreservingButton>
                 ) : (
                   <ComposerSendButton
                     disabled={
@@ -297,8 +301,8 @@ function ConversationComposerInner(
                       || (!active && selectedModel.length > 0 && !selectedModelEnabled)
                     }
                     label={active ? "Queue message" : "Send"}
-                    onStartVoice={voice?.available && !active && voice.status === "idle" && !hasContent
-                      ? voice.start : undefined}
+                    empty={!hasContent && !hasModelChange}
+                    onStartVoice={canDictate && !active ? voice.start : undefined}
                   >
                     {isComposerBusy ? (
                       <ThinkingSpinner className="border-current" />
@@ -309,16 +313,6 @@ function ConversationComposerInner(
                 )}
               </div>
             </div>
-            {(attachmentError || submissionError) && (
-              <p className="mt-2 text-xs text-red-600 dark:text-red-400">
-                {attachmentError ?? submissionError}
-              </p>
-            )}
-            {modelEnabled && selectedModel && !selectedModelEnabled && (
-              <p className="mt-2 text-xs text-red-600 dark:text-red-400">
-                The selected model's provider is not connected. Please select a different model.
-              </p>
-            )}
           </div>
         </form>
       )}

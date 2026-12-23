@@ -423,7 +423,7 @@ export function getEntrySpacingClass(entry: DisplayEntry, previousEntry?: Displa
     || previousEntry.type === "reasoning-group"
     || previousEntry.type === "working-group"
   ) {
-    return "mt-2 sm:mt-3";
+    return "";
   }
 
   if (previousEntry.type === "tool" && entry.type === "tool") {
@@ -431,6 +431,6 @@ export function getEntrySpacingClass(entry: DisplayEntry, previousEntry?: Displa
   }
 
   return entry.showTimestamp || entry.showGroupHeader
-    ? "mt-6 sm:mt-7"
-    : "mt-3 sm:mt-4";
+    ? "mt-[22px]"
+    : "mt-3";
 }

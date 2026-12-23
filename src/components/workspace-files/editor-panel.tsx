@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { Panel } from "@pablozaiden/webapp/web";
 import { MonacoCodeEditor } from "../MonacoCodeEditor";
 import { MarkdownRenderer } from "../MarkdownRenderer";
 import { detectEditorLanguage, type EditorLanguageSelection } from "./editor-language";
@@ -53,7 +54,7 @@ export function WorkspaceEditorPanel({
   }, [displayPath]);
 
   return (
-    <section className="flex h-full min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white dark:border-gray-800 dark:bg-neutral-900">
+    <Panel padding="none" className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
       <WorkspaceEditorToolbar
         displayPath={displayPath}
         statusText={statusText}
@@ -106,6 +107,6 @@ export function WorkspaceEditorPanel({
           </div>
         )}
       </div>
-    </section>
+    </Panel>
   );
 }

@@ -525,6 +525,7 @@ function renderMainContent(props: ShellMainContentProps) {
       <ChatDetails
         key={`chat:${chatId}`}
         chatId={chatId}
+        workspaces={workspaces}
         previewWorkspace={workspaces.find(({ id }) => id === workspaceId)}
         executionHosts={executionHosts}
         inspectionView={props.chatInspection?.chatId === chatId ? props.chatInspection.view : undefined}

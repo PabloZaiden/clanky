@@ -1,7 +1,7 @@
 import type { ActionMenuItem } from "@pablozaiden/webapp/web";
 import { getChatWorkspaceId, isWorkspaceChat, type Chat } from "@/shared";
 
-export type ChatInspectionView = "plan" | "diff";
+export type ChatInspectionView = "info" | "plan" | "diff";
 export type ChatInspection = { chatId: string; view: ChatInspectionView };
 
 export function getChatInspectionWorkspaceId(chat: Chat | null): string | undefined {
@@ -12,6 +12,7 @@ export function chatInspectionViewActions(
   openInspection: (view: ChatInspectionView) => void,
 ): ActionMenuItem[] {
   return [
+    { id: "chat-info", label: "Chat info", systemImage: "info.circle", group: "inspect", groupLabel: "Inspect", onAction: () => openInspection("info") },
     { id: "chat-plan", label: "Plan", systemImage: "list.bullet.clipboard", group: "inspect", groupLabel: "Inspect", onAction: () => openInspection("plan") },
     { id: "chat-diff", label: "Diff", systemImage: "plus.forwardslash.minus", group: "inspect", groupLabel: "Inspect", onAction: () => openInspection("diff") },
   ];

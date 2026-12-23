@@ -13,7 +13,7 @@ clicked; later response text is not appended.
 
 Voice is optional and separate from workspace agent models and authentication.
 In **Settings → Voice**, configure the provider URL and API key and the
-capabilities you want: transcription for **Talk**, shared text generation for
+capabilities you want: transcription for **Dictate**, shared text generation for
 summary playback/translation and optional Live intent redaction, or Live for
 **Live Voice**. Unused model fields can remain blank. Validate the capabilities
 you configure after changing their settings. One **Save** persists
@@ -59,8 +59,8 @@ reasoning. This does not change independent workspace agents' model preferences.
 ## Live voice
 
 Live runs over a workspace chat in two scopes selected automatically from your
-current view, separate from **Talk** (record, transcribe, send), Piper read
-aloud and Quick Chat. Start it with the microphone button immediately left of
+current view, separate from **Dictate** (record an editable draft), Piper read
+aloud and Quick Chat. Start it with the waveform button immediately left of
 Quick Chat in the sidebar.
 
 - **Chat-bound Live voice:** When started inside an owned, writable workspace
@@ -177,8 +177,8 @@ While listening, the indicator keeps a stable waveform animation and fixed
 dimensions even when background delegation or chat work is processing internally.
 
 **Minimize Live voice to sidebar** moves the controls to the existing position
-above the sidebar version without ending or muting the call. **Expand Live
-voice** moves them back over the main content and dismisses the mobile sidebar.
+above the sidebar footer without ending or muting the call. **Expand Live
+voice** moves them back below the main content and dismisses the mobile sidebar.
 In minimized mode, open the sidebar to reach the controls. **Stop Live voice**
 is a separate action that ends the call. **Mute** disables microphone input
 without stopping spoken output. If playback is blocked, use its speaker button
@@ -187,9 +187,9 @@ without stopping spoken output. If playback is blocked, use its speaker button
 The call remains active across in-app navigation in its originating tab. Stop
 releases the physical microphone and camera promptly and closes media and
 sideband without cancelling delegated chat work. To stop that work, request its
-normal interrupt/stop operation explicitly. Talk and Piper cannot start while
+normal interrupt/stop operation explicitly. Dictation and Piper cannot start while
 global Live owns audio. Starting Live stops active summary playback; it reports
-a conflict instead of discarding an ongoing Talk recording or transcription.
+a conflict instead of discarding an ongoing recording or transcription.
 
 ### Live video and system audio
 
@@ -253,25 +253,20 @@ camera remains available across platforms):
   without reattaching automatically. Ending the call immediately releases the
   microphone, camera, screen stream, and system-audio tap.
 
-### Talk from the composer
+### Dictate from the composer
 
-The composer's **Conversation options** panel ends with **Template** on the
-left, followed by spaced SVG icon actions: the microphone starts **Talk**, when available, and
-the rightmost paperclip attaches files.
-Both keep tooltips and accessible names.
-With an empty draft and Talk available, hold the **send arrow** until a
+Choose **Dictate** (the microphone) with an empty draft and no attachments.
+Confirm the recording to transcribe it into the editor, or cancel to discard
+it. Review or edit the text before sending. If transcription fails, you can
+retry. While the agent is working, sending queues the message just like
+a typed draft. Live Voice and dictation cannot use audio at the same time.
+
+Alternatively, hold the **send arrow** until a
 microphone button appears above it. Drag the mouse or finger onto that button
-and release to start the same record/transcribe/send flow. Releasing elsewhere,
+and release to start dictation. Releasing elsewhere,
 Escape, or a cancelled pointer gesture dismisses it without sending a message.
-A short click still sends normally; holding the conversation-options button
-has no new gesture. The send-arrow gesture is unavailable while the conversation is
-active, another composer operation is busy, or Live owns audio.
-
-Stop the recording to transcribe and send it; cancel it to discard the recording.
-Talk still requires an empty draft, including no attachments. Its menu action
-remains available while a conversation is active to queue a dictated message
-(which can then be steered like a typed queued message) and stays
-keyboard-accessible.
+The gesture is unavailable while the conversation is active, another composer
+operation is busy, or Live owns audio.
 
 ### Continuing and resetting a Live conversation
 

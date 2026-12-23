@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { getChatWorkspaceId, isWorkspaceChat, type Chat, type ExecutionHostDescriptor, type Workspace } from "@/shared";
 import { getWorkspaceDisplayName } from "../../lib/workspace-label";
 import {
@@ -16,7 +16,8 @@ import {
   parseModelKey,
 } from "../ModelSelector";
 import { getMostRecentChat, getWorkItemLastInteractionAt } from "./shell-types";
-import { BranchSelector } from "../common/branch-selector";
+import { BranchOption, ChatOption } from "./chat-option";
+import { DestinationIcon } from "./destination-section";
 import { RepositoryBaseFields } from "../common/repository-base-fields";
 import { ProviderAuthBanner } from "../provider-auth";
 import { ImportCliSessionModal } from "./import-cli-session-modal";
@@ -343,14 +344,22 @@ export function ComposeChatView({
     && !modelOptionsLoading
     && Boolean(selectedWorkspace)
     && Boolean(effectiveSelectedModel);
+  const formId = useId();
   const headerActions = useMemo(() => [{
+    id: "cancel-create-chat",
+    label: "Cancel",
+    systemImage: "xmark",
+    onAction: () => navigateWithinShell(composeWorkspace ? { view: "workspace", workspaceId: composeWorkspace.id } : { view: "home" }),
+    disabled: isSubmitting,
+  }, {
     id: "create-chat",
     label: "Create",
+    icon: <DestinationIcon name="plus" />,
     systemImage: "plus.bubble",
-    onAction: () => void handleSubmit(),
+    form: formId,
     disabled: !canSubmit,
     loading: isSubmitting,
-  }], [canSubmit, handleSubmit, isSubmitting]);
+  }], [canSubmit, composeWorkspace, formId, isSubmitting, navigateWithinShell]);
   const headerOverflowActions = useMemo<ActionMenuItem[]>(() => [{
     id: "import-cli-session",
     label: "Import CLI Session",
@@ -362,36 +371,45 @@ export function ComposeChatView({
 
   return (
     <>
-      <div className="space-y-5">
-          <TextField
-            id="chat-name"
-            label="Name"
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-            placeholder="Repository pairing session"
-          />
+      <form
+        id={formId}
+        onSubmit={(event) => {
+          if (event.target !== event.currentTarget) return;
+          event.preventDefault();
+          if (canSubmit) void handleSubmit();
+        }}
+        className="mx-auto flex max-w-[690px] flex-col gap-6 pt-2 sm:pt-5"
+      >
+        <TextField
+          id="chat-name"
+          label="Name"
+          fieldWidth="full"
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+        />
 
-        <div>
+        {!composeWorkspace && (
           <SelectField
             id="chat-workspace"
             label="Workspace"
+            fieldWidth="full"
             value={selectedWorkspaceId}
             onChange={(event) => setWorkspaceSelectionId(event.target.value)}
-            disabled={Boolean(composeWorkspace) || workspacesLoading}
+            disabled={workspacesLoading}
           >
             <option value="">
               {workspacesLoading ? "Loading workspaces..." : "Select a workspace"}
             </option>
             {workspaces.map((workspace) => (
               <option key={workspace.id} value={workspace.id}>
-                  {getWorkspaceDisplayName(workspace)}
-                </option>
+                {getWorkspaceDisplayName(workspace)}
+              </option>
             ))}
           </SelectField>
-          {workspaceError && (
-            <ErrorState title="Unable to load workspaces" description={workspaceError} />
-          )}
-        </div>
+        )}
+        {workspaceError && (
+          <ErrorState title="Unable to load workspaces" description={workspaceError} />
+        )}
 
         {selectedWorkspace ? (
           <ProviderAuthBanner
@@ -410,7 +428,7 @@ export function ComposeChatView({
         ) : null}
 
         <div>
-          <label htmlFor="chat-model" className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+          <label htmlFor="chat-model" className="mb-2 block text-[15px] font-medium">
             Model
           </label>
           <ModelSelector
@@ -424,121 +442,75 @@ export function ComposeChatView({
             variantDiscovery={selectedWorkspace ? {
               workspaceId: selectedWorkspace.id,
             } : undefined}
-            className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-gray-900 shadow-sm focus:border-gray-500 focus:outline-none focus:ring-1 focus:ring-gray-300 dark:border-gray-600 dark:bg-neutral-700 dark:text-gray-100 dark:focus:ring-gray-600"
+            className="wapp-input wapp-input-full"
             emptyText="Select a workspace to load models"
           />
         </div>
 
-        <label className="flex items-center gap-3 text-sm font-medium text-gray-700 dark:text-gray-300">
-          <input
-            type="checkbox"
-            checked={startWithPlan}
-            onChange={(event) => setStartWithPlan(event.target.checked)}
-            className="h-4 w-4 rounded border-gray-300 text-gray-700 focus:ring-gray-500 dark:border-gray-600 dark:bg-neutral-700"
-          />
-          Start with a plan
-        </label>
-
-        {selectedWorkspace?.workspaceType === "git" && (
-          <BranchSelector
-            selectedBranch={selectedWorkspaceBaseBranch}
-            onBranchChange={setBaseBranch}
-            branches={selectedWorkspaceBranches}
-            branchesLoading={!branchDataReady}
-            defaultBranch={selectedWorkspaceDefaultBranch}
-            currentBranch={selectedWorkspaceCurrentBranch}
-            label={useSelectedBranchForWorktree ? "Worktree Branch" : "Base Branch"}
-            helpText={useSelectedBranchForWorktree
-              ? "The worktree uses this branch directly. A remote branch is checked out as a local tracking branch."
-              : undefined}
-          />
-        )}
-
-        {selectedWorkspace?.workspaceType === "git" && (
-          <div>
-          <label className="flex items-start gap-3">
-            <input
-              type="checkbox"
-              checked={worktreesAllowed ? useWorktree : false}
-              onChange={(event) => setUseWorktree(event.target.checked)}
-              disabled={worktreeControlDisabled}
-              className="mt-1 h-4 w-4 rounded border-gray-300 text-gray-700 focus:ring-gray-500 disabled:opacity-60 dark:border-gray-600 dark:bg-neutral-700 dark:text-gray-300"
-            />
-            <div className={`flex-1 ${worktreeControlDisabled ? "opacity-60" : ""}`}>
-              <span className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                Use worktree
-              </span>
-              <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                Keep the chat session isolated in its own Clanky worktree when supported.
-              </p>
-            </div>
-          </label>
+        <div>
+          {selectedWorkspace?.workspaceType === "git" ? (
+            <>
+              <BranchOption
+                selectedBranch={selectedWorkspaceBaseBranch}
+                onBranchChange={setBaseBranch}
+                branches={selectedWorkspaceBranches}
+                branchesLoading={!branchDataReady}
+                defaultBranch={selectedWorkspaceDefaultBranch}
+                currentBranch={selectedWorkspaceCurrentBranch}
+                label={useSelectedBranchForWorktree ? "Worktree branch" : "Base branch"}
+              />
+              <ChatOption icon={<DestinationIcon name="folder" />} label="Use worktree"
+                checked={worktreesAllowed && useWorktree} disabled={worktreeControlDisabled} onChange={setUseWorktree} />
+            </>
+          ) : null}
+          <ChatOption icon={<DestinationIcon name="document" />} label="Start with a plan"
+            checked={startWithPlan} onChange={setStartWithPlan} />
         </div>
-        )}
 
         {worktreesAllowed && useWorktree && (
-          <div>
-            <label className="flex items-start gap-3">
-              <input
-                type="checkbox"
+          <details className="group">
+            <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2.5 text-[17px] font-semibold [&::-webkit-details-marker]:hidden">
+              <DestinationIcon name="next" className="group-open:rotate-90" />Branch options
+            </summary>
+            <div className="rounded-xl bg-(--wapp-surface) p-2 sm:px-5 sm:py-4">
+              <ChatOption
+                label="Use selected branch directly"
                 checked={useSelectedBranchForWorktree}
                 disabled={executionTargetsLoading || !selectedBranchSupported}
-                onChange={(event) => {
-                  const selected = event.target.checked;
+                onChange={(selected) => {
                   setUseSelectedBranchForWorktree(selected);
                   if (selected) {
                     setUseChatNameAsBranch(false);
                   }
                 }}
-                className="mt-1 h-4 w-4 rounded border-gray-300 text-gray-700 focus:ring-gray-500 disabled:opacity-60 dark:border-gray-600 dark:bg-neutral-700 dark:text-gray-300"
               />
-              <div className="flex-1">
-                <span className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                  Use selected branch directly
-                </span>
-                <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {useSelectedBranchForWorktree ? (
+                <p className="px-2.5 text-sm text-(--wapp-muted)">
                   Worktrees on the same branch share one Git reference; commits in either worktree advance it for both.
                 </p>
-              </div>
-            </label>
-            {!selectedBranchSupported && (
-              <p className="mt-1 pl-8 text-xs text-gray-500 dark:text-gray-400">
-                {executionTargetsLoading
-                  ? "Checking execution host support..."
-                  : selectedHost
-                    ? "Update the execution host worker to support managed worktrees v3."
-                    : "Unable to verify execution host support."}
-                {!executionTargetsLoading && (
-                  <button
-                    type="button"
-                    onClick={() => void refreshExecutionTargets()}
-                    className="ml-2 underline"
-                  >
-                    Recheck
-                  </button>
-                )}
-              </p>
-            )}
-          </div>
-        )}
-
-        {worktreesAllowed && useWorktree && !useSelectedBranchForWorktree && (
-        <label className="flex items-start gap-3">
-          <input
-            type="checkbox"
-            checked={useChatNameAsBranch}
-            onChange={(event) => setUseChatNameAsBranch(event.target.checked)}
-            className="mt-1 h-4 w-4 rounded border-gray-300 text-gray-700 focus:ring-gray-500 dark:border-gray-600 dark:bg-neutral-700 dark:text-gray-300"
-          />
-          <div className="flex-1">
-            <span className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-              Use chat name as branch name
-            </span>
-            <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-              Uses a Git-safe version of this name without the usual prefix or ID suffix.
-            </p>
-          </div>
-        </label>
+              ) : (
+                <ChatOption label="Use chat name as branch name" checked={useChatNameAsBranch} onChange={setUseChatNameAsBranch} />
+              )}
+              {!selectedBranchSupported && (
+                <p className="mt-1 px-2.5 text-sm text-(--wapp-muted)">
+                  {executionTargetsLoading
+                    ? "Checking execution host support..."
+                    : selectedHost
+                      ? "Update the execution host worker to support managed worktrees v3."
+                      : "Unable to verify execution host support."}
+                  {!executionTargetsLoading && (
+                    <button
+                      type="button"
+                      onClick={() => void refreshExecutionTargets()}
+                      className="ml-2 underline"
+                    >
+                      Recheck
+                    </button>
+                  )}
+                </p>
+              )}
+            </div>
+          </details>
         )}
 
         {multiGit && selectedWorkspace ? (
@@ -568,12 +540,12 @@ export function ComposeChatView({
         ) : null}
 
         {selectedWorkspace?.workspaceType === "directory" && (
-        <p className="text-sm text-gray-500 dark:text-gray-400">
-          This chat runs directly at the selected path without branches or worktrees.
-        </p>
+          <p className="text-sm text-(--wapp-muted)">
+            This chat runs directly at the selected path without branches or worktrees.
+          </p>
         )}
 
-      </div>
+      </form>
 
       <ImportCliSessionModal
         isOpen={importModalOpen}

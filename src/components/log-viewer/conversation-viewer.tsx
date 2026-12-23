@@ -33,6 +33,7 @@ import { useTranscriptImagePreview } from "./use-transcript-image-preview";
 import { useLocalDayKey } from "./use-local-day-key";
 import { useTranslationSettings } from "../../hooks/useTranslationSettings";
 import { ActivityIndicator } from "./activity-indicator";
+import "./conversation.css";
 
 const EMPTY_TRANSLATION_LANGUAGES: VoiceTranslationLanguage[] = [];
 
@@ -58,6 +59,7 @@ const ConversationPresentation = memo(function ConversationPresentation({
   isWorking,
   scrollContentFooter,
   id,
+  scrollKey,
   onReadAloud,
   playingReadAloudKey = null,
   readAloudStatus = null,
@@ -194,7 +196,7 @@ const ConversationPresentation = memo(function ConversationPresentation({
     isEmpty,
     shouldShowWorkingIndicator,
     markdownEnabled,
-  ]);
+  ], scrollKey);
 
   const handleLoadTranscript = useCallback(
     async (load: (() => Promise<void>) | undefined): Promise<void> => {
@@ -258,13 +260,13 @@ const ConversationPresentation = memo(function ConversationPresentation({
       <div
         ref={containerRef}
         id={id}
-        className={`dark-scrollbar min-w-0 overflow-x-hidden overflow-y-auto bg-transparent text-lg text-gray-700 dark:text-gray-100 ${!maxHeight ? "flex-1 min-h-0" : ""}`}
+        className={`clanky-thread dark-scrollbar min-w-0 overflow-x-hidden overflow-y-auto ${!maxHeight ? "flex-1 min-h-0" : ""}`}
         style={maxHeight ? { maxHeight } : undefined}
       >
         {isEmpty ? (
           <div
             ref={contentRef}
-            className="mx-auto flex min-h-full w-full max-w-7xl flex-col px-3 sm:px-4 lg:px-6 xl:px-7"
+            className="clanky-thread-history flex min-h-full w-full flex-col"
             data-testid="conversation-transcript"
           >
             <div className="flex h-32 shrink-0 items-center justify-center text-gray-500 text-xs sm:text-sm">
@@ -279,7 +281,7 @@ const ConversationPresentation = memo(function ConversationPresentation({
             {scrollContentFooter?.(renderMessage)}
           </div>
         ) : (
-          <div ref={contentRef} className="mx-auto flex w-full max-w-7xl flex-col px-3 py-5 sm:px-4 sm:py-6 lg:px-6 xl:px-7" data-testid="conversation-transcript">
+          <div ref={contentRef} className="clanky-thread-history flex w-full flex-col" data-testid="conversation-transcript">
             {transcriptHistoryActions}
             {visibleEntries.map((entry, index) => {
               const spacingClass = getEntrySpacingClass(entry, visibleEntries[index - 1]);

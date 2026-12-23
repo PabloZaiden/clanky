@@ -325,8 +325,8 @@ another host or bypasses binding revisions.
 
 ## Token consumption
 
-The chat composer's **Conversation options** panel shows **Usage** above
-**Template**, with three rows: **Input tokens**, **Output tokens**,
+Choose the chat title to open **Chat info**. **Usage** shows three rows
+when token counts are available: **Input tokens**, **Output tokens**,
 and **Cached**. Cached is the percentage of total input read from the prompt
 cache; cache writes are not included in that percentage. It is unavailable
 when input is zero or either required counter is missing. Counts use decimal

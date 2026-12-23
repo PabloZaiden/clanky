@@ -1,0 +1,47 @@
+.clanky-scratchpad {
+  --tw-prose-body: var(--wapp-text);
+  --tw-prose-headings: var(--wapp-text);
+}
+
+.clanky-scratchpad h2 {
+  font-size: 22px;
+  font-weight: 610;
+  letter-spacing: -0.6px;
+}
+
+.clanky-scratchpad .contains-task-list {
+  padding-left: 0;
+}
+
+.clanky-scratchpad .task-list-item {
+  list-style: none;
+  padding-left: 0;
+  margin-block: 12px;
+}
+
+.clanky-scratchpad .task-list-item input {
+  display: inline-grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  vertical-align: middle;
+  margin-right: 6px;
+  appearance: none;
+  border: 1px solid var(--wapp-muted);
+  border-radius: 5px;
+}
+
+.clanky-scratchpad .task-list-item input:checked {
+  background: var(--wapp-primary);
+  border-color: var(--wapp-primary);
+}
+
+.clanky-scratchpad .task-list-item input:checked::before {
+  content: "";
+  width: 10px;
+  height: 6px;
+  margin-top: -2px;
+  border: solid var(--wapp-content-bg);
+  border-width: 0 0 1.5px 1.5px;
+  transform: rotate(-45deg);
+}

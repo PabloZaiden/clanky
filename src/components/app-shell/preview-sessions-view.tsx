@@ -1,9 +1,9 @@
 import { useId, useMemo, useState } from "react";
-import { Button, StatusBadge } from "../common";
+import { Button, PreviewIcon, StatusBadge, TerminalIcon } from "../common";
+import { DestinationSection } from "./destination-section";
 import {
   ActionMenu,
   ConfirmDialog,
-  EmptyState,
   ErrorState,
   LoadingState,
   Panel,
@@ -70,6 +70,7 @@ export function PreviewSessionsView({
   const [path, setPath] = useState("/");
   const [protocol, setProtocol] = useState("http");
   const [starting, setStarting] = useState(false);
+  const [showCommand, setShowCommand] = useState(false);
   const [pendingClose, setPendingClose] = useState<{ kind: "native" | "remote"; id: string } | null>(null);
   const toast = useToast();
   const { previews, loading, error, closePreview } = usePreviewSessions(scope);
@@ -148,7 +149,7 @@ export function PreviewSessionsView({
   }
 
   return (
-    <div className="min-w-0 space-y-6">
+    <div className="mx-auto min-w-0 max-w-[960px] space-y-5">
       {nativeAvailable ? (
         <Panel title="Preview on this device">
           <div className="space-y-4">
@@ -197,42 +198,39 @@ export function PreviewSessionsView({
           </div>
         </Panel>
       ) : null}
-      <Panel
-        title="Start from the CLI"
-        description="Run this command locally. The port must match your app's dev server on the preview target."
+      <DestinationSection
+        title={scope.kind === "server" ? "Previews" : "Active previews"}
+        icon={<PreviewIcon />}
       >
-        <div className="space-y-3">
-          <RemotePortField value={port} onChange={setPort} />
-          <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3">
-            <code className="wrap-anywhere py-2 font-mono text-sm text-gray-900 dark:text-gray-100">
-              {command}
-            </code>
-            <Button type="button" size="sm" onClick={() => void copyCommand()}>
-              Copy
-            </Button>
-          </div>
-          <p className="text-xs text-gray-500 dark:text-gray-400">
-            Add <code>--host 0.0.0.0</code> for LAN/mobile testing. The CLI will print a network exposure warning.
-          </p>
+        <div className="flex min-h-[57px] flex-wrap items-center justify-end gap-x-3 px-2.5">
+          {!loading && !error && otherPreviews.length === 0 ? (
+            <p role="status" className="mr-auto">{nativeAvailable ? "No other active previews" : "No active previews"}</p>
+          ) : null}
+          <Button icon={<TerminalIcon className="text-(--wapp-primary)" />}
+            aria-expanded={showCommand} onClick={() => setShowCommand(!showCommand)}>Start from CLI</Button>
         </div>
-      </Panel>
-
-      <Panel title="Active previews">
+        {showCommand ? (
+          <div className="mb-3 space-y-3 rounded-xl bg-(--wapp-surface) p-4">
+            <RemotePortField value={port} onChange={setPort} />
+            <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3">
+              <code className="wrap-anywhere py-2 font-mono text-sm">{command}</code>
+              <Button type="button" size="sm" onClick={() => void copyCommand()}>Copy</Button>
+            </div>
+            <p className="text-xs text-(--wapp-muted)">
+              Add <code>--host 0.0.0.0</code> for LAN/mobile testing. The CLI will print a network exposure warning.
+            </p>
+          </div>
+        ) : null}
         {loading && otherPreviews.length === 0 ? (
           <LoadingState title="Refreshing previews" />
         ) : error ? (
           <ErrorState title="Unable to load previews" description={error} />
-        ) : otherPreviews.length === 0 ? (
-          <EmptyState
-            title={nativeAvailable ? "No other active previews" : "No active previews"}
-            description="Previews only exist while their CLI or native app proxy is connected."
-          />
-        ) : (
+        ) : otherPreviews.length > 0 ? (
           <div className="space-y-3">
             {otherPreviews.map((preview) => (
               <div
                 key={preview.config.id}
-                className="rounded-lg border border-gray-200 bg-white p-3 dark:border-gray-700 dark:bg-neutral-900"
+                className="rounded-xl bg-(--wapp-surface) p-3"
               >
                 <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
                   <div className="min-w-0 space-y-1">
@@ -287,8 +285,8 @@ export function PreviewSessionsView({
               </div>
             ))}
           </div>
-        )}
-      </Panel>
+        ) : null}
+      </DestinationSection>
       <ConfirmDialog
         open={pendingClose !== null}
         title="Close preview?"

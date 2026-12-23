@@ -2,16 +2,17 @@ import type { ModelInfo, BranchInfo } from "@/contracts";
 import type { Workspace } from "@/shared";
 import { getWorkspaceDisplayName } from "../../lib/workspace-label";
 import { ModelSelector } from "../ModelSelector";
-import { BranchSelector } from "../common/branch-selector";
 import { RepositoryBaseFields } from "../common/repository-base-fields";
+import { BranchOption, ChatOption } from "./chat-option";
+import { DestinationIcon } from "./destination-section";
 import type {
   AutomationFormDraft,
   AutomationFormIntervalUnit,
   AutomationFormMode,
 } from "./use-automation-form-state";
 
-const inputClassName = "mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-gray-900 shadow-sm focus:border-gray-500 focus:outline-none focus:ring-1 focus:ring-gray-300 dark:border-gray-600 dark:bg-neutral-700 dark:text-gray-100 dark:focus:ring-gray-600 disabled:opacity-60";
-const compactInputClassName = "mt-1 block rounded-md border border-gray-300 bg-white px-3 py-2 text-gray-900 shadow-sm focus:border-gray-500 focus:outline-none focus:ring-1 focus:ring-gray-300 dark:border-gray-600 dark:bg-neutral-700 dark:text-gray-100 dark:focus:ring-gray-600 disabled:opacity-60";
+const compactInputClassName = "wapp-input mt-2 block";
+const inputClassName = `${compactInputClassName} wapp-input-full`;
 
 export interface AutomationFormFieldsProps {
   mode: AutomationFormMode;
@@ -133,14 +134,13 @@ export function AutomationFormFields({
             onChange={setRepositoryBases} />
         </details>
       ) : selectedWorkspace?.workspaceType === "git" ? (
-        <BranchSelector
+        <BranchOption
           selectedBranch={draft.baseBranch}
           onBranchChange={setBaseBranch}
           branches={branches}
           branchesLoading={branchesLoading}
           defaultBranch={defaultBranch}
           currentBranch={currentBranch}
-          helpText={null}
         />
       ) : (
         <p className="text-sm text-gray-500 dark:text-gray-400">
@@ -195,16 +195,13 @@ export function AutomationFormFields({
       </div>
 
       {selectedWorkspace?.workspaceType === "git" && (
-        <label className={`flex items-center gap-3 text-sm font-medium text-gray-700 dark:text-gray-300 ${worktreeControlDisabled ? "opacity-60" : ""}`}>
-          <input
-            type="checkbox"
-            checked={draft.useWorktree}
-            onChange={(event) => setUseWorktree(event.target.checked)}
-            disabled={worktreeControlDisabled}
-            className="h-4 w-4 rounded border-gray-300 text-gray-700 focus:ring-gray-500 disabled:opacity-60 dark:border-gray-600 dark:bg-neutral-700 dark:text-gray-300"
-          />
-          Use worktree
-        </label>
+        <ChatOption
+          label="Use worktree"
+          icon={<DestinationIcon name="folder" />}
+          checked={draft.useWorktree}
+          onChange={setUseWorktree}
+          disabled={worktreeControlDisabled}
+        />
       )}
 
       <div>
@@ -215,7 +212,7 @@ export function AutomationFormFields({
           id="automation-prompt"
           value={draft.prompt}
           onChange={(event) => setPrompt(event.target.value)}
-          className={`${inputClassName} min-h-32 resize-y`}
+          className={`${inputClassName} !min-h-32 resize-y`}
         />
       </div>
     </>

@@ -13,43 +13,29 @@ export interface ConversationVoiceController {
 
 export function useConversationVoice(): ConversationVoiceController {
   const voiceSettings = useVoiceSettings({ enabled: getClankyClientCapabilities().voice });
-  const draftSetterRef = useRef<((text: string) => void) | null>(null);
-  const draftGetterRef = useRef<(() => string) | null>(null);
-  const draftSubmitterRef = useRef<((text: string) => Promise<void>) | null>(null);
+  const draftRef = useRef<{ setDraft: (text: string) => void; hasDraft: () => boolean } | null>(null);
 
   const registerDraft = useCallback((
     setDraft: (text: string) => void,
-    getDraft: () => string,
-    submitDraft: (text: string) => Promise<void>,
+    hasDraft: () => boolean,
   ): (() => void) => {
-    draftSetterRef.current = setDraft;
-    draftGetterRef.current = getDraft;
-    draftSubmitterRef.current = submitDraft;
+    const draft = { setDraft, hasDraft };
+    draftRef.current = draft;
     return () => {
-      if (draftSetterRef.current === setDraft) {
-        draftSetterRef.current = null;
-        draftGetterRef.current = null;
-        draftSubmitterRef.current = null;
-      }
+      if (draftRef.current === draft) draftRef.current = null;
     };
-  }, []);
-
-  const handleTranscript = useCallback((text: string): void => {
-    const currentDraft = draftGetterRef.current?.().trim() ?? "";
-    const nextDraft = currentDraft ? `${currentDraft}\n\n${text}` : text;
-    draftSetterRef.current?.(nextDraft);
-    void draftSubmitterRef.current?.(nextDraft);
   }, []);
 
   const recorder = useVoiceRecorder({
     enabled: voiceSettings.settings.capabilities.transcription.validated,
-    canStart: () => draftGetterRef.current?.().trim() === "",
-    onTranscript: handleTranscript,
+    canStart: () => draftRef.current?.hasDraft() === false,
+    onTranscript: (text) => draftRef.current?.setDraft(text),
   });
 
   const composer = useMemo<ConversationComposerVoice>(() => ({
     available: voiceSettings.settings.capabilities.transcription.validated,
     status: recorder.status,
+    stream: recorder.stream,
     elapsedMs: recorder.elapsedMs,
     error: recorder.error,
     canRetryTranscription: recorder.canRetryTranscription,
@@ -67,6 +53,7 @@ export function useConversationVoice(): ConversationVoiceController {
     recorder.error,
     recorder.start,
     recorder.status,
+    recorder.stream,
     recorder.stop,
     recorder.retry,
     registerDraft,

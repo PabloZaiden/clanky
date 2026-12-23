@@ -51,6 +51,8 @@ export interface ConversationViewerProps {
   scrollContentFooter?: (renderMessage: (message: TranscriptMessage) => ReactNode) => ReactNode;
   /** ID for the root element (for accessibility) */
   id?: string;
+  /** Remember the reading position when reopening this conversation. */
+  scrollKey?: string;
   /** Root directory used to display tool file paths relative to the conversation. */
   toolPathDisplayRoot?: string;
   /** Optional context for turning inline code paths into code explorer links. */

@@ -3,7 +3,7 @@ import { getMessageAttachmentKind, type Chat, type QueuedChatMessage } from "@/s
 import type { HarnessInputAdmission, HarnessInputReceipt } from "@/shared/harness-control";
 import { useToast } from "@pablozaiden/webapp/web";
 import { apiRequest } from "../../lib/api-client";
-import { Button } from "../common";
+import { Button, CloseIcon } from "../common";
 import { HarnessInputActions } from "../harness-input-actions";
 import { useHarnessInputReconciliationStatuses } from "../harness-input-reconciliation";
 import { getChatErrorMessage } from "./chat-lifecycle";
@@ -215,11 +215,11 @@ function QueuedMessageCard({
   }
 
   return (
-    <div className="relative rounded-md border border-dashed border-amber-300 bg-white px-3 py-2 pr-10 text-sm shadow-sm dark:border-amber-800/80 dark:bg-neutral-900">
-      <div className="mb-1 flex items-center gap-2 text-xs text-amber-700 dark:text-amber-300">
+    <div className="clanky-queued-message">
+      <div className="clanky-queued-label">
         <span>Queue #{index + 1}</span>
         {attachmentCount > 0 && (
-          <span>{attachmentLabel}</span>
+          <span> · {attachmentLabel}</span>
         )}
       </div>
       {hasText && (
@@ -227,12 +227,12 @@ function QueuedMessageCard({
           id={contentId}
           ref={contentRef}
           onClick={isCollapsible ? handleContentClick : undefined}
-          className={`whitespace-pre-wrap break-words text-gray-900 dark:text-gray-100${!expanded ? " line-clamp-3" : ""}${isCollapsible ? " cursor-pointer" : ""}`}
+          className={`whitespace-pre-wrap${!expanded ? " line-clamp-3" : ""}${isCollapsible ? " cursor-pointer" : ""}`}
         >
           {queuedMessage.content}
         </p>
       )}
-      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs empty:hidden">
+      <div className="clanky-queued-actions">
         <HarnessInputActions
           kind="chat"
           entityId={chatId}
@@ -249,7 +249,6 @@ function QueuedMessageCard({
             onClick={() => onEdit(queuedMessage.id)}
             disabled={isRemoving || isEditing || hasEditingInFlight || editDisabled}
             aria-label={isEditing ? `Editing queued message #${index + 1}` : `Edit queued message #${index + 1}`}
-            className="font-medium text-gray-500 underline decoration-dotted underline-offset-2 hover:text-gray-900 disabled:opacity-50 dark:text-gray-400 dark:hover:text-gray-100"
           >
             {isEditing ? "Editing" : "Edit"}
           </button>
@@ -260,7 +259,6 @@ function QueuedMessageCard({
             onClick={() => setExpanded((current) => !current)}
             aria-expanded={expanded}
             aria-controls={contentId}
-            className="font-medium text-gray-500 underline decoration-dotted underline-offset-2 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100"
           >
             {expanded ? "Show less" : "Show more"}
           </button>
@@ -271,11 +269,11 @@ function QueuedMessageCard({
           type="button"
           onClick={() => onRemove(queuedMessage.id)}
           disabled={readOnly || isRemoving || isEditing}
-          className="absolute right-2 top-2 inline-flex h-6 w-6 items-center justify-center rounded-md text-gray-500 hover:bg-gray-100 hover:text-gray-900 disabled:cursor-not-allowed disabled:opacity-50 dark:text-gray-400 dark:hover:bg-neutral-800 dark:hover:text-gray-100"
+          className="clanky-queued-remove"
           aria-label="Remove queued message"
           title="Remove queued message"
         >
-          <span className="text-base leading-none">×</span>
+          <CloseIcon />
         </button>
       )}
     </div>
@@ -332,8 +330,8 @@ export function ChatQueuedMessagesPanel({
   const steeringAvailable = !readOnly && canSteer && harness?.capabilities !== undefined && harness.capabilities.steering !== "unsupported";
 
   return (
-    <div className="min-w-0 shrink-0 max-h-[40dvh] overflow-y-auto px-4 py-3">
-      <div className="mx-auto max-w-4xl space-y-2">
+    <section aria-label="Queued messages" className="clanky-queued-messages">
+      <div className="clanky-queued-list">
         {visibleMessages.map((queuedMessage, index) => (
           <QueuedMessageCard
             key={queuedMessage.id}
@@ -365,6 +363,6 @@ export function ChatQueuedMessagesPanel({
           />
         ))}
       </div>
-    </div>
+    </section>
   );
 }

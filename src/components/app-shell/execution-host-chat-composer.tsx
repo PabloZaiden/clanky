@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import {
   ErrorState,
   SelectField,
@@ -13,6 +13,9 @@ import type {
   Workspace,
 } from "@/shared";
 import { getHarnessAdapterForProvider, isAgentProvider } from "@/shared/settings";
+import { getExecutionHostSourceId } from "@/shared";
+import { ChatOption } from "./chat-option";
+import { DestinationIcon } from "./destination-section";
 import type {
   CreateExecutionHostChatRequest,
   ExecutionHostWorkingDirectory,
@@ -147,14 +150,24 @@ export function ExecutionHostChatComposer({
     && !discovery.modelsLoading
     && Boolean(directory.trim())
     && Boolean(selectedModel);
+  const formId = useId();
   const headerActions = useMemo(() => [{
+    id: "cancel-create-host-chat",
+    label: "Cancel",
+    systemImage: "xmark",
+    onAction: () => navigateWithinShell({
+      view: "execution-host", hostKind: host.ref.kind, hostId: getExecutionHostSourceId(host.ref),
+    }),
+    disabled: submitting,
+  }, {
     id: "create-host-chat",
     label: "Create",
+    icon: <DestinationIcon name="plus" />,
     systemImage: "plus.bubble",
-    onAction: () => void handleSubmit(),
+    form: formId,
     disabled: !canSubmit,
     loading: submitting,
-  }], [canSubmit, handleSubmit, submitting]);
+  }], [canSubmit, formId, host.ref, navigateWithinShell, submitting]);
   const headerOverflowActions = useMemo<ActionMenuItem[]>(() => [{
     id: "import-cli-session",
     label: "Import CLI Session",
@@ -166,22 +179,22 @@ export function ExecutionHostChatComposer({
 
   return (
     <>
-      <div className="space-y-5">
+      <form
+        id={formId}
+        onSubmit={(event) => {
+          if (event.target !== event.currentTarget) return;
+          event.preventDefault();
+          if (canSubmit) void handleSubmit();
+        }}
+        className="mx-auto max-w-[690px] space-y-6 pt-2 sm:pt-5"
+      >
         {error || discovery.error ? (
           <ErrorState description={error ?? discovery.error ?? ""} />
         ) : null}
-        <label className="flex items-center gap-3 text-sm font-medium text-gray-700 dark:text-gray-300">
-          <input
-            type="checkbox"
-            checked={startWithPlan}
-            onChange={(event) => setStartWithPlan(event.target.checked)}
-            className="h-4 w-4 rounded border-gray-300 text-gray-700 focus:ring-gray-500 dark:border-gray-600 dark:bg-neutral-700"
-          />
-          Start with a plan
-        </label>
         <TextField
           id="execution-host-chat-name"
           label="Name"
+          fieldWidth="full"
           value={name}
           onChange={(event) => setName(event.target.value)}
           placeholder={`${host.name} chat`}
@@ -189,6 +202,7 @@ export function ExecutionHostChatComposer({
         <TextField
           id="execution-host-chat-directory"
           label="Directory"
+          fieldWidth="full"
           value={directory}
           onChange={(event) => setDirectory(event.target.value)}
           onBlur={() => {
@@ -202,6 +216,7 @@ export function ExecutionHostChatComposer({
         <SelectField
           id="execution-host-chat-provider"
           label="Provider"
+          fieldWidth="full"
           value={discovery.provider}
           onChange={(event) => {
             const provider = event.target.value;
@@ -247,11 +262,13 @@ export function ExecutionHostChatComposer({
             models={discovery.models}
             loading={discovery.modelsLoading}
             showDisconnected
-            className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-gray-900 shadow-sm focus:border-gray-500 focus:outline-none focus:ring-1 focus:ring-gray-300 dark:border-gray-600 dark:bg-neutral-700 dark:text-gray-100 dark:focus:ring-gray-600"
+            className="wapp-input wapp-input-full mt-2"
             emptyText="Choose an available provider and directory"
           />
         </div>
-      </div>
+        <ChatOption label="Start with a plan" icon={<DestinationIcon name="document" />}
+          checked={startWithPlan} onChange={setStartWithPlan} />
+      </form>
       <ImportCliSessionModal
         isOpen={importModalOpen}
         onClose={() => setImportModalOpen(false)}

@@ -109,25 +109,27 @@ export const ToolGroupEntry = memo(function ToolGroupEntry({
 
   return (
     <div className={`group ${spacingClass}`.trim()} data-entry-type="tool-group">
-      {entry.showTimestamp && (
-        <time className="mb-1 block text-[11px] text-gray-500" dateTime={entry.timestamp}>
-          {formatTime(entry.timestamp, entry.showDate)}
-        </time>
-      )}
       <div className="min-w-0">
         <HarnessToolActivity toolIds={entry.tools.map((tool) => tool.id)} />
-        <button
-          type="button"
-          className="inline-flex max-w-full items-center gap-2 rounded-md py-0.5 text-left text-base text-gray-400 transition hover:text-gray-600 focus:outline-none focus:ring-2 focus:ring-gray-300 dark:text-white/28 dark:hover:text-white/48 dark:focus:ring-white/15"
-          aria-expanded={isExpanded}
-          aria-controls={panelId}
-          id={labelId}
-          onClick={() => setIsExpanded((current) => !current)}
-          data-tool-group-toggle="true"
-        >
-          <span className="shrink-0 font-medium text-gray-500 dark:text-white/42">{toolCallCountLabel}</span>
-          <span className="min-w-0 truncate">- {groupSummary}</span>
-        </button>
+        <div className="flex min-w-0 items-center justify-between gap-2">
+          <button
+            type="button"
+            className="clanky-work-disclosure"
+            aria-expanded={isExpanded}
+            aria-controls={panelId}
+            id={labelId}
+            onClick={() => setIsExpanded((current) => !current)}
+            data-tool-group-toggle="true"
+          >
+            <span className="shrink-0">{toolCallCountLabel}</span>
+            <span className="min-w-0 truncate">· {groupSummary}</span>
+          </button>
+          {entry.showTimestamp && (
+            <time className="shrink-0 text-[13px] text-[var(--wapp-muted)]" dateTime={entry.timestamp}>
+              {formatTime(entry.timestamp, entry.showDate)}
+            </time>
+          )}
+        </div>
         <div
           hidden={!isExpanded}
           id={panelId}
@@ -145,7 +147,6 @@ export const ToolGroupEntry = memo(function ToolGroupEntry({
               showDate={groupedTool.showDate}
               spacingClass={getEntrySpacingClass(groupedTool, groupedToolEntries[index - 1])}
               toolPathDisplayRoot={toolPathDisplayRoot}
-              fullWidth
               onLoadToolDetails={onLoadToolDetails}
             />
           ))}

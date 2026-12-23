@@ -22,12 +22,18 @@ import {
   getExecutionHostAgentProvider,
   getExecutionHostDefaultDirectory,
   getExecutionHostSourceId,
+  getChatWorkspaceId,
+  isStandaloneChat,
+  isWorkspaceChat,
   supportsExecutionHostCapability,
 } from "@/shared";
 import type { ExecutionHostWorkingDirectory } from "@/contracts";
 import { getHarnessAdapterForProvider } from "@/shared/settings";
 import { apiRequest } from "../../lib/api-client";
-import { Button } from "../common";
+import { Button, ChatIcon, SlidersIcon, TerminalIcon, WorkspaceIdentity } from "../common";
+import { useChatActivityState } from "../../hooks/chat-state-context";
+import { isEffectivelyPrivate, shouldObscurePrivateItem } from "../../lib/private-items";
+import { DestinationIcon, DestinationSection } from "./destination-section";
 import {
   makeModelKey,
   ModelSelector,
@@ -76,6 +82,17 @@ export function ExecutionHostView({
   showPrivateItems = false,
 }: ExecutionHostViewProps) {
   const toast = useToast();
+  const { chats: allChats } = useChatActivityState();
+  const sessionCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const chat of allChats) {
+      if (!isStandaloneChat(chat) || !isWorkspaceChat(chat) || chat.config.liveVoiceGlobal) continue;
+      if (chat.config.executionHostBinding && chat.config.executionHostBinding.targetKey !== host.targetKey) continue;
+      const workspaceId = getChatWorkspaceId(chat);
+      counts.set(workspaceId, (counts.get(workspaceId) ?? 0) + 1);
+    }
+    return counts;
+  }, [allChats, host.targetKey]);
   const [openSwipeId, setOpenSwipeId] = useState<string | null>(null);
   useEffect(() => {
     setOpenSwipeId(null);
@@ -289,27 +306,28 @@ export function ExecutionHostView({
   }
 
   return (
-    <div className="space-y-6">
+    <div className="mx-auto max-w-[960px] space-y-5">
       {error ? <ErrorState description={error} /> : null}
-      {host.ref.kind === "local" || (host.ref.kind === "mesh" && !("scope" in host.ref)) ? (
-        <Panel title="Shared SSH keys">
-          <SshKeyAccess path={`${apiPath}/ssh-key-access`} contextLabel="server" />
-        </Panel>
-      ) : null}
-
       {workspaces.length > 0 ? (
-        <Panel title="Workspaces">
-          <div className="space-y-2">
-            {workspaces.map((workspace) => (
-              <ClankyListRow
+        <DestinationSection title="Workspaces" icon={<DestinationIcon name="folder" />}>
+          <DataList>
+            {workspaces.map((workspace) => {
+              const count = sessionCounts.get(workspace.id) ?? 0;
+              const hidden = shouldObscurePrivateItem(isEffectivelyPrivate(workspace, [host]), showPrivateItems);
+              return <ClankyListRow
                 key={workspace.id}
-                title={workspace.name}
-                description={workspace.directory}
+                title={<WorkspaceIdentity workspace={workspace} iconSize="size-[23px]" className="!gap-3" showProviderIcon={false} />}
+                meta={<span title={hidden ? undefined : workspace.directory}>
+                  {count} session{count === 1 ? "" : "s"}
+                  {!hidden && <span className="sr-only"> · {workspace.directory}</span>}
+                </span>}
+                badge={<DestinationIcon name="next" />}
+                privateHidden={hidden}
                 onClick={() => onNavigate({ view: "workspace", workspaceId: workspace.id })}
-              />
-            ))}
-          </div>
-        </Panel>
+              />;
+            })}
+          </DataList>
+        </DestinationSection>
       ) : null}
 
       {supportsExecutionHostCapability(host.capabilities, "tcpTunnel") ? (
@@ -323,23 +341,34 @@ export function ExecutionHostView({
         />
       ) : null}
 
+      {host.ref.kind === "local" || (host.ref.kind === "mesh" && !("scope" in host.ref)) ? (
+        <DestinationSection title="Access" icon={<SlidersIcon />}>
+          <SshKeyAccess path={`${apiPath}/ssh-key-access`} contextLabel="server" />
+        </DestinationSection>
+      ) : null}
+
       {terminalItems.length > 0 ? (
-        <Panel title="Terminals">
+        <DestinationSection title="Terminals" icon={<TerminalIcon />}>
           <DataList>
             {terminalItems.map(renderWorkItem)}
           </DataList>
-        </Panel>
+        </DestinationSection>
       ) : null}
 
       {chatItems.length > 0 ? (
-        <Panel title="Chats">
+        <DestinationSection title="Chats" icon={<ChatIcon />}>
           <DataList>
             {chatItems.map(renderWorkItem)}
           </DataList>
-        </Panel>
+        </DestinationSection>
       ) : null}
 
-      {host.ref.kind === "local" && supportsFileOperations ? <Panel>
+      {supportsFileOperations || hostUsable || host.capabilities.provisioning ? (
+      <details key={host.targetKey} className="group space-y-4">
+        <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2.5 text-[17px] font-semibold [&::-webkit-details-marker]:hidden">
+          <DestinationIcon name="next" className="group-open:rotate-90" />Server settings
+        </summary>
+      {host.ref.kind === "local" && supportsFileOperations ? <Panel variant="plain">
         <div className="space-y-4">
           <TextField
             id="execution-host-directory"
@@ -392,7 +421,7 @@ export function ExecutionHostView({
                   loading={discovery.modelsLoading}
                   showDisconnected
                   additionalOptions={[{ value: "", label: "No node preference" }]}
-                  className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-gray-900 shadow-sm focus:border-gray-500 focus:outline-none focus:ring-1 focus:ring-gray-300 dark:border-gray-600 dark:bg-neutral-700 dark:text-gray-100 dark:focus:ring-gray-600"
+                  className="wapp-input wapp-input-full mt-2"
                   emptyText="Choose an available provider and directory"
                 />
               </div>
@@ -457,7 +486,8 @@ export function ExecutionHostView({
           onCheck={prerequisites.check}
         />
       ) : null}
-
+      </details>
+      ) : null}
     </div>
   );
 }

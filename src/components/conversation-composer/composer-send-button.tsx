@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
-import { FloatingPanel } from "@pablozaiden/webapp/web";
-import { FocusPreservingButton } from "@pablozaiden/webapp/web";
+import { FloatingPanel, FocusPreservingButton } from "@pablozaiden/webapp/web";
 import { MicrophoneIcon } from "../common";
-import { useLiveVoiceBusy } from "../../lib/voice-audio-ownership";
 
 const TALK_HOLD_MS = 450;
 const TALK_MOVE_THRESHOLD_PX = 10;
@@ -14,14 +12,14 @@ interface Press {
   holding: boolean;
 }
 
-export function ComposerSendButton({ disabled, label, onStartVoice, children }: {
+export function ComposerSendButton({ disabled, empty, label, onStartVoice, children }: {
   disabled: boolean;
+  empty: boolean;
   label: string;
   onStartVoice?: () => Promise<void>;
   children: ReactNode;
 }) {
-  const liveVoiceBusy = useLiveVoiceBusy();
-  const canTalk = Boolean(onStartVoice && !disabled && !liveVoiceBusy);
+  const canTalk = Boolean(onStartVoice && !disabled);
   const anchorRef = useRef<HTMLButtonElement>(null);
   const targetRef = useRef<HTMLButtonElement>(null);
   const pressRef = useRef<Press | null>(null);
@@ -103,12 +101,13 @@ export function ComposerSendButton({ disabled, label, onStartVoice, children }: 
     <>
       <FocusPreservingButton
         ref={anchorRef}
-        type="submit"
-        disabled={disabled}
-        className="clanky-composer-primary-action clanky-composer-send-action wapp-action-menu-trigger wapp-action-menu-trigger-compact flex-shrink-0 select-none"
+        type={empty ? "button" : "submit"}
+        disabled={disabled || (empty && !canTalk)}
+        className="select-none"
+        data-empty={empty || undefined}
         style={canTalk ? { touchAction: "none", WebkitTouchCallout: "none" } : undefined}
         aria-label={label}
-        title={canTalk ? `${label}; hold and drag up for Talk` : label}
+        title={canTalk ? `${label}; hold and drag up to dictate` : label}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -123,7 +122,7 @@ export function ComposerSendButton({ disabled, label, onStartVoice, children }: 
           suppressClickRef.current = false;
         }}
       >
-        <span className="clanky-composer-send-icon" aria-hidden="true">
+        <span className="clanky-composer-submit" aria-hidden="true">
           {children}
         </span>
       </FocusPreservingButton>

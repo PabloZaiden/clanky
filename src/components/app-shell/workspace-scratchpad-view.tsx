@@ -3,6 +3,7 @@ import {
   ConfirmModal,
   ErrorState,
   LoadingState,
+  replaceWebAppRoute,
   useHeaderActions,
   useToast,
 } from "@pablozaiden/webapp/web";
@@ -16,8 +17,9 @@ import {
   createWorkspaceScratchpadDraftPersistence,
   getStoredWorkspaceScratchpadDraft,
 } from "../../lib/workspace-scratchpad-drafts";
-import { MarkdownRenderer } from "../MarkdownRenderer";
-import { Button, PreviewIcon, RefreshIcon, SaveIcon } from "../common";
+import { DestinationBack } from "./destination-section";
+import { ScratchpadContent } from "./scratchpad-content";
+import { Button, EditIcon, PreviewIcon, RefreshIcon, SaveIcon } from "../common";
 import { MonacoCodeEditor } from "../MonacoCodeEditor";
 import { useWorkspaceReadOnly } from "../../context/workspace-access-context";
 
@@ -38,11 +40,12 @@ export function WorkspaceScratchpadView({
   const readOnly = useWorkspaceReadOnly();
   const toast = useToast();
   const [content, setContent] = useState("");
+  const [workspaceName, setWorkspaceName] = useState("");
   const [serverContent, setServerContent] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [preview, setPreview] = useState(false);
+  const [preview, setPreview] = useState(true);
   const [confirmReloadOpen, setConfirmReloadOpen] = useState(false);
   const draftPersistence = useMemo(
     () => createWorkspaceScratchpadDraftPersistence(workspaceId),
@@ -89,6 +92,8 @@ export function WorkspaceScratchpadView({
         const savedContent = workspace.scratchpad;
         const localDraft = getStoredWorkspaceScratchpadDraft(workspaceId);
         const restoredContent = localDraft ?? savedContent;
+        setWorkspaceName(workspace.name);
+        setPreview(restoredContent === savedContent && Boolean(savedContent.trim()));
         serverContentRef.current = savedContent;
         contentRef.current = restoredContent;
         setServerContent(savedContent);
@@ -190,13 +195,27 @@ export function WorkspaceScratchpadView({
   }
 
   useHeaderActions({
-    primary: !readOnly && !loadError && (dirty || saving) ? [{
+    primary: preview && !loadError && serverContent !== null ? [{
+      id: "edit-scratchpad",
+      label: readOnly ? "Markdown" : "Edit",
+      systemImage: readOnly ? "chevron.left.forwardslash.chevron.right" : "square.and.pencil",
+      icon: <EditIcon />,
+      onAction: () => setPreview(false),
+      disabled: busy,
+    }] : !readOnly && !loadError && (dirty || saving) ? [{
       id: "save-scratchpad",
       label: "Save Scratchpad",
       systemImage: "checkmark",
       onAction: saveToServer,
       loading: saving,
       disabled: loading || contentTooLong,
+    }] : undefined,
+    overflow: preview && serverContent !== null ? [{
+      id: "reload-scratchpad",
+      label: "Reload Scratchpad",
+      systemImage: "arrow.clockwise",
+      onAction: requestReload,
+      disabled: busy,
     }] : undefined,
   });
 
@@ -225,9 +244,9 @@ export function WorkspaceScratchpadView({
     <>
       <section
         aria-label="Workspace Scratchpad"
-        className="flex h-full min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white dark:border-gray-800 dark:bg-neutral-900"
+        className="flex h-full min-h-0 flex-1 flex-col overflow-hidden px-4 pb-3 sm:px-6"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 px-3 py-2 dark:border-gray-800">
+        <div className={preview && !dirty && !busy ? "hidden" : "flex flex-wrap items-center justify-between gap-2 py-2"}>
           {contentTooLong ? (
             <p role="alert" className="min-w-0 basis-full text-xs text-red-600 dark:text-red-400">
               {WORKSPACE_SCRATCHPAD_TOO_LONG_MESSAGE}
@@ -247,9 +266,9 @@ export function WorkspaceScratchpadView({
               aria-label="Markdown preview"
               aria-pressed={preview}
               title={preview ? "Show Markdown code" : "Show Markdown preview"}
-              className={scratchpadActionButtonClassName}
+              className="!border-0"
             >
-              <span className="sr-only">Markdown preview</span>
+              {preview ? "Markdown" : "Preview"}
             </Button>
             <Button
               variant="ghost"
@@ -295,9 +314,14 @@ export function WorkspaceScratchpadView({
           {preview ? (
             <div
               aria-label="Markdown preview"
-              className="h-full min-w-0 overflow-auto px-4 py-3 sm:px-6"
+              className="h-full min-w-0 overflow-auto py-4 sm:pt-10"
             >
-              <MarkdownRenderer content={content} />
+              <div className="mx-auto max-w-[690px]">
+                <DestinationBack label={workspaceName} onBack={() => replaceWebAppRoute({ view: "workspace", workspaceId })} />
+                {content.trim() ? <ScratchpadContent content={content} /> : (
+                  <p className="text-sm text-(--wapp-muted)">Scratchpad is empty.</p>
+                )}
+              </div>
             </div>
           ) : null}
         </div>

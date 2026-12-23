@@ -113,7 +113,7 @@ export function WorkspaceEditorToolbar({ displayPath, statusText, dirty, saving,
   useEffect(() => setLanguageDialogOpen(false), [displayPath]);
   return (
     <>
-      <div className="flex items-center justify-between gap-2 border-b border-gray-200 px-3 py-2 sm:flex-wrap dark:border-gray-800">
+      <div className="flex items-center justify-between gap-2 border-b border-(--wapp-border-soft) px-3 py-2 sm:flex-wrap">
         <div className="min-w-0 flex-1">
           <h2 className={`truncate text-sm font-semibold ${dirty && !tools.loading ? "text-amber-700 dark:text-amber-300" : "text-gray-900 dark:text-gray-100"}`} title={displayPath}>
             <span className="sm:hidden">{displayName}</span>

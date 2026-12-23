@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Panel } from "@pablozaiden/webapp/web";
 import { Button, RefreshIcon } from "../common";
 
 const CREDENTIAL_RENEWAL_LEAD_MS = 10_000;
@@ -166,8 +167,8 @@ export function WorkspaceVideoPreviewPanel({
       : null;
 
   return (
-    <section className="flex h-full min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white dark:border-gray-800 dark:bg-neutral-900">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 px-3 py-2 dark:border-gray-800">
+    <Panel padding="none" className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-(--wapp-border-soft) px-3 py-2">
         <div className="min-w-0">
           <h2 className="truncate text-sm font-semibold text-gray-900 dark:text-gray-100">
             {displayPath ?? "No video selected"}
@@ -233,6 +234,6 @@ export function WorkspaceVideoPreviewPanel({
           </div>
         )}
       </div>
-    </section>
+    </Panel>
   );
 }

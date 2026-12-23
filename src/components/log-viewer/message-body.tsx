@@ -48,9 +48,7 @@ export function MessageBody({
   return (
     <div
       ref={reveal.ref}
-      className={isUser
-        ? "rounded-[1.35rem] bg-gray-900 px-4 py-3 text-lg leading-7 text-white shadow-sm dark:bg-neutral-700 dark:text-gray-50"
-        : undefined}
+      className="clanky-message-body"
       data-message-bubble={isUser ? "user" : undefined}
     >
       <div id={contentId}>
@@ -58,7 +56,6 @@ export function MessageBody({
           <MarkdownRenderer
             content={visibleContent}
             textSize="body"
-            className="text-lg leading-7 text-gray-900 dark:text-white"
             fileLinkContext={fileLinkContext}
             revealFrom={reveal.from}
             isTruncated={truncated}
@@ -66,22 +63,19 @@ export function MessageBody({
         ) : (
           <TranscriptTextContent
             content={visibleContent}
-            className={isUser
-              ? "whitespace-pre-wrap break-words text-white"
-              : "whitespace-pre-wrap break-words text-lg leading-7 text-gray-900 dark:text-white"}
+            className="whitespace-pre-wrap break-words"
             fileLinkContext={fileLinkContext}
             revealFrom={reveal.from}
           />
         )}
       </div>
       {truncated && (
-        <div className={`mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs ${isUser ? "text-white/70" : "text-gray-500 dark:text-gray-400"}`}>
+        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--wapp-muted)]">
           <span>{visibleContent.length.toLocaleString()} / {content.length.toLocaleString()} characters</span>
           <Button
             type="button"
             variant="link"
             size="xs"
-            className={isUser ? "text-white!" : undefined}
             aria-controls={contentId}
             aria-expanded={expanded}
             onClick={() => {

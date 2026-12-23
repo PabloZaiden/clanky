@@ -3,7 +3,6 @@ import type {
   ModelConfig,
 } from "@/shared";
 import type { VoiceRecorderStatus } from "../../hooks/useVoiceRecorder";
-import type { TokenUsageSummary } from "@/shared/harness-usage";
 
 export interface ConversationComposerSubmission {
   message: string | null;
@@ -36,6 +35,7 @@ export interface ConversationComposerStatus {
 export interface ConversationComposerVoice {
   available: boolean;
   status: VoiceRecorderStatus;
+  stream: MediaStream | null;
   elapsedMs: number;
   error: string | null;
   canRetryTranscription: boolean;
@@ -46,8 +46,7 @@ export interface ConversationComposerVoice {
   dismissError: () => void;
   registerDraft: (
     setDraft: (text: string) => void,
-    getDraft: () => string,
-    submitDraft: (text: string) => Promise<void>,
+    hasDraft: () => boolean,
   ) => () => void;
 }
 
@@ -64,8 +63,6 @@ export interface ConversationComposerProps {
   requireMessageForAttachments?: boolean;
   notice?: ConversationComposerNotice;
   status?: ConversationComposerStatus;
-  tokenUsage?: TokenUsageSummary | null;
-  repositoryChatId?: string;
   attachmentPreviewChatId?: string;
   questionAnswerInputFocused?: boolean;
   voice?: ConversationComposerVoice;

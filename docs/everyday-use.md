@@ -167,7 +167,7 @@ When changing the Quick Chat workspace, choose its model again.
 ## 6. Choose text models and add voice
 
 Choose a text model from your workspace's agent when creating a chat. Change it
-under **Model** in the composer options between responses. A faster model is
+using **Model** in the composer between responses. A faster model is
 handy for small requests; a more capable one is useful for planning and reviewing
 larger changes.
 
@@ -176,17 +176,17 @@ and fill in the model names for the features you want:
 
 | Setting | Use it for |
 | --- | --- |
-| **Transcription** | Dictate a message with **Talk** |
+| **Transcription** | Record an editable draft with **Dictate** |
 | **Text generation** | Listen to summaries, translate responses and support Live Voice |
 | **Live Voice** | Talk to Clanky about your workspaces and chats |
 
 Choose **Save**, then **Validate** beside each model you configured. The
 [Voice setup guide](voice.md#provider-settings) has provider-specific help.
 
-Use **Talk** from the composer options when you're ready to dictate a new
-message. Stop the recording to transcribe and send it.
+With an empty draft, choose **Dictate** in the composer. Confirm the recording
+to transcribe it, then review or edit the draft before choosing **Send**.
 
-Start **Live Voice** from the sidebar microphone beside Quick Chat. Try
+Start **Live Voice** from the sidebar waveform beside Quick Chat. Try
 "Which chats need my input?" or "Open my project workspace." Review and approve
 actions when Clanky asks. Allow microphone access when your device prompts you.
 

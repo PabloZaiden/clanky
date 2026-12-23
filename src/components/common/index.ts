@@ -4,7 +4,6 @@
 
 export { Button } from "@pablozaiden/webapp/web";
 export { BackBar } from "./BackBar";
-export { ComposerInterruptButton } from "./ComposerInterruptButton";
 export { StateText } from "./StateText";
 export {
   Badge,
@@ -43,6 +42,7 @@ export {
   ListIcon,
   MeshIcon,
   MicrophoneIcon,
+  WaveformIcon,
   PaperclipIcon,
   PauseIcon,
   PlayIcon,
@@ -65,13 +65,3 @@ export { ProviderIcon, getProviderIconKind, type ProviderIconKind } from "./Prov
 export { WorkspaceIconMark, WorkspaceIdentity } from "./WorkspaceIdentity";
 export { CollapsibleSection, type CollapsibleSectionProps } from "./CollapsibleSection";
 export { PASSWORD_INPUT_PROPS } from "./passwordInputProps";
-export {
-  getComposerMinHeightClass,
-  getComposerPaddingClass,
-  getComposerRows,
-  useComposerSizing,
-  type ComposerRowsMeasurement,
-  type ComposerMinHeightClass,
-  type ComposerPaddingClass,
-  type ComposerRows,
-} from "./composer-rows";

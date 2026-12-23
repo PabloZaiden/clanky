@@ -335,11 +335,11 @@ export function FileExplorerView({
   const modeChanged = loadFullTreeInput !== fullTreePreference.enabled;
   const pickerHasChanges = rootChanged || modeChanged;
   const tabButtonClassName = (pane: ExplorerPane, compact = false) => [
-    "inline-flex h-9 min-h-[36px] min-w-0 items-center gap-2 overflow-hidden rounded-lg px-3 py-1.5 text-sm font-medium transition whitespace-nowrap",
+    "inline-flex min-h-11 min-w-0 items-center gap-2 overflow-hidden rounded-lg px-3 py-1.5 text-sm font-medium transition whitespace-nowrap",
     compact ? "w-full justify-center md:w-9 md:px-0" : "w-full justify-center",
     activePane === pane
-      ? "bg-gray-900 text-white dark:bg-neutral-100 dark:text-neutral-900"
-      : "bg-white text-gray-600 hover:bg-gray-100 dark:bg-neutral-900 dark:text-gray-300 dark:hover:bg-neutral-800",
+      ? "bg-(--wapp-action-bg) text-(--wapp-action-text)"
+      : "text-(--wapp-muted) hover:bg-(--wapp-surface) hover:text-(--wapp-text)",
     ].join(" ");
 
   function buildExplorerRoute(startDirectory?: string): WebAppRoute {
@@ -950,8 +950,8 @@ export function FileExplorerView({
               />
             )
           ) : (
-            <section className="flex h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white dark:border-gray-800 dark:bg-neutral-900">
-              <div className="flex flex-col items-stretch gap-2 border-b border-gray-200 px-3 py-2 dark:border-gray-800 md:flex-row md:items-center md:justify-between">
+            <Panel padding="none" className="flex h-full min-h-0 flex-col overflow-hidden">
+              <div className="flex flex-col items-stretch gap-2 border-b border-(--wapp-border-soft) px-3 py-2 md:flex-row md:items-center md:justify-between">
                 <h2 className="text-sm font-semibold text-gray-900 dark:text-gray-100">Integrated terminal</h2>
                 <div
                   data-testid={`${testIdPrefix}-terminal-controls`}
@@ -962,7 +962,7 @@ export function FileExplorerView({
                     value={selectedSessionId}
                     onChange={(event) => setSelectedSessionId(event.target.value)}
                     disabled={!hasTerminal || selectableSessions.length === 0}
-                    className="min-w-0 w-full max-w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 md:w-[20rem] lg:w-[24rem] dark:border-gray-700 dark:bg-neutral-800 dark:text-gray-100"
+                    className="wapp-input min-w-0 w-full max-w-full md:w-[20rem] lg:w-[24rem]"
                     aria-label={terminalSelectLabel}
                     title={selectedSessionName || undefined}
                   >
@@ -996,7 +996,7 @@ export function FileExplorerView({
                   </div>
                 )}
               </div>
-            </section>
+            </Panel>
           )}
         </div>
         </div>
@@ -1058,7 +1058,7 @@ export function FileExplorerView({
             value={renameInputValue}
             disabled={renamingNode}
             onChange={(event) => setRenameInputValue(event.target.value)}
-            className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 dark:border-gray-700 dark:bg-neutral-800 dark:text-gray-100"
+            className="wapp-input wapp-input-full"
             autoFocus
           />
         </form>
@@ -1151,7 +1151,7 @@ export function FileExplorerView({
             onChange={(event) => setRootInputValue(event.target.value)}
            aria-label="Explorer root directory"
             placeholder={defaultRootDirectory}
-            className="min-w-0 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 dark:border-gray-700 dark:bg-neutral-800 dark:text-gray-100"
+            className="wapp-input min-w-0"
           />
           <label className="flex items-start gap-3 rounded-lg border border-gray-200 px-3 py-3 dark:border-gray-700">
             <input

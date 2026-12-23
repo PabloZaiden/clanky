@@ -11,7 +11,6 @@ import {
   ConfirmModal,
   DataList,
   EmptyState,
-  Panel,
   useToast,
   type ActionMenuItem,
   type WebAppRoute,
@@ -20,7 +19,7 @@ import type {
   DismissAllProvisioningJobsResult,
   UseWorkerUpdateJobsResult,
 } from "../../hooks";
-import { Button } from "../common";
+import { Button, StatusBadge, WorkspaceIconMark, WorkspaceIdentity } from "../common";
 import { getProvisioningStatusBadgeVariant, getProvisioningStatusLabel } from "../common/status-variants";
 import {
   getTerminalLastInteractionAt,
@@ -31,7 +30,8 @@ import {
 import { isEffectivelyPrivate, shouldObscurePrivateItem } from "../../lib/private-items";
 import { ClankyListRow } from "./clanky-list-row";
 import { WorkerUpdateJobsSection } from "./worker-update-jobs-section";
-import { WorkspaceIdentity } from "../common";
+import { getClankyClientCapabilities } from "../../client-sdk/capabilities";
+import { DestinationIcon, DestinationSection } from "./destination-section";
 import { OverviewWork } from "./overview-work";
 import { JobListRow } from "../job-list-row";
 
@@ -137,6 +137,14 @@ export function OverviewView({
     () => provisioningJobs.filter((job) => isProvisioningJobTerminal(job.state.status)),
     [provisioningJobs],
   );
+  const failedJobs = provisioningJobs.filter(({ state }) => state.status === "failed" || state.status === "connection_failed");
+  const otherJobs = provisioningJobs.filter((job) => !failedJobs.includes(job));
+  const dismissJobs = terminalProvisioningJobs.length > 0 ? (
+    <Button type="button" variant="ghost" size="xs" loading={dismissingAllProvisioningJobs}
+      onClick={() => setDismissConfirmOpen(true)} data-testid="dismiss-all-provisioning-jobs">
+      Dismiss all
+    </Button>
+  ) : null;
 
   async function handleDismissAllProvisioningJobs(): Promise<void> {
     try {
@@ -161,7 +169,7 @@ export function OverviewView({
   }
 
   return (
-    <div ref={view} className="space-y-6">
+    <div ref={view} className="@container mx-auto max-w-[960px] space-y-5">
       <OverviewWork
         sidebarWorkspaceGroups={sidebarWorkspaceGroups}
         executionHostNodes={executionHostNodes}
@@ -170,48 +178,62 @@ export function OverviewView({
         onNavigate={onNavigate}
         getChatActions={getChatActions}
         showPrivateItems={showPrivateItems}
-      />
+        attentionAction={otherJobs.length === 0 ? dismissJobs : null}
+        failedJobs={failedJobs.map((job) => {
+          const workspace = visibleWorkspaces.find((item) => item.id === job.config.workspaceId);
+          const hidden = workspace && shouldObscurePrivateItem(isEffectivelyPrivate(workspace), showPrivateItems);
+          return (
+            <div key={job.config.id} className="rounded-xl bg-[color-mix(in_srgb,var(--wapp-danger)_6%,transparent)] px-3 py-2">
+              <ClankyListRow
+                title={<span className="flex items-center gap-3">
+                  {workspace ? <WorkspaceIconMark workspace={workspace} size="size-[23px]" /> : null}
+                  <span className="truncate">{getProvisioningJobModeLabel(job)} · {job.config.name}</span>
+                </span>}
+                description={<time dateTime={job.state.updatedAt} title={new Date(job.state.updatedAt).toLocaleString()}
+                  className={workspace ? "pl-[35px]" : ""}>Provisioning</time>}
+                privateHidden={hidden}
+                badge={<span className="flex items-center gap-3">
+                  <StatusBadge variant={getProvisioningStatusBadgeVariant(job.state.status)}>
+                    {getProvisioningStatusLabel(job.state.status)}
+                  </StatusBadge>
+                  <DestinationIcon name="next" className="!text-(--wapp-danger)" />
+                </span>}
+                onClick={() => onNavigate({ view: "provisioning-job", provisioningJobId: job.config.id, returnView: "home" })}
+              />
+            </div>
+          );
+        })}
+      >
+        <DestinationSection title="Workspaces" icon={<DestinationIcon name="folder" />}
+          actions={getClankyClientCapabilities().workspaceCreation ? (
+            <Button variant="ghost" icon={<DestinationIcon name="plus" />} aria-label="New workspace"
+              onClick={() => onNavigate({ view: "compose", kind: "workspace" })}>New</Button>
+          ) : null}>
+          {visibleWorkspaces.length > 0 ? (
+            <DataList>
+              {visibleWorkspaces.map((workspace) => {
+                const privateHidden = shouldObscurePrivateItem(isEffectivelyPrivate(workspace), showPrivateItems);
+                const sessionCount = workspaceActivity.get(workspace.id)?.sessionCount ?? 0;
+                return (
+                  <ClankyListRow
+                    key={workspace.id}
+                    title={<WorkspaceIdentity workspace={workspace} iconSize="size-[23px]" className="!gap-3" showProviderIcon={false} />}
+                    meta={`${sessionCount} session${sessionCount === 1 ? "" : "s"}`}
+                    badge={<DestinationIcon name="next" />}
+                    onClick={() => onNavigate({ view: "workspace", workspaceId: workspace.id })}
+                    privateHidden={privateHidden}
+                  />
+                );
+              })}
+            </DataList>
+          ) : <EmptyState title="No workspaces" />}
+        </DestinationSection>
+      </OverviewWork>
 
-      <Panel title="Workspaces">
-        {visibleWorkspaces.length > 0 ? (
+      {otherJobs.length > 0 ? (
+        <DestinationSection title="Provisioning" icon={<DestinationIcon name="history" />} actions={dismissJobs}>
           <DataList>
-            {visibleWorkspaces.map((workspace) => {
-              const privateHidden = shouldObscurePrivateItem(isEffectivelyPrivate(workspace), showPrivateItems);
-              const sessionCount = workspaceActivity.get(workspace.id)?.sessionCount ?? 0;
-              return (
-                <ClankyListRow
-                  key={workspace.id}
-                  title={<WorkspaceIdentity workspace={workspace} />}
-                  meta={`${sessionCount} session${sessionCount === 1 ? "" : "s"}`}
-                  onClick={() => onNavigate({ view: "workspace", workspaceId: workspace.id })}
-                  privateHidden={privateHidden}
-                />
-              );
-            })}
-          </DataList>
-        ) : <EmptyState title="No workspaces" />}
-      </Panel>
-
-      {provisioningJobs.length > 0 ? (
-        <Panel
-          className="clanky-provisioning-panel"
-          title="Provisioning"
-          actions={terminalProvisioningJobs.length > 0 ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              tone="danger"
-              loading={dismissingAllProvisioningJobs}
-              onClick={() => setDismissConfirmOpen(true)}
-              data-testid="dismiss-all-provisioning-jobs"
-            >
-              Dismiss all
-            </Button>
-          ) : null}
-        >
-          <DataList>
-            {provisioningJobs.map((job) => (
+            {otherJobs.map((job) => (
               <JobListRow
                 key={job.config.id}
                 title={`${getProvisioningJobModeLabel(job)} · ${job.config.name}`}
@@ -226,7 +248,7 @@ export function OverviewView({
               />
             ))}
           </DataList>
-        </Panel>
+        </DestinationSection>
       ) : null}
 
       <WorkerUpdateJobsSection

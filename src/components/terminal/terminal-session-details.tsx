@@ -9,7 +9,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { Terminal } from "@xterm/xterm";
 import type { FitAddon } from "@xterm/addon-fit";
 import { useTerminalSession } from "../../hooks/useTerminalSession";
-import { isVisualViewportReduced, useHeaderActions, useToast, useVisualViewport } from "@pablozaiden/webapp/web";
+import { ErrorState, isVisualViewportReduced, LoadingState, Modal, useHeaderActions, useToast, useVisualViewport } from "@pablozaiden/webapp/web";
+import { TERMINAL_THEME } from "@/shared/terminal-palette";
+import { SidebarIcon } from "../common";
 import { writeTextToClipboard } from "../../utils";
 import {
   TERMINAL_PADDING_BOTTOM_PX,
@@ -17,7 +19,6 @@ import {
   TERMINAL_PADDING_X_PX,
 } from "./terminal-constants";
 import { TerminalInfoSection } from "./terminal-info-section";
-import { TouchControlsSection } from "./touch-controls-section";
 import { ClipboardFallbackCard } from "./clipboard-fallback-card";
 import { useTerminalModifiers } from "./use-terminal-modifiers";
 import { useTerminalKeyboard } from "./use-terminal-keyboard";
@@ -100,13 +101,30 @@ export function TerminalSessionDetails({
   });
 
   const { isFocusMode, toggleFocusMode } = useFocusMode(forcedFocusMode);
+  const [showInfo, setShowInfo] = useState(false);
+  const [showKeys, setShowKeys] = useState(true);
   const isNativeIOS = typeof window !== "undefined" && window.webappNativeToolbar !== undefined;
   useHeaderActions({
     primary: showHeaderAction && session && !forcedFocusMode ? [{
       id: "terminal-focus-mode",
-      label: isFocusMode ? "Exit Focus Mode" : "Focus Mode",
+      label: isFocusMode ? "Exit focus mode" : "Focus mode",
+      icon: <SidebarIcon className="text-(--wapp-primary)" />,
       systemImage: isFocusMode ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
       onAction: toggleFocusMode,
+    }] : undefined,
+    overflow: showHeaderAction && session && !isFocusMode ? [{
+      id: "terminal-info",
+      label: "Terminal info",
+      systemImage: "info.circle",
+      onAction: () => setShowInfo(true),
+    }, {
+      id: "terminal-keys",
+      label: showKeys ? "Hide touch controls" : "Show touch controls",
+      systemImage: "keyboard",
+      onAction: () => {
+        if (showKeys) modifiers.resetTerminalModifiers();
+        setShowKeys(!showKeys);
+      },
     }] : undefined,
   });
   const usesFullscreenLayer = isFocusMode && !forcedFocusMode && !isNativeIOS;
@@ -185,7 +203,7 @@ export function TerminalSessionDetails({
   });
 
   if (loading && !session) {
-    return <div className="p-6 text-gray-500 dark:text-gray-400">Loading terminal session...</div>;
+    return <LoadingState title="Loading terminal session" />;
   }
 
   if (notFound && onMissingEntity) {
@@ -193,11 +211,7 @@ export function TerminalSessionDetails({
   }
 
   if (!session) {
-    return (
-      <div className="p-6">
-        <p className="mt-4 text-red-600 dark:text-red-400">{error || "Terminal session not found."}</p>
-      </div>
-    );
+    return <ErrorState title="Terminal session not found" description={error ?? undefined} />;
   }
 
   const touchControlProps = {
@@ -228,59 +242,40 @@ export function TerminalSessionDetails({
     <div
       className={
         usesFullscreenLayer
-          ? "fixed inset-0 z-50 m-0 flex h-dvh min-h-0 w-screen max-h-none max-w-none flex-col border-0 bg-[#1e1e1e] p-0"
+          ? "fixed inset-0 z-50 m-0 flex h-dvh min-h-0 w-screen max-h-none max-w-none flex-col border-0 p-0"
           : isFocusMode
-            ? "flex min-h-0 min-w-0 flex-1 flex-col bg-[#1e1e1e]"
-            : "flex min-h-0 flex-1 flex-col"
+            ? "flex min-h-0 min-w-0 flex-1 flex-col"
+            : "mx-2 mb-2 mt-1 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl sm:mx-6 sm:mb-[22px] sm:mt-1.5"
       }
       ref={focusModeLayerRef}
-      style={focusModeContainerStyle}
+      style={{ ...focusModeContainerStyle, background: TERMINAL_THEME.background }}
     >
+      {!isFocusMode && (
+        <Modal isOpen={showInfo} onClose={() => setShowInfo(false)} title="Terminal info">
+          <TerminalInfoSection session={session} />
+        </Modal>
+      )}
+      {!isFocusMode && session.state.error ? <ErrorState title="Terminal error" description={session.state.error} /> : null}
       <div
-        className={
-          isFocusMode
-            ? "flex min-h-0 flex-1 flex-col overflow-hidden"
-            : "flex-1 min-h-0 flex flex-col gap-2 overflow-hidden p-2 sm:p-3"
-        }
+        className={`flex min-h-0 flex-1 flex-col overflow-hidden ${isFocusMode ? "" : "px-2 pt-2 sm:px-5 sm:pt-[18px]"}`}
       >
-        {!isFocusMode && (
-          <>
-            <TerminalInfoSection session={session} />
-
-            <TouchControlsSection
-              {...touchControlProps}
-              onEnterFocusMode={toggleFocusMode}
-            />
-
-            {renderClipboardFallback(false)}
-          </>
-        )}
-
         <div
-          className={
-            isFocusMode
-              ? "min-h-0 flex flex-1 flex-col overflow-hidden bg-[#1e1e1e]"
-              : "min-h-0 flex flex-1 flex-col overflow-hidden rounded-sm border border-gray-200 dark:border-gray-700 bg-[#1e1e1e] dark:bg-[#1e1e1e]"
-          }
-        >
-          <div
-            ref={terminalContainerRef}
-            className="relative box-border min-h-0 h-full flex-1 bg-[#1e1e1e] w-full caret-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-400"
-            style={{
-              caretColor: "transparent",
-              padding: `${TERMINAL_PADDING_TOP_PX}px ${TERMINAL_PADDING_X_PX}px ${TERMINAL_PADDING_BOTTOM_PX}px`,
-            }}
-          />
-        </div>
+          ref={terminalContainerRef}
+          className="relative box-border min-h-0 h-full flex-1 w-full caret-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-(--wapp-primary)"
+          style={{
+            caretColor: "transparent",
+            padding: `${TERMINAL_PADDING_TOP_PX}px ${TERMINAL_PADDING_X_PX}px ${TERMINAL_PADDING_BOTTOM_PX}px`,
+          }}
+        />
       </div>
 
-      {isFocusMode && renderClipboardFallback(true)}
+      {renderClipboardFallback(isFocusMode)}
 
-      {isFocusMode && !forcedFocusMode && (
+      {(isFocusMode || showKeys) && !forcedFocusMode && (
         <FocusModeBar
           {...touchControlProps}
-          reserveBottomInset={!hasNativeKeyboard}
-          onExitFocusMode={toggleFocusMode}
+          reserveBottomInset={isFocusMode && !hasNativeKeyboard}
+          onExitFocusMode={isFocusMode ? toggleFocusMode : undefined}
         />
       )}
 
