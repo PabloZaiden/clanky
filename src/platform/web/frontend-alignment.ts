@@ -22,6 +22,13 @@ declare global {
 let initialized = false;
 let pendingAlignmentReady = false;
 let lastReportedEndpoint: string | null | undefined = undefined;
+const listeners = new Set<() => void>();
+
+export function subscribeFrontendAlignment(listener: () => void): () => void {
+  initializeFrontendAlignment();
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
 
 export function setFrontendAlignmentReady(ready: boolean): void {
   pendingAlignmentReady = Boolean(ready);
@@ -31,6 +38,7 @@ export function setFrontendAlignmentReady(ready: boolean): void {
   } else {
     document.documentElement.removeAttribute(FRONTEND_ALIGNMENT_READY_ATTRIBUTE);
   }
+  for (const listener of listeners) listener();
 }
 
 export function hasPendingFrontendAlignment(): boolean {
