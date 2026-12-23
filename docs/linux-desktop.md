@@ -74,8 +74,8 @@ downloads and verifies the full frontend snapshot with SHA-256 integrity checks
 under `$XDG_DATA_HOME/com.clanky.desktop/FrontendAlignment/` and stages it
 without interrupting the active session.
 
-While an aligned frontend is staged, the sidebar's **Reload** button glows
-subtly. The aligned UI activates automatically on the next launch, when clicking
+The sidebar shows a glowing **Reload** button only while an aligned frontend
+is staged. The aligned UI activates automatically on the next launch, when clicking
 **Reload**, or when navigating to **Home**. If the controller does not expose
 `/api/frontend/*` or is unreachable, alignment stays silent and the current UI
 continues running. Installing a newer AppImage with a different bundled frontend

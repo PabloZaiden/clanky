@@ -1,4 +1,4 @@
-import { Fragment, forwardRef, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, forwardRef, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   Button,
   Panel,
@@ -14,6 +14,7 @@ import {
 import { appJson, appPagePath, getWebAppClientVersion } from "./api-client";
 import { DeviceVerificationScreen, PasskeyAuthScreen, UserSetupScreen } from "./auth-screens";
 import { getClientSession, invalidateClientSession } from "./client-session";
+import { activatePendingFrontendAlignment, hasPendingFrontendAlignment, subscribeFrontendAlignment } from "./frontend-alignment";
 import { ServerAccountScreen } from "./server-account";
 import { SettingsView } from "./settings/settings-view";
 import type { WebAppRootProps } from "./root-types";
@@ -135,6 +136,7 @@ export const ClankyRoot = forwardRef<WebAppRootController, WebAppRootProps>(func
   const theme = useAccountTheme();
   const appearance = useAccountAppearance(config?.currentUser?.id);
   const pins = useSidebarPinProvider();
+  const updateReady = useSyncExternalStore(subscribeFrontendAlignment, hasPendingFrontendAlignment);
   const uiVersion = getWebAppClientVersion();
   return <WebAppRoot
     {...props}
@@ -144,6 +146,7 @@ export const ClankyRoot = forwardRef<WebAppRootController, WebAppRootProps>(func
     appearance={{ ...CLANKY_APPEARANCE, storageKey: "clanky.appearance", fileBrand: "Clanky", adapter: appearance }}
     sidebar={{
       ...props.sidebar,
+      footer: updateReady ? { onReload: () => activatePendingFrontendAlignment() } : false,
       pinning: props.sidebar.pinning === false ? false : {
         ...props.sidebar.pinning,
         ...(pins ? { provider: pins } : {}),

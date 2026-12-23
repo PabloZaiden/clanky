@@ -1567,8 +1567,8 @@ blocks startup, shows modal dialogs, or prompts for confirmation.
   `Application Support/Clanky/FrontendAlignment/<sha256>/` without modifying
   the signed app bundle. Older controllers that do not expose `/api/frontend/*`
   or unreachable endpoints are ignored silently.
-- **Activation**: While an aligned frontend is staged, the only visual indicator
-  is a subtle glow on the sidebar's **Reload** button. The running session keeps
+- **Activation**: The sidebar shows a glowing **Reload** button only while an
+  aligned frontend is staged. The running session keeps
   serving its existing chunks until activation. Activating occurs automatically
   on the next app launch, when clicking **Reload**, or when navigating to
   **Home** (including tapping the sidebar logo or the native iOS Home button),
