@@ -59,7 +59,7 @@ const ConversationPresentation = memo(function ConversationPresentation({
   isWorking,
   scrollContentFooter,
   id,
-  scrollKey,
+  readingWindow,
   onReadAloud,
   playingReadAloudKey = null,
   readAloudStatus = null,
@@ -196,7 +196,7 @@ const ConversationPresentation = memo(function ConversationPresentation({
     isEmpty,
     shouldShowWorkingIndicator,
     markdownEnabled,
-  ], scrollKey);
+  ], readingWindow);
 
   const handleLoadTranscript = useCallback(
     async (load: (() => Promise<void>) | undefined): Promise<void> => {

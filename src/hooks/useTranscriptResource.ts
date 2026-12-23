@@ -53,6 +53,7 @@ export interface UseTranscriptResourceOptions<TResource, TSnapshot> {
   baseUrl: string;
   metadataUrl?: string;
   initialResource?: TResource | null;
+  initialWindow?: Pick<TranscriptSnapshotOptions, "since" | "full">;
   performanceDiagnostics?: boolean;
   resourceState?: TranscriptResourceState<TResource>;
   decodeSnapshot: (snapshot: TSnapshot) => TranscriptResourceSnapshot<TResource>;
@@ -224,7 +225,7 @@ export function useTranscriptResource<TResource, TSnapshot>(
   }, [baseUrl, metadataUrl, metadata.data, setResource]);
 
   useEffect(() => {
-    windowRef.current = {};
+    windowRef.current = settings.current.initialWindow ?? {};
     historyRef.current = null;
     resourceRef.current = settings.current.initialResource ?? null;
     setLocalResource(resourceRef.current);
@@ -241,7 +242,7 @@ export function useTranscriptResource<TResource, TSnapshot>(
         const requestStarted = settings.current.performanceDiagnostics && isPerformanceCaptureEnabled() ? performance.now() : undefined;
         const window: TranscriptSnapshotOptions = windowRef.current.full ? { full: true } : historyRef.current
           ? historyRef.current.nextCursor ? { since: historyRef.current.nextCursor } : { full: true }
-          : {};
+          : windowRef.current;
         const response = await requestApiResponse(buildSnapshotUrl(baseUrl, window), {
           signal: AbortSignal.any([signal, AbortSignal.timeout(SNAPSHOT_REQUEST_TIMEOUT_MS)]),
           action: `Fetch ${resourceLabel} snapshot`,

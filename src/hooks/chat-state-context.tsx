@@ -3,15 +3,26 @@
  */
 
 import { createContext, useCallback, useContext, useEffect, useMemo, type ReactNode, type SetStateAction } from "react";
+import { useWebAppRuntime } from "@pablozaiden/webapp/web";
 import type { Chat } from "@/shared";
 import { useOwnedChatActivityState } from "./useChatActivityState";
 import type { TranscriptResourceState } from "./useTranscriptResource";
 
 const ChatStateContext = createContext<ReturnType<typeof useOwnedChatActivityState> | null>(null);
+type ReadingPosition = { message: string; offset: number; nextCursor?: string };
+export const ChatReadingPositions = createContext<Map<string, ReadingPosition> | null>(null);
 
 export function ChatStateProvider({ children }: { children: ReactNode }) {
   const state = useOwnedChatActivityState();
-  return <ChatStateContext value={state}>{children}</ChatStateContext>;
+  const { scope, generation } = useWebAppRuntime();
+  const session = useMemo(() => ({
+    scope, generation, positions: new Map<string, ReadingPosition>(),
+  }), [scope, generation]);
+  return (
+    <ChatStateContext value={state}>
+      <ChatReadingPositions value={session.positions}>{children}</ChatReadingPositions>
+    </ChatStateContext>
+  );
 }
 
 export function useChatActivityState() {

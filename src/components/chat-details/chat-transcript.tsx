@@ -95,7 +95,7 @@ export function ChatTranscript({
       )}
       <ConversationTranscript
         id="chat-transcript"
-        scrollKey={chat.config.id}
+        readingWindow={{ chatId: chat.config.id, nextCursor: transcript.nextCursor }}
         transcript={visibleTranscript}
         onLoadToolDetails={onLoadToolDetails}
         isActive={isActive}
