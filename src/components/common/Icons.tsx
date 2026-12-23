@@ -244,14 +244,6 @@ export function ActivityIcon({ className = "", size = "h-4 w-4" }: IconProps) {
   );
 }
 
-export function HistoryIcon() {
-  return (
-    <svg aria-hidden="true" className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M3 4v6h6M3 10a9 9 0 1 1 2.5 8M12 7v5l3.5 2" />
-    </svg>
-  );
-}
-
 export function AutomationIcon() {
   return (
     <svg aria-hidden="true" className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round">

@@ -283,9 +283,10 @@ export function renderActiveWorkSidebarItem(
   lastInteractionAt: string,
   workspace?: Workspace,
 ) {
-  return ({ node }: SidebarItemRenderContext, visibleChat?: Chat) => (
+  return ({ node, pinned }: SidebarItemRenderContext, visibleChat?: Chat) => (
     <ActiveWorkSidebarItem
       node={node}
+      pinned={pinned}
       itemType={itemType}
       lastInteractionAt={lastInteractionAt}
       workspace={workspace}
@@ -298,14 +299,13 @@ export function renderWorkspaceSidebarItem(workspace: Workspace) {
   return () => (
     <WorkspaceIdentity
       workspace={workspace}
-      useMonogram
       className="text-sm text-gray-900 dark:text-gray-100"
     />
   );
 }
 
 export function renderServerSidebarItem(transport: ServerTransportKind) {
-  return ({ node }: SidebarItemRenderContext) => (
-    <ServerSidebarItem node={node} transport={transport} />
-  );
+  return ({ node, pinned }: SidebarItemRenderContext) => pinned && !node.onActivate
+    ? <SidebarItemContent node={node} titleIcon={node.pinIcon} />
+    : <ServerSidebarItem node={node} transport={transport} />;
 }

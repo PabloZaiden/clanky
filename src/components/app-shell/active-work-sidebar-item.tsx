@@ -99,12 +99,14 @@ function ActiveWorkMetadata({
 
 export function ActiveWorkSidebarItem({
   node,
+  pinned,
   itemType,
   lastInteractionAt,
   workspace,
   visibleChat,
 }: {
   node: SidebarNode;
+  pinned?: boolean;
   itemType: ActiveWorkSidebarItemType;
   lastInteractionAt: string;
   workspace?: Workspace;
@@ -116,7 +118,8 @@ export function ActiveWorkSidebarItem({
   return (
     <SidebarItemContent
       node={node}
-      subtitle={workspace ? <WorkspaceIdentity workspace={workspace} iconSize="h-3.5 w-3.5" useMonogram
+      titleIcon={pinned && !node.onActivate ? node.pinIcon : undefined}
+      subtitle={workspace && !pinned ? <WorkspaceIdentity workspace={workspace} iconSize="h-3.5 w-3.5"
         className="mt-0.5 text-xs text-gray-500 dark:text-gray-400" showProviderIcon={false} /> : node.subtitle}
       metadata={(
         <ActiveWorkMetadata

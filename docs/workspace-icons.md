@@ -1,14 +1,14 @@
 # Workspace and provider icons
 
-Workspace icons make repositories easier to recognize in the sidebar, Active
-Work, and the dashboard. Provider icons are selected automatically from the
+Workspace icons make repositories easier to recognize in the sidebar
+and the dashboard. Provider icons are selected automatically from the
 workspace's configured provider.
 
 When you create a Git workspace, Clanky tries to copy an icon from the repository
 on its execution host. It checks the repository root before subdirectories and
 prefers logo, icon, and favicon names, in that order. Within each name group, it
 prefers SVG, then PNG, then ICO. If no usable image is found, the workspace keeps
-the default mark.
+the default mark: its initial on a background color derived from its name.
 
 ## Set a workspace icon
 
@@ -69,7 +69,7 @@ Provider icons follow the provider configured for the workspace.
 OpenCode, Codex and GitHub Copilot have distinct icons. Claude Agent and
 unrecognized provider names use a generic conversation icon.
 
-The workspace icon appears beside the workspace name. In Active Work, the
+The workspace icon appears beside the workspace name. In chat lists, the
 provider mark follows the item type, such as **Chat**, in the sidebar and
 dashboard. Dashboard cards show the activity age on the left and the item
 type/provider on the right of a full-width footer, independently of the
