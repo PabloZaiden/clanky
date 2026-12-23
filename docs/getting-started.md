@@ -157,7 +157,7 @@ expanded.
 Chat ages and recency ordering use the newer of the last user message and the
 last status change, falling back to chat creation. Marking a chat as Done moves
 it out of Active Work and hides its pinned shortcut without changing its age
-or recency order. Choose **Done** beside **Active work** or search by name
+or recency order. Choose the **Done** history icon beside **Active Work** or search by name
 to read it. Sending another message returns it to the inbox.
 Streaming text and tool activity do not reset that age.
 

@@ -1,6 +1,6 @@
 import type { SidebarAction, SidebarNode, SidebarNodeSnapshot } from "@pablozaiden/webapp/web";
 import type { WebAppRootProps } from "@/platform/web/root-types";
-import { BellIcon } from "../common";
+import { BellIcon, TrashIcon } from "../common";
 import {
   filterSidebarNodes,
   flattenSidebarNodes,
@@ -86,6 +86,7 @@ function buildSidebarNodes(options: ShellSidebarCompositionOptions): SidebarNode
   });
   nodes.push({
     type: "section", id: "trash", title: "Trash", destination: "explore",
+    sectionIcon: <TrashIcon />, separated: true,
     action: { id: "open-trash", title: "Open Trash", label: "Open", route: { view: "trash" } },
     children: [
       {
@@ -151,7 +152,7 @@ export function buildShellSidebarComposition(
   };
   const sidebar = {
     search: true,
-    homeTitle: "Active work",
+    homeTitle: "Active Work",
     footerAction: getClankyClientCapabilities().workspaceCreation ? {
       id: "new-workspace", title: "New workspace", icon: "+", route: { view: "compose", kind: "workspace" },
     } : undefined,

@@ -116,7 +116,7 @@ export function ActiveWorkSidebarItem({
   return (
     <SidebarItemContent
       node={node}
-      subtitle={workspace ? <WorkspaceIdentity workspace={workspace} iconSize="h-3.5 w-3.5"
+      subtitle={workspace ? <WorkspaceIdentity workspace={workspace} iconSize="h-3.5 w-3.5" useMonogram
         className="mt-0.5 text-xs text-gray-500 dark:text-gray-400" showProviderIcon={false} /> : node.subtitle}
       metadata={(
         <ActiveWorkMetadata
