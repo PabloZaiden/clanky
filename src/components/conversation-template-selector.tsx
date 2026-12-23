@@ -48,7 +48,7 @@ export function ConversationTemplateSelector({
           </p>
         )}
         {promptTemplates.loading && !promptTemplates.loaded && <p role="status">Loading…</p>}
-        <div className="clanky-composer-templates">
+        <div className="clanky-composer-choices">
           <button type="button" aria-pressed={!hasTemplate} disabled={disabled}
             onClick={() => { onChange(""); setOpen(false); }}>
             <ChatIcon size="h-5 w-5" />

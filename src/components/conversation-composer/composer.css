@@ -92,7 +92,7 @@
 .clanky-composer-voice button,
 .clanky-composer-strip button,
 .clanky-queued-message button,
-.clanky-composer-templates button {
+.clanky-composer-choices button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -109,7 +109,7 @@
   min-width: 44px;
 }
 
-:is(.clanky-composer-actions, .clanky-composer-voice, .clanky-composer-strip, .clanky-queued-message, .clanky-composer-templates) button {
+:is(.clanky-composer-actions, .clanky-composer-voice, .clanky-composer-strip, .clanky-queued-message, .clanky-composer-choices) button {
   &:is(:hover:not(:disabled), [aria-pressed="true"]) {
     background: var(--wapp-surface-pill);
   }
@@ -138,7 +138,7 @@
 
 .clanky-composer-model svg,
 .clanky-composer-strip svg,
-.clanky-composer-templates svg {
+.clanky-composer-choices svg {
   flex: none;
 }
 
@@ -162,7 +162,7 @@
   opacity: 1;
 }
 
-.clanky-composer-templates button {
+.clanky-composer-choices button {
   width: 100%;
   justify-content: flex-start;
   text-align: left;
@@ -172,11 +172,11 @@
   color: var(--wapp-text);
 }
 
-.clanky-composer-templates svg {
+.clanky-composer-choices svg {
   color: var(--wapp-primary);
 }
 
-.clanky-composer-templates small {
+.clanky-composer-choices small {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
@@ -292,12 +292,6 @@
 @container (width < 600px) {
   .clanky-composer-dock, .clanky-queued-list {
     --composer-gutter: 10px;
-  }
-}
-
-@container (width < 356px) {
-  .clanky-composer-model span, .clanky-composer-model svg:last-child {
-    display: none;
   }
 }
 
