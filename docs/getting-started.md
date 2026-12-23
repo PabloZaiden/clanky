@@ -165,6 +165,10 @@ The pin button beside search opens all your pins. Choose **Edit** to change
 them. Up to six appear as shortcuts, with workspaces first. Select the magnifying
 glass to search, then press Escape or clear the search to restore the shortcuts.
 
+Select the Clanky logo to open the dashboard and return to the main chat list.
+To return to that list without leaving the current page, select the current
+workspace shortcut again or press the pin button again while its panel is open.
+
 Dashboard **History** uses the same detailed rows as the sidebar: workspace
 identity or server name, status, time since the last interaction, and item type.
 Workspace chats also show their harness provider icon. Private entries remain
