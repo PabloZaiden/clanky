@@ -58,6 +58,7 @@ export class CopilotConnection {
         workspaceSecrets: config.workspaceSecrets,
       });
       this.services = { runtime, catalog, questions, sessions };
+      void catalog.getModels().catch(() => undefined);
     })().finally(() => {
       signal?.removeEventListener("abort", abort);
       this.startupAbort = undefined;

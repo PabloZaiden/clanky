@@ -181,7 +181,11 @@ export class OpenCodeControl implements HarnessControl {
     if (!request.nativeMessageId) return { status: "unknown", inputId: request.inputId };
     let cursor: string | undefined;
     for (let page = 0; page < 100; page += 1) {
-      const history = await client.message.list({ sessionID: rootId, order: "desc", limit: 100, cursor, type: "user" });
+      const history = await client.message.list(
+        cursor
+          ? { sessionID: rootId, limit: 100, cursor, type: "user" }
+          : { sessionID: rootId, order: "desc", limit: 100, type: "user" },
+      );
       if (history.data.some((message) => message.id === request.nativeMessageId)) {
         return { status: "delivered", inputId: request.inputId, nativeMessageId: request.nativeMessageId };
       }

@@ -111,9 +111,9 @@ export class CopilotBackend implements Backend {
     await this.history.forget(id);
     await this.connection.requireServices().sessions.delete(id);
   }
-  async getModels(_directory: string) { return this.connection.requireServices().catalog.getModels(); }
+  async getModels(_directory: string) { return this.connection.requireServices().catalog.getModels(true); }
   async getModelVariants(_directory: string, modelID: string): Promise<string[]> {
-    const { model } = await this.connection.requireServices().catalog.requireModel(modelID);
+    const { model } = await this.connection.requireServices().catalog.requireModel(modelID, undefined, { forceRefresh: true });
     return model.supportedReasoningEfforts ? ["", ...model.supportedReasoningEfforts] : [];
   }
   async getSubscriptionLimits(_directory: string): Promise<SubscriptionLimitsSnapshot | null> {

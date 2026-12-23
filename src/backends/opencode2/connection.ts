@@ -73,6 +73,9 @@ export class OpenCodeConnection {
         });
       });
       this.services = { runtime, client, directory, catalog, sessions, questions, controlTools, secrets };
+      void runtime.ensureLocationReady()
+        .then(() => catalog.getModels())
+        .catch(() => undefined);
     })().finally(() => {
       this.startupAbort = undefined;
       this.opening = undefined;

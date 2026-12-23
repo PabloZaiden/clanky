@@ -58,8 +58,12 @@ export class OpenCodeSessionService {
         throw new HarnessError("harness_session_not_owned", "Native sessions require matching Clanky ownership.");
       }
       await this.ready.promise;
-      if (options.ownership.controlTools || options.ownership.questionPolicy === "interactive" || options.ownership.secretFiles === 1) await this.dependencies.controlTools.requireAvailable(this.dependencies.client, this.dependencies.directory, this.dependencies.ensureLocationReady);
-      const model = options.model ? await this.dependencies.catalog.requireModel(options.model) : undefined;
+      const [, model] = await Promise.all([
+        (options.ownership.controlTools || options.ownership.questionPolicy === "interactive" || options.ownership.secretFiles === 1)
+          ? this.dependencies.controlTools.requireAvailable(this.dependencies.client, this.dependencies.directory, this.dependencies.ensureLocationReady)
+          : Promise.resolve(),
+        options.model ? this.dependencies.catalog.requireModel(options.model) : Promise.resolve(undefined),
+      ]);
       const native = await this.dependencies.client.session.create({
         title: options.title, location: { directory: options.directory },
         model: model ? { id: model.id, providerID: model.providerID } : undefined,
@@ -68,7 +72,7 @@ export class OpenCodeSessionService {
       const binding: HarnessConversationBinding = { ...options.ownership, adapter: "opencode2", nativeId: native.id, directory: options.directory };
       try {
         await this.dependencies.client.session.update({ sessionID: native.id, metadata: { "clanky/binding": JSON.stringify(binding) } });
-        return await this.attach(native, binding, options.customInstructions);
+        return await this.attach(native, binding, options.customInstructions, { isNewSession: true });
       } catch (error) {
         try { await this.dependencies.client.session.remove({ sessionID: native.id }); } catch (cleanupError) {
           throw new AggregateError([error, cleanupError], "Native session creation and rollback failed.");
@@ -137,6 +141,7 @@ export class OpenCodeSessionService {
     sessionID: string,
     binding: HarnessConversationBinding,
     customInstructions?: string,
+    options?: { isNewSession?: boolean },
   ): Promise<void> {
     const entries = this.dependencies.client.experimental.session.instructions.entry;
     const key = "clanky.guidance";
@@ -147,6 +152,10 @@ export class OpenCodeSessionService {
       chatId: binding.controlChatId,
       customInstructions,
     });
+    if (options?.isNewSession) {
+      if (value) await entries.put({ sessionID, key, value });
+      return;
+    }
     const current = (await entries.list({ sessionID })).find((entry) => entry.key === key);
     if (value) {
       if (current?.value !== value) await entries.put({ sessionID, key, value });
@@ -232,8 +241,10 @@ export class OpenCodeSessionService {
   async send(id: string, prompt: PromptInput): Promise<void> {
     await this.admit(id, async (session) => {
       await this.requireIdle(id);
-      if (prompt.model) await this.applyModel(session, prompt.model.modelID, prompt.model.variant, prompt.model.providerID);
-      await this.requireIdle(id);
+      if (prompt.model) {
+        const changed = await this.applyModel(session, prompt.model.modelID, prompt.model.variant, prompt.model.providerID, { alreadyIdle: true });
+        if (changed) await this.requireIdle(id);
+      }
       this.dependencies.controlTools.begin(id, prompt.controlContext);
       try {
         await this.dependencies.client.session.prompt({ sessionID: id, delivery: "queue", ...toOpenCodePrompt(prompt) });
@@ -244,21 +255,39 @@ export class OpenCodeSessionService {
     });
   }
   async setModel(id: string, modelID: string, variant?: string, providerID?: string): Promise<ConfigOption[]> {
-    return await this.admit(id, (session) => this.applyModel(session, modelID, variant, providerID));
+    return await this.admit(id, async (session) => {
+      await this.applyModel(session, modelID, variant, providerID);
+      return session.info.configOptions ?? [];
+    });
   }
-  private async applyModel(session: Conversation, modelID: string, variant?: string, providerID?: string): Promise<ConfigOption[]> {
+  private async applyModel(
+    session: Conversation,
+    modelID: string,
+    variant?: string,
+    providerID?: string,
+    options?: { alreadyIdle?: boolean },
+  ): Promise<boolean> {
     const id = session.info.id;
     const model = await this.dependencies.catalog.requireModel(modelID, variant, providerID);
+    const known = session.native.model;
+    if (
+      known?.id === model.id
+      && known.providerID === model.providerID
+      && (variant === undefined || (known.variant ?? "") === (variant || ""))
+    ) {
+      return false;
+    }
     const current = await this.dependencies.client.session.get({ sessionID: id });
+    session.native = current;
     if (current.model?.id === model.id && current.model.providerID === model.providerID
       && (variant === undefined || (current.model.variant ?? "") === (variant || ""))) {
-      return session.info.configOptions ?? [];
+      return false;
     }
-    await this.requireIdle(id);
+    if (!options?.alreadyIdle) await this.requireIdle(id);
     await this.dependencies.client.session.switchModel({ sessionID: id, model: { id: model.id, providerID: model.providerID, variant: variant || undefined } });
     session.native = await this.dependencies.client.session.get({ sessionID: id });
     await this.updateInfo(session);
-    return session.info.configOptions ?? [];
+    return true;
   }
   private async requireIdle(id: string): Promise<void> {
     if ((await this.dependencies.client.session.active())[id]) {
@@ -295,6 +324,7 @@ export class OpenCodeSessionService {
     native: NativeSession,
     binding: HarnessConversationBinding,
     customInstructions?: string,
+    options?: { isNewSession?: boolean },
   ): Promise<AgentSession> {
     if (this.observationFailure) throw this.observationFailure;
     const conversation: Conversation = {
@@ -302,7 +332,7 @@ export class OpenCodeSessionService {
     };
     await this.updateInfo(conversation);
     await this.dependencies.controlTools.register(binding);
-    await this.instructions(native.id, binding, customInstructions);
+    await this.instructions(native.id, binding, customInstructions, options);
     this.conversations.set(native.id, conversation);
     this.track(native, native.id);
     return conversation.info;
@@ -385,15 +415,25 @@ export class OpenCodeSessionService {
     const signal = AbortSignal.any([abort.signal, this.observationAbort.signal]);
     try {
       let count = 0;
+      let syncedSeq: number | undefined;
       for await (const event of this.dependencies.client.session.log({
         sessionID: tracked.native.id, after: tracked.translator.sequence, follow: false,
       }, { signal })) {
-        if (event.type === "log.synced") break;
+        if (event.type === "log.synced") {
+          if (event.aggregateID === tracked.native.id) syncedSeq = event.seq;
+          break;
+        }
         if (++count > 1000) throw new HarnessError("harness_event_gap", "Native event reconciliation exceeded its limit.");
         for (const translated of tracked.translator.translate(event, scope)) this.dependencies.events.publish(tracked.rootId, translated);
         if (event.durable.seq >= through) break;
       }
-      if ((tracked.translator.sequence ?? -1) < through) throw new HarnessError("harness_event_gap", "The native log could not reconcile the live event gap.");
+      if ((tracked.translator.sequence ?? -1) < through) {
+        if (count === 0 && syncedSeq !== undefined && syncedSeq >= through - 1) {
+          tracked.translator.advanceSequence(through - 1);
+          return;
+        }
+        throw new HarnessError("harness_event_gap", "The native log could not reconcile the live event gap.");
+      }
     } finally { clearTimeout(timeout); }
   }
   private runOperation(operation: () => Promise<AgentSession>): Promise<AgentSession> {

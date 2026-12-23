@@ -8,11 +8,36 @@ import { HarnessError } from "../harness-errors";
 import type { CopilotRuntime } from "./runtime";
 
 export class CopilotModelCatalog {
+  private cachedModels?: CopilotModel[];
+  private inflightModels?: Promise<CopilotModel[]>;
+  private requestVersion = 0;
+
   constructor(private readonly runtime: CopilotRuntime) {}
 
-  async getModels(): Promise<ModelInfo[]> {
-    await this.runtime.client.ping();
-    const models = await this.runtime.client.listModels();
+  private async listNativeModels(forceRefresh = false): Promise<CopilotModel[]> {
+    if (!forceRefresh && this.cachedModels && this.runtime.isOpen()) {
+      return this.cachedModels;
+    }
+    if (!forceRefresh && this.inflightModels) {
+      return this.inflightModels;
+    }
+    const version = ++this.requestVersion;
+    const request = this.runtime.client.listModels().then((models) => {
+      if (this.runtime.isOpen() && version === this.requestVersion) {
+        this.cachedModels = models;
+      }
+      return models;
+    }).finally(() => {
+      if (this.inflightModels === request) {
+        this.inflightModels = undefined;
+      }
+    });
+    this.inflightModels = request;
+    return request;
+  }
+
+  async getModels(forceRefresh = false): Promise<ModelInfo[]> {
+    const models = await this.listNativeModels(forceRefresh);
     return models.map((model) => ({
       providerID: "copilot",
       providerName: "GitHub Copilot",
@@ -26,12 +51,23 @@ export class CopilotModelCatalog {
   async requireModel(
     modelID: string,
     variant?: string,
+    options?: { forceRefresh?: boolean },
   ): Promise<{
     model: CopilotModel;
     reasoningEffort?: NonNullable<CopilotModel["supportedReasoningEfforts"]>[number];
   }> {
-    await this.runtime.client.ping();
-    const model = (await this.runtime.client.listModels()).find((entry) => entry.id === modelID);
+    const forceRefresh = options?.forceRefresh === true;
+    const usedCache = !forceRefresh && Boolean(this.cachedModels && this.runtime.isOpen());
+    let models = await this.listNativeModels(forceRefresh);
+    let model = models.find((entry) => entry.id === modelID);
+    const missingModel = !model || (model.policy && model.policy.state !== "enabled");
+    const missingVariant = Boolean(
+      variant && model && !model.supportedReasoningEfforts?.some((effort) => effort === variant),
+    );
+    if (usedCache && (missingModel || missingVariant)) {
+      models = await this.listNativeModels(true);
+      model = models.find((entry) => entry.id === modelID);
+    }
     if (!model || (model.policy && model.policy.state !== "enabled")) {
       throw new HarnessError("harness_model_not_available", "The selected Copilot model is unavailable.", {
         details: { modelID },

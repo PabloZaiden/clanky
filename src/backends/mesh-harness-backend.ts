@@ -305,26 +305,13 @@ export class MeshHarnessBackend implements Backend {
   private async adopt(session: AgentSession): Promise<AgentSession> {
     this.sessions.set(session.id, session);
     if (this.observers.has(session.id)) return session;
-    if (this.capabilities.remoteContinuity === 1) {
+    const usesContinuity = this.capabilities.remoteContinuity === 1;
+    if (usesContinuity) {
       this.eventGates.set(session.id, Promise.withResolvers<void>());
-      const snapshot = MeshHarnessInteractionSnapshotSchema.parse(await this.rpc({ operation: "interactions", sessionId: session.id }));
-      this.acknowledgements.set(session.id, {
-        executionId: snapshot.executionId, sequence: snapshot.acknowledgedSequence, pending: new Map(),
-      });
-      session.pendingInteractions = { questions: [], permissions: [], resolvedQuestions: snapshot.resolvedQuestions };
-      for (const event of snapshot.pending) {
-        if (event.type !== "question.asked" && event.type !== "permission.asked") {
-          throw new HarnessError("harness_event_gap", "The remote pending interaction snapshot is invalid.");
-        }
-        this.interactions.set(event.requestId, session.id);
-        session.pendingInteractions[event.type === "question.asked" ? "questions" : "permissions"].push(event.requestId);
-      }
-      this.interactionFences.set(session.id, {
-        executionId: snapshot.executionId, sequence: snapshot.sequence,
-        pending: new Set([...session.pendingInteractions.questions, ...session.pendingInteractions.permissions]),
-      });
-      this.recoveredInteractions.set(session.id, snapshot.pending);
     }
+    const interactionsPromise = usesContinuity
+      ? this.rpc({ operation: "interactions", sessionId: session.id })
+      : Promise.resolve(undefined);
     const controller = new AbortController();
     let ready!: () => void;
     let reject!: (error: unknown) => void;
@@ -340,8 +327,33 @@ export class MeshHarnessBackend implements Backend {
       }
     });
     this.observers.set(session.id, { controller, promise });
-    try { await admitted; } catch (error) { await this.disconnect(); throw error; }
-    finally { clearTimeout(timer); }
+    try {
+      const [rawSnapshot] = await Promise.all([interactionsPromise, admitted]);
+      if (usesContinuity) {
+        const snapshot = MeshHarnessInteractionSnapshotSchema.parse(rawSnapshot);
+        this.acknowledgements.set(session.id, {
+          executionId: snapshot.executionId, sequence: snapshot.acknowledgedSequence, pending: new Map(),
+        });
+        session.pendingInteractions = { questions: [], permissions: [], resolvedQuestions: snapshot.resolvedQuestions };
+        for (const event of snapshot.pending) {
+          if (event.type !== "question.asked" && event.type !== "permission.asked") {
+            throw new HarnessError("harness_event_gap", "The remote pending interaction snapshot is invalid.");
+          }
+          this.interactions.set(event.requestId, session.id);
+          session.pendingInteractions[event.type === "question.asked" ? "questions" : "permissions"].push(event.requestId);
+        }
+        this.interactionFences.set(session.id, {
+          executionId: snapshot.executionId, sequence: snapshot.sequence,
+          pending: new Set([...session.pendingInteractions.questions, ...session.pendingInteractions.permissions]),
+        });
+        this.recoveredInteractions.set(session.id, snapshot.pending);
+      }
+    } catch (error) {
+      await this.disconnect();
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
     return session;
   }
 

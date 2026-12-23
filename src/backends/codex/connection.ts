@@ -56,6 +56,7 @@ export class CodexConnection {
         ? sessions.handleToolCall(request)
         : questions.handle(request));
       this.services = { runtime, catalog, sessions, questions };
+      void catalog.getModels().catch(() => undefined);
     })().finally(() => {
       this.startupAbort = undefined;
       this.opening = undefined;
