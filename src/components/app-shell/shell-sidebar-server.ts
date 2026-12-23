@@ -4,7 +4,7 @@ import type {
   ExecutionHostDescriptor,
   TerminalSession,
 } from "@/shared";
-import { getChatDisplayStatus, getExecutionHostSourceId } from "@/shared";
+import { getChatDisplayStatus, getExecutionHostSourceId, isStandaloneChat } from "@/shared";
 import {
   getChatStatusBadgeVariant,
   getChatStatusLabel,
@@ -71,7 +71,7 @@ export function buildServerSidebarNodes({
       };
       const hostChats = chats.filter((chat) => {
         const source = chat.config.source;
-        return source?.kind === "execution_host"
+        return isStandaloneChat(chat) && source?.kind === "execution_host"
           && belongsToHost(source.executionHost.host);
       });
       const hostTerminals = terminalSessions.filter((session) => (

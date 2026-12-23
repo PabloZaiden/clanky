@@ -1,7 +1,7 @@
 # Chat Trash
 
-Deleting a standalone chat moves it to **Trash**, under the **Workspaces** tab
-after Workspaces and Archived. Workspace chats and direct execution-server
+Deleting a standalone chat moves it to **Explore** > **Trash**.
+Workspace chats and direct execution-server
 chats are included. Automation-owned conversations keep their existing
 permanent deletion behavior.
 

@@ -126,6 +126,7 @@ export function createChatSidebarNode(
     actions,
     swipeActions: privateHidden ? undefined : actions.filter(isChatSwipeAction),
     pinnable: true,
+    hidePin: chat.state.status === "done",
     pinId: pinId ?? `${idPrefix}:${chatNode.chat.config.id}`,
   }, privateHidden);
 }

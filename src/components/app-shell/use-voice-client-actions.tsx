@@ -19,10 +19,9 @@ export function useVoiceClientActions(options: {
       if (action.command === "open") sidebar.open();
       else if (action.command === "search") sidebar.focusSearch();
       else {
-        if (!action.tabId || !["active", "workspaces", "servers"].includes(action.tabId)) {
-          return { status: "failed", code: "navigation_failed", message: "The sidebar tab is unavailable." };
+        if (!sidebar.showSection(action.sectionId)) {
+          return { status: "failed", code: "navigation_failed", message: "The sidebar section is unavailable." };
         }
-        sidebar.selectTab(action.tabId);
         sidebar.open();
       }
       return { status: "opened", action };

@@ -174,13 +174,16 @@ cannot be listed. If a Mesh server cannot load the full tree but can list the
 initial directory, that view loads folders on demand without changing the
 saved preference.
 
-In the sidebar's **Workspaces** tab, each workspace directly lists chats
-and terminals together, including completed chats.
-**Automations** is a peer section containing automations from all
-workspaces, with their workspace names and inherited privacy/access rules.
-In **Servers**, each server directly lists only its host chats and host terminals;
-workspaces remain in the **Workspaces** tab rather than appearing under servers.
-Mixed lists sort by most recent interaction (the newer of a chat user message
+The sidebar opens on **Active work**, an inbox of standalone chats. **Done**
+opens completed chats without reactivating them. Keep saved pins for completed
+chats hidden until they resume. **Explore** lists workspaces, archived workspaces,
+automations, terminals, workers and Trash where available. Search across the
+authorized snapshot, omitting obscured items and duplicate results.
+
+Opening a workspace from any entry point shows its overview and scopes the
+sidebar to its chats, Done, automations and terminals. Workers show only their
+own chats and terminals. Preserve inherited privacy and access rules.
+Lists sort by most recent interaction (the newer of a chat user message
 or actual status transition, or a terminal connection, falling back to creation).
 Chat status-transition times are persisted server timestamps; assistant output,
 tool activity, and writes that keep the same status do not reset recency.
@@ -189,8 +192,6 @@ fallback until their next status change. Chats and terminals reuse
 Active's rich rows: workspace/host and textual status above the title, with
 relative interaction time and type/provider metadata below. Automations and
 workspace/server rows retain their own presentation.
-There are no type or History subsections and no subsection-level New buttons.
-Dashboard creation controls and entity context/header actions remain unchanged.
 
 Ordinary actions, including primary actions, are unboxed icons/clickable labels.
 Use public subtle/link/primary variants intentionally; reserve solid danger

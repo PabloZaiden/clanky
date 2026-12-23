@@ -57,8 +57,9 @@ export const ControlNavigationActionSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("open_settings") }).strict(),
   z.object({
     type: z.literal("sidebar"),
-    command: z.enum(["open", "search", "select_tab"]),
-    tabId: z.string().min(1).max(100).nullable(),
+    command: z.enum(["open", "search", "show_section"]),
+    sectionId: z.enum(["workspaces", "archived-workspaces", "execution-hosts", "automations", "terminals", "done", "trash"])
+      .nullable().describe("Use null for Active work or when opening or searching the sidebar."),
   }).strict(),
 ]);
 

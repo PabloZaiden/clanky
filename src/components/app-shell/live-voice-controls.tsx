@@ -467,7 +467,7 @@ export function LiveVoiceControls({ voice, expanded, onToggleExpanded }: {
   return (
     <div role="group" aria-label="Live voice controls"
       className={`flex min-w-0 items-center ${expanded
-        ? "clanky-live-voice-bar absolute inset-x-0 bottom-0 min-h-14 flex-wrap gap-x-1.5 gap-y-1 rounded-none border-t pt-1.5 pb-[max(var(--wapp-safe-area-bottom),0.375rem)] pl-[max(var(--wapp-main-safe-area-left),0.75rem)] pr-[max(var(--wapp-safe-area-right),0.75rem)] sm:min-h-[var(--wapp-sidebar-tabs-height)]"
+        ? "clanky-live-voice-bar absolute inset-x-0 bottom-0 min-h-14 flex-wrap gap-x-1.5 gap-y-1 rounded-none border-t pt-1.5 pb-[max(var(--wapp-safe-area-bottom),0.375rem)] pl-[max(var(--wapp-main-safe-area-left),0.75rem)] pr-[max(var(--wapp-safe-area-right),0.75rem)] sm:min-h-[var(--wapp-sidebar-dock-height)]"
         : "flex-wrap gap-1.5 p-1.5"}`}>
       <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center"><VoiceIndicator voice={voice} /></span>
       <div className="min-w-0 flex-1" role="status">

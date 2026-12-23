@@ -81,9 +81,9 @@ logs.
 
 ## Create a workspace
 
-1. Open **Servers** and select an execution host. A local host is the simplest
-   option; Mesh hosts run repository operations on another machine.
-2. Create a workspace and select its repository, host and harness adapter.
+1. Choose **New workspace** at the bottom of the sidebar. To start from a
+   specific host, select **Explore** > **Workers** and use its creation menu.
+2. Select the repository, host and harness adapter for the workspace.
 3. Wait for the workspace to become ready.
 4. Open a chat for interactive work, optionally selecting **Start with a plan**.
 
@@ -156,7 +156,9 @@ expanded.
 
 Chat ages and recency ordering use the newer of the last user message and the
 last status change, falling back to chat creation. Marking a chat as Done moves
-it out of Active Work without changing its age or recency order.
+it out of Active Work and hides its pinned shortcut without changing its age
+or recency order. Choose **Done** beside **Active work** or search by name
+to read it. Sending another message returns it to the inbox.
 Streaming text and tool activity do not reset that age.
 
 Dashboard **History** uses the same detailed rows as **Active Work**: workspace

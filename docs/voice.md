@@ -165,7 +165,7 @@ successful connection validation alone does not verify function execution.
 Each new call opens expanded in a full-width rectangular bar flush with the
 bottom and both edges of the main content area, with no rounded corners or
 exterior gaps. Its controls remain inside the mobile safe area.
-The desktop bar uses the framework's full sidebar-tabs strip height, including
+The desktop bar uses the framework's full sidebar dock height, including
 its padding and border, so their upper dividing lines align exactly.
 It overlays whatever screen is open, including its composer, and remains
 available across navigation, with the sidebar closed, in a fullscreen terminal,
