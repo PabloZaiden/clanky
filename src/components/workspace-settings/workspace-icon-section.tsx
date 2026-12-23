@@ -3,6 +3,7 @@ import { Button, ConfirmModal, DataList, DataListRow, ErrorState, FormGroup, Res
 import type { WorkspaceIconCandidate, WorkspaceIconCandidatesResponse, WorkspaceIconMetadataResponse } from "@/contracts/schemas";
 import type { Workspace } from "@/shared/workspace";
 import { apiRequest } from "../../lib/api-client";
+import { NameMark } from "../common/WorkspaceIdentity";
 import { loadWorkspaceIconCandidate, loadWorkspaceIconFromUrl, workspaceIconCandidatePath, type WorkspaceIconChange } from "./workspace-icon-actions";
 
 interface WorkspaceIconSectionProps {
@@ -178,7 +179,8 @@ export function WorkspaceIconSection({ workspace, icon, change, onChange, onLoad
       <SettingsFieldRow settingId="ws-icon" title="Icon" description="SVG, PNG, or ICO, up to 4 MB."
         content={<>
           {preview ? <ResourceImage className="h-8 w-8 shrink-0 rounded object-contain"
-            src={preview} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" /> : "Default"}
+            src={preview} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" />
+            : <NameMark name={workspace.name} size="h-8 w-8" />}
           <input ref={uploadInputRef} type="file" className="hidden" aria-label="Workspace icon file"
             accept=".svg,.png,.ico,image/svg+xml,image/png,image/x-icon,image/vnd.microsoft.icon"
             onChange={(event) => {

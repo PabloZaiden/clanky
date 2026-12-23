@@ -174,9 +174,9 @@ cannot be listed. If a Mesh server cannot load the full tree but can list the
 initial directory, that view loads folders on demand without changing the
 saved preference.
 
-The sidebar opens on **Active Work**, an inbox of standalone chats. **Done**
+The sidebar opens on standalone chats without a heading. **Explore → Done**
 opens completed chats without reactivating them. Keep saved pins for completed
-chats hidden until they resume. **Explore** lists workspaces, archived workspaces,
+chats hidden until they resume. **Explore** also lists workspaces, archived workspaces,
 automations, terminals, workers and Trash where available. Search across the
 authorized snapshot, omitting obscured items and duplicate results.
 
@@ -189,7 +189,7 @@ Chat status-transition times are persisted server timestamps; assistant output,
 tool activity, and writes that keep the same status do not reset recency.
 Upgraded chats without a recorded transition retain their user-message/creation
 fallback until their next status change. Chats and terminals reuse
-Active's rich rows: workspace/host and textual status above the title, with
+the same rich rows: workspace/host and textual status above the title, with
 relative interaction time and type/provider metadata below. Automations and
 workspace/server rows retain their own presentation.
 

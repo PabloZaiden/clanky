@@ -1,6 +1,8 @@
 import type { SidebarAction, SidebarNode, SidebarNodeSnapshot } from "@pablozaiden/webapp/web";
 import type { WebAppRootProps } from "@/platform/web/root-types";
-import { BellIcon, TrashIcon } from "../common";
+import { BellIcon, ChatIcon, ServerIcon, TerminalIcon, TrashIcon } from "../common";
+import { AutomationIcon } from "../common/Icons";
+import { NameMark } from "../common/WorkspaceIdentity";
 import {
   filterSidebarNodes,
   flattenSidebarNodes,
@@ -22,6 +24,17 @@ export type {
   ShellSidebarCompositionOptions,
   TerminalSessionActionTarget,
 } from "./shell-sidebar-types";
+
+function pinPresentation(node: SidebarNode) {
+  if (!node.pinnable || node.onActivate) return;
+  const pinIcon = <NameMark name={node.title} />;
+  switch (node.route?.view) {
+    case "chat": return { pinIcon, pinGroup: "Chats", pinGroupIcon: <ChatIcon /> };
+    case "automation": return { pinIcon, pinGroup: "Automations", pinGroupIcon: <AutomationIcon /> };
+    case "terminal": return { pinIcon, pinGroup: "Terminals", pinGroupIcon: <TerminalIcon /> };
+    case "execution-host": return { pinIcon, pinGroup: "Workers", pinGroupIcon: <ServerIcon />, badgeAppearance: "text" as const };
+  }
+}
 
 function buildSidebarNodes(options: ShellSidebarCompositionOptions): SidebarNode[] {
   const { handlers } = options;
@@ -108,6 +121,7 @@ function buildSidebarNodes(options: ShellSidebarCompositionOptions): SidebarNode
     const actions = readOnly ? node.actions?.filter(isReadOnlyWorkspaceAction) : node.actions;
     return {
       ...node,
+      ...pinPresentation(node),
       actions,
       contextActions: readOnly ? node.contextActions?.filter(isReadOnlyWorkspaceAction) : node.contextActions,
       swipeActions: readOnly ? node.swipeActions?.filter(isReadOnlyWorkspaceAction) : node.swipeActions,
@@ -152,7 +166,7 @@ export function buildShellSidebarComposition(
   };
   const sidebar = {
     search: true,
-    homeTitle: "Active Work",
+    homeTitle: "chats",
     footerAction: getClankyClientCapabilities().workspaceCreation ? {
       id: "new-workspace", title: "New workspace", icon: "+", route: { view: "compose", kind: "workspace" },
     } : undefined,

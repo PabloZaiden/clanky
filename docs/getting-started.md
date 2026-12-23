@@ -156,12 +156,16 @@ expanded.
 
 Chat ages and recency ordering use the newer of the last user message and the
 last status change, falling back to chat creation. Marking a chat as Done moves
-it out of Active Work and hides its pinned shortcut without changing its age
-or recency order. Choose the **Done** history icon beside **Active Work** or search by name
+it out of the sidebar's main list and hides its pinned shortcut without changing its age
+or recency order. Choose **Explore → Done** or search by name
 to read it. Sending another message returns it to the inbox.
 Streaming text and tool activity do not reset that age.
 
-Dashboard **History** uses the same detailed rows as **Active Work**: workspace
+The pin button beside search opens all your pins. Choose **Edit** to change
+them. Up to six appear as shortcuts, with workspaces first. Select the magnifying
+glass to search, then press Escape or clear the search to restore the shortcuts.
+
+Dashboard **History** uses the same detailed rows as the sidebar: workspace
 identity or server name, status, time since the last interaction, and item type.
 Workspace chats also show their harness provider icon. Private entries remain
 blurred when private items are hidden. Hover to reveal them on devices with a
