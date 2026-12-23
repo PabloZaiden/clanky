@@ -164,9 +164,8 @@ export async function ensureWorktreeRemoved(
 ): Promise<void> {
   const absoluteRepoDirectory = await resolveGitDirectory(executor, repoDirectory);
   const managedWorktreePath = new ManagedPathService().assertManagedWorktreePath(absoluteRepoDirectory, worktreePath);
-  const registeredBefore = await worktreeExists(executor, absoluteRepoDirectory, managedWorktreePath);
 
-  if (registeredBefore) {
+  if (await executor.directoryExists(managedWorktreePath)) {
     const args = ["worktree", "remove", managedWorktreePath];
     if (options?.force) {
       args.push("--force");
@@ -177,6 +176,10 @@ export async function ensureWorktreeRemoved(
       args,
       { allowFailure: true },
     );
+    if (result.success && !(await executor.directoryExists(managedWorktreePath))) {
+      log.info(`[GitService] Removed worktree at ${managedWorktreePath}`);
+      return;
+    }
     if (!result.success) {
       log.warn(`[GitService] Worktree removal command failed for ${managedWorktreePath}: ${result.stderr || result.stdout || "unknown error"}`);
     }

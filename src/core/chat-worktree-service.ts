@@ -13,7 +13,7 @@ import { requireExecutionOwnerUserId } from "../context/user-context";
 import { GitService, InvalidBranchNameError } from "./git";
 import { syncMainCheckoutBeforeWorktree } from "./git/worktree-sync";
 import { assertWorktreesAllowed } from "./workspace-capabilities";
-import { normalizeExecutionPath } from "./execution-path";
+import { joinExecutionPath, normalizeExecutionPath } from "./execution-path";
 import { sanitizeBranchName, trySanitizeBranchName } from "../utils";
 import { KeyedOperationQueue } from "../utils/keyed-operation-queue";
 import { ChatWorktreeBranchConflictError } from "../domain/chat-worktree-errors";
@@ -60,6 +60,7 @@ export class ChatWorktreeService implements ChatWorktreePort {
   private readonly state: ChatStatePort;
   private readonly executorProvider: Pick<typeof backendManager, "getCommandExecutorAsync">;
   private readonly repositoryGroupOperations: KeyedOperationQueue;
+  private readonly repositoryWorktreeOperations = new KeyedOperationQueue();
   private onWorktreeReady?: (chat: Chat, directory: string) => void;
 
   constructor(dependencies: ChatWorktreeServiceDependencies) {
@@ -365,7 +366,14 @@ export class ChatWorktreeService implements ChatWorktreePort {
     const group = chat.state.worktree?.group;
     if (group && chat.config.useWorktree) {
       if (group.ownerChatId !== chat.config.id) throw new Error("Cannot remove a repository group owned by another chat.");
-      await this.withGroupExecutor(chat, group.sourceDirectory, (executor) => cleanRepositoryGroup(executor, group));
+      const binding = await getChatExecutionHostBinding(this.state, chat);
+      const directories = [
+        group.sourceDirectory,
+        ...group.repositories.map((repo) => joinExecutionPath(group.sourceDirectory, repo.name)),
+      ];
+      await this.withRepositoryWorktreeLocks(binding.targetKey, directories, async () => {
+        await this.withGroupExecutor(chat, group.sourceDirectory, (executor) => cleanRepositoryGroup(executor, group), binding);
+      });
       return;
     }
     const worktreePath = chat.state.worktree?.worktreePath;
@@ -374,24 +382,46 @@ export class ChatWorktreeService implements ChatWorktreePort {
     }
 
     const binding = await getChatExecutionHostBinding(this.state, chat);
-    const executor = await executionHostService.getCommandExecutor(binding, {
-      directory: chat.config.directory,
-      operationId: `chat-cleanup:${chat.config.id}`,
-      localUserId: requireExecutionOwnerUserId(),
+    await this.withRepositoryWorktreeLocks(binding.targetKey, [chat.config.directory], async () => {
+      const executor = await executionHostService.getCommandExecutor(binding, {
+        directory: chat.config.directory,
+        operationId: `chat-cleanup:${chat.config.id}`,
+        localUserId: requireExecutionOwnerUserId(),
+      });
+      try {
+        const git = GitService.withExecutor(executor);
+        const managedWorktreePath = await git.assertCanonicalManagedWorktreePath(
+          chat.config.directory, chat.config.id, worktreePath,
+        );
+        await git.ensureWorktreeRemoved(chat.config.directory, managedWorktreePath, { force: true });
+      } finally {
+        closeCommandExecutor(executor);
+      }
     });
-    try {
-      const git = GitService.withExecutor(executor);
-      const managedWorktreePath = await git.assertCanonicalManagedWorktreePath(
-        chat.config.directory, chat.config.id, worktreePath,
-      );
-      await git.ensureWorktreeRemoved(chat.config.directory, managedWorktreePath, { force: true });
-    } finally {
-      closeCommandExecutor(executor);
-    }
   }
 
-  private async withGroupExecutor<T>(chat: Chat, directory: string, action: (executor: CommandExecutor) => Promise<T>): Promise<T> {
-    const binding = await getChatExecutionHostBinding(this.state, chat);
+  private async withRepositoryWorktreeLocks<T>(
+    bindingTargetKey: string,
+    directories: readonly string[],
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    const keys = [...new Set(
+      directories.map((directory) => `${bindingTargetKey}\0${normalizeExecutionPath(directory)}`),
+    )].sort();
+    const run = async (index: number): Promise<T> => {
+      if (index >= keys.length) return await operation();
+      return await this.repositoryWorktreeOperations.run(keys[index]!, () => run(index + 1));
+    };
+    return await run(0);
+  }
+
+  private async withGroupExecutor<T>(
+    chat: Chat,
+    directory: string,
+    action: (executor: CommandExecutor) => Promise<T>,
+    resolvedBinding?: Awaited<ReturnType<typeof getChatExecutionHostBinding>>,
+  ): Promise<T> {
+    const binding = resolvedBinding ?? await getChatExecutionHostBinding(this.state, chat);
     const executor = await executionHostService.getCommandExecutor(binding, {
       directory,
       operationId: `chat-group:${chat.config.id}`,

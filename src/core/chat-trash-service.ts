@@ -21,13 +21,33 @@ import type { ChatConversationPort, ChatStatePort } from "./chat-service-contrac
 import type { ChatLifecycleService } from "./chat-lifecycle-service";
 
 const log = createLogger("chat-trash");
+const EMPTY_TRASH_CONCURRENCY = 6;
+
+async function runWithConcurrency<T>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  if (!items.length) return;
+  let nextIndex = 0;
+  const workerCount = Math.min(concurrency, items.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (nextIndex < items.length) {
+      const item = items[nextIndex++]!;
+      await worker(item);
+    }
+  }));
+}
 
 export class ChatTrashService {
   private readonly operations = new KeyedOperationQueue();
 
   constructor(
     private readonly state: ChatStatePort,
-    private readonly lifecycle: Pick<ChatLifecycleService, "cleanupTrashResources" | "withPermanentChatRemoval">,
+    private readonly lifecycle: Pick<
+      ChatLifecycleService,
+      "cleanupTrashResources" | "cleanupTrashArtifacts" | "withPermanentChatRemoval"
+    >,
     private readonly conversation: Pick<ChatConversationPort, "checkpointForDeletion" | "interruptChat" | "hasActiveStream">,
     private readonly parentLifecycleOperations = new KeyedOperationQueue(),
   ) {}
@@ -177,11 +197,21 @@ export class ChatTrashService {
   async purge(chatId: string, options: {
     deletedAt?: string; bestEffort?: boolean;
   } = {}): Promise<boolean> {
+    const outcome = await this.purgeChat(chatId, options);
+    if (outcome.deleted) this.changed(chatId, outcome.workspaceId);
+    return outcome.deleted;
+  }
+
+  private async purgeChat(chatId: string, options: {
+    deletedAt?: string; bestEffort?: boolean;
+  } = {}): Promise<{ deleted: boolean; workspaceId?: string }> {
     return await this.operations.run(chatId, async () => {
       return await this.parentLifecycleOperations.run(chatId, async () => {
         const chat = await loadTrashedChat(chatId);
         const deletedAt = chat?.config.deletedAt;
-        if (!chat || !deletedAt || (options.deletedAt && deletedAt !== options.deletedAt)) return false;
+        if (!chat || !deletedAt || (options.deletedAt && deletedAt !== options.deletedAt)) {
+          return { deleted: false };
+        }
         const descendants = await listDescendantChats(chatId, { includeTrashed: true });
         return await this.lifecycle.withPermanentChatRemoval([...descendants, chat], async () => {
           for (const descendant of descendants) {
@@ -193,7 +223,7 @@ export class ChatTrashService {
                 const latestChild = await loadTrashedChat(childId, { allowSubagent: true })
                   ?? await this.state.getChatSummary(childId);
                 if (latestChild) {
-                  childComplete = await this.lifecycle.cleanupTrashResources(latestChild);
+                  childComplete = await this.lifecycle.cleanupTrashArtifacts(latestChild);
                 }
               }
             } catch (error) {
@@ -216,8 +246,8 @@ export class ChatTrashService {
             complete = await this.lifecycle.cleanupTrashResources(chat, { preserveWorktree: true });
             if (complete) {
               const latest = await loadTrashedChat(chatId);
-              if (!latest) return false;
-              complete = await this.lifecycle.cleanupTrashResources(latest);
+              if (!latest) return { deleted: false };
+              complete = await this.lifecycle.cleanupTrashArtifacts(latest);
             }
           } catch (error) {
             log.warn("Trashed chat external cleanup failed", { chatId, error: String(error) });
@@ -227,8 +257,7 @@ export class ChatTrashService {
           }
           if (!complete) log.warn("Permanently deleting trashed chat with incomplete external cleanup", { chatId });
           const deleted = await deleteTrashedChat(chatId, deletedAt);
-          if (deleted) this.changed(chatId, chat.config.workspaceId);
-          return deleted;
+          return { deleted, workspaceId: chat.config.workspaceId };
         });
       });
     });
@@ -239,22 +268,41 @@ export class ChatTrashService {
   } = {}): Promise<ChatTrashResult> {
     const cutoff = options.cutoff ?? createTimestamp();
     const result: ChatTrashResult = { deletedCount: 0, failedCount: 0, failures: [] };
+    const changedWorkspaces = new Map<string, { chatId: string; workspaceId?: string }>();
     let after: Awaited<ReturnType<typeof listTrashCleanupCandidates>>[number] | undefined;
-    for (;;) {
-      const candidates = await listTrashCleanupCandidates({ cutoff, after, workspaceId: options.workspaceId });
-      if (!candidates.length) return result;
-      for (const candidate of candidates) {
-        try {
-          if (await this.purge(candidate.id, { ...options, deletedAt: candidate.deletedAt })) result.deletedCount++;
-        } catch (error) {
-          result.failedCount++;
-          log.warn("Failed to permanently delete trashed chat", { chatId: candidate.id, error: String(error) });
-          if (result.failures.length < 100) result.failures.push({
-            chatId: candidate.id, message: "The chat could not be permanently deleted; it remains in Trash.",
-          });
+    const processCandidate = async (candidate: NonNullable<typeof after>) => {
+      try {
+        const outcome = await this.purgeChat(candidate.id, { ...options, deletedAt: candidate.deletedAt });
+        if (outcome.deleted) {
+          result.deletedCount++;
+          const key = outcome.workspaceId ?? "";
+          if (!changedWorkspaces.has(key)) {
+            changedWorkspaces.set(key, { chatId: candidate.id, workspaceId: outcome.workspaceId });
+          }
         }
+      } catch (error) {
+        result.failedCount++;
+        log.warn("Failed to permanently delete trashed chat", { chatId: candidate.id, error: String(error) });
+        if (result.failures.length < 100) result.failures.push({
+          chatId: candidate.id, message: "The chat could not be permanently deleted; it remains in Trash.",
+        });
       }
-      after = candidates.at(-1)!;
+    };
+    try {
+      for (;;) {
+        const candidates = await listTrashCleanupCandidates({ cutoff, after, workspaceId: options.workspaceId });
+        if (!candidates.length) return result;
+        // Dependents (ownsGroup === 0) must finish before repository group owners (ownsGroup === 1).
+        const nonOwners = candidates.filter((candidate) => candidate.ownsGroup === 0);
+        const owners = candidates.filter((candidate) => candidate.ownsGroup !== 0);
+        await runWithConcurrency(nonOwners, EMPTY_TRASH_CONCURRENCY, processCandidate);
+        await runWithConcurrency(owners, EMPTY_TRASH_CONCURRENCY, processCandidate);
+        after = candidates.at(-1)!;
+      }
+    } finally {
+      for (const entry of changedWorkspaces.values()) {
+        this.changed(entry.chatId, entry.workspaceId);
+      }
     }
   }
 

@@ -821,6 +821,68 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     return await runWithLocks(0);
   }
 
+  private buildArtifactCleanupSteps(
+    chat: Chat,
+  ): Array<{ label: string; run: () => Promise<void | boolean>; requiresRuntimeCleanup?: boolean }> {
+    const historyRecovery = chat.state.harness?.historyRecovery;
+    const historyExports = new Map(
+      (chat.state.harness?.historyRecoveryCleanup ?? []).map((recovery) => [recovery.id, recovery]),
+    );
+    if (historyRecovery && historyRecovery.status !== "complete") {
+      historyExports.set(historyRecovery.id, historyRecovery);
+    }
+    return [
+      ...(this.historyExport
+        ? Array.from(historyExports.values(), (recovery) => ({
+          label: "chat history export",
+          requiresRuntimeCleanup: true,
+          run: () => this.historyExport!.cleanup(
+            chat, recovery, { markComplete: false },
+          ),
+        })) : []),
+      {
+        label: "chat attachments",
+        requiresRuntimeCleanup: true,
+        run: () => conversationAttachmentService.cleanup({ kind: "chat", id: chat.config.id }),
+      },
+      {
+        label: "chat worktree",
+        requiresRuntimeCleanup: true,
+        run: () => this.worktree.cleanupWorktree(chat),
+      },
+    ];
+  }
+
+  private async runCleanupSteps(
+    chatId: string,
+    cleanupSteps: ReadonlyArray<{ label: string; run: () => Promise<void | boolean>; requiresRuntimeCleanup?: boolean }>,
+    continueOnError: boolean,
+  ): Promise<boolean> {
+    let succeeded = true;
+    for (const step of cleanupSteps) {
+      if (step.requiresRuntimeCleanup && !succeeded) continue;
+      if (!continueOnError) {
+        if (await step.run() === false) return false;
+        continue;
+      }
+
+      try {
+        const stepSucceeded = await step.run();
+        if (stepSucceeded === false) {
+          succeeded = false;
+        }
+      } catch (error) {
+        succeeded = false;
+        log.error("Deferred chat cleanup step failed", {
+          chatId,
+          step: step.label,
+          error: String(error),
+        });
+      }
+    }
+    return succeeded;
+  }
+
   private async cleanupChatRuntime(
     chat: Chat,
     options: {
@@ -829,15 +891,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
       preserveWorktree?: boolean;
     } = {},
   ): Promise<boolean> {
-    let succeeded = true;
     const cleanupSteps: Array<{ label: string; run: () => Promise<void | boolean>; requiresRuntimeCleanup?: boolean }> = [];
-    const historyRecovery = chat.state.harness?.historyRecovery;
-    const historyExports = new Map(
-      (chat.state.harness?.historyRecoveryCleanup ?? []).map((recovery) => [recovery.id, recovery]),
-    );
-    if (historyRecovery && historyRecovery.status !== "complete") {
-      historyExports.set(historyRecovery.id, historyRecovery);
-    }
     if (isWorkspaceChat(chat)) {
       cleanupSteps.push({
         label: "managed credentials",
@@ -863,47 +917,10 @@ export class ChatLifecycleService implements ChatLifecyclePort {
         label: "chat session",
         run: () => this.session.disconnectChat(chat.config.id),
       },
-      ...(!options.preserveWorktree && this.historyExport
-        ? Array.from(historyExports.values(), (recovery) => ({
-          label: "chat history export",
-          requiresRuntimeCleanup: true,
-          run: () => this.historyExport!.cleanup(
-            chat, recovery, { markComplete: false },
-          ),
-        })) : []),
-      ...(!options.preserveWorktree ? [{
-        label: "chat attachments",
-        requiresRuntimeCleanup: true,
-        run: () => conversationAttachmentService.cleanup({ kind: "chat", id: chat.config.id }),
-      }, {
-        label: "chat worktree",
-        requiresRuntimeCleanup: true,
-        run: () => this.worktree.cleanupWorktree(chat),
-      }] : []),
+      ...(!options.preserveWorktree ? this.buildArtifactCleanupSteps(chat) : []),
     );
 
-    for (const step of cleanupSteps) {
-      if (step.requiresRuntimeCleanup && !succeeded) continue;
-      if (options.continueOnError !== true) {
-        if (await step.run() === false) return false;
-        continue;
-      }
-
-      try {
-        const stepSucceeded = await step.run();
-        if (stepSucceeded === false) {
-          succeeded = false;
-        }
-      } catch (error) {
-        succeeded = false;
-        log.error("Deferred chat cleanup step failed", {
-          chatId: chat.config.id,
-          step: step.label,
-          error: String(error),
-        });
-      }
-    }
-    return succeeded;
+    return await this.runCleanupSteps(chat.config.id, cleanupSteps, options.continueOnError === true);
   }
 
   async cleanupTrashResources(
@@ -916,6 +933,10 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     ]);
     await this.worktree.waitForPreparation(chat.config.id);
     return runtime;
+  }
+
+  async cleanupTrashArtifacts(chat: Chat): Promise<boolean> {
+    return await this.runCleanupSteps(chat.config.id, this.buildArtifactCleanupSteps(chat), true);
   }
 
   private async deleteChatDeferred(
