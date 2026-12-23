@@ -823,7 +823,6 @@ export class ChatLifecycleService implements ChatLifecyclePort {
 
   private buildArtifactCleanupSteps(
     chat: Chat,
-    requiresRuntimeCleanup: boolean,
   ): Array<{ label: string; run: () => Promise<void | boolean>; requiresRuntimeCleanup?: boolean }> {
     const historyRecovery = chat.state.harness?.historyRecovery;
     const historyExports = new Map(
@@ -836,19 +835,19 @@ export class ChatLifecycleService implements ChatLifecyclePort {
       ...(this.historyExport
         ? Array.from(historyExports.values(), (recovery) => ({
           label: "chat history export",
-          requiresRuntimeCleanup,
+          requiresRuntimeCleanup: true,
           run: () => this.historyExport!.cleanup(
             chat, recovery, { markComplete: false },
           ),
         })) : []),
       {
         label: "chat attachments",
-        requiresRuntimeCleanup,
+        requiresRuntimeCleanup: true,
         run: () => conversationAttachmentService.cleanup({ kind: "chat", id: chat.config.id }),
       },
       {
         label: "chat worktree",
-        requiresRuntimeCleanup,
+        requiresRuntimeCleanup: true,
         run: () => this.worktree.cleanupWorktree(chat),
       },
     ];
@@ -918,7 +917,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
         label: "chat session",
         run: () => this.session.disconnectChat(chat.config.id),
       },
-      ...(!options.preserveWorktree ? this.buildArtifactCleanupSteps(chat, true) : []),
+      ...(!options.preserveWorktree ? this.buildArtifactCleanupSteps(chat) : []),
     );
 
     return await this.runCleanupSteps(chat.config.id, cleanupSteps, options.continueOnError === true);
@@ -937,7 +936,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
   }
 
   async cleanupTrashArtifacts(chat: Chat): Promise<boolean> {
-    return await this.runCleanupSteps(chat.config.id, this.buildArtifactCleanupSteps(chat, false), true);
+    return await this.runCleanupSteps(chat.config.id, this.buildArtifactCleanupSteps(chat), true);
   }
 
   private async deleteChatDeferred(
