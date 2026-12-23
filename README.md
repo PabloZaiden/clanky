@@ -12,14 +12,21 @@ conversation visibility, planning, and iteration in one application.
 
 **Clanky in 46 seconds**
 
-https://github.com/user-attachments/assets/c0461411-7244-4477-86aa-02f0635ad7bd
+https://github.com/user-attachments/assets/0ce9632d-829a-4487-9d42-7e1c4957c652
 
 **Hands-on tutorial: From Mac to phone (2 minutes)**
 
 Start a task on your Mac, follow two subagents in Activity, and reply from
 your phone. Then review the diff and try the change in a live preview.
 
-https://github.com/user-attachments/assets/5fb63199-e43b-48d3-9012-fc2092abe497
+https://github.com/user-attachments/assets/4d36537f-9769-4d65-b60f-c104878a92ba
+
+**Guided tour: From desktop to iPhone Duo (5:42)**
+
+Switch chats, queue a follow-up, and keep Live Voice running in the sidebar.
+Then change models on your phone without losing your draft.
+
+https://github.com/user-attachments/assets/ef0b6209-b4ff-4b44-9e41-5b038d3842ad
 
 ## Why Clanky
 
