@@ -161,35 +161,29 @@ interface RenderModelOptionsConfig {
   currentModelKey?: string;
 }
 
-/**
- * Render <option> elements for a model, expanding variants into separate options.
- * For models without variants, renders a single option.
- * For models with variants, renders one option per variant.
- */
-export function renderModelOptions(
-  model: ModelInfo,
-  config: RenderModelOptionsConfig = {},
-) {
-  const { disabled = false, currentModelKey } = config;
-  const variants =
-    model.variants && model.variants.length > 0
-      ? sortModelVariants(model.variants)
-      : [""]; // No variants = single option with empty variant
+export function getModelOptions(model: ModelInfo) {
+  const variants = model.variants?.length ? sortModelVariants(model.variants) : [""];
+  return variants.map((variant) => ({
+    value: makeModelKey(model.providerID, model.modelID, variant),
+    label: variant ? `${model.modelName} (${variant})` : model.modelName,
+  }));
+}
 
-  return variants.map((variant) => {
-    const optionValue = makeModelKey(model.providerID, model.modelID, variant);
-    const displayName = variant
-      ? `${model.modelName} (${variant})`
-      : model.modelName;
-    const isCurrent = currentModelKey ? optionValue === currentModelKey : false;
+export function discoverModelVariants(workspaceId: string, modelID: string, signal: AbortSignal) {
+  const params = new URLSearchParams({ workspaceId, modelID });
+  return apiRequest<{ variants?: string[] }>(`/api/models/variants?${params.toString()}`, {
+    signal,
+    action: "Discover model variants",
+    fallbackMessage: "Failed to discover model variants",
+  });
+}
 
+export function renderModelOptions(model: ModelInfo, config: RenderModelOptionsConfig = {}) {
+  return getModelOptions(model).map(({ value, label }) => {
+    const isCurrent = value === config.currentModelKey;
     return (
-      <option
-        key={optionValue}
-        value={optionValue}
-        disabled={disabled || isCurrent}
-      >
-        {displayName}
+      <option key={value} value={value} disabled={config.disabled || isCurrent}>
+        {label}
         {isCurrent ? " (current)" : ""}
       </option>
     );
@@ -289,15 +283,7 @@ export function ModelSelector({
     const controller = new AbortController();
     void (async () => {
       try {
-        const params = new URLSearchParams({
-          workspaceId: variantWorkspaceId,
-          modelID: parsedValue.modelID,
-        });
-        const data = await apiRequest<{ variants?: string[] }>(`/api/models/variants?${params.toString()}`, {
-          signal: controller.signal,
-          action: "Discover model variants",
-          fallbackMessage: "Failed to discover model variants",
-        }).catch((error) => {
+        const data = await discoverModelVariants(variantWorkspaceId, parsedValue.modelID, controller.signal).catch((error) => {
           if (!(error instanceof DOMException && error.name === "AbortError")) {
             log.warn("Failed to lazily discover model variants", { error: String(error) });
           }

@@ -465,37 +465,6 @@
   opacity: 0.5;
 }
 
-.clanky-composer-field {
-  border: 1px solid var(--wapp-border);
-  background: var(--wapp-surface-raised);
-  color: var(--wapp-text);
-  box-shadow: var(--wapp-shadow);
-}
-
-.clanky-composer-field:focus {
-  border-color: var(--wapp-muted);
-  outline: none;
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--wapp-muted), transparent 70%);
-}
-
-.clanky-composer-select:focus:not(:focus-visible) {
-  border-color: var(--wapp-border);
-  outline: none;
-  box-shadow: var(--wapp-shadow);
-}
-
-.clanky-composer-select:focus-visible {
-  border-color: var(--wapp-muted);
-  outline: 2px solid color-mix(in srgb, var(--wapp-muted), transparent 35%);
-  outline-offset: 2px;
-  box-shadow: var(--wapp-shadow);
-}
-
-.clanky-composer-field:disabled {
-  cursor: not-allowed;
-  opacity: 0.6;
-}
-
 .clanky-composer-panel {
   border-color: var(--wapp-border-soft);
   background: var(--wapp-surface);

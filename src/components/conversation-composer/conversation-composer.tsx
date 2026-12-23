@@ -1,7 +1,6 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type ForwardedRef } from "react";
-import { FocusPreservingButton, Modal } from "@pablozaiden/webapp/web";
+import { forwardRef, useEffect, useImperativeHandle, useRef, type ForwardedRef } from "react";
+import { FocusPreservingButton } from "@pablozaiden/webapp/web";
 import { useLiveVoiceBusy } from "../../lib/voice-audio-ownership";
-import { getModelDisplayName, ModelSelector } from "../ModelSelector";
 import {
   ImageAttachmentControl,
   ImageAttachmentPreviewList,
@@ -11,11 +10,11 @@ import {
   Button,
   MicrophoneIcon,
   PaperclipIcon,
-  SlidersIcon,
 } from "../common";
 import { ArrowUpIcon } from "../common/Icons";
 import { VoiceListeningPanel } from "./voice-listening-panel";
 import { ComposerSendButton } from "./composer-send-button";
+import { ComposerModelSelector } from "./composer-model-selector";
 import { useConversationComposer } from "./use-conversation-composer";
 import { useComposerLayout } from "./use-composer-layout";
 import type {
@@ -71,7 +70,6 @@ function ConversationComposerInner(
     isKeyboardVisible,
     viewportHeight,
     hasModelChange,
-    modelSelectId,
     messageInputId,
     hasContent,
     hasAttachmentWithoutMessage,
@@ -97,9 +95,6 @@ function ConversationComposerInner(
   const { surfaceRef, measureRef } = useComposerLayout(
     composerTextareaRef, message, !showVoicePanel && !hideForQuestionAnswer,
   );
-  const [showModel, setShowModel] = useState(false);
-  const currentModel = getModelDisplayName(models, currentModelKey);
-  const modelLabel = selectedModel ? getModelDisplayName(models, selectedModel) : currentModel;
   const liveVoiceBusy = useLiveVoiceBusy();
   const canDictate = voice?.available && !liveVoiceBusy && !controlsDisabled && !hasContent;
   const voicePanelWasVisibleRef = useRef(false);
@@ -235,39 +230,17 @@ function ConversationComposerInner(
                   disabled={controlsDisabled}
                 />
                 {modelEnabled && (
-                  <>
-                    <button type="button" className="clanky-composer-model" aria-label="Model" title={modelLabel}
-                      aria-haspopup="dialog" disabled={controlsDisabled} onClick={() => setShowModel(true)}>
-                      <SlidersIcon size="h-5 w-5" />
-                      <span>{modelLabel}</span>
-                      <svg width="15" height="15" aria-hidden="true" viewBox="0 0 24 24" fill="none"
-                        stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                        <path d="m6 9 6 6 6-6" />
-                      </svg>
-                    </button>
-                    <Modal isOpen={showModel} onClose={() => setShowModel(false)} title="Model" className="clanky-chat-sheet">
-                      <div className="mb-3 flex justify-between gap-2">
-                        <span>Current model</span>
-                        <span className="text-right text-[var(--wapp-muted)]">{currentModel}</span>
-                      </div>
-                      <ModelSelector
-                        id={modelSelectId}
-                        ariaLabel="Model"
-                        value={selectedModel}
-                        onChange={setSelectedModel}
-                        models={models}
-                        loading={modelsLoading}
-                        disabled={controlsDisabled || active}
-                        showDisconnected
-                        currentModelKey={currentModelKey}
-                        variantDiscovery={modelWorkspaceId ? { workspaceId: modelWorkspaceId } : undefined}
-                        placeholder={currentModel}
-                        loadingText="Loading..."
-                        emptyText="No models available"
-                        className="clanky-composer-field clanky-composer-select block w-full rounded-md px-3 py-2 disabled:opacity-60"
-                      />
-                    </Modal>
-                  </>
+                  <ComposerModelSelector
+                    key={modelWorkspaceId}
+                    workspaceId={modelWorkspaceId}
+                    value={selectedModel}
+                    onChange={setSelectedModel}
+                    models={models}
+                    loading={modelsLoading}
+                    disabled={controlsDisabled}
+                    active={active}
+                    currentModelKey={currentModelKey}
+                  />
                 )}
                 <div className="flex-1" />
                 {voice && (

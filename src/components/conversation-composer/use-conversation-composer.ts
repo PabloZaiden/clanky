@@ -508,7 +508,6 @@ export function useConversationComposer({
     isKeyboardVisible,
     viewportHeight: visualViewport?.height ?? layoutHeight,
     hasModelChange,
-    modelSelectId: `${composerInstanceId}-model`,
     messageInputId: `${composerInstanceId}-message`,
     hasContent,
     hasAttachmentWithoutMessage,
