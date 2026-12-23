@@ -67,7 +67,6 @@ Read the guide relevant to the change, not every guide for every task.
 | Apple app builds, signing, simulation, or device deployment | [Apple apps](apple-apps.md) |
 | Provider selection and runtime behavior | [Harness adapters](harnesses.md) |
 | Dependencies, PRs, or releases | [Dependency updates](#dependency-updates), [PR reviews](#pull-request-reviews), and [releases](#creating-a-github-release) |
-| fframes video creation or review | [Video skill](../.agents/skills/fframes-video/SKILL.md) |
 
 ## Documentation policy
 
