@@ -159,7 +159,7 @@ export function filterSidebarNodes(nodes: SearchableSidebarNode[], search: strin
   };
   // The same destination can have different pin IDs in global and scoped lists.
   const seen = new Set<string>();
-  const results = nodes.map((section) => ({ ...section, action: undefined, badge: undefined, children: [] as SidebarNode[] }));
+  const results = nodes.map((section) => ({ ...section, action: undefined, children: [] as SidebarNode[] }));
   function collect(section: SidebarNode, items: SidebarNode[]) {
     for (const node of items) {
       if (node.type !== "item" || !matches(node)) continue;
@@ -174,7 +174,10 @@ export function filterSidebarNodes(nodes: SearchableSidebarNode[], search: strin
   for (const [index, section] of nodes.entries()) {
     for (const parent of section.children ?? []) collect(results[index]!, flattenSidebarNodes(parent.children ?? []));
   }
-  return results.filter((section) => section.children.length);
+  return results.filter((section) => section.children.length).map((section) => ({
+    ...section,
+    badge: `${section.children.length} ${section.children.length === 1 ? "result" : "results"}`,
+  }));
 }
 
 export function flattenSidebarNodes(nodes: SidebarNode[]): SidebarNode[] {
@@ -295,6 +298,7 @@ export function renderWorkspaceSidebarItem(workspace: Workspace) {
   return () => (
     <WorkspaceIdentity
       workspace={workspace}
+      useMonogram
       className="text-sm text-gray-900 dark:text-gray-100"
     />
   );

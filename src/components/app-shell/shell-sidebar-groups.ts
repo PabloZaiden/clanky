@@ -1,4 +1,7 @@
 import type { SidebarNode } from "@pablozaiden/webapp/web";
+import { createElement } from "react";
+import { ActivityIcon, FolderTreeIcon, ServerIcon, TerminalIcon } from "../common";
+import { AutomationIcon, HistoryIcon, InboxClearIcon } from "../common/Icons";
 import type {
   Chat,
   ExecutionHostDescriptor,
@@ -154,20 +157,24 @@ export function buildSidebarDomainNodes({
     const done = (item: SidebarNode) => doneIds.has(item.route?.["chatId"] ?? "");
     const open = chats.filter((item) => !done(item));
     const newChat = workspaceId && !node.onActivate ? {
-      id: "new-chat", title: "New Chat", label: "New Chat",
+      id: "new-chat", title: "New Chat", label: "New Chat", icon: "+",
       route: { view: "compose", kind: "chat", scopeId: workspaceId },
     } : undefined;
-    const secondary = (key: string, title: string, children: SidebarNode[]): SidebarNode[] => children.length ? [{
-      type: "section", id: `${node.id}:${key}`, title, children, badge: String(children.length), defaultCollapsed: true,
-    }] : [];
+    const sessions = items.filter((item) => item.route?.view === "terminal");
+    const sessionStatus = sessions.length === 1 && !sessions[0]?.onActivate ? sessions[0]?.badge : undefined;
+    const secondary = (key: string, title: string, children: SidebarNode[], badge?: string): SidebarNode[] =>
+      children.length ? [{
+        type: "section", id: `${node.id}:${key}`, title, children, badge, defaultCollapsed: true,
+      }] : [];
+    const scheduled = workspaceId ? automationsByWorkspace.get(workspaceId) ?? [] : [];
     return {
       ...node, drillDown: true,
       children: [
-        { type: "section", id: `${node.id}:chats`, title: "Chats", children: open,
+        { type: "section", id: `${node.id}:chats`, title: "Chats", sectionStyle: "label", children: open,
           action: newChat, emptyLabel: "No active chats" },
         ...secondary("done", "Done", chats.filter(done)),
-        ...secondary("automations", "Automations", workspaceId ? automationsByWorkspace.get(workspaceId) ?? [] : []),
-        ...secondary("terminals", "Terminals", items.filter((item) => item.route?.view === "terminal")),
+        ...secondary("automations", "Automations", scheduled, String(scheduled.length)),
+        ...secondary("terminals", "Terminals", sessions, sessionStatus ? `1 · ${sessionStatus}` : String(sessions.length)),
       ],
     };
   }
@@ -187,9 +194,10 @@ export function buildSidebarDomainNodes({
 
   return [
     {
-      type: "section", id: "active-work", title: "Active work", badge: String(activeChats.length),
-      action: { title: "Done", sectionId: "done", icon: "Done" },
-      children: activeChats.map(workNode), emptyLabel: "All caught up",
+      type: "section", id: "active-work", title: "Active Work", sectionStyle: "heading",
+      sectionIcon: createElement(ActivityIcon), badge: `${activeChats.length} ${activeChats.length === 1 ? "chat" : "chats"}`,
+      action: { title: "Done", sectionId: "done", icon: createElement(HistoryIcon) },
+      children: activeChats.map(workNode), emptyLabel: "All caught up", emptyIcon: createElement(InboxClearIcon),
     },
     {
       type: "section", id: "done", title: "Done", destination: "shortcut",
@@ -198,7 +206,9 @@ export function buildSidebarDomainNodes({
     {
       type: "section" as const,
       id: "workspaces",
-      title: "Workspaces",
+      title: "All workspaces",
+      sectionStyle: "label",
+      sectionIcon: createElement(FolderTreeIcon),
       destination: "explore",
       children: workspaceNodes.map(scoped),
     },
@@ -206,6 +216,7 @@ export function buildSidebarDomainNodes({
       type: "section" as const,
       id: "archived-workspaces",
       title: "Archived workspaces",
+      sectionIcon: createElement(FolderTreeIcon),
       destination: "explore" as const,
       children: archivedWorkspaceNodes.map(scoped),
     }] : []),
@@ -213,17 +224,21 @@ export function buildSidebarDomainNodes({
       type: "section" as const,
       id: "automations",
       title: "Automations",
+      sectionIcon: createElement(AutomationIcon),
       destination: "explore",
       children: automationNodes,
     },
     ...(capabilities.terminalManagement || terminals.length ? [{
       type: "section" as const, id: "terminals", title: "Terminals", destination: "explore" as const,
+      sectionIcon: createElement(TerminalIcon),
       children: terminals.map(workNode),
     }] : []),
     ...(capabilities.executionHosts ? [{
       type: "section" as const,
       id: "execution-hosts",
       title: "Workers",
+      sectionIcon: createElement(ServerIcon),
+      sectionStyle: "label" as const,
       destination: "explore" as const,
       children: unifiedServerNodes.map(scoped),
     }] : []),

@@ -174,7 +174,7 @@ cannot be listed. If a Mesh server cannot load the full tree but can list the
 initial directory, that view loads folders on demand without changing the
 saved preference.
 
-The sidebar opens on **Active work**, an inbox of standalone chats. **Done**
+The sidebar opens on **Active Work**, an inbox of standalone chats. **Done**
 opens completed chats without reactivating them. Keep saved pins for completed
 chats hidden until they resume. **Explore** lists workspaces, archived workspaces,
 automations, terminals, workers and Trash where available. Search across the

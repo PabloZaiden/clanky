@@ -256,9 +256,10 @@ export function createWorkspaceSidebarNode(
     searchText: `${workspaceNode.workspace.directory} ${workspaceNode.workspace.workspaceType}`,
     route: { view: "workspace", workspaceId },
     drillDown: true,
-    pinIcon: workspaceNode.workspace.workspaceIcon
-      ? createElement(WorkspaceIconMark, { workspace: workspaceNode.workspace, size: "h-5 w-5" })
-      : workspaceNode.workspace.name.slice(0, 1).toUpperCase(),
+    pinIcon: createElement(WorkspaceIconMark, {
+      workspace: workspaceNode.workspace, size: "h-5 w-5", monogram: workspaceNode.workspace.name,
+    }),
+    pinGroup: "Workspaces",
     actions,
     pinnable: true,
     pinId: `workspace:${workspaceId}`,
