@@ -29,7 +29,7 @@ import type { AutomationHistory, UseAutomationsResult } from "../../hooks/useAut
 import type { UseChatsResult } from "../../hooks/useChats";
 import type { UseProvisioningJobResult } from "../../hooks/useProvisioningJob";
 import type { UseWorkerUpdateJobsResult } from "../../hooks/useWorkerUpdateJobs";
-import { ChatDetails } from "../ChatDetails";
+import { ChatDetails, ChatLoadingState } from "../ChatDetails";
 import type { ChatInspection } from "../chat-details/chat-inspection-actions";
 import { TerminalSessionDetails } from "../terminal/terminal-session-details";
 import { OverviewView, WorkspaceView } from "./shell-views";
@@ -511,7 +511,7 @@ function renderMainContent(props: ShellMainContentProps) {
     }
     if (!selectedChat) {
       return shellLoading ? (
-        <LoadingState title="Loading chat" />
+        <ChatLoadingState />
       ) : (
         <ErrorState
           title="Chat not found"
