@@ -15,11 +15,15 @@ import {
 import { chatMetadataColumns } from "./crud";
 import { rowToChat } from "./helpers";
 import { closeOpenQuestions } from "@/shared/harness-questions";
+import { getNamedToolKind } from "@/shared/tool-call-presentation";
 import { projectQuestionMessages } from "@/shared/question-transcript";
 import { createTranscriptChangeSet } from "@/shared/chat-transcript";
 import type { TranscriptChangeSet } from "@/shared/chat-transcript";
 import { chatTranscriptStore } from "../transcripts/chat-store";
 import { invalidateChatMetadata } from "./metadata-cache";
+import { PersistenceError } from "../errors";
+import { parseStoredHarnessBinding } from "../harness-binding";
+import { parseStoredTokenUsage } from "../harness-usage";
 
 const STANDALONE = "scope = 'workspace'";
 const STANDALONE_OR_SUBAGENT = "scope IN ('workspace', 'subagent')";
@@ -185,15 +189,88 @@ export async function deleteTrashedChat(
 ): Promise<boolean> {
   const db = getSqlConnection();
   const userId = await requireResourcePersistenceUserId("chat", chatId);
-  const result = await db.run(`
-    DELETE FROM chats WHERE id = $1 AND user_id = $2 AND deleted_at = $3 AND ${trashScopeCondition(options.allowSubagent)}
-  `, [chatId, userId, deletedAt]);
+  const deleted = await db.transaction(async (tx) => {
+    const match = `id = $1 AND user_id = $2 AND deleted_at = $3 AND ${trashScopeCondition(options.allowSubagent)}`;
+    const params = [chatId, userId, deletedAt];
+    const source = await tx.get<{ session_binding_json: string | null; usage_json: string | null }>(`
+      SELECT session_binding_json, usage_json FROM chats WHERE ${match}${tx.dialect === "postgres" ? " FOR UPDATE" : ""}
+    `, params);
+    if (!source) return false;
+    const adapter = parseStoredHarnessBinding(source.session_binding_json, chatId)?.adapter;
+    const usage = parseStoredTokenUsage(source.usage_json, chatId);
+    if (usage) delete usage.subscriptionLimits;
+    try {
+      await retainChatHistory(tx, chatId, userId, adapter ?? null, usage ? JSON.stringify(usage) : null);
+    } catch (cause) {
+      throw new PersistenceError("persistence_failed", "Could not retain chat history.", { cause });
+    }
+    const result = await tx.run(`DELETE FROM chats WHERE ${match}`, params);
+    if (result.changes !== 1) throw new Error("The chat changed while retaining its history.");
+    return true;
+  });
   invalidateChatMetadata(db, userId, chatId);
-  if (result.changes > 0) {
+  if (deleted) {
     await releaseAttachmentBlobRefs("chat", chatId);
     await deleteUnattachedScopedAttachmentBlobs("chat", chatId);
   }
-  return result.changes > 0;
+  return deleted;
+}
+
+async function retainChatHistory(
+  tx: SqlExecutor, chatId: string, userId: string, adapter: string | null, usage: string | null,
+): Promise<void> {
+  const header = await tx.run(`
+    INSERT INTO retained_chats (
+      user_id, chat_id, parent_chat_id, workspace_id, workspace_name, execution_host_id, name, source_kind, scope,
+      is_private, created_at, deleted_at, harness_adapter, model_provider_id, model_model_id, model_variant, usage_json
+    )
+    SELECT c.user_id, c.id, c.parent_chat_id, c.workspace_id, w.name, c.execution_host_id, c.name, c.source_kind, c.scope,
+      CASE WHEN c.is_private <> 0 OR w.is_private <> 0 THEN 1 ELSE 0 END,
+      c.created_at, c.deleted_at, COALESCE($3, c.harness_adapter), c.model_provider_id, c.model_model_id, c.model_variant, $4
+    FROM chats c LEFT JOIN workspaces w ON w.id = c.workspace_id AND w.user_id = c.user_id
+    WHERE c.id = $1 AND c.user_id = $2 AND c.deleted_at IS NOT NULL
+  `, [chatId, userId, adapter, usage]);
+  if (header.changes !== 1) throw new Error("Could not retain the deleted chat.");
+
+  // Project inside the database: never load attachment bytes or tool bodies into the controller.
+  const content = tx.dialect === "sqlite"
+    ? "e.payload -> '$.content'"
+    : "CAST(CAST(e.payload AS json) -> 'content' AS TEXT)";
+  for (const child of [false, true]) {
+    const source = child
+      ? `subagent_transcript_entries e JOIN harness_subagents h
+          ON h.id = e.subagent_id AND h.user_id = e.user_id WHERE h.chat_id = $1`
+      : "chat_transcript_entries e WHERE e.chat_id = $1";
+    await tx.run(`
+      INSERT INTO retained_chat_entries (
+        user_id, chat_id, subagent_id, entry_id, sequence, timestamp, kind,
+        message_role, content_json, tool_name, tool_status
+      )
+      SELECT e.user_id, $1, ${child ? "e.subagent_id" : "''"}, e.entry_id, e.sequence, e.timestamp, e.kind,
+        e.message_role, CASE WHEN e.kind = 'message' THEN ${content} END, e.tool_name, e.tool_status
+      FROM ${source} AND e.user_id = $2 AND e.kind IN ('message', 'tool')
+    `, [chatId, userId]);
+  }
+  // Group by the stored tool name; classification never needs the discarded arguments.
+  let after: string | null = null;
+  for (;;) {
+    const names: { tool_name: string }[] = await tx.all(`
+      SELECT DISTINCT tool_name FROM retained_chat_entries
+      WHERE user_id = $1 AND chat_id = $2 AND kind = 'tool' AND tool_name IS NOT NULL
+        ${after === null ? "" : "AND tool_name > $3"}
+      ORDER BY tool_name LIMIT 100
+    `, after === null ? [userId, chatId] : [userId, chatId, after]);
+    if (!names.length) break;
+    const values = [userId, chatId];
+    const cases = names.map(({ tool_name }) =>
+      `WHEN $${values.push(tool_name)} THEN $${values.push(getNamedToolKind(tool_name) ?? "unknown")}`);
+    await tx.run(`
+      UPDATE retained_chat_entries SET tool_category = CASE tool_name ${cases.join(" ")} ELSE tool_category END
+      WHERE user_id = $1 AND chat_id = $2 AND kind = 'tool' AND tool_category IS NULL
+    `, values);
+    if (names.length < 100) break;
+    after = names.at(-1)!.tool_name;
+  }
 }
 
 export async function saveTrashedChatWorktree(

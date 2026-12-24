@@ -248,7 +248,7 @@ export class CollaborationFederationClient {
       } else if (trash) {
         const value = await jsonResponse(localResponse);
         const page = ChatTrashPageSchema.safeParse(value);
-        if (!page.success) throw new DomainError("collaboration_response_invalid", "The local Trash page is invalid.");
+        if (!page.success) throw new DomainError("collaboration_response_invalid", "The Trash page is invalid.");
         source = page.data.items;
         trash = page.data;
       } else {

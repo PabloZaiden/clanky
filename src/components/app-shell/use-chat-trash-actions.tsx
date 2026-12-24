@@ -60,7 +60,7 @@ export function useChatTrashActions(
       if (all && result.failedCount > 0) {
         toast.error(`Deleted ${result.deletedCount} chats. Some chats could not be cleaned up and remain in Trash.`);
       } else {
-        toast.success(all ? "Local Trash emptied" : "Chat permanently deleted");
+        toast.success(all ? "Trash emptied" : "Chat permanently deleted");
       }
     } catch (error) {
       toast.error(String(error));
@@ -74,7 +74,7 @@ export function useChatTrashActions(
     { id: "delete-permanently", label: "Delete permanently", systemImage: "trash", destructive: true, disabled: pending, onAction: () => setTarget(chat) },
   ], [pending, restore, canModify]);
   const emptyActions = useMemo<ActionMenuItem[]>(() => [{
-    id: "empty-trash", label: "Empty local Trash", systemImage: "trash", destructive: true, disabled: pending,
+    id: "empty-trash", label: "Empty Trash", systemImage: "trash", destructive: true, disabled: pending,
     onAction: () => setTarget("all"),
   }], [pending]);
 
@@ -92,11 +92,11 @@ export function useChatTrashActions(
         isOpen={target !== null && (target === "all" || canModify(target))}
         onClose={() => { if (!pending) setTarget(null); }}
         onConfirm={confirmDelete}
-        title={target === "all" ? "Empty local Trash?" : "Delete chat permanently?"}
+        title={target === "all" ? "Empty Trash?" : "Delete chat permanently?"}
         message={target === "all"
-          ? "Permanently delete all chats owned by this instance, including hidden private chats, and their managed worktrees? Shared chats on other controllers are not deleted. This cannot be undone."
-          : `Permanently delete "${target?.name ?? "this chat"}" and its managed worktree? This cannot be undone.`}
-        confirmLabel={target === "all" ? "Empty local Trash" : "Delete permanently"}
+          ? "Delete this instance's trashed chats, including hidden private chats?"
+          : `Permanently delete "${target?.name ?? "this chat"}"?`}
+        confirmLabel={target === "all" ? "Empty Trash" : "Delete permanently"}
         loading={pending}
         variant="danger"
       />

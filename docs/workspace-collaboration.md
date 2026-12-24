@@ -226,7 +226,7 @@ initial directory: the execution account's permissions still apply.
 
 Trash combines local and shared conversations with bounded pagination.
 Individual restore/permanent-delete actions use the returned chat reference.
-**Empty local Trash** only empties content owned by your instance; it does not
+**Empty Trash** only empties content owned by your instance; it does not
 bulk-delete another controller's shared content. Restoration does not resume work.
 
 ## Connection state and recovery

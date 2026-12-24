@@ -97,6 +97,7 @@ export interface AgentEventTranscriptCompletedMessage {
 
 export interface AgentEventTranscriptToolProjection {
   phase: "start" | "complete";
+  isNew: boolean;
   tool: PersistedToolCall;
 }
 
@@ -437,6 +438,7 @@ export class AgentEventTranscriptInterpreter {
       flushedBlocks,
       tool: {
         phase: "start",
+        isNew: !existing,
         tool: persistedTool,
       },
     };
@@ -472,6 +474,7 @@ export class AgentEventTranscriptInterpreter {
       flushedBlocks,
       tool: {
         phase: "complete",
+        isNew: !existing,
         tool: persistedTool,
       },
     };

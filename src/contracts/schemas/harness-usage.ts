@@ -44,10 +44,17 @@ export const HarnessUsageSnapshotSchema = z.object({
     id: z.string().min(1).max(1000),
     tokens: TokenCountsSchema,
   })).max(1000),
+  models: z.array(z.object({
+    model: z.string().min(1).max(1000),
+    tokens: TokenCountsSchema,
+  })).max(1000).optional(),
   subscriptionLimits: SubscriptionLimitsSnapshotSchema.optional(),
 }).superRefine((snapshot, ctx) => {
   if (new Set(snapshot.contributors.map((entry) => entry.id)).size !== snapshot.contributors.length) {
     ctx.addIssue({ code: "custom", message: "Usage contributors must be disjoint." });
+  }
+  if (snapshot.models && new Set(snapshot.models.map((entry) => entry.model)).size !== snapshot.models.length) {
+    ctx.addIssue({ code: "custom", message: "Usage models must be unique." });
   }
 });
 

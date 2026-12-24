@@ -807,7 +807,13 @@ export class ClaudeBackend implements Backend {
   private async getUsage(id: string, options?: { forceRefreshLimits?: boolean }): Promise<HarnessUsageSnapshot> {
     const conversation = this.get(id);
     const tokens: TokenCounts = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
-    for (const usage of Object.values(conversation.modelUsage ?? {})) {
+    const models: NonNullable<HarnessUsageSnapshot["models"]> = [];
+    for (const [model, usage] of Object.entries(conversation.modelUsage ?? {})) {
+      models.push({ model, tokens: {
+        inputTokens: usage.inputTokens, outputTokens: usage.outputTokens,
+        cacheReadTokens: usage.cacheReadInputTokens, cacheWriteTokens: usage.cacheCreationInputTokens,
+        reasoningTokens: usage.thinkingTokens,
+      } });
       tokens.inputTokens = (tokens.inputTokens ?? 0) + usage.inputTokens;
       tokens.outputTokens = (tokens.outputTokens ?? 0) + usage.outputTokens;
       tokens.cacheReadTokens = (tokens.cacheReadTokens ?? 0) + usage.cacheReadInputTokens;
@@ -818,7 +824,7 @@ export class ClaudeBackend implements Backend {
     return {
       observedAt: new Date().toISOString(),
       coverage: conversation.modelUsage ? "complete" : "partial",
-      contributors: [{ id, tokens }],
+      contributors: [{ id, tokens }], models,
       ...(subscriptionLimits ? { subscriptionLimits } : {}),
     };
   }

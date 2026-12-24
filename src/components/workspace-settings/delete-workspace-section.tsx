@@ -55,7 +55,6 @@ export function DeleteWorkspaceSection({
   return (
     <>
       <SettingsFieldRow settingId="ws-delete-workspace" title="Delete workspace" danger
-        description="Chats in Trash and their managed worktrees will be permanently deleted."
         actions={<Button
             type="button"
             tone="danger"
@@ -73,11 +72,7 @@ export function DeleteWorkspaceSection({
         onClose={() => setShowConfirm(false)}
         onConfirm={handleDelete}
         title="Delete Workspace"
-        message={
-          canDeleteServerDirectory
-            ? `Are you sure you want to delete workspace "${workspace.name}"? Its chats in Trash will also be permanently deleted.`
-            : `Are you sure you want to delete workspace "${workspace.name}"? Its chats in Trash and their managed worktrees will also be permanently deleted. Other workspace files are kept.`
-        }
+        message={`Delete workspace "${workspace.name}" and its chats in Trash?`}
         confirmLabel="Delete"
         loading={deleting}
         variant="danger"

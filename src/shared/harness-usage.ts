@@ -39,6 +39,8 @@ export interface HarnessUsageSnapshot {
   coverage: "complete" | "partial";
   /** Disjoint cumulative counters. A provider-wide total is one contributor. */
   contributors: Array<{ id: string; tokens: TokenCounts }>;
+  /** Optional breakdown of the same consumption, not additional contributors. */
+  models?: Array<{ model: string; tokens: TokenCounts }>;
   /** Latest account-scoped subscription limits or quota windows reported by the provider. */
   subscriptionLimits?: SubscriptionLimitsSnapshot;
 }

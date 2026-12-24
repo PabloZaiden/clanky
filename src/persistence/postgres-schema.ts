@@ -1,6 +1,7 @@
 import type { SqlExecutor } from "./sql-connection";
+import { chatRetentionSchema } from "./chat-retention-schema";
 
-export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 121;
+export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 122;
 
 // Captured from an empty SQLite Controller database upgraded through version 112
 // and initialized by the account store. No historical SQLite DDL runs here.
@@ -906,6 +907,7 @@ const schema = [
       REFERENCES collaboration_guests(id, owner_user_id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE
   )`,
 
+  ...chatRetentionSchema("postgres"),
   `CREATE TABLE harness_usage (
     user_id TEXT COLLATE "C" NOT NULL REFERENCES webapp_users(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
     source_key TEXT COLLATE "C" NOT NULL,
@@ -1576,6 +1578,17 @@ export async function upgradeControllerPostgresFrom120(transaction: SqlExecutor)
     CREATE INDEX IF NOT EXISTS idx_workspace_secrets_workspace
       ON workspace_secrets(workspace_id, user_id, name ASC, id ASC)
   `);
+  await transaction.run(
+    `INSERT INTO schema_migrations (version, name, applied_at)
+     VALUES (121, 'controller_postgres_baseline', $1)
+     ON CONFLICT(version) DO NOTHING`,
+    [new Date().toISOString()],
+  );
+}
+
+export async function upgradeControllerPostgresFrom121(transaction: SqlExecutor): Promise<void> {
+  if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
+  for (const statement of chatRetentionSchema("postgres")) await transaction.run(statement);
   const now = new Date().toISOString();
   await transaction.run(
     `INSERT INTO schema_migrations (version, name, applied_at)

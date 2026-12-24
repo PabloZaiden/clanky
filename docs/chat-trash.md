@@ -15,12 +15,25 @@ from an individual deleted chat's sidebar entry.
   manually. Restoration never automatically resumes an agent or queued input.
 - **Delete permanently** removes one trashed chat and attempts to clean up its
   managed attachment copies and managed worktree.
-- **Empty local Trash** permanently deletes the chats owned by this instance,
+- **Empty Trash** permanently deletes the chats owned by this instance,
   including hidden private chats. New deletions during an empty operation are
   not added to that operation.
 
-Permanent deletion requires confirmation and cannot be undone. Shared repository
-branches are not deleted merely because a chat used them.
+Manual permanent deletion requires confirmation and cannot be undone. Shared
+repository branches are not deleted merely because a chat used them.
+
+**Permanent deletion is not a text erasure operation.** For individual deletion,
+emptying Trash, expiration and workspace deletion, Clanky keeps an account-owned
+record of the chat title, project and model context, ordered messages (including
+questions and answers), tool names, categories and recorded statuses, and available
+usage statistics. This includes dependent chats and available native subagent
+transcripts. The record cannot be opened, shared, exported or restored as a chat.
+Anything pasted into a message remains in its text.
+
+The record excludes attachments, previews, rendered HTML, tool arguments and
+results, raw logs and runtime state. Clanky saves it before removing the live
+database entries in the same transaction. If that copy fails, the chat remains
+in Trash.
 
 Chats remain recoverable until permanently removed. They become eligible for
 automatic removal after 30 elapsed days in Trash. Clanky checks at startup and
@@ -35,7 +48,7 @@ Trashed chats do not block workspace deletion. Deleting their workspace also
 permanently deletes them, even if their 30 days have not elapsed.
 
 Remote resource cleanup uses the original execution host. Explicit permanent
-deletion and Empty local Trash remove chat records even if external cleanup
+deletion and Empty Trash remove live chat records even if external cleanup
 fails, including when a host is unavailable or a resource reference is broken.
 Incomplete cleanup is logged; external resources may remain, continue using
 storage and need manual removal. Automatic expiration keeps affected chats in
@@ -72,7 +85,7 @@ With [workspace collaboration](workspace-collaboration.md), the same paginated
 list also includes authorized shared workspace chats, with opaque remote chat
 references and the controller name in their origin. Restore and individual
 permanent deletion route to that controller.
-`DELETE /api/trash` and **Empty local Trash** deliberately remain local, not a
+`DELETE /api/trash` and **Empty Trash** deliberately remain local, not a
 cross-controller bulk mutation. Unavailable origins produce explicit partial
 collection metadata, not an offline inventory.
 

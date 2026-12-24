@@ -93,6 +93,9 @@ export const SCHEMA_TABLE_INVENTORY: readonly SchemaTableDefinition[] = [
   currentTable("mesh_controller_grants", "clanky"),
   currentTable("mesh_harness_conversations", "clanky"),
   currentTable("harness_usage", "clanky"),
+  { ...currentTable("retained_chat_entries", "clanky"), introspectable: false },
+  { ...currentTable("retained_chats", "clanky"), introspectable: false },
+  { ...currentTable("chat_turn_stats", "clanky"), introspectable: false },
   currentTable("subagent_transcript_meta", "clanky", {
     resource: "subagent", role: "meta", parentTable: "harness_subagents", resourceColumn: "subagent_id",
   }),

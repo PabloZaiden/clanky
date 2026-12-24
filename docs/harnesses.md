@@ -362,6 +362,17 @@ finalize their counters at model-call boundaries. Saved totals survive Clanky
 restart, reconnect and replacement of a native session. Repeated cumulative
 snapshots do not count as additional consumption.
 
+At the end of an observed principal turn, Clanky records its outcome, selected
+model, timing, tool counts and available changes in native token counters.
+Model breakdowns come from provider metrics, not the selected model. They
+describe the same consumption as the total, not extra tokens. Activity from
+native children can contribute to the same counters. Tool completion records
+the reported status, not whether the operation achieved its goal.
+Missing checkpoints, counter resets and unobserved intervals can leave metrics
+partial or unavailable. Older conversations keep their available totals; Clanky
+does not reconstruct per-turn counts from them. These records survive
+[permanent removal from Trash](chat-trash.md#recover-and-delete).
+
 Chat teardown settles owned native work before the final usage
 checkpoint and transport release. If settlement or the final refresh fails,
 the retained total is marked **Last known** instead of implying complete

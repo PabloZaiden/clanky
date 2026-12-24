@@ -58,7 +58,7 @@ export function ChatTrashView({
           disabled={actions.pending}
           onClick={actions.requestEmpty}
         >
-          Empty local Trash
+          Empty Trash
         </Button>
       </div>
     </div>
