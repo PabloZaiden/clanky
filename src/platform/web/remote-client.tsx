@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
-import { Button, CodeValue, Dialog, FormSection, TextField } from "@pablozaiden/webapp/web";
+import { Button, CodeValue, Dialog, FormSection, TextField, useScreenFade } from "@pablozaiden/webapp/web";
 import {
   cancelClientLogin, getClientSession, hasNativeAuthorizationBrowser,
   initializeClientSession, loginClient, logoutClient, selectClientEndpoint,
@@ -98,6 +98,8 @@ export function RemoteClientBoundary({ children }: { children: ReactNode }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [verification, setVerification] = useState<{ url: string; code: string }>();
+  const chooseEndpoint = !session.localController && (!session.endpoint || editing || Boolean(session.error));
+  const screenRef = useScreenFade<HTMLElement>(chooseEndpoint);
   useEffect(() => {
     void initializeClientSession();
     return cancelClientLogin;
@@ -126,9 +128,8 @@ export function RemoteClientBoundary({ children }: { children: ReactNode }) {
       setVerification(undefined);
     }
   }
-  const chooseEndpoint = !session.localController && (!session.endpoint || editing || Boolean(session.error));
   return (
-    <ThemeProvider><main className="wapp-auth-screen">
+    <ThemeProvider><main ref={screenRef} className="wapp-auth-screen">
       <Dialog title={chooseEndpoint ? "Connect to server" : "Sign in"}
         actions={!chooseEndpoint || connectionPickerUrl ? <>
           {connectionPickerUrl ? <a href={connectionPickerUrl}>Change connection</a> : null}

@@ -1,4 +1,4 @@
-import { ErrorState, LoadingState } from "@pablozaiden/webapp/web";
+import { ErrorState, LoadingState, useScreenFade } from "@pablozaiden/webapp/web";
 import type { Workspace } from "@/shared";
 import { isChatBusyStatus, type ChatMetadata } from "@/shared/chat";
 import type { ChatSnapshot } from "@/shared/chat-transcript";
@@ -43,6 +43,8 @@ export function SubagentChatTranscript({
   const playback = useVoicePlayback();
   const liveVoiceBusy = useLiveVoiceBusy();
   const chat = resource.resource;
+  const loading = resource.loading && !resource.transcript.revision;
+  const transcriptRef = useScreenFade(loading);
   const status = chat?.state.status ?? initialChat.status;
   const model = chat?.config.model ?? initialChat.model;
   const modelLabel = [model.modelID, model.variant].filter(Boolean).join(" ") || model.providerID;
@@ -72,29 +74,31 @@ export function SubagentChatTranscript({
         )}
       </SubagentHeading>
       {stopError && <ErrorState title="Subagent chat could not be stopped" description={stopError} />}
-      {resource.error && <ErrorState title="Conversation could not be loaded" description={resource.error} />}
-      {resource.loading && !resource.transcript.revision ? (
-        <LoadingState title="Loading conversation" />
-      ) : resource.notFound ? (
-        <ErrorState
-          title="Subagent conversation is unavailable"
-          description="The subagent chat may have been removed or access changed."
-        />
-      ) : (
-        <ConversationTranscript
-          id={`subagent-chat-transcript-${initialChat.id}`}
-          transcript={resource.transcript}
-          isActive={active}
-          toolPathDisplayRoot={chat?.config.directory ?? initialChat.directory}
-          onLoadToolDetails={resource.loadToolDetails}
-          onLoadMoreTranscript={resource.loadMoreTranscript}
-          onLoadFullTranscript={resource.loadFullTranscript}
-          loadingTranscript={resource.loadingTranscript}
-          onReadAloud={speechAvailable ? (messageId) => void playback.play(initialChat.id, messageId) : undefined}
-          playingReadAloudKey={playback.playingKey}
-          readAloudStatus={playback.status === "idle" ? null : playback.status}
-        />
-      )}
+      <div ref={transcriptRef} className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {resource.error && <ErrorState title="Conversation could not be loaded" description={resource.error} />}
+        {loading ? (
+          <LoadingState title="Loading conversation" />
+        ) : resource.notFound ? (
+          <ErrorState
+            title="Subagent conversation is unavailable"
+            description="The subagent chat may have been removed or access changed."
+          />
+        ) : (
+          <ConversationTranscript
+            id={`subagent-chat-transcript-${initialChat.id}`}
+            transcript={resource.transcript}
+            isActive={active}
+            toolPathDisplayRoot={chat?.config.directory ?? initialChat.directory}
+            onLoadToolDetails={resource.loadToolDetails}
+            onLoadMoreTranscript={resource.loadMoreTranscript}
+            onLoadFullTranscript={resource.loadFullTranscript}
+            loadingTranscript={resource.loadingTranscript}
+            onReadAloud={speechAvailable ? (messageId) => void playback.play(initialChat.id, messageId) : undefined}
+            playingReadAloudKey={playback.playingKey}
+            readAloudStatus={playback.status === "idle" ? null : playback.status}
+          />
+        )}
+      </div>
       <VoicePlaybackOverlay recovery={playback.playbackRecovery} onPlay={playback.retryPlayback} onCancel={playback.stop} />
     </div>
   );

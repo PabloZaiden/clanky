@@ -20,6 +20,7 @@ import {
   LoadingState,
   Panel,
   useHeaderActions,
+  useScreenFade,
   useToast,
   type ActionMenuItem,
   type WebAppRoute,
@@ -57,6 +58,7 @@ function AutomationStatusPill({ status }: { status: string }) {
 }
 
 function AutomationForm({
+  ref,
   mode,
   automation = null,
   initialWorkspace,
@@ -81,6 +83,7 @@ function AutomationForm({
   onTestAutomationCode,
   onSaved,
 }: {
+  ref?: React.Ref<HTMLDivElement>;
   mode: "create" | "edit";
   automation?: Automation | null;
   initialWorkspace: Workspace | null;
@@ -243,7 +246,7 @@ function AutomationForm({
   useHeaderActions({ primary: headerActions, overflow: headerMenuActions });
 
   return (
-    <div className="mx-auto max-w-[690px] space-y-6 pt-2 sm:pt-5">
+    <div ref={ref} className="mx-auto max-w-[690px] space-y-6 pt-2 sm:pt-5">
       {form.schedulerError && (
         <ErrorState
           title="Scheduling defaults unavailable"
@@ -397,7 +400,7 @@ function AutomationWorkspaceList({
   return (
     <Panel variant="plain" className="mx-auto max-w-[960px]">
       {error ? <ErrorState title="Unable to load automations" description={error} /> : null}
-      {loading ? <LoadingState title="Loading automations" /> : null}
+      {loading ? <LoadingState title="Loading automations" routePending /> : null}
       <div className="space-y-2">
         {automations.map((automation) => (
           <ClankyListRow
@@ -472,10 +475,12 @@ function AutomationDetail({
 }) {
   const workspace = workspaces.find((item) => item.id === automation.config.workspaceId) ?? null;
   const readOnly = useWorkspaceReadOnly();
+  const screenRef = useScreenFade(editing && !readOnly);
 
   if (editing && !readOnly) {
     return (
       <AutomationForm
+        ref={screenRef}
         mode="edit"
         automation={automation}
         initialWorkspace={workspace}
@@ -509,7 +514,7 @@ function AutomationDetail({
     : value === 1 ? `Every ${unit.slice(0, -1)}` : `Every ${value} ${unit}`;
 
   return (
-    <div className="mx-auto max-w-[960px] space-y-5">
+    <div ref={screenRef} className="mx-auto max-w-[960px] space-y-5">
       <DestinationSection title="Schedule" icon={<DestinationIcon name="history" />}>
         <DataListRow title={schedule} description={`Next run: ${formatDate(automation.state.nextRunAt)}`}
           badge={<AutomationStatusPill status={automation.state.status} />} />
@@ -617,7 +622,7 @@ function AutomationRunDetail({
   }, [notFound, onMissingEntity]);
 
   if (loading && !run) {
-    return <LoadingState title="Loading automation run" />;
+    return <LoadingState title="Loading automation run" routePending />;
   }
 
   if (!run) {
@@ -809,7 +814,7 @@ export function AutomationsView({
     const automation = automations.find((item) => item.config.id === automationId);
     if (!automation) {
       return loading ? (
-        <LoadingState title="Loading automation" />
+        <LoadingState title="Loading automation" routePending />
       ) : (
         <ErrorState title="Automation not found" description="The selected automation no longer exists." />
       );

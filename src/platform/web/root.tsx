@@ -100,7 +100,7 @@ function ClankyApplicationContent({ children }: { children: ReactNode }) {
       <Button onClick={() => void refresh()}>Retry</Button>
     </>} /></main>;
   } else if (loading && !config || !config && !external?.ready) {
-    boundary = <main className="wapp-auth-screen"><p role="status">Loading...</p></main>;
+    boundary = <main key="loading" className="wapp-auth-screen"><p role="status">Loading...</p></main>;
   } else if (config) {
     const currentPage = pagePath(window.location.pathname);
     if (currentPage === pagePath(appPagePath("/setup"))) {

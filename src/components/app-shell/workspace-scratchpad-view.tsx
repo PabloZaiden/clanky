@@ -5,6 +5,7 @@ import {
   LoadingState,
   replaceWebAppRoute,
   useHeaderActions,
+  useScreenFade,
   useToast,
 } from "@pablozaiden/webapp/web";
 import {
@@ -46,6 +47,7 @@ export function WorkspaceScratchpadView({
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [preview, setPreview] = useState(true);
+  const editorRef = useScreenFade(serverContent === null ? null : preview);
   const [confirmReloadOpen, setConfirmReloadOpen] = useState(false);
   const draftPersistence = useMemo(
     () => createWorkspaceScratchpadDraftPersistence(workspaceId),
@@ -220,7 +222,7 @@ export function WorkspaceScratchpadView({
   });
 
   if (loading && serverContent === null) {
-    return <LoadingState title="Loading Scratchpad" />;
+    return <LoadingState title="Loading Scratchpad" routePending />;
   }
 
   if (loadError) {
@@ -297,7 +299,7 @@ export function WorkspaceScratchpadView({
             </Button>
           </div>
         </div>
-        <div className="min-h-0 flex-1 overflow-hidden">
+        <div ref={editorRef} className="min-h-0 flex-1 overflow-hidden">
           <div className={preview ? "hidden" : "h-full"}>
             <MonacoCodeEditor
               height="100%"

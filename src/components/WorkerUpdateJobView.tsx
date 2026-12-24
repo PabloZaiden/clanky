@@ -30,7 +30,7 @@ export const WorkerUpdateJobView = memo(function WorkerUpdateJobView({
   error = null,
 }: WorkerUpdateJobViewProps) {
   if (loading && !snapshot) {
-    return <LoadingState title="Loading worker update job" />;
+    return <LoadingState title="Loading worker update job" routePending />;
   }
   if (!snapshot) {
     return (

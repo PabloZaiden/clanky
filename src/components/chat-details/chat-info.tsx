@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Modal, SelectField } from "@pablozaiden/webapp/web";
+import { SelectField } from "@pablozaiden/webapp/web";
 import type { Chat, Workspace } from "@/shared";
 import { useWorkspaceReadOnly } from "../../context/workspace-access-context";
 import { useAvailableModels } from "../../hooks/useAvailableModels";
@@ -40,31 +40,28 @@ function ChatRepositoryInfo({ chat }: { chat: Chat }) {
   );
 }
 
-export function ChatInfo({ chat, workspace, hostName, onClose }: {
+export function ChatInfo({ chat, workspace, hostName }: {
   chat: Chat;
   workspace?: Workspace;
   hostName?: string;
-  onClose: () => void;
 }) {
   const readOnly = useWorkspaceReadOnly();
   const { models } = useAvailableModels({ workspaceId: readOnly ? undefined : workspace?.id });
   const { providerID, modelID, variant } = chat.config.model;
   return (
-    <Modal isOpen title="Chat info" className="clanky-chat-sheet" onClose={onClose}>
-      <div className="px-1">
-        <div className="flex min-w-0 items-center gap-2 text-[13px] text-[var(--wapp-muted)]">
-          {workspace ? <WorkspaceIdentity workspace={workspace} showProviderIcon={false} /> : hostName}
-          <StateText>{getChatStatusLabel(chat.state)}</StateText>
-        </div>
-        <h3 className="clanky-chat-heading">{chat.config.name}</h3>
-        <ChatInfoValue label="Model" value={getModelDisplayName(models, makeModelKey(providerID, modelID, variant))} />
-        <h3 className="clanky-chat-heading">Repository</h3>
-        <ChatRepositoryInfo chat={chat} />
-        <h3 className="clanky-chat-heading">Usage</h3>
-        {chat.state.usage
-          ? <TokenUsage usage={chat.state.usage} />
-          : <ChatInfoValue label="Tokens" value="Not reported" />}
+    <div className="px-1">
+      <div className="flex min-w-0 items-center gap-2 text-[13px] text-[var(--wapp-muted)]">
+        {workspace ? <WorkspaceIdentity workspace={workspace} showProviderIcon={false} /> : hostName}
+        <StateText>{getChatStatusLabel(chat.state)}</StateText>
       </div>
-    </Modal>
+      <h3 className="clanky-chat-heading">{chat.config.name}</h3>
+      <ChatInfoValue label="Model" value={getModelDisplayName(models, makeModelKey(providerID, modelID, variant))} />
+      <h3 className="clanky-chat-heading">Repository</h3>
+      <ChatRepositoryInfo chat={chat} />
+      <h3 className="clanky-chat-heading">Usage</h3>
+      {chat.state.usage
+        ? <TokenUsage usage={chat.state.usage} />
+        : <ChatInfoValue label="Tokens" value="Not reported" />}
+    </div>
   );
 }

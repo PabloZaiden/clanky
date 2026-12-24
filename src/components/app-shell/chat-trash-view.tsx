@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ActionMenu, DataList, DataListRow, EmptyState, ErrorState, LoadingState } from "@pablozaiden/webapp/web";
 import { useChatTrash } from "../../hooks/useChatTrash";
 import { Button } from "../common";
@@ -13,11 +13,15 @@ export function ChatTrashView({
 }) {
   const [cursor, setCursor] = useState<string | undefined>();
   const trash = useChatTrash(showPrivateItems, cursor);
+  const [initialLoad, setInitialLoad] = useState(true);
+  useEffect(() => {
+    if (!trash.loading) setInitialLoad(false);
+  }, [trash.loading]);
 
   return (
     <div className="space-y-4">
       {trash.error ? <ErrorState title="Could not load Trash" description={trash.error} action={<Button onClick={() => void trash.refresh()}>Retry</Button>} /> : null}
-      {trash.loading ? <LoadingState title="Loading Trash..." /> : (
+      {trash.loading ? <LoadingState title="Loading Trash..." routePending={initialLoad} /> : (
         <DataList empty={<EmptyState title="Trash is empty" />}>
           {trash.items.length ? trash.items.map((chat) => (
             <DataListRow

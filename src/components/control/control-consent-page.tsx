@@ -63,7 +63,7 @@ export function ControlConsentPage() {
     {!request ? <ErrorState title="Consent request missing" description="Start authorization again from your integration." /> : null}
     {query.error ? <ErrorState title="Consent unavailable" description={String(query.error)}
       action={<Button disabled={submitting || query.loading} onClick={() => void query.refresh()}>Retry</Button>} /> : null}
-    {!review && query.loading ? <LoadingState title="Loading authorization request" /> : null}
+    {!review && query.loading ? <LoadingState title="Loading authorization request" routePending={!query.error} /> : null}
     {review ? <Panel title={review.client.clientName} description="Client details are self-reported. Only authorize integrations you trust.">
       {review.client.clientId.toLowerCase().startsWith("https://")
         ? <CodeValue label="Client metadata" value={review.client.clientId} /> : null}

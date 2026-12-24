@@ -1,4 +1,4 @@
-import { ErrorState, LoadingState } from "@pablozaiden/webapp/web";
+import { ErrorState, LoadingState, useScreenFade } from "@pablozaiden/webapp/web";
 import type { Workspace } from "@/shared";
 import type { HarnessConversationBinding } from "@/shared/harness-control";
 import type { Subagent, SubagentSnapshot } from "@/shared/subagent";
@@ -33,6 +33,8 @@ export function SubagentTranscript({
   const playback = useVoicePlayback();
   const liveVoiceBusy = useLiveVoiceBusy();
   const subagent = resource.resource ?? initialSubagent;
+  const loading = resource.loading && !resource.transcript.revision;
+  const transcriptRef = useScreenFade(loading);
   const connected = subagent.observation === "connected" && resource.realtimeStatus === "open";
   const active = connected && ["queued", "running", "stopping"].includes(subagent.activity.status);
   const matchingHost = subagent.binding.directory === binding?.directory
@@ -56,25 +58,27 @@ export function SubagentTranscript({
         {subagent.error && <p className="mt-2 text-xs text-red-700 dark:text-red-300">{subagent.error}</p>}
         {!matchingHost && <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">File links are unavailable for this previous execution context.</p>}
       </SubagentHeading>
-      {resource.error && <ErrorState title="Conversation could not be loaded" description={resource.error} />}
-      {resource.loading && !resource.transcript.revision ? <LoadingState title="Loading conversation" /> : resource.notFound ? (
-        <ErrorState title="Subagent conversation is unavailable" description="The parent conversation may have been removed or access changed." />
-      ) : <ConversationTranscript
-        id={`subagent-transcript-${subagent.id}`}
-        transcript={resource.transcript}
-        isActive={active}
-        toolPathDisplayRoot={subagent.binding.directory}
-        fileLinkContext={matchingHost ? fileLinkContext : undefined}
-        onLoadToolDetails={resource.loadToolDetails}
-        onLoadMoreTranscript={resource.loadMoreTranscript}
-        onLoadFullTranscript={resource.loadFullTranscript}
-        loadingTranscript={resource.loadingTranscript}
-        onReadAloud={speechAvailable ? (messageId) => void playback.play({
-          kind, parentId: entityId, subagentId: subagent.id,
-        }, messageId) : undefined}
-        playingReadAloudKey={playback.playingKey}
-        readAloudStatus={playback.status === "idle" ? null : playback.status}
-      />}
+      <div ref={transcriptRef} className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {resource.error && <ErrorState title="Conversation could not be loaded" description={resource.error} />}
+        {loading ? <LoadingState title="Loading conversation" /> : resource.notFound ? (
+          <ErrorState title="Subagent conversation is unavailable" description="The parent conversation may have been removed or access changed." />
+        ) : <ConversationTranscript
+          id={`subagent-transcript-${subagent.id}`}
+          transcript={resource.transcript}
+          isActive={active}
+          toolPathDisplayRoot={subagent.binding.directory}
+          fileLinkContext={matchingHost ? fileLinkContext : undefined}
+          onLoadToolDetails={resource.loadToolDetails}
+          onLoadMoreTranscript={resource.loadMoreTranscript}
+          onLoadFullTranscript={resource.loadFullTranscript}
+          loadingTranscript={resource.loadingTranscript}
+          onReadAloud={speechAvailable ? (messageId) => void playback.play({
+            kind, parentId: entityId, subagentId: subagent.id,
+          }, messageId) : undefined}
+          playingReadAloudKey={playback.playingKey}
+          readAloudStatus={playback.status === "idle" ? null : playback.status}
+        />}
+      </div>
       <VoicePlaybackOverlay recovery={playback.playbackRecovery} onPlay={playback.retryPlayback} onCancel={playback.stop} />
     </div>
   );

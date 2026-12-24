@@ -11,13 +11,9 @@ export function VoicePlaybackOverlay({
   onPlay: () => Promise<void>;
   onCancel: () => void;
 }) {
-  if (!recovery) {
-    return null;
-  }
-
   return (
     <Modal
-      isOpen
+      isOpen={recovery !== null}
       onClose={onCancel}
       title="Summary audio ready"
       showCloseButton={false}
@@ -48,7 +44,7 @@ export function VoicePlaybackOverlay({
           <span>▶</span>
         </div>
         <p role="alert" className="text-sm text-gray-600 dark:text-gray-300">
-          {recovery.message}
+          {recovery?.message}
         </p>
       </div>
     </Modal>

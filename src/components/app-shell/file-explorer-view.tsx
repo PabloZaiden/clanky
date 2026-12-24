@@ -2,7 +2,7 @@ import {
   useCallback, useEffect, useId, useMemo, useRef, useState,
   type ChangeEvent, type CSSProperties, type FormEvent, type KeyboardEvent, type PointerEvent,
 } from "react";
-import { getWebAppClientMode, useHeaderActions, useToast, type WebAppRoute } from "@pablozaiden/webapp/web";
+import { getWebAppClientMode, useHeaderActions, useScreenFade, useToast, type WebAppRoute } from "@pablozaiden/webapp/web";
 import type { WorkspaceFileEntry, WorkspaceFileNode, TerminalSession } from "@/shared";
 import {
   useFileExplorer,
@@ -140,6 +140,7 @@ export function FileExplorerView({
     loadFullTree: fullTreePreference.enabled,
   });
   const [activePane, setActivePane] = useState<ExplorerPane>("editor");
+  const paneRef = useScreenFade(activePane);
   const [explorerCollapsed, setExplorerCollapsed] = useState(false);
   const explorerColumnId = useId();
   const explorerLayoutRef = useRef<HTMLDivElement>(null);
@@ -317,9 +318,11 @@ export function FileExplorerView({
   }
 
   const conflictState = explorer.conflictState;
-  const canSaveFile = !readOnly && activePane === "editor" && explorer.currentFile
+  const showFiles = activePane === "editor" || readOnly;
+  const editingText = explorer.currentFile
     && !explorer.currentFile.isImage && !explorer.currentFile.isVideo
     && !explorer.currentFile.isPdf && !explorer.largeFileWarning;
+  const canSaveFile = !readOnly && showFiles && editingText;
   useHeaderActions({
     primary: canSaveFile && (explorer.isDirty || explorer.savingFile) ? [{
       id: "save-file",
@@ -877,79 +880,82 @@ export function FileExplorerView({
           />
         ) : null}
 
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          {activePane === "editor" || readOnly ? (
-            explorer.largeFileWarning ? (
-              <LargeFileWarningPanel
-                file={explorer.largeFileWarning.file}
-                downloading={downloadingFilePath === explorer.largeFileWarning.file.path}
-                opening={openingLargeFile}
-                onDownload={() => handleDownloadFile(explorer.largeFileWarning?.file ?? null)}
-                onOpenInCodeExplorer={() => handleOpenLargeFileInEditor(explorer.largeFileWarning?.file ?? null)}
-              />
-            ) : explorer.currentFile?.isVideo && !getClankyClientCapabilities().inlineVideo ? (
-              <Panel>
-                <ErrorState title="Video preview unavailable" description="Download this video to open it outside the browser client." />
-                <Button onClick={() => void handleDownloadFile()} loading={downloadingFilePath !== null}>Download</Button>
-              </Panel>
-            ) : explorer.currentFile?.isVideo ? (
-              <WorkspaceVideoPreviewPanel
-                key={JSON.stringify([
-                  target.type,
-                  target.id,
-                  target.type === "executionHost" ? target.kind : null,
-                  target.startDirectory ?? "",
-                  explorer.currentFile.path,
-                  explorer.currentFile.versionToken,
-                ])}
-                filePath={explorer.currentFile.path}
-                pendingFilePath={explorer.pendingFilePath}
-                videoPreviewUrl={explorer.videoPreviewUrl?.url ?? null}
-                videoPreviewUrlExpiresAt={explorer.videoPreviewUrl?.expiresAt ?? null}
-                loading={explorer.loadingFile}
-                autoReloadedAt={explorer.autoReloadedAt}
-                onRefresh={handleRefreshEditor}
-                onRenewVideoPreviewUrl={explorer.renewVideoPreviewUrl}
-              />
-            ) : explorer.currentFile?.isImage ? (
-              <WorkspaceImagePreviewPanel
-                filePath={explorer.currentFile.path}
-                pendingFilePath={explorer.pendingFilePath}
-                imagePreviewUrl={explorer.imagePreviewUrl}
-                loading={explorer.loadingFile}
-                autoReloadedAt={explorer.autoReloadedAt}
-                onRefresh={handleRefreshEditor}
-              />
-            ) : explorer.currentFile?.isPdf ? (
-              <WorkspacePdfPreviewPanel
-                filePath={explorer.currentFile.path}
-                pendingFilePath={explorer.pendingFilePath}
-                pdfPreviewUrl={explorer.pdfPreviewUrl}
-                loading={explorer.loadingFile}
-                autoReloadedAt={explorer.autoReloadedAt}
-                onRefresh={handleRefreshEditor}
-              />
-            ) : (
-              <WorkspaceEditorPanel
-                key={JSON.stringify([
-                  target.type,
-                  target.id,
-                  target.type === "executionHost" ? target.kind : null,
-                  target.startDirectory ?? "",
-                ])}
-                filePath={explorer.currentFile?.path}
-                pendingFilePath={explorer.pendingFilePath}
-                value={explorer.editorContent}
-                loading={explorer.loadingFile}
-                saving={explorer.savingFile}
-                dirty={explorer.isDirty}
-                autoReloadedAt={explorer.autoReloadedAt}
-                onChange={explorer.setEditorContent}
-                onRefresh={handleRefreshEditor}
-                onSave={handleSave}
-              />
-            )
-          ) : (
+        <div ref={paneRef} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          {(showFiles || editingText) && (
+            <div className={showFiles ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+              {explorer.largeFileWarning ? (
+                <LargeFileWarningPanel
+                  file={explorer.largeFileWarning.file}
+                  downloading={downloadingFilePath === explorer.largeFileWarning.file.path}
+                  opening={openingLargeFile}
+                  onDownload={() => handleDownloadFile(explorer.largeFileWarning?.file ?? null)}
+                  onOpenInCodeExplorer={() => handleOpenLargeFileInEditor(explorer.largeFileWarning?.file ?? null)}
+                />
+              ) : explorer.currentFile?.isVideo && !getClankyClientCapabilities().inlineVideo ? (
+                <Panel>
+                  <ErrorState title="Video preview unavailable" description="Download this video to open it outside the browser client." />
+                  <Button onClick={() => void handleDownloadFile()} loading={downloadingFilePath !== null}>Download</Button>
+                </Panel>
+              ) : explorer.currentFile?.isVideo ? (
+                <WorkspaceVideoPreviewPanel
+                  key={JSON.stringify([
+                    target.type,
+                    target.id,
+                    target.type === "executionHost" ? target.kind : null,
+                    target.startDirectory ?? "",
+                    explorer.currentFile.path,
+                    explorer.currentFile.versionToken,
+                  ])}
+                  filePath={explorer.currentFile.path}
+                  pendingFilePath={explorer.pendingFilePath}
+                  videoPreviewUrl={explorer.videoPreviewUrl?.url ?? null}
+                  videoPreviewUrlExpiresAt={explorer.videoPreviewUrl?.expiresAt ?? null}
+                  loading={explorer.loadingFile}
+                  autoReloadedAt={explorer.autoReloadedAt}
+                  onRefresh={handleRefreshEditor}
+                  onRenewVideoPreviewUrl={explorer.renewVideoPreviewUrl}
+                />
+              ) : explorer.currentFile?.isImage ? (
+                <WorkspaceImagePreviewPanel
+                  filePath={explorer.currentFile.path}
+                  pendingFilePath={explorer.pendingFilePath}
+                  imagePreviewUrl={explorer.imagePreviewUrl}
+                  loading={explorer.loadingFile}
+                  autoReloadedAt={explorer.autoReloadedAt}
+                  onRefresh={handleRefreshEditor}
+                />
+              ) : explorer.currentFile?.isPdf ? (
+                <WorkspacePdfPreviewPanel
+                  filePath={explorer.currentFile.path}
+                  pendingFilePath={explorer.pendingFilePath}
+                  pdfPreviewUrl={explorer.pdfPreviewUrl}
+                  loading={explorer.loadingFile}
+                  autoReloadedAt={explorer.autoReloadedAt}
+                  onRefresh={handleRefreshEditor}
+                />
+              ) : (
+                <WorkspaceEditorPanel
+                  key={JSON.stringify([
+                    target.type,
+                    target.id,
+                    target.type === "executionHost" ? target.kind : null,
+                    target.startDirectory ?? "",
+                  ])}
+                  filePath={explorer.currentFile?.path}
+                  pendingFilePath={explorer.pendingFilePath}
+                  value={explorer.editorContent}
+                  loading={explorer.loadingFile}
+                  saving={explorer.savingFile}
+                  dirty={explorer.isDirty}
+                  autoReloadedAt={explorer.autoReloadedAt}
+                  onChange={explorer.setEditorContent}
+                  onRefresh={handleRefreshEditor}
+                  onSave={handleSave}
+                />
+              )}
+            </div>
+          )}
+          {!showFiles && (
             <Panel padding="none" className="flex h-full min-h-0 flex-col overflow-hidden">
               <div className="flex flex-col items-stretch gap-2 border-b border-(--wapp-border-soft) px-3 py-2 md:flex-row md:items-center md:justify-between">
                 <h2 className="text-sm font-semibold text-gray-900 dark:text-gray-100">Integrated terminal</h2>

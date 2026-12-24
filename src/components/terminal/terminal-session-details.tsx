@@ -34,6 +34,7 @@ export interface TerminalSessionDetailsProps {
   onMissingEntity?: () => void;
   copyTextToClipboard?: (text: string) => Promise<void>;
   forcedFocusMode?: boolean;
+  routePending?: boolean;
   showHeaderAction?: boolean;
 }
 
@@ -42,6 +43,7 @@ export function TerminalSessionDetails({
   onMissingEntity,
   copyTextToClipboard: copyClipboardFn = writeTextToClipboard,
   forcedFocusMode = false,
+  routePending,
   showHeaderAction = false,
 }: TerminalSessionDetailsProps) {
   const toast = useToast();
@@ -203,7 +205,7 @@ export function TerminalSessionDetails({
   });
 
   if (loading && !session) {
-    return <LoadingState title="Loading terminal session" />;
+    return <LoadingState title="Loading terminal session" routePending={routePending} />;
   }
 
   if (notFound && onMissingEntity) {

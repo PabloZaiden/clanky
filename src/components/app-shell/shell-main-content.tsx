@@ -469,7 +469,7 @@ function renderMainContent(props: ShellMainContentProps) {
   } = props;
 
   if (shellLoading && route.view === "home") {
-    return <LoadingState title="Loading Clanky" />;
+    return <LoadingState title="Loading Clanky" routePending />;
   }
 
   if (route.view === "automations" || route.view === "automation" || route.view === "automation-run") {
@@ -511,7 +511,7 @@ function renderMainContent(props: ShellMainContentProps) {
     }
     if (!selectedChat) {
       return shellLoading ? (
-        <ChatLoadingState />
+        <ChatLoadingState routePending />
       ) : (
         <ErrorState
           title="Chat not found"
@@ -548,6 +548,7 @@ function renderMainContent(props: ShellMainContentProps) {
       <TerminalSessionDetails
         key={`terminal:${terminalSessionId}`}
         terminalSessionId={terminalSessionId}
+        routePending
         showHeaderAction
         onMissingEntity={() => navigateWithinShell({ view: "home" })}
       />
@@ -557,7 +558,7 @@ function renderMainContent(props: ShellMainContentProps) {
   if (route.view === "workspace") {
     if (!selectedWorkspace) {
       if (workspacesLoading) {
-        return <LoadingState title="Loading workspace" />;
+        return <LoadingState title="Loading workspace" routePending />;
       }
       return (
         <ErrorState
@@ -626,7 +627,7 @@ function renderMainContent(props: ShellMainContentProps) {
   if (route.view === "workspace-previews") {
     if (!selectedWorkspace) {
       if (workspacesLoading) {
-        return <LoadingState title="Loading workspace" />;
+        return <LoadingState title="Loading workspace" routePending />;
       }
       return (
         <ErrorState
@@ -648,7 +649,7 @@ function renderMainContent(props: ShellMainContentProps) {
     const workspaceId = getRouteString(route, "workspaceId");
     if (!selectedWorkspace) {
       if (workspacesLoading) {
-        return <LoadingState title="Loading workspace" />;
+        return <LoadingState title="Loading workspace" routePending />;
       }
       return (
         <ErrorState
@@ -685,7 +686,7 @@ function renderMainContent(props: ShellMainContentProps) {
     });
     if (!host) {
       return shellLoading
-        ? <LoadingState title="Loading server" />
+        ? <LoadingState title="Loading server" routePending />
         : <ErrorState title="Server not found" description="The selected execution server is unavailable." />;
     }
     const hostSessions = terminalSessions.filter((session) => (
@@ -733,7 +734,7 @@ function renderMainContent(props: ShellMainContentProps) {
 
   if (route.view === "execution-host-files") {
     if (props.executionHostsLoading) {
-      return <LoadingState title="Loading server" />;
+      return <LoadingState title="Loading server" routePending />;
     }
     const hostKind = getRouteString(route, "hostKind");
     const hostId = getRouteString(route, "hostId");
@@ -780,7 +781,7 @@ function renderMainContent(props: ShellMainContentProps) {
   if (route.view === "rebuild-workspace" || route.view === "restart-workspace") {
     if (!selectedWorkspace) {
       if (workspacesLoading) {
-        return <LoadingState title="Loading workspace" />;
+        return <LoadingState title="Loading workspace" routePending />;
       }
       return (
         <ErrorState
@@ -806,7 +807,7 @@ function renderMainContent(props: ShellMainContentProps) {
       return missingRouteParameter(route.view, "kind");
     }
     if (props.chatsLoading && (kind === "chat" || kind === "execution-host-chat")) {
-      return <LoadingState title="Loading chats" />;
+      return <LoadingState title="Loading chats" routePending />;
     }
     return (
       <ComposeView
