@@ -35,9 +35,22 @@ struct NativeToolbarSnapshot: Decodable, Equatable {
     let version: Int
     let scope: String
     let theme: Theme
+    let accent: String?
     let sidebar: [NativeToolbarItem]
     let primary: [NativeToolbarItem]
     let menu: [NativeToolbarItem]
+
+    var symbolTint: Color {
+        guard let accent, accent.hasPrefix("#") else { return .accentColor }
+        var hex = String(accent.dropFirst())
+        if hex.count == 3 || hex.count == 4 {
+            hex = hex.map { "\($0)\($0)" }.joined()
+        }
+        if hex.count == 6 { hex += "ff" }
+        guard hex.count == 8, let rgba = UInt32(hex, radix: 16), rgba & 255 != 0 else { return .accentColor }
+        return Color(.sRGB, red: Double(rgba >> 24) / 255, green: Double(rgba >> 16 & 255) / 255,
+                     blue: Double(rgba >> 8 & 255) / 255, opacity: Double(rgba & 255) / 255)
+    }
 
     var globalItems: [NativeToolbarItem] {
         let leadingIDs: [Substring] = [
@@ -389,9 +402,9 @@ struct NativeToolbarContent: View {
                                         }
                                     }
                                 } label: {
-                                    Label("Actions", systemImage: "ellipsis")
-                                        .foregroundStyle(.primary)
+                                    Label("Actions", systemImage: "list.bullet")
                                 }
+                                .tint(snapshot.symbolTint)
                                 .accessibilityLabel("Actions")
                                 .help("Actions")
                             }
@@ -440,6 +453,7 @@ private struct NativeToolbarButton: View {
                         .frame(width: 28, height: 28)
                 } else if let symbol = item.systemImage {
                     Label(label, systemImage: symbol)
+                        .symbolVariant(item.active ? .fill : .none)
                 } else {
                     Text(label)
                 }
@@ -450,9 +464,14 @@ private struct NativeToolbarButton: View {
             .disabled(item.disabled || item.busy)
 
             if item.destructive {
+                // Do not let the menu trigger's tint override the system destructive symbol.
+                button.tint(nil)
+            } else if item.imageURL != nil || item.systemImage == nil {
                 button
             } else {
-                button.tint(item.active && item.imageURL == nil ? .accentColor : .primary)
+                let tint = toolbar.snapshot?.symbolTint ?? .accentColor
+                // Some symbols, including sidebar.left, have no filled variant.
+                button.tint(item.active ? tint.mix(with: .primary, by: 0.45) : tint)
             }
         }
     }

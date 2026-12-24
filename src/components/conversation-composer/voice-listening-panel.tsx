@@ -1,5 +1,6 @@
 import { useEffect, useRef, type KeyboardEvent } from "react";
 import { CloseIcon } from "../common";
+import { ActionIcon } from "../common/Icons";
 import { VOICE_MAX_RECORDING_MS } from "../../hooks/useVoiceRecorder";
 import type { ConversationComposerVoice } from "./types";
 
@@ -101,10 +102,7 @@ export function VoiceListeningPanel({ voice }: { voice: ConversationComposerVoic
         </div>
         {listening && (
           <button type="button" aria-label="Confirm recording" title="Confirm recording" onClick={voice.stop}>
-            <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none"
-              stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="m4 12 5 5L20 6" />
-            </svg>
+            <ActionIcon name="check" size="size-5" />
           </button>
         )}
         {failed && (

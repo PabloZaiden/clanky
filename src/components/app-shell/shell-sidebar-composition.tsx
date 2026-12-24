@@ -152,7 +152,7 @@ export function buildShellSidebarComposition(
     title: notifications.error ? "Could not load notification settings. Retry"
       : !notifications.data ? "Loading notification settings"
         : notifications.data.enabled ? "Disable automatic notifications" : "Enable automatic notifications",
-    icon: <BellIcon disabled={notifications.data?.enabled === false} />,
+    icon: <BellIcon size="size-5" disabled={notifications.data?.enabled === false} />,
     systemImage: notifications.data?.enabled === false ? "bell.slash" : "bell",
     active: notifications.data?.enabled,
     busy: notifications.saving !== null || !notifications.data && notifications.loading,

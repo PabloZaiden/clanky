@@ -22,7 +22,7 @@ import { PrivacyPolicyLink } from "../privacy-policy-link";
 import { PerformanceStatsSettings } from "../performance-stats-panel";
 import {
   ChatIcon, CloudIcon, CodeIcon, DownloadIcon, GearIcon, GridIcon, ListIcon,
-  MeshIcon, RefreshIcon, ServerIcon, SlidersIcon, TerminalIcon, WaveformIcon,
+  MeshIcon, OutlineIcon, RefreshIcon, ServerIcon, SlidersIcon, TerminalIcon, WaveformIcon,
 } from "../../../components/common/Icons";
 
 export type { SettingsAction, SettingsRow, SettingsSection } from "../root-types";
@@ -30,9 +30,9 @@ export type { SettingsAction, SettingsRow, SettingsSection } from "../root-types
 const categoryIcons: Record<string, SettingsCategoryContent["icon"]> = {
   general: <SlidersIcon />,
   appearance: <GridIcon />,
-  account: <svg className="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+  account: <OutlineIcon className="size-4">
     <circle cx="12" cy="7" r="4" /><path d="M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2" />
-  </svg>,
+  </OutlineIcon>,
   chats: <ChatIcon />,
   integrations: <CodeIcon />,
   collaboration: <MeshIcon />,
@@ -44,9 +44,9 @@ const categoryIcons: Record<string, SettingsCategoryContent["icon"]> = {
   content: <ListIcon />,
   maintenance: <RefreshIcon />,
   administration: <GearIcon />,
-  about: <svg className="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+  about: <OutlineIcon className="size-4">
     <circle cx="12" cy="12" r="9" /><path d="M12 11v6m0-10v2" />
-  </svg>,
+  </OutlineIcon>,
 };
 
 function isScopeVisible(scope: SettingsScope | undefined, config: WebAppConfigResponse | undefined, external?: WebAppExternalSession): boolean {

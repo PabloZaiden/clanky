@@ -11,6 +11,7 @@ import {
 import { apiRequest } from "../../lib/api-client";
 import { useWorkspaceReadOnly } from "../../context/workspace-access-context";
 import { Button } from "../common";
+import { OutlineIcon } from "../common/Icons";
 
 export function ChatProviderLimitPanel({ chat, onChatSnapshot }: {
   chat: Chat;
@@ -74,16 +75,9 @@ export function ChatProviderLimitPanel({ chat, onChatSnapshot }: {
         className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-3 py-2 text-left font-medium"
       >
         <span className="min-w-0 truncate">{heading}</span>
-        <svg
-          aria-hidden="true"
-          className={`h-4 w-4 shrink-0 transition-transform ${expanded ? "rotate-180" : ""}`}
-          fill="none"
-          viewBox="0 0 24 24"
-          stroke="currentColor"
-          strokeWidth={2}
-        >
-          <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
-        </svg>
+        <OutlineIcon className={`size-4 shrink-0 transition-transform ${expanded ? "rotate-180" : ""}`}>
+          <path d="m6 9 6 6 6-6" />
+        </OutlineIcon>
       </button>
       <Collapsible open={expanded} id={contentId}>
         <div className="space-y-2 px-3 pb-3 pt-1">

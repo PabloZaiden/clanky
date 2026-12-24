@@ -10,6 +10,7 @@ import type {
   LiveVoiceShareableSources,
 } from "../../lib/live-voice-native-bridge";
 import { CloseIcon, MicrophoneIcon, RefreshIcon, SwitchCameraIcon, VideoCameraIcon, WaveformIcon } from "../common";
+import { ActionIcon, OutlineIcon } from "../common/Icons";
 
 const CONTROL_BUTTON_CLASS_NAME = "wapp-action-menu-trigger wapp-action-menu-trigger-compact h-11 w-11 shrink-0";
 const PIP_OVERLAY_BUTTON_CLASS_NAME =
@@ -19,20 +20,20 @@ const MENU_ITEM_CLASS_NAME =
 
 function ScreenShareIcon({ size = "h-4 w-4" }: { size?: string }) {
   return (
-    <svg aria-hidden="true" className={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+    <OutlineIcon className={size}>
       <rect x="2" y="4" width="20" height="13" rx="2" />
-      <path strokeLinecap="round" strokeLinejoin="round" d="M8 21h8m-4-4v4" />
-    </svg>
+      <path d="M8 21h8m-4-4v4" />
+    </OutlineIcon>
   );
 }
 
 function AppAudioIcon({ size = "h-4 w-4" }: { size?: string }) {
   return (
-    <svg aria-hidden="true" className={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-      <path strokeLinecap="round" strokeLinejoin="round" d="M4 13a8 8 0 0 1 16 0" />
+    <OutlineIcon className={size}>
+      <path d="M4 13a8 8 0 0 1 16 0" />
       <rect x="3" y="13" width="3.5" height="6" rx="1.5" />
       <rect x="17.5" y="13" width="3.5" height="6" rx="1.5" />
-    </svg>
+    </OutlineIcon>
   );
 }
 
@@ -518,9 +519,9 @@ export function LiveVoiceControls({ voice, expanded, onToggleExpanded }: {
         {voice.status === "active" && voice.playbackBlocked ? <button type="button"
           className={CONTROL_BUTTON_CLASS_NAME} title="Enable Live audio playback" aria-label="Enable Live audio playback"
           onClick={() => void voice.playAudio()}>
-          <svg aria-hidden="true" className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M11 5 6 9H3v6h3l5 4V5Zm4 3a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14" />
-          </svg>
+          <OutlineIcon className="size-4">
+            <path d="M11 5 6 9H3v6h3l5 4V5Zm4 3a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14" />
+          </OutlineIcon>
         </button> : null}
         <button type="button" className={`${CONTROL_BUTTON_CLASS_NAME} clanky-live-end`} title={stopLabel} aria-label={stopLabel}
           disabled={voice.status === "closing"} onClick={() => void voice.end()}>
@@ -528,10 +529,7 @@ export function LiveVoiceControls({ voice, expanded, onToggleExpanded }: {
         </button>
         <button type="button" className={CONTROL_BUTTON_CLASS_NAME} title={placementLabel} aria-label={placementLabel}
           onClick={onToggleExpanded}>
-          <svg aria-hidden="true" className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-            {expanded ? <path strokeLinecap="round" strokeLinejoin="round" d="m19 5-6 6m0-6v6h6M5 19l6-6m-6 0h6v6" />
-              : <path strokeLinecap="round" strokeLinejoin="round" d="m13 11 6-6m-6 0h6v6M11 13l-6 6m0-6v6h6" />}
-          </svg>
+          <ActionIcon name={expanded ? "collapse" : "expand"} size="size-4" />
         </button>
       </div>
     </div>
@@ -636,9 +634,9 @@ export function LiveCameraPreview({ voice, barExpanded }: {
             title={isScreen ? "Hide screen preview" : "Hide camera preview"}
             aria-label={isScreen ? "Hide screen preview" : "Hide camera preview"}
             onClick={voice.toggleCameraPreviewMinimized}>
-            <svg aria-hidden="true" className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="m6 9 6 6 6-6" />
-            </svg>
+            <OutlineIcon className="size-4">
+              <path d="m6 9 6 6 6-6" />
+            </OutlineIcon>
           </button>
           <button type="button" className={PIP_OVERLAY_BUTTON_CLASS_NAME}
             title={offLabel} aria-label={offLabel}

@@ -55,14 +55,15 @@ On iOS 27.1, the native action bar uses the system side bar where available
 and moves to the top on the unfolded Duo in portrait. Only while the native
 bar is available, it replaces the sidebar header controls and the header action
 menu; each screen's primary header action stays visible in the web header
-whenever it fits and also remains available in the native `...` menu (collapsing
+whenever it fits and also remains available in the native Actions menu (collapsing
 out of the web header only when constrained width requires it). Standard iPhones
 keep the web header and responsive web sidebar.
 
 Keep the global controls directly in the trailing bar in one order: Home,
 Sidebar, Settings, Notifications, Quick Chat, Live Voice. Home uses the bundled
 app logo. Place page primary and overflow actions (deduplicated by action ID)
-in a single trailing `Menu` (`ellipsis` trigger).
+in a single trailing `Menu` (`list.bullet` trigger). Use the appearance accent
+for action symbols, retaining original artwork and system destructive roles.
 When two or more page actions declare `quick: true`, render them at the top of
 the `Menu` inside a native SwiftUI `ControlGroup` (preserving `.destructive`
 red styling without duplicating them below). Render remaining actions in native

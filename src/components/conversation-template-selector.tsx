@@ -3,6 +3,7 @@ import { Modal } from "@pablozaiden/webapp/web";
 import { getOrderedPromptTemplates, PREPARE_PLAN_TEMPLATE } from "@/shared/prompt-templates";
 import { usePromptTemplates } from "../hooks";
 import { ChatIcon } from "./common";
+import { ActionIcon } from "./common/Icons";
 
 interface ConversationTemplateSelectorProps {
   selectedTemplate: string;
@@ -10,15 +11,6 @@ interface ConversationTemplateSelectorProps {
   onPromptChange: (prompt: string) => void;
   currentPrompt: string;
   disabled: boolean;
-}
-
-function TemplateIcon() {
-  return (
-    <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none"
-      stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round">
-      <path d="M5 3h9l5 5v13H5zM14 3v6h5M9 13h6m-6 4h4" />
-    </svg>
-  );
 }
 
 export function ConversationTemplateSelector({
@@ -39,7 +31,7 @@ export function ConversationTemplateSelector({
     <>
       <button type="button" aria-label="Templates" title="Templates" aria-haspopup="dialog"
         aria-pressed={hasTemplate} disabled={disabled} onClick={() => setOpen(true)}>
-        <TemplateIcon />
+        <ActionIcon name="document" size="size-5" />
       </button>
       <Modal isOpen={open} onClose={() => setOpen(false)} title="Templates" className="clanky-chat-sheet">
         {promptTemplates.error && (
@@ -63,7 +55,7 @@ export function ConversationTemplateSelector({
                   : template.prompt);
                 setOpen(false);
               }}>
-              <TemplateIcon />
+              <ActionIcon name="document" size="size-5" />
               <span>
                 {template.name}
                 <small>{template.description || template.prompt}</small>

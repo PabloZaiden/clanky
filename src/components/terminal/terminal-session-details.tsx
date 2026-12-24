@@ -11,7 +11,7 @@ import type { FitAddon } from "@xterm/addon-fit";
 import { useTerminalSession } from "../../hooks/useTerminalSession";
 import { ErrorState, isVisualViewportReduced, LoadingState, Modal, useHeaderActions, useToast, useVisualViewport } from "@pablozaiden/webapp/web";
 import { TERMINAL_THEME } from "@/shared/terminal-palette";
-import { SidebarIcon } from "../common";
+import { ActionIcon } from "../common/Icons";
 import { writeTextToClipboard } from "../../utils";
 import {
   TERMINAL_PADDING_BOTTOM_PX,
@@ -110,7 +110,7 @@ export function TerminalSessionDetails({
     primary: showHeaderAction && session && !forcedFocusMode ? [{
       id: "terminal-focus-mode",
       label: isFocusMode ? "Exit focus mode" : "Focus mode",
-      icon: <SidebarIcon className="text-(--wapp-primary)" />,
+      icon: <ActionIcon name={isFocusMode ? "collapse" : "expand"} size="size-4" />,
       systemImage: isFocusMode ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
       onAction: toggleFocusMode,
     }] : undefined,

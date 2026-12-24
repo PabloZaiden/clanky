@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import type { Workspace } from "@/shared";
 import { formatStatusLabel, StateText, WorkspaceIconMark } from "../common";
+import { ActionIcon } from "../common/Icons";
 
 export function SubagentHeading({ title, workspace, location, status, model, onBack, actions, children }: {
   title: string;
@@ -22,9 +23,7 @@ export function SubagentHeading({ title, workspace, location, status, model, onB
           className="flex size-11 shrink-0 items-center justify-center rounded-lg text-[var(--wapp-primary)] hover:bg-[var(--wapp-surface-pill)]"
           onClick={onBack}
         >
-          <svg aria-hidden="true" className="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6">
-            <path d="m15 5-7 7 7 7" />
-          </svg>
+          <ActionIcon name="back" size="size-5" />
         </button>
         {workspace && <WorkspaceIconMark workspace={workspace} />}
         <span className="truncate">{[workspace?.name ?? location, model].filter(Boolean).join(" · ")}</span>

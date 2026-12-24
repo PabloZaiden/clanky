@@ -13,7 +13,8 @@ import {
 import { formatFileSize, writeTextToClipboard } from "../../utils";
 import { TerminalSessionDetails } from "../terminal/terminal-session-details";
 import { ConfirmModal, ErrorState, Modal, Panel } from "@pablozaiden/webapp/web";
-import { BackBar, Button, SidebarIcon } from "../common";
+import { BackBar, Button, SidebarIcon, TerminalIcon } from "../common";
+import { DestinationIcon } from "./destination-section";
 import { WorkspaceFileTree } from "../workspace-files/file-tree";
 import { WorkspaceEditorPanel } from "../workspace-files/editor-panel";
 import { WorkspaceImagePreviewPanel } from "../workspace-files/image-preview-panel";
@@ -30,22 +31,6 @@ import type { PendingControlFileOpen } from "./use-control-ui-actions";
 import { isPathWithinOrEqual } from "../../hooks/file-explorer-utils";
 import { getClankyClientCapabilities } from "../../client-sdk/capabilities";
 import { useWorkspaceReadOnly } from "../../context/workspace-access-context";
-
-function TerminalIcon() {
-  return (
-    <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-      <path strokeLinecap="round" strokeLinejoin="round" d="M5 7l5 5-5 5M13 17h6" />
-    </svg>
-  );
-}
-
-function FileIcon() {
-  return (
-    <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-      <path strokeLinecap="round" strokeLinejoin="round" d="M7 3h7l5 5v13a1 1 0 01-1 1H7a1 1 0 01-1-1V4a1 1 0 011-1z" />
-    </svg>
-  );
-}
 
 type ExplorerPane = "editor" | "terminal";
 type ExplorerSession = TerminalSession;
@@ -841,7 +826,7 @@ export function FileExplorerView({
                 aria-label="Files"
                 title="Files"
               >
-                <FileIcon />
+                <DestinationIcon name="document" size="size-4" />
                 {explorerCollapsed ? <span className="md:sr-only">Files</span> : "Files"}
               </button>
               <button
@@ -853,7 +838,7 @@ export function FileExplorerView({
                 disabled={readOnly}
                 title="Terminals"
               >
-                <TerminalIcon />
+                <TerminalIcon className="text-(--wapp-primary)" />
                 {explorerCollapsed ? <span className="md:sr-only">Terminals</span> : "Terminals"}
               </button>
             </div>

@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { DestinationIcon } from "./destination-section";
 import {
   type ActionMenuItem,
   type HeaderPrimaryAction,
@@ -83,9 +84,7 @@ export function RouteHeaderTitle({ model, defaultTitle, onInfo }: {
               <StateText>{statusBadge}</StateText>
             </StatusBadge>
           ) : null}
-          {onInfo && <svg aria-hidden="true" className="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <path d="m6 9 6 6 6-6" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>}
+          {onInfo && <DestinationIcon name="down" size="size-3.5" />}
         </span>
       ) : null}
       <span className="flex min-w-0 max-w-full items-center gap-1.5 overflow-hidden">

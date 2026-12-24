@@ -2,6 +2,7 @@ import { memo } from "react";
 import type { DragEvent } from "react";
 import type { ContextMenuPosition } from "@pablozaiden/webapp/web";
 import type { WorkspaceFileNode } from "@/shared";
+import { ActionIcon } from "../common/Icons";
 
 interface WorkspaceFileTreeNodesProps {
   path: string;
@@ -19,24 +20,6 @@ interface WorkspaceFileTreeNodesProps {
   onToggleDirectory: (path: string) => Promise<void>;
   onOpenFile: (path: string) => Promise<void>;
   onContextMenu: (node: WorkspaceFileNode, position: ContextMenuPosition) => void;
-}
-
-function Chevron({ expanded }: { expanded: boolean }) {
-  return (
-    <svg className={`h-4 w-4 shrink-0 transition-transform ${expanded ? "rotate-90" : ""}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-      <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
-    </svg>
-  );
-}
-
-function EntryIcon({ directory }: { directory: boolean }) {
-  return (
-    <svg className={`h-4 w-4 shrink-0 ${directory ? "text-(--wapp-primary)" : "text-(--wapp-muted)"}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-      <path strokeLinecap="round" strokeLinejoin="round" d={directory
-        ? "M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z"
-        : "M7 3h7l5 5v13a1 1 0 01-1 1H7a1 1 0 01-1-1V4a1 1 0 011-1z"} />
-    </svg>
-  );
 }
 
 function WorkspaceFileTreeNodesComponent(props: WorkspaceFileTreeNodesProps) {
@@ -107,8 +90,8 @@ function WorkspaceFileTreeNodesComponent(props: WorkspaceFileTreeNodesProps) {
             className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm whitespace-nowrap md:min-h-9"
             style={{ paddingLeft: `${depth * 14 + 8}px` }}
           >
-            {isDirectory ? <Chevron expanded={isExpanded} /> : <span className="w-4 shrink-0" />}
-            <EntryIcon directory={isDirectory} />
+            {isDirectory ? <ActionIcon name="next" size="size-4" className={`transition-transform ${isExpanded ? "rotate-90" : ""}`} /> : <span className="w-4 shrink-0" />}
+            <ActionIcon name={isDirectory ? "folder" : "document"} size="size-4" />
             <span>{entry.name}</span>
           </button>
         </div>

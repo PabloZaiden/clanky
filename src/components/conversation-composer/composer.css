@@ -286,7 +286,6 @@
   right: 0;
   top: 3px;
   padding: 0;
-  color: var(--wapp-muted);
 }
 
 @container (width < 600px) {
