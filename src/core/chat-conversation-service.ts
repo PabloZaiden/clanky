@@ -1412,10 +1412,11 @@ export class ChatConversationService implements ChatConversationPort {
       && (event.type === "session.status" && event.status !== "idle"
         || event.type === "message.start" || messageEvent && !native.executing)) {
       // A background child can trigger another principal turn without a new user prompt.
-      if (!native.executing && !native.activeTurn && event.type === "session.status" && event.status === "busy"
-        && event.sourceEventId) {
+      const turnId = event.scope.native?.turnId ?? ("messageId" in event ? event.messageId : event.sourceEventId);
+      if (!native.executing && !native.activeTurn && turnId
+        && (messageEvent || event.type === "session.status" && event.status === "busy")) {
         native.measurement = {
-          id: `native:${native.binding.nativeId}:${event.sourceEventId}`,
+          id: `native:${native.binding.nativeId}:${turnId}`,
           startedAt: createTimestamp(), model: streamState.chat.config.model, tools: new Map(),
           baseline: harnessActivityService.usageFor(native.binding, native.backend)?.snapshot,
           freshSession: false,
