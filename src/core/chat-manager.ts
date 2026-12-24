@@ -196,6 +196,7 @@ export class ChatManager {
     const failures: unknown[] = [];
     for (const shutdown of [
       () => this.services.interaction.shutdown(),
+      () => this.services.trash.drain(),
       () => this.services.conversation.shutdown(),
       () => this.services.session.shutdown(),
     ]) {
