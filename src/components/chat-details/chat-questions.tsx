@@ -1,14 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { ErrorState } from "@pablozaiden/webapp/web";
 import type { Chat, TranscriptMessage } from "@/shared";
 import type { HarnessQuestionRequest } from "@/shared/harness-questions";
 import type { QuestionInfo } from "@/shared/harness-events";
-import { formatHarnessQuestions, isQuestionOpen } from "@/shared/harness-questions";
+import { formatHarnessQuestions, isQuestionOpen, MAX_QUESTION_ANSWER_LENGTH } from "@/shared/harness-questions";
 import { apiRequest } from "../../lib/api-client";
 import { getClankyClientId } from "../../lib/clanky-client-id";
 import {
-  clearStoredConversationComposerDraft,
+  answerDraftId,
   createConversationComposerDraftPersistence,
   getStoredConversationComposerDraft,
 } from "../../lib/conversation-composer-drafts";
@@ -100,9 +100,8 @@ function allowsText(question: QuestionInfo): boolean {
   return question.custom !== false && question.valueType !== "number" && question.valueType !== "integer";
 }
 
-function answerDraftId(chatId: string, requestId: string, index: number): string {
-  // Keep the chat reference after the colon for the composer's shared-chat storage policy.
-  return `answer-${encodeURIComponent(requestId)}-${index}:${chatId}`;
+function answerLimit(question: QuestionInfo): number {
+  return Math.min(question.maxLength ?? MAX_QUESTION_ANSWER_LENGTH, MAX_QUESTION_ANSWER_LENGTH);
 }
 
 function QuestionField({
@@ -119,12 +118,26 @@ function QuestionField({
   const name = `question-${requestId}-${index}`;
   const attachmentControl = useRef<ImageAttachmentControlHandle>(null);
   const textAnswer = allowsText(question);
+  const limit = answerLimit(question);
+  const overLimit = textAnswer && custom.length > limit;
+  const textarea = useRef<HTMLTextAreaElement>(null);
+  const voiceFocused = useRef(false);
+  useLayoutEffect(() => {
+    const field = textarea.current;
+    if (!voice && voiceFocused.current && field) {
+      voiceFocused.current = false;
+      field.focus({ preventScroll: true });
+      field.setSelectionRange(field.value.length, field.value.length);
+    }
+  }, [voice]);
   const label = question.options.length ? "Other answer" : "Your answer";
   const audioOwner = useVoiceAudioOwner();
   const inputClass = "mt-1 block w-full rounded border border-gray-200 bg-transparent px-2 py-1.5 text-sm text-gray-900 dark:border-gray-700 dark:text-gray-100";
 
   return (
-    <fieldset disabled={disabled} aria-label={numbered ? `Answer ${index + 1}` : "Answer"} className="min-w-0 space-y-2">
+    <fieldset disabled={disabled} aria-label={numbered ? `Answer ${index + 1}` : "Answer"} className="min-w-0 space-y-2"
+      onFocusCapture={() => { voiceFocused.current = !!voice; }}
+      onBlurCapture={() => { voiceFocused.current = false; }}>
       {numbered && <legend className="text-sm font-medium">{index + 1}.</legend>}
       {question.options.map((option) => (
         <label key={option.label} className="flex cursor-pointer items-start gap-2 text-sm">
@@ -146,8 +159,8 @@ function QuestionField({
           <label className="min-w-0 flex-1 text-xs text-gray-500 dark:text-gray-400">
             {label}
             {textAnswer ? (
-              <textarea aria-label={label} rows={3} className={`${inputClass} resize-y`}
-                minLength={question.minLength} maxLength={question.maxLength} value={custom}
+              <textarea ref={textarea} aria-label={label} rows={3} className={`${inputClass} resize-y`}
+                minLength={question.minLength} maxLength={limit} aria-invalid={overLimit} value={custom}
                 onPaste={(event) => attachmentControl.current?.handlePaste(event)}
                 onChange={(event) => onCustom(event.target.value)} />
             ) : (
@@ -165,6 +178,9 @@ function QuestionField({
           )}
         </div>
       )}
+      {overLimit && <p role="alert" className="text-xs text-red-600 dark:text-red-400">
+        Shorten this answer to {limit} characters ({custom.length} entered).
+      </p>}
       {textAnswer && (
         <ImageAttachmentControl
           ref={attachmentControl}
@@ -218,24 +234,24 @@ function QuestionForm({
   const operation = useRef<AbortController | null>(null);
   useEffect(() => () => operation.current?.abort(), []);
   const disabled = readOnly || submitting || stopping || request.status !== "pending";
-  const answers = values.map((selection, index) => custom[index]?.trim() ? [...selection, custom[index]!.trim()] : selection);
+  const answers = values.map((selection, index) => custom[index]?.trim() ? [...selection, custom[index]!] : selection);
   const [voiceIndex, setVoiceIndex] = useState(0);
   const canDictate = transcriptionAvailable && !disabled;
   const voice = useVoiceRecorder({
     enabled: canDictate,
     onTranscript(text) {
       if (!canDictate) return;
-      const question = request.questions[voiceIndex]!;
       const current = custom[voiceIndex]!;
       const answer = current && !/\s$/.test(current) ? `${current} ${text}` : current + text;
-      if (question.maxLength !== undefined && answer.length > question.maxLength) {
-        setError(`The dictated answer exceeds the ${question.maxLength} character limit.`);
-        return;
-      }
       updateCustom(voiceIndex, answer);
     },
   });
   const dictating = voice.status !== "idle";
+  const canSubmit = !disabled && !dictating && !processing.some(Boolean) && answers.every((answer, index) => {
+    const question = request.questions[index]!;
+    if (allowsText(question) && custom[index]!.length > answerLimit(question)) return false;
+    return answer.length > 0 || attachments[index]!.length > 0 || question.required === false;
+  });
   const cancelVoice = voice.cancel;
   useEffect(() => {
     if (dictating && !canDictate) cancelVoice();
@@ -252,7 +268,7 @@ function QuestionForm({
   }
 
   async function submit(): Promise<void> {
-    if (disabled || dictating || processing.some(Boolean)) return;
+    if (!canSubmit) return;
     const controller = new AbortController();
     operation.current = controller;
     setSubmitting(true);
@@ -335,7 +351,7 @@ function QuestionForm({
           onCustom={(text) => updateCustom(index, text)} />
       ))}
       {(request.error ?? error) && <ErrorState title="Question could not be updated" description={request.error ?? error} />}
-      <button type="button" className={actionClass} disabled={disabled || dictating || processing.some(Boolean) || answers.some((answer, index) => !answer.length && !attachments[index]!.length && request.questions[index]!.required !== false)} onClick={() => void submit()}>
+      <button type="button" className={actionClass} disabled={!canSubmit} onClick={() => void submit()}>
         {submitting || request.status === "submitting" ? "Sending answer"
           : request.status === "queued" ? "Answer queued" : request.status === "unconfirmed" ? "Delivery unconfirmed" : "Send answer"}
       </button>
@@ -368,21 +384,6 @@ export function ChatQuestions({
   onAnswerInputFocusChange: (focused: boolean) => void;
 }) {
   const visible = requests.filter(isQuestionOpen);
-
-  const cleared = useRef(new Set<string>());
-  useEffect(() => {
-    const closed = new Set<string>();
-    for (const request of requests) {
-      if (request.secretIdentifier !== undefined || isQuestionOpen(request)) continue;
-      const key = `${chatId}:${request.requestId}`;
-      closed.add(key);
-      if (cleared.current.has(key)) continue;
-      request.questions.forEach((question, index) => {
-        if (allowsText(question)) clearStoredConversationComposerDraft(answerDraftId(chatId, request.requestId, index));
-      });
-    }
-    cleared.current = closed;
-  }, [chatId, requests]);
 
   useEffect(() => {
     if (!visible.length) onAnswerInputFocusChange(false);

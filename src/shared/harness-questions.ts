@@ -5,6 +5,8 @@
 import type { HarnessConversationBinding, HarnessConversationState } from "./harness-control";
 import type { HarnessEventScope, HarnessNativeReferences, QuestionInfo } from "./harness-events";
 
+export const MAX_QUESTION_ANSWER_LENGTH = 10_000;
+
 export interface HarnessQuestionRequest {
   requestId: string;
   conversation: HarnessConversationBinding;

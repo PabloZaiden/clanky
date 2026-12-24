@@ -6,6 +6,7 @@ import { z } from "zod";
 import { HarnessDiagnosticSchema } from "./harness-diagnostics";
 import { ExecutionHostBindingSchema } from "./execution-host";
 import { HARNESS_ADAPTER_IDS } from "@/shared/harness-events";
+import { MAX_QUESTION_ANSWER_LENGTH } from "@/shared/harness-questions";
 import { getMessageAttachmentKind, MESSAGE_ATTACHMENT_LIMIT } from "@/shared/message-attachments";
 import { MessageAttachmentsSchema } from "./conversation";
 import { MAX_PROVIDER_CONTINUATION_ATTEMPTS } from "@/shared/provider-limit";
@@ -77,7 +78,7 @@ export const HarnessQuestionMessageSchema = z.object({
 });
 
 export const ReplyToChatQuestionRequestSchema = z.object({
-  answers: z.array(z.array(z.string().min(1).max(10_000)).max(100)).min(1).max(100),
+  answers: z.array(z.array(z.string().min(1).max(MAX_QUESTION_ANSWER_LENGTH)).max(100)).min(1).max(100),
   attachments: z.array(MessageAttachmentsSchema).max(100).superRefine((groups, ctx) => {
     const attachments = groups.flat();
     const validation = MessageAttachmentsSchema.safeParse(attachments);
@@ -216,7 +217,7 @@ export const HarnessConversationStateSchema = z.object({
     secretIdentifier: z.string().min(1).max(128).optional(),
     status: HarnessQuestionStatusSchema,
     createdAt: z.string(), resolvedAt: z.string().optional(),
-    answers: z.array(z.array(z.string().max(10_000)).max(100)).max(100).optional(),
+    answers: z.array(z.array(z.string().max(MAX_QUESTION_ANSWER_LENGTH)).max(100)).max(100).optional(),
     attachmentIds: z.array(z.array(z.string()).max(MESSAGE_ATTACHMENT_LIMIT)).max(100).optional(),
     error: z.string().optional(),
     transcript: z.object({

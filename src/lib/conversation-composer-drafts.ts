@@ -6,6 +6,8 @@ import {
 } from "@/shared/message-attachments";
 import { createLogger } from "@pablozaiden/webapp/web";
 import { decodeCollaborationResourceReference } from "../shared/collaboration-reference";
+import type { Chat } from "@/shared/chat";
+import { isQuestionOpen } from "@/shared/harness-questions";
 
 const log = createLogger("conversationComposerDrafts");
 
@@ -68,12 +70,7 @@ function normalizeDraftInput(
   };
 }
 
-function resolveStorage(
-  storage?: ConversationComposerDraftStorageLike,
-): ConversationComposerDraftStorageLike | null {
-  if (storage) {
-    return storage;
-  }
+function resolveStorage(): Storage | null {
   if (typeof window === "undefined") {
     return null;
   }
@@ -90,6 +87,47 @@ function resolveStorage(
 
 function getStorageKey(conversationId: string): string {
   return clientScopedStorageKey(`${CONVERSATION_COMPOSER_DRAFT_STORAGE_PREFIX}${encodeURIComponent(conversationId)}`);
+}
+
+const ANSWER_PREFIX = "answer-";
+
+export function answerDraftId(chatId: string, requestId: string, index: number): string {
+  // Keep the chat reference after the first colon for the shared-chat storage policy.
+  return `${ANSWER_PREFIX}${encodeURIComponent(requestId)}-${index}:${chatId}`;
+}
+
+export function reconcileAnswerDrafts(chats: readonly Chat[]): void {
+  if (!chats.length) return;
+  const storage = resolveStorage();
+  if (!storage) return;
+  const prefix = CONVERSATION_COMPOSER_DRAFT_STORAGE_PREFIX + ANSWER_PREFIX;
+  const saved = new Map<string, string[]>();
+  try {
+    for (let i = 0; i < storage.length; i++) {
+      const key = storage.key(i);
+      if (!key?.startsWith(prefix)) continue;
+      const suffix = key.slice(key.indexOf(encodeURIComponent(":")));
+      const keys = saved.get(suffix) ?? [];
+      keys.push(key);
+      saved.set(suffix, keys);
+    }
+  } catch (error) {
+    log.warn("Failed to enumerate answer drafts", { error: String(error) });
+    return;
+  }
+  if (!saved.size) return;
+  for (const { config, state } of chats) {
+    const keys = saved.get(clientScopedStorageKey(encodeURIComponent(`:${config.id}`)));
+    if (!keys || state.harness?.integrity === "invalid") continue;
+    const open = new Set<string>();
+    for (const request of state.harness?.questions ?? []) {
+      if (request.secretIdentifier !== undefined || !isQuestionOpen(request)) continue;
+      request.questions.forEach((_, index) => open.add(getStorageKey(answerDraftId(config.id, request.requestId, index))));
+    }
+    for (const key of keys) {
+      if (!open.has(key)) removeStoredDraft(storage, key);
+    }
+  }
 }
 
 function isSharedConversation(conversationId: string): boolean {
@@ -168,7 +206,7 @@ export function getStoredConversationComposerDraft(
     return null;
   }
 
-  const storage = resolveStorage(dependencies.storage);
+  const storage = dependencies.storage ?? resolveStorage();
   if (!storage) {
     return null;
   }
@@ -232,7 +270,7 @@ export function saveStoredConversationComposerDraft(
     return;
   }
 
-  const storage = resolveStorage(dependencies.storage);
+  const storage = dependencies.storage ?? resolveStorage();
   if (!storage) {
     return;
   }
@@ -288,7 +326,7 @@ export function clearStoredConversationComposerDraft(
     return;
   }
 
-  const storage = resolveStorage(dependencies.storage);
+  const storage = dependencies.storage ?? resolveStorage();
   if (!storage) {
     return;
   }
