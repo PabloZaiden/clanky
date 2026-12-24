@@ -183,8 +183,9 @@ and fill in the model names for the features you want:
 Choose **Save**, then **Validate** beside each model you configured. The
 [Voice setup guide](voice.md#provider-settings) has provider-specific help.
 
-With an empty draft, choose **Dictate** in the composer. Confirm the recording
-to transcribe it, then review or edit the draft before choosing **Send**.
+Choose **Dictate** in the composer, even if you've already typed or attached
+files. Confirm the recording to add the transcript to the end of your draft,
+then review or edit it before choosing **Send**.
 
 Start **Live Voice** from the sidebar waveform beside Quick Chat. Try
 "Which chats need my input?" or "Open my project workspace." Review and approve

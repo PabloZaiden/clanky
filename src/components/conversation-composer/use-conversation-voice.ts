@@ -13,23 +13,19 @@ export interface ConversationVoiceController {
 
 export function useConversationVoice(): ConversationVoiceController {
   const voiceSettings = useVoiceSettings({ enabled: getClankyClientCapabilities().voice });
-  const draftRef = useRef<{ setDraft: (text: string) => void; hasDraft: () => boolean } | null>(null);
+  const appendTranscriptRef = useRef<((text: string) => void) | null>(null);
 
-  const registerDraft = useCallback((
-    setDraft: (text: string) => void,
-    hasDraft: () => boolean,
-  ): (() => void) => {
-    const draft = { setDraft, hasDraft };
-    draftRef.current = draft;
+  const registerDraft = useCallback((appendTranscript: (text: string) => void) => {
+    appendTranscriptRef.current = appendTranscript;
     return () => {
-      if (draftRef.current === draft) draftRef.current = null;
+      if (appendTranscriptRef.current === appendTranscript) appendTranscriptRef.current = null;
     };
   }, []);
 
   const recorder = useVoiceRecorder({
     enabled: voiceSettings.settings.capabilities.transcription.validated,
-    canStart: () => draftRef.current?.hasDraft() === false,
-    onTranscript: (text) => draftRef.current?.setDraft(text),
+    canStart: () => appendTranscriptRef.current !== null,
+    onTranscript: (text) => appendTranscriptRef.current?.(text),
   });
 
   const composer = useMemo<ConversationComposerVoice>(() => ({

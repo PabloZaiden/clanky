@@ -255,11 +255,12 @@ camera remains available across platforms):
 
 ### Dictate from the composer
 
-Choose **Dictate** (the microphone) with an empty draft and no attachments.
-Confirm the recording to transcribe it into the editor, or cancel to discard
-it. Review or edit the text before sending. If transcription fails, you can
-retry. While the agent is working, sending queues the message just like
-a typed draft. Live Voice and dictation cannot use audio at the same time.
+Choose **Dictate** (the microphone). Confirm the recording to fill the editor
+or append a new paragraph after existing text. Your attachments stay in place.
+Cancel to discard only the recording. Review or edit the text before sending.
+If transcription fails, you can retry. While the agent is working, sending
+queues the message just like a typed draft. Live Voice and dictation cannot
+use audio at the same time.
 
 Alternatively, hold the **send arrow** until a
 microphone button appears above it. Drag the mouse or finger onto that button

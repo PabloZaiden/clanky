@@ -96,7 +96,7 @@ function ConversationComposerInner(
     composerTextareaRef, message, !showVoicePanel && !hideForQuestionAnswer,
   );
   const liveVoiceBusy = useLiveVoiceBusy();
-  const canDictate = voice?.available && !liveVoiceBusy && !controlsDisabled && !hasContent;
+  const canDictate = voice?.available && !liveVoiceBusy && !controlsDisabled;
   const voicePanelWasVisibleRef = useRef(false);
 
   useEffect(() => {
@@ -119,6 +119,20 @@ function ConversationComposerInner(
       data-compact={viewportHeight < 390 || undefined}
       data-short={viewportHeight < 235 || undefined}
     >
+      {/* Keep preview URLs alive while dictation replaces the editor. */}
+      {attachmentsEnabled && (
+        <ImageAttachmentControl
+          ref={attachmentControlRef}
+          attachments={attachments}
+          onChange={setAttachments}
+          disabled={controlsDisabled || showVoicePanel}
+          iconOnly
+          showTrigger={false}
+          showPreviewList={false}
+          showErrorText={false}
+          onErrorChange={setAttachmentError}
+        />
+      )}
       {showVoicePanel && voice ? (
         <VoiceListeningPanel voice={voice} />
       ) : (
@@ -130,19 +144,6 @@ function ConversationComposerInner(
         >
           <div className="clanky-composer-dock">
             <label htmlFor={messageInputId} className="sr-only">Message</label>
-            {attachmentsEnabled && (
-              <ImageAttachmentControl
-                ref={attachmentControlRef}
-                attachments={attachments}
-                onChange={setAttachments}
-                disabled={controlsDisabled}
-                iconOnly
-                showTrigger={false}
-                showPreviewList={false}
-                showErrorText={false}
-                onErrorChange={setAttachmentError}
-              />
-            )}
             <div className="clanky-composer-feedback">
               {notice && (
                 <div className="flex items-center justify-between gap-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-100">
