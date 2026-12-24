@@ -2,7 +2,7 @@ import type {
   ComposerAttachment,
   ModelConfig,
 } from "@/shared";
-import type { VoiceRecorderStatus } from "../../hooks/useVoiceRecorder";
+import type { UseVoiceRecorderResult } from "../../hooks/useVoiceRecorder";
 
 export interface ConversationComposerSubmission {
   message: string | null;
@@ -32,18 +32,8 @@ export interface ConversationComposerStatus {
   onCancel?: () => void;
 }
 
-export interface ConversationComposerVoice {
+export interface ConversationComposerVoice extends UseVoiceRecorderResult {
   available: boolean;
-  status: VoiceRecorderStatus;
-  stream: MediaStream | null;
-  elapsedMs: number;
-  error: string | null;
-  canRetryTranscription: boolean;
-  start: () => Promise<void>;
-  retry: () => Promise<void>;
-  stop: () => void;
-  cancel: () => void;
-  dismissError: () => void;
   registerDraft: (appendTranscript: (text: string) => void) => () => void;
 }
 

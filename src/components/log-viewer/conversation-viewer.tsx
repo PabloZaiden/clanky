@@ -263,12 +263,12 @@ const ConversationPresentation = memo(function ConversationPresentation({
         className={`clanky-thread dark-scrollbar min-w-0 overflow-x-hidden overflow-y-auto ${!maxHeight ? "flex-1 min-h-0" : ""}`}
         style={maxHeight ? { maxHeight } : undefined}
       >
-        {isEmpty ? (
-          <div
-            ref={contentRef}
-            className="clanky-thread-history flex min-h-full w-full flex-col"
-            data-testid="conversation-transcript"
-          >
+        <div
+          ref={contentRef}
+          className={`clanky-thread-history flex w-full flex-col ${isEmpty ? "min-h-full" : ""}`}
+          data-testid="conversation-transcript"
+        >
+          {isEmpty ? (
             <div className="flex h-32 shrink-0 items-center justify-center text-gray-500 text-xs sm:text-sm">
               {hasActiveWork ? (
                 <ActivityIndicator className="rounded-md py-0.5 text-left text-base text-gray-400 dark:text-white/28">
@@ -278,12 +278,9 @@ const ConversationPresentation = memo(function ConversationPresentation({
                 "No messages yet"
               )}
             </div>
-            {scrollContentFooter?.(renderMessage)}
-          </div>
-        ) : (
-          <div ref={contentRef} className="clanky-thread-history flex w-full flex-col" data-testid="conversation-transcript">
-            {transcriptHistoryActions}
-            {visibleEntries.map((entry, index) => {
+          ) : transcriptHistoryActions}
+          {visibleEntries.map(
+            (entry, index) => {
               const spacingClass = getEntrySpacingClass(entry, visibleEntries[index - 1]);
               if (entry.type === "message") {
                 return renderMessage(entry.data, entry.showTimestamp, entry.showDate, spacingClass);
@@ -362,15 +359,15 @@ const ConversationPresentation = memo(function ConversationPresentation({
                   />
                 );
               }
-            })}
-            {shouldShowWorkingIndicator && (
-              <ActivityIndicator className="mt-4 rounded-md py-0.5 text-left text-base text-gray-400 dark:text-white/28" data-testid="working-indicator">
-                <span>Thinking…</span>
-              </ActivityIndicator>
-            )}
-            {scrollContentFooter?.(renderMessage)}
-          </div>
-        )}
+            },
+          )}
+          {shouldShowWorkingIndicator && (
+            <ActivityIndicator className="mt-4 rounded-md py-0.5 text-left text-base text-gray-400 dark:text-white/28" data-testid="working-indicator">
+              <span>Thinking…</span>
+            </ActivityIndicator>
+          )}
+          {scrollContentFooter?.(renderMessage)}
+        </div>
       </div>
       {fileLinkContext && (
         <ImageViewerModal

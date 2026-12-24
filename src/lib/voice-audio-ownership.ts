@@ -108,10 +108,14 @@ export function acquireVoiceAudio(kind: AudioKind, stop?: () => void): () => voi
   };
 }
 
-export function useLiveVoiceBusy(): boolean {
+export function useVoiceAudioOwner(): AudioKind | undefined {
   return useSyncExternalStore(
     (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    () => owner?.kind === "live",
-    () => false,
+    () => owner?.kind,
+    () => undefined,
   );
+}
+
+export function useLiveVoiceBusy(): boolean {
+  return useVoiceAudioOwner() === "live";
 }

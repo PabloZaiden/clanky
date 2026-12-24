@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
 import { isStandaloneChat, type Chat } from "@/shared";
+import { reconcileAnswerDrafts } from "../lib/conversation-composer-drafts";
 import {
   hasSameChatPresentation,
   reuseChatSnapshotPresentation,
@@ -15,6 +16,10 @@ export function useOwnedChatActivityState() {
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const mountedRef = useRef(true);
   const retainedRef = useRef(new Map<string, Set<{ active: boolean }>>());
+
+  useEffect(() => {
+    reconcileAnswerDrafts(chats);
+  }, [chats]);
 
   const publish = useCallback((next: Chat[]): void => {
     const previous = displayedRef.current;

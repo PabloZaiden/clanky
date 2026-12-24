@@ -45,6 +45,7 @@ export interface ChatTranscriptProps {
   loadingTranscript: boolean;
   onChatSnapshot: (nextChat: Chat) => void;
   onQuestionAnswerFocusChange: (focused: boolean) => void;
+  transcriptionAvailable: boolean;
   onReadAloud: (messageId: string) => void;
   readAloudAvailable: boolean;
   playingReadAloudKey: string | null;

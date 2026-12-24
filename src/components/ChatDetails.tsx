@@ -167,6 +167,7 @@ export function ChatDetails({
   const chatCapabilities = chat?.state.harness?.capabilities;
   const nativeActivityAvailable = Boolean(chatCapabilities && chatCapabilities.activity !== "unavailable");
   const activityVisible = isVisible && (showActivity || (isEmbedded && embeddedActivity));
+  const conversationVisible = isVisible && contentView === "conversation" && !activityVisible;
   const saved = useSavedSubagents("chat", chatId, {
     enabled: Boolean(isVisible && chat && (!nativeActivityAvailable || activityVisible)),
   });
@@ -507,7 +508,7 @@ export function ChatDetails({
             ref={composerRef}
             {...composerProps}
             disabled={Boolean(composerProps.disabled) || editingQueuedMessageId !== null}
-            questionAnswerInputFocused={contentView === "conversation" && !showActivity && !embeddedActivity && questionAnswerInputFocused}
+            questionAnswerInputFocused={conversationVisible && questionAnswerInputFocused}
           />
         )}
         <ConfirmDialog
@@ -573,6 +574,7 @@ export function ChatDetails({
             loadingTranscript={loadingTranscript}
             onChatSnapshot={applyChatSnapshot}
             onQuestionAnswerFocusChange={setQuestionAnswerInputFocused}
+            transcriptionAvailable={voice.composer.available && conversationVisible}
             onReadAloud={handleReadAloud}
             readAloudAvailable={
               voice.speechAvailable && !liveVoiceBusy

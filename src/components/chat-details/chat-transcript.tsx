@@ -23,6 +23,7 @@ export function ChatTranscript({
   loadingTranscript,
   onChatSnapshot,
   onQuestionAnswerFocusChange,
+  transcriptionAvailable,
   onReadAloud,
   readAloudAvailable,
   playingReadAloudKey,
@@ -115,6 +116,7 @@ export function ChatTranscript({
             questionMessages={questionMessages}
             renderMessage={renderMessage}
             readOnly={readOnly}
+            transcriptionAvailable={transcriptionAvailable}
             onChatSnapshot={onChatSnapshot}
             onAnswerInputFocusChange={onQuestionAnswerFocusChange}
           />
