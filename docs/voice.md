@@ -75,7 +75,7 @@ Quick Chat in the sidebar.
   its model when Quick Chat's model changes), so your voice conversation
   continues seamlessly across sessions.
   - The persistent `Live Voice` chat stays hidden from **Active Work**,
-    **Recent activity**, and `clanky_recent_work` while healthy so it does not
+    **Activity** on Home, and `clanky_recent_work` while healthy so it does not
     clutter routine work lists, while remaining visible inside its workspace
     with a `Live Voice` badge and still surfacing in **Needs attention**
     (as well as `clanky_waiting_work` for pending permissions/questions, or

@@ -116,7 +116,7 @@ ellipsis. Use framework dialogs and menus; they own Enter/Escape behavior,
 red/last destructive items, and compact status-dot sidebar badges.
 
 Chat sidebar entries and dashboard chat lists (Home **Needs attention** and
-**Recent activity**, workspace **Activity** and **History**, and worker
+**Activity**, workspace **Activity** and **History**, and worker
 **Chats**) expose **Mark as Done** and **Delete** through framework
 `swipeActions` / `SwipeActions`. Drag left to reveal the actions without
 selecting the chat or closing the mobile drawer. Active, workspace,
