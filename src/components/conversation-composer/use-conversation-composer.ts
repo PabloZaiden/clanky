@@ -428,9 +428,10 @@ export function useConversationComposer({
   const registerDraft = voice?.registerDraft;
   const cancelVoice = voice?.cancel;
   useEffect(() => registerDraft?.((text) => {
-    const current = messageRef.current.trim();
-    setMessage(current ? `${current}\n\n${text}` : text);
-  }, hasDraft), [setMessage, registerDraft, hasDraft]);
+    const current = messageRef.current;
+    const separator = current.endsWith("\n\n") ? "" : current.endsWith("\n") ? "\n" : "\n\n";
+    setMessage(current.trim() ? `${current}${separator}${text}` : text);
+  }), [setMessage, registerDraft]);
 
   useEffect(() => cancelVoice, [cancelVoice, draftId]);
 

@@ -44,10 +44,7 @@ export interface ConversationComposerVoice {
   stop: () => void;
   cancel: () => void;
   dismissError: () => void;
-  registerDraft: (
-    setDraft: (text: string) => void,
-    hasDraft: () => boolean,
-  ) => () => void;
+  registerDraft: (appendTranscript: (text: string) => void) => () => void;
 }
 
 export interface ConversationComposerProps {

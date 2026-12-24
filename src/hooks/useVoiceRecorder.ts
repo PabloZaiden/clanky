@@ -302,7 +302,7 @@ export function useVoiceRecorder({
     }
     if (canStartRef.current && !canStartRef.current()) {
       releaseStartLock(generation);
-      setError("Clear the composer before starting voice input.");
+      setError("The message editor is unavailable.");
       setStatus("error");
       return;
     }
