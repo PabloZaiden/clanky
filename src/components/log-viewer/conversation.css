@@ -12,7 +12,7 @@
 
 /* A non-overlay scrollbar consumes part of the composer's end gutter. */
 [data-chat-reading-area] .clanky-thread-history {
-  padding-inline-end: max(0px, var(--thread-gutter) - (100cqw - 100%));
+  padding-inline-end: max(0px, var(--thread-gutter) - var(--thread-scrollbar, 0px));
 }
 
 .clanky-thread-history > [data-message-role="assistant"]:last-child {
@@ -139,7 +139,7 @@
   transform: rotate(135deg);
 }
 
-@container (width < 600px) {
+.clanky-thread[data-narrow] {
   .clanky-thread-history {
     --thread-gutter: 10px;
     line-height: 1.41;
@@ -155,6 +155,14 @@
 
   .clanky-message-body .markdown-table th:first-child:nth-last-child(2) {
     width: 56%;
+  }
+}
+
+/* Layout measurements must see the final metrics in the same frame. */
+@media (prefers-reduced-motion: reduce) {
+  .clanky-thread-history,
+  .clanky-thread-history * {
+    transition-property: none;
   }
 }
 

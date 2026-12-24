@@ -67,7 +67,7 @@ export function ChatTranscript({
 
   return (
     <div
-      className="@container flex min-h-0 min-w-0 flex-1 flex-col"
+      className="flex min-h-0 min-w-0 flex-1 flex-col"
       onClick={previewLinks.onClick}
     >
       {lifecycleError && (

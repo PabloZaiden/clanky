@@ -10,6 +10,31 @@ function isNearBottom(element: HTMLElement): boolean {
   return element.scrollHeight - element.scrollTop - element.clientHeight <= BOTTOM_THRESHOLD_PX;
 }
 
+// A size query around the history makes WebKit restyle every message on every
+// frame of a sidebar toggle. Only the breakpoint and scrollbar affect the CSS.
+function fitTranscript(container: HTMLElement) {
+  const width = container.offsetWidth;
+  const scrollbar = `${width - container.clientWidth}px`;
+  container.toggleAttribute("data-narrow", width < 600);
+  if (container.style.getPropertyValue("--thread-scrollbar") !== scrollbar) {
+    container.style.setProperty("--thread-scrollbar", scrollbar);
+  }
+}
+
+function readingAnchor(container: HTMLElement, content: HTMLElement) {
+  const top = container.getBoundingClientRect().top;
+  const rows = content.children;
+  let start = 0;
+  let end = rows.length;
+  while (start < end) {
+    const mid = Math.floor((start + end) / 2);
+    if (rows[mid]!.getBoundingClientRect().bottom <= top) start = mid + 1;
+    else end = mid;
+  }
+  const row = rows.item(start);
+  return row && { row, offset: row.getBoundingClientRect().top - top };
+}
+
 export function useStickyBottomScroll(dependencies: DependencyList, readingWindow?: ConversationViewerProps["readingWindow"]) {
   const visible = useDocumentVisibility();
   const positions = useContext(ChatReadingPositions);
@@ -95,7 +120,9 @@ export function useStickyBottomScroll(dependencies: DependencyList, readingWindo
 
   useLayoutEffect(() => {
     const container = containerRef.current;
-    if (!container || !scrollKey || !positions) return;
+    if (!container || !scrollKey) return;
+    fitTranscript(container);
+    if (!positions) return;
     const position = positions.get(scrollKey);
     const anchor = position && container.querySelector<HTMLElement>(`[data-message-anchor="${CSS.escape(position.message)}"]`);
     isPinnedToBottomRef.current = true;
@@ -133,11 +160,14 @@ export function useStickyBottomScroll(dependencies: DependencyList, readingWindo
     let clientHeight = container.clientHeight;
     let clientWidth = container.clientWidth;
     let scrollTop = container.scrollTop;
+    const content = contentRef.current;
+    let anchor = content && !isPinnedToBottomRef.current ? readingAnchor(container, content) : null;
     const recordLayout = () => {
       scrollHeight = container.scrollHeight;
       clientHeight = container.clientHeight;
       clientWidth = container.clientWidth;
       scrollTop = container.scrollTop;
+      anchor = content && !isPinnedToBottomRef.current ? readingAnchor(container, content) : null;
     };
     const handleWheel = (event: WheelEvent) => {
       if (!event.defaultPrevented && event.deltaY < 0) {
@@ -176,14 +206,8 @@ export function useStickyBottomScroll(dependencies: DependencyList, readingWindo
         || clientHeight !== container.clientHeight
         || clientWidth !== container.clientWidth;
       const scrollChanged = scrollTop !== container.scrollTop;
-      recordLayout();
       // Reflow and viewport resizing can move the scroll without user input.
-      if (layoutChanged || !scrollChanged) {
-        if (isPinnedToBottomRef.current) {
-          scrollToBottomIfPinned();
-        }
-        return;
-      }
+      if (layoutChanged || !scrollChanged) return;
       const isCurrentlyNearBottom = isNearBottom(container);
       if (
         animationFrameRef.current !== null &&
@@ -193,6 +217,7 @@ export function useStickyBottomScroll(dependencies: DependencyList, readingWindo
         cancelScheduledScroll();
       }
       isPinnedToBottomRef.current = isCurrentlyNearBottom;
+      recordLayout();
     };
 
     container.addEventListener("scroll", updatePinnedState, { passive: true });
@@ -200,11 +225,16 @@ export function useStickyBottomScroll(dependencies: DependencyList, readingWindo
     container.addEventListener("keydown", handleKeyDown);
     container.addEventListener("touchstart", handleTouchStart, { passive: true });
     container.addEventListener("touchmove", handleTouchMove, { passive: true });
-    const content = contentRef.current;
     const observer = typeof ResizeObserver !== "undefined" && content
       ? new ResizeObserver(() => {
+        if (scrollKey) fitTranscript(container);
+        // Correct the position before paint. Waiting for another animation
+        // frame exposes earlier messages throughout a sidebar transition.
         if (isPinnedToBottomRef.current) {
-          scrollToBottomIfPinned();
+          container.scrollTop = container.scrollHeight;
+        } else if (anchor && clientWidth !== container.clientWidth && anchor.row.parentElement === content) {
+          container.scrollTop += anchor.row.getBoundingClientRect().top
+            - container.getBoundingClientRect().top - anchor.offset;
         }
         recordLayout();
       })
@@ -222,7 +252,7 @@ export function useStickyBottomScroll(dependencies: DependencyList, readingWindo
       container.removeEventListener("touchmove", handleTouchMove);
       observer?.disconnect();
     };
-  }, [visible, cancelScheduledScroll, scrollToBottomIfPinned, releaseBottomPin]);
+  }, [visible, scrollKey, cancelScheduledScroll, releaseBottomPin]);
 
   useLayoutEffect(() => {
     const resuming = visible && !wasVisibleRef.current;

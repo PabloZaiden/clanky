@@ -28,7 +28,10 @@ export function useComposerLayout(
     const available = (readingArea?.clientHeight ?? 0) + surface.offsetHeight;
     const reserved = surface.scrollHeight - field.offsetHeight;
     const line = Number.parseFloat(getComputedStyle(field).lineHeight);
-    const cap = Math.max(1, Math.min(lineLimit(), Math.floor((available / 2 - reserved) / line)));
+    // The attachment tray may take the editor past half the pane. Prefer two
+    // visible lines to scrolling after the first wrap when both still fit.
+    const minimum = available - reserved >= 2 * line ? 2 : 1;
+    const cap = Math.max(minimum, Math.min(lineLimit(), Math.floor((available / 2 - reserved) / line)));
     mirror.value = field.value;
     const rows = Math.round(mirror.scrollHeight / line);
     const height = Math.min(cap, Math.max(2, rows)) * line;
