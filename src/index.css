@@ -430,6 +430,13 @@
   box-shadow: var(--wapp-shadow);
 }
 
+@layer base {
+  [data-live-video-panel] button svg,
+  .clanky-live-camera-pip > button svg {
+    color: var(--wapp-primary);
+  }
+}
+
 .clanky-live-camera-active.wapp-action-menu-trigger {
   background: color-mix(in srgb, var(--color-emerald-500) 18%, transparent);
   color: var(--color-emerald-600);
@@ -443,7 +450,7 @@
 .clanky-composer-button {
   border: 1px solid var(--wapp-border-soft);
   background: var(--wapp-surface);
-  color: var(--wapp-muted);
+  color: var(--wapp-primary);
   box-shadow: var(--wapp-shadow);
   transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
 }

@@ -5,8 +5,11 @@ import {
   type TerminalSpecialKey,
 } from "../../utils/terminal-keys";
 import { Button } from "@pablozaiden/webapp/web";
+import { TERMINAL_THEME } from "@/shared/terminal-palette";
+import { ActionIcon, ArrowDownIcon, ArrowUpIcon, CloseIcon } from "../common/Icons";
 
 const btnClass = "min-h-10 shrink-0 whitespace-nowrap rounded-md !px-2 !font-mono !text-sm !text-[#a2adba] hover:!bg-white/10 aria-pressed:!bg-white/20";
+const keyBarStyle = { WebkitOverflowScrolling: "touch", "--wapp-primary": TERMINAL_THEME.brightCyan } as const;
 
 export interface FocusModeBarProps {
   terminalModifiers: TerminalModifierState;
@@ -42,7 +45,7 @@ export function FocusModeBar({
     >
       <div
         className="hide-scrollbar flex items-center gap-1 overflow-x-auto px-1.5 py-1.5 sm:px-3.5"
-        style={{ WebkitOverflowScrolling: "touch" }}
+        style={keyBarStyle}
       >
         {onExitFocusMode && <Button preserveFocus
           variant="ghost"
@@ -52,7 +55,7 @@ export function FocusModeBar({
           aria-label="Exit focus mode"
           title="Exit focus mode"
         >
-          ✕
+          <CloseIcon className="text-(--wapp-primary)" />
         </Button>}
 
         {/* Modifier toggles */}
@@ -92,7 +95,7 @@ export function FocusModeBar({
             aria-label="Clear modifiers"
             title="Clear modifiers"
           >
-            ✕
+            <CloseIcon className="text-(--wapp-primary)" />
           </Button>
         )}
 
@@ -104,27 +107,27 @@ export function FocusModeBar({
           tab
         </Button>
         <Button preserveFocus variant="ghost" size="xs" className={btnClass} aria-label="Enter" onClick={() => sendEncodedTerminalKey("Enter")}>
-          ⏎
+          <ActionIcon name="enter" size="size-4" />
         </Button>
         <Button preserveFocus variant="ghost" size="xs" className={btnClass} aria-label="Backspace" onClick={() => sendEncodedTerminalKey("Backspace")}>
-          ⌫
+          <ActionIcon name="backspace" size="size-4" />
         </Button>
         <Button preserveFocus variant="ghost" size="xs" className={btnClass} aria-label="Space" onClick={() => sendEncodedTerminalKey("Space")}>
-          ␣
+          <ActionIcon name="space" size="size-4" />
         </Button>
 
         {/* Arrow keys */}
         <Button preserveFocus variant="ghost" size="xs" className={btnClass} aria-label="Arrow left" onClick={() => sendEncodedTerminalKey("ArrowLeft")}>
-          ←
+          <ArrowUpIcon className="-rotate-90 text-(--wapp-primary)" />
         </Button>
         <Button preserveFocus variant="ghost" size="xs" className={btnClass} aria-label="Arrow up" onClick={() => sendEncodedTerminalKey("ArrowUp")}>
-          ↑
+          <ArrowUpIcon className="text-(--wapp-primary)" />
         </Button>
         <Button preserveFocus variant="ghost" size="xs" className={btnClass} aria-label="Arrow down" onClick={() => sendEncodedTerminalKey("ArrowDown")}>
-          ↓
+          <ArrowDownIcon className="text-(--wapp-primary)" />
         </Button>
         <Button preserveFocus variant="ghost" size="xs" className={btnClass} aria-label="Arrow right" onClick={() => sendEncodedTerminalKey("ArrowRight")}>
-          →
+          <ArrowUpIcon className="rotate-90 text-(--wapp-primary)" />
         </Button>
 
         {/* Actions */}

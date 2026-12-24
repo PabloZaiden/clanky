@@ -5,6 +5,7 @@ import {
   discoverModelVariants, getModelDisplayName, getModelOptions, groupModelsByProvider, makeModelKey,
 } from "../ModelSelector";
 import { SlidersIcon } from "../common";
+import { ActionIcon } from "../common/Icons";
 import { ActivitySpinner } from "../log-viewer/activity-spinner";
 
 interface ComposerModelSelectorProps {
@@ -76,10 +77,7 @@ export const ComposerModelSelector = memo(function ComposerModelSelector({
       <button type="button" className="clanky-composer-model" aria-label="Model" title={label}
         aria-haspopup="dialog" disabled={disabled} onClick={() => setOpen(true)}>
         <span>{label}</span>
-        <svg width="15" height="15" aria-hidden="true" viewBox="0 0 24 24" fill="none"
-          stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-          <path d="m6 9 6 6 6-6" />
-        </svg>
+        <ActionIcon name="down" size="size-[15px]" />
       </button>
       <Modal isOpen={open} onClose={close} title="Model" className="clanky-chat-sheet">
         <div className="clanky-composer-choices">
@@ -116,10 +114,7 @@ export const ComposerModelSelector = memo(function ComposerModelSelector({
                       {failed === key && <small role="alert">Could not load variants. Try again.</small>}
                     </span>
                     {pending === key ? <ActivitySpinner label="Loading variants" /> : key === selected && (
-                      <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none"
-                        stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                        <path d="m5 12 4 4L19 6" />
-                      </svg>
+                      <ActionIcon name="check" size="size-5" />
                     )}
                   </button>
                 ))}

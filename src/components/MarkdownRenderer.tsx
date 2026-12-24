@@ -89,11 +89,8 @@ function MarkdownCodeBlockCopyButton({ codeText }: { codeText: string }) {
       aria-label="Copy code block"
       title="Copy code"
       onClick={() => void handleCopyCode()}
-    >
-      <span aria-hidden="true">
-        <CopyPathIcon size="h-4 w-4" />
-      </span>
-    </Button>
+      icon={<CopyPathIcon />}
+    />
   );
 }
 

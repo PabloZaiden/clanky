@@ -28,6 +28,7 @@ import {
   useHarnessInputReconciliation,
 } from "./harness-input-reconciliation";
 import { useHarnessActivity } from "./use-harness-activity";
+import { ActionIcon } from "./common/Icons";
 import { useWorkspaceReadOnly } from "../context/workspace-access-context";
 import type { Subagent, SubagentChatSummary } from "@/shared/subagent";
 import type { TranscriptFileLinkContext } from "./log-viewer";
@@ -142,9 +143,7 @@ function SubagentRow({ title, subtitle, status, workspace, location, onOpen, act
           status === "done" || status === "completed" ? "text-[var(--wapp-toast-success)]"
             : status === "failed" ? "text-[var(--wapp-danger)]" : "text-[var(--wapp-muted)]"
         }`}>{formatStatusLabel(status)}</StateText>
-        <svg aria-hidden="true" className="size-5 shrink-0 text-[var(--wapp-primary)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6">
-          <path d="m9 5 7 7-7 7" />
-        </svg>
+        <ActionIcon name="next" size="size-5" />
       </button>
       {actions}
     </div>

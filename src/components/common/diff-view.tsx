@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { FileDiff } from "@/contracts";
+import { ActionIcon } from "./Icons";
 import { getDiffFileStatusPresentation } from "../common/diff-file-status";
 
 interface DiffViewProps {
@@ -44,9 +45,7 @@ export function DiffView({ diffContent, loadingContent, expandedFiles, onExpande
                     }}
                     className="w-full flex items-center gap-2 sm:gap-3 p-2 text-left cursor-pointer hover:bg-gray-100 dark:hover:bg-neutral-800"
                   >
-                    <span className="text-gray-400 flex-shrink-0 text-sm">
-                      {isExpanded ? "▼" : "▶"}
-                    </span>
+                    <ActionIcon name={isExpanded ? "down" : "next"} size="size-3.5" />
                     <span
                       className={`font-medium flex-shrink-0 ${statusPresentation.className}`}
                     >

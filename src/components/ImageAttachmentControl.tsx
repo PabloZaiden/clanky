@@ -191,10 +191,10 @@ export function ImageAttachmentPreviewList({
                 type="button"
                 onClick={() => onRemoveAttachment(attachment.id)}
                 disabled={disabled}
-                className="rounded p-1 text-xs text-gray-500 hover:text-red-600 dark:text-gray-400 dark:hover:text-red-400 disabled:opacity-50"
+                className="rounded p-1 text-(--wapp-primary) hover:text-red-600 dark:hover:text-red-400 disabled:opacity-50"
                 aria-label={`Remove ${attachment.filename}`}
               >
-                ×
+                <CloseIcon />
               </button>
             </div>
           );
@@ -412,7 +412,7 @@ function ImageAttachmentControlInner({
             aria-label={buttonLabel}
             title={buttonLabel}
           >
-            <span aria-hidden="true" className="text-base">📎</span>
+            <PaperclipIcon className="text-(--wapp-primary)" size="size-5" />
           </button>
         ) : showTrigger ? (
           <>
@@ -422,7 +422,7 @@ function ImageAttachmentControlInner({
               disabled={disabled || attachments.length >= MESSAGE_ATTACHMENT_LIMIT}
               className={`inline-flex items-center gap-1 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-neutral-700 px-2.5 py-1.5 text-xs text-gray-700 dark:text-gray-200 hover:border-gray-400 dark:hover:border-gray-500 disabled:cursor-not-allowed disabled:opacity-50 ${compact ? "" : "text-sm"}`}
             >
-              <span aria-hidden="true">📎</span>
+              <PaperclipIcon className="text-(--wapp-primary)" />
               <span>{buttonLabel}</span>
             </button>
             {hint && (
@@ -448,7 +448,7 @@ function ImageAttachmentControlInner({
             title={clipboardButtonLabel}
             aria-busy={isReadingClipboard}
           >
-            <ClipboardPasteIcon />
+            <ClipboardPasteIcon className="text-(--wapp-primary)" />
             {!iconOnly && <span>{clipboardButtonLabel}</span>}
           </button>
         )}

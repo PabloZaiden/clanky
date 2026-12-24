@@ -11,7 +11,7 @@ import {
   TextAreaField,
   TextField,
 } from "@pablozaiden/webapp/web";
-import { ArrowDownIcon, ArrowUpIcon, CloseIcon, EditIcon } from "../common/Icons";
+import { ArrowDownIcon, ArrowUpIcon, EditIcon, TrashIcon } from "../common/Icons";
 import {
   PROMPT_TEMPLATE_LIMITS,
   PREPARE_PLAN_TEMPLATE,
@@ -180,18 +180,16 @@ export function PromptTemplatesSettingsContent() {
                   aria-label={`Move ${template.name} up`}
                   disabled={!templatesReady || saving || index === 0}
                   onClick={() => void moveTemplate(index, -1)}
-                >
-                  <ArrowUpIcon />
-                </Button>
+                  icon={<ArrowUpIcon />}
+                />
                 <Button
                   type="button"
                   size="sm"
                   aria-label={`Move ${template.name} down`}
                   disabled={!templatesReady || saving || index === orderedTemplates.length - 1}
                   onClick={() => void moveTemplate(index, 1)}
-                >
-                  <ArrowDownIcon />
-                </Button>
+                  icon={<ArrowDownIcon />}
+                />
                 {value === PREPARE_PLAN_TEMPLATE.id ? (
                   <SettingsCheckbox
                     role="switch"
@@ -208,18 +206,16 @@ export function PromptTemplatesSettingsContent() {
                       aria-label={`Edit ${template.name}`}
                       disabled={!templatesReady || saving}
                       onClick={() => setDraft({ ...template })}
-                    >
-                      <EditIcon />
-                    </Button>
+                      icon={<EditIcon />}
+                    />
                     <Button
                       type="button"
                       size="sm"
                       aria-label={`Delete ${template.name}`}
                       disabled={!templatesReady || saving}
                       onClick={() => setDeleteTarget(template)}
-                    >
-                      <CloseIcon />
-                    </Button>
+                      icon={<TrashIcon />}
+                    />
                   </>
                 )}
               </div>
