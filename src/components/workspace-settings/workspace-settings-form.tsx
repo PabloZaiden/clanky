@@ -266,7 +266,7 @@ export function WorkspaceSettingsForm({
       categories={CATEGORIES}
       category={category}
       onCategoryChange={setCategory}
-      search={{ items: searchItems }}
+      search={{ items: searchItems, keyboardNavigation: "native" }}
     >
       {validationError ? <ErrorState title="Check workspace settings" description={validationError} /> : null}
       {iconError ? <ErrorState title="Workspace icon update failed" description={iconError} /> : null}

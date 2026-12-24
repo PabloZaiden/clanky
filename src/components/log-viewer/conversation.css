@@ -120,7 +120,7 @@
   color: var(--wapp-muted);
 }
 
-.clanky-work-disclosure:hover {
+:where(:root:not([data-wapp-touch])) .clanky-work-disclosure:hover {
   color: var(--wapp-text);
 }
 
