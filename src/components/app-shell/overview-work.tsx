@@ -12,7 +12,7 @@ import { OverviewAutomationRow } from "./overview-automations";
 import { OverviewWorkItem } from "./overview-work-item";
 import { ControlRequestRow } from "../control/control-requests";
 import { usePendingControlRequests } from "../control/use-pending-control-requests";
-import { Button } from "../common";
+import { ActivityIcon, Button } from "../common";
 import { DestinationIcon, DestinationSection } from "./destination-section";
 
 const RECENT_ACTIVITY_LIMIT = 10;
@@ -103,7 +103,7 @@ export function OverviewWork({
       ) : null}
       {recentItems.length > 0 ? (
         <div className="grid items-start gap-5 @min-[740px]:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)] @min-[740px]:gap-12">
-          <DestinationSection title="Recent activity" icon={<DestinationIcon name="history" />}>
+          <DestinationSection title="Activity" icon={<ActivityIcon />}>
             <DataList>
               {recentItems.map((item) => (
                 <OverviewWorkItem
