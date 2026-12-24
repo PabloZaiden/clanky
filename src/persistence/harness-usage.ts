@@ -135,6 +135,8 @@ export async function saveHarnessUsage(
   snapshot: HarnessUsageSnapshot,
 ): Promise<UsageChange | undefined> {
   const next = HarnessUsageSnapshotSchema.parse(snapshot);
+  // Model breakdowns belong to final turn deltas, not periodic checkpoints.
+  delete next.models;
   const db = getSqlConnection();
   const userId = await requireResourcePersistenceUserId(context.kind, context.id);
   const result = await db.transaction(async (tx) => {

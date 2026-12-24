@@ -6,6 +6,7 @@ import { CHAT_TRASH_RETENTION_MS, isChatBusyStatus, isStandaloneChat, hasRemoteC
 import { createTimestamp } from "@/shared/events";
 import type { ChatTrashQuery, ChatTrashResult } from "@/contracts/schemas/chat-trash";
 import { DomainError } from "../domain/domain-error";
+import { isPersistenceError, PersistenceError } from "../persistence/errors";
 import { listDescendantChats } from "../persistence/chats";
 import {
   deleteTrashedChat,
@@ -235,10 +236,11 @@ export class ChatTrashService {
             if (!childComplete) {
               log.warn("Permanently deleting trashed subagent child with incomplete external cleanup", { parentChatId: chatId, childId });
             }
-            if (descendant.config.deletedAt) {
-              await deleteTrashedChat(childId, descendant.config.deletedAt, { allowSubagent: true });
-            } else {
-              await this.state.deletePersistedChat(childId);
+            // A failed child Trash fence must not let the parent's cascade drop its history.
+            const childDeletedAt = descendant.config.deletedAt
+              ?? (await markChatTrashed(childId, undefined, { allowSubagent: true, deletedAt }))?.config.deletedAt;
+            if (!childDeletedAt || !await deleteTrashedChat(childId, childDeletedAt, { allowSubagent: true })) {
+              throw new PersistenceError("persistence_failed", "Could not retain a subagent chat. Try deleting again.");
             }
           }
           let complete = false;
@@ -268,6 +270,7 @@ export class ChatTrashService {
   } = {}): Promise<ChatTrashResult> {
     const cutoff = options.cutoff ?? createTimestamp();
     const result: ChatTrashResult = { deletedCount: 0, failedCount: 0, failures: [] };
+    let retentionFailure: PersistenceError | undefined;
     const changedWorkspaces = new Map<string, { chatId: string; workspaceId?: string }>();
     let after: Awaited<ReturnType<typeof listTrashCleanupCandidates>>[number] | undefined;
     const processCandidate = async (candidate: NonNullable<typeof after>) => {
@@ -281,6 +284,7 @@ export class ChatTrashService {
           }
         }
       } catch (error) {
+        if (options.workspaceId && isPersistenceError(error)) retentionFailure = error;
         result.failedCount++;
         log.warn("Failed to permanently delete trashed chat", { chatId: candidate.id, error: String(error) });
         if (result.failures.length < 100) result.failures.push({
@@ -291,7 +295,11 @@ export class ChatTrashService {
     try {
       for (;;) {
         const candidates = await listTrashCleanupCandidates({ cutoff, after, workspaceId: options.workspaceId });
-        if (!candidates.length) return result;
+        if (!candidates.length) {
+          // A workspace cascade must not discard a source that failed to copy.
+          if (retentionFailure) throw retentionFailure;
+          return result;
+        }
         // Dependents (ownsGroup === 0) must finish before repository group owners (ownsGroup === 1).
         const nonOwners = candidates.filter((candidate) => candidate.ownsGroup === 0);
         const owners = candidates.filter((candidate) => candidate.ownsGroup !== 0);

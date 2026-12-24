@@ -52,6 +52,7 @@ import { DEFAULT_CHAT_NAME_TIMEOUT_MS, generateChatName } from "../utils/name-ge
 import { resolveToolCallImagePreview, getImageViewToolPath } from "./tool-call-image-preview";
 import { mergeToolCallRecord, upsertToolCallExtra, type ToolCallExtra } from "@/shared/tool-call";
 import { isPersistenceError } from "../persistence/errors";
+import { saveChatTurnStats, type TurnMeasurement } from "../persistence/chat-turn-stats";
 import { isGeneratedChatName } from "./chat-name";
 import type {
   ChatDirectoryResolution,
@@ -138,10 +139,12 @@ interface ActiveChatStream {
   stopTranscriptSynchronization?: () => void;
   native?: {
     observer: NativeChatObserver;
+    freshSession: boolean;
     binding: HarnessConversationBinding;
     backend: Backend;
     executing: boolean;
     activeTurn?: ActiveTurnState;
+    measurement?: TurnMeasurement;
     historyPromptContext?: ChatHistoryPromptContext;
     completedMessages: Set<string>;
     completedTools: Set<string>;
@@ -940,6 +943,9 @@ export class ChatConversationService implements ChatConversationPort {
       const completed = !preserveStartupFailure && shouldCompleteInterrupt
         ? await this.completeInterruptedChat(latestChat)
         : latestChat;
+      if (activeStream?.native?.measurement && shouldCompleteInterrupt) {
+        await this.finishTurnMeasurement(activeStream, "interrupted");
+      }
       this.interruptingChats.delete(chatId);
       this.scheduleQueuedMessageDrain(chatId);
       return completed;
@@ -1024,6 +1030,7 @@ export class ChatConversationService implements ChatConversationPort {
     const deleted = await markDeleted(chatId, streamState
       ? createTranscriptChangeSet(streamState.chat.state, upserts) : undefined);
     if (deleted && streamState) streamState.deletionCheckpointed = true;
+    if (deleted && stream?.native?.measurement) await this.finishTurnMeasurement(stream, "interrupted");
     return deleted;
   }
 
@@ -1086,7 +1093,7 @@ export class ChatConversationService implements ChatConversationPort {
       handle: observer, generation, completion: Promise.resolve(),
       streamState: this.createChatStreamState(chat, 1000),
       native: {
-        observer, backend, binding, executing: false,
+        observer, backend, binding, executing: false, freshSession: recover === false,
         activeTurn: persistedDeferredTurn ? {
           message: persistedDeferredTurn.message,
           persistedInTranscript: false,
@@ -1211,10 +1218,13 @@ export class ChatConversationService implements ChatConversationPort {
     }
     const interrupted = entry.native!.executing || isChatBusyStatus(latest.state.status)
       || entry.native!.pendingMessages.size > 0;
+    const isLimitFailure = isDomainError(failure) && Boolean(readProviderLimit(failure.code, failure.details));
+    if (entry.native?.measurement && (!isLimitFailure || entry.native.activeTurn?.accepted)) {
+      await this.finishTurnMeasurement(entry, transportLost ? "interrupted" : "failed");
+    }
     if (!transportLost || interrupted) await this.cancelUnobservedNativeExecution(chatId, entry);
     if (!transportLost) {
       const turn = entry.native?.activeTurn;
-      const isLimitFailure = isDomainError(failure) && Boolean(readProviderLimit(failure.code, failure.details));
       let errorOptions: MarkChatErrorOptions | undefined;
       if (isLimitFailure && turn && !turn.accepted) {
         errorOptions = {
@@ -1289,8 +1299,12 @@ export class ChatConversationService implements ChatConversationPort {
       this.runStreamExecution(stream, async () => {
         try {
           await withTimeout((async () => {
-            if (stream.native) await this.stopNativeObservation(chatId);
-            else {
+            if (stream.native) {
+              await this.stopNativeObservation(chatId);
+              if (stream.native.measurement && stream.native.backend.harness.capabilities.remoteContinuity !== 1) {
+                await this.finishTurnMeasurement(stream, "interrupted");
+              }
+            } else {
               if (stream.streamState) {
                 await this.flushChatStreamBlocksAfterMetadataReload(chatId, stream.streamState, stream.streamState.interpreter.flushActiveBlocks());
               }
@@ -1332,6 +1346,23 @@ export class ChatConversationService implements ChatConversationPort {
       } catch (disconnectError) {
         log.error("Failed to disconnect unobserved native runtime", { chatId, error: String(disconnectError) });
       }
+    }
+  }
+
+  private async finishTurnMeasurement(
+    entry: ActiveChatStream, outcome: "completed" | "interrupted" | "failed", checkpoint = false,
+  ): Promise<void> {
+    const { binding, backend, measurement: turn } = entry.native!;
+    entry.native!.measurement = undefined;
+    const finishedAt = createTimestamp();
+    const observer = checkpoint ? harnessActivityService.usageFor(binding, backend) : undefined;
+    await observer?.refresh();
+    if (!turn) return;
+    try {
+      await saveChatTurnStats(entry.streamState!.chat, binding, turn, outcome, finishedAt, observer?.snapshot);
+    } catch (error) {
+      // An accounting failure must not turn a completed prompt into a provider failure.
+      log.error("Could not record finalized turn", { chatId: binding.contextId, turnId: turn.id, error: String(error) });
     }
   }
 
@@ -1380,6 +1411,17 @@ export class ChatConversationService implements ChatConversationPort {
     if (!recovered && event.scope.kind === "principal"
       && (event.type === "session.status" && event.status !== "idle"
         || event.type === "message.start" || messageEvent && !native.executing)) {
+      // A background child can trigger another principal turn without a new user prompt.
+      const turnId = event.scope.native?.turnId ?? ("messageId" in event ? event.messageId : event.sourceEventId);
+      if (!native.executing && !native.activeTurn && turnId
+        && (messageEvent || event.type === "session.status" && event.status === "busy")) {
+        native.measurement = {
+          id: `native:${native.binding.nativeId}:${turnId}`,
+          startedAt: createTimestamp(), model: streamState.chat.config.model, tools: new Map(),
+          baseline: harnessActivityService.usageFor(native.binding, native.backend)?.snapshot,
+          freshSession: false,
+        };
+      }
       native.executing = true;
       if (!await this.reloadChatStreamMetadata(chatId, streamState)) return;
       if (!streamState.chat.state.interruptRequested && !this.interruptingChats.has(chatId)) {
@@ -1844,6 +1886,11 @@ export class ChatConversationService implements ChatConversationPort {
       if (entry.native!.executing) throw new HarnessError("harness_session_busy", "The native principal is already executing.");
       const admission = { chatId: chat.config.id, binding: entry.native!.binding, inputIds };
       await this.recordNativePromptAdmission({ ...admission, status: "unknown" });
+      const measurement = activeTurn ? {
+        id: activeTurn.message.id, model: chat.config.model, startedAt: createTimestamp(), tools: new Map<string, number>(),
+        baseline: harnessActivityService.usageFor(admission.binding, backend)?.snapshot,
+        freshSession: entry.native!.freshSession,
+      } : undefined;
       try {
         await runHarnessOperation({
           adapter: backend.harness.capabilities.adapter, operation: "prompt", conversationId: sessionId,
@@ -1864,6 +1911,8 @@ export class ChatConversationService implements ChatConversationPort {
       await onAdmitted?.();
       entry.native!.historyPromptContext = historyPromptContext;
       entry.native!.activeTurn = activeTurn;
+      entry.native!.measurement = measurement;
+      entry.native!.freshSession = false;
       entry.native!.executing = true;
       const latest = await this.state.getChatSummary(chat.config.id);
       if (!latest) throw new HarnessError("harness_session_not_found", "The chat is unavailable.");
@@ -2075,6 +2124,18 @@ export class ChatConversationService implements ChatConversationPort {
     const now = createTimestamp();
     const isInterrupted = !streamState.passiveMessage
       && (streamState.chat.state.status === "interrupting" || streamState.chat.state.interruptRequested);
+    if (!recovered && event.scope.kind === "principal" && (event.type === "prompt.complete" || event.type === "error")) {
+      const entry = this.activeStreams.get(chatId);
+      if (entry?.native) {
+        const turn = entry.native.activeTurn;
+        if (event.type === "error" && turn && !turn.accepted && readProviderLimit(event.code, event.details)) {
+          entry.native.measurement = undefined;
+        }
+        const outcome = this.interruptingChats.has(chatId) || isInterrupted
+          ? "interrupted" : event.type === "error" ? "failed" : event.outcome;
+        await this.finishTurnMeasurement(entry, outcome, true);
+      }
+    }
 
     if (event.type === "message.start") {
       const transcriptResult = streamState.interpreter.handle(event);
@@ -2139,6 +2200,10 @@ export class ChatConversationService implements ChatConversationPort {
         }
         const delta = transcriptResult.responseDelta;
         if (delta) {
+          if (delta.isFirstInBlock && !streamState.passiveMessage && !recovered) {
+            const turn = this.activeStreams.get(chatId)?.native?.measurement;
+            if (turn) turn.firstResponseAt ??= now;
+          }
           streamState.chat = (
             await this.updateStreamingAssistantProgress(streamState.chat, {
               messageId: delta.messageId ?? null,
@@ -2187,6 +2252,10 @@ export class ChatConversationService implements ChatConversationPort {
           now,
         );
         if (transcriptResult.tool) {
+          if (transcriptResult.tool.isNew && !recovered && event.scope.kind === "principal") {
+            const counts = this.activeStreams.get(chatId)?.native?.measurement?.tools;
+            if (counts) counts.set(event.toolName, (counts.get(event.toolName) ?? 0) + 1);
+          }
           if (transcriptResult.tool.phase === "start") {
             streamState.chat = await this.appendToolCall(
               streamState.chat,
@@ -2225,6 +2294,10 @@ export class ChatConversationService implements ChatConversationPort {
         break;
 
       case "message.complete":
+        if (!streamState.passiveMessage && !recovered && (event.content.length || event.attachments?.length)) {
+          const turn = this.activeStreams.get(chatId)?.native?.measurement;
+          if (turn) turn.firstResponseAt ??= now;
+        }
         if (transcriptResult.flushedBlocks.length > 0) {
           await this.flushChatStreamBlocks(
             streamState,

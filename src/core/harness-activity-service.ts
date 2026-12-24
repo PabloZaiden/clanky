@@ -188,6 +188,13 @@ export class HarnessActivityService {
     return Boolean(observation && !observation.stopped && observation.binding.ownerId === userId);
   }
 
+  usageFor(binding: HarnessConversationBinding, backend: Pick<Backend, "harness">): HarnessUsageObserver | undefined {
+    const observation = this.observations.get(this.key({ kind: "chat", id: binding.contextId }));
+    if (!observation || observation.stopped || observation.backend !== backend
+      || observation.binding.ownerId !== binding.ownerId || observation.binding.nativeId !== binding.nativeId) return;
+    return observation.usage;
+  }
+
   private assertOwned(context: HarnessContext, binding: HarnessConversationBinding, backend: Pick<Backend, "harness">): void {
     if (binding.ownerId !== requireExecutionOwnerUser().id || binding.contextId !== context.id || binding.adapter !== backend.harness.capabilities.adapter) {
       throw new HarnessError("harness_session_not_owned", "Activity control requires the current owned conversation.");
@@ -208,7 +215,8 @@ export class HarnessActivityService {
         if (event) {
           failures = 0;
           await observation.subagents.consume(event);
-          if (event.type === "prompt.complete" || event.type === "error") {
+          // The serialized principal observer takes its own terminal checkpoint before the next prompt.
+          if (event.scope.kind !== "principal" && (event.type === "prompt.complete" || event.type === "error")) {
             await observation.usage.refresh();
           }
           if (observation.onEvent) await observation.onEvent(event);

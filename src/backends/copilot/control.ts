@@ -84,17 +84,23 @@ export class CopilotControl implements HarnessControl {
     const metrics = await native.rpc.usage.getMetrics();
     const tokens: TokenCounts = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
     // Session model totals already include child agents; agentMetrics is a breakdown.
-    for (const metric of Object.values(metrics.modelMetrics)) {
+    const models: NonNullable<HarnessUsageSnapshot["models"]> = [];
+    for (const [model, metric] of Object.entries(metrics.modelMetrics)) {
       if (!metric) continue;
+      const counts: TokenCounts = {};
       for (const field of TOKEN_USAGE_FIELDS) {
         const value = metric.usage[field];
-        if (value !== undefined) tokens[field] = (tokens[field] ?? 0) + value;
+        if (value !== undefined) {
+          counts[field] = value;
+          tokens[field] = (tokens[field] ?? 0) + value;
+        }
       }
+      models.push({ model, tokens: counts });
     }
     const subscriptionLimits = await this.readSubscriptionLimits(sessionId, options?.forceRefreshLimits);
     return {
       observedAt: new Date().toISOString(), coverage: "complete",
-      contributors: [{ id: sessionId, tokens }],
+      contributors: [{ id: sessionId, tokens }], models,
       ...(subscriptionLimits ? { subscriptionLimits } : {}),
     };
   }

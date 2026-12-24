@@ -4,6 +4,7 @@
 
 import { createLogger } from "@pablozaiden/webapp/server";
 import type { HarnessControl, HarnessConversationBinding } from "@/shared/harness-control";
+import type { HarnessUsageSnapshot } from "@/shared/harness-usage";
 import type { HarnessContext } from "../persistence/harness-state";
 import { markHarnessUsageStale, saveHarnessUsage, type UsageChange } from "../persistence/harness-usage";
 import { requireExecutionOwnerUser, runWithExecutionOwner } from "../context/user-context";
@@ -18,6 +19,11 @@ export class HarnessUsageObserver {
   private pending?: Promise<void>;
   private dirty = false;
   private closed = false;
+  private latest?: HarnessUsageSnapshot;
+
+  get snapshot(): HarnessUsageSnapshot | undefined {
+    return this.closed ? undefined : this.latest;
+  }
 
   constructor(private readonly options: {
     context: HarnessContext;
@@ -80,8 +86,10 @@ export class HarnessUsageObserver {
           this.stop();
           return;
         }
+        this.latest = snapshot;
         this.publish(change);
       } catch (error) {
+        this.latest = undefined;
         log.warn("Native token usage could not be refreshed", { context, adapter: binding.adapter, error: String(error) });
         await this.markStale();
       }

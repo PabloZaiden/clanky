@@ -12,6 +12,7 @@
 import type { Database } from "bun:sqlite";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { isIntrospectableTableName } from "../schema-inventory";
+import { chatRetentionSchema } from "../chat-retention-schema";
 import { repairConsolidatedSchema } from "./consolidated-schema-repair";
 import { getMessageAttachmentKind } from "@/shared/message-attachments";
 import { isPersistedMessage } from "../transcripts/codec";
@@ -1412,6 +1413,13 @@ export const migrations: Migration[] = [
         CREATE INDEX IF NOT EXISTS idx_workspace_secrets_workspace
         ON workspace_secrets(workspace_id, user_id, name ASC, id ASC)
       `);
+    },
+  },
+  {
+    version: 123,
+    name: "retain_compact_chat_history_and_turn_stats",
+    up(db) {
+      for (const statement of chatRetentionSchema("sqlite")) db.run(statement);
     },
   },
 ];

@@ -109,10 +109,11 @@ exports point to durable files instead of deleting them with a temporary export.
 
 Moving a chat to Trash retains originals and working copies. Permanent deletion
 attempts to clean only that conversation's managed directories on their recorded
-hosts. Explicit permanent deletion, Empty local Trash and workspace deletion
-remove chat records even if cleanup fails; leftover working copies may need
-manual removal. Automatic expiration retains chats with incomplete cleanup for
-retry.
+hosts. Explicit permanent deletion, Empty Trash and workspace deletion
+remove live chat records even if cleanup fails; leftover working copies may need
+manual removal. The [retained history](chat-trash.md#recover-and-delete) keeps
+message text, not attachment bytes. Automatic expiration retains chats with
+incomplete cleanup for retry.
 
 Write or connection failures stop file preparation before provider admission.
 No inline-document fallback is attempted, and queued originals remain available

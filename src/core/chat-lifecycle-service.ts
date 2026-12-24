@@ -51,7 +51,8 @@ import {
   getAgentExecutionHostCapability,
 } from "@/shared/execution-host";
 import { DomainError } from "../domain/domain-error";
-import { hasRepositoryGroupDependents } from "../persistence/chats/trash";
+import { deleteTrashedChat, hasRepositoryGroupDependents } from "../persistence/chats/trash";
+import { isPersistenceError } from "../persistence/errors";
 import { listAllChatsByWorkspace, listAncestorChatIds, listDescendantChats } from "../persistence/chats";
 import { KeyedOperationQueue } from "../utils/keyed-operation-queue";
 import type { ChatHistoryExportService } from "./chat-history-export-service";
@@ -741,6 +742,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
       try {
         await this.runWithParentLifecycleLock(chat.config.id, () => this.deleteSingleChat(chat));
       } catch (error) {
+        if (chat.config.deletedAt && isPersistenceError(error)) throw error;
         log.warn("Failed to clean up subagent chat during workspace deletion", {
           workspaceId,
           chatId: chat.config.id,
@@ -780,7 +782,10 @@ export class ChatLifecycleService implements ChatLifecyclePort {
       if (!complete && group) {
         throw new DomainError("repository_group_unavailable", "The chat was kept because its repository group could not be safely cleaned up.");
       }
-      const deleted = await this.state.deletePersistedChat(chatId);
+      // The parent may still be in Trash in another workspace.
+      const deleted = chat.config.deletedAt
+        ? await deleteTrashedChat(chatId, chat.config.deletedAt, { allowSubagent: true })
+        : await this.state.deletePersistedChat(chatId);
       if (deleted) this.state.emitChatDeleted(chat, createTimestamp());
       return deleted;
     };

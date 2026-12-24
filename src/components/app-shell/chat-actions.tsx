@@ -268,8 +268,8 @@ export function useChatActions({
         onConfirm={() => void confirmDeleteChat()}
         title="Delete chat?"
         message={deleteTarget && isStandaloneChat(deleteTarget)
-          ? `Move "${deleteTarget.config.name}" to Trash? You can restore it for 30 days. Active work will stop; its history and worktree will be kept until permanent deletion.`
-          : `Delete "${deleteTarget?.config.name ?? "this chat"}"? This removes the saved chat session, transcript, and any worktree created for it.`}
+          ? `Move "${deleteTarget.config.name}" to Trash?`
+          : `Permanently delete "${deleteTarget?.config.name ?? "this chat"}"?`}
         confirmLabel="Delete"
         variant={deleteTarget && isStandaloneChat(deleteTarget) ? "primary" : "danger"}
         loading={isDeletePending}

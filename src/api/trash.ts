@@ -46,7 +46,7 @@ export const trashRoutes = defineRoutes({
         requestSchema: PurgeChatTrashRequestSchema,
         responseSchema: EmptyChatTrashResponseSchema,
         automation: {
-          policy: "confirm", reason: "Permanently deletes all chats currently in your Trash. Cannot be undone.",
+          policy: "confirm", reason: "Permanently deletes chats in this instance's Trash, including hidden private chats.",
         },
       },
     },
@@ -94,14 +94,14 @@ export const trashRoutes = defineRoutes({
     delegation: workspaceOperation("chat"),
     auth: "user",
     sameOrigin: "mutations",
-    description: "Permanently delete one chat from Trash.",
+    description: "Remove one chat from Trash without erasing message text, tool headers or usage statistics.",
     tags: ["trash"],
     cliPath: "trash/:id",
     operations: {
       DELETE: {
         requestSchema: PurgeChatTrashRequestSchema,
         automation: {
-          policy: "confirm", reason: "Permanently deletes this chat and its managed worktree. Cannot be undone.",
+          policy: "confirm", reason: "Permanently deletes the chat and its managed worktree.",
         },
       },
     },

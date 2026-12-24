@@ -147,7 +147,7 @@ function getStoredName(tool: ToolCallRecord): string | undefined {
   return name.length > 0 ? name : undefined;
 }
 
-function getNamedKind(name: string | undefined, input?: Record<string, unknown>): ToolCallKind | undefined {
+export function getNamedToolKind(name: string | undefined, input?: Record<string, unknown>): ToolCallKind | undefined {
   const normalized = name?.trim().toLowerCase().replace(/^general tool:\s*/i, "");
   if (!normalized) {
     return undefined;
@@ -197,7 +197,7 @@ function getNamedKind(name: string | undefined, input?: Record<string, unknown>)
 
 function getInputNamedKind(input: Record<string, unknown>): ToolCallKind | undefined {
   for (const key of ["tool", "tool_name", "toolName", "operation", "action", "type", "name"]) {
-    const kind = getNamedKind(getStringField(input, key), input);
+    const kind = getNamedToolKind(getStringField(input, key), input);
     if (kind) {
       return kind;
     }
@@ -324,7 +324,7 @@ export function inferToolCallKind(tool: ToolCallRecord): ToolCallKind {
   }
 
   if (!isRecord(input) || Object.keys(input).length === 0) {
-    return getNamedKind(getStoredName(tool)) ?? "unknown";
+    return getNamedToolKind(getStoredName(tool)) ?? "unknown";
   }
 
   if (Array.isArray(input["todos"])) {
@@ -404,7 +404,7 @@ export function inferToolCallKind(tool: ToolCallRecord): ToolCallKind {
     }
   }
 
-  return getNamedKind(getStoredName(tool), input) ?? "unknown";
+  return getNamedToolKind(getStoredName(tool), input) ?? "unknown";
 }
 
 function getOptionalPath(path: string | undefined, context: ToolCallPresentationContext): string | undefined {
