@@ -2,7 +2,7 @@ import {
   useCallback, useEffect, useId, useMemo, useRef, useState,
   type ChangeEvent, type CSSProperties, type FormEvent, type KeyboardEvent, type PointerEvent,
 } from "react";
-import { getWebAppClientMode, useHeaderActions, useToast, type WebAppRoute } from "@pablozaiden/webapp/web";
+import { getWebAppClientMode, useHeaderActions, useScreenFade, useToast, type WebAppRoute } from "@pablozaiden/webapp/web";
 import type { WorkspaceFileEntry, WorkspaceFileNode, TerminalSession } from "@/shared";
 import {
   useFileExplorer,
@@ -140,6 +140,7 @@ export function FileExplorerView({
     loadFullTree: fullTreePreference.enabled,
   });
   const [activePane, setActivePane] = useState<ExplorerPane>("editor");
+  const paneRef = useScreenFade(activePane);
   const [explorerCollapsed, setExplorerCollapsed] = useState(false);
   const explorerColumnId = useId();
   const explorerLayoutRef = useRef<HTMLDivElement>(null);
@@ -877,7 +878,7 @@ export function FileExplorerView({
           />
         ) : null}
 
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <div ref={paneRef} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {activePane === "editor" || readOnly ? (
             explorer.largeFileWarning ? (
               <LargeFileWarningPanel

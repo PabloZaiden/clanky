@@ -1,4 +1,4 @@
-import { ErrorState, LoadingState } from "@pablozaiden/webapp/web";
+import { ErrorState, LoadingState, useScreenFade } from "@pablozaiden/webapp/web";
 import type { Workspace } from "@/shared";
 import type { HarnessConversationBinding } from "@/shared/harness-control";
 import type { Subagent, SubagentSnapshot } from "@/shared/subagent";
@@ -33,13 +33,15 @@ export function SubagentTranscript({
   const playback = useVoicePlayback();
   const liveVoiceBusy = useLiveVoiceBusy();
   const subagent = resource.resource ?? initialSubagent;
+  const loading = resource.loading && !resource.transcript.revision;
+  const transcriptRef = useScreenFade(loading);
   const connected = subagent.observation === "connected" && resource.realtimeStatus === "open";
   const active = connected && ["queued", "running", "stopping"].includes(subagent.activity.status);
   const matchingHost = subagent.binding.directory === binding?.directory
     && JSON.stringify(subagent.binding.executionHost) === JSON.stringify(binding?.executionHost);
   const speechAvailable = voice.settings.piper.available && voice.settings.capabilities.text.validated && !liveVoiceBusy;
   return (
-    <div className="flex h-full min-h-0 min-w-0 flex-col">
+    <div ref={transcriptRef} className="flex h-full min-h-0 min-w-0 flex-col">
       <SubagentHeading
         title={subagent.activity.description}
         status={subagent.activity.status}
@@ -57,7 +59,7 @@ export function SubagentTranscript({
         {!matchingHost && <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">File links are unavailable for this previous execution context.</p>}
       </SubagentHeading>
       {resource.error && <ErrorState title="Conversation could not be loaded" description={resource.error} />}
-      {resource.loading && !resource.transcript.revision ? <LoadingState title="Loading conversation" /> : resource.notFound ? (
+      {loading ? <LoadingState title="Loading conversation" /> : resource.notFound ? (
         <ErrorState title="Subagent conversation is unavailable" description="The parent conversation may have been removed or access changed." />
       ) : <ConversationTranscript
         id={`subagent-transcript-${subagent.id}`}

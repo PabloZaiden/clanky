@@ -17,7 +17,7 @@ export function ChatTrashView({
   return (
     <div className="space-y-4">
       {trash.error ? <ErrorState title="Could not load Trash" description={trash.error} action={<Button onClick={() => void trash.refresh()}>Retry</Button>} /> : null}
-      {trash.loading ? <LoadingState title="Loading Trash..." /> : (
+      {trash.loading ? <LoadingState title="Loading Trash..." routePending /> : (
         <DataList empty={<EmptyState title="Trash is empty" />}>
           {trash.items.length ? trash.items.map((chat) => (
             <DataListRow

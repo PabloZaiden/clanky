@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { getWebAppClientMode, useHeaderActions, useToast } from "@pablozaiden/webapp/web";
+import { getWebAppClientMode, LoadingState, useHeaderActions, useToast } from "@pablozaiden/webapp/web";
 import { readApiResponse, requestApiResponse } from "../lib/api-client";
 import { appSaveResource } from "../lib/public-path";
 
@@ -143,7 +143,7 @@ export function StandaloneChatTranscriptViewer({
       </style>
       <article className="transcript-content">
         {loadState.status === "loading" && (
-          <p>Loading transcript...</p>
+          <LoadingState title="Loading transcript..." routePending />
         )}
         {loadState.status === "not-found" && null}
         {loadState.status === "error" && (

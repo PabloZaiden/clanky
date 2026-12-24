@@ -78,7 +78,7 @@ export function ControlRequestPage({ requestId }: { requestId: string | undefine
     {!requestId ? <ErrorState title="Request not found" description="This link is missing a request identifier." /> : null}
     {query.error ? <ErrorState title="Request unavailable" description={String(query.error)}
       action={<Button disabled={submitting || query.loading} onClick={() => void query.refresh()}>Refresh status</Button>} /> : null}
-    {!request && query.loading ? <LoadingState title="Loading control request" /> : null}
+    {!request && query.loading ? <LoadingState title="Loading control request" routePending /> : null}
     {request ? <>
       <Panel title="Review action">
         <p>{request.description}</p>

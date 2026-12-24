@@ -6,6 +6,7 @@ import {
   ErrorState,
   LoadingState,
   Modal,
+  useScreenFade,
 } from "@pablozaiden/webapp/web";
 import { isChatBusyStatus } from "@/shared/chat";
 import type {
@@ -237,6 +238,7 @@ function HarnessActivityPage({ kind, entityId, snapshot, capabilities, onBack, b
     return { byTool, inputs: new Map<string, HarnessInputReceipt>(), onOpenActivity: () => setSelected(null) };
   }, [saved.items, selected]);
   const hasOverlay = Boolean(selected || selectedChildChat);
+  const activityRef = useScreenFade(hasOverlay);
   const hasAnySubagentConversations = saved.items.length > 0 || saved.childChats.length > 0;
   const showNativeActivityPanel = nativeActivitySupported || (saved.loaded && !hasAnySubagentConversations);
   const lastTrigger = useRef<HTMLButtonElement | null>(null);
@@ -350,7 +352,7 @@ function HarnessActivityPage({ kind, entityId, snapshot, capabilities, onBack, b
   );
   return (
     <Modal isOpen title="Activity" onClose={onBack} className="clanky-chat-sheet">
-      <div className="relative flex h-full min-h-0 min-w-0 flex-col">
+      <div ref={activityRef} className="relative flex h-full min-h-0 min-w-0 flex-col">
         <div
           className={`dark-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto transition-none ${hasOverlay ? "opacity-0" : ""}`}
           inert={hasOverlay || undefined}

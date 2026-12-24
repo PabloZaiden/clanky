@@ -42,7 +42,7 @@ export function WorkspaceSettingsView({
       ) : null}
 
       {workspaceSettingsLoading && !loadedWorkspace ? (
-        <LoadingState title="Loading workspace settings" />
+        <LoadingState title="Loading workspace settings" routePending />
       ) : loadedWorkspace ? (
           <WorkspaceSettingsForm
             key={loadedWorkspace.id}

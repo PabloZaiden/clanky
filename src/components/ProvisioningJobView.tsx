@@ -23,7 +23,7 @@ export const ProvisioningJobView = memo(function ProvisioningJobView({
   loading = false,
   error = null,
 }: ProvisioningJobViewProps) {
-  if (loading && !snapshot) return <LoadingState title="Loading provisioning job" />;
+  if (loading && !snapshot) return <LoadingState title="Loading provisioning job" routePending />;
   if (!snapshot) return <ErrorState title="Provisioning job not found" description={error ?? undefined} />;
   const { job } = snapshot;
   const execution = job.state.execution;
