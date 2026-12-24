@@ -62,6 +62,16 @@ function transcriptPositionRevision(position: StreamPosition): string {
   return `${position.epoch}:${position.revision}`;
 }
 
+export function ChatLoadingState({ routePending }: { routePending?: boolean }) {
+  return (
+    <div className="@container">
+      <div className="px-2.5 pt-1 @min-[600px]:px-3.5">
+        <LoadingState title="Loading chat" routePending={routePending} />
+      </div>
+    </div>
+  );
+}
+
 export function ChatDetails({
   chatId,
   inspectionView,
@@ -380,7 +390,7 @@ export function ChatDetails({
   }, [linkedChatId, fileExplorerTargetId, executionHostKind, chatWorkingDirectory, notifyError]);
 
   if (loading && (!chat || !transcript.revision)) {
-    return <LoadingState title="Loading chat" routePending={!isEmbedded} />;
+    return <ChatLoadingState routePending={!isEmbedded} />;
   }
 
   if (!chat) {

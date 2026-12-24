@@ -17,7 +17,6 @@ import { formatSidebarRelativeTime } from "../../utils";
 import { ChatIcon, StatusBadge, TerminalIcon, WorkspaceIconMark } from "../common";
 import { SidebarPullRequestBadge } from "./sidebar-pull-requests";
 import { DestinationIcon } from "./destination-section";
-import { ResultPreview } from "./result-preview";
 
 export function OverviewWorkItem({
   item,
@@ -44,6 +43,7 @@ export function OverviewWorkItem({
   const row = isChat ? item.chatNode : item.sessionNode;
   const config = isChat ? item.chatNode.chat.config : item.sessionNode.session.config;
   const privateHidden = getPrivateHidden(config, [parent], showPrivateItems);
+  const showChatTitleOnly = recent && isChat && !privateHidden;
   const reveal = usePrivateItemReveal(privateHidden);
   const route: WebAppRoute = isChat
     ? { view: "chat", chatId: config.id }
@@ -77,14 +77,14 @@ export function OverviewWorkItem({
             : <TerminalIcon size="size-[18px]" className="shrink-0 text-(--wapp-primary)" />}
         <span className="min-w-0 flex-1 text-left">
           <span className="flex items-center gap-2">
-            <span className="truncate text-base font-medium">{row.title}</span>
+            <span className={`text-base font-medium ${showChatTitleOnly ? "line-clamp-2 wrap-anywhere" : "truncate"}`}>{row.title}</span>
             {requests?.length ? <SidebarPullRequestBadge requests={requests} /> : null}
           </span>
-          <span className="mt-0.5 block truncate text-sm text-(--wapp-muted)">
-            {recent && isChat && !privateHidden ? (
-              <ResultPreview resource="chats" id={config.id} updatedAt={timestamp} fallback={parent.name} />
-            ) : recent ? parent.name : attention ? <>{parent.name} · {time}</> : time}
-          </span>
+          {!showChatTitleOnly && (
+            <span className="mt-0.5 block truncate text-sm text-(--wapp-muted)">
+              {recent ? parent.name : attention ? <>{parent.name} · {time}</> : time}
+            </span>
+          )}
         </span>
         <span className={`flex max-w-[35%] shrink-0 flex-col items-end text-sm text-(--wapp-muted) ${recent ? "mt-1 self-start" : ""}`}>
           {showStatus ? (
