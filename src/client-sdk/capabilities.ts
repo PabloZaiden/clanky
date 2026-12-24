@@ -11,6 +11,7 @@ export function getClankyClientCapabilities() {
   return {
     terminalManagement: !demo,
     controllerAdministration: apiBacked,
+    stats: apiBacked && !demo,
     workspaceCreation: apiBacked,
     executionHosts: apiBacked,
     provisioning: apiBacked,
@@ -22,6 +23,9 @@ export function getClankyClientCapabilities() {
 
 export function getClankyRouteUnavailableReason(route: WebAppRoute): string | undefined {
   const capabilities = getClankyClientCapabilities();
+  if (!capabilities.stats && route.view === "stats") {
+    return "Stats require an API-backed account.";
+  }
   if (route.view === "compose" && !capabilities.terminalManagement
     && ["terminal-session", "execution-host-terminal"].includes(String(route["kind"]))) {
     return "Demo: open the sample terminal instead.";

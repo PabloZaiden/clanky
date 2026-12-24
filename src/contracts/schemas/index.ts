@@ -323,6 +323,7 @@ export {
 } from "./mesh-tcp-tunnel";
 export * from "./resource-read";
 export * from "./chat-trash";
+export * from "./stats";
 export * from "./collaboration";
 export * from "./workspace-mcp";
 export * from "./workspace-secrets";

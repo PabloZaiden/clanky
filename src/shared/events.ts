@@ -71,6 +71,7 @@ export type ChatEvent = (
   | ChatErrorEvent
   | ChatDeletedEvent
   | { type: "chat.trash.changed"; chatId: string; workspaceId?: string; timestamp: string }
+  | { type: "chat.stats.changed"; chatId: string; timestamp: string }
 ) & { streamPosition?: StreamDeltaPosition };
 
 /**

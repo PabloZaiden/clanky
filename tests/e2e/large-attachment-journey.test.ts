@@ -183,6 +183,7 @@ test("a user uploads a 25 MiB video and image in binary chunks, downloads them a
     expect(imageAttachment.size).toBe(pngBytes.byteLength);
 
     // 3. Send message referencing both uploaded blob attachments.
+    const from = new Date().toISOString();
     await application.json(`/api/chats/${encodeURIComponent(chatId)}/messages`, {
       method: "POST",
       body: JSON.stringify({
@@ -290,6 +291,13 @@ test("a user uploads a 25 MiB video and image in binary chunks, downloads them a
 
     const deletedDownload = await application.request(projectedVideo!.resourceUrl!);
     expect(deletedDownload.status).toBe(404);
+
+    const until = new Date().toISOString();
+    const { items } = (await application.json<{ items: Array<{ chatId: string; removed: boolean; outcome: string }> }>(
+      `/api/stats/turns?from=${from}&until=${until}`,
+    )).data;
+    expect(items.filter((turn) => turn.chatId === chatId && turn.removed).map((turn) => turn.outcome))
+      .toEqual(["completed", "completed"]);
   } catch (error) {
     console.error(await application.diagnostics());
     throw error;

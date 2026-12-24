@@ -230,6 +230,9 @@ export function publishClankyDomainEvent(
     case "chat.deleted":
       publishDeleted(publisher, owner, CLANKY_REALTIME_RESOURCES.chats, event.chatId, undefined, { workspaceId: event.workspaceId });
       return;
+    case "chat.stats.changed":
+      publishChanged(publisher, owner, CLANKY_REALTIME_RESOURCES.stats);
+      return;
     case "chat.trash.changed":
       for (const resource of [CLANKY_REALTIME_RESOURCES.trash, CLANKY_REALTIME_RESOURCES.chats]) {
         publisher.publishResource(owner, {

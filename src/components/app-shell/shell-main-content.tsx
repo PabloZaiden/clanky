@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { ChatTrashView } from "./chat-trash-view";
+import { StatsView } from "../stats/stats-view";
 import { WorkspaceConnectionsNotice } from "../app-settings/workspace-collaboration-content";
 import { decodeCollaborationResourceReference } from "@/shared/collaboration-reference";
 import type { ChatTrashActions } from "./use-chat-trash-actions";
@@ -870,6 +871,10 @@ export function AppRouteContent(props: ShellMainContentProps) {
   const readOnly = useWorkspaceReadOnly();
   if (readOnly && ["compose", "terminal", "workspace-previews", "workspace-settings", "restart-workspace", "rebuild-workspace"].includes(props.route.view)) {
     return <Page><ErrorState title="Read-only workspace" description="This action requires work access." /></Page>;
+  }
+  if (props.route.view === "stats") {
+    return <StatsView key={String(props.showPrivateItems)} showPrivate={props.showPrivateItems}
+      totals={props.route["tab"] === "totals"} navigate={props.navigateWithinShell} />;
   }
   if (props.route.view === "trash") {
     return (

@@ -1360,6 +1360,7 @@ export class ChatConversationService implements ChatConversationPort {
     if (!turn) return;
     try {
       await saveChatTurnStats(entry.streamState!.chat, binding, turn, outcome, finishedAt, observer?.snapshot);
+      this.state.emit({ type: "chat.stats.changed", chatId: binding.contextId, timestamp: finishedAt });
     } catch (error) {
       // An accounting failure must not turn a completed prompt into a provider failure.
       log.error("Could not record finalized turn", { chatId: binding.contextId, turnId: turn.id, error: String(error) });

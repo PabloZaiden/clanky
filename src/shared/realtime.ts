@@ -20,6 +20,7 @@ export const CLANKY_REALTIME_RESOURCES = {
   chatActivity: "chat-activity",
   chatPullRequests: "chat-pull-requests",
   trash: "trash",
+  stats: "stats",
   automations: "automations",
   automationRuns: "automation-runs",
   terminalSessions: "terminal-sessions",

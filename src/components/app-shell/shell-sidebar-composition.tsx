@@ -17,6 +17,7 @@ import type {
 } from "./shell-sidebar-types";
 import { getClankyClientCapabilities } from "../../client-sdk/capabilities";
 import { isReadOnlyWorkspaceAction, isReadOnlyWorkspaceRoute } from "../../lib/workspace-access";
+import { DestinationIcon } from "./destination-section";
 
 export type {
   ShellSidebarActionHandlers,
@@ -96,6 +97,14 @@ function buildSidebarNodes(options: ShellSidebarCompositionOptions): SidebarNode
     workspaces: options.workspaces,
     automations: options.automations,
     contexts,
+  });
+  if (getClankyClientCapabilities().stats) nodes.push({
+    type: "section", id: "stats", title: "Stats", destination: "explore",
+    sectionIcon: <DestinationIcon name="stats" />,
+    children: [
+      { type: "item", id: "usage-stats", title: "Usage stats", route: { view: "stats" } },
+      { type: "item", id: "chat-totals", title: "Lifetime chat totals", route: { view: "stats", tab: "totals" } },
+    ],
   });
   nodes.push({
     type: "section", id: "trash", title: "Trash", destination: "explore",

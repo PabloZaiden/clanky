@@ -325,6 +325,20 @@ another host or bypasses binding revisions.
 
 ## Token consumption
 
+Open **Stats** from Home or **Explore → Stats → Usage stats**. Move or resize
+the interval, select a day for hourly detail, or play through the timeline.
+The comparison uses the preceding equal number of local calendar days.
+Turns belong to the day they started. Duration sums elapsed turn time, so
+parallel work can exceed wall-clock time. Chats are distinct within each
+selection, not the sum of daily counts.
+
+Choose a ranking entry to filter the dashboard. **Explore** groups turns by
+the selected model; **Reported tokens by model** uses the provider breakdown
+when available. Select a chat for individual turns. **Lifetime chat totals**
+shows cumulative counters separately, including chats predating turn tracking.
+Do not add these totals to the timeline. **Partial** means some counts are
+missing; a dash means a metric was unavailable.
+
 Choose the chat title to open **Chat info**. **Usage** shows three rows
 when token counts are available: **Input tokens**, **Output tokens**,
 and **Cached**. Cached is the percentage of total input read from the prompt
