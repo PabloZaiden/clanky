@@ -1,6 +1,7 @@
 @import "tailwindcss";
 @plugin "@tailwindcss/typography";
 @custom-variant dark (&:where(.dark, .dark *));
+@custom-variant hover (:where(:root:not([data-wapp-touch])) &:hover);
 
 @font-face {
   font-family: "Clanky Terminal Nerd Font";
@@ -143,7 +144,7 @@
     border-radius: 4px;
   }
 
-  .dark-scrollbar::-webkit-scrollbar-thumb:hover {
+  :where(:root:not([data-wapp-touch])) .dark-scrollbar::-webkit-scrollbar-thumb:hover {
     background-color: rgba(107, 114, 128, 0.6);
   }
 
@@ -159,7 +160,7 @@
     background-color: rgba(255, 255, 255, 0.2);
   }
 
-  .dark .dark-scrollbar::-webkit-scrollbar-thumb:hover {
+  :root.dark:where(:not([data-wapp-touch])) .dark-scrollbar::-webkit-scrollbar-thumb:hover {
     background-color: rgba(255, 255, 255, 0.3);
   }
 }
@@ -455,7 +456,7 @@
   transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
 }
 
-.clanky-composer-button:hover:not(:disabled) {
+:where(:root:not([data-wapp-touch])) .clanky-composer-button:hover:not(:disabled) {
   border-color: var(--wapp-border);
   background: var(--wapp-surface-muted);
   color: var(--wapp-text);

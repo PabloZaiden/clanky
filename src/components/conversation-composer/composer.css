@@ -110,7 +110,8 @@
 }
 
 :is(.clanky-composer-actions, .clanky-composer-voice, .clanky-composer-strip, .clanky-queued-message, .clanky-composer-choices) button {
-  &:is(:hover:not(:disabled), [aria-pressed="true"]) {
+  :where(:root:not([data-wapp-touch])) &:hover:not(:disabled),
+  &[aria-pressed="true"] {
     background: var(--wapp-surface-pill);
   }
   &:focus-visible {
