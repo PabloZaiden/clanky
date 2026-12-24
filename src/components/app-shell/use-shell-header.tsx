@@ -282,6 +282,8 @@ export function useShellHeader({
     switch (route.view) {
       case "home":
         return { title: "Clanky" };
+      case "stats":
+        return { title: "Stats" };
       case "control-request":
         return { title: getRouteString(route, "requestId") ? "Control request" : "Approvals" };
       case "control-consent":

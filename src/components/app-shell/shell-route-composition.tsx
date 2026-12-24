@@ -20,6 +20,7 @@ import { ControlConsentPage } from "../control/control-consent-page";
 
 const ROUTE_VIEWS = [
   "home",
+  "stats",
   "trash",
   "automations",
   "automation",

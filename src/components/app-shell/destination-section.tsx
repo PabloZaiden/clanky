@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Panel } from "@pablozaiden/webapp/web";
 
 const paths = {
+  stats: "M3 20H21M5 16V10M12 16V4M19 16V7",
   alert: "M12 3L22 20H2ZM12 9V13M12 17H12.1",
   history: "M4 6A10 10 0 1 1 2 13M4 2V7H9M12 7V12L16 15",
   folder: "M2 6Q2 4 4 4H9L12 7H20Q22 7 22 9V18Q22 20 20 20H4Q2 20 2 18Z",

@@ -20,6 +20,8 @@ import { ChatStateService } from "./chat-state-service";
 import { ChatLifecycleService } from "./chat-lifecycle-service";
 import { ChatTrashService } from "./chat-trash-service";
 import type { ChatTrashQuery } from "@/contracts/schemas/chat-trash";
+import type { ChatTotalsQuery, StatsQuery } from "@/contracts/schemas/stats";
+import { listChatTotals, listUsageStats } from "../persistence/usage-stats";
 import { ChatWorktreeService } from "./chat-worktree-service";
 import { ChatSessionService } from "./chat-session-service";
 import { ChatConversationService } from "./chat-conversation-service";
@@ -471,6 +473,8 @@ export class ChatManager {
     return this.services.lifecycle.deleteChat(chatId, options);
   }
 
+  listUsageStats(options: StatsQuery) { return listUsageStats(options); }
+  listChatTotals(options: ChatTotalsQuery) { return listChatTotals(options); }
   listTrash(options: ChatTrashQuery) { return this.services.trash.list(options); }
   trashChat(chatId: string) { return this.services.trash.move(chatId); }
   restoreChat(chatId: string) { return this.services.trash.restore(chatId); }

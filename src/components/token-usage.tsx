@@ -10,7 +10,7 @@ const compactNumber = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 
 const percentage = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 1 });
 const limitPercent = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
 
-function formatTokens(value: number): string {
+export function formatTokens(value: number): string {
   const units = [
     { size: 1_000_000_000, suffix: "B" },
     { size: 1_000_000, suffix: "M" },

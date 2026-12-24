@@ -11,6 +11,7 @@ import {
   ConfirmModal,
   DataList,
   EmptyState,
+  useHeaderActions,
   useToast,
   type ActionMenuItem,
   type WebAppRoute,
@@ -100,6 +101,11 @@ export function OverviewView({
   showPrivateItems?: boolean;
 }) {
   const view = useRef<HTMLDivElement>(null);
+  const statsAction = useMemo(() => getClankyClientCapabilities().stats ? [{
+    id: "stats", label: "Stats", icon: <DestinationIcon name="stats" />, systemImage: "chart.bar",
+    onAction: () => onNavigate({ view: "stats" }),
+  }] : [], [onNavigate]);
+  useHeaderActions({ primary: statsAction });
   usePerformanceContent("home", measurePerformance, view, readHomePresentation, { observe: view });
   const toast = useToast();
   const [dismissConfirmOpen, setDismissConfirmOpen] = useState(false);

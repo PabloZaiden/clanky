@@ -684,6 +684,9 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     if ((updatedChat.config.isPrivate === true) !== (chat.config.isPrivate === true) || updates.source !== undefined) {
       resourcePrivacyEventEmitter.emit({ type: "resource.privacy_changed" });
     }
+    if (updates.isPrivate !== undefined || updates.name !== undefined) {
+      this.state.emit({ type: "chat.stats.changed", chatId, timestamp: config.updatedAt });
+    }
 
     if (updates.model && updatedChat.state.session?.id) {
       try {
