@@ -187,6 +187,7 @@ export class ChatManager {
     this.services.conversation.emitPublishedHtmlRender(chatId, scope, log);
   }
   beginShutdown(): void {
+    this.services.trash.beginShutdown();
     this.services.interaction.beginShutdown();
     this.services.conversation.beginShutdown();
   }
@@ -196,6 +197,7 @@ export class ChatManager {
     const failures: unknown[] = [];
     for (const shutdown of [
       () => this.services.interaction.shutdown(),
+      () => this.services.trash.drain(),
       () => this.services.conversation.shutdown(),
       () => this.services.session.shutdown(),
     ]) {

@@ -935,12 +935,15 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     chat: Chat,
     options: { preserveWorktree?: boolean } = {},
   ): Promise<boolean> {
-    const [runtime] = await Promise.all([
+    // A failed cancellation must not release the Trash lock while disconnect is still running.
+    const [runtime, stop] = await Promise.allSettled([
       this.cleanupChatRuntime(chat, { ...options, continueOnError: true }),
       this.conversation.stopForDeletion(chat.config.id),
     ]);
     await this.worktree.waitForPreparation(chat.config.id);
-    return runtime;
+    if (runtime.status === "rejected") throw runtime.reason;
+    if (stop.status === "rejected") throw stop.reason;
+    return runtime.value;
   }
 
   async cleanupTrashArtifacts(chat: Chat): Promise<boolean> {

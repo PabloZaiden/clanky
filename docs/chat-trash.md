@@ -5,6 +5,11 @@ Workspace chats and direct execution-server
 chats are included. Automation-owned conversations keep their existing
 permanent deletion behavior.
 
+Clanky confirms the move once the chat and its dependent chats are in Trash.
+Session cleanup can finish in the background. Restoring or permanently deleting
+the chat waits for that cleanup. A retained Mesh session still requires
+[confirmation that remote work stopped](mesh-worker.md#controller-reconnection) before the move.
+
 Trash entries have a uniform, borderless presentation, including when opened
 from an individual deleted chat's sidebar entry.
 
