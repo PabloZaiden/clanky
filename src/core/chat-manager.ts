@@ -187,6 +187,7 @@ export class ChatManager {
     this.services.conversation.emitPublishedHtmlRender(chatId, scope, log);
   }
   beginShutdown(): void {
+    this.services.trash.beginShutdown();
     this.services.interaction.beginShutdown();
     this.services.conversation.beginShutdown();
   }

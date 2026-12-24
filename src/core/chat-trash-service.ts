@@ -2,9 +2,10 @@
  * Recoverable standalone chat deletion; Automation cleanup stays permanent.
  */
 import { createLogger } from "@pablozaiden/webapp/server";
-import { CHAT_TRASH_RETENTION_MS, isChatBusyStatus, isStandaloneChat, hasRemoteChatContinuity, type Chat } from "@/shared/chat";
+import { CHAT_TRASH_RETENTION_MS, isStandaloneChat, hasRemoteChatContinuity, type Chat } from "@/shared/chat";
 import { createTimestamp } from "@/shared/events";
 import type { ChatTrashQuery, ChatTrashResult } from "@/contracts/schemas/chat-trash";
+import { HarnessError } from "../backends/harness-errors";
 import { DomainError } from "../domain/domain-error";
 import { requireExecutionOwnerUser, runWithExecutionOwner } from "../context/user-context";
 import { isPersistenceError, PersistenceError } from "../persistence/errors";
@@ -25,6 +26,12 @@ import type { ChatLifecycleService } from "./chat-lifecycle-service";
 const log = createLogger("chat-trash");
 const TRASH_CLEANUP_CONCURRENCY = 6;
 
+interface EmptyTrashOptions {
+  cutoff?: string;
+  workspaceId?: string;
+  bestEffort?: boolean;
+}
+
 async function runWithConcurrency<T>(
   items: readonly T[],
   concurrency: number,
@@ -43,6 +50,8 @@ async function runWithConcurrency<T>(
 
 export class ChatTrashService {
   private readonly operations = new KeyedOperationQueue();
+  private readonly pending = new Set<Promise<unknown>>();
+  private shuttingDown = false;
 
   constructor(
     private readonly state: ChatStatePort,
@@ -50,7 +59,7 @@ export class ChatTrashService {
       ChatLifecycleService,
       "cleanupTrashResources" | "cleanupTrashArtifacts" | "withPermanentChatRemoval"
     >,
-    private readonly conversation: Pick<ChatConversationPort, "checkpointForDeletion" | "interruptChat" | "hasActiveStream">,
+    private readonly conversation: Pick<ChatConversationPort, "checkpointForDeletion" | "interruptChat">,
     private readonly parentLifecycleOperations = new KeyedOperationQueue(),
   ) {}
 
@@ -58,8 +67,25 @@ export class ChatTrashService {
     return listChatTrash(options);
   }
 
-  drain(): Promise<void> {
-    return this.operations.drain();
+  beginShutdown(): void {
+    this.shuttingDown = true;
+  }
+
+  async drain(): Promise<void> {
+    this.beginShutdown();
+    await Promise.allSettled(this.pending);
+  }
+
+  // Track admission before the workspace lock, not just the per-chat queue behind it.
+  private async track<T>(operation: () => Promise<T>): Promise<T> {
+    if (this.shuttingDown) throw new HarnessError("harness_transport_closed", "Chat Trash is shutting down.");
+    const pending = operation();
+    this.pending.add(pending);
+    try {
+      return await pending;
+    } finally {
+      this.pending.delete(pending);
+    }
   }
 
   move(chatId: string): Promise<void> {
@@ -92,12 +118,7 @@ export class ChatTrashService {
         const failures: unknown[] = [];
         for (const descendant of descendants) {
           const childId = descendant.config.id;
-          if (
-            hasRemoteChatContinuity(descendant)
-            || isChatBusyStatus(descendant.state.status)
-            || descendant.state.status === "reconnecting"
-            || this.conversation.hasActiveStream(childId)
-          ) {
+          if (hasRemoteChatContinuity(descendant)) {
             try {
               await this.conversation.interruptChat(childId, "Parent chat moved to Trash");
             } catch (error) {
@@ -206,12 +227,14 @@ export class ChatTrashService {
     });
   }
 
-  async purge(chatId: string, options: {
+  purge(chatId: string, options: {
     deletedAt?: string; bestEffort?: boolean;
   } = {}): Promise<boolean> {
-    const outcome = await this.purgeChat(chatId, options);
-    if (outcome.deleted) this.changed(chatId, outcome.workspaceId);
-    return outcome.deleted;
+    return this.track(async () => {
+      const outcome = await this.purgeChat(chatId, options);
+      if (outcome.deleted) this.changed(chatId, outcome.workspaceId);
+      return outcome.deleted;
+    });
   }
 
   private async purgeChat(chatId: string, options: {
@@ -276,9 +299,11 @@ export class ChatTrashService {
     });
   }
 
-  async empty(options: {
-    cutoff?: string; workspaceId?: string; bestEffort?: boolean;
-  } = {}): Promise<ChatTrashResult> {
+  empty(options: EmptyTrashOptions = {}): Promise<ChatTrashResult> {
+    return this.track(() => this.emptyTrash(options));
+  }
+
+  private async emptyTrash(options: EmptyTrashOptions): Promise<ChatTrashResult> {
     const cutoff = options.cutoff ?? createTimestamp();
     const result: ChatTrashResult = { deletedCount: 0, failedCount: 0, failures: [] };
     let retentionFailure: PersistenceError | undefined;
@@ -339,10 +364,12 @@ export class ChatTrashService {
     });
   }
 
-  private async run<T>(chatId: string, operation: () => Promise<T>): Promise<T> {
-    const chat = await this.state.getChatSummary(chatId) ?? await loadTrashedChat(chatId);
-    const run = () => this.operations.run(chatId, operation);
-    return chat?.config.workspaceId ? await withWorkspaceExecutionLock(chat.config.workspaceId, run) : await run();
+  private run<T>(chatId: string, operation: () => Promise<T>): Promise<T> {
+    return this.track(async () => {
+      const chat = await this.state.getChatSummary(chatId) ?? await loadTrashedChat(chatId);
+      const run = () => this.operations.run(chatId, operation);
+      return chat?.config.workspaceId ? await withWorkspaceExecutionLock(chat.config.workspaceId, run) : await run();
+    });
   }
 
   private changed(chatId: string, workspaceId?: string): void {
