@@ -1,6 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, type ForwardedRef } from "react";
 import { FocusPreservingButton } from "@pablozaiden/webapp/web";
-import { useLiveVoiceBusy } from "../../lib/voice-audio-ownership";
+import { useVoiceAudioOwner } from "../../lib/voice-audio-ownership";
 import {
   ImageAttachmentControl,
   ImageAttachmentPreviewList,
@@ -95,8 +95,8 @@ function ConversationComposerInner(
   const { surfaceRef, measureRef } = useComposerLayout(
     composerTextareaRef, message, !showVoicePanel && !hideForQuestionAnswer,
   );
-  const liveVoiceBusy = useLiveVoiceBusy();
-  const canDictate = voice?.available && !liveVoiceBusy && !controlsDisabled;
+  const audioOwner = useVoiceAudioOwner();
+  const canDictate = voice?.available && !audioOwner && !controlsDisabled;
   const voicePanelWasVisibleRef = useRef(false);
 
   useEffect(() => {

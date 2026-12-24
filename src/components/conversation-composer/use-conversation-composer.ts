@@ -26,6 +26,7 @@ import {
 } from "../ModelSelector";
 import { isVisualViewportReduced, useVisualViewport } from "@pablozaiden/webapp/web";
 import { useAvailableModels } from "../../hooks/useAvailableModels";
+import { useDraftFlush } from "../../hooks/useDraftFlush";
 import {
   createRestoredComposerAttachments,
   loadChatAttachmentBlobPreview,
@@ -317,27 +318,7 @@ export function useConversationComposer({
     pumpQueue();
   }, [attachmentPreviewChatId, attachments, updateAttachmentPreview]);
 
-  useEffect(() => {
-    function flushOnPageHide(): void {
-      draftPersistence.flush();
-    }
-
-    function flushWhenHidden(): void {
-      if (document.visibilityState === "hidden") {
-        draftPersistence.flush();
-      }
-    }
-
-    window.addEventListener("pagehide", flushOnPageHide);
-    document.addEventListener("visibilitychange", flushWhenHidden);
-
-    return () => {
-      window.removeEventListener("pagehide", flushOnPageHide);
-      document.removeEventListener("visibilitychange", flushWhenHidden);
-      draftPersistence.flush();
-      draftPersistence.cancel();
-    };
-  }, [draftPersistence]);
+  useDraftFlush(draftPersistence.flush);
 
   useEffect(() => {
     setSelectedModel("");

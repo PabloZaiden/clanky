@@ -1,8 +1,7 @@
 import { useEffect, useRef, type KeyboardEvent } from "react";
 import { CloseIcon } from "../common";
 import { ActionIcon } from "../common/Icons";
-import { VOICE_MAX_RECORDING_MS } from "../../hooks/useVoiceRecorder";
-import type { ConversationComposerVoice } from "./types";
+import { VOICE_MAX_RECORDING_MS, type UseVoiceRecorderResult } from "../../hooks/useVoiceRecorder";
 
 function formatElapsed(milliseconds: number): string {
   const seconds = Math.floor(milliseconds / 1_000);
@@ -54,7 +53,7 @@ function MicrophoneLevels({ stream }: { stream: MediaStream }) {
   );
 }
 
-export function VoiceListeningPanel({ voice }: { voice: ConversationComposerVoice }) {
+export function VoiceListeningPanel({ voice }: { voice: UseVoiceRecorderResult }) {
   const { status, elapsedMs, stream, error, canRetryTranscription } = voice;
   const panelRef = useRef<HTMLElement>(null);
   const listening = status === "listening";

@@ -269,6 +269,10 @@ Escape, or a cancelled pointer gesture dismisses it without sending a message.
 The gesture is unavailable while the conversation is active, another composer
 operation is busy, or Live owns audio.
 
+For a free-text answer to an agent's question, use **Dictate answer** beside
+the field. Confirming appends the transcription to that answer without
+sending it.
+
 ### Continuing and resetting a Live conversation
 
 Closing and reopening Live on the same chat (including the persistent general
