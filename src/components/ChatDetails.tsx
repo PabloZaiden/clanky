@@ -16,7 +16,7 @@ import {
   revokeComposerAttachments,
 } from "../lib/image-attachments";
 import { appAbsoluteUrl } from "../lib/public-path";
-import { ConfirmDialog, LoadingState, replaceWebAppRoute, routeToHash, useHeaderActions, useToast, type WebAppRoute } from "@pablozaiden/webapp/web";
+import { ConfirmDialog, LoadingState, Modal, replaceWebAppRoute, routeToHash, useHeaderActions, useToast, type WebAppRoute } from "@pablozaiden/webapp/web";
 import { getChatErrorMessage, useChatLifecycle } from "./chat-details/chat-lifecycle";
 import {
   ConversationComposer,
@@ -532,14 +532,14 @@ export function ChatDetails({
         />
       </>}
     >
-      {isVisible && inspection === "info" && (
+      <Modal isOpen={isVisible && inspection === "info"} title="Chat info" className="clanky-chat-sheet"
+        onClose={isEmbedded ? () => showEmbeddedInspection() : () => onCloseInspection?.()}>
         <ChatInfo
           chat={chat}
           workspace={previewWorkspace}
           hostName={executionHosts.find((entry) => executionHost && executionHostRefsEqual(entry.ref, executionHost))?.name}
-          onClose={isEmbedded ? () => showEmbeddedInspection() : () => onCloseInspection?.()}
         />
-      )}
+      </Modal>
       {contentView !== "conversation" ? (
         <BackBar
           label="Back to chat"

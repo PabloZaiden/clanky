@@ -193,7 +193,7 @@ function ActivityRow({
   );
 }
 
-function HarnessActivityPage({ kind, entityId, snapshot, capabilities, onBack, binding, fileLinkContext, workspaces, saved }: HarnessActivityProps) {
+function HarnessActivityPage({ kind, entityId, snapshot, capabilities, binding, fileLinkContext, workspaces, saved }: HarnessActivityProps) {
   const readOnly = useWorkspaceReadOnly();
   const nativeActivitySupported = capabilities !== undefined && capabilities.activity !== "unavailable";
   const { activity, loaded, error, stoppingId, unconfirmedId, stop } = useHarnessActivity({ kind, entityId, snapshot });
@@ -351,43 +351,41 @@ function HarnessActivityPage({ kind, entityId, snapshot, capabilities, onBack, b
       </section>
   );
   return (
-    <Modal isOpen title="Activity" onClose={onBack} className="clanky-chat-sheet">
-      <div ref={activityRef} className="relative flex h-full min-h-0 min-w-0 flex-col">
-        <div
-          className={`dark-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto transition-none ${hasOverlay ? "opacity-0" : ""}`}
-          inert={hasOverlay || undefined}
-          aria-hidden={hasOverlay || undefined}
-        >
-          {nativeSection}
-          {savedSection}
-        </div>
-        {hasOverlay && (
-          <div className="absolute inset-0 flex min-h-0 flex-col">
-            <ToolActivityContext.Provider value={childToolContext}>
-              {selected && (
-                <SubagentTranscript key={selected.id} kind={kind} entityId={entityId} initialSubagent={selected}
-                  workspace={workspaces?.find(({ id }) => id === selected.workspaceId)}
-                  binding={binding} fileLinkContext={fileLinkContext} onBack={() => setSelected(null)} />
-              )}
-              {selectedChildChat && (
-                <SubagentChatTranscript
-                  key={selectedChildChat.id}
-                  initialChat={selectedChildChat}
-                  workspace={workspaces?.find(({ id }) => id === selectedChildChat.workspaceId)}
-                  stopping={stoppingChildChatId === selectedChildChat.id}
-                  stopError={childStopError}
-                  onStop={() => void stopChildChat(selectedChildChat.id)}
-                  onBack={() => {
-                    setChildStopError(undefined);
-                    setSelectedChildChatId(null);
-                  }}
-                />
-              )}
-            </ToolActivityContext.Provider>
-          </div>
-        )}
+    <div ref={activityRef} className="relative flex h-full min-h-0 min-w-0 flex-col">
+      <div
+        className={`dark-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto transition-none ${hasOverlay ? "opacity-0" : ""}`}
+        inert={hasOverlay || undefined}
+        aria-hidden={hasOverlay || undefined}
+      >
+        {nativeSection}
+        {savedSection}
       </div>
-    </Modal>
+      {hasOverlay && (
+        <div className="absolute inset-0 flex min-h-0 flex-col">
+          <ToolActivityContext.Provider value={childToolContext}>
+            {selected && (
+              <SubagentTranscript key={selected.id} kind={kind} entityId={entityId} initialSubagent={selected}
+                workspace={workspaces?.find(({ id }) => id === selected.workspaceId)}
+                binding={binding} fileLinkContext={fileLinkContext} onBack={() => setSelected(null)} />
+            )}
+            {selectedChildChat && (
+              <SubagentChatTranscript
+                key={selectedChildChat.id}
+                initialChat={selectedChildChat}
+                workspace={workspaces?.find(({ id }) => id === selectedChildChat.workspaceId)}
+                stopping={stoppingChildChatId === selectedChildChat.id}
+                stopError={childStopError}
+                onStop={() => void stopChildChat(selectedChildChat.id)}
+                onBack={() => {
+                  setChildStopError(undefined);
+                  setSelectedChildChatId(null);
+                }}
+              />
+            )}
+          </ToolActivityContext.Provider>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -430,7 +428,9 @@ export function HarnessEntityView({
           </div>
           {footer}
         </div>
-        {showActivity && <HarnessActivityPage key={`${props.kind}:${props.entityId}`} {...props} />}
+        <Modal isOpen={showActivity} title="Activity" onClose={props.onBack} className="clanky-chat-sheet">
+          <HarnessActivityPage key={`${props.kind}:${props.entityId}`} {...props} />
+        </Modal>
       </ToolActivityContext.Provider>
     </HarnessInputReconciliationProvider>
   );
