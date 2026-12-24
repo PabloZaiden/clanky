@@ -19,17 +19,38 @@ export function DimensionPicker({ value, change }: { value: Dimension; change: (
   </div>;
 }
 
-function points(values: number[], max: number) {
-  const y = (v: number) => 200 - v / max * 190;
-  const middle = values.map((v, i) => `${(i + .5) / values.length * 1000},${y(v)}`);
-  return [`0,${y(values[0]!)}`, ...middle, `1000,${y(values.at(-1)!)}`];
+type Series = (number | undefined)[];
+
+function paths(values: Series, max: number, baseline?: number[]) {
+  const point = (x: number, v: number) => `${x / values.length * 1000},${200 - v / max * 190}`;
+  let line = "";
+  let area = "";
+  // Close each measured run at its own bucket edges, including isolated samples.
+  for (let i = 0; i < values.length;) {
+    const first = values[i];
+    if (first === undefined) { i++; continue; }
+    const start = i;
+    let segment = `M${point(start, first)}`;
+    while (i < values.length && values[i] !== undefined) {
+      segment += ` L${point(i + .5, values[i]!)}`;
+      i++;
+    }
+    segment += ` L${point(i, values[i - 1]!)}`;
+    line += segment;
+    area += `${segment} L${point(i, baseline?.[i - 1] ?? 0)}`;
+    if (baseline) {
+      for (let j = i - 1; j >= start; j--) area += ` L${point(j + .5, baseline[j]!)}`;
+    }
+    area += ` L${point(start, baseline?.[start] ?? 0)} Z`;
+  }
+  return { line, area };
 }
 
-function Spark({ values }: { values: number[] }) {
-  const path = points(values, Math.max(...values, 1)).join(" ");
+function Spark({ values }: { values: Series }) {
+  const { line, area } = paths(values, Math.max(1, ...values.filter((v) => v !== undefined)));
   return <svg viewBox="0 0 1000 200" preserveAspectRatio="none" aria-hidden="true">
-    <polygon fill="currentColor" opacity=".16" points={`0,200 ${path} 1000,200`} />
-    <polyline points={path} stroke="currentColor" strokeWidth="1.6" vectorEffect="non-scaling-stroke" fill="none" />
+    <path fill="currentColor" opacity=".16" d={area} />
+    <path d={line} stroke="currentColor" strokeWidth="1.6" vectorEffect="non-scaling-stroke" fill="none" />
   </svg>;
 }
 
@@ -50,7 +71,7 @@ export function Counters({ rows, previous, period, metric, change }: {
         <span>{m}</span><strong key={total}>{format(total, m)}</strong>
         <small>{partial ? total === undefined ? "Unavailable" : "Partial"
           : delta === null ? `Prev. ${previous.length ? format(before, m) : "\u2014"}` : `${delta > 0 ? "+" : ""}${delta}%`}</small>
-        <Spark values={series.map((items) => measure(items, m) ?? 0)} />
+        <Spark values={series.map((items) => measure(items, m))} />
       </button>;
     })}
   </div>;
@@ -66,28 +87,29 @@ export function Trends({ rows, metric, period, previous, select, zoom, dimension
   const { series, prior, values, before, max, layers, leaders } = useMemo(() => {
     const series = buckets(rows, period, hourly);
     const prior = buckets(previous, { start: period.start - days, end: period.end - days }, hourly);
-    const amounts = (bins: Turn[][]) => bins.map((items) => measure(items, metric) ?? 0);
+    const amounts = (bins: Turn[][]) => bins.map((items) => measure(items, metric));
     const values = amounts(series);
     const before = amounts(prior);
-    const max = Math.ceil(Math.max(1, ...values, ...(compare ? before : [])) / 2) * 2;
+    const known = (compare ? values.concat(before) : values).filter((v) => v !== undefined);
+    const max = Math.ceil(Math.max(1, ...known) / 2) * 2;
     const leaders = groups(rows, dimension, metric).slice(0, colors.length);
     // A chat can span multiple models or providers. Only stack additive metrics.
     let baseline = values.map(() => 0);
     const layers = metric === "Chats" ? [] : leaders.map((group, i) => {
       const heights = amounts(buckets(group.items, period, hourly));
-      const top = baseline.map((v, j) => v + heights[j]!);
-      const path = [...points(top, max), ...points(baseline, max).reverse()];
+      const top = baseline.map((v, j) => v + (heights[j] ?? 0));
+      const { area } = paths(values.map((v, j) => v === undefined ? undefined : top[j]), max, baseline);
       baseline = top;
-      return <path key={group.id} d={`M${path.join(" L")} Z`} fill={colors[i]} opacity=".68" />;
+      return <path key={group.id} d={area} fill={colors[i]} opacity=".68" />;
     });
     return { series, prior, values, before, max, layers, leaders };
   }, [rows, metric, period, hourly, previous, days, compare, dimension]);
   const index = focus !== undefined && series[focus] ? focus : undefined;
   const active = index === undefined ? rows : series[index]!;
-  const peak = values.indexOf(Math.max(...values));
+  const peak = values.indexOf(Math.max(...values.filter((v) => v !== undefined)));
   const tick = (i: number) => hourly ? hourLabel(i) : dateLabel(period.start + i);
   const ranked = index === undefined ? leaders : groups(active, dimension, metric).slice(0, colors.length);
-  const line = `M${points(values, max).join(" L")}`;
+  const { line, area } = paths(values, max);
   return <section className="st-panel">
     <div className="st-row st-between">
       <h2>{metric} by {hourly ? "hour" : "day"}</h2>
@@ -102,11 +124,11 @@ export function Trends({ rows, metric, period, previous, select, zoom, dimension
           setFocus(clamp(Math.floor((e.clientX - bounds.left) / bounds.width * series.length), 0, series.length - 1));
         }}>
         <svg viewBox="0 0 1000 200" preserveAspectRatio="none" aria-hidden="true">
-          <path d={`${line} L1000,200 L0,200 Z`} fill={layers.length ? "var(--wapp-muted)" : "currentColor"} opacity=".22" />
+          <path d={area} fill={layers.length ? "var(--wapp-muted)" : "currentColor"} opacity=".22" />
           {layers}
           <path d={line} stroke="currentColor" strokeWidth="2" strokeLinejoin="round" vectorEffect="non-scaling-stroke" fill="none" />
           {compare && measure(previous, metric) !== undefined && previous.length > 0 &&
-            <path d={`M${points(before, max).join(" L")}`} stroke="var(--wapp-text)" strokeDasharray="4 4"
+            <path d={paths(before, max).line} stroke="var(--wapp-text)" strokeDasharray="4 4"
             strokeWidth="1.5" vectorEffect="non-scaling-stroke" fill="none" />}
         </svg>
         {series.map((items, i) => <button key={i} aria-label={`${tick(i)}: ${format(measure(items, metric), metric)} ${metric}`}
@@ -120,7 +142,7 @@ export function Trends({ rows, metric, period, previous, select, zoom, dimension
             const next = e.key === "ArrowLeft" ? e.currentTarget.previousElementSibling : e.currentTarget.nextElementSibling;
             if (next instanceof HTMLButtonElement) next.focus();
           }}>
-          <i style={{ bottom: `${values[i]! / max * 95}%` }} />
+          {values[i] !== undefined && <i style={{ bottom: `${values[i] / max * 95}%` }} />}
         </button>)}
       </div>
       <div className="st-row st-between st-axis">{Array.from({ length: Math.min(4, values.length) }, (_, i) =>

@@ -178,11 +178,16 @@ export async function deleteWorkspace(id: string): Promise<boolean> {
   return connection.transaction(async (db) => {
     const workspaceUserId = await requireResourcePersistenceUserId("workspace", id, id, db);
     invalidateChatMetadataForUser(connection, workspaceUserId, (chat) => chat.config.workspaceId === id);
-    const { changes } = await db.run("DELETE FROM workspaces WHERE id = $1 AND user_id = $2", [id, workspaceUserId]);
-    if (changes) {
-      await pruneOrphanedAttachmentBlobsInExecutor(db);
-      log.info("Workspace deleted", { id });
+    const deleted = await db.get<{ is_private: number }>(
+      "DELETE FROM workspaces WHERE id = $1 AND user_id = $2 RETURNING is_private", [id, workspaceUserId],
+    );
+    if (!deleted) return false;
+    if (deleted.is_private) {
+      // Chats purged before the workspace became private still inherit its final visibility.
+      await db.run("UPDATE retained_chats SET is_private = 1 WHERE workspace_id = $1 AND user_id = $2", [id, workspaceUserId]);
     }
-    return changes > 0;
+    await pruneOrphanedAttachmentBlobsInExecutor(db);
+    log.info("Workspace deleted", { id });
+    return true;
   });
 }

@@ -161,7 +161,7 @@ export function ChatTotals({ showPrivate, back }: { showPrivate: boolean; back: 
   const url = `/api/stats/chats?${params}`;
   const { data, loading, error, refresh } = useLiveQuery({
     load: (signal) => apiRequest<ChatTotalsPage>(url, { signal, action: "Load lifetime totals" }),
-    deps: [url], realtime: { resources: ["stats", "trash", "workspaces", "automations"] },
+    deps: [url], realtime: { resources: ["chats", "stats", "trash", "workspaces", "automations"] },
   });
   return <section className="st-panel">
     <div className="st-row st-between"><h2>Lifetime chat totals</h2>
