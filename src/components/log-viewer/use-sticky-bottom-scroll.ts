@@ -161,6 +161,7 @@ export function useStickyBottomScroll(dependencies: DependencyList, readingWindo
     let clientWidth = container.clientWidth;
     let scrollTop = container.scrollTop;
     const content = contentRef.current;
+    let userScrolling = false;
     let anchor = content && !isPinnedToBottomRef.current ? readingAnchor(container, content) : null;
     const recordLayout = () => {
       scrollHeight = container.scrollHeight;
@@ -170,9 +171,9 @@ export function useStickyBottomScroll(dependencies: DependencyList, readingWindo
       anchor = content && !isPinnedToBottomRef.current ? readingAnchor(container, content) : null;
     };
     const handleWheel = (event: WheelEvent) => {
-      if (!event.defaultPrevented && event.deltaY < 0) {
-        releaseBottomPin();
-      }
+      if (event.defaultPrevented || !event.deltaY) return;
+      userScrolling = true;
+      if (event.deltaY < 0) releaseBottomPin();
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || isEditableShortcutTarget(event.target)) {
@@ -182,7 +183,10 @@ export function useStickyBottomScroll(dependencies: DependencyList, readingWindo
         event.key === "ArrowUp" || event.key === "PageUp" || event.key === "Home"
         || event.key === " " && event.shiftKey
       ) {
+        userScrolling = true;
         releaseBottomPin();
+      } else if (event.key === "ArrowDown" || event.key === "PageDown" || event.key === "End" || event.key === " ") {
+        userScrolling = true;
       }
     };
     let touchY: number | null = null;
@@ -191,11 +195,13 @@ export function useStickyBottomScroll(dependencies: DependencyList, readingWindo
     };
     const handleTouchMove = (event: TouchEvent) => {
       const currentY = event.touches.length === 1 ? event.touches[0]?.clientY ?? null : null;
-      if (touchY !== null && currentY !== null && currentY > touchY) {
-        releaseBottomPin();
+      if (touchY !== null && currentY !== null && currentY !== touchY) {
+        userScrolling = true;
+        if (currentY > touchY) releaseBottomPin();
       }
       touchY = currentY;
     };
+    const handleScrollEnd = () => { userScrolling = false; };
 
     const updatePinnedState = () => {
       if (!isDocumentVisible()) {
@@ -206,8 +212,14 @@ export function useStickyBottomScroll(dependencies: DependencyList, readingWindo
         || clientHeight !== container.clientHeight
         || clientWidth !== container.clientWidth;
       const scrollChanged = scrollTop !== container.scrollTop;
-      // Reflow and viewport resizing can move the scroll without user input.
-      if (layoutChanged || !scrollChanged) return;
+      // Reflow alone can move the scroll. When a gesture overlaps it, record
+      // the new reading position before the resize observer restores the old one.
+      if (!scrollChanged) return;
+      if (layoutChanged) {
+        if (!userScrolling || isPinnedToBottomRef.current) return;
+        // A shorter transcript can clamp the old position to its new end.
+        if (container.scrollTop === Math.min(scrollTop, container.scrollHeight - container.clientHeight)) return;
+      }
       const isCurrentlyNearBottom = isNearBottom(container);
       if (
         animationFrameRef.current !== null &&
@@ -221,6 +233,7 @@ export function useStickyBottomScroll(dependencies: DependencyList, readingWindo
     };
 
     container.addEventListener("scroll", updatePinnedState, { passive: true });
+    container.addEventListener("scrollend", handleScrollEnd);
     container.addEventListener("wheel", handleWheel, { passive: true });
     container.addEventListener("keydown", handleKeyDown);
     container.addEventListener("touchstart", handleTouchStart, { passive: true });
@@ -246,6 +259,7 @@ export function useStickyBottomScroll(dependencies: DependencyList, readingWindo
 
     return () => {
       container.removeEventListener("scroll", updatePinnedState);
+      container.removeEventListener("scrollend", handleScrollEnd);
       container.removeEventListener("wheel", handleWheel);
       container.removeEventListener("keydown", handleKeyDown);
       container.removeEventListener("touchstart", handleTouchStart);
