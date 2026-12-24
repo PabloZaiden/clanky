@@ -66,7 +66,7 @@ export function FileAttachment({ attachment }: { attachment: TranscriptAttachmen
       onClick={() => void download()}
       disabled={downloading}
       aria-busy={downloading}
-      className="flex max-w-56 min-w-0 items-center gap-2 rounded-xl border border-gray-200 bg-white/80 px-3 py-2 text-left hover:border-gray-300 focus:outline-none focus:ring-2 focus:ring-gray-400 dark:border-white/10 dark:bg-black/20 dark:hover:border-white/20"
+      className="flex max-w-56 min-w-0 items-center gap-2 rounded-xl border border-gray-200 bg-white/80 px-3 py-2 text-left hover:border-gray-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-400 dark:border-white/10 dark:bg-black/20 dark:hover:border-white/20"
       title={`Download ${attachment.filename}`}
       aria-label={`Download ${attachment.filename}`}
     >

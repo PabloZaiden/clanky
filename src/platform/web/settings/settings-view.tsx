@@ -254,6 +254,7 @@ export function SettingsView({ config, external, appName, uiVersion, refresh, cu
     </>,
   });
   return <WebAppSettingsView appName={appName ?? config?.appName}
+    search={{ keyboardNavigation: "native" }}
     categories={[...categories.values()]} showAppearance={showAppearance} customSections={visibleSections}
     route={route} navigate={navigate} />;
 }

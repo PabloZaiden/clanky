@@ -34,7 +34,9 @@
   display: inline-flex; align-items: center; justify-content: center; gap: 5px; border-radius: 9px;
   min-height: 36px; min-width: 34px; max-width: 100%; padding: 5px 10px; font-weight: 550; font-size: 13px;
 }
-.st-row button:not(:disabled):hover, .st-results button:hover, .st-ranks button:hover { background: var(--wapp-surface-pill); }
+:where(:root:not([data-wapp-touch])) {
+  & .st-row button:not(:disabled):hover, & .st-results button:hover, & .st-ranks button:hover { background: var(--wapp-surface-pill); }
+}
 .st-segment { display: flex; align-items: stretch; padding: 3px; gap: 2px; border-radius: 12px; background: var(--wapp-surface-pill); }
 .st-segment button {
   flex: auto; color: var(--wapp-muted); font-weight: 550; font-size: 13px;
@@ -50,7 +52,7 @@
 .st-timeline { padding-block: 14px; }
 .st-timeline strong { font-size: 13px; }
 .st-transport { gap: 2px; }
-.st-transport .st-play, .st-transport .st-play:not(:disabled):hover { background: var(--wapp-text); color: var(--wapp-bg); }
+.st-transport .st-play, :where(:root:not([data-wapp-touch])) .st-transport .st-play:not(:disabled):hover { background: var(--wapp-text); color: var(--wapp-bg); }
 .st-track {
   position: relative; display: flex; align-items: end; gap: 2px; height: 58px; margin: 13px 10px;
   touch-action: pan-y; user-select: none; cursor: crosshair;
