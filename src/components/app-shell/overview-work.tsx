@@ -109,7 +109,7 @@ export function OverviewWork({
                 <OverviewWorkItem
                   key={item.key}
                   item={item}
-                  recent
+                  activity
                   onNavigate={onNavigate}
                   getChatActions={getChatActions}
                   swipeOpen={openSwipeId === item.key}

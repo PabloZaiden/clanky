@@ -371,6 +371,7 @@ export function WorkspaceView({
       <OverviewWorkItem
         key={item.key}
         item={item}
+        activity
         onNavigate={onNavigate}
         getChatActions={getChatActions}
         swipeOpen={openSwipeId === item.key}
