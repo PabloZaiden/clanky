@@ -149,7 +149,7 @@ export function ImageAttachmentPreviewList({
                 <button
                   type="button"
                   onClick={() => setSelectedId(imageAttachment.id)}
-                  className="flex min-w-0 items-center gap-2 rounded text-left focus:outline-none focus:ring-2 focus:ring-gray-400 dark:focus:ring-gray-500"
+                  className="flex min-w-0 items-center gap-2 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-400 dark:focus-visible:ring-gray-500"
                   aria-label={`View ${attachment.filename}`}
                 >
                   <img

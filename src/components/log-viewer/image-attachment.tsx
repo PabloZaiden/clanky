@@ -74,7 +74,7 @@ export function ImageAttachment({ attachment }: { attachment: TranscriptAttachme
           type="button"
           disabled={!current}
           onClick={() => setSelected(true)}
-          className="rounded-xl border border-gray-200 bg-white/80 p-1 text-left hover:border-gray-300 focus:outline-none focus:ring-2 focus:ring-gray-400 dark:border-white/10 dark:bg-black/20 dark:hover:border-white/20"
+          className="rounded-xl border border-gray-200 bg-white/80 p-1 text-left hover:border-gray-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-400 dark:border-white/10 dark:bg-black/20 dark:hover:border-white/20"
           aria-label={`View ${attachment.filename}`}
         >
           {current ? (

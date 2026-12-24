@@ -118,8 +118,12 @@ export function Trends({ rows, metric, period, previous, select, zoom, dimension
     <div className="st-plot">
       <div className="st-scale">{[max, max / 2, 0].map((v) =>
         <small key={v}>{format(Math.round(v), metric)}</small>)}</div>
-      <div className="st-grid" onPointerLeave={(e) => { if (e.pointerType === "mouse") setFocus(undefined); }}
+      <div className="st-grid"
+        onPointerLeave={(e) => {
+          if (e.pointerType === "mouse" || e.pointerType === "pen") setFocus(undefined);
+        }}
         onPointerMove={(e) => {
+          if (e.pointerType !== "mouse" && !(e.pointerType === "pen" && e.buttons === 0)) return;
           const bounds = e.currentTarget.getBoundingClientRect();
           setFocus(clamp(Math.floor((e.clientX - bounds.left) / bounds.width * series.length), 0, series.length - 1));
         }}>
@@ -132,16 +136,11 @@ export function Trends({ rows, metric, period, previous, select, zoom, dimension
             strokeWidth="1.5" vectorEffect="non-scaling-stroke" fill="none" />}
         </svg>
         {series.map((items, i) => <button key={i} aria-label={`${tick(i)}: ${format(measure(items, metric), metric)} ${metric}`}
-          tabIndex={i === (index ?? peak) ? 0 : -1} data-point={i === (index ?? peak)}
-          onFocus={() => setFocus(i)} onBlur={() => setFocus(undefined)}
+          data-point={i === (index ?? peak)}
+          onFocus={(e) => { if (e.currentTarget.matches(":focus-visible")) setFocus(i); }}
+          onBlur={() => setFocus(undefined)}
           onClick={() => hourly ? setFocus(i) : zoom(period.start + i)}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") return setFocus(undefined);
-            if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-            e.preventDefault();
-            const next = e.key === "ArrowLeft" ? e.currentTarget.previousElementSibling : e.currentTarget.nextElementSibling;
-            if (next instanceof HTMLButtonElement) next.focus();
-          }}>
+          onKeyDown={(e) => { if (e.key === "Escape") setFocus(undefined); }}>
           {values[i] !== undefined && <i style={{ bottom: `${values[i] / max * 95}%` }} />}
         </button>)}
       </div>
