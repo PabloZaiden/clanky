@@ -7,12 +7,13 @@
 
 .clanky-thread-history {
   --thread-gutter: 20px;
-  padding: 4px var(--thread-gutter) 10px;
+  --thread-gutter-end: var(--thread-gutter);
+  padding: 4px var(--thread-gutter-end) 10px var(--thread-gutter);
 }
 
 /* A non-overlay scrollbar consumes part of the composer's end gutter. */
 [data-chat-reading-area] .clanky-thread-history {
-  padding-inline-end: max(0px, var(--thread-gutter) - var(--thread-scrollbar, 0px));
+  padding-inline-end: max(0px, var(--thread-gutter-end) - var(--thread-scrollbar, 0px));
 }
 
 .clanky-thread-history > [data-message-role="assistant"]:last-child {
@@ -249,11 +250,6 @@ button.clanky-work-row:focus-visible {
   touch-action: none;
 }
 
-:root[data-wapp-mobile] .clanky-minimap,
-.clanky-thread[data-narrow] + .clanky-minimap {
-  display: none;
-}
-
 .clanky-minimap-track {
   display: flex;
   flex-direction: column;
@@ -348,6 +344,47 @@ button.clanky-work-row:focus-visible {
   -webkit-box-orient: vertical;
   overflow: hidden;
   overflow-wrap: anywhere;
+}
+
+:root[data-wapp-mobile] .clanky-thread:has(+ .clanky-minimap) .clanky-thread-history,
+.clanky-thread[data-narrow]:has(+ .clanky-minimap) .clanky-thread-history {
+  --thread-gutter-end: 4px;
+}
+
+:root[data-wapp-mobile] .clanky-minimap,
+.clanky-thread[data-narrow] + .clanky-minimap {
+  width: 22px;
+  padding: 10px 4px 10px 0;
+}
+
+:root[data-wapp-mobile] .clanky-minimap-track,
+.clanky-thread[data-narrow] + .clanky-minimap .clanky-minimap-track {
+  padding: 6px 2px;
+}
+
+:root[data-wapp-mobile] .clanky-minimap-tick,
+.clanky-thread[data-narrow] + .clanky-minimap .clanky-minimap-tick {
+  width: 14px;
+}
+
+:root[data-wapp-mobile] .clanky-minimap-bar,
+.clanky-thread[data-narrow] + .clanky-minimap .clanky-minimap-bar {
+  width: 9px;
+}
+
+:root[data-wapp-mobile] .clanky-minimap-tick.is-preview .clanky-minimap-bar,
+:root[data-wapp-mobile] .clanky-minimap-tick.is-active .clanky-minimap-bar,
+:root[data-wapp-mobile] .clanky-minimap-tick:focus-visible .clanky-minimap-bar,
+:where(:root:not([data-wapp-touch])) .clanky-thread[data-narrow] + .clanky-minimap .clanky-minimap-tick:hover .clanky-minimap-bar,
+.clanky-thread[data-narrow] + .clanky-minimap .clanky-minimap-tick.is-preview .clanky-minimap-bar,
+.clanky-thread[data-narrow] + .clanky-minimap .clanky-minimap-tick.is-active .clanky-minimap-bar,
+.clanky-thread[data-narrow] + .clanky-minimap .clanky-minimap-tick:focus-visible .clanky-minimap-bar {
+  width: 14px;
+}
+
+:root[data-wapp-mobile] .clanky-minimap-tooltip,
+.clanky-thread[data-narrow] + .clanky-minimap .clanky-minimap-tooltip {
+  max-width: min(220px, 65vw);
 }
 
 @media (prefers-reduced-motion: reduce) {

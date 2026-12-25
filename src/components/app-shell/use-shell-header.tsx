@@ -111,7 +111,7 @@ export function RouteHeaderTitle({ model, defaultTitle, onInfo }: {
   );
   return onInfo ? (
     <button type="button" onClick={onInfo} aria-label={`${title}, Chat info`} aria-haspopup="dialog"
-      className="flex min-h-11 max-w-full cursor-pointer items-center rounded-lg px-1.5 py-1 text-left hover:bg-[var(--wapp-surface-pill)] focus-visible:outline-2 focus-visible:-outline-offset-2">
+      className="clanky-header-title-button flex min-h-11 max-w-full cursor-pointer items-center rounded-lg px-1.5 py-1 text-left hover:bg-[var(--wapp-surface-pill)] focus-visible:outline-2 focus-visible:-outline-offset-2">
       {content}
     </button>
   ) : content;
