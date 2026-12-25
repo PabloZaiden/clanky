@@ -1,13 +1,10 @@
-import type { SDKMessage, SessionMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { SDKBackgroundTasksChangedMessage, SDKMessage, SDKTaskStartedMessage, SessionMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { HarnessEvent, HarnessEventPayload, HarnessEventScope } from "@/shared/harness-events";
 import type { HarnessActivity } from "@/shared/harness-control";
+import { isReadRecord as isRecord } from "@/shared/record";
 import { projectProviderImageOutput, redactProviderImagePayloads } from "../provider-image-output";
 import type { ProviderLimit } from "@/shared/provider-limit";
 import { providerFailure, providerRetryAt } from "../provider-limit";
-
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 export class ClaudeEventTranslator {
   private rateLimit?: ProviderLimit;
@@ -25,7 +22,6 @@ export class ClaudeEventTranslator {
   private sequence = 0;
   processing = false;
   interrupted = false;
-  coverage: "partial" | "native" = "native";
 
   constructor(private readonly sessionId: string) {}
 
@@ -138,15 +134,8 @@ export class ClaudeEventTranslator {
     }
     if (message.type === "system") {
       if (message.subtype === "task_started") {
-        const activity: HarnessActivity = {
-          id: message.task_id, parentId: message.parent_task_id,
-          spawningToolCallId: message.tool_use_id,
-          kind: message.task_type === "local_agent" ? "subagent" : message.task_type === "local_bash" ? "process" : "external",
-          description: message.description, status: "running",
-          ownership: !message.ambient && (message.task_type === "local_agent" || message.task_type === "local_bash") ? "owned" : "unverified",
-          workspaceWrites: "possible",
-          native: { adapter: "claude", conversationId: this.sessionId, activityId: message.task_id },
-        };
+        const activity = this.taskActivity(message);
+        activity.spawningToolCallId = message.tool_use_id;
         this.activities.set(activity.id, activity);
         return [wrap({ type: "activity.changed", activity })];
       }
@@ -175,14 +164,7 @@ export class ClaudeEventTranslator {
         const live = new Set(message.tasks.map((task) => task.task_id));
         for (const task of message.tasks) {
           if (this.activities.has(task.task_id)) continue;
-          this.activities.set(task.task_id, {
-            id: task.task_id, parentId: task.parent_task_id,
-            kind: task.task_type === "local_agent" ? "subagent" : task.task_type === "local_bash" ? "process" : "external",
-            description: task.description, status: "running",
-            ownership: !task.ambient && (task.task_type === "local_agent" || task.task_type === "local_bash") ? "owned" : "unverified",
-            workspaceWrites: "possible",
-            native: { adapter: "claude", conversationId: this.sessionId, activityId: task.task_id },
-          });
+          this.activities.set(task.task_id, this.taskActivity(task));
         }
         for (const activity of this.activities.values()) {
           if (this.backgroundIds.has(activity.id) && !live.has(activity.id)
@@ -193,6 +175,17 @@ export class ClaudeEventTranslator {
       }
     }
     return [];
+  }
+
+  private taskActivity(task: SDKTaskStartedMessage | SDKBackgroundTasksChangedMessage["tasks"][number]): HarnessActivity {
+    const kind = task.task_type === "local_agent" ? "subagent" : task.task_type === "local_bash" ? "process" : "external";
+    return {
+      id: task.task_id, parentId: task.parent_task_id, kind,
+      description: task.description, status: "running",
+      ownership: !task.ambient && kind !== "external" ? "owned" : "unverified",
+      workspaceWrites: "possible",
+      native: { adapter: "claude", conversationId: this.sessionId, activityId: task.task_id },
+    };
   }
 
   history(message: SessionMessage, activityId?: string): HarnessEvent[] {

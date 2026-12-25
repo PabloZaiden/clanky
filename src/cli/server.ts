@@ -35,14 +35,10 @@ export interface ServerExecCommand {
   args: string[];
 }
 
-function usageError(message: string): Error {
-  return new Error(message);
-}
-
 export function parseServerCommandArgs(args: readonly string[]): ServerExecCommand {
   const [operation, ...operationArgs] = args;
   if (operation !== "exec") {
-    throw usageError("Server command must be exec");
+    throw new Error("Server command must be exec");
   }
   const parsed = parseExecCommandArgs(
     operationArgs,

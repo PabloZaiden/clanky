@@ -84,9 +84,7 @@ export class CodexBackend implements Backend {
   }
   async setSessionModel(id: string, modelId: string): Promise<void> { await this.connection.requireServices().sessions.setModel(id, modelId); }
   abortAllSubscriptions(): void { this.connection.events.closeAll(); }
-  getSdkClient(): unknown { return this.connection.requireServices().runtime.rpc; }
   getDirectory(): string { return this.connection.getDirectory(); }
-  getConnectionInfo(): null { return null; }
   async getSession(id: string): Promise<AgentSession | null> { return this.connection.requireServices().sessions.getInfo(id); }
   async deleteSession(id: string): Promise<void> {
     const services = this.connection.requireServices();

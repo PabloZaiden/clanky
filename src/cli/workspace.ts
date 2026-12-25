@@ -1,21 +1,18 @@
 import { basename as localBasename, dirname, posix as pathPosix } from "node:path";
 import { link, mkdir, rename, rm, stat } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import {
-  type CliEnvironment,
-  type DeviceCredentialsStore,
-  type StoredDeviceCredentials,
-} from "@/platform/cli";
 import type {
   CliCommandResult,
   WebAppCliCommandContext,
   WebAppCliCommandDefinition,
 } from "@/platform/cli";
-import { WorkspaceExecResponseSchema } from "@/contracts/schemas";
 import { retryFileUploadChunk, uploadFileInChunks } from "@/shared";
 import type { ClankyCliContext } from "./mesh";
-import { parseExecCommandArgs } from "./exec-command";
+import { parseExecCommandArgs, runCliExecRequest } from "./exec-command";
+import { parseOptionValue } from "./options";
 import {
+  type CliApiAuth as WorkspaceCliAuth,
+  type CliApiContext as WorkspaceCliContext,
   resolveCliApiAuth as resolveWorkspaceAuth,
   fetchCliApi as fetchWorkspaceApi,
   readCliResponseBody as readResponseBody,
@@ -57,22 +54,6 @@ interface WorkspaceSummary {
   directory: string;
 }
 
-interface WorkspaceCliContext {
-  fetchFn: typeof fetch;
-  environment: CliEnvironment;
-  envPrefix: string;
-  credentials: DeviceCredentialsStore & {
-    read(): Promise<StoredDeviceCredentials | undefined>;
-  };
-}
-
-interface WorkspaceCliAuth {
-  baseUrl: string;
-  headers: Headers;
-  source: "device" | "environment" | "anonymous";
-  accessToken?: string;
-}
-
 interface BinaryCliOutput {
   write(chunk: string | Uint8Array): unknown;
   once?: (event: "drain", listener: () => void) => unknown;
@@ -82,27 +63,12 @@ function usageError(message: string): Error {
   return new Error(message);
 }
 
-function parseOptionValue(
+function parseTransferOptions(
   args: readonly string[],
-  index: number,
-  name: string,
-  inlineValue?: string,
-): { value: string; nextIndex: number } {
-  const value = inlineValue ?? args[index + 1];
-  if (!value || value.startsWith("--")) {
-    throw usageError(`${name} requires a value`);
-  }
-  return {
-    value,
-    nextIndex: inlineValue === undefined ? index + 1 : index,
-  };
-}
-
-function parseDownloadOptions(
-  args: readonly string[],
-): { positionals: string[]; output?: string; force: boolean } {
+  pathOption: "--output" | "--remote-path",
+): { positionals: string[]; path?: string; force: boolean } {
   const positionals: string[] = [];
-  let output: string | undefined;
+  let path: string | undefined;
   let force = false;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
@@ -118,50 +84,17 @@ function parseDownloadOptions(
     }
     const [rawName, inlineValue] = arg.split("=", 2);
     const name = rawName ?? arg;
-    if (name !== "--output") {
+    if (name !== pathOption) {
       throw usageError(`Unknown workspace option: ${name}`);
     }
-    if (output !== undefined) {
-      throw usageError("--output may only be specified once");
+    if (path !== undefined) {
+      throw usageError(`${name} may only be specified once`);
     }
     const parsed = parseOptionValue(args, index, name, inlineValue);
-    output = parsed.value;
+    path = parsed.value;
     index = parsed.nextIndex;
   }
-  return { positionals, output, force };
-}
-
-function parseUploadOptions(
-  args: readonly string[],
-): { positionals: string[]; remotePath?: string; force: boolean } {
-  const positionals: string[] = [];
-  let remotePath: string | undefined;
-  let force = false;
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index];
-    if (!arg) continue;
-    if (arg === "--force") {
-      if (force) throw usageError("--force may only be specified once");
-      force = true;
-      continue;
-    }
-    if (!arg.startsWith("--")) {
-      positionals.push(arg);
-      continue;
-    }
-    const [rawName, inlineValue] = arg.split("=", 2);
-    const name = rawName ?? arg;
-    if (name !== "--remote-path") {
-      throw usageError(`Unknown workspace option: ${name}`);
-    }
-    if (remotePath !== undefined) {
-      throw usageError("--remote-path may only be specified once");
-    }
-    const parsed = parseOptionValue(args, index, name, inlineValue);
-    remotePath = parsed.value;
-    index = parsed.nextIndex;
-  }
-  return { positionals, remotePath, force };
+  return { positionals, path, force };
 }
 
 export function parseWorkspaceCommandArgs(args: readonly string[]): WorkspaceCommand {
@@ -184,7 +117,7 @@ export function parseWorkspaceCommandArgs(args: readonly string[]): WorkspaceCom
   }
 
   if (operation === "download") {
-    const { positionals, output, force } = parseDownloadOptions(operationArgs);
+    const { positionals, path: output, force } = parseTransferOptions(operationArgs, "--output");
     if (positionals.length !== 2 || !positionals[0] || !positionals[1]) {
       throw usageError("workspace download requires a workspace ID or name and a remote path");
     }
@@ -198,7 +131,7 @@ export function parseWorkspaceCommandArgs(args: readonly string[]): WorkspaceCom
   }
 
   if (operation === "upload") {
-    const { positionals, remotePath, force } = parseUploadOptions(operationArgs);
+    const { positionals, path: remotePath, force } = parseTransferOptions(operationArgs, "--remote-path");
     if (positionals.length !== 2 || !positionals[0] || !positionals[1]) {
       throw usageError("workspace upload requires a workspace ID or name and a local file path");
     }
@@ -214,12 +147,6 @@ export function parseWorkspaceCommandArgs(args: readonly string[]): WorkspaceCom
   throw usageError("workspace command must be exec, download, upload, or webdav");
 }
 
-function writeCliOutput(output: { write(chunk: string): unknown }, text: string): void {
-  if (text) {
-    output.write(text);
-  }
-}
-
 async function runWorkspaceExec(
   command: WorkspaceExecCommand,
   input: WorkspaceCliContext,
@@ -228,41 +155,15 @@ async function runWorkspaceExec(
 ): Promise<CliCommandResult> {
   const auth = await resolveWorkspaceAuth(input);
   const workspace = await resolveWorkspace(input, auth, command.workspace, signal);
-  const response = await fetchWorkspaceApi(
+  return await runCliExecRequest(
     input,
     auth,
     `/api/workspaces/${encodeURIComponent(workspace.id)}/exec`,
-    {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        command: command.command,
-        args: command.args,
-        ...(command.cwd === undefined ? {} : { cwd: command.cwd }),
-        ...(command.timeoutMs === undefined ? {} : { timeoutMs: command.timeoutMs }),
-      }),
-      signal,
-    },
+    command,
+    output,
+    "workspace",
+    signal,
   );
-  const body = await readResponseBody(response);
-  if (!response.ok) {
-    return {
-      exitCode: 1,
-      error: responseErrorMessage(body, `Workspace command failed (HTTP ${String(response.status)})`),
-    };
-  }
-  const parsed = WorkspaceExecResponseSchema.safeParse(body);
-  if (!parsed.success) {
-    return { exitCode: 1, error: "The workspace exec response is invalid" };
-  }
-  if (parsed.data.success !== (parsed.data.exitCode === 0)) {
-    return { exitCode: 1, error: "The workspace exec response is inconsistent" };
-  }
-  writeCliOutput(output.stdout, parsed.data.stdout);
-  writeCliOutput(output.stderr, parsed.data.stderr);
-  return {
-    exitCode: parsed.data.success ? 0 : parsed.data.exitCode,
-  };
 }
 
 function defaultDownloadPath(remotePath: string): string {

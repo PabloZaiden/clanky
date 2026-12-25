@@ -27,6 +27,7 @@ import type { ClankyControlContext } from "@/shared/clanky-control";
 import type { ControlToolConnection } from "../../core/control-tool-transport";
 import { buildAgentInstructions } from "@/shared/agent-instructions";
 import { controlResultContent } from "@/shared/control-tool-result";
+import { isReadRecord as isRecord } from "@/shared/record";
 import { ListSecretsSchema, RequestSecretSchema } from "@/contracts/schemas/harness-secret";
 import { HarnessError } from "../harness-errors";
 import { logHarnessFailure } from "../harness-diagnostics";
@@ -35,11 +36,11 @@ import { requireMatchingHarnessBinding } from "../harness-binding";
 import { consumeHarnessPrompt } from "../harness-prompt";
 import { NativeHistoryReader } from "../native-history-reader";
 import { NativeSessionHistory } from "../native-session-history";
-import { NativeSubagentHistory } from "../native-subagent-history";
+import { NativeSubagentHistory, type NativeHistoryCollector } from "../native-subagent-history";
 import { ClankyControlToolService } from "../clanky-control-tools";
 import { listSecretsToolDefinition, SecretCoordinator, secretToolDefinition } from "../secret-coordinator";
 import { ClaudeRuntime, type ClaudeProcess } from "./runtime";
-import { ClaudeEventTranslator, isRecord } from "./event-translator";
+import { ClaudeEventTranslator } from "./event-translator";
 import {
   mapClaudeUsageResponse,
   mergeClaudeRateLimitEvents,
@@ -200,8 +201,6 @@ export class ClaudeBackend implements Backend {
 
   isConnected(): boolean { return this.runtime !== undefined && !this.closing; }
   getDirectory(): string { return this.directory; }
-  getConnectionInfo(): null { return null; }
-  getSdkClient(): unknown { return this.requireRuntime(); }
   abortAllSubscriptions(reason?: Error): void { this.events.closeAll(reason); }
 
   createSession(options: CreateSessionOptions): Promise<AgentSession> {
@@ -348,7 +347,7 @@ export class ClaudeBackend implements Backend {
   async readSessionHistory(id: string, cursor?: string) {
     const conversation = this.get(id);
     return await this.history.read({
-      sessionId: id, cursor, source: () => this.historySource(conversation),
+      sessionId: id, cursor, source: () => this.historySource(conversation, new NativeSessionHistory()),
       processing: async () => this.processing(conversation),
     });
   }
@@ -361,7 +360,7 @@ export class ClaudeBackend implements Backend {
     }
     const page = await this.childHistory.read({
       sessionId: JSON.stringify([id, activityId]), cursor,
-      source: () => this.childHistorySource(conversation, activityId),
+      source: () => this.historySource(conversation, new NativeSubagentHistory(activityId), activityId),
       processing: async () => isActiveTask(conversation.translator.activities.get(activityId)),
     });
     return { events: page.events, processing: page.principalProcessing, nextCursor: page.nextCursor };
@@ -837,7 +836,7 @@ export class ClaudeBackend implements Backend {
     const conversation = this.get(id);
     if (conversation.faulted) return { observation: "unavailable", reason: "gap" };
     return {
-      observation: "available", coverage: conversation.translator.coverage,
+      observation: "available", coverage: "native",
       observedAt: new Date().toISOString(), principalProcessing: this.processing(conversation),
       activities: [...conversation.translator.activities.values()].map((activity) => ({ ...activity })),
     };
@@ -907,26 +906,16 @@ export class ClaudeBackend implements Backend {
     return activityIds.length ? { status: "pending", activityIds } : { status: "settled", observedAt: new Date().toISOString() };
   }
 
-  private async *historySource(conversation: Conversation) {
+  private async *historySource<TEvent extends HarnessEvent>(
+    conversation: Conversation, collector: NativeHistoryCollector<TEvent>, activityId?: string,
+  ) {
     const translator = new ClaudeEventTranslator(conversation.info.id);
-    const collector = new NativeSessionHistory();
-    for (let offset = 0; ; offset += 200) {
-      const messages = await getSessionMessages(conversation.info.id, { dir: this.directory, offset, limit: 200 });
-      for (const message of messages) {
-        for (const event of translator.history(message)) collector.append(event);
-        const events = collector.takeEvents();
-        if (events.length) yield events;
-      }
-      if (messages.length < 200) break;
-    }
-  }
-
-  private async *childHistorySource(conversation: Conversation, activityId: string) {
-    const translator = new ClaudeEventTranslator(conversation.info.id);
-    const collector = new NativeSubagentHistory(activityId);
     let hasPrompt = false;
     for (let offset = 0; ; offset += 200) {
-      const messages = await getSubagentMessages(conversation.info.id, activityId, { dir: this.directory, offset, limit: 200 });
+      const page = { dir: this.directory, offset, limit: 200 };
+      const messages = activityId === undefined
+        ? await getSessionMessages(conversation.info.id, page)
+        : await getSubagentMessages(conversation.info.id, activityId, page);
       for (const message of messages) {
         for (const event of translator.history(message, activityId)) {
           hasPrompt ||= event.type === "user.message";
@@ -937,7 +926,7 @@ export class ClaudeBackend implements Backend {
       }
       if (messages.length < 200) break;
     }
-    if (!hasPrompt && !isActiveTask(conversation.translator.activities.get(activityId))) {
+    if (activityId !== undefined && !hasPrompt && !isActiveTask(conversation.translator.activities.get(activityId))) {
       throw new HarnessError("harness_event_gap", "The native Claude child transcript is not available yet.");
     }
   }

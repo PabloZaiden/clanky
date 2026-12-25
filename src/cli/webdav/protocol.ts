@@ -35,9 +35,11 @@ export function isDav(node: DavXmlNode, name: string): boolean {
   return node.namespace === DAV_NAMESPACE && node.name === name;
 }
 
-export async function readDavXml(req: Request): Promise<DavXmlNode | null> {
-  if (!req.body) return null;
-  const reader = req.body.getReader();
+export async function readBoundedUtf8(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  limit: number,
+  limitError: () => DavError,
+): Promise<string> {
   const decoder = new TextDecoder("utf-8", { fatal: true });
   let body = "";
   let bytes = 0;
@@ -46,20 +48,29 @@ export async function readDavXml(req: Request): Promise<DavXmlNode | null> {
       const { value, done } = await reader.read();
       if (done) break;
       bytes += value.byteLength;
-      if (bytes > DAV_MAX_XML_BYTES) throw new DavError(413, "DAV XML body limit exceeded.");
+      if (bytes > limit) throw limitError();
       body += decoder.decode(value, { stream: true });
     }
-    body += decoder.decode();
+    return body + decoder.decode();
   } catch (error) {
     try { await reader.cancel(); }
     catch {
       // Preserve the parse/limit failure when an already errored source rejects cancellation.
     }
-    if (error instanceof DavError) throw error;
-    throw new DavError(400, "Invalid DAV XML encoding.");
+    throw error;
   } finally {
     reader.releaseLock();
   }
+}
+
+export async function readDavXml(req: Request): Promise<DavXmlNode | null> {
+  if (!req.body) return null;
+  const body = await readBoundedUtf8(
+    req.body.getReader(), DAV_MAX_XML_BYTES, () => new DavError(413, "DAV XML body limit exceeded."),
+  ).catch((error: unknown) => {
+    if (error instanceof DavError) throw error;
+    throw new DavError(400, "Invalid DAV XML encoding.");
+  });
   if (!body.trim()) return null;
   const parser = new SaxesParser({ xmlns: true });
   const stack: DavXmlNode[] = [];

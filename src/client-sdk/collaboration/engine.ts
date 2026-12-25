@@ -15,7 +15,7 @@ import { assertCollaborationPairingUsable, validateCollaborationPairingGrant } f
 import { decodeWorkspaceInvitation } from "./proof";
 import type {
   CollaborationConnectionLease, CollaborationConnectionOwnership,
-  CollaborationPairingStore,
+  CollaborationPairingStore, CollaborationPeerIdentityUpdate,
 } from "./store";
 import type { CollaborationClientLogger } from "./types";
 
@@ -277,6 +277,15 @@ export class CollaborationClientEngine {
       }
       const identity = await this.options.store.loadIdentity(snapshot);
       this.assertActive(connectionId);
+      const updatePeerIdentities = async (update: CollaborationPeerIdentityUpdate) => {
+        if (!this.options.store.updatePeerIdentities) return;
+        const current = await this.options.store.get(connectionId);
+        const updated = await this.options.store.updatePeerIdentities(current, update);
+        if (runtime && this.runtimes.get(connectionId) === runtime) {
+          runtime.connection = updated.connection;
+          this.options.changed?.();
+        }
+      };
       const client = new MeshWorkspaceClient({
         identity, logger: this.log,
         controllerNodeId: snapshot.connection.controller.nodeId,
@@ -284,26 +293,8 @@ export class CollaborationClientEngine {
         controllerPublicKey: snapshot.connection.controller.publicKey,
         ...collaborationRoute(snapshot.connection),
         enrollmentAdmission: options.admission,
-        onControllerIdentityMigrated: async (next) => {
-          if (!this.options.store.updatePeerIdentities) return;
-          const current = await this.options.store.get(connectionId);
-          const updated = await this.options.store.updatePeerIdentities(current, { controller: next });
-          if (runtime && this.runtimes.get(connectionId) === runtime) {
-            runtime.connection = updated.connection;
-            this.options.changed?.();
-          }
-        },
-        onRelayIdentityMigrated: async (next) => {
-          if (!this.options.store.updatePeerIdentities) return;
-          const current = await this.options.store.get(connectionId);
-          const updated = await this.options.store.updatePeerIdentities(current, {
-            relayFingerprint: next.nextFingerprint,
-          });
-          if (runtime && this.runtimes.get(connectionId) === runtime) {
-            runtime.connection = updated.connection;
-            this.options.changed?.();
-          }
-        },
+        onControllerIdentityMigrated: (next) => updatePeerIdentities({ controller: next }),
+        onRelayIdentityMigrated: (next) => updatePeerIdentities({ relayFingerprint: next.nextFingerprint }),
         onStatusChange: () => {
           if (!runtime || this.disposed || this.runtimes.get(connectionId) !== runtime
             || this.invalidations.has(connectionId)) return;

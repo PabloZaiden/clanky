@@ -4,7 +4,12 @@
  */
 
 import { decodeBase64Url, encodeBase64Url, utf8Bytes } from "@/shared/encoding";
-import type { SigningKeyMigrationProof } from "@/contracts/schemas/crypto-migration";
+import {
+  signingKeyMigrationPayload as buildClientMigrationProofPayload,
+  type SigningKeyMigrationProof,
+} from "@/contracts/schemas/crypto-migration";
+
+export { buildClientMigrationProofPayload };
 
 export type ClientSigningAlgorithm = "p384" | "ed25519";
 
@@ -91,23 +96,6 @@ export async function signClientPayload(privateKey: CryptoKey, payload: string):
     return encodeBase64Url(new Uint8Array(sig));
   }
   throw new TypeError(`Unsupported client signing algorithm: ${privateKey.algorithm.name}`);
-}
-
-export function buildClientMigrationProofPayload(input: {
-  scope: SigningKeyMigrationProof["scope"];
-  nodeId: string;
-  previousFingerprint: string;
-  nextFingerprint: string;
-  issuedAt: number;
-}): string {
-  return JSON.stringify([
-    "clanky-signing-key-migration-v1",
-    input.scope,
-    input.nodeId,
-    input.previousFingerprint,
-    input.nextFingerprint,
-    input.issuedAt,
-  ]);
 }
 
 export async function createClientSigningKeyMigrationProof(input: {

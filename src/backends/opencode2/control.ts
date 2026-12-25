@@ -80,7 +80,7 @@ export class OpenCodeControl implements HarnessControl {
     };
   }
 
-  async getActivity(rootId: string): Promise<HarnessActivitySnapshot> {
+  async getActivity(rootId: string): Promise<Extract<HarnessActivitySnapshot, { observation: "available" }>> {
     const { client, sessions, directory } = this.resolve();
     await sessions.reconcileDescendants(rootId);
     const [active, shells] = await Promise.all([client.session.active(), client.shell.list({ location: { directory } })]);
@@ -124,7 +124,7 @@ export class OpenCodeControl implements HarnessControl {
   }
   async stopActivity(rootId: string, activityId: string): Promise<HarnessActivityStopResult> {
     const snapshot = await this.getActivity(rootId);
-    const activity = snapshot.observation === "available" ? snapshot.activities.find((entry) => entry.id === activityId) : undefined;
+    const activity = snapshot.activities.find((entry) => entry.id === activityId);
     if (!activity || activity.ownership !== "owned") throw new HarnessError("harness_activity_not_owned", "The native activity has no owned control scope.");
     const { client, directory } = this.resolve();
     const stoppedSessions = new Set<string>();
@@ -132,19 +132,16 @@ export class OpenCodeControl implements HarnessControl {
       await client.shell.remove({ id: activity.native.commandId!, location: { directory } });
     } else {
       stoppedSessions.add(activity.id);
-      if (snapshot.observation === "available") {
-        let previousSize = 0;
-        while (previousSize !== stoppedSessions.size) {
-          previousSize = stoppedSessions.size;
-          for (const child of snapshot.activities) if (child.kind === "subagent" && child.parentId && stoppedSessions.has(child.parentId)) stoppedSessions.add(child.id);
-        }
+      let previousSize = 0;
+      while (previousSize !== stoppedSessions.size) {
+        previousSize = stoppedSessions.size;
+        for (const child of snapshot.activities) if (child.kind === "subagent" && child.parentId && stoppedSessions.has(child.parentId)) stoppedSessions.add(child.id);
       }
       for (const sessionID of stoppedSessions) await client.session.interrupt({ sessionID });
     }
     const deadline = Date.now() + 15_000;
     while (Date.now() < deadline) {
       const current = await this.getActivity(rootId);
-      if (current.observation === "unavailable") return { status: "unknown", activityId };
       if (activity.kind === "process") {
         if (!current.activities.some((entry) => entry.id === activityId && entry.status === "running")) return { status: "stopped", activityId };
       } else {
@@ -195,13 +192,10 @@ export class OpenCodeControl implements HarnessControl {
   async settleOwnedWork(rootId: string): Promise<HarnessCleanupResult> {
     await this.abort(rootId);
     const snapshot = await this.getActivity(rootId);
-    if (snapshot.observation === "unavailable") return { status: "unavailable", reason: snapshot.reason };
     for (const activity of snapshot.activities) if (activity.ownership === "owned" && activity.kind === "subagent" && activity.status === "running") await this.stopActivity(rootId, activity.id);
     const currentShells = await this.getActivity(rootId);
-    if (currentShells.observation === "unavailable") return { status: "unavailable", reason: currentShells.reason };
     for (const activity of currentShells.activities) if (activity.ownership === "owned" && activity.kind === "process" && activity.status === "running") await this.stopActivity(rootId, activity.id);
     const current = await this.getActivity(rootId);
-    if (current.observation === "unavailable") return { status: "unavailable", reason: current.reason };
     const activityIds = current.activities.filter((activity) => activity.ownership === "owned" && activity.status === "running").map((activity) => activity.id);
     if (current.principalProcessing) activityIds.push(rootId);
     return activityIds.length ? { status: "pending", activityIds } : { status: "settled", observedAt: current.observedAt };

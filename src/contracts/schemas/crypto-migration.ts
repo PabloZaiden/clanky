@@ -33,6 +33,23 @@ export const SigningKeyMigrationProofSchema = z.object({
 export type SigningKeyMigrationProof = z.infer<typeof SigningKeyMigrationProofSchema>;
 export type SigningKeyMigrationScope = z.infer<typeof SigningKeyMigrationScopeSchema>;
 
+export function signingKeyMigrationPayload(input: {
+  scope: SigningKeyMigrationScope;
+  nodeId: string;
+  previousFingerprint: string;
+  nextFingerprint: string;
+  issuedAt: number;
+}): string {
+  return JSON.stringify([
+    "clanky-signing-key-migration-v1",
+    input.scope,
+    input.nodeId,
+    input.previousFingerprint,
+    input.nextFingerprint,
+    input.issuedAt,
+  ]);
+}
+
 export const MeshPeerMigrationItemSchema = z.object({
   id: z.string(),
   name: z.string().nullable(),

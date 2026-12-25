@@ -305,8 +305,7 @@ export function contentReadPage(input: {
 export function readResourceRepresentation(input: {
   source: unknown; options: ResourceReadOptions; scope: string;
 }): unknown {
-  let source = input.source;
-  if (input.options.section && input.options.section !== "details") source = sectionValue(source, input.options);
+  let source = sectionValue(input.source, input.options);
   if (isReadRecord(source) && isReadRecord(source["activity"])
     && Array.isArray(source["activity"]["activities"])
     && (input.options.section !== "details" || input.options.item)) {

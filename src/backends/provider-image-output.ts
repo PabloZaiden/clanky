@@ -18,7 +18,6 @@ type ImageCandidate = {
 type CandidateCollection = {
   candidates: ImageCandidate[];
   rejectedImageCount: number;
-  seen: WeakSet<object>;
 };
 
 export interface ProviderImageOutputProjection {
@@ -41,11 +40,7 @@ function parseInlineImageDataUri(value: string): ImageCandidate | null {
   }
 
   const metadata = value.slice(5, comma).split(";");
-  const mimeType = metadata[0];
-  if (
-    !mimeType?.toLowerCase().startsWith("image/")
-    || !metadata.slice(1).some((parameter) => parameter.toLowerCase() === "base64")
-  ) {
+  if (!metadata.slice(1).some((parameter) => parameter.toLowerCase() === "base64")) {
     return null;
   }
 
@@ -59,42 +54,35 @@ function isImageMimeType(value: unknown): value is string {
     && value.split(";", 1)[0]?.trim().toLowerCase().startsWith("image/") === true;
 }
 
+function isInlineImageType(type: string): boolean {
+  return type === "image" || type === "image_url" || type === "inputimage";
+}
+
+function isGeneratedImageType(type: string): boolean {
+  return type === "imagegeneration" || type === "image_generation_call" || type === "output_image";
+}
+
 function isImagePayloadRecord(value: Record<string, unknown>): boolean {
   const type = typeof value["type"] === "string" ? value["type"].toLowerCase() : "";
-  if (
-    type === "image"
-    || type === "inputimage"
-    || type === "image_url"
-    || type === "imagegeneration"
-    || type === "image_generation_call"
-    || type === "output_image"
-  ) {
+  if (isInlineImageType(type) || isGeneratedImageType(type)) {
     return true;
   }
   return isImageMimeType(value["mimeType"])
     && (typeof value["data"] === "string" || typeof value["url"] === "string");
 }
 
-function addImageCandidate(
-  candidate: ImageCandidate,
-  collection: CandidateCollection,
-): void {
-  collection.candidates.push(candidate);
-}
-
-function collectImageCandidates(
-  value: unknown,
-  collection: CandidateCollection,
-): void {
+function collectImageCandidates(value: unknown): CandidateCollection {
+  const collection: CandidateCollection = { candidates: [], rejectedImageCount: 0 };
+  const seen = new WeakSet<object>();
   const pending = [value];
   while (pending.length) {
     const current = pending.pop();
     if (typeof current === "string") {
-      if (isInlineImageDataUri(current)) addImageCandidate({ data: current }, collection);
+      if (isInlineImageDataUri(current)) collection.candidates.push({ data: current });
       continue;
     }
-    if (current === null || typeof current !== "object" || collection.seen.has(current)) continue;
-    collection.seen.add(current);
+    if (current === null || typeof current !== "object" || seen.has(current)) continue;
+    seen.add(current);
     if (Array.isArray(current)) {
       for (let index = current.length - 1; index >= 0; index--) pending.push(current[index]);
       continue;
@@ -102,7 +90,7 @@ function collectImageCandidates(
     if (!isRecord(current)) continue;
 
     const type = typeof current["type"] === "string" ? current["type"].toLowerCase() : "";
-    if (type === "image" || type === "image_url" || type === "inputimage") {
+    if (isInlineImageType(type)) {
       const imageUrl = isRecord(current["image_url"]) ? current["image_url"] : undefined;
       const source = isRecord(current["source"]) ? current["source"] : undefined;
       const file = isRecord(current["file"]) ? current["file"] : undefined;
@@ -119,27 +107,27 @@ function collectImageCandidates(
                 : typeof current["imageUrl"] === "string" && isInlineImageDataUri(current["imageUrl"])
                   ? current["imageUrl"]
                   : undefined;
-      if (data !== undefined) addImageCandidate({ data }, collection);
+      if (data !== undefined) collection.candidates.push({ data });
       else collection.rejectedImageCount += 1;
       continue;
     }
-    if (type === "imagegeneration" || type === "image_generation_call" || type === "output_image") {
+    if (isGeneratedImageType(type)) {
       const data = typeof current["result"] === "string"
         ? current["result"]
         : typeof current["data"] === "string" ? current["data"] : undefined;
-      if (data !== undefined) addImageCandidate({ data }, collection);
+      if (data !== undefined) collection.candidates.push({ data });
       else collection.rejectedImageCount += 1;
       continue;
     }
     if (typeof current["data"] === "string"
       && (isImageMimeType(current["mimeType"]) || isInlineImageDataUri(current["data"]))) {
-      addImageCandidate({ data: current["data"] }, collection);
+      collection.candidates.push({ data: current["data"] });
       continue;
     }
     const imageUrl = isRecord(current["image_url"]) ? current["image_url"]["url"] : undefined;
     const url = typeof current["url"] === "string" ? current["url"] : imageUrl;
     if (isImageMimeType(current["mimeType"]) && typeof url === "string") {
-      if (isInlineImageDataUri(url)) addImageCandidate({ data: url }, collection);
+      if (isInlineImageDataUri(url)) collection.candidates.push({ data: url });
       else collection.rejectedImageCount += 1;
       continue;
     }
@@ -152,6 +140,7 @@ function collectImageCandidates(
       if (key in current) pending.push(current[key]);
     }
   }
+  return collection;
 }
 
 function sanitizeImagePayloads(value: unknown): unknown | typeof OMIT_IMAGE_PAYLOAD {
@@ -208,12 +197,7 @@ function sanitizeImagePayloads(value: unknown): unknown | typeof OMIT_IMAGE_PAYL
 }
 
 export function redactProviderImagePayloads(value: unknown): unknown {
-  const collection: CandidateCollection = {
-    candidates: [],
-    rejectedImageCount: 0,
-    seen: new WeakSet(),
-  };
-  collectImageCandidates(value, collection);
+  const collection = collectImageCandidates(value);
   if (collection.candidates.length === 0 && collection.rejectedImageCount === 0) {
     return value;
   }
@@ -290,12 +274,7 @@ export function projectProviderImageOutput(
   value: unknown,
   sourceId: string,
 ): ProviderImageOutputProjection {
-  const collection: CandidateCollection = {
-    candidates: [],
-    rejectedImageCount: 0,
-    seen: new WeakSet(),
-  };
-  collectImageCandidates(value, collection);
+  const collection = collectImageCandidates(value);
 
   const events: HarnessEventPayload[] = [];
   for (const [candidateIndex, candidate] of collection.candidates.entries()) {

@@ -264,11 +264,7 @@ export class BrowserCollaborationDownloads {
       const record = this.snapshot.downloads.find((entry) => entry.id === id);
       if (!record) throw new DomainError("collaboration_download_unavailable", "The browser download is unavailable.");
       if (record.status === "transferring") throw new DomainError("collaboration_download_in_use", "Cancel the transfer before removing it.");
-      if (record.status !== "failed" && record.status !== "cancelled") await this.store.remove(id);
-      else {
-        const ids = await this.store.list();
-        if (ids.includes(id)) await this.store.remove(id);
-      }
+      await this.store.remove(id);
       this.lifetime.signal.throwIfAborted();
       const url = this.urls.get(id);
       if (url) URL.revokeObjectURL(url);

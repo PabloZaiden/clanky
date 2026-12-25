@@ -31,7 +31,7 @@ export class DemoTerminal {
       if (closed) return;
       closed = true;
       line = "";
-      options.signal?.removeEventListener("abort", aborted);
+      options.signal?.removeEventListener("abort", close);
       if (this.active === close) {
         this.active = undefined;
         this.session.state.status = "disconnected";
@@ -40,12 +40,11 @@ export class DemoTerminal {
       for (const handler of handlers) handler.onClose({ code: 1000, reason: "Demo terminal closed" });
       handlers.clear();
     };
-    const aborted = () => { close(); };
     this.active = close;
     this.session.state.status = "connected";
     this.session.state.lastConnectedAt = new Date().toISOString();
     this.changed();
-    options.signal?.addEventListener("abort", aborted, { once: true });
+    options.signal?.addEventListener("abort", close, { once: true });
 
     return {
       ready: Promise.resolve(), bufferedAmount: 0,

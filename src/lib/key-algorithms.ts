@@ -13,13 +13,14 @@ import {
   type KeyObject,
 } from "node:crypto";
 import {
+  signingKeyMigrationPayload,
   SigningKeyMigrationProofSchema,
   SigningKeyMigrationScopeSchema,
   type SigningKeyMigrationProof,
   type SigningKeyMigrationScope,
 } from "@/contracts/schemas/crypto-migration";
 
-export { SigningKeyMigrationProofSchema, SigningKeyMigrationScopeSchema };
+export { signingKeyMigrationPayload, SigningKeyMigrationProofSchema, SigningKeyMigrationScopeSchema };
 export type { SigningKeyMigrationProof, SigningKeyMigrationScope };
 
 export const TARGET_SIGNING_KEY_ALGORITHM = "p384" as const;
@@ -165,23 +166,6 @@ export function verifyPayloadSignatureWithKey(
   } catch {
     return false;
   }
-}
-
-export function signingKeyMigrationPayload(input: {
-  scope: SigningKeyMigrationScope;
-  nodeId: string;
-  previousFingerprint: string;
-  nextFingerprint: string;
-  issuedAt: number;
-}): string {
-  return JSON.stringify([
-    "clanky-signing-key-migration-v1",
-    input.scope,
-    input.nodeId,
-    input.previousFingerprint,
-    input.nextFingerprint,
-    input.issuedAt,
-  ]);
 }
 
 export function createSigningKeyMigrationProof(input: {

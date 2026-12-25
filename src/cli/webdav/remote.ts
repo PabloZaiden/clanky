@@ -10,7 +10,7 @@ import {
   fetchCliApi, readCliResponseBody, resolveCliApiAuth, resolveCliWorkspace,
   responseErrorMessage, type CliApiAuth, type CliApiContext,
 } from "../remote-api";
-import { DavError } from "./protocol";
+import { DavError, readBoundedUtf8 } from "./protocol";
 
 function requireSecureController(baseUrl: string): void {
   const url = new URL(baseUrl);
@@ -21,27 +21,10 @@ function requireSecureController(baseUrl: string): void {
 
 async function readFileSystemJson(response: Response): Promise<unknown> {
   if (!response.body) throw new DavError(502, "Clanky returned no filesystem response.");
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  let bytes = 0;
-  let body = "";
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      bytes += value.byteLength;
-      if (bytes > FILE_SYSTEM_MAX_METADATA_BYTES) throw new DavError(507, "Filesystem response size limit exceeded.");
-      body += decoder.decode(value, { stream: true });
-    }
-    body += decoder.decode();
-    return JSON.parse(body) as unknown;
-  } finally {
-    try { await reader.cancel(); }
-    catch {
-      // An already failed source can reject cancellation; preserve its original error.
-    }
-    reader.releaseLock();
-  }
+  const body = await readBoundedUtf8(
+    response.body.getReader(), FILE_SYSTEM_MAX_METADATA_BYTES, () => new DavError(507, "Filesystem response size limit exceeded."),
+  );
+  return JSON.parse(body) as unknown;
 }
 
 export class WebDavFileClient {

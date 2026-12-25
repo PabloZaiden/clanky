@@ -23,7 +23,7 @@ import { normalizeMeshEnrollmentTarget } from "../core/mesh-target-discovery";
 import { meshTargetTlsTrust } from "../core/mesh-tls-trust";
 import { meshManager } from "../core/mesh-manager";
 import type { ClankyCliContext } from "./mesh";
-import { createWorkerServiceCommand } from "./worker-service";
+import { runWorkerServiceCommand } from "./worker-service";
 import {
   resolveWorkerSshAgentConfiguration,
   runWorkerSshAgentCommand,
@@ -379,7 +379,7 @@ async function runWorkerCommand(
 ): Promise<CliCommandResult> {
   const [operation, ...rest] = context.args;
   if (operation === "service") {
-    return await createWorkerServiceCommand().handler({ ...context, args: rest });
+    return await runWorkerServiceCommand({ ...context, args: rest });
   }
   if (operation === "channel") {
     return await runWorkerChannelCommand({ ...context, args: rest });

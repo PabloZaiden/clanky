@@ -300,13 +300,7 @@ export class BrowserCollaborationPairingStore implements CollaborationPairingSto
   async activate(expected: CollaborationPairingSnapshot, grant: CollaborationGuestGrant): Promise<CollaborationPairingSnapshot> {
     return await this.update(expected, (record, pairings) => {
       const connection = activateCollaborationPairing(record.connection, grant.id, expected.revision);
-      pairings.put({
-        connection,
-        privateKey: record.privateKey,
-        ...(record.pendingIdentityMigration
-          ? { pendingIdentityMigration: record.pendingIdentityMigration }
-          : {}),
-      } satisfies BrowserPairingRecord);
+      pairings.put({ ...record, connection } satisfies BrowserPairingRecord);
       return snapshot(connection);
     });
   }
@@ -334,13 +328,7 @@ export class BrowserCollaborationPairingStore implements CollaborationPairingSto
           relayFingerprint: update.relayFingerprint,
         };
       }
-      pairings.put({
-        connection,
-        privateKey: record.privateKey,
-        ...(record.pendingIdentityMigration
-          ? { pendingIdentityMigration: record.pendingIdentityMigration }
-          : {}),
-      } satisfies BrowserPairingRecord);
+      pairings.put({ ...record, connection } satisfies BrowserPairingRecord);
       return snapshot(connection);
     });
   }

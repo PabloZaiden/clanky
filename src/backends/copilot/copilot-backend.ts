@@ -99,9 +99,7 @@ export class CopilotBackend implements Backend {
     await this.connection.requireServices().sessions.setModel(sessionId, modelId);
   }
   abortAllSubscriptions(): void { this.connection.events.closeAll(); }
-  getSdkClient(): unknown { return this.connection.requireServices().runtime.client; }
   getDirectory(): string { return this.connection.getDirectory(); }
-  getConnectionInfo(): null { return null; }
   async getSession(id: string): Promise<AgentSession | null> {
     return this.connection.requireServices().sessions.getInfo(id);
   }

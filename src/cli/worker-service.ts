@@ -14,7 +14,6 @@ import { type RuntimeEnvironment } from "@pablozaiden/webapp/server";
 import {
   type CliCommandResult,
   type WebAppCliCommandContext,
-  type WebAppCliCommandDefinition,
 } from "@/platform/cli";
 import type { ClankyCliContext } from "./mesh";
 import { systemdToken } from "./systemd";
@@ -30,6 +29,7 @@ import {
   renderSshAgentSystemdUnit,
   removeShellStartupBlock,
   resolveWorkerSshAgentConfiguration,
+  shellQuote,
   unlockWorkerSshAgent,
   upsertShellStartupBlock,
   type WorkerSshAgentConfiguration,
@@ -79,8 +79,7 @@ export interface WorkerServicePaths {
   supervisorUid?: number;
 }
 
-export interface WorkerServiceConfiguration {
-  platform: WorkerServicePlatform;
+interface WorkerServiceSettings {
   paths: WorkerServicePaths;
   binaryPath: string;
   dataDir: string;
@@ -90,19 +89,16 @@ export interface WorkerServiceConfiguration {
   homeDirectory: string;
   userName: string;
   environment: Readonly<Record<string, string>>;
-  sshAgent?: WorkerSshAgentConfiguration;
 }
 
-interface WorkerServiceResolutionInput {
-  platform?: WorkerServicePlatform;
-  environment?: RuntimeEnvironment;
-  cwd?: string;
-  executablePath?: string;
-  mainPath?: string;
-  homeDirectory?: string;
-  userName?: string;
-  uid?: number;
+interface LinuxWorkerServiceConfiguration extends WorkerServiceSettings {
+  platform: "linux";
+  sshAgent: WorkerSshAgentConfiguration;
 }
+
+export type WorkerServiceConfiguration =
+  | LinuxWorkerServiceConfiguration
+  | (WorkerServiceSettings & { platform: "darwin"; sshAgent?: undefined });
 
 export interface WorkerServiceProcessResult {
   exitCode: number;
@@ -216,25 +212,6 @@ export function getWorkerServicePaths(
   };
 }
 
-function resolveHomeDirectory(
-  environment: RuntimeEnvironment,
-  explicitHomeDirectory?: string,
-): string {
-  const configured =
-    explicitHomeDirectory ??
-    environment["HOME"]?.trim() ??
-    homedir();
-  return resolve(configured);
-}
-
-function resolveUserName(explicitUserName?: string): string {
-  return explicitUserName?.trim() || userInfo().username;
-}
-
-function resolveUid(explicitUid?: number): number | undefined {
-  return explicitUid ?? process.getuid?.();
-}
-
 function assertNonRootUser(platform: WorkerServicePlatform, uid: number | undefined): void {
   if (uid === 0) {
     throw new Error(
@@ -319,48 +296,26 @@ function buildServiceEnvironment(input: {
   return result;
 }
 
-export async function resolveWorkerServiceConfiguration(
-  input: WorkerServiceResolutionInput = {},
+async function resolveWorkerServiceConfiguration(
+  paths: WorkerServicePaths,
+  environment: RuntimeEnvironment,
+  homeDirectory: string,
 ): Promise<WorkerServiceConfiguration> {
-  const platform = input.platform ?? detectWorkerServicePlatform();
-  const environment = input.environment ?? process.env;
-  const homeDirectory = resolveHomeDirectory(
-    environment,
-    input.homeDirectory,
-  );
-  const uid = resolveUid(input.uid);
-  assertNonRootUser(platform, uid);
-  const runtimeConfiguration = resolveWorkerRuntimeConfiguration({
-    environment,
-    cwd: input.cwd,
-  });
+  const { platform } = paths;
+  const runtimeConfiguration = resolveWorkerRuntimeConfiguration({ environment });
   const dataDir = runtimeConfiguration.dataDir;
-  const paths = getWorkerServicePaths(platform, homeDirectory, uid);
   if (!(await pathExists(join(dataDir, "clanky.db")))) {
     throw new Error(`The worker data directory is not initialized: ${dataDir}`);
   }
   const workerDirectory = runtimeConfiguration.workerDirectory;
   await assertDirectory(workerDirectory, "The Mesh worker directory");
-  const binaryPath = resolve(input.executablePath ?? process.execPath);
-  await assertStandaloneBinary(
-    binaryPath,
-    input.mainPath ?? currentMainPath(),
-  );
-  const userName = resolveUserName(input.userName);
+  const binaryPath = resolve(process.execPath);
+  await assertStandaloneBinary(binaryPath, currentMainPath());
+  const userName = userInfo().username;
   if (!userName) {
     throw new Error("The worker service user name is unavailable.");
   }
-  const sshAgent =
-    platform === "linux"
-      ? resolveWorkerSshAgentConfiguration({
-          environment,
-          homeDirectory,
-          userName,
-          binaryPath,
-        })
-      : undefined;
-  return {
-    platform,
+  const settings = {
     paths,
     binaryPath,
     dataDir,
@@ -377,13 +332,13 @@ export async function resolveWorkerServiceConfiguration(
       port: runtimeConfiguration.port,
       platform,
     }),
-    sshAgent,
   };
-}
-
-function shellQuote(value: string): string {
-  if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(value)) return value;
-  return `'${value.replaceAll("'", "'\\''")}'`;
+  if (platform === "darwin") return { ...settings, platform };
+  return {
+    ...settings,
+    platform,
+    sshAgent: resolveWorkerSshAgentConfiguration({ environment, homeDirectory, userName, binaryPath }),
+  };
 }
 
 function xmlEscape(value: string): string {
@@ -470,33 +425,28 @@ export function renderLaunchAgent(configuration: WorkerServiceConfiguration): st
   ].join("\n");
 }
 
-export function renderSystemdUnit(configuration: WorkerServiceConfiguration): string {
+export function renderSystemdUnit(configuration: LinuxWorkerServiceConfiguration): string {
   const command = workerCommand(configuration)
     .map((value) => systemdToken(value, true))
     .join(" ");
   const environment = Object.entries(configuration.environment)
     .map(([key, value]) => `Environment=${systemdToken(`${key}=${value}`)}`);
-  const sshAgentService = configuration.sshAgent?.paths.label ?? LINUX_SSH_AGENT_UNIT_NAME;
-  const requiredServices = [
-    sshAgentService,
-    ...(configuration.sshAgent ? [LINUX_SSH_AGENT_RELAY_SOCKET_UNIT_NAME] : []),
-  ];
-  const sshAgentSocket = configuration.sshAgent?.paths.socketPath
-    ?? getWorkerSshAgentPaths(configuration.homeDirectory).socketPath;
+  const { label, socketPath } = configuration.sshAgent.paths;
+  const requiredServices = `${label} ${LINUX_SSH_AGENT_RELAY_SOCKET_UNIT_NAME}`;
   return [
     "[Unit]",
     "Description=Clanky Mesh worker",
     "Wants=network-online.target",
-    `Requires=${requiredServices.join(" ")}`,
-    `PartOf=${requiredServices.join(" ")}`,
-    `After=network-online.target ${requiredServices.join(" ")}`,
+    `Requires=${requiredServices}`,
+    `PartOf=${requiredServices}`,
+    `After=network-online.target ${requiredServices}`,
     "",
     "[Service]",
     "Type=simple",
     `User=${systemdToken(configuration.userName)}`,
     `WorkingDirectory=${systemdToken(configuration.workerDirectory)}`,
     ...environment,
-    `Environment=SSH_AUTH_SOCK=${systemdToken(sshAgentSocket)}`,
+    `Environment=SSH_AUTH_SOCK=${systemdToken(socketPath)}`,
     `ExecStart=${command}`,
     "Restart=on-failure",
     "RestartSec=5",
@@ -612,15 +562,12 @@ async function shellIntegrationPaths(
 }
 
 async function installShellIntegration(
-  configuration: WorkerServiceConfiguration,
+  sshAgent: WorkerSshAgentConfiguration,
 ): Promise<void> {
-  if (!configuration.sshAgent) {
-    throw new Error("Linux worker SSH-agent configuration is unavailable.");
-  }
-  const { paths } = configuration.sshAgent;
+  const { paths } = sshAgent;
   await writeAtomic(
     paths.helperPath,
-    renderSshAgentShellHelper(configuration.sshAgent),
+    renderSshAgentShellHelper(sshAgent),
     0o700,
   );
   for (const shellPath of await shellIntegrationPaths(paths)) {
@@ -647,7 +594,7 @@ async function uninstallShellIntegration(paths: WorkerSshAgentPaths): Promise<vo
 }
 
 async function writeLinuxUnit(
-  configuration: WorkerServiceConfiguration,
+  configuration: LinuxWorkerServiceConfiguration,
   runner: ProcessRunner,
 ): Promise<void> {
   await writeLinuxUnitFile(
@@ -681,34 +628,28 @@ async function writeLinuxUnitFile(
 }
 
 async function writeLinuxSshAgentUnit(
-  configuration: WorkerServiceConfiguration,
+  sshAgent: WorkerSshAgentConfiguration,
   runner: ProcessRunner,
 ): Promise<void> {
-  if (!configuration.sshAgent) {
-    throw new Error("Linux worker SSH-agent configuration is unavailable.");
-  }
   await writeLinuxUnitFile(
-    configuration.sshAgent.paths.servicePath,
-    renderSshAgentSystemdUnit(configuration.sshAgent),
+    sshAgent.paths.servicePath,
+    renderSshAgentSystemdUnit(sshAgent),
     runner,
   );
 }
 
 async function writeLinuxSshAgentRelayUnits(
-  configuration: WorkerServiceConfiguration,
+  sshAgent: WorkerSshAgentConfiguration,
   runner: ProcessRunner,
 ): Promise<void> {
-  if (!configuration.sshAgent) {
-    throw new Error("Linux worker SSH-agent configuration is unavailable.");
-  }
   await writeLinuxUnitFile(
-    configuration.sshAgent.paths.relaySocketPath,
-    renderSshAgentRelaySocketUnit(configuration.sshAgent),
+    sshAgent.paths.relaySocketPath,
+    renderSshAgentRelaySocketUnit(sshAgent),
     runner,
   );
   await writeLinuxUnitFile(
-    configuration.sshAgent.paths.relayServicePath,
-    renderSshAgentRelayServiceUnit(configuration.sshAgent),
+    sshAgent.paths.relayServicePath,
+    renderSshAgentRelayServiceUnit(sshAgent),
     runner,
   );
 }
@@ -778,8 +719,7 @@ async function unloadMacService(
 
 async function kickstartMacService(paths: WorkerServicePaths, runner: ProcessRunner, restart: boolean): Promise<void> {
   const args = ["kickstart", restart ? "-kp" : "-p", paths.supervisorTarget];
-  const result = await runner("launchctl", args);
-  if (result.exitCode !== 0) throw commandFailure(result, "launchctl", args);
+  const result = await runRequired(runner, "launchctl", args);
   if (!/^[1-9]\d*$/.test(result.stdout.trim())) {
     throw new Error(`launchctl kickstart did not report a PID for ${paths.label}.`);
   }
@@ -830,30 +770,18 @@ function systemctlArgs(args: readonly string[]): string[] {
   return ["systemctl", ...args];
 }
 
-async function runSystemctl(
+function assertSystemctlSuccess(
   runner: ProcessRunner,
   args: readonly string[],
 ): Promise<ProcessResult> {
-  return await runner("sudo", systemctlArgs(args));
-}
-
-async function assertSystemctlSuccess(
-  runner: ProcessRunner,
-  args: readonly string[],
-): Promise<ProcessResult> {
-  const result = await runSystemctl(runner, args);
-  if (result.exitCode !== 0) {
-    throw commandFailure(result, "sudo", systemctlArgs(args));
-  }
-  return result;
+  return runRequired(runner, "sudo", systemctlArgs(args));
 }
 
 const SYSTEMD_ENABLED_STATES = new Set(["enabled", "enabled-runtime", "static", "alias", "indirect", "generated"]);
 
 async function inspectLinuxService(label: string, runner: ProcessRunner) {
   const args = ["show", "--all", "--property=LoadState,ActiveState,UnitFileState", "--", label];
-  const result = await runner("systemctl", args);
-  if (result.exitCode !== 0) throw commandFailure(result, "systemctl", args);
+  const result = await runRequired(runner, "systemctl", args);
 
   const properties = new Map<string, string>();
   for (const line of result.stdout.trimEnd().split(/\r?\n/)) {
@@ -913,25 +841,24 @@ async function installService(
     if (!noStart) await startMacService(configuration.paths, runner);
     return false;
   }
-  if (configuration.sshAgent) {
-    await stopLinuxService(configuration.paths.label, runner);
-    await stopLinuxService(LINUX_SSH_AGENT_RELAY_SERVICE_UNIT_NAME, runner);
-    await stopLinuxService(LINUX_SSH_AGENT_RELAY_SOCKET_UNIT_NAME, runner);
-    await stopLinuxService(configuration.sshAgent.paths.label, runner);
-    await runRequired(runner, "sudo", [
-      "install",
-      "-d",
-      "-m",
-      "0700",
-      "-o",
-      configuration.userName,
-      configuration.sshAgent.paths.agentDirectory,
-    ]);
-    await rm(configuration.sshAgent.paths.socketPath, { force: true });
-    await rm(configuration.sshAgent.paths.upstreamSocketPath, { force: true });
-  }
-  await writeLinuxSshAgentRelayUnits(configuration, runner);
-  await writeLinuxSshAgentUnit(configuration, runner);
+  const { sshAgent } = configuration;
+  await stopLinuxService(configuration.paths.label, runner);
+  await stopLinuxService(LINUX_SSH_AGENT_RELAY_SERVICE_UNIT_NAME, runner);
+  await stopLinuxService(LINUX_SSH_AGENT_RELAY_SOCKET_UNIT_NAME, runner);
+  await stopLinuxService(sshAgent.paths.label, runner);
+  await runRequired(runner, "sudo", [
+    "install",
+    "-d",
+    "-m",
+    "0700",
+    "-o",
+    configuration.userName,
+    sshAgent.paths.agentDirectory,
+  ]);
+  await rm(sshAgent.paths.socketPath, { force: true });
+  await rm(sshAgent.paths.upstreamSocketPath, { force: true });
+  await writeLinuxSshAgentRelayUnits(sshAgent, runner);
+  await writeLinuxSshAgentUnit(sshAgent, runner);
   await writeLinuxUnit(configuration, runner);
   await assertSystemctlSuccess(runner, ["daemon-reload"]);
   await assertSystemctlSuccess(runner, ["enable", LINUX_SSH_AGENT_UNIT_NAME]);
@@ -941,14 +868,11 @@ async function installService(
   if (!noStart) {
     await assertSystemctlSuccess(runner, ["start", LINUX_SSH_AGENT_UNIT_NAME]);
     await assertSystemctlSuccess(runner, ["start", LINUX_SSH_AGENT_RELAY_SOCKET_UNIT_NAME]);
-    if (!configuration.sshAgent) {
-      throw new Error("Linux worker SSH-agent configuration is unavailable.");
-    }
-    const unlock = await unlockWorkerSshAgent(configuration.sshAgent, { allowNoKeys: true });
+    const unlock = await unlockWorkerSshAgent(sshAgent, { allowNoKeys: true });
     sshAgentUnlocked = unlock.identities > 0;
     await assertSystemctlSuccess(runner, ["restart", configuration.paths.label]);
   }
-  await installShellIntegration(configuration);
+  await installShellIntegration(sshAgent);
   return sshAgentUnlocked;
 }
 
@@ -1039,22 +963,13 @@ async function runWorkerServiceOperation(
     return await runWorkspaceWorkerService(supervisor, command);
   }
   const platform = detectWorkerServicePlatform();
-  assertNonRootUser(platform, resolveUid());
-  const homeDirectory = resolveHomeDirectory(environment);
-  const paths = getWorkerServicePaths(
-    platform,
-    homeDirectory,
-    resolveUid(),
-  );
-  const sshAgentPaths =
-    platform === "linux" ? getWorkerSshAgentPaths(homeDirectory) : undefined;
+  const uid = process.getuid?.();
+  assertNonRootUser(platform, uid);
+  const homeDirectory = resolve(environment["HOME"]?.trim() ?? homedir());
+  const paths = getWorkerServicePaths(platform, homeDirectory, uid);
   const runner = defaultProcessRunner;
   if (command.operation === "install") {
-    const configuration = await resolveWorkerServiceConfiguration({
-      platform,
-      environment,
-      homeDirectory,
-    });
+    const configuration = await resolveWorkerServiceConfiguration(paths, environment, homeDirectory);
     const sshAgentUnlocked = await installService(
       configuration,
       command.noStart,
@@ -1080,6 +995,8 @@ async function runWorkerServiceOperation(
         : {}),
     };
   }
+  const sshAgentPaths =
+    platform === "linux" ? getWorkerSshAgentPaths(homeDirectory) : undefined;
   if (command.operation === "uninstall") {
     await uninstallService(paths, sshAgentPaths, runner);
     return {
@@ -1125,14 +1042,4 @@ export async function runWorkerServiceCommand(
     } : {}),
   })}\n`);
   return { exitCode: 0 };
-}
-
-export function createWorkerServiceCommand(): WebAppCliCommandDefinition<ClankyCliContext> {
-  return {
-    description:
-      "Manage the native worker service or automatic workspace loop; native installation may request permissions.",
-    usage:
-      "worker service <install|uninstall|status|start|stop|restart> [--no-start]",
-    handler: runWorkerServiceCommand,
-  };
 }

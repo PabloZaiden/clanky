@@ -126,9 +126,7 @@ export class CollaborationRealtimeSource {
     });
     this.stream = stream;
     let heartbeat: ReturnType<typeof setInterval> | undefined;
-    let readError: unknown;
-    let hasReadError = false;
-    let cleanupError: unknown;
+    let failure: { error: unknown } | undefined;
     try {
       this.abort.signal.throwIfAborted();
       const first = await stream.next(20_000);
@@ -156,8 +154,7 @@ export class CollaborationRealtimeSource {
       }, 25_000);
       await this.read(stream);
     } catch (error) {
-      readError = error;
-      hasReadError = true;
+      failure = { error };
     } finally {
       if (heartbeat) clearInterval(heartbeat);
       this.ready = undefined;
@@ -167,13 +164,12 @@ export class CollaborationRealtimeSource {
       try {
         await stream.waitUntilTransportClosed();
       } catch (cause) {
-        cleanupError = new DomainError("mesh_relay_transport_cleanup_failed", "The realtime transport did not close.", { cause });
+        failure = { error: new DomainError("mesh_relay_transport_cleanup_failed", "The realtime transport did not close.", { cause }) };
       } finally {
         stream.dispose();
       }
     }
-    if (cleanupError !== undefined) throw cleanupError;
-    if (hasReadError) throw readError;
+    if (failure) throw failure.error;
   }
 
   private parse(text: string): unknown {

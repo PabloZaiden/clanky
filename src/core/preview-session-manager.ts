@@ -30,6 +30,7 @@ import {
 } from "../persistence/preview-sessions";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { DomainError } from "../domain/domain-error";
+import { decodeBase64, encodeBase64, normalizePreviewPath } from "../lib/preview-bridge";
 import { previewEventEmitter } from "./event-emitter";
 import { openPreviewTcpForward, openPreviewTlsForward, type PreviewTcpForward } from "./preview-tcp-forward";
 import {
@@ -123,19 +124,6 @@ type ResolvedPreviewTarget =
       binding: ExecutionHostBinding;
       transportKind: "local" | "mesh";
     };
-
-function normalizeInitialPath(value: string): string {
-  const trimmed = value.trim() || "/";
-  return trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
-}
-
-function decodeBase64(value: string): Uint8Array {
-  return Uint8Array.from(Buffer.from(value, "base64"));
-}
-
-function encodeBase64(value: Uint8Array): string {
-  return Buffer.from(value).toString("base64");
-}
 
 function toArrayBuffer(value: Uint8Array): ArrayBuffer {
   const buffer = new ArrayBuffer(value.byteLength);
@@ -459,7 +447,7 @@ export class PreviewSessionManager {
         localHost: options.localHost,
         localPort: options.localPort,
         localUrl: options.localUrl,
-        initialPath: normalizeInitialPath(options.initialPath),
+        initialPath: normalizePreviewPath(options.initialPath),
         cliClientId: options.cliClientId,
         cliHostname: options.cliHostname,
         createdAt,

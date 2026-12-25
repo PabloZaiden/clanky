@@ -32,40 +32,36 @@ function rpcTimeout(deadline: number): number {
   return Math.min(COPILOT_WORK_RPC_TIMEOUT_MS, Math.max(1, deadline - Date.now()));
 }
 
+function refreshTasks(session: CopilotSession, deadline: number, message = "Copilot task refresh timed out.") {
+  return withCopilotWorkTimeout(session.rpc.tasks.refresh(), rpcTimeout(deadline), message);
+}
+
 export async function stopCopilotActivity(
   session: CopilotSession,
   activityId: string,
   deadline = Date.now() + COPILOT_WORK_SETTLE_TIMEOUT_MS,
 ): Promise<HarnessActivityStopResult> {
-  const task = (await withCopilotWorkTimeout(
+  const lookup = async () => (await withCopilotWorkTimeout(
     session.rpc.tasks.list(),
     rpcTimeout(deadline),
     "Copilot activity lookup timed out.",
   )).tasks.find((entry) => entry.id === activityId);
+  const terminal = (status: string) => ["cancelled", "completed", "failed"].includes(status);
+  const task = await lookup();
   if (!task || task.type === "client") {
     throw new HarnessError("harness_activity_not_owned", "This native activity has no verified Clanky control scope.");
   }
-  if (["cancelled", "completed", "failed"].includes(task.status)) return { status: "stopped", activityId };
+  if (terminal(task.status)) return { status: "stopped", activityId };
   await withCopilotWorkTimeout(
     session.rpc.tasks.cancel({ id: task.id }),
     rpcTimeout(deadline),
     "Copilot activity cancellation timed out.",
   );
   while (Date.now() < deadline) {
-    await withCopilotWorkTimeout(
-      session.rpc.tasks.refresh(),
-      rpcTimeout(deadline),
-      "Copilot activity refresh timed out.",
-    );
-    const observed = (await withCopilotWorkTimeout(
-      session.rpc.tasks.list(),
-      rpcTimeout(deadline),
-      "Copilot activity lookup timed out.",
-    )).tasks.find((entry) => entry.id === activityId);
-    if (observed && ["cancelled", "completed", "failed"].includes(observed.status)) {
-      return { status: "stopped", activityId };
-    }
+    await refreshTasks(session, deadline, "Copilot activity refresh timed out.");
+    const observed = await lookup();
     if (!observed) return { status: "unknown", activityId };
+    if (terminal(observed.status)) return { status: "stopped", activityId };
     const remaining = deadline - Date.now();
     if (remaining <= 0) break;
     await Bun.sleep(Math.min(100, remaining));
@@ -89,11 +85,7 @@ export async function settleCopilotWork(session: CopilotSession): Promise<Harnes
   }
   let activityIds: string[] = [];
   do {
-    await withCopilotWorkTimeout(
-      session.rpc.tasks.refresh(),
-      rpcTimeout(deadline),
-      "Copilot task refresh timed out.",
-    );
+    await refreshTasks(session, deadline);
     const listing = await withCopilotWorkTimeout(
       session.rpc.tasks.list(),
       rpcTimeout(deadline),
@@ -101,11 +93,7 @@ export async function settleCopilotWork(session: CopilotSession): Promise<Harnes
     );
     const owned = listing.tasks.filter((task) => task.type !== "client" && ["running", "idle"].includes(task.status));
     for (const task of owned) await stopCopilotActivity(session, task.id, deadline);
-    await withCopilotWorkTimeout(
-      session.rpc.tasks.refresh(),
-      rpcTimeout(deadline),
-      "Copilot task refresh timed out.",
-    );
+    await refreshTasks(session, deadline);
     const [remaining, processing] = await withCopilotWorkTimeout(
       Promise.all([session.rpc.tasks.list(), session.rpc.metadata.isProcessing()]),
       rpcTimeout(deadline),

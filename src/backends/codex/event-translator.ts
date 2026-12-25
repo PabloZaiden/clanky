@@ -44,11 +44,7 @@ export class CodexEventTranslator {
   constructor(private readonly options: { includeProviderImageFileReference?: boolean } = {}) {}
 
   translateHistoryItem(item: ThreadItem, scope: HarnessEventScope): HarnessEvent[] {
-    if (scope.kind === "child" && item.type === "reasoning") return [{
-      type: "reasoning.delta", content: [...item.summary, ...item.content].join("\n"),
-      reasoningId: item.id, complete: true, scope,
-    }];
-    return [...this.translateItem(item, false), ...this.translateItem(item, true)]
+    return [...this.translateItem(item, false, scope), ...this.translateItem(item, true, scope)]
       .map((payload) => ({ ...payload, scope }));
   }
 
@@ -87,14 +83,10 @@ export class CodexEventTranslator {
       case "item/reasoning/summaryTextDelta":
         return [wrap({ type: "reasoning.delta", content: event.params.delta, reasoningId: event.params.itemId })];
       case "item/started":
-        return this.translateItem(event.params.item, false).map(wrap);
+        return this.translateItem(event.params.item, false, scope).map(wrap);
       case "item/completed":
-        if (scope.kind === "child" && event.params.item.type === "reasoning") return [{
-          ...wrap({ type: "reasoning.delta", content: [...event.params.item.summary, ...event.params.item.content].join("\n"),
-            reasoningId: event.params.item.id, complete: true }),
-        }];
         return [
-          ...this.translateItem(event.params.item, true),
+          ...this.translateItem(event.params.item, true, scope),
           ...(event.params.item.type === "agentMessage" && event.params.item.delivery === "async" && event.params.item.questions?.length ? [{
             type: "question.asked" as const,
             requestId: `async:${event.params.threadId}:${event.params.item.id}`,
@@ -152,7 +144,11 @@ export class CodexEventTranslator {
     return [{ type: "message.start", messageId: id }];
   }
 
-  private translateItem(item: ThreadItem, completed: boolean): HarnessEventPayload[] {
+  private translateItem(item: ThreadItem, completed: boolean, scope: HarnessEventScope): HarnessEventPayload[] {
+    if (item.type === "reasoning") return completed && scope.kind === "child" ? [{
+      type: "reasoning.delta", content: [...item.summary, ...item.content].join("\n"),
+      reasoningId: item.id, complete: true,
+    }] : [];
     if (item.type === "imageGeneration") {
       if (completed && item.status === "completed" && item.failure === null) {
         const projection = projectProviderImageOutput(

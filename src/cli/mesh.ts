@@ -6,6 +6,7 @@ import {
 } from "@/platform/cli";
 import type { RouteCatalogEntry } from "@/platform/server";
 import type { MeshEnrollmentRoute } from "@/contracts/schemas/mesh";
+import { parseOptions } from "./options";
 
 export interface ClankyCliContext {
   routeCatalog(): Promise<readonly RouteCatalogEntry[]>;
@@ -35,45 +36,9 @@ export interface MeshCommand {
   route?: MeshEnrollmentRoute;
 }
 
-function usageError(message: string): Error {
-  return new Error(message);
-}
-
-function parseOptions(
-  args: readonly string[],
-  allowedOptions: readonly string[],
-): { positionals: string[]; options: Record<string, string> } {
-  const positionals: string[] = [];
-  const options: Record<string, string> = {};
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index];
-    if (!arg) continue;
-    if (!arg.startsWith("--")) {
-      positionals.push(arg);
-      continue;
-    }
-    const equalsIndex = arg.indexOf("=");
-    const name = equalsIndex < 0 ? arg : arg.slice(0, equalsIndex);
-    const inlineValue = equalsIndex < 0 ? undefined : arg.slice(equalsIndex + 1);
-    if (!allowedOptions.includes(name)) {
-      throw usageError(`Unknown mesh option: ${name}`);
-    }
-    if (options[name] !== undefined) {
-      throw usageError(`${name} may only be specified once`);
-    }
-    const value = inlineValue ?? args[index + 1];
-    if (!value || value.startsWith("--")) {
-      throw usageError(`${name} requires a value`);
-    }
-    options[name] = value;
-    if (inlineValue === undefined) index += 1;
-  }
-  return { positionals, options };
-}
-
 function requireSinglePositional(positionals: readonly string[], message: string): string {
   if (positionals.length !== 1 || !positionals[0]) {
-    throw usageError(message);
+    throw new Error(message);
   }
   return positionals[0];
 }
@@ -81,24 +46,24 @@ function requireSinglePositional(positionals: readonly string[], message: string
 export function parseMeshCommandArgs(args: readonly string[]): MeshCommand {
   const [operation, ...operationArgs] = args;
   if (operation === "status") {
-    const { positionals } = parseOptions(operationArgs, []);
-    if (positionals.length > 0) throw usageError(`Unexpected argument: ${positionals[0]}`);
+    const { positionals } = parseOptions(operationArgs, [], "mesh");
+    if (positionals.length > 0) throw new Error(`Unexpected argument: ${positionals[0]}`);
     return { operation };
   }
   if (operation === "revoke") {
-    const { positionals } = parseOptions(operationArgs, []);
+    const { positionals } = parseOptions(operationArgs, [], "mesh");
     return {
       operation,
       workerNodeId: requireSinglePositional(positionals, "Mesh revoke requires one worker node ID"),
     };
   }
   if (operation === "enroll") {
-    const { positionals, options } = parseOptions(operationArgs, ["--token", "--fingerprint"]);
+    const { positionals, options } = parseOptions(operationArgs, ["--token", "--fingerprint"], "mesh");
     const token = options["--token"];
     const fingerprint = options["--fingerprint"] ?? process.env["CLANKY_MESH_CONTROLLER_FINGERPRINT"];
-    if (!token) throw usageError("Mesh enroll requires --token");
+    if (!token) throw new Error("Mesh enroll requires --token");
     if (!fingerprint) {
-      throw usageError("Mesh enroll requires --fingerprint or CLANKY_MESH_CONTROLLER_FINGERPRINT");
+      throw new Error("Mesh enroll requires --fingerprint or CLANKY_MESH_CONTROLLER_FINGERPRINT");
     }
     return {
       operation,
@@ -110,24 +75,25 @@ export function parseMeshCommandArgs(args: readonly string[]): MeshCommand {
   if (operation === "enrollment-token") {
     const [tokenOperation, ...tokenArgs] = operationArgs;
     if (tokenOperation !== "create") {
-      throw usageError("Mesh enrollment-token command must be create");
+      throw new Error("Mesh enrollment-token command must be create");
     }
     const { positionals, options } = parseOptions(
       tokenArgs,
       ["--name", "--ttl-seconds", "--route", "--relay"],
+      "mesh",
     );
-    if (positionals.length > 0) throw usageError(`Unexpected argument: ${positionals[0]}`);
+    if (positionals.length > 0) throw new Error(`Unexpected argument: ${positionals[0]}`);
     const ttl = options["--ttl-seconds"];
     const ttlSeconds = ttl === undefined ? undefined : Number(ttl);
     if (ttl !== undefined && (!/^\d+$/.test(ttl) || !Number.isSafeInteger(ttlSeconds))) {
-      throw usageError("--ttl-seconds must be an integer");
+      throw new Error("--ttl-seconds must be an integer");
     }
     const route = options["--route"];
     if (route !== undefined && route !== "direct" && route !== "relay") {
-      throw usageError("--route must be direct or relay");
+      throw new Error("--route must be direct or relay");
     }
     if (options["--relay"] && route !== "relay") {
-      throw usageError("--relay requires --route relay");
+      throw new Error("--relay requires --route relay");
     }
     return {
       operation: "enrollment-token-create",
@@ -140,9 +106,9 @@ export function parseMeshCommandArgs(args: readonly string[]): MeshCommand {
   if (operation === "relay") {
     const [relayOperation, ...relayArgs] = operationArgs;
     if (relayOperation === "pair") {
-      const { positionals, options } = parseOptions(relayArgs, ["--name"]);
+      const { positionals, options } = parseOptions(relayArgs, ["--name"], "mesh");
       if (!options["--name"]) {
-        throw usageError("Mesh relay pair requires --name");
+        throw new Error("Mesh relay pair requires --name");
       }
       return {
         operation: "relay-pair",
@@ -154,16 +120,16 @@ export function parseMeshCommandArgs(args: readonly string[]): MeshCommand {
       };
     }
     if (relayOperation === "unpair") {
-      const { positionals, options } = parseOptions(relayArgs, ["--name"]);
+      const { positionals, options } = parseOptions(relayArgs, ["--name"], "mesh");
       if (positionals.length > 0) {
-        throw usageError(`Unexpected argument: ${positionals[0]}`);
+        throw new Error(`Unexpected argument: ${positionals[0]}`);
       }
       if (!options["--name"]) {
-        throw usageError("Mesh relay unpair requires --name");
+        throw new Error("Mesh relay unpair requires --name");
       }
       return { operation: "relay-unpair", relayName: options["--name"] };
     }
-    const { positionals } = parseOptions(relayArgs, []);
+    const { positionals } = parseOptions(relayArgs, [], "mesh");
     if (relayOperation === "primary") {
       return {
         operation: "relay-primary",
@@ -178,7 +144,7 @@ export function parseMeshCommandArgs(args: readonly string[]): MeshCommand {
       || relayOperation === "bootstrap-info"
     ) {
       if (positionals.length > 0) {
-        throw usageError(`Unexpected argument: ${positionals[0]}`);
+        throw new Error(`Unexpected argument: ${positionals[0]}`);
       }
       return {
         operation: relayOperation === "status"
@@ -186,11 +152,11 @@ export function parseMeshCommandArgs(args: readonly string[]): MeshCommand {
           : "relay-bootstrap-info",
       };
     }
-    throw usageError(
+    throw new Error(
       "Mesh relay command must be bootstrap-info, pair, primary, status, or unpair",
     );
   }
-  throw usageError(
+  throw new Error(
     "Mesh command must be status, enroll, enrollment-token, relay, or revoke",
   );
 }
