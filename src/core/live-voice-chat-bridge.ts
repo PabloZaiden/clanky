@@ -734,7 +734,7 @@ export class LiveVoiceChatBridge {
     const spokenText = this.consumeSpokenTurn(pending.offsetMs);
     if (!spokenText) {
       this.enqueueThinking(pending.id, "No new spoken request was captured. Ask the user to repeat briefly if needed.");
-      this.finishSending(pending);
+      this.trackOperation(this.dispatchQueue.then(() => this.finishSending(pending)));
       return;
     }
 
