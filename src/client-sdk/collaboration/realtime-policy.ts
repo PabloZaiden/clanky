@@ -21,26 +21,20 @@ export function collaborationRemoteInterest(interest: RealtimeInterest, connecti
     result.resources = result.resources.filter((resource) => WORKSPACE_REALTIME_RESOURCE_KINDS[resource]);
     if (!result.resources.length) return undefined;
   }
-  const decode = (value: string): string | undefined => {
+  const decode = (value: string): string[] => {
     const ref = decodeCollaborationResourceReference(value);
-    return ref?.connectionId === connectionId ? ref.resourceId : undefined;
+    return ref?.connectionId === connectionId ? [ref.resourceId] : [];
   };
   for (const selector of ["ids", "scopes"] as const) {
     if (!result[selector]) continue;
-    result[selector] = result[selector].flatMap((value) => {
-      const id = decode(value);
-      return id ? [id] : [];
-    });
+    result[selector] = result[selector].flatMap(decode);
     if (!result[selector].length) return undefined;
   }
   if (result.targets) {
     result.targets = { ...result.targets };
     for (const [key, values] of Object.entries(result.targets)) {
       if (!REFERENCE_TARGETS.has(key)) continue;
-      const ids = (Array.isArray(values) ? values : [values]).flatMap((value) => {
-        const id = decode(value);
-        return id ? [id] : [];
-      });
+      const ids = (Array.isArray(values) ? values : [values]).flatMap(decode);
       if (!ids.length) return undefined;
       result.targets[key] = ids;
     }

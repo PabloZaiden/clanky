@@ -352,10 +352,7 @@ export class OpenCodeControlTools {
       : isChild
         ? (conversation.binding.secretFiles === 1 ? [secretToolDefinition, listSecretsToolDefinition] : [])
         : conversation.definitions;
-    if (path === "/context") return Response.json({
-      enabled: active !== undefined && permittedTools.length > 0,
-      tools: active ? permittedTools : [],
-    });
+    if (path === "/context") return Response.json({ tools: active ? permittedTools : [] });
     if (!active) return Response.json({
       ok: false,
       error: { code: "control_context_unavailable", message: "The control tool call is not correlated with an active owned turn." },

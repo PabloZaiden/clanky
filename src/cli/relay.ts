@@ -6,15 +6,6 @@ import { readRuntimeConfig } from "@/platform/server";
 import { startRelayServer } from "../core/mesh-relay-server";
 import type { ClankyCliContext } from "./mesh";
 
-export type RelayCommand = { operation: "serve" };
-
-export function parseRelayCommandArgs(args: readonly string[]): RelayCommand {
-  if (args.length !== 0) {
-    throw new Error("Relay command does not accept arguments.");
-  }
-  return { operation: "serve" };
-}
-
 async function serveRelay(
   context: Parameters<
     NonNullable<WebAppCliCommandDefinition<ClankyCliContext>["handler"]>
@@ -56,7 +47,9 @@ export async function runRelayCommand(
     NonNullable<WebAppCliCommandDefinition<ClankyCliContext>["handler"]>
   >[0],
 ): Promise<CliCommandResult> {
-  parseRelayCommandArgs(context.args);
+  if (context.args.length !== 0) {
+    throw new Error("Relay command does not accept arguments.");
+  }
   return await serveRelay(context);
 }
 

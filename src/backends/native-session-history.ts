@@ -44,16 +44,11 @@ export class NativeSessionHistory {
     const start: HarnessHistoryEvent = completed.type === "message.complete"
       ? { ...envelope, type: "message.start", messageId: completed.messageId! }
       : { ...envelope, type: "tool.start", toolCallId: completed.toolCallId, toolName: completed.toolName, input: completed.input };
-    this.push(start);
-    this.push(completed);
+    this.events.push(start, completed);
   }
 
   takeEvents(): HarnessHistoryEvent[] {
     return this.events.splice(0);
-  }
-
-  private push(event: HarnessHistoryEvent): void {
-    this.events.push(event);
   }
 }
 

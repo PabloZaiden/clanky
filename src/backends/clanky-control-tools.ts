@@ -20,7 +20,6 @@ const ToolInventorySchema = z.object({
   }).strict()).max(100),
 }).strict();
 export type ClankyControlToolDefinition = z.infer<typeof ToolInventorySchema>["tools"][number];
-export type ClankyControlToolResult = unknown;
 interface ToolDiscoveryOptions { chatId?: string; signal?: AbortSignal }
 
 export class ClankyControlToolService {
@@ -30,6 +29,15 @@ export class ClankyControlToolService {
   constructor(private readonly connection: ControlToolConnection) {
     if (typeof connection?.request !== "function") {
       throw new HarnessError("harness_runtime_unavailable", "Execution-owned Clanky control is unavailable.");
+    }
+  }
+
+  static create(connection: ControlToolConnection | undefined): ClankyControlToolService {
+    try {
+      if (!connection) throw new HarnessError("harness_runtime_unavailable", "Execution-owned Clanky control is unavailable.");
+      return new ClankyControlToolService(connection);
+    } catch (error) {
+      throw new HarnessError("harness_runtime_unavailable", "Managed Clanky API credentials are unavailable for control tools.", { cause: error });
     }
   }
 
@@ -61,7 +69,7 @@ export class ClankyControlToolService {
 
   async invoke(
     name: string, input: unknown, context: ClankyControlContext | undefined, signal?: AbortSignal,
-  ): Promise<ClankyControlToolResult> {
+  ): Promise<unknown> {
     const parsed = ClankyControlContextSchema.optional().safeParse(context);
     if (!parsed.success) {
       return controlToolTransportFailure(new DomainError("control_context_invalid", "The supplied Clanky chat-turn context is invalid."));

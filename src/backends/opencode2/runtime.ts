@@ -27,7 +27,6 @@ export class OpenCodeRuntime {
     private readonly process: Bun.Subprocess<"pipe", "pipe", "pipe">,
     private readonly stdout: Promise<void>,
     private readonly stderr: Promise<void>,
-    readonly profileDirectory: string,
     private readonly requestAbort: AbortController,
     private synchronousActivation = false,
   ) {}
@@ -36,22 +35,18 @@ export class OpenCodeRuntime {
     directory: string;
     env?: NodeJS.ProcessEnv;
     executable?: string;
-    profileDirectory?: string;
     isolateProfile?: boolean;
   }, signal?: AbortSignal): Promise<OpenCodeRuntime> {
     if (signal?.aborted) throw new HarnessError("harness_connection_aborted", "OpenCode startup was cancelled.");
     const executable = options.executable ?? resolveOpenCodeExecutable(options.env);
     if (!executable) throw new HarnessError("harness_runtime_unavailable", "OpenCode 2 CLI is not installed on the execution host.");
-    const isolateProfile = options.isolateProfile ?? true;
-    const profile = isolateProfile
-      ? (options.profileDirectory ?? join(resolveAppDataDir({ envPrefix: "CLANKY", appDirectoryName: ".clanky" }), "native", "opencode2"))
-      : (options.profileDirectory ?? "");
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       ...options.env,
       OPENCODE_DISABLE_AUTOUPDATE: "1",
     };
-    if (isolateProfile) {
+    if (options.isolateProfile !== false) {
+      const profile = join(resolveAppDataDir({ envPrefix: "CLANKY", appDirectoryName: ".clanky" }), "native", "opencode2");
       const data = join(profile, "data");
       const cache = join(profile, "cache");
       const state = join(profile, "state");
@@ -120,7 +115,7 @@ export class OpenCodeRuntime {
       runtime = new OpenCodeRuntime(options.directory, OpenCode.make({
         baseUrl, headers: { authorization: `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}` },
         fetch: createNativeFetch(requestAbort.signal),
-      }), subprocess, stdout, stderr, profile, requestAbort);
+      }), subprocess, stdout, stderr, requestAbort);
       const info = await runtime.client.server.info({ signal: startupAbort.signal });
       runtime.synchronousActivation = isSynchronousOpenCodeVersion(info.version);
       if (signal?.aborted) throw new HarnessError("harness_connection_aborted", "OpenCode startup was cancelled.");
@@ -191,6 +186,21 @@ export class OpenCodeRuntime {
       subscribed.reject(failure);
       hydrated.reject(failure);
     };
+    const abortFailure = (cause?: unknown): Error | undefined => {
+      if (this.requestAbort.signal.aborted) {
+        const reason = this.requestAbort.signal.reason;
+        return reason instanceof Error
+          ? reason
+          : new HarnessError("harness_transport_closed", "The owned native runtime is closing.", { cause });
+      }
+      if (subscriptionAbort.signal.aborted) {
+        const reason = subscriptionAbort.signal.reason;
+        return reason instanceof Error
+          ? reason
+          : new HarnessError("harness_request_failed", "OpenCode location activation aborted.", { cause });
+      }
+      return undefined;
+    };
     const timeout = setTimeout(() => {
       const failure = new HarnessError("harness_request_failed", "OpenCode location activation timed out.");
       rejectPending(failure);
@@ -206,37 +216,9 @@ export class OpenCodeRuntime {
             return;
           }
         }
-        if (this.requestAbort.signal.aborted) {
-          const reason = this.requestAbort.signal.reason;
-          rejectPending(reason instanceof Error
-            ? reason
-            : new HarnessError("harness_transport_closed", "The owned native runtime is closing."));
-          return;
-        }
-        if (subscriptionAbort.signal.aborted) {
-          const reason = subscriptionAbort.signal.reason;
-          rejectPending(reason instanceof Error
-            ? reason
-            : new HarnessError("harness_request_failed", "OpenCode location activation aborted."));
-          return;
-        }
-        rejectPending(new HarnessError("harness_event_gap", "OpenCode event stream ended before location activation completed."));
+        rejectPending(abortFailure() ?? new HarnessError("harness_event_gap", "OpenCode event stream ended before location activation completed."));
       } catch (error) {
-        if (this.requestAbort.signal.aborted) {
-          const reason = this.requestAbort.signal.reason;
-          rejectPending(reason instanceof Error
-            ? reason
-            : new HarnessError("harness_transport_closed", "The owned native runtime is closing.", { cause: error }));
-          return;
-        }
-        if (subscriptionAbort.signal.aborted) {
-          const reason = subscriptionAbort.signal.reason;
-          rejectPending(reason instanceof Error
-            ? reason
-            : new HarnessError("harness_request_failed", "OpenCode location activation aborted.", { cause: error }));
-          return;
-        }
-        rejectPending(new HarnessError("harness_event_gap", "OpenCode event stream failed during location activation.", { cause: error }));
+        rejectPending(abortFailure(error) ?? new HarnessError("harness_event_gap", "OpenCode event stream failed during location activation.", { cause: error }));
       }
     })();
 

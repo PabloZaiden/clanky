@@ -2,7 +2,7 @@
  * Owns Clanky-created SDK conversations, native bindings and lifetime listeners.
  */
 
-import { approveAll, convertMcpCallToolResult, type CopilotSession, type Tool } from "@microsoft/copilot-sdk";
+import { approveAll, convertMcpCallToolResult, type CopilotSession, type SessionOptionsBase, type Tool } from "@microsoft/copilot-sdk";
 import type { AgentSession, CreateSessionOptions, ResumeSessionOptions, ConfigOption, PromptInput } from "../types";
 import type { HarnessConversationBinding } from "@/shared/harness-control";
 import type { ClankyControlContext } from "@/shared/clanky-control";
@@ -98,6 +98,37 @@ export class CopilotSessionService {
     };
   }
 
+  private sessionOptions(
+    directory: string, ownership: NonNullable<CreateSessionOptions["ownership"]>, tools: Tool[], customInstructions?: string,
+  ) {
+    const mcp = this.buildMcpOptions();
+    return {
+      workingDirectory: directory,
+      enableConfigDiscovery: true,
+      systemMessage: {
+        mode: "append",
+        content: buildAgentInstructions({
+          controlTools: ownership.controlTools,
+          operationTools: tools.some((tool) => tool.name === "clanky_list_operations"),
+          htmlArtifacts: tools.some((tool) => tool.name === "clanky_html_render"),
+          chatId: ownership.controlChatId,
+          customInstructions,
+        }),
+      },
+      events: { streaming: true },
+      permissions: { onRequest: approveAll },
+      tools: {
+        definitions: tools,
+        excludedTools: ownership.questionPolicy === "interactive" ? [] : ["ask_user"],
+      },
+      ...(mcp ? { mcp } : {}),
+      interaction: {
+        askUserVariant: "legacy",
+        onUserInputRequest: this.questions.handler(ownership.questionPolicy),
+      },
+    } satisfies SessionOptionsBase;
+  }
+
   create(options: CreateSessionOptions): Promise<AgentSession> {
     return this.runOperation(() => this.createNative(options));
   }
@@ -110,31 +141,9 @@ export class CopilotSessionService {
       this.nativeTools(options.ownership),
     ]);
     const session = await this.runtime.client.createSession({
-      workingDirectory: options.directory,
-      enableConfigDiscovery: true,
-      systemMessage: {
-        mode: "append",
-        content: buildAgentInstructions({
-          controlTools: options.ownership.controlTools,
-          operationTools: tools.some((tool) => tool.name === "clanky_list_operations"),
-          htmlArtifacts: tools.some((tool) => tool.name === "clanky_html_render"),
-          chatId: options.ownership.controlChatId,
-          customInstructions: options.customInstructions,
-        }),
-      },
+      ...this.sessionOptions(options.directory, options.ownership, tools, options.customInstructions),
       model: choice?.model.id,
       inference: { reasoningEffort: choice?.reasoningEffort },
-      events: { streaming: true },
-      permissions: { onRequest: approveAll },
-      tools: {
-        definitions: tools,
-        excludedTools: options.ownership.questionPolicy === "interactive" ? [] : ["ask_user"],
-      },
-      ...(this.buildMcpOptions() ? { mcp: this.buildMcpOptions() } : {}),
-      interaction: {
-        askUserVariant: "legacy",
-        onUserInputRequest: this.questions.handler(options.ownership.questionPolicy),
-      },
     });
     const binding: HarnessConversationBinding = {
       ...options.ownership,
@@ -180,30 +189,8 @@ export class CopilotSessionService {
       );
     }
     const session = await this.runtime.client.resumeSession(binding.nativeId, {
-      workingDirectory: binding.directory,
-      enableConfigDiscovery: true,
-      systemMessage: {
-        mode: "append",
-        content: buildAgentInstructions({
-          controlTools: binding.controlTools,
-          operationTools: tools.some((tool) => tool.name === "clanky_list_operations"),
-          htmlArtifacts: tools.some((tool) => tool.name === "clanky_html_render"),
-          chatId: binding.controlChatId,
-          customInstructions: options?.customInstructions,
-        }),
-      },
-      events: { streaming: true },
+      ...this.sessionOptions(binding.directory, binding, tools, options?.customInstructions),
       continuePendingWork: false,
-      permissions: { onRequest: approveAll },
-      tools: {
-        definitions: tools,
-        excludedTools: binding.questionPolicy === "interactive" ? [] : ["ask_user"],
-      },
-      ...(this.buildMcpOptions() ? { mcp: this.buildMcpOptions() } : {}),
-      interaction: {
-        askUserVariant: "legacy",
-        onUserInputRequest: this.questions.handler(binding.questionPolicy),
-      },
     });
     try {
       const metadata = await session.rpc.metadata.getClientMetadata();
@@ -432,39 +419,27 @@ export class CopilotSessionService {
 
   private async nativeTools(binding: Pick<HarnessConversationBinding, "controlTools" | "controlChatId" | "questionPolicy" | "secretFiles">): Promise<Tool[]> {
     const tools = binding.controlTools ? await this.nativeControlTools(binding.controlChatId) : [];
-    if (binding.secretFiles === 1) {
+    if (binding.secretFiles !== 1) return tools;
+    for (const definition of [secretToolDefinition, listSecretsToolDefinition]) {
+      const request = definition === secretToolDefinition;
       tools.push({
-        name: secretToolDefinition.name,
-        description: secretToolDefinition.description,
-        parameters: secretToolDefinition.inputSchema,
+        name: definition.name,
+        description: definition.description,
+        parameters: definition.inputSchema,
         skipPermission: true,
         handler: async (input, invocation) => {
           const conversation = this.conversations.get(invocation.sessionId);
           const active = conversation?.activeControlTurn;
-          const binding = conversation?.info.binding;
-          if (!binding || !active || this.closing) {
-            throw new HarnessError("harness_session_not_owned", "Secret requests require an active owned conversation.");
+          const current = conversation?.info.binding;
+          if (!current || !active || this.closing) {
+            throw new HarnessError("harness_session_not_owned", request
+              ? "Secret requests require an active owned conversation."
+              : "Secret listing requires an active owned conversation.");
           }
-          return await this.secrets.request(binding, input, AbortSignal.any([
-            active.abort.signal, ...(invocation.signal ? [invocation.signal] : []),
-          ]), { interactivePromptAllowed: !invocation.agentId });
-        },
-      });
-      tools.push({
-        name: listSecretsToolDefinition.name,
-        description: listSecretsToolDefinition.description,
-        parameters: listSecretsToolDefinition.inputSchema,
-        skipPermission: true,
-        handler: async (input, invocation) => {
-          const conversation = this.conversations.get(invocation.sessionId);
-          const active = conversation?.activeControlTurn;
-          const binding = conversation?.info.binding;
-          if (!binding || !active || this.closing) {
-            throw new HarnessError("harness_session_not_owned", "Secret listing requires an active owned conversation.");
-          }
-          return await this.secrets.listNames(binding, input, AbortSignal.any([
-            active.abort.signal, ...(invocation.signal ? [invocation.signal] : []),
-          ]));
+          const signal = AbortSignal.any([active.abort.signal, ...(invocation.signal ? [invocation.signal] : [])]);
+          return request
+            ? await this.secrets.request(current, input, signal, { interactivePromptAllowed: !invocation.agentId })
+            : await this.secrets.listNames(current, input, signal);
         },
       });
     }
@@ -500,15 +475,7 @@ export class CopilotSessionService {
   }
 
   private getControlToolService(): ClankyControlToolService {
-    if (!this.controlTools) {
-      try {
-        if (!this.control) throw new HarnessError("harness_runtime_unavailable", "Execution-owned Clanky control is unavailable.");
-        this.controlTools = new ClankyControlToolService(this.control);
-      } catch (error) {
-        throw new HarnessError("harness_runtime_unavailable", "Managed Clanky API credentials are unavailable for control tools.", { cause: error });
-      }
-    }
-    return this.controlTools;
+    return this.controlTools ??= ClankyControlToolService.create(this.control);
   }
 
   private async closeSession(sessionId: string, options: { teardown?: boolean } = {}): Promise<void> {

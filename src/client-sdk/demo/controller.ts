@@ -160,7 +160,7 @@ export class DemoController {
       if (input.baseBranch && !["main", "demo/star-greeting"].includes(input.baseBranch)) {
         throw new DemoError(422, "demo_branch_unavailable", "Demo: choose one of the fictional branches shown in the selector.");
       }
-      return this.createChat(input.name, undefined, input);
+      return this.createChat(input);
     }
 
     const hostRoute = /^\/api\/execution-hosts\/(local\/demo-host|mesh\/demo-worker)\/(.+)$/.exec(path);
@@ -187,7 +187,7 @@ export class DemoController {
         const input = parse(CreateExecutionHostChatRequestSchema, body);
         this.requireModel(input.model);
         if (input.directory !== DEMO_DIRECTORY || input.adapter !== "copilot") unsupported();
-        return this.createChat(input.name, selectedHost, { ...input, useWorktree: false });
+        return this.createChat({ ...input, useWorktree: false }, selectedHost);
       }
     }
 
@@ -270,24 +270,21 @@ export class DemoController {
   }
 
   private createChat(
-    name?: string,
+    input: Pick<CreateChatRequest, "name" | "useWorktree" | "useSelectedBranchForWorktree" | "useChatNameAsBranch" | "startWithPlan" | "baseBranch">,
     host?: ExecutionHostDescriptor,
-    input?: Pick<CreateChatRequest, "useWorktree" | "useSelectedBranchForWorktree" | "useChatNameAsBranch" | "startWithPlan" | "baseBranch">,
   ): Chat {
     if (this.chats.size >= 20) throw new DemoError(409, "demo_chat_limit", "Demo: reload to reset the 20-chat demo limit.");
-    const chat = demoChat(crypto.randomUUID(), `Demo: ${name?.trim() || "new conversation"}`.slice(0, 100), new Date().toISOString(), host);
-    if (input) {
-      chat.config.useWorktree = input.useWorktree;
-      chat.config.useSelectedBranchForWorktree = input.useSelectedBranchForWorktree;
-      chat.config.useChatNameAsBranch = input.useChatNameAsBranch;
-      chat.config.startWithPlan = input.startWithPlan;
-      chat.config.baseBranch = input.baseBranch;
-      if (input.useWorktree) chat.state.worktree = {
-        originalBranch: input.baseBranch ?? "main",
-        workingBranch: "demo/conversation",
-        worktreePath: DEMO_DIRECTORY,
-      };
-    }
+    const chat = demoChat(crypto.randomUUID(), `Demo: ${input.name?.trim() || "new conversation"}`.slice(0, 100), new Date().toISOString(), host);
+    chat.config.useWorktree = input.useWorktree;
+    chat.config.useSelectedBranchForWorktree = input.useSelectedBranchForWorktree;
+    chat.config.useChatNameAsBranch = input.useChatNameAsBranch;
+    chat.config.startWithPlan = input.startWithPlan;
+    chat.config.baseBranch = input.baseBranch;
+    if (input.useWorktree) chat.state.worktree = {
+      originalBranch: input.baseBranch ?? "main",
+      workingBranch: "demo/conversation",
+      worktreePath: DEMO_DIRECTORY,
+    };
     this.chats.set(chat.config.id, chat);
     this.changed("chats", chat.config.id);
     return chat;

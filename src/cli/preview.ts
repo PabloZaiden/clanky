@@ -1,13 +1,10 @@
 import { hostname, networkInterfaces } from "node:os";
 import { spawn } from "node:child_process";
-import {
-  getAuthorizedHeaders,
-  normalizeBaseUrl,
-  refreshDeviceCredentials,
-  resolveEnvironmentApiKeyAuth,
-} from "@/platform/cli";
+import { normalizeBaseUrl, resolveCliAuth } from "@/platform/cli";
 import type { CodePreviewOptions, PreviewBridgeClientMessage, PreviewBridgeReadyMessage, PreviewBridgeServerMessage } from "@/shared";
 import { PREVIEW_RESPONSE_WINDOW_BYTES, previewWebSocketCloseCode } from "@/shared/preview";
+import { decodeBase64, encodeBase64, normalizePreviewPath } from "../lib/preview-bridge";
+import { parseOptionValue } from "./options";
 import { getPreviewListenerTls } from "./preview-tls";
 import { resolveCliWorkspace, type CliApiAuth, type CliApiContext } from "./remote-api";
 
@@ -52,38 +49,11 @@ interface PreviewListenerData {
 }
 
 export interface CliPreviewDependencies extends CliApiContext {
-  now?: () => Date;
   out?: (message: string) => void;
   err?: (message: string) => void;
-  getHostname?: () => string;
-  createSocket?: (url: string, options: { headers: Headers }) => WebSocket;
-  serve?: typeof Bun.serve;
-  openUrl?: (url: string) => void | Promise<void>;
-  registerSignalHandler?: (signal: NodeJS.Signals, handler: () => void) => () => void;
 }
 
 const DEFAULT_LOCAL_BASE_URL = "http://localhost:3000";
-
-function normalizePreviewPath(value: string): string {
-  const trimmed = value.trim() || "/";
-  return trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
-}
-
-function parseOptionValue(
-  args: readonly string[],
-  index: number,
-  name: string,
-  inlineValue?: string,
-): { value: string; nextIndex: number } {
-  const value = inlineValue ?? args[index + 1];
-  if (!value || value.startsWith("--")) {
-    throw new Error(`${name} requires a value`);
-  }
-  return {
-    value,
-    nextIndex: inlineValue === undefined ? index + 1 : index,
-  };
-}
 
 function parsePortOption(name: string, value: string): number {
   const port = Number(value);
@@ -184,35 +154,27 @@ export function parsePreviewCommandArgs(args: readonly string[]): PreviewCommand
   };
 }
 
-function encodeBase64(value: Uint8Array): string {
-  return Buffer.from(value).toString("base64");
-}
-
-function decodeBase64(value: string): Uint8Array {
-  return Uint8Array.from(Buffer.from(value, "base64"));
-}
-
 function buildPreviewBridgeUrl(baseUrl: string): string {
   const url = new URL(`${baseUrl}/api/previews/bridge`);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   return url.toString();
 }
 
-function createDefaultSocket(url: string, options: { headers: Headers }): WebSocket {
+function createSocket(url: string, headers: Headers): WebSocket {
   const BunWebSocket = WebSocket as unknown as {
     new (url: string | URL, options?: Bun.WebSocketOptions): WebSocket;
   };
   return new BunWebSocket(url, {
-    headers: Object.fromEntries(options.headers.entries()),
+    headers: Object.fromEntries(headers.entries()),
   });
 }
 
-function registerDefaultSignalHandler(signal: NodeJS.Signals, handler: () => void): () => void {
+function registerSignalHandler(signal: NodeJS.Signals, handler: () => void): () => void {
   process.on(signal, handler);
   return () => process.off(signal, handler);
 }
 
-async function defaultOpenUrl(url: string): Promise<void> {
+async function openUrl(url: string): Promise<void> {
   const command = process.platform === "darwin" ? "open" : "xdg-open";
   await new Promise<void>((resolve, reject) => {
     const child = spawn(command, [url], { stdio: "ignore" });
@@ -329,42 +291,11 @@ async function getAuthContext(
   command: PreviewCommandOptions,
   dependencies: CliPreviewDependencies,
 ): Promise<CliApiAuth | null> {
-  const stored = await dependencies.credentials.read();
-  if (stored) {
-    const refreshed = await refreshDeviceCredentials({
-      credentials: stored,
-      store: dependencies.credentials,
-      fetchFn: dependencies.fetchFn,
-      now: dependencies.now,
-    });
-    if (refreshed) {
-      return {
-        baseUrl: refreshed.baseUrl,
-        headers: getAuthorizedHeaders(refreshed),
-        source: "device",
-        accessToken: refreshed.accessToken,
-      };
-    }
+  const auth = await resolveCliAuth({ ...dependencies, explicitBaseUrl: command.baseUrl });
+  if (auth.source !== "anonymous") {
+    return auth.baseUrl === undefined ? null : { ...auth, baseUrl: auth.baseUrl };
   }
 
-  const environmentAuth = dependencies.envPrefix
-    ? resolveEnvironmentApiKeyAuth({
-      envPrefix: dependencies.envPrefix,
-      explicitBaseUrl: command.baseUrl,
-      environment: dependencies.environment,
-    })
-    : undefined;
-  if (environmentAuth) {
-    const headers = new Headers();
-    headers.set("authorization", `Bearer ${environmentAuth.apiKey}`);
-    return {
-      baseUrl: environmentAuth.baseUrl,
-      headers,
-      source: "environment",
-    };
-  }
-
-  const anonymousHeaders = new Headers();
   const environmentBaseUrl = dependencies.envPrefix
     ? dependencies.environment?.[`${dependencies.envPrefix}_BASE_URL`]
     : undefined;
@@ -376,7 +307,7 @@ async function getAuthContext(
     return null;
   }
   const response = await dependencies.fetchFn(`${baseUrl}/api/auth/status`, {
-    headers: anonymousHeaders,
+    headers: auth.headers,
   });
   if (!response.ok) {
     return null;
@@ -394,11 +325,7 @@ async function getAuthContext(
   ) {
     return null;
   }
-  return {
-    baseUrl,
-    headers: anonymousHeaders,
-    source: "anonymous",
-  };
+  return { ...auth, baseUrl };
 }
 
 export async function runPreviewCommand(
@@ -429,8 +356,7 @@ export async function runPreviewCommand(
   const headers = new Headers(authContext.headers);
   headers.set("origin", new URL(authContext.baseUrl).origin);
 
-  const createSocket = dependencies.createSocket ?? createDefaultSocket;
-  const socket = createSocket(bridgeUrl, { headers });
+  const socket = createSocket(bridgeUrl, headers);
   const stopped = new Promise<number>((resolve) => {
     socket.addEventListener("close", (event) => {
       if (event.code !== 1000) err(event.reason || "Preview bridge disconnected; the preview is no longer available.");
@@ -442,7 +368,6 @@ export async function runPreviewCommand(
   let stopTimer: ReturnType<typeof setTimeout> | undefined;
   let stopListener: () => Promise<void> = async () => {};
   let requestStop = () => closeSocketIfOpen(socket);
-  const registerSignalHandler = dependencies.registerSignalHandler ?? registerDefaultSignalHandler;
   const cleanupCallbacks = ["SIGINT", "SIGTERM"].map((signal) =>
     registerSignalHandler(signal as NodeJS.Signals, () => {
       stopRequested = true;
@@ -565,13 +490,12 @@ export async function runPreviewCommand(
       }
     });
 
-    const serve = dependencies.serve ?? Bun.serve;
     const listeners: Bun.Server<PreviewListenerData>[] = [];
     let listenerShutdown: Promise<void> | undefined;
     stopListener = () => listenerShutdown ??= Promise.all(
       listeners.map((listener) => listener.stop(true)),
     ).then(() => undefined);
-    const startListener = (host: string, port: number) => serve<PreviewListenerData>({
+    const startListener = (host: string, port: number) => Bun.serve<PreviewListenerData>({
       hostname: host,
       port,
       tls,
@@ -774,7 +698,7 @@ export async function runPreviewCommand(
       localPort: serverPort,
       localUrl: actualLocalUrl,
       initialPath: localPath,
-      cliHostname: (dependencies.getHostname ?? hostname)(),
+      cliHostname: hostname(),
     } satisfies PreviewBridgeClientMessage));
 
     const ready = await readyPromise;
@@ -790,7 +714,7 @@ export async function runPreviewCommand(
     }
     if (command.open) {
       try {
-        await (dependencies.openUrl ?? defaultOpenUrl)(actualLocalUrl);
+        await openUrl(actualLocalUrl);
       } catch (error) {
         err(`Unable to open the browser: ${String(error)}. Open the URL above manually.`);
       }

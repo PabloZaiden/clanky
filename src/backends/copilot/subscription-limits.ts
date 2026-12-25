@@ -14,8 +14,9 @@ import {
 
 type SessionQuotaProjection = Awaited<ReturnType<CopilotSession["rpc"]["quota"]["get"]>>;
 type AccountQuotaResult = Awaited<ReturnType<CopilotClient["rpc"]["account"]["getQuota"]>>;
+type QuotaSnapshot = NonNullable<SessionQuotaProjection["snapshots"][string] | AccountQuotaResult["quotaSnapshots"][string]>;
 
-const quantityFormat = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
+const formatQuantity = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 }).format;
 
 const PLAN_LABELS: Record<string, string> = {
   free: "Free",
@@ -27,10 +28,6 @@ const PLAN_LABELS: Record<string, string> = {
   access: "Access",
   max: "Max",
 };
-
-function formatQuantity(value: number): string {
-  return quantityFormat.format(value);
-}
 
 function quotaUnitWord(unit: string | undefined): string {
   if (unit === "ai_credits") return "AI credits";
@@ -45,6 +42,21 @@ function providerQuotaLabel(quotaId: string, unit: string | undefined, tokenBase
   }
   if (quotaId === "ai_credits") return "AI credits";
   return humanizeQuotaId(quotaId);
+}
+
+function snapshotItem(id: string, snapshot: QuotaSnapshot, resetsAt: string | undefined, isAiCredits: boolean): SubscriptionLimitItem {
+  const usedPercent = clampPercent(100 - snapshot.remainingPercentage);
+  const unitWord = isAiCredits ? "AI credits" : "requests";
+  const remaining = Math.max(0, snapshot.entitlementRequests - snapshot.usedRequests);
+  const overage = snapshot.overage > 0 ? ` (+${formatQuantity(snapshot.overage)} overage)` : "";
+  return {
+    id,
+    label: providerQuotaLabel(id, undefined, isAiCredits),
+    usedPercent,
+    detail: `${formatQuantity(remaining)} of ${formatQuantity(snapshot.entitlementRequests)} ${unitWord} left${overage}`,
+    resetsAt,
+    status: limitStatusFromPercent(usedPercent, snapshot.remainingPercentage <= 0),
+  };
 }
 
 export function mapCopilotQuotaProjection(
@@ -131,23 +143,7 @@ export function mapCopilotQuotaProjection(
 
     for (const [key, snapshot] of finite) {
       const isAiCredits = Boolean(snapshot.tokenBasedBilling || projection.isTbbUser);
-      const label = key === "premium_interactions"
-        ? (isAiCredits ? "AI credits" : "Premium requests")
-        : humanizeQuotaId(key);
-      const resetsAt = epochMsToIso(snapshot.resetDateEpochMs);
-      const usedPercent = clampPercent(100 - snapshot.remainingPercentage);
-      const unitWord = isAiCredits ? "AI credits" : "requests";
-      const remaining = Math.max(0, snapshot.entitlementRequests - snapshot.usedRequests);
-      const overage = snapshot.overage > 0 ? ` (+${formatQuantity(snapshot.overage)} overage)` : "";
-      const detail = `${formatQuantity(remaining)} of ${formatQuantity(snapshot.entitlementRequests)} ${unitWord} left${overage}`;
-      items.push({
-        id: key,
-        label,
-        usedPercent,
-        detail,
-        resetsAt,
-        status: limitStatusFromPercent(usedPercent, snapshot.remainingPercentage <= 0),
-      });
+      items.push(snapshotItem(key, snapshot, epochMsToIso(snapshot.resetDateEpochMs), isAiCredits));
     }
   }
 
@@ -167,20 +163,7 @@ export function mapCopilotAccountQuota(
   const items: SubscriptionLimitItem[] = [];
 
   for (const [key, snapshot] of finite) {
-    const label = key === "premium_interactions" ? "Premium requests" : humanizeQuotaId(key);
-    const resetsAt = isoTimestamp(snapshot.resetDate);
-    const usedPercent = clampPercent(100 - snapshot.remainingPercentage);
-    const remaining = Math.max(0, snapshot.entitlementRequests - snapshot.usedRequests);
-    const overage = snapshot.overage > 0 ? ` (+${formatQuantity(snapshot.overage)} overage)` : "";
-    const detail = `${formatQuantity(remaining)} of ${formatQuantity(snapshot.entitlementRequests)} requests left${overage}`;
-    items.push({
-      id: key,
-      label,
-      usedPercent,
-      detail,
-      resetsAt,
-      status: limitStatusFromPercent(usedPercent, snapshot.remainingPercentage <= 0),
-    });
+    items.push(snapshotItem(key, snapshot, isoTimestamp(snapshot.resetDate), false));
   }
 
   if (items.length === 0) return undefined;

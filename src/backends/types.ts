@@ -14,26 +14,7 @@ import type { HarnessSubagentHistory } from "@/shared/subagent";
 import type { ControlToolConnection } from "../core/control-tool-transport";
 import type { HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
 import type { WorkspaceSecretResolver } from "@/shared/harness-secrets";
-export type { HarnessEvent, QuestionInfo, QuestionOption } from "@/shared/harness-events";
-export type {
-  PromptInput,
-  PromptPart,
-  TextPromptPart,
-  ImagePromptPart,
-  ResourcePromptPart,
-  TextResourcePromptPart,
-  BlobResourcePromptPart,
-} from "@/shared/harness-input";
-
-/**
- * Connection info needed for WebSocket and other direct connections.
- */
-export interface ConnectionInfo {
-  /** Base URL for the active transport */
-  baseUrl: string;
-  /** Auth headers to use for connections */
-  authHeaders: Record<string, string>;
-}
+export type { HarnessEvent, PromptInput };
 
 /**
  * Configuration for connecting to a harness backend.
@@ -225,18 +206,8 @@ export interface Backend {
   /** Abort all active event subscriptions */
   abortAllSubscriptions(reason?: Error): void;
 
-  /**
-   * Get the SDK/client instance.
-   * Returns `unknown` to avoid coupling shared contracts to one provider's SDK.
-   * Callers should cast as needed.
-   */
-  getSdkClient(): unknown;
-
   /** Get the current working directory */
   getDirectory(): string;
-
-  /** Get connection info for WebSocket and other direct connections */
-  getConnectionInfo(): ConnectionInfo | null;
 
   getSession(id: string): Promise<AgentSession | null>;
 

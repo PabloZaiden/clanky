@@ -31,7 +31,6 @@ async function* readOpenCodeHistory<TEvent extends HarnessEvent>(
   const scope: HarnessEventScope = activityId ? { kind: "child", activityId, native } : { kind: "principal", native };
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 30_000);
-  let synced = false;
   let started = false;
   try {
     for await (const event of client.session.log({ sessionID: sessionId, follow: false }, { signal: controller.signal })) {
@@ -41,14 +40,12 @@ async function* readOpenCodeHistory<TEvent extends HarnessEvent>(
         }
         if (!started && translator.sequence === undefined) {
           yield* readOpenCodeMessageHistory(client, sessionId, history, scope, controller.signal);
-          synced = true;
-          break;
+          return;
         }
         if (event.seq !== translator.sequence) {
           throw new HarnessError("harness_event_gap", "The native history synchronization boundary is incomplete.");
         }
-        synced = true;
-        break;
+        return;
       }
       if (event.durable.aggregateID !== sessionId || event.data.sessionID !== sessionId) {
         throw new HarnessError("harness_session_not_owned", "Native history belongs to a different conversation.");
@@ -64,7 +61,7 @@ async function* readOpenCodeHistory<TEvent extends HarnessEvent>(
       const events = history.takeEvents();
       if (events.length) yield events;
     }
-    if (!synced) throw new HarnessError("harness_event_gap", "The native history stream ended before synchronization.");
+    throw new HarnessError("harness_event_gap", "The native history stream ended before synchronization.");
   } catch (error) {
     if (error instanceof HarnessError) throw error;
     throw new HarnessError("harness_event_gap", "Native history could not be recovered.", { cause: error });
@@ -138,39 +135,25 @@ function translatePersistedMessage(message: SessionMessageInfo, scope: HarnessEv
             }, `${message.id}:reasoning:${ordinal}`));
           }
         } else if (part.type === "tool") {
-          if (part.state.status === "completed") {
-            const projection = projectProviderImageOutput(part.state.content, `opencode-tool:${part.id}`);
-            events.push(
-              wrap({
-                type: "tool.start",
-                toolCallId: part.id,
-                toolName: part.name,
-                input: part.state.input,
-              }, `${message.id}:tool-start:${part.id}`),
-              wrap({
-                type: "tool.complete",
-                toolCallId: part.id,
-                toolName: part.name,
-                output: projection?.output ?? redactProviderImagePayloads(part.state.content),
-              }, `${message.id}:tool-complete:${part.id}`),
-              ...(projection?.events ?? []).map((payload, index) => wrap(payload, `${message.id}:tool-image:${part.id}:${index}`)),
-            );
-          } else if (part.state.status === "error") {
-            events.push(
-              wrap({
-                type: "tool.start",
-                toolCallId: part.id,
-                toolName: part.name,
-                input: part.state.input,
-              }, `${message.id}:tool-start:${part.id}`),
-              wrap({
-                type: "tool.complete",
-                toolCallId: part.id,
-                toolName: part.name,
-                output: redactProviderImagePayloads(part.state.error),
-              }, `${message.id}:tool-complete:${part.id}`),
-            );
-          }
+          const { state } = part;
+          if (state.status !== "completed" && state.status !== "error") continue;
+          const output = state.status === "completed" ? state.content : state.error;
+          const projection = state.status === "completed" ? projectProviderImageOutput(output, `opencode-tool:${part.id}`) : undefined;
+          events.push(
+            wrap({
+              type: "tool.start",
+              toolCallId: part.id,
+              toolName: part.name,
+              input: state.input,
+            }, `${message.id}:tool-start:${part.id}`),
+            wrap({
+              type: "tool.complete",
+              toolCallId: part.id,
+              toolName: part.name,
+              output: projection?.output ?? redactProviderImagePayloads(output),
+            }, `${message.id}:tool-complete:${part.id}`),
+            ...(projection?.events ?? []).map((payload, index) => wrap(payload, `${message.id}:tool-image:${part.id}:${index}`)),
+          );
         }
       }
       if (message.time.completed !== undefined && textParts.length > 0) {

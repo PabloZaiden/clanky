@@ -52,7 +52,6 @@ export function createClankyCli() {
     async (context: WebAppCliCommandContext<ClankyCliContext>) => ({
       exitCode: await runPreviewCommand(parse(context.args), {
         fetchFn: context.fetchFn,
-        now: () => new Date(),
         envPrefix: context.envPrefix,
         environment: context.environment,
         credentials: context.profiles.credentials(context.profile),

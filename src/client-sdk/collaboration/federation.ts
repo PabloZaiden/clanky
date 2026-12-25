@@ -72,8 +72,13 @@ async function requestBody(request: Request): Promise<unknown> {
   }
 }
 
-function stripReadView(url: URL): URL {
+function sourceReadUrl(url: URL, action: RouteDelegationMetadata["action"], connectionId?: string): URL {
   const result = new URL(url);
+  if (action === "trash-list") {
+    const cursor = result.searchParams.get("cursor");
+    if (cursor) result.searchParams.set("cursor", trashCursorForSource(cursor, connectionId));
+    return result;
+  }
   if (result.searchParams.get("view") === "conversation") return result;
   for (const key of VIEW_OPTIONS) result.searchParams.delete(key);
   return result;
@@ -89,11 +94,7 @@ async function forwardWorkspaceOperation(input: CollaborationForwardContext & {
   const runtime = input.options.connections.require(connectionId);
   const intercepted = await input.options.beforeForward?.(input);
   if (intercepted) return intercepted;
-  const innerUrl = delegation.action === "trash-list" ? new URL(source.url) : stripReadView(source.url);
-  const cursor = innerUrl.searchParams.get("cursor");
-  if (delegation.action === "trash-list" && cursor) {
-    innerUrl.searchParams.set("cursor", trashCursorForSource(cursor, connectionId));
-  }
+  const innerUrl = sourceReadUrl(source.url, delegation.action, connectionId);
   const body = source.body === undefined ? request.body : JSON.stringify(source.body);
   const deadline = new AbortController();
   const timeout = request.method === "GET" || request.method === "HEAD"
@@ -245,11 +246,7 @@ export class CollaborationFederationClient {
     let trash: ChatTrashPage | undefined = delegation.action === "trash-list" ? { items: [], nextCursor: null } : undefined;
     let headers = new Headers();
     if (local) {
-      const localUrl = delegation.action === "trash-list" ? new URL(url) : stripReadView(url);
-      const cursor = localUrl.searchParams.get("cursor");
-      if (delegation.action === "trash-list" && cursor) {
-        localUrl.searchParams.set("cursor", trashCursorForSource(cursor));
-      }
+      const localUrl = sourceReadUrl(url, delegation.action);
       const localResponse = await local(new Request(localUrl, request));
       if (!localResponse?.ok) return localResponse;
       headers = localResponse.headers;

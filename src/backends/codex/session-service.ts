@@ -79,7 +79,7 @@ export class CodexSessionService {
   private readonly operations = new Set<Promise<AgentSession>>();
   private readonly resuming = new Map<string, Promise<AgentSession>>();
   private readonly resumingUsage = new Map<string, TokenCounts>();
-  private readonly rateLimitBuckets = new Map<string, CodexRateLimitSnapshot>();
+  private rateLimitBuckets = new Map<string, CodexRateLimitSnapshot>();
   private subscriptionLimits?: SubscriptionLimitsSnapshot;
   private rateLimitsFetchedAt = 0;
   private rateLimitsDirty = false;
@@ -97,21 +97,18 @@ export class CodexSessionService {
     workspaceSecrets?: WorkspaceSecretResolver;
   }) {
     this.secrets = new SecretCoordinator(dependencies.events, dependencies.workspaceSecrets);
-    this.unsubscribe = dependencies.runtime.rpc.onNotification((event) => {
-      try { this.receive(event); } catch (error) {
-        const failure = new HarnessError("harness_event_gap", "Codex event observation failed.", { cause: error });
-        for (const [id, conversation] of this.conversations) {
-          this.endControlTurn(conversation);
-          dependencies.events.failSession(id, failure);
-        }
-      }
-    });
-    this.unsubscribeFailure = dependencies.runtime.onFailure((error) => {
+    const failSessions = (error: Error) => {
       for (const [id, conversation] of this.conversations) {
         this.endControlTurn(conversation);
         dependencies.events.failSession(id, error);
       }
+    };
+    this.unsubscribe = dependencies.runtime.rpc.onNotification((event) => {
+      try { this.receive(event); } catch (error) {
+        failSessions(new HarnessError("harness_event_gap", "Codex event observation failed.", { cause: error }));
+      }
     });
+    this.unsubscribeFailure = dependencies.runtime.onFailure(failSessions);
   }
 
   create(options: CreateSessionOptions): Promise<AgentSession> {
@@ -129,18 +126,8 @@ export class CodexSessionService {
     ]);
     if (options.ownership.secretFiles === 1) {
       dynamicTools.push(
-        {
-          type: "function",
-          name: secretToolDefinition.name,
-          description: secretToolDefinition.description,
-          inputSchema: secretToolDefinition.inputSchema,
-        },
-        {
-          type: "function",
-          name: listSecretsToolDefinition.name,
-          description: listSecretsToolDefinition.description,
-          inputSchema: listSecretsToolDefinition.inputSchema,
-        },
+        { type: "function", ...secretToolDefinition },
+        { type: "function", ...listSecretsToolDefinition },
       );
     }
     const developerInstructions = await this.instructions({
@@ -319,10 +306,7 @@ export class CodexSessionService {
           throw error;
         }
       }
-      this.rateLimitBuckets.clear();
-      for (const [key, snapshot] of collectCodexBuckets(response)) {
-        this.rateLimitBuckets.set(key, snapshot);
-      }
+      this.rateLimitBuckets = collectCodexBuckets(response);
       this.subscriptionLimits = mapCodexSubscriptionLimits(this.rateLimitBuckets, new Date().toISOString());
     } catch (error) {
       if (error instanceof CodexRpcError && error.rpcCode === -32601) {
@@ -680,15 +664,7 @@ export class CodexSessionService {
   }
 
   private getControlToolService(): ClankyControlToolService {
-    if (!this.controlTools) {
-      try {
-        if (!this.dependencies.control) throw new HarnessError("harness_runtime_unavailable", "Execution-owned Clanky control is unavailable.");
-        this.controlTools = new ClankyControlToolService(this.dependencies.control);
-      } catch (error) {
-        throw new HarnessError("harness_runtime_unavailable", "Managed Clanky API credentials are unavailable for control tools.", { cause: error });
-      }
-    }
-    return this.controlTools;
+    return this.controlTools ??= ClankyControlToolService.create(this.dependencies.control);
   }
 
   private runOperation(operation: () => Promise<AgentSession>): Promise<AgentSession> {

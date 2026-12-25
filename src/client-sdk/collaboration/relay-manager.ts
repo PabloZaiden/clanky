@@ -99,7 +99,7 @@ export class MeshRelayConnectorManager {
     }
     this.request = request;
     this.running = true;
-    this.loop = this.run();
+    this.loop = this.run(request);
   }
 
   /** Stop maintenance and await the old lifecycle before a replacement starts. */
@@ -219,13 +219,9 @@ export class MeshRelayConnectorManager {
     return connector;
   }
 
-  private async run(): Promise<void> {
+  private async run(request: MeshRelayConnectionRequest): Promise<void> {
     let attempt = 0;
     while (this.running) {
-      const request = this.request;
-      if (!request) {
-        return;
-      }
       let shouldMaintain = true;
       if (request.shouldMaintain) {
         try {

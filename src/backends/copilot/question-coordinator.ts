@@ -43,11 +43,7 @@ export class CopilotQuestionCoordinator {
           custom: request.allowFreeform ?? true,
         }],
       });
-      try {
-        return await response.promise;
-      } finally {
-        this.pending.delete(requestId);
-      }
+      return response.promise;
     };
   }
 

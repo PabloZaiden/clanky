@@ -97,9 +97,7 @@ export class CollaborationSocketBridge {
   private async pump(): Promise<void> {
     const stream = await this.runtime.client.openSocket({ ...this.operation, signal: this.abort.signal });
     this.stream = stream;
-    let pumpError: unknown;
-    let hasPumpError = false;
-    let cleanupError: unknown;
+    let failure: { error: unknown } | undefined;
     try {
       if (!this.closed) {
         this.opening.resolve();
@@ -120,20 +118,18 @@ export class CollaborationSocketBridge {
         }
       }
     } catch (error) {
-      pumpError = error;
-      hasPumpError = true;
+      failure = { error };
     } finally {
       stream.abort(1000, "Workspace socket stopped");
       try {
         await stream.waitUntilTransportClosed();
       } catch (cause) {
-        cleanupError = new DomainError("mesh_relay_transport_cleanup_failed", "The workspace socket transport did not close.", { cause });
+        failure = { error: new DomainError("mesh_relay_transport_cleanup_failed", "The workspace socket transport did not close.", { cause }) };
       } finally {
         stream.dispose();
       }
     }
-    if (cleanupError !== undefined) throw cleanupError;
-    if (hasPumpError) throw pumpError;
+    if (failure) throw failure.error;
   }
 
   async stop(code = 1000, reason = "Local workspace socket closed"): Promise<void> {
@@ -207,17 +203,15 @@ export function collaborationPreviewOperation(raw: string): {
     throw new DomainError("collaboration_operation_forbidden", "Only a shared workspace can host this preview.");
   }
   target["reference"] = reference.resourceId;
-  if (isReadRecord(frame["code"])) {
-    for (const field of ["chat"]) {
-      const value = frame["code"][field];
-      if (value === undefined) continue;
-      const codeReference = typeof value === "string" ? decodeCollaborationResourceReference(value) : undefined;
-      // Unqualified selectors resolve only within the controller's authorized workspace.
-      if (!codeReference) continue;
-      if (codeReference.connectionId !== reference.connectionId || codeReference.resourceKind !== field) {
+  const code = frame["code"];
+  if (isReadRecord(code) && typeof code["chat"] === "string") {
+    const codeReference = decodeCollaborationResourceReference(code["chat"]);
+    // Unqualified selectors resolve only within the controller's authorized workspace.
+    if (codeReference) {
+      if (codeReference.connectionId !== reference.connectionId || codeReference.resourceKind !== "chat") {
         throw new DomainError("collaboration_mixed_sources", "The code preview must use the same controller.");
       }
-      frame["code"][field] = codeReference.resourceId;
+      code["chat"] = codeReference.resourceId;
     }
   }
   return {

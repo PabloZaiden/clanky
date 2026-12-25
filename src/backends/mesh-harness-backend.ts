@@ -3,7 +3,7 @@
  */
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
-import type { Backend, BackendConnectionConfig, AgentSession, AgentResponse, CreateSessionOptions, ResumeSessionOptions, ConfigOption, ConnectionInfo, PromptInput } from "./types";
+import type { Backend, BackendConnectionConfig, AgentSession, AgentResponse, CreateSessionOptions, ResumeSessionOptions, ConfigOption, PromptInput } from "./types";
 import type { HarnessAdapter } from "@/shared/settings";
 import type { MeshPeerRoute } from "@/shared/mesh";
 import type { HarnessControl, HarnessCapabilities, HarnessConversationBinding, HarnessActivitySnapshot, HarnessActivityStopResult, HarnessInputAdmission, HarnessSteerRequest, HarnessInputRecoveryRequest, HarnessCleanupResult } from "@/shared/harness-control";
@@ -72,6 +72,12 @@ const Session = z.object({
   })).optional(),
 });
 const OBSERVATION_PEER_PROBE_TIMEOUT_MS = 5_000;
+
+interface ControlHandlers {
+  connection?: ControlToolConnection;
+  workspaceMcp?: BackendConnectionConfig["workspaceMcp"];
+  workspaceSecrets?: BackendConnectionConfig["workspaceSecrets"];
+}
 
 interface Acknowledgements {
   executionId: string;
@@ -358,11 +364,7 @@ export class MeshHarnessBackend implements Backend {
   }
 
   private async observeControl(
-    handlers: {
-      connection?: ControlToolConnection;
-      workspaceMcp?: BackendConnectionConfig["workspaceMcp"];
-      workspaceSecrets?: BackendConnectionConfig["workspaceSecrets"];
-    },
+    handlers: ControlHandlers,
     signal?: AbortSignal,
   ): Promise<void> {
     const controller = new AbortController();
@@ -385,11 +387,7 @@ export class MeshHarnessBackend implements Backend {
   }
 
   private controlEvent(
-    handlers: {
-      connection?: ControlToolConnection;
-      workspaceMcp?: BackendConnectionConfig["workspaceMcp"];
-      workspaceSecrets?: BackendConnectionConfig["workspaceSecrets"];
-    },
+    handlers: ControlHandlers,
     signal: AbortSignal,
     event: MeshHarnessControlEvent,
   ): void {
@@ -988,9 +986,7 @@ export class MeshHarnessBackend implements Backend {
     }
     this.hub.closeAll(reason);
   }
-  getSdkClient(): unknown { return null; }
   getDirectory(): string { return this.directory; }
-  getConnectionInfo(): ConnectionInfo | null { return null; }
   async disconnect(): Promise<void> {
     const client = this.client;
     this.client = null;

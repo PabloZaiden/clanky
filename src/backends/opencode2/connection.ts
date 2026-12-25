@@ -73,9 +73,8 @@ export class OpenCodeConnection {
         });
       });
       this.services = { runtime, client, directory, catalog, sessions, questions, controlTools, secrets };
-      void runtime.ensureLocationReady()
-        .then(() => catalog.getModels())
-        .catch(() => undefined);
+      // Let warmup join any forced model refresh started during activation.
+      void runtime.ensureLocationReady().then(() => catalog.list()).catch(() => undefined);
     })().finally(() => {
       this.startupAbort = undefined;
       this.opening = undefined;

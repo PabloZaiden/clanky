@@ -56,11 +56,9 @@ export function mapClaudeUsageResponse(
   const limits = response.rate_limits;
   const items: SubscriptionLimitItem[] = [];
 
-  addWindow(items, "five_hour", "5-hour", limits.five_hour);
-  addWindow(items, "seven_day", "Weekly", limits.seven_day);
-  addWindow(items, "seven_day_sonnet", "Weekly (Sonnet)", limits.seven_day_sonnet);
-  addWindow(items, "seven_day_opus", "Weekly (Opus)", limits.seven_day_opus);
-  addWindow(items, "seven_day_oauth_apps", "Weekly (OAuth)", limits.seven_day_oauth_apps);
+  for (const id of ["five_hour", "seven_day", "seven_day_sonnet", "seven_day_opus", "seven_day_oauth_apps"] as const) {
+    addWindow(items, id, RATE_LIMIT_LABELS[id]!, limits[id]);
+  }
 
   for (const entry of limits.model_scoped ?? []) {
     const id = `model:${entry.display_name}`;
@@ -92,7 +90,7 @@ export function mapClaudeUsageResponse(
     if (usedPercent !== undefined || valueSummary !== undefined) {
       items.push({
         id: "extra_usage",
-        label: "Extra usage",
+        label: RATE_LIMIT_LABELS["overage"]!,
         ...(usedPercent !== undefined ? { usedPercent } : { valueText: valueSummary }),
         ...(remainingDetail && (usedPercent !== undefined || remainingDetail !== valueSummary) ? { detail: remainingDetail } : {}),
         status: usedPercent !== undefined ? limitStatusFromPercent(usedPercent) : "normal",

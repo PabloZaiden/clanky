@@ -69,7 +69,7 @@ export default {
         const context = await request("/context", { sessionId: event.sessionID });
         const applicable = new Set(context.tools.map((definition) => definition.name));
         for (const name of definitions.keys()) {
-          if (!context.enabled || !applicable.has(name)) delete event.tools[name];
+          if (!applicable.has(name)) delete event.tools[name];
         }
       }));
     } catch (error) {

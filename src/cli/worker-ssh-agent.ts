@@ -188,7 +188,7 @@ export function renderSshAgentRelayServiceUnit(
   ].join("\n");
 }
 
-function shellQuote(value: string): string {
+export function shellQuote(value: string): string {
   if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(value)) return value;
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
@@ -368,17 +368,11 @@ async function listAgentIdentities(
   configuration: WorkerSshAgentConfiguration,
 ): Promise<ProcessResult> {
   const environment = workerSshAgentEnvironment(configuration);
-  let result: ProcessResult = {
-    exitCode: 2,
-    stdout: "",
-    stderr: "",
-  };
-  for (let attempt = 0; attempt < 10; attempt += 1) {
-    result = await runProcess(configuration.sshAddPath, ["-l"], environment, false);
+  for (let attempt = 0; ; attempt += 1) {
+    const result = await runProcess(configuration.sshAddPath, ["-l"], environment, false);
     if (result.exitCode !== 2 || attempt === 9) return result;
     await Bun.sleep(50);
   }
-  return result;
 }
 
 async function* existingDefaultSshIdentities(

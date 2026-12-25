@@ -2,11 +2,7 @@
  * Owns one attached Copilot SDK runtime and its deterministic shutdown.
  */
 
-import {
-  CopilotClient,
-  RuntimeConnection,
-  type GetStatusResponse,
-} from "@microsoft/copilot-sdk";
+import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { HarnessError } from "../harness-errors";
 
@@ -53,8 +49,6 @@ async function stopCopilotClient(
 
 export interface CopilotRuntimeOptions {
   directory: string;
-  executable?: string;
-  args?: readonly string[];
   env?: NodeJS.ProcessEnv;
 }
 
@@ -64,17 +58,13 @@ export class CopilotRuntime {
   private constructor(
     readonly client: CopilotClient,
     readonly directory: string,
-    readonly status: GetStatusResponse,
   ) {}
 
   static async open(options: CopilotRuntimeOptions, signal?: AbortSignal): Promise<CopilotRuntime> {
     if (!options.directory.trim()) {
       throw new HarnessError("harness_request_failed", "Copilot runtime requires an execution-host directory.");
     }
-    if (options.executable !== undefined && !options.executable.trim()) {
-      throw new HarnessError("harness_runtime_unavailable", "Copilot runtime executable is empty.");
-    }
-    const executable = options.executable ?? Bun.which("copilot", {
+    const executable = Bun.which("copilot", {
       PATH: options.env?.["PATH"] ?? process.env["PATH"],
       cwd: options.directory,
     });
@@ -89,7 +79,6 @@ export class CopilotRuntime {
       mode: "coding-agent",
       runtime: RuntimeConnection.forSpawnedStdio({
         path: executable,
-        args: options.args,
         env: environment,
         workingDirectory: options.directory,
       }),
@@ -100,7 +89,7 @@ export class CopilotRuntime {
       aborted.reject(new HarnessError("harness_connection_aborted", "Copilot runtime startup was cancelled."));
     };
     signal?.addEventListener("abort", onAbort, { once: true });
-    const startup = async (): Promise<GetStatusResponse> => {
+    const startup = async (): Promise<void> => {
       if (signal?.aborted) {
         throw new HarnessError("harness_connection_aborted", "Copilot runtime startup was cancelled.");
       }
@@ -120,14 +109,13 @@ export class CopilotRuntime {
       if (statusResult.status === "rejected") {
         throw statusResult.reason;
       }
-      return statusResult.value;
     };
     try {
-      const status = await Promise.race([startup(), aborted.promise]);
+      await Promise.race([startup(), aborted.promise]);
       if (signal?.aborted) {
         throw new HarnessError("harness_connection_aborted", "Copilot runtime startup was cancelled.");
       }
-      return new CopilotRuntime(client, options.directory, status);
+      return new CopilotRuntime(client, options.directory);
     } catch (error) {
       try {
         await stopCopilotClient(client, { force: signal?.aborted === true });
