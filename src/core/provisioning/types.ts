@@ -8,11 +8,7 @@ import type {
   ProvisioningWorkerEnrollmentRoute,
 } from "@/shared";
 import type { CurrentUser } from "@/platform/contracts";
-import type {
-  ProvisioningAttempt,
-  ProvisioningResourceHandle,
-} from "./attempt";
-import type { ProvisioningTargetOwnership } from "./target-resolver";
+import type { ProvisioningAttempt } from "./attempt";
 import type { StreamVersion } from "../stream-version";
 import type { WorkerUpdateMode } from "@/shared/worker-update";
 
@@ -47,9 +43,6 @@ export interface ProvisioningJobRecord {
   owner: CurrentUser;
   runnerActive: boolean;
   secretValues: string[];
-  workerEnrollmentToken?: string;
   workerJoinCommand?: string;
-  targetOwnership?: ProvisioningTargetOwnership;
-  workspaceWorkerEnrollmentCleanup?: ProvisioningResourceHandle;
   attempt?: ProvisioningAttempt;
 }

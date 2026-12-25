@@ -18,22 +18,22 @@ export async function withWorkspaceRuntimeLock<T>(workspaceId: string, operation
   return await withLock(workspaceRuntimeLocks, workspaceId, operation);
 }
 
-async function withLock<T>(locks: Map<string, Promise<void>>, workspaceId: string, operation: () => Promise<T>): Promise<T> {
-  const previous = locks.get(workspaceId) ?? Promise.resolve();
-  let release: (() => void) | undefined;
-  const current = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const queued = previous.catch(() => undefined).then(() => current);
-  locks.set(workspaceId, queued);
+export async function withLock<T>(
+  locks: Map<string, Promise<void>>,
+  key: string,
+  operation: () => Promise<T>,
+): Promise<T> {
+  const previous = locks.get(key);
+  const { promise: queued, resolve: release } = Promise.withResolvers<void>();
+  locks.set(key, queued);
 
-  await previous.catch(() => undefined);
+  await previous;
   try {
     return await operation();
   } finally {
-    release?.();
-    if (locks.get(workspaceId) === queued) {
-      locks.delete(workspaceId);
+    release();
+    if (locks.get(key) === queued) {
+      locks.delete(key);
     }
   }
 }

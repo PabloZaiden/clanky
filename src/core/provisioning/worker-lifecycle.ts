@@ -7,23 +7,18 @@ import type {
   EnvironmentStatusResult,
   ProvisioningStep,
 } from "@/shared";
-import { getHarnessAdapterForProvider, isValidWorkerHostAddress } from "@/shared";
+import { getHarnessAdapterForProvider } from "@/shared";
 import {
   WORKER_READINESS_POLL_INTERVAL_MS,
   WORKER_READINESS_TIMEOUT_MS,
 } from "./constants";
-import {
-  ProvisioningCancelledError,
-  ProvisioningFailedError,
-} from "./errors";
+import { ProvisioningFailedError } from "./errors";
 import type { ProvisioningResourceHandle } from "./attempt";
 import {
   getSinglePublishedPort, parseEnvironmentStatusOutput,
 } from "./environment-utils";
-import {
-  runProvisioningCommand,
-  type RunCommandOptions,
-} from "./command-runner";
+import { throwIfCancelled, type ProvisioningRemoteExecutor } from "./remote-executor";
+import { validateWorkerHostAddress } from "./target-resolver";
 import type { ProvisioningJobRecord } from "./types";
 import { updateProvisioningJob } from "../../persistence/provisioning-jobs";
 import { getWorkerPaths, getWorkerPathsForSupervisor, shellQuote, type WorkerPaths } from "./worker-assets";
@@ -35,10 +30,7 @@ import { appendSystemLog, setStep } from "./job-logger";
 export interface WorkerProvisioningOptions {
   targetDirectory: string;
   resolvedDirectory: string;
-  status: EnvironmentStatusResult;
-  workerLauncherPaths?: WorkerPaths;
-  workerHostAddress?: string;
-  relayOnlyWorker: boolean;
+  workerLauncherPaths: WorkerPaths;
 }
 
 export interface WorkerRefreshOptions {
@@ -55,13 +47,6 @@ export interface WorkerProvisioningResult {
   processCleanup?: ProvisioningResourceHandle;
 }
 
-type ProvisioningCommandRunner = (
-  record: ProvisioningJobRecord,
-  executor: CommandExecutor,
-  options: RunCommandOptions,
-  maxLogEntries: number,
-) => Promise<CommandResult>;
-
 const maintenanceResultSchema = z.object({
   jobId: z.string().min(1),
   binaryVersion: z.string().trim().min(1),
@@ -73,26 +58,25 @@ const maintenanceResultSchema = z.object({
 export class ProvisioningWorkerLifecycle {
   constructor(
     private readonly maxLogEntries: number,
-    private readonly commandRunner: ProvisioningCommandRunner = runProvisioningCommand,
+    private readonly remoteExecutor: ProvisioningRemoteExecutor,
   ) {}
 
   async prepareLauncher(
     record: ProvisioningJobRecord,
     executor: CommandExecutor,
     targetDirectory: string,
-    _containerWorkdir: string,
   ): Promise<WorkerPaths> {
     const invocation = environmentCommand(record.job.config.executionHostBinding.host, record.owner.id, ["status"]);
     const statusResult = await executor.exec(invocation.command, invocation.args, { cwd: targetDirectory, signal: record.abortController.signal });
     if (!statusResult.success) throw new ProvisioningFailedError("invalid_environment_status", "environment_status", "Cannot locate private environment runtime staging.");
     const paths = getWorkerPaths(parseEnvironmentStatusOutput(statusResult.stdout).hostRuntimeDirectory);
-    await this.runCommand(record, executor, {
+    await this.remoteExecutor.run(record, executor, {
       step: "prepare_directory",
       label: "Preparing persistent worker launcher",
       command: "mkdir",
       args: ["-p", paths.hostRoot],
     });
-    await this.runCommand(record, executor, {
+    await this.remoteExecutor.run(record, executor, {
       step: "prepare_directory",
       label: "Protecting private worker runtime staging",
       command: "chmod",
@@ -101,10 +85,9 @@ export class ProvisioningWorkerLifecycle {
     await prepareWorkerRuntimeAssets(executor, {
       paths,
       runtime: { adapter: record.job.config.adapter ?? getHarnessAdapterForProvider(record.job.config.provider), provider: record.job.config.provider },
-      releaseChannel: record.job.config.releaseChannel
-        ?? (record.job.config.useClankyPrerelease ? "prerelease" : undefined),
+      releaseChannel: record.job.config.releaseChannel,
     });
-    await this.runCommand(record, executor, {
+    await this.remoteExecutor.run(record, executor, {
       step: "prepare_directory",
       label: "Making the worker launcher executable",
       command: "chmod",
@@ -116,9 +99,6 @@ export class ProvisioningWorkerLifecycle {
   async createEnrollment(
     record: ProvisioningJobRecord,
   ): Promise<ProvisioningResourceHandle | undefined> {
-    if (record.job.config.workerEnrollmentId) {
-      return undefined;
-    }
     const created = await meshManager.createWorkspaceWorkerEnrollment(
       record.owner.id,
       `${record.job.config.name} worker`,
@@ -127,7 +107,6 @@ export class ProvisioningWorkerLifecycle {
       record.job.config.workerRelayName,
     );
     record.job.config.workerEnrollmentId = created.enrollment.id;
-    record.workerEnrollmentToken = created.token;
     record.workerJoinCommand = created.workerJoinCommand;
     if (!record.secretValues.includes(created.token)) {
       record.secretValues.push(created.token);
@@ -150,27 +129,7 @@ export class ProvisioningWorkerLifecycle {
     executor: CommandExecutor,
     options: WorkerProvisioningOptions,
   ): Promise<WorkerProvisioningResult> {
-    const workerHostAddress = options.relayOnlyWorker
-      ? undefined
-      : this.validateWorkerHostAddress(options.workerHostAddress);
-    let publishedPort;
-    if (!options.relayOnlyWorker) {
-      try {
-        publishedPort = getSinglePublishedPort(options.status);
-      } catch (error) {
-        throw new ProvisioningFailedError(
-          "invalid_environment_status",
-          "environment_status",
-          String(error),
-        );
-      }
-    }
-
-    const workerPaths = options.workerLauncherPaths
-      ?? getWorkerPathsForSupervisor(`${ENVIRONMENT_RUNTIME_ROOT}/supervisor.sh`);
-    const workerEndpoint = options.relayOnlyWorker
-      ? undefined
-      : `https://${workerHostAddress!}:${publishedPort!.hostPort}`;
+    const workerPaths = options.workerLauncherPaths;
     const workerBinary = workerPaths.containerBinary;
     const workerData = workerPaths.containerData;
     const enrollmentCleanup = await this.createEnrollment(record);
@@ -214,16 +173,7 @@ export class ProvisioningWorkerLifecycle {
         options.resolvedDirectory,
         "--instance-name",
         record.job.config.name,
-        ...(options.relayOnlyWorker
-          ? ["--outbound-only"]
-          : [
-              "--host",
-              "0.0.0.0",
-              "--port",
-              String(publishedPort!.containerPort),
-              "--mesh-endpoint",
-              workerEndpoint!,
-            ]),
+        "--outbound-only",
       ],
       {
         step: "environment_up",
@@ -273,11 +223,9 @@ export class ProvisioningWorkerLifecycle {
   async cleanupWorkerProcess(
     executor: CommandExecutor,
     targetDirectory: string,
-    resolvedDirectory?: string,
     ownerId?: string,
     host?: import("@/shared").ExecutionHostRef,
   ): Promise<void> {
-    void resolvedDirectory;
     if (!ownerId || !host) throw new Error("Worker cleanup requires its recorded owner and provisioning host.");
     const workerPaths = getWorkerPathsForSupervisor(`${ENVIRONMENT_RUNTIME_ROOT}/supervisor.sh`);
     await this.stopWorkerProcess(
@@ -297,7 +245,7 @@ export class ProvisioningWorkerLifecycle {
     const enrollmentId = record.job.config.workerEnrollmentId;
     const workerHostAddress = options.relayOnlyWorker
       ? undefined
-      : this.validateWorkerHostAddress(options.workerHostAddress);
+      : validateWorkerHostAddress(options.workerHostAddress);
     if (!enrollmentId || (!options.relayOnlyWorker && !workerHostAddress)) {
       throw new ProvisioningFailedError(
         "missing_worker_enrollment",
@@ -453,7 +401,7 @@ export class ProvisioningWorkerLifecycle {
       "Waiting for workspace worker enrollment and health",
     );
     while (Date.now() < timeoutAt) {
-      this.throwIfCancelled(record);
+      throwIfCancelled(record);
       const status = await workspaceWorkerEnrollmentService.getStatus(
         record.owner.id,
         enrollmentId,
@@ -481,9 +429,7 @@ export class ProvisioningWorkerLifecycle {
           );
           return;
         } catch (error) {
-          if (record.abortController.signal.aborted) {
-            throw new ProvisioningCancelledError("Provisioning job was cancelled");
-          }
+          throwIfCancelled(record);
           lastHealthError = error;
         } finally {
           probe.dispose();
@@ -529,7 +475,7 @@ export class ProvisioningWorkerLifecycle {
       streamOutput?: boolean;
     },
   ): Promise<CommandResult> {
-    return await this.runCommand(record, executor, {
+    return await this.remoteExecutor.run(record, executor, {
       step: options.step,
       label: options.label,
       command: "environment",
@@ -558,37 +504,6 @@ export class ProvisioningWorkerLifecycle {
     if (!result.success) {
       throw new Error(result.stderr.trim() || "Failed to stop the workspace worker process");
     }
-  }
-
-  private validateWorkerHostAddress(value: string | undefined): string {
-    const address = value?.trim() ?? "";
-    if (!isValidWorkerHostAddress(address)) {
-      throw new ProvisioningFailedError(
-        "invalid_worker_host_address",
-        "environment_status",
-        "A valid worker host address without spaces is required for worker provisioning.",
-      );
-    }
-    return address;
-  }
-
-  private throwIfCancelled(record: ProvisioningJobRecord): void {
-    if (record.abortController.signal.aborted) {
-      throw new ProvisioningCancelledError("Provisioning job was cancelled");
-    }
-  }
-
-  private async runCommand(
-    record: ProvisioningJobRecord,
-    executor: CommandExecutor,
-    options: RunCommandOptions,
-  ): Promise<CommandResult> {
-    return await this.commandRunner(
-      record,
-      executor,
-      options,
-      this.maxLogEntries,
-    );
   }
 }
 

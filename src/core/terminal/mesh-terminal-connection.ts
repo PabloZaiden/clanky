@@ -65,7 +65,6 @@ export interface MeshTerminalConnectionConfig {
   onRestore(frame: Extract<MeshTerminalServerFrame, { sequence: number }>): void;
   onDisconnect(): void;
   localUserId?: string;
-  fetch?: typeof globalThis.fetch;
 }
 
 interface OpenMeshTerminalSession {
@@ -77,7 +76,6 @@ interface OpenMeshTerminalSession {
 
 const log = createLogger("core:mesh-terminal-connection");
 const RELEASE_RETRY_MIN_MS = 1_000;
-const RELEASE_RETRY_MAX_MS = 30_000;
 const MAX_RELEASE_RETRY_ATTEMPTS = 5;
 const activeMeshTerminalConnections = new Set<MeshInteractiveTerminalConnection>();
 
@@ -98,14 +96,13 @@ async function prepareTerminalRequest(
   nodeId: string,
   terminalSessionId: string,
   ownerId: string,
-  fetchImpl?: typeof globalThis.fetch,
   signal?: AbortSignal,
 ) {
   const registration = await getWorkerRegistration(nodeId, ownerId);
   if (!registration || registration.grantStatus !== "active") {
     throw new DomainError("mesh_terminal_target_unavailable", "The selected Mesh worker cannot accept terminal sessions.");
   }
-  const protocolVersion = await discoverMeshWorkerGeneration(registration, signal, fetchImpl);
+  const protocolVersion = await discoverMeshWorkerGeneration(registration, signal);
   const signing = await resolveMeshSigningCredentials(registration.controllerKeyConfirmedFingerprint);
   return {
     route: registration.route,
@@ -155,7 +152,6 @@ export async function stopMeshTerminalRuntime(
     nodeId,
     terminalSessionId,
     requireExecutionOwnerUserId(),
-    undefined,
     signal,
   );
   const unsigned: Omit<MeshTerminalStopRequest, "signature"> = { ...envelope, intent: "stop" };
@@ -174,7 +170,6 @@ export async function stopMeshTerminalRuntime(
 }
 
 export class MeshInteractiveTerminalConnection implements InteractiveTerminalConnection {
-  private readonly fetchImpl: typeof globalThis.fetch;
   private socket: MeshDuplexSocket | null = null;
   private connectPromise: Promise<void> | null = null;
   private disposePromise: Promise<void> | null = null;
@@ -189,9 +184,7 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
   private releaseRetryTimer: ReturnType<typeof setTimeout> | undefined;
   private releaseRetryAttempts = 0;
 
-  constructor(private readonly config: MeshTerminalConnectionConfig) {
-    this.fetchImpl = config.fetch ?? globalThis.fetch;
-  }
+  constructor(private readonly config: MeshTerminalConnectionConfig) {}
 
   async connect(): Promise<void> {
     if (this.disposed) {
@@ -430,10 +423,7 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
       });
       return;
     }
-    const delayMs = Math.min(
-      RELEASE_RETRY_MIN_MS * (2 ** this.releaseRetryAttempts),
-      RELEASE_RETRY_MAX_MS,
-    );
+    const delayMs = RELEASE_RETRY_MIN_MS * (2 ** this.releaseRetryAttempts);
     this.releaseRetryAttempts += 1;
     this.releaseRetryTimer = setTimeout(() => {
       this.releaseRetryTimer = undefined;
@@ -461,7 +451,7 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
   ): Promise<OpenMeshTerminalSession> {
     const localUserId = this.config.localUserId ?? requireExecutionOwnerUserId();
     const { route, sign, envelope } = await prepareTerminalRequest(
-      this.config.executionNodeId, this.config.terminalSessionId, localUserId, this.fetchImpl,
+      this.config.executionNodeId, this.config.terminalSessionId, localUserId,
     );
     if (this.disposed) {
       throw new DomainError("mesh_terminal_connection_closed", "The Mesh terminal connection is closed.");
@@ -518,7 +508,6 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
         headers: terminalRequestHeaders(body),
         body: JSON.stringify(body),
         signal: controller.signal,
-        fetch: this.fetchImpl,
       });
       const record = await decodeTerminalResponse(response);
       if (
@@ -579,7 +568,6 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
           },
           body: JSON.stringify(request),
           signal: controller.signal,
-          fetch: this.fetchImpl,
         },
       );
       if (response.status === 404 || response.status === 405) {

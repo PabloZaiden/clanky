@@ -308,16 +308,16 @@ export class LocalFileSystem {
     destinationPath: string,
     options?: FileMoveOptions,
   ): Promise<FileMoveResult> {
-    try {
-      const source = await this.getFileMetadata(sourcePath, {
-        includeContentHash: false,
-      });
+    const checkMove = async (recheck: boolean): Promise<FileMoveResult | null> => {
+      const readMetadata = (path: string) => {
+        const metadata = this.getFileMetadata(path, { includeContentHash: false });
+        return recheck ? metadata.catch(() => null) : metadata;
+      };
+      const source = await readMetadata(sourcePath);
       if (!source) {
         return { success: false, errorCode: "source_not_found" };
       }
-      const destination = await this.getFileMetadata(destinationPath, {
-        includeContentHash: false,
-      });
+      const destination = await readMetadata(destinationPath);
       if (destination && !options?.overwrite) {
         return { success: false, errorCode: "destination_exists" };
       }
@@ -329,16 +329,18 @@ export class LocalFileSystem {
           return { success: false, errorCode: "incompatible_type" };
         }
       }
-      const destinationParent = await this.getFileMetadata(
-        dirnameExecutionPath(destinationPath),
-        { includeContentHash: false },
-      );
+      const destinationParent = await readMetadata(dirnameExecutionPath(destinationPath));
       if (destinationParent && destinationParent.kind !== "directory") {
         return {
           success: false,
           errorCode: "invalid_destination_parent",
         };
       }
+      return null;
+    };
+    try {
+      const failure = await checkMove(false);
+      if (failure) return failure;
       await mkdir(
         dirnameExecutionPath(destinationPath),
         { recursive: true },
@@ -347,38 +349,7 @@ export class LocalFileSystem {
       await rename(sourcePath, destinationPath);
       return { success: true };
     } catch (error) {
-      const source = await this.getFileMetadata(sourcePath, {
-        includeContentHash: false,
-      }).catch(() => null);
-      if (!source) {
-        return { success: false, errorCode: "source_not_found" };
-      }
-      const destination = await this.getFileMetadata(destinationPath, {
-        includeContentHash: false,
-      }).catch(() => null);
-      if (destination && !options?.overwrite) {
-        return { success: false, errorCode: "destination_exists" };
-      }
-      if (
-        destination
-        && (
-          source.kind !== destination.kind
-          || source.kind === "directory"
-        )
-      ) {
-        return { success: false, errorCode: "incompatible_type" };
-      }
-      const destinationParent = await this.getFileMetadata(
-        dirnameExecutionPath(destinationPath),
-        { includeContentHash: false },
-      ).catch(() => null);
-      if (destinationParent && destinationParent.kind !== "directory") {
-        return {
-          success: false,
-          errorCode: "invalid_destination_parent",
-        };
-      }
-      return {
+      return await checkMove(true) ?? {
         success: false,
         errorCode: "operation_failed",
         error: String(error),

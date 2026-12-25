@@ -1,1 +1,1 @@
-export * from "./provisioning";
+export { provisioningManager } from "./provisioning/manager";

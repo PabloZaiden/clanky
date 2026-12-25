@@ -10,14 +10,10 @@ import type {
 export interface ActiveProviderAuthSession {
   readonly sessionId: string;
   readonly ownerScope: string;
-  readonly expiresAtMs: number;
   readonly terminalAtMs: number | null;
   snapshot(): ProviderAuthSessionSnapshot;
-  poll(signal?: AbortSignal): Promise<ProviderAuthSessionSnapshot>;
-  submit(
-    input: SubmitProviderAuthSessionInputRequest,
-    signal?: AbortSignal,
-  ): Promise<ProviderAuthSessionSnapshot>;
+  poll(): Promise<ProviderAuthSessionSnapshot>;
+  submit(input: SubmitProviderAuthSessionInputRequest): Promise<ProviderAuthSessionSnapshot>;
   cancel(): Promise<void>;
   close(): Promise<void>;
 }

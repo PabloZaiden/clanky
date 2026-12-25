@@ -451,7 +451,6 @@ export class WorkspaceManager {
           userId,
           normalized.workspaceWorkerEnrollmentId,
           workspaceId,
-          workspaceId,
           normalized.workspaceWorkerEnrollmentClaimedBy,
         );
         dedicatedWorkerClaimed = true;
@@ -558,20 +557,11 @@ export class WorkspaceManager {
     const directoryChanged = updates.directory !== undefined && updates.directory !== current.directory;
     const serverSettingsChanged = updates.serverSettings !== undefined
       && !areServerSettingsEqual(current.serverSettings, updates.serverSettings);
-    let nextExecutionHostBinding = current.executionHostBinding;
-    let requestedExecutionTargetChange = false;
-    if (updates.executionHost !== undefined) {
-      nextExecutionHostBinding = await resolveWorkspaceExecutionHostBinding(
-        current,
-        updates.executionHost,
-        userId,
-      );
-      requestedExecutionTargetChange = !executionHostBindingsEqual(
-        current.executionHostBinding,
-        nextExecutionHostBinding,
-      );
-    }
-    if (requestedExecutionTargetChange) {
+    const nextExecutionHostBinding = updates.executionHost === undefined
+      ? current.executionHostBinding
+      : await resolveWorkspaceExecutionHostBinding(current, updates.executionHost, userId);
+    const executionTargetChanged = !executionHostBindingsEqual(current.executionHostBinding, nextExecutionHostBinding);
+    if (executionTargetChanged) {
       if (current.workspaceType === "multi-git" && await workspaceHasRepositoryGroups(id, true)) {
         throw new DomainError(
           "workspace_repository_groups_in_use",
@@ -589,14 +579,9 @@ export class WorkspaceManager {
       const { previewSessionManager } = await import("./preview-session-manager");
       await previewSessionManager.closeWorkspacePreviews(id);
     }
-    let executionTargetChanged = false;
     let workspace: Workspace | null;
     let runtimeAssets: Awaited<ReturnType<typeof prepareWorkerRuntimeAssets>> | undefined;
     try {
-      executionTargetChanged = !executionHostBindingsEqual(
-        current.executionHostBinding,
-        nextExecutionHostBinding,
-      );
       assertHarnessHostPolicy((updates.serverSettings ?? current.serverSettings).agent, nextExecutionHostBinding.host.kind);
       if (
         executionTargetChanged
@@ -678,8 +663,6 @@ export class WorkspaceManager {
       }
       if (executionTargetChanged) {
         normalizedUpdates.executionTargetRevision = current.executionTargetRevision + 1;
-      }
-      if (executionTargetChanged) {
         normalizedUpdates.executionHostBinding = nextExecutionHostBinding;
       }
       if (privateChanged) {
@@ -731,14 +714,6 @@ export class WorkspaceManager {
       await backendManager.resetWorkspaceConnection(id);
     }
     return workspace ? withEffectiveWorkspaceAccess(workspace) : null;
-  }
-
-  async updateServerSettings(
-    id: string,
-    serverSettings: ServerSettings,
-    executionHost?: ExecutionHostRef,
-  ): Promise<Workspace | null> {
-    return await this.updateWorkspace(id, { serverSettings, executionHost });
   }
 
   async deleteWorkspace(

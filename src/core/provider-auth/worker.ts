@@ -163,12 +163,12 @@ export class WorkerProviderAuthManager {
 
       case "poll": {
         const session = this.requireOwnedSession(operation.sessionId, context.ownerScope);
-        return await session.poll(context.signal);
+        return await session.poll();
       }
 
       case "submit": {
         const session = this.requireOwnedSession(operation.sessionId, context.ownerScope);
-        return await session.submit(operation.input, context.signal);
+        return await session.submit(operation.input);
       }
 
       case "cancel": {

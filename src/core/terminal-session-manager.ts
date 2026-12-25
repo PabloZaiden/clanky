@@ -20,7 +20,6 @@ import type { CreateTerminalSessionRequest, UpdateTerminalSessionRequest } from 
 import { INTERACTIVE_TERMINAL_RETENTION_VERSION, supportsExecutionHostCapability } from "@/shared/execution-host";
 import { getWorkspace, touchWorkspace } from "../persistence/workspaces";
 import {
-  countTerminalSessionsByWorkspace,
   deleteTerminalSession,
   getTerminalSession,
   listTerminalSessions,
@@ -44,12 +43,6 @@ import { requireExecutionOwnerUser, requireExecutionOwnerUserId, runWithExecutio
 import { stopMeshTerminalRuntime } from "./terminal/mesh-terminal-connection";
 
 const log = createLogger("core:terminal-session-manager");
-
-function buildDefaultTerminalSessionName(workspaceName: string, existingSessionCount: number): string {
-  const normalizedWorkspaceName = workspaceName.trim() || "Terminal";
-  const normalizedCount = Math.max(0, Math.floor(existingSessionCount));
-  return `${normalizedWorkspaceName} ${String(normalizedCount + 1)}`;
-}
 
 async function requireWorkspace(workspaceId: string): Promise<Workspace> {
   const workspace = await getWorkspace(workspaceId);
@@ -111,13 +104,9 @@ export class TerminalSessionManager {
       const workspace = await requireWorkspace(workspaceId);
       await touchWorkspace(workspace.id);
 
-      const requestedName = request.name?.trim();
-      const sessionName = requestedName && requestedName.length > 0
-        ? requestedName
-        : await this.buildDefaultSessionName(workspace);
-      return await this.createAndSaveSession({
+      return await this.createWorkspaceSession({
         workspace,
-        name: sessionName,
+        name: request.name,
         directory: request.directory?.trim() || workspace.directory,
       });
     });
@@ -149,39 +138,23 @@ export class TerminalSessionManager {
 
   async deleteSession(id: string): Promise<boolean> {
     const session = await this.requireSession(id);
-    return await this.withSessionLock(
-      session,
-      async () => {
-        try {
-          await blockAndCloseTerminalAttachment(id);
-          return await this.deleteSessionUnlocked(id);
-        } finally {
-          unblockTerminalAttachment(id);
-        }
-      },
-    );
+    return await this.withSessionLock(session, () => this.closeAndDeleteSessionUnlocked(id));
   }
 
-  async deleteSessionsForWorkspace(
-    workspaceId: string,
-    options: { lockAlreadyHeld?: boolean } = {},
-  ): Promise<void> {
+  async deleteSessionsForWorkspaceWithLockHeld(workspaceId: string): Promise<void> {
     // Workspace deletion already owns this lock across its full cleanup transaction.
-    const operation = async (): Promise<void> => {
-      for (const session of await listTerminalSessionsByWorkspace(workspaceId)) {
-        try {
-          await blockAndCloseTerminalAttachment(session.config.id);
-          await this.deleteSessionUnlocked(session.config.id);
-        } finally {
-          unblockTerminalAttachment(session.config.id);
-        }
-      }
-    };
-    if (options.lockAlreadyHeld) {
-      await operation();
-      return;
+    for (const session of await listTerminalSessionsByWorkspace(workspaceId)) {
+      await this.closeAndDeleteSessionUnlocked(session.config.id);
     }
-    await withWorkspaceExecutionLock(workspaceId, operation);
+  }
+
+  private async closeAndDeleteSessionUnlocked(id: string): Promise<boolean> {
+    try {
+      await blockAndCloseTerminalAttachment(id);
+      return await this.deleteSessionUnlocked(id);
+    } finally {
+      unblockTerminalAttachment(id);
+    }
   }
 
   async markStatus(id: string, status: TerminalSessionStatus, error?: string): Promise<TerminalSession> {
@@ -214,11 +187,6 @@ export class TerminalSessionManager {
     });
   }
 
-  private async buildDefaultSessionName(workspace: Workspace): Promise<string> {
-    const existingSessionCount = await countTerminalSessionsByWorkspace(workspace.id);
-    return buildDefaultTerminalSessionName(workspace.name, existingSessionCount);
-  }
-
   private async createExecutionHostSession(options: {
     host: ExecutionHostRef;
     name: string;
@@ -232,27 +200,11 @@ export class TerminalSessionManager {
       options.host.kind === "mesh" ? INTERACTIVE_TERMINAL_RETENTION_VERSION : undefined,
     );
     const binding = await executionHostService.getBinding(options.host, "global");
-    const now = new Date().toISOString();
-    const sessionId = crypto.randomUUID();
-    const session: TerminalSession = {
-      config: {
-        id: sessionId,
-        name: options.name.trim(),
-        directory: options.directory.trim(),
-        executionHostBinding: binding,
-        createdAt: now,
-        updatedAt: now,
-      },
-      state: { status: "ready" },
-    };
-    await saveTerminalSession(session);
-    terminalSessionEventEmitter.emit({
-      type: "terminal_session.created",
-      terminalSessionId: sessionId,
-      session,
-      timestamp: now,
+    return await this.createAndSaveSession({
+      name: options.name.trim(),
+      directory: options.directory.trim(),
+      executionHostBinding: binding,
     });
-    return session;
   }
 
   private async withSessionLock<T>(
@@ -264,7 +216,7 @@ export class TerminalSessionManager {
       : await operation();
   }
 
-  private async createAndSaveSession(options: {
+  private async createWorkspaceSession(options: {
     workspace: Workspace;
     name: string;
     directory: string;
@@ -275,16 +227,27 @@ export class TerminalSessionManager {
       undefined,
       options.workspace.executionHostBinding.host.kind === "mesh" ? INTERACTIVE_TERMINAL_RETENTION_VERSION : undefined,
     );
+    return await this.createAndSaveSession({
+      name: options.name,
+      workspaceId: options.workspace.id,
+      directory: options.directory,
+      workspaceExecutionTargetRevision: options.workspace.executionTargetRevision,
+      executionHostBinding: options.workspace.executionHostBinding,
+    });
+  }
+
+  private async createAndSaveSession(
+    config: Pick<
+      TerminalSession["config"],
+      "name" | "workspaceId" | "directory" | "workspaceExecutionTargetRevision" | "executionHostBinding"
+    >,
+  ): Promise<TerminalSession> {
     const now = new Date().toISOString();
     const sessionId = crypto.randomUUID();
     const session: TerminalSession = {
       config: {
         id: sessionId,
-        name: options.name,
-        workspaceId: options.workspace.id,
-        directory: options.directory,
-        workspaceExecutionTargetRevision: options.workspace.executionTargetRevision,
-        executionHostBinding: options.workspace.executionHostBinding,
+        ...config,
         createdAt: now,
         updatedAt: now,
       },

@@ -17,6 +17,16 @@ const MAX_STDIO_STDERR_BYTES = 4096;
 const MAX_METADATA_BYTES = 256 * 1024;
 const MAX_TOOL_COUNT = 256;
 const MCP_PROTOCOL_VERSION = "2025-03-26";
+const INITIALIZE_REQUEST = {
+  jsonrpc: "2.0",
+  id: 1,
+  method: "initialize",
+  params: {
+    protocolVersion: MCP_PROTOCOL_VERSION,
+    capabilities: {},
+    clientInfo: { name: "clanky", version: "1.0.0" },
+  },
+};
 
 export interface WorkerMcpTokenResponse {
   ok: true;
@@ -150,10 +160,21 @@ async function readBoundedText(response: Response, maxBytes = MAX_METADATA_BYTES
   return Buffer.concat(chunks).toString("utf8");
 }
 
+function parseJsonObject(text: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 async function fetchJsonSafe(
   url: string,
   signal?: AbortSignal,
-): Promise<{ ok: boolean; status: number; data: Record<string, unknown> | null }> {
+): Promise<{ ok: boolean; data: Record<string, unknown> | null }> {
   const merged = mergeAbortSignal(signal, 10_000);
   try {
     const response = await fetch(url, {
@@ -162,18 +183,9 @@ async function fetchJsonSafe(
       signal: merged.signal,
     });
     const text = await readBoundedText(response);
-    let data: Record<string, unknown> | null = null;
-    try {
-      const parsed = JSON.parse(text);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        data = parsed as Record<string, unknown>;
-      }
-    } catch {
-      data = null;
-    }
-    return { ok: response.ok, status: response.status, data };
+    return { ok: response.ok, data: parseJsonObject(text) };
   } catch {
-    return { ok: false, status: 0, data: null };
+    return { ok: false, data: null };
   } finally {
     merged.cleanup();
   }
@@ -183,10 +195,9 @@ export function parseWwwAuthenticateHeader(header: string | null): {
   scheme: string | null;
   resourceMetadata: string | null;
   scope: string | null;
-  error: string | null;
 } {
   if (!header) {
-    return { scheme: null, resourceMetadata: null, scope: null, error: null };
+    return { scheme: null, resourceMetadata: null, scope: null };
   }
   const trimmed = header.trim();
   const schemeMatch = /^([A-Za-z0-9_-]+)/.exec(trimmed);
@@ -201,7 +212,6 @@ export function parseWwwAuthenticateHeader(header: string | null): {
     scheme,
     resourceMetadata: extractParam("resource_metadata"),
     scope: extractParam("scope"),
-    error: extractParam("error"),
   };
 }
 
@@ -280,7 +290,6 @@ async function sendMcpJsonRpc(
   wwwAuthenticate: string | null;
   mcpSessionId: string | null;
   messages: Record<string, unknown>[];
-  rawText: string;
 }> {
   const merged = mergeAbortSignal(signal);
   try {
@@ -302,7 +311,6 @@ async function sendMcpJsonRpc(
       wwwAuthenticate: response.headers.get("www-authenticate"),
       mcpSessionId: response.headers.get("mcp-session-id"),
       messages,
-      rawText,
     };
   } finally {
     merged.cleanup();
@@ -313,23 +321,10 @@ async function verifyTools(
   url: string,
   headers: Record<string, string>,
   signal?: AbortSignal,
+  probe?: Awaited<ReturnType<typeof sendMcpJsonRpc>>,
 ): Promise<WorkerMcpVerifyToolsResult | WorkerMcpVerifyToolsError> {
   try {
-    const initResponse = await sendMcpJsonRpc(
-      url,
-      headers,
-      {
-        jsonrpc: "2.0",
-        id: 1,
-        method: "initialize",
-        params: {
-          protocolVersion: MCP_PROTOCOL_VERSION,
-          capabilities: {},
-          clientInfo: { name: "clanky", version: "1.0.0" },
-        },
-      },
-      signal,
-    );
+    const initResponse = probe ?? await sendMcpJsonRpc(url, headers, INITIALIZE_REQUEST, signal);
     if (initResponse.status === 401 || initResponse.status === 403) {
       return {
         ok: false,
@@ -742,28 +737,22 @@ async function verifyStdioTools(
     proc.stdin.write(`${JSON.stringify(payload)}\n`);
   }
 
+  async function prematureExit(method: "initialize" | "tools/list"): Promise<WorkerMcpVerifyToolsError> {
+    await Promise.race([exitedPromise, new Promise<void>((r) => setTimeout(r, 200))]);
+    const stderrText = getStderrSnippet();
+    const message = `Local MCP server exited before responding to ${method}`;
+    return {
+      ok: false,
+      authRequired: false,
+      error: stderrText ? `${message}: ${stderrText}` : `${message}.`,
+    };
+  }
+
   try {
-    writeJsonRpc({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "initialize",
-      params: {
-        protocolVersion: MCP_PROTOCOL_VERSION,
-        capabilities: {},
-        clientInfo: { name: "clanky", version: "1.0.0" },
-      },
-    });
+    writeJsonRpc(INITIALIZE_REQUEST);
     const initMsg = await readNextJsonRpcResponse(1);
     if (!initMsg) {
-      await Promise.race([exitedPromise, new Promise<void>((r) => setTimeout(r, 200))]);
-      const stderrText = getStderrSnippet();
-      return {
-        ok: false,
-        authRequired: false,
-        error: stderrText
-          ? `Local MCP server exited before responding to initialize: ${stderrText}`
-          : "Local MCP server exited before responding to initialize.",
-      };
+      return await prematureExit("initialize");
     }
     if (initMsg["error"] && typeof initMsg["error"] === "object") {
       const errObj = initMsg["error"] as Record<string, unknown>;
@@ -786,15 +775,7 @@ async function verifyStdioTools(
       writeJsonRpc(request);
       const message = await readNextJsonRpcResponse(request.id);
       if (message) return { ok: true, message };
-      await Promise.race([exitedPromise, new Promise<void>((r) => setTimeout(r, 200))]);
-      const stderrText = getStderrSnippet();
-      return {
-        ok: false,
-        authRequired: false,
-        error: stderrText
-          ? `Local MCP server exited before responding to tools/list: ${stderrText}`
-          : "Local MCP server exited before responding to tools/list.",
-      };
+      return await prematureExit("tools/list");
     });
   } catch (error) {
     const stderrText = getStderrSnippet();
@@ -836,24 +817,10 @@ async function discoverMcpServer(
   signal?: AbortSignal,
 ): Promise<WorkspaceMcpDiscoveryResult> {
   try {
-    const probe = await sendMcpJsonRpc(
-      url,
-      {},
-      {
-        jsonrpc: "2.0",
-        id: 1,
-        method: "initialize",
-        params: {
-          protocolVersion: MCP_PROTOCOL_VERSION,
-          capabilities: {},
-          clientInfo: { name: "clanky", version: "1.0.0" },
-        },
-      },
-      signal,
-    );
+    const probe = await sendMcpJsonRpc(url, {}, INITIALIZE_REQUEST, signal);
 
     if (probe.status >= 200 && probe.status < 300) {
-      const verified = await verifyTools(url, {}, signal);
+      const verified = await verifyTools(url, {}, signal, probe);
       return {
         reachable: true,
         authRequired: false,
@@ -992,16 +959,7 @@ async function postFormJson(
       signal: merged.signal,
     });
     const rawText = await readBoundedText(response);
-    let data: Record<string, unknown> | null = null;
-    try {
-      const parsed = JSON.parse(rawText);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        data = parsed as Record<string, unknown>;
-      }
-    } catch {
-      data = null;
-    }
-    return { ok: response.ok, status: response.status, data, rawText };
+    return { ok: response.ok, status: response.status, data: parseJsonObject(rawText), rawText };
   } finally {
     merged.cleanup();
   }
@@ -1074,15 +1032,7 @@ export async function executeWorkerMcpOperation(
           signal: merged.signal,
         });
         const text = await readBoundedText(response);
-        let data: Record<string, unknown> | null = null;
-        try {
-          const parsed = JSON.parse(text);
-          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-            data = parsed as Record<string, unknown>;
-          }
-        } catch {
-          data = null;
-        }
+        const data = parseJsonObject(text);
         const clientId = asNonEmptyString(data?.["client_id"]);
         if (response.ok && clientId) {
           return {

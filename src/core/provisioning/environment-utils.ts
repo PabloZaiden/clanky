@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { EnvironmentPublishedPort, EnvironmentStatusResult, ProvisioningJobError, ProvisioningStep } from "@/shared";
+import type { EnvironmentStatusResult, ProvisioningJobError, ProvisioningStep } from "@/shared";
 
 const EnvironmentPublishedPortSchema = z.object({
   hostIp: z.string().nullable(),
@@ -29,18 +29,6 @@ export function parseEnvironmentStatusOutput(output: string): EnvironmentStatusR
   }
 
   return result.data;
-}
-
-export function getPublishedPortFallback(status: EnvironmentStatusResult): number | undefined {
-  for (const entries of Object.values(status.publishedPorts)) {
-    const firstEntry = entries.find((entry): entry is EnvironmentPublishedPort & { hostPort: number } =>
-      typeof entry.hostPort === "number");
-    if (firstEntry?.hostPort !== undefined) {
-      return firstEntry.hostPort;
-    }
-  }
-
-  return undefined;
 }
 
 export interface EnvironmentPublishedPortMapping {

@@ -143,8 +143,6 @@ class OpenCodeInteractiveAuthSession implements ActiveProviderAuthSession {
   private readonly directory: string;
   private readonly integrationId: string;
   private readonly attemptId: string | null;
-  private readonly mode: "auto" | "code" | null;
-  private readonly allowsPaste: boolean;
   private closing: Promise<void> | null = null;
 
   constructor(
@@ -154,8 +152,6 @@ class OpenCodeInteractiveAuthSession implements ActiveProviderAuthSession {
     directory: string,
     integrationId: string,
     attemptId: string | null,
-    mode: "auto" | "code" | null,
-    allowsPaste: boolean,
     initial: ProviderAuthSessionSnapshot,
     expiresAtMs: number,
   ) {
@@ -163,8 +159,6 @@ class OpenCodeInteractiveAuthSession implements ActiveProviderAuthSession {
     this.directory = directory;
     this.integrationId = integrationId;
     this.attemptId = attemptId;
-    this.mode = mode;
-    this.allowsPaste = allowsPaste;
     this.current = initial;
     this.expiresAtMs = expiresAtMs;
     if (initial.state === "completed" || initial.state === "failed" || initial.state === "cancelled") {
@@ -236,7 +230,7 @@ class OpenCodeInteractiveAuthSession implements ActiveProviderAuthSession {
     if (this.terminalAtMs !== null || !this.runtime || !this.attemptId) {
       throw new DomainError("provider_auth_session_closed", "This sign-in session is no longer active.");
     }
-    if (this.mode !== "code" && !this.allowsPaste) {
+    if (this.current.state !== "code_input") {
       throw new DomainError(
         "provider_auth_input_not_expected",
         "This OpenCode sign-in flow completes automatically.",
@@ -323,8 +317,6 @@ export async function startOpenCodeAuthSession(
         options.directory,
         request.integrationId,
         null,
-        null,
-        false,
         snapshot,
         Date.now() + 60_000,
       );
@@ -369,8 +361,6 @@ export async function startOpenCodeAuthSession(
       options.directory,
       request.integrationId,
       attempt.attemptID,
-      attempt.mode,
-      attempt.paste === true,
       initial,
       expiresAtMs,
     );

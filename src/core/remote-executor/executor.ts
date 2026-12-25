@@ -270,9 +270,7 @@ export class CommandExecutorImpl implements CommandExecutor {
       onExecutionState?.("started");
       let terminationPromise: Promise<void> | undefined;
       const terminateProcess = (): Promise<void> => {
-        terminationPromise ??= terminateSubprocessTree(subprocess, {
-          requireExit: true,
-        });
+        terminationPromise ??= terminateSubprocessTree(subprocess);
         return terminationPromise;
       };
       const requestTermination = (): void => {
@@ -319,32 +317,30 @@ export class CommandExecutorImpl implements CommandExecutor {
             }, timeoutMs);
           });
 
-      const abortPromise = new Promise<number>((resolve) => {
-        if (!signal) {
-          return;
-        }
+      const abortPromise = signal === undefined
+        ? undefined
+        : new Promise<number>((resolve) => {
+            if (signal.aborted) {
+              aborted = true;
+              requestTermination();
+              resolve(130);
+              return;
+            }
 
-        if (signal.aborted) {
-          aborted = true;
-          requestTermination();
-          resolve(130);
-          return;
-        }
+            abortHandler = () => {
+              aborted = true;
+              requestTermination();
+              resolve(130);
+            };
 
-        abortHandler = () => {
-          aborted = true;
-          requestTermination();
-          resolve(130);
-        };
-
-        signal.addEventListener("abort", abortHandler, { once: true });
-      });
+            signal.addEventListener("abort", abortHandler, { once: true });
+          });
 
       const racePromises: Promise<number>[] = [subprocess.exited];
       if (timeoutPromise) {
         racePromises.push(timeoutPromise);
       }
-      if (signal) {
+      if (abortPromise) {
         racePromises.push(abortPromise);
       }
       if (outputLimitPromise) {
@@ -422,18 +418,11 @@ export class CommandExecutorImpl implements CommandExecutor {
         await waitForTermination("output_limit");
         throwOutputLimit(outputLimitResult.reason);
       }
-      const streamError = streamResults.find(
-        (result): result is PromiseRejectedResult => result.status === "rejected",
-      );
-      if (streamError) {
-        throw streamError.reason;
-      }
-      const stdout = streamResults[0].status === "fulfilled"
-        ? streamResults[0].value
-        : "";
-      const stderr = streamResults[1].status === "fulfilled"
-        ? streamResults[1].value
-        : "";
+      const [stdoutResult, stderrResult] = streamResults;
+      if (stdoutResult.status === "rejected") throw stdoutResult.reason;
+      if (stderrResult.status === "rejected") throw stderrResult.reason;
+      const stdout = stdoutResult.value;
+      const stderr = stderrResult.value;
 
       if (timedOut) {
         return {
@@ -466,7 +455,7 @@ export class CommandExecutorImpl implements CommandExecutor {
         throw error;
       }
       if (spawnedProcess?.exitCode === null) {
-        await terminateSubprocessTree(spawnedProcess, { requireExit: true });
+        await terminateSubprocessTree(spawnedProcess);
       }
       return {
         success: false,

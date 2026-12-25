@@ -5,7 +5,6 @@
 import type { CurrentUser } from "@/platform/contracts";
 import type {
   ExecutionHostBinding,
-  ExecutionHostPlatform,
   Workspace,
   TerminalSession,
 } from "@/shared";
@@ -37,7 +36,6 @@ export interface ResolvedTerminal {
   session: TerminalSession;
   workspace?: Workspace;
   executionHostBinding: ExecutionHostBinding;
-  executionHostPlatform: ExecutionHostPlatform | null;
 }
 
 function targetMismatch(message: string, session: TerminalSession): DomainError {
@@ -58,43 +56,32 @@ export async function resolveTerminal(
       details: { terminalSessionId: sessionId },
     });
   }
-  if (!session.config.workspaceId) {
-    const binding = session.config.executionHostBinding;
-    const executionHost = await executionHostService.requireBindingCapability(
-      binding,
-      "interactiveTerminal",
-      undefined,
-      binding.host.kind === "mesh" ? INTERACTIVE_TERMINAL_RETENTION_VERSION : undefined,
-    );
-    return {
-      session,
-      executionHostBinding: binding,
-      executionHostPlatform: executionHost.runtime.platform,
-    };
-  }
-  const workspace = await workspaceManager.requireWorkspace(session.config.workspaceId);
+  const workspace = session.config.workspaceId
+    ? await workspaceManager.requireWorkspace(session.config.workspaceId)
+    : undefined;
   const binding = session.config.executionHostBinding;
-  const executionHost = await executionHostService.requireBindingCapability(
+  await executionHostService.requireBindingCapability(
     binding,
     "interactiveTerminal",
     undefined,
     binding.host.kind === "mesh" ? INTERACTIVE_TERMINAL_RETENTION_VERSION : undefined,
   );
-  const target = await resolveWorkspaceExecutionTarget(workspace);
-  if (
-    binding.targetKey !== target.targetKey
-    || binding.revision !== target.binding.revision
-    || session.config.workspaceExecutionTargetRevision
-      !== workspace.executionTargetRevision
-  ) {
-    throw targetMismatch("The workspace execution target changed after this session was created.", session);
+  if (workspace) {
+    const target = await resolveWorkspaceExecutionTarget(workspace);
+    if (
+      binding.targetKey !== target.targetKey
+      || binding.revision !== target.binding.revision
+      || session.config.workspaceExecutionTargetRevision
+        !== workspace.executionTargetRevision
+    ) {
+      throw targetMismatch("The workspace execution target changed after this session was created.", session);
+    }
   }
 
   return {
     session,
     workspace,
     executionHostBinding: binding,
-    executionHostPlatform: executionHost.runtime.platform,
   };
 }
 

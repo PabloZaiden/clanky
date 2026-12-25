@@ -283,19 +283,12 @@ function createTranscriptEntryFromStorage(
   return null;
 }
 
-export function createTranscriptFromStorageEntries(
-  entries: ChatTranscriptStorageEntry[],
-  options: {
-    revision: string;
-    totalEntries: number;
-    totalResponses?: number;
-    hasOlder?: boolean;
-    nextCursor?: string;
-    isPartial?: boolean;
-  },
+export function createTranscriptFromStoragePage(
+  page: TranscriptEntriesPage,
+  options: { revision: string; totalEntries: number },
   shouldIncludeLog: (entry: ConversationLogEntry) => boolean = () => true,
 ): ChatTranscript {
-  const transcriptEntries = entries
+  const transcriptEntries = page.entries
     .map((entry) => createTranscriptEntryFromStorage(entry, shouldIncludeLog))
     .filter((entry): entry is TranscriptEntry => entry !== null)
     .sort(compareTranscriptEntries);
@@ -313,8 +306,6 @@ export function createTranscriptFromStorageEntries(
         hasImagePreview: entry.hasImagePreview,
       }));
   const loadedResponses = messages.filter(isCountedAssistantResponse).length;
-  const totalResponses = options.totalResponses ?? loadedResponses;
-  const isPartial = options.isPartial ?? totalResponses > loadedResponses;
 
   return {
     messages,
@@ -323,27 +314,10 @@ export function createTranscriptFromStorageEntries(
     revision: options.revision,
     position: { epoch: options.revision, revision: 0 },
     totalEntries: options.totalEntries,
-    isPartial,
+    isPartial: page.totalResponses > loadedResponses,
     loadedResponses,
-    totalResponses,
-    hasOlder: options.hasOlder ?? false,
-    ...(options.nextCursor ? { nextCursor: options.nextCursor } : {}),
+    totalResponses: page.totalResponses,
+    hasOlder: page.hasOlder,
+    ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
   };
-}
-
-export function createTranscriptFromStoragePage(
-  page: TranscriptEntriesPage,
-  options: { revision: string; totalEntries: number },
-  shouldIncludeLog: (entry: ConversationLogEntry) => boolean = () => true,
-): ChatTranscript {
-  return createTranscriptFromStorageEntries(
-    page.entries,
-    {
-      ...options,
-      totalResponses: page.totalResponses,
-      hasOlder: page.hasOlder,
-      ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
-    },
-    shouldIncludeLog,
-  );
 }

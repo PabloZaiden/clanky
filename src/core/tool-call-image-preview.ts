@@ -3,6 +3,7 @@ import { basename } from "node:path";
 import { backendManager } from "./backend/backend-manager";
 import { quoteShell } from "./remote-executor/utils";
 import type { ToolCallExtra } from "@/shared/tool-call";
+import { isRecord, isViewRange } from "@/shared/tool-call-presentation";
 import {
   MESSAGE_IMAGE_ALLOWED_MIME_TYPES,
   type InlineMessageAttachment,
@@ -13,17 +14,6 @@ const TOOL_CALL_IMAGE_PREVIEW_MAX_BYTES = 20 * 1024 * 1024;
 
 const VIEW_ALLOWED_INPUT_KEYS = new Set(["path", "filePath", "view_range", "forceReadLargeFiles"]);
 const READ_ALLOWED_INPUT_KEYS = new Set(["path", "filePath", "view_range", "forceReadLargeFiles", "offset", "limit", "encoding"]);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function isViewRange(value: unknown): value is [number, number] {
-  return Array.isArray(value)
-    && value.length === 2
-    && typeof value[0] === "number"
-    && typeof value[1] === "number";
-}
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);

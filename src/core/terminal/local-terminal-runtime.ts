@@ -9,10 +9,9 @@ export interface LocalTerminalSpawnConfig {
 
 export function buildLocalTerminalEnvironment(
   extra?: Record<string, string>,
-  sourceEnvironment: NodeJS.ProcessEnv = process.env,
 ): Record<string, string> {
   const environment: Record<string, string> = {};
-  for (const [key, value] of Object.entries(sourceEnvironment)) {
+  for (const [key, value] of Object.entries(process.env)) {
     if (value !== undefined) {
       environment[key] = value;
     }

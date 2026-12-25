@@ -39,7 +39,7 @@ const RG_STYLE_KEYS = [
 
 const PATCH_SCAN_LIMIT = 128 * 1024;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 

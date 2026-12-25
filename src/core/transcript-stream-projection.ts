@@ -3,10 +3,9 @@ import type {
   PersistedMessage,
   PersistedToolCall,
   ConversationLogEntry,
-  ToolCallExtra,
   StreamPosition,
 } from "@/shared";
-import { mergeToolCallRecord, upsertToolCallExtra } from "@/shared/tool-call";
+import { mergeToolCallRecord } from "@/shared/tool-call";
 import { TranscriptChangeTracker } from "./transcript-change-tracker";
 import { TranscriptMemoryIndex } from "./transcript-memory-index";
 import { StreamVersion } from "./stream-version";
@@ -99,10 +98,6 @@ export class TranscriptStreamProjection {
     return this.logMemory.get(id);
   }
 
-  getToolCall(id: string): PersistedToolCall | undefined {
-    return this.toolMemory.get(id);
-  }
-
   upsertMessage(message: MessageData): void {
     const existing = this.messageMemory.get(message.id);
     const persistedMessage: PersistedMessage = {
@@ -138,20 +133,6 @@ export class TranscriptStreamProjection {
     if (this.toolMemory.has(persistedTool.id)) {
       this.changes.recordUpsert("tool", persistedTool);
     }
-  }
-
-  upsertToolCallExtra(toolId: string, extra: ToolCallExtra): boolean {
-    const existing = this.toolMemory.get(toolId);
-    if (!existing) {
-      return false;
-    }
-    const updated = {
-      ...existing,
-      extras: upsertToolCallExtra(existing.extras, extra),
-    };
-    this.toolMemory.upsert(updated);
-    this.changes.recordUpsert("tool", updated);
-    return true;
   }
 
   replace(state: TranscriptStreamState): void {

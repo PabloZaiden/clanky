@@ -6,6 +6,7 @@
 import {
   CopilotClient,
   RuntimeConnection,
+  type AccountAuthenticateFlow,
   type AccountAuthenticateStep,
 } from "@microsoft/copilot-sdk";
 import type {
@@ -363,6 +364,7 @@ export async function startCopilotAuthSession(
 ): Promise<ActiveProviderAuthSession> {
   const client = await openUnauthenticatedCopilotClient(options.directory, options.signal);
   try {
+    let begun: AccountAuthenticateFlow;
     if (request.method === "copilot_ghec_device_code") {
       const host = request.host?.trim();
       if (!host) {
@@ -374,27 +376,18 @@ export async function startCopilotAuthSession(
           null,
         );
       }
-      const begun = await client.rpc.account.authenticate.begin({
+      begun = await client.rpc.account.authenticate.begin({
         kind: "gitHubEnterpriseCloud",
         host,
         method: "device-code",
       });
-      const firstStep = await client.rpc.account.authenticate.advance({ flowId: begun.flowId });
-      const active = new CopilotInteractiveAuthSession(
-        options.sessionId,
-        options.ownerScope,
-        request.method,
-        client,
-        begun.flowId,
-      );
-      active.applyStep(firstStep);
-      return active;
+    } else {
+      begun = await client.rpc.account.authenticate.begin({
+        kind: "gitHub",
+        method: "device-code",
+      });
     }
 
-    const begun = await client.rpc.account.authenticate.begin({
-      kind: "gitHub",
-      method: "device-code",
-    });
     const firstStep = await client.rpc.account.authenticate.advance({ flowId: begun.flowId });
     const active = new CopilotInteractiveAuthSession(
       options.sessionId,

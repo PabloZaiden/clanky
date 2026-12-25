@@ -60,6 +60,15 @@ export async function checkClaudeAuthStatus(
       new Response(subprocess.stderr).text(),
     ]);
 
+    const unauthenticated: ProviderAuthStatus = {
+      providerID: "claude",
+      state: "unauthenticated",
+      installed: true,
+      signInSupported: false,
+      methods: [],
+      manualCommand: CLAUDE_MANUAL_LOGIN_COMMAND,
+      checkedAt,
+    };
     const trimmed = stdout.trim();
     if (trimmed.startsWith("{")) {
       try {
@@ -80,15 +89,7 @@ export async function checkClaudeAuthStatus(
               checkedAt,
             };
           }
-          return {
-            providerID: "claude",
-            state: "unauthenticated",
-            installed: true,
-            signInSupported: false,
-            methods: [],
-            manualCommand: CLAUDE_MANUAL_LOGIN_COMMAND,
-            checkedAt,
-          };
+          return unauthenticated;
         }
       } catch {
         // Fall through to exit-code handling when output is not JSON.
@@ -108,15 +109,7 @@ export async function checkClaudeAuthStatus(
     }
 
     if (exitCode === 1) {
-      return {
-        providerID: "claude",
-        state: "unauthenticated",
-        installed: true,
-        signInSupported: false,
-        methods: [],
-        manualCommand: CLAUDE_MANUAL_LOGIN_COMMAND,
-        checkedAt,
-      };
+      return unauthenticated;
     }
 
     return {

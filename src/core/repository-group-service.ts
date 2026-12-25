@@ -449,31 +449,25 @@ async function addDirectGroupWorktree(
     if (!localExists) {
       throw failure(`Selected local branch "${localBranch}" in "${repo.name}" does not exist.`);
     }
-    const args = ["worktree", "add", "--force", path, localBranch];
-    const result = await runGitCommand(executor, source, args, { scope: "managedWorktrees" });
-    if (!result.success) throw gitError(`Could not create the worktree for "${repo.name}"`, result, args);
-    return;
-  }
-
-  const remoteRef = repo.baseRef.slice("refs/remotes/".length);
-  if (!await git.branchExists(source, repo.baseRef)) {
-    throw failure(`Selected remote branch "${remoteRef}" in "${repo.name}" does not exist.`);
-  }
-  if (localExists) {
-    const upstreamResult = await runGitCommand(executor, source, [
-      "for-each-ref", "--format=%(upstream)", localRef,
-    ]);
-    const upstream = upstreamResult.success ? upstreamResult.stdout.trim() : "";
-    if (!upstreamResult.success || upstream !== repo.baseRef) {
-      throw failure(`Local branch "${localBranch}" in "${repo.name}" does not track selected remote branch "${remoteRef}".`);
+  } else {
+    const remoteRef = repo.baseRef.slice("refs/remotes/".length);
+    if (!await git.branchExists(source, repo.baseRef)) {
+      throw failure(`Selected remote branch "${remoteRef}" in "${repo.name}" does not exist.`);
     }
-    const args = ["worktree", "add", "--force", path, localBranch];
-    const result = await runGitCommand(executor, source, args, { scope: "managedWorktrees" });
-    if (!result.success) throw gitError(`Could not create the worktree for "${repo.name}"`, result, args);
-    return;
+    if (localExists) {
+      const upstreamResult = await runGitCommand(executor, source, [
+        "for-each-ref", "--format=%(upstream)", localRef,
+      ]);
+      const upstream = upstreamResult.success ? upstreamResult.stdout.trim() : "";
+      if (!upstreamResult.success || upstream !== repo.baseRef) {
+        throw failure(`Local branch "${localBranch}" in "${repo.name}" does not track selected remote branch "${remoteRef}".`);
+      }
+    }
   }
 
-  const args = ["worktree", "add", "--track", "-b", localBranch, path, repo.baseRef];
+  const args = localExists
+    ? ["worktree", "add", "--force", path, localBranch]
+    : ["worktree", "add", "--track", "-b", localBranch, path, repo.baseRef];
   const result = await runGitCommand(executor, source, args, { scope: "managedWorktrees" });
   if (!result.success) throw gitError(`Could not create the worktree for "${repo.name}"`, result, args);
 }

@@ -63,19 +63,12 @@ function jsonRpcErrorResponse(
   id: unknown,
   code: number,
   message: string,
-  httpStatus = 200,
 ): Response {
-  return Response.json(
-    {
-      jsonrpc: "2.0",
-      id: id ?? null,
-      error: {
-        code,
-        message,
-      },
-    },
-    { status: httpStatus },
-  );
+  return Response.json({
+    jsonrpc: "2.0",
+    id: id ?? null,
+    error: { code, message },
+  });
 }
 
 export function toHarnessMcpStdioEndpoint(target: WorkerMcpStdioTarget): HarnessMcpStdioEndpoint {
@@ -169,10 +162,8 @@ export class WorkerMcpProxy {
   }
 
   invalidateAll(): void {
-    for (const target of this.targets.values()) {
-      target.headers = {};
-      target.status = "auth_required";
-      target.tokenExpiresAt = null;
+    for (const serverId of this.targets.keys()) {
+      this.invalidateTarget(serverId);
     }
   }
 
@@ -182,21 +173,7 @@ export class WorkerMcpProxy {
     expectedTokenVersion = target.tokenVersion,
   ): Promise<WorkspaceMcpProxyRefreshResult> {
     const existing = this.inFlightRefreshes.get(target.serverId);
-    if (existing) {
-      const prior = await existing;
-      if (target.tokenVersion > expectedTokenVersion && target.status !== "auth_required") {
-        return {
-          ok: true,
-          headers: { ...target.headers },
-          tokenVersion: target.tokenVersion,
-          tokenExpiresAt: target.tokenExpiresAt,
-          canRefresh: target.canRefresh,
-        };
-      }
-      if (!forceRefresh || !prior.ok) {
-        return prior;
-      }
-    }
+    const prior = existing ? await existing : undefined;
 
     if (target.tokenVersion > expectedTokenVersion && target.status !== "auth_required") {
       return {
@@ -206,6 +183,10 @@ export class WorkerMcpProxy {
         tokenExpiresAt: target.tokenExpiresAt,
         canRefresh: target.canRefresh,
       };
+    }
+
+    if (prior && (!forceRefresh || !prior.ok)) {
+      return prior;
     }
 
     const promise = (async () => {
@@ -300,7 +281,7 @@ export class WorkerMcpProxy {
       const refreshed = await this.refreshTarget(target, false, target.tokenVersion);
       if (!refreshed.ok) {
         if (method === "POST") {
-          return jsonRpcErrorResponse(jsonRpcId, -32001, refreshed.error, 200);
+          return jsonRpcErrorResponse(jsonRpcId, -32001, refreshed.error);
         }
         return new Response(refreshed.error, { status: refreshed.authRequired ? 401 : 502 });
       }
@@ -357,7 +338,7 @@ export class WorkerMcpProxy {
           upstream = await forwardOnce({ ...refreshed.headers });
         } else {
           if (method === "POST") {
-            return jsonRpcErrorResponse(jsonRpcId, -32001, refreshed.error, 200);
+            return jsonRpcErrorResponse(jsonRpcId, -32001, refreshed.error);
           }
           return new Response(refreshed.error, { status: refreshed.authRequired ? 401 : 502 });
         }
@@ -384,7 +365,6 @@ export class WorkerMcpProxy {
           jsonRpcId,
           -32002,
           `MCP server "${target.name}" request failed: ${message}`,
-          200,
         );
       }
       return new Response(`MCP server request failed: ${message}`, { status: 502 });
