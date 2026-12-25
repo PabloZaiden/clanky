@@ -5,7 +5,7 @@
 import { createLogger } from "@pablozaiden/webapp/web";
 import { parseApiError } from "./api-error";
 import { appFetch } from "./public-path";
-import { isTimeoutError } from "./request-lifecycle";
+import { isAbortError, isTimeoutError } from "./request-lifecycle";
 
 export type ApiResponseMode = "json" | "text" | "blob" | "empty";
 
@@ -67,13 +67,14 @@ export async function requestApiResponse(
     if (init.signal?.aborted === true && !timedOut) {
       throw error;
     }
+    const failure = timedOut && isAbortError(error) ? init.signal!.reason : error;
     apiClientLog.error(timedOut ? "API request timed out" : "API request failed before receiving a response", {
       action,
       method,
       url: path,
-      error: error instanceof Error ? error.message : String(error),
+      error: failure instanceof Error ? failure.message : String(failure),
     });
-    throw error;
+    throw failure;
   }
 
   if (!isAcceptedStatus(response, acceptedStatuses)) {
