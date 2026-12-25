@@ -2,13 +2,13 @@ import { createHash } from "node:crypto";
 import type { HarnessEventPayload } from "@/shared/harness-events";
 import {
   getBase64DecodedByteLength,
+  isValidAttachmentBase64,
   MESSAGE_IMAGE_ALLOWED_MIME_TYPES,
   type MessageAttachment,
 } from "@/shared/message-attachments";
 import { detectBrowserImageMimeType } from "../utils/workspace-file-images";
 
 const IMAGE_MIME_TYPES: readonly string[] = MESSAGE_IMAGE_ALLOWED_MIME_TYPES;
-const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const OMIT_IMAGE_PAYLOAD = Symbol("omit-image-payload");
 
 type ImageCandidate = {
@@ -243,28 +243,10 @@ function decodeImageAttachment(
 ): MessageAttachment | null {
   const inlineData = parseInlineImageDataUri(candidate.data);
   const rawBase64 = inlineData?.data ?? candidate.data;
-  const base64 = rawBase64.replace(/\s/g, "");
-  if (
-    base64.length === 0
-    || base64.length % 4 === 1
-    || (base64.includes("=") && base64.length % 4 !== 0)
-    || !/^[A-Za-z0-9+/]*={0,2}$/.test(base64)
-  ) {
-    return null;
-  }
-
-  const padding = base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0;
-  const unpaddedLength = base64.length - padding;
-  const remainder = unpaddedLength % 4;
-  const lastBase64Value = BASE64_ALPHABET.indexOf(base64[unpaddedLength - 1] ?? "");
-  if (
-    (padding === 2 && remainder !== 2)
-    || (padding === 1 && remainder !== 3)
-    || (remainder === 2 && (lastBase64Value & 0b1111) !== 0)
-    || (remainder === 3 && (lastBase64Value & 0b11) !== 0)
-  ) {
-    return null;
-  }
+  const data = rawBase64.replace(/\s/g, "");
+  // Providers may omit padding. Do not repair malformed existing padding.
+  const base64 = data.includes("=") ? data : data.padEnd(Math.ceil(data.length / 4) * 4, "=");
+  if (!isValidAttachmentBase64(base64)) return null;
 
   const size = getBase64DecodedByteLength(base64);
   if (size === 0) {

@@ -5,7 +5,7 @@ import { createLogger, type RealtimeBus, type RealtimePublication } from "@pablo
 import { realtimeClientMessageSchema, type CurrentUser } from "@/platform/contracts";
 import { decodeCollaborationResourceReference } from "@/shared/collaboration-reference";
 import type { CollaborationGuestGrant, CollaborationGuestAccess, CollaborationRevocation } from "@/shared/collaboration";
-import { MESH_TERMINAL_MAX_INPUT_BYTES } from "@/shared/mesh-terminal";
+import { MESH_TERMINAL_MAX_FRAME_BYTES, MESH_TERMINAL_MAX_INPUT_BYTES } from "@/shared/mesh-terminal";
 import { runWithCollaborationActor, runWithCurrentUser, runWithExecutionOwner, requireExecutionOwnerUser } from "../context/user-context";
 import { DomainError, isDomainError } from "../domain/domain-error";
 import { collaborationService } from "../core/collaboration-service";
@@ -326,7 +326,7 @@ class WorkspaceClientSockets {
       path: "/api/terminal", sessionId: id,
       message: async (raw) => await this.run(guest, workspaceId, async () => {
         await collaborationService.authorizeInteractiveResource({ kind: "terminal", id, workspaceId });
-        const frame = parseFrame(raw, MESH_TERMINAL_MAX_INPUT_BYTES + 4_096);
+        const frame = parseFrame(raw, MESH_TERMINAL_MAX_FRAME_BYTES);
         if (!frame || typeof frame !== "object" || !("type" in frame)) {
           throw new DomainError("collaboration_request_invalid", "Invalid terminal frame.");
         }

@@ -76,6 +76,8 @@ export interface CreateSessionOptions {
   directory: string;
   /** Default model for the session */
   model?: string;
+  /** Upstream provider of the selected model, independent of the harness adapter */
+  providerID?: string;
   /** Optional custom instructions appended to harness system/developer instructions */
   customInstructions?: string;
 }

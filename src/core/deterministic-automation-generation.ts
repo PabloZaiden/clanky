@@ -28,7 +28,7 @@ export interface GenerateDeterministicAutomationCodeOptions {
   previousCode: string;
   workspaceId: string;
   directory: string;
-  model: ModelConfig;
+  modelChange?: ModelConfig;
   message?: string;
   attachments?: MessageAttachment[];
   signal?: AbortSignal;
@@ -420,6 +420,14 @@ export async function generateDeterministicAutomationCode(
 ): Promise<GeneratedDeterministicAutomationCode> {
   if (options.signal?.aborted) {
     throw createAbortError();
+  }
+
+  if (options.modelChange) {
+    const updated = await chatManager.updateChat(options.chatId, { model: options.modelChange });
+    if (!updated) {
+      throw new DomainError("automation_code_generation_failed", `Generation chat not found: ${options.chatId}`);
+    }
+    if (options.signal?.aborted) throw createAbortError();
   }
 
   const executor = await awaitWithAbort(

@@ -596,12 +596,12 @@ export class CodexSessionService {
       return;
     }
     if (!entry) return;
-    if ((event.method === "item/started" || event.method === "item/completed") && event.params.item.type === "collabAgentToolCall") {
+    if ((event.method === "item/started" || event.method === "item/completed")
+      && event.params.item.type === "collabAgentToolCall" && event.params.item.tool === "spawnAgent") {
       for (const childId of event.params.item.receiverThreadIds) {
         const child = this.threads.get(childId);
         if (child && child.rootId === entry.rootId) child.spawningToolCallId = event.params.item.id;
       }
-
     }
     if (event.method === "turn/started") {
       entry.turnId = event.params.turn.id;

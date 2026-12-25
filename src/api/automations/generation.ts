@@ -7,6 +7,7 @@ import { defineRoutes } from "@/platform/server";
 import { createLogger } from "@pablozaiden/webapp/server";
 import type { Automation } from "@/shared/automation";
 import type { Chat } from "@/shared/chat";
+import type { ModelConfig } from "@/shared/model";
 import type { Workspace } from "@/shared/workspace";
 import { GenerateAutomationCodeRequestSchema, PrepareGenerateAutomationCodeRequestSchema } from "@/contracts/schemas";
 import type { GenerateAutomationCodeRequest, PrepareGenerateAutomationCodeRequest } from "@/contracts/schemas";
@@ -26,11 +27,7 @@ interface PreparedGenerateAutomationCode {
   previousCode: string;
   workspaceId: string;
   directory: string;
-  model: {
-    providerID: string;
-    modelID: string;
-    variant: string;
-  };
+  modelChange?: ModelConfig;
   chatId: string;
   message?: string;
   attachments: GenerateAutomationCodeRequest["attachments"];
@@ -44,11 +41,7 @@ interface GenerateAutomationCodeErrorPayload {
 
 interface GenerationTarget {
   workspace: Workspace;
-  model: {
-    providerID: string;
-    modelID: string;
-    variant: string;
-  };
+  model: ModelConfig;
 }
 
 async function resolveGenerationTarget(
@@ -88,7 +81,9 @@ async function resolveGenerationTarget(
 async function resetGenerationChat(
   automation: Automation,
   model: GenerationTarget["model"],
+  signal: AbortSignal,
 ): Promise<Chat | Response> {
+  if (signal.aborted) return new Response(null, { status: 499 });
   try {
     return await automationManager.resetGenerationChat(automation.config.id, { model });
   } catch (error) {
@@ -120,12 +115,17 @@ async function prepareGenerateAutomationCode(
   }
 
   const body = validation.data;
+  const hasFollowUpContent = body.message !== undefined || body.attachments.length > 0;
+  if (body.generationMode === "initial" && hasFollowUpContent) {
+    return errorResponse("generation_mode_invalid", "Initial generation cannot include a follow-up message", 400);
+  }
   const target = await resolveGenerationTarget(automation, body.workspaceId, body.model);
   if (target instanceof Response) {
     return target;
   }
 
   let chatId = body.chatId;
+  let modelChange: ModelConfig | undefined;
   if (chatId) {
     if (chatId !== automation.config.generationChatId) {
       return errorResponse("generation_chat_mismatch", "The generation conversation is no longer current", 409);
@@ -134,18 +134,22 @@ async function prepareGenerateAutomationCode(
     if (!chat || chat.config.id !== chatId) {
       return errorResponse("generation_chat_not_found", "The generation conversation no longer exists", 404);
     }
-    const hasFollowUpContent = body.message !== undefined || body.attachments.length > 0;
-    if (body.generationMode === "initial" && hasFollowUpContent) {
-      return errorResponse("generation_mode_invalid", "Initial generation cannot include a follow-up message", 400);
-    }
     if (body.generationMode !== "initial" && !hasFollowUpContent) {
       return errorResponse("generation_message_required", "Enter a message to continue the generation conversation", 400);
+    }
+    const current = chat.config.model;
+    if (body.model && (
+      current.providerID !== target.model.providerID
+      || current.modelID !== target.model.modelID
+      || current.variant !== target.model.variant
+    )) {
+      modelChange = target.model;
     }
   } else {
     if (body.generationMode === "follow_up") {
       return errorResponse("generation_mode_invalid", "Follow-ups require an existing generation conversation", 400);
     }
-    const chat = await resetGenerationChat(automation, target.model);
+    const chat = await resetGenerationChat(automation, target.model, req.signal);
     if (chat instanceof Response) {
       return chat;
     }
@@ -156,7 +160,7 @@ async function prepareGenerateAutomationCode(
     name: body.name ?? automation.config.name,
     workspaceId: automation.config.workspaceId,
     directory: target.workspace.directory,
-    model: target.model,
+    modelChange,
     prompt: body.prompt ?? automation.config.prompt,
     previousCode: body.previousCode ?? automation.config.code ?? "",
     chatId,
@@ -186,7 +190,7 @@ async function prepareGenerationChat(
   if (target instanceof Response) {
     return target;
   }
-  const chat = await resetGenerationChat(automation, target.model);
+  const chat = await resetGenerationChat(automation, target.model, req.signal);
   if (chat instanceof Response) {
     return chat;
   }
@@ -225,6 +229,7 @@ function createGenerateAutomationCodeStream(
   prepared: PreparedGenerateAutomationCode,
   automationId: string,
 ): Response {
+  if (req.signal.aborted) return new Response(null, { status: 499 });
   const encoder = new TextEncoder();
   const executionController = new AbortController();
   let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;

@@ -757,6 +757,7 @@ export class ChatSessionService implements ChatSessionPort {
       title: `Clanky Chat: ${stagedWorking.chat.config.name}`,
       directory: stagedWorking.directory,
       model: stagedWorking.chat.config.model.modelID,
+      providerID: stagedWorking.chat.config.model.providerID,
       ...(customInstructions ? { customInstructions } : {}),
     }, context));
     let session: Awaited<typeof sessionPromise>;

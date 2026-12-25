@@ -5,18 +5,12 @@
 import type { WorkspaceFileEntry } from "@/shared";
 import type { ByteRange } from "@/shared";
 
-function sanitizeAttachmentFileName(fileName: string): string {
-  return fileName.replace(/[^\x20-\x7E]|["\\]/g, "_") || "download";
-}
-
-function sanitizeInlineFileName(fileName: string, fallback: string): string {
-  return fileName.replace(/["\r\n]/g, "_") || fallback;
-}
-
-function encodeAttachmentFileName(fileName: string): string {
-  return encodeURIComponent(fileName).replace(/[!'()*]/g, (character) =>
+function contentDisposition(disposition: "inline" | "attachment", fileName: string): string {
+  const safe = fileName.replace(/[^\x20-\x7E]|["\\]/g, "_") || "download";
+  const encoded = encodeURIComponent(fileName).replace(/[!'()*]/g, (character) =>
     `%${character.charCodeAt(0).toString(16).toUpperCase()}`
   );
+  return `${disposition}; filename="${safe}"; filename*=UTF-8''${encoded}`;
 }
 
 function createFileDownloadHeaders(
@@ -24,11 +18,10 @@ function createFileDownloadHeaders(
   file: Pick<WorkspaceFileEntry, "name">,
   options?: { contentLength?: number },
 ): Headers {
-  const safeFileName = sanitizeAttachmentFileName(file.name);
   const headers = new Headers({
     "Access-Control-Expose-Headers": "Content-Disposition, Content-Length, X-Clanky-Download-Size",
     "Cache-Control": "no-store",
-    "Content-Disposition": `attachment; filename="${safeFileName}"; filename*=UTF-8''${encodeAttachmentFileName(file.name)}`,
+    "Content-Disposition": contentDisposition("attachment", file.name),
     "Content-Type": contentType,
     "X-Content-Type-Options": "nosniff",
   });
@@ -62,7 +55,7 @@ export function createInlineImageResponse(
   return new Response(body, {
     headers: {
       "Cache-Control": "no-store",
-      "Content-Disposition": `inline; filename="${sanitizeInlineFileName(fileName, "image")}"`,
+      "Content-Disposition": contentDisposition("inline", fileName || "image"),
       "Content-Type": contentType,
     },
   });
@@ -79,7 +72,7 @@ export function createInlineVideoResponse(
 ): Response {
   const headers = new Headers({
     "Cache-Control": "no-store",
-    "Content-Disposition": `inline; filename="${sanitizeAttachmentFileName(file.name)}"; filename*=UTF-8''${encodeAttachmentFileName(file.name)}`,
+    "Content-Disposition": contentDisposition("inline", file.name),
     "Content-Type": contentType,
     "X-Content-Type-Options": "nosniff",
   });

@@ -16,7 +16,7 @@ import type {
   PromptInput, AgentResponse,
 } from "../types";
 import type {
-  HarnessControl, HarnessCapabilities, HarnessConversationBinding, HarnessActivitySnapshot,
+  HarnessControl, HarnessCapabilities, HarnessConversationBinding, HarnessActivity, HarnessActivitySnapshot,
   HarnessActivityStopResult, HarnessCleanupResult, HarnessSteerRequest, HarnessInputAdmission,
   HarnessInputRecoveryRequest,
 } from "@/shared/harness-control";
@@ -49,6 +49,10 @@ import {
   SUBSCRIPTION_LIMIT_EVENT_COOLDOWN_MS,
   SUBSCRIPTION_LIMIT_POLL_INTERVAL_MS,
 } from "../subscription-limits";
+
+function isActiveTask(activity: HarnessActivity | undefined): boolean {
+  return activity !== undefined && ["queued", "running", "waiting", "stopping"].includes(activity.status);
+}
 
 function secretCallArgsKey(input: unknown): string {
   const parsed = RequestSecretSchema.safeParse(input);
@@ -358,7 +362,7 @@ export class ClaudeBackend implements Backend {
     const page = await this.childHistory.read({
       sessionId: JSON.stringify([id, activityId]), cursor,
       source: () => this.childHistorySource(conversation, activityId),
-      processing: async () => ["running", "waiting", "stopping"].includes(conversation.translator.activities.get(activityId)?.status ?? ""),
+      processing: async () => isActiveTask(conversation.translator.activities.get(activityId)),
     });
     return { events: page.events, processing: page.principalProcessing, nextCursor: page.nextCursor };
   }
@@ -886,7 +890,7 @@ export class ClaudeBackend implements Backend {
     if (conversation.faulted) return { status: "unavailable", reason: "gap" };
     if (this.processing(conversation)) await this.abortSession(id);
     for (const activity of conversation.translator.activities.values()) {
-      if (activity.ownership === "owned" && ["running", "waiting", "queued", "stopping"].includes(activity.status)) await this.stopActivity(id, activity.id);
+      if (activity.ownership === "owned" && isActiveTask(activity)) await this.stopActivity(id, activity.id);
     }
     const pending = () => [
       ...(this.processing(conversation) ? [id] : []),
@@ -934,7 +938,7 @@ export class ClaudeBackend implements Backend {
       }
       if (messages.length < 200) break;
     }
-    if (!hasPrompt && !["running", "waiting", "queued", "stopping"].includes(conversation.translator.activities.get(activityId)?.status ?? "")) {
+    if (!hasPrompt && !isActiveTask(conversation.translator.activities.get(activityId))) {
       throw new HarnessError("harness_event_gap", "The native Claude child transcript is not available yet.");
     }
   }

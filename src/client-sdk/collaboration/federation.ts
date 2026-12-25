@@ -12,6 +12,7 @@ import {
 } from "@/shared/collaboration-reference";
 import { MESSAGE_ATTACHMENT_MAX_PROMPT_BYTES } from "@/shared/message-attachments";
 import { ChatTrashPageSchema, ChatTrashQuerySchema, type ChatTrashPage } from "@/contracts/schemas/chat-trash";
+import { WorkCollectionReadOptionsSchema } from "@/contracts/schemas/resource-read";
 import type { CollaborationRouteOperation } from "@/shared/collaboration-operation";
 import type { WorkspaceConnectionStatus } from "@/shared/collaboration";
 import { sha256Text } from "@/shared/hash";
@@ -124,14 +125,19 @@ async function forwardWorkspaceOperation(input: CollaborationForwardContext & {
       || !headers.get("content-type")?.includes("application/json")) {
       return new Response(response.body, { status: response.status, headers });
     }
-    const qualify = (value: unknown) => qualifyWorkspaceResponse(value, {
-      resource: delegation.resource,
-      controllerName: runtime.connection.name ?? "Shared controller",
-      qualify: (resourceKind, resourceId) => encodeCollaborationResourceReference({
-        connectionId, resourceKind, resourceId,
-      }),
-      qualifyUrl: (value) => input.qualifyUrl(connectionId, value),
-    });
+    const qualify = (value: unknown) => {
+      const qualified = qualifyWorkspaceResponse(value, {
+        resource: delegation.resource,
+        controllerName: runtime.connection.name ?? "Shared controller",
+        qualify: (resourceKind, resourceId) => encodeCollaborationResourceReference({
+          connectionId, resourceKind, resourceId,
+        }),
+        qualifyUrl: (value) => input.qualifyUrl(connectionId, value),
+      });
+      return source.connectionId && request.method === "GET" && delegation.collection
+        && delegation.resource === "chat" && Array.isArray(qualified)
+        ? filterCollection(qualified, source.url) : qualified;
+    };
     for (const name of ["content-length", "content-encoding", "etag", "X-Clanky-Read-View"]) headers.delete(name);
     if (headers.get("X-Accel-Buffering") === "no" && response.body) {
       return new Response(response.body.pipeThrough(workspaceJsonResponseStream({
@@ -148,29 +154,33 @@ async function forwardWorkspaceOperation(input: CollaborationForwardContext & {
   }
 }
 
+function foldName(name: string): string {
+  // Match SQLite NOCASE without folding non-ASCII characters.
+  return name.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+}
+
 function filterCollection(source: unknown[], url: URL): unknown[] {
-  const name = url.searchParams.get("name")?.toLocaleLowerCase();
-  const status = url.searchParams.get("status");
-  const needsInput = url.searchParams.get("needsInput");
-  const excludeLiveVoiceGlobal = url.searchParams.get("excludeLiveVoiceGlobal") === "true";
-  const result = source.filter((value) => {
-    const metadata = compactResource(value);
+  if (url.searchParams.get("view") !== "compact") return source;
+  const parsed = WorkCollectionReadOptionsSchema.safeParse(Object.fromEntries(url.searchParams));
+  if (!parsed.success) throw new DomainError("collaboration_request_invalid", "Use the documented read options.");
+  const { status, needsInput, excludeLiveVoiceGlobal, order } = parsed.data;
+  const name = parsed.data.name && foldName(parsed.data.name);
+  const rows = source.map((value) => ({ value, metadata: compactResource(value) }));
+  const result = rows.filter(({ metadata }) => {
     if (!isReadRecord(metadata)) return true;
-    return (!name || String(metadata["name"]).toLocaleLowerCase() === name)
+    return (!name || typeof metadata["name"] === "string" && foldName(metadata["name"]) === name)
       && (!status || metadata["status"] === status)
-      && (!needsInput || Boolean(metadata["needsInput"]) === (needsInput === "true"))
-      && (!excludeLiveVoiceGlobal || !metadata["liveVoiceGlobal"] || metadata["status"] === "failed");
+      && (!needsInput || Boolean(metadata["stateUnavailable"] || metadata["needsInput"]) === (needsInput === "true"))
+      && (excludeLiveVoiceGlobal !== "true" || !metadata["liveVoiceGlobal"] || metadata["status"] === "failed");
   });
-  if (url.searchParams.get("view") === "compact") {
-    const order = url.searchParams.get("order") === "activity" ? "lastActivityAt" : "createdAt";
-    result.sort((left, right) => {
-      const a = compactResource(left), b = compactResource(right);
-      if (!isReadRecord(a) || !isReadRecord(b)) return 0;
-      return String(b[order] ?? "").localeCompare(String(a[order] ?? ""))
-        || String(b["id"] ?? "").localeCompare(String(a["id"] ?? ""));
-    });
-  }
-  return result;
+  const field = order === "activity" ? "lastActivityAt" : "createdAt";
+  const timestamp = (row: Record<string, unknown>) => String(row[field] ?? row["createdAt"] ?? "");
+  result.sort(({ metadata: a }, { metadata: b }) => {
+    if (!isReadRecord(a) || !isReadRecord(b)) return 0;
+    return timestamp(b).localeCompare(timestamp(a))
+      || String(b["id"] ?? "").localeCompare(String(a["id"] ?? ""));
+  });
+  return result.map(({ value }) => value);
 }
 
 export class CollaborationFederationClient {
