@@ -14,6 +14,7 @@ import type { DeleteWorkspaceRequest } from "@/contracts/schemas/workspace";
 import type { DeleteWorkspaceResponse } from "@/contracts/api";
 import { createLogger, useLiveQuery, useToast } from "@pablozaiden/webapp/web";
 import { apiRequest, readApiResponse, requestApiResponse } from "../lib/api-client";
+import { isTransientGatewayError } from "../lib/api-error";
 
 export interface UseWorkspacesResult {
   /** List of workspaces */
@@ -22,6 +23,8 @@ export interface UseWorkspacesResult {
   loading: boolean;
   /** Error message if any */
   error: string | null;
+  /** Non-transient error when initial workspace list load failed before any data loaded */
+  initialLoadError: string | null;
   /** Whether a create/update/delete operation is in progress */
   saving: boolean;
   /** Refresh the workspaces list */
@@ -188,6 +191,9 @@ export function useWorkspaces(): UseWorkspacesResult {
     workspaces: query.data ?? [],
     loading: query.data === undefined && query.loading,
     error: error ?? (query.error ? String(query.error) : null),
+    initialLoadError: query.data === undefined && query.error && !isTransientGatewayError(query.error)
+      ? String(query.error)
+      : null,
     saving,
     refresh,
     createWorkspace,
