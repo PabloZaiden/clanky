@@ -104,7 +104,6 @@ export class CollaborationClientEngine {
     const route = "controllerUrl" in invitation
       ? { controllerUrl: invitation.controllerUrl }
       : { relayUrl: invitation.relay.url, relayFingerprint: invitation.relay.fingerprint };
-    this.assertActive();
     const destination = JSON.stringify([
       invitation.controller.nodeId, invitation.controller.fingerprint,
       route,
@@ -132,7 +131,6 @@ export class CollaborationClientEngine {
           });
           connection = pending.connection;
         }
-        this.assertActive(connection.id);
         const runtime = await this.openRuntime(connection.id, {
           admission: "relayAdmission" in invitation ? invitation.relayAdmission : undefined, waitForConnection: true,
         });

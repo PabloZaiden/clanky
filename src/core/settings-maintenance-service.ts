@@ -88,11 +88,6 @@ export class SettingsMaintenanceService {
       }
     }
 
-    log.info("Automatic workspace restart jobs submitted", {
-      totalWorkspaces: automaticWorkspaces.length,
-      startedCount: started.length,
-      failureCount: failures.length,
-    });
     return {
       totalWorkspaces: automaticWorkspaces.length,
       started,

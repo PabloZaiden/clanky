@@ -42,13 +42,6 @@ export class ProvisioningRemoteExecutor {
     directory: string,
   ): Promise<CommandExecutor> {
     const binding = record.job.config.executionHostBinding;
-    if (!binding) {
-      throw new ProvisioningFailedError(
-        "missing_execution_host",
-        "verify_environment",
-        "Provisioning requires an execution host",
-      );
-    }
     let executor: CommandExecutor | undefined;
     try {
       executor = await executionHostService.getCommandExecutor(binding, {

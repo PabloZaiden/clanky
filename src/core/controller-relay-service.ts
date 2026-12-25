@@ -815,7 +815,6 @@ export class ControllerRelayService {
               });
             });
         }
-        runtime.authorizationDirty = true;
         this.requestAuthorizationRefresh(runtime);
         try {
           this.onAuthenticated?.();

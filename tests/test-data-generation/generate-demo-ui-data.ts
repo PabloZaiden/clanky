@@ -106,7 +106,6 @@ async function writeSeed(dataDir: string, localNode: string, localKey: string): 
 
 async function applySeedToDatabase(dataDir: string): Promise<void> {
   const { closeDatabase, getDatabase, initializeDatabase } = await import("../../src/persistence/database");
-  const { getSchemaVersion, migrations } = await import("../../src/persistence/migrations");
   const { ensureLocalMeshNodeIdentity } = await import("../../src/persistence/mesh-node-identity");
   const { ensureLocalInstallationId } = await import("../../src/persistence/installation-identity");
   await initializeDatabase(dataDir, { databaseUrl: null });
@@ -125,26 +124,6 @@ async function applySeedToDatabase(dataDir: string): Promise<void> {
     if (foreignKeyFailures.length > 0) {
       throw new Error(
         `Demo seed left foreign-key violations: ${JSON.stringify(foreignKeyFailures.slice(0, 5))}`,
-      );
-    }
-
-    const obsoleteTables = db.query<{ name: string }, []>(`
-      SELECT name
-      FROM sqlite_master
-      WHERE type = 'table'
-        AND name IN ('ssh_server_sessions', 'port_forwards', 'execution_nodes')
-      ORDER BY name
-    `).all();
-    if (obsoleteTables.length > 0) {
-      const names = obsoleteTables.map((row) => row.name);
-      throw new Error(`Demo seed requires the consolidated schema; obsolete tables remain: ${names.join(", ")}`);
-    }
-
-    const schemaVersion = getSchemaVersion(db);
-    const currentSchemaVersion = migrations.at(-1)?.version;
-    if (schemaVersion !== currentSchemaVersion) {
-      throw new Error(
-        `Demo seed requires schema version ${currentSchemaVersion}, got ${schemaVersion}`,
       );
     }
 

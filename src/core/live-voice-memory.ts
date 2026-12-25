@@ -25,9 +25,7 @@ export interface ChatVoiceContinuity {
   voiceHistory: LiveVoiceHistoryMessage[];
   closedAt: number;
   sessionCount: number;
-  lastSeenMessageId: string | null;
   seenMessageIds: string[];
-  lastChatStatus: string;
   interrupted: boolean;
 }
 
@@ -85,7 +83,6 @@ export class LiveVoiceConversation {
   }
 
   private add(fragment: Fragment): void {
-    if (this.disposed) return;
     this.fragments.push(fragment);
     this.fragments.sort((left, right) => left.at - right.at || left.sequence - right.sequence);
     let bytes = this.fragments.reduce((total, entry) => total + encoder.encode(entry.text).length, 0);
@@ -132,14 +129,6 @@ export function boundChatVoiceHistory(history: readonly LiveVoiceHistoryMessage[
     const bounded = excerpt(trimmed, 800);
     const bytes = encoder.encode(bounded).length;
     if (totalBytes + bytes > MAX_CHAT_VOICE_BYTES) {
-      if (selected.length === 0) {
-        const clipped = excerpt(bounded, MAX_CHAT_VOICE_BYTES);
-        if (clipped) {
-          selected.push(entry.role === "user"
-            ? { type: "message", role: "user", content: [{ type: "input_text", text: clipped }] }
-            : { type: "message", role: "assistant", content: [{ type: "output_text", text: clipped }] });
-        }
-      }
       break;
     }
     totalBytes += bytes;
@@ -175,9 +164,7 @@ export class LiveVoiceMemory {
       voiceHistory: boundChatVoiceHistory(continuity.voiceHistory),
       closedAt: continuity.closedAt,
       sessionCount: Math.max(1, continuity.sessionCount),
-      lastSeenMessageId: continuity.lastSeenMessageId,
       seenMessageIds: continuity.seenMessageIds.slice(-MAX_SEEN_MESSAGE_IDS),
-      lastChatStatus: continuity.lastChatStatus,
       interrupted: continuity.interrupted,
     };
     this.chatContinuities.set(key, { continuity: bounded, expiresAt: Date.now() + CHAT_CONTINUITY_MS });

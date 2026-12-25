@@ -10,25 +10,17 @@ import type { CommandExecutor } from "../command-executor";
 
 // Re-export all public types so callers can import from this module
 export {
-  BranchMismatchError,
   GitCommandError,
   InvalidBranchNameError,
 } from "./git-types";
-export { InvalidManagedWorktreePathError } from "../managed-path-service";
 export type {
-  GitCommandResult,
-  BranchVerificationResult,
-  EnsureBranchOptions,
-  EnsureBranchResult,
   CommitOptions,
   ResetHardOptions,
   StashOptions,
   MergeAttemptResult,
-  FileDiff,
   FileDiffWithContent,
   CommitInfo,
 } from "./git-types";
-export type { RemoteBranchReference } from "./git-remote";
 
 // Sub-module imports
 import { isGitRepo, getCommonGitDirectory as getCommonGitDirectoryQuery, getCurrentBranch, getSymbolicBranch as getSymbolicBranchQuery, getBranches, getDefaultBranch, verifyBranch, hasUncommittedChanges, getChangedFiles, branchExists, getBranchUpstream as getBranchUpstreamQuery, hasRemoteTrackingBranch as hasRemoteTrackingBranchQuery, hasStagedChanges, isAncestor, getConflictedFiles } from "./git-repo-query";
@@ -36,16 +28,12 @@ import {
   getRemoteUrl as getRemoteUrlRemote,
   hasRemote as hasRemoteRemote,
   parseRemoteBranchReference as parseRemoteBranchReferenceRemote,
-  pushBranch,
-  fetchBranch,
-  fetchRemoteBranches as fetchRemoteBranchesRemote,
   pull,
   pullBranch,
 } from "./git-remote";
 import type { RemoteBranchReference } from "./git-remote";
 import {
   assertValidBranchName,
-  createBranch,
   checkoutBranch,
   checkoutRemoteBranch as checkoutRemoteBranchOperation,
   renameBranch as renameBranchOperation,
@@ -72,12 +60,6 @@ import {
   ManagedPathService,
 } from "../managed-path-service";
 import { resolveGitDirectory } from "./git-core";
-
-export {
-  CHAT_HISTORY_EXPORT_DIRECTORY_NAME,
-  MANAGED_WORKTREE_DIRECTORY_NAME,
-  ManagedPathService,
-} from "../managed-path-service";
 
 import type {
   BranchVerificationResult,
@@ -200,10 +182,6 @@ export class GitService {
 
   // ─── Branch operations ────────────────────────────────────────────────────
 
-  async createBranch(directory: string, branchName: string): Promise<void> {
-    return createBranch(this.executor, directory, branchName);
-  }
-
   async assertValidBranchName(directory: string, branchName: string): Promise<void> {
     return assertValidBranchName(this.executor, directory, branchName);
   }
@@ -287,18 +265,6 @@ export class GitService {
   }
 
   // ─── Remote operations ────────────────────────────────────────────────────
-
-  async pushBranch(directory: string, branchName: string, remote = "origin"): Promise<string> {
-    return pushBranch(this.executor, directory, branchName, remote);
-  }
-
-  async fetchBranch(directory: string, branchName: string, remote = "origin"): Promise<boolean> {
-    return fetchBranch(this.executor, directory, branchName, remote);
-  }
-
-  async fetchRemoteBranches(directory: string, remote: string): Promise<void> {
-    return fetchRemoteBranchesRemote(this.executor, directory, remote);
-  }
 
   async pull(directory: string, branchName?: string, remote = "origin"): Promise<boolean> {
     return pull(this.executor, directory, branchName, remote);

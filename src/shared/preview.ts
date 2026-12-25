@@ -83,7 +83,6 @@ interface PreviewEventTarget {
 
 export type PreviewEvent =
   | ({ type: "preview.created"; previewId: string; preview: PreviewSession } & PreviewEventTarget & { timestamp: string })
-  | ({ type: "preview.connected"; previewId: string; preview: PreviewSession } & PreviewEventTarget & { timestamp: string })
   | ({ type: "preview.closed"; previewId: string; preview: PreviewSession } & PreviewEventTarget & { timestamp: string })
   | ({ type: "preview.failed"; previewId: string; error: string; preview?: PreviewSession } & PreviewEventTarget & { timestamp: string });
 

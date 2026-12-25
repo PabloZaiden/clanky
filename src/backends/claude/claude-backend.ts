@@ -661,7 +661,6 @@ export class ClaudeBackend implements Backend {
     });
     try { return await response.promise; } finally {
       signal.removeEventListener("abort", abort);
-      this.questions.delete(requestId);
     }
   }
 

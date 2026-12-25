@@ -683,20 +683,18 @@ export class MeshHarnessBackend implements Backend {
       const failure = error instanceof DomainError
         && error.code !== "harness_event_gap" && error.code !== "harness_transport_closed" ? error
         : new HarnessError(safe.code, safe.message, { details: safe.details, cause: error });
-      if (!signal.aborted) {
-        log[failure.code === "harness_transport_closed" ? "warn" : "error"]("Native Mesh event stream failed", {
-          adapter: this.options.adapter,
-          workspaceId: this.options.workspaceId,
-          executionNodeId: this.options.executionNodeId,
-          leaseSessionId: connection.sessionId,
-          requestId,
-          conversationId: id,
-          channel: id === undefined ? "control" : "conversation",
-          lastSequence: sequence - 1,
-          code: failure.code,
-          ...getHarnessObservationDetails(failure),
-        });
-      }
+      log[failure.code === "harness_transport_closed" ? "warn" : "error"]("Native Mesh event stream failed", {
+        adapter: this.options.adapter,
+        workspaceId: this.options.workspaceId,
+        executionNodeId: this.options.executionNodeId,
+        leaseSessionId: connection.sessionId,
+        requestId,
+        conversationId: id,
+        channel: id === undefined ? "control" : "conversation",
+        lastSequence: sequence - 1,
+        code: failure.code,
+        ...getHarnessObservationDetails(failure),
+      });
       throw failure;
     } finally {
       if (reader) {
@@ -803,12 +801,7 @@ export class MeshHarnessBackend implements Backend {
 
       const bytes = Buffer.concat(chunks, size);
       const mimeType = detectBrowserImageMimeType(bytes);
-      if (
-        mimeType !== expected.mimeType
-        || !(MESSAGE_IMAGE_ALLOWED_MIME_TYPES as readonly string[]).includes(mimeType)
-      ) {
-        return null;
-      }
+      if (mimeType !== expected.mimeType) return null;
       return {
         id: expected.id,
         filename: expected.filename,

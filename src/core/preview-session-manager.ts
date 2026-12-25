@@ -416,24 +416,21 @@ export class PreviewSessionManager {
       const currentTarget = target.kind === "workspace"
         ? await this.resolvePreviewTarget({ kind: "workspace", reference: target.workspace.id })
         : target;
-      const registerOnHost = async () => {
-        signal?.throwIfAborted();
-        await executionHostService.validateBinding(currentTarget.binding);
-        const id = crypto.randomUUID();
-        const controller = new AbortController();
-        const completion = Promise.withResolvers<void>();
-        this.registering.set(id, { userId: requireExecutionOwnerUser().id, controller, completion: completion.promise });
-        try {
-          return await this.registerResolvedPreview({
-            id, options, target: currentTarget,
-            signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
-          });
-        } finally {
-          this.registering.delete(id);
-          completion.resolve();
-        }
-      };
-      return await registerOnHost();
+      signal?.throwIfAborted();
+      await executionHostService.validateBinding(currentTarget.binding);
+      const id = crypto.randomUUID();
+      const controller = new AbortController();
+      const completion = Promise.withResolvers<void>();
+      this.registering.set(id, { userId: requireExecutionOwnerUser().id, controller, completion: completion.promise });
+      try {
+        return await this.registerResolvedPreview({
+          id, options, target: currentTarget,
+          signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
+        });
+      } finally {
+        this.registering.delete(id);
+        completion.resolve();
+      }
     };
     return target.kind === "workspace"
       ? await withWorkspaceExecutionLock(target.workspace.id, register)
@@ -560,14 +557,6 @@ export class PreviewSessionManager {
       runtimeRegistered = true;
       previewEventEmitter.emit({
         type: "preview.created",
-        previewId: preview.config.id,
-        workspaceId: workspace?.id,
-        executionHostBinding: target.binding,
-        preview,
-        timestamp: now,
-      });
-      previewEventEmitter.emit({
-        type: "preview.connected",
         previewId: preview.config.id,
         workspaceId: workspace?.id,
         executionHostBinding: target.binding,
@@ -919,7 +908,6 @@ export class PreviewSessionManager {
         controller.signal.aborted
         && controller.signal.reason instanceof DOMException
         && controller.signal.reason.name === "AbortError"
-        && !(error instanceof DomainError && error.code === "code_cleanup_failed")
       ) return;
       throw controller.signal.aborted ? controller.signal.reason : error;
     } finally {

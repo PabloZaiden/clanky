@@ -154,19 +154,17 @@ export function PasskeyAuthScreen({ status, apiKeysEnabled, refresh }: { status:
           </form>
         ) : null}
         {canAuthenticateWithApiKey && mode === "api-key" ? (
-          <>
-            <form id="wapp-api-key-auth-form" onSubmit={(event) => void loginWithApiKey(event)}>
-              <TextField
-                label="API key"
-                type="password"
-                value={apiKey}
-                onChange={(event) => setApiKey(event.currentTarget.value)}
-                autoComplete="off"
-                autoFocus
-                spellCheck={false}
-              />
-            </form>
-          </>
+          <form id="wapp-api-key-auth-form" onSubmit={(event) => void loginWithApiKey(event)}>
+            <TextField
+              label="API key"
+              type="password"
+              value={apiKey}
+              onChange={(event) => setApiKey(event.currentTarget.value)}
+              autoComplete="off"
+              autoFocus
+              spellCheck={false}
+            />
+          </form>
         ) : null}
       </Dialog>
     </main>

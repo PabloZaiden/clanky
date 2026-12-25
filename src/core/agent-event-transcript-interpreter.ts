@@ -405,7 +405,6 @@ export class AgentEventTranscriptInterpreter {
       hadResponseBlock,
     };
 
-    this.resetActiveBlock();
     return {
       ...this.createResult(event, timestamp, true),
       flushedBlocks,
@@ -629,9 +628,7 @@ export class AgentEventTranscriptInterpreter {
       }
       runningToolIds.pop();
     }
-    if (runningToolIds.length === 0) {
-      this.state.runningToolIdsByName.delete(name);
-    }
+    this.state.runningToolIdsByName.delete(name);
     return undefined;
   }
 }

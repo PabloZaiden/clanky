@@ -90,15 +90,6 @@ export class TerminalSessionManager {
     return await getTerminalSession(id);
   }
 
-  async disposeSessionRuntime(session: TerminalSession): Promise<void> {
-    try {
-      await blockAndCloseTerminalAttachment(session.config.id);
-      await this.stopWorkerRuntimeBestEffort(session);
-    } finally {
-      unblockTerminalAttachment(session.config.id);
-    }
-  }
-
   async createSession(
     request: CreateTerminalSessionRequest,
   ): Promise<TerminalSession> {

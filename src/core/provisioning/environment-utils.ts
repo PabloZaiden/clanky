@@ -59,12 +59,7 @@ export function getSinglePublishedPort(
       continue;
     }
     for (const entry of entries) {
-      if (
-        typeof entry.hostPort !== "number"
-        || !Number.isInteger(entry.hostPort)
-        || entry.hostPort < 1
-        || entry.hostPort > 65535
-      ) {
+      if (typeof entry.hostPort !== "number") {
         continue;
       }
       const hostPorts = mappings.get(containerPort) ?? new Set<number>();

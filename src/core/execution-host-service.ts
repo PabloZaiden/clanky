@@ -22,7 +22,6 @@ import { createLogger } from "@pablozaiden/webapp/server";
 import {
   getExecutionHostByRef,
   ensureExecutionHost,
-  listExecutionHosts,
   updateExecutionHostRuntimeSnapshot,
   type PersistedExecutionHost,
 } from "../persistence/execution-hosts";
@@ -400,10 +399,6 @@ export class ExecutionHostService {
       );
     }
     return matches[0]!;
-  }
-
-  getRegisteredHosts(userId: string = requireExecutionOwnerUserId()): Promise<PersistedExecutionHost[]> {
-    return listExecutionHosts(userId);
   }
 
   async resolveWorkingDirectory(

@@ -24,7 +24,6 @@ type CandidateCollection = {
 export interface ProviderImageOutputProjection {
   output: unknown;
   events: HarnessEventPayload[];
-  rejectedImageCount: number;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -331,6 +330,5 @@ export function projectProviderImageOutput(
       ? redactCollectedProviderImagePayloads(value)
       : value,
     events,
-    rejectedImageCount: collection.rejectedImageCount,
   };
 }

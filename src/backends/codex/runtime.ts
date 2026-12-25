@@ -34,7 +34,6 @@ export class CodexRuntime {
     if (signal?.aborted) throw new HarnessError("harness_connection_aborted", "Codex startup was cancelled.");
     const executable = Bun.which("codex", { PATH: options.env?.["PATH"] ?? process.env["PATH"], cwd: options.directory });
     if (!executable) throw new HarnessError("harness_runtime_unavailable", "Codex CLI is not installed on the execution host.");
-    if (signal?.aborted) throw new HarnessError("harness_connection_aborted", "Codex startup was cancelled.");
     const runtime = new CodexRuntime(options.directory, executable, options.env);
     const abort = Promise.withResolvers<never>();
     const onAbort = (): void => abort.reject(new HarnessError("harness_connection_aborted", "Codex startup was cancelled."));
@@ -46,7 +45,6 @@ export class CodexRuntime {
           capabilities: { experimentalApi: true, requestAttestation: false },
         }), abort.promise,
       ]);
-      if (signal?.aborted) onAbort();
       if (signal?.aborted) throw new HarnessError("harness_connection_aborted", "Codex startup was cancelled.");
       await runtime.rpc.initialized();
       return runtime;

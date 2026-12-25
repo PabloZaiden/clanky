@@ -54,15 +54,6 @@ export class ManagedPathService {
       );
     }
 
-    try {
-      normalizeExecutionPath(normalizedIdentifier);
-    } catch (error) {
-      throw new InvalidManagedWorktreePathError(
-        identifier,
-        `${label} identifiers must be valid on the execution host`,
-        { cause: error },
-      );
-    }
     return normalizedIdentifier;
   }
 

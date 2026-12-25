@@ -66,8 +66,6 @@ export function humanizeQuotaId(quotaId: string): string {
   const normalized = quotaId.trim().toLowerCase();
   if (normalized === "premium_interactions") return "Premium requests";
   if (normalized === "ai_credits") return "AI credits";
-  if (normalized === "chat") return "Chat";
-  if (normalized === "completions") return "Completions";
   const words = quotaId.trim().split(/[_\-\s]+/).filter(Boolean);
   if (!words.length) return "Quota";
   return words.map((word, index) => index === 0

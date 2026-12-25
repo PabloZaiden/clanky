@@ -52,8 +52,6 @@ export class ControlActions {
     confirmationTtlMs?: number;
     requiresConfirmation?: () => Promise<boolean>;
     notificationOrigin?: ManagedContextIdentity;
-    notify?: (content: string) => void;
-    remember?: (operation: PreparedOperation, result: OperationResult) => void;
     interact: (action: ControlUiAction, requestId: string, signal: AbortSignal) => Promise<ControlInteractionOutcome>;
   }) { this.context = options.context; }
 
@@ -203,25 +201,17 @@ export class ControlActions {
     this.confirmations.delete(requestId);
     try {
       if (!approved) {
-        this.options.remember?.(pending.operation, {
-          ok: true, operationId: pending.operation.id, code: "confirmation_rejected", completion: "not_executed",
-        });
-        this.options.notify?.("The user rejected the pending operation. No operation was executed.");
         return { ok: true, code: "confirmation_rejected", completion: "not_executed" };
       }
       const result = await this.serial<OperationResult>(async () => {
         await this.authority.validate?.(pending.operation, this.signal);
         const revision = await this.options.service.targetRevision(this.authority, pending.operation, this.signal);
         if (revision !== pending.revision) {
-          this.options.remember?.(pending.operation, {
-            ok: false, operationId: pending.operation.id, code: "confirmation_target_changed", completion: "not_executed",
-          });
           return { ok: false, operationId: pending.operation.id, code: "confirmation_target_changed", completion: "not_executed",
             message: "The target changed since the dialog opened. Read it again and request a new confirmation." };
         }
         return await this.performWithContinuation(pending.operation, pending.afterConfirmed);
       });
-      this.options.notify?.(`Visual confirmation result (authoritative data): ${JSON.stringify(result)}`);
       return result;
     } finally { await pending.operation.files?.release(); }
   }
@@ -259,7 +249,6 @@ export class ControlActions {
     const result = await this.options.service.execute(this.authority, prepared, {
       signal: this.signal, clientId: this.clientId,
     });
-    this.options.remember?.(prepared, result);
     return result;
   }
 

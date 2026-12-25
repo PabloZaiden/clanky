@@ -4,7 +4,6 @@
 
 import type { AgentResponse, Backend, PromptInput } from "./types";
 import { HarnessError } from "./harness-errors";
-import { logHarnessFailure } from "./harness-diagnostics";
 import { DomainError } from "../domain/domain-error";
 
 export async function consumeHarnessPrompt(
@@ -26,9 +25,6 @@ export async function consumeHarnessPrompt(
       if (event.scope.kind !== "principal") continue;
       if (event.type === "message.start") messageId = event.messageId;
       if (event.type === "message.complete") content = event.content;
-      if (event.type === "request.error") logHarnessFailure(new DomainError(event.code, event.message, { details: event.details }), {
-        adapter: event.scope.native?.adapter, operation: "prompt", conversationId: id,
-      }, "warn");
       if (event.type === "error") throw new DomainError(event.code ?? "harness_request_failed", event.message, { details: event.details });
       if (event.type === "prompt.complete") {
         if (event.outcome !== "completed") throw new HarnessError("harness_request_failed", "The native prompt was interrupted.");

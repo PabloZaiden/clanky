@@ -25,8 +25,6 @@ import {
   MeshIcon, OutlineIcon, RefreshIcon, ServerIcon, SlidersIcon, TerminalIcon, WaveformIcon,
 } from "../../../components/common/Icons";
 
-export type { SettingsAction, SettingsRow, SettingsSection } from "../root-types";
-
 const categoryIcons: Record<string, SettingsCategoryContent["icon"]> = {
   general: <SlidersIcon />,
   appearance: <GridIcon />,

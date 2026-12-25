@@ -9,7 +9,6 @@ export interface CliAuthEnvironmentNames {
 export interface EnvironmentApiKeyAuth {
   baseUrl: string;
   apiKey: string;
-  source: "explicit-base-url" | "environment";
 }
 
 export type CliEnvironment = Readonly<Record<string, string | undefined>>;
@@ -43,7 +42,6 @@ export function resolveEnvironmentApiKeyAuth(input: {
     return {
       baseUrl: normalizeBaseUrl(input.explicitBaseUrl),
       apiKey,
-      source: "explicit-base-url",
     };
   }
 
@@ -52,6 +50,5 @@ export function resolveEnvironmentApiKeyAuth(input: {
   return {
     baseUrl: normalizeBaseUrl(baseUrl),
     apiKey,
-    source: "environment",
   };
 }

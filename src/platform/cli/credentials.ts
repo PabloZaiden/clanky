@@ -27,7 +27,6 @@ export class JsonFileStoreLockError extends Error {
 }
 
 export interface JsonFileStore<T> {
-  path(): string;
   read(): Promise<T | undefined>;
   write(value: T): Promise<void>;
   clear(): Promise<void>;
@@ -531,7 +530,6 @@ export function createJsonFileStore<T>(input: {
   };
   const filePath = () => join(stateDir(), input.fileName);
   return {
-    path: filePath,
     async read() {
       try {
         const target = filePath();

@@ -67,10 +67,6 @@ export class CollaborationConnections {
     return listActiveCollaborationConnectionsInternal();
   }
 
-  async loadConnectionIdentity(connectionId: string): Promise<CollaborationConnectionIdentity> {
-    return await this.loadConnectionIdentityInternal(connectionId, await requireCollaborationLocalUserId());
-  }
-
   async loadConnectionIdentityInternal(
     connectionId: string,
     localUserId: string,

@@ -216,21 +216,17 @@ async function toolResult(params: Record<string, unknown>): Promise<void> {
   if (name === LIST_SECRETS_TOOL) {
     if (params["error"]) {
       idle(session, { aborted: true });
-      await save();
       return;
     }
     finish(session, formatListedSecrets(result));
-    await save();
     return;
   }
   if (name === SECRET_TOOL) {
     if (params["error"]) {
       idle(session, { aborted: true });
-      await save();
       return;
     }
     finish(session, await consumeSecretFile(result));
-    await save();
     return;
   }
   if (session.control) {

@@ -73,7 +73,6 @@ interface OpenMeshTerminalSession {
   sessionId: string;
   sessionToken: string;
   protocolVersion: MeshTerminalProtocolVersion;
-  expiresAt: number;
 }
 
 const log = createLogger("core:mesh-terminal-connection");
@@ -224,9 +223,6 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
   }
 
   private async connectInternal(): Promise<void> {
-    if (this.disposed) {
-      throw new DomainError("mesh_terminal_connection_closed", "The Mesh terminal connection is closed.");
-    }
     try {
       return await this.connectOnce("attach");
     } catch (error) {
@@ -502,7 +498,6 @@ export class MeshInteractiveTerminalConnection implements InteractiveTerminalCon
       sessionId: response.sessionId,
       sessionToken,
       protocolVersion,
-      expiresAt: expiresAtMs,
     };
   }
 

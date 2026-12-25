@@ -17,7 +17,6 @@ const log = createLogger("core:provisioning-attempt");
 
 export interface ProvisioningResourceHandle {
   commit(): void;
-  disarm(): void;
 }
 
 interface ProvisioningCleanupAction {
@@ -76,9 +75,6 @@ export class ProvisioningAttempt {
       commit: () => {
         action.committed = true;
       },
-      disarm: () => {
-        action.completed = true;
-      },
     };
   }
 
@@ -112,9 +108,6 @@ export class ProvisioningAttempt {
     message: string | undefined,
     step: ProvisioningStep | undefined,
   ): Promise<void> {
-    if (this.isFinalized()) {
-      return;
-    }
     if (step) {
       try {
         await this.step(step);

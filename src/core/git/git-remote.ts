@@ -1,5 +1,5 @@
 /**
- * Git remote operations: fetch, push, pull.
+ * Git remote operations: fetch, pull.
  */
 
 import type { CommandExecutor } from "../command-executor";
@@ -111,34 +111,6 @@ async function fetchConfiguredBranch(
     return false;
   }
   throw gitError(`Failed to fetch ${remote}/${branchName}`, result, fetchArgs);
-}
-
-export async function pushBranch(
-  executor: CommandExecutor,
-  directory: string,
-  branchName: string,
-  remote = "origin"
-): Promise<string> {
-  const pushArgs = ["push", "-u", remote, branchName];
-  const result = await runGitCommand(executor, directory, pushArgs);
-  if (!result.success) {
-    throw gitError(`Failed to push branch ${branchName} to ${remote}`, result, pushArgs);
-  }
-  return `${remote}/${branchName}`;
-}
-
-export async function fetchBranch(
-  executor: CommandExecutor,
-  directory: string,
-  branchName: string,
-  remote = "origin"
-): Promise<boolean> {
-  if (!(await hasRemote(executor, directory, remote))) {
-    log.debug(`[GitService] No remote '${remote}' configured, skipping fetch`);
-    return false;
-  }
-
-  return await fetchConfiguredBranch(executor, directory, branchName, remote);
 }
 
 export async function pull(

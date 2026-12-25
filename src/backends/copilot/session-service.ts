@@ -307,7 +307,6 @@ export class CopilotSessionService {
   }
 
   async delete(sessionId: string): Promise<void> {
-    this.get(sessionId);
     await this.closeSession(sessionId);
     await this.runtime.client.deleteSession(sessionId);
   }
@@ -338,7 +337,6 @@ export class CopilotSessionService {
   }
 
   private async attach(session: CopilotSession, binding: HarnessConversationBinding, title?: string): Promise<AgentSession> {
-    if (this.conversations.size >= 128) throw new HarnessError("harness_request_failed", "Native conversation capacity reached.");
     const translator = new CopilotEventTranslator(session.sessionId);
     const conversation: Conversation = {
       native: session,

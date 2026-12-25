@@ -167,7 +167,6 @@ export function performanceHttpPhase(url: string, method?: string): HttpPhase | 
   if (method === "POST" || method === undefined) {
     if (path.endsWith("/api/auth/client-ticket")) return "client-ticket";
     if (path.endsWith("/api/auth/token")) return "client-token";
-    if (method === "POST") return;
   }
   if (method !== undefined && method !== "GET") return;
   if (path.endsWith("/api/config")) return "config";

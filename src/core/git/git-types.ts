@@ -86,8 +86,6 @@ export interface EnsureBranchOptions {
  * Result of ensuring the correct branch.
  */
 export interface EnsureBranchResult {
-  /** Whether the repo was already on the expected branch */
-  wasOnExpectedBranch: boolean;
   /** The current branch name (before any checkout) */
   currentBranch: string;
   /** The expected branch name */

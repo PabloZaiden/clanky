@@ -130,7 +130,6 @@ export class BrowserCollaborationRealtime {
         this.syncInterests();
       } catch (error) {
         this.log.error("Browser realtime interests could not be retired", { error: String(error) });
-        this.report(record, error);
       }
     };
   }

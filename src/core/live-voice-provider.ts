@@ -19,11 +19,6 @@ const log = createLogger("core:live-voice-provider");
 // Keep WebRTC Standby disabled until Azure AI Foundry enables wake_policy support.
 export const LIVE_VOICE_STANDBY_ENABLED = false;
 
-const LIVE_VOICE_STANDBY_CONFIG = {
-  wake_policy: { type: "speech" as const, vad_threshold: 0.5 },
-  idle_timeout_s: 15,
-} as const;
-
 const LIVE_VOICE_GROUP_CALL_GUIDANCE = [
   "External app audio & group-call policy:",
   "- When external app audio is attached, listen passively for context and stay silent during conversation between other participants.",
@@ -192,7 +187,6 @@ export async function createLiveVoiceSession(
         input: options.history ?? [],
         instructions,
         ...(options.voice ? { audio: { output: { voice: options.voice } } } : {}),
-        ...(LIVE_VOICE_STANDBY_ENABLED ? LIVE_VOICE_STANDBY_CONFIG : {}),
         delegation,
       },
       transport: { type: "webrtc", sdp },

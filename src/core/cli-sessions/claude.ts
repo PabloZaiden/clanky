@@ -87,9 +87,6 @@ function extractTextFromBlocks(content: unknown): string {
 }
 
 function extractToolResultContent(content: unknown): unknown {
-  if (typeof content === "string") {
-    return content;
-  }
   if (Array.isArray(content)) {
     const texts = content
       .filter(isRecord)

@@ -34,7 +34,6 @@ interface PendingControlUiAction extends ControlUiActionDispatch {
   settled: boolean;
   timer?: ReturnType<typeof setTimeout>;
   onAbort?: () => void;
-  signal?: AbortSignal;
 }
 
 interface CompletedControlUiAction extends ControlUiActionDispatch {
@@ -76,7 +75,6 @@ export class ControlUiActionService {
       resolve,
       reject,
       settled: false,
-      signal,
     };
     this.pending.set(pending.actionId, pending);
     pending.timer = setTimeout(() => {

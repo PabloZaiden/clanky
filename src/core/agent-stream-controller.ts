@@ -28,10 +28,6 @@ export class AgentStreamCheckpointPolicy {
     );
   }
 
-  hasPendingText(): boolean {
-    return this.pendingTextBytes > 0;
-  }
-
   getPendingTextBytes(): number {
     return this.pendingTextBytes;
   }

@@ -6,7 +6,6 @@ import { isReadRecord, readBytes } from "../client-sdk/collaboration/resource-re
 export const LIVE_MAX_PARALLEL_TOOLS = 8;
 export const LIVE_TOOL_ITEM_BYTES = 3500;
 export const LIVE_TOOL_BATCH_BYTES = LIVE_MAX_PARALLEL_TOOLS * LIVE_TOOL_ITEM_BYTES;
-export const LIVE_READ_BYTES = 1200;
 
 export function liveToolOutput(callId: string, result: unknown, maxBytes = LIVE_TOOL_ITEM_BYTES): {
   event: Record<string, unknown>; bytes: number; reduced: boolean;

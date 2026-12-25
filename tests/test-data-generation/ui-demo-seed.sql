@@ -3,8 +3,6 @@
 PRAGMA foreign_keys = ON;
 BEGIN TRANSACTION;
 
-DELETE FROM provisioning_job_logs WHERE job_id IN
-  (SELECT id FROM provisioning_jobs WHERE user_id = 'demo-user' AND id LIKE 'demo-%');
 DELETE FROM provisioning_jobs WHERE user_id = 'demo-user' AND id LIKE 'demo-%';
 DELETE FROM terminal_sessions WHERE user_id = 'demo-user' AND id LIKE 'demo-%';
 DELETE FROM preview_sessions WHERE user_id = 'demo-user' AND id LIKE 'demo-%';

@@ -194,10 +194,3 @@ export function serveOptionDefinition(
     (definition) => definition.name === name,
   );
 }
-
-export function serveOptionEnvironmentName(
-  envPrefix: string,
-  name: string,
-): string {
-  return environmentName(envPrefix, name);
-}

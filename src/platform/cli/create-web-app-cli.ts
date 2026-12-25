@@ -51,11 +51,6 @@ export interface WebAppServeDevelopmentOptions<TAppContext = undefined> {
 }
 
 export interface WebAppServeOptions<TAppContext = undefined> {
-  command?(input: {
-    mode: "default" | "development";
-    sourcePath?: string;
-    appContext: TAppContext;
-  }): WebAppServerCommand | Promise<WebAppServerCommand>;
   development?: WebAppServeDevelopmentOptions<TAppContext>;
   healthPath?: string;
   readinessTimeoutMs?: number;

@@ -56,7 +56,6 @@ export class CodexBackend implements Backend {
   }
   async readSubagentHistory(id: string, activityId: string, cursor?: string) {
     const { sessions, runtime } = this.connection.requireServices();
-    sessions.get(id);
     await sessions.reconcileDescendants(id);
     if (sessions.getThread(activityId)?.rootId !== id || activityId === id) {
       throw new HarnessError("harness_activity_not_owned", "The native thread is not a child of this conversation.");
@@ -91,7 +90,6 @@ export class CodexBackend implements Backend {
   async getSession(id: string): Promise<AgentSession | null> { return this.connection.requireServices().sessions.getInfo(id); }
   async deleteSession(id: string): Promise<void> {
     const services = this.connection.requireServices();
-    services.sessions.get(id);
     const cleanup = await this.harness.settleOwnedWork(id);
     if (cleanup.status !== "settled") throw new HarnessError("harness_request_failed", "Owned native work has not settled.");
     await this.history.forget(id);

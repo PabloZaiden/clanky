@@ -272,11 +272,6 @@
   .wapp-sidebar-item:has(.clanky-private-sidebar-reveal) {
     transition: none !important;
   }
-
-  .clanky-activity-breathing,
-  :root[data-clanky-frontend-alignment-ready="true"] .wapp-sidebar-footer button[aria-label="Reload"] {
-    animation: none;
-  }
 }
 
 /* Keep the compact Provisioning action beside its title on mobile. */
@@ -487,24 +482,8 @@
 
 /* Safe-area and scrollbar utility classes */
 @layer utilities {
-  .safe-area-top {
-    padding-top: env(safe-area-inset-top, 0px);
-  }
-
   .safe-area-bottom {
     padding-bottom: env(safe-area-inset-bottom, 0px);
-  }
-
-  .safe-area-x {
-    padding-left: env(safe-area-inset-left, 0px);
-    padding-right: env(safe-area-inset-right, 0px);
-  }
-
-  .safe-area-all {
-    padding-top: env(safe-area-inset-top, 0px);
-    padding-bottom: env(safe-area-inset-bottom, 0px);
-    padding-left: env(safe-area-inset-left, 0px);
-    padding-right: env(safe-area-inset-right, 0px);
   }
 
   .hide-scrollbar {

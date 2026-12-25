@@ -122,7 +122,6 @@ export class CodexSessionService {
     if (!options.ownership || options.directory !== this.dependencies.runtime.directory) {
       throw new HarnessError("harness_session_not_owned", "Native threads require a matching Clanky ownership binding.");
     }
-    if (this.conversations.size >= 128) throw new HarnessError("harness_request_failed", "Native thread capacity reached.");
     const [, dynamicTools, threadConfig] = await Promise.all([
       options.model ? this.dependencies.catalog.requireModel(options.model) : Promise.resolve(undefined),
       options.ownership.controlTools ? this.nativeControlTools(options.ownership.controlChatId) : Promise.resolve([]),
@@ -588,9 +587,6 @@ export class CodexSessionService {
       if (entry) entry.usage = tokens;
       // Resume can emit its usage checkpoint before the owned thread is attached.
       else if (this.resuming.has(event.params.threadId)) {
-        if (!this.resumingUsage.has(event.params.threadId) && this.resumingUsage.size >= 1000) {
-          throw new HarnessError("harness_event_gap", "The native usage checkpoint limit was exceeded.");
-        }
         this.resumingUsage.set(event.params.threadId, tokens);
       }
       return;

@@ -50,7 +50,6 @@ async function getClankyBoundCopilotSessionIds(
   const bound = new Set<string>();
   for (let index = 0; index < sessionIds.length; index += CLIENT_METADATA_BATCH_SIZE) {
     const batch = sessionIds.slice(index, index + CLIENT_METADATA_BATCH_SIZE);
-    if (batch.length === 0) continue;
     const entries = await runtime.client.rpc.sessions.getClientMetadata({
       sessionIds: batch,
       keys: [CLANKY_BINDING_KEY],

@@ -35,9 +35,3 @@ export function assertValidProvisioningTransition(
   const suffix = context ? ` (${context})` : "";
   throw new Error(`Invalid provisioning job status transition: ${from} -> ${to}${suffix}`);
 }
-
-export function getValidProvisioningTransitions(
-  from: ProvisioningJobStatus,
-): ReadonlySet<ProvisioningJobStatus> {
-  return TRANSITION_TABLE[from] ?? new Set();
-}

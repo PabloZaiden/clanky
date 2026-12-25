@@ -54,10 +54,8 @@ import { parseCollaborationInput, validateCollaborationIdentity } from "./collab
 import { CollaborationSubscriptions } from "./collaboration-subscriptions";
 import {
   authorizeInteractiveResource,
-  claimInteractiveResource,
   getInteractiveResourceInternal,
   listGuestInteractiveResourcesInternal,
-  listInteractiveResources,
 } from "./collaboration-interactive";
 
 function hashToken(token: string): string {
@@ -73,9 +71,7 @@ class CollaborationService {
   readonly getControllerAccess = getCollaborationControllerAccess;
   readonly recordCreator = recordCollaborationCreator;
   readonly getCreator = getCollaborationCreator;
-  readonly claimInteractiveResource = claimInteractiveResource;
   readonly authorizeInteractiveResource = authorizeInteractiveResource;
-  readonly listInteractiveResources = listInteractiveResources;
   readonly listGuestInteractiveResourcesInternal = listGuestInteractiveResourcesInternal;
   readonly getInteractiveResourceInternal = getInteractiveResourceInternal;
   readonly createPendingConnection = this.connections.createPendingConnection.bind(this.connections);
@@ -85,7 +81,6 @@ class CollaborationService {
   readonly commitConnectionIdentityMigration = this.connections.commitConnectionIdentityMigration.bind(this.connections);
   readonly listConnections = this.connections.listConnections.bind(this.connections);
   readonly listActiveConnectionsInternal = this.connections.listActiveConnectionsInternal.bind(this.connections);
-  readonly loadConnectionIdentity = this.connections.loadConnectionIdentity.bind(this.connections);
   readonly loadConnectionIdentityInternal = this.connections.loadConnectionIdentityInternal.bind(this.connections);
   readonly revokeConnection = this.connections.revokeConnection.bind(this.connections);
   readonly deleteConnection = this.connections.deleteConnection.bind(this.connections);
