@@ -122,7 +122,7 @@ export async function getBranches(
   executor: CommandExecutor,
   directory: string,
 ): Promise<{ name: string; current: boolean }[]> {
-  const localArgs = ["branch", "--format=%(refname:short)|%(HEAD)"];
+  const localArgs = ["branch", "--format=%(refname:short)%09%(HEAD)"];
   const localResult = await runGitCommand(executor, directory, localArgs);
   if (!localResult.success) {
     throw gitError("Failed to get local branches", localResult, localArgs);
@@ -130,7 +130,7 @@ export async function getBranches(
 
   const localLines = localResult.stdout.replace(/\r\n?/g, "\n").trim().split("\n").filter(Boolean);
   const localBranches = localLines.map((line) => {
-    const [name, head] = line.split("|");
+    const [name, head] = line.split("\t");
     return {
       name: name?.trim() ?? "",
       current: head?.trim() === "*",
@@ -189,14 +189,14 @@ export async function getDefaultBranch(executor: CommandExecutor, directory: str
   }
 
   // Strategy 2: Check if 'main' branch exists locally
-  const mainExists = await branchExists(executor, directory, "main");
+  const mainExists = await branchExists(executor, directory, "refs/heads/main");
   if (mainExists) {
     log.debug(`[GitService] Default branch: main (exists locally)`);
     return "main";
   }
 
   // Strategy 3: Check if 'master' branch exists locally
-  const masterExists = await branchExists(executor, directory, "master");
+  const masterExists = await branchExists(executor, directory, "refs/heads/master");
   if (masterExists) {
     log.debug(`[GitService] Default branch: master (exists locally)`);
     return "master";

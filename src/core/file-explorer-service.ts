@@ -481,9 +481,8 @@ function sortEntries<T extends WorkspaceFileNode>(entries: T[]): T[] {
 }
 
 function toEntriesByDirectory(entries: WorkspaceFileNode[]): Record<string, WorkspaceFileNode[]> {
-  const entriesByDirectory: Record<string, WorkspaceFileNode[]> = {
-    "": [],
-  };
+  const entriesByDirectory: Record<string, WorkspaceFileNode[]> = Object.create(null);
+  entriesByDirectory[""] = [];
 
   for (const entry of entries) {
     const parentDirectory = pathPosix.dirname(entry.path);
@@ -1268,10 +1267,7 @@ export class FileExplorerService {
 
     const uploadId = randomUUID();
     const now = Date.now();
-    const tempAbsolutePath = joinExecutionPath(
-      resolveUploadTempDirectory(target),
-      `${uploadId}-${safeName}`,
-    );
+    const tempAbsolutePath = joinExecutionPath(resolveUploadTempDirectory(target), uploadId);
     const session: FileExplorerUploadSession = {
       id: uploadId,
       targetId: target.id,
