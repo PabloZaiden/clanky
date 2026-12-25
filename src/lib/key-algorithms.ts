@@ -15,17 +15,12 @@ import {
 import {
   signingKeyMigrationPayload,
   SigningKeyMigrationProofSchema,
-  SigningKeyMigrationScopeSchema,
   type SigningKeyMigrationProof,
   type SigningKeyMigrationScope,
 } from "@/contracts/schemas/crypto-migration";
 
-export { signingKeyMigrationPayload, SigningKeyMigrationProofSchema, SigningKeyMigrationScopeSchema };
+export { SigningKeyMigrationProofSchema };
 export type { SigningKeyMigrationProof, SigningKeyMigrationScope };
-
-export const TARGET_SIGNING_KEY_ALGORITHM = "p384" as const;
-export const TARGET_ENCRYPTION_KEY_ALGORITHM = "p384" as const;
-export const TARGET_TLS_KEY_ALGORITHM = "p384" as const;
 
 export type SigningKeyAlgorithm = "p384" | "ed25519";
 export type EncryptionKeyAlgorithm = "p384" | "p256" | "rsa";
@@ -64,14 +59,6 @@ export function getSigningKeyAlgorithm(key: string | KeyObject): SigningKeyAlgor
   throw new Error("Unsupported signing key algorithm.");
 }
 
-export function tryGetSigningKeyAlgorithm(key: string | KeyObject): SigningKeyAlgorithm | null {
-  try {
-    return getSigningKeyAlgorithm(key);
-  } catch {
-    return null;
-  }
-}
-
 export function getEncryptionKeyAlgorithm(key: string | KeyObject): EncryptionKeyAlgorithm {
   const object = toPublicKeyObject(key);
   if (isP384Key(object)) return "p384";
@@ -80,28 +67,12 @@ export function getEncryptionKeyAlgorithm(key: string | KeyObject): EncryptionKe
   throw new Error("Unsupported encryption key algorithm.");
 }
 
-export function tryGetEncryptionKeyAlgorithm(key: string | KeyObject): EncryptionKeyAlgorithm | null {
-  try {
-    return getEncryptionKeyAlgorithm(key);
-  } catch {
-    return null;
-  }
-}
-
 export function getTlsKeyAlgorithm(key: string | KeyObject): TlsKeyAlgorithm {
   const object = toPublicKeyObject(key);
   if (isP384Key(object)) return "p384";
   if (isP256Key(object)) return "p256";
   if (object.asymmetricKeyType === "rsa") return "rsa";
   throw new Error("Unsupported TLS key algorithm.");
-}
-
-export function tryGetTlsKeyAlgorithm(key: string | KeyObject): TlsKeyAlgorithm | null {
-  try {
-    return getTlsKeyAlgorithm(key);
-  } catch {
-    return null;
-  }
 }
 
 export function getSpkiDer(publicKey: string | KeyObject): Buffer {

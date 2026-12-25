@@ -80,8 +80,7 @@ export function usePromptTemplates(): UsePromptTemplatesResult {
   }, []);
 
   const handlePreferenceError = useCallback((context: PreferenceErrorContext<PromptTemplatePreferences>) => {
-    const action = context.operation === "load" ? "load" : "save";
-    log.error(`Failed to ${action} message templates`, {
+    log.error(`Failed to ${context.operation} message templates`, {
       error: String(context.error),
     });
     if (context.operation === "save") {

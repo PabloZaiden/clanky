@@ -167,7 +167,6 @@ export function ComposeChatView({
     setBaseBranch("");
     handleWorkspaceChange(
       selectedWorkspace.id,
-      selectedWorkspace.directory,
       selectedWorkspace.workspaceType,
       showError,
     );
@@ -350,7 +349,6 @@ export function ComposeChatView({
             onAuthenticated={() => {
               handleWorkspaceChange(
                 selectedWorkspace.id,
-                selectedWorkspace.directory,
                 selectedWorkspace.workspaceType,
                 showError,
               );

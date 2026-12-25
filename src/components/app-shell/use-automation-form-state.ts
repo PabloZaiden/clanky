@@ -5,6 +5,7 @@ import type { CreateAutomationRequest, UpdateAutomationRequest } from "@/contrac
 import { useToast } from "@pablozaiden/webapp/web";
 import { getAvailableModelKey, makeModelKey, modelVariantExists, parseModelKey } from "../ModelSelector";
 import type { UseAutomationsResult } from "../../hooks/useAutomations";
+import type { UseDashboardDataResult } from "../../hooks/useDashboardData";
 import { useWorkspaceSchedulerTimezone } from "../../hooks/useWorkspaceSchedulerTimezone";
 import {
   isWorkspaceBranchSelectionValid,
@@ -161,11 +162,7 @@ export interface UseAutomationFormStateOptions {
   branchesWorkspaceId: string | null;
   currentBranch: string;
   defaultBranch: string;
-  onWorkspaceChange: (
-    workspaceId: string | null,
-    directory: string,
-    workspaceType?: Workspace["workspaceType"],
-  ) => void;
+  onWorkspaceChange: UseDashboardDataResult["handleWorkspaceChange"];
   onCreateAutomation: UseAutomationsResult["createAutomation"];
   onUpdateAutomation: UseAutomationsResult["updateAutomation"];
   onSaved: (automation: Automation) => void;
@@ -238,12 +235,11 @@ export function useAutomationFormState({
 
   useEffect(() => {
     if (!selectedWorkspace) {
-      onWorkspaceChange(null, "");
+      onWorkspaceChange(null);
       return;
     }
     onWorkspaceChange(
       selectedWorkspace.id,
-      selectedWorkspace.directory,
       selectedWorkspace.workspaceType,
     );
   }, [

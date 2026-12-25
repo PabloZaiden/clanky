@@ -86,6 +86,34 @@ export const INITIAL_APP_AUDIO_STATE: LiveVoiceAppAudioState = {
   label: null,
 };
 
+function encodeSnapshot(
+  source: HTMLCanvasElement | HTMLVideoElement,
+  sourceWidth: number,
+  sourceHeight: number,
+  maxEdge: number,
+  qualities: readonly number[],
+): { mimeType: "image/jpeg"; data: string } | null {
+  const scale = Math.min(1, maxEdge / Math.max(sourceWidth, sourceHeight));
+  const width = Math.max(1, Math.round(sourceWidth * scale));
+  const height = Math.max(1, Math.round(sourceHeight * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.drawImage(source, 0, 0, width, height);
+  for (const quality of qualities) {
+    const dataUrl = canvas.toDataURL("image/jpeg", quality);
+    const prefix = "data:image/jpeg;base64,";
+    if (!dataUrl.startsWith(prefix)) continue;
+    const data = dataUrl.slice(prefix.length);
+    if (getBase64DecodedByteLength(data) <= LIVE_VOICE_MAX_SNAPSHOT_BYTES) {
+      return { mimeType: "image/jpeg", data };
+    }
+  }
+  return null;
+}
+
 function cleanCameraLabel(label: string): string {
   return label.replace(/\s*\([0-9a-f]{4}:[0-9a-f]{4}\)\s*$/iu, "").trim();
 }
@@ -353,8 +381,7 @@ export class LiveVoiceBrowser {
     return peer;
   }
 
-  async connect(getContext: () => ControlClientContext, signal: AbortSignal, previousCallId?: string): Promise<void> {
-    if (this.stopped || this.releasing || signal.aborted) throw createAbortError();
+  private resumeSpeakingAnalyser(): void {
     if (this.audioContext.state === "suspended") {
       void this.audioContext.resume().catch((error) => {
         log.warn("Optional speaking analyser could not resume", {
@@ -362,6 +389,11 @@ export class LiveVoiceBrowser {
         });
       });
     }
+  }
+
+  async connect(getContext: () => ControlClientContext, signal: AbortSignal, previousCallId?: string): Promise<void> {
+    if (this.stopped || this.releasing || signal.aborted) throw createAbortError();
+    this.resumeSpeakingAnalyser();
     let microphone: MediaStream | null = this.microphone ?? null;
     if (!microphone && !this.miclessMode) {
       try {
@@ -712,6 +744,18 @@ export class LiveVoiceBrowser {
     return this.stopped || this.releasing || this.cameraDisableRequested || !this.videoTransceiver;
   }
 
+  private emitCameraOff(): void {
+    this.emitCameraState({
+      active: false,
+      source: "off",
+      switching: false,
+      stream: null,
+      deviceId: null,
+      label: null,
+      canSwitch: this.videoDevices.length > 1,
+    });
+  }
+
   private async cleanupAbortedCameraOp(
     stream: MediaStream | undefined,
     replacedTrack: boolean,
@@ -726,19 +770,31 @@ export class LiveVoiceBrowser {
     const disableRequested = this.cameraDisableRequested;
     this.cameraDisableRequested = false;
     if (!this.stopped && !this.releasing) {
-      this.emitCameraState({
-        active: false,
-        source: "off",
-        switching: false,
-        stream: null,
-        deviceId: null,
-        label: null,
-        canSwitch: this.videoDevices.length > 1,
-      });
+      this.emitCameraOff();
       if (disableRequested) {
         this.sendVisualContextUpdate(VIDEO_OFF_INSTRUCTIONS);
       }
     }
+  }
+
+  private activateCamera(stream: MediaStream, track: MediaStreamTrack, fallbackDeviceId: string | null): void {
+    this.cameraStream = stream;
+    this.bindCameraTrackEnded(track);
+    this.attachCaptureVideo(stream);
+    const meta = this.resolveCameraMetadata(track, this.videoDevices);
+    this.activeDeviceId = meta.deviceId ?? fallbackDeviceId;
+    this.preferredDeviceId = this.activeDeviceId ?? this.preferredDeviceId;
+    this.activeFacingMode = meta.facingMode;
+    this.emitCameraState({
+      active: true,
+      source: "camera",
+      switching: false,
+      stream,
+      deviceId: this.activeDeviceId,
+      label: meta.label,
+      canSwitch: this.videoDevices.length > 1,
+      mirrored: meta.mirrored,
+    });
   }
 
   async enableCamera(options?: { deviceId?: string; exact?: boolean }): Promise<boolean> {
@@ -813,23 +869,7 @@ export class LiveVoiceBrowser {
         return false;
       }
       this.videoDevices = devices;
-      this.cameraStream = stream;
-      this.bindCameraTrackEnded(track);
-      this.attachCaptureVideo(stream);
-      const meta = this.resolveCameraMetadata(track, this.videoDevices);
-      this.activeDeviceId = meta.deviceId ?? requestedDeviceId;
-      this.preferredDeviceId = this.activeDeviceId ?? this.preferredDeviceId;
-      this.activeFacingMode = meta.facingMode;
-      this.emitCameraState({
-        active: true,
-        source: "camera",
-        switching: false,
-        stream,
-        deviceId: this.activeDeviceId,
-        label: meta.label,
-        canSwitch: this.videoDevices.length > 1,
-        mirrored: meta.mirrored,
-      });
+      this.activateCamera(stream, track, requestedDeviceId);
       this.sendVisualContextUpdate(CAMERA_ON_INSTRUCTIONS);
       return true;
     } catch (error) {
@@ -845,6 +885,20 @@ export class LiveVoiceBrowser {
         this.cameraDisableRequested = false;
       }
     }
+  }
+
+  private announceScreenShare(stream: MediaStream, label: string): void {
+    this.emitCameraState({
+      active: true,
+      source: "screen",
+      switching: false,
+      stream,
+      deviceId: null,
+      label,
+      canSwitch: false,
+      mirrored: false,
+    });
+    this.sendVisualContextUpdate(SCREEN_ON_INSTRUCTIONS);
   }
 
   async enableNativeScreenShare(target: LiveVoiceNativeScreenTarget): Promise<boolean> {
@@ -953,17 +1007,7 @@ export class LiveVoiceBrowser {
       earlyFrameUnsub = undefined;
 
       this.bindCameraTrackEnded(track, "Screen sharing stopped.");
-      this.emitCameraState({
-        active: true,
-        source: "screen",
-        switching: false,
-        stream,
-        deviceId: null,
-        label: started.label,
-        canSwitch: false,
-        mirrored: false,
-      });
-      this.sendVisualContextUpdate(SCREEN_ON_INSTRUCTIONS);
+      this.announceScreenShare(stream, started.label);
       return true;
     } catch (error) {
       earlyFrameUnsub?.();
@@ -1034,17 +1078,7 @@ export class LiveVoiceBrowser {
       this.activeFacingMode = null;
       this.bindCameraTrackEnded(track, "Screen sharing stopped.");
       this.attachCaptureVideo(stream);
-      this.emitCameraState({
-        active: true,
-        source: "screen",
-        switching: false,
-        stream,
-        deviceId: null,
-        label: track.label.trim() || "Shared screen",
-        canSwitch: false,
-        mirrored: false,
-      });
-      this.sendVisualContextUpdate(SCREEN_ON_INSTRUCTIONS);
+      this.announceScreenShare(stream, track.label.trim() || "Shared screen");
       return true;
     } catch (error) {
       const disableRequested = this.cameraDisableRequested;
@@ -1077,15 +1111,7 @@ export class LiveVoiceBrowser {
       await this.stopCameraTracks();
       this.activeDeviceId = null;
       this.activeFacingMode = null;
-      this.emitCameraState({
-        active: false,
-        source: "off",
-        switching: false,
-        stream: null,
-        deviceId: null,
-        label: null,
-        canSwitch: this.videoDevices.length > 1,
-      });
+      this.emitCameraOff();
       if (!this.stopped && !this.releasing) {
         this.sendVisualContextUpdate(VIDEO_OFF_INSTRUCTIONS);
       }
@@ -1172,23 +1198,7 @@ export class LiveVoiceBrowser {
         return false;
       }
       if (updatedDevices.length > 0) this.videoDevices = updatedDevices;
-      this.cameraStream = nextStream;
-      this.bindCameraTrackEnded(nextTrack);
-      this.attachCaptureVideo(nextStream);
-      const meta = this.resolveCameraMetadata(nextTrack, this.videoDevices);
-      this.activeDeviceId = meta.deviceId ?? nextDevice.deviceId;
-      this.preferredDeviceId = this.activeDeviceId;
-      this.activeFacingMode = meta.facingMode;
-      this.emitCameraState({
-        active: true,
-        source: "camera",
-        switching: false,
-        stream: nextStream,
-        deviceId: this.activeDeviceId,
-        label: meta.label,
-        canSwitch: this.videoDevices.length > 1,
-        mirrored: meta.mirrored,
-      });
+      this.activateCamera(nextStream, nextTrack, nextDevice.deviceId);
       return true;
     } catch (error) {
       const disableRequested = this.cameraDisableRequested;
@@ -1276,25 +1286,7 @@ export class LiveVoiceBrowser {
     }
     if (this.cameraState.source === "screen" && this.screenCanvas) {
       const sourceCanvas = this.screenCanvas;
-      const scale = Math.min(1, maxEdge / Math.max(sourceCanvas.width, sourceCanvas.height));
-      const width = Math.max(1, Math.round(sourceCanvas.width * scale));
-      const height = Math.max(1, Math.round(sourceCanvas.height * scale));
-      const canvas = document.createElement("canvas");
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return null;
-      ctx.drawImage(sourceCanvas, 0, 0, width, height);
-      for (const quality of [0.85, 0.7, 0.55]) {
-        const dataUrl = canvas.toDataURL("image/jpeg", quality);
-        const prefix = "data:image/jpeg;base64,";
-        if (!dataUrl.startsWith(prefix)) continue;
-        const data = dataUrl.slice(prefix.length);
-        if (getBase64DecodedByteLength(data) <= LIVE_VOICE_MAX_SNAPSHOT_BYTES) {
-          return { mimeType: "image/jpeg", data };
-        }
-      }
-      return null;
+      return encodeSnapshot(sourceCanvas, sourceCanvas.width, sourceCanvas.height, maxEdge, [0.85, 0.7, 0.55]);
     }
     const track = this.cameraStream.getVideoTracks().find((item) => item.readyState === "live" && item.enabled);
     if (!track || !this.captureVideo) return null;
@@ -1314,37 +1306,13 @@ export class LiveVoiceBrowser {
       );
     }
     if (video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) return null;
-    const scale = Math.min(1, maxEdge / Math.max(video.videoWidth, video.videoHeight));
-    const width = Math.max(1, Math.round(video.videoWidth * scale));
-    const height = Math.max(1, Math.round(video.videoHeight * scale));
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return null;
-    ctx.drawImage(video, 0, 0, width, height);
-    for (const quality of [0.82, 0.65, 0.5]) {
-      const dataUrl = canvas.toDataURL("image/jpeg", quality);
-      const prefix = "data:image/jpeg;base64,";
-      if (!dataUrl.startsWith(prefix)) continue;
-      const data = dataUrl.slice(prefix.length);
-      if (getBase64DecodedByteLength(data) <= LIVE_VOICE_MAX_SNAPSHOT_BYTES) {
-        return { mimeType: "image/jpeg", data };
-      }
-    }
-    return null;
+    return encodeSnapshot(video, video.videoWidth, video.videoHeight, maxEdge, [0.82, 0.65, 0.5]);
   }
 
   async playAudio(): Promise<void> {
     if (this.stopped) return;
     this.audioMixer?.resume();
-    if (this.audioContext.state === "suspended") {
-      void this.audioContext.resume().catch((error) => {
-        log.warn("Optional speaking analyser could not resume", {
-          error: error instanceof Error ? error.name : "unknown",
-        });
-      });
-    }
+    this.resumeSpeakingAnalyser();
     try {
       await this.audio.play();
       if (!this.stopped) this.update.playbackBlocked(false);

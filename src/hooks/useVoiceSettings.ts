@@ -8,9 +8,20 @@ import {
 } from "@/shared";
 import type {
   VoiceCapability,
+  VoiceCapabilityStatus,
   VoiceSettings,
   VoiceSettingsUpdate,
 } from "@/shared";
+
+function createDefaultCapability(): VoiceCapabilityStatus {
+  return {
+    configured: false,
+    validated: false,
+    state: "unconfigured",
+    checkedAt: null,
+    error: null,
+  };
+}
 
 function createDefaultSettings(): VoiceSettings {
   return {
@@ -22,27 +33,9 @@ function createDefaultSettings(): VoiceSettings {
     },
     languageHints: [...DEFAULT_VOICE_LANGUAGE_HINTS],
     capabilities: {
-      transcription: {
-        configured: false,
-        validated: false,
-        state: "unconfigured",
-        checkedAt: null,
-        error: null,
-      },
-      text: {
-        configured: false,
-        validated: false,
-        state: "unconfigured",
-        checkedAt: null,
-        error: null,
-      },
-      live: {
-        configured: false,
-        validated: false,
-        state: "unconfigured",
-        checkedAt: null,
-        error: null,
-      },
+      transcription: createDefaultCapability(),
+      text: createDefaultCapability(),
+      live: createDefaultCapability(),
     },
     piper: { available: false },
     live: {
@@ -142,12 +135,7 @@ function getSnapshot(): VoiceSettingsStoreState {
   return state;
 }
 
-export interface UseVoiceSettingsResult {
-  settings: VoiceSettings;
-  loading: boolean;
-  saving: boolean;
-  validating: VoiceCapability | null;
-  error: string | null;
+export interface UseVoiceSettingsResult extends VoiceSettingsStoreState {
   updateSettings: (update: VoiceSettingsUpdate) => Promise<VoiceSettings>;
   validateCapability: (capability: VoiceCapability) => Promise<VoiceSettings>;
 }
@@ -221,11 +209,7 @@ export function useVoiceSettings({ enabled = true }: { enabled?: boolean } = {})
   }, []);
 
   return {
-    settings: snapshot.settings,
-    loading: snapshot.loading,
-    saving: snapshot.saving,
-    validating: snapshot.validating,
-    error: snapshot.error,
+    ...snapshot,
     updateSettings,
     validateCapability,
   };

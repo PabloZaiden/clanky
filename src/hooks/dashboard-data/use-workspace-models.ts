@@ -48,7 +48,6 @@ export function useWorkspaceModels(): UseWorkspaceModelsResult {
   const [lastModel, setLastModel] = useState<ModelConfig | null>(null);
   const [modelsWorkspaceId, setModelsWorkspaceId] = useState<string | null>(null);
 
-  const modelsRequestIdRef = useRef(0);
   const modelsAbortControllerRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -93,7 +92,6 @@ export function useWorkspaceModels(): UseWorkspaceModelsResult {
     workspaceId: string | null,
     onError?: ToastService["error"],
   ) => {
-    const requestId = ++modelsRequestIdRef.current;
     modelsAbortControllerRef.current?.abort();
     setModelsWorkspaceId(workspaceId);
     setModels([]);
@@ -135,7 +133,7 @@ export function useWorkspaceModels(): UseWorkspaceModelsResult {
           return { recent: null };
         }),
       ]);
-      if (controller.signal.aborted || requestId !== modelsRequestIdRef.current) {
+      if (controller.signal.aborted) {
         return;
       }
       setModels(data);
@@ -148,22 +146,19 @@ export function useWorkspaceModels(): UseWorkspaceModelsResult {
         workspaceId,
         error: String(error),
       });
-      if (requestId === modelsRequestIdRef.current) {
+      if (!controller.signal.aborted) {
         setModels([]);
         setRecentWorkspaceModel(null);
-        if (!controller.signal.aborted) {
-          onError?.(String(error));
-        }
+        onError?.(String(error));
       }
     } finally {
-      if (!controller.signal.aborted && requestId === modelsRequestIdRef.current) {
+      if (!controller.signal.aborted) {
         setModelsLoading(false);
       }
     }
   }, []);
 
   const resetModels = useCallback(() => {
-    modelsRequestIdRef.current += 1;
     modelsAbortControllerRef.current?.abort();
     modelsAbortControllerRef.current = null;
     setModels([]);

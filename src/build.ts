@@ -127,9 +127,7 @@ const permissionWorkerSource = await permissionWorkerOutput.text();
 const client = await buildClient();
 const clientArtifacts = collectClientArtifactsFromBrowserBuild(client);
 const frontendRevision = resolveGitRevision() ?? deriveFallbackRevision(CLANKY_VERSION, clientArtifacts);
-const frontendPackageMeta = await createEmbeddedFrontendPackageMeta({
-  revision: frontendRevision,
-});
+const frontendPackageMeta = await createEmbeddedFrontendPackageMeta(frontendRevision);
 const frontendPackageMetaJson = JSON.stringify(frontendPackageMeta);
 const define = {
   "process.env.NODE_ENV": JSON.stringify("production"),

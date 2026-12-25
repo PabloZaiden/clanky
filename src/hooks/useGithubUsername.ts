@@ -48,8 +48,7 @@ export function useGithubUsername({ enabled = true }: { enabled?: boolean } = {}
   }, []);
 
   const handlePreferenceError = useCallback((context: PreferenceErrorContext<string>) => {
-    const action = context.operation === "load" ? "load" : "save";
-    log.error(`Failed to ${action} GitHub username`, {
+    log.error(`Failed to ${context.operation} GitHub username`, {
       error: String(context.error),
     });
   }, []);

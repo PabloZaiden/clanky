@@ -43,7 +43,6 @@ export function TerminalSessionDetails({
     loading,
     error,
     notFound,
-    deleteSession: _deleteSession,
     refresh,
   } = useTerminalSession(terminalSessionId);
   useEffect(() => {

@@ -59,24 +59,20 @@ export interface UseTranscriptResourceOptions<TResource, TSnapshot> {
   resourceState?: TranscriptResourceState<TResource>;
   decodeSnapshot: (snapshot: TSnapshot) => TranscriptResourceSnapshot<TResource>;
   mergeResource?: (current: TResource | null, incoming: TResource) => TResource;
-  isResourcePresentationEqual?: (current: TResource | null, next: TResource | null) => boolean;
 }
 
 export interface UseTranscriptResourceResult<TResource> {
   resource: TResource | null;
-  getResource: () => TResource | null;
   setResource: Dispatch<SetStateAction<TResource | null>>;
   transcript: ChatTranscript;
   loading: boolean;
   loadingTranscript: boolean;
   error: string | null;
   notFound: boolean;
-  setError: Dispatch<SetStateAction<string | null>>;
   refresh: () => Promise<void>;
   loadMoreTranscript: () => Promise<void>;
   loadFullTranscript: () => Promise<void>;
   loadToolDetails: (toolCallId: string, signal?: AbortSignal) => Promise<ToolCallData | null>;
-  clearResource: (error?: string) => void;
   realtimeStatus: "connecting" | "open" | "closed";
 }
 
@@ -190,7 +186,7 @@ export function useTranscriptResource<TResource, TSnapshot>(
     if (resolved !== null) setNotFound(false);
     const external = settings.current.resourceState;
     if (external) external.setResource(resolved);
-    else if (!settings.current.isResourcePresentationEqual?.(current, resolved)) setLocalResource(resolved);
+    else setLocalResource(resolved);
   }, [getResource]);
   const setTranscript = useCallback<Dispatch<SetStateAction<ChatTranscript>>>((next) => {
     const resolved = typeof next === "function" ? next(transcriptRef.current) : next;
@@ -456,8 +452,8 @@ export function useTranscriptResource<TResource, TSnapshot>(
 
   return {
     resource: resourceState ? resourceState.resource : localResource,
-    getResource, setResource, transcript, loading, loadingTranscript,
+    setResource, transcript, loading, loadingTranscript,
     error: error ?? visibleMetadataError, notFound,
-    setError, refresh, loadMoreTranscript, loadFullTranscript, loadToolDetails, clearResource, realtimeStatus,
+    refresh, loadMoreTranscript, loadFullTranscript, loadToolDetails, realtimeStatus,
   };
 }

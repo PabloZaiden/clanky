@@ -2,9 +2,6 @@ import type {
   FileExplorerRequestOperation,
   FileExplorerRequestScope,
 } from "./file-explorer-request-scope";
-import {
-  combineFileExplorerAbortSignals,
-} from "./file-explorer-request-scope";
 import type { FileExplorerOperation } from "./file-explorer-types";
 
 export interface FileExplorerMutationOwner {
@@ -23,7 +20,6 @@ export interface FileExplorerMutationCoordinator {
   begin: (
     scope: FileExplorerRequestScope,
     kind: FileExplorerOperation,
-    externalSignal?: AbortSignal,
   ) => FileExplorerMutationBeginResult;
   isCurrent: (
     scope: FileExplorerRequestScope,
@@ -48,7 +44,6 @@ export function createFileExplorerMutationCoordinator(): FileExplorerMutationCoo
     begin: (
       scope: FileExplorerRequestScope,
       kind: FileExplorerOperation,
-      externalSignal?: AbortSignal,
     ): FileExplorerMutationBeginResult => {
       if (!scope.isCurrent()) {
         return { owner: null, reason: "inactive" };
@@ -62,14 +57,11 @@ export function createFileExplorerMutationCoordinator(): FileExplorerMutationCoo
       }
 
       const controller = new AbortController();
-      const operationSignal = externalSignal
-        ? combineFileExplorerAbortSignals(controller.signal, externalSignal)
-        : controller.signal;
       const owner: FileExplorerMutationOwner = {
         kind,
         targetKey: scope.targetKey,
         controller,
-        operation: scope.createOperation(operationSignal),
+        operation: scope.createOperation(controller.signal),
       };
       activeOwner = owner;
       return { owner, reason: "started" };

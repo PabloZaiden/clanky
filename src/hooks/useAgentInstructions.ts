@@ -4,10 +4,10 @@ import type { AgentInstructions } from "@/contracts/schemas/preferences";
 import { CLANKY_REALTIME_RESOURCES } from "@/shared/realtime";
 import { apiRequest } from "../lib/api-client";
 
-export function useAgentInstructions(enabled = true) {
+export function useAgentInstructions() {
   const [saving, setSaving] = useState(false);
   const query = useLiveQuery({
-    enabled,
+    enabled: true,
     load: (signal) => apiRequest<AgentInstructions>("/api/preferences/agent-instructions", {
       signal,
       action: "Load agent instructions",
@@ -37,5 +37,3 @@ export function useAgentInstructions(enabled = true) {
 
   return { ...query, saving, save };
 }
-
-export type UseAgentInstructionsResult = ReturnType<typeof useAgentInstructions>;

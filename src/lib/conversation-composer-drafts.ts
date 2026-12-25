@@ -15,10 +15,6 @@ const CONVERSATION_COMPOSER_DRAFT_STORAGE_PREFIX = "clanky.conversationComposerD
 const CONVERSATION_COMPOSER_DRAFT_VERSION = 1 as const;
 const CONVERSATION_COMPOSER_DRAFT_DEBOUNCE_MS = 400;
 
-type DraftTimeoutHandle = number | ReturnType<typeof setTimeout>;
-type DraftSetTimeout = (callback: () => void, delay: number) => DraftTimeoutHandle;
-type DraftClearTimeout = (timeoutId: DraftTimeoutHandle) => void;
-
 export interface StoredConversationComposerDraftData {
   message: string;
   attachments: MessageAttachment[];
@@ -33,22 +29,6 @@ interface StoredConversationComposerDraft {
   version: typeof CONVERSATION_COMPOSER_DRAFT_VERSION;
   message: string;
   attachments?: MessageAttachment[];
-}
-
-export interface ConversationComposerDraftStorageLike {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-  removeItem(key: string): void;
-}
-
-export interface ConversationComposerDraftDependencies {
-  storage?: ConversationComposerDraftStorageLike;
-}
-
-export interface ConversationComposerDraftPersistenceDependencies
-  extends ConversationComposerDraftDependencies {
-  setTimeout?: DraftSetTimeout;
-  clearTimeout?: DraftClearTimeout;
 }
 
 export interface ConversationComposerDraftPersistence {
@@ -179,10 +159,7 @@ function isStoredConversationComposerDraft(
   return true;
 }
 
-function removeStoredDraft(
-  storage: ConversationComposerDraftStorageLike,
-  storageKey: string,
-): void {
+function removeStoredDraft(storage: Storage, storageKey: string): void {
   try {
     storage.removeItem(storageKey);
   } catch (error) {
@@ -195,17 +172,16 @@ function removeStoredDraft(
 
 export function getStoredConversationComposerDraft(
   conversationId: string,
-  dependencies: ConversationComposerDraftDependencies = {},
 ): StoredConversationComposerDraftData | null {
   if (!conversationId.trim()) {
     return null;
   }
   if (isSharedConversation(conversationId)) {
-    clearStoredConversationComposerDraft(conversationId, dependencies);
+    clearStoredConversationComposerDraft(conversationId);
     return null;
   }
 
-  const storage = dependencies.storage ?? resolveStorage();
+  const storage = resolveStorage();
   if (!storage) {
     return null;
   }
@@ -259,17 +235,16 @@ export function getStoredConversationComposerDraft(
 export function saveStoredConversationComposerDraft(
   conversationId: string,
   input: string | ConversationComposerDraftInput,
-  dependencies: ConversationComposerDraftDependencies = {},
 ): void {
   if (!conversationId.trim()) {
     return;
   }
   if (isSharedConversation(conversationId)) {
-    clearStoredConversationComposerDraft(conversationId, dependencies);
+    clearStoredConversationComposerDraft(conversationId);
     return;
   }
 
-  const storage = dependencies.storage ?? resolveStorage();
+  const storage = resolveStorage();
   if (!storage) {
     return;
   }
@@ -317,15 +292,12 @@ export function saveStoredConversationComposerDraft(
   }
 }
 
-export function clearStoredConversationComposerDraft(
-  conversationId: string,
-  dependencies: ConversationComposerDraftDependencies = {},
-): void {
+export function clearStoredConversationComposerDraft(conversationId: string): void {
   if (!conversationId.trim()) {
     return;
   }
 
-  const storage = dependencies.storage ?? resolveStorage();
+  const storage = resolveStorage();
   if (!storage) {
     return;
   }
@@ -335,13 +307,10 @@ export function clearStoredConversationComposerDraft(
 
 export function createConversationComposerDraftPersistence(
   conversationId: string,
-  dependencies: ConversationComposerDraftPersistenceDependencies = {},
 ): ConversationComposerDraftPersistence {
-  const scheduleTimeout = dependencies.setTimeout ?? globalThis.setTimeout;
-  const clearTimeout = dependencies.clearTimeout ?? globalThis.clearTimeout;
   const scope = getClientStorageScope();
   let latestDraft: StoredConversationComposerDraftData = { message: "", attachments: [] };
-  let timeoutHandle: DraftTimeoutHandle | null = null;
+  let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
   let dirty = false;
 
   function cancelScheduledWrite(): void {
@@ -360,7 +329,7 @@ export function createConversationComposerDraftPersistence(
     }
 
     dirty = false;
-    saveStoredConversationComposerDraft(conversationId, latestDraft, dependencies);
+    saveStoredConversationComposerDraft(conversationId, latestDraft);
   }
 
   return {
@@ -368,7 +337,7 @@ export function createConversationComposerDraftPersistence(
       latestDraft = normalizeDraftInput(draft);
       dirty = true;
       cancelScheduledWrite();
-      timeoutHandle = scheduleTimeout(() => {
+      timeoutHandle = setTimeout(() => {
         timeoutHandle = null;
         flush();
       }, CONVERSATION_COMPOSER_DRAFT_DEBOUNCE_MS);
@@ -378,7 +347,7 @@ export function createConversationComposerDraftPersistence(
       cancelScheduledWrite();
       dirty = false;
       latestDraft = { message: "", attachments: [] };
-      clearStoredConversationComposerDraft(conversationId, dependencies);
+      clearStoredConversationComposerDraft(conversationId);
     },
   };
 }

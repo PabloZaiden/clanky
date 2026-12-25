@@ -39,12 +39,10 @@ export function useFileExplorer(
   options?: {
     enabled?: boolean;
     loadFullTree?: boolean;
-    pollIntervalMs?: number;
   },
 ): UseFileExplorerResult {
   const enabled = options?.enabled ?? true;
   const loadFullTree = options?.loadFullTree ?? true;
-  const pollIntervalMs = options?.pollIntervalMs ?? 5000;
   const lifecycleKey = JSON.stringify([enabled, loadFullTree]);
   const scope = useFileExplorerRequestScope(target, lifecycleKey);
   const [error, setError] = useState<string | null>(null);
@@ -75,7 +73,6 @@ export function useFileExplorer(
     clearError,
   });
   const document = useFileExplorerDocument(scope, tree, {
-    pollIntervalMs,
     savingFileRef,
     conflicts,
     onError: applyErrorState,

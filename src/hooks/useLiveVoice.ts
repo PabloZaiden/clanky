@@ -21,8 +21,7 @@ import {
 } from "../lib/live-voice-native-bridge";
 import {
   cancelLiveVoiceCues,
-  playLiveVoiceCloseCue,
-  playLiveVoiceStartCue,
+  playLiveVoiceCue,
   primeLiveVoiceCues,
 } from "../lib/live-voice-cues";
 import { acquireVoiceAudio } from "../lib/voice-audio-ownership";
@@ -37,7 +36,7 @@ export interface LastSessionAppAudio {
 export type LastSessionVideo =
   | { kind: "camera"; deviceId?: string; label: string }
   | { kind: "display"; displayId: number; label: string }
-  | { kind: "window"; windowId: number; bundleId?: string; appName: string; title: string; label: string; iconDataUrl?: string };
+  | { kind: "window"; windowId: number; bundleId?: string; appName: string; label: string; iconDataUrl?: string };
 
 interface SessionMediaMemory {
   appAudio: LastSessionAppAudio | null;
@@ -156,11 +155,10 @@ export interface UseLiveVoiceResult extends LiveVoiceUiState {
   toggleCameraPreviewMinimized: () => void;
   enableNativeSystemAudio: () => Promise<void>;
   disableAppAudio: () => Promise<void>;
-  resumeLastAppAudio: () => Promise<void>;
   resumeLastVideo: () => Promise<void>;
   resumeLastSessionMedia: () => Promise<void>;
   checkNativeScreenPermission: () => Promise<LiveVoiceNativePermissionStatus | null>;
-  requestNativeScreenPermission: () => Promise<LiveVoiceNativePermissionStatus | null>;
+  requestNativeScreenPermission: () => Promise<void>;
   openNativeScreenSettings: () => Promise<void>;
   listNativeMediaSources: () => Promise<LiveVoiceShareableSources | null>;
   playAudio: () => Promise<void>;
@@ -199,7 +197,7 @@ export function useLiveVoice(options: {
     if (!call) return;
     if (call.ending) return await call.ending;
     if (endOptions?.playCue !== false) {
-      playLiveVoiceCloseCue();
+      playLiveVoiceCue("close");
     }
     call.controller.abort();
     clearTimeout(call.timer);
@@ -446,7 +444,7 @@ export function useLiveVoice(options: {
         paused: call.activityGeneration === 0 ? (browser.callState?.paused ?? false) : current.paused,
       }));
       if (!initialPaused) {
-        playLiveVoiceStartCue();
+        playLiveVoiceCue("start");
       }
       let heartbeatInFlight = false;
       let heartbeatDirty = false;
@@ -467,24 +465,18 @@ export function useLiveVoice(options: {
                 headers: { "Content-Type": "application/json" }, action: "Check Live voice" },
             );
             if (call.ending || call.starting || active.current !== call || browser.callId !== heartbeatCallId) return;
-            if (call.activityGeneration === activityGeneration) {
-              setState((current) => ({
-                ...current,
-                mode: result.mode,
-                chatId: result.chatId,
-                chatName: result.chatName,
+            const activityUnchanged = call.activityGeneration === activityGeneration;
+            setState((current) => ({
+              ...current,
+              mode: result.mode,
+              chatId: result.chatId,
+              chatName: result.chatName,
+              ...(activityUnchanged ? {
                 processing: result.processing,
                 paused: result.paused,
                 intention: result.intention,
-              }));
-            } else {
-              setState((current) => ({
-                ...current,
-                mode: result.mode,
-                chatId: result.chatId,
-                chatName: result.chatName,
-              }));
-            }
+              } : {}),
+            }));
             if (["closed", "failed"].includes(result.status)) {
               call.failed = result.error ?? undefined;
               await endRef.current();
@@ -666,12 +658,6 @@ export function useLiveVoice(options: {
     if (!bridge) return null;
     try { return await bridge.listSources(); } catch { return null; }
   }, []);
-  const resumeLastAppAudio = useCallback(async (): Promise<void> => {
-    const saved = sessionMediaMemory.appAudio;
-    const call = active.current;
-    if (!saved || !call || call.starting || call.ending) return;
-    await enableNativeSystemAudio();
-  }, [enableNativeSystemAudio]);
   const resumeLastVideo = useCallback(async (): Promise<void> => {
     const saved = sessionMediaMemory.video;
     const call = active.current;
@@ -727,7 +713,6 @@ export function useLiveVoice(options: {
         windowId: exactWindow.id,
         bundleId: exactWindow.bundleId,
         appName: exactWindow.appName,
-        title: exactWindow.title,
         label: `${exactWindow.appName} — ${exactWindow.title}`,
         iconDataUrl: exactWindow.iconDataUrl ?? saved.iconDataUrl,
       },
@@ -736,7 +721,7 @@ export function useLiveVoice(options: {
   const resumeLastSessionMedia = useCallback(async (): Promise<void> => {
     const tasks: Promise<void>[] = [];
     if (sessionMediaMemory.appAudio && !state.appAudioActive && state.appAudioNative && state.appAudioSupported) {
-      tasks.push(resumeLastAppAudio());
+      tasks.push(enableNativeSystemAudio());
     }
     if (sessionMediaMemory.video && !state.cameraActive) {
       if (sessionMediaMemory.video.kind === "camera" ? state.videoSupported : state.appAudioNative) {
@@ -744,19 +729,16 @@ export function useLiveVoice(options: {
       }
     }
     await Promise.all(tasks);
-  }, [resumeLastAppAudio, resumeLastVideo, state.appAudioActive, state.appAudioNative, state.appAudioSupported, state.cameraActive, state.videoSupported]);
+  }, [enableNativeSystemAudio, resumeLastVideo, state.appAudioActive, state.appAudioNative, state.appAudioSupported, state.cameraActive, state.videoSupported]);
   const checkNativeScreenPermission = useCallback(async (): Promise<LiveVoiceNativePermissionStatus | null> => {
     const bridge = getNativeLiveVoiceMediaBridge();
     if (!bridge) return null;
     try { return await bridge.getPermission(); } catch { return null; }
   }, []);
-  const requestNativeScreenPermission = useCallback(async (): Promise<LiveVoiceNativePermissionStatus | null> => {
+  const requestNativeScreenPermission = useCallback(async (): Promise<void> => {
     const bridge = getNativeLiveVoiceMediaBridge();
-    if (!bridge) return null;
-    try {
-      await bridge.requestPermission();
-      return await bridge.getPermission();
-    } catch { return null; }
+    if (!bridge) return;
+    try { await bridge.requestPermission(); } catch { /* The source menu checks permission after the request. */ }
   }, []);
   const openNativeScreenSettings = useCallback(async (): Promise<void> => {
     const bridge = getNativeLiveVoiceMediaBridge();
@@ -785,7 +767,6 @@ export function useLiveVoice(options: {
     toggleCameraPreviewMinimized,
     enableNativeSystemAudio,
     disableAppAudio,
-    resumeLastAppAudio,
     resumeLastVideo,
     resumeLastSessionMedia,
     checkNativeScreenPermission,

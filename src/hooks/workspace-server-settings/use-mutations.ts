@@ -1,6 +1,5 @@
 import { useCallback, useEffect } from "react";
 import { createLogger, useAsyncOperation } from "@pablozaiden/webapp/web";
-import type { ServerSettings } from "@/shared/settings";
 import type { UpdateWorkspaceRequest } from "@/contracts/schemas/workspace";
 import { apiRequest } from "../../lib/api-client";
 
@@ -17,11 +16,7 @@ export function useWorkspaceMutations(
   // A submitted PUT can finish after navigation, but its reads belong to the original view.
   useEffect(() => invalidate, [workspaceId, invalidate]);
 
-  const save = useCallback(async (
-    put: () => Promise<unknown>,
-    failure: string,
-    refreshStatus: boolean,
-  ): Promise<boolean> => {
+  const updateWorkspace = useCallback(async (request: UpdateWorkspaceRequest): Promise<boolean> => {
     if (!workspaceId) {
       setError("No workspace selected");
       return false;
@@ -31,12 +26,19 @@ export function useWorkspaceMutations(
     if (!operation) return false;
     setError(null);
     try {
-      await put();
+      const refreshStatus = request.serverSettings !== undefined || request.executionHost !== undefined;
+      await apiRequest(`/api/workspaces/${workspaceId}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(request),
+        action: "Update workspace",
+        fallbackMessage: "Failed to update workspace",
+      });
       if (isCurrent(operation)) await fetchWorkspace();
       if (refreshStatus && isCurrent(operation)) await fetchStatus();
       return true;
     } catch (err) {
-      log.error(failure, { workspaceId, error: String(err) });
+      log.error("Failed to update workspace and settings", { workspaceId, error: String(err) });
       if (isCurrent(operation)) setError(String(err));
       return false;
     } finally {
@@ -44,41 +46,5 @@ export function useWorkspaceMutations(
     }
   }, [workspaceId, fetchWorkspace, fetchStatus, setError, start, finish, isCurrent]);
 
-  const updateSettings = useCallback((newSettings: ServerSettings) => save(
-    () => apiRequest(`/api/workspaces/${workspaceId}/server-settings`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(newSettings),
-      action: "Save workspace server settings",
-      fallbackMessage: "Failed to save settings",
-    }),
-    "Failed to update workspace server settings",
-    true,
-  ), [workspaceId, save]);
-
-  const updateName = useCallback((name: string) => save(
-    () => apiRequest(`/api/workspaces/${workspaceId}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name }),
-      action: "Update workspace name",
-      fallbackMessage: "Failed to update name",
-    }),
-    "Failed to update workspace name",
-    false,
-  ), [workspaceId, save]);
-
-  const updateWorkspace = useCallback((request: UpdateWorkspaceRequest) => save(
-    () => apiRequest(`/api/workspaces/${workspaceId}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(request),
-      action: "Update workspace",
-      fallbackMessage: "Failed to update workspace",
-    }),
-    "Failed to update workspace and settings",
-    request.serverSettings !== undefined || request.executionHost !== undefined,
-  ), [workspaceId, save]);
-
-  return { saving, updateSettings, updateName, updateWorkspace };
+  return { saving, updateWorkspace };
 }

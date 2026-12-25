@@ -4,64 +4,38 @@
  * adaptive echo suppression on the external application branch.
  */
 
-export interface EchoSuppressorOptions {
-  /** Sliding window (ms) to remember Clanky's recent outgoing speech for round-trip echo delay. */
-  echoWindowMs?: number;
-  /** Minimum reference RMS treated as active Clanky speech. */
-  refActiveThreshold?: number;
-  /** Expected upper bound of echo return relative to recent Clanky reference peak. */
-  echoReturnRatio?: number;
-  /** Floor for echo suppression ceiling when Clanky is actively speaking. */
-  minEchoCeiling?: number;
-  /** Ratio above recent reference peak that qualifies as envelope double-talk / barge-in. */
-  doubleTalkRatio?: number;
-  /** Absolute minimum app-audio RMS required to break through as envelope barge-in while Clanky speaks. */
-  minDoubleTalkRms?: number;
-  /** Residual gain while suppressing echo (0 = full mute of echo return). */
-  suppressedGain?: number;
-  /** Attack time constant (ms) when ducking echo. */
-  attackMs?: number;
-  /** Release time constant (ms) when restoring unity gain after echo window expires. */
-  releaseMs?: number;
-  /** Internal sample rate (Hz) used for lag tracking and NLMS echo subtraction. */
-  aecSampleRate?: number;
-  /** Number of adaptive FIR filter taps at aecSampleRate. */
-  nlmsTaps?: number;
-  /** NLMS normalized step size (0 < mu <= 1). */
-  nlmsStepSize?: number;
-}
-
-export interface EchoSuppressorStats {
-  currentGain: number;
-  recentRefPeak: number;
-  referenceActive: boolean;
-  estimatedLagMs: number;
-  nlmsActive: boolean;
-  suppressedFrames: number;
-  passedFrames: number;
-  bargeInFrames: number;
-}
-
 export interface LiveVoiceInputLevels {
   mic: number;
   app: number;
   combined: number;
 }
 
-const DEFAULT_ECHO_OPTIONS: Required<EchoSuppressorOptions> = {
+const ECHO_SETTINGS = {
+  /** Sliding window (ms) to remember Clanky's recent outgoing speech for round-trip echo delay. */
   echoWindowMs: 1_000,
+  /** Minimum reference RMS treated as active Clanky speech. */
   refActiveThreshold: 0.012,
+  /** Expected upper bound of echo return relative to recent Clanky reference peak. */
   echoReturnRatio: 0.85,
+  /** Floor for echo suppression ceiling when Clanky is actively speaking. */
   minEchoCeiling: 0.015,
+  /** Ratio above recent reference peak that qualifies as envelope double-talk / barge-in. */
   doubleTalkRatio: 1.35,
+  /** Absolute minimum app-audio RMS required to break through as envelope barge-in while Clanky speaks. */
   minDoubleTalkRms: 0.055,
+  /** Residual gain while suppressing echo (0 = full mute of echo return). */
   suppressedGain: 0.0,
+  /** Attack time constant (ms) when ducking echo. */
   attackMs: 12,
+  /** Release time constant (ms) when restoring unity gain after echo window expires. */
   releaseMs: 110,
+  /** Internal sample rate (Hz) used for lag tracking and NLMS echo subtraction. */
   aecSampleRate: 8_000,
+  /** Number of adaptive FIR filter taps at aecSampleRate. */
   nlmsTaps: 64,
+  /** NLMS normalized step size (0 < mu <= 1). */
   nlmsStepSize: 0.6,
-};
+} as const;
 
 const NLMS_PRE_TAPS = 16;
 const NLMS_EPS = 1e-4;
@@ -95,7 +69,7 @@ function normalizeMeterLevel(rms: number): number {
  * on heavily transcoded/non-linear echo or RMS-only telemetry.
  */
 export class AppAudioEchoSuppressor {
-  private readonly opts: Required<EchoSuppressorOptions>;
+  private readonly opts = ECHO_SETTINGS;
   private readonly refHistory: Array<{ rms: number; dtMs: number }> = [];
   private refWindowTotalMs = 0;
   private readonly refRingSize: number;
@@ -107,15 +81,9 @@ export class AppAudioEchoSuppressor {
   private readonly weights: Float32Array;
   private estimatedLagSamples = 0;
   private lagLocked = false;
-  private blocksSinceLagScan = 0;
-  private nlmsActive = false;
   private currentGain = 1.0;
-  private suppressedFrames = 0;
-  private passedFrames = 0;
-  private bargeInFrames = 0;
 
-  constructor(options: EchoSuppressorOptions = {}) {
-    this.opts = { ...DEFAULT_ECHO_OPTIONS, ...options };
+  constructor() {
     const ringSamples = Math.max(
       this.opts.nlmsTaps * 4,
       Math.ceil(((this.opts.echoWindowMs + 150) / 1000) * this.opts.aecSampleRate),
@@ -138,14 +106,13 @@ export class AppAudioEchoSuppressor {
     }
   }
 
-  pushReferenceSamples(samples: ArrayLike<number>, sampleRate: number): number {
+  pushReferenceSamples(samples: ArrayLike<number>, sampleRate: number): void {
     const rms = computeRms(samples);
     const dtMs = sampleRate > 0 ? (samples.length / sampleRate) * 1000 : 20;
     this.pushReferenceRms(rms, dtMs);
     if (samples.length > 0 && sampleRate > 0) {
       this.appendReferencePcm(samples, sampleRate);
     }
-    return rms;
   }
 
   private appendReferencePcm(samples: ArrayLike<number>, sampleRate: number): void {
@@ -230,40 +197,35 @@ export class AppAudioEchoSuppressor {
     }
 
     // Coarse search across the full RTT window when unlocked or local tracking lost correlation.
-    if (!this.lagLocked || bestCorr < 0.35 || this.blocksSinceLagScan >= 20) {
-      this.blocksSinceLagScan = 0;
-      let scanLag = bestLag;
-      let scanCorr = bestCorr;
-      for (let lag = 0; lag <= maxLag; lag += LAG_SEARCH_STEP) {
-        const c = evalLag(lag);
-        if (c > scanCorr) {
-          scanCorr = c;
-          scanLag = lag;
-        }
+    let scanLag = bestLag;
+    let scanCorr = bestCorr;
+    for (let lag = 0; lag <= maxLag; lag += LAG_SEARCH_STEP) {
+      const c = evalLag(lag);
+      if (c > scanCorr) {
+        scanCorr = c;
+        scanLag = lag;
       }
-      // Fine refinement +/- LAG_SEARCH_STEP around coarse peak at 1-sample resolution.
-      const fineStart = Math.max(0, scanLag - LAG_SEARCH_STEP);
-      const fineEnd = Math.min(maxLag, scanLag + LAG_SEARCH_STEP);
-      for (let lag = fineStart; lag <= fineEnd; lag += 1) {
-        const c = evalLag(lag);
-        if (c > scanCorr) {
-          scanCorr = c;
-          scanLag = lag;
-        }
+    }
+    // Fine refinement +/- LAG_SEARCH_STEP around coarse peak at 1-sample resolution.
+    const fineStart = Math.max(0, scanLag - LAG_SEARCH_STEP);
+    const fineEnd = Math.min(maxLag, scanLag + LAG_SEARCH_STEP);
+    for (let lag = fineStart; lag <= fineEnd; lag += 1) {
+      const c = evalLag(lag);
+      if (c > scanCorr) {
+        scanCorr = c;
+        scanLag = lag;
       }
-      if ((!this.lagLocked && scanCorr >= 0.50) || (this.lagLocked && bestCorr < 0.35 && scanCorr >= 0.55)) {
-        if (Math.abs(scanLag - this.estimatedLagSamples) > NLMS_PRE_TAPS) {
-          this.weights.fill(0);
-        }
-        this.estimatedLagSamples = scanLag;
-        this.lagLocked = true;
-        return { lag: this.estimatedLagSamples, corr: scanCorr };
+    }
+    if (scanCorr >= (this.lagLocked ? 0.55 : 0.50)) {
+      if (Math.abs(scanLag - this.estimatedLagSamples) > NLMS_PRE_TAPS) {
+        this.weights.fill(0);
       }
-      if (!this.lagLocked) {
-        return { lag: scanLag, corr: scanCorr };
-      }
-    } else {
-      this.blocksSinceLagScan += 1;
+      this.estimatedLagSamples = scanLag;
+      this.lagLocked = true;
+      return { lag: this.estimatedLagSamples, corr: scanCorr };
+    }
+    if (!this.lagLocked) {
+      return { lag: scanLag, corr: scanCorr };
     }
 
     return { lag: this.estimatedLagSamples, corr: bestCorr };
@@ -282,14 +244,12 @@ export class AppAudioEchoSuppressor {
     return this.recentReferencePeak >= this.opts.refActiveThreshold;
   }
 
-  computeGain(appRms: number, dtMs: number): { gain: number; suppressed: boolean; bargeIn: boolean } {
+  private computeGain(appRms: number, dtMs: number): number {
     const safeDt = Number.isFinite(dtMs) && dtMs > 0 ? Math.min(dtMs, 250) : 20;
     const refPeak = this.recentReferencePeak;
     const refActive = refPeak >= this.opts.refActiveThreshold;
 
     let targetGain = 1.0;
-    let suppressed = false;
-    let bargeIn = false;
 
     if (refActive) {
       const doubleTalkThreshold = Math.max(
@@ -303,43 +263,27 @@ export class AppAudioEchoSuppressor {
 
       if (appRms >= doubleTalkThreshold) {
         targetGain = 1.0;
-        bargeIn = true;
       } else if (appRms <= echoCeiling) {
         targetGain = this.opts.suppressedGain;
-        suppressed = true;
       } else {
         // Smooth transition zone between expected echo ceiling and confident double-talk.
         const span = Math.max(0.0001, doubleTalkThreshold - echoCeiling);
         const ratio = Math.min(1, Math.max(0, (appRms - echoCeiling) / span));
         targetGain = this.opts.suppressedGain + ratio * (1.0 - this.opts.suppressedGain);
-        suppressed = targetGain < 0.5;
       }
     }
 
-    return this.applySmoothedGain(targetGain, safeDt, suppressed, bargeIn);
+    return this.applySmoothedGain(targetGain, safeDt);
   }
 
-  private applySmoothedGain(
-    targetGain: number,
-    dtMs: number,
-    suppressed: boolean,
-    bargeIn: boolean,
-  ): { gain: number; suppressed: boolean; bargeIn: boolean } {
+  private applySmoothedGain(targetGain: number, dtMs: number): number {
     const tau = targetGain < this.currentGain ? this.opts.attackMs : this.opts.releaseMs;
     const coeff = tau <= 0 ? 1 : 1 - Math.exp(-dtMs / tau);
     this.currentGain += (targetGain - this.currentGain) * coeff;
     if (this.currentGain < 0.0005 && targetGain === 0) this.currentGain = 0;
     if (this.currentGain > 0.9995 && targetGain === 1) this.currentGain = 1;
 
-    if (bargeIn) {
-      this.bargeInFrames += 1;
-    } else if (suppressed) {
-      this.suppressedFrames += 1;
-    } else {
-      this.passedFrames += 1;
-    }
-
-    return { gain: this.currentGain, suppressed, bargeIn };
+    return this.currentGain;
   }
 
   /**
@@ -347,22 +291,14 @@ export class AppAudioEchoSuppressor {
    * subtraction when PCM reference history is available, followed by residual
    * suppression and smooth gain ramping.
    */
-  processBlock(samples: Float32Array<ArrayBuffer>, sampleRate: number): {
-    output: Float32Array<ArrayBuffer>;
-    gain: number;
-    suppressed: boolean;
-    bargeIn: boolean;
-  } {
+  processBlock(samples: Float32Array<ArrayBuffer>, sampleRate: number): Float32Array<ArrayBuffer> {
     const startGain = this.currentGain;
-    const rawRms = computeRms(samples);
     const dtMs = sampleRate > 0 ? (samples.length / sampleRate) * 1000 : 20;
     const refActive = this.referenceActive;
 
     // Fast path: when Clanky is silent, pass full-bandwidth external audio unmodified.
     if (!refActive) {
-      this.nlmsActive = false;
-      const result = this.applySmoothedGain(1.0, dtMs, false, false);
-      return { output: this.applyRamp(samples, startGain, result.gain), ...result };
+      return this.applyRamp(samples, startGain, this.applySmoothedGain(1.0, dtMs));
     }
 
     // Attempt linear NLMS echo subtraction whenever enough reference PCM has been recorded.
@@ -372,54 +308,18 @@ export class AppAudioEchoSuppressor {
       if (aecBlock.kind === "uncorrelated") {
         // Independent remote speech / audio that does not correlate with Clanky's reference:
         // pass through at unity gain even when quieter than Clanky so barge-in works naturally.
-        this.nlmsActive = false;
-        const result = this.applySmoothedGain(1.0, dtMs, false, rawRms >= LINEAR_BARGE_IN_MIN_RMS);
-        return { output: this.applyRamp(samples, startGain, result.gain), ...result };
+        return this.applyRamp(samples, startGain, this.applySmoothedGain(1.0, dtMs));
       }
       if (aecBlock.kind === "cancelled") {
-        this.nlmsActive = true;
-        if (aecBlock.linearDoubleTalk) {
-          // Confirmed simultaneous remote speech after linear echo cancellation: pass at unity gain.
-          const result = this.applySmoothedGain(1.0, dtMs, false, true);
-          return { output: this.applyRamp(aecBlock.cancelled, startGain, result.gain), ...result };
-        }
-        // Apply residual echo suppression against the post-AEC residual RMS.
-        const residualRms = computeRms(aecBlock.cancelled);
-        const result = this.computeGain(residualRms, dtMs);
-        return { output: this.applyRamp(aecBlock.cancelled, startGain, result.gain), ...result };
+        // Pass simultaneous remote speech at unity gain, otherwise suppress the post-AEC residual.
+        const gain = aecBlock.linearDoubleTalk
+          ? this.applySmoothedGain(1.0, dtMs)
+          : this.computeGain(computeRms(aecBlock.cancelled), dtMs);
+        return this.applyRamp(aecBlock.cancelled, startGain, gain);
       }
     }
 
-    this.nlmsActive = false;
-    const result = this.computeGain(rawRms, dtMs);
-    return { output: this.applyRamp(samples, startGain, result.gain), ...result };
-  }
-
-  /**
-   * Correlation-aware gain evaluation for the non-AudioWorklet fallback path so
-   * uncorrelated quieter participants are never silenced when PCM reference exists.
-   */
-  evaluateFallbackGain(
-    samples: Float32Array<ArrayBuffer>,
-    sampleRate: number,
-    dtMs: number,
-  ): { gain: number; suppressed: boolean; bargeIn: boolean } {
-    const rawRms = computeRms(samples);
-    if (!this.referenceActive) {
-      return this.applySmoothedGain(1.0, dtMs, false, false);
-    }
-    const minRefNeeded = Math.ceil((dtMs / 1000) * this.opts.aecSampleRate) + this.opts.nlmsTaps + 16;
-    if (sampleRate > 0 && samples.length >= 16 && this.refSampleCount >= minRefNeeded) {
-      const nearEnd = downsampleBoxcar(samples, sampleRate, this.opts.aecSampleRate);
-      if (nearEnd.length >= 16) {
-        const { corr } = this.estimateLag(nearEnd);
-        const echoCorrThreshold = this.lagLocked ? 0.35 : 0.50;
-        if (corr < echoCorrThreshold) {
-          return this.applySmoothedGain(1.0, dtMs, false, rawRms >= LINEAR_BARGE_IN_MIN_RMS);
-        }
-      }
-    }
-    return this.computeGain(rawRms, dtMs);
+    return this.applyRamp(samples, startGain, this.computeGain(computeRms(samples), dtMs));
   }
 
   private runNlmsBlock(
@@ -576,8 +476,6 @@ export class AppAudioEchoSuppressor {
     this.weights.fill(0);
     this.estimatedLagSamples = 0;
     this.lagLocked = false;
-    this.blocksSinceLagScan = 0;
-    this.nlmsActive = false;
     this.currentGain = 1.0;
   }
 
@@ -588,29 +486,7 @@ export class AppAudioEchoSuppressor {
     this.refWritePos = 0;
     this.refSampleCount = 0;
     this.refDownsampler.reset();
-    this.nearDownsampler.reset();
-    this.weights.fill(0);
-    this.estimatedLagSamples = 0;
-    this.lagLocked = false;
-    this.blocksSinceLagScan = 0;
-    this.nlmsActive = false;
-    this.currentGain = 1.0;
-    this.suppressedFrames = 0;
-    this.passedFrames = 0;
-    this.bargeInFrames = 0;
-  }
-
-  getStats(): EchoSuppressorStats {
-    return {
-      currentGain: this.currentGain,
-      recentRefPeak: this.recentReferencePeak,
-      referenceActive: this.referenceActive,
-      estimatedLagMs: Math.round((this.estimatedLagSamples / this.opts.aecSampleRate) * 1000),
-      nlmsActive: this.nlmsActive,
-      suppressedFrames: this.suppressedFrames,
-      passedFrames: this.passedFrames,
-      bargeInFrames: this.bargeInFrames,
-    };
+    this.resetNearEnd();
   }
 }
 
@@ -783,31 +659,6 @@ class StreamingBoxcarDownsampler {
   }
 }
 
-function downsampleBoxcar(
-  input: ArrayLike<number>,
-  inputRate: number,
-  outputRate: number,
-): Float32Array<ArrayBuffer> {
-  const len = input.length;
-  if (!len) return new Float32Array(new ArrayBuffer(0));
-  if (inputRate <= outputRate || inputRate <= 0 || outputRate <= 0) {
-    const out = new Float32Array(new ArrayBuffer(len * 4));
-    for (let i = 0; i < len; i += 1) out[i] = input[i] ?? 0;
-    return out;
-  }
-  const ratio = inputRate / outputRate;
-  const outLength = Math.max(1, Math.round(len / ratio));
-  const out = new Float32Array(new ArrayBuffer(outLength * 4));
-  for (let i = 0; i < outLength; i += 1) {
-    const start = Math.floor(i * ratio);
-    const end = Math.min(len, Math.max(start + 1, Math.floor((i + 1) * ratio)));
-    let sum = 0;
-    for (let j = start; j < end; j += 1) sum += input[j] ?? 0;
-    out[i] = sum / (end - start);
-  }
-  return out;
-}
-
 function resampleLinear(
   input: Float32Array<ArrayBuffer>,
   inputRate: number,
@@ -828,8 +679,8 @@ function resampleLinear(
 }
 
 /**
- * Browser AudioContext mixer that combines the physical mic with an optional
- * app source (native PCM or web MediaStream), with shared mute and reference-aware echo suppression.
+ * Mixes the physical mic and optional native system audio in a browser AudioContext
+ * with shared mute and reference-aware echo suppression.
  */
 export class LiveVoiceAudioMixer {
   private readonly context: AudioContext;
@@ -843,14 +694,7 @@ export class LiveVoiceAudioMixer {
   private workletNode?: AudioWorkletNode;
   private refCaptureNode?: AudioWorkletNode;
   private workletUrl?: string;
-  private workletReady = false;
   private scheduledNextTime = 0;
-  private externalStreamSource?: MediaStreamAudioSourceNode;
-  private externalCaptureNode?: AudioWorkletNode;
-  private externalSinkGain?: GainNode;
-  private externalStreamAnalyser?: AnalyserNode;
-  private externalStreamGain?: GainNode;
-  private externalStreamScratch?: Float32Array<ArrayBuffer>;
   private referenceSource?: MediaStreamAudioSourceNode;
   private referenceAnalyser?: AnalyserNode;
   private referenceSinkGain?: GainNode;
@@ -866,7 +710,6 @@ export class LiveVoiceAudioMixer {
 
   constructor(options: {
     micStream?: MediaStream | null;
-    echoOptions?: EchoSuppressorOptions;
     onInputLevel?: (levels: LiveVoiceInputLevels) => void;
   } = {}) {
     const AudioCtx = window.AudioContext
@@ -877,7 +720,7 @@ export class LiveVoiceAudioMixer {
     this.masterGain.gain.value = 1.0;
     this.destination = this.context.createMediaStreamDestination();
     this.masterGain.connect(this.destination);
-    this.suppressor = new AppAudioEchoSuppressor(options.echoOptions);
+    this.suppressor = new AppAudioEchoSuppressor();
     this.onInputLevel = options.onInputLevel;
 
     if (options.micStream) {
@@ -898,18 +741,6 @@ export class LiveVoiceAudioMixer {
     return this.destination.stream.getAudioTracks()[0] ?? null;
   }
 
-  get isMuted(): boolean {
-    return this.muted;
-  }
-
-  get echoStats(): EchoSuppressorStats {
-    return this.suppressor.getStats();
-  }
-
-  get inputLevels(): LiveVoiceInputLevels {
-    return this.lastEmittedLevels;
-  }
-
   resume(): void {
     if (this.disposed) return;
     if (this.context.state !== "running") {
@@ -917,13 +748,7 @@ export class LiveVoiceAudioMixer {
     }
   }
 
-  attachMicrophoneStream(stream: MediaStream): void {
-    if (this.disposed) return;
-    try { this.micSource?.disconnect(); } catch {}
-    try { this.micAnalyser?.disconnect(); } catch {}
-    this.micSource = undefined;
-    this.micAnalyser = undefined;
-    this.micScratch = undefined;
+  private attachMicrophoneStream(stream: MediaStream): void {
     if (!stream.getAudioTracks().length) return;
     this.micSource = this.context.createMediaStreamSource(stream);
     this.micAnalyser = this.context.createAnalyser();
@@ -964,7 +789,7 @@ export class LiveVoiceAudioMixer {
   }
 
   private attachReferenceWorkletCapture(): void {
-    if (this.disposed || !this.workletReady || !this.referenceSource || !this.referenceSinkGain || this.refCaptureNode) {
+    if (this.disposed || !this.workletNode || !this.referenceSource || !this.referenceSinkGain || this.refCaptureNode) {
       return;
     }
     try {
@@ -996,12 +821,12 @@ export class LiveVoiceAudioMixer {
       void this.context.resume().catch(() => {});
     }
     const processed = this.suppressor.processBlock(samples, sampleRate);
-    this.lastNativeAppRms = this.muted ? 0 : computeRms(processed.output);
+    this.lastNativeAppRms = this.muted ? 0 : computeRms(processed);
     this.lastNativeAppAt = Date.now();
     if (this.muted) return;
 
-    const resampled = resampleLinear(processed.output, sampleRate, this.context.sampleRate);
-    if (this.workletReady && this.workletNode) {
+    const resampled = resampleLinear(processed, sampleRate, this.context.sampleRate);
+    if (this.workletNode) {
       this.workletNode.port.postMessage(resampled, [resampled.buffer]);
       return;
     }
@@ -1021,85 +846,12 @@ export class LiveVoiceAudioMixer {
     this.scheduledNextTime = Math.max(now + 0.01, this.scheduledNextTime) + buffer.duration;
   }
 
-  /**
-   * Attaches a browser MediaStream audio track (e.g. from getDisplayMedia)
-   * through the same NLMS adaptive echo-cancellation pipeline as native capture,
-   * falling back to a correlation-aware GainNode if AudioWorklet is unavailable.
-   */
-  attachExternalAudioStream(stream: MediaStream): void {
-    if (this.disposed) return;
-    this.detachExternalAudio();
-    if (!stream.getAudioTracks().length) return;
-    this.externalStreamSource = this.context.createMediaStreamSource(stream);
-    if (this.attachExternalWorkletCapture()) {
-      return;
-    }
-    this.externalStreamAnalyser = this.context.createAnalyser();
-    this.externalStreamAnalyser.fftSize = 1024;
-    this.externalStreamScratch = new Float32Array(new ArrayBuffer(this.externalStreamAnalyser.fftSize * 4));
-    this.externalStreamGain = this.context.createGain();
-    this.externalStreamGain.gain.value = 1.0;
-    this.externalStreamSource.connect(this.externalStreamAnalyser);
-    this.externalStreamAnalyser.connect(this.externalStreamGain);
-    this.externalStreamGain.connect(this.masterGain);
-  }
-
-  private attachExternalWorkletCapture(): boolean {
-    if (this.disposed || !this.workletReady || !this.externalStreamSource || this.externalCaptureNode) {
-      return Boolean(this.externalCaptureNode);
-    }
-    try {
-      const captureNode = new AudioWorkletNode(this.context, "clanky-ref-capture-processor", {
-        numberOfInputs: 1,
-        numberOfOutputs: 1,
-        outputChannelCount: [1],
-      });
-      const sinkGain = this.context.createGain();
-      sinkGain.gain.value = 0;
-      captureNode.port.onmessage = (event: MessageEvent) => {
-        if (this.disposed || this.externalCaptureNode !== captureNode || !(event.data instanceof Float32Array)) return;
-        const copy = new Float32Array(new ArrayBuffer(event.data.length * 4));
-        copy.set(event.data);
-        this.pushExternalPcm(copy, this.context.sampleRate);
-      };
-      // Disconnect fallback analyser/gain path if it was active while worklet initialized.
-      try { this.externalStreamAnalyser?.disconnect(); } catch {}
-      try { this.externalStreamGain?.disconnect(); } catch {}
-      this.externalStreamAnalyser = undefined;
-      this.externalStreamGain = undefined;
-      this.externalStreamScratch = undefined;
-
-      this.externalStreamSource.connect(captureNode);
-      captureNode.connect(sinkGain);
-      sinkGain.connect(this.context.destination);
-      this.externalCaptureNode = captureNode;
-      this.externalSinkGain = sinkGain;
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
   detachExternalAudio(): void {
-    if (this.externalCaptureNode) this.externalCaptureNode.port.onmessage = null;
-    try { this.externalStreamSource?.disconnect(); } catch {}
-    try { this.externalCaptureNode?.disconnect(); } catch {}
-    try { this.externalSinkGain?.disconnect(); } catch {}
-    try { this.externalStreamAnalyser?.disconnect(); } catch {}
-    try { this.externalStreamGain?.disconnect(); } catch {}
-    this.externalStreamSource = undefined;
-    this.externalCaptureNode = undefined;
-    this.externalSinkGain = undefined;
-    this.externalStreamAnalyser = undefined;
-    this.externalStreamGain = undefined;
-    this.externalStreamScratch = undefined;
     this.lastNativeAppRms = 0;
     this.lastNativeAppAt = 0;
     this.scheduledNextTime = 0;
     this.suppressor.resetNearEnd();
-    if (this.workletReady && this.workletNode) {
-      this.workletNode.port.postMessage({ type: "clear" });
-    }
+    this.workletNode?.port.postMessage({ type: "clear" });
   }
 
   setMuted(muted: boolean): void {
@@ -1154,9 +906,7 @@ export class LiveVoiceAudioMixer {
         });
         node.connect(this.masterGain);
         this.workletNode = node;
-        this.workletReady = true;
         this.attachReferenceWorkletCapture();
-        this.attachExternalWorkletCapture();
       }).catch(() => {
         // Fallback scheduled AudioBufferSourceNode path stays active automatically.
       });
@@ -1193,17 +943,7 @@ export class LiveVoiceAudioMixer {
         this.suppressor.pushReferenceSamples(this.referenceScratch, this.context.sampleRate);
       }
       let externalRms = 0;
-      if (this.externalStreamAnalyser && this.externalStreamScratch && this.externalStreamGain) {
-        this.externalStreamAnalyser.getFloatTimeDomainData(this.externalStreamScratch);
-        const appRms = computeRms(this.externalStreamScratch);
-        const { gain } = this.suppressor.evaluateFallbackGain(
-          this.externalStreamScratch,
-          this.context.sampleRate,
-          INTERVAL_MS,
-        );
-        this.externalStreamGain.gain.setTargetAtTime(gain, this.context.currentTime, 0.01);
-        externalRms = appRms * gain;
-      } else if (this.lastNativeAppAt > 0 && Date.now() - this.lastNativeAppAt < 250) {
+      if (this.lastNativeAppAt > 0 && Date.now() - this.lastNativeAppAt < 250) {
         externalRms = this.lastNativeAppRms;
       }
 

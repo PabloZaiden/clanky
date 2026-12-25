@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getVoiceAudioExtension } from "@/shared";
 import { apiRequest } from "../lib/api-client";
+import { getErrorName, isAbortError } from "../lib/request-lifecycle";
 import { acquireVoiceAudio } from "../lib/voice-audio-ownership";
 
 export const VOICE_MAX_RECORDING_MS = 10 * 60 * 1_000;
@@ -45,17 +46,6 @@ function getRecordingMimeType(): string {
   return candidates.find((candidate) => MediaRecorder.isTypeSupported(candidate)) ?? "";
 }
 
-function getErrorName(error: unknown): string | undefined {
-  if (error instanceof Error) {
-    return error.name;
-  }
-  if (typeof error === "object" && error !== null && "name" in error) {
-    const name = error.name;
-    return typeof name === "string" ? name : undefined;
-  }
-  return undefined;
-}
-
 function getRecordingErrorMessage(error: unknown): string {
   switch (getErrorName(error)) {
     case "NotAllowedError":
@@ -80,14 +70,12 @@ export function useVoiceRecorder({
   const [error, setError] = useState<string | null>(null);
   const [canRetryTranscription, setCanRetryTranscription] = useState(false);
   const recorderRef = useRef<MediaRecorder | null>(null);
-  const recorderGenerationRef = useRef<number | null>(null);
   const generationRef = useRef(0);
   const startLockGenerationRef = useRef<number | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const retainedAudioRef = useRef<Blob | null>(null);
   const recordedBytesRef = useRef(0);
-  const discardRef = useRef(false);
   const recordingErrorRef = useRef<string | null>(null);
   const startedAtRef = useRef(0);
   const timerRef = useRef<number | null>(null);
@@ -126,7 +114,6 @@ export function useVoiceRecorder({
 
   const clearRecorder = useCallback((): void => {
     recorderRef.current = null;
-    recorderGenerationRef.current = null;
     chunksRef.current = [];
     recordedBytesRef.current = 0;
     clearTimer();
@@ -195,7 +182,7 @@ export function useVoiceRecorder({
       if (!mountedRef.current || controller.signal.aborted) {
         return;
       }
-      fail(getErrorName(transcriptionError) === "AbortError"
+      fail(isAbortError(transcriptionError)
         ? "Transcription was interrupted."
         : transcriptionError instanceof Error ? transcriptionError.message : String(transcriptionError));
     } finally {
@@ -206,22 +193,14 @@ export function useVoiceRecorder({
     }
   }, [fail, releaseOwnership]);
 
-  const finalizeRecording = useCallback((
-    generation: number,
-    recorder: MediaRecorder,
-  ): void => {
-    if (
-      recorderRef.current !== recorder
-      || recorderGenerationRef.current !== generation
-    ) {
+  const finalizeRecording = useCallback((recorder: MediaRecorder): void => {
+    if (recorderRef.current !== recorder) {
       return;
     }
     const chunks = chunksRef.current;
     const mimeType = recorder?.mimeType ?? "audio/webm";
-    const discard = discardRef.current;
     const recordingError = recordingErrorRef.current;
     clearRecorder();
-    discardRef.current = false;
     recordingErrorRef.current = null;
     if (recordingError) {
       releaseOwnership();
@@ -234,12 +213,8 @@ export function useVoiceRecorder({
       }
       return;
     }
-    if (discard || !mountedRef.current) {
+    if (!mountedRef.current) {
       releaseOwnership();
-      if (mountedRef.current) {
-        setStatus("idle");
-        setError(null);
-      }
       return;
     }
     const audio = new Blob(chunks, { type: mimeType || "audio/webm" });
@@ -262,7 +237,6 @@ export function useVoiceRecorder({
   const cancel = useCallback((): void => {
     generationRef.current += 1;
     startLockGenerationRef.current = null;
-    discardRef.current = true;
     recordingErrorRef.current = null;
     requestControllerRef.current?.abort();
     retainedAudioRef.current = null;
@@ -318,7 +292,6 @@ export function useVoiceRecorder({
     setError(null);
     setElapsedMs(0);
     setStatus("requesting");
-    discardRef.current = false;
     recordingErrorRef.current = null;
     chunksRef.current = [];
     recordedBytesRef.current = 0;
@@ -339,20 +312,15 @@ export function useVoiceRecorder({
         ? new MediaRecorder(stream, { mimeType })
         : new MediaRecorder(stream);
       recorderRef.current = recorder;
-      recorderGenerationRef.current = generation;
       releaseStartLock(generation);
       startedAtRef.current = Date.now();
       recorder.ondataavailable = (event: BlobEvent) => {
-        if (
-          recorderRef.current !== recorder
-          || recorderGenerationRef.current !== generation
-        ) {
+        if (recorderRef.current !== recorder) {
           return;
         }
         if (event.data.size > 0) {
           if (recordedBytesRef.current + event.data.size > VOICE_RECORDING_MAX_BYTES) {
             recordingErrorRef.current = "The recording exceeds the 20 MB limit.";
-            discardRef.current = true;
             try {
               if (recorder.state !== "inactive") {
                 recorder.stop();
@@ -367,15 +335,11 @@ export function useVoiceRecorder({
         }
       };
       recorder.onerror = () => {
-        if (
-          recorderRef.current !== recorder
-          || recorderGenerationRef.current !== generation
-        ) {
+        if (recorderRef.current !== recorder) {
           return;
         }
         const message = "The browser could not record audio.";
         recordingErrorRef.current = message;
-        discardRef.current = true;
         try {
           if (recorder.state !== "inactive") {
             recorder.stop();
@@ -386,7 +350,7 @@ export function useVoiceRecorder({
         }
         fail(message);
       };
-      recorder.onstop = () => finalizeRecording(generation, recorder);
+      recorder.onstop = () => finalizeRecording(recorder);
       recorder.start(1_000);
       setStatus("listening");
       timerRef.current = window.setInterval(() => {
@@ -435,20 +399,9 @@ export function useVoiceRecorder({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      generationRef.current += 1;
-      startLockGenerationRef.current = null;
-      discardRef.current = true;
-      recordingErrorRef.current = null;
-      requestControllerRef.current?.abort();
-      retainedAudioRef.current = null;
-      const recorder = recorderRef.current;
-      if (recorder && recorder.state !== "inactive") {
-        recorder.stop();
-      }
-      clearRecorder();
-      releaseOwnership();
+      cancel();
     };
-  }, [clearRecorder, releaseOwnership]);
+  }, [cancel]);
 
   return {
     status,

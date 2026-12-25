@@ -6,7 +6,6 @@
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import {
   WEB_APP_CLIENT_CONFIG_PATH,
   type WebAppClientBootstrap,
@@ -211,10 +210,9 @@ export function deriveFallbackRevision(
   return hasher.digest("hex").slice(0, 40);
 }
 
-export function resolveGitRevision(options?: { envRevision?: string }): string | undefined {
+export function resolveGitRevision(): string | undefined {
   const envCandidate = (
-    options?.envRevision
-    ?? process.env["CLANKY_REVISION"]
+    process.env["CLANKY_REVISION"]
     ?? process.env["GITHUB_SHA"]
     ?? ""
   ).trim();
@@ -279,10 +277,11 @@ export async function collectCompiledClientArtifacts(): Promise<FrontendPackageF
   return artifacts;
 }
 
-export async function readRepoStaticFrontendExtras(repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..")): Promise<{
+export async function readRepoStaticFrontendExtras(): Promise<{
   faviconSvg: Uint8Array;
   privacyFiles: FrontendPackageFile[];
 }> {
+  const repoRoot = resolve(import.meta.dir, "..");
   const faviconSvg = new Uint8Array(await Bun.file(join(repoRoot, "src", "favicon.svg")).arrayBuffer());
   const privacyDir = join(repoRoot, "assets", "privacy");
   const privacyPaths = (await Array.fromAsync(new Bun.Glob("**/*").scan({ cwd: privacyDir, onlyFiles: true }))).sort();
@@ -298,15 +297,11 @@ export async function readRepoStaticFrontendExtras(repoRoot = resolve(dirname(fi
   return { faviconSvg, privacyFiles };
 }
 
-export async function createEmbeddedFrontendPackageMeta(options: {
-  revision: string;
-  builtAt?: string;
-  repoRoot?: string;
-}): Promise<EmbeddedFrontendPackageMeta> {
-  const { faviconSvg, privacyFiles } = await readRepoStaticFrontendExtras(options.repoRoot);
+export async function createEmbeddedFrontendPackageMeta(revision: string): Promise<EmbeddedFrontendPackageMeta> {
+  const { faviconSvg, privacyFiles } = await readRepoStaticFrontendExtras();
   return {
-    revision: options.revision,
-    builtAt: options.builtAt ?? new Date().toISOString(),
+    revision,
+    builtAt: new Date().toISOString(),
     faviconSvgBase64: Buffer.from(faviconSvg).toString("base64"),
     privacyFiles: privacyFiles.map(file => ({
       path: file.path,

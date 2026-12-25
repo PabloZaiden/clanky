@@ -43,12 +43,11 @@ export interface UseFileExplorerMutationsResult {
   renameNode: (
     node: WorkspaceFileNode,
     newName: string,
-    options?: { overwrite?: boolean },
   ) => Promise<WorkspaceFileEntry | null>;
   deleteNode: (node: WorkspaceFileNode) => Promise<boolean>;
   uploadFileToSelectedDirectory: (
     file: File,
-    options?: { overwrite?: boolean; signal?: AbortSignal; targetDirectory?: string },
+    options?: { targetDirectory?: string },
   ) => Promise<WorkspaceFileEntry | null>;
   saveCurrentFile: (options?: { overwrite?: boolean }) => Promise<boolean>;
   retrySaveWithOverwrite: () => Promise<boolean>;
@@ -82,9 +81,8 @@ export function useFileExplorerMutations(
 
   const beginMutation = useCallback((
     kind: FileExplorerOperation,
-    externalSignal?: AbortSignal,
   ): FileExplorerMutationOwner | null => {
-    const result = mutationCoordinatorRef.current!.begin(scope, kind, externalSignal);
+    const result = mutationCoordinatorRef.current!.begin(scope, kind);
     if (result.reason === "busy") {
       setOperationFailure({
         operation: kind,
@@ -97,6 +95,14 @@ export function useFileExplorerMutations(
 
   const isCurrentMutation = useCallback((owner: FileExplorerMutationOwner): boolean =>
     mutationCoordinatorRef.current!.isCurrent(scope, owner), [scope]);
+
+  const reportMutationFailure = useCallback((owner: FileExplorerMutationOwner, error: unknown) => {
+    setOperationFailure({
+      operation: owner.kind,
+      message: onError(error),
+      conflict: false,
+    });
+  }, [onError]);
 
   const finishMutation = useCallback((owner: FileExplorerMutationOwner): void => {
     if (!mutationCoordinatorRef.current!.finish(owner)) {
@@ -117,7 +123,7 @@ export function useFileExplorerMutations(
 
   const saveCurrentFile = useCallback(async (saveOptions?: { overwrite?: boolean }) => {
     const activeFile = document.currentFile;
-    if (!activeFile || activeFile.isImage || activeFile.isVideo || activeFile.isPdf || !scope.isCurrent()) {
+    if (!activeFile || activeFile.isImage || activeFile.isVideo || activeFile.isPdf) {
       return false;
     }
     const owner = beginMutation("save");
@@ -162,12 +168,7 @@ export function useFileExplorerMutations(
         });
         return false;
       }
-      const message = onError(requestError);
-      setOperationFailure({
-        operation: "save",
-        message,
-        conflict: false,
-      });
+      reportMutationFailure(owner, requestError);
       return false;
     } finally {
       finishMutation(owner);
@@ -179,7 +180,7 @@ export function useFileExplorerMutations(
     clearError,
     finishMutation,
     isCurrentMutation,
-    onError,
+    reportMutationFailure,
     savingFileRef,
     scope,
   ]);
@@ -187,11 +188,7 @@ export function useFileExplorerMutations(
   const renameNode = useCallback(async (
     node: WorkspaceFileNode,
     newName: string,
-    renameOptions?: { overwrite?: boolean },
   ) => {
-    if (!scope.isCurrent()) {
-      return null;
-    }
     const owner = beginMutation("rename");
     if (owner === null) {
       return null;
@@ -210,7 +207,7 @@ export function useFileExplorerMutations(
         expectedVersionToken: document.currentFile?.path === node.path
           ? document.currentFile.versionToken
           : null,
-        overwrite: renameOptions?.overwrite ?? false,
+        overwrite: false,
         startDirectory: scope.target.startDirectory ?? null,
       }, {
         signal: owner.operation.signal,
@@ -235,22 +232,14 @@ export function useFileExplorerMutations(
       if (!isCurrentMutation(owner) || isFileExplorerAbortError(requestError)) {
         return null;
       }
-      const message = onError(requestError);
-      setOperationFailure({
-        operation: "rename",
-        message,
-        conflict: false,
-      });
+      reportMutationFailure(owner, requestError);
       return null;
     } finally {
       finishMutation(owner);
     }
-  }, [beginMutation, clearError, document, finishMutation, isCurrentMutation, onError, scope, tree]);
+  }, [beginMutation, clearError, document, finishMutation, isCurrentMutation, reportMutationFailure, scope, tree]);
 
   const deleteNode = useCallback(async (node: WorkspaceFileNode) => {
-    if (!scope.isCurrent()) {
-      return false;
-    }
     const owner = beginMutation("delete");
     if (owner === null) {
       return false;
@@ -290,26 +279,18 @@ export function useFileExplorerMutations(
       if (!isCurrentMutation(owner) || isFileExplorerAbortError(requestError)) {
         return false;
       }
-      const message = onError(requestError);
-      setOperationFailure({
-        operation: "delete",
-        message,
-        conflict: false,
-      });
+      reportMutationFailure(owner, requestError);
       return false;
     } finally {
       finishMutation(owner);
     }
-  }, [beginMutation, clearError, document, finishMutation, isCurrentMutation, onError, scope, tree]);
+  }, [beginMutation, clearError, document, finishMutation, isCurrentMutation, reportMutationFailure, scope, tree]);
 
   const uploadFileToSelectedDirectory = useCallback(async (
     file: File,
-    uploadOptions?: { overwrite?: boolean; signal?: AbortSignal; targetDirectory?: string },
+    uploadOptions?: { targetDirectory?: string },
   ) => {
-    if (!scope.isCurrent()) {
-      return null;
-    }
-    const owner = beginMutation("upload", uploadOptions?.signal);
+    const owner = beginMutation("upload");
     if (owner === null) {
       return null;
     }
@@ -329,7 +310,6 @@ export function useFileExplorerMutations(
         targetDirectory,
         file,
         {
-          overwrite: uploadOptions?.overwrite ?? false,
           signal: owner.operation.signal,
           onProgress: (progress) => {
             if (isCurrentMutation(owner)) {
@@ -348,17 +328,12 @@ export function useFileExplorerMutations(
       if (!isCurrentMutation(owner) || isFileExplorerAbortError(requestError)) {
         return null;
       }
-      const message = onError(requestError);
-      setOperationFailure({
-        operation: "upload",
-        message,
-        conflict: false,
-      });
+      reportMutationFailure(owner, requestError);
       return null;
     } finally {
       finishMutation(owner);
     }
-  }, [beginMutation, clearError, finishMutation, isCurrentMutation, onError, scope, tree]);
+  }, [beginMutation, clearError, finishMutation, isCurrentMutation, reportMutationFailure, scope, tree]);
 
   const retrySaveWithOverwrite = useCallback(async () => {
     conflicts.dismissConflict();

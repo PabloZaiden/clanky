@@ -4,8 +4,7 @@ import type {
   PublicWorkspaceSummary,
   Workspace,
 } from "@/shared/workspace";
-import type { CreateWorkspaceRequest, UpdateWorkspaceRequest } from "@/contracts/schemas/workspace";
-import type { DeleteWorkspaceRequest } from "@/contracts/schemas/workspace";
+import type { CreateWorkspaceRequest, DeleteWorkspaceRequest } from "@/contracts/schemas/workspace";
 import type { DeleteWorkspaceResponse } from "@/contracts/api";
 import { createLogger, useLiveQuery, useToast } from "@pablozaiden/webapp/web";
 import { apiRequest, readApiResponse, requestApiResponse } from "../lib/api-client";
@@ -17,12 +16,10 @@ export interface UseWorkspacesResult {
   error: string | null;
   /** Non-transient error when initial workspace list load failed before any data loaded */
   initialLoadError: string | null;
-  /** Whether a create/update/delete operation is in progress */
+  /** Whether a create, delete, or pull operation is in progress */
   saving: boolean;
   refresh: () => Promise<void>;
   createWorkspace: (request: CreateWorkspaceRequest, controllerId?: string) => Promise<Workspace | null>;
-  /** Update a workspace */
-  updateWorkspace: (id: string, request: string | UpdateWorkspaceRequest) => Promise<Workspace | null>;
   deleteWorkspace: (id: string, options?: DeleteWorkspaceRequest) => Promise<{ success: boolean; error?: string }>;
   /** Pull latest changes for the workspace default branch */
   pullLatestChanges: (
@@ -81,29 +78,6 @@ export function useWorkspaces(): UseWorkspacesResult {
         directory: request.directory,
         error: String(err),
       });
-      setError(String(err));
-      return null;
-    } finally {
-      setSaving(false);
-    }
-  }, [mutate]);
-
-  // Update a workspace
-  const updateWorkspace = useCallback(async (id: string, request: string | UpdateWorkspaceRequest): Promise<Workspace | null> => {
-    try {
-      setSaving(true);
-      setError(null);
-      const body = typeof request === "string" ? { name: request } : request;
-      return await mutate((signal) => apiRequest<Workspace>(`/api/workspaces/${id}`, {
-        signal,
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-        action: "Update workspace",
-        fallbackMessage: "Failed to update workspace",
-      }));
-    } catch (err) {
-      log.error("Failed to update workspace", { workspaceId: id, error: String(err) });
       setError(String(err));
       return null;
     } finally {
@@ -180,7 +154,6 @@ export function useWorkspaces(): UseWorkspacesResult {
     saving,
     refresh,
     createWorkspace,
-    updateWorkspace,
     deleteWorkspace,
     pullLatestChanges,
   };

@@ -257,8 +257,8 @@ export async function getFileExplorerImagePreviewResource(
   path: string,
   options?: WorkspaceFileRequestOptions,
 ): Promise<WebAppResourceUrl> {
-  const resource = await resolveFileExplorerResourcePath(target, path, "preview", options);
-  return await appResourceUrl(resource.path, "resource", { signal: options?.signal });
+  const resourcePath = resolveFileExplorerResourcePath(target, path, "preview", options);
+  return await appResourceUrl(resourcePath, "resource", { signal: options?.signal });
 }
 
 export async function getFileExplorerPdfPreviewResource(
@@ -286,18 +286,16 @@ export interface FileExplorerVideoPreviewResource {
   expiresAt: number | null;
 }
 
-async function resolveFileExplorerResourcePath(
+function resolveFileExplorerResourcePath(
   target: FileExplorerTarget,
   path: string,
   resource: "download" | "video-preview" | "preview",
   options?: WorkspaceFileRequestOptions,
-): Promise<{ path: string }> {
+): string {
   const searchParams = buildFileExplorerSearchParams(target, {
     path,
   }, options);
-  return {
-    path: `${getFileExplorerBasePath(target)}/${resource}?${searchParams.toString()}`,
-  };
+  return `${getFileExplorerBasePath(target)}/${resource}?${searchParams.toString()}`;
 }
 
 export async function saveFileExplorerFileApi(
@@ -306,8 +304,8 @@ export async function saveFileExplorerFileApi(
   name: string,
   options?: WorkspaceFileRequestOptions,
 ): Promise<void> {
-  const resource = await resolveFileExplorerResourcePath(target, path, "download", options);
-  await appSaveResource(resource.path, { suggestedName: name, signal: options?.signal });
+  const resourcePath = resolveFileExplorerResourcePath(target, path, "download", options);
+  await appSaveResource(resourcePath, { suggestedName: name, signal: options?.signal });
 }
 
 export async function getFileExplorerVideoPreviewUrl(
@@ -315,8 +313,8 @@ export async function getFileExplorerVideoPreviewUrl(
   path: string,
   options?: WorkspaceFileRequestOptions,
 ): Promise<FileExplorerVideoPreviewResource> {
-  const resource = await resolveFileExplorerResourcePath(target, path, "video-preview", options);
-  const authenticated = await appResourceUrl(resource.path, "resource", { signal: options?.signal });
+  const resourcePath = resolveFileExplorerResourcePath(target, path, "video-preview", options);
+  const authenticated = await appResourceUrl(resourcePath, "resource", { signal: options?.signal });
   return {
     url: authenticated.url,
     expiresAt: authenticated.expiresAt,
@@ -338,13 +336,13 @@ export async function downloadFileExplorerFileApi(
   );
 }
 
-export async function writeFileExplorerFileApi(
+function buildFileExplorerJsonRequestInit(
   target: FileExplorerTarget,
-  request: WriteFileExplorerRequest,
+  request: Record<string, unknown>,
   options?: WorkspaceFileRequestOptions,
-): Promise<WorkspaceFileWriteResponse> {
+): RequestInit {
   const startDirectory = options?.startDirectory ?? target.startDirectory;
-  const requestOptions = buildFileExplorerRequestInit(options, {
+  return buildFileExplorerRequestInit(options, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -354,9 +352,16 @@ export async function writeFileExplorerFileApi(
       ...(startDirectory ? { startDirectory } : {}),
     }),
   });
+}
+
+export async function writeFileExplorerFileApi(
+  target: FileExplorerTarget,
+  request: WriteFileExplorerRequest,
+  options?: WorkspaceFileRequestOptions,
+): Promise<WorkspaceFileWriteResponse> {
   return await requestFileExplorer<WorkspaceFileWriteResponse>(
     `${getFileExplorerBasePath(target)}/write`,
-    requestOptions,
+    buildFileExplorerJsonRequestInit(target, request, options),
     "Write file explorer file",
   );
 }
@@ -366,19 +371,9 @@ export async function renameFileExplorerNodeApi(
   request: RenameFileExplorerRequest,
   options?: WorkspaceFileRequestOptions,
 ): Promise<WorkspaceFileRenameResponse> {
-  const startDirectory = options?.startDirectory ?? target.startDirectory;
   return await requestFileExplorer<WorkspaceFileRenameResponse>(
     `${getFileExplorerBasePath(target)}/rename`,
-    buildFileExplorerRequestInit(options, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        ...request,
-        ...(startDirectory ? { startDirectory } : {}),
-      }),
-    }),
+    buildFileExplorerJsonRequestInit(target, request, options),
     "Rename file explorer node",
   );
 }
@@ -388,19 +383,9 @@ export async function deleteFileExplorerNodeApi(
   request: DeleteFileExplorerRequest,
   options?: WorkspaceFileRequestOptions,
 ): Promise<WorkspaceFileDeleteResponse> {
-  const startDirectory = options?.startDirectory ?? target.startDirectory;
   return await requestFileExplorer<WorkspaceFileDeleteResponse>(
     `${getFileExplorerBasePath(target)}/delete`,
-    buildFileExplorerRequestInit(options, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        ...request,
-        ...(startDirectory ? { startDirectory } : {}),
-      }),
-    }),
+    buildFileExplorerJsonRequestInit(target, request, options),
     "Delete file explorer node",
   );
 }
@@ -410,19 +395,9 @@ async function createFileExplorerUploadApi(
   request: CreateFileExplorerUploadRequest,
   options?: WorkspaceFileRequestOptions,
 ): Promise<WorkspaceFileUploadCreateResponse> {
-  const startDirectory = options?.startDirectory ?? target.startDirectory;
   return await requestFileExplorer<WorkspaceFileUploadCreateResponse>(
     `${getFileExplorerBasePath(target)}/upload`,
-    buildFileExplorerRequestInit(options, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        ...request,
-        ...(startDirectory ? { startDirectory } : {}),
-      }),
-    }),
+    buildFileExplorerJsonRequestInit(target, request, options),
     "Create file explorer upload",
   );
 }
@@ -456,19 +431,9 @@ async function completeFileExplorerUploadApi(
   uploadId: string,
   options?: WorkspaceFileRequestOptions,
 ): Promise<WorkspaceFileUploadCompleteResponse> {
-  const startDirectory = options?.startDirectory ?? target.startDirectory;
   return await requestFileExplorer<WorkspaceFileUploadCompleteResponse>(
     `${getFileExplorerBasePath(target)}/upload/complete`,
-    buildFileExplorerRequestInit(options, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        uploadId,
-        ...(startDirectory ? { startDirectory } : {}),
-      }),
-    }),
+    buildFileExplorerJsonRequestInit(target, { uploadId }, options),
     "Complete file explorer upload",
   );
 }
@@ -478,19 +443,9 @@ async function cancelFileExplorerUploadApi(
   uploadId: string,
   options?: WorkspaceFileRequestOptions,
 ): Promise<WorkspaceFileUploadCancelResponse> {
-  const startDirectory = options?.startDirectory ?? target.startDirectory;
   return await requestFileExplorer<WorkspaceFileUploadCancelResponse>(
     `${getFileExplorerBasePath(target)}/upload/cancel`,
-    buildFileExplorerRequestInit(options, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        uploadId,
-        ...(startDirectory ? { startDirectory } : {}),
-      }),
-    }),
+    buildFileExplorerJsonRequestInit(target, { uploadId }, options),
     "Cancel file explorer upload",
   );
 }

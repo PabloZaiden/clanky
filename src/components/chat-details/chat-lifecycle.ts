@@ -8,7 +8,6 @@ import { useTranscriptResource } from "../../hooks";
 import { ChatReadingPositions, useChatResourceState } from "../../hooks/chat-state-context";
 import { apiRequest } from "../../lib/api-client";
 import {
-  hasSameChatPresentation,
   mergeChatSummarySnapshot,
   reuseChatSnapshotPresentation,
   toChatSummarySnapshot,
@@ -65,7 +64,6 @@ export function useChatLifecycle(chatId: string, performanceDiagnostics: boolean
     initialWindow: position && (position.nextCursor ? { since: position.nextCursor } : { full: true }),
     decodeSnapshot: decodeChatSnapshot,
     mergeResource: mergeOperationalChatSnapshot,
-    isResourcePresentationEqual: hasSameChatPresentation,
   });
   const {
     resource: chat,

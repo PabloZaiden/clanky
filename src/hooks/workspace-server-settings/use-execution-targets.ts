@@ -18,7 +18,6 @@ export function useWorkspaceExecutionTargets(context: {
   const [targets, setTargets] = useState<ExecutionHostDescriptor[]>([]);
   const [loading, setLoading] = useState(true);
   const activeControllerRef = useRef<AbortController | null>(null);
-  const latestRequestIdRef = useRef(0);
   const mountedRef = useRef(false);
   const { workspaceId, workspaceWorkerEnrollmentId, controllerId } = context;
 
@@ -27,14 +26,11 @@ export function useWorkspaceExecutionTargets(context: {
       return;
     }
     activeControllerRef.current?.abort();
-    const requestId = latestRequestIdRef.current + 1;
-    latestRequestIdRef.current = requestId;
     const controller = new AbortController();
     activeControllerRef.current = controller;
     const isActiveRequest = () =>
       mountedRef.current
       && activeControllerRef.current === controller
-      && latestRequestIdRef.current === requestId
       && !controller.signal.aborted;
 
     setLoading(true);
@@ -71,7 +67,6 @@ export function useWorkspaceExecutionTargets(context: {
     void refresh();
     return () => {
       mountedRef.current = false;
-      latestRequestIdRef.current += 1;
       activeControllerRef.current?.abort();
       activeControllerRef.current = null;
     };

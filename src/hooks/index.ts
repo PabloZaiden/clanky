@@ -16,8 +16,7 @@ export {
   type PreviewSessionScope,
   type UsePreviewSessionsResult,
 } from "./usePreviewSessions";
-export { useWorkspaceServerSettings, type UseWorkspaceServerSettingsResult } from "./useWorkspaceServerSettings";
-export { useExecutionHostAddresses } from "./workspace-server-settings";
+export { useWorkspaceServerSettings, type UseWorkspaceServerSettingsResult } from "./workspace-server-settings";
 export { useMarkdownPreference, type UseMarkdownPreferenceResult } from "./useMarkdownPreference";
 export { useTranslationSettings, type UseTranslationSettingsResult } from "./useTranslationSettings";
 export {
@@ -27,7 +26,7 @@ export {
 export { useQuickChatSettings, type UseQuickChatSettingsResult } from "./useQuickChatSettings";
 export { useSchedulerTimezone, type UseSchedulerTimezoneResult } from "./useSchedulerTimezone";
 export { useGithubUsername, type UseGithubUsernameResult } from "./useGithubUsername";
-export { useAgentInstructions, type UseAgentInstructionsResult } from "./useAgentInstructions";
+export { useAgentInstructions } from "./useAgentInstructions";
 export { usePromptTemplates, type UsePromptTemplatesResult } from "./usePromptTemplates";
 export { usePrivateItemsPreference, type PrivateItemsPreference } from "./usePrivateItemsPreference";
 export { usePrivateItemReveal, type PrivateItemReveal, type PrivateItemRevealPhase } from "./usePrivateItemReveal";
