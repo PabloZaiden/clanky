@@ -375,6 +375,7 @@ const ConversationPresentation = memo(function ConversationPresentation({
         </div>
         <ConversationMinimap
           messages={messages}
+          localDayKey={localDayKey}
           containerRef={containerRef}
           contentRef={contentRef}
           onBeforeJump={releaseBottomPin}

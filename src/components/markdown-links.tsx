@@ -132,7 +132,7 @@ export function parseGitHubUrl(url: URL): ParsedGitHubLink | null {
   }
 
   if (section === "releases" && fourth === "tag" && fifth) {
-    return { kind: "release", owner, repo, tag: fifth };
+    return { kind: "release", owner, repo, tag: [fifth, ...rest].join("/") };
   }
 
   if (section === "actions" && fourth === "runs" && fifth && /^\d+$/.test(fifth)) {

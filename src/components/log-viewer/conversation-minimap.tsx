@@ -9,7 +9,7 @@ import {
   type RefObject,
 } from "react";
 import type { TranscriptMessage } from "@/shared";
-import { formatTime } from "./utils";
+import { formatTime, getLocalDateKey } from "./utils";
 
 const MIN_TURNS_FOR_MINIMAP = 3;
 const MIN_SHELL_WIDTH_PX = 280;
@@ -66,11 +66,13 @@ function summarizeTurnPreview(message: TranscriptMessage): string {
 
 export const ConversationMinimap = memo(function ConversationMinimap({
   messages,
+  localDayKey,
   containerRef,
   contentRef,
   onBeforeJump,
 }: {
   messages: TranscriptMessage[];
+  localDayKey: number;
   containerRef: RefObject<HTMLDivElement | null>;
   contentRef: RefObject<HTMLDivElement | null>;
   onBeforeJump: () => void;
@@ -591,7 +593,10 @@ export const ConversationMinimap = memo(function ConversationMinimap({
         >
           <div className="clanky-minimap-tooltip-meta">
             <span>Turn {hoveredTurn.turn.index} / {turns.length}</span>
-            <span>{formatTime(hoveredTurn.turn.timestamp, false)}</span>
+            <span>{formatTime(
+              hoveredTurn.turn.timestamp,
+              getLocalDateKey(new Date(hoveredTurn.turn.timestamp)) < localDayKey,
+            )}</span>
           </div>
           <p className="clanky-minimap-tooltip-preview">
             {hoveredTurn.turn.preview}

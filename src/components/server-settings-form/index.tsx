@@ -8,6 +8,7 @@ import {
   createAgentSettings,
   executionHostRefsEqual,
   parseExecutionHostRef,
+  serializeExecutionHostRef,
   supportsWorkspaceExecutionHost,
   type HarnessAdapter,
   type ExecutionHostRef,
@@ -38,6 +39,7 @@ export interface ServerSettingsFormProps {
     settings: ServerSettings,
     executionHost: ExecutionHostRef | null,
   ) => Promise<{ success: boolean; error?: string }>;
+  testDirectory?: string;
   testing?: boolean;
   remoteOnly?: boolean;
   dedicatedWorkerSelected?: boolean;
@@ -53,6 +55,7 @@ export function ServerSettingsForm({
   initialExecutionHost = null,
   onChange,
   onTest,
+  testDirectory,
   testing = false,
   remoteOnly = false,
   dedicatedWorkerSelected = false,
@@ -98,10 +101,6 @@ export function ServerSettingsForm({
   );
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
-  const [testResult, setTestResult] = useState<{
-    success: boolean;
-    error?: string;
-  } | null>(null);
   const initialDedicatedWorker = Boolean(
     initialExecutionHost && isPrivateMeshExecutionHostRef(initialExecutionHost),
   );
@@ -143,7 +142,6 @@ export function ServerSettingsForm({
     const nextHost = change.executionHost === undefined ? executionHost : change.executionHost;
     setAdapter(nextAdapter);
     setExecutionHost(nextHost);
-    setTestResult(null);
     onChangeRef.current(
       { agent: createAgentSettings(nextAdapter) },
       isSelectionValid(nextAdapter, nextHost),
@@ -195,17 +193,6 @@ export function ServerSettingsForm({
     updateSelection({ executionHost: nextHost });
   }
 
-  async function handleTest(): Promise<void> {
-    if (
-      !onTest
-      || !isValid
-    ) {
-      return;
-    }
-    setTestResult(null);
-    setTestResult(await onTest({ agent: createAgentSettings(adapter) }, executionHost));
-  }
-
   return (
     <div className="space-y-6">
       <RuntimeFields
@@ -229,11 +216,11 @@ export function ServerSettingsForm({
 
       {onTest && (
         <TestConnection
+          key={JSON.stringify([adapter, executionHost && serializeExecutionHostRef(executionHost), testDirectory])}
           layout={layout}
-          onTest={handleTest}
+          onTest={() => onTest({ agent: createAgentSettings(adapter) }, executionHost)}
           testing={testing}
           disabled={!isValid}
-          testResult={testResult}
         />
       )}
     </div>

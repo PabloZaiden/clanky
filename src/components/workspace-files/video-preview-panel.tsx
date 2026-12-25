@@ -31,7 +31,11 @@ export function WorkspaceVideoPreviewPanel({
   const playbackIntentRef = useRef(false);
   const renewalPromiseRef = useRef<Promise<boolean> | null>(null);
   const onRenewVideoPreviewUrlRef = useRef(onRenewVideoPreviewUrl);
-  const [playbackError, setPlaybackError] = useState<string | null>(null);
+  const [failedStream, setFailedStream] = useState<{ url: string | null; message: string } | null>(null);
+  const playbackError = failedStream?.url === videoPreviewUrl ? failedStream.message : null;
+  const setPlaybackError = useCallback((message: string | null) => {
+    setFailedStream(message === null ? null : { url: videoPreviewUrl, message });
+  }, [videoPreviewUrl]);
   const [renewing, setRenewing] = useState(false);
   const displayPath = pendingFilePath ?? filePath;
   onRenewVideoPreviewUrlRef.current = onRenewVideoPreviewUrl;
@@ -65,7 +69,7 @@ export function WorkspaceVideoPreviewPanel({
     })();
     renewalPromiseRef.current = renewalPromise;
     return await renewalPromise;
-  }, []);
+  }, [setPlaybackError]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -109,7 +113,7 @@ export function WorkspaceVideoPreviewPanel({
     return () => {
       video.removeEventListener("loadedmetadata", restorePlayback);
     };
-  }, [filePath, videoPreviewUrl]);
+  }, [filePath, setPlaybackError, videoPreviewUrl]);
 
   useEffect(() => {
     if (!videoPreviewUrl || videoPreviewUrlExpiresAt === null) {
@@ -156,7 +160,7 @@ export function WorkspaceVideoPreviewPanel({
     setPlaybackError(
       "This video could not be played in the browser. Use Download selected file to open it with another media player.",
     );
-  }, [renewVideoPreviewUrl, videoPreviewUrlExpiresAt]);
+  }, [renewVideoPreviewUrl, setPlaybackError, videoPreviewUrlExpiresAt]);
 
   const statusText = loading
     ? `Loading ${pendingFilePath ?? filePath ?? "video"}...`

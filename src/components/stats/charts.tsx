@@ -21,6 +21,10 @@ export function DimensionPicker({ value, change }: { value: Dimension; change: (
 
 type Series = (number | undefined)[];
 
+function maxKnown(values: Series) {
+  return Math.max(...values.filter((v) => v !== undefined));
+}
+
 function paths(values: Series, max: number, baseline?: number[]) {
   const point = (x: number, v: number) => `${x / values.length * 1000},${200 - v / max * 190}`;
   let line = "";
@@ -106,7 +110,7 @@ export function Trends({ rows, metric, period, previous, select, zoom, dimension
   }, [rows, metric, period, hourly, previous, days, compare, dimension]);
   const index = focus !== undefined && series[focus] ? focus : undefined;
   const active = index === undefined ? rows : series[index]!;
-  const peak = values.indexOf(Math.max(...values.filter((v) => v !== undefined)));
+  const peak = values.indexOf(maxKnown(values));
   const tick = (i: number) => hourly ? hourLabel(i) : dateLabel(period.start + i);
   const ranked = index === undefined ? leaders : groups(active, dimension, metric).slice(0, colors.length);
   const { line, area } = paths(values, max);
@@ -175,8 +179,8 @@ export function Rhythm({ rows, period, metric, zoom, select }: ChartProps) {
   const max = Math.max(1, ...daily);
   const slots = Array.from({ length: 84 }, (): Turn[] => []);
   for (const t of rows) slots[((localDate(t.day).getDay() + 6) % 7) * 12 + Math.floor(t.hour / 2)]!.push(t);
-  const values = slots.map((items) => measure(items, metric) ?? 0);
-  const high = Math.max(...values);
+  const values = slots.map((items) => measure(items, metric));
+  const high = maxKnown(values);
   const chosen = cell ?? values.indexOf(high);
   const slotName = (i: number) => `${week[Math.floor(i / 12)]} ${hourLabel(i % 12 * 2)}\u2013${hourLabel(i % 12 * 2 + 2)}`;
   const top = groups(slots[chosen]!, "Projects", metric)[0];
@@ -196,7 +200,7 @@ export function Rhythm({ rows, period, metric, zoom, select }: ChartProps) {
           const i = d * 12 + h;
           const text = `${slotName(i)}: ${format(measure(items, metric), metric)}`;
           return <button key={i} aria-label={text} title={text} aria-pressed={chosen === i}
-            style={{ background: `color-mix(in srgb, var(--st-accent) ${Math.sqrt(values[i]! / (high || 1)) * 100}%, var(--wapp-surface-pill))` }}
+            style={{ background: `color-mix(in srgb, var(--st-accent) ${Math.sqrt((values[i] ?? 0) / (high || 1)) * 100}%, var(--wapp-surface-pill))` }}
             onClick={() => setCell(i)} />;
         })}
       </div>)}
@@ -211,11 +215,11 @@ export function Rhythm({ rows, period, metric, zoom, select }: ChartProps) {
 export function Replay({ rows, metric, period, select, zoom }: ChartProps) {
   const [slide, setSlide] = useState(0);
   const days = buckets(rows, period, false);
-  const series = days.map((items) => measure(items, metric) ?? 0);
-  const peak = series.indexOf(Math.max(...series));
+  const series = days.map((items) => measure(items, metric));
+  const peak = series.indexOf(maxKnown(series));
   const dimension = dimensions[slide - 1];
   const winner = dimension && groups(rows, dimension, metric)[0];
-  const value = winner ? winner.value : measure(days[peak]!, metric);
+  const value = winner ? winner.value : series[peak];
   const total = measure(rows, metric);
   const count = dimensions.length + 1;
   return <section className="st-panel st-replay" style={{ "--st-accent": colors[slide % colors.length] } as React.CSSProperties}>

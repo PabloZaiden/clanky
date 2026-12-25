@@ -1,17 +1,26 @@
 /** Test connection action and result display. */
 
+import { useState } from "react";
 import { Button } from "../common";
 import { FormGroup, SettingsFieldRow } from "@pablozaiden/webapp/web";
 
+type TestResult = { success: boolean; error?: string };
+
 interface TestConnectionProps {
   layout: "fields" | "settings";
-  onTest: () => Promise<void>;
+  onTest: () => Promise<TestResult>;
   testing: boolean;
   disabled?: boolean;
-  testResult: { success: boolean; error?: string } | null;
 }
 
-export function TestConnection({ layout, onTest, testing, disabled = false, testResult }: TestConnectionProps) {
+export function TestConnection({ layout, onTest, testing, disabled = false }: TestConnectionProps) {
+  const [testResult, setTestResult] = useState<TestResult | null>(null);
+
+  async function handleTest() {
+    setTestResult(null);
+    setTestResult(await onTest());
+  }
+
   const feedback = testResult ? (
     <span role={testResult.success ? "status" : "alert"} className={testResult.success ? "text-green-600 dark:text-green-400" : "text-red-600 dark:text-red-400"}>
       {testResult.success ? "Connected" : testResult.error ?? "Connection failed"}
@@ -23,7 +32,7 @@ export function TestConnection({ layout, onTest, testing, disabled = false, test
       size="sm"
       loading={testing}
       disabled={disabled || testing}
-      onClick={() => void onTest()}
+      onClick={() => void handleTest()}
     >
       Test
     </Button>

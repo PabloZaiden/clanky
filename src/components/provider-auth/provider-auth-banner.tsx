@@ -6,7 +6,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { CodeValue } from "@pablozaiden/webapp/web";
-import { getExecutionHostSourceId, type ExecutionHostRef } from "@/shared/execution-host";
+import { serializeExecutionHostRef, type ExecutionHostRef } from "@/shared/execution-host";
 import type { ProviderAuthStatus } from "@/shared/provider-auth";
 import type { AgentProvider } from "@/shared/settings";
 import { getAgentProviderLabel } from "../../constants/agent-providers";
@@ -24,29 +24,35 @@ export interface ProviderAuthBannerProps {
   onAuthenticated?: () => void;
 }
 
-export function ProviderAuthBanner({
+export function ProviderAuthBanner({ host, providerID, readOnly, ...props }: ProviderAuthBannerProps) {
+  if (!host || !providerID || readOnly) return null;
+  return (
+    <TargetAuthBanner
+      key={`${serializeExecutionHostRef(host)}:${providerID}`}
+      host={host}
+      providerID={providerID}
+      {...props}
+    />
+  );
+}
+
+function TargetAuthBanner({
   host,
   hostName,
   providerID,
   forceVisible = false,
-  readOnly = false,
   onAuthenticated,
-}: ProviderAuthBannerProps) {
+}: ProviderAuthBannerProps & { host: ExecutionHostRef; providerID: AgentProvider }) {
   const [supported, setSupported] = useState(true);
   const [status, setStatus] = useState<ProviderAuthStatus | null>(null);
   const [signInOpen, setSignInOpen] = useState(false);
   const [reauthenticated, setReauthenticated] = useState(false);
-  const hostSourceId = host ? getExecutionHostSourceId(host) : null;
 
   useEffect(() => {
     setReauthenticated(false);
-  }, [host?.kind, hostSourceId, providerID, forceVisible]);
+  }, [forceVisible]);
 
   const load = useCallback(async (signal?: AbortSignal) => {
-    if (!host || !providerID || readOnly) {
-      setStatus(null);
-      return;
-    }
     try {
       const response = await getExecutionHostProviderAuthStatus(host, {
         providers: [providerID],
@@ -60,16 +66,13 @@ export function ProviderAuthBanner({
         setStatus(null);
       }
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [host?.kind, hostSourceId, providerID, readOnly]);
+  }, [host, providerID]);
 
   useEffect(() => {
     const controller = new AbortController();
     void load(controller.signal);
     return () => controller.abort();
   }, [load]);
-
-  if (!host || !providerID || readOnly) return null;
 
   const isUnauthenticated = status?.state === "unauthenticated";
   const shouldShow = isUnauthenticated || (forceVisible && !reauthenticated);
