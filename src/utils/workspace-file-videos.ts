@@ -2,6 +2,8 @@
  * Browser-renderable video file detection for the file explorer.
  */
 
+import { getMessageAttachmentExtension } from "@/shared/message-attachments";
+
 export type BrowserRenderableVideoMimeType = "video/mp4" | "video/webm";
 
 const VIDEO_MIME_TYPES_BY_EXTENSION: Readonly<Record<string, BrowserRenderableVideoMimeType>> = {
@@ -11,10 +13,5 @@ const VIDEO_MIME_TYPES_BY_EXTENSION: Readonly<Record<string, BrowserRenderableVi
 };
 
 export function getBrowserVideoMimeType(path: string): BrowserRenderableVideoMimeType | null {
-  const normalizedPath = path.toLowerCase();
-  const extension = Object.keys(VIDEO_MIME_TYPES_BY_EXTENSION)
-    .sort((left, right) => right.length - left.length)
-    .find((candidate) => normalizedPath.endsWith(candidate));
-
-  return extension ? VIDEO_MIME_TYPES_BY_EXTENSION[extension]! : null;
+  return VIDEO_MIME_TYPES_BY_EXTENSION[getMessageAttachmentExtension(path)] ?? null;
 }

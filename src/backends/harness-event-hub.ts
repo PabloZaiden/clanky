@@ -11,7 +11,7 @@ export class HarnessEventHub {
   private readonly subscribers = new Map<string, Set<ReturnType<typeof createEventStream<HarnessEvent>>>>();
 
   subscribe(sessionId: string): EventStream<HarnessEvent> {
-    const producer = createEventStream<HarnessEvent>({ overflow: "fail" });
+    const producer = createEventStream<HarnessEvent>();
     const subscribers = this.subscribers.get(sessionId) ?? new Set();
     subscribers.add(producer);
     this.subscribers.set(sessionId, subscribers);

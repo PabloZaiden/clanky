@@ -1,5 +1,4 @@
 import { DomainError } from "../domain/domain-error";
-import { EventStreamOverflowError } from "../utils/event-stream";
 import { HarnessError } from "./harness-errors";
 import { readHarnessDiagnostic } from "./harness-diagnostics";
 import type { HarnessDiagnostic } from "@/shared/harness-diagnostics";
@@ -80,11 +79,6 @@ export function getHarnessObservationDetails(error: unknown): HarnessObservation
   for (let current = error; !seen.has(current) && seen.size < 4; ) {
     seen.add(current);
     result.causeTypes.push(errorType(current));
-    if (current instanceof EventStreamOverflowError) {
-      Object.assign(result, readHarnessObservationDetails(current), {
-        reason: "event_queue_overflow", causeTypes: result.causeTypes,
-      });
-    }
     if (current instanceof DomainError) {
       const details = readHarnessObservationDetails(current.details);
       if (current.code === "harness_transport_closed") details.reason = "transport_closed";

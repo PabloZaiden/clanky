@@ -7,7 +7,7 @@ export interface GitFixture {
   branch: string;
 }
 
-async function git(cwd: string, args: readonly string[]): Promise<string> {
+export async function git(cwd: string, args: readonly string[]): Promise<string> {
   return (await requireCommand(["git", ...args], { cwd })).stdout.trim();
 }
 

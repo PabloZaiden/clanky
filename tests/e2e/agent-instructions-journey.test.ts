@@ -3,34 +3,29 @@ import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { E2EApplication } from "./support/application";
+import { runAutomationPrompt, waitForIdleSnapshot, type Snapshot } from "./support/chat-snapshot";
 import { createGitFixture, gitStatus } from "./support/git";
 import {
   compiledClankyCommand,
-  meshJsonRequest,
   meshNodeDiagnostics,
   runMeshCleanup,
-  startMeshNode,
   stopMeshNode,
   type ManagedMeshNode,
 } from "./support/mesh-cluster";
+import { createMeshWorkspaceChat, startWorkspaceWorker } from "./support/mesh-workspace";
 import { pollUntil } from "./support/polling";
-import { LIFECYCLE_TIMEOUT_MS, MESH_OPERATION_TIMEOUT_MS } from "./support/timeouts";
+import { LIFECYCLE_TIMEOUT_MS } from "./support/timeouts";
 import {
   installExternalCodexProvider,
   installExternalNativeClaudeProvider,
   installExternalNativeCopilotProvider,
   installExternalNativeOpenCodeProvider,
 } from "./support/provider";
-import { currentEnvironment, requireCommand } from "./support/process";
+import { requireCommand } from "./support/process";
 
 interface Chat {
   config: { id: string };
-  state: { status: string; error?: string; worktree?: { worktreePath?: string } };
-}
-
-interface Snapshot {
-  state: Chat["state"];
-  transcript: { messages: Array<{ id: string; role: string; content: string }> };
+  state: Snapshot["state"];
 }
 
 interface WorkspaceRecord {
@@ -64,25 +59,6 @@ function parseReportedInstructions(snapshot: Snapshot, previous?: Snapshot): str
     throw new Error(`Unexpected instructions payload: ${assistantMessage.content}`);
   }
   return parsed;
-}
-
-async function waitForIdleSnapshot(
-  application: E2EApplication,
-  chatId: string,
-  description: string,
-): Promise<Snapshot> {
-  const chatPath = `/api/chats/${encodeURIComponent(chatId)}`;
-  const state = await pollUntil(
-    async (signal) => (await application.json<Chat>(chatPath, { signal })).data,
-    (value) => ["idle", "failed", "stopped"].includes(value.state.status),
-    {
-      description,
-      timeoutMs: LIFECYCLE_TIMEOUT_MS,
-      formatLastObserved: (value) => JSON.stringify(value.state),
-    },
-  );
-  expect(state.state.status, JSON.stringify(state.state)).toBe("idle");
-  return (await application.json<Snapshot>(`${chatPath}/snapshot?full=1`)).data;
 }
 
 async function queryInstructions(
@@ -178,7 +154,6 @@ for (const provider of providers) {
         `${provider.adapter} workspace-only instructions`,
       );
       const workspaceOnlyReported = parseReportedInstructions(workspaceOnlySnapshot);
-      expect(workspaceOnlyReported).toBeTruthy();
       expect(workspaceOnlyReported!).toContain(workspaceMarker);
       expect(workspaceOnlyReported!).not.toContain(userMarker);
 
@@ -205,7 +180,6 @@ for (const provider of providers) {
         `${provider.adapter} combined user + workspace instructions`,
       );
       const combinedReported = parseReportedInstructions(combinedSnapshot);
-      expect(combinedReported).toBeTruthy();
       expect(combinedReported!).toContain(userMarker);
       expect(combinedReported!).toContain(workspaceMarker);
       expect(combinedReported!.indexOf(userMarker)).toBeLessThan(combinedReported!.indexOf(workspaceMarker));
@@ -218,7 +192,6 @@ for (const provider of providers) {
         `${provider.adapter} resumed instructions after restart`,
       );
       const resumedReported = parseReportedInstructions(resumedSnapshot, combinedSnapshot);
-      expect(resumedReported).toBeTruthy();
       expect(resumedReported!).toContain(userMarker);
       expect(resumedReported!).toContain(workspaceMarker);
     } finally {
@@ -298,7 +271,6 @@ test("worktree chats and automations inherit workspace instructions without modi
       "worktree chat custom instructions",
     );
     const worktreeReported = parseReportedInstructions(worktreeSnapshot);
-    expect(worktreeReported).toBeTruthy();
     expect(worktreeReported!).toContain(userMarker);
     expect(worktreeReported!).toContain(workspaceMarker);
 
@@ -310,44 +282,14 @@ test("worktree chats and automations inherit workspace instructions without modi
     expect(worktreeGitStatus).toBe("");
 
     // 2. Workspace automation run receives custom instructions too.
-    const automation = (await application.json<{ config: { id: string } }>("/api/automations", {
-      method: "POST",
-      body: JSON.stringify({
-        name: "Instructions Check Automation",
-        workspaceId: workspace.id,
-        prompt: "[agent-instructions-check]",
-        model,
-        useWorktree: false,
-        enabled: false,
-        schedule: { startAtLocal: "2025-01-01T00:00", timezone: "UTC", interval: { value: 1, unit: "days" } },
-      }),
-    }, 201)).data;
-    const run = (await application.json<{ id: string }>(
-      `/api/automations/${encodeURIComponent(automation.config.id)}/run`,
-      { method: "POST" },
-      202,
-    )).data;
-    const completedRun = await pollUntil(
-      async (signal) => (await application.json<{ status: string; chatId?: string; error?: string }>(
-        `/api/automation-runs/${encodeURIComponent(run.id)}`,
-        { signal },
-      )).data,
-      (value) => ["completed", "failed"].includes(value.status),
-      {
-        description: "automation run completion",
-        timeoutMs: LIFECYCLE_TIMEOUT_MS,
-        formatLastObserved: (value) => JSON.stringify(value),
-      },
-    );
-    expect(completedRun.status, JSON.stringify(completedRun)).toBe("completed");
-    expect(completedRun.chatId).toBeTruthy();
-    const automationSnapshot = await waitForIdleSnapshot(
+    const automationSnapshot = await runAutomationPrompt(
       application,
-      completedRun.chatId!,
-      "automation chat snapshot",
+      workspace.id,
+      model,
+      "Instructions Check Automation",
+      "[agent-instructions-check]",
     );
     const automationReported = parseReportedInstructions(automationSnapshot);
-    expect(automationReported).toBeTruthy();
     expect(automationReported!).toContain(userMarker);
     expect(automationReported!).toContain(workspaceMarker);
 
@@ -390,43 +332,9 @@ test("Mesh worker workspaces receive workspace and optional user instructions ov
   const nodes: ManagedMeshNode[] = [];
   let failure: unknown;
   try {
-    const controller = await startMeshNode({
-      role: "controller",
-      command,
-      environment: { HOME: home, BASH_ENV: undefined, ENV: undefined },
+    const { request, worker, workspaceWorkerEnrollmentId } = await startWorkspaceWorker({
+      command, directory, home, providerBin, nodes, reservationName: "Mesh Instructions Worker",
     });
-    nodes.push(controller);
-    async function request<T>(path: string, method = "GET", body?: unknown, expected = 200, signal?: AbortSignal): Promise<T> {
-      const response = await meshJsonRequest<T>(controller, path, { method, body, signal });
-      if (response.status !== expected) {
-        throw new Error(`${method} ${new URL(path, controller.baseUrl).pathname} returned HTTP ${response.status}, expected ${expected}`);
-      }
-      return response.body;
-    }
-
-    const reservation = await request<{ enrollment: { id: string }; token: string }>(
-      "/api/workspace-worker-enrollments",
-      "POST",
-      { name: "Mesh Instructions Worker", ttlSeconds: 900, route: "direct" },
-      201,
-    );
-    const controllerStatus = await request<{ node: { fingerprint: string } }>("/api/mesh/status");
-    const worker = await startMeshNode({
-      role: "worker",
-      command,
-      instanceName: "Mesh Instructions Worker",
-      environment: {
-        HOME: home,
-        PATH: `${providerBin}:${process.env["PATH"] ?? ""}`,
-        BASH_ENV: undefined,
-        ENV: undefined,
-      },
-    });
-    nodes.push(worker);
-    await requireCommand([
-      ...command, "worker", "join", controller.meshEndpoint!, "--token", reservation.token,
-      "--fingerprint", controllerStatus.node.fingerprint,
-    ], { cwd: directory, env: currentEnvironment(worker.environment), timeoutMs: MESH_OPERATION_TIMEOUT_MS });
 
     const userMarker = "MESH-USER-INSTR-77";
     const workspaceMarker = "MESH-WS-INSTR-88";
@@ -435,26 +343,14 @@ test("Mesh worker workspaces receive workspace and optional user instructions ov
     const workspace = await request<WorkspaceRecord>("/api/workspaces", "POST", {
       name: "Mesh Instructions Workspace",
       directory: worker.dataDir,
-      workspaceWorkerEnrollmentId: reservation.enrollment.id,
+      workspaceWorkerEnrollmentId,
       workspaceType: "directory",
       agentInstructions: workspaceMarker,
       includeUserInstructions: true,
       serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
     }, 201);
 
-    const models = await request<Array<{ providerID: string; modelID: string; connected: boolean }>>(
-      `/api/models?workspaceId=${workspace.id}`,
-    );
-    const model = models.find((entry) => entry.connected && entry.providerID === "copilot");
-    if (!model) throw new Error("Copilot model unavailable on Mesh worker");
-
-    const chat = await request<Chat>("/api/chats", "POST", {
-      name: "Mesh Instructions Chat",
-      workspaceId: workspace.id,
-      useWorktree: false,
-      model: { providerID: model.providerID, modelID: model.modelID, variant: "" },
-    }, 201);
-    const chatPath = `/api/chats/${chat.config.id}`;
+    const chatPath = await createMeshWorkspaceChat(request, workspace.id, "Mesh Instructions Chat");
     await request(`${chatPath}/messages`, "POST", { message: "[agent-instructions-check]" });
     const snapshot = await pollUntil(
       async (signal) => {
@@ -469,7 +365,6 @@ test("Mesh worker workspaces receive workspace and optional user instructions ov
       { description: "Mesh worker instructions check", timeoutMs: LIFECYCLE_TIMEOUT_MS },
     );
     const reported = parseReportedInstructions(snapshot);
-    expect(reported).toBeTruthy();
     expect(reported!).toContain(userMarker);
     expect(reported!).toContain(workspaceMarker);
     expect(reported!.indexOf(userMarker)).toBeLessThan(reported!.indexOf(workspaceMarker));

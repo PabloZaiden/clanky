@@ -3,22 +3,22 @@ import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { E2EApplication } from "./support/application";
+import { runAutomationPrompt, waitForIdleSnapshot, type Snapshot } from "./support/chat-snapshot";
+import { createLocalChat } from "./support/local-chat";
 import {
   compiledClankyCommand,
-  meshJsonRequest,
   meshNodeDiagnostics,
   runMeshCleanup,
-  startMeshNode,
   stopMeshNode,
   type ManagedMeshNode,
 } from "./support/mesh-cluster";
+import { createMeshWorkspaceChat, startWorkspaceWorker } from "./support/mesh-workspace";
 import { pollUntil } from "./support/polling";
-import { LIFECYCLE_TIMEOUT_MS, MESH_OPERATION_TIMEOUT_MS } from "./support/timeouts";
+import { LIFECYCLE_TIMEOUT_MS } from "./support/timeouts";
 import {
   installExternalNativeClaudeProvider,
   installExternalNativeCopilotProvider,
 } from "./support/provider";
-import { currentEnvironment, requireCommand } from "./support/process";
 
 interface WorkspaceSecretMetadata {
   id: string;
@@ -45,14 +45,8 @@ interface Chat {
   };
 }
 
-interface Snapshot {
-  state: Chat["state"];
-  transcript: { messages: Array<{ id: string; role: string; content: string }> };
-}
-
 interface ExecutionHost {
-  ref: { kind: string; nodeId?: string };
-  id?: string;
+  ref: { kind: string; nodeId: string };
 }
 
 interface SecretFileReport {
@@ -75,82 +69,20 @@ function lastAssistantMessage(snapshot: Snapshot) {
   return message;
 }
 
-function parseSecretFileReport(snapshot: Snapshot): SecretFileReport {
-  const prefix = "Secret file used: ";
-  const { content } = lastAssistantMessage(snapshot);
+function parseReport<T>(source: Snapshot | string, prefix: string): T {
+  const content = typeof source === "string" ? source : lastAssistantMessage(source).content;
   if (!content.startsWith(prefix)) {
     throw new Error(`Expected "${prefix}...", observed: ${content}`);
   }
-  return JSON.parse(content.slice(prefix.length)) as SecretFileReport;
+  return JSON.parse(content.slice(prefix.length)) as T;
+}
+
+function parseSecretFileReport(source: Snapshot | string): SecretFileReport {
+  return parseReport(source, "Secret file used: ");
 }
 
 function parseListedSecrets(snapshot: Snapshot): { secrets: string[] } {
-  const prefix = "Secrets listed: ";
-  const { content } = lastAssistantMessage(snapshot);
-  if (!content.startsWith(prefix)) {
-    throw new Error(`Expected "${prefix}...", observed: ${content}`);
-  }
-  return JSON.parse(content.slice(prefix.length)) as { secrets: string[] };
-}
-
-async function waitForIdleSnapshot(
-  application: E2EApplication,
-  chatId: string,
-  description: string,
-): Promise<Snapshot> {
-  const chatPath = `/api/chats/${encodeURIComponent(chatId)}`;
-  const chat = await pollUntil(
-    async (signal) => (await application.json<Chat>(chatPath, { signal })).data,
-    (value) => ["idle", "failed", "stopped"].includes(value.state.status),
-    {
-      description,
-      timeoutMs: LIFECYCLE_TIMEOUT_MS,
-      formatLastObserved: (value) => JSON.stringify(value.state),
-    },
-  );
-  expect(chat.state.status, JSON.stringify(chat.state)).toBe("idle");
-  return (await application.json<Snapshot>(`${chatPath}/snapshot?full=1`)).data;
-}
-
-async function runAutomationPrompt(
-  application: E2EApplication,
-  workspaceId: string,
-  model: { providerID: string; modelID: string; variant: string },
-  name: string,
-  prompt: string,
-): Promise<Snapshot> {
-  const automation = (await application.json<{ config: { id: string } }>("/api/automations", {
-    method: "POST",
-    body: JSON.stringify({
-      name,
-      workspaceId,
-      prompt,
-      model,
-      useWorktree: false,
-      enabled: false,
-      schedule: { startAtLocal: "2025-01-01T00:00", timezone: "UTC", interval: { value: 1, unit: "days" } },
-    }),
-  }, 201)).data;
-  const run = (await application.json<{ id: string }>(
-    `/api/automations/${encodeURIComponent(automation.config.id)}/run`,
-    { method: "POST" },
-    202,
-  )).data;
-  const completed = await pollUntil(
-    async (signal) => (await application.json<{ status: string; chatId?: string; error?: string }>(
-      `/api/automation-runs/${encodeURIComponent(run.id)}`,
-      { signal },
-    )).data,
-    (value) => ["completed", "failed"].includes(value.status),
-    {
-      description: `automation "${name}" completion`,
-      timeoutMs: LIFECYCLE_TIMEOUT_MS,
-      formatLastObserved: (value) => JSON.stringify(value),
-    },
-  );
-  expect(completed.status, JSON.stringify(completed)).toBe("completed");
-  expect(completed.chatId).toBeTruthy();
-  return await waitForIdleSnapshot(application, completed.chatId!, `automation "${name}" snapshot`);
+  return parseReport(snapshot, "Secrets listed: ");
 }
 
 test("workspace secrets API, interactive auto-resolution, multiline PEM, rotation, deletion, Clanky Control, and unattended automations", async () => {
@@ -163,18 +95,27 @@ test("workspace secrets API, interactive auto-resolution, multiline PEM, rotatio
       .data.find((entry) => entry.ref.kind === "local");
     if (!host) throw new Error("Local execution host unavailable");
 
-    const workspace = (await application.json<{ id: string }>("/api/workspaces", {
-      method: "POST",
-      body: JSON.stringify({
-        name: "Secrets Workspace",
-        directory: application.runDirectory,
-        executionHost: host.ref,
-        workspaceType: "directory",
-        allowClankyContext: true,
-        serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
-      }),
-    }, 201)).data;
+    type Provider = "copilot" | "claude";
+    const createWorkspace = async (provider: Provider, name: string) =>
+      (await application.json<{ id: string }>("/api/workspaces", {
+        method: "POST",
+        body: JSON.stringify({
+          name, directory: application.runDirectory, executionHost: host.ref,
+          workspaceType: "directory", allowClankyContext: true,
+          serverSettings: { agent: { adapter: provider, provider } },
+        }),
+      }, 201)).data;
 
+    async function connectedModel(workspaceId: string, provider: Provider) {
+      const models = (await application.json<Array<{ providerID: string; modelID: string; connected: boolean }>>(
+        `/api/models?workspaceId=${encodeURIComponent(workspaceId)}`,
+      )).data;
+      const connected = models.find((entry) => entry.connected && entry.providerID === provider);
+      if (!connected) throw new Error(`Connected ${provider === "copilot" ? "Copilot" : "Claude"} model unavailable`);
+      return { providerID: connected.providerID, modelID: connected.modelID, variant: "" };
+    }
+
+    const workspace = await createWorkspace("copilot", "Secrets Workspace");
     const secretsPath = `/api/workspaces/${encodeURIComponent(workspace.id)}/secrets`;
     const deployToken = "clanky-deploy-token-9911";
     const pemV1 = [
@@ -246,30 +187,17 @@ test("workspace secrets API, interactive auto-resolution, multiline PEM, rotatio
     expect(afterConcurrent).toEqual({ name: "concurrent-new", value: "value-v2" });
     await application.json<{ deleted: true }>(concurrentPath, { method: "DELETE" });
 
-    const models = (await application.json<Array<{ providerID: string; modelID: string; connected: boolean }>>(
-      `/api/models?workspaceId=${encodeURIComponent(workspace.id)}`,
-    )).data;
-    const connected = models.find((entry) => entry.connected && entry.providerID === "copilot");
-    if (!connected) throw new Error("Connected Copilot model unavailable");
-    const model = { providerID: connected.providerID, modelID: connected.modelID, variant: "" };
+    const model = await connectedModel(workspace.id, "copilot");
 
     // 2. Interactive chat: clanky_list_secrets & clanky_request_secret auto-resolution.
-    const chat = (await application.json<Chat>("/api/chats", {
-      method: "POST",
-      body: JSON.stringify({
-        name: "Secrets Chat",
-        workspaceId: workspace.id,
-        useWorktree: false,
-        model,
-      }),
-    }, 201)).data;
-    const chatPath = `/api/chats/${encodeURIComponent(chat.config.id)}`;
+    const chat = await createLocalChat(application, workspace.id, model, "Secrets Chat");
+    const chatPath = `/api/chats/${encodeURIComponent(chat.id)}`;
 
     await application.json(`${chatPath}/messages`, {
       method: "POST",
       body: JSON.stringify({ message: "List secrets request" }),
     });
-    const listSnapshot = await waitForIdleSnapshot(application, chat.config.id, "interactive list secrets");
+    const listSnapshot = await waitForIdleSnapshot(application, chat.id, "interactive list secrets");
     expect(parseListedSecrets(listSnapshot)).toEqual({ secrets: ["deploy-token", "pem-cert"] });
     expect(JSON.stringify(listSnapshot)).not.toContain(deployToken);
     expect(JSON.stringify(listSnapshot)).not.toContain("PRIVATE KEY");
@@ -284,7 +212,7 @@ test("workspace secrets API, interactive auto-resolution, multiline PEM, rotatio
       method: "POST",
       body: JSON.stringify({ message: pemReq }),
     });
-    const pemSnapshot1 = await waitForIdleSnapshot(application, chat.config.id, "auto-resolve multiline secret");
+    const pemSnapshot1 = await waitForIdleSnapshot(application, chat.id, "auto-resolve multiline secret");
     const report1 = parseSecretFileReport(pemSnapshot1);
     expect(report1.mode).toBe(0o600);
     expect(report1.sha256).toBe(sha256(pemV1));
@@ -296,7 +224,7 @@ test("workspace secrets API, interactive auto-resolution, multiline PEM, rotatio
       method: "POST",
       body: JSON.stringify({ message: pemReq }),
     });
-    const pemSnapshot2 = await waitForIdleSnapshot(application, chat.config.id, "reuse cached workspace secret");
+    const pemSnapshot2 = await waitForIdleSnapshot(application, chat.id, "reuse cached workspace secret");
     expect(lastAssistantMessage(pemSnapshot2).id).not.toBe(lastAssistantMessage(pemSnapshot1).id);
     const report2 = parseSecretFileReport(pemSnapshot2);
     expect(report2.path).toBe(report1.path);
@@ -314,7 +242,7 @@ test("workspace secrets API, interactive auto-resolution, multiline PEM, rotatio
       method: "POST",
       body: JSON.stringify({ message: pemReq }),
     });
-    const rotatedSnapshot = await waitForIdleSnapshot(application, chat.config.id, "resolve rotated secret");
+    const rotatedSnapshot = await waitForIdleSnapshot(application, chat.id, "resolve rotated secret");
     const rotatedReport = parseSecretFileReport(rotatedSnapshot);
     expect(rotatedReport.mode).toBe(0o600);
     expect(rotatedReport.sha256).toBe(sha256(pemV2));
@@ -350,7 +278,7 @@ test("workspace secrets API, interactive auto-resolution, multiline PEM, rotatio
       method: "POST",
       body: JSON.stringify({ message: `Control request: ${JSON.stringify(controlCalls)}` }),
     });
-    const controlSnapshot = await waitForIdleSnapshot(application, chat.config.id, "clanky control secret reads");
+    const controlSnapshot = await waitForIdleSnapshot(application, chat.id, "clanky control secret reads");
     const controlText = lastAssistantMessage(controlSnapshot).content;
     expect(controlText.startsWith("Control results: ")).toBe(true);
     const controlResults = JSON.parse(controlText.slice("Control results: ".length)) as Array<string | Record<string, unknown>>;
@@ -382,7 +310,7 @@ test("workspace secrets API, interactive auto-resolution, multiline PEM, rotatio
       method: "POST",
       body: JSON.stringify({ value: manualFallback }),
     });
-    const fallbackSnapshot = await waitForIdleSnapshot(application, chat.config.id, "manual fallback completion");
+    const fallbackSnapshot = await waitForIdleSnapshot(application, chat.id, "manual fallback completion");
     const fallbackReport = parseSecretFileReport(fallbackSnapshot);
     expect(fallbackReport.sha256).toBe(sha256(manualFallback));
 
@@ -426,7 +354,7 @@ test("workspace secrets API, interactive auto-resolution, multiline PEM, rotatio
     expect(lastAssistantMessage(autoMissingSnapshot).content).toBe("Secret declined.");
 
     // 7. Direct host chat (outside any workspace) sees an empty secret list.
-    const hostId = host.ref.nodeId ?? host.id;
+    const hostId = host.ref.nodeId;
     if (!hostId) throw new Error("Local execution host ID unavailable");
     const directChat = (await application.json<Chat>(
       `/api/execution-hosts/${encodeURIComponent(host.ref.kind)}/${encodeURIComponent(hostId)}/chats`,
@@ -454,38 +382,16 @@ test("workspace secrets API, interactive auto-resolution, multiline PEM, rotatio
 
     // 8. Claude native subagent can list and auto-resolve workspace secrets, declines missing ones,
     // and remains blocked from application-control tools.
-    const claudeWorkspace = (await application.json<{ id: string }>("/api/workspaces", {
-      method: "POST",
-      body: JSON.stringify({
-        name: "Claude Secrets Workspace",
-        directory: application.runDirectory,
-        executionHost: host.ref,
-        workspaceType: "directory",
-        allowClankyContext: true,
-        serverSettings: { agent: { adapter: "claude", provider: "claude" } },
-      }),
-    }, 201)).data;
+    const claudeWorkspace = await createWorkspace("claude", "Claude Secrets Workspace");
     const claudeSecretValue = "claude-subagent-secret-4242";
     await application.json<WorkspaceSecretMetadata>(
       `/api/workspaces/${encodeURIComponent(claudeWorkspace.id)}/secrets`,
       { method: "POST", body: JSON.stringify({ name: "subagent-token", value: claudeSecretValue }) },
       201,
     );
-    const claudeModels = (await application.json<Array<{ providerID: string; modelID: string; connected: boolean }>>(
-      `/api/models?workspaceId=${encodeURIComponent(claudeWorkspace.id)}`,
-    )).data;
-    const claudeModelEntry = claudeModels.find((entry) => entry.connected && entry.providerID === "claude");
-    if (!claudeModelEntry) throw new Error("Connected Claude model unavailable");
-    const claudeChat = (await application.json<Chat>("/api/chats", {
-      method: "POST",
-      body: JSON.stringify({
-        workspaceId: claudeWorkspace.id,
-        name: "Claude subagent secrets",
-        model: { providerID: claudeModelEntry.providerID, modelID: claudeModelEntry.modelID, variant: "" },
-        useWorktree: false,
-      }),
-    }, 201)).data;
-    await application.json(`/api/chats/${encodeURIComponent(claudeChat.config.id)}/messages`, {
+    const claudeModel = await connectedModel(claudeWorkspace.id, "claude");
+    const claudeChat = await createLocalChat(application, claudeWorkspace.id, claudeModel, "Claude subagent secrets");
+    await application.json(`/api/chats/${encodeURIComponent(claudeChat.id)}/messages`, {
       method: "POST",
       body: JSON.stringify({
         message: `Subagent secret check: ${JSON.stringify({ saved: "subagent-token", missing: "absent-token" })}`,
@@ -493,7 +399,7 @@ test("workspace secrets API, interactive auto-resolution, multiline PEM, rotatio
     });
     const claudeSubagentSnapshot = await waitForIdleSnapshot(
       application,
-      claudeChat.config.id,
+      claudeChat.id,
       "claude subagent secret check",
     );
     const subagentText = lastAssistantMessage(claudeSubagentSnapshot).content;
@@ -505,8 +411,7 @@ test("workspace secrets API, interactive auto-resolution, multiline PEM, rotatio
       controlAttempt: { ok?: boolean; error?: { code?: string } };
     };
     expect(subagentResult.listed).toEqual({ secrets: ["subagent-token"] });
-    expect(subagentResult.savedOutcome.startsWith("Secret file used: "), subagentResult.savedOutcome).toBe(true);
-    const subagentSecretReport = JSON.parse(subagentResult.savedOutcome.slice("Secret file used: ".length)) as SecretFileReport;
+    const subagentSecretReport = parseSecretFileReport(subagentResult.savedOutcome);
     expect(subagentSecretReport.mode).toBe(0o600);
     expect(subagentSecretReport.sha256).toBe(sha256(claudeSecretValue));
     expect(subagentResult.missingOutcome).toBe("Secret declined.");
@@ -529,48 +434,14 @@ test("Mesh worker workspaces list, auto-resolve, and rotate saved secrets over l
     await mkdir(home, { recursive: true });
     await installExternalNativeCopilotProvider(providerBin);
     const command = await compiledClankyCommand();
-    const controller = await startMeshNode({
-      role: "controller",
-      command,
-      environment: { HOME: home, BASH_ENV: undefined, ENV: undefined },
+    const { request, worker, workspaceWorkerEnrollmentId } = await startWorkspaceWorker({
+      command, directory, home, providerBin, nodes, reservationName: "Mesh Secrets Worker",
     });
-    nodes.push(controller);
-    async function request<T>(path: string, method = "GET", body?: unknown, expected = 200, signal?: AbortSignal): Promise<T> {
-      const response = await meshJsonRequest<T>(controller, path, { method, body, signal });
-      if (response.status !== expected) {
-        throw new Error(`${method} ${new URL(path, controller.baseUrl).pathname} returned HTTP ${response.status}, expected ${expected}`);
-      }
-      return response.body;
-    }
-
-    const reservation = await request<{ enrollment: { id: string }; token: string }>(
-      "/api/workspace-worker-enrollments",
-      "POST",
-      { name: "Mesh Secrets Worker", ttlSeconds: 900, route: "direct" },
-      201,
-    );
-    const controllerStatus = await request<{ node: { fingerprint: string } }>("/api/mesh/status");
-    const worker = await startMeshNode({
-      role: "worker",
-      command,
-      instanceName: "Mesh Secrets Worker",
-      environment: {
-        HOME: home,
-        PATH: `${providerBin}:${process.env["PATH"] ?? ""}`,
-        BASH_ENV: undefined,
-        ENV: undefined,
-      },
-    });
-    nodes.push(worker);
-    await requireCommand([
-      ...command, "worker", "join", controller.meshEndpoint!, "--token", reservation.token,
-      "--fingerprint", controllerStatus.node.fingerprint,
-    ], { cwd: directory, env: currentEnvironment(worker.environment), timeoutMs: MESH_OPERATION_TIMEOUT_MS });
 
     const workspace = await request<{ id: string }>("/api/workspaces", "POST", {
       name: "Mesh Secrets Workspace",
       directory: worker.dataDir,
-      workspaceWorkerEnrollmentId: reservation.enrollment.id,
+      workspaceWorkerEnrollmentId,
       workspaceType: "directory",
       serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
     }, 201);
@@ -585,19 +456,7 @@ test("Mesh worker workspaces list, auto-resolve, and rotate saved secrets over l
       201,
     );
 
-    const models = await request<Array<{ providerID: string; modelID: string; connected: boolean }>>(
-      `/api/models?workspaceId=${encodeURIComponent(workspace.id)}`,
-    );
-    const model = models.find((entry) => entry.connected && entry.providerID === "copilot");
-    if (!model) throw new Error("Copilot model unavailable on Mesh worker");
-
-    const chat = await request<Chat>("/api/chats", "POST", {
-      name: "Mesh Secrets Chat",
-      workspaceId: workspace.id,
-      useWorktree: false,
-      model: { providerID: model.providerID, modelID: model.modelID, variant: "" },
-    }, 201);
-    const chatPath = `/api/chats/${encodeURIComponent(chat.config.id)}`;
+    const chatPath = await createMeshWorkspaceChat(request, workspace.id, "Mesh Secrets Chat");
 
     async function waitForMeshIdle(description: string): Promise<Snapshot> {
       return await pollUntil(

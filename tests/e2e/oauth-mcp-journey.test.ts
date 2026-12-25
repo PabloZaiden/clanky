@@ -7,29 +7,14 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { OAuthClientInformationMixed, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
 import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { E2EApplication } from "./support/application";
-import { bootstrapOwner, CookieJar, requestWithCookies } from "./support/passkey";
-import { findFreeLoopbackPort } from "./support/process";
+import { startWithPasskeyOwner } from "./support/passkey";
 import { OPERATION_TIMEOUT_MS, operationSignal } from "./support/timeouts";
 
 test("an unknown OAuth MCP client obtains project consent and reconnects after restart", async () => {
   const application = await E2EApplication.create();
   const client = new Client({ name: "OAuth integration", version: "1.0.0" });
   try {
-    const port = await findFreeLoopbackPort();
-    const env = { CLANKY_PUBLIC_BASE_URL: `http://localhost:${port}` };
-    await application.start({ disablePasskey: false, requestHostname: "localhost", port, env });
-    const cookies = new CookieJar();
-    await bootstrapOwner(application, cookies);
-    async function human<T>(path: string, method = "GET", body?: unknown, expected = 200): Promise<T> {
-      const response = await requestWithCookies(application, cookies, path, {
-        method, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      });
-      if (response.status !== expected) {
-        await response.body?.cancel().catch(() => {});
-        throw new Error(`${method} ${new URL(path, application.baseUrl).pathname} returned HTTP ${response.status}, expected ${expected}`);
-      }
-      return await response.json() as T;
-    }
+    const { json: human, port, env } = await startWithPasskeyOwner(application);
     const host = (await human<Array<{ ref: Record<string, string> }>>("/api/execution-hosts"))
       .find(entry => entry.ref["kind"] === "local");
     if (!host) throw new Error("Local execution host unavailable");

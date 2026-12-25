@@ -114,13 +114,9 @@ export function encodeTerminalInput(
     case "Backspace":
       return withAltPrefix("\u007f", modifiers);
     case "Escape":
-      return modifiers.alt ? `${ESC}${ESC}` : ESC;
+      return withAltPrefix(ESC, modifiers);
     case "Space":
-      if (modifiers.ctrl) {
-        const value = "\u0000";
-        return modifiers.alt ? `${ESC}${value}` : value;
-      }
-      return withAltPrefix(" ", modifiers);
+      return withAltPrefix(modifiers.ctrl ? "\u0000" : " ", modifiers);
     default:
       if (key.length !== 1) {
         return null;
@@ -132,7 +128,7 @@ export function encodeTerminalInput(
         if (!ctrlValue) {
           return null;
         }
-        return modifiers.alt ? `${ESC}${ctrlValue}` : ctrlValue;
+        return withAltPrefix(ctrlValue, modifiers);
       }
 
       return withAltPrefix(shiftedKey, modifiers);

@@ -18,13 +18,38 @@ beforeAll(async () => { await getMeshTestTls(); });
 interface Host { ref: { kind: "local" | "mesh"; nodeId: string } }
 interface Identity { publicKey: string; fingerprint: string; comment: string }
 
+interface AgentFixture { child: ReturnType<typeof Bun.spawn>; output: Promise<string> }
+
+async function startAgent(agents: AgentFixture[], directory: string, home: string, socket: string) {
+  const env = currentEnvironment({ HOME: home, SSH_AUTH_SOCK: socket, BASH_ENV: undefined, ENV: undefined });
+  const child = Bun.spawn(["ssh-agent", "-D", "-a", socket], { cwd: directory, env, stdout: "pipe", stderr: "pipe" });
+  agents.push({ child, output: Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]).then((parts) => parts.join("\n")) });
+  await pollUntil(
+    async () => (await runCommand(["ssh-add", "-l"], { cwd: directory, env })).exitCode,
+    (code) => code === 1,
+    { description: "isolated SSH agent to accept requests", timeoutMs: 5000 },
+  );
+  return { child, env };
+}
+
+function agentCleanup(agents: AgentFixture[], failure: unknown) {
+  return agents.map(({ child, output }) => async () => {
+    if (child.exitCode === null) child.kill();
+    await child.exited;
+    const diagnostics = await output;
+    if (failure && diagnostics) console.error(diagnostics);
+  });
+}
+
 test("workspace grants filter a Mesh custodian agent and revoke new signatures live", async () => {
   const directory = await mkdtemp(join(tmpdir(), "clanky-ssh-"));
   const previousTmpdir = process.env["TMPDIR"];
   process.env["TMPDIR"] = directory;
   const nodes: ManagedMeshNode[] = [];
-  let agent: ReturnType<typeof Bun.spawn> | undefined;
-  let agentOutput: Promise<string> | undefined;
+  const agents: AgentFixture[] = [];
   let failure: unknown;
   try {
     const home = join(directory, "home");
@@ -38,19 +63,7 @@ test("workspace grants filter a Mesh custodian agent and revoke new signatures l
       agentPath = JSON.parse(status.stdout).socket;
       await mkdir(dirname(agentPath), { recursive: true, mode: 0o700 });
     }
-    const environment = currentEnvironment({ HOME: home, SSH_AUTH_SOCK: agentPath, BASH_ENV: undefined, ENV: undefined });
-    agent = Bun.spawn(["ssh-agent", "-D", "-a", agentPath], {
-      cwd: directory, env: environment, stdout: "pipe", stderr: "pipe",
-    });
-    agentOutput = Promise.all([
-      new Response(agent.stdout instanceof ReadableStream ? agent.stdout : undefined).text(),
-      new Response(agent.stderr instanceof ReadableStream ? agent.stderr : undefined).text(),
-    ]).then((parts) => parts.join("\n"));
-    await pollUntil(
-      async () => (await runCommand(["ssh-add", "-l"], { cwd: directory, env: environment })).exitCode,
-      (code) => code === 1,
-      { description: "isolated SSH agent to accept requests", timeoutMs: 5000 },
-    );
+    const { child: agent, env: environment } = await startAgent(agents, directory, home, agentPath);
     const selected = join(directory, "selected");
     const unselected = join(directory, "unselected");
     for (const key of [selected, unselected]) await requireCommand(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", key === selected ? "selected" : "unselected", "-f", key], { cwd: directory, env: environment });
@@ -220,12 +233,7 @@ test("workspace grants filter a Mesh custodian agent and revoke new signatures l
     if (previousTmpdir === undefined) delete process.env["TMPDIR"]; else process.env["TMPDIR"] = previousTmpdir;
     await runMeshCleanup([
       ...nodes.reverse().map((node) => () => stopMeshNode(node)),
-      async () => {
-        if (agent?.exitCode === null) agent.kill();
-        if (agent) await agent.exited;
-        const output = await agentOutput;
-        if (failure && output) console.error(output);
-      },
+      ...agentCleanup(agents, failure),
       () => rm(directory, { recursive: true, force: true }),
     ], failure);
   }
@@ -238,7 +246,7 @@ test("ordinary workspaces and server work retain local keys alongside separately
   const home = join(directory, "home");
   const project = join(directory, "project");
   const nodes: ManagedMeshNode[] = [];
-  const agents: Array<{ child: ReturnType<typeof Bun.spawn>; output: Promise<string> }> = [];
+  const agents: AgentFixture[] = [];
   let terminal: WebSocket | undefined;
   let failure: unknown;
   try {
@@ -252,20 +260,10 @@ test("ordinary workspaces and server work retain local keys alongside separately
     for (const [key, name] of [[remoteKey, "shared-repository"], [localKey, "local-repository"]] as const) {
       await requireCommand(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", name, "-f", key], { cwd: directory, env: environment });
     }
-    const startAgent = async (socket: string, key: string) => {
-      const env = currentEnvironment({ HOME: home, SSH_AUTH_SOCK: socket, BASH_ENV: undefined, ENV: undefined });
-      const child = Bun.spawn(["ssh-agent", "-D", "-a", socket], { cwd: directory, env, stdout: "pipe", stderr: "pipe" });
-      agents.push({ child, output: Promise.all([
-        new Response(child.stdout instanceof ReadableStream ? child.stdout : undefined).text(),
-        new Response(child.stderr instanceof ReadableStream ? child.stderr : undefined).text(),
-      ]).then((parts) => parts.join("\n")) });
-      await pollUntil(async () => (await runCommand(["ssh-add", "-l"], { cwd: directory, env })).exitCode, (code) => code === 1,
-        { description: "isolated shared-key agent startup", timeoutMs: 5000 });
-      await requireCommand(["ssh-add", key], { cwd: directory, env });
-      return env;
-    };
-    const remoteEnvironment = await startAgent(join(directory, "a"), remoteKey);
-    const localEnvironment = await startAgent(join(directory, "b"), localKey);
+    const { env: remoteEnvironment } = await startAgent(agents, directory, home, join(directory, "a"));
+    await requireCommand(["ssh-add", remoteKey], { cwd: directory, env: remoteEnvironment });
+    const { env: localEnvironment } = await startAgent(agents, directory, home, join(directory, "b"));
+    await requireCommand(["ssh-add", localKey], { cwd: directory, env: localEnvironment });
     const command = await compiledClankyCommand();
     const controller = await startMeshNode({ role: "controller", command,
       environment: { HOME: home, SSH_AUTH_SOCK: undefined, CLANKY_SSH_AGENT_SOURCE_SOCK: "", CLANKY_WORKSPACE_SSH_AGENT: undefined, CLANKY_SSH_AGENT_SOCKET_DIR: join(directory, "c") } });
@@ -388,12 +386,7 @@ test("ordinary workspaces and server work retain local keys alongside separately
     await runMeshCleanup([
       () => terminal?.close(),
       ...nodes.reverse().map((node) => () => stopMeshNode(node)),
-      ...agents.map((agent) => async () => {
-        if (agent.child.exitCode === null) agent.child.kill();
-        await agent.child.exited;
-        const output = await agent.output;
-        if (failure && output) console.error(output);
-      }),
+      ...agentCleanup(agents, failure),
       () => rm(directory, { recursive: true, force: true }),
     ], failure);
   }

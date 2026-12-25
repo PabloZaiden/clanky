@@ -63,18 +63,6 @@ export function getDefaultServerSettings(): ServerSettings {
   };
 }
 
-export function getDefaultRuntimeServerSettings(
-  provider: AgentProvider = DEFAULT_SERVER_AGENT_PROVIDER,
-): RuntimeServerSettings {
-  return {
-    agent: {
-      adapter: getHarnessAdapterForProvider(provider),
-      provider,
-      transport: "stdio",
-    },
-  };
-}
-
 export function getCreateWorkspaceDefaultServerSettings(): ServerSettings {
   return {
     agent: {

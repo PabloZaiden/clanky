@@ -2,6 +2,8 @@
  * Validates JSON-RPC frames and owns callbacks to the Clanky client.
  */
 
+import { isRecord } from "./is-record";
+
 export type JsonRpcId = number | string;
 
 export interface JsonRpcMessage {
@@ -21,10 +23,6 @@ interface PendingClientRequest {
 }
 
 const CLIENT_REQUEST_TIMEOUT_MS = 5_000;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 export function parseJsonRpcMessage(value: unknown): JsonRpcMessage {
   if (!isRecord(value)) {
@@ -84,8 +82,7 @@ export class CodexJsonRpcSession {
   ): Promise<JsonRpcMessage> {
     const id = `clanky-tool-${String(++this.nextRequestId)}`;
     return new Promise<JsonRpcMessage>((resolvePromise, rejectPromise) => {
-      const waitingForHuman = method === "item/tool/requestUserInput"
-        || method === "item/tool/call" && params["tool"] === "clanky_request_secret";
+      const waitingForHuman = method === "item/tool/call" && params["tool"] === "clanky_request_secret";
       const timer = waitingForHuman ? undefined : setTimeout(() => {
         this.pendingRequests.delete(id);
         rejectPromise(new Error(`Clanky did not answer ${method} within ${CLIENT_REQUEST_TIMEOUT_MS}ms.`));

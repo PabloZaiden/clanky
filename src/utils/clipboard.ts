@@ -33,9 +33,6 @@ function getClipboardFileExtension(mimeType: string): string {
   if (normalizedMimeType === "image/jpeg") {
     return "jpg";
   }
-  if (normalizedMimeType === "application/pdf") {
-    return "pdf";
-  }
   const subtype = normalizedMimeType.startsWith("image/")
     ? normalizedMimeType.slice("image/".length)
     : normalizedMimeType.split("/", 2)[1];
@@ -54,10 +51,7 @@ function findClipboardType(
 }
 
 function isSupportedClipboardAttachmentType(mimeType: string): boolean {
-  const normalizedMimeType = getClipboardMimeTypeWithoutParameters(mimeType);
-  return (MESSAGE_IMAGE_ALLOWED_MIME_TYPES as readonly string[]).includes(normalizedMimeType)
-    || normalizedMimeType === "application/pdf"
-    || (normalizedMimeType.length > 0 && !normalizedMimeType.startsWith("text/"));
+  return mimeType.length > 0 && !mimeType.startsWith("text/");
 }
 
 async function readClipboardItems(clipboard: Clipboard): Promise<ClipboardReadResult> {
@@ -156,7 +150,7 @@ export async function writeTextToClipboard(text: string): Promise<void> {
     }
   }
 
-  if (typeof document === "undefined" || typeof document.execCommand !== "function") {
+  function throwClipboardError(): never {
     if (clipboardApiError instanceof Error) {
       throw clipboardApiError;
     }
@@ -164,6 +158,10 @@ export async function writeTextToClipboard(text: string): Promise<void> {
       throw new Error(String(clipboardApiError));
     }
     throw new Error("Browser clipboard access is unavailable.");
+  }
+
+  if (typeof document === "undefined" || typeof document.execCommand !== "function") {
+    throwClipboardError();
   }
 
   const textarea = document.createElement("textarea");
@@ -182,13 +180,5 @@ export async function writeTextToClipboard(text: string): Promise<void> {
   } finally {
     textarea.remove();
   }
-  if (!didCopy) {
-    if (clipboardApiError instanceof Error) {
-      throw clipboardApiError;
-    }
-    if (clipboardApiError !== undefined) {
-      throw new Error(String(clipboardApiError));
-    }
-    throw new Error("Browser clipboard access is unavailable.");
-  }
+  if (!didCopy) throwClipboardError();
 }

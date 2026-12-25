@@ -31,7 +31,6 @@ export interface ManagedProcess {
   command: readonly string[];
   stdoutPath: string;
   stderrPath: string;
-  processGroupId: number | null;
 }
 
 function errorCode(error: unknown): string | undefined {
@@ -167,7 +166,6 @@ export function startManagedProcess(
     command,
     stdoutPath: options.stdoutPath,
     stderrPath: options.stderrPath,
-    processGroupId: child.pid,
   };
 }
 
@@ -192,8 +190,8 @@ export async function waitForExit(child: Bun.Subprocess, timeoutMs: number): Pro
 
 function signalManagedProcess(process: ManagedProcess, signal: NodeJS.Signals, group = true): void {
   try {
-    if (group && process.processGroupId !== null) {
-      globalThis.process.kill(-process.processGroupId, signal);
+    if (group) {
+      globalThis.process.kill(-process.child.pid, signal);
     } else {
       process.child.kill(signal);
     }
@@ -238,25 +236,22 @@ export async function runCommand(
   options: {
     cwd: string;
     env?: Record<string, string>;
-    stdin?: string;
     timeoutMs?: number;
   },
 ): Promise<CommandResult> {
   const timeoutMs = options.timeoutMs ?? OPERATION_TIMEOUT_MS;
   const controller = new AbortController();
-  let timedOut = false;
   const child = Bun.spawn({
     cmd: [...command],
     cwd: options.cwd,
     env: options.env ?? currentEnvironment(),
-    stdin: options.stdin === undefined ? "ignore" : new Blob([options.stdin]),
+    stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
     signal: controller.signal,
     killSignal: "SIGKILL",
   });
   const timer = setTimeout(() => {
-    timedOut = true;
     controller.abort(
       new Error(
         `Command timed out after ${String(timeoutMs)}ms: ${command.join(" ")}`,
@@ -269,11 +264,7 @@ export async function runCommand(
       new Response(child.stdout).text(),
       new Response(child.stderr).text(),
     ]);
-    if (timedOut) {
-      throw new Error(
-        `Command timed out after ${String(timeoutMs)}ms: ${command.join(" ")}`,
-      );
-    }
+    if (controller.signal.aborted) throw controller.signal.reason;
     return { exitCode, stdout, stderr };
   } finally {
     clearTimeout(timer);
@@ -285,7 +276,6 @@ export async function requireCommand(
   options: {
     cwd: string;
     env?: Record<string, string>;
-    stdin?: string;
     timeoutMs?: number;
   },
 ): Promise<CommandResult> {
@@ -301,9 +291,8 @@ export async function requireCommand(
 export async function waitForHttp(
   url: string,
   process: ManagedProcess,
-  timeoutMs = LIFECYCLE_TIMEOUT_MS,
 ): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
+  const deadline = Date.now() + LIFECYCLE_TIMEOUT_MS;
   let lastFailure = "no request attempted";
   const endpoint = `GET ${new URL(url).pathname}`;
   while (Date.now() < deadline) {

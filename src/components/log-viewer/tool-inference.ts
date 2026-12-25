@@ -6,7 +6,6 @@ import {
   formatToolPathForDisplay,
   getOptionalPath as formatOptionalPath,
   getPatchInput,
-  getPathsField,
   getToolCallOutputLabel,
   getToolCallSummary as getToolSummary,
   inferToolCallKind as inferToolKind,
@@ -369,7 +368,7 @@ function buildGlobDetails(input: Record<string, unknown>, tool: ToolCallData, co
   const rows: ToolDetailRow[] = [];
   appendRow(rows, "Pattern", getStringField(input, "pattern"));
   appendRow(rows, "Path", formatOptionalPath(getPathField(input), context));
-  appendRow(rows, "Paths", formatOptionalPaths(getPathsField(input), context));
+  appendRow(rows, "Paths", formatOptionalPaths(getStringArray(input["paths"]), context));
 
   const arrayOutput = getStringArray(tool.output);
   if (arrayOutput && arrayOutput.length > 0) {
@@ -395,7 +394,7 @@ function buildRgDetails(input: Record<string, unknown>, tool: ToolCallData, cont
   const rows: ToolDetailRow[] = [];
   appendRow(rows, "Pattern", getStringField(input, "pattern"));
   appendRow(rows, "Path", formatOptionalPath(getPathField(input), context));
-  appendRow(rows, "Paths", formatOptionalPaths(getPathsField(input), context));
+  appendRow(rows, "Paths", formatOptionalPaths(getStringArray(input["paths"]), context));
   appendRow(rows, "Output mode", getStringField(input, "output_mode"));
   appendRow(rows, "Glob", getStringField(input, "glob"));
   appendRow(rows, "File type", getStringField(input, "type"));

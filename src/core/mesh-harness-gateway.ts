@@ -724,7 +724,7 @@ export class MeshHarnessGateway {
       if (conversation.observationFailed) throw new DomainError("harness_event_gap", "Refresh the owned native conversation after an observation gap.");
       if (conversation.backlog) return conversation.backlog.subscribe();
       if (conversation.subscribers.size >= MAX_SUBSCRIBERS) throw new DomainError("harness_input_capacity", "The native observation subscriber limit was reached.");
-      const producer = createEventStream<HarnessEvent>({ overflow: "fail" });
+      const producer = createEventStream<HarnessEvent>();
       conversation.subscribers.add(producer);
       return { next: () => producer.stream.next(), close: () => {
         producer.stream.close(); conversation.subscribers.delete(producer);

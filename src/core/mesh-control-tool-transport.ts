@@ -15,7 +15,7 @@ interface PendingControl {
 
 /** A lease's reverse requests and forward replies, independent of provider startup. */
 export class MeshControlToolChannel {
-  private producer = createEventStream<MeshHarnessControlEvent>({ overflow: "fail" });
+  private producer = createEventStream<MeshHarnessControlEvent>();
   private readonly pending = new Map<string, PendingControl>();
   private readonly cancelled = new Set<string>();
   private closed = false;
@@ -29,7 +29,7 @@ export class MeshControlToolChannel {
   get events(): EventStream<MeshHarnessControlEvent> {
     if (this.retained) {
       this.producer.stream.close();
-      this.producer = createEventStream<MeshHarnessControlEvent>({ overflow: "fail" });
+      this.producer = createEventStream<MeshHarnessControlEvent>();
       for (const [requestId, pending] of this.pending) {
         this.producer.push({ type: "request", requestId, request: pending.request, dispatched: pending.dispatched });
       }

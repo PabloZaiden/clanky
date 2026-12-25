@@ -28,12 +28,6 @@ interface ApplicationRequestOptions extends RequestInit {
   includeOrigin?: boolean;
 }
 
-interface JsonResponse<T> {
-  status: number;
-  headers: Headers;
-  data: T;
-}
-
 export class E2EApplication {
   readonly runDirectory: string;
   readonly dataDirectory: string;
@@ -182,7 +176,7 @@ export class E2EApplication {
     path: string,
     options: ApplicationRequestOptions = {},
     expectedStatus = 200,
-  ): Promise<JsonResponse<T>> {
+  ): Promise<{ data: T }> {
     const response = await this.request(path, options);
     const label = `${options.method?.toUpperCase() ?? "GET"} ${new URL(path, this.baseUrl).pathname}`;
     if (response.status !== expectedStatus) {
@@ -197,6 +191,6 @@ export class E2EApplication {
     } catch (error) {
       throw new Error(`${label} HTTP ${response.status} failed to read JSON`, { cause: error });
     }
-    return { status: response.status, headers: response.headers, data };
+    return { data };
   }
 }

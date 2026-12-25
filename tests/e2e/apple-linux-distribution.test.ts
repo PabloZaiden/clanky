@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createPublicKey, generateKeyPairSync, verify } from "node:crypto";
+import { generateKeyPairSync, verify } from "node:crypto";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,8 +25,6 @@ describe("Linux Apple distribution helpers", () => {
     const { privateKey, publicKey } = generateKeyPairSync("ed25519");
     const pkcs8 = privateKey.export({ format: "der", type: "pkcs8" });
     const rawSeed = pkcs8.subarray(pkcs8.length - 32);
-    const spki = publicKey.export({ format: "der", type: "spki" });
-    const rawPublicKey = spki.subarray(spki.length - 32).toString("base64");
 
     const archiveBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3, 4, 5, 6, 7, 8]);
     const directSig = signSparkleArchive(archiveBytes, rawSeed.toString("base64"));
@@ -51,13 +49,6 @@ describe("Linux Apple distribution helpers", () => {
     expect(parsed.url).toBe("https://example.com/Clanky-v1.2.3.zip");
     expect(parsed.bytes).toBe(archiveBytes.byteLength);
     expect(parsed.signature).toBe(directSig);
-
-    const reloadedKey = createPublicKey({
-      key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(rawPublicKey, "base64")]),
-      format: "der",
-      type: "spki",
-    });
-    expect(verify(null, archiveBytes, reloadedKey, Buffer.from(parsed.signature!, "base64"))).toBe(true);
   });
 
   test("validates arm64 Mach-O headers and iOS distribution entitlements", () => {

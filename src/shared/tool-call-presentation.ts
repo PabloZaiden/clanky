@@ -53,10 +53,6 @@ function getNumberField(input: Record<string, unknown>, key: string): number | u
   return typeof value === "number" ? value : undefined;
 }
 
-function getPathField(input: Record<string, unknown>): string | undefined {
-  return getStringField(input, "path");
-}
-
 function getFileTargetField(input: Record<string, unknown>): string | undefined {
   return getStringField(input, "path") ?? getStringField(input, "filePath");
 }
@@ -66,14 +62,6 @@ export function isViewRange(value: unknown): value is [number, number] {
     && value.length === 2
     && typeof value[0] === "number"
     && typeof value[1] === "number";
-}
-
-export function getPathsField(input: Record<string, unknown>): string[] | undefined {
-  const value = input["paths"];
-  if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string")) {
-    return undefined;
-  }
-  return value;
 }
 
 function getStringArrayField(input: Record<string, unknown> | undefined, key: string): string[] | undefined {
@@ -86,10 +74,6 @@ function getStringArrayField(input: Record<string, unknown> | undefined, key: st
 
 function getActionField(input: Record<string, unknown>): Record<string, unknown> | undefined {
   return isRecord(input["action"]) ? input["action"] : undefined;
-}
-
-function hasNonEmptyStringArray(value: string[] | undefined): boolean {
-  return value?.some((entry) => entry.trim().length > 0) ?? false;
 }
 
 function getFirstNonEmptyString(value: string[] | undefined): string | undefined {
@@ -109,12 +93,7 @@ function isWebSearchInput(input: Record<string, unknown>): boolean {
     return false;
   }
 
-  return Boolean(
-    getStringField(input, "query")
-    || hasNonEmptyStringArray(getStringArrayField(input, "queries"))
-    || getStringField(action ?? {}, "query")
-    || hasNonEmptyStringArray(getStringArrayField(action, "queries")),
-  );
+  return Boolean(getWebSearchQuery(input));
 }
 
 function getWebSearchQuery(input: Record<string, unknown>): string | undefined {
@@ -416,7 +395,7 @@ export function inferToolCallKind(tool: ToolCallRecord): ToolCallKind {
   }
 
   if (typeof input["pattern"] === "string") {
-    const path = getPathField(input);
+    const path = getStringField(input, "path");
     const hasRgStyleKeys = RG_STYLE_KEYS.some((key) => key in input);
     if (hasRgStyleKeys) {
       return "rg";
@@ -494,7 +473,7 @@ export function getToolCallSummary(
     }
     case "glob": {
       const pattern = input ? getStringField(input, "pattern") : undefined;
-      const path = input ? getPathField(input) ?? getParsedCommandPath(input) : undefined;
+      const path = input ? getStringField(input, "path") ?? getParsedCommandPath(input) : undefined;
       const displayPath = getOptionalPath(path, context);
       if (!pattern) {
         return displayPath ? `List ${displayPath}` : "List files";
@@ -506,8 +485,8 @@ export function getToolCallSummary(
     }
     case "rg": {
       const pattern = input ? getStringField(input, "pattern") : undefined;
-      const path = input ? getPathField(input) : undefined;
-      const paths = input ? getPathsField(input) : undefined;
+      const path = input ? getStringField(input, "path") : undefined;
+      const paths = getStringArrayField(input, "paths");
       const displayPath = getOptionalPath(path, context);
       if (path && pattern) {
         return `Search "${truncateSummary(pattern, 80)}" in ${displayPath ?? path}`;

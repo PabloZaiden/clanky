@@ -5,6 +5,7 @@
 import { mkdir, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { openCodeEventStream } from "./opencode-events";
 import {
   BACKGROUND_DELEGATED, backgroundControlRequests, backgroundWork, readBackgroundFile, type BackgroundWork,
 } from "./background-work";
@@ -141,6 +142,13 @@ function emit(session: Session, type: string, data: Record<string, unknown> = {}
   broadcast(event);
 }
 
+function finishTurn(session: Session, messageID: string, text: string): void {
+  emit(session, "session.text.ended", { assistantMessageID: messageID, ordinal: 0, text });
+  emit(session, "session.step.ended", { assistantMessageID: messageID });
+  active.delete(session.id);
+  emit(session, "session.execution.succeeded");
+}
+
 async function reviewBackground(options: {
   session: Session;
   messageID: string;
@@ -180,10 +188,7 @@ async function reviewBackground(options: {
     }
   }
   const controlLine = requests.length ? `\nBackground control results: ${JSON.stringify(results)}` : "";
-  emit(session, "session.text.ended", { assistantMessageID: messageID, ordinal: 0, text: `Background report: ${report}${controlLine}` });
-  emit(session, "session.step.ended", { assistantMessageID: messageID });
-  active.delete(session.id);
-  emit(session, "session.execution.succeeded");
+  finishTurn(session, messageID, `Background report: ${report}${controlLine}`);
 }
 
 async function execute(session: Session): Promise<void> {
@@ -195,10 +200,7 @@ async function execute(session: Session): Promise<void> {
     const delegated = backgroundWork(execution.prompt);
     if (delegated) {
       session.backgroundPrompt = execution.prompt;
-      emit(session, "session.text.ended", { assistantMessageID: messageID, ordinal: 0, text: BACKGROUND_DELEGATED });
-      emit(session, "session.step.ended", { assistantMessageID: messageID });
-      active.delete(session.id);
-      emit(session, "session.execution.succeeded");
+      finishTurn(session, messageID, BACKGROUND_DELEGATED);
       await save(session);
       startBackground(session, delegated);
       return;
@@ -217,11 +219,7 @@ async function execute(session: Session): Promise<void> {
       const guidance = typeof session.instructions?.["clanky.guidance"] === "string"
         ? session.instructions["clanky.guidance"]
         : null;
-      const text = `Agent instructions: ${JSON.stringify(guidance)}`;
-      emit(session, "session.text.ended", { assistantMessageID: messageID, ordinal: 0, text });
-      emit(session, "session.step.ended", { assistantMessageID: messageID });
-      active.delete(session.id);
-      emit(session, "session.execution.succeeded");
+      finishTurn(session, messageID, `Agent instructions: ${JSON.stringify(guidance)}`);
       return;
     }
     const requests: Array<{ name: string; input: unknown }> = execution.prompt.split("\n")
@@ -256,10 +254,7 @@ async function execute(session: Session): Promise<void> {
       // Simulate OpenCode 2.6.7 internal storage-only sequence consumption.
       session.sequence += 1;
     }
-    emit(session, "session.text.ended", { assistantMessageID: messageID, ordinal: 0, text });
-    emit(session, "session.step.ended", { assistantMessageID: messageID });
-    active.delete(session.id);
-    emit(session, "session.execution.succeeded");
+    finishTurn(session, messageID, text);
   } catch (error) {
     if (!execution.abort.signal.aborted) {
       active.delete(session.id);
@@ -296,10 +291,7 @@ function startBackground(session: Session, work: BackgroundWork): void {
       await save(child);
       const report = await readBackgroundFile(work.resultPath, controller.signal);
       if (report === undefined || controller.signal.aborted) return;
-      emit(child, "session.text.ended", { assistantMessageID: childMessageID, ordinal: 0, text: `Subagent findings: ${report}` });
-      emit(child, "session.step.ended", { assistantMessageID: childMessageID });
-      active.delete(child.id);
-      emit(child, "session.execution.succeeded");
+      finishTurn(child, childMessageID, `Subagent findings: ${report}`);
       await save(child);
       session.backgroundResult = report;
       active.set(session.id, { prompt: "", abort: controller, background: work });
@@ -362,20 +354,7 @@ const server = Bun.serve({
         },
       });
     }
-    if (path === "/api/event") {
-      server.timeout(request, 0);
-      let controller: ReadableStreamDefaultController<Uint8Array>;
-      return new Response(new ReadableStream<Uint8Array>({
-        start(stream) {
-          controller = stream;
-          streams.add(stream);
-          stream.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({
-            id: crypto.randomUUID(), created: Date.now(), type: "server.connected", data: {},
-          })}\n\n`));
-        },
-        cancel() { streams.delete(controller); },
-      }), { headers: { "content-type": "text/event-stream" } });
-    }
+    if (path === "/api/event") return openCodeEventStream(server, request, streams);
     if (path === "/api/session/active") {
       return Response.json({ data: Object.fromEntries([...active.keys()].map((id) => [id, { status: "busy" }])) });
     }

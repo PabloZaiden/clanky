@@ -44,31 +44,17 @@ test("parent-linked subagent chats stay out of standalone listings, appear in pa
       mkdir(dirHost, { recursive: true }),
     ]);
 
-    const workspaceA = (await application.json<{ id: string; name: string }>("/api/workspaces", {
-      method: "POST",
-      body: JSON.stringify({
-        name: "Parent Workspace",
-        directory: dirA,
-        executionHost: host.ref,
-        workspaceType: "directory",
-        allowWorktrees: false,
-        allowClankyContext: true,
-        serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
-      }),
-    }, 201)).data;
-
-    const workspaceB = (await application.json<{ id: string; name: string }>("/api/workspaces", {
-      method: "POST",
-      body: JSON.stringify({
-        name: "Delegated Workspace",
-        directory: dirB,
-        executionHost: host.ref,
-        workspaceType: "directory",
-        allowWorktrees: false,
-        allowClankyContext: false,
-        serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
-      }),
-    }, 201)).data;
+    const createWorkspace = async (name: string, directory: string, allowClankyContext: boolean) =>
+      (await application.json<{ id: string; name: string }>("/api/workspaces", {
+        method: "POST",
+        body: JSON.stringify({
+          name, directory, executionHost: host.ref, workspaceType: "directory",
+          allowWorktrees: false, allowClankyContext,
+          serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
+        }),
+      }, 201)).data;
+    const workspaceA = await createWorkspace("Parent Workspace", dirA, true);
+    const workspaceB = await createWorkspace("Delegated Workspace", dirB, false);
 
     const model = (await application.json<Array<{ connected: boolean; providerID: string; modelID: string }>>(
       `/api/models?workspaceId=${workspaceA.id}`,
@@ -90,27 +76,15 @@ test("parent-linked subagent chats stay out of standalone listings, appear in pa
     expect(invalidParentResponse.status).toBe(404);
     await invalidParentResponse.body?.cancel().catch(() => {});
 
-    const parent = (await application.json<ChatSummary>("/api/chats", {
-      method: "POST",
-      body: JSON.stringify({
-        name: "Release coordinator",
-        workspaceId: workspaceA.id,
-        useWorktree: false,
-        model: modelConfig,
-      }),
-    }, 201)).data;
+    const createChat = async (name: string, workspaceId: string, parentChatId?: string) =>
+      (await application.json<ChatSummary>("/api/chats", {
+        method: "POST",
+        body: JSON.stringify({ name, workspaceId, parentChatId, useWorktree: false, model: modelConfig }),
+      }, 201)).data;
+    const parent = await createChat("Release coordinator", workspaceA.id);
 
     // Spawn a cross-workspace child chat via REST API and a direct-host child chat via execution-hosts API.
-    const childB = (await application.json<ChatSummary>("/api/chats", {
-      method: "POST",
-      body: JSON.stringify({
-        name: "Build helper in B",
-        workspaceId: workspaceB.id,
-        parentChatId: parent.config.id,
-        useWorktree: false,
-        model: modelConfig,
-      }),
-    }, 201)).data;
+    const childB = await createChat("Build helper in B", workspaceB.id, parent.config.id);
     expect(childB.config.scope).toBe("subagent");
     expect(childB.config.parentChatId).toBe(parent.config.id);
 
@@ -236,11 +210,15 @@ test("parent-linked subagent chats stay out of standalone listings, appear in pa
     );
     expect(subagentsBefore.childChats?.some((child) => child.id === directHostChild.config.id && Boolean(child.executionHostName))).toBe(true);
 
+    const expectChatMissing = async (id: string) => {
+      const response = await application.request(`/api/chats/${id}`);
+      expect(response.status, id).toBe(404);
+      await response.body?.cancel();
+    };
+
     // Deleting Workspace B cleans up and deletes its child chat without affecting the parent.
     await application.json(`/api/workspaces/${workspaceB.id}`, { method: "DELETE" });
-    const deletedChildBResponse = await application.request(`/api/chats/${childB.config.id}`);
-    expect(deletedChildBResponse.status).toBe(404);
-    await deletedChildBResponse.body?.cancel().catch(() => {});
+    await expectChatMissing(childB.config.id);
 
     const subagentsAfterWorkspaceDelete = (await application.json<SubagentListResponse>(
       `/api/chats/${parent.config.id}/subagents`,
@@ -251,17 +229,19 @@ test("parent-linked subagent chats stay out of standalone listings, appear in pa
     );
 
     const holdFile = join(application.runDirectory, "never-created-release.txt");
-    for (const id of [childAId!, parent.config.id]) {
+    const holdTurn = async (id: string, label: string) => {
       await application.json(`/api/chats/${id}/messages`, {
         method: "POST",
-        body: JSON.stringify({ message: `Hold work [wait-for-file:${holdFile}]` }),
+        body: JSON.stringify({ message: `${label} [wait-for-file:${holdFile}]` }),
       });
       await pollUntil(
         async (signal) => (await application.json<ChatSummary>(`/api/chats/${id}`, { signal })).data.state.status,
         (status) => status === "streaming" || status === "waiting",
         { description: `active turn in ${id}`, timeoutMs: LIFECYCLE_TIMEOUT_MS },
       );
-    }
+    };
+    await holdTurn(childAId!, "Hold work");
+    await holdTurn(parent.config.id, "Hold work");
 
     // Interrupting the parent alone does NOT stop childA.
     const interrupted = await application.json<ChatSummary>(`/api/chats/${parent.config.id}/interrupt`, {
@@ -285,9 +265,7 @@ test("parent-linked subagent chats stay out of standalone listings, appear in pa
 
     // Moving the parent to Trash cascades to descendants without creating independent Trash items.
     await application.json(`/api/chats/${parent.config.id}`, { method: "DELETE" });
-    const trashedChildResponse = await application.request(`/api/chats/${childAId!}`);
-    expect(trashedChildResponse.status).toBe(404);
-    await trashedChildResponse.body?.cancel().catch(() => {});
+    await expectChatMissing(childAId!);
 
     const trashPage = (await application.json<{ items: Array<{ id: string }> }>("/api/trash")).data;
     expect(trashPage.items.map((item) => item.id)).toEqual([parent.config.id]);
@@ -322,65 +300,23 @@ test("parent-linked subagent chats stay out of standalone listings, appear in pa
 
     // Direct DELETE on a subagent chat permanently removes it without adding it to Trash.
     await application.json(`/api/chats/${directHostChild.config.id}`, { method: "DELETE" });
-    const deletedDirectChild = await application.request(`/api/chats/${directHostChild.config.id}`);
-    expect(deletedDirectChild.status).toBe(404);
-    await deletedDirectChild.body?.cancel().catch(() => {});
+    await expectChatMissing(directHostChild.config.id);
     const trashAfterChildDelete = (await application.json<{ items: Array<{ id: string }> }>("/api/trash")).data;
     expect(trashAfterChildDelete.items).toEqual([]);
 
     // Moving parent to Trash and purging permanently deletes both parent and remaining descendants.
     await application.json(`/api/chats/${parent.config.id}`, { method: "DELETE" });
     await application.json(`/api/trash/${parent.config.id}`, { method: "DELETE" });
-    const purgedChild = await application.request(`/api/chats/${childAId!}`);
-    expect(purgedChild.status).toBe(404);
-    await purgedChild.body?.cancel().catch(() => {});
+    await expectChatMissing(childAId!);
     expect((await application.json<{ items: Array<{ id: string }> }>("/api/trash")).data.items).toEqual([]);
 
     // Deleting a parent's workspace cleans up active cross-workspace child chats too.
-    const workspaceC = (await application.json<{ id: string; name: string }>("/api/workspaces", {
-      method: "POST",
-      body: JSON.stringify({
-        name: "Transient Parent Workspace",
-        directory: dirB,
-        executionHost: host.ref,
-        workspaceType: "directory",
-        allowWorktrees: false,
-        allowClankyContext: false,
-        serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
-      }),
-    }, 201)).data;
-    const parentInC = (await application.json<ChatSummary>("/api/chats", {
-      method: "POST",
-      body: JSON.stringify({
-        workspaceId: workspaceC.id,
-        name: "Parent In Transient Workspace",
-        model: modelConfig,
-        useWorktree: false,
-      }),
-    }, 201)).data;
-    const crossWorkspaceChild = (await application.json<ChatSummary>("/api/chats", {
-      method: "POST",
-      body: JSON.stringify({
-        workspaceId: workspaceA.id,
-        name: "Cross Workspace Active Child",
-        parentChatId: parentInC.config.id,
-        model: modelConfig,
-        useWorktree: false,
-      }),
-    }, 201)).data;
-    await application.json(`/api/chats/${crossWorkspaceChild.config.id}/messages`, {
-      method: "POST",
-      body: JSON.stringify({ message: `Hold cross-workspace work [wait-for-file:${holdFile}]` }),
-    });
-    await pollUntil(
-      async (signal) => (await application.json<ChatSummary>(`/api/chats/${crossWorkspaceChild.config.id}`, { signal })).data.state.status,
-      (status) => status === "streaming" || status === "waiting",
-      { description: "crossWorkspaceChild active streaming turn", timeoutMs: LIFECYCLE_TIMEOUT_MS },
-    );
+    const workspaceC = await createWorkspace("Transient Parent Workspace", dirB, false);
+    const parentInC = await createChat("Parent In Transient Workspace", workspaceC.id);
+    const crossWorkspaceChild = await createChat("Cross Workspace Active Child", workspaceA.id, parentInC.config.id);
+    await holdTurn(crossWorkspaceChild.config.id, "Hold cross-workspace work");
     await application.json(`/api/workspaces/${workspaceC.id}`, { method: "DELETE" });
-    const removedCrossWorkspaceChild = await application.request(`/api/chats/${crossWorkspaceChild.config.id}`);
-    expect(removedCrossWorkspaceChild.status).toBe(404);
-    await removedCrossWorkspaceChild.body?.cancel().catch(() => {});
+    await expectChatMissing(crossWorkspaceChild.config.id);
   } catch (error) {
     console.error(await application.diagnostics());
     throw error;

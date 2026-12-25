@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { E2EApplication } from "./support/application";
+import { createLocalChat, createLocalWorkspace } from "./support/local-chat";
 import { pollUntil } from "./support/polling";
 import { LIFECYCLE_TIMEOUT_MS } from "./support/timeouts";
 import {
@@ -9,6 +10,13 @@ import {
   installExternalNativeClaudeProvider,
 } from "./support/provider";
 import { BACKGROUND_DELEGATED, publishBackgroundResult } from "./providers/background-work";
+
+interface WorkspaceLimits {
+  supported: boolean;
+  limits: {
+    items: Array<{ id: string; label: string; usedPercent?: number; detail?: string }>;
+  } | null;
+}
 
 interface Chat {
   config: { id: string };
@@ -63,28 +71,22 @@ for (const provider of providers) {
       await application.json("/api/preferences/notifications", {
         method: "PUT", body: JSON.stringify({ webhookUrl: `http://127.0.0.1:${receiver.port}/webhook` }),
       });
-      const host = (await application.json<Array<{ ref: Record<string, string> }>>("/api/execution-hosts"))
-        .data.find((entry) => entry.ref["kind"] === "local");
-      if (!host) throw new Error("Local execution host unavailable");
-      const workspace = (await application.json<{ id: string }>("/api/workspaces", {
-        method: "POST",
-        body: JSON.stringify({
-          name: "Native project", directory: application.runDirectory, executionHost: host.ref,
-          workspaceType: "directory", allowWorktrees: false, allowClankyContext: false,
-          serverSettings: { agent: { adapter: provider.adapter, provider: provider.provider } },
-        }),
-      }, 201)).data;
-      const connected = (await application.json<Array<{
-        providerID: string; modelID: string; connected: boolean;
-      }>>(`/api/models?workspaceId=${workspace.id}`)).data.find((entry) => entry.connected);
-      if (!connected) throw new Error(`${provider.adapter} model unavailable`);
+      const { workspace, connected } = await createLocalWorkspace(application, {
+        name: "Native project", adapter: provider.adapter, provider: provider.provider, allowClankyContext: false,
+      });
 
-      const initialWorkspaceLimits = (await application.json<{
-        supported: boolean;
-        limits: {
-          items: Array<{ id: string; label: string; usedPercent?: number; detail?: string }>;
-        } | null;
-      }>(`/api/workspaces/${workspace.id}/subscription-limits`)).data;
+      const codexLimitItems = [
+        expect.objectContaining({ label: "5-hour", usedPercent: 35 }),
+        expect.objectContaining({ label: "Weekly", usedPercent: 12 }),
+      ];
+      const openCodeLimitItems = [
+        expect.objectContaining({ label: "5-hour", usedPercent: 28 }),
+        expect.objectContaining({ label: "Weekly", usedPercent: 9 }),
+        expect.objectContaining({ label: "Monthly", usedPercent: 4 }),
+      ];
+      const initialWorkspaceLimits = (await application.json<WorkspaceLimits>(
+        `/api/workspaces/${workspace.id}/subscription-limits`,
+      )).data;
       if (provider.adapter === "claude") {
         expect(initialWorkspaceLimits).toEqual({ supported: false, limits: null });
         const unsupportedRefresh = await application.json<{ error?: string }>(
@@ -95,12 +97,9 @@ for (const provider of providers) {
         expect(unsupportedRefresh.data.error).toBe("harness_unsupported_feature");
       } else {
         expect(initialWorkspaceLimits).toEqual({ supported: true, limits: null });
-        const refreshedWorkspaceLimits = (await application.json<{
-          supported: boolean;
-          limits: {
-            items: Array<{ id: string; label: string; usedPercent?: number; detail?: string }>;
-          } | null;
-        }>(`/api/workspaces/${workspace.id}/subscription-limits/refresh`, { method: "POST" })).data;
+        const refreshedWorkspaceLimits = (await application.json<WorkspaceLimits>(
+          `/api/workspaces/${workspace.id}/subscription-limits/refresh`, { method: "POST" },
+        )).data;
         expect(refreshedWorkspaceLimits.supported).toBe(true);
         const refreshedItems = refreshedWorkspaceLimits.limits?.items;
         if (provider.adapter === "copilot") {
@@ -109,34 +108,18 @@ for (const provider of providers) {
             expect.objectContaining({ label: "Code review", usedPercent: 20, detail: "80 of 100 requests left" }),
           ]);
         } else if (provider.adapter === "codex") {
-          expect(refreshedItems).toEqual([
-            expect.objectContaining({ label: "5-hour", usedPercent: 35 }),
-            expect.objectContaining({ label: "Weekly", usedPercent: 12 }),
-          ]);
+          expect(refreshedItems).toEqual(codexLimitItems);
         } else {
-          expect(refreshedItems).toEqual([
-            expect.objectContaining({ label: "5-hour", usedPercent: 28 }),
-            expect.objectContaining({ label: "Weekly", usedPercent: 9 }),
-            expect.objectContaining({ label: "Monthly", usedPercent: 4 }),
-          ]);
+          expect(refreshedItems).toEqual(openCodeLimitItems);
         }
-        const cachedWorkspaceLimits = (await application.json<{
-          supported: boolean;
-          limits: {
-            items: Array<{ id: string; label: string; usedPercent?: number; detail?: string }>;
-          } | null;
-        }>(`/api/workspaces/${workspace.id}/subscription-limits`)).data;
+        const cachedWorkspaceLimits = (await application.json<WorkspaceLimits>(
+          `/api/workspaces/${workspace.id}/subscription-limits`,
+        )).data;
         expect(cachedWorkspaceLimits).toEqual(refreshedWorkspaceLimits);
       }
 
-      const chat = (await application.json<Chat>("/api/chats", {
-        method: "POST",
-        body: JSON.stringify({
-          name: "Project discussion", workspaceId: workspace.id, useWorktree: false,
-          model: { providerID: connected.providerID, modelID: connected.modelID, variant: "" },
-        }),
-      }, 201)).data;
-      const path = `/api/chats/${chat.config.id}`;
+      const { id: chatId } = await createLocalChat(application, workspace.id, connected, "Project discussion");
+      const path = `/api/chats/${chatId}`;
       const readChat = async (signal: AbortSignal) => (await application.json<Chat>(path, { signal })).data;
       const readSnapshot = async (signal?: AbortSignal) => (await application.json<Snapshot>(`${path}/snapshot?full=1`, { signal })).data;
       const idle = async () => {
@@ -167,21 +150,14 @@ for (const provider of providers) {
           expect.objectContaining({ label: "Code review", usedPercent: 20, detail: "80 of 100 AI credits left" }),
         ]);
       } else if (provider.adapter === "codex") {
-        expect(limitItems).toEqual([
-          expect.objectContaining({ label: "5-hour", usedPercent: 35 }),
-          expect.objectContaining({ label: "Weekly", usedPercent: 12 }),
-        ]);
+        expect(limitItems).toEqual(codexLimitItems);
       } else if (provider.adapter === "claude") {
         expect(limitItems).toEqual([
           expect.objectContaining({ label: "5-hour", usedPercent: 42 }),
           expect.objectContaining({ label: "Weekly", usedPercent: 18 }),
         ]);
       } else {
-        expect(limitItems).toEqual([
-          expect.objectContaining({ label: "5-hour", usedPercent: 28 }),
-          expect.objectContaining({ label: "Weekly", usedPercent: 9 }),
-          expect.objectContaining({ label: "Monthly", usedPercent: 4 }),
-        ]);
+        expect(limitItems).toEqual(openCodeLimitItems);
       }
 
       const resultPath = join(application.runDirectory, `${provider.adapter}-background-result.txt`);
@@ -285,29 +261,11 @@ test("opencode2 reconnects and recovers history via paginated message.list when 
   try {
     await installExternalNativeOpenCodeProvider(application.providerBinDirectory);
     await application.start({ env: emptyLogEnv });
-    const host = (await application.json<Array<{ ref: Record<string, string> }>>("/api/execution-hosts"))
-      .data.find((entry) => entry.ref["kind"] === "local");
-    if (!host) throw new Error("Local execution host unavailable");
-    const workspace = (await application.json<{ id: string }>("/api/workspaces", {
-      method: "POST",
-      body: JSON.stringify({
-        name: "OpenCode 2.6.7 project", directory: application.runDirectory, executionHost: host.ref,
-        workspaceType: "directory", allowWorktrees: false, allowClankyContext: false,
-        serverSettings: { agent: { adapter: "opencode2", provider: "opencode" } },
-      }),
-    }, 201)).data;
-    const connected = (await application.json<Array<{
-      providerID: string; modelID: string; connected: boolean;
-    }>>(`/api/models?workspaceId=${workspace.id}`)).data.find((entry) => entry.connected);
-    if (!connected) throw new Error("opencode2 model unavailable");
-    const chat = (await application.json<Chat>("/api/chats", {
-      method: "POST",
-      body: JSON.stringify({
-        name: "OpenCode reconnect", workspaceId: workspace.id, useWorktree: false,
-        model: { providerID: connected.providerID, modelID: connected.modelID, variant: "" },
-      }),
-    }, 201)).data;
-    const path = `/api/chats/${chat.config.id}`;
+    const { workspace, connected } = await createLocalWorkspace(application, {
+      name: "OpenCode 2.6.7 project", adapter: "opencode2", provider: "opencode", allowClankyContext: false,
+    });
+    const { id: chatId } = await createLocalChat(application, workspace.id, connected, "OpenCode reconnect");
+    const path = `/api/chats/${chatId}`;
     const readChat = async (signal: AbortSignal) => (await application.json<Chat>(path, { signal })).data;
     const readSnapshot = async () => (await application.json<Snapshot>(`${path}/snapshot?full=1`)).data;
     const waitForIdle = async () => {

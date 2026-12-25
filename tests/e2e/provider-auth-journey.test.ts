@@ -166,13 +166,12 @@ test.concurrent("local execution host detects provider auth, runs interactive si
     expect(copilotStatusAfter.providers[0]?.state).toBe("authenticated");
     expect(copilotStatusAfter.providers[0]?.account?.login).toBe("octo-e2e");
 
-    const copilotModelsAfter = (await application.json<ModelEntry[]>(
-      `${hostBase}/chat-models`,
-      {
+    const listModels = async (providerID: ProviderAuthStatus["providerID"], directory = application.runDirectory) =>
+      (await application.json<ModelEntry[]>(`${hostBase}/chat-models`, {
         method: "POST",
-        body: JSON.stringify({ directory: application.runDirectory, providerID: "copilot" }),
-      },
-    )).data;
+        body: JSON.stringify({ directory, providerID }),
+      })).data;
+    const copilotModelsAfter = await listModels("copilot");
     expect(copilotModelsAfter.some((m) => m.modelID === "e2e-copilot-authed-model")).toBe(true);
 
     // 4. Codex device-code cancellation, device-code completion, and API key sign-in.
@@ -188,13 +187,7 @@ test.concurrent("local execution host detects provider auth, runs interactive si
     const cancelled = await application.json<ApiError>(cancelledPath, {}, 404);
     expect(cancelled.data.error).toBe("provider_auth_session_not_found");
 
-    const codexModelsBefore = (await application.json<ModelEntry[]>(
-      `${hostBase}/chat-models`,
-      {
-        method: "POST",
-        body: JSON.stringify({ directory: application.runDirectory, providerID: "codex" }),
-      },
-    )).data;
+    const codexModelsBefore = await listModels("codex");
     expect(codexModelsBefore).toHaveLength(0);
 
     const codexStart = (await application.json<ProviderAuthSessionSnapshot>(`${base}/sessions`, {
@@ -205,13 +198,7 @@ test.concurrent("local execution host detects provider auth, runs interactive si
     await Bun.write(join(authStateDir, "codex-approved.json"), "true");
     await waitForAuthStep(readSession(codexStart.sessionId), "completed", "Codex device-code sign-in");
 
-    const codexModelsAfter = (await application.json<ModelEntry[]>(
-      `${hostBase}/chat-models`,
-      {
-        method: "POST",
-        body: JSON.stringify({ directory: application.runDirectory, providerID: "codex" }),
-      },
-    )).data;
+    const codexModelsAfter = await listModels("codex");
     expect(codexModelsAfter.some((m) => m.modelID === "e2e-codex-authed-model")).toBe(true);
 
     // Codex API key sign-in completes immediately.
@@ -229,13 +216,7 @@ test.concurrent("local execution host detects provider auth, runs interactive si
     expect(codexStatusKey.providers[0]?.account?.authMethod).toBe("apiKey");
 
     // 5. OpenCode 2: device OAuth, code paste and model discovery.
-    const ocModelsBefore = (await application.json<ModelEntry[]>(
-      `${hostBase}/chat-models`,
-      {
-        method: "POST",
-        body: JSON.stringify({ directory: application.runDirectory, providerID: "opencode" }),
-      },
-    )).data;
+    const ocModelsBefore = await listModels("opencode");
     expect(ocModelsBefore).toHaveLength(0);
 
     const ocAutoStart = (await application.json<ProviderAuthSessionSnapshot>(`${base}/sessions`, {
@@ -252,13 +233,7 @@ test.concurrent("local execution host detects provider auth, runs interactive si
 
     await waitForAuthStep(readSession(ocAutoStart.sessionId), "completed", "OpenCode device OAuth");
 
-    const ocModelsAfter = (await application.json<ModelEntry[]>(
-      `${hostBase}/chat-models`,
-      {
-        method: "POST",
-        body: JSON.stringify({ directory: application.runDirectory, providerID: "opencode" }),
-      },
-    )).data;
+    const ocModelsAfter = await listModels("opencode");
     expect(ocModelsAfter.some((m) => m.modelID === "e2e-opencode-authed-model")).toBe(true);
 
     // OpenCode OAuth code-paste flow.
@@ -306,13 +281,7 @@ test.concurrent("local execution host detects provider auth, runs interactive si
     expect(ocAsyncStatus.signInSupported).toBe(true);
     expect(ocAsyncStatus.integrations?.find((entry) => entry.id === "openai")?.connected).toBe(false);
 
-    const ocAsyncModels = (await application.json<ModelEntry[]>(
-      `${hostBase}/chat-models`,
-      {
-        method: "POST",
-        body: JSON.stringify({ directory: asyncOpenCodeDir, providerID: "opencode" }),
-      },
-    )).data;
+    const ocAsyncModels = await listModels("opencode", asyncOpenCodeDir);
     expect(ocAsyncModels.some((m) => m.modelID === "e2e-opencode-free-model")).toBe(true);
   } catch (error) {
     console.error(await application.diagnostics());

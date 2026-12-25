@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { E2EApplication } from "./support/application";
+import { git } from "./support/git";
 import { LIFECYCLE_TIMEOUT_MS } from "./support/timeouts";
 
 interface MetadataResponse {
@@ -12,13 +13,6 @@ async function writeFixtureFile(root: string, relativePath: string, content = "e
   const fullPath = join(root, relativePath);
   await mkdir(join(fullPath, ".."), { recursive: true });
   await writeFile(fullPath, content, "utf8");
-}
-
-function runGit(cwd: string, args: string[]): void {
-  const proc = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
-  if (proc.exitCode !== 0) {
-    throw new Error(`git ${args.join(" ")} failed: ${proc.stderr.toString()}`);
-  }
 }
 
 test("resolves bare and partial transcript file links via metadata fallback in git and non-git workspaces", async () => {
@@ -48,28 +42,26 @@ test("resolves bare and partial transcript file links via metadata fallback in g
     await writeFixtureFile(gitDir, " spaced/lead-space.ts", "export const spaced = true;\n");
     await writeFixtureFile(gitDir, "cli", "#!/bin/sh\n");
     await writeFixtureFile(gitDir, "src/cli/commands.ts", "export const commands = true;\n");
-    runGit(gitDir, ["init", "-q"]);
-    runGit(gitDir, ["config", "user.email", "test@example.com"]);
-    runGit(gitDir, ["config", "user.name", "Test"]);
-    runGit(gitDir, ["add", "."]);
-    runGit(gitDir, ["commit", "-q", "-m", "initial"]);
+    await git(gitDir, ["init", "-q"]);
+    await git(gitDir, ["config", "user.email", "test@example.com"]);
+    await git(gitDir, ["config", "user.name", "Test"]);
+    await git(gitDir, ["add", "."]);
+    await git(gitDir, ["commit", "-q", "-m", "initial"]);
 
     // Untracked and gitignored files added after commit
     await writeFixtureFile(gitDir, "src/utils/untracked-helper.ts", "export const untracked = true;\n");
     await writeFixtureFile(gitDir, "ignored-dir/ignored-secret.ts", "export const ignored = true;\n");
 
-    const gitWorkspace = (await application.json<{ id: string }>("/api/workspaces", {
-      method: "POST",
-      body: JSON.stringify({
-        name: "Git fallback repo",
-        directory: gitDir,
-        executionHost: host.ref,
-        workspaceType: "git",
-        allowWorktrees: false,
-        allowClankyContext: false,
-        serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
-      }),
-    }, 201)).data;
+    const createWorkspace = async (name: string, directory: string, workspaceType: "git" | "directory") =>
+      (await application.json<{ id: string }>("/api/workspaces", {
+        method: "POST",
+        body: JSON.stringify({
+          name, directory, executionHost: host.ref, workspaceType,
+          allowWorktrees: false, allowClankyContext: false,
+          serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
+        }),
+      }, 201)).data;
+    const gitWorkspace = await createWorkspace("Git fallback repo", gitDir, "git");
 
     const getMetadata = async (workspaceId: string, path: string, resolveFallback?: boolean) => {
       const params = new URLSearchParams({ path });
@@ -79,67 +71,41 @@ test("resolves bare and partial transcript file links via metadata fallback in g
       return await application.request(`/api/workspaces/${workspaceId}/files/metadata?${params.toString()}`);
     };
 
+    const expectResolved = async (workspaceId: string, query: string, expected: string) => {
+      const response = await getMetadata(workspaceId, query, true);
+      expect(response.status, query).toBe(200);
+      const metadata: MetadataResponse = await response.json();
+      expect(metadata.file.path, query).toBe(expected);
+    };
+
     // Without resolveFallback, bare filename misses with 404
     expect((await getMetadata(gitWorkspace.id, "markdown-table.tsx")).status).toBe(404);
-
-    const exactRes = await getMetadata(gitWorkspace.id, "src/components/markdown-table.tsx", true);
-    expect(exactRes.status).toBe(200);
-    expect(((await exactRes.json()) as MetadataResponse).file.path).toBe("src/components/markdown-table.tsx");
+    await expectResolved(gitWorkspace.id, "src/components/markdown-table.tsx", "src/components/markdown-table.tsx");
 
     // Tracked bare filename & partial suffix
-    const bareRes = await getMetadata(gitWorkspace.id, "markdown-table.tsx", true);
-    expect(bareRes.status).toBe(200);
-    expect(((await bareRes.json()) as MetadataResponse).file.path).toBe("src/components/markdown-table.tsx");
-
-    const partialRes = await getMetadata(gitWorkspace.id, "log-viewer/tool-entry.tsx", true);
-    expect(partialRes.status).toBe(200);
-    expect(((await partialRes.json()) as MetadataResponse).file.path).toBe("src/components/log-viewer/tool-entry.tsx");
+    await expectResolved(gitWorkspace.id, "markdown-table.tsx", "src/components/markdown-table.tsx");
+    await expectResolved(gitWorkspace.id, "log-viewer/tool-entry.tsx", "src/components/log-viewer/tool-entry.tsx");
 
     // Untracked file resolves, gitignored file stays hidden
-    const untrackedRes = await getMetadata(gitWorkspace.id, "untracked-helper.ts", true);
-    expect(untrackedRes.status).toBe(200);
-    expect(((await untrackedRes.json()) as MetadataResponse).file.path).toBe("src/utils/untracked-helper.ts");
+    await expectResolved(gitWorkspace.id, "untracked-helper.ts", "src/utils/untracked-helper.ts");
     expect((await getMetadata(gitWorkspace.id, "ignored-secret.ts", true)).status).toBe(404);
 
     // Special path characters (parentheses and brackets) are escaped safely
-    const parenRes = await getMetadata(gitWorkspace.id, "(auth)/page.tsx", true);
-    expect(parenRes.status).toBe(200);
-    expect(((await parenRes.json()) as MetadataResponse).file.path).toBe("src/app/(auth)/page.tsx");
-
-    const bracketRes = await getMetadata(gitWorkspace.id, "[id]/route.ts", true);
-    expect(bracketRes.status).toBe(200);
-    expect(((await bracketRes.json()) as MetadataResponse).file.path).toBe("src/app/[id]/route.ts");
+    await expectResolved(gitWorkspace.id, "(auth)/page.tsx", "src/app/(auth)/page.tsx");
+    await expectResolved(gitWorkspace.id, "[id]/route.ts", "src/app/[id]/route.ts");
 
     // Auto-tiebreaking: case-sensitive > depth > length > lexicographical
-    const caseRes = await getMetadata(gitWorkspace.id, "config.ts", true);
-    expect(caseRes.status).toBe(200);
-    expect(((await caseRes.json()) as MetadataResponse).file.path).toBe("src/nested/config.ts");
-
-    const caseInsensitiveRes = await getMetadata(gitWorkspace.id, "markdown-TABLE.tsx", true);
-    expect(caseInsensitiveRes.status).toBe(200);
-    expect(((await caseInsensitiveRes.json()) as MetadataResponse).file.path).toBe("src/components/markdown-table.tsx");
-
-    const depthRes = await getMetadata(gitWorkspace.id, "utils.ts", true);
-    expect(depthRes.status).toBe(200);
-    expect(((await depthRes.json()) as MetadataResponse).file.path).toBe("translations/utils.ts");
-
-    const lengthRes = await getMetadata(gitWorkspace.id, "index.ts", true);
-    expect(lengthRes.status).toBe(200);
-    expect(((await lengthRes.json()) as MetadataResponse).file.path).toBe("ui/index.ts");
-
-    const lexRes = await getMetadata(gitWorkspace.id, "shared.ts", true);
-    expect(lexRes.status).toBe(200);
-    expect(((await lexRes.json()) as MetadataResponse).file.path).toBe("aaa/shared.ts");
+    await expectResolved(gitWorkspace.id, "config.ts", "src/nested/config.ts");
+    await expectResolved(gitWorkspace.id, "markdown-TABLE.tsx", "src/components/markdown-table.tsx");
+    await expectResolved(gitWorkspace.id, "utils.ts", "translations/utils.ts");
+    await expectResolved(gitWorkspace.id, "index.ts", "ui/index.ts");
+    await expectResolved(gitWorkspace.id, "shared.ts", "aaa/shared.ts");
 
     // Leading spaces in directory names are preserved verbatim
-    const spacedRes = await getMetadata(gitWorkspace.id, "lead-space.ts", true);
-    expect(spacedRes.status).toBe(200);
-    expect(((await spacedRes.json()) as MetadataResponse).file.path).toBe(" spaced/lead-space.ts");
+    await expectResolved(gitWorkspace.id, "lead-space.ts", " spaced/lead-space.ts");
 
     // ENOTDIR on direct lookup (regular file "cli" at root) still falls back to src/cli/commands.ts
-    const enotdirRes = await getMetadata(gitWorkspace.id, "cli/commands.ts", true);
-    expect(enotdirRes.status).toBe(200);
-    expect(((await enotdirRes.json()) as MetadataResponse).file.path).toBe("src/cli/commands.ts");
+    await expectResolved(gitWorkspace.id, "cli/commands.ts", "src/cli/commands.ts");
 
     // Safety bounds & missing files
     expect((await getMetadata(gitWorkspace.id, "../missing-outside.ts", true)).status).toBe(404);
@@ -158,26 +124,9 @@ test("resolves bare and partial transcript file links via metadata fallback in g
     await writeFixtureFile(plainDir, "top/report.md", "# Shallow\n");
     await writeFixtureFile(plainDir, "node_modules/pkg/ignored-mod.ts", "export {};\n");
 
-    const plainWorkspace = (await application.json<{ id: string }>("/api/workspaces", {
-      method: "POST",
-      body: JSON.stringify({
-        name: "Plain fallback dir",
-        directory: plainDir,
-        executionHost: host.ref,
-        workspaceType: "directory",
-        allowWorktrees: false,
-        allowClankyContext: false,
-        serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
-      }),
-    }, 201)).data;
-
-    const plainRes = await getMetadata(plainWorkspace.id, "summary.md", true);
-    expect(plainRes.status).toBe(200);
-    expect(((await plainRes.json()) as MetadataResponse).file.path).toBe("notes/summary.md");
-
-    const plainTieRes = await getMetadata(plainWorkspace.id, "report.md", true);
-    expect(plainTieRes.status).toBe(200);
-    expect(((await plainTieRes.json()) as MetadataResponse).file.path).toBe("top/report.md");
+    const plainWorkspace = await createWorkspace("Plain fallback dir", plainDir, "directory");
+    await expectResolved(plainWorkspace.id, "summary.md", "notes/summary.md");
+    await expectResolved(plainWorkspace.id, "report.md", "top/report.md");
 
     expect((await getMetadata(plainWorkspace.id, "ignored-mod.ts", true)).status).toBe(404);
   } catch (error) {

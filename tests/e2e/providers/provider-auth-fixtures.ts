@@ -8,6 +8,8 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { parseJsonRpcMessage, type JsonRpcMessage } from "./codex-json-rpc";
+import { buildModel } from "./codex-protocol";
+import { openCodeEventStream } from "./opencode-events";
 
 const provider = process.argv[2];
 const args = process.argv.slice(3);
@@ -128,27 +130,7 @@ async function runCodex(): Promise<void> {
         case "model/list": {
           const state = await readState<CodexAuthState>("codex", { account: null });
           const models = state.account
-            ? [{
-                id: "e2e-codex-authed-model",
-                model: "e2e-codex-authed-model",
-                upgrade: null,
-                upgradeInfo: null,
-                availabilityNux: null,
-                displayName: "E2E Codex Authenticated",
-                description: "Available after sign-in",
-                modelSpecialty: null,
-                hidden: false,
-                supportedReasoningEfforts: [{ reasoningEffort: "medium", description: "Default" }],
-                defaultReasoningEffort: "medium",
-                inputModalities: ["text"],
-                supportsPersonality: false,
-                multiAgentVersion: null,
-                additionalSpeedTiers: [],
-                serviceTiers: [],
-                defaultServiceTier: null,
-                availableAccessPrograms: null,
-                isDefault: true,
-              }]
+            ? [buildModel("e2e-codex-authed-model", "E2E Codex Authenticated", "Available after sign-in", ["text"])]
             : [];
           writeLine({ id: message.id, result: { data: models, nextCursor: null } });
           break;
@@ -489,6 +471,15 @@ async function runOpenCode(): Promise<void> {
     });
   };
 
+  const completeAttempt = async (attempt: OpenCodeAttempt, integrationID: string): Promise<void> => {
+    attempt.status = "complete";
+    const state = await readState<OpenCodeAuthState>("opencode", { connected: [] });
+    if (!state.connected.includes(integrationID)) {
+      state.connected.push(integrationID);
+      await writeState("opencode", state);
+    }
+  };
+
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -522,32 +513,7 @@ async function runOpenCode(): Promise<void> {
         });
       }
       if (path === "/api/shell") return Response.json({ data: [] });
-      if (path === "/api/event") {
-        srv.timeout(request, 0);
-        let controller: ReadableStreamDefaultController<Uint8Array>;
-        return new Response(
-          new ReadableStream<Uint8Array>({
-            start(stream) {
-              controller = stream;
-              streams.add(stream);
-              stream.enqueue(
-                encoder.encode(
-                  `data: ${JSON.stringify({
-                    id: crypto.randomUUID(),
-                    created: Date.now(),
-                    type: "server.connected",
-                    data: {},
-                  })}\n\n`,
-                ),
-              );
-            },
-            cancel() {
-              streams.delete(controller);
-            },
-          }),
-          { headers: { "content-type": "text/event-stream" } },
-        );
-      }
+      if (path === "/api/event") return openCodeEventStream(srv, request, streams);
 
       if (path === "/api/model") {
         const state = await readState<OpenCodeAuthState>("opencode", { connected: [] });
@@ -636,12 +602,7 @@ async function runOpenCode(): Promise<void> {
         if (!attempt) return new Response(null, { status: 404 });
         const body = (await request.json()) as { code?: string };
         if (!body.code) return Response.json({ message: "Missing code" }, { status: 400 });
-        attempt.status = "complete";
-        const state = await readState<OpenCodeAuthState>("opencode", { connected: [] });
-        if (!state.connected.includes(integrationID)) {
-          state.connected.push(integrationID);
-          await writeState("opencode", state);
-        }
+        await completeAttempt(attempt, integrationID);
         return new Response(null, { status: 204 });
       }
 
@@ -657,12 +618,7 @@ async function runOpenCode(): Promise<void> {
         }
         if (request.method === "GET") {
           if (attempt.mode === "auto" && attempt.status === "pending") {
-            attempt.status = "complete";
-            const state = await readState<OpenCodeAuthState>("opencode", { connected: [] });
-            if (!state.connected.includes(integrationID)) {
-              state.connected.push(integrationID);
-              await writeState("opencode", state);
-            }
+            await completeAttempt(attempt, integrationID);
           }
           return Response.json({ data: { status: attempt.status } });
         }

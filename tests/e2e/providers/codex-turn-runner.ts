@@ -6,15 +6,12 @@ import type { ActiveTurn, CodexFixtureStore } from "./codex-state";
 import type { CodexJsonRpcSession } from "./codex-json-rpc";
 import { buildThread, buildTurn, buildTurnSummary } from "./codex-protocol";
 import { randomUUID } from "node:crypto";
+import { isRecord } from "./is-record";
 import {
   BACKGROUND_DELEGATED, backgroundControlRequests, backgroundWork, readBackgroundFile, type BackgroundWork,
 } from "./background-work";
 
 const TOOL_NAME = "clanky_list_workspaces";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function persistedTool(thread: ActiveTurn["thread"]): boolean {
   return thread.dynamicTools.some(
@@ -134,6 +131,12 @@ export async function runCodexTurn(
   rpc: CodexJsonRpcSession,
 ): Promise<void> {
   const { thread, turn } = active;
+  async function finishTurn(text: string): Promise<void> {
+    emitAssistantMessage(active, text, rpc);
+    await store.completeTurn(active);
+    notifyCodexTurnCompleted(active, rpc);
+  }
+
   rpc.notify("turn/started", { threadId: thread.id, turn: buildTurn(turn) });
   const prompt = turn.items.flatMap((item) =>
     isRecord(item) && item["type"] === "userMessage" && Array.isArray(item["content"])
@@ -166,10 +169,7 @@ export async function runCodexTurn(
       return;
     }
     await store.setQuotaExhaustedUntilMs(undefined);
-    emitAssistantMessage(active, `Codex handled after reset: ${prompt}`, rpc);
-    await store.completeTurn(active);
-    notifyCodexTurnCompleted(active, rpc);
-    return;
+    return finishTurn(`Codex handled after reset: ${prompt}`);
   }
   if (prompt.includes("Hit Codex quota without reset signal")) {
     if (!thread.turns.slice(0, -1).some((entry) => entry.error?.codexErrorInfo === "usageLimitExceeded")) {
@@ -178,10 +178,7 @@ export async function runCodexTurn(
       notifyCodexTurnCompleted(active, rpc);
       return;
     }
-    emitAssistantMessage(active, `Codex manual recovery handled: ${prompt}`, rpc);
-    await store.completeTurn(active);
-    notifyCodexTurnCompleted(active, rpc);
-    return;
+    return finishTurn(`Codex manual recovery handled: ${prompt}`);
   }
   if (prompt.includes("Fail after quota with auth error")) {
     await store.failTurn(active, "Authentication expired. Sign in again.", "unauthorized");
@@ -197,16 +194,10 @@ export async function runCodexTurn(
     await store.setQuotaExhaustedUntilMs(undefined);
   }
   if (prompt.includes("[agent-instructions-check]")) {
-    emitAssistantMessage(active, `Agent instructions: ${JSON.stringify(thread.developerInstructions ?? null)}`, rpc);
-    await store.completeTurn(active);
-    notifyCodexTurnCompleted(active, rpc);
-    return;
+    return finishTurn(`Agent instructions: ${JSON.stringify(thread.developerInstructions ?? null)}`);
   }
   if (prompt.includes("Echo prompt after quota:")) {
-    emitAssistantMessage(active, `Codex received manual message: ${prompt}`, rpc);
-    await store.completeTurn(active);
-    notifyCodexTurnCompleted(active, rpc);
-    return;
+    return finishTurn(`Codex received manual message: ${prompt}`);
   }
   const delegated = backgroundWork(prompt);
   if (delegated) {
@@ -217,9 +208,7 @@ export async function runCodexTurn(
     rpc.notify("turn/started", { threadId: childThread.id, turn: buildTurn(child.turn) });
     rpc.notify("item/started", { threadId: childThread.id, turnId: child.turn.id, item: child.turn.items[0], startedAtMs: Date.now() });
     rpc.notify("item/completed", { threadId: childThread.id, turnId: child.turn.id, item: child.turn.items[0], completedAtMs: Date.now() });
-    emitAssistantMessage(active, BACKGROUND_DELEGATED, rpc);
-    await store.completeTurn(active);
-    notifyCodexTurnCompleted(active, rpc);
+    await finishTurn(BACKGROUND_DELEGATED);
     await continueCodexBackground(thread.id, prompt, delegated, store, rpc, child);
     return;
   }
@@ -229,9 +218,7 @@ export async function runCodexTurn(
       ? await runWorkspaceListTool(active, rpc)
       : "The persisted control tool definition was unavailable after resume.";
   if (turn.status !== "inProgress") return;
-  emitAssistantMessage(active, assistantText, rpc);
-  await store.completeTurn(active);
-  notifyCodexTurnCompleted(active, rpc);
+  await finishTurn(assistantText);
 }
 
 async function continueCodexBackground(

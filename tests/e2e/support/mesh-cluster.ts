@@ -61,10 +61,6 @@ export interface MeshEnrollmentResult {
   };
 }
 
-export async function availablePort(): Promise<number> {
-  return await findFreeLoopbackPort();
-}
-
 export async function compiledClankyCommand(): Promise<string[]> {
   const binary = resolve(rootDirectory, "dist", "clanky");
   if (await Bun.file(binary).exists()) return [binary];
@@ -185,7 +181,7 @@ export async function startTlsProxy(
   node: Pick<ManagedMeshNode, "dataDir" | "meshEndpoint" | "tlsProxy">, upstreamPort: number,
 ): Promise<void> {
   const tls = await getMeshTestTls();
-  const port = await availablePort();
+  const port = await findFreeLoopbackPort();
   node.meshEndpoint = `https://127.0.0.1:${String(port)}`;
   const child = Bun.spawn([
     process.execPath, "--no-env-file", join(import.meta.dir, "mesh-tls-proxy.ts"),
@@ -226,6 +222,24 @@ async function waitForNodeHealth(
       formatLastObserved: (value) => `${typeof value === "number" ? `HTTP ${value}` : value}\n${processDiagnostics(server, label)}`,
     },
   );
+}
+
+function runWorkerCommand(label: string, command: string[], env: ManagedMeshNode["environment"]): string {
+  const startedAt = performance.now();
+  const result = Bun.spawnSync(command, {
+    cwd: rootDirectory,
+    env,
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: MESH_OPERATION_TIMEOUT_MS,
+    killSignal: "SIGKILL",
+  });
+  const stdout = result.stdout.toString();
+  if (result.exitCode !== 0) {
+    const output = [stdout.trim(), result.stderr.toString().trim()].filter(Boolean).join("\n");
+    throw new Error(`Worker ${label} failed (pid=${String(result.pid)}, exitCode=${String(result.exitCode)}, signalCode=${String(result.signalCode)}, timedOut=${String(result.exitedDueToTimeout)}, maxBuffer=${String(result.exitedDueToMaxBuffer)}, elapsedMs=${String(Math.round(performance.now() - startedAt))}): ${output}`);
+  }
+  return stdout;
 }
 
 function parseBootstrapApiKey(stdout: string): string {
@@ -283,7 +297,6 @@ export async function startMeshNode(options: {
   command: string[];
   outboundOnly?: boolean;
   instanceName?: string;
-  timeoutMs?: number;
   environment?: Record<string, string | undefined>;
 }): Promise<ManagedMeshNode> {
   const { role, command } = options;
@@ -291,7 +304,7 @@ export async function startMeshNode(options: {
   let node: ManagedMeshNode | undefined;
 
   try {
-    const port = await availablePort();
+    const port = await findFreeLoopbackPort();
     const tls = await getMeshTestTls();
     const outboundOnly = role === "worker" && options.outboundOnly === true;
     const baseUrl = `${role === "worker" && !outboundOnly ? "https" : "http"}://127.0.0.1:${String(port)}`;
@@ -312,8 +325,7 @@ export async function startMeshNode(options: {
       environment["CLANKY_DISABLE_PASSKEY"] = "true";
     } else {
       delete environment["CLANKY_DISABLE_PASSKEY"];
-      const bootstrapStartedAt = performance.now();
-      const bootstrap = Bun.spawnSync([
+      const stdout = runWorkerCommand("bootstrap", [
         ...command,
         "worker",
         "bootstrap",
@@ -324,22 +336,8 @@ export async function startMeshNode(options: {
         dataDir,
         "--instance-name",
         options.instanceName ?? "worker-1",
-      ], {
-        cwd: rootDirectory,
-        env: environment,
-        stdout: "pipe",
-        stderr: "pipe",
-        timeout: MESH_OPERATION_TIMEOUT_MS,
-        killSignal: "SIGKILL",
-      });
-      if (bootstrap.exitCode !== 0) {
-        const output = [
-          bootstrap.stdout.toString().trim(),
-          bootstrap.stderr.toString().trim(),
-        ].filter((value) => value.length > 0).join("\n");
-        throw new Error(`Worker bootstrap failed (pid=${String(bootstrap.pid)}, exitCode=${String(bootstrap.exitCode)}, signalCode=${String(bootstrap.signalCode)}, timedOut=${String(bootstrap.exitedDueToTimeout)}, maxBuffer=${String(bootstrap.exitedDueToMaxBuffer)}, elapsedMs=${String(Math.round(performance.now() - bootstrapStartedAt))}): ${output}`);
-      }
-      apiKey = parseBootstrapApiKey(bootstrap.stdout.toString());
+      ], environment);
+      apiKey = parseBootstrapApiKey(stdout);
     }
 
     const serveArguments = [
@@ -371,9 +369,9 @@ export async function startMeshNode(options: {
     };
 
     if (role === "worker" && !outboundOnly) {
-      node.tlsCertificate = await readWorkerTlsCertificate(port, options.timeoutMs ?? MESH_STARTUP_TIMEOUT_MS);
+      node.tlsCertificate = await readWorkerTlsCertificate(port, MESH_STARTUP_TIMEOUT_MS);
     }
-    await waitForNodeHealth(node, node, role, options.timeoutMs ?? MESH_STARTUP_TIMEOUT_MS);
+    await waitForNodeHealth(node, node, role, MESH_STARTUP_TIMEOUT_MS);
     if (role === "controller") {
       await startTlsProxy(node, port);
       const endpoint = await meshJsonRequest(node, "/api/mesh/endpoint", {
@@ -421,7 +419,6 @@ export async function meshJsonRequest<T>(
     headers?: Record<string, string>;
     body?: unknown;
     signal?: AbortSignal;
-    timeoutMs?: number;
   } = {},
 ): Promise<MeshJsonResponse<T>> {
   const method = options.method ?? (options.body === undefined ? "GET" : "POST");
@@ -437,7 +434,7 @@ export async function meshJsonRequest<T>(
         ...options.headers,
       },
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
-      signal: operationSignal(options.signal, options.timeoutMs ?? MESH_OPERATION_TIMEOUT_MS),
+      signal: operationSignal(options.signal, MESH_OPERATION_TIMEOUT_MS),
       tls: node.tlsCertificate ? { ca: node.tlsCertificate } : undefined,
     });
     return { request, status: response.status, headers: response.headers, body: await response.json() as T };
@@ -450,7 +447,7 @@ export async function meshJsonRequest<T>(
 export async function enrollMeshWorker(
   controller: MeshHttpNode,
   worker: Pick<ManagedMeshNode, "command" | "environment">,
-): Promise<MeshEnrollmentResult> {
+): Promise<void> {
   const created = await meshJsonRequest<MeshEnrollmentResult>(
     controller,
     "/api/mesh/enrollment-tokens",
@@ -472,8 +469,7 @@ export async function enrollMeshWorker(
     throw new Error("Mesh enrollment token response is incomplete");
   }
 
-  const joinStartedAt = performance.now();
-  const joinResult = Bun.spawnSync([
+  runWorkerCommand("enrollment", [
     ...worker.command,
     "worker",
     "join",
@@ -482,20 +478,5 @@ export async function enrollMeshWorker(
     created.body.token,
     "--fingerprint",
     fingerprint,
-  ], {
-    cwd: rootDirectory,
-    env: worker.environment,
-    stdout: "pipe",
-    stderr: "pipe",
-    timeout: MESH_OPERATION_TIMEOUT_MS,
-    killSignal: "SIGKILL",
-  });
-  if (joinResult.exitCode !== 0) {
-    const output = [
-      joinResult.stdout.toString().trim(),
-      joinResult.stderr.toString().trim(),
-    ].filter((value) => value.length > 0).join("\n");
-    throw new Error(`Worker enrollment failed (pid=${String(joinResult.pid)}, exitCode=${String(joinResult.exitCode)}, signalCode=${String(joinResult.signalCode)}, timedOut=${String(joinResult.exitedDueToTimeout)}, maxBuffer=${String(joinResult.exitedDueToMaxBuffer)}, elapsedMs=${String(Math.round(performance.now() - joinStartedAt))}): ${output}`);
-  }
-  return created.body;
+  ], worker.environment);
 }

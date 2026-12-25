@@ -2,21 +2,9 @@
  * Browser-renderable image file detection for the file explorer.
  */
 
-export const BROWSER_RENDERABLE_IMAGE_MIME_TYPES = [
-  "image/apng",
-  "image/avif",
-  "image/bmp",
-  "image/gif",
-  "image/jpeg",
-  "image/png",
-  "image/svg+xml",
-  "image/webp",
-  "image/x-icon",
-] as const;
+import { getMessageAttachmentExtension } from "@/shared/message-attachments";
 
-export type BrowserRenderableImageMimeType = typeof BROWSER_RENDERABLE_IMAGE_MIME_TYPES[number];
-
-const IMAGE_MIME_TYPES_BY_EXTENSION: Readonly<Record<string, BrowserRenderableImageMimeType>> = {
+const IMAGE_MIME_TYPES_BY_EXTENSION = {
   ".apng": "image/apng",
   ".avif": "image/avif",
   ".bmp": "image/bmp",
@@ -27,7 +15,9 @@ const IMAGE_MIME_TYPES_BY_EXTENSION: Readonly<Record<string, BrowserRenderableIm
   ".png": "image/png",
   ".svg": "image/svg+xml",
   ".webp": "image/webp",
-};
+} as const;
+
+export type BrowserRenderableImageMimeType = typeof IMAGE_MIME_TYPES_BY_EXTENSION[keyof typeof IMAGE_MIME_TYPES_BY_EXTENSION];
 
 function getAsciiString(bytes: Uint8Array, start: number, length: number): string {
   return String.fromCharCode(...bytes.subarray(start, start + length));
@@ -148,12 +138,8 @@ export function detectBrowserImageMimeType(
 }
 
 export function getBrowserImageMimeType(path: string): BrowserRenderableImageMimeType | null {
-  const normalizedPath = path.toLowerCase();
-  const extension = Object.keys(IMAGE_MIME_TYPES_BY_EXTENSION)
-    .sort((left, right) => right.length - left.length)
-    .find((candidate) => normalizedPath.endsWith(candidate));
-
-  return extension ? IMAGE_MIME_TYPES_BY_EXTENSION[extension]! : null;
+  const types: Readonly<Record<string, BrowserRenderableImageMimeType>> = IMAGE_MIME_TYPES_BY_EXTENSION;
+  return types[getMessageAttachmentExtension(path)] ?? null;
 }
 
 export function isBrowserRenderableImage(path: string): boolean {

@@ -3,9 +3,35 @@
  */
 
 import type { PersistedThread, PersistedTurn } from "./codex-state";
+import { isRecord } from "./is-record";
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+export function buildModel(
+  id: string,
+  displayName: string,
+  description: string,
+  inputModalities: Array<"text" | "image">,
+): Record<string, unknown> {
+  return {
+    id,
+    model: id,
+    upgrade: null,
+    upgradeInfo: null,
+    availabilityNux: null,
+    displayName,
+    description,
+    modelSpecialty: null,
+    hidden: false,
+    supportedReasoningEfforts: [{ reasoningEffort: "medium", description: "Default" }],
+    defaultReasoningEffort: "medium",
+    inputModalities,
+    supportsPersonality: false,
+    multiAgentVersion: null,
+    additionalSpeedTiers: [],
+    serviceTiers: [],
+    defaultServiceTier: null,
+    availableAccessPrograms: null,
+    isDefault: true,
+  };
 }
 
 export function buildThread(thread: PersistedThread, includeTurns = false): Record<string, unknown> {

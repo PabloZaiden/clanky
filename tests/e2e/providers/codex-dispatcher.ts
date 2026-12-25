@@ -3,7 +3,8 @@
  */
 
 import type { ActiveTurn, CodexFixtureStore } from "./codex-state";
-import { buildThread, buildTurn } from "./codex-protocol";
+import { buildModel, buildThread, buildTurn } from "./codex-protocol";
+import { isRecord } from "./is-record";
 
 const MODEL_ID = "e2e-codex-model";
 
@@ -14,37 +15,13 @@ export interface CodexDispatchResult {
   deletedThreadId?: string;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function requestParams(value: unknown): Record<string, unknown> {
   return isRecord(value) ? value : {};
 }
 
 function listModels(): Record<string, unknown> {
   return {
-    data: [{
-      id: MODEL_ID,
-      model: MODEL_ID,
-      upgrade: null,
-      upgradeInfo: null,
-      availabilityNux: null,
-      displayName: "E2E Codex model",
-      description: "Deterministic external Codex app-server fixture",
-      modelSpecialty: null,
-      hidden: false,
-      supportedReasoningEfforts: [{ reasoningEffort: "medium", description: "Default" }],
-      defaultReasoningEffort: "medium",
-      inputModalities: ["text", "image"],
-      supportsPersonality: false,
-      multiAgentVersion: null,
-      additionalSpeedTiers: [],
-      serviceTiers: [],
-      defaultServiceTier: null,
-      availableAccessPrograms: null,
-      isDefault: true,
-    }],
+    data: [buildModel(MODEL_ID, "E2E Codex model", "Deterministic external Codex app-server fixture", ["text", "image"])],
     nextCursor: null,
   };
 }

@@ -144,9 +144,7 @@ function mergeToolStatus(
   existing: ToolCallRecord["status"],
   incoming: ToolCallRecord["status"],
 ): ToolCallRecord["status"] {
-  const existingIsTerminal = existing === "completed" || existing === "failed";
-  const incomingIsTerminal = incoming === "completed" || incoming === "failed";
-  if (existingIsTerminal && !incomingIsTerminal) {
+  if (isTerminalToolStatus(existing) && !isTerminalToolStatus(incoming)) {
     return existing;
   }
   return incoming;
