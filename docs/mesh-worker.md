@@ -29,15 +29,14 @@ Relays contains paired connections and primary selection; **Pair relay** or
 ## Protocol and transport security
 
 Mesh protocol generations cover controllers, relays, and workers and are
-versioned separately from the Clanky binary. Mesh v8 is the only supported
-generation. Its baseline includes
+versioned separately from the Clanky binary. Check Mesh status for supported,
+preferred and negotiated generations. The baseline includes
 versioned execution operations, native control and continuity, scoped SSH,
 and response flow control for relayed HTTP. That baseline does not grant
 access, make provider runtimes available, or enable features for a session.
 Discovery rejects incompatible peers before parsing session contracts.
 
-Every participant must support v8 and use HTTPS/WSS on every hop. There is no
-activation flag or fallback generation.
+Participants must share a supported generation and use HTTPS/WSS on every hop.
 
 Native RPC/event frames and execution, terminal and tunnel admission responses
 use `payload`; managed environments use `environment`. The protocol version
@@ -195,10 +194,9 @@ for optional visual inspection using the agent's existing tools.
 
 ### Private CLI secret files
 
-Mesh v8 native harnesses advertise `secretFiles: 1`. Controllers opt
-interactive conversations into it in their binding. This is independent of
-the Control-tools capability and grant; unattended sessions cannot request
-secrets.
+Native harnesses advertise `secretFiles: 1` independently of the Control-tools
+capability and grant. Enabled unattended sessions can resolve saved workspace
+secrets but cannot prompt a user.
 
 Only secret-request metadata uses the normal harness question event stream.
 The private human response uses the authenticated, conversation-correlated

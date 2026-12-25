@@ -345,6 +345,19 @@ fn on_local_page(app: &AppHandle) -> DesktopResult<bool> {
         .starts_with("/local/"))
 }
 
+fn leave_disconnected_local_page(app: &AppHandle, state: &Desktop) -> DesktopResult<()> {
+    if on_local_page(app)?
+        && state
+            .endpoint
+            .read()
+            .expect("controller endpoint lock")
+            .is_none()
+    {
+        navigate(app, "")?;
+    }
+    Ok(())
+}
+
 fn controller_action(
     app: &AppHandle,
     state: &Desktop,
@@ -428,19 +441,15 @@ fn controller_action(
                 .lock()
                 .expect("preferences lock")
                 .update_channel(app);
-            if updates::apply(app, controller, channel)? {
-                state.quitting.store(true, Ordering::Release);
-                app.exit(UPDATE_RESTART);
-            } else if on_local_page(app)?
-                && state
-                    .endpoint
-                    .read()
-                    .expect("controller endpoint lock")
-                    .is_none()
-            {
-                navigate(app, "")?;
+            match updates::apply(app, controller, channel) {
+                Ok(true) => {
+                    state.quitting.store(true, Ordering::Release);
+                    app.exit(UPDATE_RESTART);
+                    Ok(())
+                }
+                // Installation can fail after stop. Recover the page without masking that error.
+                result => result.and(leave_disconnected_local_page(app, state)),
             }
-            Ok(())
         }
     }
 }

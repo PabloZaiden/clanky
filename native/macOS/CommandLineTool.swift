@@ -179,6 +179,9 @@ struct CommandLineToolCommands: Commands {
                 return
             }
             let startupFile = try installer.startupFile(in: environment)
+            guard startupFile == startup else {
+                throw LocalControllerFailure(message: "Your shell configuration changed. No files were modified. Restart the installation to review the new settings.")
+            }
             try installer.install(startupFile: startupFile)
             if startupFile == nil && !installer.containsDirectory(in: environment) {
                 show("Clanky CLI link created", "\(installer.destination.path)\n\nAdd \(installer.directory.path) to your shell's PATH, then open a new Terminal session and run clanky version.")

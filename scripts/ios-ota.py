@@ -91,12 +91,13 @@ def write_bytes(path, value, replace=False):
                 temporary.unlink()
 
 
-def absolute(value, label):
+def absolute(value, label, local=True):
     require(isinstance(value, str) and Path(value).is_absolute(), label + " must be absolute")
     path = Path(value)
     require(".." not in path.parts and len(path.parts) > 2, "Unsafe " + label)
-    require(not any(item.is_symlink() for item in [path, *path.parents]),
-            "Symlink in " + label)
+    if local:
+        require(not any(item.is_symlink() for item in [path, *path.parents]),
+                "Symlink in " + label)
     return path
 
 
@@ -109,7 +110,8 @@ def config_at(path):
         "artifactDirectory", "remoteDirectory", "developerDirectory",
         "provisioningProfile", "serviceDirectory",
     ]:
-        absolute(config[key], key)
+        host = "linux" if key == "artifactDirectory" else "darwin"
+        absolute(config[key], key, local=sys.platform == host)
     require(config["executionHostKind"] in ["local", "mesh"], "Invalid executionHostKind")
     require(re.fullmatch(r"[0-9A-Fa-f]{40}", config["signingIdentity"]), "Invalid signingIdentity")
     require(re.fullmatch(r"[A-Za-z0-9.-]+", config["bundleIdentifier"]), "Invalid bundleIdentifier")

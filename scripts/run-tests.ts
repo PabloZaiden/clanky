@@ -43,11 +43,11 @@ const optionalTests = {
 const architectureRules: ArchitectureRule[] = [
   {
     description: "imports production source code",
-    pattern: /(?:from\s+|import\s*\()\s*["'][^"']*(?:^|\/)src(?:\/|["'])/m,
+    pattern: /\b(?:from|import(?:\s*\()?)\s*["'](?:[^"']*\/)?src(?:\/|["'])/,
   },
   {
     description: "uses the production source alias",
-    pattern: /(?:from\s+|import\s*\()\s*["']@\//m,
+    pattern: /\b(?:from|import(?:\s*\()?)\s*["']@\//,
   },
   {
     description: "uses Bun test mocks or spies",

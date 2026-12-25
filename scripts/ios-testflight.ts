@@ -441,8 +441,8 @@ async function finishPublication(receipt: UploadReceipt) {
         const review = await submitAppStoreVersion(client, appId, version!, receipt.draftId, build.id);
         return { appId, bundleId, releaseTag: tag, version, frontendVersion, buildNumber,
           buildId: build.id, sourceRevision, configuration: "Release", architecture: "arm64",
-          internalOnly: false, frontendUpdatesEnabled: false,
-          processingState: "VALID", buildAudienceType: audience, ...review };
+          internalOnly: receipt.internalOnly, buildAudienceType: build.attributes.buildAudienceType,
+          processingState: "VALID", ...review };
       }
       const detail = z.object({ data: resourceId.extend({
         attributes: z.object({ internalBuildState: z.string() }),
@@ -458,7 +458,7 @@ async function finishPublication(receipt: UploadReceipt) {
         return { appId, appName: receipt.appName, bundleId, releaseTag: tag, version, frontendVersion,
           buildNumber, buildId: build.id, sourceRevision, configuration: "Release", architecture: "arm64",
           signingCertificateSHA1: receipt.signingCertificateSHA1, teamId: receipt.teamId, profileUUID: receipt.profileUUID,
-          internalOnly: true, frontendUpdatesEnabled: true,
+          internalOnly: receipt.internalOnly, buildAudienceType: build.attributes.buildAudienceType,
           internalGroupId: receipt.groupId, internalGroupName: groupName,
           internalTesterCount: currentTesters.length, processingState: "VALID",
           internalBuildState: detail.data.attributes.internalBuildState };

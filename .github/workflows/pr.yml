@@ -42,7 +42,7 @@ jobs:
             fi
             git diff --name-only HEAD^1 HEAD -- \
               'src/core/ssh-*.ts' src/api/index.ts src/api/ssh-key-access.ts src/api/mesh-internal \
-              src/server.ts src/cli/worker-supervisor.ts \
+              src/server.ts src/cli/worker-supervisor.ts src/cli/worker-ssh-agent.ts \
               src/core/mesh-execution-gateway.ts src/core/mesh-relay-policy.ts \
               src/contracts/schemas/ssh-key-access.ts src/shared/ssh-key-access.ts \
               src/persistence/ssh-key-access.ts src/persistence/migrations/ssh-key-access.ts \

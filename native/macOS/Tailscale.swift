@@ -6,6 +6,31 @@ struct LocalControllerFailure: LocalizedError {
     var errorDescription: String? { message }
 }
 
+private let commandTimeout = LocalControllerFailure(message: "The configuration command timed out. Check its state before trying again.")
+
+// A shell helper can keep a pipe open even after the command exits.
+private func readCommandOutput(_ handle: FileHandle, deadline: ContinuousClock.Instant) async throws -> Data {
+    let fd = handle.fileDescriptor
+    guard fcntl(fd, F_SETFL, O_NONBLOCK) != -1 else {
+        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+    }
+    var data = Data()
+    var buffer = [UInt8](repeating: 0, count: 65536)
+    while ContinuousClock.now < deadline {
+        try Task.checkCancellation()
+        let count = Darwin.read(fd, &buffer, buffer.count)
+        if count == 0 { return data }
+        if count > 0 {
+            data.append(contentsOf: buffer.prefix(count))
+        } else if errno == EAGAIN {
+            try await Task.sleep(for: .milliseconds(10))
+        } else if errno != EINTR {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
+    throw commandTimeout
+}
+
 func runNativeCommand(_ executable: URL, arguments: [String], environment: [String: String]? = nil,
                       input: String? = nil, timeout: TimeInterval = 15) async throws -> Data {
     let child = Process()
@@ -18,24 +43,22 @@ func runNativeCommand(_ executable: URL, arguments: [String], environment: [Stri
     child.standardError = errors
     child.standardInput = input == nil ? FileHandle.nullDevice : secret
     try child.run()
-    let outputHandle = output.fileHandleForReading, errorHandle = errors.fileHandleForReading
-    let outputRead = Task.detached { try outputHandle.readToEnd() ?? Data() }
-    let errorRead = Task.detached { try errorHandle.readToEnd() ?? Data() }
+    let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
+    async let outputRead = readCommandOutput(output.fileHandleForReading, deadline: deadline)
+    async let errorRead = readCommandOutput(errors.fileHandleForReading, deadline: deadline)
     do {
         if let input {
             try secret.fileHandleForWriting.write(contentsOf: Data((input + "\n").utf8))
             try secret.fileHandleForWriting.close()
         }
-        let deadline = Date().addingTimeInterval(timeout)
-        while child.isRunning, Date() < deadline {
+        while child.isRunning, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(50))
         }
         guard !child.isRunning else {
-            throw LocalControllerFailure(message: "The configuration command timed out. Check its state before trying again.")
+            throw commandTimeout
         }
         child.waitUntilExit()
-        let data = try await outputRead.value
-        let diagnostics = try await errorRead.value
+        let (data, diagnostics) = try await (outputRead, errorRead)
         guard child.terminationStatus == 0 else {
             let message = String(decoding: diagnostics.isEmpty ? data : diagnostics, as: UTF8.self)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -54,8 +77,6 @@ func runNativeCommand(_ executable: URL, arguments: [String], environment: [Stri
             if child.isRunning { Darwin.kill(child.processIdentifier, SIGKILL) }
             child.waitUntilExit()
         }
-        _ = await outputRead.result
-        _ = await errorRead.result
         throw error
     }
 }

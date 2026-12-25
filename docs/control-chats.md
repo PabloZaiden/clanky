@@ -1,6 +1,6 @@
 # Control chats
 
-Native Codex, Copilot and OpenCode 2 executions can collaborate through Clanky's
+Native adapters with Control support can collaborate through Clanky's
 shared application-control tools. Normal workspace chats and managed
 Automation runs automatically receive workspace access. Neither Quick Chat setup
 nor the workspace's general-access setting is required for project work.
@@ -16,14 +16,14 @@ enabled.
 
 ## Setup
 
-1. Install and authenticate Codex, Copilot or OpenCode 2 on the workspace's
+1. Install and authenticate Codex, Copilot, Claude Agent or OpenCode 2 on the workspace's
    execution host. Native runtimes run on the selected host; local and Mesh paths are
    supported. See
    [Harness adapters](harnesses.md#workspace-configuration) for runtime setup.
 2. Create a native chat or Automation run in that workspace.
 
 For OpenCode 2, select `agent.adapter: "opencode2"` and configure a model in
-its isolated Clanky profile. Control eligibility for all three runtimes follows
+its isolated Clanky profile. Control eligibility follows
 the native adapter, not the model's provider name.
 For external clients, scoped credentials, approvals and MCP setup, see
 [Agent control and MCP](deployment.md#agent-control-and-mcp).
@@ -230,7 +230,7 @@ opted-in automatic notifications use the saved payload. Templates persist
 across restarts and must not contain credentials or other secrets.
 Delivery remains a JSON POST; custom methods and headers are not supported.
 
-Native Copilot, Codex and OpenCode 2 workspace chats and managed Automation runs
+Control-enabled workspace chats and managed Automation runs
 receive `clanky_send_notification` through the existing common control tools.
 It requires no general-access grant or extra confirmation. Local and Mesh
 executions share controller-owned delivery; standalone execution-host chats,
