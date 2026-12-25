@@ -148,13 +148,6 @@ struct Selection {
     previous: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AlignmentOutcome {
-    AlreadyAligned,
-    Staged(AssetSource),
-    Unavailable,
-}
-
 enum PreparedAlignment {
     AlreadyAligned {
         bundled_hash: String,
@@ -226,49 +219,6 @@ impl FrontendAligner {
                 }
                 AssetSource::Embedded
             }
-        }
-    }
-
-    pub fn align_with_controller(
-        &self,
-        endpoint: &Url,
-        active_source: &AssetSource,
-    ) -> AlignmentOutcome {
-        let mut live = HashSet::new();
-        if let AssetSource::Directory(dir) = active_source {
-            if let Some(name) = dir.file_name().and_then(|value| value.to_str()) {
-                live.insert(name.to_owned());
-            }
-        }
-        match self.prepare_alignment(endpoint, active_source) {
-            PreparedAlignment::AlreadyAligned {
-                bundled_hash,
-                active_hash,
-            } => {
-                self.commit_selection(&bundled_hash, &active_hash, None, true, &live);
-                AlignmentOutcome::AlreadyAligned
-            }
-            PreparedAlignment::Staged {
-                source,
-                bundled_hash,
-                active_hash,
-                previous_hash,
-            } => {
-                if let AssetSource::Directory(dir) = &source {
-                    if let Some(name) = dir.file_name().and_then(|value| value.to_str()) {
-                        live.insert(name.to_owned());
-                    }
-                }
-                self.commit_selection(
-                    &bundled_hash,
-                    &active_hash,
-                    previous_hash.as_deref(),
-                    false,
-                    &live,
-                );
-                AlignmentOutcome::Staged(source)
-            }
-            PreparedAlignment::Unavailable => AlignmentOutcome::Unavailable,
         }
     }
 
@@ -1148,8 +1098,10 @@ impl Drop for DirGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
     use tiny_http::{Response, Server};
+
+    const TIMEOUT: Duration = Duration::from_secs(5);
 
     struct MapBundledAssets {
         files: HashMap<String, Vec<u8>>,
@@ -1161,9 +1113,15 @@ mod tests {
         }
     }
 
-    fn make_package(version: &str, revision: &str, marker: &str) -> HashMap<String, Vec<u8>> {
+    fn make_package(major: u8) -> HashMap<String, Vec<u8>> {
+        let version = format!("{major}.0.0");
+        let revision = format!("{major:040x}");
+        let marker = format!("v{major}");
         let mut content = HashMap::new();
-        content.insert("index.html".into(), format!("<html>{marker}</html>").into_bytes());
+        content.insert(
+            "index.html".into(),
+            format!("<html>{marker}</html>").into_bytes(),
+        );
         content.insert(
             "api/index.html".into(),
             format!("<html>api-{marker}</html>").into_bytes(),
@@ -1180,7 +1138,10 @@ mod tests {
             "collaboration/webapp-client.json".into(),
             br#"{"mode":"external"}"#.to_vec(),
         );
-        content.insert("api/app.js".into(), format!("console.log({marker:?});").into_bytes());
+        content.insert(
+            format!("api/app-{marker}.js"),
+            format!("console.log({marker:?});").into_bytes(),
+        );
 
         let mut sorted: Vec<(&String, &Vec<u8>)> = content.iter().collect();
         sorted.sort_by(|a, b| a.0.cmp(b.0));
@@ -1217,52 +1178,109 @@ mod tests {
         content
     }
 
-    fn spawn_mock_controller(
-        files: HashMap<String, Vec<u8>>,
-    ) -> (Url, Arc<AtomicBool>, std::thread::JoinHandle<()>) {
-        let server = Server::http("127.0.0.1:0").unwrap();
-        let addr = server.server_addr().to_ip().unwrap();
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_flag = Arc::clone(&stop);
-        let handle = std::thread::spawn(move || {
-            while !stop_flag.load(Ordering::Relaxed) {
-                let Ok(Some(request)) = server.recv_timeout(Duration::from_millis(50)) else {
-                    continue;
-                };
-                let url_path = request.url().split('?').next().unwrap_or("");
-                if let Some(rel) = url_path.strip_prefix("/api/frontend/") {
-                    if let Some(body) = files.get(rel) {
-                        let _ = request.respond(Response::from_data(body.clone()));
-                        continue;
-                    }
-                }
-                let _ = request.respond(Response::empty(404));
+    struct MockController {
+        server: Arc<Server>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl MockController {
+        fn bind() -> Self {
+            Self {
+                server: Arc::new(Server::http("127.0.0.1:0").unwrap()),
+                handle: None,
             }
-        });
-        let url = Url::parse(&format!("http://{addr}")).unwrap();
-        (url, stop, handle)
+        }
+
+        fn serve(mut self, files: HashMap<String, Vec<u8>>) -> Self {
+            let server = Arc::clone(&self.server);
+            self.handle = Some(std::thread::spawn(move || {
+                for request in server.incoming_requests() {
+                    let url_path = request.url().split('?').next().unwrap_or("");
+                    if let Some(rel) = url_path.strip_prefix("/api/frontend/") {
+                        if let Some(body) = files.get(rel) {
+                            let _ = request.respond(Response::from_data(body.clone()));
+                            continue;
+                        }
+                    }
+                    let _ = request.respond(Response::empty(404));
+                }
+            }));
+            self
+        }
+    }
+
+    impl Drop for MockController {
+        fn drop(&mut self) {
+            if let Some(handle) = self.handle.take() {
+                self.server.unblock();
+                handle.join().unwrap();
+            }
+        }
+    }
+
+    struct Alignment {
+        coordinator: Arc<FrontendAlignmentCoordinator>,
+        ready: Receiver<bool>,
+    }
+
+    impl Alignment {
+        fn new(storage: &Path) -> Self {
+            let (notify, ready) = mpsc::channel();
+            let coordinator = Arc::new(FrontendAlignmentCoordinator::new(
+                storage.to_path_buf(),
+                Arc::new(MapBundledAssets {
+                    files: make_package(1),
+                }),
+                Arc::new(RwLock::new(FrontendRootState::new(AssetSource::Embedded))),
+                Arc::new(move |value| notify.send(value).unwrap()),
+            ));
+            Self { coordinator, ready }
+        }
+
+        fn connect(&self, controller: &MockController) {
+            let addr = controller.server.server_addr().to_ip().unwrap();
+            self.coordinator
+                .set_endpoint(Some(&format!("http://{addr}")));
+            // Changing endpoints clears readiness before the check starts.
+            assert_eq!(self.ready.recv_timeout(TIMEOUT), Ok(false));
+        }
+
+        fn stage(&self, controller: &MockController) -> AssetSource {
+            self.connect(controller);
+            assert_eq!(self.ready.recv_timeout(TIMEOUT), Ok(true));
+            assert!(self.coordinator.is_ready());
+            let roots = self.coordinator.roots.read().unwrap();
+            roots.pending.clone().unwrap()
+        }
+
+        fn stage_directory(&self, controller: &MockController) -> PathBuf {
+            match self.stage(controller) {
+                AssetSource::Directory(dir) => dir,
+                AssetSource::Embedded => panic!("expected staged directory, got bundled assets"),
+            }
+        }
+
+        fn expect_silent_completion(self) {
+            // Workers own the remaining coordinator references and its only sender.
+            drop(self.coordinator);
+            assert_eq!(
+                self.ready.recv_timeout(TIMEOUT),
+                Err(RecvTimeoutError::Disconnected)
+            );
+        }
     }
 
     #[test]
     fn aligns_stages_restores_and_returns_to_bundled() {
         let storage = tempfile::tempdir().unwrap();
-        let rev_a = "a".repeat(40);
-        let rev_b = "b".repeat(40);
-        let bundled = Arc::new(MapBundledAssets {
-            files: make_package("1.0.0", &rev_a, "v1"),
-        });
-        let aligner = FrontendAligner::new(storage.path().to_path_buf(), bundled.clone());
+        let alignment = Alignment::new(storage.path());
+        let aligner = &alignment.coordinator.aligner;
 
         assert_eq!(aligner.restore_initial_source(), AssetSource::Embedded);
 
         // Controller serving v2.0.0 should trigger download and stage a directory root.
-        let (controller_v2, stop_v2, handle_v2) =
-            spawn_mock_controller(make_package("2.0.0", &rev_b, "v2"));
-        let outcome = aligner.align_with_controller(&controller_v2, &AssetSource::Embedded);
-        let staged_dir = match outcome {
-            AlignmentOutcome::Staged(AssetSource::Directory(dir)) => dir,
-            other => panic!("expected staged directory, got {other:?}"),
-        };
+        let controller_v2 = MockController::bind().serve(make_package(2));
+        let staged_dir = alignment.stage_directory(&controller_v2);
         assert_eq!(
             fs::read_to_string(staged_dir.join("api/index.html")).unwrap(),
             "<html>api-v2</html>"
@@ -1271,87 +1289,52 @@ mod tests {
         // Next launch restores the aligned v2.0.0 root without network I/O.
         assert_eq!(
             aligner.restore_initial_source(),
-            AssetSource::Directory(staged_dir.clone())
+            AssetSource::Directory(staged_dir)
         );
 
         // Already aligned when checking v2.0.0 again with active == staged_dir.
-        assert_eq!(
-            aligner.align_with_controller(&controller_v2, &AssetSource::Directory(staged_dir.clone())),
-            AlignmentOutcome::AlreadyAligned
-        );
-        stop_v2.store(true, Ordering::Relaxed);
-        handle_v2.join().unwrap();
+        let roots = &alignment.coordinator.roots;
+        assert!(roots.write().unwrap().promote_pending());
+        alignment.coordinator.recheck();
+        assert_eq!(alignment.ready.recv_timeout(TIMEOUT), Ok(false));
 
         // Connecting back to a v1.0.0 controller matching bundled stages Embedded without downloading.
-        let (controller_v1, stop_v1, handle_v1) =
-            spawn_mock_controller(make_package("1.0.0", &rev_a, "v1"));
-        assert_eq!(
-            aligner.align_with_controller(&controller_v1, &AssetSource::Directory(staged_dir)),
-            AlignmentOutcome::Staged(AssetSource::Embedded)
-        );
+        let controller_v1 = MockController::bind().serve(make_package(1));
+        assert_eq!(alignment.stage(&controller_v1), AssetSource::Embedded);
         assert_eq!(aligner.restore_initial_source(), AssetSource::Embedded);
-        stop_v1.store(true, Ordering::Relaxed);
-        handle_v1.join().unwrap();
     }
 
     #[test]
     fn rejects_tampered_assets_and_handles_missing_endpoint_silently() {
         let storage = tempfile::tempdir().unwrap();
-        let rev_a = "a".repeat(40);
-        let rev_b = "b".repeat(40);
-        let bundled = Arc::new(MapBundledAssets {
-            files: make_package("1.0.0", &rev_a, "v1"),
-        });
-        let aligner = FrontendAligner::new(storage.path().to_path_buf(), bundled);
+        let mut tampered = make_package(2);
+        let mut oversized = tampered.clone();
+        tampered.get_mut("api/app-v2.js").unwrap()[0] ^= 1;
+        oversized.get_mut("api/app-v2.js").unwrap().push(b'!');
 
-        // Tamper with one file without updating manifest SHA-256.
-        let mut tampered = make_package("2.0.0", &rev_b, "v2");
-        tampered.insert("api/app.js".into(), b"console.log(\"tampered\");".to_vec());
-        let (controller_bad, stop_bad, handle_bad) = spawn_mock_controller(tampered);
-        assert_eq!(
-            aligner.align_with_controller(&controller_bad, &AssetSource::Embedded),
-            AlignmentOutcome::Unavailable
-        );
-        assert_eq!(aligner.restore_initial_source(), AssetSource::Embedded);
-        stop_bad.store(true, Ordering::Relaxed);
-        handle_bad.join().unwrap();
-
-        // Older controller returning 404 for /api/frontend/* stays silent.
-        let (controller_old, stop_old, handle_old) = spawn_mock_controller(HashMap::new());
-        assert_eq!(
-            aligner.align_with_controller(&controller_old, &AssetSource::Embedded),
-            AlignmentOutcome::Unavailable
-        );
-        stop_old.store(true, Ordering::Relaxed);
-        handle_old.join().unwrap();
+        // Unchanged manifest with wrong digest or size, or an older controller returning 404.
+        for files in [tampered, oversized, HashMap::new()] {
+            let alignment = Alignment::new(storage.path());
+            let aligner = Arc::clone(&alignment.coordinator.aligner);
+            let controller = MockController::bind().serve(files);
+            alignment.connect(&controller);
+            alignment.expect_silent_completion();
+            assert_eq!(aligner.restore_initial_source(), AssetSource::Embedded);
+        }
     }
 
     #[test]
     fn upgraded_bundled_app_supersedes_saved_selection() {
         let storage = tempfile::tempdir().unwrap();
-        let rev_a = "a".repeat(40);
-        let rev_b = "b".repeat(40);
-        let rev_c = "c".repeat(40);
-        let aligner_v1 = FrontendAligner::new(
-            storage.path().to_path_buf(),
-            Arc::new(MapBundledAssets {
-                files: make_package("1.0.0", &rev_a, "v1"),
-            }),
-        );
-        let (controller_v2, stop_v2, handle_v2) =
-            spawn_mock_controller(make_package("2.0.0", &rev_b, "v2"));
-        assert!(matches!(
-            aligner_v1.align_with_controller(&controller_v2, &AssetSource::Embedded),
-            AlignmentOutcome::Staged(AssetSource::Directory(_))
-        ));
-        stop_v2.store(true, Ordering::Relaxed);
-        handle_v2.join().unwrap();
+        let alignment = Alignment::new(storage.path());
+        let controller_v2 = MockController::bind().serve(make_package(2));
+        alignment.stage_directory(&controller_v2);
 
         // App binary upgraded to v3.0.0 bundled frontend supersedes saved v2 selection.
         let aligner_v3 = FrontendAligner::new(
             storage.path().to_path_buf(),
             Arc::new(MapBundledAssets {
-                files: make_package("3.0.0", &rev_c, "v3"),
+                files: make_package(3),
             }),
         );
         assert_eq!(aligner_v3.restore_initial_source(), AssetSource::Embedded);
@@ -1360,42 +1343,34 @@ mod tests {
     #[test]
     fn preserves_previous_snapshot_across_already_aligned_rechecks() {
         let storage = tempfile::tempdir().unwrap();
-        let rev_v1 = "1".repeat(40);
-        let rev_v2 = "2".repeat(40);
-        let rev_v3 = "3".repeat(40);
-        let aligner = FrontendAligner::new(
-            storage.path().to_path_buf(),
-            Arc::new(MapBundledAssets {
-                files: make_package("1.0.0", &rev_v1, "v1"),
-            }),
-        );
+        let alignment = Alignment::new(storage.path());
+        let aligner = &alignment.coordinator.aligner;
+        let roots = &alignment.coordinator.roots;
 
-        let (ctrl_v2, stop_v2, handle_v2) =
-            spawn_mock_controller(make_package("2.0.0", &rev_v2, "v2"));
-        let dir_v2 = match aligner.align_with_controller(&ctrl_v2, &AssetSource::Embedded) {
-            AlignmentOutcome::Staged(AssetSource::Directory(dir)) => dir,
-            other => panic!("expected v2 directory, got {other:?}"),
-        };
-        stop_v2.store(true, Ordering::Relaxed);
-        handle_v2.join().unwrap();
+        let ctrl_v2 = MockController::bind().serve(make_package(2));
+        let dir_v2 = alignment.stage_directory(&ctrl_v2);
+        assert!(roots.write().unwrap().promote_pending());
 
         // Align from active v2 to v3; previous should become v2.
-        let (ctrl_v3, stop_v3, handle_v3) =
-            spawn_mock_controller(make_package("3.0.0", &rev_v3, "v3"));
-        let dir_v3 = match aligner.align_with_controller(&ctrl_v3, &AssetSource::Directory(dir_v2.clone())) {
-            AlignmentOutcome::Staged(AssetSource::Directory(dir)) => dir,
-            other => panic!("expected v3 directory, got {other:?}"),
-        };
+        let ctrl_v3 = MockController::bind().serve(make_package(3));
+        let dir_v3 = alignment.stage_directory(&ctrl_v3);
 
         // After activating v3, an already-aligned recheck must retain v2 as previous.
-        assert_eq!(
-            aligner.align_with_controller(&ctrl_v3, &AssetSource::Directory(dir_v3.clone())),
-            AlignmentOutcome::AlreadyAligned
-        );
-        stop_v3.store(true, Ordering::Relaxed);
-        handle_v3.join().unwrap();
+        assert!(roots.write().unwrap().promote_pending());
+        alignment.coordinator.recheck();
+        assert_eq!(alignment.ready.recv_timeout(TIMEOUT), Ok(false));
 
-        assert!(dir_v2.exists(), "previous snapshot v2 must not be pruned");
+        // An already open v2 document can still request its script after v3 promotion.
+        {
+            let roots = roots.read().unwrap();
+            let live = roots.live_directory_names();
+            assert!(live.contains(dir_v2.file_name().unwrap().to_str().unwrap()));
+            let script = roots.retained.iter().find_map(|source| match source {
+                AssetSource::Directory(dir) => fs::read_to_string(dir.join("api/app-v2.js")).ok(),
+                AssetSource::Embedded => None,
+            });
+            assert_eq!(script.as_deref(), Some(r#"console.log("v2");"#));
+        }
         let saved = aligner.read_saved_selection().expect("saved selection");
         assert_eq!(
             saved.previous.as_deref(),
@@ -1403,7 +1378,7 @@ mod tests {
         );
 
         // Corrupting v3 must fall back to verified v2 rather than the older bundle.
-        fs::write(dir_v3.join("api/app.js"), b"corrupted").unwrap();
+        fs::write(dir_v3.join("api/app-v3.js"), b"corrupted").unwrap();
         assert_eq!(
             aligner.restore_initial_source(),
             AssetSource::Directory(dir_v2)
@@ -1411,105 +1386,42 @@ mod tests {
     }
 
     #[test]
-    fn coordinator_guards_stale_checks_and_retains_live_promoted_roots() {
+    fn coordinator_guards_stale_checks_before_promotion() {
         let storage = tempfile::tempdir().unwrap();
-        let rev_v1 = "1".repeat(40);
-        let rev_v2 = "2".repeat(40);
-        let rev_v3 = "3".repeat(40);
-        let bundled = Arc::new(MapBundledAssets {
-            files: make_package("1.0.0", &rev_v1, "v1"),
-        });
+        let alignment = Alignment::new(storage.path());
+        let roots = Arc::clone(&alignment.coordinator.roots);
+        let aligner = Arc::clone(&alignment.coordinator.aligner);
 
-        // Slow controller serving v2 so we can switch to fast controller v3 mid-flight.
-        let v2_files = make_package("2.0.0", &rev_v2, "v2");
-        let slow_server = Server::http("127.0.0.1:0").unwrap();
-        let slow_addr = slow_server.server_addr().to_ip().unwrap();
-        let slow_stop = Arc::new(AtomicBool::new(false));
-        let slow_stop_flag = Arc::clone(&slow_stop);
-        let slow_entered = Arc::new(AtomicBool::new(false));
-        let slow_entered_flag = Arc::clone(&slow_entered);
-        let slow_release = Arc::new(AtomicBool::new(false));
-        let slow_release_flag = Arc::clone(&slow_release);
-        let slow_handle = std::thread::spawn(move || {
-            while !slow_stop_flag.load(Ordering::Relaxed) {
-                let Ok(Some(request)) = slow_server.recv_timeout(Duration::from_millis(20)) else {
-                    continue;
-                };
-                slow_entered_flag.store(true, Ordering::SeqCst);
-                while !slow_release_flag.load(Ordering::SeqCst)
-                    && !slow_stop_flag.load(Ordering::Relaxed)
-                {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                let url_path = request.url().split('?').next().unwrap_or("");
-                if let Some(rel) = url_path.strip_prefix("/api/frontend/") {
-                    if let Some(body) = v2_files.get(rel) {
-                        let _ = request.respond(Response::from_data(body.clone()));
-                        continue;
-                    }
-                }
-                let _ = request.respond(Response::empty(404));
-            }
-        });
-        let slow_url = format!("http://{slow_addr}");
+        // Hold the v2 build-info request while the faster v3 check commits.
+        let v2_files = make_package(2);
+        let v2_dir = storage
+            .path()
+            .join(sha256_hex(&v2_files["frontend-update.json"]));
+        let slow = MockController::bind();
+        alignment.connect(&slow);
+        let request = slow
+            .server
+            .recv_timeout(TIMEOUT)
+            .unwrap()
+            .expect("v2 build info");
 
-        let (fast_url, fast_stop, fast_handle) =
-            spawn_mock_controller(make_package("3.0.0", &rev_v3, "v3"));
-
-        let roots: SharedFrontendRoot =
-            Arc::new(RwLock::new(FrontendRootState::new(AssetSource::Embedded)));
-        let coordinator = Arc::new(FrontendAlignmentCoordinator::new(
-            storage.path().to_path_buf(),
-            bundled,
-            Arc::clone(&roots),
-            Arc::new(|_| {}),
-        ));
-
-        coordinator.set_endpoint(Some(&slow_url));
-        for _ in 0..100 {
-            if slow_entered.load(Ordering::SeqCst) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(slow_entered.load(Ordering::SeqCst));
-
-        // Switch controller to v3 while v2 is still blocked in flight.
-        coordinator.set_endpoint(Some(fast_url.as_str()));
-        for _ in 0..200 {
-            if coordinator.is_ready() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(coordinator.is_ready());
-        let v3_dir = match roots.read().unwrap().pending.clone() {
-            Some(AssetSource::Directory(dir)) => dir,
-            other => panic!("expected pending v3 directory, got {other:?}"),
-        };
+        let fast = MockController::bind().serve(make_package(3));
+        let v3_dir = alignment.stage_directory(&fast);
 
         // Release stale v2 check; it must not overwrite selection.json or prune v3.
-        slow_release.store(true, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(150));
-
-        assert!(v3_dir.exists(), "stale check must not delete newly staged v3");
-        let saved = coordinator
-            .aligner
-            .read_saved_selection()
-            .expect("selection must exist");
+        request
+            .respond(Response::from_data(v2_files["build-info.json"].clone()))
+            .unwrap();
+        let _slow = slow.serve(v2_files);
+        alignment.expect_silent_completion();
+        assert!(v2_dir.exists(), "stale v2 download must finish");
         assert_eq!(
-            Some(saved.active.as_str()),
-            v3_dir.file_name().and_then(|value| value.to_str())
+            aligner.restore_initial_source(),
+            AssetSource::Directory(v3_dir.clone())
         );
 
-        // Promoting pending v3 retains previous active root in live_directory_names().
         assert!(roots.write().unwrap().promote_pending());
         let live = roots.read().unwrap().live_directory_names();
         assert!(live.contains(v3_dir.file_name().unwrap().to_str().unwrap()));
-
-        slow_stop.store(true, Ordering::Relaxed);
-        slow_handle.join().unwrap();
-        fast_stop.store(true, Ordering::Relaxed);
-        fast_handle.join().unwrap();
     }
 }

@@ -35,7 +35,7 @@ describe("Linux Apple distribution helpers", () => {
     const xml = buildAppcastXml({
       channel: "stable",
       shortVersion: "1.2.3",
-      buildNumber: "1.2.3",
+      buildNumber: "1.42.7",
       minimumSystemVersion: "15.0",
       downloadUrl: "https://example.com/Clanky-v1.2.3.zip",
       archiveBytes,
@@ -43,11 +43,11 @@ describe("Linux Apple distribution helpers", () => {
       pubDate: new Date("2026-01-01T00:00:00Z"),
     });
     expect(xml).toContain(`sparkle:edSignature="${directSig}"`);
-    expect(xml).toContain("<sparkle:version>1.2.3</sparkle:version>");
+    expect(xml).toContain("<sparkle:version>1.42.7</sparkle:version>");
 
     const parsed = readAppcast(xml);
     expect(parsed.channel).toBe("stable");
-    expect(parsed.buildNumber).toBe("1.2.3");
+    expect(parsed.buildNumber).toBe("1.42.7");
     expect(parsed.url).toBe("https://example.com/Clanky-v1.2.3.zip");
     expect(parsed.bytes).toBe(archiveBytes.byteLength);
     expect(parsed.signature).toBe(directSig);
@@ -194,10 +194,8 @@ describe("Linux Apple distribution helpers", () => {
       expect(receivedChunks.every((chunk) => chunk.auth === null)).toBe(true);
       expect(receivedChunks[0]?.custom).toBe("one");
       expect(receivedChunks[1]?.custom).toBe("two");
-      const reassembled = new Uint8Array(256);
-      reassembled.set(receivedChunks[0]!.body, 0);
-      reassembled.set(receivedChunks[1]!.body, 100);
-      expect(Buffer.from(reassembled).equals(Buffer.from(ipaBytes))).toBe(true);
+      expect(receivedChunks[0]?.body).toEqual(ipaBytes.subarray(0, 100));
+      expect(receivedChunks[1]?.body).toEqual(ipaBytes.subarray(100));
 
       const commitCall = apiCalls.find((call) => call.path === "/v1/buildUploadFiles/file-1");
       expect(commitCall?.body).toEqual({

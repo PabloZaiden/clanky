@@ -91,8 +91,9 @@ test.concurrent("users schedule a quota-blocked conversation to continue after a
     expect(finished.state.harness?.providerLimit).toBeUndefined();
     const messages = await readMessages();
     expect(messages.filter((message) => message.role === "user" && message.content === original)).toHaveLength(1);
-    expect(messages.some((message) =>
-      message.role === "assistant" && message.content.startsWith("Agent received: Continue the interrupted task"))).toBe(true);
+    expectContinuation(messages);
+    expect(messages.filter((message) =>
+      message.role === "assistant" && message.content.startsWith("Agent received: Continue the interrupted task"))).toHaveLength(1);
   } catch (error) {
     console.error(await application.diagnostics());
     throw error;
@@ -220,6 +221,9 @@ test.concurrent("quota-blocked and immediately quota-rejected manual messages ac
     const followUpDiscard = "Discard this queued message";
     const followUp2 = "Calibrate gyroscope sensitivity";
     const followUp3 = "Keep HUD minimal";
+    const followUps = [followUp1, followUp2, followUp3];
+    const isFollowUp = (message: Message) => message.role === "user"
+      && followUps.some((content) => message.content.includes(content));
 
     const after1 = (await application.json<{ chat: Chat }>(`${url}/messages`, {
       method: "POST", body: JSON.stringify({ message: followUp1 }),
@@ -246,7 +250,7 @@ test.concurrent("quota-blocked and immediately quota-rejected manual messages ac
     });
     const reblocked = await waitForStatus("blocked", "premature continue re-blocked with queued messages restored");
     expect(reblocked.state.queuedMessages?.map((entry) => entry.content)).toEqual([followUp1, followUp2]);
-    expect((await readMessages()).some((message) => message.role === "user" && message.content.includes(followUp1))).toBe(false);
+    expect((await readMessages()).filter(isFollowUp)).toHaveLength(0);
 
     // Schedule auto-continue and append another message while blocked: schedule remains active and message joins queue.
     await application.json(`${url}/provider-recovery`, {
@@ -257,13 +261,13 @@ test.concurrent("quota-blocked and immediately quota-rejected manual messages ac
     })).data.chat;
     expect(after3.state.status).toBe("blocked");
     expect(after3.state.harness?.providerLimit?.continuation?.status).toBe("scheduled");
-    expect(after3.state.queuedMessages?.map((entry) => entry.content)).toEqual([followUp1, followUp2, followUp3]);
+    expect(after3.state.queuedMessages?.map((entry) => entry.content)).toEqual(followUps);
 
     const recovered = await waitForStatus("idle", "auto-continue with accumulated queued messages");
     expect(recovered.state.queuedMessages ?? []).toHaveLength(0);
-    const expectedCombined = `${followUp1}\n${followUp2}\n${followUp3}`;
+    const expectedCombined = followUps.join("\n");
     const afterFirstRecovery = await readMessages();
-    expect(afterFirstRecovery.filter((message) => message.role === "user" && message.content === expectedCombined)).toHaveLength(1);
+    expect(afterFirstRecovery.filter(isFollowUp).map((message) => message.content)).toEqual([expectedCombined]);
     expect(afterFirstRecovery.filter((message) => message.role === "user" && message.content.includes(followUpDiscard))).toHaveLength(0);
     expect(afterFirstRecovery.filter((message) =>
       message.role === "user" && message.content.startsWith("Continue the interrupted task"))).toHaveLength(0);

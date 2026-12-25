@@ -504,26 +504,28 @@ test("relay preserves migrated P-384 worker across stale Ed25519 authorization s
       { nodeId: worker1NodeId, publicKey: worker1Old.publicKey, fingerprint: worker1Old.fingerprint },
       { nodeId: worker2NodeId, publicKey: worker2Old.publicKey, fingerprint: worker2Old.fingerprint },
     ]);
-    const requestId = randomUUID();
-    controllerPeer.ws.send(JSON.stringify({
-      protocolVersion: 9,
-      type: "stream.request",
-      requestId,
-      targetNodeId: worker1NodeId,
-      kind: "http",
-      method: "GET",
-      path: "/api/mesh/internal/protocol",
-      headers: {},
-    }));
-    const offer = await worker1Peer.nextFrame();
-    expect(offer.type).toBe("stream.offer");
-    expect(offer.requestId).toBe(requestId);
-    expect(offer.streamId).toBeTruthy();
-    expect(offer.path).toBe("/api/mesh/internal/protocol");
-    const ticket = await controllerPeer.nextFrame();
-    expect(ticket.type).toBe("stream.ticket");
-    expect(ticket.requestId).toBe(requestId);
-    expect(ticket.streamId).toBe(offer.streamId);
+    for (const [targetNodeId, peer] of [[worker1NodeId, worker1Peer], [worker2NodeId, worker2Peer]] as const) {
+      const requestId = randomUUID();
+      controllerPeer.ws.send(JSON.stringify({
+        protocolVersion: 9,
+        type: "stream.request",
+        requestId,
+        targetNodeId,
+        kind: "http",
+        method: "GET",
+        path: "/api/mesh/internal/protocol",
+        headers: {},
+      }));
+      const offer = await peer.nextFrame();
+      expect(offer.type).toBe("stream.offer");
+      expect(offer.requestId).toBe(requestId);
+      expect(offer.streamId).toBeTruthy();
+      expect(offer.path).toBe("/api/mesh/internal/protocol");
+      const ticket = await controllerPeer.nextFrame();
+      expect(ticket.type).toBe("stream.ticket");
+      expect(ticket.requestId).toBe(requestId);
+      expect(ticket.streamId).toBe(offer.streamId);
+    }
 
     // Revoking worker2 while still sending stale Ed25519 for worker1 disconnects worker2 only.
     const worker2Close = worker2Peer.waitForClose();

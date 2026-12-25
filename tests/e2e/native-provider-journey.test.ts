@@ -321,22 +321,32 @@ test("opencode2 reconnects and recovers history via paginated message.list when 
     };
 
     // Turn 1 exercises live sequence-gap reconciliation when /log returns only log.synced.
+    const firstPrompt = "First turn";
     await application.json(`${path}/messages`, {
       method: "POST",
-      body: JSON.stringify({ message: "First turn" }),
+      body: JSON.stringify({ message: firstPrompt }),
     });
-    const turn1 = await waitForIdle();
-    expect(turn1.transcript.messages.some((m) => m.role === "assistant" && m.content.includes("Control results:"))).toBe(true);
+    const conversation = ({ transcript }: Snapshot) => transcript.messages
+      .filter(({ role }) => role === "user" || role === "assistant")
+      .map(({ role, content }) => ({ role, content }));
+    const firstTurn = [
+      { role: "user", content: firstPrompt },
+      { role: "assistant", content: "Control results: []" },
+    ];
+    expect(conversation(await waitForIdle())).toEqual(firstTurn);
 
     // Cold restart forces resumeSession + readSessionHistory via paginated message.list.
     await application.restart({ env: emptyLogEnv });
+    const secondPrompt = 'List this project after restart.\nControl request: [{"name":"clanky_list_workspaces","input":{}}]';
     await application.json(`${path}/messages`, {
       method: "POST",
-      body: JSON.stringify({ message: "Second turn after cold restart" }),
+      body: JSON.stringify({ message: secondPrompt }),
     });
-    const turn2 = await waitForIdle();
-    const assistantMessages = turn2.transcript.messages.filter((m) => m.role === "assistant");
-    expect(assistantMessages.length).toBeGreaterThanOrEqual(2);
+    expect(conversation(await waitForIdle())).toEqual([
+      ...firstTurn,
+      { role: "user", content: secondPrompt },
+      { role: "assistant", content: expect.stringContaining(workspace.id) },
+    ]);
   } catch (error) {
     console.error(await application.diagnostics());
     throw error;

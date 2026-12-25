@@ -213,7 +213,7 @@ test("workspace grants filter a Mesh custodian agent and revoke new signatures l
     expect(persistedAccess.body.grants.find((grant) => grant.keyId === registered.body.id)?.enabled).toBe(false);
     await stopMeshNode(worker);
     nodes.splice(nodes.indexOf(worker), 1);
-    expect(await lstat(socket.body.socketPath).catch(() => null)).toBeNull();
+    await expect(lstat(socket.body.socketPath)).rejects.toMatchObject({ code: "ENOENT" });
   } catch (error) {
     failure = new Error(`Scoped SSH-key workflow failed.\n${nodes.map(meshNodeDiagnostics).join("\n")}`, { cause: error });
   } finally {
@@ -380,7 +380,7 @@ test("ordinary workspaces and server work retain local keys alongside separately
     expect((await workspaceAgent(["-T", `${localKey}.pub`])).exitCode).toBe(0);
     expect((await requireCommand(["ssh-add", "-L"], { cwd: directory, env: localEnvironment })).stdout.trim().split("\n")).toHaveLength(1);
     expect((await meshJsonRequest(controller, workspacePath, { method: "DELETE" })).status).toBe(200);
-    expect(await lstat(socket.body.socketPath).catch(() => null)).toBeNull();
+    await expect(lstat(socket.body.socketPath)).rejects.toMatchObject({ code: "ENOENT" });
   } catch (error) {
     failure = new Error(`General SSH-key workflow failed.\n${nodes.map(meshNodeDiagnostics).join("\n")}`, { cause: error });
   } finally {

@@ -95,8 +95,8 @@ jobs:
           platforms: ${{ fromJSON(steps.release_metadata.outputs.config).platforms }}
 
       - name: Test server and relay containers
+        shell: bash
         run: |
-          set -e
           docker run -d --name clanky-test -p 8080:8080 \
             ${{ steps.meta_server.outputs.tags }}
           docker run -d --name clanky-relay-test -p 8081:8080 \
@@ -135,4 +135,4 @@ jobs:
           curl -fsS http://localhost:8080/api/health
           curl -fsS http://localhost:8081/api/health
           curl -fsS -H 'X-Forwarded-Proto: https' http://localhost:8081/.well-known/clanky-mesh \
-            | grep -Eq '"role"[[:space:]]*:[[:space:]]*"relay"'
+            | jq -se 'length == 1 and .[0].role == "relay"'
