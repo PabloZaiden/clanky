@@ -50,13 +50,6 @@ function defaultMethodForProvider(
 ): ProviderAuthSignInMethod | null {
   if (status.providerID === "copilot") return "copilot_github_device_code";
   if (status.providerID === "codex") return "codex_chatgpt_device_code";
-  if (status.providerID === "opencode") {
-    const firstIntegration = status.integrations?.[0];
-    const firstMethod = firstIntegration?.methods[0];
-    if (firstMethod?.type === "oauth") return "opencode_oauth";
-    if (firstMethod?.type === "api") return "opencode_api_key";
-    return status.methods[0] ?? null;
-  }
   return null;
 }
 

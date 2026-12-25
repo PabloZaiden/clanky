@@ -147,10 +147,6 @@
   min-width: 0;
 }
 
-[data-tool-group-inline="true"] > .clanky-work-list {
-  margin-bottom: 6px;
-}
-
 [data-tool-group-inline="true"] .clanky-work-row {
   margin-left: -6px;
   width: calc(100% + 6px);

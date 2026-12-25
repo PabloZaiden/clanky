@@ -299,7 +299,6 @@ export function ChatDetails({
       }
 
       applyChatSnapshot(response.chat);
-      setEditingQueuedMessageId((current) => (current === queuedMessageId ? null : current));
       const restoredAttachments = createRestoredComposerAttachments(restoredRawAttachments);
       if (!composerRef.current) {
         revokeComposerAttachments(restoredAttachments);

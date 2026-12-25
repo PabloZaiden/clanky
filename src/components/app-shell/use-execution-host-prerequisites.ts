@@ -43,6 +43,5 @@ export function useExecutionHostPrerequisites({
     report,
     error,
     check,
-    reset,
   };
 }

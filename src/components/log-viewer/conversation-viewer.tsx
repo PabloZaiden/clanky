@@ -320,7 +320,6 @@ const ConversationPresentation = memo(function ConversationPresentation({
                   <ToolGroupEntry
                     key={`tool-group-${entry.id}`}
                     entry={entry}
-                    localDayKey={localDayKey}
                     spacingClass={spacingClass}
                     toolPathDisplayRoot={toolPathDisplayRoot}
                     onLoadToolDetails={onLoadToolDetails}
@@ -341,7 +340,6 @@ const ConversationPresentation = memo(function ConversationPresentation({
                   <WorkingGroupEntry
                     key={`working-group-${entry.id}`}
                     entry={entry}
-                    localDayKey={localDayKey}
                     spacingClass={spacingClass}
                     markdownEnabled={markdownEnabled}
                     fileLinkContext={resolvedFileLinkContext}

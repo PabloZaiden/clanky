@@ -56,7 +56,6 @@ export interface UseFileExplorerTreeResult {
   selectedNode: WorkspaceFileNode | null;
   showHiddenFiles: boolean;
   loadingTree: boolean;
-  effectiveLoadFullTree: boolean;
   refreshTree: (path?: string) => Promise<void>;
   toggleShowHiddenFiles: () => Promise<void>;
   toggleDirectory: (path: string) => Promise<void>;
@@ -135,7 +134,6 @@ export function useFileExplorerTree(
     signal: AbortSignal,
   ) => {
     return await listFileExplorerFilesApi(scope.target, path, {
-      startDirectory: scope.target.startDirectory,
       signal,
     });
   }, [scope]);
@@ -439,7 +437,6 @@ export function useFileExplorerTree(
     selectedNode: hasCurrentTargetState ? selectedNode : null,
     showHiddenFiles: hasCurrentTargetState ? showHiddenFiles : true,
     loadingTree: hasCurrentTargetState ? loadingTree : enabled,
-    effectiveLoadFullTree,
     refreshTree,
     toggleShowHiddenFiles,
     toggleDirectory,

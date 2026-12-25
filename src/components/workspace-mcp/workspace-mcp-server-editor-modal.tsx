@@ -57,7 +57,6 @@ function makeHeaderRow(name = "", value = ""): CustomHeaderRow {
 function parseScopes(raw: string): string[] | undefined {
   const scopes = raw
     .split(/[\s,]+/)
-    .map((entry) => entry.trim())
     .filter(Boolean);
   return scopes.length > 0 ? scopes : undefined;
 }

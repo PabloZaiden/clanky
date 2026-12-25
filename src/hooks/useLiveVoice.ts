@@ -188,11 +188,6 @@ export function useLiveVoice(options: {
     context.current = { revision: context.current.revision + 1, route: safeRoute };
   }
   const getContext = useCallback((): ControlClientContext => {
-    const { revision, ...previous } = context.current;
-    const next = {
-      route: context.current.route,
-    };
-    if (JSON.stringify(previous) !== JSON.stringify(next)) context.current = { revision: revision + 1, ...next };
     return context.current;
   }, []);
 

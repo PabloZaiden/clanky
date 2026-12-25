@@ -12,10 +12,6 @@ import { useAppConfig } from "./use-app-config";
 import { useWorkspaceModels } from "./use-workspace-models";
 import { useWorkspaceBranches } from "./use-workspace-branches";
 
-export type { UseAppConfigResult } from "./use-app-config";
-export type { UseWorkspaceModelsResult } from "./use-workspace-models";
-export type { UseWorkspaceBranchesResult } from "./use-workspace-branches";
-
 const log = createLogger("useDashboardData");
 
 export interface UseDashboardDataResult {
@@ -37,15 +33,7 @@ export interface UseDashboardDataResult {
   branchesWorkspaceId: string | null;
   currentBranch: string;
   defaultBranch: string;
-  refreshBranchData: (
-    workspaceId: string | null,
-    onError?: ToastService["error"],
-  ) => Promise<void>;
   refreshBranchDataIfCurrent: (workspaceId: string | null) => Promise<void>;
-
-  // App settings
-  appSettingsResetting: boolean;
-  resetAllSettings: () => Promise<boolean>;
 
   // Workspace change handler
   handleWorkspaceChange: (
@@ -89,9 +77,6 @@ export function useDashboardData(config: WebAppConfigState["config"]): UseDashbo
     workspaceType: WorkspaceType = "git",
     onError?: ToastService["error"],
   ) => {
-    log.debug("handleWorkspaceChange called", {
-      workspaceId,
-    });
     log.debug("Fetching workspace data", { workspaceId });
     workspaceModels.fetchModels(workspaceId, onError);
     if (workspaceType === "git") {
@@ -124,10 +109,7 @@ export function useDashboardData(config: WebAppConfigState["config"]): UseDashbo
     branchesWorkspaceId: workspaceBranches.branchesWorkspaceId,
     currentBranch: workspaceBranches.currentBranch,
     defaultBranch: workspaceBranches.defaultBranch,
-    refreshBranchData,
     refreshBranchDataIfCurrent,
-    appSettingsResetting: appConfig.appSettingsResetting,
-    resetAllSettings: appConfig.resetAllSettings,
     handleWorkspaceChange,
     resetCreateModalState,
   };

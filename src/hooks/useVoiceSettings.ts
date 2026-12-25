@@ -148,7 +148,6 @@ export interface UseVoiceSettingsResult {
   saving: boolean;
   validating: VoiceCapability | null;
   error: string | null;
-  refresh: () => Promise<void>;
   updateSettings: (update: VoiceSettingsUpdate) => Promise<VoiceSettings>;
   validateCapability: (capability: VoiceCapability) => Promise<VoiceSettings>;
 }
@@ -227,7 +226,6 @@ export function useVoiceSettings({ enabled = true }: { enabled?: boolean } = {})
     saving: snapshot.saving,
     validating: snapshot.validating,
     error: snapshot.error,
-    refresh: refreshVoiceSettings,
     updateSettings,
     validateCapability,
   };

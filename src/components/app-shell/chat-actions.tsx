@@ -300,7 +300,6 @@ export function useChatActions({
           </>
         }
       >
-        <></>
         <p>{browserOnly ? "Download the transcript as Markdown or HTML." : "Open the transcript in a standalone window or download it as a Markdown file."}</p>
       </Modal>
     </>

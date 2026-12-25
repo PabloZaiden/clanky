@@ -1,7 +1,6 @@
 import { getChatDisplayStatus, getChatWorkspaceId, isStandaloneChat, isWorkspaceChat } from "@/shared/chat";
 import {
   executionHostRefsEqual,
-  type Automation,
   type Chat,
   type ExecutionHostDescriptor,
   type TerminalSession,
@@ -14,8 +13,6 @@ import {
   getTerminalSessionStatusLabel,
   type BadgeVariant,
 } from "../common";
-
-export type SidebarWorkspaceGroupId = "all";
 
 export interface SidebarWorkspaceTerminalNode {
   session: TerminalSession;
@@ -32,25 +29,14 @@ export interface SidebarChatNode {
   badgeVariant: BadgeVariant;
 }
 
-export interface SidebarAutomationNode {
-  automation: Automation;
-  title: string;
-  badge: string;
-  badgeVariant: BadgeVariant;
-}
-
 export interface SidebarWorkspaceNode {
   workspace: Workspace;
-  key: string;
   chats: SidebarChatNode[];
   historyChats: SidebarChatNode[];
   terminalSessions: SidebarWorkspaceTerminalNode[];
-  hasActivity: boolean;
 }
 
 export interface SidebarWorkspaceGroupNode {
-  key: SidebarWorkspaceGroupId;
-  title: string;
   workspaces: SidebarWorkspaceNode[];
 }
 
@@ -64,7 +50,6 @@ export interface SidebarExecutionHostTerminalNode {
 
 export interface SidebarExecutionHostNode {
   host: ExecutionHostDescriptor;
-  key: string;
   terminalSessions: SidebarExecutionHostTerminalNode[];
   chats: SidebarChatNode[];
   historyChats: SidebarChatNode[];
@@ -138,24 +123,6 @@ export type CodeExplorerTarget =
       startDirectory?: string;
       filePath?: string;
     };
-
-export function getProvisioningStatusBadgeVariant(status: string | undefined): BadgeVariant {
-  switch (status) {
-    case "completed":
-      return "success";
-    case "failed":
-      return "error";
-    case "running":
-      return "info";
-    case "pending":
-      return "warning";
-    case "cancelled":
-    case "interrupted":
-      return "default";
-    default:
-      return "default";
-  }
-}
 
 function createSidebarChatNode(chat: Chat): SidebarChatNode {
   return {
@@ -306,18 +273,14 @@ export function buildWorkspaceSidebarGroups({
 
     return {
       workspace,
-      key: workspace.id,
       chats: activeChatNodes,
       historyChats: historyChatNodes,
       terminalSessions: workspaceTerminals,
-      hasActivity: activeChatNodes.length > 0 || workspaceTerminals.length > 0,
     } satisfies SidebarWorkspaceNode;
   });
 
   return [
     {
-      key: "all",
-      title: "Workspaces",
       workspaces: workspaceNodes,
     },
   ];
@@ -490,7 +453,6 @@ export function buildExecutionHostSidebarNodes({
       .map(createExecutionHostTerminalNode);
     return {
       host,
-      key: host.targetKey,
       terminalSessions: sortByDesc(hostTerminalSessions, (session) => session.createdAt),
       chats: sortByDesc(hostChats, (chat) => chat.config.updatedAt)
         .filter((chat) => chat.state.status !== "done")

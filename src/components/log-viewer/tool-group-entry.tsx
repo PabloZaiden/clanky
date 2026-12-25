@@ -13,9 +13,7 @@ interface ToolGroupEntryProps {
   entry: ToolGroupEntryBase & {
     showTimestamp: boolean;
     showDate: boolean;
-    showGroupHeader: boolean;
   };
-  localDayKey: number;
   spacingClass: string;
   toolPathDisplayRoot?: string;
   onLoadToolDetails?: (toolCallId: string) => Promise<ToolCallData | null>;
@@ -122,7 +120,6 @@ export const ToolGroupEntry = memo(function ToolGroupEntry({
         data-tool-group-inline="true"
       >
         <div className="min-w-0">
-          <HarnessToolActivity toolIds={entry.tools.map((tool) => tool.id)} />
           {entry.showTimestamp && (
             <time className="mb-0.5 block text-[11px] text-[var(--wapp-muted)]" dateTime={entry.timestamp}>
               {formatTime(entry.timestamp, entry.showDate)}

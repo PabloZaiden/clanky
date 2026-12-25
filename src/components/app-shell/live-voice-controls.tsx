@@ -446,7 +446,6 @@ export function LiveVoiceControls({ voice, expanded, onToggleExpanded }: {
   expanded: boolean;
   onToggleExpanded: () => void;
 }) {
-  if (!voice.busy) return null;
   const status = voiceStatusLabel(voice);
   const stopLabel = voice.status === "connecting" ? "Cancel connecting Live voice"
     : voice.status === "closing" ? "Ending Live voice" : "Stop Live voice";

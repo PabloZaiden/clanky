@@ -105,7 +105,6 @@ const NON_FILE_BARE_NAME_SET = new Set([
   "docs.rs",
   "e.json",
   "highlight.js",
-  "import.meta",
   "math.log",
   "next.js",
   "node.env",
@@ -182,9 +181,6 @@ function normalizePath(value: string): string {
 
 function dirname(value: string): string {
   const normalizedValue = normalizePath(value);
-  if (normalizedValue === "." || normalizedValue === "/") {
-    return "";
-  }
   const lastSlashIndex = normalizedValue.lastIndexOf("/");
   if (lastSlashIndex < 0) {
     return "";
@@ -316,14 +312,12 @@ export function looksLikeFileLinkCandidate(
   if (
     !trimmedValue
     || trimmedValue.length > 260
-    || trimmedValue.includes("://")
     || trimmedValue.includes("\n")
     || trimmedValue.includes("\r")
     || trimmedValue.includes("`")
     || trimmedValue.startsWith("-")
     || trimmedValue.startsWith("@")
     || trimmedValue.startsWith("//")
-    || /^[A-Za-z][A-Za-z\d+.-]*:/.test(trimmedValue)
     || !isSafePathCharacterString(trimmedValue, options?.allowSpaces)
   ) {
     return false;
@@ -357,9 +351,6 @@ function getMarkdownPathCandidate(value: string): string | null {
   const pathCandidate = queryIndex >= 0
     ? trimmedValue.slice(0, queryIndex)
     : trimmedValue;
-  if (!pathCandidate) {
-    return null;
-  }
 
   try {
     return decodeURIComponent(pathCandidate);
@@ -404,13 +395,6 @@ function resolveCandidateTarget(
     ) {
       const outsideRootDirectory = parentDirectory(normalizedCandidate);
       const outsideRootFileName = basename(normalizedCandidate);
-      if (
-        !outsideRootDirectory
-        || outsideRootFileName === "."
-        || outsideRootFileName === ".."
-      ) {
-        return null;
-      }
       return {
         kind: "file",
         path: outsideRootFileName,

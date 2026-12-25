@@ -21,12 +21,6 @@ export interface ConversationComposerHandle {
   restoreDraft: (draft: ConversationComposerDraft) => void;
 }
 
-export interface ConversationComposerNotice {
-  message: string;
-  actionLabel: string;
-  onAction: () => Promise<void>;
-}
-
 export interface ConversationComposerStatus {
   label: string;
   onCancel?: () => void;
@@ -46,9 +40,6 @@ export interface ConversationComposerProps {
   active: boolean;
   externallyBusy?: boolean;
   disabled?: boolean;
-  requireMessage?: boolean;
-  requireMessageForAttachments?: boolean;
-  notice?: ConversationComposerNotice;
   status?: ConversationComposerStatus;
   attachmentPreviewChatId?: string;
   questionAnswerInputFocused?: boolean;

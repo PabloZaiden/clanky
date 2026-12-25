@@ -255,7 +255,6 @@ export function createWorkspaceSidebarNode(
     render: renderWorkspaceSidebarItem(workspaceNode.workspace),
     searchText: `${workspaceNode.workspace.directory} ${workspaceNode.workspace.workspaceType}`,
     route: { view: "workspace", workspaceId },
-    drillDown: true,
     pinIcon: createElement(WorkspaceIconMark, {
       workspace: workspaceNode.workspace, size: "h-5 w-5",
     }),

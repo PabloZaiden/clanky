@@ -11,7 +11,6 @@ export interface UseSchedulerTimezoneResult {
   loading: boolean;
   saving: boolean;
   error: string | null;
-  refresh: () => Promise<void>;
   updateTimezone: (timezone: string) => Promise<string | null>;
 }
 
@@ -107,7 +106,6 @@ export function useSchedulerTimezone({ enabled = true }: { enabled?: boolean } =
     loading: enabled && loading,
     saving,
     error,
-    refresh,
     updateTimezone,
   };
 }

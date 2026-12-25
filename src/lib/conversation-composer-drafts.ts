@@ -55,7 +55,6 @@ export interface ConversationComposerDraftPersistence {
   schedule(draft: string | ConversationComposerDraftInput): void;
   flush(): void;
   clear(): void;
-  cancel(): void;
 }
 
 function normalizeDraftInput(
@@ -381,6 +380,5 @@ export function createConversationComposerDraftPersistence(
       latestDraft = { message: "", attachments: [] };
       clearStoredConversationComposerDraft(conversationId, dependencies);
     },
-    cancel: cancelScheduledWrite,
   };
 }

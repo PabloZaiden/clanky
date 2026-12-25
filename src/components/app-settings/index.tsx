@@ -1,6 +1,5 @@
 export { QuickChatModelRowContent } from "./quick-chat-model-row-content";
 export { SchedulerTimezoneRowContent } from "./scheduler-timezone-row-content";
-export { MeshSettingsContent } from "./mesh-settings-content";
 export { RelaySettingsContent } from "./relay-settings-content";
 export { WorkersSettingsSection } from "./workers-settings-section";
 export { ControllerSettingsContent } from "./controller-settings-content";
@@ -12,6 +11,5 @@ export { AgentInstructionsSettingsContent } from "./agent-instructions-settings-
 export {
   SettingsCheckbox,
   SettingsError,
-  SettingsInput,
   SettingsSelect,
 } from "./settings-row-controls";

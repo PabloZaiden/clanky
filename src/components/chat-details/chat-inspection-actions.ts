@@ -31,14 +31,3 @@ export function chatWorkspaceNavigationActions(
     onAction: () => openWorkspace(workspaceId),
   }] : [];
 }
-
-export function chatInspectionActions(
-  workspaceId: string | undefined,
-  openInspection: (view: ChatInspectionView) => void,
-  openWorkspace: (workspaceId: string) => void,
-): ActionMenuItem[] {
-  return [
-    ...chatInspectionViewActions(openInspection),
-    ...chatWorkspaceNavigationActions(workspaceId, openWorkspace),
-  ];
-}

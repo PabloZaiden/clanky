@@ -82,9 +82,7 @@ export {
 } from "./useEnvironmentTemplates";
 export {
   useFileExplorer,
-  useWorkspaceFiles,
   type UseFileExplorerResult,
-  type UseWorkspaceFilesResult,
   type WorkspaceFileConflictState,
   type FileExplorerOperation,
   type FileExplorerOperationFailure,

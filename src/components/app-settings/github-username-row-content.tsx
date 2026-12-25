@@ -19,10 +19,6 @@ export function GithubUsernameRowContent({
   const lastSavedValueRef = useRef(githubUsername);
 
   useEffect(() => {
-    draftRef.current = draft;
-  }, [draft]);
-
-  useEffect(() => {
     if (githubUsername === lastSavedValueRef.current) {
       return;
     }

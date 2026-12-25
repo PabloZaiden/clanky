@@ -84,7 +84,6 @@ export function useChatTrashActions(
 
   return {
     restore, items, emptyActions, pending, canModify,
-    requestDelete: (chat: TrashedChat) => setTarget(chat),
     requestEmpty: () => setTarget("all"),
     dismissDialogs,
     dialogs: (

@@ -115,7 +115,6 @@ function TargetAuthBanner({
         providerStatus={signInOpen ? status : null}
         onClose={() => setSignInOpen(false)}
         onCompleted={() => {
-          setSignInOpen(false);
           setReauthenticated(true);
           void load();
           onAuthenticated?.();

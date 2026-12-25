@@ -750,7 +750,6 @@ export function AutomationsView({
   modelsLoading,
   modelsWorkspaceId,
   lastModel,
-  selectedWorkspaceId: _selectedWorkspaceId,
   onWorkspaceChange,
   onUpdateAutomation,
   onPrepareGenerateAutomationCode,
@@ -776,7 +775,6 @@ export function AutomationsView({
   modelsLoading: boolean;
   modelsWorkspaceId: string | null;
   lastModel: ModelConfig | null;
-  selectedWorkspaceId: string | null;
   onWorkspaceChange: (workspaceId: string | null, directory: string) => void;
   onUpdateAutomation: UseAutomationsResult["updateAutomation"];
   onPrepareGenerateAutomationCode: UseAutomationsResult["prepareGenerateAutomationCode"];

@@ -6,7 +6,6 @@ export {
 export type {
   ConversationComposerDraft,
   ConversationComposerHandle,
-  ConversationComposerNotice,
   ConversationComposerProps,
   ConversationComposerStatus,
   ConversationComposerSubmission,

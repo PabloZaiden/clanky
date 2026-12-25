@@ -372,12 +372,6 @@ function ImageAttachmentControlInner({
 
   function handleRemoveAttachment(attachmentId: string) {
     const nextAttachments = attachments.filter((attachment) => attachment.id !== attachmentId);
-    const removedAttachment = attachments.find((attachment) => attachment.id === attachmentId);
-    if (removedAttachment) {
-      if (removedAttachment.previewUrl) {
-        URL.revokeObjectURL(removedAttachment.previewUrl);
-      }
-    }
     onChange(nextAttachments);
     setError(null);
   }

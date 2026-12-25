@@ -50,7 +50,6 @@ export function useOwnedChatActivityState() {
 
   const setChats = useCallback((
     update: SetStateAction<Chat[]>,
-    options: { immediateActivityId?: string } = {},
   ): void => {
     if (!mountedRef.current) return;
     const current = [...latestRef.current.values()];
@@ -64,7 +63,6 @@ export function useOwnedChatActivityState() {
       const visible = displayed.get(chat.config.id);
       if (
         visible
-        && options.immediateActivityId !== chat.config.id
         && hasSameChatPresentation(visible, normalized)
       ) {
         if (

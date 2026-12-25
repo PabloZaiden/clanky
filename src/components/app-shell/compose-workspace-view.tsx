@@ -19,7 +19,6 @@ import {
   SelectField,
   TextField,
   useHeaderActions,
-  type WebAppRoute,
 } from "@pablozaiden/webapp/web";
 import type { UseWorkspaceCreateResult } from "./use-workspace-create";
 import { useWorkspaceExecutionTargets } from "../../hooks/workspace-server-settings";
@@ -29,7 +28,6 @@ import { getClankyClientCapabilities } from "../../client-sdk/capabilities";
 import { ProvisioningSshKeyPicker } from "../ProvisioningSshKeyPicker";
 
 interface ComposeWorkspaceViewProps {
-  navigateWithinShell: (route: WebAppRoute) => void;
   workspaceCreate: UseWorkspaceCreateResult;
   provisioning: UseProvisioningJobResult;
   workspacesSaving: boolean;

@@ -201,7 +201,6 @@ function getHeaderScopeSubtitle({
     case "automation-run":
       return getWorkspaceScopeSubtitle(selectedAutomation?.config.workspaceId ?? automationRunWorkspaceId, workspaces);
     case "automations":
-      return getWorkspaceScopeSubtitle(getRouteString(route, "workspaceId"), workspaces);
     case "scratchpad":
       return getWorkspaceScopeSubtitle(getRouteString(route, "workspaceId"), workspaces);
     case "code-explorer": {
@@ -450,18 +449,12 @@ export function useShellHeader({
   const headerActions = useMemo<ActionMenuItem[]>(() => {
     const ownerActions = headerNode?.actions ?? [];
     const entityActions = route.view !== "code-explorer" && route.view !== "automation-run"
-      && headerOwnerRoute
       && headerNode
       && !sidebarNodeMatchesRoute(headerNode, route)
       ? ownerActions
       : [];
     return entityActions;
-  }, [
-    composeKind,
-    headerNode,
-    headerOwnerRoute,
-    route,
-  ]);
+  }, [headerNode, route]);
   const directHeaderActions = useMemo<HeaderPrimaryAction[] | undefined>(() => {
     if (headerNode && sidebarNodeMatchesRoute(headerNode, route)) {
       const primary = getSidebarNodePrimaryAction(headerNode, editingAutomationId);
@@ -479,7 +472,6 @@ export function useShellHeader({
 
   return {
     headerOwnerRoute,
-    headerNode,
     headerModel,
     headerActions,
     directHeaderActions,

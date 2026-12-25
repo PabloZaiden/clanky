@@ -34,6 +34,5 @@ export function useVoiceClientActions(options: {
 
   return {
     handleAction,
-    dialogs: null,
   };
 }

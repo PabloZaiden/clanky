@@ -44,7 +44,6 @@ const PRIVATE_HOST_SUFFIXES = [
   ".internal",
   ".lan",
   ".home",
-  ".home.arpa",
   ".arpa",
   ".invalid",
   ".test",

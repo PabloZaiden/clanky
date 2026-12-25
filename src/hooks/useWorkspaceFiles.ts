@@ -22,14 +22,12 @@ import {
 } from "./useFileExplorerMutations";
 import type {
   UseFileExplorerResult,
-  UseWorkspaceFilesResult,
 } from "./file-explorer-types";
 
 export type {
   FileExplorerOperation,
   FileExplorerOperationFailure,
   UseFileExplorerResult,
-  UseWorkspaceFilesResult,
   WorkspaceFileConflictState,
   WorkspaceLargeFileWarningState,
 } from "./file-explorer-types";
@@ -97,7 +95,6 @@ export function useFileExplorer(
   return {
     directoryEntries: tree.directoryEntries,
     expandedDirectories: tree.expandedDirectories,
-    currentDirectory: tree.currentDirectory,
     selectedNode: tree.selectedNode,
     currentFile: document.currentFile,
     pendingFilePath: document.pendingFilePath,
@@ -106,7 +103,6 @@ export function useFileExplorer(
     imagePreviewUrl: document.imagePreviewUrl,
     videoPreviewUrl: document.videoPreviewUrl,
     pdfPreviewUrl: document.pdfPreviewUrl,
-    savedContent: document.savedContent,
     loadingTree: tree.loadingTree,
     loadingFile: document.loadingFile,
     savingFile: mutations.savingFile,
@@ -121,7 +117,6 @@ export function useFileExplorer(
     toggleShowHiddenFiles: tree.toggleShowHiddenFiles,
     toggleDirectory: tree.toggleDirectory,
     openFile: document.openFile,
-    selectNode: tree.selectNode,
     renameNode: mutations.renameNode,
     deleteNode: mutations.deleteNode,
     uploadFileToSelectedDirectory: mutations.uploadFileToSelectedDirectory,
@@ -133,16 +128,5 @@ export function useFileExplorer(
     discardLocalChangesAndReload: document.discardLocalChangesAndReload,
     retrySaveWithOverwrite: mutations.retrySaveWithOverwrite,
     dismissConflict: conflicts.dismissConflict,
-    checkForExternalChanges: document.checkForExternalChanges,
   };
-}
-
-export function useWorkspaceFiles(
-  workspaceId: string,
-  options?: {
-    loadFullTree?: boolean;
-    pollIntervalMs?: number;
-  },
-): UseWorkspaceFilesResult {
-  return useFileExplorer({ type: "workspace", id: workspaceId }, options);
 }

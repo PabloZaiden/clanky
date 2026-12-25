@@ -76,7 +76,6 @@ export function useTerminalConnection({
 
   return {
     socketStatus: socketState.socketStatus,
-    terminalReadyRef: socketState.terminalReadyRef,
     sendTerminalPayload,
     sendTerminalInput,
     sendTerminalResize,

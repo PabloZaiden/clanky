@@ -94,7 +94,6 @@ export interface ShellMainContentProps {
   composeWorkspace: Workspace | null;
   composeExecutionHost: ExecutionHostDescriptor | null;
 
-  refreshChats: () => Promise<void>;
   refreshExecutionHosts: () => Promise<void>;
   refreshWorkspaces: () => Promise<void>;
   createTerminalSession: (request: import("@/contracts").CreateTerminalSessionRequest) => Promise<import("@/shared").TerminalSession>;
@@ -136,16 +135,9 @@ export interface ShellMainContentProps {
 }
 
 function getCodeExplorerTarget(route: WebAppRoute): CodeExplorerTarget | undefined {
-  if (route.view !== "code-explorer") {
-    return undefined;
-  }
-
   const contentType = route["contentType"];
   const startDirectory = getRouteString(route, "startDirectory");
   const filePath = getRouteString(route, "filePath");
-  if (typeof contentType !== "string") {
-    return undefined;
-  }
 
   switch (contentType) {
     case "workspace": {
@@ -484,7 +476,6 @@ function renderMainContent(props: ShellMainContentProps) {
         modelsLoading={dashboardData.modelsLoading}
         modelsWorkspaceId={dashboardData.modelsWorkspaceId}
         lastModel={dashboardData.lastModel}
-        selectedWorkspaceId={dashboardData.modelsWorkspaceId}
         editingAutomationId={props.editingAutomationId}
         onSavedAutomationEdit={props.onSavedAutomationEdit}
         onWorkspaceChange={dashboardData.handleWorkspaceChange}
