@@ -1,5 +1,5 @@
 import { basename as localBasename, dirname, posix as pathPosix } from "node:path";
-import { mkdir, rename, rm, stat } from "node:fs/promises";
+import { link, mkdir, rename, rm, stat } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import {
   type CliEnvironment,
@@ -352,12 +352,10 @@ async function runWorkspaceDownload(
   const auth = await resolveWorkspaceAuth(input);
   const workspace = await resolveWorkspace(input, auth, command.workspace, signal);
   const localPath = command.output ?? defaultDownloadPath(command.remotePath);
+  const overwriteError = `Refusing to overwrite existing file: ${localPath} (use --force)`;
 
   if (localPath !== "-" && !command.force && await Bun.file(localPath).exists()) {
-    return {
-      exitCode: 1,
-      error: `Refusing to overwrite existing file: ${localPath} (use --force)`,
-    };
+    return { exitCode: 1, error: overwriteError };
   }
 
   const url = new URL(
@@ -391,8 +389,18 @@ async function runWorkspaceDownload(
   let moved = false;
   try {
     await writeResponseStreamToFile(response.body, Bun.file(temporaryPath).writer());
-    await rename(temporaryPath, localPath);
-    moved = true;
+    if (command.force) {
+      await rename(temporaryPath, localPath);
+      moved = true;
+    } else {
+      // Publish the complete file only if the destination is still absent.
+      try {
+        await link(temporaryPath, localPath);
+      } catch (error) {
+        if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+        return { exitCode: 1, error: overwriteError };
+      }
+    }
     return { exitCode: 0 };
   } finally {
     if (!moved) {
