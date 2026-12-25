@@ -137,9 +137,6 @@ export class LocalTerminalConnection implements InteractiveTerminalConnection {
   }
 
   private async connectInternal(): Promise<void> {
-    if (this.disposed) {
-      throw new DomainError("terminal_connection_closed", "The terminal connection is closed.");
-    }
     const executionDirectory = await resolveCommandExecutorDirectory(
       this.config.executor,
       this.config.directory,

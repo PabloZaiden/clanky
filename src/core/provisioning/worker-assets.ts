@@ -219,7 +219,6 @@ if [ -f "$root/github-token" ]; then
   export GH_TOKEN
 fi
 mkdir -p "$bin_dir" "$data_dir"
-update_outcome=unchanged
 if [ -n "$update_job" ] || [ -n "$update_startup" ] || [ ! -x "$binary" ] || [ "$(cat "$root/release-channel" 2>/dev/null || true)" != "$CLANKY_RELEASE_CHANNEL" ]; then
 update_installation() {
 install_status=0

@@ -53,10 +53,6 @@ function hasValidImagePreviewInput(toolName: string, input: Record<string, unkno
     return false;
   }
 
-  if (getFileTargetPath(input) === null) {
-    return false;
-  }
-
   const range = input["view_range"];
   if (range !== undefined && !isViewRange(range)) {
     return false;
@@ -147,13 +143,10 @@ export async function resolveToolCallImagePreview(
     [
       `path=${quoteShell(options.path)}`,
       "if [ ! -f \"$path\" ]; then",
-      "  printf '%s\\n' '__NOT_FILE__'",
       "  exit 0",
       "fi",
       "size=$(wc -c < \"$path\" | tr -d '[:space:]')",
       `if [ \"$size\" -gt ${TOOL_CALL_IMAGE_PREVIEW_MAX_BYTES} ]; then`,
-      "  printf '%s\\n' '__TOO_LARGE__'",
-      "  printf '%s\\n' \"$size\"",
       "  exit 0",
       "fi",
       "printf '%s\\n' '__OK__'",

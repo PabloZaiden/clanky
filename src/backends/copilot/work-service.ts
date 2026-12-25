@@ -15,7 +15,6 @@ export async function withCopilotWorkTimeout<T>(
   message: string,
 ): Promise<T> {
   const remaining = Math.max(1, timeoutMs);
-  void operation.catch(() => undefined);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([

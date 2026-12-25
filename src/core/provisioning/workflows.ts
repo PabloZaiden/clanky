@@ -96,13 +96,6 @@ export class ProvisioningWorkflows {
 
     try {
       const binding = record.job.config.executionHostBinding;
-      if (!binding) {
-        throw new ProvisioningFailedError(
-          "missing_execution_host",
-          "verify_environment",
-          "Provisioning requires an execution host",
-        );
-      }
       const serverSettings: ServerSettings = {
         agent: {
           adapter: record.job.config.adapter ?? getHarnessAdapterForProvider(record.job.config.provider),
@@ -191,13 +184,6 @@ export class ProvisioningWorkflows {
       }
 
       const resolvedDirectory = status.workdir.trim() || targetDirectory;
-      if (!resolvedDirectory) {
-        throw new ProvisioningFailedError(
-          "invalid_environment_status",
-          "environment_status",
-          "environment status did not include a workdir value",
-        );
-      }
       await this.updateState(record, { resolvedDirectory, serverSettings });
 
       if (automaticWorker) {
@@ -529,13 +515,6 @@ export class ProvisioningWorkflows {
       }
 
       const resolvedDirectory = status.workdir.trim() || targetDirectory;
-      if (!resolvedDirectory) {
-        throw new ProvisioningFailedError(
-          "invalid_environment_status",
-          "environment_status",
-          "environment status did not include a workdir value",
-        );
-      }
 
       const serverSettings = workspace.serverSettings;
       if (automaticWorker) {
@@ -595,14 +574,6 @@ export class ProvisioningWorkflows {
   ): Promise<void> {
     const attempt = this.ensureAttempt(record);
     try {
-      const binding = record.job.config.executionHostBinding;
-      if (!binding) {
-        throw new ProvisioningFailedError(
-          "missing_execution_host",
-          "verify_environment",
-          "Server arise mode requires an execution host",
-        );
-      }
       const executor = await this.remoteExecutor.acquire(
         record,
         record.job.config.targetDirectory ?? "/",

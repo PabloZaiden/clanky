@@ -111,7 +111,6 @@ function controlRequestBody(message) {
   if (Buffer.byteLength(body, "utf8") > MAX_CONTROL_INPUT_BYTES) {
     throw new Error("Clanky control input exceeds 256 KiB");
   }
-  return body;
 }
 
 class ControlRequestError extends Error {}
@@ -166,14 +165,6 @@ async function executeControllerRequest(message, signal) {
     if (!completed) sendControl({ type: "request.cancel", id });
     await changes.return();
     clearTimeout(timer);
-  }
-}
-
-async function sendResponse(id, response) {
-  try {
-    await sendIpc({ type: "response", id, ...response });
-  } catch {
-    // The worker may have exited while a request was being completed.
   }
 }
 

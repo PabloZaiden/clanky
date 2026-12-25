@@ -79,9 +79,6 @@ export function detectPiperLanguage(text: string): VoiceLanguageHint {
   if (language === "eng") {
     return "en";
   }
-  if (language === "spa") {
-    return "es";
-  }
   return "es";
 }
 

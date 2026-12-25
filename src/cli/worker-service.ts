@@ -87,8 +87,6 @@ export interface WorkerServiceConfiguration {
   workerDirectory: string;
   workerExecutionEnabled: boolean;
   relayOnly: boolean;
-  host: string;
-  port: number;
   homeDirectory: string;
   userName: string;
   environment: Readonly<Record<string, string>>;
@@ -115,7 +113,6 @@ export interface WorkerServiceProcessResult {
 export type WorkerServiceProcessRunner = (
   command: string,
   args: readonly string[],
-  options?: { inheritOutput?: boolean },
 ) => Promise<WorkerServiceProcessResult>;
 
 type ProcessResult = WorkerServiceProcessResult;
@@ -162,7 +159,6 @@ export function isStandaloneClankyInvocation(
   if (!mainPath) return false;
   return (
     resolve(mainPath) === resolve(executablePath) ||
-    mainPath.startsWith("/$bunfs/") ||
     mainPath.includes("/$bunfs/")
   );
 }
@@ -371,8 +367,6 @@ export async function resolveWorkerServiceConfiguration(
     workerDirectory,
     workerExecutionEnabled: runtimeConfiguration.workerExecutionEnabled,
     relayOnly: runtimeConfiguration.relayOnly,
-    host: runtimeConfiguration.host,
-    port: runtimeConfiguration.port,
     homeDirectory,
     userName,
     environment: buildServiceEnvironment({
@@ -519,20 +513,7 @@ export function renderSystemdUnit(configuration: WorkerServiceConfiguration): st
 async function defaultProcessRunner(
   command: string,
   args: readonly string[],
-  options?: Parameters<ProcessRunner>[2],
 ): Promise<ProcessResult> {
-  if (options?.inheritOutput) {
-    const process = Bun.spawn([command, ...args], {
-      stdin: "inherit",
-      stdout: "inherit",
-      stderr: "inherit",
-    });
-    return {
-      exitCode: await process.exited,
-      stdout: "",
-      stderr: "",
-    };
-  }
   const process = Bun.spawn([command, ...args], {
     stdin: "inherit",
     stdout: "pipe",

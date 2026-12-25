@@ -250,7 +250,7 @@ function parseBootstrapApiKey(stdout: string): string {
 }
 
 async function readWorkerTlsCertificate(port: number, timeoutMs: number): Promise<string> {
-  const certificate = await pollUntil(
+  return await pollUntil(
     (signal) => new Promise<string | undefined>((resolveCertificate, reject) => {
       const socket = connect({ host: "127.0.0.1", port, rejectUnauthorized: false });
       const abort = () => socket.destroy(new Error("Worker TLS certificate read cancelled"));
@@ -276,8 +276,6 @@ async function readWorkerTlsCertificate(port: number, timeoutMs: number): Promis
     (value) => value !== undefined,
     { description: "worker to present its TLS certificate", timeoutMs },
   );
-  if (!certificate) throw new Error("Worker did not present a TLS certificate.");
-  return certificate;
 }
 
 export async function startMeshNode(options: {

@@ -6,5 +6,3 @@ import "./index.css";
 export function App() {
   return <ChatStateProvider><AppShell /></ChatStateProvider>;
 }
-
-export default App;

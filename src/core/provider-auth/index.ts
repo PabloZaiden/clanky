@@ -1,5 +1,1 @@
-export {
-  WorkerProviderAuthManager,
-  workerProviderAuthManager,
-  type WorkerProviderAuthContext,
-} from "./worker";
+export { workerProviderAuthManager } from "./worker";

@@ -26,19 +26,6 @@ export async function assertValidBranchName(
   throw new InvalidBranchNameError(branchName);
 }
 
-export async function createBranch(
-  executor: CommandExecutor,
-  directory: string,
-  branchName: string
-): Promise<void> {
-  await assertValidBranchName(executor, directory, branchName);
-  const args = ["checkout", "-b", branchName];
-  const result = await runGitCommand(executor, directory, args);
-  if (!result.success) {
-    throw gitError(`Failed to create branch ${branchName}`, result, args);
-  }
-}
-
 export async function checkoutBranch(
   executor: CommandExecutor,
   directory: string,
@@ -164,7 +151,6 @@ export async function ensureBranch(
 
   if (verification.matches) {
     return {
-      wasOnExpectedBranch: true,
       currentBranch: verification.currentBranch,
       expectedBranch: verification.expectedBranch,
       checkedOut: false,
@@ -188,7 +174,6 @@ export async function ensureBranch(
   await checkoutBranch(executor, directory, expectedBranch);
 
   return {
-    wasOnExpectedBranch: false,
     currentBranch: verification.currentBranch,
     expectedBranch,
     checkedOut: true,

@@ -1,6 +1,5 @@
 import type { CliCommandResult, CliInput, WebAppCliCommandDefinition } from "@/platform/cli";
 import { openLocalAccountStore, readLocalOwnerAuthStatus } from "@/persistence/accounts/local-store";
-export { readLocalOwnerAuthStatus, type LocalOwnerAuthStatus } from "@/persistence/accounts/local-store";
 import { initializeOwnerPassword } from "@/platform/server/auth/passwords";
 import { assertValidUsername } from "@/platform/server/auth/users";
 

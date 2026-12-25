@@ -1,9 +1,4 @@
 export * from "@pablozaiden/webapp/contracts";
-export {
-  WEB_APP_CLIENT_CONFIG_PATH,
-  webAppClientBootstrapSchema,
-  type WebAppClientBootstrap,
-} from "./client-bootstrap";
 export * from "./delegation";
 import type { WebAppConfigResponse as CoreConfigResponse } from "@pablozaiden/webapp/contracts";
 

@@ -42,8 +42,6 @@ import {
 } from "./execution-path";
 import { MANAGED_WORKTREE_DIRECTORY_NAME } from "./managed-path-service";
 
-export { FileExplorerConflictError } from "./file-explorer-errors";
-
 const FULL_TREE_DEFERRED_DIRECTORY_NAMES = [
   ".git",
   MANAGED_WORKTREE_DIRECTORY_NAME, // Also defer worktrees on Mesh workers that only match exact names.
@@ -181,14 +179,12 @@ interface FileExplorerUploadSession {
   targetId: string;
   rootDirectory: string;
   directory: string;
-  fileName: string;
   relativePath: string;
   finalAbsolutePath: string;
   tempAbsolutePath: string;
   size: number;
   overwrite: boolean;
   bytesWritten: number;
-  createdAt: number;
   lastTouchedAt: number;
 }
 
@@ -902,7 +898,6 @@ export class FileExplorerService {
     return {
       file: {
         ...file,
-        isImage: true,
         mimeType: detectedMimeType,
       },
       contentType: detectedMimeType,
@@ -1273,14 +1268,12 @@ export class FileExplorerService {
       targetId: target.id,
       rootDirectory: normalizeExecutionRoot(target.rootDirectory),
       directory: toRelativePath(target.rootDirectory, directoryAbsolutePath),
-      fileName: safeName,
       relativePath,
       finalAbsolutePath,
       tempAbsolutePath,
       size,
       overwrite: Boolean(options?.overwrite),
       bytesWritten: 0,
-      createdAt: now,
       lastTouchedAt: now,
     };
     uploadSessions.set(uploadId, session);

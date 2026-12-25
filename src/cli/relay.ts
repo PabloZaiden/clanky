@@ -32,7 +32,6 @@ async function serveRelay(
     controllerFingerprint:
       context.environment["CLANKY_RELAY_CONTROLLER_FINGERPRINT"],
   });
-  let stopping = false;
   let resolveSignal!: () => void;
   const signaled = new Promise<void>((resolve) => {
     resolveSignal = resolve;
@@ -47,10 +46,7 @@ async function serveRelay(
   } finally {
     process.off("SIGINT", onSignal);
     process.off("SIGTERM", onSignal);
-    if (!stopping) {
-      stopping = true;
-      await relay.stop(true);
-    }
+    await relay.stop(true);
   }
   return { exitCode: 0 };
 }

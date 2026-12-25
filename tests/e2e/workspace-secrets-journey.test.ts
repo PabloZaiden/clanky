@@ -22,10 +22,7 @@ import { currentEnvironment, requireCommand } from "./support/process";
 
 interface WorkspaceSecretMetadata {
   id: string;
-  workspaceId: string;
   name: string;
-  createdAt: string;
-  updatedAt: string;
 }
 
 interface WorkspaceSecretValue {

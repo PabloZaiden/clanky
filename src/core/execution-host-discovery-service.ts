@@ -116,21 +116,6 @@ export class ExecutionHostDiscoveryService {
     context: ExecutionHostCommandContext,
   ): Promise<EnvironmentTemplateSummary[]> {
     const executor = await executionHostService.getCommandExecutorForRef(ref, context);
-    const availability = environmentCommand(ref, context.localUserId ?? "", ["--help"]);
-    const availabilityResult = await executor.exec(availability.command, availability.args, { cwd: "/" });
-    if (!availabilityResult.success) {
-      throw new DomainError(
-        "execution_host_templates_failed",
-        "Failed to list Environment templates on the execution host.",
-        {
-          details: {
-            executionHost: serializeExecutionHostRef(ref),
-            exitCode: availabilityResult.exitCode,
-          },
-        },
-      );
-    }
-
     const invocation = environmentCommand(ref, context.localUserId ?? "", ["templates"]);
     const result = await executor.exec(invocation.command, invocation.args, { cwd: "/" });
     if (!result.success) {

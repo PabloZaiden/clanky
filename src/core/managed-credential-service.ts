@@ -9,7 +9,6 @@ import {
   createManagedApiKey,
   listManagedApiKeys,
   revokeManagedApiKey,
-  type ManagedApiKeySummary,
   type RuntimeConfig,
   type ClankyAccountStore,
 } from "@/platform/server";
@@ -41,7 +40,6 @@ export type ManagedCredentialErrorCode =
   | "managed_context_base_url_invalid"
   | "managed_context_disabled"
   | "managed_context_owner_mismatch"
-  | "managed_context_scope_invalid"
   | "managed_context_setup_failed"
   | "managed_context_revocation_failed";
 
@@ -402,11 +400,6 @@ export class ManagedCredentialService {
       );
     }
     throw launchError;
-  }
-
-  listManagedKeysForCurrentUser(managedBy?: string): Promise<ManagedApiKeySummary[]> {
-    const user = requireExecutionOwnerUser();
-    return listManagedApiKeys(this.requireStore(), user.id, managedBy ?? MANAGED_BY);
   }
 
   private assertOwner(identity: ManagedContextIdentity, userId: string): void {

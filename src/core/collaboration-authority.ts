@@ -61,7 +61,6 @@ export async function requireWorkspaceAccess(
   if (!guest.workspaceIds.includes(workspaceId)) {
     throw new DomainError("collaboration_access_denied", "Workspace access is no longer available.");
   }
-  validateCollaborationIdentity(guest.identity);
   if (capability === "admin") {
     throw new DomainError("collaboration_admin_forbidden", "Collaborators cannot administer workspaces.");
   }

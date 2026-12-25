@@ -93,8 +93,4 @@ export class TranscriptChangeTracker {
       }
     }
   }
-
-  hasPendingChanges(): boolean {
-    return this.changes.size > 0;
-  }
 }

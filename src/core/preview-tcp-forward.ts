@@ -64,13 +64,6 @@ class PreviewTcpForwarder implements PreviewTcpForward {
   }
 
   async start(): Promise<void> {
-    if (this.closing) {
-      throw new DomainError(
-        "preview_tcp_forward_closed",
-        "The preview TCP forward is already closed.",
-      );
-    }
-
     await new Promise<void>((resolve, reject) => {
       this.startupReject = reject;
       this.server.once("listening", () => {

@@ -107,7 +107,6 @@ export function createCliProfileStore(input: CliProfileStoreOptions): CliProfile
     const profileName = validateCliProfileName(name);
     const store = rawCredentials(profileName);
     return {
-      path: store.path,
       read: store.read,
       async write(value) {
         await store.write(value);

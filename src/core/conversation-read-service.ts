@@ -84,7 +84,6 @@ async function readConversationPageInTransaction(input: ConversationPageInput, t
   while (items.length < limit) {
     const message = await messageAt(position);
     if (!message) {
-      if (offset) throw new DomainError("read_cursor_invalid", "Invalid conversation position.");
       return page(false);
     }
     if (offset > message.content.length || offset && /[\uD800-\uDBFF]/u.test(message.content[offset - 1]!)) {

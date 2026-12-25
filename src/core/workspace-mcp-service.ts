@@ -120,15 +120,11 @@ interface OAuthTransaction {
   clientSecret: string | null;
   tokenEndpoint: string;
   resource: string | null;
-  scope: string | null;
   // Authorization code callback state
   pendingAuthorizationCode: string | null;
   confirmationCode: string | null;
   // Device code state
   deviceCode: string | null;
-  userCode: string | null;
-  verificationUri: string | null;
-  verificationUriComplete: string | null;
   pollIntervalMs: number;
   pollTimer: ReturnType<typeof setTimeout> | null;
   cancelled: boolean;
@@ -136,7 +132,6 @@ interface OAuthTransaction {
   state: WorkspaceMcpOAuthTransactionStatus["state"];
   error: string | null;
   completedServer?: WorkspaceMcpServer;
-  createdAt: number;
   expiresAt: number;
 }
 
@@ -1392,19 +1387,14 @@ class WorkspaceMcpService {
         clientSecret,
         tokenEndpoint: endpoints.tokenEndpoint,
         resource,
-        scope: scopeString,
         pendingAuthorizationCode: null,
         confirmationCode: null,
         deviceCode: startResult.deviceCode,
-        userCode: startResult.userCode,
-        verificationUri: startResult.verificationUri,
-        verificationUriComplete: startResult.verificationUriComplete ?? null,
         pollIntervalMs: Math.max(2_000, startResult.interval * 1000),
         pollTimer: null,
         cancelled: false,
         state: "pending",
         error: null,
-        createdAt: now,
         expiresAt,
       };
       this.transactions.set(txId, tx);
@@ -1461,19 +1451,14 @@ class WorkspaceMcpService {
       clientSecret,
       tokenEndpoint: endpoints.tokenEndpoint,
       resource,
-      scope: scopeString,
       pendingAuthorizationCode: null,
       confirmationCode: null,
       deviceCode: null,
-      userCode: null,
-      verificationUri: null,
-      verificationUriComplete: null,
       pollIntervalMs: 0,
       pollTimer: null,
       cancelled: false,
       state: "pending",
       error: null,
-      createdAt: now,
       expiresAt,
     };
     this.transactions.set(txId, tx);
@@ -1937,20 +1922,6 @@ class WorkspaceMcpService {
       });
     }
     return { targets, stdioTargets };
-  }
-
-  async getProxyTargetsForWorkspace(
-    workspaceId: string,
-    ownerUserId?: string,
-  ): Promise<WorkspaceMcpProxyTarget[]> {
-    const runtime = await this.getRuntimeTargetsForWorkspace(workspaceId, ownerUserId);
-    return runtime.targets;
-  }
-
-  async hasEnabledServers(workspaceId: string, ownerUserId?: string): Promise<boolean> {
-    const userId = ownerUserId ?? requireResourceOwnerUserId(workspaceId);
-    const records = await listWorkspaceMcpServers(userId, workspaceId);
-    return records.some((r) => r.enabled);
   }
 
   async refreshProxyTarget(params: {

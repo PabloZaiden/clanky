@@ -329,7 +329,6 @@ export class MeshRelayConnectorManager {
             if (!this.running) break;
           }
         }
-        resolveClosed();
       }
       if (!this.running) {
         return;

@@ -71,20 +71,6 @@ export class SimpleEventEmitter<T> {
       }
     }
   }
-
-  /**
-   * Get the number of active subscribers.
-   */
-  get subscriberCount(): number {
-    return this.handlers.size;
-  }
-
-  /**
-   * Remove all subscribers.
-   */
-  clear(): void {
-    this.handlers.clear();
-  }
 }
 
 /**

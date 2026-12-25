@@ -8,10 +8,8 @@ import { LIFECYCLE_TIMEOUT_MS } from "./support/timeouts";
 interface ChatSummary {
   config: {
     id: string;
-    name: string;
     scope?: string;
     parentChatId?: string;
-    workspaceId?: string;
   };
   state: {
     status: string;
@@ -19,14 +17,8 @@ interface ChatSummary {
 }
 
 interface SubagentListResponse {
-  items: unknown[];
-  nextCursor?: string;
   childChats?: Array<{
     id: string;
-    name: string;
-    parentChatId: string;
-    status: string;
-    workspaceId?: string;
     workspaceName?: string;
     executionHostName?: string;
   }>;

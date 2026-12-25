@@ -465,7 +465,6 @@ function normalizeUrlHostname(hostname: string): string {
 function isBlockedHostname(hostname: string): boolean {
   const normalized = hostname.toLowerCase().replace(/\.$/, "");
   return !normalized.includes(".")
-    || normalized === "localhost"
     || [".localhost", ".local", ".internal", ".test", ".example", ".invalid"]
       .some((suffix) => normalized.endsWith(suffix));
 }
@@ -625,7 +624,6 @@ function getWorkspaceIconUrlMimeType(
     return "image/x-icon";
   }
   const genericTypes = new Set([
-    "",
     "application/octet-stream",
     "binary/octet-stream",
     "application/xml",

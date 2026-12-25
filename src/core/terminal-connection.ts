@@ -310,9 +310,6 @@ export async function createTerminalConnection(
   environment = mergeRuntimeEnvironment(environment, sshEnvironment);
   const statusCallbacks = buildStatusCallbacks(sessionId, user, callbacks, lifecycle);
   try {
-    if (!executor) {
-      throw new DomainError("terminal_connection_unavailable", "The local terminal executor is unavailable.");
-    }
     const connection = new LocalTerminalConnection({
       sessionId,
       directory: resolved.session.config.directory,

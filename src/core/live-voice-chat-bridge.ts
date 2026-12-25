@@ -52,7 +52,6 @@ export interface LiveVoiceCapturedSnapshot {
 
 interface TranscriptSegment {
   startMs: number;
-  endMs: number;
   seq: number;
   text: string;
   consumed: boolean;
@@ -241,9 +240,6 @@ function formatVoiceContinuityBlock(voiceHistory: readonly LiveVoiceHistoryMessa
     const line = `${prefix}${truncateUtf8(text, 600)}`;
     const lineBytes = encoder.encode(line).length + 1;
     if (bytes + lineBytes > MAX_VOICE_CONTINUITY_BYTES) {
-      if (lines.length === 0) {
-        lines.push(truncateUtf8(line, MAX_VOICE_CONTINUITY_BYTES));
-      }
       break;
     }
     bytes += lineBytes;
@@ -314,7 +310,6 @@ export function buildChatSeedHistory(
   }
 
   const seenIds = new Set(continuity.seenMessageIds);
-  if (continuity.lastSeenMessageId) seenIds.add(continuity.lastSeenMessageId);
 
   let splitIndex = -1;
   for (let index = eligible.length - 1; index >= 0; index--) {
@@ -408,7 +403,6 @@ function isActiveChatStatus(status: Chat["state"]["status"] | undefined): boolea
 
 function normalizeSpokenAssistantText(raw: string): string {
   const cleaned = formatAssistantTextForSpeech(raw);
-  if (!cleaned) return "";
   if (cleaned === "[Code shown in chat.]") {
     return "The chat posted the code details on screen.";
   }
@@ -467,8 +461,6 @@ export class LiveVoiceChatBridge {
   private readonly emittedAssistantRawByMessageId = new Map<string, string>();
   private readonly seenMessageIds: string[] = [];
   private readonly seenMessageIdSet = new Set<string>();
-  private lastSeenMessageId: string | null = null;
-  private lastChatStatus: Chat["state"]["status"];
   private readonly lastToolStatusById = new Map<string, string>();
   private readonly sidebandQueue: QueuedSidebandEvent[] = [];
   private sidebandQueueBytes = 0;
@@ -495,7 +487,6 @@ export class LiveVoiceChatBridge {
     this.options = bridgeOptions;
     this.delegationMode = bridgeOptions.delegationMode ?? "client";
     this.chatActive = isActiveChatStatus(bridgeOptions.initialStatus);
-    this.lastChatStatus = bridgeOptions.initialStatus ?? "idle";
     this.paused = Boolean(bridgeOptions.initialPaused);
     this.seedInitialMessages(initialMessages ?? [], bridgeOptions.initialStatus);
     this.unsubscribe = chatEventEmitter.subscribe((event, context) => {
@@ -515,7 +506,6 @@ export class LiveVoiceChatBridge {
         if (evicted) this.seenMessageIdSet.delete(evicted);
       }
     }
-    this.lastSeenMessageId = id;
   }
 
   private seedInitialMessages(
@@ -546,13 +536,9 @@ export class LiveVoiceChatBridge {
 
   getContinuitySnapshot(): {
     seenMessageIds: string[];
-    lastSeenMessageId: string | null;
-    lastChatStatus: Chat["state"]["status"];
   } {
     return {
       seenMessageIds: [...this.seenMessageIds],
-      lastSeenMessageId: this.lastSeenMessageId,
-      lastChatStatus: this.lastChatStatus,
     };
   }
 
@@ -643,7 +629,6 @@ export class LiveVoiceChatBridge {
 
     this.segments.push({
       startMs,
-      endMs,
       seq: this.transcriptSeq++,
       text: delta,
       consumed: false,
@@ -1182,7 +1167,6 @@ export class LiveVoiceChatBridge {
   }
 
   private handleChatStatus(status: Chat["state"]["status"]): void {
-    this.lastChatStatus = status;
     if (isActiveChatStatus(status)) {
       this.commitPendingSettlement();
       this.chatActive = true;

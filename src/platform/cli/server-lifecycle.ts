@@ -190,12 +190,6 @@ async function resolveServerCommand<TAppContext>(
     }
     return command;
   }
-  if (input.serve?.command) {
-    return normalizeServerCommand(await input.serve.command({
-      mode,
-      appContext: input.appContext as TAppContext,
-    }));
-  }
   return currentServerCommand();
 }
 
@@ -713,15 +707,7 @@ function unsetConfigValue(
     return next;
   }
   if (key === "development.source-path") {
-    if (next.development) {
-      const development = { ...next.development };
-      delete development.sourcePath;
-      if (development.sourcePath === undefined) {
-        delete next.development;
-      } else {
-        next.development = development;
-      }
-    }
+    delete next.development;
     return next;
   }
   if (

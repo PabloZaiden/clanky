@@ -55,7 +55,6 @@ export interface CliSessionImportServiceDependencies {
     "listHosts" | "requireCapability" | "getBinding" | "assertDirectoryExists" | "getCommandExecutorForRef"
   >;
   refreshMeshWorker?: (userId: string, nodeId: string) => Promise<unknown>;
-  now?: () => number;
 }
 
 export interface ListCliSessionsOptions {

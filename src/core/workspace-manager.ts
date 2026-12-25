@@ -11,7 +11,6 @@ import {
   deleteWorkspace as deleteWorkspaceRecord,
   getWorkspace as getWorkspaceRecord,
   listWorkspaces as listWorkspaceRecords,
-  touchWorkspace as touchWorkspaceRecord,
   updateWorkspace as updateWorkspaceRecord,
 } from "../persistence/workspaces";
 import { areServerSettingsEqual, getDefaultServerSettings, type ServerSettings } from "@/shared/settings";
@@ -740,10 +739,6 @@ export class WorkspaceManager {
     executionHost?: ExecutionHostRef,
   ): Promise<Workspace | null> {
     return await this.updateWorkspace(id, { serverSettings, executionHost });
-  }
-
-  async touchWorkspace(id: string): Promise<void> {
-    await touchWorkspaceRecord(id);
   }
 
   async deleteWorkspace(

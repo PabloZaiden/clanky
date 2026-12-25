@@ -4,8 +4,6 @@ import type {
   WebAppRootProps as CoreWebAppRootProps,
 } from "@pablozaiden/webapp/web";
 
-export type { SettingsAction } from "@pablozaiden/webapp/web";
-
 export type SettingsScope = "user" | "admin" | "owner";
 export type SettingsRow = CoreSettingsRow & { scope?: SettingsScope };
 export type SettingsSection = Omit<CoreSettingsSection, "rows"> & {

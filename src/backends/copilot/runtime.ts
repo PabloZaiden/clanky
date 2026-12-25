@@ -22,7 +22,6 @@ async function stopCopilotClient(
     return;
   }
   const graceful = client.stop();
-  void graceful.catch(() => undefined);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopErrors: Error[] | undefined;
   let timedOut = false;

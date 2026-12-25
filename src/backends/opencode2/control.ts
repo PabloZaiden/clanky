@@ -56,7 +56,6 @@ export class OpenCodeControl implements HarnessControl {
 
   async getUsage(rootId: string, options?: { forceRefreshLimits?: boolean }): Promise<HarnessUsageSnapshot> {
     const { client, sessions } = this.resolve();
-    sessions.get(rootId);
     const descendants = await sessions.reconcileDescendants(rootId);
     const contributors: HarnessUsageSnapshot["contributors"] = [];
     for (const id of [rootId, ...descendants.map((session) => session.id)]) {
@@ -83,7 +82,6 @@ export class OpenCodeControl implements HarnessControl {
 
   async getActivity(rootId: string): Promise<HarnessActivitySnapshot> {
     const { client, sessions, directory } = this.resolve();
-    sessions.get(rootId);
     await sessions.reconcileDescendants(rootId);
     const [active, shells] = await Promise.all([client.session.active(), client.shell.list({ location: { directory } })]);
     const descendants = sessions.descendants(rootId);

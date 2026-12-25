@@ -55,7 +55,6 @@ export class OpenCodeBackend implements Backend {
   }
   async readSubagentHistory(id: string, activityId: string, cursor?: string) {
     const { sessions, client } = this.connection.requireServices();
-    sessions.get(id);
     await sessions.reconcileDescendants(id);
     if (sessions.getTracked(activityId)?.rootId !== id || activityId === id) {
       throw new HarnessError("harness_activity_not_owned", "The native session is not a child of this conversation.");

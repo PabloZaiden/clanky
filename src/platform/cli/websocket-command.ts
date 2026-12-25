@@ -9,7 +9,6 @@ export interface CliOutput {
 }
 
 export interface CliWebSocket {
-  readonly readyState: number;
   send(data: string): void;
   close(code?: number, reason?: string): void;
   addEventListener(type: "open", listener: () => void, options?: { once?: boolean }): void;

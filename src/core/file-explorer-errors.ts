@@ -59,7 +59,3 @@ export function fileExplorerOperationError(
 ): FileExplorerError<"operation_failed"> {
   return new FileExplorerError("operation_failed", message, { cause });
 }
-
-export function isFileExplorerError(error: unknown): error is FileExplorerError {
-  return error instanceof FileExplorerError;
-}

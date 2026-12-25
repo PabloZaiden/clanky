@@ -407,7 +407,6 @@ export function publishClankyDomainEvent(
       return;
 
     case "preview.created":
-    case "preview.connected":
       {
         const binding = event.executionHostBinding
           ?? event.preview.config.executionHostBinding;

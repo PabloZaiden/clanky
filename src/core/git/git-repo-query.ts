@@ -7,7 +7,6 @@ import { log } from "@pablozaiden/webapp/server";
 import { joinExecutionPath, resolveExecutionPathFromDirectory } from "../execution-path";
 import { runGitCommand, gitError, resolveGitDirectory } from "./git-core";
 import type {
-  GitCommandResult,
   BranchVerificationResult,
 } from "./git-types";
 
@@ -469,6 +468,3 @@ export async function getConflictedFiles(executor: CommandExecutor, directory: s
   if (!result.success) throw gitError("Could not inspect unmerged paths", result, args);
   return result.stdout.split("\0").filter(Boolean);
 }
-
-// Re-export GitCommandResult for use in other git sub-modules
-export type { GitCommandResult };

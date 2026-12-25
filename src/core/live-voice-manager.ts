@@ -425,12 +425,6 @@ export class LiveVoiceManager {
 
   getState(id: string): LiveVoiceCallState { return { ...this.requireCall(id).state }; }
 
-  setCameraActive(id: string, clientId: string, active: boolean): LiveVoiceCallState {
-    const call = this.requireCall(id, clientId);
-    call.setCameraActive(active);
-    return { ...call.state };
-  }
-
   setMediaState(
     id: string,
     clientId: string,
@@ -542,9 +536,7 @@ export class LiveVoiceManager {
             voiceHistory: call.conversation.takeHistory(),
             closedAt: Date.now(),
             sessionCount: (call.scope.chat.priorSessionCount ?? 0) + 1,
-            lastSeenMessageId: snapshot?.lastSeenMessageId ?? null,
             seenMessageIds: snapshot?.seenMessageIds ?? [],
-            lastChatStatus: snapshot?.lastChatStatus ?? "idle",
             interrupted: Boolean(call.state.error),
           });
         }

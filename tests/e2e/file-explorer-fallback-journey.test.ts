@@ -5,13 +5,7 @@ import { E2EApplication } from "./support/application";
 import { LIFECYCLE_TIMEOUT_MS } from "./support/timeouts";
 
 interface MetadataResponse {
-  workspaceId: string;
-  file: {
-    name: string;
-    path: string;
-    absolutePath: string;
-    kind: "file" | "directory";
-  };
+  file: { path: string };
 }
 
 async function writeFixtureFile(root: string, relativePath: string, content = "export {};\n"): Promise<void> {
@@ -38,7 +32,6 @@ test("resolves bare and partial transcript file links via metadata fallback in g
     }
 
     const gitDir = join(application.runDirectory, "git-repo");
-    await mkdir(gitDir, { recursive: true });
     await writeFixtureFile(gitDir, ".gitignore", "ignored-dir/\n");
     await writeFixtureFile(gitDir, "src/components/markdown-table.tsx", "export const table = true;\n");
     await writeFixtureFile(gitDir, "src/components/log-viewer/tool-entry.tsx", "export const tool = true;\n");
@@ -64,7 +57,6 @@ test("resolves bare and partial transcript file links via metadata fallback in g
     // Untracked and gitignored files added after commit
     await writeFixtureFile(gitDir, "src/utils/untracked-helper.ts", "export const untracked = true;\n");
     await writeFixtureFile(gitDir, "ignored-dir/ignored-secret.ts", "export const ignored = true;\n");
-    await writeFixtureFile(application.runDirectory, "outside.ts", "export const outside = true;\n");
 
     const gitWorkspace = (await application.json<{ id: string }>("/api/workspaces", {
       method: "POST",

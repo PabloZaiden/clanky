@@ -46,9 +46,6 @@ export class ProvisioningReconciler {
   ): Promise<void> {
     const claimedEnrollmentId = job.config.workspaceWorkerEnrollmentId;
     const createdEnrollmentId = job.config.workerEnrollmentId;
-    if (!claimedEnrollmentId && !createdEnrollmentId) {
-      return;
-    }
     const cleanupErrors: ProvisioningCleanupError[] = [];
     if (createdEnrollmentId) {
       const targetDirectory = job.state.targetDirectory ?? job.config.targetDirectory;

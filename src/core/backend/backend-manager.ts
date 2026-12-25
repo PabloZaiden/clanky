@@ -160,7 +160,6 @@ class BackendManager {
     binding: ExecutionHostBinding,
     agent: AgentSettings,
   ): Promise<RuntimeServerSettings> {
-    await executionHostService.validateBinding(binding);
     assertHarnessHostPolicy(agent, binding.host.kind);
     await executionHostService.requireBindingCapability(
       binding,
@@ -803,23 +802,6 @@ class BackendManager {
     }
   }
 
-  async createCommandExecutorForExecutionHost(
-    settings: ServerSettings,
-    directory: string,
-    executionHost: ExecutionHostRef,
-  ): Promise<CommandExecutor> {
-    const binding = await executionHostService.getBinding(executionHost, "global");
-    return await executionHostService.getCommandExecutor(
-      binding,
-      {
-        operationId: crypto.randomUUID(),
-        sshKeyTarget: { kind: "host", host: executionHost },
-        directory,
-        provider: settings.agent.provider,
-      },
-    );
-  }
-
   /**
    * Get connection status for a specific workspace.
    */
@@ -1026,8 +1008,6 @@ class BackendManager {
       resolveDisconnect(succeeded);
       if (succeeded) {
         this.retireConversationConnection(contextId, state);
-      }
-      if (succeeded) {
         log.debug(`[BackendManager] Cleaned up backend for conversation ${contextId}`);
       }
       return succeeded;

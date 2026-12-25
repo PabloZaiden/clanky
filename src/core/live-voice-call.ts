@@ -408,10 +408,6 @@ export class LiveVoiceCall {
     if (this.state.status === "active") this.ended();
   }
 
-  setCameraActive(active: boolean): void {
-    this.setMediaState({ videoSource: active ? "camera" : "off" });
-  }
-
   setMediaState(update: {
     videoSource?: "off" | "camera" | "screen";
     videoLabel?: string | null;
