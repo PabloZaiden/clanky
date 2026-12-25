@@ -67,7 +67,6 @@ export class ChatHistoryRecoveryService {
     let reservationStarted = false;
     let exportAllocated: HarnessHistoryRecovery | undefined;
     let sessionCreationStarted = false;
-    let recoveryCommitted = false;
     const originalSessionId = originalChat.state.session?.id;
     const originalRecoveryId = originalChat.state.harness?.historyRecovery?.id;
     try {
@@ -76,7 +75,7 @@ export class ChatHistoryRecoveryService {
       await this.state.mutateState(chatId, (current) => {
         if (
           !this.isRecoverable(current)
-          || this.hasUnresolvedWork(current)
+          || this.getUnresolvedWorkError(current)
           || this.conversation.hasActiveStream(chatId)
           || current.state.session?.id !== originalSessionId
           || current.state.harness?.historyRecovery?.id !== originalRecoveryId
@@ -100,7 +99,7 @@ export class ChatHistoryRecoveryService {
       }
       reservationStarted = true;
 
-      const exportChat = await this.requireChatSummary(chatId);
+      const exportChat = this.requireChat(await this.state.getChatSummary(chatId));
       const source = exportChat.config.source;
       const workspace = source?.kind === "execution_host"
         ? null
@@ -166,10 +165,9 @@ export class ChatHistoryRecoveryService {
           }
         },
       });
-      exportAllocated = { ...recovery, status: "exporting" };
 
       options.signal?.throwIfAborted();
-      const chatForSession = await this.requireChat(chatId);
+      const chatForSession = this.requireChat(await this.state.getChat(chatId));
       if (chatForSession.state.status !== "starting"
         || chatForSession.state.harness?.historyRecovery?.id !== recovery.id) {
         throw new DomainError(
@@ -221,7 +219,6 @@ export class ChatHistoryRecoveryService {
           "The chat changed after its replacement provider session was created.",
         );
       }
-      recoveryCommitted = true;
       return readyChat;
     } catch (error) {
       const latest = await this.state.getChatSummary(chatId);
@@ -232,7 +229,7 @@ export class ChatHistoryRecoveryService {
       );
       let cleanupError: unknown;
 
-      if (exportAllocated && !recoveryCommitted) {
+      if (exportAllocated) {
         if (replacementSessionExists && latest) {
           try {
             await this.markRecoveryPending(latest, exportAllocated);
@@ -280,8 +277,13 @@ export class ChatHistoryRecoveryService {
         "Continue from history is available only for a failed chat with no active run.",
       );
     }
+    const error = this.getUnresolvedWorkError(chat);
+    if (error) throw error;
+  }
+
+  private getUnresolvedWorkError(chat: Chat): DomainError | undefined {
     if ((chat.state.queuedMessages ?? []).length > 0) {
-      throw new DomainError(
+      return new DomainError(
         "chat_history_recovery_queued_input",
         "Remove or send the queued messages before continuing from history.",
       );
@@ -289,13 +291,13 @@ export class ChatHistoryRecoveryService {
     if (pruneSupersededOrphanedInputReceipts(chat.state).inputs?.some(
       (receipt) => receipt.admission.status === "unknown",
     )) {
-      throw new DomainError(
+      return new DomainError(
         "chat_history_recovery_unresolved_input",
         "Reconcile the delivery status of pending chat input before continuing from history.",
       );
     }
     if (chat.state.harness?.questions?.some(isQuestionOpen)) {
-      throw new DomainError(
+      return new DomainError(
         "chat_history_recovery_unresolved_question",
         "Resolve or dismiss the pending agent question before continuing from history.",
       );
@@ -303,11 +305,12 @@ export class ChatHistoryRecoveryService {
     if (chat.state.pendingPermissionRequests?.some(
       (request) => request.status === "pending",
     )) {
-      throw new DomainError(
+      return new DomainError(
         "chat_history_recovery_unresolved_permission",
         "Resolve the pending agent permission request before continuing from history.",
       );
     }
+    return undefined;
   }
 
   private isRecoverable(chat: Chat): boolean {
@@ -315,30 +318,7 @@ export class ChatHistoryRecoveryService {
       && !isChatBusyStatus(chat.state.status);
   }
 
-  private hasUnresolvedWork(chat: Chat): boolean {
-    return (chat.state.queuedMessages ?? []).length > 0
-      || Boolean(pruneSupersededOrphanedInputReceipts(chat.state).inputs?.some(
-        (receipt) => receipt.admission.status === "unknown",
-      ))
-      || Boolean(chat.state.harness?.questions?.some(isQuestionOpen))
-      || Boolean(chat.state.pendingPermissionRequests?.some(
-        (request) => request.status === "pending",
-      ));
-  }
-
-  private async requireChat(chatId: string): Promise<Chat> {
-    const chat = await this.state.getChat(chatId);
-    if (!chat) {
-      throw new DomainError(
-        "chat_not_found",
-        "The chat was deleted while history recovery was in progress.",
-      );
-    }
-    return chat;
-  }
-
-  private async requireChatSummary(chatId: string): Promise<Chat> {
-    const chat = await this.state.getChatSummary(chatId);
+  private requireChat(chat: Chat | null): Chat {
     if (!chat) {
       throw new DomainError(
         "chat_not_found",

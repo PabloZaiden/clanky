@@ -6,6 +6,7 @@ import {
   MESH_TERMINAL_MAX_OUTPUT_BYTES,
 } from "@/shared/mesh-terminal";
 import { MeshProtocolVersionSchema } from "./mesh-protocol";
+import { meshSessionIdentityFields, meshSessionProofFields } from "./mesh-session";
 
 const MeshTerminalPathSchema = z.string().min(1).max(16_384);
 const MeshTerminalProtocolVersionSchema = MeshProtocolVersionSchema;
@@ -16,16 +17,9 @@ const byteBoundedString = (maximumBytes: number) => z.string().refine(
 
 const MeshTerminalIdentitySchema = z.object({
   protocolVersion: MeshTerminalProtocolVersionSchema,
-  requestId: z.string().trim().min(1).max(200),
-  callerNodeId: z.string().trim().min(1).max(200),
-  callerPublicKey: z.string().min(1).max(16_384),
-  callerFingerprint: z.string().trim().min(1).max(200),
-  callerEncryptionPublicKey: z.string().min(1).max(16_384),
-  targetNodeId: z.string().trim().min(1).max(200),
+  ...meshSessionIdentityFields,
   terminalSessionId: z.string().trim().min(1).max(200),
-  nonce: z.string().trim().min(1).max(200),
-  expiresAt: z.string().datetime(),
-  signature: z.string().trim().min(1).max(16_384),
+  ...meshSessionProofFields,
 });
 
 export const MeshTerminalSessionRequestSchema = MeshTerminalIdentitySchema.extend({

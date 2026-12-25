@@ -272,7 +272,7 @@ export async function readOpenCodeCliSession(
     const summary = toOpenCodeSummary(session);
     const fallbackIso = summary.createdAt ?? summary.updatedAt ?? new Date().toISOString();
     const translated = translateOpenCodeMessages(allMessages, fallbackIso);
-    return buildReadCliSessionResult("opencode", summary, translated, operation);
+    return buildReadCliSessionResult(summary, translated, operation);
   } catch (error) {
     throw mapCliSessionProviderError("opencode", error);
   } finally {

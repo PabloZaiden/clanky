@@ -57,12 +57,7 @@ export interface CliSessionImportServiceDependencies {
   refreshMeshWorker?: (userId: string, nodeId: string) => Promise<unknown>;
 }
 
-export interface ListCliSessionsOptions {
-  userId?: string;
-  signal?: AbortSignal;
-}
-
-export interface ImportCliSessionOptions {
+export interface CliSessionOptions {
   userId?: string;
   signal?: AbortSignal;
 }
@@ -133,13 +128,10 @@ export class CliSessionImportService {
   private readonly state: ChatStatePort;
   private readonly lifecycle: ChatLifecyclePort;
   private readonly worktree: ChatWorktreePort;
-  private readonly conversation: Pick<ChatConversationPort, "runStartupOperation">;
-  private readonly historyExport: Pick<ChatHistoryExportService, "create" | "cleanup">;
-  private readonly executionHost: Pick<
-    typeof executionHostService,
-    "listHosts" | "requireCapability" | "getBinding" | "assertDirectoryExists" | "getCommandExecutorForRef"
-  >;
-  private readonly refreshMeshWorker: (userId: string, nodeId: string) => Promise<unknown>;
+  private readonly conversation: CliSessionImportServiceDependencies["conversation"];
+  private readonly historyExport: CliSessionImportServiceDependencies["historyExport"];
+  private readonly executionHost: NonNullable<CliSessionImportServiceDependencies["executionHost"]>;
+  private readonly refreshMeshWorker: NonNullable<CliSessionImportServiceDependencies["refreshMeshWorker"]>;
 
   constructor(dependencies: CliSessionImportServiceDependencies) {
     this.state = dependencies.state;
@@ -223,7 +215,7 @@ export class CliSessionImportService {
   async listSessions(
     ref: ExecutionHostRef,
     query: ListCliSessionsQuery,
-    options: ListCliSessionsOptions = {},
+    options: CliSessionOptions = {},
   ): Promise<ListCliSessionsResult> {
     const userId = options.userId ?? requireExecutionOwnerUserId();
     await this.resolveHostCapability(ref, userId);
@@ -316,7 +308,7 @@ export class CliSessionImportService {
 
   async importSession(
     request: ImportCliSessionRequest,
-    options: ImportCliSessionOptions = {},
+    options: CliSessionOptions = {},
   ): Promise<Chat> {
     const userId = options.userId ?? requireExecutionOwnerUserId();
     const workspace = request.workspaceId

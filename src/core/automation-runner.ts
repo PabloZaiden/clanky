@@ -40,7 +40,7 @@ function isAutomationChatEvent(event: ChatEvent): boolean {
   return false;
 }
 
-function createRunFromAutomation(
+export function createRunFromAutomation(
   automation: Automation,
   trigger: AutomationRunTrigger,
   scheduledFor: string,
@@ -75,6 +75,21 @@ function createRunFromAutomation(
   };
 }
 
+function emitRunOutcome(automationId: string, run: AutomationRun, timestamp: string): void {
+  const event = { automationId, automationRunId: run.id, timestamp };
+  if (run.status === "interrupted") {
+    automationEventEmitter.emit({ ...event, type: "automation.run.interrupted" });
+  } else if (run.status === "failed") {
+    automationEventEmitter.emit({
+      ...event,
+      type: "automation.run.failed",
+      message: run.error?.message ?? "Automation run failed",
+    });
+  } else {
+    automationEventEmitter.emit({ ...event, type: "automation.run.completed", run });
+  }
+}
+
 function mergeRunLogs(chatLogs: AutomationRun["logs"], outputLogs: AutomationRun["logs"]): AutomationRun["logs"] {
   const byId = new Map<string, AutomationRun["logs"][number]>();
   for (const logEntry of [...chatLogs, ...outputLogs]) {
@@ -91,10 +106,6 @@ export class AutomationRunner {
     controller: AbortController; observer: AbortController; owner: ReturnType<typeof requireExecutionOwnerUser>;
   }>();
   private readonly activeRunPersistences = new Map<string, AutomationRunStreamPersistence>();
-
-  isRunActive(runId: string): boolean {
-    return this.activeRuns.has(runId);
-  }
 
   private trackRun(runId: string, promise: Promise<AutomationRun>): void {
     this.activeRuns.set(runId, promise);
@@ -129,22 +140,6 @@ export class AutomationRunner {
 
   getLiveTranscript(runId: string) {
     return this.activeRunPersistences.get(runId)?.liveTranscript;
-  }
-
-  async runAutomation(
-    automation: Automation,
-    trigger: AutomationRunTrigger,
-    options: {
-      scheduledFor?: string;
-      attachments?: MessageAttachment[];
-    } = {},
-  ): Promise<AutomationRun> {
-    const run = await this.startAutomationRun(automation, trigger, options);
-    const activeRun = this.activeRuns.get(run.id);
-    if (!activeRun) {
-      return run;
-    }
-    return activeRun;
   }
 
   async startAutomationRun(
@@ -200,12 +195,10 @@ export class AutomationRunner {
     const execution = captureWorkspaceExecutionContext(automation.config.workspaceId);
     const promise = runWithWorkspaceExecutionContext(execution, () => this.executeRun(automation, run));
     this.trackRun(run.id, promise);
-    run = {
+    return {
       ...run,
-      status: "scheduled",
       updatedAt: createTimestamp(),
     };
-    return run;
   }
 
   async recordStartFailure(
@@ -235,20 +228,7 @@ export class AutomationRunner {
         revision: `${failedRun.updatedAt}:0`,
       },
     });
-    automationEventEmitter.emit({
-      type: "automation.run.failed",
-      automationId: automation.config.id,
-      automationRunId: failedRun.id,
-      message: runError.message,
-      timestamp: now,
-    });
-    automationEventEmitter.emit({
-      type: "automation.run.status",
-      automationId: automation.config.id,
-      automationRunId: failedRun.id,
-      status: failedRun.status,
-      timestamp: now,
-    });
+    emitRunOutcome(automation.config.id, failedRun, now);
     await this.clearAutomationRunning(automation.config.id, failedRun);
     return failedRun;
   }
@@ -500,19 +480,19 @@ export class AutomationRunner {
           run: currentRun,
           timestamp: createTimestamp(),
         });
+      } else {
+        automationEventEmitter.emit({
+          type: "automation.run.status",
+          automationId: automation.config.id,
+          automationRunId: currentRun.id,
+          status: currentRun.status,
+          timestamp: createTimestamp(),
+        });
       }
-      automationEventEmitter.emit({
-        type: "automation.run.status",
-        automationId: automation.config.id,
-        automationRunId: currentRun.id,
-        status: currentRun.status,
-        timestamp: createTimestamp(),
-      });
 
       const codeMode = isAutomationCodeEnabled(currentRun.configSnapshot);
       output = codeMode
         ? new DeterministicAutomationOutput(currentRun, {
-          persist: false,
           onAppend: (entry) => {
             streamPersistence?.handleOutputLog(entry);
             return streamPersistence?.streamPosition;
@@ -528,10 +508,10 @@ export class AutomationRunner {
           attachments: currentRun.attachments,
         });
       }
-      if (!recoveredChat && codeMode && output) {
-        if (abortController.signal.aborted) {
-          throw new Error("Automation run interrupted");
-        }
+      if (!recoveredChat && abortController.signal.aborted) {
+        throw new Error("Automation run interrupted");
+      }
+      if (!recoveredChat && output) {
         await executeDeterministicAutomation({
           run: currentRun,
           code: currentRun.configSnapshot.code!,
@@ -541,11 +521,8 @@ export class AutomationRunner {
           signal: abortController.signal,
           output,
         });
-        currentRun = await output.flush();
+        currentRun = output.run;
       } else if (!recoveredChat) {
-        if (abortController.signal.aborted) {
-          throw new Error("Automation run interrupted");
-        }
         await chatManager.sendMessage(chatId, {
           message: automation.config.prompt,
           attachments: currentRun.attachments,
@@ -589,44 +566,8 @@ export class AutomationRunner {
         pendingPermissionRequests: completedChat.state.pendingPermissionRequests,
         updatedAt: now,
       };
-      if (streamPersistence) {
-        await streamPersistence.adoptRun(completedRun);
-      } else {
-        await saveAutomationRun(completedRun, {
-          transcriptChanges: createTranscriptChangeSet(completedRun),
-        });
-      }
-      if (completedRun.status === "interrupted") {
-        automationEventEmitter.emit({
-          type: "automation.run.interrupted",
-          automationId: automation.config.id,
-          automationRunId: completedRun.id,
-          timestamp: now,
-        });
-      } else if (completedRun.status === "failed") {
-        automationEventEmitter.emit({
-          type: "automation.run.failed",
-          automationId: automation.config.id,
-          automationRunId: completedRun.id,
-          message: completedRun.error?.message ?? "Automation run failed",
-          timestamp: now,
-        });
-      } else {
-        automationEventEmitter.emit({
-          type: "automation.run.completed",
-          automationId: automation.config.id,
-          automationRunId: completedRun.id,
-          run: completedRun,
-          timestamp: now,
-        });
-      }
-      automationEventEmitter.emit({
-        type: "automation.run.status",
-        automationId: automation.config.id,
-        automationRunId: completedRun.id,
-        status: completedRun.status,
-        timestamp: now,
-      });
+      await streamPersistence.adoptRun(completedRun);
+      emitRunOutcome(automation.config.id, completedRun, now);
       await this.clearAutomationRunning(automation.config.id, completedRun);
       return completedRun;
     } catch (error) {
@@ -643,15 +584,6 @@ export class AutomationRunner {
       const now = createTimestamp();
       if (output) {
         currentRun = output.run;
-        try {
-          await output.flush();
-        } catch (flushError) {
-          log.error("Failed to flush deterministic automation output", {
-            automationId: automation.config.id,
-            runId: currentRun.id,
-            error: String(flushError),
-          });
-        }
       }
       const failedRun: AutomationRun = {
         ...currentRun,
@@ -672,29 +604,7 @@ export class AutomationRunner {
           transcriptChanges: createTranscriptChangeSet(failedRun),
         });
       }
-      if (failedRun.status === "interrupted") {
-        automationEventEmitter.emit({
-          type: "automation.run.interrupted",
-          automationId: automation.config.id,
-          automationRunId: failedRun.id,
-          timestamp: now,
-        });
-      } else {
-        automationEventEmitter.emit({
-          type: "automation.run.failed",
-          automationId: automation.config.id,
-          automationRunId: failedRun.id,
-          message: failedRun.error?.message ?? "Automation run failed",
-          timestamp: now,
-        });
-      }
-      automationEventEmitter.emit({
-        type: "automation.run.status",
-        automationId: automation.config.id,
-        automationRunId: failedRun.id,
-        status: failedRun.status,
-        timestamp: now,
-      });
+      emitRunOutcome(automation.config.id, failedRun, now);
       await this.clearAutomationRunning(automation.config.id, failedRun);
       return failedRun;
     } finally {

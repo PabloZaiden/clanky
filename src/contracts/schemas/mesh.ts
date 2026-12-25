@@ -58,18 +58,20 @@ export const MeshOriginSchema = MeshEndpointSchema.superRefine((value, context) 
   }
 });
 export const MeshEnrollmentRouteSchema = z.enum(["direct", "relay"]);
-const MeshVersionMetadata = {
-  protocolVersion: MeshProtocolVersionSchema,
+const meshVersionPreferences = {
   supportedProtocolVersions: MeshProtocolVersionsSchema,
   preferredProtocolVersion: MeshProtocolGenerationSchema,
+};
+const MeshVersionMetadata = {
+  protocolVersion: MeshProtocolVersionSchema,
+  ...meshVersionPreferences,
 };
 
 export const MeshWorkerProtocolDescriptorSchema = z.object({
   protocolVersion: MeshProtocolVersionSchema,
   nodeId: z.string().min(1).max(200), fingerprint: z.string().min(1).max(200),
   requestNonce: z.string().min(1).max(200), binaryVersion: z.string().min(1).max(200),
-  supportedProtocolVersions: MeshProtocolVersionsSchema,
-  preferredProtocolVersion: MeshProtocolGenerationSchema,
+  ...meshVersionPreferences,
   controlTools: z.literal(MESH_EXECUTION_CONTROL_VERSION),
   continuity: z.literal(1),
   encryptionPublicKey: z.string().min(1).max(2048),
@@ -251,9 +253,7 @@ export const MeshHealthCheckResponseSchema = z.object({
 }).strict().superRefine(assertMeshProtocolMetadata);
 
 
-// --- Signed revocation notice (controller → worker) ---
-
-export const MeshRevocationNoticeSchema = z.object({
+const signedControllerNotice = {
   protocolVersion: MeshProtocolVersionSchema,
   controllerNodeId: z.string().trim().min(1),
   workerNodeId: z.string().trim().min(1),
@@ -262,20 +262,10 @@ export const MeshRevocationNoticeSchema = z.object({
   nonce: z.string().trim().min(1),
   expiresAt: z.string().datetime(),
   signature: z.string().trim().min(1),
-}).strict();
+};
 
-// --- Signed worker kill request (controller → worker) ---
-
-export const MeshWorkerKillRequestSchema = z.object({
-  protocolVersion: MeshProtocolVersionSchema,
-  controllerNodeId: z.string().trim().min(1),
-  workerNodeId: z.string().trim().min(1),
-  controllerPublicKey: z.string().min(1),
-  controllerFingerprint: z.string().trim().min(1),
-  nonce: z.string().trim().min(1),
-  expiresAt: z.string().datetime(),
-  signature: z.string().trim().min(1),
-}).strict();
+export const MeshRevocationNoticeSchema = z.object(signedControllerNotice).strict();
+export const MeshWorkerKillRequestSchema = z.object(signedControllerNotice).strict();
 
 export const UpdateMeshWorkerDisplayNameSchema = z.object({
   displayName: MeshInstanceNameSchema.nullable(),

@@ -68,6 +68,7 @@ export class ChatInteractionService implements ChatInteractionPort {
   private readonly state: ChatStatePort;
   private readonly conversation: ChatConversationPort;
   private readonly session: ChatSessionPort;
+  private readonly questions: Pick<ChatQuestionService, "reply" | "replySecret">;
   private readonly attachments: ChatAttachmentService;
   private readonly providerLimits: ChatProviderLimitService;
 
@@ -75,7 +76,7 @@ export class ChatInteractionService implements ChatInteractionPort {
     state: ChatStatePort;
     conversation: ChatConversationPort;
     session: ChatSessionPort;
-    questions?: Pick<ChatQuestionService, "reply" | "replySecret">;
+    questions: Pick<ChatQuestionService, "reply" | "replySecret">;
     attachments: ChatAttachmentService;
   }) {
     this.state = dependencies.state;
@@ -85,20 +86,13 @@ export class ChatInteractionService implements ChatInteractionPort {
     this.attachments = dependencies.attachments;
     this.providerLimits = new ChatProviderLimitService(dependencies);
   }
-  private readonly questions?: Pick<ChatQuestionService, "reply" | "replySecret">;
 
   replyToSecret(chatId: string, requestId: string, value: string | null): Promise<Chat> {
-    return this.trackReply(async () => {
-      if (!this.questions) throw new HarnessError("harness_unsupported_feature", "Private secret requests are unavailable.");
-      return await this.questions.replySecret(chatId, requestId, value);
-    });
+    return this.trackReply(() => this.questions.replySecret(chatId, requestId, value));
   }
 
   replyToQuestion(chatId: string, requestId: string, reply: ReplyToChatQuestionRequest): Promise<Chat> {
-    return this.trackReply(async () => {
-      if (!this.questions) throw new HarnessError("harness_unsupported_feature", "Chat questions are unavailable.");
-      return await this.questions.reply(chatId, requestId, reply);
-    });
+    return this.trackReply(() => this.questions.reply(chatId, requestId, reply));
   }
 
   sendMessage(chatId: string, options: ChatMessageOptions): Promise<Chat> {

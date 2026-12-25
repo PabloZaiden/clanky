@@ -32,7 +32,6 @@ import type {
   MacWorkerPermissionPreflightRequest,
   MacWorkerPermissionPreflightWorkerMessage,
 } from "./core/macos-worker-permissions";
-import { isServerEvent, type ServerEvent } from "./core/backend/backend-state";
 import { automationScheduler } from "./core/automation-scheduler";
 import { getAppConfig } from "./core/config";
 import { managedCredentialService } from "./core/managed-credential-service";
@@ -180,10 +179,7 @@ function registerClankyRealtimeBridge(appServer: WebAppServer<ClankyRealtimeEven
     return;
   }
   const publisher = createClankyRealtimePublisher(appServer.realtime);
-  const publishEvent = (event: ClankyDomainEvent | ServerEvent, context: EventContext): void => {
-    if (isServerEvent(event)) {
-      return;
-    }
+  const publishEvent = (event: ClankyDomainEvent, context: EventContext): void => {
     if (!context.userId) {
       log.warn("Skipping user realtime event without an owner context", {
         eventType: event.type,

@@ -1,14 +1,10 @@
 /**
  * Connection state tracking and readiness types for the backend manager.
- * Includes server event types, connection state interfaces, and utilities
- * for comparing runtime settings.
  */
 
 import type { Backend } from "../../backends/types";
 import type { ExecutionHostBinding } from "@/shared/execution-host";
-import { areServerSettingsEqual, type ConnectionStatus, type RuntimeServerSettings } from "@/shared/settings";
-
-export { type ConnectionStatus };
+import type { RuntimeServerSettings } from "@/shared/settings";
 
 /**
  * Bounds backend initialization and remote connection operations.
@@ -24,8 +20,8 @@ export interface WorkspaceConnectionState {
   backend: Backend;
   settings: RuntimeServerSettings;
   connectionError: string | null;
-  localNodeId?: string | null;
-  executionHostBinding?: ExecutionHostBinding | null;
+  localNodeId: string;
+  executionHostBinding: ExecutionHostBinding;
   connection?: {
     directory: string;
     controller: AbortController;
@@ -45,49 +41,4 @@ export interface ConversationConnectionState {
   workspaceId: string;
   settings: RuntimeServerSettings;
   executionHostBinding: ExecutionHostBinding;
-}
-
-export function areRuntimeServerSettingsEqual(left: RuntimeServerSettings, right: RuntimeServerSettings): boolean {
-  return areServerSettingsEqual(left, right)
-    && left.agent.transport === right.agent.transport;
-}
-
-/**
- * Server status events.
- * These are emitted via the global event emitter.
- */
-export interface ServerConnectedEvent {
-  type: "server.connected";
-  workspaceId?: string;
-  serverUrl?: string;
-  timestamp: string;
-}
-
-export interface ServerDisconnectedEvent {
-  type: "server.disconnected";
-  workspaceId?: string;
-  timestamp: string;
-}
-
-export interface ServerErrorEvent {
-  type: "server.error";
-  workspaceId?: string;
-  error: string;
-  timestamp: string;
-}
-
-export interface ServerResetEvent {
-  type: "server.reset";
-  workspaceId?: string;
-  timestamp: string;
-}
-
-export type ServerEvent =
-  | ServerConnectedEvent
-  | ServerDisconnectedEvent
-  | ServerErrorEvent
-  | ServerResetEvent;
-
-export function isServerEvent(event: { type?: unknown }): event is ServerEvent {
-  return typeof event.type === "string" && event.type.startsWith("server.");
 }

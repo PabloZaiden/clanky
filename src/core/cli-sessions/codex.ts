@@ -56,7 +56,6 @@ export function translateCodexHistoryItems(
 ): CliSessionTranscriptEntry[] {
   const translator = new CodexEventTranslator();
   const entries: CliSessionTranscriptEntry[] = [];
-  const pendingTools = new Map<string, { name: string; input: unknown; failed: boolean }>();
 
   for (const { item, timestamp } of items) {
     if (item.type === "contextCompaction") continue;
@@ -72,44 +71,25 @@ export function translateCodexHistoryItems(
     };
 
     for (const event of translator.translateHistoryItem(item, scope)) {
-      if (event.type === "user.message") {
+      if (event.type === "user.message" || event.type === "message.complete") {
         const content = event.content.trim();
         if (!content) continue;
         entries.push({
           kind: "message",
           id: event.messageId || item.id,
-          role: "user",
+          role: event.type === "user.message" ? "user" : "assistant",
           content,
           timestamp,
-        });
-      } else if (event.type === "message.complete") {
-        const content = event.content.trim();
-        if (!content) continue;
-        entries.push({
-          kind: "message",
-          id: event.messageId || item.id,
-          role: "assistant",
-          content,
-          timestamp,
-        });
-      } else if (event.type === "tool.start") {
-        const toolCallId = event.toolCallId || item.id;
-        pendingTools.set(toolCallId, {
-          name: event.toolName,
-          input: event.input,
-          failed: itemFailed,
         });
       } else if (event.type === "tool.complete") {
         const toolCallId = event.toolCallId || item.id;
-        const started = pendingTools.get(toolCallId);
-        pendingTools.delete(toolCallId);
         entries.push({
           kind: "tool_call",
           id: toolCallId,
-          name: event.toolName || started?.name || "tool",
-          input: started?.input,
+          name: event.toolName,
+          input: item,
           output: event.output,
-          status: (started?.failed ?? itemFailed) ? "failed" : "completed",
+          status: itemFailed ? "failed" : "completed",
           timestamp,
         });
       }
@@ -293,7 +273,7 @@ export async function readCodexCliSession(
     }
 
     const translated = translateCodexHistoryItems(thread.id, collectedItems);
-    return buildReadCliSessionResult("codex", summary, translated, operation);
+    return buildReadCliSessionResult(summary, translated, operation);
   } catch (error) {
     throw mapCliSessionProviderError("codex", error);
   } finally {

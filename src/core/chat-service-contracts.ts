@@ -23,7 +23,6 @@ import type {
   ChatWorktreeState,
   ExecutionHostBinding,
   PersistedMessage,
-  SessionInfo,
   ConversationLogEntry,
   TranscriptChangeSet,
   TranscriptSnapshotOptions,
@@ -35,8 +34,6 @@ import type {
 import type { ChatEvent } from "@/shared/events";
 import type { MessageAttachment } from "@/shared/message-attachments";
 import type { Workspace } from "@/shared/workspace";
-import type { EventStream } from "../utils/event-stream";
-import type { SimpleEventEmitter } from "./event-emitter";
 import type { HarnessActivitySnapshot, HarnessActivityStopResult, HarnessCapabilities, HarnessInputAdmission, HarnessUsageReadOptions } from "@/shared/harness-control";
 import type { SubscriptionLimitsSnapshot } from "@/shared/harness-usage";
 import type { QueuedChatMessage } from "@/shared/chat";
@@ -78,7 +75,10 @@ export interface CreateChatOptions {
 
 export interface CreateAutomationRunChatOptions extends Omit<CreateChatOptions, "scope" | "startWithPlan"> {}
 
-export interface CreateExecutionHostChatOptions {
+export interface CreateExecutionHostChatOptions extends Pick<
+  CreateChatOptions,
+  "initialStatus" | "initialStartupStage" | "initialMessages" | "initialToolCalls"
+> {
   chatId?: string;
   name?: string;
   parentChatId?: string;
@@ -90,10 +90,6 @@ export interface CreateExecutionHostChatOptions {
   modelVariant?: string;
   startWithPlan?: boolean;
   isPrivate?: boolean;
-  initialStatus?: Extract<ChatStatus, "idle" | "starting">;
-  initialStartupStage?: ChatStartupStage;
-  initialMessages?: PersistedMessage[];
-  initialToolCalls?: ToolCallRecord[];
 }
 
 export interface ReconnectChatOptions {
@@ -114,14 +110,6 @@ export interface DispatchMessageOptions {
   deferUntilAccepted?: boolean;
   requeueOnLimit?: readonly QueuedChatMessage[];
   isProviderContinuation?: boolean;
-}
-
-export interface DeleteChatOptions {
-  /**
-   * Remove the persisted chat before running remote resource cleanup.
-   * Internal callers keep the synchronous cleanup behavior by default.
-   */
-  deferCleanup?: boolean;
 }
 
 export type ChatConfigUpdates = Partial<
@@ -173,7 +161,6 @@ export interface ChatStatePort {
     options?: { fileAttachmentsOnly?: boolean },
   ): AsyncIterable<ChatTranscriptStorageEntry>;
   getChatToolCall(chatId: string, toolCallId: string): Promise<ToolCallRecord | null>;
-  getAllChats(): Promise<Chat[]>;
   getChatSummaries(): Promise<Chat[]>;
   getChatsByWorkspace(workspaceId: string): Promise<Chat[]>;
   getChatSummariesByWorkspace(workspaceId: string): Promise<Chat[]>;
@@ -356,10 +343,8 @@ export interface ChatLifecyclePort {
   createAutomationRunChat(options: CreateAutomationRunChatOptions): Promise<Chat>;
   createExecutionHostChat(options: CreateExecutionHostChatOptions): Promise<Chat>;
   updateChat(chatId: string, updates: ChatConfigUpdates): Promise<Chat | null>;
-  updateChatStatus(chatId: string, status: ChatStatus): Promise<Chat | null>;
   markChatDone(chatId: string): Promise<Chat | null>;
-  attachSession(chatId: string, session: SessionInfo): Promise<Chat | null>;
-  deleteChat(chatId: string, options?: DeleteChatOptions): Promise<boolean>;
+  deleteChat(chatId: string): Promise<boolean>;
   deleteWorkspaceSubagentChats(workspaceId: string): Promise<void>;
 }
 
@@ -381,6 +366,3 @@ export interface ChatServiceBundle {
   historyRecovery: ChatHistoryRecoveryPort;
   cliSessionImport: CliSessionImportService;
 }
-
-export type ChatEventStream = EventStream<import("@/shared/harness-events").HarnessEvent>;
-export type ChatEventEmitter = SimpleEventEmitter<ChatEvent>;

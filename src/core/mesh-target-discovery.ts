@@ -57,16 +57,17 @@ export function normalizeMeshEnrollmentTarget(value: string): string {
   return url.origin;
 }
 
-async function readBoundedDescriptor(
+export async function readBoundedDescriptor(
   response: Response,
   maxBytes: number,
+  tooLarge: () => DomainError = () => new DomainError(
+    "mesh_enrollment_discovery_too_large",
+    "The Mesh target descriptor exceeds the allowed size.",
+  ),
 ): Promise<string> {
   const declaredLength = Number(response.headers.get("content-length") ?? "0");
   if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
-    throw new DomainError(
-      "mesh_enrollment_discovery_too_large",
-      "The Mesh target descriptor exceeds the allowed size.",
-    );
+    throw tooLarge();
   }
   if (!response.body) {
     return "";
@@ -83,10 +84,7 @@ async function readBoundedDescriptor(
       total += value.byteLength;
       if (total > maxBytes) {
         await reader.cancel();
-        throw new DomainError(
-          "mesh_enrollment_discovery_too_large",
-          "The Mesh target descriptor exceeds the allowed size.",
-        );
+        throw tooLarge();
       }
       chunks.push(value);
     }

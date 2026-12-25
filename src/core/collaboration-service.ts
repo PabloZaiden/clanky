@@ -10,7 +10,6 @@ import type {
   CollaborationInvitation,
   CollaborationRelayRoute,
   CollaborationRoute,
-  CollaborationRevocation,
   CreatedCollaborationInvitation,
 } from "@/shared/collaboration";
 import { COLLABORATION_PROTOCOL_VERSION } from "@/shared/collaboration";
@@ -42,8 +41,6 @@ import {
 import { requireCollaborationWorkspaces } from "../persistence/collaboration-storage";
 import { controllerRelayService } from "./controller-relay-service";
 import {
-  getCollaborationCreator,
-  recordCollaborationCreator,
   requireCollaborationLocalUserId,
   requireWorkspaceAccess,
   withWorkspaceAccess,
@@ -51,7 +48,6 @@ import {
 } from "./collaboration-authority";
 import { CollaborationConnections } from "./collaboration-connections";
 import { parseCollaborationInput, validateCollaborationIdentity } from "./collaboration-identity";
-import { CollaborationSubscriptions } from "./collaboration-subscriptions";
 import {
   authorizeInteractiveResource,
   getInteractiveResourceInternal,
@@ -63,14 +59,11 @@ function hashToken(token: string): string {
 }
 
 class CollaborationService {
-  private readonly revocations = new CollaborationSubscriptions<CollaborationRevocation>();
   private readonly connections = new CollaborationConnections();
 
   readonly requireWorkspaceAccess = requireWorkspaceAccess;
   readonly withWorkspaceAccess = withWorkspaceAccess;
   readonly getControllerAccess = getCollaborationControllerAccess;
-  readonly recordCreator = recordCollaborationCreator;
-  readonly getCreator = getCollaborationCreator;
   readonly authorizeInteractiveResource = authorizeInteractiveResource;
   readonly listGuestInteractiveResourcesInternal = listGuestInteractiveResourcesInternal;
   readonly getInteractiveResourceInternal = getInteractiveResourceInternal;
@@ -190,23 +183,17 @@ class CollaborationService {
 
   async revokeGuest(id: string): Promise<void> {
     parseCollaborationInput(CollaborationIdSchema, id);
-    const event = await revokeCollaborationGuest({
+    await revokeCollaborationGuest({
       ownerUserId: await requireCollaborationLocalUserId(), guestId: id, now: new Date().toISOString(),
     });
-    if (event) this.revocations.publish(event);
   }
 
   async revokeGuestWorkspace(id: string, workspaceId: string): Promise<void> {
     parseCollaborationInput(CollaborationIdSchema, id);
     parseCollaborationInput(CollaborationIdSchema, workspaceId);
-    const event = await revokeCollaborationGuest({
+    await revokeCollaborationGuest({
       ownerUserId: await requireCollaborationLocalUserId(), guestId: id, workspaceId, now: new Date().toISOString(),
     });
-    if (event) this.revocations.publish(event);
-  }
-
-  onRevoked(listener: (event: CollaborationRevocation) => void): () => void {
-    return this.revocations.subscribe(listener);
   }
 }
 

@@ -20,7 +20,7 @@ import {
   isSupportedMeshProtocolVersion, MESH_PROTOCOL_VERSION, MESH_PROTOCOL_VERSIONS_HEADER,
   meshTransportProtocolVersions, serializeMeshProtocolVersions, type MeshProtocolVersion,
 } from "@/shared/mesh-protocol";
-import { normalizeMeshEnrollmentTarget } from "./mesh-target-discovery";
+import { normalizeMeshEnrollmentTarget, readBoundedDescriptor } from "./mesh-target-discovery";
 import type { MeshEnrollmentRoute } from "@/contracts/schemas/mesh";
 import type { MeshRelayPeerRoute } from "@/shared/mesh";
 import { listAllActiveWorkerRegistrations } from "../persistence/mesh";
@@ -115,49 +115,20 @@ interface ControllerRelayRuntime {
   runtimeError: ControllerRelayStatusItem["runtimeError"];
 }
 
-async function readBoundedBody(
-  response: Response,
-  maxBytes: number,
-): Promise<string> {
-  const declaredLength = Number(response.headers.get("content-length") ?? "0");
-  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+async function requirePairingIdentity(pairing: ControllerRelayPairing) {
+  const [identity, signingState] = await Promise.all([
+    ensureLocalMeshNodeIdentity(),
+    getLocalMeshSigningMigrationState(),
+  ]);
+  const validController = pairing.controllerFingerprint === identity.fingerprint
+    || (signingState.legacy !== null && pairing.controllerFingerprint === signingState.legacy.fingerprint);
+  if (pairing.controllerNodeId !== identity.nodeId || !validController) {
     throw new DomainError(
-      "mesh_relay_descriptor_too_large",
-      "The Mesh relay descriptor exceeds the allowed size.",
+      "mesh_relay_controller_identity_changed",
+      "The persisted relay pairing belongs to a different controller identity.",
     );
   }
-  if (!response.body) {
-    return "";
-  }
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) {
-        break;
-      }
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel();
-        throw new DomainError(
-          "mesh_relay_descriptor_too_large",
-          "The Mesh relay descriptor exceeds the allowed size.",
-        );
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  const body = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    body.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder().decode(body);
+  return identity;
 }
 
 function pairingStatus(
@@ -284,21 +255,7 @@ export class ControllerRelayService {
           : "The selected controller relay is not paired.",
       );
     }
-    const [identity, signingState] = await Promise.all([
-      ensureLocalMeshNodeIdentity(),
-      getLocalMeshSigningMigrationState(),
-    ]);
-    const validControllerFingerprint = pairing.controllerFingerprint === identity.fingerprint
-      || (signingState.legacy !== null && pairing.controllerFingerprint === signingState.legacy.fingerprint);
-    if (
-      pairing.controllerNodeId !== identity.nodeId
-      || !validControllerFingerprint
-    ) {
-      throw new DomainError(
-        "mesh_relay_controller_identity_changed",
-        "The persisted relay pairing belongs to a different controller identity.",
-      );
-    }
+    await requirePairingIdentity(pairing);
     return {
       route,
       target: pairing.relayUrl,
@@ -621,10 +578,14 @@ export class ControllerRelayService {
       }
       let raw: unknown;
       try {
-        const body = await readBoundedBody(
+        const body = await readBoundedDescriptor(
           response,
           this.options.descriptorMaxBytes
             ?? CONTROLLER_RELAY_DESCRIPTOR_MAX_BYTES,
+          () => new DomainError(
+            "mesh_relay_descriptor_too_large",
+            "The Mesh relay descriptor exceeds the allowed size.",
+          ),
         );
         raw = JSON.parse(body) as unknown;
       } catch (error) {
@@ -756,21 +717,7 @@ export class ControllerRelayService {
     if (!dispatch) {
       return;
     }
-    const [identity, signingState] = await Promise.all([
-      ensureLocalMeshNodeIdentity(),
-      getLocalMeshSigningMigrationState(),
-    ]);
-    const validController = pairing.controllerFingerprint === identity.fingerprint
-      || (signingState.legacy !== null && pairing.controllerFingerprint === signingState.legacy.fingerprint);
-    if (
-      pairing.controllerNodeId !== identity.nodeId
-      || !validController
-    ) {
-      throw new DomainError(
-        "mesh_relay_controller_identity_changed",
-        "The persisted relay pairing belongs to a different controller identity.",
-      );
-    }
+    const identity = await requirePairingIdentity(pairing);
     // Validate before connecting so deterministic local snapshot corruption
     // cannot enter the manager's reconnect loop.
     await this.loadAuthorizationWorkers({
@@ -909,11 +856,7 @@ export class ControllerRelayService {
         }) ?? [];
         await validateMeshRelayAuthorization([...workers, ...clients]);
       } catch (error) {
-        const mapped = this.mapRuntimeError(error);
-        runtime.runtimeError = {
-          code: mapped.code,
-          message: mapped.message,
-        };
+        const mapped = this.setRuntimeError(runtime, error);
         this.rejectAuthorizationWaiters(runtime, mapped);
         log.error("Controller relay authorization snapshot is invalid", {
           error: String(mapped),
@@ -929,11 +872,7 @@ export class ControllerRelayService {
           && error.status >= 400
           && error.status < 500
         ) {
-          const mapped = this.mapRuntimeError(error);
-          runtime.runtimeError = {
-            code: mapped.code,
-            message: mapped.message,
-          };
+          const mapped = this.setRuntimeError(runtime, error);
           this.rejectAuthorizationWaiters(runtime, mapped);
           log.error("Controller relay rejected the authorization snapshot", {
             error: String(mapped),
@@ -1030,12 +969,13 @@ export class ControllerRelayService {
     );
   }
 
-  private setRuntimeError(runtime: ControllerRelayRuntime, error: unknown): void {
+  private setRuntimeError(runtime: ControllerRelayRuntime, error: unknown): DomainError {
     const mapped = this.mapRuntimeError(error);
     runtime.runtimeError = {
       code: mapped.code,
       message: mapped.message,
     };
+    return mapped;
   }
 
   private async waitUntilAuthorizationSynchronized(

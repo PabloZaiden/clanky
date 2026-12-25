@@ -183,7 +183,7 @@ export class ControlSessionService {
       throw new DomainError("control_busy", "Too many control sessions are active.");
     }
     const actions = new ControlActions({
-      context: { revision: 0, route: {} }, authority, service: this.options.service,
+      authority, service: this.options.service,
       confirmationTtlMs: CONFIRMATION_TTL_MS,
       requiresConfirmation: () => preferencesManager.getControlApprovalRequired(),
       notificationOrigin: access.grant.managedContext,

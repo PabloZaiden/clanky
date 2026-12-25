@@ -34,8 +34,6 @@ const SNAPSHOT_CACHE_MAX_TRANSCRIPT_ENTRIES = 25_000;
 export const DEFAULT_MAX_NATIVE_LIST_PAGES_PER_REQUEST = 50;
 
 interface CachedTranscriptSnapshot {
-  provider: AgentProvider;
-  sessionId: string;
   session: CliSessionSummary;
   entries: CliSessionTranscriptEntry[];
   expiresAt: number;
@@ -183,21 +181,21 @@ export function deriveSessionTitle(
   fallback = "Untitled CLI session",
 ): string {
   for (const candidate of candidates) {
-    if (typeof candidate !== "string") continue;
-    const collapsed = candidate.replace(/\s+/g, " ").trim();
-    if (!collapsed) continue;
-    if (collapsed.length <= MAX_TITLE_LENGTH) return collapsed;
-    return `${collapsed.slice(0, MAX_TITLE_LENGTH - 1).trimEnd()}…`;
+    const title = normalizePreview(candidate, MAX_TITLE_LENGTH);
+    if (title !== undefined) return title;
   }
   return fallback;
 }
 
-export function normalizePreview(value: string | null | undefined): string | undefined {
+export function normalizePreview(
+  value: string | null | undefined,
+  maxLength = MAX_PREVIEW_LENGTH,
+): string | undefined {
   if (typeof value !== "string") return undefined;
   const collapsed = value.replace(/\s+/g, " ").trim();
   if (!collapsed) return undefined;
-  if (collapsed.length <= MAX_PREVIEW_LENGTH) return collapsed;
-  return `${collapsed.slice(0, MAX_PREVIEW_LENGTH - 1).trimEnd()}…`;
+  if (collapsed.length <= maxLength) return collapsed;
+  return `${collapsed.slice(0, maxLength - 1).trimEnd()}…`;
 }
 
 function normalizePathForMatch(value: string): string {
@@ -243,7 +241,6 @@ export async function collectNativePaginatedSessions(options: {
   search?: string;
   directory?: string;
   signal?: AbortSignal;
-  maxNativePagesPerRequest?: number;
   fetchPage: (nativeCursor: string | null) => Promise<{
     sessions: CliSessionSummary[];
     nextCursor: string | null;
@@ -253,7 +250,6 @@ export async function collectNativePaginatedSessions(options: {
     Math.max(options.limit ?? CLI_SESSION_LIST_DEFAULT_LIMIT, 1),
     CLI_SESSION_LIST_MAX_LIMIT,
   );
-  const maxPages = options.maxNativePagesPerRequest ?? DEFAULT_MAX_NATIVE_LIST_PAGES_PER_REQUEST;
   const decoded = decodeNativeListCursor(options.cursor);
   let nativeCursor: string | null = decoded.nativeCursor;
   let pendingSkip = decoded.skip;
@@ -265,7 +261,7 @@ export async function collectNativePaginatedSessions(options: {
     seenNativeCursors.add(nativeCursor);
   }
 
-  for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
+  for (let pageIndex = 0; pageIndex < DEFAULT_MAX_NATIVE_LIST_PAGES_PER_REQUEST; pageIndex += 1) {
     if (options.signal?.aborted) {
       throw new DomainError("mesh_execution_aborted", "CLI session listing was aborted.");
     }
@@ -418,7 +414,6 @@ function sliceTranscriptPageAtOffset(
   offset: number,
   options: {
     limit?: number;
-    maxPageBytes?: number;
   },
 ): {
   entries: CliSessionTranscriptEntry[];
@@ -429,7 +424,6 @@ function sliceTranscriptPageAtOffset(
     Math.max(options.limit ?? CLI_SESSION_READ_DEFAULT_LIMIT, 1),
     CLI_SESSION_READ_MAX_LIMIT,
   );
-  const maxPageBytes = options.maxPageBytes ?? CLI_SESSION_READ_MAX_PAGE_BYTES;
 
   const page: CliSessionTranscriptEntry[] = [];
   let bytes = 0;
@@ -437,7 +431,7 @@ function sliceTranscriptPageAtOffset(
   for (let index = offset; index < entries.length && page.length < limit; index += 1) {
     const candidate = fitSingleEntry(entries[index]!);
     const entryBytes = Buffer.byteLength(JSON.stringify(candidate), "utf8") + 2;
-    if (page.length > 0 && bytes + entryBytes > maxPageBytes) {
+    if (page.length > 0 && bytes + entryBytes > CLI_SESSION_READ_MAX_PAGE_BYTES) {
       break;
     }
     page.push(candidate);
@@ -464,8 +458,8 @@ export function readCachedTranscriptPage(
   const cached = transcriptSnapshotCache.get(snapshotId);
   if (
     !cached
-    || cached.provider !== operation.provider
-    || cached.sessionId !== operation.sessionId
+    || cached.session.provider !== operation.provider
+    || cached.session.sessionId !== operation.sessionId
   ) {
     return null;
   }
@@ -474,10 +468,8 @@ export function readCachedTranscriptPage(
     limit: operation.limit,
   });
 
-  if (sliced.nextOffset === null) {
-    transcriptSnapshotCache.delete(snapshotId);
-  } else {
-    transcriptSnapshotCache.delete(snapshotId);
+  transcriptSnapshotCache.delete(snapshotId);
+  if (sliced.nextOffset !== null) {
     cached.expiresAt = now + SNAPSHOT_CACHE_TTL_MS;
     transcriptSnapshotCache.set(snapshotId, cached);
   }
@@ -493,7 +485,6 @@ export function readCachedTranscriptPage(
 }
 
 export function buildReadCliSessionResult(
-  provider: AgentProvider,
   session: CliSessionSummary,
   entries: CliSessionTranscriptEntry[],
   operation: Extract<WorkerCliSessionOperation, { operation: "read" }>,
@@ -503,16 +494,8 @@ export function buildReadCliSessionResult(
     limit: operation.limit,
   });
 
-  if (sliced.nextOffset === null) {
-    return {
-      session,
-      entries: sliced.entries,
-      nextCursor: null,
-      totalEntries: sliced.totalEntries,
-    };
-  }
-
-  if (entries.length <= SNAPSHOT_CACHE_MAX_TRANSCRIPT_ENTRIES) {
+  let nextCursor = sliced.nextOffset === null ? null : String(sliced.nextOffset);
+  if (sliced.nextOffset !== null && entries.length <= SNAPSHOT_CACHE_MAX_TRANSCRIPT_ENTRIES) {
     const now = Date.now();
     pruneExpiredTranscriptSnapshots(now);
     while (transcriptSnapshotCache.size >= SNAPSHOT_CACHE_MAX_ENTRIES) {
@@ -522,24 +505,17 @@ export function buildReadCliSessionResult(
     }
     const snapshotId = crypto.randomUUID();
     transcriptSnapshotCache.set(snapshotId, {
-      provider,
-      sessionId: session.sessionId,
       session,
       entries,
       expiresAt: now + SNAPSHOT_CACHE_TTL_MS,
     });
-    return {
-      session,
-      entries: sliced.entries,
-      nextCursor: formatSnapshotCursor(snapshotId, sliced.nextOffset),
-      totalEntries: sliced.totalEntries,
-    };
+    nextCursor = formatSnapshotCursor(snapshotId, sliced.nextOffset);
   }
 
   return {
     session,
     entries: sliced.entries,
-    nextCursor: String(sliced.nextOffset),
+    nextCursor,
     totalEntries: sliced.totalEntries,
   };
 }

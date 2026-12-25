@@ -20,7 +20,7 @@ import {
   type ServerSettings,
 } from "@/shared/settings";
 import type { Workspace } from "@/shared/workspace";
-import { meshStateEventEmitter, serverEventEmitter, type MeshStateEvent } from "../event-emitter";
+import { meshStateEventEmitter, type MeshStateEvent } from "../event-emitter";
 import {
   closeCommandExecutor,
   resolveCommandExecutorDirectory,
@@ -30,11 +30,9 @@ import { GitService } from "../git";
 import { log } from "@pablozaiden/webapp/server";
 import { buildConnectionConfig } from "./backend-connection-pool";
 import {
-  areRuntimeServerSettingsEqual,
   DEFAULT_CONNECTION_TIMEOUT_MS,
   type WorkspaceConnectionState,
   type ConversationConnectionState,
-  type ServerEvent,
 } from "./backend-state";
 import { ensureLocalMeshNodeIdentity } from "../../persistence/mesh-node-identity";
 import { getWorkerRegistration } from "../../persistence/mesh";
@@ -56,8 +54,7 @@ import { harnessActivityService } from "../harness-activity-service";
 
 interface WorkspaceBackendOptions {
   workspaceId: string;
-  sshKeyTarget?: SshKeyAccessTarget;
-  localNodeId: string | null;
+  localNodeId: string;
   executionHostBinding: ExecutionHostBinding;
 }
 
@@ -145,7 +142,6 @@ class BackendManager {
     const localNodeId = await this.getLocalMeshNodeId();
     return {
       workspaceId: workspace.id,
-      sshKeyTarget: { kind: "workspace", id: workspace.id },
       localNodeId,
       executionHostBinding: workspace.executionHostBinding,
     };
@@ -172,11 +168,10 @@ class BackendManager {
 
   private createBackendForSettings(
     settings: RuntimeServerSettings,
-    workspaceOptions?: WorkspaceBackendOptions,
+    workspaceOptions: WorkspaceBackendOptions,
   ): Backend {
     this.assertAcceptingConnections();
-    if (workspaceOptions
-      && workspaceOptions.executionHostBinding.host.nodeId !== workspaceOptions.localNodeId) {
+    if (workspaceOptions.executionHostBinding.host.nodeId !== workspaceOptions.localNodeId) {
       const host = workspaceOptions.executionHostBinding.host;
       if (host.kind !== "mesh") throw new HarnessError("harness_unsupported_feature", "The selected execution host does not support native Mesh routing.");
       return new MeshHarnessBackend({
@@ -192,7 +187,7 @@ class BackendManager {
   /**
    * Static capabilities exposed to the status endpoint.
    */
-  private getAgentCapabilities(_settings: RuntimeServerSettings): string[] {
+  private getAgentCapabilities(): string[] {
     return ["createSession", "sendPromptAsync", "abortSession", "subscribeToEvents", "models"];
   }
 
@@ -228,8 +223,7 @@ class BackendManager {
       const existing = this.connections.get(workspaceId);
       if (
         existing && existing.userId === userId
-        && areRuntimeServerSettingsEqual(existing.settings, settings)
-        && existing.executionHostBinding
+        && areServerSettingsEqual(existing.settings, settings)
         && executionHostBindingsEqual(existing.executionHostBinding, workspaceOptions.executionHostBinding)
       ) {
         return existing;
@@ -357,14 +351,14 @@ class BackendManager {
     const pending = this.trackPendingExecutionHost(userId, workspace.executionHostBinding, workspace.id);
     try {
       const state = await this.ensureWorkspaceState(workspace.id, workspace);
-      if (!state.executionHostBinding || !executionHostBindingsEqual(state.executionHostBinding, workspace.executionHostBinding)) {
+      if (!executionHostBindingsEqual(state.executionHostBinding, workspace.executionHostBinding)) {
         throw new HarnessError("harness_connection_aborted", "The workspace execution host changed while preparing its operation.");
       }
       const settings = options.settings
         ? await this.buildRuntimeSettings(workspace.executionHostBinding, options.settings.agent)
         : state.settings;
       this.assertPendingExecutionHost(pending);
-      const backend = areRuntimeServerSettingsEqual(state.settings, settings)
+      const backend = areServerSettingsEqual(state.settings, settings)
         ? await this.acquireWorkspaceBackend(workspace.id, state, options.directory)
         : null;
       this.assertPendingExecutionHost(pending);
@@ -377,7 +371,7 @@ class BackendManager {
       return await this.withTemporaryBackend({
         workspaceId: workspace.id,
         sshKeyTarget: { kind: "workspace", id: workspace.id },
-        localNodeId: state.localNodeId ?? null,
+        localNodeId: state.localNodeId,
         executionHostBinding: workspace.executionHostBinding,
         userId,
         settings,
@@ -430,23 +424,8 @@ class BackendManager {
         ),
         connection.controller,
       );
-      if (this.connections.get(workspaceId) === state) {
-        this.emitEvent({
-          type: "server.connected",
-          workspaceId,
-          timestamp: new Date().toISOString(),
-        });
-      }
     } catch (error) {
       state.connectionError = String(error);
-      if (this.connections.get(workspaceId) === state) {
-        this.emitEvent({
-          type: "server.error",
-          workspaceId,
-          error: state.connectionError,
-          timestamp: new Date().toISOString(),
-        });
-      }
       try {
         await this.disconnectBackend(state.backend);
         if (state.connection === connection) delete state.connection;
@@ -481,7 +460,12 @@ class BackendManager {
   }
 
   private async withTemporaryBackend<T>(
-    context: WorkspaceBackendOptions & { userId: string; settings: RuntimeServerSettings; directory: string },
+    context: WorkspaceBackendOptions & {
+      userId: string;
+      settings: RuntimeServerSettings;
+      directory: string;
+      sshKeyTarget: SshKeyAccessTarget;
+    },
     operation: (backend: Backend) => Promise<T>,
   ): Promise<T> {
     const backend = this.createBackendForSettings(context.settings, context);
@@ -504,8 +488,9 @@ class BackendManager {
     await using connection = { backend, [Symbol.asyncDispose]: close };
     await this.connectBackend(
       connection.backend,
-      buildConnectionConfig(context.settings, context.directory, context.sshKeyTarget
-        ? await sshKeyAccessService.environment(context.userId, context.sshKeyTarget) : undefined),
+      buildConnectionConfig(context.settings, context.directory,
+        await sshKeyAccessService.environment(context.userId, context.sshKeyTarget),
+      ),
       controller,
     );
     return await operation(connection.backend);
@@ -548,11 +533,6 @@ class BackendManager {
       errors.push(error);
     }
 
-    this.emitEvent({
-      type: "server.reset",
-      workspaceId,
-      timestamp: new Date().toISOString(),
-    });
     if (errors.length > 0) {
       throw new AggregateError(errors, "Failed to reset workspace connections.");
     }
@@ -564,9 +544,9 @@ class BackendManager {
    */
   async invalidateMeshExecutionConnections(event: Exclude<MeshStateEvent, { impact: "inventory" }>): Promise<void> {
     const { userId, workerNodeIds } = event.scope;
-    const matches = (state: { userId: string; executionHostBinding?: ExecutionHostBinding | null }): boolean =>
+    const matches = (state: { userId: string; executionHostBinding: ExecutionHostBinding }): boolean =>
       state.userId === userId
-      && state.executionHostBinding?.host.kind === "mesh"
+      && state.executionHostBinding.host.kind === "mesh"
       && workerNodeIds.includes(state.executionHostBinding.host.nodeId);
     const teardown: Promise<unknown>[] = [];
     const reason = new HarnessError(
@@ -584,7 +564,6 @@ class BackendManager {
       if (!matches(state)) continue;
       this.connections.delete(workspaceId);
       teardown.push(this.closeWorkspaceBackend(workspaceId, state, reason));
-      this.emitEvent({ type: "server.reset", workspaceId, timestamp: new Date().toISOString() });
     }
     for (const connection of this.operationConnections.values()) {
       if (!matches(connection)) continue;
@@ -660,10 +639,6 @@ class BackendManager {
     this.clearAllCommandExecutors();
     this.invalidateLocalMeshNodeIdCache();
 
-    this.emitEvent({
-      type: "server.reset",
-      timestamp: new Date().toISOString(),
-    });
     if (errors.length > 0) {
       throw new AggregateError(errors, "Failed to reset backend connections.");
     }
@@ -730,6 +705,13 @@ class BackendManager {
     }
   }
 
+  private async probeDirectory(executor: CommandExecutor, directory: string) {
+    const executionDirectory = await resolveCommandExecutorDirectory(executor, directory);
+    const directoryExists = await executor.directoryExists(executionDirectory);
+    const isGitRepo = directoryExists && await GitService.withExecutor(executor).isGitRepo(directory);
+    return { directoryExists, isGitRepo };
+  }
+
   /**
    * Validate that a directory exists and report whether it is a git repository.
    * Workspace creation decides whether the reported Git capability is required.
@@ -765,19 +747,11 @@ class BackendManager {
         return { success: false, error: "An execution host is required" };
       }
 
-      const executionDirectory = await resolveCommandExecutorDirectory(
-        executor,
-        directory,
-      );
-      const directoryExists = await executor.directoryExists(executionDirectory);
-      if (!directoryExists) {
+      const result = await this.probeDirectory(executor, directory);
+      if (!result.directoryExists) {
         log.debug("Directory does not exist on execution target", { directory });
-        return { success: true, directoryExists: false, isGitRepo: false };
       }
-
-      const git = GitService.withExecutor(executor);
-      const isGitRepo = await git.isGitRepo(directory);
-      return { success: true, directoryExists: true, isGitRepo };
+      return { success: true, ...result };
     } catch (error) {
       log.error("Failed to validate remote directory", { directory, error: String(error) });
       return { success: false, error: String(error) };
@@ -794,7 +768,7 @@ class BackendManager {
       provider,
       adapter: workspace?.serverSettings.agent.adapter ?? getDefaultRuntimeServerSettings().agent.adapter,
       transport: workspace?.executionHostBinding.host.kind ?? "local",
-      capabilities: state ? this.getAgentCapabilities(state.settings) : [],
+      capabilities: state ? this.getAgentCapabilities() : [],
       error: state?.connectionError ?? undefined,
     };
 
@@ -821,16 +795,7 @@ class BackendManager {
 
     try {
       const executor = await this.getCommandExecutorAsync(workspaceId, workspace.directory);
-      const executionDirectory = await resolveCommandExecutorDirectory(
-        executor,
-        workspace.directory,
-      );
-      const directoryExists = await executor.directoryExists(executionDirectory);
-      let isGitRepo = false;
-      if (directoryExists) {
-        const git = GitService.withExecutor(executor);
-        isGitRepo = await git.isGitRepo(workspace.directory);
-      }
+      const { directoryExists, isGitRepo } = await this.probeDirectory(executor, workspace.directory);
       status.directoryExists = directoryExists;
       status.isGitRepo = isGitRepo;
       status.connected = status.connected && directoryExists;
@@ -876,7 +841,7 @@ class BackendManager {
    * The actual directory binding happens later when conversation runtime calls
    * backend.connect() in setupSession() with the worktree directory.
    */
-  getConversationBackend(contextId: string, workspaceId: string): Backend {
+  getChatBackend(contextId: string, workspaceId: string): Backend {
     this.assertAcceptingConnections();
     if (this.conversationDisconnects.has(contextId)) {
       throw new Error(`[BackendManager] Backend teardown is still in progress for context ${contextId}.`);
@@ -898,12 +863,9 @@ class BackendManager {
     if (workspaceState.userId !== requireExecutionOwnerUserId()) {
       throw new HarnessError("harness_session_not_owned", "The workspace backend belongs to a different user.");
     }
-    if (!workspaceState.executionHostBinding) {
-      throw new Error(`[BackendManager] Workspace ${workspaceId} has no execution-host binding.`);
-    }
     const backend = this.createBackendForSettings(workspaceState.settings, {
       workspaceId,
-      localNodeId: workspaceState.localNodeId ?? null,
+      localNodeId: workspaceState.localNodeId,
       executionHostBinding: workspaceState.executionHostBinding,
     });
     this.conversationConnections.set(contextId, {
@@ -915,14 +877,6 @@ class BackendManager {
     });
     log.debug(`[BackendManager] Created dedicated backend for conversation ${contextId}`);
     return backend;
-  }
-
-  /**
-   * Get a dedicated backend instance for a chat.
-   * Chats share the same dedicated-backend pool semantics as other conversations.
-   */
-  getChatBackend(chatId: string, workspaceId: string): Backend {
-    return this.getConversationBackend(chatId, workspaceId);
   }
 
   getInitializedContextBackend(contextId: string): Backend | null {
@@ -1014,22 +968,14 @@ class BackendManager {
     connection.backend.abortAllSubscriptions(reason);
   }
 
-  /**
-   * Disconnect and clean up the backend for a specific chat.
-   */
-  async disconnectChat(chatId: string): Promise<boolean> {
-    return await this.disconnectConversation(chatId);
-  }
-
-  async getCommandExecutor(workspaceId: string, directory?: string): Promise<CommandExecutor> {
+  async getCommandExecutor(workspaceId: string, dir: string): Promise<CommandExecutor> {
     const state = this.connections.get(workspaceId);
     if (!state) {
       throw new Error(`[BackendManager] Workspace ${workspaceId} not initialized`);
     }
 
-    const dir = directory ?? state.backend.getDirectory();
     const cacheKey = this.buildCommandExecutorCacheKey(workspaceId, dir);
-    const capabilities = state.executionHostBinding?.host.kind === "mesh"
+    const capabilities = state.executionHostBinding.host.kind === "mesh"
       ? JSON.stringify((await executionHostService.validateBinding(state.executionHostBinding, state.userId)).runtime.capabilities)
       : null;
     const sshEnvironment = await sshKeyAccessService.environment(state.userId, { kind: "workspace", id: workspaceId });
@@ -1044,7 +990,7 @@ class BackendManager {
 
     const commandExecutorLogContext: Record<string, string | number> = {
       directory: dir,
-      executionProvider: state.executionHostBinding?.host.kind ?? "unavailable",
+      executionProvider: state.executionHostBinding.host.kind,
     };
     log.debug(`[BackendManager] Creating CommandExecutor for workspace ${workspaceId}`, commandExecutorLogContext);
     const commandContext = {
@@ -1054,9 +1000,6 @@ class BackendManager {
       provider: state.settings.agent.provider,
       localUserId: requireExecutionOwnerUserId(),
     };
-    if (!state.executionHostBinding) {
-      throw new Error(`Workspace ${workspaceId} has no execution-host binding`);
-    }
     const executor = await executionHostService.getCommandExecutor(
       state.executionHostBinding,
       commandContext,
@@ -1145,7 +1088,7 @@ class BackendManager {
     );
     return this.conversationConnections.get(context.connectionId) === state
       && state.backend.isConnected()
-      && areRuntimeServerSettingsEqual(state.settings, settings)
+      && areServerSettingsEqual(state.settings, settings)
       ? state.backend
       : null;
   }
@@ -1185,13 +1128,6 @@ class BackendManager {
     } finally {
       this.pendingExecutionHosts.delete(pending);
     }
-  }
-
-  /**
-   * Emit a server event.
-   */
-  private emitEvent(event: ServerEvent): void {
-    serverEventEmitter.emit(event);
   }
 }
 

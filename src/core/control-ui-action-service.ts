@@ -36,8 +36,7 @@ interface PendingControlUiAction extends ControlUiActionDispatch {
   onAbort?: () => void;
 }
 
-interface CompletedControlUiAction extends ControlUiActionDispatch {
-  actionId: string;
+interface CompletedControlUiAction extends Omit<ControlUiActionDispatch, "action"> {
   outcome: ControlUiActionOutcome;
   expiresAt: number;
 }
@@ -123,15 +122,7 @@ export class ControlUiActionService {
   ): void {
     this.pruneCompleted();
     const pending = this.pending.get(actionId);
-    if (!pending) {
-      const completed = this.completed.get(actionId);
-      if (completed && this.matchesAcknowledgement(completed, ownerId, acknowledgement)
-        && this.sameOutcome(completed.outcome, acknowledgement.outcome)) {
-        return;
-      }
-      throw new DomainError("control_action_not_found", "The pending UI action is unavailable.");
-    }
-    if (pending.settled) {
+    if (!pending || pending.settled) {
       const completed = this.completed.get(actionId);
       if (completed && this.matchesAcknowledgement(completed, ownerId, acknowledgement)
         && this.sameOutcome(completed.outcome, acknowledgement.outcome)) {
@@ -190,7 +181,7 @@ export class ControlUiActionService {
   }
 
   private matchesAcknowledgement(
-    request: ControlUiActionDispatch,
+    request: Omit<ControlUiActionDispatch, "action">,
     ownerId: string,
     acknowledgement: ControlUiActionAcknowledgement,
   ): boolean {
@@ -207,8 +198,6 @@ export class ControlUiActionService {
       ownerId: request.ownerId,
       source: request.source,
       clientId: request.clientId,
-      action: request.action,
-      actionId: request.actionId,
       outcome,
       expiresAt: Date.now() + COMPLETED_ACTION_TTL_MS,
     });

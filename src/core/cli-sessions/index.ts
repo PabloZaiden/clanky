@@ -31,7 +31,7 @@ export async function executeWorkerCliSessionOperation(
       case "opencode":
         return await listOpenCodeCliSessions(operation, context.directory, context.signal);
       case "claude":
-        return await listClaudeCliSessions(operation, context.directory, context.signal);
+        return await listClaudeCliSessions(operation, context.signal);
     }
   }
 
@@ -48,6 +48,6 @@ export async function executeWorkerCliSessionOperation(
     case "opencode":
       return await readOpenCodeCliSession(operation, context.directory, context.signal);
     case "claude":
-      return await readClaudeCliSession(operation, context.directory, context.signal);
+      return await readClaudeCliSession(operation, context.signal);
   }
 }

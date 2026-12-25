@@ -11,7 +11,6 @@ import { getExecutionOwnerUserId } from "../context/user-context";
 import type { ControlUiActionEvent } from "@/shared/clanky-control";
 import type { LiveVoiceActivityEvent, LiveVoiceSnapshotRequestEvent } from "@/shared/live-voice";
 import type { SubagentEvent } from "@/shared/subagent";
-import type { ServerEvent } from "./backend/backend-state";
 
 export interface EventContext {
   readonly userId?: string;
@@ -59,11 +58,6 @@ export class SimpleEventEmitter<T> {
     }
   }
 }
-
-/**
- * Backend connection notifications remain separate from conversation events.
- */
-export const serverEventEmitter = new SimpleEventEmitter<ServerEvent>();
 
 export const chatEventEmitter = new SimpleEventEmitter<ChatEvent>();
 export const clientActionEventEmitter = new SimpleEventEmitter<

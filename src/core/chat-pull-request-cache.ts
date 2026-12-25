@@ -293,8 +293,7 @@ export class ChatPullRequestCache {
     while (this.active.size < MAX_RUNNING) {
       const index = this.queue.findIndex(({ hostKey }) => (this.runningByHost.get(hostKey) ?? 0) < MAX_PER_HOST);
       if (index < 0) break;
-      const [job] = this.queue.splice(index, 1);
-      if (!job) break;
+      const job = this.queue.splice(index, 1)[0]!;
       const { hostKey } = job;
       this.runningByHost.set(hostKey, (this.runningByHost.get(hostKey) ?? 0) + 1);
       const active = job.run().finally(() => {

@@ -5,12 +5,10 @@ import { z } from "zod";
 import { DomainError } from "../domain/domain-error";
 import { ControlNavigationActionSchema } from "@/shared/clanky-control";
 import { CommandExecRequestSchema } from "@/contracts/schemas/command-execution";
-import { ExecutionHostRefSchema } from "@/contracts/schemas/execution-host";
-import { getExecutionHostSourceId } from "@/shared/execution-host";
 import { directRecord, ControlToolContext } from "./control-tool-context";
 import { isReadRecord } from "../client-sdk/collaboration/resource-read";
 import { controlDirectSchemas, type DirectToolName } from "./control-tool-contracts";
-import { directList, directOverview, directRead, directServers, pendingInteractions } from "./control-direct-reads";
+import { directList, directOverview, directRead, pendingInteractions } from "./control-direct-reads";
 import { directCreateChat, directCreateWorkspace } from "./control-direct-creation";
 
 export const ControlNavigationIntentSchema = z.discriminatedUnion("type", [
@@ -26,14 +24,12 @@ export function isDirectToolName(name: string): name is DirectToolName {
   return Object.hasOwn(controlDirectSchemas, name);
 }
 
-export async function directUiAction(context: ControlToolContext, value: unknown): Promise<unknown> {
-  const action = ControlNavigationIntentSchema.parse(value);
+export async function directUiAction(context: ControlToolContext, action: z.infer<typeof ControlNavigationIntentSchema>): Promise<unknown> {
   if (action.type !== "open_named") return await context.options.actions.uiAction(action, context.options.requestId);
   if (action.kind === "host") {
     const host = await context.host(action.target);
-    const ref = ExecutionHostRefSchema.parse(host["ref"]);
     return await context.options.actions.uiAction({
-      type: "open_execution_host", kind: ref.kind, id: getExecutionHostSourceId(ref),
+      type: "open_execution_host", kind: host.ref.kind, id: host.id,
     }, context.options.requestId);
   }
   const target = await context.resolve(action.kind, action.target, action.workspace);
@@ -57,27 +53,19 @@ export async function executeDirectControlTool(context: ControlToolContext, name
       return await directCreateChat(context, controlDirectSchemas[name].parse(args));
     case "clanky_create_workspace":
       return await directCreateWorkspace(context, controlDirectSchemas[name].parse(args));
-    case "clanky_exec_workspace": {
-      const input = controlDirectSchemas[name].parse(args);
-      const id = String((await context.resolve("workspace", input.workspace))["id"]);
-      const body = CommandExecRequestSchema.parse({
-        command: input.command,
-        args: input.args,
-        ...(input.cwd !== null ? { cwd: input.cwd } : {}),
-        ...(input.timeoutMs !== null ? { timeoutMs: input.timeoutMs } : {}),
-      });
-      return await context.execute({
-        operationId: "POST /api/workspaces/:id/exec",
-        parameters: { id },
-        body,
-        confirmationDescription: input.confirmationDescription,
-        maxBytes: 16_384,
-      });
-    }
+    case "clanky_exec_workspace":
     case "clanky_exec_server": {
       const input = controlDirectSchemas[name].parse(args);
-      const host = await context.host(input.host);
-      const ref = ExecutionHostRefSchema.parse(host["ref"]);
+      let operationId: string;
+      let parameters: Record<string, string>;
+      if ("workspace" in input) {
+        operationId = "POST /api/workspaces/:id/exec";
+        parameters = { id: String((await context.resolve("workspace", input.workspace))["id"]) };
+      } else {
+        const host = await context.host(input.host);
+        operationId = "POST /api/execution-hosts/:kind/:id/exec";
+        parameters = { kind: host.ref.kind, id: host.id };
+      }
       const body = CommandExecRequestSchema.parse({
         command: input.command,
         args: input.args,
@@ -85,21 +73,21 @@ export async function executeDirectControlTool(context: ControlToolContext, name
         ...(input.timeoutMs !== null ? { timeoutMs: input.timeoutMs } : {}),
       });
       return await context.execute({
-        operationId: "POST /api/execution-hosts/:kind/:id/exec",
-        parameters: { kind: ref.kind, id: getExecutionHostSourceId(ref) },
+        operationId,
+        parameters,
         body,
         confirmationDescription: input.confirmationDescription,
         maxBytes: 16_384,
-      });
-    }
-    case "clanky_list_workspaces": {
-      const input = controlDirectSchemas[name].parse(args);
-      return await context.read({
-        operationId: "GET /api/workspaces", query: { limit: input.limit ?? 10, ...(input.cursor ? { cursor: input.cursor } : {}) },
       });
     }
     case "clanky_list_servers":
-      return await directServers(context, controlDirectSchemas[name].parse(args));
+    case "clanky_list_workspaces": {
+      const input = controlDirectSchemas[name].parse(args);
+      return await context.read({
+        operationId: name === "clanky_list_servers" ? "GET /api/execution-hosts" : "GET /api/workspaces",
+        query: { limit: input.limit ?? 10, ...(input.cursor ? { cursor: input.cursor } : {}) },
+      });
+    }
     case "clanky_send_chat_message": {
       const input = controlDirectSchemas[name].parse(args);
       const id = String((await context.resolve("chat", input.target, input.workspace))["id"]);

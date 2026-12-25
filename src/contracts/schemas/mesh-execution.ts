@@ -9,6 +9,7 @@ import {
   type MeshExecutionOperation,
 } from "@/shared/mesh-execution";
 import { MeshProtocolVersionSchema } from "./mesh-protocol";
+import { meshSessionIdentityFields, meshSessionProofFields } from "./mesh-session";
 import { AgentProviderSchema } from "./workspace";
 import { GIT_COMMAND_SCOPES } from "@/shared/execution-host";
 import { HARNESS_ADAPTER_IDS } from "@/shared/harness-events";
@@ -28,12 +29,7 @@ export const MeshDirectoryTreeResultSchema = z.array(z.object({
 
 export const MeshExecutionSessionRequestSchema = z.object({
   protocolVersion: MeshExecutionProtocolVersionSchema,
-  requestId: z.string().trim().min(1).max(200),
-  callerNodeId: z.string().trim().min(1).max(200),
-  callerPublicKey: z.string().min(1).max(16_384),
-  callerFingerprint: z.string().trim().min(1).max(200),
-  callerEncryptionPublicKey: z.string().min(1).max(16_384),
-  targetNodeId: z.string().trim().min(1).max(200),
+  ...meshSessionIdentityFields,
   workspaceId: z.string().trim().min(1).max(200),
   directory: MeshExecutionPathSchema,
   provider: AgentProviderSchema,
@@ -49,9 +45,7 @@ export const MeshExecutionSessionRequestSchema = z.object({
     contextId: z.string().min(1).max(500),
     binding: HarnessConversationBindingSchema.optional(),
   }).strict().optional(),
-  nonce: z.string().trim().min(1).max(200),
-  expiresAt: z.string().datetime(),
-  signature: z.string().trim().min(1).max(16_384),
+  ...meshSessionProofFields,
 }).superRefine((value, ctx) => {
   if (value.channel === MESH_HARNESS_CHANNEL && (!value.adapter || !value.ownerId)) {
     ctx.addIssue({ code: "custom", path: ["channel"], message: "Native sessions require adapter and owner." });

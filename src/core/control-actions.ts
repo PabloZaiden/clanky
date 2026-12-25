@@ -7,7 +7,7 @@ import { createLogger } from "@pablozaiden/webapp/server";
 import type { ControlUiAction, ControlUiActionOutcome } from "@/shared/clanky-control";
 import type { ClientPerformanceDetail } from "@/shared/client-performance-stats";
 import type { ExecuteOperationInput } from "@/contracts/schemas/control";
-import { ControlConfirmationDescriptionSchema, type ControlClientContext } from "@/shared/control-interactions";
+import { ControlConfirmationDescriptionSchema } from "@/shared/control-interactions";
 import { ExecutionHostRefSchema } from "@/contracts/schemas/execution-host";
 import { getExecutionHostSourceId } from "@/shared/execution-host";
 import {
@@ -18,7 +18,6 @@ import { DomainError } from "../domain/domain-error";
 import { agentNotificationService } from "./agent-notification-service";
 import type { ManagedContextIdentity } from "@/shared/context-api-key";
 
-const PENDING_TTL_MS = 60_000;
 const MAX_PENDING = 16;
 const log = createLogger("core:control-actions");
 
@@ -42,23 +41,19 @@ export class ControlActions {
   private mutationTail: Promise<unknown> = Promise.resolve();
   private readonly confirmations = new Map<string, PendingConfirmation>();
   private readonly fileCleanup = new Set<Promise<void>>();
-  private context: ControlClientContext;
 
   constructor(private readonly options: {
-    clientId?: string;
-    context: ControlClientContext;
     authority: OperationAuthority;
     service: ClankyOperationService;
-    confirmationTtlMs?: number;
-    requiresConfirmation?: () => Promise<boolean>;
+    confirmationTtlMs: number;
+    requiresConfirmation: () => Promise<boolean>;
     notificationOrigin?: ManagedContextIdentity;
     interact: (action: ControlUiAction, requestId: string, signal: AbortSignal) => Promise<ControlInteractionOutcome>;
-  }) { this.context = options.context; }
+  }) {}
 
   get signal(): AbortSignal { return this.invocation.getStore()?.signal ?? this.controller.signal; }
-  private get clientId(): string | undefined { return this.invocation.getStore()?.clientId ?? this.options.clientId; }
+  private get clientId(): string | undefined { return this.invocation.getStore()?.clientId; }
   get authority(): OperationAuthority { return this.options.authority; }
-  get uiContext(): ControlClientContext { return this.context; }
 
   async withInvocation<T>(
     context: { signal: AbortSignal; clientId?: string },
@@ -83,18 +78,12 @@ export class ControlActions {
     };
   }
 
-  updateContext(context: ControlClientContext): void {
-    if (context.revision > this.context.revision) this.context = context;
-  }
-
   private async dispatch(action: ControlUiAction, requestId: string): Promise<ControlInteractionOutcome> {
     return await this.options.interact(action, requestId, this.signal);
   }
 
   async getUiState(requestId: string) {
-    const outcome = await this.dispatch({ type: "get_context" }, requestId);
-    if (outcome.status === "context") this.updateContext(outcome.context);
-    return outcome;
+    return await this.dispatch({ type: "get_context" }, requestId);
   }
 
   async getClientPerformanceStats(detail: ClientPerformanceDetail, requestId: string) {
@@ -147,7 +136,7 @@ export class ControlActions {
       if (prepared.metadata.automation!.policy === "read") return await this.perform(prepared);
       return await this.serial(async () => {
         if (prepared.metadata.automation!.policy !== "confirm") return await this.perform(prepared);
-        if (this.options.requiresConfirmation && !await this.options.requiresConfirmation()) {
+        if (!await this.options.requiresConfirmation()) {
           return await this.performWithContinuation(prepared, options.afterConfirmed);
         }
         if (confirmationDescription === null) {
@@ -158,7 +147,7 @@ export class ControlActions {
         if (this.confirmations.size >= MAX_PENDING) throw new DomainError("voice_live_busy", "Too many actions are awaiting confirmation.");
         const id = crypto.randomUUID();
         const revision = await this.options.service.targetRevision(this.authority, prepared, this.signal);
-        const expiresAt = Date.now() + (this.options.confirmationTtlMs ?? PENDING_TTL_MS);
+        const expiresAt = Date.now() + this.options.confirmationTtlMs;
         const argumentsSize = JSON.stringify({ ...input, bodyJson: input.bodyFile ? null : prepared.body ?? null }, null, 2).length;
         if (argumentsSize > 40_000) throw new DomainError("voice_operation_invalid", "The arguments exceed the confirmation limit. Request a smaller operation.");
         const pending = {

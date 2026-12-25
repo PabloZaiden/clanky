@@ -480,7 +480,7 @@ export class MeshCommandExecutorClient {
     );
     if (this.channel === MESH_HARNESS_CHANNEL) {
       if (!this.adapter) throw new DomainError("mesh_execution_protocol_mismatch", "A native Mesh lease requires an adapter.");
-      assertHarnessMeshProtocol(this.adapter, protocolVersion);
+      assertHarnessMeshProtocol(protocolVersion);
       if (!supportsExecutionHostCapability(registration.workerCapabilities ?? {}, getAgentExecutionHostCapability(this.adapter), 1)) {
         throw new DomainError("execution_host_capability_unavailable", `The selected Mesh worker does not support the ${this.adapter} harness. Update the worker.`);
       }

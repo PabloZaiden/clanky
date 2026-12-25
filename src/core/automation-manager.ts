@@ -34,7 +34,6 @@ import {
   getGenerationSourceFilePath,
 } from "./deterministic-automation-generation";
 import { backendManager } from "./backend";
-import type { CommandExecutor } from "./command-executor";
 import { bindWorkspaceRepositoryBases } from "./repository-group-service";
 import {
   assertGitBackedWorkspace,
@@ -54,6 +53,31 @@ async function bindAutomationBases(workspaceId: string, directory: string, bases
   if (!bases?.length) return bases;
   const executor = await backendManager.getCommandExecutorAsync(workspaceId, directory);
   return await bindWorkspaceRepositoryBases(executor, directory, bases);
+}
+
+function assertValidAutomationCode(code: AutomationConfig["code"]): void {
+  const diagnostics = code ? validateDeterministicAutomationCode(code) : [];
+  if (diagnostics.length > 0) {
+    throw new DomainError("automation_code_invalid", "Automation code is invalid", {
+      details: { diagnostics },
+    });
+  }
+}
+
+async function removeGenerationChat(automation: Automation, reason: string, interruptWarning: string): Promise<void> {
+  const { id: automationId, generationChatId: chatId, workspaceId, directory } = automation.config;
+  if (!chatId) return;
+  const executor = await backendManager.getCommandExecutorAsync(workspaceId, directory);
+  const chat = await chatManager.getChatSummary(chatId);
+  if (chat && isChatBusyStatus(chat.state.status)) {
+    try {
+      await chatManager.interruptChat(chatId, reason);
+    } catch (error) {
+      log.warn(interruptWarning, { automationId, chatId, error: String(error) });
+    }
+  }
+  await cleanupDeterministicAutomationGenerationFiles(workspaceId, directory, chatId, executor);
+  await chatManager.deleteChat(chatId);
 }
 
 export interface CreateAutomationOptions {
@@ -105,9 +129,6 @@ export class AutomationManager {
     if (!run || !isAutomationRunActiveStatus(run.status)) {
       return null;
     }
-    if (run.chatId) {
-      return run;
-    }
     return run;
   }
 
@@ -122,10 +143,7 @@ export class AutomationManager {
     if (multiGit ? options.baseBranch !== undefined : options.repositoryBases !== undefined) {
       throw new DomainError("repository_group_unavailable", "Multirepository automations choose a base per repository.");
     }
-    if (
-      !multiGit && !isGitBackedWorkspace(workspace)
-      && (options.useWorktree || options.baseBranch !== undefined)
-    ) {
+    if (!multiGit && (options.useWorktree || options.baseBranch !== undefined)) {
       assertGitBackedWorkspace(
         workspace,
         "Directory workspaces do not support branches or worktrees.",
@@ -139,14 +157,7 @@ export class AutomationManager {
       ?? calculateNextRunAt(options.schedule);
     const enabled = options.enabled ?? true;
     const code = normalizeAutomationCode(options.code);
-    const codeDiagnostics = code ? validateDeterministicAutomationCode(code) : [];
-    if (codeDiagnostics.length > 0) {
-      throw new DomainError(
-        "automation_code_invalid",
-        "Automation code is invalid",
-        { details: { diagnostics: codeDiagnostics } },
-      );
-    }
+    assertValidAutomationCode(code);
     const config: AutomationConfig = {
       id: crypto.randomUUID(),
       name: options.name.trim(),
@@ -225,32 +236,11 @@ export class AutomationManager {
       });
     }
 
-    const previousChatId = automation.config.generationChatId;
-    if (previousChatId) {
-      const generationExecutor: CommandExecutor = await backendManager.getCommandExecutorAsync(
-        automation.config.workspaceId,
-        automation.config.directory,
-      );
-      const previousChat = await chatManager.getChatSummary(previousChatId);
-      if (previousChat && isChatBusyStatus(previousChat.state.status)) {
-        try {
-          await chatManager.interruptChat(previousChatId, "Generation conversation replaced");
-        } catch (error) {
-          log.warn("Failed to interrupt the previous deterministic automation generation chat", {
-            automationId,
-            chatId: previousChatId,
-            error: String(error),
-          });
-        }
-      }
-      await cleanupDeterministicAutomationGenerationFiles(
-        automation.config.workspaceId,
-        automation.config.directory,
-        previousChatId,
-        generationExecutor,
-      );
-      await chatManager.deleteChat(previousChatId);
-    }
+    await removeGenerationChat(
+      automation,
+      "Generation conversation replaced",
+      "Failed to interrupt the previous deterministic automation generation chat",
+    );
 
     const chat = await chatManager.createChat({
       name: `Generate code: ${automation.config.name}`,
@@ -346,7 +336,6 @@ export class AutomationManager {
     if (
       workspace
       && !multiGit
-      && !isGitBackedWorkspace(workspace)
       && (updates.useWorktree === true || updates.baseBranch !== undefined && updates.baseBranch !== null)
     ) {
       assertGitBackedWorkspace(
@@ -371,14 +360,7 @@ export class AutomationManager {
     const code = updates.code === undefined
       ? automation.config.code
       : normalizeAutomationCode(updates.code);
-    const codeDiagnostics = code ? validateDeterministicAutomationCode(code) : [];
-    if (codeDiagnostics.length > 0) {
-      throw new DomainError(
-        "automation_code_invalid",
-        "Automation code is invalid",
-        { details: { diagnostics: codeDiagnostics } },
-      );
-    }
+    assertValidAutomationCode(code);
     const updated: Automation = {
       config: {
         ...automation.config,
@@ -556,31 +538,11 @@ export class AutomationManager {
       return false;
     }
     await this.removeRuns(automationId, "all");
-    if (automation.config.generationChatId) {
-      const generationExecutor = await backendManager.getCommandExecutorAsync(
-        automation.config.workspaceId,
-        automation.config.directory,
-      );
-      const generationChat = await chatManager.getChatSummary(automation.config.generationChatId);
-      if (generationChat && isChatBusyStatus(generationChat.state.status)) {
-        try {
-          await chatManager.interruptChat(automation.config.generationChatId, "Automation deleted");
-        } catch (error) {
-          log.warn("Failed to interrupt deterministic automation generation chat during automation deletion", {
-            automationId,
-            chatId: automation.config.generationChatId,
-            error: String(error),
-          });
-        }
-      }
-      await cleanupDeterministicAutomationGenerationFiles(
-        automation.config.workspaceId,
-        automation.config.directory,
-        automation.config.generationChatId,
-        generationExecutor,
-      );
-      await chatManager.deleteChat(automation.config.generationChatId);
-    }
+    await removeGenerationChat(
+      automation,
+      "Automation deleted",
+      "Failed to interrupt deterministic automation generation chat during automation deletion",
+    );
     const deleted = await deleteAutomation(automationId);
     if (deleted) {
       automationEventEmitter.emit({

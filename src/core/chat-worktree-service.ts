@@ -23,6 +23,7 @@ import { createTimestamp } from "@/shared/events";
 import { hasRepositoryGroupDependents, saveTrashedChatWorktree } from "../persistence/chats/trash";
 import {
   cleanRepositoryGroup,
+  isBranchCandidateAvailableInRepo,
   prepareRepositoryGroup,
   renameRepositoryGroupBranch,
   requireGroupRepository,
@@ -40,7 +41,6 @@ export interface ChatWorktreeServiceDependencies {
   state: ChatStatePort;
   executorProvider?: Pick<typeof backendManager, "getCommandExecutorAsync">;
   repositoryGroupOperations?: KeyedOperationQueue;
-  onWorktreeReady?: (chat: Chat, directory: string) => void;
 }
 
 interface SelectedWorktreeBranch {
@@ -67,7 +67,6 @@ export class ChatWorktreeService implements ChatWorktreePort {
     this.state = dependencies.state;
     this.executorProvider = dependencies.executorProvider ?? backendManager;
     this.repositoryGroupOperations = dependencies.repositoryGroupOperations ?? new KeyedOperationQueue();
-    this.onWorktreeReady = dependencies.onWorktreeReady;
   }
 
   setWorktreeReadyHandler(handler: (chat: Chat, directory: string) => void): void {
@@ -333,11 +332,6 @@ export class ChatWorktreeService implements ChatWorktreePort {
       return chat;
     }
 
-    const pendingPreparation = this.pendingWorktreePreparations.get(chat.config.id);
-    if (pendingPreparation) {
-      return await raceWithAbort(pendingPreparation, options.signal);
-    }
-
     return await raceWithAbort(this.prepareAndPersistWorktree(chat, options.signal), options.signal);
   }
 
@@ -518,7 +512,7 @@ export class ChatWorktreeService implements ChatWorktreePort {
       if (candidate === oldBranch) {
         return null;
       }
-      if (!await isSingleRepoBranchCandidateAvailable(git, worktreePath, candidate)) {
+      if (!await isBranchCandidateAvailableInRepo(git, worktreePath, candidate)) {
         continue;
       }
       if (await git.getSymbolicBranch(worktreePath) !== oldBranch) {
@@ -757,10 +751,6 @@ export class ChatWorktreeService implements ChatWorktreePort {
   }
 
   private async ensureStandaloneChatBranch(chat: Chat, signal?: AbortSignal): Promise<void> {
-    if (chat.config.useWorktree) {
-      return;
-    }
-
     const expectedBranch = chat.config.baseBranch?.trim();
     if (!expectedBranch) {
       return;
@@ -948,28 +938,6 @@ function buildBranchRenameCandidates(baseSlug: string, chatId: string): string[]
     candidates.push(`${baseSlug}-${shortId}-${suffix}`);
   }
   return candidates;
-}
-
-async function isSingleRepoBranchCandidateAvailable(
-  git: GitService,
-  directory: string,
-  candidate: string,
-): Promise<boolean> {
-  try {
-    await git.assertValidBranchName(directory, candidate);
-  } catch (error) {
-    if (error instanceof InvalidBranchNameError) {
-      return false;
-    }
-    throw error;
-  }
-  if (await git.branchExists(directory, `refs/heads/${candidate}`)) {
-    return false;
-  }
-  if (await git.hasRemoteTrackingBranch(directory, candidate)) {
-    return false;
-  }
-  return true;
 }
 
 async function rollbackSingleRepoBranchRename(

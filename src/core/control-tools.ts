@@ -30,7 +30,7 @@ export async function executeControlTool(options: {
       return { ok: false, code: "control_context_ended", completion: "not_executed" };
     }
     const maxBytes = options.maxReadBytes ?? CONTROL_READ_BYTES;
-    const context = new ControlToolContext({ actions, service, requestId, maxBytes, origin: options.origin });
+    const context = new ControlToolContext({ actions, requestId, maxBytes, origin: options.origin });
     if (isControlUiToolName(name)) return await executeControlUiTool(context, name, input);
     if (isDirectToolName(name)) return await executeDirectControlTool(context, name, input);
     switch (name) {

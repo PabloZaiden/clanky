@@ -241,10 +241,3 @@ export async function directOverview(
   }
   return context.bounded(result());
 }
-
-export async function directServers(context: ControlToolContext, input: DirectToolInput<"clanky_list_servers">): Promise<unknown> {
-  return await context.read({
-    operationId: "GET /api/execution-hosts",
-    query: { limit: input.limit ?? 10, ...(input.cursor ? { cursor: input.cursor } : {}) },
-  });
-}

@@ -6,6 +6,7 @@ import { createLogger } from "@pablozaiden/webapp/server";
 import { DomainError } from "../domain/domain-error";
 import { backendManager } from "./backend";
 import { chatManager } from "./chat-manager";
+import { raceWithAbort } from "./chat-startup-abort";
 import type { CommandExecutor } from "./command-executor";
 import { validateDeterministicAutomationCode } from "./deterministic-automation-code";
 import { controlToolDefinitions } from "./control-tool-contracts";
@@ -85,12 +86,34 @@ function buildContractInstructions(): string[] {
   ];
 }
 
+function buildGenerationInputs(
+  options: GenerateDeterministicAutomationCodeOptions,
+  turn: "initial" | "follow-up" | "repair",
+): string[] {
+  const inputs = [
+    ...buildContractInstructions(),
+    "",
+    "Generation inputs:",
+    "Automation name:",
+    "---",
+    options.name,
+    "---",
+    turn === "follow-up" ? "Existing requested behavior:" : "Requested behavior:",
+    "---",
+    options.prompt,
+    "---",
+  ];
+  if (turn !== "repair") {
+    inputs.push("Previous generated code:", "---", options.previousCode.trim() || "(no previous code)", "---");
+  }
+  return inputs;
+}
+
 function buildGenerationPrompt(
   options: GenerateDeterministicAutomationCodeOptions,
   outputFilePath: string,
   completionFilePath: string,
 ): string {
-  const previousCode = options.previousCode.trim() || "(no previous code)";
   return [
     "Generate the complete TypeScript source for a Clanky deterministic automation.",
     "Use your workspace file tools to write the source instead of returning it in your response.",
@@ -109,21 +132,7 @@ function buildGenerationPrompt(
       + "write the complete updated source to the same file, verify it, and then update the marker file.",
     "Do not include Markdown fences, explanations, or any other text in the source file.",
     "After writing and verifying the file, reply with a short confirmation only; do not paste the source in your response.",
-    ...buildContractInstructions(),
-    "",
-    "Generation inputs:",
-    "Automation name:",
-    "---",
-    options.name,
-    "---",
-    "Requested behavior:",
-    "---",
-    options.prompt,
-    "---",
-    "Previous generated code:",
-    "---",
-    previousCode,
-    "---",
+    ...buildGenerationInputs(options, "initial"),
   ].join("\n");
 }
 
@@ -132,25 +141,10 @@ function buildGenerationFollowUpMessage(
   outputFilePath: string,
   completionFilePath: string,
 ): string {
-  const previousCode = options.previousCode.trim() || "(no previous code)";
   const message = options.message?.trim() || "(apply the attached follow-up instructions)";
   return [
     "Continue the deterministic-automation generation conversation using the same runtime contract.",
-    ...buildContractInstructions(),
-    "",
-    "Generation inputs:",
-    "Automation name:",
-    "---",
-    options.name,
-    "---",
-    "Existing requested behavior:",
-    "---",
-    options.prompt,
-    "---",
-    "Previous generated code:",
-    "---",
-    previousCode,
-    "---",
+    ...buildGenerationInputs(options, "follow-up"),
     "Follow-up request:",
     "---",
     message,
@@ -189,17 +183,7 @@ function buildGenerationRepairMessage(
   return [
     "The generated deterministic-automation source failed validation.",
     "Repair the source now. Do not explain the fix and do not paste source in your response.",
-    ...buildContractInstructions(),
-    "",
-    "Generation inputs:",
-    "Automation name:",
-    "---",
-    options.name,
-    "---",
-    "Requested behavior:",
-    "---",
-    options.prompt,
-    "---",
+    ...buildGenerationInputs(options, "repair"),
     "Current source file to repair:",
     "---",
     outputFilePath,
@@ -390,29 +374,8 @@ function createAbortError(): DOMException {
   return new DOMException("Deterministic automation code generation was cancelled", "AbortError");
 }
 
-async function awaitWithAbort<T>(
-  operation: Promise<T>,
-  signal?: AbortSignal,
-): Promise<T> {
-  if (!signal) {
-    return operation;
-  }
-  if (signal.aborted) {
-    throw createAbortError();
-  }
-
-  let abortHandler: (() => void) | undefined;
-  const aborted = new Promise<never>((_, reject) => {
-    abortHandler = () => reject(createAbortError());
-    signal.addEventListener("abort", abortHandler, { once: true });
-  });
-  try {
-    return await Promise.race([operation, aborted]);
-  } finally {
-    if (abortHandler) {
-      signal.removeEventListener("abort", abortHandler);
-    }
-  }
+function awaitWithAbort<T>(operation: Promise<T>, signal?: AbortSignal): Promise<T> {
+  return raceWithAbort(operation, signal, createAbortError);
 }
 
 export async function generateDeterministicAutomationCode(

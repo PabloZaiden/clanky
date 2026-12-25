@@ -68,7 +68,7 @@ export function translateCopilotPersistedEvents(
   fallbackIso: string,
 ): CliSessionTranscriptEntry[] {
   const entries: CliSessionTranscriptEntry[] = [];
-  const pendingTools = new Map<string, { name: string; input: unknown; timestamp: string }>();
+  const pendingTools = new Map<string, { name: string; input: unknown }>();
   const seenEventIds = new Set<string>();
 
   for (const event of events) {
@@ -79,26 +79,13 @@ export function translateCopilotPersistedEvents(
 
     const timestamp = normalizeTimestamp(event.timestamp, fallbackIso);
 
-    if (event.type === "user.message") {
+    if (event.type === "user.message" || event.type === "assistant.message") {
       const content = event.data.content.trim();
       if (!content) continue;
       entries.push({
         kind: "message",
         id: event.data.messageId || event.id,
-        role: "user",
-        content,
-        timestamp,
-      });
-      continue;
-    }
-
-    if (event.type === "assistant.message") {
-      const content = event.data.content.trim();
-      if (!content) continue;
-      entries.push({
-        kind: "message",
-        id: event.data.messageId || event.id,
-        role: "assistant",
+        role: event.type === "user.message" ? "user" : "assistant",
         content,
         timestamp,
       });
@@ -109,7 +96,6 @@ export function translateCopilotPersistedEvents(
       pendingTools.set(event.data.toolCallId, {
         name: event.data.toolName,
         input: event.data.arguments,
-        timestamp,
       });
       continue;
     }
@@ -236,7 +222,7 @@ export async function readCopilotCliSession(
         "Untitled Copilot session",
       ),
     };
-    return buildReadCliSessionResult("copilot", summary, translated, operation);
+    return buildReadCliSessionResult(summary, translated, operation);
   } catch (error) {
     throw mapCliSessionProviderError("copilot", error);
   } finally {

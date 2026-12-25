@@ -8,14 +8,20 @@ export function throwIfAborted(signal: AbortSignal | undefined): void {
   }
 }
 
-export async function raceWithAbort<T>(operation: Promise<T>, signal?: AbortSignal): Promise<T> {
+export async function raceWithAbort<T>(
+  operation: Promise<T>,
+  signal?: AbortSignal,
+  abortReason = startupAbortReason,
+): Promise<T> {
   if (!signal) {
     return await operation;
   }
-  throwIfAborted(signal);
+  if (signal.aborted) {
+    throw abortReason(signal);
+  }
   let abortHandler: (() => void) | undefined;
   const abortPromise = new Promise<never>((_, reject) => {
-    abortHandler = () => reject(startupAbortReason(signal));
+    abortHandler = () => reject(abortReason(signal));
     signal.addEventListener("abort", abortHandler, { once: true });
   });
   try {

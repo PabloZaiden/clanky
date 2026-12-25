@@ -1,15 +1,10 @@
 import type { Chat, QueuedChatMessage } from "@/shared/chat";
-import {
-  getMessageAttachmentByteLength,
-  type MessageAttachment,
-} from "@/shared/message-attachments";
+import type { MessageAttachment } from "@/shared/message-attachments";
 
 export interface SelectedQueuedMessageBatch {
-  blockedIds: ReadonlySet<string>;
   entries: QueuedChatMessage[];
   message: string;
   attachments: MessageAttachment[];
-  attachmentBytes: number;
   emptyEntryIds: string[];
 }
 
@@ -23,11 +18,9 @@ export function selectQueuedMessageBatch(chat: Chat): SelectedQueuedMessageBatch
   const first = available[0];
   if (!first) {
     return {
-      blockedIds,
       entries: [],
       message: "",
       attachments: [],
-      attachmentBytes: 0,
       emptyEntryIds: [],
     };
   }
@@ -50,17 +43,14 @@ export function selectQueuedMessageBatch(chat: Chat): SelectedQueuedMessageBatch
     .filter((content) => content.length > 0)
     .join("\n");
   const attachments = entries.flatMap((entry) => entry.attachments ?? []);
-  const attachmentBytes = getMessageAttachmentByteLength(attachments);
   const emptyEntryIds = !message && attachments.length === 0
     ? entries.map((entry) => entry.id)
     : [];
 
   return {
-    blockedIds,
     entries: emptyEntryIds.length > 0 ? [] : entries,
     message,
     attachments,
-    attachmentBytes,
     emptyEntryIds,
   };
 }

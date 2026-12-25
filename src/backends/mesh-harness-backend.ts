@@ -10,6 +10,7 @@ import type { HarnessControl, HarnessCapabilities, HarnessConversationBinding, H
 import type { HarnessEvent, ProviderImageFileReference } from "@/shared/harness-events";
 import type { HarnessSessionHistory } from "@/shared/harness-history";
 import type { ModelInfo } from "@/contracts";
+import { ModelInfoSchema } from "@/contracts/schemas/model";
 import type { MeshHarnessOperation, MeshHarnessControlEvent } from "@/contracts/schemas/mesh-harness";
 import { MeshHarnessEventSchema, MeshHarnessControlEventSchema, MeshHarnessSessionHistorySchema, MeshHarnessSubagentHistorySchema, MeshHarnessInteractionSnapshotSchema } from "@/contracts/schemas/mesh-harness";
 import type { ControlToolReply } from "@/contracts/schemas/control-tool-transport";
@@ -56,10 +57,7 @@ const Admission = HarnessConversationStateSchema.shape.inputs.unwrap().element.s
 const Cleanup = HarnessConversationStateSchema.shape.cleanup.unwrap();
 const Stop = z.object({ status: z.enum(["stopped", "stopping", "unknown"]), activityId: z.string().min(1) });
 const ControlReplyAdmission = z.object({ status: z.enum(["completed", "cancelled"]) }).strict();
-const Models = z.array(z.object({
-  providerID: z.string(), providerName: z.string(), modelID: z.string(), modelName: z.string(),
-  connected: z.boolean(), variants: z.array(z.string()).optional(),
-})).max(10_000);
+const Models = z.array(ModelInfoSchema).max(10_000);
 const Session = z.object({
   id: z.string().min(1), binding: HarnessConversationBindingSchema,
   continuity: z.enum(["live", "cold"]).optional(),
