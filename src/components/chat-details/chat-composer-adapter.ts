@@ -61,9 +61,6 @@ export function useChatComposerAdapter({
     model,
     attachments,
   }: ConversationComposerSubmission): Promise<boolean | void> => {
-    if (!chat) {
-      throw new Error("Chat not found");
-    }
     if (model) {
       const updatedChat = await apiRequest<Chat>(`/api/chats/${chatId}`, {
         method: "PATCH",
@@ -137,7 +134,6 @@ export function useChatComposerAdapter({
       markChatStarting();
     }
   }, [
-    chat,
     chatId,
     isActive,
     markChatStarting,

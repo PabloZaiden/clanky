@@ -139,7 +139,6 @@ export function useFileExplorerMutations(
         overwrite: saveOptions?.overwrite ?? false,
         startDirectory: scope.target.startDirectory ?? null,
       }, {
-        startDirectory: scope.target.startDirectory,
         signal: owner.operation.signal,
       });
       if (!isCurrentMutation(owner)) {
@@ -160,7 +159,6 @@ export function useFileExplorerMutations(
         conflicts.setConflictState({
           kind: "save_conflict",
           message: requestError.message,
-          currentFile: requestError.currentFile,
         });
         return false;
       }
@@ -215,7 +213,6 @@ export function useFileExplorerMutations(
         overwrite: renameOptions?.overwrite ?? false,
         startDirectory: scope.target.startDirectory ?? null,
       }, {
-        startDirectory: scope.target.startDirectory,
         signal: owner.operation.signal,
       });
       if (!isCurrentMutation(owner)) {
@@ -274,7 +271,6 @@ export function useFileExplorerMutations(
           : null,
         startDirectory: scope.target.startDirectory ?? null,
       }, {
-        startDirectory: scope.target.startDirectory,
         signal: owner.operation.signal,
       });
       if (!isCurrentMutation(owner)) {
@@ -334,7 +330,6 @@ export function useFileExplorerMutations(
         file,
         {
           overwrite: uploadOptions?.overwrite ?? false,
-          startDirectory: scope.target.startDirectory,
           signal: owner.operation.signal,
           onProgress: (progress) => {
             if (isCurrentMutation(owner)) {

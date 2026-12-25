@@ -357,10 +357,7 @@ function WorkspaceFileTreeComponent({
                 aria-hidden="true"
                 className="h-6 w-6 animate-spin rounded-full border-2 border-gray-400 border-t-transparent dark:border-gray-500"
               />
-              <div>
-                <p className="font-medium text-gray-700 dark:text-gray-200">Loading file tree...</p>
-                <p className="mt-1">Fetching files</p>
-              </div>
+              <p className="font-medium text-gray-700 dark:text-gray-200">Loading file tree...</p>
             </div>
           )}
         </div>

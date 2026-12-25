@@ -11,8 +11,6 @@ import {
   isInlineMessageAttachment,
   isRestoredComposerAttachment,
   MESSAGE_ATTACHMENT_LIMIT,
-  MESSAGE_IMAGE_ALLOWED_MIME_TYPES,
-  MESSAGE_IMAGE_ACCEPT,
 } from "@/shared/message-attachments";
 import {
   FILE_UPLOAD_CHUNK_SIZE_BYTES,
@@ -192,7 +190,6 @@ export async function uploadComposerAttachments(
   const totalBytes = localAttachments.reduce((sum, attachment) => sum + attachment.size, 0);
   const uploaded: MessageAttachment[] = [];
   const stagedIds: string[] = [];
-  let activeUploadId: string | null = null;
   let completedBytes = 0;
   let localFileIndex = 0;
 
@@ -230,7 +227,6 @@ export async function uploadComposerAttachments(
         fallbackMessage: `Failed to start upload for ${attachment.filename}`,
       });
       const uploadId = created.uploadId;
-      activeUploadId = uploadId;
       stagedIds.push(uploadId);
 
       const chunkSizeBytes = created.chunkSize ?? FILE_UPLOAD_CHUNK_SIZE_BYTES;
@@ -285,7 +281,6 @@ export async function uploadComposerAttachments(
         fallbackMessage: `Failed to finalize ${attachment.filename}`,
       });
 
-      activeUploadId = null;
       completedBytes += attachment.size;
       uploaded.push(finalized.attachment);
     }
@@ -293,9 +288,6 @@ export async function uploadComposerAttachments(
     return uploaded;
   } catch (error) {
     const idsToCancel = new Set(stagedIds);
-    if (activeUploadId) {
-      idsToCancel.add(activeUploadId);
-    }
     await Promise.all(
       Array.from(idsToCancel, (uploadId) => cancelStagedUpload(basePath, uploadId)),
     );
@@ -303,8 +295,4 @@ export async function uploadComposerAttachments(
   }
 }
 
-export {
-  MESSAGE_ATTACHMENT_LIMIT,
-  MESSAGE_IMAGE_ACCEPT,
-  MESSAGE_IMAGE_ALLOWED_MIME_TYPES,
-};
+export { MESSAGE_ATTACHMENT_LIMIT };

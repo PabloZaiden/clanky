@@ -25,7 +25,6 @@ export function useWorkspaceSchedulerTimezone(workspaceId: string, existingTimez
   });
   return {
     timezone: existingTimezone ?? (query.data?.workspaceId === workspaceId ? query.data.timezone : null),
-    loading: query.loading,
     error: existingTimezone ? null : query.error ?? null,
     refresh: query.refresh,
   };

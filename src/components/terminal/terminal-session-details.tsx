@@ -194,7 +194,6 @@ export function TerminalSessionDetails({
     terminalContainerRef,
     terminalRef,
     fitAddonRef,
-    terminalReadyRef: connection.terminalReadyRef,
     sendTerminalKeystroke: keyboard.sendTerminalKeystroke,
     sendTerminalResize: connection.sendTerminalResize,
     sendTerminalInput: connection.sendTerminalInput,

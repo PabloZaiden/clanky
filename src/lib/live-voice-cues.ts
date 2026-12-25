@@ -159,16 +159,14 @@ function scheduleCueNotes(context: AudioContext, kind: LiveVoiceCueKind): number
         note.attackSeconds,
         note.decaySeconds,
       );
-      if (note.harmonicRatio > 0 && note.harmonicGain > 0) {
-        scheduleTone(
-          context,
-          startTime,
-          note.frequencyHz * note.harmonicRatio,
-          note.peakGain * note.harmonicGain,
-          note.attackSeconds,
-          note.decaySeconds * 0.7,
-        );
-      }
+      scheduleTone(
+        context,
+        startTime,
+        note.frequencyHz * note.harmonicRatio,
+        note.peakGain * note.harmonicGain,
+        note.attackSeconds,
+        note.decaySeconds * 0.7,
+      );
       const noteEnd = note.offsetSeconds + note.attackSeconds + note.decaySeconds + STOP_TAIL_SECONDS;
       if (noteEnd > maxDurationSeconds) maxDurationSeconds = noteEnd;
     }

@@ -251,10 +251,6 @@ function parseApplyPatchDetails(input: string): ParsedApplyPatchDetails {
   };
 }
 
-export function parseApplyPatchSections(input: string): ApplyPatchFileSection[] {
-  return parseApplyPatchDetails(input).sections;
-}
-
 export function getTextFromOutput(output: unknown): string | undefined {
   if (typeof output === "string") {
     return output;

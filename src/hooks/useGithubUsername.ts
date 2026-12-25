@@ -13,7 +13,6 @@ export interface UseGithubUsernameResult {
   loading: boolean;
   saving: boolean;
   error: string | null;
-  refresh: () => Promise<void>;
   updateGithubUsername: (githubUsername: string) => Promise<string | null>;
 }
 
@@ -78,7 +77,6 @@ export function useGithubUsername({ enabled = true }: { enabled?: boolean } = {}
     loading: preference.loading,
     saving: preference.saving,
     error: preference.error,
-    refresh: preference.refresh,
     updateGithubUsername,
   };
 }

@@ -20,7 +20,6 @@ export interface UsePreviewSessionsResult {
   previews: PreviewSession[];
   loading: boolean;
   error: string | null;
-  refresh: () => Promise<void>;
   closePreview: (previewId: string) => Promise<boolean>;
 }
 
@@ -56,10 +55,6 @@ export function usePreviewSessions(scope: PreviewSessionScope): UsePreviewSessio
     },
   });
   const mutate = query.mutate;
-  const refresh = useCallback(async () => {
-    setMutationError(null);
-    await query.refresh();
-  }, [query.refresh]);
   useRealtime({
     resources: ["execution-hosts"],
     enabled: scope.kind === "server",
@@ -87,7 +82,6 @@ export function usePreviewSessions(scope: PreviewSessionScope): UsePreviewSessio
     previews: query.data ?? [],
     loading: query.data === undefined && query.loading,
     error: mutationError?.scopeKey === scopeKey ? mutationError.message : query.error ? String(query.error) : null,
-    refresh,
     closePreview,
   };
 }

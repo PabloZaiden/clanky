@@ -14,7 +14,6 @@ export interface UseQuickChatSettingsResult {
   loading: boolean;
   saving: boolean;
   error: string | null;
-  refresh: () => Promise<void>;
   updateSettings: (settings: QuickChatSettings) => Promise<QuickChatSettings | null>;
 }
 
@@ -122,7 +121,6 @@ export function useQuickChatSettings(): UseQuickChatSettingsResult {
     loading,
     saving,
     error,
-    refresh,
     updateSettings,
   };
 }

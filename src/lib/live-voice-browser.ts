@@ -573,7 +573,6 @@ export class LiveVoiceBrowser {
         }
         return stream;
       },
-      (error) => { throw error; },
     );
     return await raceWithAbort(guarded, signal);
   }
@@ -904,7 +903,6 @@ export class LiveVoiceBrowser {
       let drawing = false;
       drawFrame = (jpegBase64, width, height) => {
         if (this.stopped || this.releasing || this.screenCanvas !== canvas) return;
-        this.latestNativeScreenJpeg = jpegBase64;
         if (drawing) return;
         drawing = true;
         const img = new Image();
@@ -937,7 +935,6 @@ export class LiveVoiceBrowser {
         earlyFrameUnsub();
         earlyFrameUnsub = undefined;
         await bridge.stopScreenShare().catch(() => {});
-        stream.getTracks().forEach((item) => item.stop());
         throw new Error("No video track was created for screen sharing.");
       }
       await this.videoTransceiver.sender.replaceTrack(track);
@@ -1348,7 +1345,6 @@ export class LiveVoiceBrowser {
         });
       });
     }
-    if (this.stopped) return;
     try {
       await this.audio.play();
       if (!this.stopped) this.update.playbackBlocked(false);

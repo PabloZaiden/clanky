@@ -9,7 +9,6 @@ const PRIVATE_ITEM_TRANSITION_BUFFER_MS = 50;
 export type PrivateItemRevealPhase = "obscured" | "unblurring" | "revealed" | "reblurring";
 
 export interface PrivateItemReveal {
-  phase: PrivateItemRevealPhase;
   stateClassName: string;
   className: string;
   canActivate: boolean;
@@ -116,7 +115,6 @@ export function usePrivateItemReveal(privateHidden: boolean): PrivateItemReveal 
     : `clanky-private-${phase}`;
 
   return {
-    phase,
     stateClassName,
     className: privateHidden
       ? ["clanky-private-obscured", stateClassName].filter(Boolean).join(" ")

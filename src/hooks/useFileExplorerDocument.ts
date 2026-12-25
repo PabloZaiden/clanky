@@ -18,7 +18,6 @@ import type {
 import type { FileExplorerConflictController } from "./useFileExplorerConflicts";
 import { getParentDirectory } from "./file-explorer-utils";
 import {
-  type WorkspaceFileConflictState,
   type WorkspaceLargeFileWarningState,
 } from "./file-explorer-types";
 import { isBrowserRenderableImage } from "../utils/workspace-file-images";
@@ -41,10 +40,8 @@ export interface UseFileExplorerDocumentResult {
   imagePreviewUrl: string | null;
   videoPreviewUrl: FileExplorerVideoPreviewResource | null;
   pdfPreviewUrl: string | null;
-  savedContent: string;
   loadingFile: boolean;
   isDirty: boolean;
-  conflictState: WorkspaceFileConflictState | null;
   largeFileWarning: WorkspaceLargeFileWarningState | null;
   autoReloadedAt: string | null;
   openFile: (path: string, options?: { allowLargeFile?: boolean }) => Promise<void>;
@@ -53,11 +50,8 @@ export interface UseFileExplorerDocumentResult {
   refreshCurrentFile: (options?: { force?: boolean }) => Promise<boolean>;
   renewVideoPreviewUrl: () => Promise<boolean>;
   discardLocalChangesAndReload: () => Promise<boolean>;
-  dismissConflict: () => void;
-  checkForExternalChanges: () => Promise<void>;
   applySavedFile: (file: WorkspaceFileEntry, content: string) => void;
   clearCurrentFile: () => void;
-  invalidateFileLoad: () => void;
 }
 
 export function useFileExplorerDocument(
@@ -73,7 +67,6 @@ export function useFileExplorerDocument(
     clearError,
   } = options;
   const {
-    conflictState,
     setConflictState,
     dismissConflict: dismissConflictState,
   } = conflicts;
@@ -155,7 +148,6 @@ export function useFileExplorerDocument(
       if (!isBrowserRenderableImage(path)) {
         replaceImagePreviewUrl(null);
         const metadataResponse = await getFileExplorerFileMetadataApi(scope.target, path, {
-          startDirectory: scope.target.startDirectory,
           signal: operation.signal,
         });
         if (!operation.isCurrent() || fileLoadRequestIdRef.current !== localRequestId) {
@@ -168,7 +160,6 @@ export function useFileExplorerDocument(
             scope.target,
             path,
             {
-              startDirectory: scope.target.startDirectory,
               signal: operation.signal,
             },
           ) : null;
@@ -187,7 +178,6 @@ export function useFileExplorerDocument(
         }
         if (metadata.isPdf) {
           const pdfResource = await getFileExplorerPdfPreviewResource(scope.target, path, {
-            startDirectory: scope.target.startDirectory,
             signal: operation.signal,
           });
           if (!operation.isCurrent() || fileLoadRequestIdRef.current !== localRequestId) {
@@ -217,7 +207,6 @@ export function useFileExplorerDocument(
         }
 
         const response = await readFileExplorerFileApi(scope.target, path, {
-          startDirectory: scope.target.startDirectory,
           signal: operation.signal,
         });
         if (!operation.isCurrent() || fileLoadRequestIdRef.current !== localRequestId) {
@@ -243,7 +232,6 @@ export function useFileExplorerDocument(
       }
       const metadata = metadataResponse.file;
       const imageResource = await getFileExplorerImagePreviewResource(scope.target, path, {
-        startDirectory: scope.target.startDirectory,
         signal: operation.signal,
       });
       if (!operation.isCurrent() || fileLoadRequestIdRef.current !== localRequestId) {
@@ -293,7 +281,6 @@ export function useFileExplorerDocument(
     replaceImagePreviewUrl,
     replacePdfPreviewUrl,
     scope,
-    setConflictState,
     tree,
   ]);
 
@@ -317,7 +304,6 @@ export function useFileExplorerDocument(
       setConflictState({
         kind: "reload_conflict",
         message: "This file has unsaved local changes. Reloading now would discard them.",
-        currentFile: activeFile,
       });
       return false;
     }
@@ -345,7 +331,6 @@ export function useFileExplorerDocument(
         scope.target,
         activeFile.path,
         {
-          startDirectory: scope.target.startDirectory,
           signal: operation.signal,
         },
       ) : null;
@@ -402,7 +387,6 @@ export function useFileExplorerDocument(
 
     try {
       const response = await getFileExplorerFileMetadataApi(scope.target, activeFile.path, {
-        startDirectory: scope.target.startDirectory,
         signal: operation.signal,
       });
       const latestCurrentFile = currentFileRef.current;
@@ -422,7 +406,6 @@ export function useFileExplorerDocument(
 
       if (metadata.isImage) {
         const imageResource = await getFileExplorerImagePreviewResource(scope.target, activeFile.path, {
-          startDirectory: scope.target.startDirectory,
           signal: operation.signal,
         });
         const latestFileBeforeApply = currentFileRef.current;
@@ -452,7 +435,6 @@ export function useFileExplorerDocument(
           scope.target,
           activeFile.path,
           {
-            startDirectory: scope.target.startDirectory,
             signal: operation.signal,
           },
         );
@@ -479,7 +461,6 @@ export function useFileExplorerDocument(
 
       if (metadata.isPdf) {
         const pdfResource = await getFileExplorerPdfPreviewResource(scope.target, activeFile.path, {
-          startDirectory: scope.target.startDirectory,
           signal: operation.signal,
         });
         const latestFileBeforeApply = currentFileRef.current;
@@ -508,13 +489,11 @@ export function useFileExplorerDocument(
         setConflictState({
           kind: "reload_conflict",
           message: "This file changed outside the code explorer while you have unsaved changes.",
-          currentFile: metadata,
         });
         return;
       }
 
       const readResponse = await readFileExplorerFileApi(scope.target, activeFile.path, {
-        startDirectory: scope.target.startDirectory,
         signal: operation.signal,
       });
       const latestFileBeforeApply = currentFileRef.current;
@@ -548,7 +527,6 @@ export function useFileExplorerDocument(
         setConflictState({
           kind: "reload_conflict",
           message: requestError.message,
-          currentFile: requestError.currentFile,
         });
         return;
       }
@@ -646,10 +624,8 @@ export function useFileExplorerDocument(
     imagePreviewUrl: hasCurrentTargetState ? imagePreviewUrl : null,
     videoPreviewUrl: hasCurrentTargetState ? videoPreviewUrl : null,
     pdfPreviewUrl: hasCurrentTargetState ? pdfPreviewUrl : null,
-    savedContent: hasCurrentTargetState ? savedContent : "",
     loadingFile: hasCurrentTargetState && loadingFile,
     isDirty: hasCurrentTargetState && isDirty,
-    conflictState,
     largeFileWarning: hasCurrentTargetState ? largeFileWarning : null,
     autoReloadedAt: hasCurrentTargetState ? autoReloadedAt : null,
     openFile,
@@ -661,10 +637,7 @@ export function useFileExplorerDocument(
       dismissConflict();
       return await refreshCurrentFile({ force: true });
     },
-    dismissConflict,
-    checkForExternalChanges,
     applySavedFile,
     clearCurrentFile,
-    invalidateFileLoad,
   };
 }

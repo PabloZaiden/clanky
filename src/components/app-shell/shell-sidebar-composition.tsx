@@ -19,13 +19,6 @@ import { getClankyClientCapabilities } from "../../client-sdk/capabilities";
 import { isReadOnlyWorkspaceAction, isReadOnlyWorkspaceRoute } from "../../lib/workspace-access";
 import { DestinationIcon } from "./destination-section";
 
-export type {
-  ShellSidebarActionHandlers,
-  ShellSidebarComposition,
-  ShellSidebarCompositionOptions,
-  TerminalSessionActionTarget,
-} from "./shell-sidebar-types";
-
 function pinPresentation(node: SidebarNode) {
   if (!node.pinnable || node.onActivate) return;
   const pinIcon = <NameMark name={node.title} />;

@@ -46,9 +46,6 @@ export function useAvailableModels({
         if (controller.signal.aborted) {
           return;
         }
-        if (controller.signal.aborted) {
-          return;
-        }
         setModels(data);
       } catch (error) {
         if (error instanceof DOMException && error.name === "AbortError") {

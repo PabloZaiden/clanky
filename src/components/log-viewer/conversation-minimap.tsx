@@ -80,7 +80,6 @@ export const ConversationMinimap = memo(function ConversationMinimap({
   const turns = useMemo<MinimapTurn[]>(() => {
     const userMessages = messages
       .filter((message) => message.role === "user")
-      .slice()
       .sort((a, b) => a.timestamp.localeCompare(b.timestamp));
 
     return userMessages.map((message, index) => ({

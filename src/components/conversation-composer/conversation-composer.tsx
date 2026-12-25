@@ -7,7 +7,6 @@ import {
 } from "../ImageAttachmentControl";
 import { ConversationTemplateSelector } from "../conversation-template-selector";
 import {
-  Button,
   MicrophoneIcon,
   PaperclipIcon,
 } from "../common";
@@ -41,7 +40,6 @@ function ConversationComposerInner(
     attachmentsEnabled = true,
     modelEnabled = true,
     modelWorkspaceId,
-    notice,
     status,
     questionAnswerInputFocused = false,
     voice,
@@ -72,7 +70,6 @@ function ConversationComposerInner(
     hasModelChange,
     messageInputId,
     hasContent,
-    hasAttachmentWithoutMessage,
     controlsDisabled,
     attachmentLimitReached,
     handleSubmit,
@@ -145,19 +142,6 @@ function ConversationComposerInner(
           <div className="clanky-composer-dock">
             <label htmlFor={messageInputId} className="sr-only">Message</label>
             <div className="clanky-composer-feedback">
-              {notice && (
-                <div className="flex items-center justify-between gap-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-100">
-                  <span>{notice.message}</span>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => void notice.onAction()}
-                  >
-                    {notice.actionLabel}
-                  </Button>
-                </div>
-              )}
               {status && (
                 <div
                   className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400"
@@ -271,7 +255,6 @@ function ConversationComposerInner(
                   <ComposerSendButton
                     disabled={
                       controlsDisabled
-                      || hasAttachmentWithoutMessage
                       || (!active && selectedModel.length > 0 && !selectedModelEnabled)
                     }
                     label={active ? "Queue message" : "Send"}

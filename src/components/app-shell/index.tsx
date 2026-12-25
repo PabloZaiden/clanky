@@ -145,7 +145,6 @@ export function AppShell() {
 
   const readOnly = isReadOnlyWorkspaceRoute(route, { workspaces, chats, automations: automations.automations, terminalSessions });
   const canUseChatLive = route.view === "chat"
-    && Boolean(selectedChat)
     && !readOnly
     && !selectedWorkspace?.collaboration
     && selectedChat?.config.scope === "workspace";
@@ -465,7 +464,6 @@ export function AppShell() {
     workspacesSaving,
     workspaceError,
     workspacesInitialLoadError,
-    refreshChats,
     refreshExecutionHosts,
     refreshWorkspaces,
     createTerminalSession,
@@ -517,7 +515,6 @@ export function AppShell() {
     onControlFileOpenResult,
     provisioning,
     workerUpdates,
-    refreshChats,
     refreshExecutionHosts,
     refreshWorkspaces,
     executionHostNodes,
@@ -530,7 +527,6 @@ export function AppShell() {
     executionHostsLoading,
     executionHostsError,
     toast,
-    setIsOwner,
     workspaceCreate,
     workspaceError,
     workspacesInitialLoadError,
@@ -576,7 +572,6 @@ export function AppShell() {
 
   const sidebarSnapshotReady = !shellLoading && shellErrors.length === 0;
   const sidebarComposition = useMemo(() => buildShellSidebarComposition({
-    editingAutomationId: dialogs.editingAutomationId,
     trash,
     trashActions,
     sidebarWorkspaceGroups,
@@ -637,7 +632,6 @@ export function AppShell() {
     dashboardData.remoteOnly,
     sidebarSnapshotReady,
     dialogs.setDeleteAutomationTarget,
-    dialogs.editingAutomationId,
     dialogs.setEditingAutomationId,
     dialogs.setPurgeAutomationTarget,
     exportAutomation,
@@ -710,7 +704,6 @@ export function AppShell() {
       />
       {dialogs.modals}
       {trashActions.dialogs}
-      {voiceClient.dialogs}
       <input
         ref={automationImportInputRef}
         type="file"

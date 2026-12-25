@@ -82,7 +82,6 @@ export function ComposeView(props: ComposeViewProps) {
   if (kind === "workspace") {
     return (
       <ComposeWorkspaceView
-        navigateWithinShell={navigateWithinShell}
         workspaceCreate={workspaceCreate}
         provisioning={provisioning}
         workspacesSaving={workspacesSaving}
@@ -168,19 +167,12 @@ export function ComposeView(props: ComposeViewProps) {
     );
   }
 
-  if (kind === "terminal-session") {
-    return (
-      <TerminalSessionComposer
-        workspaces={workspaces}
-        initialWorkspaceId={composeWorkspace?.id}
-        onNavigate={navigateWithinShell}
-        onCreateTerminalSession={createTerminalSession}
-      />
-    );
-  }
-
-  return null;
+  return (
+    <TerminalSessionComposer
+      workspaces={workspaces}
+      initialWorkspaceId={composeWorkspace?.id}
+      onNavigate={navigateWithinShell}
+      onCreateTerminalSession={createTerminalSession}
+    />
+  );
 }
-
-// Re-export the workspacesSaving prop type for ComposeView (workspace kind needs it)
-export type { ComposeViewProps };

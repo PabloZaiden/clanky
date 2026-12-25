@@ -383,8 +383,6 @@ export function FileExplorerView({
 
     if (nextRootChanged) {
       applyRootDirectory(directory);
-      setRootPickerOpen(false);
-      return;
     }
 
     setRootPickerOpen(false);

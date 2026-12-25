@@ -2,7 +2,6 @@ import {
   useCallback,
   useEffect,
   useId,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -70,8 +69,6 @@ export function useConversationComposer({
   active,
   externallyBusy = false,
   disabled = false,
-  requireMessage = false,
-  requireMessageForAttachments = false,
   voice,
   onSubmit,
   onInterrupt,
@@ -95,7 +92,6 @@ export function useConversationComposer({
   const attachmentControlRef = useRef<ImageAttachmentControlHandle>(null);
   const composerFormRef = useRef<HTMLFormElement>(null);
   const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const previousDraftIdRef = useRef(draftId);
   const messageRef = useRef(message);
   const attachmentsRef = useRef(attachments);
   const isBusyRef = useRef(false);
@@ -188,24 +184,6 @@ export function useConversationComposer({
     });
     return true;
   }, []);
-
-  useLayoutEffect(() => {
-    if (previousDraftIdRef.current === draftId) {
-      return;
-    }
-    previousDraftIdRef.current = draftId;
-    const stored = getStoredConversationComposerDraft(draftId);
-    const nextMessage = stored?.message ?? "";
-    const nextAttachments = createRestoredComposerAttachments(stored?.attachments ?? []);
-    messageRef.current = nextMessage;
-    attachmentsRef.current = nextAttachments;
-    setMessageState(nextMessage);
-    setSelectedTemplate("");
-    setSelectedModel("");
-    setAttachmentsState(nextAttachments);
-    setAttachmentError(null);
-    setSubmissionError(null);
-  }, [draftId]);
 
   useEffect(() => {
     previewAbortControllerRef.current?.abort();
@@ -350,18 +328,6 @@ export function useConversationComposer({
     if (!hasContent && !hasModelChange) {
       return;
     }
-    if (
-      requireMessageForAttachments
-      && currentAttachments.length > 0
-      && trimmedMessage.length === 0
-    ) {
-      setSubmissionError("Enter a message to send attachments.");
-      return;
-    }
-    if (requireMessage && trimmedMessage.length === 0) {
-      setSubmissionError("Enter a message.");
-      return;
-    }
     if (hasModelChange && !selectedModelEnabled) {
       return;
     }
@@ -454,9 +420,6 @@ export function useConversationComposer({
 
   const composerInstanceId = useId();
   const hasContent = message.trim().length > 0 || attachments.length > 0;
-  const hasAttachmentWithoutMessage = requireMessageForAttachments
-    && attachments.length > 0
-    && message.trim().length === 0;
   const composerBusy = isSubmitting || externallyBusy;
   const controlsDisabled = composerBusy || disabled;
 
@@ -492,7 +455,6 @@ export function useConversationComposer({
     hasModelChange,
     messageInputId: `${composerInstanceId}-message`,
     hasContent,
-    hasAttachmentWithoutMessage,
     controlsDisabled,
     attachmentLimitReached: attachments.length >= MESSAGE_ATTACHMENT_LIMIT,
     handleSubmit,

@@ -25,7 +25,6 @@ interface UseTerminalRendererParams {
   terminalContainerRef: React.RefObject<HTMLDivElement | null>;
   terminalRef: React.MutableRefObject<Terminal | null>;
   fitAddonRef: React.MutableRefObject<FitAddon | null>;
-  terminalReadyRef: React.MutableRefObject<boolean>;
   sendTerminalKeystroke: (data: string) => Promise<boolean>;
   sendTerminalResize: (cols: number, rows: number) => Promise<void>;
   sendTerminalInput: (data: string, options?: { focusTerminal?: boolean; notifyOnFailure?: boolean }) => Promise<boolean>;
@@ -41,7 +40,6 @@ export function useTerminalRenderer({
   terminalContainerRef,
   terminalRef,
   fitAddonRef,
-  terminalReadyRef,
   sendTerminalKeystroke,
   sendTerminalResize,
   sendTerminalInput,
@@ -173,9 +171,6 @@ export function useTerminalRenderer({
             });
           });
         }
-        if (terminalReadyRef.current) {
-          syncTerminalSize();
-        }
         onReady(sessionConfigId);
         void refreshTerminalFont(terminal, fitAddon);
       } catch (error) {
@@ -217,7 +212,6 @@ export function useTerminalRenderer({
     showErrorToast,
     syncTerminalSize,
     terminalContainerRef,
-    terminalReadyRef,
     terminalRef,
   ]);
 }

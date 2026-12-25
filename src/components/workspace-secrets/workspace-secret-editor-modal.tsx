@@ -96,7 +96,6 @@ export function WorkspaceSecretEditorModal({
       setShowValue(true);
       return;
     }
-    if (!secret) return;
 
     const generation = contextGenerationRef.current;
     loadAbortRef.current?.abort();

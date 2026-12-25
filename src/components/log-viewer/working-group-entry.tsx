@@ -25,9 +25,7 @@ interface WorkingGroupEntryProps {
   entry: WorkingGroupEntryBase & {
     showTimestamp: boolean;
     showDate: boolean;
-    showGroupHeader: boolean;
   };
-  localDayKey: number;
   spacingClass: string;
   markdownEnabled: boolean;
   fileLinkContext?: TranscriptFileLinkContext;
@@ -91,7 +89,6 @@ export const WorkingGroupEntry = memo(function WorkingGroupEntry({
                 ...item.entry,
                 showTimestamp: false,
                 showDate: false,
-                showGroupHeader: false,
               }}
               spacingClass=""
               showActivityIndicator={false}

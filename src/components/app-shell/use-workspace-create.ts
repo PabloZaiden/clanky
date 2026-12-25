@@ -95,7 +95,6 @@ export interface UseWorkspaceCreateResult {
     settings: ServerSettings,
     executionHost: ExecutionHostRef | null,
   ) => Promise<{ success: boolean; error?: string }>;
-  handleBackToAutomaticWorkspaceForm: () => void;
 }
 
 
@@ -490,41 +489,6 @@ export function useWorkspaceCreate({
     }
   }
 
-  function handleBackToAutomaticWorkspaceForm() {
-    const config = provisioning.snapshot?.job.config;
-    if (!config) {
-      provisioning.clearActiveJob();
-      return;
-    }
-
-    setWorkspaceCreateMode("automatic");
-    setWorkspaceName(config.name);
-    setWorkspaceWorkerEnrollment(null);
-    setWorkspaceWorkerEnrollmentSelected(Boolean(config.workspaceWorkerEnrollmentId));
-    setAutomaticExecutionHost(
-      config.workspaceWorkerEnrollmentId
-        ? null
-        : config.executionHostBinding.host,
-    );
-    automaticWorkerEnrollmentRouteTouchedRef.current = true;
-    setAutomaticWorkerEnrollmentRouteState(
-      config.workerEnrollmentRoute
-        ?? (config.workerHostAddress ? "direct" : relayPaired ? "relay" : "direct"),
-    );
-    setAutomaticWorkerRelayName(config.workerRelayName ?? "");
-    setAutomaticRepoUrl(config.repoUrl ?? "");
-    setAutomaticCreateNewRepository(config.createNewRepository ?? false);
-    setAutomaticBasePath(config.basePath);
-    setAutomaticDevcontainerSubpath(config.devcontainerSubpath ?? "");
-    setAutomaticEnvironmentTemplate(config.environmentTemplate ?? "");
-    setAutomaticGithubUser(config.githubUser ?? "");
-    setAutomaticSshKeyIds(config.sshKeyIds ?? []);
-    setAutomaticAdvancedOpen(Boolean(config.environmentTemplate ?? config.devcontainerSubpath ?? config.githubUser));
-    setAutomaticAdapter(config.adapter ?? getHarnessAdapterForProvider(config.provider));
-    setAutomaticChannel(config.releaseChannel ?? config.channel ?? "default");
-    provisioning.clearActiveJob();
-  }
-
   function handleCreateWorkspace(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     void (async () => {
@@ -693,6 +657,5 @@ export function useWorkspaceCreate({
     setAutomaticChannel,
     handleCreateWorkspace,
     handleTestWorkspaceConnection,
-    handleBackToAutomaticWorkspaceForm,
   };
 }

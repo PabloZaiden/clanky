@@ -10,7 +10,6 @@ interface ReasoningGroupEntryProps {
   entry: ReasoningGroupEntryBase & {
     showTimestamp: boolean;
     showDate: boolean;
-    showGroupHeader: boolean;
   };
   spacingClass: string;
   showActivityIndicator?: boolean;

@@ -35,11 +35,9 @@ export interface UseMeshResult {
   relayStatus: ControllerRelayPairingStatus | null;
   relayStatusLoading: boolean;
   enrollmentTokens: MeshEnrollmentTokenSummary[];
-  loading: boolean;
   saving: boolean;
   error: string | null;
   mutationError: string | null;
-  refresh: () => Promise<void>;
   refreshRelayStatus: () => Promise<void>;
   updateInstanceName: (instanceName: string) => Promise<MeshControllerStatus | null>;
   updateMeshEndpoint: (meshEndpoint: string) => Promise<MeshControllerStatus | null>;
@@ -188,11 +186,9 @@ export function useMesh({ enabled = true }: { enabled?: boolean } = {}): UseMesh
     relayStatus: query.data?.relayStatus ?? null,
     relayStatusLoading: query.data === undefined && query.loading,
     enrollmentTokens: query.data?.enrollmentTokens ?? [],
-    loading: query.data === undefined && query.loading,
     saving,
     error: query.error ? String(query.error) : null,
     mutationError,
-    refresh: query.refresh,
     refreshRelayStatus: query.refresh,
     updateInstanceName: async (instanceName) => (
       await mutate("/api/mesh/instance-name", { instanceName })

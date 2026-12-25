@@ -43,7 +43,6 @@ export interface FileExplorerMetadataRequestOptions extends WorkspaceFileRequest
 
 export interface UploadFileExplorerFileOptions extends WorkspaceFileRequestOptions {
   overwrite?: boolean;
-  chunkSizeBytes?: number;
   onProgress?: (progress: { bytesUploaded: number; totalBytes: number }) => void;
 }
 
@@ -531,7 +530,6 @@ export async function uploadFileExplorerFileApi(
         };
       },
       {
-        chunkSizeBytes: options?.chunkSizeBytes,
         signal: options?.signal,
         onProgress: options?.onProgress,
       },

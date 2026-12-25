@@ -205,9 +205,6 @@ function QueuedMessageCard({
   }, [expanded, hasText, queuedMessage.content]);
 
   function handleContentClick(): void {
-    if (!isCollapsible) {
-      return;
-    }
     const selection = window.getSelection?.();
     if (selection && !selection.isCollapsed && selection.toString().length > 0) {
       return;

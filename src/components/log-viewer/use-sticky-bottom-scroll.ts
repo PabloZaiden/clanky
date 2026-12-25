@@ -74,7 +74,6 @@ export function useStickyBottomScroll(dependencies: DependencyList, readingWindo
     if (!wasPinnedWhenScheduled) {
       return;
     }
-    isPinnedToBottomRef.current = true;
     scheduledScrollTopRef.current = scheduledScrollTop;
 
     cancelScheduledScroll();

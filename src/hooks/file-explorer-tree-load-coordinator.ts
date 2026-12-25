@@ -21,7 +21,6 @@ export interface FileExplorerTreeLoadCoordinator {
     operation: FileExplorerRequestOperation,
   ) => boolean;
   dispose: () => void;
-  isLoading: () => boolean;
 }
 
 export function createFileExplorerTreeLoadCoordinator(): FileExplorerTreeLoadCoordinator {
@@ -76,6 +75,5 @@ export function createFileExplorerTreeLoadCoordinator(): FileExplorerTreeLoadCoo
       }
       activeLoads.clear();
     },
-    isLoading: (): boolean => activeLoads.size > 0,
   };
 }

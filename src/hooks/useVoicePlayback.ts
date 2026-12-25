@@ -164,19 +164,7 @@ export function useVoicePlayback(): UseVoicePlaybackResult {
   }, [releaseAudio]);
 
   const cleanupAudio = useCallback((): void => {
-    const audio = audioRef.current;
-    if (audio) {
-      audio.pause();
-      audio.onended = null;
-      audio.onerror = null;
-      audio.removeAttribute("src");
-      audio.load();
-    }
     audioRef.current = null;
-    if (objectUrlRef.current) {
-      URL.revokeObjectURL(objectUrlRef.current);
-      objectUrlRef.current = null;
-    }
     if (unlockAudioUrlRef.current) {
       URL.revokeObjectURL(unlockAudioUrlRef.current);
       unlockAudioUrlRef.current = null;

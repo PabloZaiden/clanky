@@ -6,7 +6,6 @@ import type {
 export interface WorkspaceFileConflictState {
   kind: "save_conflict" | "reload_conflict";
   message: string;
-  currentFile: WorkspaceFileEntry | null;
 }
 
 export interface WorkspaceLargeFileWarningState {
@@ -24,7 +23,6 @@ export interface FileExplorerOperationFailure {
 export interface UseFileExplorerResult {
   directoryEntries: Record<string, WorkspaceFileNode[]>;
   expandedDirectories: string[];
-  currentDirectory: string;
   selectedNode: WorkspaceFileNode | null;
   currentFile: WorkspaceFileEntry | null;
   pendingFilePath: string | null;
@@ -33,7 +31,6 @@ export interface UseFileExplorerResult {
   imagePreviewUrl: string | null;
   videoPreviewUrl: FileExplorerVideoPreviewResource | null;
   pdfPreviewUrl: string | null;
-  savedContent: string;
   loadingTree: boolean;
   loadingFile: boolean;
   savingFile: boolean;
@@ -48,7 +45,6 @@ export interface UseFileExplorerResult {
   toggleShowHiddenFiles: () => Promise<void>;
   toggleDirectory: (path: string) => Promise<void>;
   openFile: (path: string) => Promise<void>;
-  selectNode: (node: WorkspaceFileNode | null) => void;
   renameNode: (node: WorkspaceFileNode, newName: string, options?: { overwrite?: boolean }) => Promise<WorkspaceFileEntry | null>;
   deleteNode: (node: WorkspaceFileNode) => Promise<boolean>;
   uploadFileToSelectedDirectory: (
@@ -63,7 +59,4 @@ export interface UseFileExplorerResult {
   discardLocalChangesAndReload: () => Promise<boolean>;
   retrySaveWithOverwrite: () => Promise<boolean>;
   dismissConflict: () => void;
-  checkForExternalChanges: () => Promise<void>;
 }
-
-export type UseWorkspaceFilesResult = UseFileExplorerResult;
