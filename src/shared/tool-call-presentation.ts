@@ -156,7 +156,7 @@ export function getNamedToolKind(name: string | undefined, input?: Record<string
   if (normalized === "read" || normalized === "view" || normalized === "read_file" || normalized === "read_file_range") {
     return "view";
   }
-  if (normalized === "edit" || normalized === "write" || normalized === "multiedit") {
+  if (normalized === "edit" || normalized === "write" || normalized === "multiedit" || normalized === "create") {
     return "edit";
   }
   if (normalized === "execute" || normalized === "bash" || normalized === "shell" || normalized === "terminal") {
@@ -246,6 +246,20 @@ export function formatToolPathForDisplay(path: string, displayRoot?: string): st
 
   const relativePath = normalizedPath.slice(rootedPrefix.length);
   return relativePath.length > 0 ? relativePath : normalizedPath;
+}
+
+function formatUrlForDisplay(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      const host = parsed.host.replace(/^www\./i, "");
+      const pathname = parsed.pathname === "/" ? "" : parsed.pathname.replace(/\/+$/, "");
+      return truncateSummary(`${host}${pathname}`, 96);
+    }
+  } catch {
+    // Fall back to truncated raw value when the input is not a full URL.
+  }
+  return truncateSummary(rawUrl, 96);
 }
 
 function getCommandUrl(command: string): string | undefined {
@@ -385,6 +399,11 @@ export function inferToolCallKind(tool: ToolCallRecord): ToolCallKind {
     return "github_mcp";
   }
 
+  const storedNamedKind = getNamedToolKind(getStoredName(tool), input);
+  if (storedNamedKind) {
+    return storedNamedKind;
+  }
+
   const fileTarget = getFileTargetField(input);
   if (fileTarget && isViewRange(input["view_range"])) {
     return "view";
@@ -404,7 +423,7 @@ export function inferToolCallKind(tool: ToolCallRecord): ToolCallKind {
     }
   }
 
-  return getNamedToolKind(getStoredName(tool), input) ?? "unknown";
+  return "unknown";
 }
 
 function getOptionalPath(path: string | undefined, context: ToolCallPresentationContext): string | undefined {
@@ -451,9 +470,9 @@ export function getToolCallSummary(
       const displayPath = getOptionalPath(path, context);
       const range = input?.["view_range"];
       if (displayPath && isViewRange(range)) {
-        return `View ${displayPath}:${range[0]}-${range[1]}`;
+        return `Read ${displayPath}:${range[0]}-${range[1]}`;
       }
-      return `View ${displayPath ?? "file"}`;
+      return `Read ${displayPath ?? "file"}`;
     }
     case "edit": {
       const changes = input && isRecord(input["changes"]) ? input["changes"] : undefined;
@@ -478,9 +497,9 @@ export function getToolCallSummary(
         return displayPath ? `List ${displayPath}` : "List files";
       }
       if (path && pattern) {
-        return `Find files matching '${truncateSummary(pattern, 80)}' in ${displayPath ?? path}`;
+        return `Find ${truncateSummary(pattern, 80)} in ${displayPath ?? path}`;
       }
-      return `Find files matching '${truncateSummary(pattern, 100)}'`;
+      return `Find ${truncateSummary(pattern, 100)}`;
     }
     case "rg": {
       const pattern = input ? getStringField(input, "pattern") : undefined;
@@ -488,12 +507,12 @@ export function getToolCallSummary(
       const paths = input ? getPathsField(input) : undefined;
       const displayPath = getOptionalPath(path, context);
       if (path && pattern) {
-        return `Search for '${truncateSummary(pattern, 80)}' in ${displayPath ?? path}`;
+        return `Search "${truncateSummary(pattern, 80)}" in ${displayPath ?? path}`;
       }
       if (paths && pattern) {
-        return `Search for '${truncateSummary(pattern, 80)}' in ${paths.length} paths`;
+        return `Search "${truncateSummary(pattern, 80)}" in ${paths.length} paths`;
       }
-      return `Search for '${truncateSummary(pattern ?? "text", 100)}'`;
+      return `Search "${truncateSummary(pattern ?? "text", 100)}"`;
     }
     case "apply_patch": {
       const patchInput = getPatchInput(tool);
@@ -516,22 +535,22 @@ export function getToolCallSummary(
       if (command) {
         const commandUrl = getCommandUrl(command);
         if (commandUrl) {
-          return `Fetch ${truncateSummary(commandUrl, 120)}`;
+          return `Fetch ${formatUrlForDisplay(commandUrl)}`;
         }
         return truncateSummary(command);
       }
       return "Run command";
     }
     case "read_bash":
-      return `Read shell output (shell ${input ? getStringField(input, "shellId") ?? "unknown" : "unknown"})`;
+      return `Read shell ${input ? getStringField(input, "shellId") ?? "output" : "output"}`;
     case "write_bash": {
-      const shellId = input ? getStringField(input, "shellId") ?? "unknown" : "unknown";
+      const shellId = input ? getStringField(input, "shellId") ?? "input" : "input";
       const rawInput = input ? getStringField(input, "input") : undefined;
       const preview = rawInput ? rawInput.trim() : "";
       if (preview.length > 0 && preview.length <= 20 && !/[\r\n\t]/.test(preview)) {
-        return `Send input to shell ${shellId}: ${JSON.stringify(preview)}`;
+        return `Write shell ${shellId}: ${JSON.stringify(preview)}`;
       }
-      return `Send input to shell ${shellId}`;
+      return `Write shell ${shellId}`;
     }
     case "sql": {
       const description = input ? getStringField(input, "description") : undefined;
@@ -548,19 +567,19 @@ export function getToolCallSummary(
       if (owner && repo && method) {
         return `GitHub ${owner}/${repo} ${method}`;
       }
-      return "GitHub tool call";
+      return "GitHub call";
     }
     case "web_fetch": {
       const url = input ? getStringField(input, "url") : undefined;
-      return `Fetch ${url ?? "URL"}`;
+      return url ? `Fetch ${formatUrlForDisplay(url)}` : "Fetch URL";
     }
     case "web_search": {
       const query = input ? getWebSearchQuery(input) : undefined;
-      return query ? `Search the web for '${truncateSummary(query, 100)}'` : "Search the web";
+      return query ? `Search "${truncateSummary(query, 100)}"` : "Web search";
     }
     case "todo": {
       const todos = input?.["todos"];
-      return Array.isArray(todos) ? `Update todo list (${todos.length})` : "Update todo list";
+      return Array.isArray(todos) ? `Update todos (${todos.length})` : "Update todos";
     }
     case "skill": {
       const skill = input ? getStringField(input, "skill") : undefined;
@@ -570,12 +589,12 @@ export function getToolCallSummary(
       const description = input ? getStringField(input, "description") : undefined;
       const name = input ? getStringField(input, "name") : undefined;
       if (description) {
-        return `Rubber duck: ${truncateSummary(description)}`;
+        return truncateSummary(description);
       }
       if (name) {
-        return `Rubber duck: ${truncateSummary(name)}`;
+        return truncateSummary(name);
       }
-      return "Rubber duck agent";
+      return "Subagent";
     }
     case "unknown": {
       const storedName = getStoredName(tool);
@@ -583,7 +602,7 @@ export function getToolCallSummary(
       if (inputSummary && storedName && storedName.toLowerCase() !== "other") {
         return `${storedName}: ${inputSummary}`;
       }
-      return storedName ? `General tool: ${storedName}` : "Unknown tool";
+      return storedName ?? "Tool call";
     }
   }
 }

@@ -139,6 +139,70 @@
   transform: rotate(135deg);
 }
 
+.clanky-work-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+[data-tool-group-inline="true"] > .clanky-work-list {
+  margin-bottom: 6px;
+}
+
+[data-tool-group-inline="true"] .clanky-work-row {
+  margin-left: -6px;
+  width: calc(100% + 6px);
+}
+
+.clanky-work-list-scroll {
+  margin-left: 7px;
+  margin-bottom: 10px;
+  padding-left: 11px;
+  padding-right: 4px;
+  padding-block: 2px;
+  border-left: 1px solid color-mix(in srgb, var(--wapp-border) 75%, transparent);
+  max-height: min(20rem, 50dvh);
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.clanky-work-row {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  min-height: 26px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  text-align: left;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--wapp-muted);
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+button.clanky-work-row {
+  cursor: pointer;
+}
+
+:where(:root:not([data-wapp-touch])) button.clanky-work-row:hover {
+  color: var(--wapp-text);
+  background: color-mix(in srgb, var(--wapp-text) 5%, transparent);
+}
+
+button.clanky-work-row:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--wapp-primary) 70%, transparent);
+}
+
+:root[data-wapp-touch] .clanky-work-row {
+  min-height: 32px;
+  padding: 5px 6px;
+}
+
 .clanky-thread[data-narrow] {
   .clanky-thread-history {
     --thread-gutter: 12px;

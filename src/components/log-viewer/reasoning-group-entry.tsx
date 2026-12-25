@@ -4,6 +4,7 @@ import { LogEntryItem } from "./log-entry-item";
 import { formatThoughtDuration, formatTime } from "./utils";
 import type { ReasoningGroupEntryBase, TranscriptFileLinkContext } from "./types";
 import { ActivityIndicator } from "./activity-indicator";
+import { ToolKindIcon } from "./tool-kind-icon";
 
 interface ReasoningGroupEntryProps {
   entry: ReasoningGroupEntryBase & {
@@ -13,6 +14,7 @@ interface ReasoningGroupEntryProps {
   };
   spacingClass: string;
   showActivityIndicator?: boolean;
+  compact?: boolean;
   markdownEnabled: boolean;
   fileLinkContext?: TranscriptFileLinkContext;
 }
@@ -21,6 +23,7 @@ export const ReasoningGroupEntry = memo(function ReasoningGroupEntry({
   entry,
   spacingClass,
   showActivityIndicator = true,
+  compact = false,
   markdownEnabled,
   fileLinkContext,
 }: ReasoningGroupEntryProps) {
@@ -63,16 +66,18 @@ export const ReasoningGroupEntry = memo(function ReasoningGroupEntry({
           <ActivityIndicator
             active={entry.isActive && showActivityIndicator}
             label="Thinking"
+            className={compact ? "min-w-0 flex-1 gap-2" : undefined}
             data-reasoning-summary="true"
           >
-            {summary}
+            {compact && <ToolKindIcon kind="reasoning" className="text-[var(--wapp-muted)] opacity-80" />}
+            <span className="min-w-0 truncate">{summary}</span>
           </ActivityIndicator>
         }
         defaultOpen={false}
         renderContent={renderContent}
         className="w-full"
-        triggerClassName="clanky-work-disclosure"
-        panelClassName="mt-2"
+        triggerClassName={compact ? "clanky-work-row" : "clanky-work-disclosure"}
+        panelClassName={compact ? "mt-1.5 pl-6 pb-1" : "mt-2"}
       />
     </div>
   );
