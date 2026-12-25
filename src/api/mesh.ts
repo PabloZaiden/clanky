@@ -14,7 +14,7 @@ import {
 } from "@/contracts/schemas/mesh";
 import { meshManager } from "../core/mesh-manager";
 import { getMeshCryptoMigrationStatus } from "../core/mesh-crypto-migration-status";
-import { domainErrorResponse, successResponse } from "./helpers";
+import { domainErrorResponse, errorResponse, successResponse } from "./helpers";
 import { parseAndValidate } from "./validation";
 
 export function meshErrorResponse(error: unknown): Response {
@@ -26,6 +26,10 @@ export function meshErrorResponse(error: unknown): Response {
       status: 500,
     },
   });
+}
+
+function missingWorkerIdResponse(): Response {
+  return errorResponse("mesh_worker_id_required", "Worker node ID is required.", 400);
 }
 
 export const meshRoutes = defineRoutes({
@@ -160,15 +164,7 @@ export const meshRoutes = defineRoutes({
     tags: ["mesh", "workers", "identity"],
     async PATCH(req, ctx): Promise<Response> {
       const workerNodeId = ctx.params["workerNodeId"];
-      if (!workerNodeId) {
-        return domainErrorResponse(new Error("Worker node ID is required."), {
-          fallback: {
-            error: "mesh_worker_id_required",
-            message: "Worker node ID is required.",
-            status: 400,
-          },
-        });
-      }
+      if (!workerNodeId) return missingWorkerIdResponse();
       const parsed = await parseAndValidate(UpdateMeshWorkerDisplayNameSchema, req);
       if (!parsed.success) return parsed.response;
       try {
@@ -197,15 +193,7 @@ export const meshRoutes = defineRoutes({
     tags: ["mesh", "workers", "lifecycle"],
     async POST(_req, ctx): Promise<Response> {
       const workerNodeId = ctx.params["workerNodeId"];
-      if (!workerNodeId) {
-        return domainErrorResponse(new Error("Worker node ID is required."), {
-          fallback: {
-            error: "mesh_worker_id_required",
-            message: "Worker node ID is required.",
-            status: 400,
-          },
-        });
-      }
+      if (!workerNodeId) return missingWorkerIdResponse();
       try {
         await meshManager.killWorker(ctx.requireOwner().id, workerNodeId);
         return successResponse({

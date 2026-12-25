@@ -1,6 +1,27 @@
 import type { ModelConfig } from "@/shared/model";
+import { createLogger } from "@pablozaiden/webapp/server";
 import { isModelEnabled } from "../../core/model-discovery";
-import { errorResponse, requireWorkspace } from "../helpers";
+import { domainErrorResponse, errorResponse, requireWorkspace } from "../helpers";
+
+const log = createLogger("api:automations");
+
+export function automationWriteErrorResponse(
+  error: unknown,
+  target: { workspaceId: string } | { automationId: string },
+  failure: { error: string; message: string; rejected: string },
+): Response {
+  const response = domainErrorResponse(error, {
+    policy: "automations",
+    fallback: { error: failure.error, message: failure.message, status: 500 },
+  });
+  const fields = { ...target, error: String(error) };
+  if (response.status >= 500) {
+    log.error(failure.message, fields);
+  } else {
+    log.warn(failure.rejected, fields);
+  }
+  return response;
+}
 
 /**
  * Validate that a workspace exists and exposes the requested model.

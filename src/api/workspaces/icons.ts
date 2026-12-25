@@ -7,7 +7,6 @@ import {
   WorkspaceIconUrlRequestSchema,
 } from "@/contracts/schemas";
 import { WorkspaceIconSelectionRequestSchema } from "@/contracts/schemas/workspace";
-import { CLANKY_REALTIME_RESOURCES } from "@/shared/realtime";
 import { DomainError, isDomainError } from "../../domain/domain-error";
 import {
   fetchWorkspaceIconFromUrl,
@@ -27,7 +26,7 @@ import {
 } from "../helpers";
 import { parseAndValidate } from "../validation";
 import { workspaceOperation, workspaceAdministrationOperation, workspacePresentationOperation } from "../workspace-delegation";
-import { requireResourceOwnerUserId } from "../../context/user-context";
+import { publishWorkspaceChanged } from "./realtime";
 
 const log = createLogger("api:workspace-icons");
 
@@ -196,11 +195,7 @@ export const workspaceIconRoutes = defineRoutes({
         const metadata = "url" in parsed.data
           ? await selectWorkspaceIconUrl(workspaceResult, parsed.data.url, req.signal)
           : await selectWorkspaceIconCandidate(workspaceResult, parsed.data.path, req.signal);
-        ctx.realtime.publishEntityChanged(
-          CLANKY_REALTIME_RESOURCES.workspaces,
-          workspaceResult.id,
-          { target: { userId: requireResourceOwnerUserId(workspaceResult.id) } },
-        );
+        publishWorkspaceChanged(ctx, workspaceResult.id);
         return Response.json({ workspaceIcon: metadata });
       } catch (error) {
         return reportWorkspaceIconFailure("select", workspaceResult.id, error, {
@@ -217,11 +212,7 @@ export const workspaceIconRoutes = defineRoutes({
       }
       try {
         await removeWorkspaceIcon(workspaceResult.id);
-        ctx.realtime.publishEntityChanged(
-          CLANKY_REALTIME_RESOURCES.workspaces,
-          workspaceResult.id,
-          { target: { userId: requireResourceOwnerUserId(workspaceResult.id) } },
-        );
+        publishWorkspaceChanged(ctx, workspaceResult.id);
         return Response.json({ success: true });
       } catch (error) {
         return reportWorkspaceIconFailure("remove", workspaceResult.id, error, {
@@ -272,17 +263,9 @@ export const workspaceIconRoutes = defineRoutes({
         return errorResponse("workspace_icon_invalid", "Upload an SVG, PNG, or ICO file.", 400);
       }
 
-      const entries = [...form.entries()];
-      const iconValue: unknown = form.get("icon");
-      let iconFile: File | null = null;
-      if (
-        entries.length === 1
-        && entries[0]?.[0] === "icon"
-        && iconValue instanceof File
-      ) {
-        iconFile = iconValue;
-      }
-      if (!iconFile) {
+      const entries: [string, unknown][] = [...form.entries()];
+      const [key, iconFile] = entries[0] ?? [];
+      if (entries.length !== 1 || key !== "icon" || !(iconFile instanceof File)) {
         return errorResponse("workspace_icon_invalid", "Upload one SVG, PNG, or ICO file.", 400);
       }
 
@@ -293,11 +276,7 @@ export const workspaceIconRoutes = defineRoutes({
           iconFile.type,
           new Uint8Array(await iconFile.arrayBuffer()),
         );
-        ctx.realtime.publishEntityChanged(
-          CLANKY_REALTIME_RESOURCES.workspaces,
-          workspaceResult.id,
-          { target: { userId: requireResourceOwnerUserId(workspaceResult.id) } },
-        );
+        publishWorkspaceChanged(ctx, workspaceResult.id);
         return Response.json({ workspaceIcon: metadata });
       } catch (error) {
         return reportWorkspaceIconFailure("upload", workspaceResult.id, error, {

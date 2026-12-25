@@ -2,27 +2,19 @@ import { workspaceOperation } from "../workspace-delegation";
 import { defineRoutes } from "@/platform/server";
 import { executionAutomation } from "../execution-automation";
 import { getTranscriptAttachment } from "../../core/transcript-attachment-service";
-import { projectTranscriptAttachments } from "@/shared";
 import { TranscriptSnapshotQuerySchema } from "../route-schemas";
 import { getAutomationRunTranscriptSnapshot, getAutomationRunTranscriptToolCall } from "../../core/automation-run-transcript-service";
 import { getTranscriptSnapshotEtag } from "../../core/transcript-service";
 import { errorResponse, internalErrorResponse } from "../helpers";
-import { parseTranscriptSnapshotOptions, transcriptSnapshotErrorResponse, transcriptAttachmentResponse } from "../transcript-snapshot";
+import {
+  parseTranscriptSnapshotOptions,
+  transcriptSnapshotErrorResponse,
+  transcriptSnapshotResponse,
+  transcriptAttachmentResponse,
+} from "../transcript-snapshot";
 import { ConversationReadOptionsSchema } from "@/contracts/schemas/resource-read";
 import { readConversationPage } from "../../core/conversation-read-service";
 import { readScope } from "../../client-sdk/collaboration/resource-read";
-
-function transcriptResponseHeaders(revision: string): Headers {
-  return new Headers({
-    "Cache-Control": "private, no-cache",
-    ETag: `"${revision}"`,
-  });
-}
-
-function isNotModified(request: Request, revision: string): boolean {
-  const ifNoneMatch = request.headers.get("If-None-Match");
-  return ifNoneMatch === `"${revision}"` || ifNoneMatch === revision;
-}
 
 export const transcriptRoutes = defineRoutes({
   "/api/automation-runs/:id/snapshot": {
@@ -61,18 +53,7 @@ export const transcriptRoutes = defineRoutes({
           { run: snapshot.run },
           options,
         );
-        if (isNotModified(req, revision)) {
-          return new Response(null, {
-            status: 304,
-            headers: transcriptResponseHeaders(revision),
-          });
-        }
-        return Response.json({
-          ...snapshot,
-          transcript: projectTranscriptAttachments(snapshot.transcript, `/api/automation-runs/${encodeURIComponent(ctx.params["id"]!)}`),
-        }, {
-          headers: transcriptResponseHeaders(revision),
-        });
+        return transcriptSnapshotResponse(req, snapshot, revision, `/api/automation-runs/${encodeURIComponent(ctx.params["id"]!)}`);
       } catch (error) {
         const snapshotError = transcriptSnapshotErrorResponse(error);
         if (snapshotError) {

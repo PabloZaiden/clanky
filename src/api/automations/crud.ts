@@ -4,9 +4,9 @@ import { createLogger } from "@pablozaiden/webapp/server";
 import { CreateAutomationRequestSchema, UpdateAutomationRequestSchema } from "@/contracts/schemas";
 import { automationManager } from "../../core/automation-manager";
 import { workspaceSupportsWorktrees } from "../../core/workspace-capabilities";
-import { domainErrorResponse, errorResponse, internalErrorResponse, requireWorkspace, successResponse } from "../helpers";
+import { errorResponse, internalErrorResponse, requireWorkspace, successResponse } from "../helpers";
 import { parseAndValidate } from "../validation";
-import { validateAutomationModel } from "./helpers";
+import { automationWriteErrorResponse, validateAutomationModel } from "./helpers";
 import { WorkspaceFilterQuerySchema } from "../route-schemas";
 
 const log = createLogger("api:automations");
@@ -69,26 +69,11 @@ export const crudRoutes = defineRoutes({
         const automation = await automationManager.createAutomation(body);
         return Response.json(automation, { status: 201 });
       } catch (error) {
-        const response = domainErrorResponse(error, {
-          policy: "automations",
-          fallback: {
-            error: "create_automation_failed",
-            message: "Failed to create automation",
-            status: 500,
-          },
+        return automationWriteErrorResponse(error, { workspaceId: body.workspaceId }, {
+          error: "create_automation_failed",
+          message: "Failed to create automation",
+          rejected: "Rejected automation creation",
         });
-        if (response.status >= 500) {
-          log.error("Failed to create automation", {
-            workspaceId: body.workspaceId,
-            error: String(error),
-          });
-        } else {
-          log.warn("Rejected automation creation", {
-            workspaceId: body.workspaceId,
-            error: String(error),
-          });
-        }
-        return response;
       }
     },
   },
@@ -151,26 +136,11 @@ export const crudRoutes = defineRoutes({
         }
         return Response.json(automation);
       } catch (error) {
-        const response = domainErrorResponse(error, {
-          policy: "automations",
-          fallback: {
-            error: "update_automation_failed",
-            message: "Failed to update automation",
-            status: 500,
-          },
+        return automationWriteErrorResponse(error, { automationId: ctx.params["id"]! }, {
+          error: "update_automation_failed",
+          message: "Failed to update automation",
+          rejected: "Rejected automation update",
         });
-        if (response.status >= 500) {
-          log.error("Failed to update automation", {
-            automationId: ctx.params["id"]!,
-            error: String(error),
-          });
-        } else {
-          log.warn("Rejected automation update", {
-            automationId: ctx.params["id"]!,
-            error: String(error),
-          });
-        }
-        return response;
       }
     },
 

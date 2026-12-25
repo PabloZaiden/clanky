@@ -6,7 +6,7 @@ import type { Chat } from "@/shared/chat";
 import type { ModelConfig } from "@/shared/model";
 import type { Workspace } from "@/shared/workspace";
 import { GenerateAutomationCodeRequestSchema, PrepareGenerateAutomationCodeRequestSchema } from "@/contracts/schemas";
-import type { GenerateAutomationCodeRequest, PrepareGenerateAutomationCodeRequest } from "@/contracts/schemas";
+import type { GenerateAutomationCodeRequest } from "@/contracts/schemas";
 import { automationManager } from "../../core/automation-manager";
 import { generateDeterministicAutomationCode } from "../../core/deterministic-automation-generation";
 import { domainErrorResponse, errorResponse, requireWorkspace } from "../helpers";
@@ -43,7 +43,7 @@ interface GenerationTarget {
 async function resolveGenerationTarget(
   automation: Automation,
   requestedWorkspaceId: string | undefined,
-  requestedModel: GenerateAutomationCodeRequest["model"] | PrepareGenerateAutomationCodeRequest["model"],
+  requestedModel?: ModelConfig,
 ): Promise<GenerationTarget | Response> {
   const workspaceId = automation.config.workspaceId;
   if (requestedWorkspaceId && requestedWorkspaceId !== workspaceId) {
@@ -167,7 +167,7 @@ async function prepareGenerateAutomationCode(
 
 async function prepareGenerationChat(
   req: Request,
-  automation: Automation | null,
+  automation: Automation,
 ): Promise<Response> {
   const validation = await parseAndValidate(
     PrepareGenerateAutomationCodeRequestSchema,
@@ -177,10 +177,6 @@ async function prepareGenerationChat(
   if (!validation.success) {
     return validation.response;
   }
-  if (!automation) {
-    return errorResponse("automation_required", "Save the automation before generating code", 400);
-  }
-
   const body = validation.data;
   const target = await resolveGenerationTarget(automation, body.workspaceId, body.model);
   if (target instanceof Response) {
@@ -195,8 +191,8 @@ async function prepareGenerationChat(
 
 async function mapGenerateAutomationCodeError(
   error: unknown,
-  automationId?: string,
-): Promise<{ status: number; payload: GenerateAutomationCodeErrorPayload }> {
+  automationId: string,
+): Promise<GenerateAutomationCodeErrorPayload> {
   const response = domainErrorResponse(error, {
     policy: "automations",
     fallback: {
@@ -212,11 +208,8 @@ async function mapGenerateAutomationCodeError(
     });
   }
   return {
+    ...(await response.json() as GenerateAutomationCodeErrorPayload),
     status: response.status,
-    payload: {
-      ...(await response.json() as GenerateAutomationCodeErrorPayload),
-      status: response.status,
-    },
   };
 }
 
@@ -286,7 +279,7 @@ function createGenerateAutomationCodeStream(
           if (streamClosed) {
             return;
           }
-          controller.enqueue(encoder.encode(JSON.stringify(failure.payload)));
+          controller.enqueue(encoder.encode(JSON.stringify(failure)));
           closeStream();
         }
       })();

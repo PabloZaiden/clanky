@@ -70,10 +70,7 @@ export const workerUpdateRoutes = defineRoutes({
           allowEmptyBody: true,
         });
         if (!validation.success) return validation.response;
-        const result = await workerUpdateManager.startWorkerUpdates({
-          channel: validation.data.channel,
-          workerNodeId: validation.data.workerNodeId,
-        });
+        const result = await workerUpdateManager.startWorkerUpdates(validation.data);
         if (result === "not_found") {
           return errorResponse("not_found", "Active Mesh worker not found", 404);
         }

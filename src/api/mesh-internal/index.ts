@@ -14,18 +14,9 @@ import { meshTunnelRoutes } from "./tunnel";
 import { meshHarnessRoutes } from "./harness";
 import { meshSshAgentRoutes } from "./ssh-agent";
 
-export const meshInternalRoutes = defineRoutes({
-  ...meshControlRoutes,
-  ...meshExecutionRoutes,
-  ...meshTerminalRoutes,
-  ...meshTunnelRoutes,
-  ...meshHarnessRoutes,
-  ...meshSshAgentRoutes,
-});
-
 export const meshControllerInternalRoutes = defineRoutes({
   ...meshSshAgentRoutes,
-  "/api/mesh/internal/enrollment": meshInternalRoutes["/api/mesh/internal/enrollment"]!,
+  "/api/mesh/internal/enrollment": meshControlRoutes["/api/mesh/internal/enrollment"]!,
 });
 
 export const meshWorkerInternalRoutes = defineRoutes({
@@ -33,15 +24,15 @@ export const meshWorkerInternalRoutes = defineRoutes({
   ...meshHarnessRoutes,
   "/api/mesh/internal/protocol": meshControlRoutes["/api/mesh/internal/protocol"]!,
   "/api/mesh/internal/identity-migration": meshControlRoutes["/api/mesh/internal/identity-migration"]!,
-  "/api/mesh/internal/revocation": meshInternalRoutes["/api/mesh/internal/revocation"]!,
-  "/api/mesh/internal/kill": meshInternalRoutes["/api/mesh/internal/kill"]!,
-  "/api/mesh/internal/health": meshInternalRoutes["/api/mesh/internal/health"]!,
-  "/api/mesh/internal/execution/session": meshInternalRoutes["/api/mesh/internal/execution/session"]!,
-  "/api/mesh/internal/execution/rpc": meshInternalRoutes["/api/mesh/internal/execution/rpc"]!,
-  "/api/mesh/internal/execution/async": meshInternalRoutes["/api/mesh/internal/execution/async"]!,
-  "/api/mesh/internal/execution/file": meshInternalRoutes["/api/mesh/internal/execution/file"]!,
-  "/api/mesh/internal/terminal/session": meshInternalRoutes["/api/mesh/internal/terminal/session"]!,
-  "/api/mesh/internal/terminal": meshInternalRoutes["/api/mesh/internal/terminal"]!,
-  "/api/mesh/internal/tcp-tunnel/session": meshInternalRoutes["/api/mesh/internal/tcp-tunnel/session"]!,
-  "/api/mesh/internal/tcp-tunnel": meshInternalRoutes["/api/mesh/internal/tcp-tunnel"]!,
+  "/api/mesh/internal/revocation": meshControlRoutes["/api/mesh/internal/revocation"]!,
+  "/api/mesh/internal/kill": meshControlRoutes["/api/mesh/internal/kill"]!,
+  "/api/mesh/internal/health": meshControlRoutes["/api/mesh/internal/health"]!,
+  "/api/mesh/internal/execution/session": meshExecutionRoutes["/api/mesh/internal/execution/session"]!,
+  "/api/mesh/internal/execution/rpc": meshExecutionRoutes["/api/mesh/internal/execution/rpc"]!,
+  "/api/mesh/internal/execution/async": meshExecutionRoutes["/api/mesh/internal/execution/async"]!,
+  "/api/mesh/internal/execution/file": meshExecutionRoutes["/api/mesh/internal/execution/file"]!,
+  "/api/mesh/internal/terminal/session": meshTerminalRoutes["/api/mesh/internal/terminal/session"]!,
+  "/api/mesh/internal/terminal": meshTerminalRoutes["/api/mesh/internal/terminal"]!,
+  "/api/mesh/internal/tcp-tunnel/session": meshTunnelRoutes["/api/mesh/internal/tcp-tunnel/session"]!,
+  "/api/mesh/internal/tcp-tunnel": meshTunnelRoutes["/api/mesh/internal/tcp-tunnel"]!,
 });

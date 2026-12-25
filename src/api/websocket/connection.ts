@@ -149,27 +149,7 @@ export function close(ws: ServerWebSocket<WebSocketData>): void {
   log.info("WebSocket connection closed", {
     activeConnections: activeConnections.size,
   });
-
-  closeTerminalBridge(ws);
-
-  if (ws.data.previewBridgeMode && !ws.data.workspaceProxy && ws.data.user) {
-    void previewSessionManager.closeBridgeSession(ws, "Preview bridge disconnected").catch((error: unknown) => {
-      log.error("Failed to close disconnected preview", { error: String(error) });
-    });
-  }
-  if (ws.data.meshTerminalMode && ws.data.meshTerminalSessionId) {
-    meshTerminalGateway.closeInBackground(
-      ws.data.meshTerminalSessionId,
-      false,
-      1000,
-      "Mesh terminal closed",
-      ws,
-    );
-  }
-  if (ws.data.meshTcpTunnelMode && ws.data.meshTcpTunnelSessionId) {
-    void meshTcpTunnelGateway.close(ws.data.meshTcpTunnelSessionId);
-  }
-  clearPreviewBridgeKeepalive(ws);
+  cleanupConnection(ws, "close");
 }
 
 export function error(ws: ServerWebSocket<WebSocketData>, err: Error): void {
@@ -180,10 +160,17 @@ export function error(ws: ServerWebSocket<WebSocketData>, err: Error): void {
     previewBridgeSessionId: ws.data.previewBridgeSessionId,
   });
   activeConnections.delete(ws);
+  cleanupConnection(ws, "error");
+}
+
+function cleanupConnection(ws: ServerWebSocket<WebSocketData>, event: "close" | "error"): void {
   closeTerminalBridge(ws);
   if (ws.data.previewBridgeMode && !ws.data.workspaceProxy && ws.data.user) {
-    void previewSessionManager.closeBridgeSession(ws, "Preview bridge error").catch((error: unknown) => {
-      log.error("Failed to close errored preview", { error: String(error) });
+    const reason = event === "error" ? "Preview bridge error" : "Preview bridge disconnected";
+    void previewSessionManager.closeBridgeSession(ws, reason).catch((error: unknown) => {
+      log.error(event === "error" ? "Failed to close errored preview" : "Failed to close disconnected preview", {
+        error: String(error),
+      });
     });
   }
   if (ws.data.meshTerminalMode && ws.data.meshTerminalSessionId) {
@@ -196,7 +183,11 @@ export function error(ws: ServerWebSocket<WebSocketData>, err: Error): void {
     );
   }
   if (ws.data.meshTcpTunnelMode && ws.data.meshTcpTunnelSessionId) {
-    void meshTcpTunnelGateway.close(ws.data.meshTcpTunnelSessionId, 1011, "Mesh TCP tunnel failed");
+    if (event === "error") {
+      void meshTcpTunnelGateway.close(ws.data.meshTcpTunnelSessionId, 1011, "Mesh TCP tunnel failed");
+    } else {
+      void meshTcpTunnelGateway.close(ws.data.meshTcpTunnelSessionId);
+    }
   }
   clearPreviewBridgeKeepalive(ws);
 }

@@ -1,14 +1,11 @@
 import { workspaceOperation } from "../workspace-delegation";
 import { executionAutomation } from "../execution-automation";
 import { defineRoutes } from "@/platform/server";
-import { createLogger } from "@pablozaiden/webapp/server";
 import { AutomationTransferPayloadSchema } from "@/contracts/schemas";
 import { exportAutomationConfig, getAutomationTransferFilename, importAutomationConfig } from "../../core/automation-transfer-service";
-import { domainErrorResponse, errorResponse, requireWorkspace } from "../helpers";
+import { errorResponse, requireWorkspace } from "../helpers";
 import { parseAndValidate } from "../validation";
-import { validateAutomationModel } from "./helpers";
-
-const log = createLogger("api:automations");
+import { automationWriteErrorResponse, validateAutomationModel } from "./helpers";
 
 export const transferRoutes = defineRoutes({
   "/api/automations/:id/export": {
@@ -68,26 +65,11 @@ export const transferRoutes = defineRoutes({
         const automation = await importAutomationConfig(workspaceId, validation.data);
         return Response.json(automation, { status: 201 });
       } catch (error) {
-        const response = domainErrorResponse(error, {
-          policy: "automations",
-          fallback: {
-            error: "import_automation_failed",
-            message: "Failed to import automation",
-            status: 500,
-          },
+        return automationWriteErrorResponse(error, { workspaceId }, {
+          error: "import_automation_failed",
+          message: "Failed to import automation",
+          rejected: "Rejected automation import",
         });
-        if (response.status >= 500) {
-          log.error("Failed to import automation", {
-            workspaceId,
-            error: String(error),
-          });
-        } else {
-          log.warn("Rejected automation import", {
-            workspaceId,
-            error: String(error),
-          });
-        }
-        return response;
       }
     },
   },

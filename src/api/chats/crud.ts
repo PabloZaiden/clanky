@@ -5,8 +5,7 @@ import { chatManager } from "../../core/chat-manager";
 import { isDomainError } from "../../domain/domain-error";
 import { isModelEnabled } from "../../core/model-discovery";
 import { preferencesManager } from "../../core/preferences-manager";
-import { getChatWorkspaceId, isStandaloneChat, isWorkspaceChat, type ChatConfig } from "@/shared/chat";
-import type { ChatConfigUpdates } from "../../core/chat-service-contracts";
+import { getChatWorkspaceId, isStandaloneChat, isWorkspaceChat } from "@/shared/chat";
 import {
   CreateChatRequestSchema,
   ImportCliSessionRequestSchema,
@@ -24,34 +23,6 @@ import { getCollaborationActor, getWorkspaceAccessAuthority } from "../../contex
 import { z } from "zod";
 
 const log = createLogger("api:chats");
-
-function mapChatUpdates(
-  body: Partial<ChatConfig>,
-): ChatConfigUpdates {
-  const updates: ChatConfigUpdates = {};
-
-  if (body.name !== undefined) {
-    updates.name = body.name.trim();
-  }
-  if (body.model !== undefined) {
-    updates.model = {
-      providerID: body.model.providerID,
-      modelID: body.model.modelID,
-      variant: body.model.variant,
-    };
-  }
-  if (body.baseBranch !== undefined) {
-    updates.baseBranch = body.baseBranch;
-  }
-  if (body.useWorktree !== undefined) {
-    updates.useWorktree = body.useWorktree;
-  }
-  if (body.isPrivate !== undefined) {
-    updates.isPrivate = body.isPrivate;
-  }
-
-  return updates;
-}
 
 async function validateQuickChatRequestModel(body: {
   workspaceId: string;
@@ -344,7 +315,7 @@ export const chatsCrudRoutes = defineRoutes({
       }
 
       try {
-        const updated = await chatManager.updateChat(ctx.params["id"]!, mapChatUpdates(validation.data));
+        const updated = await chatManager.updateChat(ctx.params["id"]!, validation.data);
         if (!updated) {
           return errorResponse("not_found", "Chat not found", 404);
         }

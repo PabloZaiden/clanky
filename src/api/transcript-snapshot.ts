@@ -3,6 +3,8 @@ import {
   getCanonicalMessageAttachmentMimeType,
   getMessageAttachmentKind,
   isInlineMessageAttachment,
+  projectTranscriptAttachments,
+  type ChatTranscript,
   type MessageAttachment,
   type TranscriptSnapshotOptions,
 } from "@/shared";
@@ -10,6 +12,24 @@ import { attachmentUploadService } from "../core/attachment-upload-service";
 import { isDomainError } from "../domain/domain-error";
 import { domainErrorResponse, errorResponse } from "./helpers";
 import { createFileDownloadResponse } from "./file-download-response";
+
+export function transcriptSnapshotResponse(
+  request: Request,
+  snapshot: { transcript: ChatTranscript },
+  revision: string,
+  resourceUrl: string,
+): Response {
+  const etag = `"${revision}"`;
+  const headers = new Headers({ "Cache-Control": "private, no-cache", ETag: etag });
+  const ifNoneMatch = request.headers.get("If-None-Match");
+  if (ifNoneMatch === etag || ifNoneMatch === revision) {
+    return new Response(null, { status: 304, headers });
+  }
+  return Response.json({
+    ...snapshot,
+    transcript: projectTranscriptAttachments(snapshot.transcript, resourceUrl),
+  }, { headers });
+}
 
 export async function transcriptAttachmentResponse(
   request: Request,

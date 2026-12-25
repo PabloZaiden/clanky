@@ -3,10 +3,7 @@ import { createLogger } from "@pablozaiden/webapp/server";
 import { runWithCurrentUser } from "../../context/user-context";
 import { checkPreviewDeviceSession } from "./connection";
 import type { WebSocketData } from "./types";
-import type {
-  startTerminalBridge,
-  sendTerminalAuthError,
-} from "./terminal";
+import { sendTerminalAuthError } from "./terminal";
 import { previewSessionManager } from "../../core/preview-session-manager";
 import { meshTerminalGateway } from "../../core/mesh-terminal-gateway";
 import { meshTcpTunnelGateway } from "../../core/mesh-tcp-tunnel-gateway";
@@ -16,11 +13,6 @@ import type { ErrorResponse } from "@/contracts";
 import { remotePreviewProxy } from "../workspace-socket-proxy";
 
 const log = createLogger("api:websocket");
-
-type TerminalHelpers = {
-  startTerminalBridge: typeof startTerminalBridge;
-  sendTerminalAuthError: typeof sendTerminalAuthError;
-};
 
 interface PendingTerminalResize {
   cols: number;
@@ -101,12 +93,7 @@ function enqueueLatestTerminalResize(
   });
 }
 
-/**
- * Creates the WebSocket message handler bound to the given terminal helpers.
- * Accepting helpers by reference (not closure) allows tests to spy on the
- * handler object's methods and have the spy intercepted correctly.
- */
-export function createMessageHandler(helpers: TerminalHelpers) {
+export function createMessageHandler() {
   const resizeStates: TerminalResizeStates = new WeakMap();
 
   return function message(ws: ServerWebSocket<WebSocketData>, msg: string | Buffer): void {
@@ -222,7 +209,7 @@ export function createMessageHandler(helpers: TerminalHelpers) {
           typeof data.rows === "number"
         ) {
           if (!ws.data.user) {
-            helpers.sendTerminalAuthError(
+            sendTerminalAuthError(
               ws,
               "Authenticated user context is required for terminal resize",
             );
