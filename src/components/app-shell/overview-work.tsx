@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { DataList, ErrorState, LoadingState, type ActionMenuItem, type WebAppRoute } from "@pablozaiden/webapp/web";
+import { DataList, LoadingState, type ActionMenuItem, type WebAppRoute } from "@pablozaiden/webapp/web";
 import type { Automation, Chat, Workspace } from "@/shared";
 import {
   buildActiveWorkSidebarItems,
@@ -12,7 +12,7 @@ import { OverviewAutomationRow } from "./overview-automations";
 import { OverviewWorkItem } from "./overview-work-item";
 import { ControlRequestRow } from "../control/control-requests";
 import { usePendingControlRequests } from "../control/use-pending-control-requests";
-import { ActivityIcon, Button } from "../common";
+import { ActivityIcon } from "../common";
 import { DestinationIcon, DestinationSection } from "./destination-section";
 
 const RECENT_ACTIVITY_LIMIT = 10;
@@ -65,10 +65,8 @@ export function OverviewWork({
 
   return (
     <>
-      {hasAttentionItems || approvalsInitiallyLoading || approvals.error ? (
+      {hasAttentionItems || approvalsInitiallyLoading ? (
         <DestinationSection title="Needs attention" icon={<DestinationIcon name="alert" />} actions={attentionAction}>
-          {approvals.error ? <ErrorState title="Could not load approvals" description={String(approvals.error)}
-            action={<Button disabled={approvals.loading} onClick={() => void approvals.refresh()}>Retry</Button>} /> : null}
           {approvalsInitiallyLoading ? <LoadingState title="Loading approvals" /> : null}
           {hasAttentionItems ? (
             <DataList>

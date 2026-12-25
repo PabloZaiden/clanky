@@ -37,8 +37,13 @@ async function authRequest(baseUrl: string, path: string, body: object, signal?:
     body: JSON.stringify(body),
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   }));
-  const value: unknown = await response.json();
   if (!response.ok) {
+    let value: unknown;
+    try {
+      value = await response.json();
+    } catch {
+      value = undefined;
+    }
     const parsed = z.object({
       error: z.string(),
       error_description: z.string().optional(),
@@ -50,7 +55,7 @@ async function authRequest(baseUrl: string, path: string, body: object, signal?:
       response.status,
     );
   }
-  return value;
+  return await response.json();
 }
 
 function tokenCredentials(baseUrl: string, clientId: string, value: unknown): WebAppClientCredentials {
