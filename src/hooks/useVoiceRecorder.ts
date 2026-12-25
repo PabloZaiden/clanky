@@ -56,10 +56,6 @@ function getErrorName(error: unknown): string | undefined {
   return undefined;
 }
 
-function isAbortError(error: unknown): boolean {
-  return getErrorName(error) === "AbortError";
-}
-
 function getRecordingErrorMessage(error: unknown): string {
   switch (getErrorName(error)) {
     case "NotAllowedError":
@@ -196,10 +192,12 @@ export function useVoiceRecorder({
       setError(null);
       setStatus("idle");
     } catch (transcriptionError) {
-      if (controller.signal.aborted || isAbortError(transcriptionError)) {
+      if (!mountedRef.current || controller.signal.aborted) {
         return;
       }
-      fail(transcriptionError instanceof Error ? transcriptionError.message : String(transcriptionError));
+      fail(getErrorName(transcriptionError) === "AbortError"
+        ? "Transcription was interrupted."
+        : transcriptionError instanceof Error ? transcriptionError.message : String(transcriptionError));
     } finally {
       if (requestControllerRef.current === controller) {
         requestControllerRef.current = null;

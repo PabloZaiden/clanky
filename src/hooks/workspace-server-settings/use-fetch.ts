@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ConnectionStatus } from "@/shared/settings";
 import type { Workspace } from "@/shared/workspace";
-import { log } from "@pablozaiden/webapp/web";
+import { log, useAsyncOperation } from "@pablozaiden/webapp/web";
 import { apiRequest } from "../../lib/api-client";
 
 export function useWorkspaceFetch(workspaceId: string | null) {
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [status, setStatus] = useState<ConnectionStatus | null>(null);
-  const [loading, setLoading] = useState(true);
+  const { pending: loading, start, finish, invalidate } = useAsyncOperation({ initialPending: !!workspaceId });
   const [error, setError] = useState<string | null>(null);
   const workspaceRequest = useRef<AbortController | null>(null);
   const statusRequest = useRef<AbortController | null>(null);
@@ -23,10 +23,11 @@ export function useWorkspaceFetch(workspaceId: string | null) {
     statusRequestGeneration.current += 1;
 
     return () => {
+      invalidate();
       workspaceRequest.current?.abort();
       statusRequest.current?.abort();
     };
-  }, [workspaceId]);
+  }, [workspaceId, invalidate]);
 
   const fetchWorkspace = useCallback(async () => {
     if (!workspaceId) {
@@ -96,11 +97,15 @@ export function useWorkspaceFetch(workspaceId: string | null) {
   }, [workspaceId]);
 
   const refresh = useCallback(async () => {
-    setLoading(true);
+    const operation = start({ replace: true });
+    if (!operation) return;
     setError(null);
-    await Promise.all([fetchWorkspace(), fetchStatus()]);
-    setLoading(false);
-  }, [fetchWorkspace, fetchStatus]);
+    try {
+      await Promise.all([fetchWorkspace(), fetchStatus()]);
+    } finally {
+      finish(operation);
+    }
+  }, [fetchWorkspace, fetchStatus, start, finish]);
 
-  return { workspace, setWorkspace, status, setStatus, loading, setLoading, error, setError, fetchWorkspace, fetchStatus, refresh };
+  return { workspace, setWorkspace, status, setStatus, loading, error, setError, fetchWorkspace, fetchStatus, refresh };
 }

@@ -29,7 +29,6 @@ export function useWorkspaceServerSettings(workspaceId: string | null) {
     status,
     setStatus,
     loading,
-    setLoading,
     error,
     setError,
     fetchWorkspace,
@@ -56,9 +55,8 @@ export function useWorkspaceServerSettings(workspaceId: string | null) {
     } else {
       setWorkspace(null);
       setStatus(null);
-      setLoading(false);
     }
-  }, [workspaceId, refresh, setWorkspace, setStatus, setLoading]);
+  }, [workspaceId, refresh, setWorkspace, setStatus]);
 
   return {
     workspace,

@@ -93,18 +93,11 @@ export function useEnvironmentTemplates({
   }, [executionHost]);
 
   useEffect(() => {
-    if (!executionHost) {
-      setTemplates([]);
-      setTemplatesError(null);
-      setTemplatesLoading(false);
-      return;
-    }
-
     void refreshTemplates();
-  }, [executionHost, refreshTemplates]);
+  }, [refreshTemplates]);
 
   return {
-    templates,
+    templates: executionHost ? templates : [],
     templatesLoading,
     templatesError,
     refreshTemplates,
