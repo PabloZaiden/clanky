@@ -190,7 +190,7 @@ jobs:
 
   deploy:
     if: >-
-      always()
+      !cancelled()
       && github.event_name != 'pull_request'
       && github.event_name != 'release'
       && github.ref == 'refs/heads/main'
@@ -235,6 +235,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          PREBUILT_SOURCES: ${{ inputs.prebuilt_sources }}
           SELECTED_SOURCES: ${{ inputs.prebuilt_sources || needs.build.outputs.sources }}
           SOURCE_REVISION: ${{ inputs.source_revision }}
           BUILD_VERSION: ${{ inputs.build_version }}
@@ -242,10 +243,16 @@ jobs:
           set -euo pipefail
           selected_latest="$(jq -r .latest.revision <<< "$SELECTED_SOURCES")"
           current="$(bun scripts/pages-sources.ts "$selected_latest")"
+          rebuild_stable="false"
           if [ "$current" != "$SELECTED_SOURCES" ]; then
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Skipping superseded frontend channel sources."
-            exit 0
+            if [ -n "$PREBUILT_SOURCES" ] && [ "$(jq -r .latest.revision <<< "$current")" = "$selected_latest" ]; then
+              rebuild_stable="true"
+              echo "::notice::Stable release changed while native builds ran; rebuilding stable snapshot before Pages deploy."
+            else
+              echo "publish=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::Skipping superseded frontend channel sources."
+              exit 0
+            fi
           fi
           if [ -n "$SOURCE_REVISION" ]; then
             manifest="$(gh release download latest --pattern release.json --output - --repo "$GH_REPO")"
@@ -284,7 +291,13 @@ jobs:
               fi
             fi
           fi
-          echo "publish=true" >> "$GITHUB_OUTPUT"
+          {
+            echo "publish=true"
+            echo "rebuild_stable=$rebuild_stable"
+            echo "sources=$current"
+            echo "stable_revision=$(jq -r .stable.revision <<< "$current")"
+            echo "stable_version=$(jq -r .stable.version <<< "$current")"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Configure Pages
         if: steps.revision.outputs.publish == 'true'
@@ -296,6 +309,43 @@ jobs:
         with:
           name: browser-clients
           path: dist/pages
+
+      - name: Checkout refreshed stable release source
+        if: steps.revision.outputs.publish == 'true' && steps.revision.outputs.rebuild_stable == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.revision.outputs.stable_revision }}
+          path: dist/pages-stable-source
+
+      - name: Rebuild refreshed stable snapshot and reassemble channels
+        if: steps.revision.outputs.publish == 'true' && steps.revision.outputs.rebuild_stable == 'true'
+        env:
+          CURRENT_SOURCES: ${{ steps.revision.outputs.sources }}
+          STABLE_REVISION: ${{ steps.revision.outputs.stable_revision }}
+          STABLE_VERSION: ${{ steps.revision.outputs.stable_version }}
+          BUILD_VERSION: ${{ inputs.build_version }}
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/pages"
+          mkdir -p "$RUNNER_TEMP/pages"
+          cp -R dist/pages/latest "$RUNNER_TEMP/pages/latest"
+          bun install --cwd dist/pages-stable-source --frozen-lockfile
+          (
+            cd dist/pages-stable-source
+            GITHUB_SHA="$STABLE_REVISION" bun run build:pages "$STABLE_VERSION"
+          )
+          cp -R dist/pages-stable-source/dist/pages "$RUNNER_TEMP/pages/stable"
+          bun scripts/assemble-pages.ts "$RUNNER_TEMP/pages/stable" "$RUNNER_TEMP/pages/latest"
+          snapshots="$(jq -cn \
+            --slurpfile stable dist/pages/stable/build-info.json \
+            --slurpfile latest dist/pages/latest/build-info.json \
+            '{stable: $stable[0], latest: $latest[0]}')"
+          jq -e --argjson sources "$CURRENT_SOURCES" --arg version "$BUILD_VERSION" '
+            .stable.revision == $sources.stable.revision
+            and .stable.version == $sources.stable.version
+            and .latest.revision == $sources.latest.revision
+            and ($version == "" or .latest.version == $version)
+          ' <<< "$snapshots"
 
       - name: Add completed Mac update feeds
         if: steps.revision.outputs.publish == 'true'

@@ -601,7 +601,7 @@ jobs:
     name: Publish completed main site and feeds
     needs: [metadata, binaries, docker, publish-apple-apps, pages-build]
     if: >-
-      always()
+      !cancelled()
       && github.event_name != 'release'
       && needs.metadata.result == 'success'
       && needs.metadata.outputs.publish == 'true'
