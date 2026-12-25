@@ -41,7 +41,8 @@ async function authRequest(baseUrl: string, path: string, body: object, signal?:
     let value: unknown;
     try {
       value = await response.json();
-    } catch {
+    } catch (error) {
+      if (signal?.aborted || !(error instanceof SyntaxError)) throw error;
       value = undefined;
     }
     const parsed = z.object({

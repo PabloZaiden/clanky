@@ -85,6 +85,7 @@ export interface ShellMainContentProps {
   workspacesLoading: boolean;
   workspacesSaving: boolean;
   workspaceError: string | null;
+  workspacesInitialLoadError: string | null;
 
   // Selections
   selectedChat: Chat | null;
@@ -843,6 +844,9 @@ function renderMainContent(props: ShellMainContentProps) {
       automations={automations.automations}
       workspaceGroups={workspaceGroups}
       sidebarWorkspaceGroups={sidebarWorkspaceGroups}
+      workspacesLoading={props.workspacesLoading}
+      workspacesLoadError={props.workspacesInitialLoadError}
+      onRetryWorkspaces={props.refreshWorkspaces}
       onNavigate={navigateWithinShell}
       provisioningJobs={props.provisioning.jobs}
       onDismissAllProvisioningJobs={props.provisioning.dismissAllJobs}
