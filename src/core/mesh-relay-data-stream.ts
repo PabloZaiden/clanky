@@ -10,6 +10,7 @@
 
 import { utf8ByteLength } from "@/shared/encoding";
 import type { CollaborationClientLogger } from "../client-sdk/collaboration/types";
+import { WorkspaceDirectReadySchema, type WorkspaceDirectReady } from "@/contracts/schemas/mesh-client";
 import { MeshRelayStreamReadyFrameSchema } from "@/contracts/schemas/mesh-relay";
 import { MESH_RELAY_STREAM_PATH } from "@/shared/mesh-relay";
 import type { MeshProtocolVersion } from "@/shared/mesh-protocol";
@@ -338,7 +339,7 @@ export interface OpenMeshDataStreamOptions {
   streamId: string;
   protocolVersion: MeshProtocolVersion;
   openingFrame?: string;
-  verifyReady?(value: unknown): Promise<void>;
+  verifyReady?(value: WorkspaceDirectReady): Promise<void>;
   timeoutMs?: number;
   signal?: AbortSignal;
   socketFactory?: MeshRelayClientSocketFactory;
@@ -468,10 +469,9 @@ export async function openMeshDataStream(
       ));
       return;
     }
-    const readyValue = options.verifyReady && parsed && typeof parsed === "object" && "signature" in parsed
-      ? Object.fromEntries(Object.entries(parsed).filter(([key]) => key !== "signature"))
-      : parsed;
-    const result = MeshRelayStreamReadyFrameSchema.safeParse(readyValue);
+    const { verifyReady } = options;
+    const direct = verifyReady ? WorkspaceDirectReadySchema.safeParse(parsed) : undefined;
+    const result = direct ?? MeshRelayStreamReadyFrameSchema.safeParse(parsed);
     if (
       !result.success
       || result.data.streamId !== options.streamId
@@ -493,8 +493,8 @@ export async function openMeshDataStream(
       options.logger,
     );
     const opened = stream;
-    if (options.verifyReady) {
-      void options.verifyReady(parsed).then(() => finish(opened), fail);
+    if (verifyReady && direct?.success) {
+      void verifyReady(direct.data).then(() => finish(opened), fail);
     } else finish(opened);
   }
 

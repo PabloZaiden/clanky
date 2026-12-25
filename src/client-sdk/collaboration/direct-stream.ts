@@ -1,5 +1,5 @@
 import {
-  WORKSPACE_DIRECT_PATH, WORKSPACE_DIRECT_PROTOCOL_VERSION, WorkspaceDirectReadySchema, workspaceDirectReadyPayload,
+  WORKSPACE_DIRECT_PATH, WORKSPACE_DIRECT_PROTOCOL_VERSION, workspaceDirectReadyPayload,
 } from "@/contracts/schemas/mesh-client";
 import type { MeshRelayPeerIdentity } from "@/shared/mesh-relay";
 import { DomainError } from "../../domain/domain-error";
@@ -41,8 +41,7 @@ export async function openWorkspaceDirectStream(input: {
       headers: input.headers,
     }),
     signal: input.signal, logger: input.logger,
-    verifyReady: async (raw) => {
-      const ready = WorkspaceDirectReadySchema.parse(raw);
+    verifyReady: async (ready) => {
       if (await getClientKeyFingerprint(input.controller.publicKey) !== input.controller.fingerprint) {
         throw new DomainError("collaboration_controller_mismatch", "The direct controller identity does not match the invitation.");
       }
