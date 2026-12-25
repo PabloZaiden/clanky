@@ -131,27 +131,6 @@ export async function addWorktreeForRemoteBranch(
   );
 }
 
-export async function removeWorktree(
-  executor: CommandExecutor,
-  repoDirectory: string,
-  worktreePath: string,
-  options?: { force?: boolean }
-): Promise<void> {
-  const absoluteRepoDirectory = await resolveGitDirectory(executor, repoDirectory);
-  const managedWorktreePath = new ManagedPathService().assertManagedWorktreePath(absoluteRepoDirectory, worktreePath);
-  const args = ["worktree", "remove", managedWorktreePath];
-  if (options?.force) {
-    args.push("--force");
-  }
-
-  const result = await runWorktreeGitCommand(executor, absoluteRepoDirectory, args);
-  if (!result.success) {
-    throw gitError(`Failed to remove worktree at ${managedWorktreePath}`, result, args);
-  }
-
-  log.info(`[GitService] Removed worktree at ${managedWorktreePath}`);
-}
-
 export async function ensureWorktreeRemoved(
   executor: CommandExecutor,
   repoDirectory: string,
@@ -196,7 +175,7 @@ export async function ensureWorktreeRemoved(
 export async function listWorktrees(
   executor: CommandExecutor,
   repoDirectory: string
-): Promise<Array<{ path: string; head: string; branch: string }>> {
+): Promise<Array<{ path: string; branch: string }>> {
   const listArgs = ["worktree", "list", "--porcelain"];
   const result = await runWorktreeGitCommand(executor, repoDirectory, listArgs);
   if (!result.success) {
@@ -206,20 +185,17 @@ export async function listWorktrees(
   const output = result.stdout.replace(/\r\n/g, "\n");
   if (!output) return [];
 
-  const entries: Array<{ path: string; head: string; branch: string }> = [];
+  const entries: Array<{ path: string; branch: string }> = [];
   const blocks = output.split("\n\n");
 
   for (const block of blocks) {
     const lines = block.split("\n");
     let path = "";
-    let head = "";
     let branch = "";
 
     for (const line of lines) {
       if (line.startsWith("worktree ")) {
         path = line.substring("worktree ".length);
-      } else if (line.startsWith("HEAD ")) {
-        head = line.substring("HEAD ".length);
       } else if (line.startsWith("branch ")) {
         const ref = line.substring("branch ".length);
         branch = ref.replace(/^refs\/heads\//, "");
@@ -227,7 +203,7 @@ export async function listWorktrees(
     }
 
     if (path) {
-      entries.push({ path, head, branch });
+      entries.push({ path, branch });
     }
   }
 
@@ -318,13 +294,11 @@ export async function ensureWorktreeExcluded(
   log.info("[GitService] Created .git/info/exclude with Clanky-managed directory entries");
 }
 
-// ─── Path-comparison helpers (exported for use in GitService facade) ─────────
-
-export function worktreePathComparisonKey(worktreePath: string): string {
+function worktreePathComparisonKey(worktreePath: string): string {
   return normalizeExecutionPath(worktreePath);
 }
 
-export async function getComparableWorktreePaths(
+async function getComparableWorktreePaths(
   executor: CommandExecutor,
   worktreePath: string
 ): Promise<Set<string>> {

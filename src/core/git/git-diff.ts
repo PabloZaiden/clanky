@@ -1,18 +1,6 @@
 import type { CommandExecutor } from "../command-executor";
 import { runGitCommand, gitError } from "./git-core";
-import type { FileDiff, FileDiffWithContent } from "./git-types";
-
-export async function getDiff(
-  executor: CommandExecutor,
-  directory: string,
-  baseBranch: string
-): Promise<FileDiff[]> {
-  const diffBase = await resolveDiffBaseRef(executor, directory, baseBranch);
-  if (!diffBase) {
-    return [];
-  }
-  return getDiffForBase(executor, directory, diffBase);
-}
+import type { FileDiff } from "./git-types";
 
 async function getDiffForBase(
   executor: CommandExecutor,
@@ -45,7 +33,7 @@ async function getDiffForBase(
       ...(change === "R" ? { oldPath: sourcePath } : {}),
     });
   }
-  const stats = parseNullDelimitedNumstat(entries.slice(index).join("\0"));
+  const stats = parseNullDelimitedNumstat(entries, index);
   return diffs.map((file) => {
     const counts = stats.get(file.path);
     if (!counts) throw new Error("Git returned a changed file without its statistics.");
@@ -53,10 +41,9 @@ async function getDiffForBase(
   });
 }
 
-function parseNullDelimitedNumstat(output: string): Map<string, { additions: number; deletions: number }> {
-  const entries = output.split("\0");
+function parseNullDelimitedNumstat(entries: string[], index: number): Map<string, { additions: number; deletions: number }> {
   const stats = new Map<string, { additions: number; deletions: number }>();
-  for (let index = 0; index < entries.length - 1;) {
+  while (index < entries.length - 1) {
     const entry = entries[index++]!;
     const firstTab = entry.indexOf("\t");
     const secondTab = entry.indexOf("\t", firstTab + 1);
@@ -186,95 +173,13 @@ export async function getWorkingTreeFileDiff(
     throw gitError("Failed to read the file patch", result, args);
   }
   if (tracked && untracked && !result.stdout) return null;
-  const stats = parseNullDelimitedNumstat(result.stdout).get(path);
+  const entries = result.stdout.split("\0");
+  const stats = parseNullDelimitedNumstat(entries, 0).get(path);
   if (!stats) throw new Error("The file changed while its patch was being read; refresh the change list.");
   return {
     ...(tracked ?? { path, status: "added" as const }), ...stats,
-    patch: result.stdout.slice(result.stdout.lastIndexOf("\0") + 1),
+    patch: entries.at(-1)!,
   };
-}
-
-export async function getDiffSummary(
-  executor: CommandExecutor,
-  directory: string,
-  baseBranch: string
-): Promise<{ files: number; insertions: number; deletions: number }> {
-  const diffBase = await resolveDiffBaseRef(executor, directory, baseBranch);
-  if (!diffBase) {
-    return { files: 0, insertions: 0, deletions: 0 };
-  }
-  const args = ["diff", "--numstat", "-z", diffBase, "--"];
-  const result = await runGitCommand(executor, directory, args);
-  if (!result.success) {
-    throw gitError("Failed to get diff summary", result, args);
-  }
-
-  const stats = parseNullDelimitedNumstat(result.stdout);
-  let insertions = 0;
-  let deletions = 0;
-  for (const file of stats.values()) {
-    insertions += file.additions;
-    deletions += file.deletions;
-  }
-  return { files: stats.size, insertions, deletions };
-}
-
-export async function getFileDiffContent(
-  executor: CommandExecutor,
-  directory: string,
-  baseBranch: string,
-  filePath: string
-): Promise<string> {
-  const diffBase = await resolveDiffBaseRef(executor, directory, baseBranch);
-  if (!diffBase) {
-    return "";
-  }
-  const diffArgs = ["diff", diffBase, "--", filePath];
-  const result = await runGitCommand(executor, directory, diffArgs);
-  if (!result.success) {
-    throw gitError("Failed to get file diff", result, diffArgs);
-  }
-  return result.stdout;
-}
-
-export async function getDiffWithContent(
-  executor: CommandExecutor,
-  directory: string,
-  baseBranch: string
-): Promise<FileDiffWithContent[]> {
-  const diffBase = await resolveDiffBaseRef(executor, directory, baseBranch);
-  if (!diffBase) {
-    return [];
-  }
-  const diffs = await getDiffForBase(executor, directory, diffBase);
-
-  const result = await runGitCommand(executor, directory, ["diff", diffBase]);
-
-  if (!result.success) {
-    return diffs;
-  }
-
-  const fullDiff = result.stdout.replace(/\r\n/g, "\n");
-  const diffsWithContent: FileDiffWithContent[] = [];
-
-  const fileSections = fullDiff.split(/^diff --git /m).filter(Boolean);
-
-  for (const diff of diffs) {
-    const section = fileSections.find((s) => {
-      const headerMatch = s.match(/^a\/(.+?) b\/(.+?)[\r\n]/);
-      if (headerMatch) {
-        return headerMatch[1] === diff.path || headerMatch[2] === diff.path;
-      }
-      return false;
-    });
-
-    diffsWithContent.push({
-      ...diff,
-      patch: section ? `diff --git ${section}` : undefined,
-    });
-  }
-
-  return diffsWithContent;
 }
 
 async function resolveDiffBaseRef(

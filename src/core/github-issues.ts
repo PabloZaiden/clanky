@@ -3,6 +3,7 @@
  */
 
 import type { GitHubIssueSummary } from "@/contracts";
+import { isReadRecord as isRecord } from "@/shared/record";
 import type { CommandExecutor } from "./command-executor";
 import { DomainError } from "../domain/domain-error";
 import { normalizeGitHubRepositoryUrl } from "../lib/github-repository-url";
@@ -38,10 +39,6 @@ function getGitHubRepositorySlug(repositoryUrl: string): string {
   }
 
   return repositoryParts.join("/");
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function parseGitHubIssues(rawOutput: string): GitHubIssueSummary[] {

@@ -79,13 +79,6 @@ export interface ExecutionHostCommandContext {
   sshKeyTarget?: SshKeyAccessTarget;
 }
 
-export interface ExecutionHostServiceDependencies {
-  refreshMeshWorkerHealth?: (
-    userId: string,
-    workerNodeId: string,
-  ) => Promise<void>;
-}
-
 function assertCurrentBinding(
   binding: ExecutionHostBinding,
   persisted: PersistedExecutionHost | null,
@@ -116,20 +109,25 @@ function assertExecutionHostAllowedInCurrentMode(ref: ExecutionHostRef): void {
   }
 }
 
+function capabilityUnavailableError(
+  capability: ExecutionHostCapabilityId,
+  requiredVersion: number | undefined,
+  actualVersion: number | undefined,
+): DomainError {
+  return new DomainError(
+    "execution_host_capability_unavailable",
+    `The selected execution host does not provide the ${capability} capability.`,
+    {
+      details: {
+        capability,
+        requiredVersion: requiredVersion ?? 1,
+        actualVersion: actualVersion ?? 0,
+      },
+    },
+  );
+}
+
 export class ExecutionHostService {
-  private readonly refreshMeshWorkerHealth: (
-    userId: string,
-    workerNodeId: string,
-  ) => Promise<void>;
-
-  constructor(dependencies: ExecutionHostServiceDependencies = {}) {
-    this.refreshMeshWorkerHealth =
-      dependencies.refreshMeshWorkerHealth
-      ?? (async (userId, workerNodeId) => {
-        await meshHealthService.refreshWorker(userId, workerNodeId);
-      });
-  }
-
   async validateBinding(
     binding: ExecutionHostBinding,
     userId: string = requireExecutionOwnerUserId(),
@@ -162,16 +160,10 @@ export class ExecutionHostService {
       capability,
       minimumVersion,
     )) {
-      throw new DomainError(
-        "execution_host_capability_unavailable",
-        `The selected execution host does not provide the ${capability} capability.`,
-        {
-          details: {
-            capability,
-            requiredVersion: minimumVersion ?? 1,
-            actualVersion: persisted.runtime.capabilities[capability] ?? 0,
-          },
-        },
+      throw capabilityUnavailableError(
+        capability,
+        minimumVersion,
+        persisted.runtime.capabilities[capability],
       );
     }
     return persisted;
@@ -310,14 +302,12 @@ export class ExecutionHostService {
     };
   }
 
-  async requireCapability(
+  async requireDescriptor(
     ref: ExecutionHostRef,
-    capability: ExecutionHostCapabilityId,
     scope: ExecutionHostScope,
-    userId: string = requireExecutionOwnerUserId(),
-    minimumVersion?: number,
+    userId: string,
   ): Promise<ExecutionHostDescriptor> {
-    let descriptor = (await this.listHosts(scope, { userId }))
+    const descriptor = (await this.listHosts(scope, { userId }))
       .find((candidate) => executionHostRefsEqual(candidate.ref, ref));
     if (!descriptor) {
       throw new DomainError(
@@ -325,11 +315,22 @@ export class ExecutionHostService {
         "The selected execution host is unavailable.",
       );
     }
+    return descriptor;
+  }
+
+  async requireCapability(
+    ref: ExecutionHostRef,
+    capability: ExecutionHostCapabilityId,
+    scope: ExecutionHostScope,
+    userId: string = requireExecutionOwnerUserId(),
+    minimumVersion?: number,
+  ): Promise<ExecutionHostDescriptor> {
+    let descriptor: ExecutionHostDescriptor | undefined = await this.requireDescriptor(ref, scope, userId);
 
     if (!supportsExecutionHostCapability(descriptor.capabilities, capability, minimumVersion)
       && ref.kind === "mesh") {
       try {
-        await this.refreshMeshWorkerHealth(userId, ref.nodeId);
+        await meshHealthService.refreshWorker(userId, ref.nodeId);
         descriptor = (await this.listHosts(scope, { userId }))
           .find((candidate) => executionHostRefsEqual(candidate.ref, ref));
       } catch (error) {
@@ -346,16 +347,10 @@ export class ExecutionHostService {
       capability,
       minimumVersion,
     )) {
-      throw new DomainError(
-        "execution_host_capability_unavailable",
-        `The selected execution host does not provide the ${capability} capability.`,
-        {
-          details: {
-            capability,
-            requiredVersion: minimumVersion ?? 1,
-            actualVersion: descriptor?.capabilities[capability] ?? 0,
-          },
-        },
+      throw capabilityUnavailableError(
+        capability,
+        minimumVersion,
+        descriptor?.capabilities[capability],
       );
     }
     return descriptor;
@@ -518,14 +513,7 @@ export class ExecutionHostService {
     scope: ExecutionHostScope,
     userId: string = requireExecutionOwnerUserId(),
   ): Promise<AgentProvider> {
-    const descriptor = (await this.listHosts(scope, { userId }))
-      .find((candidate) => executionHostRefsEqual(candidate.ref, ref));
-    if (!descriptor) {
-      throw new DomainError(
-        "execution_host_unavailable",
-        "The selected execution host is unavailable.",
-      );
-    }
+    const descriptor = await this.requireDescriptor(ref, scope, userId);
     return getExecutionHostAgentProvider(descriptor);
   }
 

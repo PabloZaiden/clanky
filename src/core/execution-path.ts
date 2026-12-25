@@ -7,7 +7,7 @@ import { posix } from "node:path";
 export type ExecutionPathStyle = "posix";
 
 export class ExecutionPathError extends Error {
-  readonly code: "invalid_root" | "invalid_path" | "outside_root";
+  readonly code: "invalid_root" | "invalid_path";
 
   constructor(code: ExecutionPathError["code"], message: string) {
     super(message);
@@ -53,14 +53,6 @@ export function isExecutionPathWithinRoot(root: string, candidate: string): bool
     || (relative !== ".." && !relative.startsWith("../") && !posix.isAbsolute(relative));
 }
 
-export function resolveExecutionPath(root: string, requested: string): string {
-  const resolved = resolveExecutionPathUnscoped(root, requested);
-  if (!isExecutionPathWithinRoot(normalizeExecutionRoot(root), resolved)) {
-    throw new ExecutionPathError("outside_root", "Requested path must stay within the execution root.");
-  }
-  return resolved;
-}
-
 export function resolveExecutionPathUnscoped(root: string, requested: string): string {
   return posix.resolve(normalizeExecutionRoot(root), assertPathValue(requested, "Requested path"));
 }
@@ -71,15 +63,6 @@ export function resolveExecutionPathFromDirectory(directory: string, requested: 
   return posix.isAbsolute(normalizedRequested)
     ? normalizedRequested
     : normalizePathValue(posix.join(normalizedDirectory, normalizedRequested));
-}
-
-export function resolveExecutionPathWithinDirectory(directory: string, requested: string): string {
-  const normalizedDirectory = normalizeExecutionPath(directory);
-  const resolved = resolveExecutionPathFromDirectory(normalizedDirectory, requested);
-  if (!isExecutionPathWithinRoot(normalizedDirectory, resolved)) {
-    throw new ExecutionPathError("outside_root", "Requested path must stay within the execution directory.");
-  }
-  return resolved;
 }
 
 export function executionPathsEqual(left: string, right: string): boolean {

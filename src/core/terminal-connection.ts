@@ -304,7 +304,7 @@ export async function createTerminalConnection(
       sessionId,
       resolved.workspace.id,
     );
-    credential = await managedCredentialService.ensureCredentialForRuntime(identity, "recreate");
+    credential = await managedCredentialService.ensureCredentialForRuntime(identity);
     environment = buildManagedContextEnvironment(credential);
   }
   environment = mergeRuntimeEnvironment(environment, sshEnvironment);
@@ -360,7 +360,7 @@ export async function createMeshTerminalAttachment(
       : { kind: "host", host });
     if (!workspace) return { environment: ssh };
     const identity = await managedContextIdentityResolver.forTerminalSession(config.id, workspace.id);
-    const credential = await managedCredentialService.ensureCredentialForRuntime(identity, "recreate");
+    const credential = await managedCredentialService.ensureCredentialForRuntime(identity);
     return {
       environment: mergeRuntimeEnvironment(buildManagedContextEnvironment(credential), ssh),
       cleanupFailedLaunch: credential

@@ -3,13 +3,13 @@
  */
 
 import { createLogger } from "@pablozaiden/webapp/server";
+import { isReadRecord } from "@/shared/record";
 import { readRevision } from "../client-sdk/collaboration/resource-read";
 
 const log = createLogger("core:live-voice-latency");
 
 function record(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown> : undefined;
+  return isReadRecord(value) ? value : undefined;
 }
 
 function counter(value: unknown): number | null {

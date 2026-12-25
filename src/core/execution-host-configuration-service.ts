@@ -11,7 +11,6 @@ import { executionHostRefsEqual } from "@/shared/execution-host";
 import { setLocalMeshExecutionConfiguration } from "../persistence/mesh-node-identity";
 import { DomainError } from "../domain/domain-error";
 import { executionHostService } from "./execution-host-service";
-import { requireCurrentUserId } from "../context/user-context";
 
 export class ExecutionHostConfigurationService {
   async updateNodeDefaults(
@@ -21,7 +20,7 @@ export class ExecutionHostConfigurationService {
       preferredModel: ExecutionHostModelConfig | null;
       expectedRevision: number;
     },
-    userId: string = requireCurrentUserId(),
+    userId: string,
   ): Promise<ExecutionHostDescriptor> {
     if (ref.kind !== "local") {
       throw new DomainError(
@@ -30,14 +29,7 @@ export class ExecutionHostConfigurationService {
       );
     }
 
-    const current = (await executionHostService.listHosts("global", { userId }))
-      .find((candidate) => executionHostRefsEqual(candidate.ref, ref));
-    if (!current) {
-      throw new DomainError(
-        "execution_host_unavailable",
-        "The selected execution host is unavailable.",
-      );
-    }
+    await executionHostService.requireDescriptor(ref, "global", userId);
     const repositoriesBasePath = input.repositoriesBasePath?.trim() || null;
     if (repositoriesBasePath) {
       await executionHostService.assertDirectoryExists(ref, repositoriesBasePath, {

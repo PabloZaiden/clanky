@@ -236,34 +236,16 @@ export async function hasUncommittedChanges(executor: CommandExecutor, directory
   return hasChanges;
 }
 
-export async function getChangedFiles(executor: CommandExecutor, directory: string): Promise<string[]> {
-  const args = ["status", "--porcelain"];
-  const result = await runGitCommand(executor, directory, args);
-  if (!result.success) {
-    throw gitError("Failed to get changed files", result, args);
-  }
-
-  const lines = result.stdout.replace(/\r\n/g, "\n").trimEnd().split("\n").filter(Boolean);
-  return lines.map((line) => {
-    const match = line.match(/^..\s+(.+?)(?:\s+->\s+(.+))?$/);
-    if (match) {
-      return match[2] ?? match[1] ?? line.slice(3).trim();
-    }
-    return line.slice(3).trim();
-  });
-}
-
 export async function branchExists(
   executor: CommandExecutor,
   directory: string,
   branchName: string,
-  options: { allowFailure?: boolean } = { allowFailure: true }
 ): Promise<boolean> {
   const result = await runGitCommand(
     executor,
     directory,
     ["rev-parse", "--verify", branchName],
-    { allowFailure: options.allowFailure ?? true }
+    { allowFailure: true }
   );
   return result.success;
 }
@@ -424,43 +406,4 @@ export async function getBranchUpstream(
     throw gitError(`Failed to get upstream for branch ${branchName}`, result, args);
   }
   return result.stdout.trim() || null;
-}
-
-export async function hasStagedChanges(executor: CommandExecutor, directory: string): Promise<boolean> {
-  const args = ["diff", "--cached", "--quiet"];
-  const result = await runGitCommand(
-    executor,
-    directory,
-    args,
-    { allowFailure: true },
-  );
-  if (result.exitCode === 0) {
-    return false;
-  }
-  if (result.exitCode === 1) {
-    return true;
-  }
-  throw gitError("Failed to check for staged changes", result, args);
-}
-
-export async function isAncestor(
-  executor: CommandExecutor,
-  directory: string,
-  ancestorRef: string,
-  descendantRef: string
-): Promise<boolean> {
-  const result = await runGitCommand(
-    executor,
-    directory,
-    ["merge-base", "--is-ancestor", ancestorRef, descendantRef],
-    { allowFailure: true }
-  );
-  return result.success;
-}
-
-export async function getConflictedFiles(executor: CommandExecutor, directory: string): Promise<string[]> {
-  const args = ["diff", "--name-only", "--diff-filter=U", "-z", "--"];
-  const result = await runGitCommand(executor, directory, args);
-  if (!result.success) throw gitError("Could not inspect unmerged paths", result, args);
-  return result.stdout.split("\0").filter(Boolean);
 }

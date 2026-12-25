@@ -28,8 +28,5 @@ export function parseEnvironmentTemplatesOutput(stdout: string): EnvironmentTemp
     throw new Error(`Failed to validate environment templates output: ${result.error.issues[0]?.message ?? "invalid format"}`);
   }
 
-  return result.data.map((template) => ({
-    ...template,
-    languages: [...template.languages],
-  }));
+  return result.data;
 }

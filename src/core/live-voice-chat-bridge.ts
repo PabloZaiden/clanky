@@ -7,6 +7,7 @@ import { createLogger } from "@pablozaiden/webapp/server";
 import type { CurrentUser } from "@/platform/contracts";
 import type { Chat, ChatEvent, PersistedMessage } from "@/shared";
 import type { InlineMessageAttachment } from "@/shared/message-attachments";
+import { isReadRecord as isRecord } from "@/shared/record";
 import { runWithCurrentUser } from "../context/user-context";
 import { chatManager } from "./chat-manager";
 import { chatEventEmitter } from "./event-emitter";
@@ -81,10 +82,6 @@ function truncateUtf8(text: string, maxBytes: number): string {
   const bytes = encoder.encode(text);
   if (bytes.length <= maxBytes) return text;
   return decoder.decode(bytes.slice(0, maxBytes)).replace(/\uFFFD$/u, "").trimEnd();
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
 /**
@@ -376,19 +373,12 @@ export function prepareLiveVoiceChatSession(
   };
 }
 
-export async function resolveEligibleLiveVoiceChat(
-  chatId: string,
-  continuity?: ChatVoiceContinuity,
-): Promise<{
-  chat: Chat;
-  target: LiveVoiceChatSessionTarget;
-  history: LiveVoiceHistoryMessage[];
-} | null> {
+export async function resolveEligibleLiveVoiceChat(chatId: string): Promise<Chat | null> {
   const chat = await chatManager.getChat(chatId);
   if (!chat || chat.config.scope !== "workspace" || chat.config.deletedAt) {
     return null;
   }
-  return prepareLiveVoiceChatSession(chat, continuity);
+  return chat;
 }
 
 function summarizeToolIntention(name: string): string {
@@ -931,6 +921,7 @@ export class LiveVoiceChatBridge {
       case "chat.status":
         this.handleChatStatus(event.status);
         return;
+      case "chat.interrupted":
       case "chat.error": {
         this.chatActive = false;
         const settled = this.consumePendingSettlement();
@@ -938,19 +929,11 @@ export class LiveVoiceChatBridge {
         this.enqueueAssistantTurn(settled.delegationId, settled.entries, { speakFinal: false, groupId });
         this.enqueueCommentary(
           settled.delegationId,
-          `The chat encountered an error: ${truncateUtf8(event.message, 300)}`,
+          event.type === "chat.error"
+            ? `The chat encountered an error: ${truncateUtf8(event.message, 300)}`
+            : "The chat turn was interrupted.",
           { groupId },
         );
-        this.currentIntention = null;
-        this.emitChatActivity();
-        return;
-      }
-      case "chat.interrupted": {
-        this.chatActive = false;
-        const settled = this.consumePendingSettlement();
-        const groupId = ++this.nextQueueGroupId;
-        this.enqueueAssistantTurn(settled.delegationId, settled.entries, { speakFinal: false, groupId });
-        this.enqueueCommentary(settled.delegationId, "The chat turn was interrupted.", { groupId });
         this.currentIntention = null;
         this.emitChatActivity();
         return;
@@ -1016,17 +999,7 @@ export class LiveVoiceChatBridge {
   }
 
   private schedulePendingSettlement(): void {
-    const previous = this.pendingSettlement;
-    if (previous) {
-      clearTimeout(previous.timer);
-      this.pendingSettlement = null;
-    }
-    const delegationId = previous?.delegationId ?? this.activeTurnDelegationId;
-    this.activeTurnDelegationId = null;
-    const entries = mergeSettlementEntries(
-      previous?.entries ?? [],
-      this.drainPendingAssistantMessages(),
-    );
+    const { delegationId, entries } = this.consumePendingSettlement();
     // Defer normal completion flush by one event-loop turn so synchronous
     // follow-up chat.error / chat.interrupted events emitted right after
     // updateState() can cancel commentary and keep the delegation ID.
@@ -1200,44 +1173,30 @@ export class LiveVoiceChatBridge {
       const chat = await chatManager.getChat(this.options.chatId);
       if (!chat || this.disposed) return;
 
+      const announce = (message: string): void => {
+        const groupId = ++this.nextQueueGroupId;
+        this.enqueueAssistantTurn(delegationId, bufferedMessages, { speakFinal: false, groupId });
+        this.enqueueCommentary(delegationId, message, { groupId });
+      };
+
       const pendingPermissions = (chat.state.pendingPermissionRequests ?? []).filter((item) => item.status === "pending");
       if (pendingPermissions.length > 0) {
         const names = pendingPermissions.map((item) => item.permission).slice(0, 3).join(", ");
-        const groupId = ++this.nextQueueGroupId;
-        this.enqueueAssistantTurn(delegationId, bufferedMessages, { speakFinal: false, groupId });
-        this.enqueueCommentary(
-          delegationId,
-          `The chat is waiting for your on-screen permission approval (${names}).`,
-          { groupId },
-        );
-        return;
+        return announce(`The chat is waiting for your on-screen permission approval (${names}).`);
       }
 
       const openQuestions = (chat.state.harness?.questions ?? []).filter((item) => item.status === "pending");
       const pendingSecrets = openQuestions.filter((item) => Boolean(item.secretIdentifier));
       if (pendingSecrets.length > 0) {
         const label = pendingSecrets[0]!.questions[0]?.header || pendingSecrets[0]!.questions[0]?.question || "a secret";
-        const groupId = ++this.nextQueueGroupId;
-        this.enqueueAssistantTurn(delegationId, bufferedMessages, { speakFinal: false, groupId });
-        this.enqueueCommentary(
-          delegationId,
+        return announce(
           `The chat needs a private secret (${truncateUtf8(label, 120)}). Please enter it using the private form on screen.`,
-          { groupId },
         );
-        return;
       }
 
-      const pendingQuestions = openQuestions.filter((item) => !item.secretIdentifier);
-      if (pendingQuestions.length > 0) {
-        const firstQuestion = pendingQuestions[0]!.questions[0]?.question ?? "a question";
-        const groupId = ++this.nextQueueGroupId;
-        this.enqueueAssistantTurn(delegationId, bufferedMessages, { speakFinal: false, groupId });
-        this.enqueueCommentary(
-          delegationId,
-          `The chat is waiting for your answer on screen: ${truncateUtf8(firstQuestion, 300)}`,
-          { groupId },
-        );
-        return;
+      if (openQuestions.length > 0) {
+        const firstQuestion = openQuestions[0]!.questions[0]?.question ?? "a question";
+        return announce(`The chat is waiting for your answer on screen: ${truncateUtf8(firstQuestion, 300)}`);
       }
 
       this.enqueueAssistantTurn(delegationId, bufferedMessages, { speakFinal: true });
@@ -1287,14 +1246,18 @@ export class LiveVoiceChatBridge {
     });
   }
 
+  private removeSidebandEvents(matches: (event: QueuedSidebandEvent) => boolean): void {
+    for (let index = this.sidebandQueue.length - 1; index >= 0; index--) {
+      if (matches(this.sidebandQueue[index]!)) {
+        const [removed] = this.sidebandQueue.splice(index, 1);
+        this.sidebandQueueBytes = Math.max(0, this.sidebandQueueBytes - removed!.bytes);
+      }
+    }
+  }
+
   private enqueueSidebandEvent(event: Omit<QueuedSidebandEvent, "bytes">): void {
     if (event.kind === "progress" || event.kind === "reply") {
-      for (let index = this.sidebandQueue.length - 1; index >= 0; index--) {
-        if (this.sidebandQueue[index]!.kind === "progress") {
-          const [removed] = this.sidebandQueue.splice(index, 1);
-          this.sidebandQueueBytes = Math.max(0, this.sidebandQueueBytes - removed!.bytes);
-        }
-      }
+      this.removeSidebandEvents((item) => item.kind === "progress");
     }
     const bytes = encoder.encode(event.content).length;
     this.sidebandQueue.push({ ...event, bytes });
@@ -1312,12 +1275,7 @@ export class LiveVoiceChatBridge {
       const hasOtherGroups = head.groupId !== undefined
         && this.sidebandQueue.some((item) => item.groupId !== head.groupId);
       if (hasOtherGroups) {
-        for (let index = this.sidebandQueue.length - 1; index >= 0; index--) {
-          if (this.sidebandQueue[index]!.groupId === head.groupId) {
-            const [removed] = this.sidebandQueue.splice(index, 1);
-            this.sidebandQueueBytes = Math.max(0, this.sidebandQueueBytes - removed!.bytes);
-          }
-        }
+        this.removeSidebandEvents((item) => item.groupId === head.groupId);
         continue;
       }
       const removed = this.sidebandQueue.shift()!;

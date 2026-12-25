@@ -15,6 +15,7 @@ import type {
   CommandExecutor,
   FileMoveResult,
   FileSystemMetadata,
+  FileSystemMetadataOptions,
 } from "./command-executor";
 import { createDirectoryDeferralPredicate, walkDirectoryTree } from "./directory-tree-walker";
 import {
@@ -163,12 +164,6 @@ export interface FileExplorerUploadChunkResult {
   nextOffset: number;
 }
 
-export interface FileExplorerUploadCompleteResult {
-  success: true;
-  file: WorkspaceFileEntry;
-  overwritten: boolean;
-}
-
 export interface FileExplorerUploadCancelResult {
   success: true;
   uploadId: string;
@@ -194,11 +189,6 @@ const MAX_UPLOAD_SESSIONS = 100;
 const FALLBACK_SEARCH_TIMEOUT_MS = 5_000;
 const FALLBACK_SEARCH_MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 const uploadSessions = new Map<string, FileExplorerUploadSession>();
-
-interface FileExplorerMetadataOptions {
-  includeContentHash?: boolean;
-  signal?: AbortSignal;
-}
 
 export async function resolveFileExplorerRootDirectory(
   executor: CommandExecutor,
@@ -240,8 +230,7 @@ export async function resolveFileExplorerRootDirectory(
 function toRelativePath(rootDirectory: string, absolutePath: string): string {
   const root = normalizeExecutionRoot(rootDirectory);
   const normalizedPath = normalizeExecutionPath(absolutePath);
-  const relativePath = relativeExecutionPath(root, normalizedPath);
-  return relativePath === "." ? "" : relativePath;
+  return relativeExecutionPath(root, normalizedPath);
 }
 
 function assertOverwriteKindCompatible(
@@ -384,7 +373,7 @@ function buildVersionToken(
 async function getFileMetadata(
   executor: CommandExecutor,
   absolutePath: string,
-  options?: FileExplorerMetadataOptions,
+  options?: FileSystemMetadataOptions,
 ): Promise<FileSystemMetadata | null> {
   return await executor.getFileMetadata(absolutePath, {
     includeContentHash: options?.includeContentHash,
@@ -433,7 +422,7 @@ function toFileEntry(
 async function getFileEntryByAbsolutePath(
   target: FileExplorerTarget,
   absolutePath: string,
-  options?: FileExplorerMetadataOptions,
+  options?: FileSystemMetadataOptions,
 ): Promise<WorkspaceFileEntry | null> {
   const metadata = await getFileMetadata(target.executor, absolutePath, {
     ...options,
@@ -448,7 +437,7 @@ async function getFileEntryByAbsolutePath(
 async function getFileEntry(
   target: FileExplorerTarget,
   requestedPath: string,
-  options?: FileExplorerMetadataOptions,
+  options?: FileSystemMetadataOptions,
 ): Promise<WorkspaceFileEntry | null> {
   return await getFileEntryByAbsolutePath(
     target,
@@ -457,7 +446,25 @@ async function getFileEntry(
   );
 }
 
-function assertDownloadableFile(file: WorkspaceFileEntry | null): WorkspaceFileEntry {
+async function checkDestination(
+  target: FileExplorerTarget,
+  absolutePath: string,
+  replacementKind: WorkspaceFileKind,
+  overwrite?: boolean,
+): Promise<WorkspaceFileEntry | null> {
+  const existingFile = await getFileEntryByAbsolutePath(target, absolutePath, {
+    includeContentHash: false,
+  });
+  if (existingFile && !overwrite) {
+    throw new FileExplorerConflictError("Destination already exists", existingFile);
+  }
+  if (overwrite) {
+    assertOverwriteKindCompatible(existingFile, replacementKind);
+  }
+  return existingFile;
+}
+
+function assertDownloadableFile<T extends { kind: WorkspaceFileKind }>(file: T | null): T {
   if (!file) {
     throw new FileExplorerError("file_not_found", "Requested file does not exist");
   }
@@ -497,27 +504,25 @@ function toEntriesByDirectory(entries: WorkspaceFileNode[]): Record<string, Work
   return entriesByDirectory;
 }
 
+async function requireDirectory(
+  executor: CommandExecutor,
+  absolutePath: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  const metadata = await getFileMetadata(executor, absolutePath, { includeContentHash: false, signal });
+  if (!metadata) {
+    throw new FileExplorerError("file_not_found", "Requested path does not exist");
+  }
+  if (metadata.kind !== "directory") {
+    throw new FileExplorerError("invalid_path_type", "Requested path is not a directory");
+  }
+}
+
 async function loadFullTree(
   target: FileExplorerTarget,
   signal?: AbortSignal,
 ): Promise<WorkspaceFileNode[]> {
-  const rootMetadata = await getFileMetadata(
-    target.executor,
-    target.rootDirectory,
-    { includeContentHash: false, signal },
-  );
-  if (!rootMetadata) {
-    throw new FileExplorerError(
-      "file_not_found",
-      "Requested path does not exist",
-    );
-  }
-  if (rootMetadata.kind !== "directory") {
-    throw new FileExplorerError(
-      "invalid_path_type",
-      "Requested path is not a directory",
-    );
-  }
+  await requireDirectory(target.executor, target.rootDirectory, signal);
 
   const options = { ...FULL_TREE_OPTIONS, signal };
   const entries = await target.executor.walkDirectoryTree?.(target.rootDirectory, options)
@@ -803,18 +808,7 @@ export class FileExplorerService {
     options?: { includeHidden?: boolean },
   ): Promise<FileExplorerListResult> {
     const absolutePath = resolveTargetPath(target, requestedPath);
-    const pathMetadata = await getFileMetadata(
-      target.executor,
-      absolutePath,
-      { includeContentHash: false },
-    );
-
-    if (!pathMetadata) {
-      throw new FileExplorerError("file_not_found", "Requested path does not exist");
-    }
-    if (pathMetadata.kind !== "directory") {
-      throw new FileExplorerError("invalid_path_type", "Requested path is not a directory");
-    }
+    await requireDirectory(target.executor, absolutePath);
 
     const includeHidden = options?.includeHidden ?? true;
     const directoryEntries = await target.executor.listDirectoryEntries(
@@ -847,14 +841,7 @@ export class FileExplorerService {
 
   async readFile(target: FileExplorerTarget, requestedPath: string): Promise<FileExplorerReadResult> {
     const absolutePath = resolveTargetPath(target, requestedPath);
-    const metadata = await getFileMetadata(target.executor, absolutePath);
-
-    if (!metadata) {
-      throw new FileExplorerError("file_not_found", "Requested file does not exist");
-    }
-    if (metadata.kind !== "file") {
-      throw new FileExplorerError("invalid_path_type", "Requested path is not a file");
-    }
+    const metadata = assertDownloadableFile(await getFileMetadata(target.executor, absolutePath));
 
     const content = await target.executor.readFile(absolutePath);
     if (content === null) {
@@ -869,14 +856,7 @@ export class FileExplorerService {
 
   async readImageFile(target: FileExplorerTarget, requestedPath: string): Promise<FileExplorerImageReadResult> {
     const absolutePath = resolveTargetPath(target, requestedPath);
-    const metadata = await getFileMetadata(target.executor, absolutePath);
-
-    if (!metadata) {
-      throw new FileExplorerError("file_not_found", "Requested file does not exist");
-    }
-    if (metadata.kind !== "file") {
-      throw new FileExplorerError("invalid_path_type", "Requested path is not a file");
-    }
+    const metadata = assertDownloadableFile(await getFileMetadata(target.executor, absolutePath));
 
     const file = toFileEntry(target, absolutePath, metadata);
     if (!file.isImage || !file.mimeType) {
@@ -1121,18 +1101,12 @@ export class FileExplorerService {
       };
     }
 
-    const existingDestination = await getFileMetadata(target.executor, destinationAbsolutePath, {
-      includeContentHash: false,
-    });
-    const existingDestinationFile = existingDestination
-      ? toFileEntry(target, destinationAbsolutePath, existingDestination)
-      : null;
-    if (existingDestinationFile && !options?.overwrite) {
-      throw new FileExplorerConflictError("Destination already exists", existingDestinationFile);
-    }
-    if (options?.overwrite) {
-      assertOverwriteKindCompatible(existingDestinationFile, sourceFile.kind);
-    }
+    const existingDestinationFile = await checkDestination(
+      target,
+      destinationAbsolutePath,
+      sourceFile.kind,
+      options?.overwrite,
+    );
 
     const moved = await target.executor.movePath(
       sourceAbsolutePath,
@@ -1235,30 +1209,11 @@ export class FileExplorerService {
     const safeName = assertSafeBaseName(fileName);
     const normalizedDirectory = directory.trim();
     const directoryAbsolutePath = resolveTargetPath(target, normalizedDirectory);
-    const directoryMetadata = await getFileMetadata(
-      target.executor,
-      directoryAbsolutePath,
-      { includeContentHash: false },
-    );
-    if (!directoryMetadata) {
-      throw new FileExplorerError("file_not_found", "Requested path does not exist");
-    }
-    if (directoryMetadata.kind !== "directory") {
-      throw new FileExplorerError("invalid_path_type", "Requested path is not a directory");
-    }
+    await requireDirectory(target.executor, directoryAbsolutePath);
 
     const finalAbsolutePath = resolveTargetPath(target, pathPosix.join(normalizedDirectory, safeName));
     const relativePath = toRelativePath(target.rootDirectory, finalAbsolutePath);
-    const existingFile = await getFileMetadata(target.executor, finalAbsolutePath, {
-      includeContentHash: false,
-    });
-    const existingFinalFile = existingFile ? toFileEntry(target, finalAbsolutePath, existingFile) : null;
-    if (existingFinalFile && !options?.overwrite) {
-      throw new FileExplorerConflictError("Destination already exists", existingFinalFile);
-    }
-    if (options?.overwrite) {
-      assertOverwriteKindCompatible(existingFinalFile, "file");
-    }
+    await checkDestination(target, finalAbsolutePath, "file", options?.overwrite);
 
     const uploadId = randomUUID();
     const now = Date.now();
@@ -1337,7 +1292,7 @@ export class FileExplorerService {
   async completeUpload(
     target: FileExplorerTarget,
     uploadId: string,
-  ): Promise<FileExplorerUploadCompleteResult> {
+  ): Promise<FileExplorerWriteResult> {
     const session = await this.getActiveUploadSession(target, uploadId);
     if (session.bytesWritten !== session.size) {
       throw new FileExplorerError(
@@ -1346,16 +1301,7 @@ export class FileExplorerService {
       );
     }
 
-    const existingFinalFile = await getFileMetadata(target.executor, session.finalAbsolutePath, {
-      includeContentHash: false,
-    });
-    const existingFinalEntry = existingFinalFile ? toFileEntry(target, session.finalAbsolutePath, existingFinalFile) : null;
-    if (existingFinalEntry && !session.overwrite) {
-      throw new FileExplorerConflictError("Destination already exists", existingFinalEntry);
-    }
-    if (session.overwrite) {
-      assertOverwriteKindCompatible(existingFinalEntry, "file");
-    }
+    const existingFinalEntry = await checkDestination(target, session.finalAbsolutePath, "file", session.overwrite);
 
     if (session.size === 0) {
       const initialized = await target.executor.writeFile(session.tempAbsolutePath, "");
@@ -1399,9 +1345,7 @@ export class FileExplorerService {
   ): Promise<FileExplorerUploadCancelResult> {
     const session = await this.getActiveUploadSession(target, uploadId);
     uploadSessions.delete(uploadId);
-    await target.executor.deletePath(session.tempAbsolutePath, {
-      kind: "file",
-    });
+    await this.deleteUploadTempFile(target, session);
     await this.cleanupUploadTempDirectory(target, session);
     return {
       success: true,

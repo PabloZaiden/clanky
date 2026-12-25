@@ -12,15 +12,7 @@ import { log } from "@pablozaiden/webapp/server";
 import { GitCommandError } from "./git-types";
 import type { GitCommandResult } from "./git-types";
 
-/**
- * Run a git command in the specified directory using the given executor.
- */
-export async function resolveGitDirectory(
-  executor: CommandExecutor,
-  directory: string,
-): Promise<string> {
-  return resolveCommandExecutorDirectory(executor, directory);
-}
+export { resolveCommandExecutorDirectory as resolveGitDirectory };
 
 export async function runGitCommand(
   executor: CommandExecutor,
@@ -33,7 +25,7 @@ export async function runGitCommand(
 ): Promise<GitCommandResult> {
   const { allowFailure = false } = options;
   const cmdStr = `git ${args.join(" ")}`;
-  const gitDirectory = await resolveGitDirectory(executor, directory);
+  const gitDirectory = await resolveCommandExecutorDirectory(executor, directory);
   log.trace(`[GitService] Running: ${cmdStr} in ${gitDirectory}`);
   const result = await executor.execGit(gitDirectory, args, {
     scope: options.scope ?? "repository",
@@ -41,20 +33,12 @@ export async function runGitCommand(
   });
 
   if (!result.success) {
-    if (allowFailure) {
-      log.trace(`[GitService] Command failed (expected): ${cmdStr}`);
-      log.trace(`[GitService]   exitCode: ${result.exitCode}`);
-      log.trace(`[GitService]   stderr: ${result.stderr || "(empty)"}`);
-      if (result.stdout) {
-        log.trace(`[GitService]   stdout: ${result.stdout.slice(0, 300)}${result.stdout.length > 300 ? "..." : ""}`);
-      }
-    } else {
-      log.error(`[GitService] Command failed: ${cmdStr}`);
-      log.error(`[GitService]   exitCode: ${result.exitCode}`);
-      log.error(`[GitService]   stderr: ${result.stderr || "(empty)"}`);
-      if (result.stdout) {
-        log.error(`[GitService]   stdout: ${result.stdout.slice(0, 300)}${result.stdout.length > 300 ? "..." : ""}`);
-      }
+    const level = allowFailure ? "trace" : "error";
+    log[level](`[GitService] Command failed${allowFailure ? " (expected)" : ""}: ${cmdStr}`);
+    log[level](`[GitService]   exitCode: ${result.exitCode}`);
+    log[level](`[GitService]   stderr: ${result.stderr || "(empty)"}`);
+    if (result.stdout) {
+      log[level](`[GitService]   stdout: ${result.stdout.slice(0, 300)}${result.stdout.length > 300 ? "..." : ""}`);
     }
   } else {
     log.trace(`[GitService] Command succeeded: ${cmdStr}`);

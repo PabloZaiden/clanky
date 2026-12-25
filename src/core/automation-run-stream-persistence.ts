@@ -29,7 +29,7 @@ export class AutomationRunStreamPersistence {
   private run: AutomationRun;
   private readonly transcript: TranscriptStreamProjection;
   private readonly checkpointPolicy = new AgentStreamCheckpointPolicy();
-  private readonly persistenceQueue = new MemoryFirstPersistenceQueue(true);
+  private readonly persistenceQueue = new MemoryFirstPersistenceQueue();
   private persistenceError: unknown = null;
 
   constructor(run: AutomationRun) {
