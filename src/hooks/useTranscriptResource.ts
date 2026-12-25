@@ -15,7 +15,8 @@ import {
   type TranscriptSnapshotOptions,
 } from "@/shared";
 import { readApiResponse, requestApiResponse } from "../lib/api-client";
-import { isAbortError, SNAPSHOT_REQUEST_TIMEOUT_MS } from "../lib/request-lifecycle";
+import { isTransientGatewayError } from "../lib/api-error";
+import { isAbortError, isTransientTransportError, SNAPSHOT_REQUEST_TIMEOUT_MS } from "../lib/request-lifecycle";
 import { markStreamingText } from "../lib/streaming-text";
 import { toTranscriptStreamEvent } from "./transcript-event-adapter";
 import { useTranscriptToolDetails } from "./useTranscriptToolDetails";
@@ -147,10 +148,13 @@ export function useTranscriptResource<TResource, TSnapshot>(
   const [loading, setLoading] = useState(true);
   const [loadingTranscript, setLoadingTranscript] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [metadataError, setMetadataError] = useState<string | null>(null);
+  const [dismissedMetadataError, setDismissedMetadataError] = useState<Error | undefined>(undefined);
   const [notFound, setNotFound] = useState(false);
   const resourceRef = useRef<TResource | null>(initialResource);
   const transcriptRef = useRef(transcript);
+  const hasBaselineRef = useRef(false);
+  const realtimeStatusRef = useRef<"connecting" | "open" | "closed">("connecting");
+  const metadataErrorRef = useRef<Error | undefined>(undefined);
   const windowRef = useRef<TranscriptSnapshotOptions>({});
   const historyRef = useRef<ChatTranscript | null>(null);
   const historyController = useRef<AbortController | null>(null);
@@ -183,12 +187,13 @@ export function useTranscriptResource<TResource, TSnapshot>(
     resourceId, resourceLabel, baseUrl, getTranscript, setTranscript,
   });
   const clearResource = useCallback((message?: string) => {
+    hasBaselineRef.current = false;
     setResource(null);
     setTranscript(createEmptyTranscript());
     setNotFound(true);
     setLoading(false);
     setError(message ?? null);
-    setMetadataError(null);
+    setDismissedMetadataError(metadataErrorRef.current);
   }, [setResource, setTranscript]);
 
   const isMetadataOnly = (event: ResourceRealtimeEvent<TranscriptResourceChange>) =>
@@ -213,12 +218,12 @@ export function useTranscriptResource<TResource, TSnapshot>(
       ids: [resourceId],
       predicate: isMetadataOnly,
       trackLastEvent: false,
-      onError: (failure) => { setMetadataError(failure.message); },
     },
   });
+  metadataErrorRef.current = metadata.error;
   useEffect(() => {
     if (!metadataUrl || !metadata.data || metadata.data.baseUrl !== baseUrl) return;
-    setMetadataError(null);
+    setDismissedMetadataError(metadataErrorRef.current);
     const incoming = metadata.data.resource;
     if (incoming === null) void sync.current?.refresh();
     else setResource((current) => settings.current.mergeResource?.(current, incoming) ?? incoming);
@@ -227,6 +232,7 @@ export function useTranscriptResource<TResource, TSnapshot>(
   useEffect(() => {
     windowRef.current = settings.current.initialWindow ?? {};
     historyRef.current = null;
+    hasBaselineRef.current = false;
     resourceRef.current = settings.current.initialResource ?? null;
     setLocalResource(resourceRef.current);
     setTranscript(createEmptyTranscript());
@@ -234,23 +240,36 @@ export function useTranscriptResource<TResource, TSnapshot>(
     setLoadingTranscript(false);
     setNotFound(false);
     setError(null);
-    setMetadataError(null);
+    setDismissedMetadataError(undefined);
     let committedResource: TResource | null | undefined;
     let committedTranscript: ChatTranscript | undefined;
+    let resumeRetries = 0;
     const owner = createVersionedSyncController<TranscriptSyncSnapshot<TResource> | null, ContentEvent>({
       load: async ({ signal }) => {
         const requestStarted = settings.current.performanceDiagnostics && isPerformanceCaptureEnabled() ? performance.now() : undefined;
         const window: TranscriptSnapshotOptions = windowRef.current.full ? { full: true } : historyRef.current
           ? historyRef.current.nextCursor ? { since: historyRef.current.nextCursor } : { full: true }
           : windowRef.current;
-        const response = await requestApiResponse(buildSnapshotUrl(baseUrl, window), {
-          signal: AbortSignal.any([signal, AbortSignal.timeout(SNAPSHOT_REQUEST_TIMEOUT_MS)]),
-          action: `Fetch ${resourceLabel} snapshot`,
-          fallbackMessage: `Failed to fetch ${resourceLabel}`,
-          acceptedStatuses: [404],
-        });
-        if (response.status === 404) return { epoch: `deleted:${resourceId}`, revision: 0, data: null };
-        const decoded = settings.current.decodeSnapshot(await readApiResponse<TSnapshot>(response));
+        let response: Response;
+        let body: TSnapshot;
+        try {
+          response = await requestApiResponse(buildSnapshotUrl(baseUrl, window), {
+            signal: AbortSignal.any([signal, AbortSignal.timeout(SNAPSHOT_REQUEST_TIMEOUT_MS)]),
+            action: `Fetch ${resourceLabel} snapshot`,
+            fallbackMessage: `Failed to fetch ${resourceLabel}`,
+            acceptedStatuses: [404],
+          });
+          if (response.status === 404) return { epoch: `deleted:${resourceId}`, revision: 0, data: null };
+          body = await readApiResponse<TSnapshot>(response);
+        } catch (failure) {
+          if (!signal.aborted && isTransientTransportError(failure, signal) && resumeRetries < 1 && realtimeStatusRef.current === "open") {
+            resumeRetries++;
+            throw new RealtimeResyncRequiredError("Transient snapshot transport interruption");
+          }
+          throw failure;
+        }
+        resumeRetries = 0;
+        const decoded = settings.current.decodeSnapshot(body);
         return {
           ...decoded.transcript.position,
           data: {
@@ -265,14 +284,21 @@ export function useTranscriptResource<TResource, TSnapshot>(
       version: (event) => event.streamPosition!,
       reduce: reduceContent,
       onChange: (state) => {
+        if (state.status === "idle") {
+          resumeRetries = 0;
+        }
         if (state.error) {
           if (!committedTranscript && settings.current.performanceDiagnostics) {
             notePerformanceChatOpenFailure(resourceId, performanceFailure(state.error));
           }
-          setError(String(state.error));
+          const transient = isTransientTransportError(state.error) || isTransientGatewayError(state.error);
+          if (!transient || (!committedTranscript && realtimeStatusRef.current === "open")) {
+            setError(String(state.error));
+          }
           setLoading(false);
           return;
         }
+        setError(null);
         if (state.data === undefined) return;
         if (state.data === null) {
           if (settings.current.performanceDiagnostics) notePerformanceChatOpenFailure(resourceId, "error");
@@ -280,8 +306,8 @@ export function useTranscriptResource<TResource, TSnapshot>(
           return;
         }
         const snapshot = state.data;
+        hasBaselineRef.current = true;
         setLoading(false);
-        setError(null);
         if (committedResource !== snapshot.resource) {
           committedResource = snapshot.resource;
           if (snapshot.requestStarted !== undefined && committedTranscript) {
@@ -289,7 +315,7 @@ export function useTranscriptResource<TResource, TSnapshot>(
             const next = snapshot.transcript.position;
             notePerformanceChatSnapshot(previous.epoch !== next.epoch || previous.revision !== next.revision, snapshot.requestStarted);
           }
-          setMetadataError(null);
+          setDismissedMetadataError(metadataErrorRef.current);
           setResource((current) => settings.current.mergeResource?.(current, snapshot.resource) ?? snapshot.resource);
         }
         if (committedTranscript !== snapshot.transcript) {
@@ -318,8 +344,17 @@ export function useTranscriptResource<TResource, TSnapshot>(
     targets: { [STREAMS[stream].target]: resourceId },
     types: stream === "subagent" ? ["subagent.transcript"] : CONTENT_SUFFIXES.map((suffix) => `${stream}.${suffix}`),
     trackLastEvent: false,
-    onSubscribed: (activation) => sync.current?.activate(activation),
-    onStatus: (status) => { if (status !== "open") sync.current?.deactivate(); },
+    onSubscribed: (activation) => {
+      realtimeStatusRef.current = "open";
+      sync.current?.activate(activation);
+    },
+    onStatus: (status) => {
+      realtimeStatusRef.current = status;
+      if (status !== "open") {
+        sync.current?.deactivate();
+        setError(null);
+      }
+    },
     onEvent: (event) => {
       if (event.streamPosition) sync.current?.receive(event);
       else void sync.current?.refresh();
@@ -329,9 +364,12 @@ export function useTranscriptResource<TResource, TSnapshot>(
         notePerformanceChatOpenFailure(resourceId, performanceFailure(failure));
       }
       setLoading(false);
-      setError(String(failure));
+      if (!isTransientTransportError(failure) || (!hasBaselineRef.current && realtimeStatusRef.current === "open")) {
+        setError(String(failure));
+      }
     },
   });
+  realtimeStatusRef.current = realtimeStatus;
   useRealtime<ResourceRealtimeEvent<TranscriptResourceChange>>({
     resources: [STREAMS[stream].resource],
     ids: [resourceId],
@@ -384,10 +422,21 @@ export function useTranscriptResource<TResource, TSnapshot>(
     }
   }, [baseUrl, resourceLabel, setTranscript, withToolDetails]);
 
+  const rawMetadataError = metadataUrl && metadata.error && metadata.error !== dismissedMetadataError
+    ? metadata.error
+    : null;
+  const visibleMetadataError = rawMetadataError
+    && metadata.realtimeStatus === "open"
+    && realtimeStatus === "open"
+    && !isTransientTransportError(rawMetadataError)
+    && !isTransientGatewayError(rawMetadataError)
+    ? rawMetadataError.message
+    : null;
+
   return {
     resource: resourceState ? resourceState.resource : localResource,
     getResource, setResource, transcript, loading, loadingTranscript,
-    error: error ?? metadataError, notFound,
+    error: error ?? visibleMetadataError, notFound,
     setError, refresh, loadMoreTranscript, loadFullTranscript, loadToolDetails, clearResource, realtimeStatus,
   };
 }

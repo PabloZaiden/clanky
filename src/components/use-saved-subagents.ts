@@ -2,8 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRealtime, type ResourceRealtimeEvent } from "@pablozaiden/webapp/web";
 import type { Subagent, SubagentChatSummary, SubagentList } from "@/shared/subagent";
 import { apiRequest } from "../lib/api-client";
+import { isTransientGatewayError } from "../lib/api-error";
 import { createRefreshCoordinator } from "../lib/refresh-coordinator";
-import { isAbortError, SNAPSHOT_REQUEST_TIMEOUT_MS } from "../lib/request-lifecycle";
+import { isAbortError, isTransientTransportError, SNAPSHOT_REQUEST_TIMEOUT_MS } from "../lib/request-lifecycle";
 
 export function useSavedSubagents(
   kind: "chat",
@@ -19,6 +20,8 @@ export function useSavedSubagents(
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
   const controller = useRef<AbortController | null>(null);
+  const loadedRef = useRef(false);
+  const realtimeStatusRef = useRef<"connecting" | "open" | "closed">("connecting");
   const coordinator = useMemo(() => createRefreshCoordinator<void>(), [kind, entityId, pages, enabled]);
   const refresh = useCallback(() => coordinator.runAfterCurrent(async () => {
     if (!enabled) return;
@@ -42,13 +45,19 @@ export function useSavedSubagents(
         if (!before) break;
       }
       if (!signal.aborted) {
+        loadedRef.current = true;
         setItems([...new Map(all.map((item) => [item.id, item])).values()]);
         setChildChats(nextChildChats);
         setHasMore(Boolean(before));
         setError(undefined);
       }
     } catch (failure) {
-      if (!signal.aborted) setError(String(failure));
+      if (!signal.aborted) {
+        const transient = isTransientTransportError(failure, signal) || isTransientGatewayError(failure);
+        if (!transient || (!loadedRef.current && realtimeStatusRef.current === "open")) {
+          setError(String(failure));
+        }
+      }
     } finally {
       if (!signal.aborted) { setLoaded(true); setLoading(false); }
     }
@@ -57,6 +66,7 @@ export function useSavedSubagents(
     if (!isAbortError(failure)) throw failure;
   }), [coordinator, enabled, entityId, kind, pages]);
   useEffect(() => {
+    loadedRef.current = false;
     if (!enabled) {
       setItems([]);
       setChildChats([]);
@@ -71,14 +81,26 @@ export function useSavedSubagents(
     void refresh();
     return () => { current.abort(); coordinator.reset(); };
   }, [coordinator, enabled, refresh]);
-  useRealtime<ResourceRealtimeEvent>({
+  const { status: realtimeStatus } = useRealtime<ResourceRealtimeEvent>({
     resources: ["subagents"],
     targets: { chatId: entityId },
     enabled,
     trackLastEvent: false,
-    onSubscribed: () => { void refresh(); },
+    onSubscribed: () => {
+      realtimeStatusRef.current = "open";
+      void refresh();
+    },
+    onStatus: (status) => {
+      realtimeStatusRef.current = status;
+      if (status !== "open") setError(undefined);
+    },
     onEvent: () => { void refresh(); },
-    onError: (failure) => { setError(String(failure)); },
+    onError: (failure) => {
+      if (!isTransientTransportError(failure) || (!loadedRef.current && realtimeStatusRef.current === "open")) {
+        setError(String(failure));
+      }
+    },
   });
+  realtimeStatusRef.current = realtimeStatus;
   return { items, childChats, hasMore, loaded, loading, error, refresh, loadMore: () => setPages((count) => count + 1) };
 }
