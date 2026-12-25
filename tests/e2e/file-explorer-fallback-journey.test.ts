@@ -52,6 +52,9 @@ test("resolves bare and partial transcript file links via metadata fallback in g
     await writeFixtureFile(gitDir, "src/index.ts", "export const longer = true;\n");
     await writeFixtureFile(gitDir, "aaa/shared.ts", "export const first = true;\n");
     await writeFixtureFile(gitDir, "bbb/shared.ts", "export const second = true;\n");
+    await writeFixtureFile(gitDir, " spaced/lead-space.ts", "export const spaced = true;\n");
+    await writeFixtureFile(gitDir, "cli", "#!/bin/sh\n");
+    await writeFixtureFile(gitDir, "src/cli/commands.ts", "export const commands = true;\n");
     runGit(gitDir, ["init", "-q"]);
     runGit(gitDir, ["config", "user.email", "test@example.com"]);
     runGit(gitDir, ["config", "user.name", "Test"]);
@@ -137,10 +140,25 @@ test("resolves bare and partial transcript file links via metadata fallback in g
     expect(lexRes.status).toBe(200);
     expect(((await lexRes.json()) as MetadataResponse).file.path).toBe("aaa/shared.ts");
 
+    // Leading spaces in directory names are preserved verbatim
+    const spacedRes = await getMetadata(gitWorkspace.id, "lead-space.ts", true);
+    expect(spacedRes.status).toBe(200);
+    expect(((await spacedRes.json()) as MetadataResponse).file.path).toBe(" spaced/lead-space.ts");
+
+    // ENOTDIR on direct lookup (regular file "cli" at root) still falls back to src/cli/commands.ts
+    const enotdirRes = await getMetadata(gitWorkspace.id, "cli/commands.ts", true);
+    expect(enotdirRes.status).toBe(200);
+    expect(((await enotdirRes.json()) as MetadataResponse).file.path).toBe("src/cli/commands.ts");
+
     // Safety bounds & missing files
     expect((await getMetadata(gitWorkspace.id, "../missing-outside.ts", true)).status).toBe(404);
     expect((await getMetadata(gitWorkspace.id, "/nonexistent-abs.ts", true)).status).toBe(404);
     expect((await getMetadata(gitWorkspace.id, "does-not-exist.ts", true)).status).toBe(404);
+
+    // Git search failure inside a valid Git repo propagates instead of falling back to tree walk (and never leaks .gitignore entries)
+    await writeFile(join(gitDir, ".git/index"), "not-a-valid-git-index", "utf8");
+    const brokenGitRes = await getMetadata(gitWorkspace.id, "ignored-secret.ts", true);
+    expect(brokenGitRes.status).toBe(500);
 
     // Non-Git directory workspace falls back to walkDirectoryTree
     const plainDir = join(application.runDirectory, "plain-dir");

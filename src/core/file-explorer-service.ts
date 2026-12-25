@@ -434,12 +434,11 @@ function toFileEntry(
   };
 }
 
-async function getFileEntry(
+async function getFileEntryByAbsolutePath(
   target: FileExplorerTarget,
-  requestedPath: string,
+  absolutePath: string,
   options?: FileExplorerMetadataOptions,
 ): Promise<WorkspaceFileEntry | null> {
-  const absolutePath = resolveTargetPath(target, requestedPath);
   const metadata = await getFileMetadata(target.executor, absolutePath, {
     ...options,
     includeContentHash: options?.includeContentHash
@@ -448,6 +447,18 @@ async function getFileEntry(
         : false),
   });
   return metadata ? toFileEntry(target, absolutePath, metadata) : null;
+}
+
+async function getFileEntry(
+  target: FileExplorerTarget,
+  requestedPath: string,
+  options?: FileExplorerMetadataOptions,
+): Promise<WorkspaceFileEntry | null> {
+  return await getFileEntryByAbsolutePath(
+    target,
+    resolveTargetPath(target, requestedPath),
+    options,
+  );
 }
 
 function assertDownloadableFile(file: WorkspaceFileEntry | null): WorkspaceFileEntry {
@@ -556,23 +567,22 @@ function escapeGitGlobPathspec(value: string): string {
 }
 
 function normalizeCandidateRelativePath(rawPath: string): string | null {
-  const trimmed = rawPath.trim();
   if (
-    !trimmed
-    || trimmed.includes("\0")
-    || trimmed.startsWith("/")
-    || trimmed.includes("\\")
-    || /^[A-Za-z]:/.test(trimmed)
+    !rawPath
+    || rawPath.includes("\0")
+    || rawPath.startsWith("/")
+    || rawPath.includes("\\")
+    || /^[A-Za-z]:/.test(rawPath)
   ) {
     return null;
   }
 
-  const segments = trimmed.split("/");
+  const segments = rawPath.split("/");
   if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
     return null;
   }
 
-  return trimmed;
+  return rawPath;
 }
 
 function getSuffixMatchRank(candidate: string, query: string, lowerQuery: string): 0 | 1 | null {
@@ -628,14 +638,48 @@ function rankFallbackFileCandidates(candidates: Iterable<string>, query: string)
   return ranked.map((entry) => entry.path);
 }
 
+type FallbackGitSearchResult =
+  | { kind: "git"; candidates: string[] }
+  | { kind: "non_git" };
+
+async function isGitWorkTreeRoot(
+  target: FileExplorerTarget,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  try {
+    const result = await target.executor.execGit(
+      target.rootDirectory,
+      ["rev-parse", "--is-inside-work-tree"],
+      {
+        scope: "repository",
+        timeout: FALLBACK_SEARCH_TIMEOUT_MS,
+        signal,
+        logFailures: false,
+      },
+    );
+    if (result.termination || signal?.aborted) {
+      throw fileExplorerOperationError(
+        result.stderr.trim() || "Repository check timed out or was aborted",
+      );
+    }
+    return result.success && result.stdout.trim() === "true";
+  } catch (error) {
+    if (isDomainError(error) && error.code === "execution_host_capability_unavailable") {
+      return false;
+    }
+    throw error;
+  }
+}
+
 async function findFallbackCandidatesWithGit(
   target: FileExplorerTarget,
   normalizedQuery: string,
   signal?: AbortSignal,
-): Promise<string[] | null> {
+): Promise<FallbackGitSearchResult> {
   const pathspec = `:(icase,glob)**/${escapeGitGlobPathspec(normalizedQuery)}`;
+  let result;
   try {
-    const result = await target.executor.execGit(
+    result = await target.executor.execGit(
       target.rootDirectory,
       [
         "ls-files",
@@ -654,32 +698,51 @@ async function findFallbackCandidatesWithGit(
         logFailures: false,
       },
     );
-    if (!result.success) {
-      return null;
-    }
-    return result.stdout ? result.stdout.split("\0").filter(Boolean) : [];
   } catch (error) {
-    if (signal?.aborted) {
-      throw error;
+    if (isDomainError(error) && error.code === "execution_host_capability_unavailable") {
+      return { kind: "non_git" };
     }
-    return null;
+    throw error;
   }
+
+  if (result.success) {
+    return {
+      kind: "git",
+      candidates: result.stdout ? result.stdout.split("\0").filter(Boolean) : [],
+    };
+  }
+
+  if (result.termination || signal?.aborted) {
+    throw fileExplorerOperationError(
+      result.stderr.trim() || "Repository file search timed out or was aborted",
+    );
+  }
+
+  if (await isGitWorkTreeRoot(target, signal)) {
+    throw fileExplorerOperationError(
+      result.stderr.trim() || "Failed to search repository files",
+    );
+  }
+
+  return { kind: "non_git" };
 }
 
 async function findFallbackCandidatesWithTreeWalk(
   target: FileExplorerTarget,
   signal?: AbortSignal,
 ): Promise<string[]> {
+  const timeoutSignal = AbortSignal.timeout(FALLBACK_SEARCH_TIMEOUT_MS);
+  const walkSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
   const rootMetadata = await getFileMetadata(
     target.executor,
     target.rootDirectory,
-    { includeContentHash: false, signal },
+    { includeContentHash: false, signal: walkSignal },
   );
   if (!rootMetadata || rootMetadata.kind !== "directory") {
     return [];
   }
 
-  const options = { ...FULL_TREE_OPTIONS, signal };
+  const options = { ...FULL_TREE_OPTIONS, signal: walkSignal };
   const entries = await target.executor.walkDirectoryTree?.(target.rootDirectory, options)
     ?? await walkDirectoryTree(target.executor, target.rootDirectory, options);
   return entries
@@ -697,18 +760,31 @@ async function resolveFallbackFileEntry(
     return null;
   }
 
-  const gitCandidates = await findFallbackCandidatesWithGit(target, normalizedQuery, signal);
-  const rawCandidates = gitCandidates ?? await findFallbackCandidatesWithTreeWalk(target, signal);
+  const gitResult = await findFallbackCandidatesWithGit(target, normalizedQuery, signal);
+  const rawCandidates = gitResult.kind === "git"
+    ? gitResult.candidates
+    : await findFallbackCandidatesWithTreeWalk(target, signal);
   const rankedCandidates = rankFallbackFileCandidates(rawCandidates, normalizedQuery);
+  const normalizedRoot = normalizeExecutionRoot(target.rootDirectory);
 
   for (const candidate of rankedCandidates) {
-    const entry = await getFileEntry(target, candidate, { signal });
+    const entry = await getFileEntryByAbsolutePath(
+      target,
+      joinExecutionPath(normalizedRoot, candidate),
+      { signal },
+    );
     if (entry?.kind === "file") {
       return entry;
     }
   }
 
   return null;
+}
+
+function isNotDirectoryError(error: unknown): boolean {
+  return error instanceof Error
+    && "code" in error
+    && (error as NodeJS.ErrnoException).code === "ENOTDIR";
 }
 
 async function readFileBytes(
@@ -938,14 +1014,40 @@ export class FileExplorerService {
       signal?: AbortSignal;
     },
   ): Promise<WorkspaceFileEntry | null> {
-    const directEntry = await getFileEntry(target, requestedPath, {
-      signal: options?.signal,
-    });
+    let deferredMeshAccessError: unknown;
+    let directEntry: WorkspaceFileEntry | null;
+    try {
+      directEntry = await getFileEntry(target, requestedPath, {
+        signal: options?.signal,
+      });
+    } catch (error) {
+      if (!options?.resolveFallback) {
+        throw error;
+      }
+      if (isNotDirectoryError(error)) {
+        directEntry = null;
+      } else if (isDomainError(error) && error.code === "file_access_unavailable") {
+        // Older Mesh workers wrap ENOTDIR as file_access_unavailable; try fallback
+        // and rethrow the original error if fallback finds nothing.
+        directEntry = null;
+        deferredMeshAccessError = error;
+      } else {
+        throw error;
+      }
+    }
+
     if (directEntry || !options?.resolveFallback) {
       return directEntry;
     }
 
-    return await resolveFallbackFileEntry(target, requestedPath, options.signal);
+    const fallbackEntry = await resolveFallbackFileEntry(target, requestedPath, options.signal);
+    if (fallbackEntry) {
+      return fallbackEntry;
+    }
+    if (deferredMeshAccessError !== undefined) {
+      throw deferredMeshAccessError;
+    }
+    return null;
   }
 
   async writeFile(
