@@ -24,32 +24,24 @@ import {
 import { extractRepoName, normalizeRepoUrl } from "./repo-utils";
 import type { ProvisioningJobRecord } from "./types";
 
-type ProvisioningCommandRunner = (
-  record: ProvisioningJobRecord,
-  executor: CommandExecutor,
-  options: RunCommandOptions,
-  maxLogEntries: number,
-) => Promise<CommandResult>;
+export function throwIfCancelled(record: ProvisioningJobRecord): void {
+  if (record.abortController.signal.aborted) {
+    throw new ProvisioningCancelledError("Provisioning job was cancelled");
+  }
+}
 
 export class ProvisioningRemoteExecutor {
   constructor(
     private readonly maxLogEntries: number,
-    private readonly commandRunner: ProvisioningCommandRunner = runProvisioningCommand,
   ) {}
 
   async acquire(
     record: ProvisioningJobRecord,
     directory: string,
   ): Promise<CommandExecutor> {
-    const binding = record.job.config.executionHostBinding;
     let executor: CommandExecutor | undefined;
     try {
-      executor = await executionHostService.getCommandExecutor(binding, {
-        operationId: `provisioning:${record.job.config.id}`,
-        directory,
-        provider: record.job.config.provider,
-        localUserId: record.owner.id,
-      });
+      executor = await this.openExecutor(record.job, record.owner.id, directory);
       // A separate read-only probe establishes the connection boundary before job commands.
       const probe = await executor.exec(
         "true",
@@ -80,7 +72,7 @@ export class ProvisioningRemoteExecutor {
     }
   }
 
-  async acquireForRecovery(
+  async openExecutor(
     job: ProvisioningJob,
     userId: string,
     directory: string,
@@ -176,7 +168,7 @@ export class ProvisioningRemoteExecutor {
         signal: record.abortController.signal,
       },
     );
-    this.throwIfCancelled(record);
+    throwIfCancelled(record);
     if (!remoteUrlResult.success) {
       throw new ProvisioningFailedError(
         "clone_conflict",
@@ -246,7 +238,7 @@ export class ProvisioningRemoteExecutor {
     const deadline = performance.now() + 20_000;
     let lastError: unknown;
     while (performance.now() < deadline) {
-      this.throwIfCancelled(record);
+      throwIfCancelled(record);
       const controller = new AbortController();
       const budget = Math.min(5000, deadline - performance.now());
       const timer = setTimeout(() => controller.abort(), Math.max(1, budget));
@@ -293,17 +285,11 @@ export class ProvisioningRemoteExecutor {
     executor: CommandExecutor,
     options: RunCommandOptions,
   ): Promise<CommandResult> {
-    return await this.commandRunner(
+    return await runProvisioningCommand(
       record,
       executor,
       options,
       this.maxLogEntries,
     );
-  }
-
-  private throwIfCancelled(record: ProvisioningJobRecord): void {
-    if (record.abortController.signal.aborted) {
-      throw new ProvisioningCancelledError("Provisioning job was cancelled");
-    }
   }
 }

@@ -44,9 +44,7 @@ export const settingsRoutes = defineRoutes({
 
       log.info("POST /api/settings/restart-automatic-workspaces - Submitting workspace restart jobs");
       try {
-        const result = await settingsMaintenanceService.restartAutomaticWorkspaces(
-          validation.data,
-        );
+        const result = await settingsMaintenanceService.restartAutomaticWorkspaces();
         log.info("Automatic workspace restart jobs submitted", {
           totalWorkspaces: result.totalWorkspaces,
           startedCount: result.started.length,

@@ -18,6 +18,7 @@ import type {
   ProviderAuthStatus,
   StartProviderAuthSessionRequest,
   SubmitProviderAuthSessionInputRequest,
+  WorkerProviderAuthOperation,
 } from "@/shared/provider-auth";
 import type { AgentProvider } from "@/shared/settings";
 import { DomainError } from "../domain/domain-error";
@@ -262,26 +263,7 @@ export class ProviderAuthService {
     sessionId: string,
     options: { userId?: string; signal?: AbortSignal } = {},
   ): Promise<ProviderAuthSessionSnapshot> {
-    const userId = options.userId ?? requireExecutionOwnerUserId();
-    const tracked = this.requireTrackedSession(sessionId, ref, userId);
-    await this.resolveHostAccess(ref, userId, true);
-
-    const snapshot = await this.runOnHost(
-      ref,
-      userId,
-      `provider-auth-poll:${ref.nodeId}`,
-      async (executor) =>
-        await executor.executeProviderAuthOperation(
-          {
-            operation: "poll",
-            sessionId,
-          },
-          options.signal,
-        ) as ProviderAuthSessionSnapshot,
-    );
-
-    this.recordSnapshotOutcome(tracked, snapshot);
-    return snapshot;
+    return await this.runSessionOperation(ref, { operation: "poll", sessionId }, options);
   }
 
   async submitSessionInput(
@@ -290,23 +272,24 @@ export class ProviderAuthService {
     input: SubmitProviderAuthSessionInputRequest,
     options: { userId?: string; signal?: AbortSignal } = {},
   ): Promise<ProviderAuthSessionSnapshot> {
+    return await this.runSessionOperation(ref, { operation: "submit", sessionId, input }, options);
+  }
+
+  private async runSessionOperation(
+    ref: ExecutionHostRef,
+    operation: Extract<WorkerProviderAuthOperation, { operation: "poll" | "submit" }>,
+    options: { userId?: string; signal?: AbortSignal },
+  ): Promise<ProviderAuthSessionSnapshot> {
     const userId = options.userId ?? requireExecutionOwnerUserId();
-    const tracked = this.requireTrackedSession(sessionId, ref, userId);
+    const tracked = this.requireTrackedSession(operation.sessionId, ref, userId);
     await this.resolveHostAccess(ref, userId, true);
 
     const snapshot = await this.runOnHost(
       ref,
       userId,
-      `provider-auth-submit:${ref.nodeId}`,
+      `provider-auth-${operation.operation}:${ref.nodeId}`,
       async (executor) =>
-        await executor.executeProviderAuthOperation(
-          {
-            operation: "submit",
-            sessionId,
-            input,
-          },
-          options.signal,
-        ) as ProviderAuthSessionSnapshot,
+        await executor.executeProviderAuthOperation(operation, options.signal) as ProviderAuthSessionSnapshot,
     );
 
     this.recordSnapshotOutcome(tracked, snapshot);

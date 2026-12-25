@@ -81,7 +81,7 @@ export const serverSettingsRoutes = defineRoutes({
           return currentWorkspace;
         }
 
-        const workspace = await workspaceManager.updateServerSettings(id, body);
+        const workspace = await workspaceManager.updateWorkspace(id, { serverSettings: body });
         if (!workspace) {
           return errorResponse("workspace_not_found", "Workspace not found", 404);
         }

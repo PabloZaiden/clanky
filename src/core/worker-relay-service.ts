@@ -15,7 +15,7 @@ import {
 } from "../persistence/mesh";
 import { isValidSigningKeyMigrationProof } from "../lib/key-algorithms";
 import { DomainError } from "../domain/domain-error";
-import { MeshRelayConnectorManager } from "./mesh-relay-connector-manager";
+import { createRelayLifecycleRunner, MeshRelayConnectorManager } from "./mesh-relay-connector-manager";
 import { requireMeshRuntimeRole } from "./mesh-runtime";
 import { discoverMeshEnrollmentTarget } from "./mesh-target-discovery";
 import { MESH_PROTOCOL_VERSION, meshTransportProtocolVersions, negotiateMeshDescriptorGeneration } from "@/shared/mesh-protocol";
@@ -41,15 +41,6 @@ function activeRelayGrant(
     return null;
   }
   const first = relayed[0]!;
-  try {
-    normalizeMeshRelayOrigin(first.route.relayUrl);
-  } catch (error) {
-    throw new DomainError(
-      "mesh_worker_relay_url_invalid",
-      "The active worker relay must use HTTPS.",
-      { cause: error },
-    );
-  }
   for (const candidate of relayed) {
     try {
       normalizeMeshRelayOrigin(candidate.route.relayUrl);
@@ -83,7 +74,7 @@ function activeRelayGrant(
 
 export class WorkerRelayService {
   private dispatch?: RelayDispatch;
-  private lifecycle = Promise.resolve();
+  private readonly runLifecycle = createRelayLifecycleRunner();
   private refreshTimer?: ReturnType<typeof setInterval>;
   private grantWatcher?: FSWatcher;
   private periodicRefresh?: Promise<void>;
@@ -410,20 +401,6 @@ export class WorkerRelayService {
       ...[...this.directManagers.values()].map((runtime) => runtime.manager.stop()),
     ]);
     this.directManagers.clear();
-  }
-
-  private async runLifecycle<T>(operation: () => Promise<T>): Promise<T> {
-    const previous = this.lifecycle;
-    let release!: () => void;
-    this.lifecycle = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    await previous;
-    try {
-      return await operation();
-    } finally {
-      release();
-    }
   }
 }
 

@@ -1,22 +1,24 @@
 import { provisioningEventEmitter } from "../event-emitter";
 import type { ProvisioningJob, ProvisioningJobError } from "@/shared";
 
-export function emitJobStarted(job: ProvisioningJob): void {
+function emitJobEvent(
+  type: "provisioning.started" | "provisioning.completed" | "provisioning.cancelled",
+  job: ProvisioningJob,
+): void {
   provisioningEventEmitter.emit({
-    type: "provisioning.started",
+    type,
     provisioningJobId: job.config.id,
     job: structuredClone(job),
     timestamp: job.state.updatedAt,
   });
 }
 
+export function emitJobStarted(job: ProvisioningJob): void {
+  emitJobEvent("provisioning.started", job);
+}
+
 export function emitJobCompleted(job: ProvisioningJob): void {
-  provisioningEventEmitter.emit({
-    type: "provisioning.completed",
-    provisioningJobId: job.config.id,
-    job: structuredClone(job),
-    timestamp: job.state.updatedAt,
-  });
+  emitJobEvent("provisioning.completed", job);
 }
 
 export function emitJobFailed(job: ProvisioningJob, error: ProvisioningJobError): void {
@@ -30,12 +32,7 @@ export function emitJobFailed(job: ProvisioningJob, error: ProvisioningJobError)
 }
 
 export function emitJobCancelled(job: ProvisioningJob): void {
-  provisioningEventEmitter.emit({
-    type: "provisioning.cancelled",
-    provisioningJobId: job.config.id,
-    job: structuredClone(job),
-    timestamp: job.state.updatedAt,
-  });
+  emitJobEvent("provisioning.cancelled", job);
 }
 
 export function emitJobDismissed(provisioningJobId: string): void {

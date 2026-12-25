@@ -48,21 +48,18 @@ export async function blockAndCloseTerminalAttachment(sessionId: string): Promis
   const meshAttachment = meshAttachments.get(sessionId);
   if (meshAttachment) {
     meshAttachments.delete(sessionId);
-    // Close the browser socket synchronously; remote Mesh lease release is best-effort and tracked on the connection.
-    try {
-      void meshAttachment.close().catch((error: unknown) => {
-        log.warn("Failed to close Mesh terminal attachment during session cleanup", {
-          terminalSessionId: sessionId,
-          nodeId: meshAttachment.nodeId,
-          error: String(error),
-        });
-      });
-    } catch (error) {
+    const reportFailure = (error: unknown) => {
       log.warn("Failed to close Mesh terminal attachment during session cleanup", {
         terminalSessionId: sessionId,
         nodeId: meshAttachment.nodeId,
         error: String(error),
       });
+    };
+    // Close the browser socket synchronously; remote Mesh lease release is best-effort and tracked on the connection.
+    try {
+      void meshAttachment.close().catch(reportFailure);
+    } catch (error) {
+      reportFailure(error);
     }
   }
 }

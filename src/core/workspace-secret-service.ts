@@ -50,6 +50,17 @@ function isUniqueConstraintError(error: unknown): boolean {
   return candidate.cause ? isUniqueConstraintError(candidate.cause) : false;
 }
 
+function rethrowSecretWriteError(error: unknown): never {
+  if (isUniqueConstraintError(error)) {
+    throw new DomainError(
+      "workspace_secret_conflict",
+      "A secret with this name already exists in this workspace.",
+      { cause: error },
+    );
+  }
+  throw error;
+}
+
 class WorkspaceSecretService {
   private emitChanged(workspaceId: string, secretId: string | undefined, userId: string): void {
     workspaceSecretEventEmitter.emit(
@@ -121,14 +132,7 @@ class WorkspaceSecretService {
       this.emitChanged(workspaceId, created.id, userId);
       return projectWorkspaceSecretMetadata(created);
     } catch (error) {
-      if (isUniqueConstraintError(error)) {
-        throw new DomainError(
-          "workspace_secret_conflict",
-          "A secret with this name already exists in this workspace.",
-          { cause: error },
-        );
-      }
-      throw error;
+      rethrowSecretWriteError(error);
     }
   }
 
@@ -154,14 +158,7 @@ class WorkspaceSecretService {
       this.emitChanged(workspaceId, updated.id, userId);
       return projectWorkspaceSecretMetadata(updated);
     } catch (error) {
-      if (isUniqueConstraintError(error)) {
-        throw new DomainError(
-          "workspace_secret_conflict",
-          "A secret with this name already exists in this workspace.",
-          { cause: error },
-        );
-      }
-      throw error;
+      rethrowSecretWriteError(error);
     }
   }
 

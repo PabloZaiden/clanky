@@ -75,7 +75,7 @@ export class WorkerUpdateJobRunner {
     let commandInFlight: WorkerUpdateStep | null = null;
 
     try {
-      job = await this.beginJob(userId, job);
+      job = await this.beginStep(userId, job, "update");
       await this.appendLog(userId, job, "system", "Connecting to worker.", "update");
       executor = await this.acquireExecutor(userId, job, worker);
       const beforeUpdate = await readWorkerServiceStatus(executor);
@@ -382,21 +382,6 @@ export class WorkerUpdateJobRunner {
     return result;
   }
 
-  private beginJob(userId: string, job: WorkerUpdateJob): Promise<WorkerUpdateJob> {
-    return this.persistState(userId, job, {
-      status: "connecting",
-      currentStep: "update",
-      steps: {
-        ...job.state.steps,
-        update: {
-          ...job.state.steps.update,
-          status: "connecting",
-          execution: "not_started",
-        },
-      },
-    });
-  }
-
   private beginStep(
     userId: string,
     job: WorkerUpdateJob,
@@ -471,7 +456,7 @@ export class WorkerUpdateJobRunner {
     step: WorkerUpdateStep,
     error: unknown,
     exitCode?: number,
-  ): Promise<WorkerUpdateJob> {
+  ): Promise<void> {
     const now = new Date().toISOString();
     const jobError = toJobError(error, step, "worker_update_failed");
     const steps = {
@@ -511,7 +496,6 @@ export class WorkerUpdateJobRunner {
         : "clanky worker service restart failed.",
       step,
     );
-    return failed;
   }
 
   private completeJob(userId: string, job: WorkerUpdateJob): Promise<WorkerUpdateJob> {

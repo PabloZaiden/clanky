@@ -6,23 +6,18 @@ const DEFAULT_FORCE_WAIT_MS = 1_000;
 
 export class SubprocessTreeTerminationError extends Error {
   override readonly name = "SubprocessTreeTerminationError";
-
-  constructor(message: string, readonly retryable: boolean, options?: ErrorOptions) {
-    super(message, options);
-  }
 }
 
 export interface SubprocessTerminationOptions {
   gracefulWaitMs?: number;
   forceWaitMs?: number;
-  requireExit?: boolean;
 }
 
 export async function terminateSubprocessTree(
-  subprocess: Bun.Subprocess | null,
+  subprocess: Bun.Subprocess,
   options: SubprocessTerminationOptions = {},
 ): Promise<void> {
-  if (!subprocess || subprocess.exitCode !== null) return;
+  if (subprocess.exitCode !== null) return;
   const gracefulWaitMs = options.gracefulWaitMs ?? DEFAULT_GRACEFUL_WAIT_MS;
   const gracefulDeadline = Date.now() + gracefulWaitMs;
   requestSubprocessStop(subprocess, false);
@@ -31,10 +26,9 @@ export async function terminateSubprocessTree(
   const forceWaitMs = options.forceWaitMs ?? DEFAULT_FORCE_WAIT_MS;
   const forceDeadline = Date.now() + forceWaitMs;
   requestSubprocessStop(subprocess, true);
-  if (!await waitForSubprocessExit(subprocess, Math.max(0, forceDeadline - Date.now())) && options.requireExit) {
+  if (!await waitForSubprocessExit(subprocess, Math.max(0, forceDeadline - Date.now()))) {
     throw new SubprocessTreeTerminationError(
       `The subprocess tree did not exit after forced termination (pid ${String(subprocess.pid)}).`,
-      true,
     );
   }
 }

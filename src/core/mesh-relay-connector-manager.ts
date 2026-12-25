@@ -19,6 +19,21 @@ import { createMeshRelayPeerTransport } from "./mesh-relay-transport";
 
 const log = createLogger("core:mesh-relay-connector-manager");
 
+export function createRelayLifecycleRunner() {
+  let tail = Promise.resolve();
+  return async <T>(operation: () => Promise<T>): Promise<T> => {
+    const previous = tail;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    tail = promise;
+    await previous;
+    try {
+      return await operation();
+    } finally {
+      resolve();
+    }
+  };
+}
+
 export interface MeshRelayConnectionRequest extends Omit<PortableConnectionRequest, "inbound" | "onStopped"> {
   dispatch(request: Request): Promise<Response | undefined>;
   openWorkspaceClientSocket?: MeshRelayInboundOptions["openWorkspaceClientSocket"];

@@ -14,18 +14,15 @@ import {
   type ProvisioningLogEntry,
 } from "@/shared";
 import { DEFAULT_MAX_LOG_ENTRIES } from "./constants";
-import { buildError } from "./environment-utils";
 import { ProvisioningCancelledError, ProvisioningFailedError } from "./errors";
 import { ProvisioningAttempt } from "./attempt";
-import { emitJobCancelled, emitJobDismissed, emitJobStarted } from "./job-events";
-import { appendSystemLog, persistProvisioningState } from "./job-logger";
+import { emitJobDismissed, emitJobStarted } from "./job-events";
+import { appendSystemLog } from "./job-logger";
 import type { ProvisioningJobRecord, StartProvisioningJobOptions } from "./types";
 import { requireCurrentUser, requireCurrentUserId, runWithCurrentUser } from "../../context/user-context";
 import {
-  claimProvisioningTarget,
   getProvisioningTargetKey,
   normalizeOptionalValue,
-  releaseProvisioningTargetClaim,
   resolveProvisioningTarget,
 } from "./target-resolver";
 import { ProvisioningRemoteExecutor } from "./remote-executor";
@@ -51,8 +48,8 @@ export class ProvisioningManager {
   constructor(
     private readonly maxLogEntries: number = DEFAULT_MAX_LOG_ENTRIES,
   ) {
-    this.workerLifecycle = new ProvisioningWorkerLifecycle(maxLogEntries);
     this.remoteExecutor = new ProvisioningRemoteExecutor(maxLogEntries);
+    this.workerLifecycle = new ProvisioningWorkerLifecycle(maxLogEntries, this.remoteExecutor);
     this.reconciler = new ProvisioningReconciler(
       this.remoteExecutor,
       this.workerLifecycle,
@@ -78,7 +75,6 @@ export class ProvisioningManager {
       existingWorkerEnrollmentId,
       workerEnrollmentRoute,
       workerRelayName,
-      workspaceWorkerEnrollmentId,
     } = target;
     const automaticWorker = target.ownership.workerEnrollment === "new"
       || target.ownership.workerEnrollment === "reused";
@@ -114,9 +110,6 @@ export class ProvisioningManager {
           id: jobId,
           name: options.name.trim(),
           executionHostBinding,
-          ...(options.workspaceWorkerEnrollmentId
-            ? { workspaceWorkerEnrollmentId: options.workspaceWorkerEnrollmentId }
-            : {}),
           ...(existingWorkerEnrollmentId
             ? { workerEnrollmentId: existingWorkerEnrollmentId }
             : {}),
@@ -149,12 +142,12 @@ export class ProvisioningManager {
       owner,
       runnerActive: true,
       secretValues: [],
-      targetOwnership: target.ownership,
     };
-    record.attempt = new ProvisioningAttempt({
+    const attempt = new ProvisioningAttempt({
       record,
       maxLogEntries: this.maxLogEntries,
     });
+    record.attempt = attempt;
 
     const targetKey = getProvisioningTargetKey(record.job.config);
     const admissionKey = targetKey ? `${owner.id}:${targetKey}` : null;
@@ -169,21 +162,21 @@ export class ProvisioningManager {
     if (admissionKey) this.admittingTargets.add(admissionKey);
     try {
       if (targetKey && await this.hasActiveTarget(owner.id, targetKey)) throw busy();
-      await this.createJob(record, target, workspaceWorkerEnrollmentId);
+      await this.createJob(record);
     } finally {
       if (admissionKey) this.admittingTargets.delete(admissionKey);
     }
     emitJobStarted(record.job);
 
     const run = mode === "arise"
-      ? () => this.workflows.runServerArise(record)
+      ? () => this.workflows.runServerArise(attempt)
       : mode === "rebuild" || mode === "restart"
-        ? () => this.workflows.runExistingWorkspace(record, mode)
-        : () => this.workflows.runProvision(record);
+        ? () => this.workflows.runExistingWorkspace(attempt, mode)
+        : () => this.workflows.runProvision(attempt);
     void runWithCurrentUser(owner, run)
       .catch(async (error) => {
         try {
-          await record.attempt?.fail(
+          await attempt.fail(
             error,
             mode === "arise"
               ? "arise_failed"
@@ -214,39 +207,9 @@ export class ProvisioningManager {
     return await this.getSnapshotOrThrow(jobId);
   }
 
-  private async createJob(
-    record: ProvisioningJobRecord,
-    target: Awaited<ReturnType<typeof resolveProvisioningTarget>>,
-    workspaceWorkerEnrollmentId: string | undefined,
-  ): Promise<void> {
-    const { owner, job: { config: { id: jobId } } } = record;
-    if (workspaceWorkerEnrollmentId) {
-      record.job.config.executionHostBinding = await claimProvisioningTarget(owner.id, target, jobId);
-      record.workspaceWorkerEnrollmentCleanup = record.attempt!.registerCleanup(
-        `workspace worker enrollment claim ${workspaceWorkerEnrollmentId}`,
-        async () => {
-          await releaseProvisioningTargetClaim(owner.id, workspaceWorkerEnrollmentId, jobId);
-        },
-      );
-    }
-
-    try {
-      await createProvisioningJob(owner.id, record.job);
-      this.jobs.set(jobId, record);
-    } catch (error) {
-      if (workspaceWorkerEnrollmentId) {
-        try {
-          await releaseProvisioningTargetClaim(owner.id, workspaceWorkerEnrollmentId, jobId);
-        } catch (cleanupError) {
-          log.error("Failed to release workspace worker enrollment after job creation failed", {
-            provisioningJobId: jobId,
-            enrollmentId: workspaceWorkerEnrollmentId,
-            error: String(cleanupError),
-          });
-        }
-      }
-      throw error;
-    }
+  private async createJob(record: ProvisioningJobRecord): Promise<void> {
+    await createProvisioningJob(record.owner.id, record.job);
+    this.jobs.set(record.job.config.id, record);
   }
 
   async getJobSnapshot(jobId: string): Promise<ProvisioningJobSnapshot | null> {
@@ -286,27 +249,11 @@ export class ProvisioningManager {
       if (record.runnerActive) {
         await appendSystemLog(record, this.maxLogEntries, "Cancellation requested", record.job.state.currentStep);
       } else {
-        if (record.attempt) {
-          await record.attempt.fail(
-            new ProvisioningCancelledError("Provisioning job was cancelled"),
-            "cancelled",
-            record.job.state.currentStep ?? "verify_environment",
-          );
-        } else {
-          const completedAt = new Date().toISOString();
-          const failure = buildError(
-            "cancelled",
-            record.job.state.currentStep ?? "verify_environment",
-            "Provisioning job was cancelled",
-          );
-          await this.updateState(record, {
-            status: "cancelled",
-            error: failure,
-            completedAt,
-          });
-          await appendSystemLog(record, this.maxLogEntries, failure.message, failure.step);
-          emitJobCancelled(record.job);
-        }
+        await record.attempt!.fail(
+          new ProvisioningCancelledError("Provisioning job was cancelled"),
+          "cancelled",
+          record.job.state.currentStep ?? "verify_environment",
+        );
       }
     }
 
@@ -334,10 +281,6 @@ export class ProvisioningManager {
     this.jobs.delete(jobId);
     emitJobDismissed(jobId);
     return true;
-  }
-
-  reconcileStartupState(): Promise<number> {
-    return this.reconciler.reconcileStartupState(requireCurrentUserId());
   }
 
   async reconcileDedicatedWorkerStartupState(): Promise<void> {
@@ -384,17 +327,6 @@ export class ProvisioningManager {
       !isProvisioningJobTerminal(job.state.status)
       && getProvisioningTargetKey(job.config) === targetKey);
   }
-
-  private updateState(
-    record: ProvisioningJobRecord,
-    updates: Partial<ProvisioningJob["state"]>,
-  ): Promise<void> {
-    if (record.attempt) {
-      return record.attempt.update(updates);
-    }
-    return persistProvisioningState(record, updates, "ProvisioningManager.updateState");
-  }
-
 }
 
 export const provisioningManager = new ProvisioningManager();

@@ -23,7 +23,7 @@ function isWorkerRestartConnectionLoss(error: unknown): boolean {
     || error.code === "mesh_execution_session_invalid"
     || error.code === "mesh_execution_session_expired"
     || error.code === "mesh_execution_async_command_not_found"
-    || ((error.code === "mesh_execution_request_failed")
+    || (error.code === "mesh_execution_request_failed"
       && [502, 503, 504].includes(Number(error.details["status"])))
   );
 }
@@ -47,8 +47,7 @@ function isRecoverableProbeFailure(error: unknown): boolean {
       || error.code === "worker_restart_not_observed"
       || error.code === "worker_restart_version_mismatch"
       || error.code === "worker_restart_channel_mismatch"
-      || ((error.code === "mesh_control_request_rejected"
-        || error.code === "mesh_execution_request_failed")
+      || (error.code === "mesh_control_request_rejected"
         && [502, 503, 504].includes(Number(error.details["status"])))
     ));
 }

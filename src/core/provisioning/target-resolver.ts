@@ -18,41 +18,13 @@ export interface ProvisioningTargetResolution {
   mode: ProvisioningJobMode;
   executionHostBinding: ExecutionHostBinding;
   ownership: ProvisioningTargetOwnership;
-  workspaceWorkerEnrollmentId?: string;
   existingWorkerEnrollmentId?: string;
   workerEnrollmentRoute?: ProvisioningWorkerEnrollmentRoute;
   workerRelayName?: string;
 }
 
 export interface ProvisioningTargetOwnership {
-  executionHost: "external" | "reused" | "claimed";
-  workspace: "new" | "reused" | "none";
   workerEnrollment: "new" | "reused" | "claimed" | "none";
-}
-
-export function inferProvisioningTargetOwnership(
-  config: ProvisioningJob["config"],
-): ProvisioningTargetOwnership {
-  const mode = config.mode ?? "provision";
-  return {
-    executionHost: config.workspaceWorkerEnrollmentId
-      ? "claimed"
-      : (mode === "rebuild" || mode === "restart") && config.workspaceId
-        ? "reused"
-        : "external",
-    workspace: mode === "provision"
-      ? "new"
-      : mode === "arise"
-        ? "none"
-        : "reused",
-    workerEnrollment: config.workspaceWorkerEnrollmentId
-      ? "claimed"
-      : (mode === "rebuild" || mode === "restart") && config.workerEnrollmentId
-        ? "reused"
-        : mode === "provision"
-          ? "new"
-          : "none",
-  };
 }
 
 export function normalizeOptionalValue(value: string | undefined): string | undefined {
@@ -117,11 +89,10 @@ export async function resolveProvisioningTarget(
   options: StartProvisioningJobOptions,
 ): Promise<ProvisioningTargetResolution> {
   const mode = options.mode ?? "provision";
-  const executionHostResolution = await resolveProvisioningExecutionHostBinding(
+  const executionHostBinding = await resolveProvisioningExecutionHostBinding(
     userId,
     options,
   );
-  const executionHostBinding = executionHostResolution.binding;
   if (mode === "arise") {
     await executionHostService.requireBindingCapability(
       executionHostBinding,
@@ -146,12 +117,6 @@ export async function resolveProvisioningTarget(
     mode,
     executionHostBinding,
     ownership: {
-      executionHost: executionHostResolution.ownership,
-      workspace: mode === "provision"
-        ? "new"
-        : mode === "arise"
-          ? "none"
-          : "reused",
       workerEnrollment: options.workspaceWorkerEnrollmentId
         ? "claimed"
         : existingWorkerEnrollment
@@ -160,9 +125,6 @@ export async function resolveProvisioningTarget(
             ? "new"
             : "none",
     },
-    ...(executionHostResolution.workspaceWorkerEnrollmentId
-      ? { workspaceWorkerEnrollmentId: executionHostResolution.workspaceWorkerEnrollmentId }
-      : {}),
     ...(existingWorkerEnrollment
       ? { existingWorkerEnrollmentId: existingWorkerEnrollment.enrollment.id }
       : {}),
@@ -176,11 +138,7 @@ export async function resolveProvisioningTarget(
 async function resolveProvisioningExecutionHostBinding(
   userId: string,
   options: StartProvisioningJobOptions,
-): Promise<{
-  binding: ExecutionHostBinding;
-  ownership: ProvisioningTargetOwnership["executionHost"];
-  workspaceWorkerEnrollmentId?: string;
-}> {
+): Promise<ExecutionHostBinding> {
   if (options.workspaceWorkerEnrollmentId) {
     if ((options.mode ?? "provision") !== "provision") {
       throw new ProvisioningFailedError(
@@ -198,11 +156,7 @@ async function resolveProvisioningExecutionHostBinding(
       "provisioning",
       userId,
     );
-    return {
-      binding,
-      ownership: "claimed",
-      workspaceWorkerEnrollmentId: options.workspaceWorkerEnrollmentId,
-    };
+    return binding;
   }
   if (
     (options.mode === "rebuild" || options.mode === "restart")
@@ -215,10 +169,7 @@ async function resolveProvisioningExecutionHostBinding(
         "provisioning",
         userId,
       );
-      return {
-        binding: workspace.provisioningHostBinding,
-        ownership: "reused",
-      };
+      return workspace.provisioningHostBinding;
     }
   }
   if (!options.executionHost) {
@@ -234,35 +185,5 @@ async function resolveProvisioningExecutionHostBinding(
     "global",
     userId,
   );
-  return {
-    binding: await executionHostService.getBinding(options.executionHost, "global", userId),
-    ownership: "external",
-  };
-}
-
-export async function claimProvisioningTarget(
-  userId: string,
-  target: ProvisioningTargetResolution,
-  jobId: string,
-): Promise<ExecutionHostBinding> {
-  if (!target.workspaceWorkerEnrollmentId) {
-    return target.executionHostBinding;
-  }
-  return workspaceWorkerEnrollmentService.claimForProvisioning(
-    userId,
-    target.workspaceWorkerEnrollmentId,
-    jobId,
-  );
-}
-
-export async function releaseProvisioningTargetClaim(
-  userId: string,
-  enrollmentId: string,
-  jobId: string,
-): Promise<boolean> {
-  return workspaceWorkerEnrollmentService.releaseProvisioningClaim(
-    userId,
-    enrollmentId,
-    jobId,
-  );
+  return await executionHostService.getBinding(options.executionHost, "global", userId);
 }

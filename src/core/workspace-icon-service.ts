@@ -17,7 +17,7 @@ import type {
 } from "@/shared/workspace";
 import type { WorkspaceIconCandidate } from "@/contracts/schemas";
 import { isPublicIpAddress } from "@/shared/ip-address";
-import { detectBrowserImageMimeType } from "@/utils/workspace-file-images";
+import { detectBrowserImageMimeType, hasPngSignature } from "@/utils/workspace-file-images";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { DomainError } from "../domain/domain-error";
 import { deleteWorkspaceIcon, getWorkspaceIcon, saveWorkspaceIcon } from "../persistence/workspaces";
@@ -75,6 +75,22 @@ function invalidIcon(cause?: unknown): DomainError {
   );
 }
 
+function readPngDimensions(content: Uint8Array): { width: number; height: number } {
+  if (content.byteLength < 33) throw invalidIcon();
+  const view = new DataView(content.buffer, content.byteOffset, content.byteLength);
+  const width = view.getUint32(16, false);
+  const height = view.getUint32(20, false);
+  if (
+    view.getUint32(8, false) !== 13
+    || String.fromCharCode(content[12]!, content[13]!, content[14]!, content[15]!) !== "IHDR"
+    || width === 0
+    || height === 0
+  ) {
+    throw invalidIcon();
+  }
+  return { width, height };
+}
+
 function validateIco(content: Uint8Array): Uint8Array {
   if (content.byteLength < 22) {
     throw invalidIcon();
@@ -100,31 +116,9 @@ function validateIco(content: Uint8Array): Uint8Array {
     ) {
       throw invalidIcon();
     }
-    const png = imageLength >= 8
-      && content[imageOffset] === 0x89
-      && content[imageOffset + 1] === 0x50
-      && content[imageOffset + 2] === 0x4e
-      && content[imageOffset + 3] === 0x47
-      && content[imageOffset + 4] === 0x0d
-      && content[imageOffset + 5] === 0x0a
-      && content[imageOffset + 6] === 0x1a
-      && content[imageOffset + 7] === 0x0a;
-    if (png) {
-      const ihdr = String.fromCharCode(
-        content[imageOffset + 12] ?? 0,
-        content[imageOffset + 13] ?? 0,
-        content[imageOffset + 14] ?? 0,
-        content[imageOffset + 15] ?? 0,
-      );
-      if (
-        imageLength < 33
-        || view.getUint32(imageOffset + 8, false) !== 13
-        || ihdr !== "IHDR"
-        || view.getUint32(imageOffset + 16, false) === 0
-        || view.getUint32(imageOffset + 20, false) === 0
-      ) {
-        throw invalidIcon();
-      }
+    const image = content.subarray(imageOffset, imageEnd);
+    if (hasPngSignature(image)) {
+      readPngDimensions(image);
       continue;
     }
     const bitmapHeaderSize = view.getUint32(imageOffset, true);
@@ -141,16 +135,20 @@ function validateIco(content: Uint8Array): Uint8Array {
   return new Uint8Array(content);
 }
 
-function validateIconContent(
-  content: Uint8Array,
-  mimeType: WorkspaceIconMimeType,
-): Uint8Array {
+function validateIconSize(content: Uint8Array): void {
   if (content.byteLength === 0 || content.byteLength > WORKSPACE_ICON_MAX_BYTES) {
     throw new DomainError(
       "workspace_icon_too_large",
       "Workspace icons must be 4 MB or smaller.",
     );
   }
+}
+
+function validateIconContent(
+  content: Uint8Array,
+  mimeType: WorkspaceIconMimeType,
+): Uint8Array {
+  validateIconSize(content);
   if (mimeType === "image/svg+xml") {
     if (detectBrowserImageMimeType(content) !== mimeType) {
       throw invalidIcon();
@@ -161,28 +159,9 @@ function validateIconContent(
 }
 
 function decodePng(content: Uint8Array): PNGWithMetadata {
-  if (content.byteLength === 0 || content.byteLength > WORKSPACE_ICON_MAX_BYTES) {
-    throw new DomainError(
-      "workspace_icon_too_large",
-      "Workspace icons must be 4 MB or smaller.",
-    );
-  }
-  if (content.byteLength < 33) {
-    throw invalidIcon();
-  }
-  const view = new DataView(content.buffer, content.byteOffset, content.byteLength);
-  const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-  if (
-    signature.some((byte, index) => content[index] !== byte)
-    || view.getUint32(8, false) !== 13
-    || String.fromCharCode(content[12]!, content[13]!, content[14]!, content[15]!) !== "IHDR"
-    || view.getUint32(16, false) === 0
-    || view.getUint32(20, false) === 0
-  ) {
-    throw invalidIcon();
-  }
-  const width = view.getUint32(16, false);
-  const height = view.getUint32(20, false);
+  validateIconSize(content);
+  if (!hasPngSignature(content)) throw invalidIcon();
+  const { width, height } = readPngDimensions(content);
   if (
     width > MAX_PNG_DIMENSION
     || height > MAX_PNG_DIMENSION
@@ -638,8 +617,7 @@ function getWorkspaceIconUrlMimeType(
   if (extensionMimeType) {
     return extensionMimeType;
   }
-  const pngSignature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-  if (pngSignature.every((byte, index) => content[index] === byte)) {
+  if (hasPngSignature(content)) {
     return "image/png";
   }
   if (content[0] === 0 && content[1] === 0 && content[2] === 1 && content[3] === 0) {
@@ -715,7 +693,7 @@ export async function fetchWorkspaceIconFromUrl(
 
   try {
     let url = parseWorkspaceIconUrl(value);
-    for (let redirectCount = 0; redirectCount <= WORKSPACE_ICON_URL_MAX_REDIRECTS; redirectCount++) {
+    for (let redirectCount = 0; ; redirectCount++) {
       const address = await resolvePublicAddress(url, controller.signal);
       const remainingTimeout = Math.max(
         1,
@@ -772,10 +750,6 @@ export async function fetchWorkspaceIconFromUrl(
           : validateIconContent(content, mimeType),
       };
     }
-    throw workspaceIconUrlError(
-      "workspace_icon_url_fetch_failed",
-      "Unable to retrieve an icon from the supplied URL.",
-    );
   } catch (error) {
     if (requestSignal?.aborted) {
       throw requestSignal.reason ?? error;
@@ -842,12 +816,8 @@ export async function listWorkspaceIconCandidates(
     if (!normalizedPath || seenPaths.has(normalizedPath)) {
       return;
     }
-    const mimeType = getCandidateMimeType(normalizedPath);
-    if (!mimeType) {
-      return;
-    }
     seenPaths.add(normalizedPath);
-    paths.push({ path: normalizedPath, mimeType });
+    paths.push({ path: normalizedPath, mimeType: getCandidateMimeType(normalizedPath)! });
     if (paths.length > MAX_CANDIDATES) {
       truncated = true;
       executionController.abort();
@@ -1052,14 +1022,7 @@ export async function uploadWorkspaceIcon(
   declaredMimeType: string,
   content: Uint8Array,
 ): Promise<WorkspaceIconMetadata> {
-  const extension = filename.slice(filename.lastIndexOf(".")).toLowerCase();
-  const mimeType: WorkspaceIconCandidate["mimeType"] | null = extension === ".svg"
-    ? "image/svg+xml"
-    : extension === ".ico"
-      ? "image/x-icon"
-      : extension === ".png"
-        ? "image/png"
-        : null;
+  const mimeType = getCandidateMimeType(filename);
   if (
     !mimeType
     || (

@@ -23,7 +23,7 @@ function getAsciiString(bytes: Uint8Array, start: number, length: number): strin
   return String.fromCharCode(...bytes.subarray(start, start + length));
 }
 
-function hasPngSignature(bytes: Uint8Array): boolean {
+export function hasPngSignature(bytes: Uint8Array): boolean {
   return bytes.length >= 8
     && bytes[0] === 0x89
     && bytes[1] === 0x50

@@ -5,7 +5,6 @@ import type {
 import { getWorkspace } from "../../persistence/workspaces";
 import { loadProvisioningJob } from "../../persistence/provisioning-jobs";
 import { ProvisioningAttempt } from "./attempt";
-import { inferProvisioningTargetOwnership } from "./target-resolver";
 import type { ProvisioningJobRecord } from "./types";
 import { StreamVersion } from "../stream-version";
 
@@ -43,7 +42,6 @@ export class ProvisioningSnapshotProjector {
       owner,
       runnerActive: false,
       secretValues: [],
-      targetOwnership: inferProvisioningTargetOwnership(persisted.job.config),
     };
     record.attempt = new ProvisioningAttempt({
       record,

@@ -13,10 +13,6 @@ export interface PreviewTcpForward {
   close(): Promise<void>;
 }
 
-export interface PreviewTcpForwardDependencies {
-  openTunnel?: typeof openTcpTunnel;
-}
-
 interface ForwardConnection {
   socket: net.Socket;
   controller: AbortController;
@@ -188,7 +184,6 @@ class PreviewTcpForwarder implements PreviewTcpForward {
 export async function openPreviewTcpForward(
   binding: ExecutionHostBinding,
   remotePort: number,
-  dependencies: PreviewTcpForwardDependencies = {},
 ): Promise<PreviewTcpForward> {
   if (binding.host.kind !== "mesh") {
     throw new DomainError(
@@ -197,7 +192,7 @@ export async function openPreviewTcpForward(
     );
   }
   return await startPreviewForward(new PreviewTcpForwarder(remotePort, async () =>
-    await (dependencies.openTunnel ?? openTcpTunnel)({
+    await openTcpTunnel({
       binding,
       remoteHost: "127.0.0.1",
       remotePort,

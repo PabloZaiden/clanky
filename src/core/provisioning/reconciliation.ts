@@ -9,8 +9,8 @@ import {
 } from "../../persistence/provisioning-jobs";
 import { meshManager } from "../mesh-manager";
 import { workspaceManager } from "../workspace-manager";
+import { workspaceWorkerEnrollmentService } from "../workspace-worker-enrollment-service";
 import { ProvisioningRemoteExecutor } from "./remote-executor";
-import { releaseProvisioningTargetClaim } from "./target-resolver";
 import { ProvisioningWorkerLifecycle } from "./worker-lifecycle";
 import { closeCommandExecutor, type CommandExecutor } from "../command-executor";
 
@@ -22,10 +22,6 @@ export class ProvisioningReconciler {
     private readonly workerLifecycle: ProvisioningWorkerLifecycle,
   ) {}
 
-  reconcileStartupState(userId: string): Promise<number> {
-    return recoverProvisioningJobs(userId);
-  }
-
   async reconcileDedicatedWorkerStartupState(userId: string): Promise<void> {
     const interruptedJobs = (await listProvisioningJobs(userId)).filter(
       (job) =>
@@ -33,7 +29,7 @@ export class ProvisioningReconciler {
         && (job.config.mode ?? "provision") === "provision"
         && (job.config.workspaceWorkerEnrollmentId || job.config.workerEnrollmentId),
     );
-    await this.reconcileStartupState(userId);
+    await recoverProvisioningJobs(userId);
 
     for (const job of interruptedJobs) {
       await this.reconcileDedicatedWorkerJob(userId, job);
@@ -52,7 +48,7 @@ export class ProvisioningReconciler {
       if (targetDirectory) {
         let executor: CommandExecutor | undefined;
         try {
-          executor = await this.remoteExecutor.acquireForRecovery(
+          executor = await this.remoteExecutor.openExecutor(
             job,
             userId,
             targetDirectory,
@@ -60,7 +56,6 @@ export class ProvisioningReconciler {
           await this.workerLifecycle.cleanupWorkerProcess(
             executor,
             targetDirectory,
-            job.state.resolvedDirectory,
             userId,
             job.config.executionHostBinding.host,
           );
@@ -95,16 +90,7 @@ export class ProvisioningReconciler {
       try {
         const deletion = await workspaceManager.deleteWorkspace(job.state.workspaceId);
         if (!deletion.success) {
-          const error = String(deletion.error);
-          cleanupErrors.push({
-            resource: `workspace ${job.state.workspaceId}`,
-            message: error,
-          });
-          log.warn("Failed to remove workspace from interrupted dedicated-worker provisioning", {
-            provisioningJobId: job.config.id,
-            workspaceId: job.state.workspaceId,
-            error,
-          });
+          throw new Error(String(deletion.error));
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -121,7 +107,7 @@ export class ProvisioningReconciler {
     }
     if (claimedEnrollmentId) {
       try {
-        await releaseProvisioningTargetClaim(
+        await workspaceWorkerEnrollmentService.releaseProvisioningClaim(
           userId,
           claimedEnrollmentId,
           job.config.id,

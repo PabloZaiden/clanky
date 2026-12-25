@@ -1,5 +1,4 @@
 import { EventEmitter } from "node:events";
-import net from "node:net";
 import type { ExecutionHostBinding } from "@/shared/execution-host";
 import type { MeshWorkerRegistration } from "@/shared/mesh";
 import {
@@ -9,7 +8,6 @@ import {
   MESH_TCP_TUNNEL_REQUEST_TIMEOUT_MS,
   MESH_TCP_TUNNEL_SESSION_REQUEST_TTL_MS,
 } from "@/shared/mesh-tcp-tunnel";
-import type { MeshProtocolVersion } from "@/shared/mesh-protocol";
 import { discoverMeshWorkerGeneration } from "./mesh-worker-generation";
 import type { MeshTcpTunnelSessionRequest } from "@/contracts/schemas/mesh-tcp-tunnel";
 import { getWorkerRegistration } from "../persistence/mesh";
@@ -35,27 +33,6 @@ export interface TcpTunnel {
   on(event: "data", listener: (data: Uint8Array) => void): this;
   once(event: "close", listener: () => void): this;
   once(event: "error", listener: (error: Error) => void): this;
-}
-
-class DirectTcpTunnel extends EventEmitter implements TcpTunnel {
-  constructor(private readonly socket: net.Socket) {
-    super();
-    socket.on("data", (data) => this.emit("data", data));
-    socket.once("close", () => this.emit("close"));
-    socket.once("error", (error) => this.emit("error", error));
-  }
-
-  get destroyed(): boolean {
-    return this.socket.destroyed;
-  }
-
-  write(data: string | Uint8Array): void {
-    this.socket.write(data);
-  }
-
-  destroy(): void {
-    this.socket.destroy();
-  }
 }
 
 class MeshTcpTunnel extends EventEmitter implements TcpTunnel {
@@ -121,10 +98,7 @@ class MeshTcpTunnel extends EventEmitter implements TcpTunnel {
       };
     };
     const request = await buildRequest();
-    const response: MeshPayloadFields & {
-      protocolVersion: MeshProtocolVersion;
-      sessionId: string;
-    } = await this.post(
+    const response = await this.post(
       route,
       "api/mesh/internal/tcp-tunnel/session",
       request,
@@ -191,10 +165,7 @@ class MeshTcpTunnel extends EventEmitter implements TcpTunnel {
     route: MeshWorkerRegistration["route"],
     path: string,
     body: MeshTcpTunnelSessionRequest,
-  ): Promise<MeshPayloadFields & {
-    protocolVersion: MeshProtocolVersion;
-    sessionId: string;
-  }> {
+  ): Promise<MeshPayloadFields & { sessionId: string }> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), MESH_TCP_TUNNEL_REQUEST_TIMEOUT_MS);
     timer.unref?.();
@@ -225,7 +196,6 @@ class MeshTcpTunnel extends EventEmitter implements TcpTunnel {
         );
       }
       return {
-        protocolVersion: body.protocolVersion,
         sessionId: payload["sessionId"],
         ...(Object.hasOwn(payload, "payload") ? { payload: payload["payload"] } : {}),
       };
@@ -268,24 +238,11 @@ export async function openTcpTunnel(options: {
     options.binding,
     "tcpTunnel",
   );
-  if (options.binding.host.kind === "mesh") {
-    const tunnel = new MeshTcpTunnel(
-      options.binding,
-      options.remoteHost,
-      options.remotePort,
-    );
-    await tunnel.connect();
-    return tunnel;
-  }
-  return new DirectTcpTunnel(net.createConnection({
-    host: options.remoteHost,
-    port: options.remotePort,
-  }));
-}
-
-export function openForwardedTcpTunnel(localPort: number): TcpTunnel {
-  return new DirectTcpTunnel(net.createConnection({
-    host: "127.0.0.1",
-    port: localPort,
-  }));
+  const tunnel = new MeshTcpTunnel(
+    options.binding,
+    options.remoteHost,
+    options.remotePort,
+  );
+  await tunnel.connect();
+  return tunnel;
 }

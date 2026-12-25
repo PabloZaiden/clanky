@@ -1,8 +1,5 @@
+import { quoteShell } from "../remote-executor/utils";
 import { DEFAULT_COLOR_TERM } from "./terminal-env";
-
-function quoteShell(value: string): string {
-  return `'${value.replace(/'/g, `'\"'\"'`)}'`;
-}
 
 export function buildShellBootstrapCommand(directory: string): string {
   return [

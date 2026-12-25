@@ -33,9 +33,9 @@ import {
 } from "../persistence/voice-settings";
 import { isDomainError } from "../domain/domain-error";
 import {
+  assertVoiceAudioSize,
   normalizeVoiceBaseUrl,
   OpenAiCompatibleVoiceProvider,
-  VOICE_MAX_AUDIO_BYTES,
   VOICE_MAX_SUMMARY_CHARS,
 } from "./voice-provider";
 import type { PiperSpeechStatus } from "./piper-assets";
@@ -211,22 +211,14 @@ function buildPublicSettings(
   };
 }
 
-function markValidation(
-  settings: PersistedVoiceSettings,
-  capability: VoiceCapability,
+function createValidation(
   state: PersistedVoiceValidation["state"],
   error: string | null,
-): PersistedVoiceSettings {
+): PersistedVoiceValidation {
   return {
-    ...settings,
-    validation: {
-      ...settings.validation,
-      [capability]: {
-        state,
-        checkedAt: new Date().toISOString(),
-        error,
-      },
-    },
+    state,
+    checkedAt: new Date().toISOString(),
+    error,
   };
 }
 
@@ -250,20 +242,17 @@ function shouldPersistInvalidValidation(
 export class VoiceManager {
   constructor(private readonly piper: PiperSpeechService = piperTtsProvider) {}
 
-  async requireLiveConfiguration(options: { requireTextModel?: boolean } = {}): Promise<{
+  async requireLiveConfiguration(): Promise<{
     credentials: LiveVoiceCredentials;
     voice: LiveVoiceSelection;
     personalInstructions: string;
   }> {
-    const requireTextModel = options.requireTextModel ?? false;
     const settings = await getPersistedVoiceSettings() ?? emptySettings();
-    const credentials = this.resolveLiveCredentials(settings, { requireTextModel });
+    const credentials = this.resolveLiveCredentials(settings);
     if (!credentials) {
       throw new DomainError(
         "voice_capability_not_configured",
-        requireTextModel
-          ? "Configure Live voice and its shared text model first."
-          : "Configure Live voice first.",
+        "Configure Live voice first.",
       );
     }
     return {
@@ -279,13 +268,11 @@ export class VoiceManager {
   }
 
   async getApiKey(): Promise<string | null> {
-    const settings = await getPersistedVoiceSettings() ?? emptySettings();
-    return settings.apiKey ?? null;
+    return (await getPersistedVoiceSettings())?.apiKey ?? null;
   }
 
   async getLiveApiKey(): Promise<string | null> {
-    const settings = await getPersistedVoiceSettings() ?? emptySettings();
-    return settings.live.apiKey ?? null;
+    return (await getPersistedVoiceSettings())?.live.apiKey ?? null;
   }
 
   async updateSettings(update: VoiceSettingsUpdate): Promise<VoiceSettings> {
@@ -325,7 +312,7 @@ export class VoiceManager {
           "A browser-generated WebRTC offer is required to validate Live voice.",
         );
       }
-      const credentials = this.resolveLiveCredentials(settings, { requireTextModel: false });
+      const credentials = this.resolveLiveCredentials(settings);
       if (!credentials) {
         throw new DomainError(
           "voice_capability_not_configured",
@@ -369,16 +356,11 @@ export class VoiceManager {
       await validationRequest();
     } catch (error) {
       if (shouldPersistInvalidValidation(error, signal)) {
-        const failed = markValidation(
-          settings,
-          capability,
-          "invalid",
-          "The provider validation request failed.",
-        );
+        const failed = createValidation("invalid", "The provider validation request failed.");
         const persisted = await updatePersistedVoiceValidation(
           capability,
           getVoiceValidationIdentity(settings, capability),
-          failed.validation[capability],
+          failed,
         );
         if (!persisted) {
           throw new DomainError(
@@ -395,11 +377,11 @@ export class VoiceManager {
       throw error;
     }
 
-    const validated = markValidation(settings, capability, "valid", null);
+    const validated = createValidation("valid", null);
     const persisted = await updatePersistedVoiceValidation(
       capability,
       getVoiceValidationIdentity(settings, capability),
-      validated.validation[capability],
+      validated,
     );
     if (!persisted) {
       throw new DomainError(
@@ -416,12 +398,7 @@ export class VoiceManager {
     mimeType: string,
     signal?: AbortSignal,
   ): Promise<string> {
-    if (audio.size <= 0 || audio.size > VOICE_MAX_AUDIO_BYTES) {
-      throw new DomainError(
-        "voice_audio_too_large",
-        "The recording is empty or exceeds the 20 MB limit.",
-      );
-    }
+    assertVoiceAudioSize(audio);
     const { settings, apiKey } = await this.requireConfiguredCapability("transcription");
     const provider = new OpenAiCompatibleVoiceProvider({
       baseUrl: settings.baseUrl,
@@ -558,15 +535,12 @@ export class VoiceManager {
     return { settings, apiKey };
   }
 
-  private resolveLiveCredentials(
-    settings: PersistedVoiceSettings,
-    options: { requireTextModel?: boolean } = {},
-  ): LiveVoiceCredentials | null {
+  private resolveLiveCredentials(settings: PersistedVoiceSettings): LiveVoiceCredentials | null {
     const live = settings.live;
     const apiKey = live.useVoiceProvider ? settings.apiKey : live.apiKey;
     const baseUrl = live.useVoiceProvider ? settings.baseUrl : live.baseUrl;
     const textModel = settings.models.text.trim();
-    if (!apiKey || !baseUrl || !live.model || (options.requireTextModel !== false && !textModel)) {
+    if (!apiKey || !baseUrl || !live.model) {
       return null;
     }
     return {

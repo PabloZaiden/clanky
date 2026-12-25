@@ -16,6 +16,15 @@ export const VOICE_AZURE_API_VERSION = "2025-03-01-preview";
 export const VOICE_TEXT_REASONING = { effort: "none" } as const;
 const VOICE_MAX_PROVIDER_JSON_BYTES = 1 * 1024 * 1024;
 
+export function assertVoiceAudioSize(audio: Blob): void {
+  if (audio.size <= 0 || audio.size > VOICE_MAX_AUDIO_BYTES) {
+    throw new DomainError(
+      "voice_audio_too_large",
+      "The recording is empty or exceeds the 20 MB limit.",
+    );
+  }
+}
+
 export interface VoiceProviderCredentials {
   baseUrl: string;
   apiKey: string;
@@ -60,13 +69,12 @@ export function buildVoiceProviderUrl(
   path: string,
   model?: string,
 ): string {
-  const normalizedBaseUrl = normalizeVoiceBaseUrl(baseUrl);
-  const base = new URL(normalizedBaseUrl);
   const normalizedPath = path.replace(/^\/+/, "");
   if (normalizedPath === "responses") {
-    return buildVoiceV1Url(normalizedBaseUrl, normalizedPath);
+    return buildVoiceV1Url(baseUrl, normalizedPath);
   }
 
+  const base = new URL(normalizeVoiceBaseUrl(baseUrl));
   if (isAzureOpenAiUrl(base)) {
     if (!model?.trim()) {
       throw new DomainError(
@@ -366,12 +374,7 @@ export class OpenAiCompatibleVoiceProvider {
   }
 
   async transcribe(options: VoiceTranscriptionOptions): Promise<string> {
-    if (options.audio.size <= 0 || options.audio.size > VOICE_MAX_AUDIO_BYTES) {
-      throw new DomainError(
-        "voice_audio_too_large",
-        "The recording is empty or exceeds the 20 MB limit.",
-      );
-    }
+    assertVoiceAudioSize(options.audio);
 
     const form = new FormData();
     const mimeType = options.mimeType || options.audio.type || "application/octet-stream";

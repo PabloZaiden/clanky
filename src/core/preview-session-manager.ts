@@ -33,10 +33,7 @@ import { DomainError } from "../domain/domain-error";
 import { decodeBase64, encodeBase64, normalizePreviewPath } from "../lib/preview-bridge";
 import { previewEventEmitter } from "./event-emitter";
 import { openPreviewTcpForward, openPreviewTlsForward, type PreviewTcpForward } from "./preview-tcp-forward";
-import {
-  resolveWorkspaceExecutionTarget,
-  type ResolvedWorkspaceExecutionTarget,
-} from "./workspace-execution-target";
+import { resolveWorkspaceExecutionTarget } from "./workspace-execution-target";
 import { executionHostService } from "./execution-host-service";
 import { PREVIEW_RESPONSE_CHUNK_BYTES, PREVIEW_RESPONSE_WINDOW_BYTES } from "@/shared/preview";
 import { requireCurrentUser, requireExecutionOwnerUser, runWithExecutionOwner } from "../context/user-context";
@@ -84,7 +81,6 @@ interface PreviewRuntime {
   localOrigin: string;
   user: CurrentUser;
   targetBaseUrl: string;
-  targetOrigin: string;
   applicationOrigin: string;
   upstreamTls?: Bun.TLSOptions;
   meshForward?: PreviewTcpForward;
@@ -108,21 +104,15 @@ interface UpstreamWebSocketState {
   queuedBytes: number;
 }
 
-export interface PreviewSessionManagerDependencies {
-  openPreviewTcpForward?: typeof openPreviewTcpForward;
-}
-
 type ResolvedPreviewTarget =
   | {
       kind: "workspace";
       workspace: Workspace;
-      executionTarget: ResolvedWorkspaceExecutionTarget;
       binding: ExecutionHostBinding;
     }
   | {
       kind: "server";
       binding: ExecutionHostBinding;
-      transportKind: "local" | "mesh";
     };
 
 function toArrayBuffer(value: Uint8Array): ArrayBuffer {
@@ -231,7 +221,7 @@ function resolvePreviewDestination(runtime: PreviewRuntime, path: unknown): URL 
       { cause: error },
     );
   }
-  if (targetUrl.origin !== runtime.targetOrigin) {
+  if (targetUrl.origin !== runtime.targetBaseUrl) {
     throw new DomainError(
       "preview_destination_rejected",
       PREVIEW_DESTINATION_REJECTED_MESSAGE,
@@ -259,7 +249,7 @@ function rewritePreviewLocationHeader(value: string, runtime: PreviewRuntime): s
   } catch {
     return value;
   }
-  if (locationUrl.origin !== runtime.targetOrigin && locationUrl.origin !== runtime.applicationOrigin) {
+  if (locationUrl.origin !== runtime.targetBaseUrl && locationUrl.origin !== runtime.applicationOrigin) {
     return value;
   }
   return `${runtime.localOrigin}${locationUrl.pathname}${locationUrl.search}${locationUrl.hash}`;
@@ -301,10 +291,6 @@ export class PreviewSessionManager {
     controller: AbortController;
     completion: Promise<void>;
   }>();
-
-  constructor(
-    private readonly dependencies: PreviewSessionManagerDependencies = {},
-  ) {}
 
   async initialize(): Promise<void> {
     if (this.initializedUserIds.has(requireExecutionOwnerUser().id)) return;
@@ -375,7 +361,6 @@ export class PreviewSessionManager {
       return {
         kind: "workspace",
         workspace,
-        executionTarget,
         binding: executionTarget.binding,
       };
     }
@@ -386,7 +371,6 @@ export class PreviewSessionManager {
     return {
       kind: "server",
       binding,
-      transportKind: descriptor.ref.kind,
     };
   }
 
@@ -478,14 +462,9 @@ export class PreviewSessionManager {
       }
       signal?.throwIfAborted();
       const remotePort = codeServer?.port ?? options.remotePort;
-      const transportKind = target.kind === "workspace"
-        ? target.executionTarget.kind
-        : target.transportKind;
+      const transportKind = target.binding.host.kind;
       meshForward = transportKind === "mesh"
-        ? await (this.dependencies.openPreviewTcpForward ?? openPreviewTcpForward)(
-          target.binding,
-          remotePort,
-        )
+        ? await openPreviewTcpForward(target.binding, remotePort)
         : undefined;
       const targetPort = meshForward?.localPort ?? remotePort;
       const targetHost = meshForward ? LOCAL_TUNNEL_HOST : options.remoteHost;
@@ -533,7 +512,6 @@ export class PreviewSessionManager {
         localOrigin: derivePreviewLocalOrigin(options.localUrl, options.localHost, options.localPort),
         user: requireExecutionOwnerUser(),
         targetBaseUrl,
-        targetOrigin: new URL(targetBaseUrl).origin,
         applicationOrigin: applicationUrl.origin,
         upstreamTls: protocol === "https" ? {
           rejectUnauthorized: false,
@@ -620,11 +598,6 @@ export class PreviewSessionManager {
   async listActivePreviews(): Promise<PreviewSession[]> {
     await this.initialize();
     return await listPreviewSessionsByStatuses(["active", "closing"]);
-  }
-
-  async getPreview(id: string): Promise<PreviewSession | null> {
-    await this.initialize();
-    return await getPreviewSession(id);
   }
 
   async closePreview(id: string, reason = "Preview closed", closeCode = 1000): Promise<boolean> {
@@ -735,44 +708,6 @@ export class PreviewSessionManager {
     ]);
     const failures = cleanup.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
     if (failures.length) throw new AggregateError(failures, "Preview transport cleanup failed");
-  }
-
-  async markPreviewFailed(id: string, error: string): Promise<void> {
-    const preview = await getPreviewSession(id);
-    if (!preview) {
-      previewEventEmitter.emit({
-        type: "preview.failed",
-        previewId: id,
-        error,
-        timestamp: new Date().toISOString(),
-      });
-      return;
-    }
-    const workspaceId = preview.config.workspaceId;
-    const membershipId = workspaceId
-      ? (await getInteractiveResourceInternal({ kind: "preview", id, workspaceId }))?.membershipId ?? null
-      : undefined;
-    const now = new Date().toISOString();
-    const failedPreview: PreviewSession = {
-      config: { ...preview.config, updatedAt: now },
-      state: {
-        ...preview.state,
-        status: "failed",
-        closedAt: now,
-        error,
-      },
-    };
-    await this.closePreview(id, "Preview failed", 1011);
-    previewEventEmitter.emit({
-      type: "preview.failed",
-      previewId: id,
-      workspaceId,
-      membershipId,
-      executionHostBinding: preview.config.executionHostBinding,
-      error,
-      preview: failedPreview,
-      timestamp: now,
-    });
   }
 
   async handleBridgeMessage(ws: PreviewBridgeSocket, rawMessage: string | Buffer): Promise<void> {

@@ -54,6 +54,7 @@ import { executionHostService } from "./execution-host-service";
 import { meshHealthService } from "./mesh-health-service";
 import { closeCommandExecutor } from "./command-executor";
 import { workspaceMcpEventEmitter } from "./event-emitter";
+import { withLock } from "./workspace-execution-lock";
 import { createLogger } from "@pablozaiden/webapp/server";
 import type {
   WorkerMcpOperationResult,
@@ -143,17 +144,9 @@ export interface PublicOAuthCallbackOutcome {
   errorMessage?: string;
 }
 
-function base64Url(buffer: Buffer): string {
-  return buffer
-    .toString("base64")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/g, "");
-}
-
 function generatePkcePair(): { verifier: string; challenge: string } {
-  const verifier = base64Url(randomBytes(32));
-  const challenge = base64Url(createHash("sha256").update(verifier).digest());
+  const verifier = randomBytes(32).toString("base64url");
+  const challenge = createHash("sha256").update(verifier).digest("base64url");
   return { verifier, challenge };
 }
 
@@ -226,22 +219,16 @@ export function shouldOmitOAuthResourceIndicator(
     || isMicrosoftIdentityV2Url(endpoints.deviceAuthorizationEndpoint);
 }
 
-function ensureEntraOfflineAccessScope(
+function resolveOAuthScopesAndResource(
   oauth: WorkspaceMcpOAuthConfig,
-  scopes: string[],
-  endpoints?: {
-    issuer?: string;
-    authorizationEndpoint?: string;
-    tokenEndpoint?: string;
-    deviceAuthorizationEndpoint?: string;
-  },
-): string[] {
-  const cleaned = scopes.map((s) => s.trim()).filter((s) => s.length > 0);
-  const isMicrosoftV2 = shouldOmitOAuthResourceIndicator(oauth, endpoints ?? oauth);
-  if (isMicrosoftV2 && cleaned.length > 0 && !cleaned.includes("offline_access")) {
-    return [...cleaned, "offline_access"];
+  endpoints: ReturnType<typeof resolveEffectiveOAuthEndpoints>,
+): { effectiveScopes: string[]; resource: string | null } {
+  const effectiveScopes = (oauth.scopes ?? []).map((s) => s.trim()).filter((s) => s.length > 0);
+  const isMicrosoftV2 = shouldOmitOAuthResourceIndicator(oauth, endpoints);
+  if (isMicrosoftV2 && effectiveScopes.length > 0 && !effectiveScopes.includes("offline_access")) {
+    effectiveScopes.push("offline_access");
   }
-  return cleaned;
+  return { effectiveScopes, resource: isMicrosoftV2 ? null : oauth.resource?.trim() || null };
 }
 
 export function buildUpstreamAuthHeaders(
@@ -305,19 +292,6 @@ function computeInitialStatus(
   }
 }
 
-function normalizeStdioConfig(
-  stdio: CreateWorkspaceMcpServerRequest["stdio"],
-): StoredWorkspaceMcpStdioConfig | undefined {
-  if (!stdio?.command) return undefined;
-  const args = stdio.args ? [...stdio.args] : undefined;
-  const cwd = stdio.cwd?.trim();
-  return {
-    command: stdio.command.trim(),
-    ...(args && args.length > 0 ? { args } : {}),
-    ...(cwd ? { cwd } : {}),
-  };
-}
-
 function mergeStdioConfigOnUpdate(
   existing: StoredWorkspaceMcpStdioConfig | undefined,
   stdioInput: UpdateWorkspaceMcpServerRequest["stdio"],
@@ -341,21 +315,6 @@ function mergeStdioConfigOnUpdate(
     ...(nextArgs && nextArgs.length > 0 ? { args: nextArgs } : {}),
     ...(nextCwd ? { cwd: nextCwd } : {}),
   };
-}
-
-function buildStdioCredentialsFromCreateInput(
-  credentialsInput: CreateWorkspaceMcpServerRequest["credentials"],
-): WorkspaceMcpStoredCredentials {
-  const env: Record<string, string> = {};
-  if (credentialsInput?.env) {
-    for (const [key, value] of Object.entries(credentialsInput.env)) {
-      const trimmedKey = key.trim();
-      if (trimmedKey.length > 0) {
-        env[trimmedKey] = value;
-      }
-    }
-  }
-  return Object.keys(env).length > 0 ? { kind: "stdio_env", env } : { kind: "none" };
 }
 
 function mergeStdioCredentialsOnUpdate(
@@ -526,28 +485,13 @@ class WorkspaceMcpService {
   private readonly refreshLocks = new Map<string, Promise<WorkspaceMcpProxyRefreshResult>>();
   private readonly serverLocks = new Map<string, Promise<void>>();
 
-  private async withServerLock<T>(
+  private withServerLock<T>(
     workspaceId: string,
     serverId: string,
     fn: () => Promise<T>,
   ): Promise<T> {
     const key = `${workspaceId}:${serverId}`;
-    const prev = this.serverLocks.get(key) ?? Promise.resolve();
-    let release!: () => void;
-    const current = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const tail = prev.then(() => current);
-    this.serverLocks.set(key, tail);
-    await prev;
-    try {
-      return await fn();
-    } finally {
-      release();
-      if (this.serverLocks.get(key) === tail) {
-        this.serverLocks.delete(key);
-      }
-    }
+    return withLock(this.serverLocks, key, fn);
   }
 
   private async mutateWithVersionRetry(
@@ -822,7 +766,7 @@ class WorkspaceMcpService {
     const userId = ownerUserId ?? requireResourceOwnerUserId(workspaceId);
     const transport = input.transport ?? "http";
     const authMode = transport === "stdio" ? "none" : (input.authMode ?? "none");
-    const stdioConfig = transport === "stdio" ? normalizeStdioConfig(input.stdio) : undefined;
+    const stdioConfig = transport === "stdio" ? mergeStdioConfigOnUpdate(undefined, input.stdio) : undefined;
     if (transport === "stdio" && !stdioConfig?.command) {
       throw new DomainError("mcp_stdio_invalid", "Command is required for local stdio MCP servers.");
     }
@@ -831,7 +775,7 @@ class WorkspaceMcpService {
       throw new DomainError("mcp_url_required", "Server URL is required for remote HTTP MCP servers.");
     }
     const credentials = transport === "stdio"
-      ? buildStdioCredentialsFromCreateInput(input.credentials)
+      ? mergeStdioCredentialsOnUpdate(undefined, input.credentials, true)
       : buildCredentialsFromCreateInput(authMode, input.credentials, input.oauth);
     const status = computeInitialStatus(transport, authMode, credentials);
     const nowIso = new Date().toISOString();
@@ -884,30 +828,36 @@ class WorkspaceMcpService {
       || Boolean(input.clearCredentials)
       || Boolean(input.oauth && "clientSecret" in input.oauth);
 
-    if (!credentialsMutated) {
-      const nextStdio = nextTransport === "stdio"
-        ? mergeStdioConfigOnUpdate(initial.stdioConfig, input.stdio)
+    function resolveFields(
+      snapshot: StoredWorkspaceMcpServer,
+      transport: WorkspaceMcpServer["transport"],
+      authMode: WorkspaceMcpServer["authMode"],
+    ) {
+      const stdioConfig = transport === "stdio"
+        ? mergeStdioConfigOnUpdate(snapshot.stdioConfig, input.stdio)
         : undefined;
-      if (nextTransport === "stdio" && !nextStdio?.command) {
+      if (transport === "stdio" && !stdioConfig?.command) {
         throw new DomainError("mcp_stdio_invalid", "Command is required for local stdio MCP servers.");
       }
-      const nextUrl = nextTransport === "stdio" ? "" : (input.url ?? initial.url);
-      if (nextTransport === "http" && !nextUrl) {
+      const url = transport === "stdio" ? "" : (input.url ?? snapshot.url);
+      if (transport === "http" && !url) {
         throw new DomainError("mcp_url_required", "Server URL is required for remote HTTP MCP servers.");
       }
-      const nextOAuth = nextTransport === "http" && nextAuthMode === "oauth"
-        ? mergeOAuthConfigOnUpdate(initial.oauthConfig, input.oauth)
+      const oauthConfig = transport === "http" && authMode === "oauth"
+        ? mergeOAuthConfigOnUpdate(snapshot.oauthConfig, input.oauth)
         : undefined;
+      return { url, stdioConfig, oauthConfig };
+    }
+
+    if (!credentialsMutated) {
       const updated = await updateWorkspaceMcpServerMetadata({
         userId,
         workspaceId,
         serverId,
         name: input.name ?? initial.name,
         transport: nextTransport,
-        url: nextUrl,
-        stdioConfig: nextStdio,
+        ...resolveFields(initial, nextTransport, nextAuthMode),
         enabled: input.enabled ?? initial.enabled,
-        oauthConfig: nextOAuth,
         updatedAt: new Date().toISOString(),
       });
       if (!updated) {
@@ -925,16 +875,7 @@ class WorkspaceMcpService {
           ? "none"
           : (input.authMode ?? existing.authMode);
         const resolvedAuthModeChanged = resolvedAuthMode !== existing.authMode;
-        const nextStdio = resolvedTransport === "stdio"
-          ? mergeStdioConfigOnUpdate(existing.stdioConfig, input.stdio)
-          : undefined;
-        if (resolvedTransport === "stdio" && !nextStdio?.command) {
-          throw new DomainError("mcp_stdio_invalid", "Command is required for local stdio MCP servers.");
-        }
-        const nextUrl = resolvedTransport === "stdio" ? "" : (input.url ?? existing.url);
-        if (resolvedTransport === "http" && !nextUrl) {
-          throw new DomainError("mcp_url_required", "Server URL is required for remote HTTP MCP servers.");
-        }
+        const fields = resolveFields(existing, resolvedTransport, resolvedAuthMode);
         const nextCredentials = resolvedTransport === "stdio"
           ? mergeStdioCredentialsOnUpdate(
               existing.credentials,
@@ -950,9 +891,6 @@ class WorkspaceMcpService {
               resolvedTransportChanged || resolvedAuthModeChanged,
               input.clearCredentials,
             );
-        const nextOAuth = resolvedTransport === "http" && resolvedAuthMode === "oauth"
-          ? mergeOAuthConfigOnUpdate(existing.oauthConfig, input.oauth)
-          : undefined;
         const nextStatus = computeInitialStatus(resolvedTransport, resolvedAuthMode, nextCredentials);
         const nextTokenExpiresAt = resolvedTransportChanged || resolvedAuthModeChanged || input.clearCredentials
           ? undefined
@@ -961,11 +899,9 @@ class WorkspaceMcpService {
           ...existing,
           name: input.name ?? existing.name,
           transport: resolvedTransport,
-          url: nextUrl,
-          stdioConfig: nextStdio,
+          ...fields,
           enabled: input.enabled ?? existing.enabled,
           authMode: resolvedAuthMode,
-          oauthConfig: nextOAuth,
           credentials: nextCredentials,
           status: nextStatus,
           lastError: undefined,
@@ -1010,6 +946,28 @@ class WorkspaceMcpService {
       throw new DomainError("mcp_server_not_found", "MCP server not found.");
     }
 
+    const saveVerification = async (
+      current: StoredWorkspaceMcpServer,
+      result: WorkerMcpVerifyToolsResult | WorkerMcpVerifyToolsError,
+      nowIso: string,
+      mode: WorkspaceMcpServer["transport"],
+    ): Promise<WorkspaceMcpServer> => {
+      const authRequired = mode === "http" && !result.ok && result.authRequired;
+      const updated = await updateWorkspaceMcpServerStatus({
+        userId,
+        workspaceId,
+        serverId,
+        status: result.ok ? "connected" : authRequired ? "auth_required" : "error",
+        lastError: result.ok ? undefined : result.error,
+        ...(result.ok ? { tools: result.tools, lastVerifiedAt: nowIso } : {}),
+        ...(authRequired ? { expectedTokenVersion: current.tokenVersion } : {}),
+        updatedAt: nowIso,
+      });
+      this.emitChanged(workspaceId, serverId, userId);
+      const latest = updated ?? (await getWorkspaceMcpServer(userId, workspaceId, serverId)) ?? current;
+      return projectWorkspaceMcpServer(latest);
+    };
+
     if (record.transport === "stdio") {
       const stdio = record.stdioConfig;
       if (!stdio?.command) {
@@ -1030,38 +988,15 @@ class WorkspaceMcpService {
         env,
       });
       const nowIso = new Date().toISOString();
-      if (result.ok) {
-        const updated = await updateWorkspaceMcpServerStatus({
-          userId,
+      if (!result.ok) {
+        log.warn("Workspace local stdio MCP verification failed", {
           workspaceId,
           serverId,
-          status: "connected",
-          tools: result.tools,
-          lastError: undefined,
-          lastVerifiedAt: nowIso,
-          updatedAt: nowIso,
+          command: stdio.command,
+          error: result.error,
         });
-        this.emitChanged(workspaceId, serverId, userId);
-        const latest = updated ?? (await getWorkspaceMcpServer(userId, workspaceId, serverId)) ?? record;
-        return projectWorkspaceMcpServer(latest);
       }
-      log.warn("Workspace local stdio MCP verification failed", {
-        workspaceId,
-        serverId,
-        command: stdio.command,
-        error: result.error,
-      });
-      const updated = await updateWorkspaceMcpServerStatus({
-        userId,
-        workspaceId,
-        serverId,
-        status: "error",
-        lastError: result.error,
-        updatedAt: nowIso,
-      });
-      this.emitChanged(workspaceId, serverId, userId);
-      const latest = updated ?? (await getWorkspaceMcpServer(userId, workspaceId, serverId)) ?? record;
-      return projectWorkspaceMcpServer(latest);
+      return await saveVerification(record, result, nowIso, "stdio");
     }
 
     const oauthCreds = record.credentials?.kind === "oauth" ? record.credentials : undefined;
@@ -1134,35 +1069,7 @@ class WorkspaceMcpService {
       }
     }
 
-    const nowIso = new Date().toISOString();
-    if (result.ok) {
-      const updated = await updateWorkspaceMcpServerStatus({
-        userId,
-        workspaceId,
-        serverId,
-        status: "connected",
-        tools: result.tools,
-        lastError: undefined,
-        lastVerifiedAt: nowIso,
-        updatedAt: nowIso,
-      });
-      this.emitChanged(workspaceId, serverId, userId);
-      const latest = updated ?? (await getWorkspaceMcpServer(userId, workspaceId, serverId)) ?? record;
-      return projectWorkspaceMcpServer(latest);
-    }
-
-    const updated = await updateWorkspaceMcpServerStatus({
-      userId,
-      workspaceId,
-      serverId,
-      status: result.authRequired ? "auth_required" : "error",
-      lastError: result.error,
-      expectedTokenVersion: result.authRequired ? record.tokenVersion : undefined,
-      updatedAt: nowIso,
-    });
-    this.emitChanged(workspaceId, serverId, userId);
-    const latest = updated ?? (await getWorkspaceMcpServer(userId, workspaceId, serverId)) ?? record;
-    return projectWorkspaceMcpServer(latest);
+    return await saveVerification(record, result, new Date().toISOString(), "http");
   }
 
   async disconnectOAuth(
@@ -1336,12 +1243,8 @@ class WorkspaceMcpService {
       );
     }
 
-    const effectiveScopes = ensureEntraOfflineAccessScope(oauth, oauth.scopes ?? [], endpoints);
+    const { effectiveScopes, resource } = resolveOAuthScopesAndResource(oauth, endpoints);
     const scopeString = effectiveScopes.length > 0 ? effectiveScopes.join(" ") : null;
-    const rawResource = oauth.resource?.trim() || null;
-    const resource = rawResource && !shouldOmitOAuthResourceIndicator(oauth, endpoints)
-      ? rawResource
-      : null;
 
     if (mode === "device_code") {
       if (!endpoints.deviceAuthorizationEndpoint) {
@@ -1370,7 +1273,7 @@ class WorkspaceMcpService {
       }
 
       const txId = crypto.randomUUID();
-      const oauthState = base64Url(randomBytes(24));
+      const oauthState = randomBytes(24).toString("base64url");
       const now = Date.now();
       const expiresAt = now + Math.min(startResult.expiresIn * 1000, 15 * 60 * 1000);
       const tx: OAuthTransaction = {
@@ -1423,7 +1326,7 @@ class WorkspaceMcpService {
     }
 
     const pkce = generatePkcePair();
-    const oauthState = base64Url(randomBytes(24));
+    const oauthState = randomBytes(24).toString("base64url");
     const authorizeUrl = new URL(endpoints.authorizationEndpoint);
     authorizeUrl.searchParams.set("response_type", "code");
     authorizeUrl.searchParams.set("client_id", clientId);
@@ -2068,11 +1971,7 @@ class WorkspaceMcpService {
       };
     }
 
-    const effectiveScopes = ensureEntraOfflineAccessScope(oauth, oauth.scopes ?? [], endpoints);
-    const rawRefreshResource = oauth.resource?.trim() || null;
-    const refreshResource = rawRefreshResource && !shouldOmitOAuthResourceIndicator(oauth, endpoints)
-      ? rawRefreshResource
-      : null;
+    const { effectiveScopes, resource: refreshResource } = resolveOAuthScopesAndResource(oauth, endpoints);
     const refreshRes = await this.runOnWorkspaceExecutionHost<
       WorkerMcpTokenResponse | WorkerMcpTokenErrorResponse
     >(workspaceId, userId, {

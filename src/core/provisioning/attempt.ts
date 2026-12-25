@@ -78,7 +78,7 @@ export class ProvisioningAttempt {
     };
   }
 
-  async complete(message?: string, step?: ProvisioningStep): Promise<void> {
+  async complete(message: string, step: ProvisioningStep): Promise<void> {
     if (this.isFinalized()) {
       return;
     }
@@ -105,22 +105,18 @@ export class ProvisioningAttempt {
   }
 
   private async finishCompleted(
-    message: string | undefined,
-    step: ProvisioningStep | undefined,
+    message: string,
+    step: ProvisioningStep,
   ): Promise<void> {
-    if (step) {
-      try {
-        await this.step(step);
-      } catch (error) {
-        await this.finishFailed(error, "provisioning_failed", step);
-        return;
-      }
+    try {
+      await this.step(step);
+    } catch (error) {
+      await this.finishFailed(error, "provisioning_failed", step);
+      return;
     }
     const cleanupErrors = await this.runCleanup();
     await this.updateTerminalState("completed", undefined, cleanupErrors);
-    if (message) {
-      await appendSystemLog(this.record, this.maxLogEntries, message, step);
-    }
+    await appendSystemLog(this.record, this.maxLogEntries, message, step);
     emitJobCompleted(this.record.job);
   }
 
@@ -209,12 +205,10 @@ export class ProvisioningAttempt {
   ): Promise<void> {
     const now = new Date().toISOString();
     const nextState = {
-      ...this.record.job.state,
       status,
-      ...(error ? { error } : { error: undefined }),
+      error,
       ...(cleanupErrors.length > 0 ? { cleanupErrors } : { cleanupErrors: undefined }),
       completedAt: now,
-      updatedAt: now,
       ...(this.record.job.state.recovery ? {
         recovery: {
           ...this.record.job.state.recovery,

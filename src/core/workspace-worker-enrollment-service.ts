@@ -56,10 +56,13 @@ async function requireEnrollment(
   return enrollment;
 }
 
-function requireRegistration(
+async function requireRegistration(
   enrollment: WorkspaceWorkerEnrollment,
-  registration: MeshWorkerRegistration | null,
-): MeshWorkerRegistration {
+  userId: string,
+): Promise<MeshWorkerRegistration> {
+  const registration = enrollment.workerNodeId
+    ? await getWorkerRegistrationByEnrollment(enrollment.id, userId)
+    : null;
   if (!registration || registration.grantStatus !== "active") {
     throw new DomainError(
       "workspace_worker_not_connected",
@@ -185,12 +188,7 @@ export class WorkspaceWorkerEnrollmentService {
         "The workspace worker enrollment is not ready for execution.",
       );
     }
-    const registration = requireRegistration(
-      enrollment,
-      enrollment.workerNodeId
-        ? await getWorkerRegistrationByEnrollment(enrollmentId, userId)
-        : null,
-    );
+    const registration = await requireRegistration(enrollment, userId);
     const hostRef = getWorkerRegistrationExecutionHostRef(registration);
     const host = await getExecutionHostByRef(userId, hostRef);
     if (!host || host.revokedAt) {
@@ -246,7 +244,6 @@ export class WorkspaceWorkerEnrollmentService {
     userId: string,
     enrollmentId: string,
     workspaceId: string,
-    claimId: string = workspaceId,
     previousClaimId?: string,
   ): Promise<ExecutionHostBinding> {
     const enrollment = await requireEnrollment(userId, enrollmentId);
@@ -257,7 +254,7 @@ export class WorkspaceWorkerEnrollmentService {
       await claimWorkspaceWorkerEnrollment({
         userId,
         enrollmentId,
-        claimedBy: claimId,
+        claimedBy: workspaceId,
         workspaceId,
         previousClaimedBy: previousClaimId,
       });
@@ -269,12 +266,7 @@ export class WorkspaceWorkerEnrollmentService {
       );
     }
     const current = await requireEnrollment(userId, enrollmentId);
-    const registration = requireRegistration(
-      current,
-      current.workerNodeId
-        ? await getWorkerRegistrationByEnrollment(enrollmentId, userId)
-        : null,
-    );
+    const registration = await requireRegistration(current, userId);
     if (current.workspaceId !== workspaceId) {
       throw new DomainError(
         "workspace_worker_workspace_mismatch",
@@ -293,14 +285,13 @@ export class WorkspaceWorkerEnrollmentService {
     userId: string,
     enrollmentId: string,
     workspaceId: string,
-    claimId: string = workspaceId,
   ): Promise<WorkspaceWorkerEnrollment> {
     try {
       return await attachWorkspaceWorkerEnrollment({
         userId,
         enrollmentId,
         workspaceId,
-        claimedBy: claimId,
+        claimedBy: workspaceId,
       });
     } catch (error) {
       throw new DomainError(
@@ -331,12 +322,7 @@ export class WorkspaceWorkerEnrollmentService {
     workerEndpoint: string,
   ): Promise<{ worker: MeshWorkerRegistration; changed: boolean }> {
     const enrollment = await requireEnrollment(userId, enrollmentId);
-    const registration = requireRegistration(
-      enrollment,
-      enrollment.workerNodeId
-        ? await getWorkerRegistrationByEnrollment(enrollmentId, userId)
-        : null,
-    );
+    const registration = await requireRegistration(enrollment, userId);
     if (
       registration.registrationScope !== "workspace"
       || registration.workspaceWorkerEnrollmentId !== enrollmentId

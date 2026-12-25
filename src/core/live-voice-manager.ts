@@ -290,9 +290,7 @@ export class LiveVoiceManager {
       creatingChat = { userId: owner, chatId: resolvedSession.chat.config.id, deleted: false };
       this.creatingChats.add(creatingChat);
 
-      const { credentials, voice, personalInstructions } = await voiceManager.requireLiveConfiguration({
-        requireTextModel: false,
-      });
+      const { credentials, voice, personalInstructions } = await voiceManager.requireLiveConfiguration();
       const limiter = this.admit(credentials);
       const conversationHistory = priorChatContinuity?.voiceHistory ?? [];
       const started = await createLiveVoiceSession(credentials, sdp, {

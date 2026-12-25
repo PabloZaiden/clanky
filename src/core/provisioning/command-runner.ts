@@ -19,7 +19,6 @@ export interface RunCommandOptions {
   errorCode?: string;
   errorMessage?: string;
   captureStdout?: boolean;
-  captureStderr?: boolean;
   longRunning?: boolean;
   signal?: AbortSignal;
   env?: Record<string, string>;
@@ -193,7 +192,7 @@ export async function runProvisioningCommand(
     if (options.captureStdout !== false && result.stdout.trim()) {
       await appendLog(record, maxLogEntries, "stdout", result.stdout, options.step);
     }
-    if (options.captureStderr !== false && result.stderr.trim()) {
+    if (result.stderr.trim()) {
       await appendLog(record, maxLogEntries, "stderr", result.stderr, options.step);
     }
   }

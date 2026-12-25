@@ -56,9 +56,7 @@ import {
   type MeshNodeRelayConnectorOptions as MeshRelayConnectorOptions,
 } from "./mesh-relay-node-connector";
 import { MeshRelayStreamError } from "./mesh-relay-errors";
-import {
-  MeshRelayConnectorManager,
-} from "./mesh-relay-connector-manager";
+import { createRelayLifecycleRunner, MeshRelayConnectorManager } from "./mesh-relay-connector-manager";
 import { setMeshRelayTransport } from "./mesh-peer-transport";
 import { createMeshRelayPeerTransport } from "./mesh-relay-transport";
 import { requireMeshRuntimeRole } from "./mesh-runtime";
@@ -157,7 +155,7 @@ export class ControllerRelayService {
   private readonly runtimes = new Map<string, ControllerRelayRuntime>();
   private dispatch?: RelayDispatch;
   private unsubscribeMesh?: () => void;
-  private lifecycle = Promise.resolve();
+  private readonly runLifecycle = createRelayLifecycleRunner();
   private usedInjectedManager = false;
   private onAuthenticated?: () => void;
   private onReady?: () => Promise<void>;
@@ -469,20 +467,6 @@ export class ControllerRelayService {
       this.onReady = undefined;
       this.openWorkspaceClientSocket = undefined;
     });
-  }
-
-  private async runLifecycle<T>(operation: () => Promise<T>): Promise<T> {
-    const previous = this.lifecycle;
-    let release!: () => void;
-    this.lifecycle = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    await previous;
-    try {
-      return await operation();
-    } finally {
-      release();
-    }
   }
 
   private normalizeRelayUrl(value: string): string {

@@ -17,12 +17,12 @@ export class TranscriptMemoryIndex<T extends { id: string }> {
 
   constructor(
     entries: T[],
-    maxEntries = Number.POSITIVE_INFINITY,
+    capacity = Number.POSITIVE_INFINITY,
     private readonly onChange?: () => void,
     initialTruncated = false,
   ) {
     this._truncated = initialTruncated;
-    if (!Number.isFinite(maxEntries)) {
+    if (!Number.isFinite(capacity)) {
       this.entries = entries;
       this.capacity = null;
       this.storage = null;
@@ -33,7 +33,6 @@ export class TranscriptMemoryIndex<T extends { id: string }> {
       return;
     }
 
-    const capacity = Math.max(0, Math.floor(maxEntries));
     this.entries = [];
     this.capacity = capacity;
     this.storage = new Array<T>(capacity);
@@ -42,7 +41,7 @@ export class TranscriptMemoryIndex<T extends { id: string }> {
     if (entries.length > capacity) {
       this._truncated = true;
     }
-    const initialEntries = capacity === 0 ? [] : entries.slice(-capacity);
+    const initialEntries = entries.slice(-capacity);
     for (const entry of initialEntries) {
       this.storage[this.size] = entry;
       this.indexes.set(entry.id, this.size);
@@ -136,11 +135,6 @@ export class TranscriptMemoryIndex<T extends { id: string }> {
       this.entries.push(entry);
       this.indexes.set(entry.id, this.entries.length - 1);
       return { evicted: [], inserted: true };
-    }
-
-    if (this.capacity === 0) {
-      this._truncated = true;
-      return { evicted: [entry], inserted: true };
     }
 
     if (this.size < this.capacity) {

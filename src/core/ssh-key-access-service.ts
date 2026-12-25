@@ -45,7 +45,6 @@ interface ProvisioningLease {
   userId: string;
   scopeId: string;
   environmentId: string;
-  operationId: string;
   host: ExecutionHostRef;
   hostFingerprint: string;
   keyIds: ReadonlySet<string>;
@@ -293,17 +292,18 @@ async function generalWorkerSocket(controllerNodeId: string, context: SshAgentCo
   }
   return socket;
 }
+function assertProvisioningLeaseOpen(lease: ProvisioningLease): void {
+  if (leases.get(lease.id) !== lease || Date.now() >= lease.expiresAt) {
+    throw sshAgentError("access_denied", "The provisioning SSH-key lease expired or was revoked.");
+  }
+}
 async function workerAuthority(workerNodeId: string, publicKey: string, leaseId?: string): Promise<WorkspaceAuthority> {
   if (leaseId) {
     const lease = leases.get(leaseId);
     if (!lease || lease.host.kind !== "mesh" || lease.host.nodeId !== workerNodeId) {
       throw sshAgentError("access_denied", "The provisioning SSH-key lease is missing, expired or bound to another host.");
     }
-    const assertLeaseOpen = (): void => {
-      if (leases.get(leaseId) !== lease || Date.now() >= lease.expiresAt) {
-        throw sshAgentError("access_denied", "The provisioning SSH-key lease expired or was revoked.");
-      }
-    };
+    const assertLeaseOpen = () => assertProvisioningLeaseOpen(lease);
     const validate = async (): Promise<void> => {
       await requireOwner(lease.userId);
       assertLeaseOpen();
@@ -544,27 +544,22 @@ export async function receiveSshAgentOperation(request: MeshSshAgentRequest, ver
 export interface ProvisioningSshKeyLeaseOptions {
   userId: string;
   environmentId: string;
-  provisioningOperationId: string;
   host: ExecutionHostRef;
   keyIds: readonly string[];
-  ttlMs?: number;
   /** Revalidate the parent's admitted provisioning operation, including cancellation. */
   assertActive: () => void | Promise<void>;
 }
 export interface ProvisioningSshKeyLease {
-  leaseId: string;
   socketPath: string;
-  expiresAt: number;
   close(): Promise<void>;
 }
 export async function createProvisioningSshKeyLease(input: ProvisioningSshKeyLeaseOptions): Promise<ProvisioningSshKeyLease> {
   await requireOwner(input.userId);
   await input.assertActive();
   z.string().uuid().parse(input.environmentId);
-  z.string().uuid().parse(input.provisioningOperationId);
-  const ttl = input.ttlMs ?? 15 * 60_000;
+  const ttl = 15 * 60_000;
   if (leases.size >= 128) throw sshAgentError("unavailable", "The provisioning SSH-key lease capacity is exhausted.");
-  if (!Number.isSafeInteger(ttl) || ttl < 1000 || ttl > 30 * 60_000 || input.keyIds.length > 256) throw sshAgentError("lease_invalid", "The provisioning SSH-key lease limits are invalid.");
+  if (input.keyIds.length > 256) throw sshAgentError("lease_invalid", "The provisioning SSH-key lease limits are invalid.");
   const keys = await listSshPublicKeys(input.userId);
   for (const keyId of input.keyIds) if (!keys.some((key) => key.id === keyId)) throw sshAgentError("access_denied", "The provisioning key does not belong to this owner.");
   const host = await hostIdentity(input.userId, input.host);
@@ -585,16 +580,12 @@ export async function createProvisioningSshKeyLease(input: ProvisioningSshKeyLea
   const timer = setTimeout(() => { void close().catch(() => {}); }, ttl);
   timer.unref();
   const lease: ProvisioningLease = {
-    id, userId: input.userId, scopeId, environmentId: input.environmentId, operationId: input.provisioningOperationId,
+    id, userId: input.userId, scopeId, environmentId: input.environmentId,
     host: input.host, hostFingerprint: host.fingerprint, keyIds: new Set(input.keyIds), expiresAt: Date.now() + ttl, timer,
     assertActive: input.assertActive,
   };
   leases.set(id, lease);
-  const assertLeaseOpen = (): void => {
-    if (leases.get(id) !== lease || Date.now() >= lease.expiresAt) {
-      throw sshAgentError("access_denied", "The provisioning SSH-key lease expired or was revoked.");
-    }
-  };
+  const assertLeaseOpen = () => assertProvisioningLeaseOpen(lease);
   try {
     await replaceProvisioningSshKeyGrants(input.userId, scopeId, input.keyIds);
     assertLeaseOpen();
@@ -616,7 +607,7 @@ export async function createProvisioningSshKeyLease(input: ProvisioningSshKeyLea
     }
     await input.assertActive();
     assertLeaseOpen();
-    return { leaseId: id, socketPath, expiresAt: lease.expiresAt, close };
+    return { socketPath, close };
   } catch (error) { await close().catch(() => {}); throw error; }
 }
 export async function attachProvisioningSshKeyGrants(userId: string, environmentId: string, workspaceId: string): Promise<void> {
@@ -642,7 +633,6 @@ export async function removeWorkspaceSshKeyAccess(userId: string, workspaceId: s
   const context = generalContexts.get(key);
   await context?.close();
   generalContexts.delete(key);
-  await closeSocket(workspaceId);
 }
 export async function invalidateSshAgentContexts(userId: string, workerNodeIds: readonly string[]): Promise<void> {
   const openings = await Promise.allSettled([...openingContexts].filter(([key]) => key.startsWith(`${userId}:`)).map(([, opening]) => opening));

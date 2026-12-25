@@ -6,10 +6,7 @@
  */
 
 import { deleteAndReinitializeDatabase } from "../persistence/database";
-import type {
-  RestartAutomaticWorkspacesRequest,
-  RestartAutomaticWorkspacesResult,
-} from "@/contracts";
+import type { RestartAutomaticWorkspacesResult } from "@/contracts";
 import { isRestartableAutomaticWorkspace } from "@/shared";
 import { backendManager } from "./backend-manager";
 import { DomainError, isDomainError } from "../domain/domain-error";
@@ -34,9 +31,7 @@ export class SettingsMaintenanceService {
     }
   }
 
-  async restartAutomaticWorkspaces(
-    _request: RestartAutomaticWorkspacesRequest,
-  ): Promise<RestartAutomaticWorkspacesResult> {
+  async restartAutomaticWorkspaces(): Promise<RestartAutomaticWorkspacesResult> {
     const workspaces = await workspaceManager.listWorkspaces();
     const automaticWorkspaces = workspaces.filter(isRestartableAutomaticWorkspace);
     const started: RestartAutomaticWorkspacesResult["started"] = [];

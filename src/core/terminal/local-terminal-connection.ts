@@ -19,10 +19,8 @@ import type {
 import { TerminalOutput } from "./terminal-output";
 import { DomainError } from "../../domain/domain-error";
 import { createLogger } from "@pablozaiden/webapp/server";
-import {
-  SubprocessTreeTerminationError,
-  terminateSubprocessTree,
-} from "../subprocess-termination";
+import { quoteShell } from "../remote-executor/utils";
+import { terminateSubprocessTree } from "../subprocess-termination";
 import {
   buildLocalTerminalEnvironment,
   type LocalTerminalSpawnConfig,
@@ -53,11 +51,6 @@ export interface LocalTerminalConnectionConfig {
   executor: CommandExecutor;
   environment?: Record<string, string>;
   callbacks: InteractiveTerminalCallbacks;
-  readyTimeoutMs?: number;
-}
-
-function quoteShell(value: string): string {
-  return `'${value.replace(/'/g, `'\"'\"'`)}'`;
 }
 
 function buildDirectTtyFilePath(sessionId: string): string {
@@ -90,10 +83,6 @@ function buildDirectReadyCommand(sessionId: string): string {
     "tty_path=$(cat \"$tty_file\" 2>/dev/null || true)",
     "test -n \"$tty_path\"",
   ].join("\n");
-}
-
-function normalizeSize(value: number, minimum: number): number {
-  return Math.max(minimum, Math.floor(value));
 }
 
 export class LocalTerminalConnection implements InteractiveTerminalConnection {
@@ -231,7 +220,7 @@ export class LocalTerminalConnection implements InteractiveTerminalConnection {
     if (!this.ready || !this.terminal || this.terminal.closed) {
       throw new DomainError("terminal_connection_unavailable", "The terminal connection is not connected.");
     }
-    this.terminal.resize(normalizeSize(cols, 2), normalizeSize(rows, 1));
+    this.terminal.resize(cols, rows);
   }
 
   async dispose(): Promise<void> {
@@ -441,11 +430,7 @@ export class LocalTerminalConnection implements InteractiveTerminalConnection {
           error: String(error),
         });
         if (
-          (
-            error instanceof SubprocessTreeTerminationError
-            && !error.retryable
-          )
-          || processHandle.exitCode !== null
+          processHandle.exitCode !== null
           || this.retainedProcessTerminationAttempts
             >= RETAINED_PROCESS_TERMINATION_MAX_ATTEMPTS
         ) {
@@ -538,7 +523,7 @@ export class LocalTerminalConnection implements InteractiveTerminalConnection {
     processHandle: Bun.Subprocess,
     executionDirectory: string,
   ): Promise<void> {
-    const deadline = Date.now() + (this.config.readyTimeoutMs ?? DEFAULT_SESSION_READY_TIMEOUT_MS);
+    const deadline = Date.now() + DEFAULT_SESSION_READY_TIMEOUT_MS;
     const command = buildDirectReadyCommand(this.config.sessionId);
     while (Date.now() < deadline) {
       this.assertNotDisposed();
@@ -633,7 +618,6 @@ export class LocalTerminalConnection implements InteractiveTerminalConnection {
       await terminateSubprocessTree(processHandle, {
         gracefulWaitMs: 1_000,
         forceWaitMs: 1_000,
-        requireExit: true,
       });
       terminated = true;
       if (this.processTreeCleanupFailure === processHandle) {
