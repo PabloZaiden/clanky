@@ -7,7 +7,7 @@ import { executionAutomation } from "./execution-automation";
 import { CreateWorkspaceWorkerEnrollmentRequestSchema } from "@/contracts/schemas/mesh";
 import { meshManager } from "../core/mesh-manager";
 import { meshErrorResponse } from "./mesh";
-import { domainErrorResponse, successResponse } from "./helpers";
+import { errorResponse, successResponse } from "./helpers";
 import { parseAndValidate } from "./validation";
 import { isDomainError } from "../domain/domain-error";
 
@@ -70,21 +70,7 @@ export const workspaceWorkerEnrollmentRoutes = defineRoutes({
         );
       } catch (error) {
         if (isDomainError(error) && error.code === "workspace_worker_enrollment_not_found") {
-          return domainErrorResponse(error, {
-            policy: "mesh",
-            mappings: {
-              workspace_worker_enrollment_not_found: {
-                error: "not_found",
-                message: "Workspace worker enrollment not found",
-                status: 404,
-              },
-            },
-            fallback: {
-              error: "not_found",
-              message: "Workspace worker enrollment not found",
-              status: 404,
-            },
-          });
+          return errorResponse("not_found", "Workspace worker enrollment not found", 404);
         }
         return meshErrorResponse(error);
       }

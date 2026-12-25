@@ -7,7 +7,6 @@
  */
 
 import { defineRoutes } from "@/platform/server";
-import { createLogger } from "@pablozaiden/webapp/server";
 import {
   CreateWorkspaceSecretRequestSchema,
   UpdateWorkspaceSecretRequestSchema,
@@ -16,53 +15,15 @@ import {
   WorkspaceSecretValueResponseSchema,
 } from "@/contracts/schemas/workspace-secrets";
 import { workspaceSecretService } from "@/core/workspace-secret-service";
-import { isDomainError } from "@/domain/domain-error";
-import {
-  domainErrorResponse,
-  errorResponse,
-  requireWorkspace,
-} from "../helpers";
+import { requireWorkspace } from "../helpers";
 import { parseAndValidate } from "../validation";
 import { workspaceAdministrationOperation, workspaceOperation } from "../workspace-delegation";
+import { createWorkspaceErrorMapper } from "./request-errors";
 
-const log = createLogger("api:workspace-secrets");
-
-function mapSecretError(
-  error: unknown,
-  fallbackError: string,
-  fallbackMessage: string,
-  context?: { workspaceId?: string; secretId?: string; action?: string },
-): Response {
-  if (isDomainError(error)) {
-    const statusByCode: Record<string, number> = {
-      workspace_secret_not_found: 404,
-      workspace_secret_conflict: 409,
-    };
-    const status = statusByCode[error.code];
-    if (status !== undefined) {
-      log.warn("Workspace secret request failed", {
-        ...context,
-        code: error.code,
-        status,
-        message: error.message,
-      });
-      return errorResponse(error.code, error.message, status);
-    }
-  }
-  log.error("Workspace secret request failed unexpectedly", {
-    ...context,
-    fallbackError,
-    error: error instanceof Error ? error.message : String(error),
-  });
-  return domainErrorResponse(error, {
-    policy: "workspaces",
-    fallback: {
-      error: fallbackError,
-      message: fallbackMessage,
-      status: 500,
-    },
-  });
-}
+const mapSecretError = createWorkspaceErrorMapper<"secretId">("api:workspace-secrets", "Workspace secret", {
+  workspace_secret_not_found: 404,
+  workspace_secret_conflict: 409,
+});
 
 export const workspaceSecretsRoutes = defineRoutes({
   "/api/workspaces/:id/secrets": {

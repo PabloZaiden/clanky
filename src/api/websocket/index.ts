@@ -19,33 +19,10 @@ export type { WebSocketData } from "./types";
 
 import { open, close, error } from "./connection";
 import { createMessageHandler } from "./message-handler";
-import {
-  startTerminalBridge,
-  sendTerminalAuthError,
-} from "./terminal";
 
-/**
- * WebSocket message handlers for Bun.serve().
- * These handlers manage raw WebSocket transport lifecycles.
- *
- * `message` is created via a factory that holds a live reference to the
- * terminal helpers.
- */
 export const websocketHandlers = {
-  startTerminalBridge,
-  sendTerminalAuthError,
   open,
   close,
   error,
-} as {
-  startTerminalBridge: typeof startTerminalBridge;
-  sendTerminalAuthError: typeof sendTerminalAuthError;
-  open: typeof open;
-  close: typeof close;
-  error: typeof error;
-  message: ReturnType<typeof createMessageHandler>;
+  message: createMessageHandler(),
 };
-
-// Assign message after the object is created so `websocketHandlers` is the live
-// reference passed to the factory — any spy on the object's methods is intercepted.
-(websocketHandlers as Record<string, unknown>)["message"] = createMessageHandler(websocketHandlers);

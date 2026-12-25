@@ -5,7 +5,6 @@ import { isDomainError } from "../domain/domain-error";
 import { assertGitBackedWorkspace } from "../core/workspace-capabilities";
 import { HarnessDiagnosticSchema } from "@/contracts/schemas/harness-diagnostics";
 import {
-  getSafeDomainErrorMessage,
   getUnknownDomainErrorStatus,
   resolveDomainErrorHttpMapping,
   type DomainErrorHttpMapping,
@@ -60,12 +59,8 @@ export function domainErrorResponse(
   });
   if (mapping) {
     const response = errorResponse(
-      mapping.error ?? (isDomainError(error) ? error.code : options.fallback.error),
-      mapping.message ?? getSafeDomainErrorMessage(
-        isDomainError(error) ? error.code : "",
-        options.fallback.message,
-        options.policy,
-      ),
+      mapping.error,
+      mapping.message,
       mapping.status,
       { ...mapping.extra, ...extra },
     );

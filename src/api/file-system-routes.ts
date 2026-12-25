@@ -188,12 +188,8 @@ export function createFileSystemRoutes(config: FileExplorerRouteConfig): RouteTa
       async PUT(req, ctx): Promise<Response> {
         let conditions;
         try {
-          conditions = FileSystemConditionsSchema.safeParse(JSON.parse(req.headers.get("x-clanky-file-conditions") ?? "{}"));
+          conditions = FileSystemConditionsSchema.parse(JSON.parse(req.headers.get("x-clanky-file-conditions") ?? "{}"));
         } catch {
-          log.warn("Invalid file conditions.");
-          return errorResponse("validation_error", "Invalid file conditions.", 400);
-        }
-        if (!conditions.success) {
           log.warn("Invalid file conditions.");
           return errorResponse("validation_error", "Invalid file conditions.", 400);
         }
@@ -202,7 +198,7 @@ export function createFileSystemRoutes(config: FileExplorerRouteConfig): RouteTa
         try {
           const result = await fileSystemService.write({
             target: await targetFor(req, ctx.params["id"]!), path: parsed.data.path,
-            stream: req.body ?? new Blob([]).stream(), conditions: conditions.data, signal: req.signal,
+            stream: req.body ?? new Blob([]).stream(), conditions, signal: req.signal,
           });
           return Response.json(result, { status: result.created ? 201 : 200 });
         } catch (error) {

@@ -5,7 +5,6 @@ import { createLogger } from "@pablozaiden/webapp/server";
 import { attachmentUploadService } from "../../core/attachment-upload-service";
 import { chatManager } from "../../core/chat-manager";
 import { getTranscriptAttachment } from "../../core/transcript-attachment-service";
-import { projectTranscriptAttachments } from "@/shared";
 import { TranscriptDownloadQuerySchema, TranscriptSnapshotQuerySchema } from "../route-schemas";
 import { getTranscriptSnapshotEtag } from "../../core/transcript-service";
 import { buildChatTranscriptHtml, buildChatTranscriptMarkdown } from "../../lib/chat-transcript-export";
@@ -13,6 +12,7 @@ import { errorResponse, internalErrorResponse } from "../helpers";
 import {
   parseTranscriptSnapshotOptions,
   transcriptSnapshotErrorResponse,
+  transcriptSnapshotResponse,
   transcriptAttachmentResponse,
 } from "../transcript-snapshot";
 import { ConversationReadOptionsSchema } from "@/contracts/schemas/resource-read";
@@ -20,18 +20,6 @@ import { readConversationPage } from "../../core/conversation-read-service";
 import { readScope } from "../../client-sdk/collaboration/resource-read";
 
 const log = createLogger("api:chats");
-
-function transcriptResponseHeaders(revision: string): Headers {
-  return new Headers({
-    "Cache-Control": "private, no-cache",
-    ETag: `"${revision}"`,
-  });
-}
-
-function isNotModified(request: Request, revision: string): boolean {
-  const ifNoneMatch = request.headers.get("If-None-Match");
-  return ifNoneMatch === `"${revision}"` || ifNoneMatch === revision;
-}
 
 export const chatsTranscriptRoutes = defineRoutes({
   "/api/chats/:id/snapshot": {
@@ -71,19 +59,7 @@ export const chatsTranscriptRoutes = defineRoutes({
           { config: snapshot.config, state: snapshot.state },
           options,
         );
-        if (isNotModified(req, revision)) {
-          return new Response(null, {
-            status: 304,
-            headers: transcriptResponseHeaders(revision),
-          });
-        }
-
-        return Response.json({
-          ...snapshot,
-          transcript: projectTranscriptAttachments(snapshot.transcript, `/api/chats/${encodeURIComponent(ctx.params["id"]!)}`),
-        }, {
-          headers: transcriptResponseHeaders(revision),
-        });
+        return transcriptSnapshotResponse(req, snapshot, revision, `/api/chats/${encodeURIComponent(ctx.params["id"]!)}`);
       } catch (error) {
         const snapshotError = transcriptSnapshotErrorResponse(error);
         if (snapshotError) {

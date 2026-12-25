@@ -34,7 +34,7 @@ function createFileDownloadHeaders(
 }
 
 export function createFileDownloadResponse(
-  body: BodyInit,
+  body: BodyInit | null,
   contentType: string,
   file: Pick<WorkspaceFileEntry, "name">,
   options?: { contentLength?: number },
@@ -91,17 +91,6 @@ export function createInlineVideoResponse(
 
   return new Response(body, {
     status: range ? 206 : 200,
-    headers,
-  });
-}
-
-export function createFileDownloadHeadResponse(
-  contentType: string,
-  file: WorkspaceFileEntry,
-  options?: { contentLength?: number },
-): Response {
-  const headers = createFileDownloadHeaders(contentType, file, options);
-  return new Response(null, {
     headers,
   });
 }

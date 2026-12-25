@@ -10,7 +10,6 @@ import {
   meshControllerInternalRoutes,
   meshWorkerInternalRoutes,
 } from "./api/mesh-internal";
-import { authorizedRawWebSocketUpgrade } from "./api/raw-websocket-upgrade";
 import { websocketHandlers } from "./api/websocket";
 import { closeDatabase, getAccountStore, initializeDatabase } from "./persistence/database";
 import { harnessSecretFiles } from "./core/harness-secret-files";
@@ -471,30 +470,28 @@ export const routes = defineRoutes<ClankyRealtimeEvent>({
     sameOrigin: "always",
     description: "Open the raw websocket bridge for a workspace or direct server preview.",
     operations: { GET: { automation: excludeFromAllAutomation("infrastructure", "Raw websocket transport.") } },
-    GET: (req, ctx) => {
+    async GET(req, ctx): Promise<Response | undefined> {
       const user = ctx.requireUser();
       const auth = ctx.auth;
       const deviceSession = req.headers.get("x-clanky-preview-lifetime") === "app"
         && auth.kind === "bearer" && auth.clientTicket?.kind === "websocket" ? auth.claims : undefined;
-      return authorizedRawWebSocketUpgrade(user.id, () => {
-        ctx.server?.timeout(req, PREVIEW_BRIDGE_IDLE_TIMEOUT_SECONDS);
-        const upgraded = ctx.server?.upgrade(req, {
-          data: {
-            webappSocketHandler: "clanky",
-            previewBridgeMode: true,
-            previewBridgeUserId: user.id,
-            ...(deviceSession && {
-              previewDeviceSession: {
-                familyId: deviceSession.familyId,
-                clientId: deviceSession.clientId,
-                isActive: () => isDeviceSessionActive(getAccountStore(), deviceSession),
-              },
-            }),
-            user,
-          },
-        });
-        return upgraded ? undefined : new Response("WebSocket upgrade failed", { status: 400 });
+      ctx.server?.timeout(req, PREVIEW_BRIDGE_IDLE_TIMEOUT_SECONDS);
+      const upgraded = ctx.server?.upgrade(req, {
+        data: {
+          webappSocketHandler: "clanky",
+          previewBridgeMode: true,
+          previewBridgeUserId: user.id,
+          ...(deviceSession && {
+            previewDeviceSession: {
+              familyId: deviceSession.familyId,
+              clientId: deviceSession.clientId,
+              isActive: () => isDeviceSessionActive(getAccountStore(), deviceSession),
+            },
+          }),
+          user,
+        },
       });
+      return upgraded ? undefined : new Response("WebSocket upgrade failed", { status: 400 });
     },
   },
   "/api/terminal": {
@@ -510,33 +507,12 @@ export const routes = defineRoutes<ClankyRealtimeEvent>({
       if (!terminalSessionId) {
         return new Response("terminalSessionId is required", { status: 400 });
       }
+      let workspaceProxy: ReturnType<typeof remoteTerminalProxy>;
       try {
-        const workspaceProxy = remoteTerminalProxy(terminalSessionId, user, terminalRestore);
-        if (workspaceProxy) {
-          return authorizedRawWebSocketUpgrade(user.id, () => {
-            const upgraded = ctx.server?.upgrade(req, {
-              data: { webappSocketHandler: "clanky", terminalSessionId, terminalMode: true, workspaceProxy, user },
-            });
-            if (!upgraded) workspaceProxy.close();
-            return upgraded ? undefined : new Response("WebSocket upgrade failed", { status: 400 });
-          });
+        workspaceProxy = remoteTerminalProxy(terminalSessionId, user, terminalRestore);
+        if (!workspaceProxy) {
+          await runWithCurrentUser(user, () => resolveTerminal(terminalSessionId));
         }
-        await runWithCurrentUser(
-          user,
-          async () => await resolveTerminal(terminalSessionId),
-        );
-        return authorizedRawWebSocketUpgrade(user.id, () => {
-          const upgraded = ctx.server?.upgrade(req, {
-            data: {
-              webappSocketHandler: "clanky",
-              terminalSessionId,
-              terminalRestore,
-              terminalMode: true,
-              user,
-            },
-          });
-          return upgraded ? undefined : new Response("WebSocket upgrade failed", { status: 400 });
-        });
       } catch (error) {
         if (isDomainError(error)) {
           const status = error.code === "terminal_session_not_found"
@@ -547,6 +523,17 @@ export const routes = defineRoutes<ClankyRealtimeEvent>({
         }
         throw error;
       }
+      const upgraded = ctx.server?.upgrade(req, {
+        data: {
+          webappSocketHandler: "clanky",
+          terminalSessionId,
+          terminalMode: true,
+          ...(workspaceProxy ? { workspaceProxy } : { terminalRestore }),
+          user,
+        },
+      });
+      if (!upgraded) workspaceProxy?.close();
+      return upgraded ? undefined : new Response("WebSocket upgrade failed", { status: 400 });
     },
   },
   ...apiRoutes,

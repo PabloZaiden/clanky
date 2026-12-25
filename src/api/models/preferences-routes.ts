@@ -30,11 +30,12 @@ import {
 
 const log = createLogger("api:preferences");
 
-function logPreferenceSaveFailure(preference: string, error: unknown): void {
+function preferenceSaveFailure(preference: string, error: unknown, message: string): Response {
   log.error("Failed to save preference", {
     preference,
     error: String(error),
   });
+  return internalErrorResponse(error, { error: "save_failed", message, status: 500 });
 }
 
 export const preferencesRoutes = defineRoutes({
@@ -68,12 +69,7 @@ export const preferencesRoutes = defineRoutes({
         ctx.userRealtime.publishChanged(CLANKY_REALTIME_RESOURCES.agentInstructions);
         return Response.json({ instructions: result.data.instructions });
       } catch (error) {
-        logPreferenceSaveFailure("agent-instructions", error);
-        return internalErrorResponse(error, {
-          error: "save_failed",
-          message: "Failed to save agent instructions",
-          status: 500,
-        });
+        return preferenceSaveFailure("agent-instructions", error, "Failed to save agent instructions");
       }
     },
   },
@@ -108,12 +104,7 @@ export const preferencesRoutes = defineRoutes({
         ctx.userRealtime.publishChanged(CLANKY_REALTIME_RESOURCES.translationSettings);
         return Response.json(result.data);
       } catch (error) {
-        logPreferenceSaveFailure("translation", error);
-        return internalErrorResponse(error, {
-          error: "save_failed",
-          message: "Failed to save translation settings",
-          status: 500,
-        });
+        return preferenceSaveFailure("translation", error, "Failed to save translation settings");
       }
     },
   },
@@ -236,20 +227,11 @@ export const preferencesRoutes = defineRoutes({
       }
 
       try {
-        await preferencesManager.setLastModel({
-          providerID: result.data.providerID,
-          modelID: result.data.modelID,
-          variant: result.data.variant,
-        });
+        await preferencesManager.setLastModel(result.data);
 
         return Response.json({ success: true });
       } catch (error) {
-        logPreferenceSaveFailure("last-model", error);
-        return internalErrorResponse(error, {
-          error: "save_failed",
-          message: "Failed to save the last model preference",
-          status: 500,
-        });
+        return preferenceSaveFailure("last-model", error, "Failed to save the last model preference");
       }
     },
   },
@@ -280,12 +262,7 @@ export const preferencesRoutes = defineRoutes({
 
         return Response.json({ success: true });
       } catch (error) {
-        logPreferenceSaveFailure("last-directory", error);
-        return internalErrorResponse(error, {
-          error: "save_failed",
-          message: "Failed to save the last directory preference",
-          status: 500,
-        });
+        return preferenceSaveFailure("last-directory", error, "Failed to save the last directory preference");
       }
     },
   },
@@ -318,12 +295,7 @@ export const preferencesRoutes = defineRoutes({
           githubUsername: githubUsername ?? null,
         });
       } catch (error) {
-        logPreferenceSaveFailure("github-username", error);
-        return internalErrorResponse(error, {
-          error: "save_failed",
-          message: "Failed to save the GitHub username preference",
-          status: 500,
-        });
+        return preferenceSaveFailure("github-username", error, "Failed to save the GitHub username preference");
       }
     },
   },
@@ -353,12 +325,7 @@ export const preferencesRoutes = defineRoutes({
 
         return Response.json({ success: true });
       } catch (error) {
-        logPreferenceSaveFailure("markdown-rendering", error);
-        return internalErrorResponse(error, {
-          error: "save_failed",
-          message: "Failed to save the markdown rendering preference",
-          status: 500,
-        });
+        return preferenceSaveFailure("markdown-rendering", error, "Failed to save the markdown rendering preference");
       }
     },
   },
@@ -388,12 +355,7 @@ export const preferencesRoutes = defineRoutes({
 
         return Response.json({ success: true });
       } catch (error) {
-        logPreferenceSaveFailure("file-explorer-full-tree", error);
-        return internalErrorResponse(error, {
-          error: "save_failed",
-          message: "Failed to save the file explorer preference",
-          status: 500,
-        });
+        return preferenceSaveFailure("file-explorer-full-tree", error, "Failed to save the file explorer preference");
       }
     },
   },
@@ -420,11 +382,7 @@ export const preferencesRoutes = defineRoutes({
       }
 
       try {
-        const settings = {
-          workspaceId: result.data.workspaceId,
-          model: result.data.model,
-          useWorktree: result.data.useWorktree,
-        };
+        const settings = result.data;
         await preferencesManager.setQuickChatSettings(settings);
         return Response.json({ success: true, settings });
       } catch (error) {
@@ -444,12 +402,7 @@ export const preferencesRoutes = defineRoutes({
             },
           });
         }
-        logPreferenceSaveFailure("quick-chat", error);
-        return internalErrorResponse(error, {
-          error: "save_failed",
-          message: "Failed to save quick chat settings",
-          status: 500,
-        });
+        return preferenceSaveFailure("quick-chat", error, "Failed to save quick chat settings");
       }
     },
   },
@@ -487,12 +440,7 @@ export const preferencesRoutes = defineRoutes({
         ctx.userRealtime.publishChanged(CLANKY_REALTIME_RESOURCES.promptTemplates);
         return Response.json({ success: true, ...await preferencesManager.getPromptTemplates() });
       } catch (error) {
-        logPreferenceSaveFailure("prompt-templates", error);
-        return internalErrorResponse(error, {
-          error: "save_failed",
-          message: "Failed to save message templates",
-          status: 500,
-        });
+        return preferenceSaveFailure("prompt-templates", error, "Failed to save message templates");
       }
     },
   },
@@ -542,12 +490,7 @@ export const preferencesRoutes = defineRoutes({
         await preferencesManager.setSchedulerTimezone(result.data.timezone);
         return Response.json({ success: true, timezone: result.data.timezone });
       } catch (error) {
-        logPreferenceSaveFailure("scheduler-timezone", error);
-        return internalErrorResponse(error, {
-          error: "save_failed",
-          message: "Failed to save the scheduler timezone preference",
-          status: 500,
-        });
+        return preferenceSaveFailure("scheduler-timezone", error, "Failed to save the scheduler timezone preference");
       }
     },
   },

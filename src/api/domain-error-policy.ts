@@ -580,6 +580,37 @@ const WORKSPACE_WORKER_MAPPINGS = {
   },
 } satisfies Partial<Record<ApiDomainErrorCode, DomainErrorHttpPolicyEntry>>;
 
+const CHAT_EXECUTION_HOST_MAPPINGS = {
+  parent_chat_not_found: {
+    status: 404,
+    message: "Parent chat not found.",
+  },
+  parent_chat_invalid: {
+    status: 400,
+    messageFromDetails: (error) => error.message,
+  },
+  execution_host_directory_invalid: {
+    status: 400,
+    message: "The selected directory does not exist on the execution host.",
+  },
+  execution_host_private: {
+    status: 400,
+    message: "This execution host is private to its workspace.",
+  },
+  mesh_execution_aborted: {
+    status: 499,
+    message: "Execution-host command was aborted.",
+  },
+  mesh_execution_unreachable: {
+    status: 502,
+    message: "The execution host is unavailable.",
+  },
+} satisfies Partial<Record<ApiDomainErrorCode, DomainErrorHttpPolicyEntry>>;
+
+function meshOperationFailed(status: number): DomainErrorHttpPolicyEntry {
+  return { status, error: "mesh_operation_failed", message: "Mesh operation failed" };
+}
+
 const POLICY_PROFILES = {
   authenticated: {
     mappings: COMMON_MAPPINGS,
@@ -623,17 +654,10 @@ const POLICY_PROFILES = {
   chats: {
     mappings: {
       ...COMMON_MAPPINGS,
+      ...CHAT_EXECUTION_HOST_MAPPINGS,
       chat_context_unavailable: {
         status: 409,
         message: "The source chat's workspace directory or execution target is unavailable.",
-      },
-      parent_chat_not_found: {
-        status: 404,
-        message: "Parent chat not found.",
-      },
-      parent_chat_invalid: {
-        status: 400,
-        messageFromDetails: (error) => error.message,
       },
       chat_directory_unavailable: { status: 409, messageFromDetails: (error) => error.message },
       chat_history_export_cleanup_failed: {
@@ -718,10 +742,6 @@ const POLICY_PROFILES = {
         status: 409,
         message: "The workspace execution host changed. Create a new chat from the current target.",
       },
-      execution_host_directory_invalid: {
-        status: 400,
-        message: "The selected directory does not exist on the execution host.",
-      },
       execution_host_kind_invalid: {
         status: 400,
         message: "Execution host kind must be local or mesh.",
@@ -730,23 +750,12 @@ const POLICY_PROFILES = {
         status: 404,
         message: "Execution host not found.",
       },
-      execution_host_private: {
-        status: 400,
-        message: "This execution host is private to its workspace.",
-      },
-      mesh_execution_aborted: {
-        status: 499,
-        message: "Execution-host command was aborted.",
-      },
-      mesh_execution_unreachable: {
-        status: 502,
-        message: "The execution host is unavailable.",
-      },
     },
   },
   "execution-hosts": {
     mappings: {
       ...COMMON_MAPPINGS,
+      ...CHAT_EXECUTION_HOST_MAPPINGS,
       execution_host_addresses_unavailable: {
         status: 409,
         message: "Execution-host addresses are unavailable.",
@@ -758,10 +767,6 @@ const POLICY_PROFILES = {
       execution_host_configuration_unsupported: {
         status: 400,
         message: "This execution host must be configured through its transport settings.",
-      },
-      execution_host_directory_invalid: {
-        status: 400,
-        message: "The selected directory does not exist on the execution host.",
       },
       execution_host_exec_cwd_invalid: {
         status: 400,
@@ -775,18 +780,6 @@ const POLICY_PROFILES = {
         status: 413,
         message: "Execution output exceeded the allowed limit.",
       },
-      execution_host_private: {
-        status: 400,
-        message: "This execution host is private to its workspace.",
-      },
-      parent_chat_not_found: {
-        status: 404,
-        message: "Parent chat not found.",
-      },
-      parent_chat_invalid: {
-        status: 400,
-        messageFromDetails: (error) => error.message,
-      },
       mesh_control_request_rejected: {
         status: 502,
         message: "The Mesh execution host rejected the configuration update.",
@@ -799,17 +792,9 @@ const POLICY_PROFILES = {
         status: 409,
         message: "The execution-host configuration changed. Refresh and try again.",
       },
-      mesh_execution_aborted: {
-        status: 499,
-        message: "Execution-host command was aborted.",
-      },
       mesh_execution_result_too_large: {
         status: 413,
         message: "Execution output exceeded the allowed limit.",
-      },
-      mesh_execution_unreachable: {
-        status: 502,
-        message: "The execution host is unavailable.",
       },
     },
   },
@@ -868,21 +853,9 @@ const POLICY_PROFILES = {
   mesh: {
     mappings: {
       ...COMMON_MAPPINGS,
-      mesh_control_request_rejected: {
-        status: 502,
-        error: "mesh_operation_failed",
-        message: "Mesh operation failed",
-      },
-      mesh_control_request_unreachable: {
-        status: 503,
-        error: "mesh_operation_failed",
-        message: "Mesh operation failed",
-      },
-      mesh_enrollment_controller_mismatch: {
-        status: 409,
-        error: "mesh_operation_failed",
-        message: "Mesh operation failed",
-      },
+      mesh_control_request_rejected: meshOperationFailed(502),
+      mesh_control_request_unreachable: meshOperationFailed(503),
+      mesh_enrollment_controller_mismatch: meshOperationFailed(409),
       mesh_enrollment_target_invalid: {
         status: 400,
         message: "The Mesh enrollment target is invalid.",
@@ -907,11 +880,7 @@ const POLICY_PROFILES = {
         status: 503,
         message: "Mesh enrollment discovery is unavailable.",
       },
-      mesh_enrollment_expired: {
-        status: 410,
-        error: "mesh_operation_failed",
-        message: "Mesh operation failed",
-      },
+      mesh_enrollment_expired: meshOperationFailed(410),
       mesh_enrollment_relay_mismatch: {
         status: 409,
         message: "The Mesh relay does not match the enrollment.",
@@ -928,26 +897,10 @@ const POLICY_PROFILES = {
         status: 502,
         message: "The Mesh enrollment response is invalid.",
       },
-      mesh_enrollment_self: {
-        status: 409,
-        error: "mesh_operation_failed",
-        message: "Mesh operation failed",
-      },
-      mesh_enrollment_token_invalid: {
-        status: 410,
-        error: "mesh_operation_failed",
-        message: "Mesh operation failed",
-      },
-      mesh_peer_not_trusted: {
-        status: 403,
-        error: "mesh_operation_failed",
-        message: "Mesh operation failed",
-      },
-      mesh_peer_revoked: {
-        status: 403,
-        error: "mesh_operation_failed",
-        message: "Mesh operation failed",
-      },
+      mesh_enrollment_self: meshOperationFailed(409),
+      mesh_enrollment_token_invalid: meshOperationFailed(410),
+      mesh_peer_not_trusted: meshOperationFailed(403),
+      mesh_peer_revoked: meshOperationFailed(403),
       mesh_relay_not_paired: {
         status: 409,
         message: "The Mesh relay is not paired.",
@@ -964,65 +917,21 @@ const POLICY_PROFILES = {
         status: 503,
         message: "The Mesh relay is unavailable.",
       },
-      mesh_role_invalid: {
-        status: 404,
-        error: "mesh_operation_failed",
-        message: "Mesh operation failed",
-      },
-      mesh_worker_not_found: {
-        status: 404,
-        error: "mesh_operation_failed",
-        message: "Mesh operation failed",
-      },
+      mesh_role_invalid: meshOperationFailed(404),
+      mesh_worker_not_found: meshOperationFailed(404),
       mesh_worker_relay_grants_inconsistent: {
         status: 409,
         message: "Mesh worker relay grants are inconsistent.",
       },
-      workspace_worker_enrollment_claimed: {
-        status: 409,
-        error: "mesh_operation_failed",
-        message: "Mesh operation failed",
-      },
-      workspace_worker_enrollment_expired: {
-        status: 410,
-        error: "mesh_operation_failed",
-        message: "Mesh operation failed",
-      },
-      workspace_worker_enrollment_not_found: {
-        status: 404,
-        error: "mesh_operation_failed",
-        message: "Mesh operation failed",
-      },
-      workspace_worker_enrollment_unavailable: {
-        status: 409,
-        error: "mesh_operation_failed",
-        message: "Mesh operation failed",
-      },
-      workspace_worker_already_attached: {
-        status: 409,
-        error: "mesh_operation_failed",
-        message: "Mesh operation failed",
-      },
-      workspace_worker_already_registered: {
-        status: 409,
-        error: "mesh_operation_failed",
-        message: "Mesh operation failed",
-      },
-      workspace_worker_enrollment_invalid: {
-        status: 409,
-        error: "mesh_operation_failed",
-        message: "Mesh operation failed",
-      },
-      workspace_worker_not_connected: {
-        status: 409,
-        error: "mesh_operation_failed",
-        message: "Mesh operation failed",
-      },
-      workspace_worker_workspace_scoped: {
-        status: 409,
-        error: "mesh_operation_failed",
-        message: "Mesh operation failed",
-      },
+      workspace_worker_enrollment_claimed: meshOperationFailed(409),
+      workspace_worker_enrollment_expired: meshOperationFailed(410),
+      workspace_worker_enrollment_not_found: meshOperationFailed(404),
+      workspace_worker_enrollment_unavailable: meshOperationFailed(409),
+      workspace_worker_already_attached: meshOperationFailed(409),
+      workspace_worker_already_registered: meshOperationFailed(409),
+      workspace_worker_enrollment_invalid: meshOperationFailed(409),
+      workspace_worker_not_connected: meshOperationFailed(409),
+      workspace_worker_workspace_scoped: meshOperationFailed(409),
     },
     unknownStatus: (code) => code.startsWith("mesh_") ? 400 : undefined,
   },
@@ -1753,7 +1662,7 @@ export function resolveDomainErrorHttpMapping(
     mappings?: Readonly<Record<string, DomainErrorHttpMapping>>;
     policy?: DomainErrorPolicyName;
   },
-): DomainErrorHttpMapping | null {
+): (DomainErrorHttpMapping & { error: string; message: string }) | null {
   if (!isDomainError(error)) {
     return null;
   }
@@ -1796,15 +1705,4 @@ export function getUnknownDomainErrorStatus(
   }
   const profile = getPolicyProfile(options.policy ?? "authenticated");
   return profile.unknownStatus?.(error.code) ?? options.fallbackStatus;
-}
-
-export function getSafeDomainErrorMessage(
-  code: string,
-  fallback: string,
-  policy: DomainErrorPolicyName = "authenticated",
-): string {
-  if (!isApiDomainErrorCode(code)) {
-    return fallback;
-  }
-  return getPolicyProfile(policy).mappings[code]?.message ?? fallback;
 }

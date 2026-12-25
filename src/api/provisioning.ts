@@ -70,12 +70,7 @@ export const provisioningRoutes = defineRoutes({
       try {
         const snapshot = await provisioningManager.startJob({
           name: validation.data.name,
-          ...(validation.data.executionHost
-            ? { executionHost: validation.data.executionHost }
-            : {}),
-          ...(validation.data.workspaceWorkerEnrollmentId
-            ? { workspaceWorkerEnrollmentId: validation.data.workspaceWorkerEnrollmentId }
-            : {}),
+          executionHost: validation.data.executionHost,
           ...(validation.data.workerEnrollmentRoute
             ? { workerEnrollmentRoute: validation.data.workerEnrollmentRoute }
             : {}),

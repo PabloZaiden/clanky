@@ -12,6 +12,15 @@ import { workspaceOperation } from "../workspace-delegation";
 
 const log = createLogger("api:models");
 
+async function requireModelWorkspace(req: Request) {
+  const workspaceId = new URL(req.url).searchParams.get("workspaceId");
+  if (!workspaceId) {
+    return errorResponse("missing_workspace_id", "workspaceId query parameter is required");
+  }
+  const workspace = await requireWorkspace(workspaceId);
+  return workspace instanceof Response ? workspace : { workspaceId, workspace };
+}
+
 export const modelsRoutes = defineRoutes({
   "/api/models/variants": {
     delegation: workspaceOperation("workspace"),
@@ -75,17 +84,9 @@ export const modelsRoutes = defineRoutes({
       },
     },
     async GET(req: Request, _ctx): Promise<Response> {
-      const url = new URL(req.url);
-      const workspaceId = url.searchParams.get("workspaceId");
-
-      if (!workspaceId) {
-        return errorResponse("missing_workspace_id", "workspaceId query parameter is required");
-      }
-
-      const workspace = await requireWorkspace(workspaceId);
-      if (workspace instanceof Response) {
-        return workspace;
-      }
+      const target = await requireModelWorkspace(req);
+      if (target instanceof Response) return target;
+      const { workspaceId } = target;
 
       try {
         const recent = await chatManager.getMostRecentWorkspaceChatModel(workspaceId);
@@ -113,17 +114,9 @@ export const modelsRoutes = defineRoutes({
       GET: { requestSchema: undefined, querySchema: WorkspaceQuerySchema, automation: { policy: "read" } },
     },
     async GET(req: Request, _ctx): Promise<Response> {
-      const url = new URL(req.url);
-      const workspaceId = url.searchParams.get("workspaceId");
-
-      if (!workspaceId) {
-        return errorResponse("missing_workspace_id", "workspaceId query parameter is required");
-      }
-
-      const workspace = await requireWorkspace(workspaceId);
-      if (workspace instanceof Response) {
-        return workspace;
-      }
+      const target = await requireModelWorkspace(req);
+      if (target instanceof Response) return target;
+      const { workspaceId, workspace } = target;
 
       try {
         const models = await getModelsForWorkspace(workspaceId, workspace);

@@ -7,7 +7,7 @@
  */
 
 import { defineRoutes, readRuntimeConfig } from "@/platform/server";
-import { createLogger, getRequestOriginInfo } from "@pablozaiden/webapp/server";
+import { getRequestOriginInfo } from "@pablozaiden/webapp/server";
 import {
   CompleteWorkspaceMcpOAuthRequestSchema,
   CreateWorkspaceMcpServerRequestSchema,
@@ -17,73 +17,35 @@ import {
   WorkspaceMcpCredentialsResponseSchema,
 } from "@/contracts/schemas/workspace-mcp";
 import { workspaceMcpService, type PublicOAuthCallbackOutcome } from "@/core/workspace-mcp-service";
-import { isDomainError } from "@/domain/domain-error";
 import { requireResourceOwnerUserId } from "@/context/user-context";
-import {
-  domainErrorResponse,
-  errorResponse,
-  requireWorkspace,
-} from "../helpers";
+import { errorResponse, requireWorkspace } from "../helpers";
 import { parseAndValidate } from "../validation";
 import { workspaceAdministrationOperation, workspaceOperation } from "../workspace-delegation";
 import { excludeFromAllAutomation } from "../execution-automation";
+import { createWorkspaceErrorMapper } from "./request-errors";
 
-const log = createLogger("api:workspace-mcp");
-
-function mapMcpError(
-  error: unknown,
-  fallbackError: string,
-  fallbackMessage: string,
-  context?: { workspaceId?: string; serverId?: string; action?: string },
-): Response {
-  if (isDomainError(error)) {
-    const statusByCode: Record<string, number> = {
-      mcp_server_not_found: 404,
-      mcp_oauth_transaction_not_found: 404,
-      mcp_stdio_invalid: 400,
-      mcp_url_required: 400,
-      mcp_oauth_not_configured: 400,
-      mcp_oauth_client_id_required: 400,
-      mcp_oauth_endpoints_missing: 400,
-      mcp_device_code_unsupported: 400,
-      mcp_oauth_invalid_transaction: 400,
-      mcp_oauth_confirmation_not_ready: 400,
-      mcp_oauth_confirmation_mismatch: 400,
-      mcp_oauth_state_mismatch: 400,
-      mcp_oauth_code_missing: 400,
-      mcp_oauth_provider_error: 400,
-      mcp_oauth_transaction_expired: 400,
-      mcp_discovery_failed: 502,
-      mcp_oauth_registration_failed: 502,
-      mcp_device_code_failed: 502,
-      mcp_oauth_exchange_failed: 502,
-      execution_host_capability_unavailable: 422,
-    };
-    const status = statusByCode[error.code];
-    if (status !== undefined) {
-      log.warn("Workspace MCP request failed", {
-        ...context,
-        code: error.code,
-        status,
-        message: error.message,
-      });
-      return errorResponse(error.code, error.message, status);
-    }
-  }
-  log.error("Workspace MCP request failed unexpectedly", {
-    ...context,
-    fallbackError,
-    error: error instanceof Error ? error.message : String(error),
-  });
-  return domainErrorResponse(error, {
-    policy: "workspaces",
-    fallback: {
-      error: fallbackError,
-      message: fallbackMessage,
-      status: 500,
-    },
-  });
-}
+const mapMcpError = createWorkspaceErrorMapper<"serverId">("api:workspace-mcp", "Workspace MCP", {
+  mcp_server_not_found: 404,
+  mcp_oauth_transaction_not_found: 404,
+  mcp_stdio_invalid: 400,
+  mcp_url_required: 400,
+  mcp_oauth_not_configured: 400,
+  mcp_oauth_client_id_required: 400,
+  mcp_oauth_endpoints_missing: 400,
+  mcp_device_code_unsupported: 400,
+  mcp_oauth_invalid_transaction: 400,
+  mcp_oauth_confirmation_not_ready: 400,
+  mcp_oauth_confirmation_mismatch: 400,
+  mcp_oauth_state_mismatch: 400,
+  mcp_oauth_code_missing: 400,
+  mcp_oauth_provider_error: 400,
+  mcp_oauth_transaction_expired: 400,
+  mcp_discovery_failed: 502,
+  mcp_oauth_registration_failed: 502,
+  mcp_device_code_failed: 502,
+  mcp_oauth_exchange_failed: 502,
+  execution_host_capability_unavailable: 422,
+});
 
 function escapeHtml(value: string): string {
   return value

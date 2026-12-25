@@ -203,7 +203,7 @@ export function getTerminalErrorPayload(
     }
     return {
       code: error.code,
-      message: mapping.message ?? fallbackMessage,
+      message: mapping.message,
     };
   }
 

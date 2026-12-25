@@ -28,21 +28,15 @@ import {
   type FileExplorerTarget,
 } from "../core/file-explorer-service";
 import { createLogger } from "@pablozaiden/webapp/server";
+import type { z } from "zod";
 import { domainErrorResponse, errorResponse } from "./helpers";
 import {
-  createFileDownloadHeadResponse,
   createFileDownloadResponse,
   createInlineImageResponse,
   createInlineVideoResponse,
 } from "./file-download-response";
 import { parseAndValidate, validateRequest, type ValidationResult } from "./validation";
 import { parseByteRange } from "../shared/byte-range";
-
-interface SearchSchema<T> {
-  safeParse: (value: unknown) =>
-    | { success: true; data: T }
-    | { success: false; error: unknown };
-}
 
 export interface FileExplorerRouteConfig {
   basePath: string;
@@ -61,12 +55,12 @@ export interface FileExplorerRouteConfig {
 }
 
 function parseSearchParams<T>(
-  schema: SearchSchema<T>,
+  schema: z.ZodType<T>,
   req: Request,
 ): ValidationResult<T> {
   const url = new URL(req.url);
   return validateRequest(
-    schema as never,
+    schema,
     Object.fromEntries(url.searchParams.entries()),
   );
 }
@@ -84,10 +78,6 @@ function withResourceId(
     [config.responseIdField]: resourceId,
     ...data,
   };
-}
-
-function getStartDirectory(value: string | null | undefined): string | undefined {
-  return value ?? undefined;
 }
 
 function mapFileExplorerError(
@@ -126,16 +116,17 @@ function mapFileExplorerError(
   });
 }
 
-function createRouteLogger(config: FileExplorerRouteConfig) {
-  return createLogger(`api:${config.logName}`);
-}
-
 export function createFileExplorerRoutes(
   config: FileExplorerRouteConfig,
 ): RouteTable {
-  const log = createRouteLogger(config);
+  const log = createLogger(`api:${config.logName}`);
   const basePath = config.basePath;
   const resourceDescription = config.resourceLabel;
+  const targetFor = (
+    req: Request,
+    resourceId: string,
+    data: { startDirectory?: string | null },
+  ) => config.resolveTarget(req, resourceId, data.startDirectory ?? undefined);
 
   return defineRoutes({
     [basePath]: {
@@ -159,11 +150,7 @@ export function createFileExplorerRoutes(
 
         const resourceId = getResourceId(ctx);
         try {
-          const target = await config.resolveTarget(
-            req,
-            resourceId,
-            getStartDirectory(validation.data.startDirectory),
-          );
+          const target = await targetFor(req, resourceId, validation.data);
           const response = await fileExplorerService.listDirectory(
             target,
             validation.data.path,
@@ -202,11 +189,7 @@ export function createFileExplorerRoutes(
 
         const resourceId = getResourceId(ctx);
         try {
-          const target = await config.resolveTarget(
-            req,
-            resourceId,
-            getStartDirectory(validation.data.startDirectory),
-          );
+          const target = await targetFor(req, resourceId, validation.data);
           const response = await fileExplorerService.readFile(target, validation.data.path);
           return Response.json(withResourceId(config, resourceId, response));
         } catch (error) {
@@ -241,11 +224,7 @@ export function createFileExplorerRoutes(
 
         const resourceId = getResourceId(ctx);
         try {
-          const target = await config.resolveTarget(
-            req,
-            resourceId,
-            getStartDirectory(validation.data.startDirectory),
-          );
+          const target = await targetFor(req, resourceId, validation.data);
           const response = await fileExplorerService.readImageFile(target, validation.data.path);
           return createInlineImageResponse(response.data, response.contentType, response.file.name);
         } catch (error) {
@@ -280,11 +259,7 @@ export function createFileExplorerRoutes(
 
         const resourceId = getResourceId(ctx);
         try {
-          const target = await config.resolveTarget(
-            req,
-            resourceId,
-            getStartDirectory(validation.data.startDirectory),
-          );
+          const target = await targetFor(req, resourceId, validation.data);
           const metadata = await fileExplorerService.getVideoPreviewMetadata(
             target,
             validation.data.path,
@@ -364,14 +339,10 @@ export function createFileExplorerRoutes(
 
         const resourceId = getResourceId(ctx);
         try {
-          const target = await config.resolveTarget(
-            req,
-            resourceId,
-            getStartDirectory(validation.data.startDirectory),
-          );
+          const target = await targetFor(req, resourceId, validation.data);
           if (req.method === "HEAD") {
             const metadata = await fileExplorerService.getDownloadMetadata(target, validation.data.path);
-            return createFileDownloadHeadResponse(metadata.contentType, metadata.file, {
+            return createFileDownloadResponse(null, metadata.contentType, metadata.file, {
               contentLength: metadata.file.size,
             });
           }
@@ -414,11 +385,7 @@ export function createFileExplorerRoutes(
 
         const resourceId = getResourceId(ctx);
         try {
-          const target = await config.resolveTarget(
-            req,
-            resourceId,
-            getStartDirectory(validation.data.startDirectory),
-          );
+          const target = await targetFor(req, resourceId, validation.data);
           const response = await fileExplorerService.loadTree(target, { signal: req.signal });
           return Response.json(withResourceId(config, resourceId, response));
         } catch (error) {
@@ -452,11 +419,7 @@ export function createFileExplorerRoutes(
 
         const resourceId = getResourceId(ctx);
         try {
-          const target = await config.resolveTarget(
-            req,
-            resourceId,
-            getStartDirectory(validation.data.startDirectory),
-          );
+          const target = await targetFor(req, resourceId, validation.data);
           const file = await fileExplorerService.getMetadata(target, validation.data.path, {
             resolveFallback: validation.data.resolveFallback === "true",
             signal: req.signal,
@@ -497,11 +460,7 @@ export function createFileExplorerRoutes(
 
         const resourceId = getResourceId(ctx);
         try {
-          const target = await config.resolveTarget(
-            req,
-            resourceId,
-            getStartDirectory(validation.data.startDirectory),
-          );
+          const target = await targetFor(req, resourceId, validation.data);
           const response = await fileExplorerService.writeFile(
             target,
             validation.data.path,
@@ -544,11 +503,7 @@ export function createFileExplorerRoutes(
 
         const resourceId = getResourceId(ctx);
         try {
-          const target = await config.resolveTarget(
-            req,
-            resourceId,
-            getStartDirectory(validation.data.startDirectory),
-          );
+          const target = await targetFor(req, resourceId, validation.data);
           const response = await fileExplorerService.renameNode(
             target,
             validation.data.path,
@@ -591,11 +546,7 @@ export function createFileExplorerRoutes(
 
         const resourceId = getResourceId(ctx);
         try {
-          const target = await config.resolveTarget(
-            req,
-            resourceId,
-            getStartDirectory(validation.data.startDirectory),
-          );
+          const target = await targetFor(req, resourceId, validation.data);
           const response = await fileExplorerService.deleteNode(
             target,
             validation.data.path,
@@ -637,11 +588,7 @@ export function createFileExplorerRoutes(
 
         const resourceId = getResourceId(ctx);
         try {
-          const target = await config.resolveTarget(
-            req,
-            resourceId,
-            getStartDirectory(validation.data.startDirectory),
-          );
+          const target = await targetFor(req, resourceId, validation.data);
           const response = await fileExplorerService.createUploadSession(
             target,
             validation.data.directory,
@@ -687,11 +634,7 @@ export function createFileExplorerRoutes(
 
         const resourceId = getResourceId(ctx);
         try {
-          const target = await config.resolveTarget(
-            req,
-            resourceId,
-            getStartDirectory(validation.data.startDirectory),
-          );
+          const target = await targetFor(req, resourceId, validation.data);
           const response = await fileExplorerService.writeUploadChunk(
             target,
             validation.data.uploadId,
@@ -732,11 +675,7 @@ export function createFileExplorerRoutes(
 
         const resourceId = getResourceId(ctx);
         try {
-          const target = await config.resolveTarget(
-            req,
-            resourceId,
-            getStartDirectory(validation.data.startDirectory),
-          );
+          const target = await targetFor(req, resourceId, validation.data);
           const response = await fileExplorerService.completeUpload(
             target,
             validation.data.uploadId,
@@ -774,11 +713,7 @@ export function createFileExplorerRoutes(
 
         const resourceId = getResourceId(ctx);
         try {
-          const target = await config.resolveTarget(
-            req,
-            resourceId,
-            getStartDirectory(validation.data.startDirectory),
-          );
+          const target = await targetFor(req, resourceId, validation.data);
           const response = await fileExplorerService.cancelUpload(
             target,
             validation.data.uploadId,

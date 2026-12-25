@@ -18,7 +18,7 @@ async function readChatDirectory(chatId: string, read: () => Promise<Response>):
       if (error.code === "chat_not_found" || error.code === "chat_diff_file_not_found") {
         return errorResponse(error.code, error.message, 404);
       }
-      if (error.code === "chat_directory_unavailable" || error.code === "chat_git_unavailable") {
+      if (error.code === "chat_git_unavailable") {
         return errorResponse(error.code, error.message, 409);
       }
       if (error.code === "chat_document_read_failed" || error.code === "chat_repository_read_failed") {

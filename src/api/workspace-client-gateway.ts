@@ -104,7 +104,6 @@ export async function dispatchWorkspaceClient(request: Request): Promise<Respons
           workspaceIds: await resolveOperationWorkspaces({
             guest, operation, request: delegatedRequest, workspaceId: metadata.workspaceId,
           }),
-          operation,
         }),
         run: async (invocation, invoke) => {
           const action = invocation.operation.delegation.action;
@@ -119,7 +118,7 @@ export async function dispatchWorkspaceClient(request: Request): Promise<Respons
           for (const workspaceId of invocation.authorization.workspaceIds) {
             const result = await collaborationService.withWorkspaceAccess(workspaceId, async () => {
               await authorizeWorkspaceOperation({
-                guest, workspaceId, operation: invocation.authorization.operation, request: inner,
+                guest, workspaceId, operation: invocation.operation, request: inner,
               });
               return await invoke();
             }, "read");

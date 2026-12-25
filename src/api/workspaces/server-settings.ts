@@ -2,7 +2,6 @@ import { defineRoutes } from "@/platform/server";
 import { z } from "zod";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { workspaceManager } from "../../core/workspace-manager";
-import { CLANKY_REALTIME_RESOURCES } from "@/shared/realtime";
 import { isDomainError } from "../../domain/domain-error";
 import { parseAndValidate, validateRequest } from "../validation";
 import {
@@ -21,7 +20,7 @@ import {
 import { SensitiveQuerySchema } from "../route-schemas";
 import { workspaceAdministrationOperation } from "../workspace-delegation";
 import { TestWorkspaceConnectionRequestSchema, WorkspaceControllerQuerySchema } from "@/contracts/schemas/workspace";
-import { requireResourceOwnerUserId } from "../../context/user-context";
+import { publishWorkspaceChanged } from "./realtime";
 
 const log = createLogger("api:workspaces");
 
@@ -90,9 +89,7 @@ export const serverSettingsRoutes = defineRoutes({
         if (workspace.updatedAt === currentWorkspace.updatedAt) {
           log.info(`Server settings unchanged for workspace: ${currentWorkspace.name}`);
         } else {
-          ctx.realtime.publishEntityChanged(CLANKY_REALTIME_RESOURCES.workspaces, workspace.id, {
-            target: { userId: requireResourceOwnerUserId(workspace.id) },
-          });
+          publishWorkspaceChanged(ctx, workspace.id);
           log.info(`Updated server settings for workspace: ${workspace.name}`);
         }
         return Response.json(

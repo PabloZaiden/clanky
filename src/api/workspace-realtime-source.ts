@@ -81,13 +81,11 @@ class WorkspaceRealtimeSources {
   }
 
   update(runtime: WorkspaceConnectionRuntime): void {
-    const previous = this.sources.get(runtime.connection.id);
     if (runtime.connection.status !== "active"
       || runtime.connection.controllerUrl === undefined && runtime.client.status !== "connected") {
-      previous?.source.close();
-      this.sources.delete(runtime.connection.id);
-      return;
+      return this.remove(runtime.connection.id);
     }
+    const previous = this.sources.get(runtime.connection.id);
     if (previous?.runtime === runtime) return;
     previous?.source.close();
     if (!this.realtime || !this.qualifyUrl) throw new Error("Workspace realtime sources are not configured.");

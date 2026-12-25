@@ -32,6 +32,7 @@ import {
   AGENT_PROVIDER_IDS,
   executionHostRefFromParts,
   type AgentProvider,
+  type ExecutionHostRef,
 } from "@/shared";
 import { domainErrorResponse, errorResponse } from "./helpers";
 import { excludeFromAllAutomation } from "./execution-automation";
@@ -42,20 +43,23 @@ import { executionHostConfigurationService } from "../core/execution-host-config
 import { providerAuthService } from "../core/provider-auth-service";
 
 const log = createLogger("api:execution-hosts");
+const shortHostKindMessage = "Invalid execution host kind.";
+
+function requireHostRef(
+  kind: string,
+  id: string,
+  message = "Execution host kind must be local or mesh.",
+): ExecutionHostRef | Response {
+  return executionHostRefFromParts(kind, id) ?? errorResponse("execution_host_kind_invalid", message, 400);
+}
 
 async function resolveWorkingDirectoryResponse(
   kind: string,
   id: string,
   userId: string,
 ): Promise<Response> {
-  const ref = executionHostRefFromParts(kind, id);
-  if (!ref) {
-    return errorResponse(
-      "execution_host_kind_invalid",
-      "Execution host kind must be local or mesh.",
-      400,
-    );
-  }
+  const ref = requireHostRef(kind, id);
+  if (ref instanceof Response) return ref;
   try {
     return Response.json(
       await executionHostService.resolveWorkingDirectory(ref, "global", {
@@ -165,14 +169,8 @@ export const executionHostRoutes = defineRoutes({
       if (!validation.success) {
         return validation.response;
       }
-      const ref = executionHostRefFromParts(ctx.params["kind"]!, ctx.params["id"]!);
-      if (!ref) {
-        return errorResponse(
-          "execution_host_kind_invalid",
-          "Execution host kind must be local or mesh.",
-          400,
-        );
-      }
+      const ref = requireHostRef(ctx.params["kind"]!, ctx.params["id"]!);
+      if (ref instanceof Response) return ref;
       const userId = ctx.requireUser().id;
       try {
         await executionHostService.requireCapability(
@@ -225,14 +223,8 @@ export const executionHostRoutes = defineRoutes({
       if (!validation.success) {
         return validation.response;
       }
-      const ref = executionHostRefFromParts(ctx.params["kind"]!, ctx.params["id"]!);
-      if (!ref) {
-        return errorResponse(
-          "execution_host_kind_invalid",
-          "Execution host kind must be local or mesh.",
-          400,
-        );
-      }
+      const ref = requireHostRef(ctx.params["kind"]!, ctx.params["id"]!);
+      if (ref instanceof Response) return ref;
       try {
         await executionHostService.requireCapability(ref, "provisioning", "global");
         const addresses = await executionHostDiscoveryService.listAccessibleIpv4Addresses(ref, {
@@ -272,14 +264,8 @@ export const executionHostRoutes = defineRoutes({
       if (!validation.success) {
         return validation.response;
       }
-      const ref = executionHostRefFromParts(ctx.params["kind"]!, ctx.params["id"]!);
-      if (!ref) {
-        return errorResponse(
-          "execution_host_kind_invalid",
-          "Execution host kind must be local or mesh.",
-          400,
-        );
-      }
+      const ref = requireHostRef(ctx.params["kind"]!, ctx.params["id"]!);
+      if (ref instanceof Response) return ref;
       try {
         return Response.json(
           await executionHostConfigurationService.updateNodeDefaults(
@@ -324,14 +310,8 @@ export const executionHostRoutes = defineRoutes({
       if (!validation.success) {
         return validation.response;
       }
-      const ref = executionHostRefFromParts(ctx.params["kind"]!, ctx.params["id"]!);
-      if (!ref) {
-        return errorResponse(
-          "execution_host_kind_invalid",
-          "Execution host kind must be local or mesh.",
-          400,
-        );
-      }
+      const ref = requireHostRef(ctx.params["kind"]!, ctx.params["id"]!);
+      if (ref instanceof Response) return ref;
       try {
         await executionHostService.requireCapability(
           ref,
@@ -392,10 +372,8 @@ export const executionHostRoutes = defineRoutes({
       if (!validation.success) {
         return validation.response;
       }
-      const ref = executionHostRefFromParts(ctx.params["kind"]!, ctx.params["id"]!);
-      if (!ref) {
-        return errorResponse("execution_host_kind_invalid", "Invalid execution host kind.", 400);
-      }
+      const ref = requireHostRef(ctx.params["kind"]!, ctx.params["id"]!, shortHostKindMessage);
+      if (ref instanceof Response) return ref;
       try {
         const descriptor = await executionHostService.requireCapability(
           ref,
@@ -445,10 +423,8 @@ export const executionHostRoutes = defineRoutes({
       if (!validation.success) {
         return validation.response;
       }
-      const ref = executionHostRefFromParts(ctx.params["kind"]!, ctx.params["id"]!);
-      if (!ref) {
-        return errorResponse("execution_host_kind_invalid", "Invalid execution host kind.", 400);
-      }
+      const ref = requireHostRef(ctx.params["kind"]!, ctx.params["id"]!, shortHostKindMessage);
+      if (ref instanceof Response) return ref;
       try {
         await executionHostService.requireCapability(
           ref,
@@ -500,14 +476,8 @@ export const executionHostRoutes = defineRoutes({
       if (!validation.success) {
         return validation.response;
       }
-      const ref = executionHostRefFromParts(ctx.params["kind"]!, ctx.params["id"]!);
-      if (!ref) {
-        return errorResponse(
-          "execution_host_kind_invalid",
-          "Invalid execution host kind.",
-          400,
-        );
-      }
+      const ref = requireHostRef(ctx.params["kind"]!, ctx.params["id"]!, shortHostKindMessage);
+      if (ref instanceof Response) return ref;
       try {
         const results = await executionHostService.discoverAgentProviders(
           ref,
@@ -556,14 +526,8 @@ export const executionHostRoutes = defineRoutes({
       if (!validation.success) {
         return validation.response;
       }
-      const ref = executionHostRefFromParts(ctx.params["kind"]!, ctx.params["id"]!);
-      if (!ref) {
-        return errorResponse(
-          "execution_host_kind_invalid",
-          "Invalid execution host kind.",
-          400,
-        );
-      }
+      const ref = requireHostRef(ctx.params["kind"]!, ctx.params["id"]!, shortHostKindMessage);
+      if (ref instanceof Response) return ref;
       try {
         await executionHostService.requireCapability(
           ref,
@@ -609,14 +573,8 @@ export const executionHostRoutes = defineRoutes({
       },
     },
     async GET(_req, ctx): Promise<Response> {
-      const ref = executionHostRefFromParts(ctx.params["kind"]!, ctx.params["id"]!);
-      if (!ref) {
-        return errorResponse(
-          "execution_host_kind_invalid",
-          "Invalid execution host kind.",
-          400,
-        );
-      }
+      const ref = requireHostRef(ctx.params["kind"]!, ctx.params["id"]!, shortHostKindMessage);
+      if (ref instanceof Response) return ref;
       try {
         const binding = await executionHostService.getBinding(ref, "global");
         const recent = await chatManager.getMostRecentExecutionHostChatModel(binding.targetKey);
@@ -653,14 +611,8 @@ export const executionHostRoutes = defineRoutes({
       },
     },
     async GET(req, ctx): Promise<Response> {
-      const ref = executionHostRefFromParts(ctx.params["kind"]!, ctx.params["id"]!);
-      if (!ref) {
-        return errorResponse(
-          "execution_host_kind_invalid",
-          "Execution host kind must be local or mesh.",
-          400,
-        );
-      }
+      const ref = requireHostRef(ctx.params["kind"]!, ctx.params["id"]!);
+      if (ref instanceof Response) return ref;
       const url = new URL(req.url);
       const rawProviders = url.searchParams.get("providers");
       let providers: AgentProvider[] | undefined;
@@ -728,14 +680,8 @@ export const executionHostRoutes = defineRoutes({
       if (!validation.success) {
         return validation.response;
       }
-      const ref = executionHostRefFromParts(ctx.params["kind"]!, ctx.params["id"]!);
-      if (!ref) {
-        return errorResponse(
-          "execution_host_kind_invalid",
-          "Execution host kind must be local or mesh.",
-          400,
-        );
-      }
+      const ref = requireHostRef(ctx.params["kind"]!, ctx.params["id"]!);
+      if (ref instanceof Response) return ref;
       try {
         const snapshot = await providerAuthService.startSession(ref, validation.data, {
           userId: ctx.requireUser().id,
@@ -784,14 +730,8 @@ export const executionHostRoutes = defineRoutes({
       },
     },
     async GET(req, ctx): Promise<Response> {
-      const ref = executionHostRefFromParts(ctx.params["kind"]!, ctx.params["id"]!);
-      if (!ref) {
-        return errorResponse(
-          "execution_host_kind_invalid",
-          "Execution host kind must be local or mesh.",
-          400,
-        );
-      }
+      const ref = requireHostRef(ctx.params["kind"]!, ctx.params["id"]!);
+      if (ref instanceof Response) return ref;
       try {
         const snapshot = await providerAuthService.pollSession(ref, ctx.params["sessionId"]!, {
           userId: ctx.requireUser().id,
@@ -814,14 +754,8 @@ export const executionHostRoutes = defineRoutes({
       }
     },
     async DELETE(req, ctx): Promise<Response> {
-      const ref = executionHostRefFromParts(ctx.params["kind"]!, ctx.params["id"]!);
-      if (!ref) {
-        return errorResponse(
-          "execution_host_kind_invalid",
-          "Execution host kind must be local or mesh.",
-          400,
-        );
-      }
+      const ref = requireHostRef(ctx.params["kind"]!, ctx.params["id"]!);
+      if (ref instanceof Response) return ref;
       try {
         const result = await providerAuthService.cancelSession(ref, ctx.params["sessionId"]!, {
           userId: ctx.requireUser().id,
@@ -866,14 +800,8 @@ export const executionHostRoutes = defineRoutes({
       if (!validation.success) {
         return validation.response;
       }
-      const ref = executionHostRefFromParts(ctx.params["kind"]!, ctx.params["id"]!);
-      if (!ref) {
-        return errorResponse(
-          "execution_host_kind_invalid",
-          "Execution host kind must be local or mesh.",
-          400,
-        );
-      }
+      const ref = requireHostRef(ctx.params["kind"]!, ctx.params["id"]!);
+      if (ref instanceof Response) return ref;
       try {
         const snapshot = await providerAuthService.submitSessionInput(
           ref,
@@ -916,14 +844,8 @@ export const executionHostRoutes = defineRoutes({
       },
     },
     async GET(req, ctx): Promise<Response> {
-      const ref = executionHostRefFromParts(ctx.params["kind"]!, ctx.params["id"]!);
-      if (!ref) {
-        return errorResponse(
-          "execution_host_kind_invalid",
-          "Execution host kind must be local or mesh.",
-          400,
-        );
-      }
+      const ref = requireHostRef(ctx.params["kind"]!, ctx.params["id"]!);
+      if (ref instanceof Response) return ref;
 
       const rawQuery: Record<string, string> = {};
       for (const [key, value] of new URL(req.url).searchParams.entries()) {

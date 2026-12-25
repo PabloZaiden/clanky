@@ -2,7 +2,7 @@ import { workspaceOperation } from "../workspace-delegation";
 import { defineRoutes } from "@/platform/server";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { chatManager } from "../../core/chat-manager";
-import { isStandaloneChat } from "@/shared/chat";
+import { isStandaloneChat, type Chat } from "@/shared/chat";
 import {
   InterruptChatRequestSchema,
   ReconnectChatRequestSchema,
@@ -14,6 +14,34 @@ import { RecoverChatProviderLimitRequestSchema } from "@/contracts/schemas/chat"
 import { excludeFromAllAutomation } from "../execution-automation";
 
 const log = createLogger("api:chats");
+
+async function recoverChatSession(
+  req: Request,
+  chatId: string,
+  recover: (id: string) => Promise<Chat | null>,
+  failure: { error: string; message: string },
+): Promise<Response> {
+  if (!await chatManager.getChatSummary(chatId)) {
+    return errorResponse("not_found", "Chat not found", 404);
+  }
+
+  try {
+    const validation = await parseAndValidate(ReconnectChatRequestSchema, req, { allowEmptyBody: true });
+    if (!validation.success) {
+      return validation.response;
+    }
+    const recovered = await recover(chatId);
+    if (!recovered) {
+      return errorResponse("not_found", "Chat not found", 404);
+    }
+    return Response.json(await toLightweightChat(recovered));
+  } catch (error) {
+    const known = chatActionErrorResponse(error);
+    if (known) return known;
+    log.error(failure.message, { chatId, error: String(error) });
+    return internalErrorResponse(error, { ...failure, status: 500 }, undefined, "chats");
+  }
+}
 
 export const chatsLifecycleRoutes = defineRoutes({
   "/api/chats/:id/provider-recovery": {
@@ -145,33 +173,11 @@ export const chatsLifecycleRoutes = defineRoutes({
         },
       },
     },
-    async POST(req: Request, ctx): Promise<Response> {
-      if (!await chatManager.getChatSummary(ctx.params["id"]!)) {
-        return errorResponse("not_found", "Chat not found", 404);
-      }
-
-      try {
-        const validation = await parseAndValidate(ReconnectChatRequestSchema, req, { allowEmptyBody: true });
-        if (!validation.success) {
-          return validation.response;
-        }
-        const reconnected = await chatManager.reconnectSession(ctx.params["id"]!);
-        if (!reconnected) {
-          return errorResponse("not_found", "Chat not found", 404);
-        }
-        return Response.json(await toLightweightChat(reconnected));
-      } catch (error) {
-        const knownErrorResponse = chatActionErrorResponse(error);
-        if (knownErrorResponse) {
-          return knownErrorResponse;
-        }
-        log.error("Failed to reconnect chat", { chatId: ctx.params["id"]!, error: String(error) });
-        return internalErrorResponse(error, {
-          error: "reconnect_failed",
-          message: "Failed to reconnect chat",
-          status: 500,
-        }, undefined, "chats");
-      }
+    POST(req: Request, ctx): Promise<Response> {
+      return recoverChatSession(req, ctx.params["id"]!, (id) => chatManager.reconnectSession(id), {
+        error: "reconnect_failed",
+        message: "Failed to reconnect chat",
+      });
     },
   },
 
@@ -191,44 +197,13 @@ export const chatsLifecycleRoutes = defineRoutes({
         },
       },
     },
-    async POST(req: Request, ctx): Promise<Response> {
-      const chatId = ctx.params["id"]!;
-      const chat = await chatManager.getChatSummary(chatId);
-      if (!chat) {
-        return errorResponse("not_found", "Chat not found", 404);
-      }
-
-      try {
-        const validation = await parseAndValidate(
-          ReconnectChatRequestSchema,
-          req,
-          { allowEmptyBody: true },
-        );
-        if (!validation.success) {
-          return validation.response;
-        }
-        const recovered = await chatManager.continueFromHistory(chatId, {
-          signal: req.signal,
-        });
-        if (!recovered) {
-          return errorResponse("not_found", "Chat not found", 404);
-        }
-        return Response.json(await toLightweightChat(recovered));
-      } catch (error) {
-        const knownErrorResponse = chatActionErrorResponse(error);
-        if (knownErrorResponse) {
-          return knownErrorResponse;
-        }
-        log.error("Failed to continue chat from history", {
-          chatId,
-          error: String(error),
-        });
-        return internalErrorResponse(error, {
-          error: "continue_from_history_failed",
-          message: "Failed to continue chat from history",
-          status: 500,
-        }, undefined, "chats");
-      }
+    POST(req: Request, ctx): Promise<Response> {
+      return recoverChatSession(req, ctx.params["id"]!, (id) => chatManager.continueFromHistory(id, {
+        signal: req.signal,
+      }), {
+        error: "continue_from_history_failed",
+        message: "Failed to continue chat from history",
+      });
     },
   },
 });

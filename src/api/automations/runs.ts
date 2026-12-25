@@ -20,7 +20,7 @@ import { readScope } from "../../client-sdk/collaboration/resource-read";
 import { resourcePageResponse, workMetadataResponse } from "../resource-reads";
 
 const log = createLogger("api:automations");
-export const TEST_CODE_HEARTBEAT_INTERVAL_MS = 4_000;
+const TEST_CODE_HEARTBEAT_INTERVAL_MS = 4_000;
 
 async function toLightweightAutomationRun(run: AutomationRun): Promise<AutomationRun> {
   const summary = await automationManager.getRunSummary(run.id);
@@ -100,12 +100,14 @@ function testOptionsFromPrepared(
   };
 }
 
-function createDeterministicAutomationTestJsonResponse(
+function createDeterministicAutomationTestStream(
   req: Request,
   prepared: PreparedDeterministicAutomationTest,
   userId: string,
+  format: "json" | "ndjson",
 ): Response {
   if (req.signal.aborted) return new Response(null, { status: 499 });
+  const ndjson = format === "ndjson";
   const encoder = new TextEncoder();
   const executionController = new AbortController();
   let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
@@ -119,6 +121,7 @@ function createDeterministicAutomationTestJsonResponse(
     }
     req.signal.removeEventListener("abort", abortExecution);
   };
+
   const abortExecution = () => {
     clientDisconnected = true;
     executionController.abort();
@@ -137,9 +140,15 @@ function createDeterministicAutomationTestJsonResponse(
       controller.enqueue(encoder.encode("\n"));
       heartbeatTimer = setInterval(() => {
         if (!streamClosed && !clientDisconnected) {
-          controller.enqueue(encoder.encode(" "));
+          controller.enqueue(encoder.encode(ndjson ? "\n" : " "));
         }
       }, TEST_CODE_HEARTBEAT_INTERVAL_MS);
+
+      const enqueueEvent = (event: DeterministicAutomationTestStreamEvent): void => {
+        if (!streamClosed && !clientDisconnected) {
+          controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+        }
+      };
 
       void (async () => {
         try {
@@ -147,116 +156,38 @@ function createDeterministicAutomationTestJsonResponse(
             ...testOptionsFromPrepared(prepared),
             userId,
             signal: executionController.signal,
+            onOutput: ndjson ? (entry) => enqueueEvent({ type: "log", log: entry }) : undefined,
           });
-          if (!streamClosed) {
+          if (ndjson) {
+            enqueueEvent({ type: "result", result });
+          } else if (!streamClosed) {
             controller.enqueue(encoder.encode(JSON.stringify(result)));
           }
         } catch (error) {
-          if (!streamClosed && !executionController.signal.aborted) {
-            log.error("Failed to test deterministic automation code", {
-              workspaceId: prepared.body.workspaceId,
-              error: String(error),
-            });
+          if (!ndjson && (streamClosed || executionController.signal.aborted)) {
+            return;
+          }
+          const message = ndjson
+            ? "Failed to stream deterministic automation code test"
+            : "Failed to test deterministic automation code";
+          log.error(message, {
+            workspaceId: prepared.body.workspaceId,
+            error: String(error),
+          });
+          if (ndjson) {
+            const result: DeterministicAutomationTestResult = {
+              status: "failed",
+              logs: [],
+              error: "Failed to test automation code",
+              diagnostics: [],
+            };
+            enqueueEvent({ type: "result", result });
+          } else {
             controller.enqueue(encoder.encode(JSON.stringify({
               error: "test_automation_code_failed",
               message: "Failed to test automation code",
             })));
           }
-        } finally {
-          cleanup();
-          if (!streamClosed && !clientDisconnected) {
-            streamClosed = true;
-            controller.close();
-          }
-        }
-      })();
-    },
-    cancel() {
-      abortExecution();
-    },
-  });
-
-  return new Response(stream, {
-    headers: {
-      "Cache-Control": "no-cache, no-transform",
-      "Content-Type": "application/json; charset=utf-8",
-      "X-Accel-Buffering": "no",
-    },
-  });
-}
-
-function createDeterministicAutomationTestStream(
-  req: Request,
-  prepared: PreparedDeterministicAutomationTest,
-  userId: string,
-): Response {
-  if (req.signal.aborted) return new Response(null, { status: 499 });
-  const encoder = new TextEncoder();
-  const executionController = new AbortController();
-  let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
-  let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
-  let streamClosed = false;
-  let clientDisconnected = false;
-
-  const cleanup = () => {
-    if (heartbeatTimer) {
-      clearInterval(heartbeatTimer);
-      heartbeatTimer = undefined;
-    }
-    req.signal.removeEventListener("abort", abortExecution);
-  };
-
-  const abortExecution = () => {
-    clientDisconnected = true;
-    executionController.abort();
-    streamClosed = true;
-    cleanup();
-  };
-  req.signal.addEventListener("abort", abortExecution, { once: true });
-
-  const enqueue = (event: DeterministicAutomationTestStreamEvent): void => {
-    if (streamClosed || clientDisconnected || !streamController) {
-      return;
-    }
-    streamController.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
-  };
-
-  const stream = new ReadableStream<Uint8Array>({
-    start(controller) {
-      streamController = controller;
-      if (clientDisconnected) {
-        streamClosed = true;
-        cleanup();
-        return;
-      }
-      controller.enqueue(encoder.encode("\n"));
-      heartbeatTimer = setInterval(() => {
-        if (!streamClosed && !clientDisconnected) {
-          controller.enqueue(encoder.encode("\n"));
-        }
-      }, TEST_CODE_HEARTBEAT_INTERVAL_MS);
-
-      void (async () => {
-        try {
-          const result = await testDeterministicAutomationCode({
-            ...testOptionsFromPrepared(prepared),
-            userId,
-            signal: executionController.signal,
-            onOutput: (entry) => enqueue({ type: "log", log: entry }),
-          });
-          enqueue({ type: "result", result });
-        } catch (error) {
-          log.error("Failed to stream deterministic automation code test", {
-            workspaceId: prepared.body.workspaceId,
-            error: String(error),
-          });
-          const result: DeterministicAutomationTestResult = {
-            status: "failed",
-            logs: [],
-            error: "Failed to test automation code",
-            diagnostics: [],
-          };
-          enqueue({ type: "result", result });
         } finally {
           cleanup();
           if (!clientDisconnected && !streamClosed) {
@@ -274,10 +205,30 @@ function createDeterministicAutomationTestStream(
   return new Response(stream, {
     headers: {
       "Cache-Control": "no-cache, no-transform",
-      "Content-Type": "application/x-ndjson; charset=utf-8",
+      "Content-Type": ndjson ? "application/x-ndjson; charset=utf-8" : "application/json; charset=utf-8",
       "X-Accel-Buffering": "no",
     },
   });
+}
+
+async function pauseOrResumeAutomation(automationId: string, action: "pause" | "resume"): Promise<Response> {
+  try {
+    const automation = action === "pause"
+      ? await automationManager.pauseAutomation(automationId)
+      : await automationManager.resumeAutomation(automationId);
+    if (!automation) {
+      return errorResponse("automation_not_found", "Automation not found", 404);
+    }
+    return Response.json(automation);
+  } catch (error) {
+    const message = `Failed to ${action} automation`;
+    log.error(message, { automationId, error: String(error) });
+    return internalErrorResponse(error, {
+      error: `${action}_automation_failed`,
+      message,
+      status: 500,
+    });
+  }
 }
 
 function mapPurgeStatuses(body: {
@@ -325,7 +276,7 @@ export const runsRoutes = defineRoutes({
       if (prepared instanceof Response) {
         return prepared;
       }
-      return createDeterministicAutomationTestJsonResponse(req, prepared, ctx.requireUser().id);
+      return createDeterministicAutomationTestStream(req, prepared, ctx.requireUser().id, "json");
     },
   },
 
@@ -347,7 +298,7 @@ export const runsRoutes = defineRoutes({
       if (prepared instanceof Response) {
         return prepared;
       }
-      return createDeterministicAutomationTestStream(req, prepared, ctx.requireUser().id);
+      return createDeterministicAutomationTestStream(req, prepared, ctx.requireUser().id, "ndjson");
     },
   },
 
@@ -435,24 +386,8 @@ export const runsRoutes = defineRoutes({
     operations: {
       POST: { requestSchema: undefined, querySchema: undefined, automation: { policy: "write" } },
     },
-    async POST(_req: Request, ctx): Promise<Response> {
-      try {
-        const automation = await automationManager.pauseAutomation(ctx.params["id"]!);
-        if (!automation) {
-          return errorResponse("automation_not_found", "Automation not found", 404);
-        }
-        return Response.json(automation);
-      } catch (error) {
-        log.error("Failed to pause automation", {
-          automationId: ctx.params["id"]!,
-          error: String(error),
-        });
-        return internalErrorResponse(error, {
-          error: "pause_automation_failed",
-          message: "Failed to pause automation",
-          status: 500,
-        });
-      }
+    POST(_req: Request, ctx): Promise<Response> {
+      return pauseOrResumeAutomation(ctx.params["id"]!, "pause");
     },
   },
 
@@ -464,24 +399,8 @@ export const runsRoutes = defineRoutes({
     operations: {
       POST: { requestSchema: undefined, querySchema: undefined, automation: { policy: "confirm", reason: "Re-enables recurring headless automation execution." } },
     },
-    async POST(_req: Request, ctx): Promise<Response> {
-      try {
-        const automation = await automationManager.resumeAutomation(ctx.params["id"]!);
-        if (!automation) {
-          return errorResponse("automation_not_found", "Automation not found", 404);
-        }
-        return Response.json(automation);
-      } catch (error) {
-        log.error("Failed to resume automation", {
-          automationId: ctx.params["id"]!,
-          error: String(error),
-        });
-        return internalErrorResponse(error, {
-          error: "resume_automation_failed",
-          message: "Failed to resume automation",
-          status: 500,
-        });
-      }
+    POST(_req: Request, ctx): Promise<Response> {
+      return pauseOrResumeAutomation(ctx.params["id"]!, "resume");
     },
   },
 

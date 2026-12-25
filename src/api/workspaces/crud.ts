@@ -22,6 +22,7 @@ import type { Workspace } from "@/shared/workspace";
 import { SensitiveQuerySchema } from "../route-schemas";
 import { workspaceOperation, workspaceAdministrationOperation, workspacePresentationOperation } from "../workspace-delegation";
 import { requireResourceOwnerUserId } from "../../context/user-context";
+import { publishWorkspaceChanged } from "./realtime";
 
 const log = createLogger("api:workspaces");
 
@@ -73,9 +74,7 @@ async function updateWorkspace(
     if (workspace.updatedAt === currentWorkspace.updatedAt) {
       log.info(`Workspace unchanged: ${currentWorkspace.name}`);
     } else {
-      ctx.realtime.publishEntityChanged(CLANKY_REALTIME_RESOURCES.workspaces, workspace.id, {
-        target: { userId: requireResourceOwnerUserId(workspace.id) },
-      });
+      publishWorkspaceChanged(ctx, workspace.id);
       log.info(`Updated workspace: ${workspace.name}`);
     }
     return Response.json(format(workspace));
@@ -148,9 +147,7 @@ export const crudRoutes = defineRoutes({
 
       try {
         const workspace = await workspaceManager.createWorkspace(body);
-        ctx.realtime.publishEntityChanged(CLANKY_REALTIME_RESOURCES.workspaces, workspace.id, {
-          target: { userId: requireResourceOwnerUserId(workspace.id) },
-        });
+        publishWorkspaceChanged(ctx, workspace.id);
         log.info(`Created workspace: ${workspace.name} (${workspace.directory})`);
         return Response.json(workspace, { status: 201 });
       } catch (error) {
@@ -268,14 +265,7 @@ export const crudRoutes = defineRoutes({
             workspaceId: id,
             errorCode: result.error.code,
           });
-          return domainErrorResponse(result.error, {
-            policy: "workspaces",
-            fallback: {
-              error: "delete_failed",
-              message: "Failed to delete workspace",
-              status: 500,
-            },
-          });
+          return mapDeleteWorkspaceError(result.error);
         }
         ctx.realtime.publishDeleted(CLANKY_REALTIME_RESOURCES.workspaces, id, { target: { userId: ownerUserId } });
         log.info(`Deleted workspace: ${id}`);

@@ -87,7 +87,7 @@ async function readRequestBodyWithLimit(
   return body;
 }
 
-const voiceBaseRoutes = defineRoutes({
+export const voiceRoutes = defineRoutes({
   "/api/voice/settings": {
     auth: "user",
     sameOrigin: "mutations",
@@ -294,30 +294,25 @@ const voiceBaseRoutes = defineRoutes({
       }
     },
   },
-});
 
-export function createVoiceSpeechRoutes(manager: typeof voiceManager) {
-  return defineRoutes({
-    "/api/chats/:id/messages/:messageId/speech": {
-      auth: "user",
-      sameOrigin: "mutations",
-      description: "Generate a spoken summary for an existing assistant message in an owned chat.",
-      operations: {
-        POST: { requestSchema: undefined, querySchema: undefined, automation: executionAutomation("read", "Synthesized speech requires file delivery.", { responseFormat: "file" }) },
-      },
-      async POST(req: Request, ctx: RouteContext): Promise<Response> {
-        return assistantMessageSpeechResponse(req, () => chatManager.getAssistantMessage(
-          ctx.params["id"]!, ctx.params["messageId"]!,
-        ), manager);
-      },
+  "/api/chats/:id/messages/:messageId/speech": {
+    auth: "user",
+    sameOrigin: "mutations",
+    description: "Generate a spoken summary for an existing assistant message in an owned chat.",
+    operations: {
+      POST: { requestSchema: undefined, querySchema: undefined, automation: executionAutomation("read", "Synthesized speech requires file delivery.", { responseFormat: "file" }) },
     },
-  });
-}
+    async POST(req: Request, ctx: RouteContext): Promise<Response> {
+      return assistantMessageSpeechResponse(req, () => chatManager.getAssistantMessage(
+        ctx.params["id"]!, ctx.params["messageId"]!,
+      ));
+    },
+  },
+});
 
 export async function assistantMessageSpeechResponse(
   req: Request,
   getMessage: () => Promise<PersistedMessage | null>,
-  manager = voiceManager,
 ): Promise<Response> {
   if (req.body !== null) {
     return errorResponse(
@@ -331,7 +326,7 @@ export async function assistantMessageSpeechResponse(
     if (!message) {
       return errorResponse("not_found", "Assistant message not found", 404);
     }
-    const audio = await manager.synthesizeSummarySpeech(
+    const audio = await voiceManager.synthesizeSummarySpeech(
       message.content,
       req.signal,
     );
@@ -352,8 +347,3 @@ export async function assistantMessageSpeechResponse(
     return voiceErrorResponse(error);
   }
 }
-
-export const voiceRoutes = defineRoutes({
-  ...voiceBaseRoutes,
-  ...createVoiceSpeechRoutes(voiceManager),
-});
