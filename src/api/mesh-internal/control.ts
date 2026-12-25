@@ -215,9 +215,7 @@ export const meshControlRoutes = defineRoutes({
           req.headers.get(MESH_RUNTIME_SNAPSHOT_HEADER)
             === String(MESH_RUNTIME_SNAPSHOT_VERSION);
         return Response.json(
-          await meshManager.receiveHealthCheck(parsed.data, {
-            includeRuntimeSnapshot,
-          }),
+          await meshManager.receiveHealthCheck(parsed.data),
           {
             headers: {
               ...(includeRuntimeSnapshot

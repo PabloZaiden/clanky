@@ -12,7 +12,7 @@ import { DomainError } from "../domain/domain-error";
 import { VOICE_MAX_AUDIO_BYTES } from "./voice-provider";
 import {
   piperAssetManager,
-  type PiperAssets,
+  readPiperStderr,
   type PiperRuntimeFiles,
   type PiperSpeechStatus,
   type PiperVoiceFiles,
@@ -97,38 +97,6 @@ function isWavAudio(audio: ArrayBuffer): boolean {
   return ascii(0, 4) === "RIFF" && ascii(8, 4) === "WAVE";
 }
 
-async function readBoundedText(
-  stream: ReadableStream<Uint8Array>,
-  maxBytes: number,
-): Promise<string> {
-  const reader = stream.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) {
-        break;
-      }
-      const remaining = maxBytes - total;
-      if (remaining > 0) {
-        const retained = value.subarray(0, remaining);
-        chunks.push(retained);
-        total += retained.byteLength;
-      }
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder().decode(bytes);
-}
-
 async function runPiper(
   runtime: PiperRuntimeFiles,
   voice: PiperVoiceFiles,
@@ -188,7 +156,7 @@ async function runPiper(
       "Local Piper speech diagnostics are unavailable.",
     );
   }
-  const stderrPromise = readBoundedText(stderrStream, 8 * 1024);
+  const stderrPromise = readPiperStderr(stderrStream);
 
   try {
     const stdin = child.stdin;
@@ -260,11 +228,9 @@ async function removeTemporaryDirectory(directory: string): Promise<void> {
   }
 }
 
-export class PiperTtsProvider implements PiperSpeechService {
-  constructor(private readonly assets: PiperAssets = piperAssetManager) {}
-
-  async getStatus(): Promise<PiperSpeechStatus> {
-    return await this.assets.getStatus();
+class PiperTtsProvider implements PiperSpeechService {
+  getStatus(): Promise<PiperSpeechStatus> {
+    return piperAssetManager.getStatus();
   }
 
   async synthesizeSpeech(
@@ -298,8 +264,8 @@ export class PiperTtsProvider implements PiperSpeechService {
     let voice: PiperVoiceFiles;
     try {
       assetPromises = [
-        this.assets.ensureRuntime(assetController.signal),
-        this.assets.ensureVoice(language, assetController.signal),
+        piperAssetManager.ensureRuntime(assetController.signal),
+        piperAssetManager.ensureVoice(language, assetController.signal),
       ];
       [runtime, voice] = await Promise.all(assetPromises);
     } catch (error) {

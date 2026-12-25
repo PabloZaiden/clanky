@@ -16,6 +16,7 @@ import {
   type SigningKeyMigrationProof,
 } from "@/contracts/schemas/crypto-migration";
 import {
+  asPem,
   createP384KeyPair,
   createSigningKeyMigrationProof,
   getSigningKeyAlgorithm,
@@ -101,10 +102,6 @@ export interface RelayControllerTrustStore {
     publicKey: string;
     fingerprint: string;
   }): Promise<PersistedRelayControllerTrust>;
-}
-
-function asPem(value: string | Buffer): string {
-  return typeof value === "string" ? value : value.toString("utf8");
 }
 
 async function readLegacyRelayIdentity(dataDir: string): Promise<string | undefined> {

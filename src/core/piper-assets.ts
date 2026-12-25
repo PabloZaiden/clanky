@@ -24,6 +24,7 @@ const log = createLogger("core:piper-assets");
 const PIPER_VERSION = "2023.11.14-2";
 const VOICE_REPOSITORY_REVISION = "c10ece1aade47bb51c153c893d14e5bf8e5b7117";
 const PIPER_DATA_DIRECTORY = "piper";
+const PIPER_EXECUTABLE = "piper";
 const PIPER_DOWNLOAD_TIMEOUT_MS = 600_000;
 const PIPER_EXTRACT_TIMEOUT_MS = 120_000;
 
@@ -40,15 +41,6 @@ export interface PiperRuntimeFiles {
   directory: string;
   executablePath: string;
   espeakDataPath: string;
-}
-
-export interface PiperAssets {
-  getStatus(): Promise<PiperSpeechStatus>;
-  ensureRuntime(signal?: AbortSignal): Promise<PiperRuntimeFiles>;
-  ensureVoice(
-    language: VoiceLanguageHint,
-    signal?: AbortSignal,
-  ): Promise<PiperVoiceFiles>;
 }
 
 export interface PiperFileAsset {
@@ -71,7 +63,6 @@ interface PiperRuntimeDefinition {
   fileName: string;
   size: number;
   sha256: string;
-  executableName: string;
 }
 
 interface PendingOperation<T> {
@@ -119,25 +110,21 @@ const runtimeDefinitions: Record<string, PiperRuntimeDefinition> = {
     fileName: "piper_linux_x86_64.tar.gz",
     size: 26_460_462,
     sha256: "a50cb45f355b7af1f6d758c1b360717877ba0a398cc8cbe6d2a7a3a26e225992",
-    executableName: "piper",
   },
   "linux:arm64": {
     fileName: "piper_linux_aarch64.tar.gz",
     size: 26_004_717,
     sha256: "fea0fd2d87c54dbc7078d0f878289f404bd4d6eea6e7444a77835d1537ab88eb",
-    executableName: "piper",
   },
   "darwin:x64": {
     fileName: "piper_macos_x64.tar.gz",
     size: 19_146_927,
     sha256: "ced85c0a3df13945b1e623b878a48fdc2854d5c485b4b67f62857cf551deaf8b",
-    executableName: "piper",
   },
   "darwin:arm64": {
     fileName: "piper_macos_aarch64.tar.gz",
     size: 19_146_957,
     sha256: "6b1eb03b3735946cb35216e063e7eebcc33a6bbf5dd96ec0217959bf1cdcb0cc",
-    executableName: "piper",
   },
 };
 
@@ -177,11 +164,8 @@ async function regularFileHasSize(path: string, expectedSize: number): Promise<b
   }
 }
 
-function getRuntimeDefinition(
-  platform: string,
-  arch: string,
-): PiperRuntimeDefinition | null {
-  return runtimeDefinitions[`${platform}:${arch}`] ?? null;
+function getRuntimeDefinition(): PiperRuntimeDefinition | null {
+  return runtimeDefinitions[`${process.platform}:${process.arch}`] ?? null;
 }
 
 function runtimeUrl(definition: PiperRuntimeDefinition): string {
@@ -224,7 +208,7 @@ async function isRuntimeInstalled(
   directory: string,
   definition: PiperRuntimeDefinition,
 ): Promise<boolean> {
-  const executablePath = join(directory, definition.executableName);
+  const executablePath = join(directory, PIPER_EXECUTABLE);
   const dataPath = join(directory, "espeak-ng-data", "phonindex");
   const markerPath = join(directory, ".complete");
   if (
@@ -376,10 +360,8 @@ export async function downloadVerifiedAsset(
   }
 }
 
-async function readBoundedText(
-  stream: ReadableStream<Uint8Array>,
-  maxBytes: number,
-): Promise<string> {
+export async function readPiperStderr(stream: ReadableStream<Uint8Array>): Promise<string> {
+  const maxBytes = 8 * 1024;
   const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -455,7 +437,7 @@ async function extractRuntimeArchive(
       "The Piper runtime extraction diagnostics are unavailable.",
     );
   }
-  const stderr = readBoundedText(stderrStream, 8 * 1024);
+  const stderr = readPiperStderr(stderrStream);
   try {
     const exitCode = await child.exited;
     const stderrText = await stderr;
@@ -560,19 +542,9 @@ async function withSharedOperation<T>(
   }
 }
 
-function runtimeDirectoryName(platform: string, arch: string): string {
-  return `${platform}-${arch}-${PIPER_VERSION}`;
-}
-
-export class PiperAssetManager implements PiperAssets {
-  constructor(
-    private readonly getDataDirectory: () => string = getDataDir,
-    private readonly platform: string = process.platform,
-    private readonly arch: string = process.arch,
-  ) {}
-
+class PiperAssetManager {
   async getStatus(): Promise<PiperSpeechStatus> {
-    return { available: getRuntimeDefinition(this.platform, this.arch) !== null };
+    return { available: getRuntimeDefinition() !== null };
   }
 
   async ensureVoice(
@@ -581,7 +553,7 @@ export class PiperAssetManager implements PiperAssets {
   ): Promise<PiperVoiceFiles> {
     const definition = voiceDefinitions[language];
     const voiceDirectory = join(
-      this.getDataDirectory(),
+      getDataDir(),
       PIPER_DATA_DIRECTORY,
       "voices",
       definition.directory,
@@ -636,7 +608,7 @@ export class PiperAssetManager implements PiperAssets {
   }
 
   async ensureRuntime(signal?: AbortSignal): Promise<PiperRuntimeFiles> {
-    const definition = getRuntimeDefinition(this.platform, this.arch);
+    const definition = getRuntimeDefinition();
     if (!definition) {
       throw new DomainError(
         "voice_piper_unsupported_platform",
@@ -644,26 +616,21 @@ export class PiperAssetManager implements PiperAssets {
       );
     }
 
-    const dataDirectory = this.getDataDirectory();
-    const runtimeDirectory = join(
-      dataDirectory,
-      PIPER_DATA_DIRECTORY,
-      "runtime",
-      runtimeDirectoryName(this.platform, this.arch),
-    );
+    const runtimeName = `${process.platform}-${process.arch}-${PIPER_VERSION}`;
+    const runtimeDirectory = join(getDataDir(), PIPER_DATA_DIRECTORY, "runtime", runtimeName);
     return await withSharedOperation(
       `runtime:${runtimeDirectory}`,
       signal,
       async (operationSignal) => {
         if (await isRuntimeInstalled(runtimeDirectory, definition)) {
-          return this.runtimeFiles(runtimeDirectory, definition);
+          return this.runtimeFiles(runtimeDirectory);
         }
 
         const runtimeParent = dirname(runtimeDirectory);
         await mkdir(runtimeParent, { recursive: true, mode: 0o700 });
         const temporaryDirectory = await mkdtemp(join(
           runtimeParent,
-          `.install-${runtimeDirectoryName(this.platform, this.arch)}-`,
+          `.install-${runtimeName}-`,
         ));
         try {
           const archivePath = join(temporaryDirectory, definition.fileName);
@@ -681,7 +648,7 @@ export class PiperAssetManager implements PiperAssets {
           await extractRuntimeArchive(archivePath, extractedDirectory, operationSignal);
 
           const packageDirectory = join(extractedDirectory, "piper");
-          const executablePath = join(packageDirectory, definition.executableName);
+          const executablePath = join(packageDirectory, PIPER_EXECUTABLE);
           if (
             !await pathExists(executablePath)
             || !await pathExists(join(packageDirectory, "espeak-ng-data", "phonindex"))
@@ -699,16 +666,16 @@ export class PiperAssetManager implements PiperAssets {
           await chmod(executablePath, 0o700);
 
           if (await isRuntimeInstalled(runtimeDirectory, definition)) {
-            return this.runtimeFiles(runtimeDirectory, definition);
+            return this.runtimeFiles(runtimeDirectory);
           }
           if (await pathExists(runtimeDirectory)) {
             await rm(runtimeDirectory, { recursive: true, force: true });
           }
           await rename(packageDirectory, runtimeDirectory);
-          return this.runtimeFiles(runtimeDirectory, definition);
+          return this.runtimeFiles(runtimeDirectory);
         } catch (error) {
           if (await isRuntimeInstalled(runtimeDirectory, definition)) {
-            return this.runtimeFiles(runtimeDirectory, definition);
+            return this.runtimeFiles(runtimeDirectory);
           }
           throw error;
         } finally {
@@ -728,13 +695,10 @@ export class PiperAssetManager implements PiperAssets {
     };
   }
 
-  private runtimeFiles(
-    directory: string,
-    definition: PiperRuntimeDefinition,
-  ): PiperRuntimeFiles {
+  private runtimeFiles(directory: string): PiperRuntimeFiles {
     return {
       directory,
-      executablePath: join(directory, definition.executableName),
+      executablePath: join(directory, PIPER_EXECUTABLE),
       espeakDataPath: join(directory, "espeak-ng-data"),
     };
   }

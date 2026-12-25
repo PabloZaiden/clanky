@@ -49,11 +49,7 @@ export const modelsRoutes = defineRoutes({
       }
 
       try {
-        const variants = await getModelVariantsForWorkspace(
-          workspaceId,
-          modelID,
-          workspace,
-        );
+        const variants = await getModelVariantsForWorkspace(workspace, modelID);
         return Response.json({ variants });
       } catch (error) {
         log.error("Failed to discover model variants", {

@@ -36,7 +36,7 @@ function toPrivateKeyObject(key: string | KeyObject): KeyObject {
   return typeof key === "string" ? createPrivateKey(key) : key;
 }
 
-function asPem(value: string | Buffer): string {
+export function asPem(value: string | Buffer): string {
   return typeof value === "string" ? value : value.toString("utf8");
 }
 

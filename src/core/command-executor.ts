@@ -394,4 +394,4 @@ export function closeCommandExecutor(executor: CommandExecutor): void {
   executor.close?.();
 }
 
-export { MeshCommandExecutor, MeshCommandExecutorClient } from "./mesh-command-executor";
+export { MeshCommandExecutor } from "./mesh-command-executor";

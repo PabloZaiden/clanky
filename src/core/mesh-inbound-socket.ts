@@ -33,7 +33,6 @@ export interface MeshInboundSocket {
 
 export interface MeshInboundSocketAttachment {
   readonly path: string;
-  readonly sessionId: string;
   message(data: string | Uint8Array): Promise<void>;
   close(): Promise<void>;
 }
@@ -89,7 +88,6 @@ export async function openMeshInboundSocket(
     await meshTerminalGateway.open(socket, sessionId, sessionToken, options?.signal);
     return {
       path: pathname,
-      sessionId,
       message: async (data) => {
         await meshTerminalGateway.message(
           sessionId,
@@ -119,7 +117,6 @@ export async function openMeshInboundSocket(
   await meshTcpTunnelGateway.open(socket, sessionId, sessionToken, options?.signal);
   return {
     path: pathname,
-    sessionId,
     message: async (data) => {
       await meshTcpTunnelGateway.message(
         sessionId,

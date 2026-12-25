@@ -14,7 +14,6 @@ export async function createMeshRelayEnrollmentAdmission(input: {
   controllerNodeId: string;
   controllerFingerprint: string;
   expiresAt: string;
-  sign?: (payload: string) => Promise<string>;
   peerRole?: "client";
 }): Promise<string> {
   const unsigned: Omit<MeshRelayEnrollmentAdmission, "signature"> = {
@@ -27,7 +26,7 @@ export async function createMeshRelayEnrollmentAdmission(input: {
   };
   const admission: MeshRelayEnrollmentAdmission = {
     ...unsigned,
-    signature: await (input.sign ?? signMeshPayload)(
+    signature: await signMeshPayload(
       buildMeshRelayEnrollmentAdmissionSigningPayload(unsigned),
     ),
   };

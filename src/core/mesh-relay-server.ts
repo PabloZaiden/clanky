@@ -15,7 +15,7 @@ import {
   type WebAppServer,
   type WebAppWebSocketData,
 } from "@pablozaiden/webapp/server";
-import { readRuntimeConfig, webAppConfigPath, type RuntimeConfig } from "@/platform/server/runtime-config";
+import type { RuntimeConfig } from "@/platform/server/runtime-config";
 import {
   MESH_RELAY_CONTROL_PATH,
   MESH_RELAY_DESCRIPTOR_PATH,
@@ -36,16 +36,12 @@ import {
 } from "@/shared/mesh-protocol";
 import { CLANKY_VERSION } from "../version";
 import { isSecureMeshRequest } from "./mesh-transport-security";
-import {
-  MeshRelayBroker,
-  RELAY_MAX_DATA_FRAME_BYTES,
-  type MeshRelaySocket,
-} from "./mesh-relay-broker";
+import { MeshRelayBroker, type MeshRelaySocket } from "./mesh-relay-broker";
 import {
   ensureMeshRelayIdentity,
   ensureRelayControllerTrust,
-  type MeshRelaySigningIdentity,
 } from "./mesh-relay-identity";
+import { MESH_RELAY_MAX_STREAM_FRAME_BYTES } from "./mesh-relay-policy";
 import { MeshRelayStore } from "./mesh-relay-store";
 
 const log = createLogger("core:mesh-relay-server");
@@ -60,35 +56,19 @@ export interface MeshRelayWebSocketData extends WebAppWebSocketData {
 }
 
 export interface CreateRelayServerOptions {
-  dataDir?: string;
   controllerFingerprint?: string;
-  runtimeConfig?: RuntimeConfig;
-  version?: string;
+  runtimeConfig: RuntimeConfig;
 }
 
 export interface RelayServer {
-  app: WebAppServer;
-  broker: MeshRelayBroker;
-  identity: MeshRelaySigningIdentity;
-  store: MeshRelayStore;
-  descriptor: MeshRelayWellKnownDescriptor;
   start(): Promise<Server<WebAppWebSocketData>>;
   stop(closeActiveConnections?: boolean): Promise<void>;
-}
-
-export interface StartedRelayServer extends RelayServer {
-  server: Server<WebAppWebSocketData>;
 }
 
 function resolveRelayRuntimeConfig(
   options: CreateRelayServerOptions,
 ): RuntimeConfig {
-  const base = options.runtimeConfig ?? readRuntimeConfig({
-    appName: "Clanky Relay",
-    envPrefix: "CLANKY",
-    appDirectoryName: ".clanky",
-    readRelayConfiguration: true,
-  });
+  const base = options.runtimeConfig;
   if (
     base.appName !== "Clanky Relay"
     || base.envPrefix !== "CLANKY"
@@ -97,14 +77,7 @@ function resolveRelayRuntimeConfig(
       "Relay runtimeConfig must use appName \"Clanky Relay\" and envPrefix \"CLANKY\".",
     );
   }
-  if (!options.dataDir || options.dataDir === base.dataDir) {
-    return base;
-  }
-  return {
-    ...base,
-    dataDir: options.dataDir,
-    configPath: webAppConfigPath(options.dataDir),
-  };
+  return base;
 }
 
 function isWebSocketUpgrade(req: Request): boolean {
@@ -126,8 +99,6 @@ export function hasValidStreamQuery(url: URL): boolean {
   return keys.length === 2
     && keys.includes("ticket")
     && keys.includes("credential")
-    && url.searchParams.getAll("ticket").length === 1
-    && url.searchParams.getAll("credential").length === 1
     && Boolean(url.searchParams.get("ticket"))
     && Boolean(url.searchParams.get("credential"));
 }
@@ -178,7 +149,7 @@ export function createRelayWebSocketHandler(
   broker: MeshRelayBroker,
 ): Partial<WebSocketHandler<WebAppWebSocketData>> {
   return {
-    maxPayloadLength: RELAY_MAX_DATA_FRAME_BYTES,
+    maxPayloadLength: MESH_RELAY_MAX_STREAM_FRAME_BYTES,
     idleTimeout: 60,
     open(rawSocket): void {
       const socket = rawSocket as ServerWebSocket<MeshRelayWebSocketData>;
@@ -245,7 +216,7 @@ export function createRelayWebSocketHandler(
 }
 
 export async function createRelayServer(
-  options: CreateRelayServerOptions = {},
+  options: CreateRelayServerOptions,
 ): Promise<RelayServer> {
   const runtimeConfig = resolveRelayRuntimeConfig(options);
   const databaseUrl = process.env["CLANKY_DATABASE_URL"];
@@ -267,15 +238,11 @@ export async function createRelayServer(
     controllerFingerprint: controllerTrust.get().controllerFingerprint,
     controllerTrust,
   });
-  const descriptor = (
-    request?: Request,
-  ): MeshRelayWellKnownDescriptor => {
-    const controllerProtocolVersion = broker.getControllerProtocolVersion();
+  const descriptor = (request: Request): MeshRelayWellKnownDescriptor => {
+    const controllerSupportedProtocolVersions = broker.getControllerSupportedProtocolVersions();
     const negotiatedProtocolVersion = negotiateMeshProtocolVersion(
       [...MESH_SUPPORTED_PROTOCOL_VERSIONS],
-      parseMeshProtocolVersionsHeader(
-        request?.headers.get(MESH_PROTOCOL_VERSIONS_HEADER) ?? null,
-      ),
+      parseMeshProtocolVersionsHeader(request.headers.get(MESH_PROTOCOL_VERSIONS_HEADER)),
     );
     const effectiveProtocol = negotiatedProtocolVersion ?? MESH_PROTOCOL_VERSION;
     const useLegacy = effectiveProtocol < 9 && Boolean(identity.legacy?.sign);
@@ -292,9 +259,7 @@ export async function createRelayServer(
       fingerprint,
       controllerFingerprint,
       controllerNodeId: store.getController()?.nodeId ?? trust.controllerNodeId,
-      ...(controllerProtocolVersion ? {
-        controllerSupportedProtocolVersions: broker.getControllerSupportedProtocolVersions(),
-      } : {}),
+      ...(controllerSupportedProtocolVersions.length ? { controllerSupportedProtocolVersions } : {}),
       binaryVersion: CLANKY_VERSION,
       negotiatedProtocolVersion,
       workspaceClientVersion: MESH_RELAY_WORKSPACE_CLIENT_VERSION,
@@ -316,19 +281,12 @@ export async function createRelayServer(
         if (!isSecureMeshRequest(req, runtimeConfig)) {
           return new Response("Mesh requires HTTPS", { status: 406 });
         }
-        const protocol = negotiateMeshProtocolVersion(
-          [...MESH_SUPPORTED_PROTOCOL_VERSIONS],
-          parseMeshProtocolVersionsHeader(
-            req.headers.get(MESH_PROTOCOL_VERSIONS_HEADER),
-          ),
-        );
-        return Response.json(descriptor(req), {
+        const result = descriptor(req);
+        return Response.json(result, {
           headers: {
             [MESH_PROTOCOL_VERSIONS_HEADER]: serializeMeshProtocolVersions(),
             ["x-clanky-binary-version"]: CLANKY_VERSION,
-            [MESH_PROTOCOL_VERSION_HEADER]: String(
-            protocol ?? MESH_PROTOCOL_VERSION,
-            ),
+            [MESH_PROTOCOL_VERSION_HEADER]: String(result.protocolVersion),
           },
         });
       },
@@ -427,14 +385,14 @@ export async function createRelayServer(
         websocket: { backpressureLimit: 0, closeOnBackpressureLimit: false },
       },
       web: false,
-      version: options.version ?? CLANKY_VERSION,
+      version: CLANKY_VERSION,
       request: (req) => {
         if (!relayRequestFilter(req)) return notFound();
         const url = new URL(req.url);
         if (url.pathname === "/api/health") {
           return Response.json({
             ok: true,
-            version: options.version ?? CLANKY_VERSION,
+            version: CLANKY_VERSION,
             cryptoMigration: broker.getMigrationStatus(),
           });
         }
@@ -454,27 +412,12 @@ export async function createRelayServer(
     broker.stop();
     throw error;
   }
-  let disposed = false;
-  const dispose = (): void => {
-    if (disposed) {
-      return;
-    }
-    disposed = true;
-    broker.stop();
-  };
-  const relayServer: RelayServer = {
-    app,
-    broker,
-    identity,
-    store,
-    get descriptor() {
-      return descriptor();
-    },
+  return {
     start: async () => {
       try {
         return await app.start();
       } catch (error) {
-        dispose();
+        broker.stop();
         throw error;
       }
     },
@@ -482,23 +425,16 @@ export async function createRelayServer(
       try {
         await app.stop(closeActiveConnections);
       } finally {
-        dispose();
+        broker.stop();
       }
     },
   };
-  return relayServer;
 }
 
 export async function startRelayServer(
-  options: CreateRelayServerOptions = {},
-): Promise<StartedRelayServer> {
+  options: CreateRelayServerOptions,
+): Promise<RelayServer> {
   const relay = await createRelayServer(options);
-  const server = await relay.start();
-  return {
-    ...relay,
-    get descriptor() {
-      return relay.descriptor;
-    },
-    server,
-  };
+  await relay.start();
+  return relay;
 }

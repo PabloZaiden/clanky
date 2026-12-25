@@ -33,10 +33,9 @@ export async function loadMeshNodeRelayIdentity(): Promise<MeshRelayConnectorIde
 
 export async function loadMeshNodeRelayIdentityForProtocol(
   protocolVersion: number,
-  confirmedFingerprint?: string | null,
 ): Promise<MeshRelayConnectorIdentity> {
   if (protocolVersion < 9) {
-    const signing = await resolveMeshSigningCredentials(confirmedFingerprint ?? null);
+    const signing = await resolveMeshSigningCredentials(null);
     return {
       nodeId: signing.nodeId,
       publicKey: signing.publicKey,

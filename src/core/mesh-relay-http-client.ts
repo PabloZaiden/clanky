@@ -332,7 +332,6 @@ export interface MeshRelayHttpRequestInit {
   logger?: CollaborationClientLogger;
   body?: BodyInit | null;
   signal?: AbortSignal;
-  responseHeaderTimeoutMs?: number;
   beforeDispatch?: () => Promise<void>;
   onDispatch?: () => void;
 }
@@ -425,11 +424,8 @@ export async function performMeshRelayHttpRequest(
         );
       });
     }
-    const item = await stream.next(
-      init.responseHeaderTimeoutMs ?? MESH_RELAY_RESPONSE_HEADER_TIMEOUT_MS,
-    );
+    const item = await stream.next(MESH_RELAY_RESPONSE_HEADER_TIMEOUT_MS);
     if (item.kind === "closed") {
-      cancelUpload();
       throw new MeshRelayStreamError(
         "mesh_relay_response_missing",
         item.reason.trim() || "The Mesh relay stream closed before a response.",
@@ -460,9 +456,7 @@ export async function performMeshRelayHttpRequest(
     };
     let body: ReadableStream<Uint8Array> | null;
     if (STATUSLESS_BODY_STATUSES.has(frame.status)) {
-      const end = await stream.next(
-        init.responseHeaderTimeoutMs ?? MESH_RELAY_RESPONSE_HEADER_TIMEOUT_MS,
-      );
+      const end = await stream.next(MESH_RELAY_RESPONSE_HEADER_TIMEOUT_MS);
       if (end.kind === "closed") {
         throw new MeshRelayStreamError(
           "mesh_relay_response_truncated",

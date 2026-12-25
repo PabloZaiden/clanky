@@ -86,7 +86,6 @@ interface RelayAuditEvent {
   connectionId?: string;
   outcome?: string;
   errorCode?: string;
-  occurredAt?: string;
 }
 
 interface RelayStreamAudit {
@@ -104,13 +103,12 @@ interface RelayStreamAudit {
   outcome: string;
   closeCode: number;
   errorCode?: string;
-  occurredAt?: string;
 }
 
 function logRelayAudit(event: RelayAuditEvent): void {
   const details = {
     eventType: event.eventType,
-    occurredAt: event.occurredAt ?? new Date().toISOString(),
+    occurredAt: new Date().toISOString(),
     ...(event.role ? { role: event.role } : {}),
     ...(event.nodeId ? { nodeId: event.nodeId } : {}),
     ...(event.connectionId ? { connectionId: event.connectionId } : {}),
@@ -146,7 +144,7 @@ function logRelayAudit(event: RelayAuditEvent): void {
 function logRelayStreamAudit(stream: RelayStreamAudit): void {
   const details = {
     eventType: "stream.close",
-    occurredAt: stream.occurredAt ?? new Date().toISOString(),
+    occurredAt: new Date().toISOString(),
     streamId: stream.streamId,
     requestId: stream.requestId,
     initiatorNodeId: stream.initiatorNodeId,
@@ -176,19 +174,11 @@ export const RELAY_HEARTBEAT_INTERVAL_MS = 15_000;
 export const RELAY_HEARTBEAT_TIMEOUT_MS = 45_000;
 export const RELAY_AUTHORIZATION_TRANSACTION_TIMEOUT_MS = 15_000;
 export const RELAY_MAX_PENDING_WORKERS = 128;
-export const RELAY_MAX_CONTROL_FRAME_BYTES = MESH_RELAY_MAX_CONTROL_FRAME_BYTES;
-export const RELAY_MAX_DATA_FRAME_BYTES = MESH_RELAY_MAX_STREAM_FRAME_BYTES;
 
 const CONTROL_CLOSE_INVALID = 4400;
 const CONTROL_CLOSE_UNAUTHORIZED = 4401;
 const CONTROL_CLOSE_TIMEOUT = 4410;
 const CONTROL_CLOSE_CAPACITY = 4429;
-
-const PROHIBITED_RELAY_HEADERS = MESH_RELAY_PROHIBITED_HEADERS;
-
-const CONTROLLER_HTTP_ROUTES = MESH_RELAY_CONTROLLER_HTTP_ROUTES;
-
-const CONTROLLER_SOCKET_ROUTES = MESH_RELAY_CONTROLLER_SOCKET_ROUTES;
 
 export interface MeshRelaySocket {
   send(data: string | Uint8Array): number;
@@ -226,7 +216,6 @@ interface RelayControlConnection {
   identity?: MeshRelayPeerIdentity;
   signingKeyMigration?: SigningKeyMigrationProof;
   workerStatus?: MeshRelayWorkerStatus;
-  pendingAdmissionNonce?: string;
   pendingAdmissionTimer?: ReturnType<typeof setTimeout>;
   authorizationTransaction?: RelayAuthorizationTransaction;
   lastHeartbeatAt: number;
@@ -269,17 +258,13 @@ interface RelayTicket {
 }
 
 interface RelayDataReservation {
-  id: string;
   ticketId: string;
   side: RelayTicketSide;
 }
 
 interface RelayDataConnection {
-  id: string;
   streamId: string;
   side: RelayTicketSide;
-  socket: MeshRelaySocket;
-  protocolVersion: RelayProtocolVersion;
 }
 
 interface RelayLiveStream {
@@ -301,7 +286,6 @@ interface RelayLiveStream {
 
 export interface MeshRelayDataReservation {
   reservationId: string;
-  protocolVersion: RelayProtocolVersion;
 }
 
 class RelayRequestError extends Error {
@@ -351,7 +335,7 @@ function sanitizeHeaders(headers: Record<string, string>): Record<string, string
     const name = rawName.toLowerCase();
     if (
       !/^[!#$%&'*+\-.^_`|~0-9a-z]+$/.test(name)
-      || PROHIBITED_RELAY_HEADERS.has(name)
+      || MESH_RELAY_PROHIBITED_HEADERS.has(name)
       || name.startsWith("proxy-")
     ) {
       throw new RelayRequestError(
@@ -554,14 +538,14 @@ function validateStreamRoute(
       );
     }
   } else if (request.kind === "http") {
-    if (!CONTROLLER_HTTP_ROUTES.get(route.pathname)?.has(method!)) {
+    if (!MESH_RELAY_CONTROLLER_HTTP_ROUTES.get(route.pathname)?.has(method!)) {
       throw new RelayRequestError(
         "relay_route_forbidden",
         "The requested Mesh HTTP route is not allowed through the relay.",
         403,
       );
     }
-  } else if (!CONTROLLER_SOCKET_ROUTES.has(route.pathname) || route.hasQuery) {
+  } else if (!MESH_RELAY_CONTROLLER_SOCKET_ROUTES.has(route.pathname) || route.hasQuery) {
     throw new RelayRequestError(
       "relay_route_forbidden",
       "The requested Mesh socket route is not allowed through the relay.",
@@ -614,7 +598,6 @@ export class MeshRelayBroker {
         identity: MeshRelayPeerIdentity,
         protocolVersion: number,
       ) => Promise<void> | void;
-      authorizationTransactionTimeoutMs?: number;
     },
   ) {
     this.heartbeatTimer = setInterval(
@@ -630,15 +613,6 @@ export class MeshRelayBroker {
   getTrustedControllerFingerprint(): string {
     return this.options.controllerTrust?.get().controllerFingerprint
       ?? this.options.controllerFingerprint;
-  }
-
-  getBootstrapControllerFingerprint(): string {
-    return this.options.controllerTrust?.get().bootstrapControllerFingerprint
-      ?? this.options.controllerFingerprint;
-  }
-
-  getControllerMigrationProof(): SigningKeyMigrationProof | null {
-    return this.options.controllerTrust?.get().migrationProof ?? null;
   }
 
   getMigrationStatus(): {
@@ -770,7 +744,7 @@ export class MeshRelayBroker {
       );
       return;
     }
-    if (encodedBytes(message) > RELAY_MAX_CONTROL_FRAME_BYTES) {
+    if (encodedBytes(message) > MESH_RELAY_MAX_CONTROL_FRAME_BYTES) {
       this.closeControl(
         connectionId,
         1009,
@@ -1143,7 +1117,6 @@ export class MeshRelayBroker {
           timer: claimTimer,
         });
       }
-      connection.pendingAdmissionNonce = admission.nonce;
       connection.pendingAdmissionTimer = setTimeout(() => {
         const current = this.controls.get(connection.id);
         if (current?.workerStatus === "pending") {
@@ -1307,8 +1280,7 @@ export class MeshRelayBroker {
       ) {
         this.discardAuthorizationTransaction(current);
       }
-    }, this.options.authorizationTransactionTimeoutMs
-      ?? RELAY_AUTHORIZATION_TRANSACTION_TIMEOUT_MS);
+    }, RELAY_AUTHORIZATION_TRANSACTION_TIMEOUT_MS);
     timer.unref?.();
     controller.authorizationTransaction = {
       transactionId: frame.transactionId,
@@ -1419,10 +1391,7 @@ export class MeshRelayBroker {
     this.discardAuthorizationTransaction(controller);
     const workerByNodeId = new Map(workers.map((worker) => [worker.nodeId, worker]));
     const clientByNodeId = new Map(clients.map((client) => [client.nodeId, client]));
-    const allFingerprints = new Set<string>([
-      ...workers.map((worker) => worker.fingerprint),
-      ...clients.map((client) => client.fingerprint),
-    ]);
+    const allFingerprints = transaction.fingerprints;
     for (const connection of this.controls.values()) {
       if (
         (connection.role !== "worker" && connection.role !== "client")
@@ -1637,7 +1606,6 @@ export class MeshRelayBroker {
       clearTimeout(connection.pendingAdmissionTimer);
       connection.pendingAdmissionTimer = undefined;
     }
-    connection.pendingAdmissionNonce = undefined;
   }
 
   private resolveReceiver(
@@ -1702,12 +1670,7 @@ export class MeshRelayBroker {
       return undefined;
     }
     const reservationId = randomUUID();
-    const reservation: RelayDataReservation = {
-      id: reservationId,
-      ticketId,
-      side,
-    };
-    this.reservations.set(reservationId, reservation);
+    this.reservations.set(reservationId, { ticketId, side });
     if (side === "initiator") {
       ticket.initiatorReservationId = reservationId;
     } else {
@@ -1715,7 +1678,7 @@ export class MeshRelayBroker {
     }
     const connection = this.controls.get(side === "initiator" ? ticket.initiatorConnectionId : ticket.receiverConnectionId);
     if (!connection) return undefined;
-    return { reservationId, protocolVersion: connection.protocolVersion };
+    return { reservationId };
   }
 
   attachDataSocket(reservationId: string, socket: MeshRelaySocket): void {
@@ -1771,18 +1734,12 @@ export class MeshRelayBroker {
     };
     this.streams.set(stream.id, stream);
     this.dataConnections.set(initiatorDataId, {
-      id: initiatorDataId,
       streamId: stream.id,
       side: "initiator",
-      socket: stream.initiatorSocket,
-      protocolVersion: initiatorConnection.protocolVersion,
     });
     this.dataConnections.set(receiverDataId, {
-      id: receiverDataId,
       streamId: stream.id,
       side: "receiver",
-      socket: stream.receiverSocket,
-      protocolVersion: receiverConnection.protocolVersion,
     });
     const initiatorReady: MeshRelayStreamReadyFrame = {
       protocolVersion: initiatorConnection.protocolVersion,
@@ -1791,10 +1748,8 @@ export class MeshRelayBroker {
       streamId: stream.id,
     };
     const receiverReady: MeshRelayStreamReadyFrame = {
+      ...initiatorReady,
       protocolVersion: receiverConnection.protocolVersion,
-      type: "stream.ready",
-      requestId: stream.request.requestId,
-      streamId: stream.id,
     };
     this.sendData(
       stream,
@@ -1831,8 +1786,8 @@ export class MeshRelayBroker {
       return;
     }
     const bytes = dataBytes(message);
-    if (bytes > RELAY_MAX_DATA_FRAME_BYTES) {
-      this.logStreamFailure(stream, "relay_frame_too_large", { frameBytes: bytes, limitBytes: RELAY_MAX_DATA_FRAME_BYTES });
+    if (bytes > MESH_RELAY_MAX_STREAM_FRAME_BYTES) {
+      this.logStreamFailure(stream, "relay_frame_too_large", { frameBytes: bytes, limitBytes: MESH_RELAY_MAX_STREAM_FRAME_BYTES });
       this.closeStream(stream.id, 1009, "Relay data frame exceeds the size limit");
       return;
     }
@@ -2112,5 +2067,3 @@ export class MeshRelayBroker {
     this.pendingAdmissions.clear();
   }
 }
-
-export { MeshRelayBroker as RelayBroker };

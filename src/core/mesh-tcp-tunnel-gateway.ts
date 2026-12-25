@@ -14,7 +14,6 @@ import {
   verifyMeshPayloadSignature,
 } from "../persistence/mesh-node-identity";
 import { DomainError } from "../domain/domain-error";
-import { meshInboundResourceRegistry } from "./mesh-inbound-resource-registry";
 import { countMeshProtocolSessions } from "./mesh-protocol-version";
 import { requireTrustedSignedController } from "./mesh-peer-auth";
 import { buildMeshTcpTunnelSigningPayload } from "./mesh-tcp-tunnel-protocol";
@@ -29,7 +28,6 @@ export interface MeshTcpTunnelSocket {
 
 interface TunnelLease {
   protocolVersion: MeshTcpTunnelProtocolVersion;
-  sessionId: string;
   sessionToken: string;
   callerNodeId: string;
   remotePort: number;
@@ -41,7 +39,6 @@ interface TunnelRelay {
   webSocket: MeshTcpTunnelSocket;
   socket: net.Socket;
   validationTimer: ReturnType<typeof setInterval>;
-  unregister: () => void;
 }
 
 export class MeshTcpTunnelGateway {
@@ -107,7 +104,6 @@ export class MeshTcpTunnelGateway {
     expiryTimer.unref?.();
     const lease: TunnelLease = {
       protocolVersion: request.protocolVersion,
-      sessionId,
       sessionToken: randomBytes(32).toString("base64url"),
       callerNodeId: request.callerNodeId,
       remotePort: request.remotePort,
@@ -148,9 +144,7 @@ export class MeshTcpTunnelGateway {
     try {
       await pending;
     } finally {
-      if (this.opening.get(sessionId) === pending) {
-        this.opening.delete(sessionId);
-      }
+      this.opening.delete(sessionId);
     }
   }
 
@@ -177,12 +171,7 @@ export class MeshTcpTunnelGateway {
       });
     }, 15_000);
     validationTimer.unref?.();
-    const unregister = meshInboundResourceRegistry.register({
-      id: `tcp-tunnel:${sessionId}`,
-      capabilities: ["tcpTunnel"],
-      close: async (reason) => await this.close(sessionId, 1008, reason),
-    });
-    this.relays.set(sessionId, { webSocket, socket, validationTimer, unregister });
+    this.relays.set(sessionId, { webSocket, socket, validationTimer });
     socket.on("data", (data) => {
       try {
         webSocket.send(typeof data === "string" ? Buffer.from(data) : new Uint8Array(data));
@@ -230,7 +219,6 @@ export class MeshTcpTunnelGateway {
     }
     if (relay) {
       clearInterval(relay.validationTimer);
-      relay.unregister();
       relay.socket.destroy();
       try {
         relay.webSocket.close(code, reason);

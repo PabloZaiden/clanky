@@ -54,11 +54,7 @@ export interface LastModelPreference {
 
 export interface QuickChatModelRequest {
   workspaceId: string;
-  model: {
-    providerID: string;
-    modelID: string;
-    variant?: string;
-  };
+  model: LastModelPreference;
 }
 
 export class PreferencesManager {

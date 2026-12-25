@@ -27,10 +27,7 @@ import type {
 import type { MeshRelayDataStream } from "./mesh-relay-data-stream";
 import { MeshRelayStreamError } from "./mesh-relay-errors";
 import { serveMeshRelayHttpStream } from "./mesh-relay-http";
-import {
-  isMeshRelayRouteAllowed,
-  meshRelayInitiatorRole,
-} from "./mesh-relay-policy";
+import { isMeshRelayRouteAllowed } from "./mesh-relay-policy";
 
 const log = createLogger("core:mesh-relay-inbound");
 
@@ -125,7 +122,6 @@ export async function serveSocketStream(
 export function createMeshRelayInboundHandler(
   options: MeshRelayInboundOptions,
 ): MeshRelayInboundHandler {
-  const initiatorRole = meshRelayInitiatorRole(options.role);
   return {
     async handleOffer(
       offer: MeshRelayStreamOfferFrame,
@@ -140,7 +136,7 @@ export function createMeshRelayInboundHandler(
         ? isMeshRelayRouteAllowed("worker", offer.kind, method, pathname)
           || isMeshRelayRouteAllowed("client", offer.kind, method, pathname)
         : options.role === "worker"
-          && isMeshRelayRouteAllowed(initiatorRole, offer.kind, method, pathname);
+          && isMeshRelayRouteAllowed("controller", offer.kind, method, pathname);
       if (!allowed) {
         log.error("Refusing a Mesh relay offer for a route that is not allowed", {
           streamId: offer.streamId,
