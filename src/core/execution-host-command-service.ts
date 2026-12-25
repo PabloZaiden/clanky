@@ -13,14 +13,13 @@ import {
 import { executeCommand } from "./command-execution-service";
 import { closeCommandExecutor } from "./command-executor";
 import { executionHostService } from "./execution-host-service";
-import { requireExecutionOwnerUserId } from "../context/user-context";
 
 export class ExecutionHostCommandService {
   async execute(
     ref: ExecutionHostRef,
     request: ExecutionHostExecRequest,
     signal: AbortSignal | undefined,
-    userId: string = requireExecutionOwnerUserId(),
+    userId: string,
   ): Promise<ExecutionHostExecResponse> {
     const binding = await executionHostService.getBinding(ref, "global", userId);
     const workingDirectory = await executionHostService.resolveWorkingDirectory(ref, "global", {

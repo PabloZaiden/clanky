@@ -1,8 +1,7 @@
 /**
  * Owns managed CLI credentials for explicit human terminal sessions.
  *
- * The service stores only key metadata in Clanky's database. Plaintext tokens
- * remain in this bounded process-memory cache for runtime launch/reconnect.
+ * Each launch receives a fresh credential. Only key metadata is persisted here.
  */
 
 import {
@@ -30,9 +29,6 @@ const MANAGED_BY = "clanky.execution-context";
 const RETIRED_RUNTIME_CREDENTIALS = new Set([
   "clanky.deterministic-agent-runtime", "clanky.control-chat", "clanky.control-runtime",
 ]);
-const MAX_CACHED_CREDENTIALS = 256;
-
-export type ManagedCredentialMode = "reuse" | "recreate";
 
 export type ManagedCredentialErrorCode =
   | "managed_context_not_configured"
@@ -50,12 +46,9 @@ export interface ManagedRuntimeCredential extends ManagedContextIdentity {
   generation: number;
   baseUrl: string;
   token: string;
-  scopes: readonly string[];
-  expiresAt?: string;
-  managedBy?: string;
 }
 
-function credentialCacheKey(identity: ManagedContextIdentity): string {
+function contextKey(identity: ManagedContextIdentity): string {
   return JSON.stringify([
     identity.userId,
     identity.workspaceId,
@@ -76,7 +69,6 @@ export class ManagedCredentialService {
   private store: ClankyAccountStore | undefined;
   private publicBaseUrl: string | undefined;
   private localBaseUrl: string | undefined;
-  private readonly activeCredentials = new Map<string, ManagedRuntimeCredential>();
   private readonly credentialLocks = new Map<string, Promise<void>>();
 
   configure(
@@ -86,13 +78,11 @@ export class ManagedCredentialService {
     this.store = store;
     this.publicBaseUrl = config.publicBaseUrl;
     this.localBaseUrl = config.localBaseUrl;
-    this.activeCredentials.clear();
     this.credentialLocks.clear();
   }
 
-  async ensureCredential(
+  private async issueCredential(
     identity: ManagedContextIdentity,
-    mode: ManagedCredentialMode = "reuse",
   ): Promise<ManagedRuntimeCredential> {
     const user = requireExecutionOwnerUser();
     this.assertOwner(identity, user.id);
@@ -105,7 +95,6 @@ export class ManagedCredentialService {
     }
     return await this.withCredentialLock(identity, async () => {
       const store = this.requireStore();
-      const cacheKey = credentialCacheKey(identity);
       const associations = await listContextApiKeyAssociationsForContextForUser(
         user.id,
         identity.workspaceId,
@@ -129,22 +118,8 @@ export class ManagedCredentialService {
         }
       }
 
-      const scopes = ["*"];
-      const managedBy = MANAGED_BY;
-      const activeKeys = await listManagedApiKeys(store, user.id);
-      if (mode === "reuse") {
-        const cached = this.activeCredentials.get(cacheKey);
-        if (cached && cached.managedBy === managedBy
-          && cached.scopes.length === scopes.length && scopes.every((scope) => cached.scopes.includes(scope))
-          && activeKeys.some((key) => key.id === cached.apiKeyId)
-          && (!cached.expiresAt || Date.parse(cached.expiresAt) > Date.now())) {
-          const baseUrl = await this.requirePublicBaseUrl(identity);
-          this.activeCredentials.delete(cacheKey);
-          this.activeCredentials.set(cacheKey, { ...cached, baseUrl });
-          return { ...cached, baseUrl };
-        }
-      }
-
+      // Listing also prunes expired keys before issuance.
+      await listManagedApiKeys(store, user.id);
       const baseUrl = await this.requirePublicBaseUrl(identity);
       const generation = await getNextContextApiKeyGenerationForUser(
         user.id,
@@ -154,8 +129,8 @@ export class ManagedCredentialService {
       );
       const created = await createManagedApiKey(store, user, {
         name: "Clanky execution context",
-        managedBy,
-        scopes,
+        managedBy: MANAGED_BY,
+        scopes: ["*"],
       });
 
       let association: ContextApiKeyAssociation;
@@ -187,24 +162,18 @@ export class ManagedCredentialService {
         );
       }
 
-      const credential: ManagedRuntimeCredential = {
+      return {
         ...identity,
         apiKeyId: association.apiKeyId,
         generation: association.generation,
         baseUrl,
         token: created.token,
-        scopes: Object.freeze([...created.key.scopes]),
-        ...(created.key.expiresAt ? { expiresAt: created.key.expiresAt } : {}),
-        ...(created.key.managedBy ? { managedBy: created.key.managedBy } : {}),
       };
-      this.cacheCredential(cacheKey, credential);
-      return credential;
     });
   }
 
   async ensureCredentialForRuntime(
     identity: ManagedContextIdentity,
-    mode: ManagedCredentialMode = "reuse",
   ): Promise<ManagedRuntimeCredential | undefined> {
     const user = requireExecutionOwnerUser();
     this.assertOwner(identity, user.id);
@@ -227,7 +196,7 @@ export class ManagedCredentialService {
       }
     }
 
-    return await this.ensureCredential(identity, mode);
+    return await this.issueCredential(identity);
   }
 
   async revokeCredential(credential: ManagedRuntimeCredential): Promise<void> {
@@ -248,7 +217,6 @@ export class ManagedCredentialService {
           },
         );
       }
-      this.removeCachedCredential(credential);
     });
   }
 
@@ -273,7 +241,6 @@ export class ManagedCredentialService {
           firstError ??= error;
         }
       }
-      this.activeCredentials.delete(credentialCacheKey(identity));
       if (firstError !== undefined) {
         throw new ManagedCredentialError(
           "managed_context_revocation_failed",
@@ -302,21 +269,12 @@ export class ManagedCredentialService {
       if (association.workspaceId !== workspaceId) {
         continue;
       }
-      const contextKey = JSON.stringify([
-        association.workspaceId,
-        association.contextType,
-        association.contextId,
-      ]);
-      if (contextKeys.has(contextKey)) {
+      const identityKey = contextKey(association);
+      if (contextKeys.has(identityKey)) {
         continue;
       }
-      contextKeys.add(contextKey);
-      await this.revokeContext({
-        userId: user.id,
-        workspaceId: association.workspaceId,
-        contextType: association.contextType,
-        contextId: association.contextId,
-      });
+      contextKeys.add(identityKey);
+      await this.revokeContext(association);
     }
   }
 
@@ -348,24 +306,15 @@ export class ManagedCredentialService {
         revokedContextCount += 1;
         continue;
       }
-      const contextKey = JSON.stringify([
-        association.workspaceId,
-        association.contextType,
-        association.contextId,
-      ]);
-      if (contextKeys.has(contextKey)) {
+      const identityKey = contextKey(association);
+      if (contextKeys.has(identityKey)) {
         continue;
       }
-      contextKeys.add(contextKey);
-      if (await this.contextExists(association)) {
+      contextKeys.add(identityKey);
+      if (await managedContextIdentityResolver.isActive(association)) {
         continue;
       }
-      await this.revokeContext({
-        userId: user.id,
-        workspaceId: association.workspaceId,
-        contextType: association.contextType,
-        contextId: association.contextId,
-      });
+      await this.revokeContext(association);
       revokedContextCount += 1;
     }
     for (const managedKey of managedKeys) {
@@ -381,12 +330,9 @@ export class ManagedCredentialService {
   }
 
   async cleanupFailedLaunch(
-    credential: ManagedRuntimeCredential | undefined,
+    credential: ManagedRuntimeCredential,
     launchError: unknown,
   ): Promise<never> {
-    if (!credential) {
-      throw launchError;
-    }
     try {
       await this.revokeCredential(credential);
     } catch (cleanupError) {
@@ -463,24 +409,11 @@ export class ManagedCredentialService {
     return parsed.origin;
   }
 
-  private cacheCredential(cacheKey: string, credential: ManagedRuntimeCredential): void {
-    this.activeCredentials.delete(cacheKey);
-    this.activeCredentials.set(cacheKey, credential);
-    while (this.activeCredentials.size > MAX_CACHED_CREDENTIALS) {
-      const oldest = this.activeCredentials.keys().next().value;
-      if (typeof oldest !== "string") {
-        break;
-      }
-
-      this.activeCredentials.delete(oldest);
-    }
-  }
-
   private async withCredentialLock<T>(
     identity: ManagedContextIdentity,
     operation: () => Promise<T>,
   ): Promise<T> {
-    const lockKey = credentialCacheKey(identity);
+    const lockKey = contextKey(identity);
     const previous = this.credentialLocks.get(lockKey);
     let release!: () => void;
     const current = new Promise<void>((resolve) => {
@@ -498,18 +431,6 @@ export class ManagedCredentialService {
         this.credentialLocks.delete(lockKey);
       }
     }
-  }
-
-  private removeCachedCredential(credential: ManagedRuntimeCredential): void {
-    const cacheKey = credentialCacheKey(credential);
-    const cached = this.activeCredentials.get(cacheKey);
-    if (cached?.apiKeyId === credential.apiKeyId) {
-      this.activeCredentials.delete(cacheKey);
-    }
-  }
-
-  private async contextExists(association: ContextApiKeyAssociation): Promise<boolean> {
-    return await managedContextIdentityResolver.isActive(association);
   }
 }
 

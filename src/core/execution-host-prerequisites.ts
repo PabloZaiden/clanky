@@ -90,31 +90,9 @@ async function runCommandProbe(
   installHint: string,
   invocation?: { command: string; args: string[] },
 ): Promise<ExecutionHostPrerequisiteCheck> {
-  if (id === "environment") {
-    const result = await executor.exec(invocation?.command ?? command, invocation?.args ?? ["environment", "--help"], { cwd: "/" });
-    if (!result.success) {
-      return createCheck(
-        id,
-        label,
-        "missing",
-        missingCommandDetail(command),
-        requiredFor,
-        installHint,
-      );
-    }
-
-    return createCheck(
-      id,
-      label,
-      "available",
-      `${label} is available on the remote host.`,
-      requiredFor,
-    );
-  }
-
-  const result = await executor.exec("sh", ["-c", `command -v ${command} >/dev/null 2>&1`], {
-    cwd: "/",
-  });
+  const result = invocation
+    ? await executor.exec(invocation.command, invocation.args, { cwd: "/" })
+    : await executor.exec("sh", ["-c", `command -v ${command} >/dev/null 2>&1`], { cwd: "/" });
   return createCheck(
     id,
     label,
@@ -153,8 +131,8 @@ function createAutomaticProvisioningUnknownChecks(): ExecutionHostPrerequisiteCh
 
 async function runAutomaticProvisioningChecks(
   executor: CommandExecutor,
-  repositoriesBasePath?: string,
-  environmentCli?: { command: string; args: string[] },
+  repositoriesBasePath: string | null,
+  environmentCli: { command: string; args: string[] },
 ): Promise<ExecutionHostPrerequisiteCheck[]> {
   if (!repositoriesBasePath?.trim()) {
     return createAutomaticProvisioningNotApplicableChecks();
@@ -259,7 +237,7 @@ export async function checkExecutionHostPrerequisites(
   );
   const provisioningChecks = await runAutomaticProvisioningChecks(
     executor,
-    target.repositoriesBasePath ?? undefined,
+    target.repositoriesBasePath,
     target.environmentCli,
   );
 

@@ -37,7 +37,6 @@ interface ActivePhase {
   allowLateInterrupt: boolean;
   started: boolean;
   settled: boolean;
-  lateInterruptPromise?: Promise<void>;
 }
 
 async function waitForSettlement(
@@ -69,7 +68,6 @@ class InterruptibleOperationCoordinatorImpl implements InterruptibleOperationCoo
   private rejectAbort: ((error: Error) => void) | undefined;
   private abortHandler: (() => void) | undefined;
   private activePhase: ActivePhase | undefined;
-  private initialInterruptPromise: Promise<void> | undefined;
   private cancellationPromise: Promise<void> | undefined;
   private abortError: Error | undefined;
   private aborted = false;
@@ -233,31 +231,18 @@ class InterruptibleOperationCoordinatorImpl implements InterruptibleOperationCoo
   }
 
   private scheduleLateInterrupt(activePhase: ActivePhase): Promise<void> {
-    if (activePhase.lateInterruptPromise) {
-      return activePhase.lateInterruptPromise;
-    }
-
-    activePhase.lateInterruptPromise = activePhase.promise.then(
+    return activePhase.promise.then(
       () => this.invokeInterrupt("late"),
       () => this.invokeInterrupt("late"),
     );
-    return activePhase.lateInterruptPromise;
   }
 
   private invokeInterrupt(phase: InterruptPhase): Promise<void> {
-    if (phase === "initial" && this.initialInterruptPromise) {
-      return this.initialInterruptPromise;
-    }
-
-    const interruptPromise = Promise.resolve()
+    return Promise.resolve()
       .then(() => this.options.interrupt())
       .catch((error: unknown) => {
         this.options.onInterruptError(error, phase);
       });
-    if (phase === "initial") {
-      this.initialInterruptPromise = interruptPromise;
-    }
-    return interruptPromise;
   }
 }
 

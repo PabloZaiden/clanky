@@ -14,7 +14,7 @@ import { preferencesManager } from "./preferences-manager";
 import { workspaceManager } from "./workspace-manager";
 import { voiceManager } from "./voice-manager";
 import { createLiveVoiceSession, type LiveVoiceCredentials } from "./live-voice-provider";
-import { LiveVoiceCall } from "./live-voice-call";
+import { LiveVoiceCall, type LiveVoiceMediaStateUpdate } from "./live-voice-call";
 import { LiveVoiceMemory } from "./live-voice-memory";
 import {
   prepareLiveVoiceChatSession,
@@ -220,13 +220,13 @@ export class LiveVoiceManager {
 
     let targetChat: Chat;
     let mode: LiveVoiceMode;
-    const eligibleRouteSession = routeChatId ? await resolveEligibleLiveVoiceChat(routeChatId) : null;
-    if (eligibleRouteSession) {
-      if (eligibleRouteSession.chat.config.liveVoiceGlobal) {
-        targetChat = await this.syncGlobalLiveVoiceChatModel(eligibleRouteSession.chat);
+    const eligibleRouteChat = routeChatId ? await resolveEligibleLiveVoiceChat(routeChatId) : null;
+    if (eligibleRouteChat) {
+      if (eligibleRouteChat.config.liveVoiceGlobal) {
+        targetChat = await this.syncGlobalLiveVoiceChatModel(eligibleRouteChat);
         mode = "global";
       } else {
-        targetChat = eligibleRouteSession.chat;
+        targetChat = eligibleRouteChat;
         mode = "chat";
       }
     } else {
@@ -428,12 +428,7 @@ export class LiveVoiceManager {
   setMediaState(
     id: string,
     clientId: string,
-    update: {
-      videoSource?: "off" | "camera" | "screen";
-      videoLabel?: string | null;
-      appAudioActive?: boolean;
-      appAudioLabel?: string | null;
-    },
+    update: LiveVoiceMediaStateUpdate,
   ): LiveVoiceCallState {
     const call = this.requireCall(id, clientId);
     call.setMediaState(update);

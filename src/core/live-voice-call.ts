@@ -3,6 +3,8 @@
  */
 
 import { createLogger } from "@pablozaiden/webapp/server";
+import type { z } from "zod";
+import type { LiveVoiceMediaStateSchema } from "@/contracts/schemas/voice";
 import type { CurrentUser } from "@/platform/contracts";
 import type { Chat, LiveVoiceCallState, LiveVoiceMode, PersistedMessage } from "@/shared";
 import { LIVE_VOICE_MAX_SNAPSHOT_BYTES } from "@/shared/live-voice";
@@ -10,6 +12,7 @@ import {
   getBase64DecodedByteLength,
   isValidAttachmentBase64,
 } from "@/shared/message-attachments";
+import { isReadRecord as isRecord } from "@/shared/record";
 import { DomainError } from "../domain/domain-error";
 import { runWithCurrentUser } from "../context/user-context";
 import {
@@ -43,9 +46,7 @@ interface Delegation {
   itemBytes: number;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
+export type LiveVoiceMediaStateUpdate = Omit<z.infer<typeof LiveVoiceMediaStateSchema>, "clientId">;
 
 function providerFailureDetails(event: Record<string, unknown>, apiKey: string) {
   const response = isRecord(event["response"]) ? event["response"] : undefined;
@@ -296,12 +297,11 @@ export class LiveVoiceCall {
   private runPendingTools(group: Delegation): void {
     if (group.collecting || this.state.status !== "active") return;
     while (group.requests.length && this.operations.size < LIVE_MAX_PARALLEL_TOOLS) {
-      const { callId, name, args, queuedAt } = group.requests.shift()!;
-      this.startTool(group, { callId, name, args, queuedAt });
+      this.startTool(group, group.requests.shift()!);
     }
   }
 
-  private startTool(group: Delegation, request: { callId: string; name: string; args: string; queuedAt: number }): void {
+  private startTool(group: Delegation, request: Delegation["requests"][number]): void {
     const { callId, name, args } = request;
     const itemBytes = group.itemBytes;
     const tool = liveVoiceChatRedactorToolDefinitions.some((definition) => definition.name === name) ? name : "unsupported";
@@ -408,12 +408,7 @@ export class LiveVoiceCall {
     if (this.state.status === "active") this.ended();
   }
 
-  setMediaState(update: {
-    videoSource?: "off" | "camera" | "screen";
-    videoLabel?: string | null;
-    appAudioActive?: boolean;
-    appAudioLabel?: string | null;
-  }): void {
+  setMediaState(update: LiveVoiceMediaStateUpdate): void {
     const previous = {
       videoSource: this.videoSource,
       videoLabel: this.videoLabel,

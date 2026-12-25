@@ -26,9 +26,7 @@ export class FileSystemLocks {
     return this.active(key).filter((lock) => (
       executionPathsEqual(lock.path, path)
       || (lock.depth === "infinity" && isExecutionPathWithinRoot(lock.path, path))
-    )).map(({ path: root, token, scope, depth, owner, expiresAt }) => ({
-      path: root, token, scope, depth, owner, expiresAt,
-    }));
+    )).map((lock) => this.publicLock(lock));
   }
 
   tokens(

@@ -75,73 +75,10 @@ export interface EnsureBranchResult {
   checkedOut?: boolean;
 }
 
-/**
- * Options for commit operation with branch verification.
- */
-export interface CommitOptions {
-  /** Expected branch to verify before committing. If set and mismatch, will auto-checkout. */
-  expectedBranch?: string;
-}
-
-/**
- * Options for resetHard operation with branch verification.
- */
-export interface ResetHardOptions {
-  /**
-   * Expected branch to verify before resetting.
-   * If set and there is a mismatch, resetHard will directly checkout the expected branch
-   * without performing the additional safety checks used by other operations.
-   */
-  expectedBranch?: string;
-}
-
-/**
- * Options for stash operations with branch verification.
- */
-export interface StashOptions {
-  /** Expected branch to verify before stashing. If set and mismatch, will auto-checkout. */
-  expectedBranch?: string;
-}
-
-/**
- * Result of a merge attempt with conflict detection.
- */
-export interface MergeAttemptResult {
-  /** Whether the merge was successful (no conflicts) */
-  success: boolean;
-  /** Whether the branches were already up to date (no merge needed) */
-  alreadyUpToDate: boolean;
-  /** Whether there were merge conflicts */
-  hasConflicts: boolean;
-  /** The merge commit SHA (if successful) */
-  mergeCommitSha?: string;
-  /** List of files with conflicts (if any) */
-  conflictedFiles?: string[];
-  /** Raw stderr output from the merge command */
-  stderr?: string;
-}
-
 export interface FileDiff {
   path: string;
   status: "added" | "modified" | "deleted" | "renamed";
   additions: number | null;
   deletions: number | null;
   oldPath?: string;
-}
-
-/**
- * Extended file diff with actual diff content.
- */
-export interface FileDiffWithContent extends FileDiff {
-  /** The actual diff patch content */
-  patch?: string;
-}
-
-/**
- * Git commit information.
- */
-export interface CommitInfo {
-  sha: string;
-  message: string;
-  filesChanged: number;
 }

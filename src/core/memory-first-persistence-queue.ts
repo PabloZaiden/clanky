@@ -5,12 +5,8 @@
 export class MemoryFirstPersistenceQueue {
   private persistenceInFlight: Promise<void> | null = null;
   private persistenceRequested = false;
-  private operationalPersistenceDirty: boolean;
+  private operationalPersistenceDirty = true;
   private operationalPersistenceVersion = 0;
-
-  constructor(initialOperationalPersistenceDirty = false) {
-    this.operationalPersistenceDirty = initialOperationalPersistenceDirty;
-  }
 
   get isOperationalPersistenceDirty(): boolean {
     return this.operationalPersistenceDirty;

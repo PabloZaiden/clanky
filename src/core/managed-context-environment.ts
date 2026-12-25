@@ -42,14 +42,10 @@ export function mergeRuntimeEnvironment(
   }
 
   const merged: Record<string, string> = {};
-  for (const [key, value] of Object.entries(baseEnvironment ?? {})) {
-    if (value !== undefined) {
-      merged[key] = value;
-    }
-  }
-  for (const [key, value] of Object.entries(managedEnvironment ?? {})) {
-    if (value !== undefined) {
-      merged[key] = value;
+  for (const environment of [baseEnvironment, managedEnvironment]) {
+    if (!environment) continue;
+    for (const [key, value] of Object.entries(environment)) {
+      if (value !== undefined) merged[key] = value;
     }
   }
   return merged;

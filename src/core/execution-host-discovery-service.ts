@@ -38,6 +38,17 @@ function isExcludedAddress(address: string): boolean {
     || (octets[0] === 169 && octets[1] === 254);
 }
 
+function addAccessibleIpv4Address(
+  addresses: Set<string>,
+  interfaceName: string,
+  address: string,
+): void {
+  if (isExcludedInterface(interfaceName) || !isIPv4(address) || isExcludedAddress(address)) {
+    return;
+  }
+  addresses.add(address);
+}
+
 export function parseAccessibleIpv4Addresses(output: string): string[] {
   const addresses = new Set<string>();
   for (const line of output.split(/\r?\n/)) {
@@ -47,16 +58,7 @@ export function parseAccessibleIpv4Addresses(output: string): string[] {
     if (!match || match[3] === "host" || match[3] === "link") {
       continue;
     }
-    const interfaceName = match[1]!;
-    const address = match[2]!;
-    if (
-      isExcludedInterface(interfaceName)
-      || !isIPv4(address)
-      || isExcludedAddress(address)
-    ) {
-      continue;
-    }
-    addresses.add(address);
+    addAccessibleIpv4Address(addresses, match[1]!, match[2]!);
   }
   return [...addresses].sort();
 }
@@ -81,18 +83,9 @@ export function parseIfconfigAccessibleIpv4Addresses(output: string): string[] {
       continue;
     }
     const addressMatch = line.match(/^\s+inet\s+([0-9.]+)\b/);
-    if (!addressMatch) {
-      continue;
+    if (addressMatch) {
+      addAccessibleIpv4Address(addresses, interfaceName, addressMatch[1]!);
     }
-    const address = addressMatch[1]!;
-    if (
-      isExcludedInterface(interfaceName)
-      || !isIPv4(address)
-      || isExcludedAddress(address)
-    ) {
-      continue;
-    }
-    addresses.add(address);
   }
   return [...addresses].sort();
 }

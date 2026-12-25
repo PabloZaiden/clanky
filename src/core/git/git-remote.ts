@@ -1,10 +1,8 @@
 import type { CommandExecutor } from "../command-executor";
 import { log } from "@pablozaiden/webapp/server";
 import { runGitCommand, gitError } from "./git-core";
-import { getCurrentBranch } from "./git-repo-query";
 
 export interface RemoteBranchReference {
-  remote: string;
   branch: string;
   ref: string;
 }
@@ -41,7 +39,7 @@ export async function parseRemoteBranchReference(
     .sort((left, right) => right.length - left.length)[0];
   if (remote) {
     const branch = branchRef.slice(remote.length + 1);
-    return branch ? { remote, branch, ref: branchRef } : null;
+    return branch ? { branch, ref: branchRef } : null;
   }
 
   const remoteRefArgs = [
@@ -66,7 +64,6 @@ export async function parseRemoteBranchReference(
     return null;
   }
   return {
-    remote: branchRef.slice(0, separator),
     branch: branchRef.slice(separator + 1),
     ref: branchRef,
   };
@@ -112,15 +109,13 @@ async function fetchConfiguredBranch(
 export async function pull(
   executor: CommandExecutor,
   directory: string,
-  branchName?: string,
+  branch: string,
   remote = "origin"
 ): Promise<boolean> {
   if (!(await hasRemote(executor, directory, remote))) {
     log.debug(`[GitService] No remote '${remote}' configured, skipping pull`);
     return false;
   }
-
-  const branch = branchName ?? (await getCurrentBranch(executor, directory));
 
   if (!(await fetchConfiguredBranch(executor, directory, branch, remote))) return false;
 

@@ -93,15 +93,9 @@ function requirePointer(
   return pointer;
 }
 
-function openNativeLibrary(path: string): NativePointer {
-  const loader = dlopen(LIB_SYSTEM_PATH, {
-    dlopen: {
-      args: [FFIType.cstring, FFIType.int32_t],
-      returns: FFIType.ptr,
-    },
-  });
+function openNativeLibrary(loader: NativeLoader, path: string): NativePointer {
   return requirePointer(
-    loader.symbols.dlopen(path, RTLD_LAZY),
+    loader.dlopen(path, RTLD_LAZY),
     `the ${path} framework`,
   );
 }
@@ -164,8 +158,8 @@ function loadNativeApi(): MacPermissionNativeApi {
     dlopen: (path, flags) => loaderLibrary.symbols.dlopen(path, flags),
     dlsym: (handle, symbol) => loaderLibrary.symbols.dlsym(handle, symbol),
   };
-  const coreFoundationHandle = openNativeLibrary(CORE_FOUNDATION_PATH);
-  const hiservicesHandle = openNativeLibrary(HISERVICES_PATH);
+  const coreFoundationHandle = openNativeLibrary(loader, CORE_FOUNDATION_PATH);
+  const hiservicesHandle = openNativeLibrary(loader, HISERVICES_PATH);
   const coreFoundation = dlopen(CORE_FOUNDATION_PATH, {
     CFDictionaryCreate: {
       args: [
@@ -212,6 +206,15 @@ function loadNativeApi(): MacPermissionNativeApi {
     },
   });
 
+  function canCaptureMainDisplay(): boolean {
+    const image = coreGraphics.symbols.CGDisplayCreateImage(
+      coreGraphics.symbols.CGMainDisplayID(),
+    );
+    if (!image) return false;
+    coreGraphics.symbols.CGImageRelease(image);
+    return true;
+  }
+
   return {
     requestAccessibility: () => {
       const options = createAccessibilityOptions(
@@ -233,24 +236,11 @@ function loadNativeApi(): MacPermissionNativeApi {
     ),
     requestScreenRecording: () => {
       coreGraphics.symbols.CGRequestScreenCaptureAccess();
-      const image = coreGraphics.symbols.CGDisplayCreateImage(
-        coreGraphics.symbols.CGMainDisplayID(),
-      );
-      if (!image) return false;
-      coreGraphics.symbols.CGImageRelease(image);
-      return true;
+      return canCaptureMainDisplay();
     },
-    isScreenRecordingAllowed: () => {
-      if (!coreGraphics.symbols.CGPreflightScreenCaptureAccess()) {
-        return false;
-      }
-      const image = coreGraphics.symbols.CGDisplayCreateImage(
-        coreGraphics.symbols.CGMainDisplayID(),
-      );
-      if (!image) return false;
-      coreGraphics.symbols.CGImageRelease(image);
-      return true;
-    },
+    isScreenRecordingAllowed: () => (
+      coreGraphics.symbols.CGPreflightScreenCaptureAccess() && canCaptureMainDisplay()
+    ),
   };
 }
 
