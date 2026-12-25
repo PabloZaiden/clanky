@@ -4,11 +4,6 @@
 
 import type { MeshRelayPeerIdentity } from "@/shared/mesh-relay";
 
-export interface RelayControllerPairing extends MeshRelayPeerIdentity {
-  pairedAt: string;
-  updatedAt: string;
-}
-
 function copyIdentity(identity: MeshRelayPeerIdentity): MeshRelayPeerIdentity {
   return {
     nodeId: identity.nodeId,
@@ -17,26 +12,32 @@ function copyIdentity(identity: MeshRelayPeerIdentity): MeshRelayPeerIdentity {
   };
 }
 
-function compareNodeIds(left: string, right: string): number {
-  if (left < right) {
-    return -1;
+function buildAuthorizedPeers(
+  role: "worker" | "client",
+  peers: readonly MeshRelayPeerIdentity[],
+): Map<string, MeshRelayPeerIdentity> {
+  const next = new Map<string, MeshRelayPeerIdentity>();
+  const fingerprints = new Set<string>();
+  for (const peer of peers) {
+    if (next.has(peer.nodeId) || fingerprints.has(peer.fingerprint)) {
+      throw new Error(`Relay authorization contains duplicate ${role} identities.`);
+    }
+    next.set(peer.nodeId, copyIdentity(peer));
+    fingerprints.add(peer.fingerprint);
   }
-  if (left > right) {
-    return 1;
-  }
-  return 0;
+  return next;
 }
 
 export class MeshRelayStore {
-  private controller: RelayControllerPairing | undefined;
+  private controller: MeshRelayPeerIdentity | undefined;
   private authorizedWorkers = new Map<string, MeshRelayPeerIdentity>();
   private authorizedClients = new Map<string, MeshRelayPeerIdentity>();
 
-  getController(): RelayControllerPairing | undefined {
-    return this.controller ? { ...this.controller } : undefined;
+  getController(): MeshRelayPeerIdentity | undefined {
+    return this.controller ? copyIdentity(this.controller) : undefined;
   }
 
-  pairController(identity: MeshRelayPeerIdentity): RelayControllerPairing {
+  pairController(identity: MeshRelayPeerIdentity): void {
     const existing = this.controller;
     if (
       existing
@@ -48,29 +49,15 @@ export class MeshRelayStore {
     ) {
       throw new Error("The relay is already paired with a different controller identity.");
     }
-    const now = new Date().toISOString();
-    const pairing: RelayControllerPairing = {
-      ...copyIdentity(identity),
-      pairedAt: existing?.pairedAt ?? now,
-      updatedAt: now,
-    };
-    this.controller = pairing;
-    return { ...pairing };
+    this.controller = copyIdentity(identity);
   }
 
-  migrateController(identity: MeshRelayPeerIdentity): RelayControllerPairing {
+  migrateController(identity: MeshRelayPeerIdentity): void {
     const existing = this.controller;
     if (existing && existing.nodeId !== identity.nodeId) {
       throw new Error("The relay is already paired with a different controller node.");
     }
-    const now = new Date().toISOString();
-    const pairing: RelayControllerPairing = {
-      ...copyIdentity(identity),
-      pairedAt: existing?.pairedAt ?? now,
-      updatedAt: now,
-    };
-    this.controller = pairing;
-    return { ...pairing };
+    this.controller = copyIdentity(identity);
   }
 
   migrateAuthorizedPeer(role: "worker" | "client", identity: MeshRelayPeerIdentity): void {
@@ -80,9 +67,7 @@ export class MeshRelayStore {
   }
 
   listAuthorizedClients(): MeshRelayPeerIdentity[] {
-    return [...this.authorizedClients.values()]
-      .sort((left, right) => compareNodeIds(left.nodeId, right.nodeId))
-      .map(copyIdentity);
+    return [...this.authorizedClients.values()].map(copyIdentity);
   }
 
   getAuthorizedWorker(nodeId: string): MeshRelayPeerIdentity | undefined {
@@ -91,9 +76,7 @@ export class MeshRelayStore {
   }
 
   listAuthorizedWorkers(): MeshRelayPeerIdentity[] {
-    return [...this.authorizedWorkers.values()]
-      .sort((left, right) => compareNodeIds(left.nodeId, right.nodeId))
-      .map(copyIdentity);
+    return [...this.authorizedWorkers.values()].map(copyIdentity);
   }
 
   getAuthorizedClient(nodeId: string): MeshRelayPeerIdentity | undefined {
@@ -102,31 +85,10 @@ export class MeshRelayStore {
   }
 
   replaceAuthorizedClients(clients: readonly MeshRelayPeerIdentity[]): void {
-    const next = new Map<string, MeshRelayPeerIdentity>();
-    const fingerprints = new Set<string>();
-    for (const client of clients) {
-      if (next.has(client.nodeId) || fingerprints.has(client.fingerprint)) {
-        throw new Error("Relay authorization contains duplicate client identities.");
-      }
-      next.set(client.nodeId, copyIdentity(client));
-      fingerprints.add(client.fingerprint);
-    }
-    this.authorizedClients = next;
+    this.authorizedClients = buildAuthorizedPeers("client", clients);
   }
 
   replaceAuthorizedWorkers(workers: readonly MeshRelayPeerIdentity[]): void {
-    const nextWorkers = new Map<string, MeshRelayPeerIdentity>();
-    const fingerprints = new Set<string>();
-    for (const worker of workers) {
-      if (
-        nextWorkers.has(worker.nodeId)
-        || fingerprints.has(worker.fingerprint)
-      ) {
-        throw new Error("Relay authorization contains duplicate worker identities.");
-      }
-      nextWorkers.set(worker.nodeId, copyIdentity(worker));
-      fingerprints.add(worker.fingerprint);
-    }
-    this.authorizedWorkers = nextWorkers;
+    this.authorizedWorkers = buildAuthorizedPeers("worker", workers);
   }
 }

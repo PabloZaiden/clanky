@@ -44,20 +44,11 @@ function getSenderNodeId(payload: unknown): string {
     return "";
   }
   const record = payload as Record<string, unknown>;
-  if ("requestedNodeId" in record) {
-    return String(record["requestedNodeId"]);
-  }
-  if ("approvedByNodeId" in record) {
-    return String(record["approvedByNodeId"]);
-  }
   if ("senderNodeId" in record) {
     return String(record["senderNodeId"]);
   }
   if ("workerNodeId" in record) {
     return String(record["workerNodeId"]);
-  }
-  if ("controllerNodeId" in record) {
-    return String(record["controllerNodeId"]);
   }
   return "";
 }

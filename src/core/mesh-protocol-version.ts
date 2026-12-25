@@ -8,8 +8,6 @@ import {
 import type { MeshNodeIdentity } from "@/shared/mesh";
 import { HARNESS_ADAPTER_IDS } from "@/shared/harness-events";
 
-export { negotiateMeshDescriptorGeneration } from "@/shared/mesh-protocol";
-
 export function getLocalMeshProtocolMetadata(): MeshProtocolMetadata {
   return {
     binaryVersion: CLANKY_VERSION,

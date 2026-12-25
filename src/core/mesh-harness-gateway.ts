@@ -11,7 +11,6 @@ import type { HarnessEvent } from "@/shared/harness-events";
 import type { MeshHarnessOperation } from "@/contracts/schemas/mesh-harness";
 import { MeshHarnessSessionHistorySchema, MeshHarnessSubagentHistorySchema } from "@/contracts/schemas/mesh-harness";
 import { meshExecutionGateway, type MeshExecutionGateway } from "./mesh-execution-gateway";
-import { meshInboundResourceRegistry } from "./mesh-inbound-resource-registry";
 import { DomainError } from "../domain/domain-error";
 import { createHarnessObservationError, getHarnessObservationDetails } from "../backends/harness-observation-errors";
 import { requireMatchingHarnessBinding } from "../backends/harness-binding";
@@ -24,7 +23,7 @@ import { MeshHarnessBacklog } from "./mesh-harness-backlog";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { withHarnessDiagnostic } from "../backends/harness-diagnostics";
-import { WorkerMcpProxy } from "./worker-mcp-proxy";
+import { toHarnessMcpStdioEndpoint, WorkerMcpProxy } from "./worker-mcp-proxy";
 import {
   WorkerMcpProxyRefreshResultSchema,
   WorkerMcpProxyTargetSchema,
@@ -303,16 +302,7 @@ export class MeshHarnessGateway {
             endpoints.push(...mcpProxy.getEndpoints());
           }
           for (const target of response.stdioTargets ?? []) {
-            endpoints.push({
-              transport: "stdio",
-              serverId: target.serverId,
-              serverKey: target.serverKey,
-              name: target.name,
-              command: target.command,
-              args: target.args,
-              ...(target.cwd ? { cwd: target.cwd } : {}),
-              env: target.env,
-            });
+            endpoints.push(toHarnessMcpStdioEndpoint(target));
           }
           if (endpoints.length > 0) {
             mcpServers = endpoints;
@@ -769,9 +759,7 @@ export class MeshHarnessGateway {
     this.hosts.delete(id);
     if (host) this.retained.delete(host.key);
     const cleanup = (async (): Promise<void> => {
-      if (opening) await opening.promise.catch((error: unknown) => {
-        if (!(error instanceof DomainError) && !opening.controller.signal.aborted) throw error;
-      });
+      if (opening) await opening.promise.catch(() => undefined);
       const owned = host ?? this.hosts.get(id);
       this.hosts.delete(id);
       if (!owned) return;
@@ -834,7 +822,3 @@ export class MeshHarnessGateway {
 }
 
 export const meshHarnessGateway = new MeshHarnessGateway();
-meshInboundResourceRegistry.register({
-  id: "native-harness", capabilities: ["commandExecution"],
-  close: () => meshHarnessGateway.closeAll(),
-});

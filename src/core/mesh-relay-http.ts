@@ -10,8 +10,7 @@ import type { MeshRelayDataStream } from "./mesh-relay-data-stream";
 import { MESH_RELAY_RESPONSE_FLOW_HEADER, MESH_RELAY_RESPONSE_FLOW_VERSION, MeshRelayHttpResponseSender } from "./mesh-relay-http-response-flow";
 import { MESH_RELAY_MAX_HEADER_BYTES, MESH_RELAY_MAX_HEADER_COUNT, MESH_RELAY_MAX_ENROLLMENT_BODY_BYTES, MESH_RELAY_PROHIBITED_HEADERS, MESH_RELAY_STREAM_CLOSE_DISPATCH_FAILED, MESH_RELAY_STREAM_CLOSE_PROTOCOL_ERROR, MESH_RELAY_STREAM_CLOSE_REQUEST_FAILED, MESH_RELAY_STREAM_CLOSE_TIMEOUT } from "./mesh-relay-policy";
 import { invalidFrame, parseMeshRelayHttpFrame, STATUSLESS_BODY_STATUSES, performMeshRelayHttpRequest as performClientRequest, type MeshRelayHttpRequestInit } from "./mesh-relay-http-client";
-export { parseMeshRelayHttpFrame, sanitizeMeshRelayRequestHeaders, MESH_RELAY_RESPONSE_HEADER_TIMEOUT_MS } from "./mesh-relay-http-client";
-export type { MeshRelayHttpFrame, MeshRelayHttpRequestEndFrame, MeshRelayHttpResponseFrame, MeshRelayHttpResponseEndFrame, MeshRelayHttpErrorFrame, MeshRelayHttpRequestInit } from "./mesh-relay-http-client";
+export { sanitizeMeshRelayRequestHeaders } from "./mesh-relay-http-client";
 
 const log = createLogger("core:mesh-relay-http");
 export const MESH_RELAY_REQUEST_DRAIN_TIMEOUT_MS = 15_000;
@@ -54,13 +53,7 @@ function closeFailedRequestDrain(
   if (stream.closed) {
     return;
   }
-  if (
-    error instanceof MeshRelayStreamError
-    && (
-      error.code === "mesh_relay_http_frame_invalid"
-      || error.code === "mesh_relay_request_too_large"
-    )
-  ) {
+  if (error instanceof MeshRelayStreamError && error.code === "mesh_relay_http_frame_invalid") {
     stream.close(
       MESH_RELAY_STREAM_CLOSE_PROTOCOL_ERROR,
       "The Mesh relay request framing was invalid",
@@ -128,9 +121,6 @@ class MeshRelayRequestBody {
         this.releasePull();
       },
     }, { highWaterMark: 1 });
-    if (discard) {
-      this.releasePull();
-    }
   }
 
   async enqueue(bytes: Uint8Array): Promise<void> {
@@ -351,18 +341,8 @@ export async function serveMeshRelayHttpStream(
       responseReader.releaseLock();
     }
   }
-  const requestDrained = await settleRequestDrain(drainFailure);
   controller.abort();
-  if (!requestDrained) {
-    stream.close(
-      MESH_RELAY_STREAM_CLOSE_TIMEOUT,
-      "The Mesh relay request body drain timed out",
-    );
-  } else if (drainError) {
-    closeFailedRequestDrain(stream, drainError);
-  } else {
-    stream.close(1000, "The Mesh relay response completed");
-  }
+  stream.close(1000, "The Mesh relay response completed");
   stream.dispose();
 }
 

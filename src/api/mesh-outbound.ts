@@ -1,10 +1,10 @@
 import { defineRoutes } from "@/platform/server";
 import { MESH_RELAY_CONTROL_PATH, MESH_RELAY_STREAM_PATH } from "@/shared/mesh-relay";
 import { controllerWorkerConnectionService } from "../core/controller-worker-connection-service";
+import { MESH_RELAY_MAX_STREAM_FRAME_BYTES } from "../core/mesh-relay-policy";
 import { createRelayWebSocketHandler, readMeshRelayControlVersion, hasValidStreamQuery } from "../core/mesh-relay-server";
 import { isSecureMeshRequest } from "../core/mesh-transport-security";
 import { meshErrorResponse } from "./mesh";
-import { RELAY_MAX_DATA_FRAME_BYTES } from "../core/mesh-relay-broker";
 
 // Public WSS upgrades authenticate Mesh identities, not application cookies.
 // Reuse the relay wire adapter with the controller's own broker and identity.
@@ -75,7 +75,7 @@ export const meshOutboundRoutes = defineRoutes({
 });
 
 export const meshOutboundHandlers = {
-  maxPayloadLength: RELAY_MAX_DATA_FRAME_BYTES,
+  maxPayloadLength: MESH_RELAY_MAX_STREAM_FRAME_BYTES,
   idleTimeout: 60,
   open(...args: Parameters<NonNullable<ReturnType<typeof createRelayWebSocketHandler>["open"]>>) {
     controllerWorkerConnectionService.getWebSocketHandler().open?.(...args);

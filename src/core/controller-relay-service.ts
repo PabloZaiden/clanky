@@ -18,7 +18,8 @@ import {
 } from "@/shared/mesh-relay";
 import {
   isSupportedMeshProtocolVersion, MESH_PROTOCOL_VERSION, MESH_PROTOCOL_VERSIONS_HEADER,
-  meshTransportProtocolVersions, serializeMeshProtocolVersions, type MeshProtocolVersion,
+  meshTransportProtocolVersions, negotiateMeshDescriptorGeneration,
+  serializeMeshProtocolVersions, type MeshProtocolVersion,
 } from "@/shared/mesh-protocol";
 import { normalizeMeshEnrollmentTarget, readBoundedDescriptor } from "./mesh-target-discovery";
 import type { MeshEnrollmentRoute } from "@/contracts/schemas/mesh";
@@ -61,7 +62,6 @@ import {
 import { setMeshRelayTransport } from "./mesh-peer-transport";
 import { createMeshRelayPeerTransport } from "./mesh-relay-transport";
 import { requireMeshRuntimeRole } from "./mesh-runtime";
-import { negotiateMeshDescriptorGeneration } from "./mesh-protocol-version";
 import { needsMeshWorkerMigrationSync } from "./mesh-identity-migration";
 import { discoverMeshWorkerGeneration } from "./mesh-worker-generation";
 import type { MeshRelayInboundOptions } from "./mesh-relay-inbound";

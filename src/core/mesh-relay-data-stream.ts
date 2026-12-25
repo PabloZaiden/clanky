@@ -41,7 +41,6 @@ export type MeshRelayStreamItem =
 
 interface PendingRead {
   resolve(item: MeshRelayStreamItem): void;
-  reject(error: unknown): void;
   timer?: ReturnType<typeof setTimeout>;
 }
 
@@ -138,7 +137,7 @@ export class MeshRelayDataStream {
       );
     }
     return await new Promise<MeshRelayStreamItem>((resolve, reject) => {
-      const pending: PendingRead = { resolve, reject };
+      const pending: PendingRead = { resolve };
       if (timeoutMs !== undefined) {
         pending.timer = setTimeout(() => {
           if (this.pendingRead !== pending) {
@@ -305,7 +304,6 @@ export interface OpenMeshRelayDataStreamOptions {
   requestId: string;
   streamId: string;
   protocolVersion: MeshProtocolVersion;
-  timeoutMs?: number;
   signal?: AbortSignal;
   socketFactory?: MeshRelayClientSocketFactory;
   logger?: CollaborationClientLogger;
@@ -339,7 +337,6 @@ export interface OpenMeshDataStreamOptions {
   protocolVersion: MeshProtocolVersion;
   openingFrame?: string;
   verifyReady?(value: WorkspaceDirectReady): Promise<void>;
-  timeoutMs?: number;
   signal?: AbortSignal;
   socketFactory?: MeshRelayClientSocketFactory;
   logger?: CollaborationClientLogger;
@@ -515,7 +512,7 @@ export async function openMeshDataStream(
       "The Mesh relay stream did not become ready in time.",
       { status: 504 },
     ));
-  }, options.timeoutMs ?? MESH_RELAY_DATA_OPEN_TIMEOUT_MS);
+  }, MESH_RELAY_DATA_OPEN_TIMEOUT_MS);
   timer.unref?.();
 
   return await ready;

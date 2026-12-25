@@ -97,11 +97,8 @@ export interface MeshCommandExecutorClientConfig {
   executionNodeId: string;
   provider: AgentProvider;
   localUserId?: string;
-  requestTimeoutMs?: number;
-  fetch?: typeof globalThis.fetch;
   channel?: typeof MESH_EXECUTION_CHANNEL | typeof MESH_HARNESS_CHANNEL;
   adapter?: HarnessAdapter;
-  sessionTtlMs?: number;
   managedEnvironment?: Record<string, string>;
   controlTools?: boolean;
   workspaceMcp?: boolean;
@@ -125,11 +122,7 @@ interface MeshExecutionSession {
   renewable?: boolean;
 }
 
-interface MeshSessionResponse extends MeshPayloadFields {
-  protocolVersion: MeshExecutionProtocolVersion;
-  sessionId: string;
-  expiresAt: string;
-}
+type MeshSessionResponse = MeshSessionRenewalResponse & MeshPayloadFields;
 
 interface MeshSessionRenewalResponse {
   protocolVersion: MeshExecutionProtocolVersion;
@@ -163,6 +156,30 @@ function parseResponseShape<T extends object>(
     }
   }
   return record as T;
+}
+
+function readRpcPayload(
+  response: unknown,
+  request: MeshExecutionRpcRequest | MeshExecutionAsyncCommandRequest,
+  label: "execution RPC" | "asynchronous command",
+): unknown {
+  const body = parseResponseShape<MeshRpcResponse>(
+    response,
+    ["protocolVersion", "requestId"],
+    `The mesh ${label} response is invalid.`,
+  );
+  if (body.protocolVersion !== request.protocolVersion || body.requestId !== request.requestId) {
+    throw new DomainError("mesh_execution_response_invalid", `The mesh ${label} response does not match the request.`);
+  }
+  return readMeshPayload(body);
+}
+
+function isInvalidSessionError(error: unknown): boolean {
+  return error instanceof DomainError && (
+    error.code === "mesh_execution_session_invalid"
+    || error.code === "mesh_execution_session_expired"
+    || error.code === "mesh_execution_context_changed"
+  );
 }
 
 function parseAsyncCommandSnapshot(value: unknown): MeshExecutionAsyncCommandSnapshot {
@@ -334,14 +351,13 @@ export class MeshCommandExecutorClient {
     this.executionNodeId = config.executionNodeId;
     this.provider = config.provider;
     this.localUserId = config.localUserId;
-    this.requestTimeoutMs = config.requestTimeoutMs ?? MESH_EXECUTION_DEFAULT_TIMEOUT_MS;
-    this.fetchImpl = config.fetch ?? globalThis.fetch;
+    this.requestTimeoutMs = MESH_EXECUTION_DEFAULT_TIMEOUT_MS;
+    this.fetchImpl = globalThis.fetch;
     this.channel = config.channel ?? MESH_EXECUTION_CHANNEL;
     this.adapter = config.adapter;
-    this.sessionTtlMs = config.sessionTtlMs
-      ?? (this.channel !== MESH_EXECUTION_CHANNEL
-        ? MESH_HARNESS_SESSION_REQUEST_TTL_MS
-        : MESH_EXECUTION_SESSION_REQUEST_TTL_MS);
+    this.sessionTtlMs = this.channel === MESH_EXECUTION_CHANNEL
+      ? MESH_EXECUTION_SESSION_REQUEST_TTL_MS
+      : MESH_HARNESS_SESSION_REQUEST_TTL_MS;
     this.managedEnvironment = config.managedEnvironment;
     this.controlTools = config.controlTools === true;
     this.workspaceMcp = config.workspaceMcp === true;
@@ -522,16 +538,11 @@ export class MeshCommandExecutorClient {
         signature: await signing.sign(buildMeshExecutionSessionSigningPayload(unsigned)),
       };
     };
-    const postSessionRequest = async (
-      request: MeshExecutionSessionRequest,
-    ): Promise<unknown> => this.post("api/mesh/internal/execution/session", request, {
+    const request = await buildSessionRequest(this.sessionTtlMs);
+    const response = await this.post("api/mesh/internal/execution/session", request, {
       "x-clanky-mesh-node-id": identity.nodeId,
       "x-clanky-mesh-request-id": request.requestId,
     }, signal, MESH_EXECUTION_SESSION_REQUEST_TIMEOUT_MS, "POST", route);
-
-    let request = await buildSessionRequest(this.sessionTtlMs);
-    let response: unknown;
-    response = await postSessionRequest(request);
     const body = parseResponseShape<MeshSessionResponse>(
       response,
       ["protocolVersion", "sessionId", "expiresAt"],
@@ -569,19 +580,13 @@ export class MeshCommandExecutorClient {
         identity.nodeId,
         remoteSession,
       );
-      if (signal.aborted) {
-        throw new DomainError("mesh_execution_aborted", "The mesh execution session opening was aborted.", {
-          cause: signal.reason,
-        });
-      }
+      throwIfMeshSessionOpeningAborted(signal);
       throw new DomainError("mesh_execution_session_invalid", "The mesh execution session opening was superseded.");
     }
     this.callerNodeId = identity.nodeId;
     this.route = route;
     this.session = {
-      sessionId: body.sessionId,
-      sessionToken,
-      protocolVersion,
+      ...remoteSession,
       expiresAt: expiresAtMs,
       renewable: decrypted["executionSessionRenewal"] === 1,
       ...(executionRoot ? { executionRoot } : {}),
@@ -916,6 +921,31 @@ export class MeshCommandExecutorClient {
       stdout: "",
       stderr: "",
     };
+    const observeExecution = (snapshot: MeshExecutionAsyncCommandSnapshot): void => {
+      // A running snapshot acknowledges acceptance, not successful process spawn.
+      if (!executionStarted && (snapshot.output?.stdout || snapshot.output?.stderr)) {
+        executionStarted = true;
+        options.onExecutionState?.("started");
+      }
+    };
+    const cancelCommand = async (id: string): Promise<CommandResult | undefined> => {
+      const cancelled = await this.sendAsyncCommandRequest({
+        action: "cancel",
+        jobId: id,
+        stdoutOffset: output.stdout.length,
+        stderrOffset: output.stderr.length,
+      });
+      observeExecution(cancelled);
+      this.consumeAsyncCommandOutput(cancelled, output, options);
+      remoteMayBeRunning = cancelled.status === "running";
+      terminationConfirmed = this.isAsyncTerminationConfirmed(cancelled);
+      if (cancelled.status === "completed" && cancelled.result) {
+        this.consumeCompletedAsyncCommandOutput(cancelled.result, output, options);
+        options.onExecutionState?.("finished");
+        return cancelled.result;
+      }
+      return undefined;
+    };
     const startRequestId = crypto.randomUUID();
     const startOperation: Omit<
       MeshExecutionAsyncCommandRequest,
@@ -971,24 +1001,8 @@ export class MeshCommandExecutorClient {
           terminationConfirmed = this.isAsyncTerminationConfirmed(started);
           this.consumeAsyncCommandOutput(started, output, options);
           if (remoteMayBeRunning) {
-            const cancelled = await this.sendAsyncCommandRequest({
-              action: "cancel",
-              jobId,
-              stdoutOffset: output.stdout.length,
-              stderrOffset: output.stderr.length,
-            });
-            if (!executionStarted && (cancelled.output?.stdout || cancelled.output?.stderr)) {
-              executionStarted = true;
-              options.onExecutionState?.("started");
-            }
-            this.consumeAsyncCommandOutput(cancelled, output, options);
-            remoteMayBeRunning = cancelled.status === "running";
-            terminationConfirmed = this.isAsyncTerminationConfirmed(cancelled);
-            if (cancelled.status === "completed" && cancelled.result) {
-              this.consumeCompletedAsyncCommandOutput(cancelled.result, output, options);
-              options.onExecutionState?.("finished");
-              return cancelled.result;
-            }
+            const result = await cancelCommand(jobId);
+            if (result) return result;
           }
         } catch (reconcileError) {
           throw new DomainError(
@@ -1004,13 +1018,6 @@ export class MeshCommandExecutorClient {
       }
       jobId = started.jobId;
       remoteMayBeRunning = started.status === "running";
-      const observeExecution = (snapshot: MeshExecutionAsyncCommandSnapshot): void => {
-        // A running snapshot acknowledges acceptance, not successful process spawn.
-        if (!executionStarted && (snapshot.output?.stdout || snapshot.output?.stderr)) {
-          executionStarted = true;
-          options.onExecutionState?.("started");
-        }
-      };
       observeExecution(started);
       this.consumeAsyncCommandOutput(started, output, options);
 
@@ -1027,7 +1034,6 @@ export class MeshCommandExecutorClient {
         observeExecution(snapshot);
         this.consumeAsyncCommandOutput(snapshot, output, options);
       }
-      remoteMayBeRunning = false;
       resultReceived = true;
       terminationConfirmed = this.isAsyncTerminationConfirmed(snapshot);
 
@@ -1035,7 +1041,7 @@ export class MeshCommandExecutorClient {
         throw new DomainError(
           "mesh_execution_aborted",
           snapshot.error?.message ?? "The asynchronous mesh command was cancelled.",
-          { details: { terminationConfirmed: this.isAsyncTerminationConfirmed(snapshot) } },
+          { details: { terminationConfirmed } },
         );
       }
       if (snapshot.status === "failed") {
@@ -1056,7 +1062,7 @@ export class MeshCommandExecutorClient {
     } catch (error) {
       terminationConfirmed ||= error instanceof DomainError
         && error.details["terminationConfirmed"] === true;
-      if (options.preserveOnDisconnect) {
+      function rethrow(confirmed: boolean): never {
         if (!(error instanceof DomainError)) throw error;
         throw new DomainError(error.code, error.message, {
           cause: error,
@@ -1065,30 +1071,14 @@ export class MeshCommandExecutorClient {
             executionRequestDispatched: startDispatched,
             executionStarted,
             executionResultReceived: resultReceived,
-            terminationConfirmed,
+            terminationConfirmed: confirmed,
           },
         });
       }
-      if (jobId && remoteMayBeRunning) {
+      if (!options.preserveOnDisconnect && jobId && remoteMayBeRunning) {
         try {
-          const cancelled = await this.sendAsyncCommandRequest({
-            action: "cancel",
-            jobId,
-            stdoutOffset: output.stdout.length,
-            stderrOffset: output.stderr.length,
-          });
-          if (!executionStarted && (cancelled.output?.stdout || cancelled.output?.stderr)) {
-            executionStarted = true;
-            options.onExecutionState?.("started");
-          }
-          this.consumeAsyncCommandOutput(cancelled, output, options);
-          remoteMayBeRunning = cancelled.status === "running";
-          terminationConfirmed = this.isAsyncTerminationConfirmed(cancelled);
-          if (cancelled.status === "completed" && cancelled.result) {
-            this.consumeCompletedAsyncCommandOutput(cancelled.result, output, options);
-            options.onExecutionState?.("finished");
-            return cancelled.result;
-          }
+          const result = await cancelCommand(jobId);
+          if (result) return result;
           if (remoteMayBeRunning || !terminationConfirmed) {
             throw new DomainError(
               "mesh_execution_cancel_failed",
@@ -1100,18 +1090,7 @@ export class MeshCommandExecutorClient {
             cancelError instanceof DomainError
             && cancelError.code === "mesh_execution_async_command_not_found"
           ) {
-            throw error instanceof DomainError
-              ? new DomainError(error.code, error.message, {
-                  cause: error,
-                  details: {
-                    ...error.details,
-                    executionRequestDispatched: startDispatched,
-                    executionStarted,
-                    executionResultReceived: resultReceived,
-                    terminationConfirmed: false,
-                  },
-                })
-              : error;
+            rethrow(false);
           }
           throw new DomainError(
             options.signal?.aborted
@@ -1132,19 +1111,7 @@ export class MeshCommandExecutorClient {
           );
         }
       }
-      if (error instanceof DomainError) {
-        throw new DomainError(error.code, error.message, {
-          cause: error,
-          details: {
-            ...error.details,
-            executionRequestDispatched: startDispatched,
-            executionStarted,
-            executionResultReceived: resultReceived,
-            terminationConfirmed,
-          },
-        });
-      }
-      throw error;
+      rethrow(terminationConfirmed);
     }
   }
 
@@ -1234,26 +1201,11 @@ export class MeshCommandExecutorClient {
             options,
           );
           commandDispatched = true;
-          const body = parseResponseShape<MeshRpcResponse>(
-            response,
-            ["protocolVersion", "requestId"],
-            "The mesh asynchronous command response is invalid.",
-          );
-          if (body.protocolVersion !== session.protocolVersion || body.requestId !== requestId) {
-            throw new DomainError(
-              "mesh_execution_response_invalid",
-              "The mesh asynchronous command response does not match the request.",
-            );
-          }
-          return parseAsyncCommandSnapshot(readMeshPayload(body));
+          return parseAsyncCommandSnapshot(readRpcPayload(response, request, "asynchronous command"));
         } catch (error) {
           commandDispatched ||= error instanceof DomainError
             && error.details["requestDispatched"] === true;
-          const invalidSession = error instanceof DomainError && (
-            error.code === "mesh_execution_session_invalid"
-            || error.code === "mesh_execution_session_expired"
-            || error.code === "mesh_execution_context_changed"
-          );
+          const invalidSession = isInvalidSessionError(error);
           if (
             attempt === 0
             && options.retry !== false
@@ -1497,11 +1449,7 @@ export class MeshCommandExecutorClient {
           throw controller.signal.reason;
         }
         if (error instanceof DomainError) {
-          if (
-            error.code === "mesh_execution_session_invalid"
-            || error.code === "mesh_execution_session_expired"
-            || error.code === "mesh_execution_context_changed"
-          ) {
+          if (isInvalidSessionError(error)) {
             this.session = null;
           }
           throw error;
@@ -1566,14 +1514,7 @@ export class MeshCommandExecutorClient {
 
           if (!response.ok) {
             const error = await this.readErrorResponse(response);
-            if (
-              attempt === 0
-              && (
-                error.code === "mesh_execution_session_invalid"
-                || error.code === "mesh_execution_session_expired"
-                || error.code === "mesh_execution_context_changed"
-              )
-            ) {
+            if (attempt === 0 && isInvalidSessionError(error)) {
               this.session = null;
               continue;
             }
@@ -1592,11 +1533,6 @@ export class MeshCommandExecutorClient {
           }
           if (signal?.aborted) {
             throw new DomainError("mesh_execution_aborted", "The mesh execution request was aborted.", { cause: error });
-          }
-          if (controller.signal.aborted) {
-            throw new DomainError("mesh_execution_unreachable", "The selected mesh execution peer could not be reached.", {
-              cause: error,
-            });
           }
           throw new DomainError("mesh_execution_unreachable", "The selected mesh execution peer could not be reached.", {
             cause: error,
@@ -1642,7 +1578,7 @@ export class MeshCommandExecutorClient {
     releaseSlot: () => void,
     signal?: AbortSignal,
   ): ReadableStream<Uint8Array> {
-    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    let reader: ReadableStreamDefaultReader<Uint8Array>;
     let output: ReadableStreamDefaultController<Uint8Array> | undefined;
     let settled = false;
     const cleanup = () => {
@@ -1689,14 +1625,6 @@ export class MeshCommandExecutorClient {
       },
       async pull(outputController) {
         if (settled || controller.signal.aborted) return;
-        if (!reader) {
-          outputController.error(new DomainError(
-            "mesh_execution_response_invalid",
-            "The mesh file stream reader is unavailable.",
-          ));
-          cleanup();
-          return;
-        }
         try {
           const { done, value } = await reader.read();
           if (settled || controller.signal.aborted) return;
@@ -1781,30 +1709,14 @@ export class MeshCommandExecutorClient {
             dispatch,
           );
           commandDispatched = true;
-          const body = parseResponseShape<MeshRpcResponse>(
-            response,
-            ["protocolVersion", "requestId"],
-            "The mesh execution RPC response is invalid.",
-          );
-          if (body.protocolVersion !== session.protocolVersion || body.requestId !== requestId) {
-            throw new DomainError("mesh_execution_response_invalid", "The mesh execution RPC response does not match the request.");
-          }
-          return readMeshPayload(body) as T;
+          return readRpcPayload(response, request, "execution RPC") as T;
         } catch (error) {
           commandDispatched ||= error instanceof DomainError
             && error.details["requestDispatched"] === true;
           if (controller.signal.aborted && controller.signal.reason instanceof DomainError) {
             throw controller.signal.reason;
           }
-          if (
-            attempt === 0
-            && error instanceof DomainError
-            && (
-              error.code === "mesh_execution_session_invalid"
-              || error.code === "mesh_execution_session_expired"
-              || error.code === "mesh_execution_context_changed"
-            )
-          ) {
+          if (attempt === 0 && isInvalidSessionError(error)) {
             this.session = null;
             continue;
           }
@@ -1926,22 +1838,7 @@ export class MeshCommandExecutorClient {
       };
       const response = await requestMeshPeer(route, path, request);
       if (!response.ok) {
-        let payload: unknown = null;
-        try {
-          payload = await response.json();
-        } catch {
-          payload = null;
-        }
-        const record = payload && typeof payload === "object"
-          ? payload as Record<string, unknown>
-          : {};
-        const code = typeof record["error"] === "string"
-          ? record["error"]
-          : "mesh_execution_request_failed";
-        const message = typeof record["message"] === "string"
-          ? record["message"]
-          : "The mesh execution request was rejected.";
-        throw new DomainError(code, message, { details: { status: response.status } });
+        throw await this.readErrorResponse(response);
       }
       return await response.json();
     } catch (error) {

@@ -6,10 +6,8 @@
  * registrations. No links, no members, no roster.
  */
 
-import type { MeshControllerGrant, MeshWorkerRegistration } from "@/shared/mesh";
 import {
   getControllerGrant,
-  getWorkerRegistration,
   migrateControllerEncryptionKey,
 } from "../persistence/mesh";
 import {
@@ -17,14 +15,6 @@ import {
   isAllowedMeshEncryptionKeyUpgrade,
 } from "../persistence/mesh-node-identity";
 import { DomainError } from "../domain/domain-error";
-
-export interface TrustedController {
-  grant: MeshControllerGrant;
-}
-
-export interface TrustedWorker {
-  registration: MeshWorkerRegistration;
-}
 
 export function assertMeshPeerIdentity(
   publicKey: string,
@@ -57,7 +47,7 @@ export async function requireTrustedSignedController(options: {
   fingerprint: string;
   encryptionPublicKey: string;
   context?: string;
-}): Promise<TrustedController> {
+}): Promise<void> {
   const context = options.context ?? "controller";
   assertMeshPeerIdentity(options.publicKey, options.fingerprint, context);
 
@@ -85,33 +75,5 @@ export async function requireTrustedSignedController(options: {
         `The ${context} encryption identity does not match the stored grant.`,
       );
     }
-    grant.controllerEncryptionPublicKey = options.encryptionPublicKey;
   }
-
-  return { grant };
-}
-
-/**
- * Verify a target worker registration (controller side).
- * Used before initiating outbound connections.
- */
-export async function requireTrustedWorker(options: {
-  workerNodeId: string;
-  localUserId: string;
-  context?: string;
-}): Promise<TrustedWorker> {
-  const context = options.context ?? "worker";
-
-  const registration = await getWorkerRegistration(
-    options.workerNodeId,
-    options.localUserId,
-  );
-  if (!registration || registration.grantStatus !== "active") {
-    throw new DomainError(
-      "mesh_peer_not_trusted",
-      `The ${context} does not have an active registration.`,
-    );
-  }
-
-  return { registration };
 }

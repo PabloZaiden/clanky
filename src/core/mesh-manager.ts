@@ -138,7 +138,7 @@ import {
 } from "../domain/mesh-transitions";
 import { buildWorkerJoinCommand } from "./mesh-join-command";
 import { getControllerEnrollmentCertificate } from "./controller-tls";
-import { meshTargetTlsTrust } from "./mesh-tls-trust";
+import { meshTargetTlsTrust, sameMeshTlsTrust } from "./mesh-tls-trust";
 import { createMeshTlsFetch } from "./mesh-peer-transport";
 import { controllerRelayService } from "./controller-relay-service";
 import {
@@ -176,9 +176,7 @@ function meshRoutesEqual(
       && left.connection === right.connection
       && (!isMeshOutboundRoute(left) || isMeshOutboundRoute(right) && left.targetNodeId === right.targetNodeId)
       && left.transport === right.transport
-      && left.tlsTrust === right.tlsTrust
-      && left.tlsCertificate === right.tlsCertificate
-      && left.tlsFingerprint === right.tlsFingerprint
+      && sameMeshTlsTrust(left, right)
     : left.kind === "relay" && right.kind === "relay"
       && left.targetNodeId === right.targetNodeId
       && left.relayUrl === right.relayUrl
@@ -326,11 +324,9 @@ export class MeshManager {
 
   // --- Controller: enrollment token management ---
 
-  async createEnrollmentToken(
-    userId: string,
-    name: string,
+  private async prepareWorkerEnrollment(
     ttlSeconds: number,
-    route: MeshEnrollmentRoute = "direct",
+    route: MeshEnrollmentRoute,
     relayName?: string,
   ) {
     requireMeshRuntimeRole("controller");
@@ -352,28 +348,34 @@ export class MeshManager {
           expiresAt,
         })
       : undefined;
-    const created = await createMeshEnrollmentToken(
-      userId,
-      name,
-      ttlSeconds,
-      {
+    return {
+      controller: {
         nodeId: identity.nodeId,
         fingerprint: identity.fingerprint,
       },
-      {
+      options: {
         ...(admission ? { token: admission, expiresAt } : {}),
         ...(invitation.relay ? { relay: invitation.relay } : {}),
       },
-    );
-    return {
-      ...created,
-      workerJoinCommand: buildWorkerJoinCommand({
+      joinCommand: (enrollmentToken: string) => buildWorkerJoinCommand({
         target: invitation.target,
-        enrollmentToken: created.token,
+        enrollmentToken,
         controllerFingerprint: identity.fingerprint,
         tlsCertificate: route === "direct" ? getControllerEnrollmentCertificate(invitation.target) : undefined,
       }),
     };
+  }
+
+  async createEnrollmentToken(
+    userId: string,
+    name: string,
+    ttlSeconds: number,
+    route: MeshEnrollmentRoute = "direct",
+    relayName?: string,
+  ) {
+    const { controller, options, joinCommand } = await this.prepareWorkerEnrollment(ttlSeconds, route, relayName);
+    const created = await createMeshEnrollmentToken(userId, name, ttlSeconds, controller, options);
+    return { ...created, workerJoinCommand: joinCommand(created.token) };
   }
 
   async createWorkspaceWorkerEnrollment(
@@ -383,44 +385,14 @@ export class MeshManager {
     route: MeshEnrollmentRoute = "direct",
     relayName?: string,
   ) {
-    requireMeshRuntimeRole("controller");
-    const identity = route === "direct"
-      ? await ensureLocalMeshIdentityWithEndpoint()
-      : await ensureLocalMeshNodeIdentity();
-    const invitation = await controllerRelayService.resolveEnrollmentInvitationTarget(
-      route,
-      route === "direct"
-        ? identity.meshEndpoint ?? resolveAdvertisedMeshEndpoint()
-        : "",
-      relayName,
-    );
-    const expiresAt = new Date(Date.now() + ttlSeconds * 1_000).toISOString();
-    const admission = route === "relay"
-      ? await createMeshRelayEnrollmentAdmission({
-          controllerNodeId: identity.nodeId,
-          controllerFingerprint: identity.fingerprint,
-          expiresAt,
-        })
-      : undefined;
+    const { controller, options, joinCommand } = await this.prepareWorkerEnrollment(ttlSeconds, route, relayName);
     const created = await workspaceWorkerEnrollmentService.create(userId, {
       name,
       ttlSeconds,
-      controller: {
-        nodeId: identity.nodeId,
-        fingerprint: identity.fingerprint,
-      },
-      ...(admission ? { token: admission, expiresAt } : {}),
-      ...(invitation.relay ? { relay: invitation.relay } : {}),
+      controller,
+      ...options,
     });
-    return {
-      ...created,
-      workerJoinCommand: buildWorkerJoinCommand({
-        target: invitation.target,
-        enrollmentToken: created.token,
-        controllerFingerprint: identity.fingerprint,
-        tlsCertificate: route === "direct" ? getControllerEnrollmentCertificate(invitation.target) : undefined,
-      }),
-    };
+    return { ...created, workerJoinCommand: joinCommand(created.token) };
   }
 
   async getWorkspaceWorkerEnrollment(userId: string, enrollmentId: string) {
@@ -1329,10 +1301,7 @@ export class MeshManager {
 
   // --- Worker: receive health check ---
 
-  async receiveHealthCheck(
-    envelope: MeshHealthCheck,
-    _options: { includeRuntimeSnapshot?: boolean } = {},
-  ): Promise<MeshHealthCheckResponse> {
+  async receiveHealthCheck(envelope: MeshHealthCheck): Promise<MeshHealthCheckResponse> {
     requireMeshRuntimeRole("worker");
     assertMeshPeerIdentity(
       envelope.senderPublicKey,

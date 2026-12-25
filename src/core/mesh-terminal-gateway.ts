@@ -32,10 +32,6 @@ import {
   resolveMeshExecutionPath,
   resolveTrustedExecutionRoot,
 } from "./mesh-execution-gateway";
-import {
-  executionPathStyleForPlatform,
-  isAbsoluteExecutionPath,
-} from "./execution-path";
 import { getMeshWorkerDirectory } from "./mesh-runtime";
 import { CommandExecutorImpl } from "./remote-command-executor";
 import { DomainError, isDomainError } from "../domain/domain-error";
@@ -44,7 +40,6 @@ import { LocalTerminalConnection } from "./terminal";
 import type { InteractiveTerminalCallbacks } from "./terminal";
 import { TerminalRuntime } from "./terminal/terminal-runtime";
 import { TerminalView } from "./terminal/terminal-view";
-import { meshInboundResourceRegistry } from "./mesh-inbound-resource-registry";
 import { countMeshProtocolSessions } from "./mesh-protocol-version";
 
 const MAX_TERMINAL_SESSIONS = 64;
@@ -63,7 +58,6 @@ type RetainedTerminalContext = Pick<MeshTerminalSessionRequest,
 interface MeshTerminalLease {
   sessionId: string;
   sessionToken: string;
-  callerNodeId: string;
   expiresAt: number;
   request: MeshTerminalSessionRequest;
   environment?: Record<string, string>;
@@ -135,7 +129,6 @@ export class MeshTerminalGateway {
       const lease: MeshTerminalLease = {
         sessionId,
         sessionToken: randomBytes(32).toString("base64url"),
-        callerNodeId: request.callerNodeId,
         expiresAt,
         request,
         environment,
@@ -318,12 +311,8 @@ export class MeshTerminalGateway {
       await pending;
     } finally {
       signal?.removeEventListener("abort", abortHandler);
-      if (this.opening.get(sessionId) === pending) {
-        this.opening.delete(sessionId);
-      }
-      if (this.openingSockets.get(sessionId) === socket) {
-        this.openingSockets.delete(sessionId);
-      }
+      this.opening.delete(sessionId);
+      this.openingSockets.delete(sessionId);
     }
   }
 
@@ -333,19 +322,6 @@ export class MeshTerminalGateway {
     sessionToken: string,
   ): Promise<void> {
     const lease = await this.requireValidatedLease(sessionId, sessionToken);
-    if (this.relays.has(sessionId)) {
-      throw new DomainError("mesh_terminal_session_in_use", "The Mesh terminal session is already connected.");
-    }
-    const pathStyle = executionPathStyleForPlatform(process.platform);
-    if (
-      !pathStyle
-      || !isAbsoluteExecutionPath(lease.request.directory)
-    ) {
-      throw new DomainError(
-        "mesh_execution_path_invalid",
-        "The validated Mesh terminal directory must be an absolute host path.",
-      );
-    }
     if (this.closing.has(sessionId)) return;
     this.openRetained(socket, lease, lease.request);
   }
@@ -593,7 +569,7 @@ export class MeshTerminalGateway {
   }
 
   async closeSessionsForCaller(callerNodeId: string): Promise<void> {
-    const sessions = [...this.leases.values()].filter((lease) => lease.callerNodeId === callerNodeId);
+    const sessions = [...this.leases.values()].filter((lease) => lease.request.callerNodeId === callerNodeId);
     await this.finishCleanup([
       ...sessions.map(({ sessionId }) => this.close(sessionId, true, 1008, "Mesh terminal authority changed")),
       ...[...this.runtimes.values()].filter(({ context }) => context.callerNodeId === callerNodeId)
@@ -631,7 +607,7 @@ export class MeshTerminalGateway {
       if (!active) await this.closeInvalidLease(sessionId, 1000, "Mesh terminal session expired");
       throw new DomainError("mesh_terminal_session_expired", "The Mesh terminal session has expired.");
     }
-    const grant = await getControllerGrant(lease.callerNodeId);
+    const grant = await getControllerGrant(lease.request.callerNodeId);
     if (!grant || grant.grantStatus !== "active") {
       await this.closeInvalidLease(
         sessionId,
@@ -761,9 +737,3 @@ export class MeshTerminalGateway {
 }
 
 export const meshTerminalGateway = new MeshTerminalGateway();
-
-meshInboundResourceRegistry.register({
-  id: "terminal",
-  capabilities: ["interactiveTerminal"],
-  close: async () => await meshTerminalGateway.closeAll(),
-});

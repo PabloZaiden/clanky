@@ -76,7 +76,6 @@ import { buildMeshExecutionSessionSigningPayload } from "./mesh-protocol";
 import type { AgentProvider } from "@/shared/settings";
 import type { HarnessAdapter } from "@/shared/settings";
 import { requireTrustedSignedController } from "./mesh-peer-auth";
-import { meshInboundResourceRegistry } from "./mesh-inbound-resource-registry";
 import { parseManagedContextEnvironment } from "./managed-context-environment";
 import {
   executionPathStyleForPlatform,
@@ -195,7 +194,6 @@ interface MeshExecutionSession {
   callerNodeId: string;
   workspaceId: string;
   executionRoot: string;
-  directory: string;
   bindingDirectory: string;
   provider: AgentProvider;
   channel: typeof MESH_EXECUTION_CHANNEL | typeof MESH_HARNESS_CHANNEL;
@@ -207,7 +205,7 @@ interface MeshExecutionSession {
   workspaceMcp?: 1;
   workspaceSecrets?: 1;
   continuity?: MeshExecutionSessionRequest["continuity"];
-  executor: CommandExecutor;
+  executor: CommandExecutorImpl;
   requestIds: Set<string>;
   activeControllers: Set<AbortController>;
   inFlight: number;
@@ -272,7 +270,6 @@ interface MeshExecutionAsyncCommand {
   status: MeshExecutionAsyncCommandStatus;
   result?: MeshExecutionAsyncCommandResult;
   error?: MeshExecutionAsyncCommandError;
-  createdAt: number;
   completedAt?: number;
   execution?: Promise<void>;
 }
@@ -455,23 +452,19 @@ export class MeshExecutionGateway {
   }
 
   private pruneAsyncCommands(now: number = Date.now()): void {
-    for (const [jobId, command] of this.asyncCommands) {
+    for (const command of this.asyncCommands.values()) {
       if (
         command.completedAt !== undefined
         && now - command.completedAt >= MESH_EXECUTION_ASYNC_COMMAND_RETENTION_MS
       ) {
-        this.removeAsyncCommand(jobId);
+        this.removeAsyncCommand(command);
       }
     }
   }
 
-  private removeAsyncCommand(jobId: string): void {
-    const command = this.asyncCommands.get(jobId);
-    if (!command) {
-      return;
-    }
-    this.asyncCommands.delete(jobId);
-    if (this.asyncCommandRequestIds.get(command.requestId) === jobId) {
+  private removeAsyncCommand(command: MeshExecutionAsyncCommand): void {
+    this.asyncCommands.delete(command.jobId);
+    if (this.asyncCommandRequestIds.get(command.requestId) === command.jobId) {
       this.asyncCommandRequestIds.delete(command.requestId);
     }
   }
@@ -490,8 +483,6 @@ export class MeshExecutionGateway {
   private requireSessionRecord(
     sessionId: string,
     sessionToken: string,
-    expiredCode: "mesh_execution_session_expired" | "mesh_execution_session_invalid" =
-      "mesh_execution_session_expired",
   ): MeshExecutionSession {
     this.pruneExpired();
     const session = this.sessions.get(sessionId);
@@ -500,7 +491,7 @@ export class MeshExecutionGateway {
     }
     if (session.expiresAt <= Date.now()) {
       this.closeSession(session.sessionId);
-      throw new DomainError(expiredCode, "The execution session has expired.");
+      throw new DomainError("mesh_execution_session_expired", "The execution session has expired.");
     }
     return session;
   }
@@ -619,7 +610,6 @@ export class MeshExecutionGateway {
       protocolVersion: request.protocolVersion,
       workspaceId: request.workspaceId,
       executionRoot,
-      directory: executionRoot,
       bindingDirectory: request.directory,
       provider: request.provider,
       channel: request.channel,
@@ -725,7 +715,7 @@ export class MeshExecutionGateway {
     return {
       callerNodeId: session.callerNodeId, workspaceId: session.workspaceId, ownerId: session.ownerId,
       executionNodeId: (await ensureLocalMeshNodeIdentity()).nodeId,
-      adapter: session.adapter, directory: session.directory, bindingDirectory: session.bindingDirectory, environment,
+      adapter: session.adapter, directory: session.executionRoot, bindingDirectory: session.bindingDirectory, environment,
       continuity: session.continuity,
       controlTools: session.controlTools,
       workspaceMcp: session.workspaceMcp,
@@ -837,7 +827,7 @@ export class MeshExecutionGateway {
 
     const cwd = resolveMeshExecutionPath(
       session,
-      request.cwd ?? session.directory,
+      request.cwd ?? session.executionRoot,
     );
     const jobId = crypto.randomUUID();
     const command: MeshExecutionAsyncCommand = {
@@ -859,7 +849,6 @@ export class MeshExecutionGateway {
       stderr: "",
       controller: new AbortController(),
       status: "running",
-      createdAt: Date.now(),
     };
     this.asyncCommands.set(jobId, command);
     this.asyncCommandRequestIds.set(request.requestId, jobId);
@@ -936,9 +925,6 @@ export class MeshExecutionGateway {
     command: MeshExecutionAsyncCommand,
     error: MeshExecutionAsyncCommandError,
   ): void {
-    if (command.status !== "running") {
-      return;
-    }
     command.error = { ...error };
     command.controller.abort();
   }
@@ -1053,7 +1039,7 @@ export class MeshExecutionGateway {
         onStdoutChunk: (chunk) => this.appendAsyncCommandOutput(command, "stdout", chunk),
         onStderrChunk: (chunk) => this.appendAsyncCommandOutput(command, "stderr", chunk),
       });
-      if (command.status === "running" && command.controller.signal.aborted) {
+      if (command.controller.signal.aborted) {
         command.result = { ...result, stdout: command.stdout, stderr: command.stderr };
         if (result.termination === "confirmed" || result.success) {
           command.status = "cancelled";
@@ -1067,21 +1053,18 @@ export class MeshExecutionGateway {
         command.completedAt = Date.now();
         return;
       }
-      if (command.status === "running") {
-        command.stdout = result.stdout;
-        command.stderr = result.stderr;
-        command.status = "completed";
-        command.result = {
-          success: result.success,
-          stdout: command.stdout,
-          stderr: command.stderr,
-          exitCode: result.exitCode,
-          ...(result.termination ? { termination: result.termination } : {}),
-        };
-        command.completedAt = Date.now();
-      }
+      command.stdout = result.stdout;
+      command.stderr = result.stderr;
+      command.status = "completed";
+      command.result = {
+        success: result.success,
+        stdout: command.stdout,
+        stderr: command.stderr,
+        exitCode: result.exitCode,
+        ...(result.termination ? { termination: result.termination } : {}),
+      };
+      command.completedAt = Date.now();
     } catch (error) {
-      if (command.status === "failed") return;
       command.status = "failed";
       command.error = {
         code: command.controller.signal.aborted
@@ -1142,70 +1125,40 @@ export class MeshExecutionGateway {
       }
       const cwd = resolveMeshExecutionPath(
         session,
-        request.cwd ?? session.directory,
+        request.cwd ?? session.executionRoot,
       );
       const executor = session.executor;
       switch (request.operation) {
-        case "exec": {
-          if (!request.command) {
-            throw new DomainError("mesh_execution_request_invalid", "exec requires a command.");
-          }
-          let result: CommandResult;
-          try {
-            result = await executor.exec(request.command, request.args ?? [], {
-              cwd,
-              timeout: request.timeout,
-              maxOutputBytes: request.maxOutputBytes,
-              env: request.env,
-              signal: operation.signal,
-              logFailures: false,
-            });
-          } catch (error) {
-            if (isCommandOutputLimitError(error)) {
-              throw new DomainError(
-                "mesh_execution_result_too_large",
-                `The ${error.stream} exceeds the mesh execution size limit.`,
-                { cause: error },
-              );
-            }
-            throw error;
-          }
-          assertStringSize(result.stdout, "stdout");
-          assertStringSize(result.stderr, "stderr");
-          return result;
-        }
+        case "exec":
         case "git": {
-          if (!request.args || !request.gitScope) {
-            throw new DomainError(
-              "mesh_execution_request_invalid",
-              "git requires args and gitScope.",
-            );
-          }
-          assertGitCommand(request.args, {
-            scope: request.gitScope,
+          const options = {
+            timeout: request.timeout,
+            maxOutputBytes: request.maxOutputBytes,
             env: request.env,
-          });
-          if (request.gitScope === "managedWorktrees") {
-            const minimumVersion = getManagedWorktreesCommandMinimumVersion(
-              request.args,
-            );
-            if (minimumVersion > MANAGED_WORKTREES_BASE_VERSION) {
-              await requireLocalMeshExecutionCapability(
-                "managedWorktrees",
-                minimumVersion,
-              );
-            }
-          }
+            signal: operation.signal,
+            logFailures: false,
+          };
           let result: CommandResult;
           try {
-            result = await executor.execGit(cwd, request.args, {
-              scope: request.gitScope,
-              timeout: request.timeout,
-              maxOutputBytes: request.maxOutputBytes,
-              env: request.env,
-              signal: operation.signal,
-              logFailures: false,
-            });
+            if (request.operation === "exec") {
+              if (!request.command) {
+                throw new DomainError("mesh_execution_request_invalid", "exec requires a command.");
+              }
+              result = await executor.exec(request.command, request.args ?? [], { cwd, ...options });
+            } else {
+              if (!request.args || !request.gitScope) {
+                throw new DomainError("mesh_execution_request_invalid", "git requires args and gitScope.");
+              }
+              const gitOptions = { scope: request.gitScope, ...options };
+              assertGitCommand(request.args, gitOptions);
+              if (request.gitScope === "managedWorktrees") {
+                const minimumVersion = getManagedWorktreesCommandMinimumVersion(request.args);
+                if (minimumVersion > MANAGED_WORKTREES_BASE_VERSION) {
+                  await requireLocalMeshExecutionCapability("managedWorktrees", minimumVersion);
+                }
+              }
+              result = await executor.execGit(cwd, request.args, gitOptions);
+            }
           } catch (error) {
             if (isCommandOutputLimitError(error)) {
               throw new DomainError(
@@ -1364,12 +1317,6 @@ export class MeshExecutionGateway {
             throw new DomainError(
               "mesh_execution_request_invalid",
               "copyFile requires sourcePath and destinationPath.",
-            );
-          }
-          if (!executor.copyFile) {
-            throw new DomainError(
-              "mesh_execution_operation_unsupported",
-              "The execution host does not support file copying.",
             );
           }
           return await executor.copyFile(
@@ -1572,7 +1519,6 @@ export class MeshExecutionGateway {
       // A same-host stream consumer must be able to acquire the write lock.
       releaseFileOperation();
       return this.trackStream(stream, operation.signal, () => {
-        releaseFileOperation?.();
         operation.cleanup();
         session.inFlight -= 1;
       });
@@ -1601,13 +1547,6 @@ export class MeshExecutionGateway {
     if (session.inFlight >= MESH_EXECUTION_MAX_IN_FLIGHT_REQUESTS) {
       throw new DomainError("mesh_execution_limit_exceeded", "The execution session has too many in-flight requests.");
     }
-    const writeFileStream = session.executor.writeFileStream;
-    if (!writeFileStream) {
-      throw new DomainError(
-        "mesh_execution_operation_unsupported",
-        "The execution host does not support streamed file writes.",
-      );
-    }
     if (signal?.aborted) {
       throw new DomainError("mesh_execution_aborted", "The mesh execution request was aborted.");
     }
@@ -1621,7 +1560,7 @@ export class MeshExecutionGateway {
         session,
         requestedPath,
       );
-      return await writeFileStream.call(session.executor, path, stream, {
+      return await session.executor.writeFileStream(path, stream, {
         append: options?.append,
         expectedOffset: options?.expectedOffset,
         maxBytes: options?.maxBytes,
@@ -1793,14 +1732,3 @@ export class MeshExecutionGateway {
 }
 
 export const meshExecutionGateway = new MeshExecutionGateway();
-
-meshInboundResourceRegistry.register({
-  id: "execution",
-  capabilities: [
-    "commandExecution",
-    "fileOperations",
-    "git",
-    "managedWorktrees",
-  ],
-  close: () => meshExecutionGateway.closeAll(),
-});

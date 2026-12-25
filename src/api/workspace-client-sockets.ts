@@ -263,7 +263,7 @@ class WorkspaceClientSockets {
       throw error;
     }
     return {
-      path: "/api/ws", sessionId: guest.id,
+      path: "/api/ws",
       message: async (data) => await enqueue(Buffer.byteLength(data), async () => {
         const current = await collaborationService.getAuthenticatedGuest(guest.identity.nodeId);
         if (current?.id !== guest.id) {
@@ -323,7 +323,7 @@ class WorkspaceClientSockets {
       input.signal.removeEventListener("abort", abort);
     }
     return {
-      path: "/api/terminal", sessionId: id,
+      path: "/api/terminal",
       message: async (raw) => await this.run(guest, workspaceId, async () => {
         await collaborationService.authorizeInteractiveResource({ kind: "terminal", id, workspaceId });
         const frame = parseFrame(raw, MESH_TERMINAL_MAX_FRAME_BYTES);
@@ -358,7 +358,7 @@ class WorkspaceClientSockets {
       close: (code?: number, reason?: string) => input.socket.close(code, reason),
     };
     return {
-      path: "/api/previews/bridge", sessionId: crypto.randomUUID(),
+      path: "/api/previews/bridge",
       message: async (raw) => await this.run(guest, workspaceId, async () => {
         const frame = parseFrame(raw, 1_048_576);
         if (isReadRecord(frame) && frame["type"] === "hello") {

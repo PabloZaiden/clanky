@@ -11,12 +11,13 @@ interface MeshRuntimeConfiguration {
   workerExecutionEnabled: boolean;
 }
 
-let configuration: MeshRuntimeConfiguration = {
+const controllerConfiguration: MeshRuntimeConfiguration = {
   role: "controller",
   relayOnly: false,
   workerDirectory: null,
   workerExecutionEnabled: false,
 };
+let configuration = controllerConfiguration;
 
 export async function configureMeshRuntime(options: {
   meshWorker: boolean;
@@ -25,12 +26,7 @@ export async function configureMeshRuntime(options: {
   relayOnly?: boolean;
 }): Promise<void> {
   if (!options.meshWorker) {
-    configuration = {
-      role: "controller",
-      relayOnly: false,
-      workerDirectory: null,
-      workerExecutionEnabled: false,
-    };
+    configuration = controllerConfiguration;
     return;
   }
   const directory = resolve(options.workerDirectory?.trim() || process.cwd());

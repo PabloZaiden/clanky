@@ -101,7 +101,7 @@ export function buildMeshIdentityMigrationResponseSigningPayload(
 export async function syncMeshWorkerIdentityMigration(
   worker: MeshWorkerRegistration,
   signal?: AbortSignal,
-): Promise<boolean> {
+): Promise<void> {
   requireMeshRuntimeRole("controller");
   const identity = await ensureLocalMeshNodeIdentity();
   const state = await getLocalMeshSigningMigrationState();
@@ -243,7 +243,6 @@ export async function syncMeshWorkerIdentityMigration(
     workerLegacyRetired: reply.workerLegacyRetired,
     controllerLegacyRetired: controllerRetired,
   });
-  return workerKeyChanged || confirmed;
 }
 
 export async function receiveMeshIdentityMigration(
@@ -309,7 +308,6 @@ export async function receiveMeshIdentityMigration(
           "The controller encryption key upgrade is not permitted.",
         );
       }
-      grant.controllerEncryptionPublicKey = request.controllerEncryptionPublicKey;
     }
     if (workerConfirmed) {
       await confirmControllerGrantWorkerSigningKey(grant, localState.primary.fingerprint);
@@ -373,11 +371,6 @@ export async function receiveMeshIdentityMigration(
         "mesh_peer_not_trusted",
         "The controller grant changed during signing-key migration.",
       );
-    }
-    grant.controllerPublicKey = request.controllerPublicKey;
-    grant.controllerFingerprint = request.controllerFingerprint;
-    if (nextEncryptionKey) {
-      grant.controllerEncryptionPublicKey = nextEncryptionKey;
     }
   }
 

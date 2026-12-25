@@ -70,8 +70,6 @@ export interface MeshCommandExecutorConfig {
   pathStyle: ExecutionPathStyle | null;
   capabilities: ExecutionHostCapabilities;
   managedEnvironment?: Record<string, string>;
-  requestTimeoutMs?: number;
-  fetch?: typeof globalThis.fetch;
 }
 
 export class MeshCommandExecutor implements CommandExecutor {
@@ -368,5 +366,3 @@ export class MeshCommandExecutor implements CommandExecutor {
     void this.client.releaseSession();
   }
 }
-
-export { MeshCommandExecutorClient } from "./mesh-command-executor-client";

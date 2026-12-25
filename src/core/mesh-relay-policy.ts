@@ -114,10 +114,3 @@ export function isMeshRelayRouteAllowed(
     : MESH_RELAY_WORKER_HTTP_ROUTES;
   return routes.get(pathname)?.has(method.toUpperCase()) ?? false;
 }
-
-/** The role that initiates streams served by a node running `localRole`. */
-export function meshRelayInitiatorRole(
-  localRole: MeshRelayPeerRole,
-): MeshRelayPeerRole {
-  return localRole === "controller" ? "worker" : "controller";
-}

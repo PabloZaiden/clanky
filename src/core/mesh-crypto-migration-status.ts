@@ -89,6 +89,25 @@ export async function getMeshCryptoMigrationStatus(): Promise<MeshCryptoMigratio
   let pendingCollaborationInvitations = 0;
   let pendingEnrollmentTokens = 0;
 
+  function peerMigration(
+    signingKey: string, confirmedFingerprint: string | null,
+    protocolVersion: number | null,
+    encryptionKey?: string, tlsCertificate?: string | null,
+  ) {
+    const peerSigningAlgorithm = safeSigningAlgorithm(signingKey);
+    const peerEncryptionAlgorithm = safeEncryptionAlgorithm(encryptionKey);
+    const peerTlsAlgorithm = safeTlsAlgorithm(tlsCertificate);
+    const localKeyConfirmed = confirmedFingerprint === identity.fingerprint;
+    return {
+      peerSigningAlgorithm, peerEncryptionAlgorithm, peerTlsAlgorithm,
+      localKeyConfirmed, protocolVersion,
+      migrated: peerSigningAlgorithm === "p384"
+        && (peerEncryptionAlgorithm === null || peerEncryptionAlgorithm === "p384")
+        && (peerTlsAlgorithm === null || peerTlsAlgorithm === "p384")
+        && localKeyConfirmed,
+    };
+  }
+
   if (role === "controller") {
     const workers = await db.all<{
       worker_node_id: string;
@@ -117,24 +136,15 @@ export async function getMeshCryptoMigrationStatus(): Promise<MeshCryptoMigratio
     );
 
     for (const worker of workers) {
-      const peerSigningAlgorithm = safeSigningAlgorithm(worker.worker_public_key);
-      const peerEncryptionAlgorithm = safeEncryptionAlgorithm(worker.worker_encryption_public_key);
-      const peerTlsAlgorithm = safeTlsAlgorithm(worker.worker_tls_certificate);
-      const localKeyConfirmed = worker.controller_key_confirmed_fingerprint === identity.fingerprint;
-      const migrated = peerSigningAlgorithm === "p384"
-        && (peerEncryptionAlgorithm === null || peerEncryptionAlgorithm === "p384")
-        && (peerTlsAlgorithm === null || peerTlsAlgorithm === "p384")
-        && localKeyConfirmed;
       items.push({
         id: worker.worker_node_id,
         name: worker.display_name?.trim() || worker.worker_instance_name,
         kind: worker.registration_scope === "workspace" ? "workspace-worker" : "worker",
-        peerSigningAlgorithm,
-        peerEncryptionAlgorithm,
-        peerTlsAlgorithm,
-        localKeyConfirmed,
-        protocolVersion: worker.worker_negotiated_protocol_version,
-        migrated,
+        ...peerMigration(
+          worker.worker_public_key, worker.controller_key_confirmed_fingerprint,
+          worker.worker_negotiated_protocol_version,
+          worker.worker_encryption_public_key, worker.worker_tls_certificate,
+        ),
       });
     }
 
@@ -154,18 +164,14 @@ export async function getMeshCryptoMigrationStatus(): Promise<MeshCryptoMigratio
     );
 
     for (const relay of relays) {
-      const peerSigningAlgorithm = safeSigningAlgorithm(relay.relay_public_key);
-      const localKeyConfirmed = relay.controller_key_confirmed_fingerprint === identity.fingerprint;
       items.push({
         id: relay.name,
         name: relay.name,
         kind: "relay",
-        peerSigningAlgorithm,
-        peerEncryptionAlgorithm: null,
-        peerTlsAlgorithm: null,
-        localKeyConfirmed,
-        protocolVersion: relay.relay_negotiated_protocol_version,
-        migrated: peerSigningAlgorithm === "p384" && localKeyConfirmed,
+        ...peerMigration(
+          relay.relay_public_key, relay.controller_key_confirmed_fingerprint,
+          relay.relay_negotiated_protocol_version,
+        ),
       });
     }
 
@@ -186,18 +192,11 @@ export async function getMeshCryptoMigrationStatus(): Promise<MeshCryptoMigratio
     );
 
     for (const guest of guests) {
-      const peerSigningAlgorithm = safeSigningAlgorithm(guest.public_key);
-      const localKeyConfirmed = guest.controller_key_confirmed_fingerprint === identity.fingerprint;
       items.push({
         id: guest.id,
         name: guest.name,
         kind: "collaboration-guest",
-        peerSigningAlgorithm,
-        peerEncryptionAlgorithm: null,
-        peerTlsAlgorithm: null,
-        localKeyConfirmed,
-        protocolVersion: null,
-        migrated: peerSigningAlgorithm === "p384" && localKeyConfirmed,
+        ...peerMigration(guest.public_key, guest.controller_key_confirmed_fingerprint, null),
       });
     }
 
@@ -250,24 +249,15 @@ export async function getMeshCryptoMigrationStatus(): Promise<MeshCryptoMigratio
     );
 
     for (const controller of controllers) {
-      const peerSigningAlgorithm = safeSigningAlgorithm(controller.controller_public_key);
-      const peerEncryptionAlgorithm = safeEncryptionAlgorithm(controller.controller_encryption_public_key);
-      const peerTlsAlgorithm = safeTlsAlgorithm(controller.controller_tls_certificate);
-      const localKeyConfirmed = controller.worker_key_confirmed_fingerprint === identity.fingerprint;
-      const migrated = peerSigningAlgorithm === "p384"
-        && (peerEncryptionAlgorithm === null || peerEncryptionAlgorithm === "p384")
-        && (peerTlsAlgorithm === null || peerTlsAlgorithm === "p384")
-        && localKeyConfirmed;
       items.push({
         id: controller.controller_node_id,
         name: controller.controller_instance_name,
         kind: "controller",
-        peerSigningAlgorithm,
-        peerEncryptionAlgorithm,
-        peerTlsAlgorithm,
-        localKeyConfirmed,
-        protocolVersion: controller.controller_negotiated_protocol_version,
-        migrated,
+        ...peerMigration(
+          controller.controller_public_key, controller.worker_key_confirmed_fingerprint,
+          controller.controller_negotiated_protocol_version,
+          controller.controller_encryption_public_key, controller.controller_tls_certificate,
+        ),
       });
     }
   }

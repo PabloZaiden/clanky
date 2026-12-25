@@ -16,7 +16,6 @@ import {
 import { createMeshRelayInboundHandler, type MeshRelayInboundOptions } from "./mesh-relay-inbound";
 import { setMeshRelayTransport } from "./mesh-peer-transport";
 import { createMeshRelayPeerTransport } from "./mesh-relay-transport";
-export { MESH_RELAY_RECONNECT_BASE_DELAY_MS, MESH_RELAY_RECONNECT_MAX_DELAY_MS } from "../client-sdk/collaboration/relay-manager";
 
 const log = createLogger("core:mesh-relay-connector-manager");
 
@@ -25,8 +24,7 @@ export interface MeshRelayConnectionRequest extends Omit<PortableConnectionReque
   openWorkspaceClientSocket?: MeshRelayInboundOptions["openWorkspaceClientSocket"];
 }
 
-export interface MeshRelayConnectorManagerOptions extends Omit<PortableManagerOptions, "identity"> {
-  identity?: PortableManagerOptions["identity"];
+export interface MeshRelayConnectorManagerOptions extends PortableManagerOptions {
   manageTransport?: boolean;
 }
 
@@ -36,14 +34,12 @@ export class MeshRelayConnectorManager {
   constructor(private readonly options: MeshRelayConnectorManagerOptions = {}) {
     this.lifecycle = new PortableRelayManager({
       ...options,
-      ...(options.identity ? { identity: options.identity } : {}),
       logger: options.logger ?? log,
       createConnector: options.createConnector ?? createMeshNodeRelayConnector,
     });
   }
 
   get status() { return this.lifecycle.status; }
-  get authorization() { return this.lifecycle.authorization; }
   get activeConfig() { return this.lifecycle.activeConfig; }
 
   start(request: MeshRelayConnectionRequest): void {

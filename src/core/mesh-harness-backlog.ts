@@ -61,7 +61,7 @@ export class MeshHarnessBacklog {
     return { executionId: this.executionId, sequence: this.sequence, acknowledgedSequence: this.acknowledged };
   }
 
-  append(event: HarnessEvent): HarnessEvent {
+  append(event: HarnessEvent): void {
     this.assertOpen();
     const scope = event.scope.kind === "child" ? event.scope.activityId : "principal";
     let text = this.text.get(scope);
@@ -99,7 +99,6 @@ export class MeshHarnessBacklog {
       throw this.storageFailed(error);
     }
     this.wake();
-    return delivered;
   }
 
   detach(): void {

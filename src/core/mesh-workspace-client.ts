@@ -33,7 +33,16 @@ export type MeshWorkspaceClientOptions = CollaborationRoute & {
   logger?: CollaborationClientLogger;
   onStatusChange?(status: MeshRelayConnectorStatus): void;
   onControllerIdentityMigrated?(next: { publicKey: string; fingerprint: string }): Promise<void> | void;
-  onRelayIdentityMigrated?(next: { relayUrl: string; previousFingerprint: string; nextFingerprint: string }): Promise<void> | void;
+  onRelayIdentityMigrated?(next: { nextFingerprint: string }): Promise<void> | void;
+}
+
+interface WorkspaceStreamInput {
+  kind: "http" | "socket" | "probe";
+  method?: string;
+  path: string;
+  headers: Record<string, string>;
+  signal?: AbortSignal;
+  identity?: MeshRelayConnectorIdentity;
 }
 
 export class MeshWorkspaceClient {
@@ -123,8 +132,6 @@ export class MeshWorkspaceClient {
           throw new DomainError("collaboration_relay_incompatible", "The relay does not support the invited controller and workspace client protocol.");
         }
         await this.options.onRelayIdentityMigrated?.({
-          relayUrl,
-          previousFingerprint: previousRelayFingerprint,
           nextFingerprint: descriptor.fingerprint,
         });
         this.relayFingerprint = descriptor.fingerprint;
@@ -235,14 +242,7 @@ export class MeshWorkspaceClient {
     });
   }
 
-  private async openStream(input: {
-    kind: "http" | "socket" | "probe";
-    method?: string;
-    path: string;
-    headers: Record<string, string>;
-    signal?: AbortSignal;
-    identity?: MeshRelayConnectorIdentity;
-  }): Promise<MeshRelayDataStream> {
+  private async openStream(input: WorkspaceStreamInput): Promise<MeshRelayDataStream> {
     if (!this.started) {
       throw new DomainError("collaboration_disconnected", "The workspace controller is disconnected.");
     }
@@ -258,14 +258,7 @@ export class MeshWorkspaceClient {
     }
   }
 
-  private async openRuntimeStream(input: {
-    kind: "http" | "socket" | "probe";
-    method?: string;
-    path: string;
-    headers: Record<string, string>;
-    signal?: AbortSignal;
-    identity?: MeshRelayConnectorIdentity;
-  }): Promise<MeshRelayDataStream> {
+  private async openRuntimeStream(input: WorkspaceStreamInput): Promise<MeshRelayDataStream> {
     try {
       const signal = input.signal
         ? AbortSignal.any([input.signal, this.lifetime.signal])

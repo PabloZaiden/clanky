@@ -11,7 +11,8 @@
  */
 
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import type { HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
+import type { WorkerMcpStdioTarget } from "@/contracts/schemas/workspace-mcp";
+import type { HarnessMcpProxyEndpoint, HarnessMcpStdioEndpoint } from "@/shared/workspace-mcp";
 import type {
   WorkspaceMcpProxyRefreshResult,
   WorkspaceMcpProxyTarget,
@@ -75,6 +76,19 @@ function jsonRpcErrorResponse(
     },
     { status: httpStatus },
   );
+}
+
+export function toHarnessMcpStdioEndpoint(target: WorkerMcpStdioTarget): HarnessMcpStdioEndpoint {
+  return {
+    transport: "stdio",
+    serverId: target.serverId,
+    serverKey: target.serverKey,
+    name: target.name,
+    command: target.command,
+    args: target.args,
+    ...(target.cwd ? { cwd: target.cwd } : {}),
+    env: target.env,
+  };
 }
 
 export class WorkerMcpProxy {

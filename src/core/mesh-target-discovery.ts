@@ -9,7 +9,6 @@ import {
 } from "@/shared/mesh";
 import {
   MESH_RELAY_DESCRIPTOR_PATH,
-  normalizeMeshRelayOrigin,
   type MeshWellKnownDescriptor,
 } from "@/shared/mesh-relay";
 import {
@@ -102,23 +101,15 @@ export async function readBoundedDescriptor(
 
 export async function discoverMeshEnrollmentTarget(
   target: string,
-  options: {
-    fetchFn?: typeof fetch;
-    timeoutMs?: number;
-    maxBytes?: number;
-  } = {},
+  options: { fetchFn?: typeof fetch } = {},
 ): Promise<{
   target: string;
   descriptor: MeshWellKnownDescriptor;
-  runtimeSnapshotVersion: number;
   negotiatedProtocolVersion: MeshProtocolVersion;
 }> {
   const normalizedTarget = normalizeMeshEnrollmentTarget(target);
   const controller = new AbortController();
-  const timer = setTimeout(
-    () => controller.abort(),
-    options.timeoutMs ?? MESH_TARGET_DISCOVERY_TIMEOUT_MS,
-  );
+  const timer = setTimeout(() => controller.abort(), MESH_TARGET_DISCOVERY_TIMEOUT_MS);
   timer.unref?.();
   try {
     const response = await (options.fetchFn ?? fetch)(
@@ -141,10 +132,7 @@ export async function discoverMeshEnrollmentTarget(
         { details: { status: response.status } },
       );
     }
-    const body = await readBoundedDescriptor(
-      response,
-      options.maxBytes ?? MESH_TARGET_DISCOVERY_MAX_BYTES,
-    );
+    const body = await readBoundedDescriptor(response, MESH_TARGET_DISCOVERY_MAX_BYTES);
     let raw: unknown;
     try {
       raw = JSON.parse(body) as unknown;
@@ -164,17 +152,6 @@ export async function discoverMeshEnrollmentTarget(
         "The Mesh target descriptor is incompatible or invalid.",
         { cause: parsed.error },
       );
-    }
-    if (parsed.data.role === "relay") {
-      try {
-        normalizeMeshRelayOrigin(normalizedTarget);
-      } catch (error) {
-        throw new DomainError(
-          "mesh_enrollment_relay_url_insecure",
-          "Remote Mesh relay targets must use HTTPS.",
-          { cause: error },
-        );
-      }
     }
     const advertisedSnapshotVersion = Number(
       response.headers.get(MESH_RUNTIME_SNAPSHOT_HEADER),
@@ -197,8 +174,7 @@ export async function discoverMeshEnrollmentTarget(
     if (!negotiated) throw new DomainError("mesh_enrollment_discovery_invalid", "The controller, relay and worker have no mutually supported generation.");
     return {
       target: normalizedTarget,
-      descriptor: parsed.data,
-      runtimeSnapshotVersion,
+      descriptor,
       negotiatedProtocolVersion: negotiated,
     };
   } catch (error) {

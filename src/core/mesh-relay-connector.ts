@@ -38,7 +38,6 @@ import {
   type MeshRelayPeerRole,
   type MeshRelayStreamKind,
   type MeshRelayStreamOfferFrame,
-  type MeshRelayWorkerStatus,
 } from "@/shared/mesh-relay";
 import {
   MESH_PROTOCOL_VERSION,
@@ -55,7 +54,6 @@ import {
 import {
   MeshRelayDataStream,
   openMeshRelayDataStream,
-  MESH_RELAY_DATA_OPEN_TIMEOUT_MS,
 } from "./mesh-relay-data-stream";
 import { MeshRelayStreamError } from "./mesh-relay-errors";
 
@@ -96,10 +94,9 @@ export interface MeshRelayConnectorConfig {
 export type MeshRelayConnectorIdentity = CollaborationSigningIdentity;
 
 export interface MeshRelayOfferContext {
-  role: MeshRelayPeerRole;
   relayUrl: string;
   /** Dial the receiving side of the offered stream and consume `stream.ready`. */
-  openDataStream(timeoutMs?: number): Promise<MeshRelayDataStream>;
+  openDataStream(): Promise<MeshRelayDataStream>;
   /** Report the served HTTP status so the relay can audit the stream. */
   reportStatus(status: number): void;
 }
@@ -117,7 +114,6 @@ export interface MeshRelayStreamRequestInput {
   path: string;
   headers: Record<string, string>;
   targetNodeId?: string;
-  timeoutMs?: number;
   signal?: AbortSignal;
 }
 
@@ -127,11 +123,6 @@ export interface MeshRelayConnectorOptions {
   identity: MeshRelayConnectorIdentity | (() => Promise<MeshRelayConnectorIdentity>);
   logger?: CollaborationClientLogger;
   socketFactory?: MeshRelayClientSocketFactory;
-  connectTimeoutMs?: number;
-  heartbeatTimeoutMs?: number;
-  streamRequestTimeoutMs?: number;
-  dataOpenTimeoutMs?: number;
-  authorizationTimeoutMs?: number;
   onStatusChange?(status: MeshRelayConnectorStatus): void;
   onAuthenticated?(frame: MeshRelayAuthOkFrame): void;
   onClosed?(info: { code: number; reason: string }): void;
@@ -165,12 +156,8 @@ function controlUrl(
   ).toString();
 }
 
-function controlFrameBytes(frame: MeshRelayClientControlFrame): number {
-  return utf8ByteLength(JSON.stringify(frame));
-}
-
-function authorizationIdentityBytes(identity: MeshRelayPeerIdentity): number {
-  return utf8ByteLength(JSON.stringify(identity));
+function serializedBytes(value: MeshRelayClientControlFrame | MeshRelayPeerIdentity): number {
+  return utf8ByteLength(JSON.stringify(value));
 }
 
 export interface ValidatedMeshRelayAuthorization {
@@ -229,7 +216,7 @@ export async function validateMeshRelayAuthorization(
     }
     nodeIds.add(worker.nodeId);
     fingerprints.add(worker.fingerprint);
-    identityBytes += authorizationIdentityBytes(worker);
+    identityBytes += serializedBytes(worker);
     if (identityBytes > MESH_RELAY_MAX_AUTHORIZATION_STAGED_BYTES) {
       throw new MeshRelayStreamError(
         "mesh_relay_authorization_too_large",
@@ -254,7 +241,7 @@ export function chunkMeshRelayAuthorization(
 ): MeshRelayPeerIdentity[][] {
   const chunks: MeshRelayPeerIdentity[][] = [];
   let current: MeshRelayPeerIdentity[] = [];
-  const emptyFrameBytes = controlFrameBytes({
+  const emptyFrameBytes = serializedBytes({
     protocolVersion,
     type: "authorization.chunk",
     transactionId,
@@ -263,7 +250,7 @@ export function chunkMeshRelayAuthorization(
   });
   let currentBytes = emptyFrameBytes;
   for (const worker of workers) {
-    const workerBytes = authorizationIdentityBytes(worker);
+    const workerBytes = serializedBytes(worker);
     const separatorBytes = current.length > 0 ? 1 : 0;
     if (
       currentBytes + separatorBytes + workerBytes
@@ -273,7 +260,7 @@ export function chunkMeshRelayAuthorization(
       currentBytes += separatorBytes + workerBytes;
       continue;
     }
-    if (current.length === 0) {
+    if (emptyFrameBytes + workerBytes > MESH_RELAY_MAX_CONTROL_FRAME_BYTES) {
       throw new MeshRelayStreamError(
         "mesh_relay_authorization_identity_too_large",
         `Worker "${worker.nodeId}" cannot fit in a Mesh relay control frame.`,
@@ -283,13 +270,6 @@ export function chunkMeshRelayAuthorization(
     chunks.push(current);
     current = [worker];
     currentBytes = emptyFrameBytes + workerBytes;
-    if (currentBytes > MESH_RELAY_MAX_CONTROL_FRAME_BYTES) {
-      throw new MeshRelayStreamError(
-        "mesh_relay_authorization_identity_too_large",
-        `Worker "${worker.nodeId}" cannot fit in a Mesh relay control frame.`,
-        { status: 413 },
-      );
-    }
   }
   if (current.length > 0) {
     chunks.push(current);
@@ -326,16 +306,8 @@ export class MeshRelayConnector {
     return this.state;
   }
 
-  get config(): MeshRelayConnectorConfig {
-    return this.options.config;
-  }
-
   get authorization(): MeshRelayAuthOkFrame | undefined {
     return this.authFrame;
-  }
-
-  get workerStatus(): MeshRelayWorkerStatus | undefined {
-    return this.authFrame?.workerStatus;
   }
 
   /** Open and authenticate the control connection exactly once. */
@@ -401,7 +373,7 @@ export class MeshRelayConnector {
         { status: 504 },
       ));
       this.close(4410, "Mesh relay authentication timed out");
-    }, this.options.connectTimeoutMs ?? MESH_RELAY_CONNECT_TIMEOUT_MS);
+    }, MESH_RELAY_CONNECT_TIMEOUT_MS);
     this.connectTimer.unref?.();
     return await connected;
   }
@@ -496,8 +468,7 @@ export class MeshRelayConnector {
           "The Mesh relay did not acknowledge the worker authorization.",
           { status: 504 },
         ));
-      }, this.options.authorizationTimeoutMs
-        ?? MESH_RELAY_AUTHORIZATION_TIMEOUT_MS);
+      }, MESH_RELAY_AUTHORIZATION_TIMEOUT_MS);
       timer.unref?.();
       this.pendingAuthorizations.set(transactionId, {
         resolve,
@@ -587,9 +558,6 @@ export class MeshRelayConnector {
       );
     }
     const requestId = crypto.randomUUID();
-    const timeoutMs = input.timeoutMs
-      ?? this.options.streamRequestTimeoutMs
-      ?? MESH_RELAY_STREAM_REQUEST_TIMEOUT_MS;
     let abortTicket: (() => void) | undefined;
     let requestSent = false;
     const ticketed = new Promise<ReturnType<typeof MeshRelayStreamTicketFrameSchema.parse>>(
@@ -607,7 +575,7 @@ export class MeshRelayConnector {
             "The Mesh relay did not issue a stream ticket in time.",
             { status: 504 },
           ));
-        }, timeoutMs);
+        }, MESH_RELAY_STREAM_REQUEST_TIMEOUT_MS);
         timer.unref?.();
         this.pendingTickets.set(requestId, { resolve, reject, timer });
         abortTicket = (): void => {
@@ -676,7 +644,6 @@ export class MeshRelayConnector {
         streamId: ticket.streamId,
         protocolVersion: ticket.protocolVersion,
         logger: this.log,
-        timeoutMs: this.options.dataOpenTimeoutMs ?? MESH_RELAY_DATA_OPEN_TIMEOUT_MS,
         ...(input.signal ? { signal: input.signal } : {}),
         ...(this.options.socketFactory
           ? { socketFactory: this.options.socketFactory }
@@ -1097,18 +1064,14 @@ export class MeshRelayConnector {
       return;
     }
     const context: MeshRelayOfferContext = {
-      role: this.options.config.role,
       relayUrl,
-      openDataStream: async (timeoutMs?: number) => await openMeshRelayDataStream({
+      openDataStream: async () => await openMeshRelayDataStream({
         relayUrl,
         ticket: offer.ticket,
         credential: offer.credential,
         requestId: offer.requestId,
         streamId: offer.streamId,
         protocolVersion: offer.protocolVersion,
-        timeoutMs: timeoutMs
-          ?? this.options.dataOpenTimeoutMs
-          ?? MESH_RELAY_DATA_OPEN_TIMEOUT_MS,
         ...(this.options.socketFactory
           ? { socketFactory: this.options.socketFactory }
           : {}),
@@ -1126,9 +1089,8 @@ export class MeshRelayConnector {
   }
 
   private startHeartbeatMonitor(): void {
-    const timeoutMs = this.options.heartbeatTimeoutMs ?? MESH_RELAY_HEARTBEAT_TIMEOUT_MS;
     this.heartbeatMonitor = setInterval(() => {
-      if (Date.now() - this.lastServerFrameAt <= timeoutMs) {
+      if (Date.now() - this.lastServerFrameAt <= MESH_RELAY_HEARTBEAT_TIMEOUT_MS) {
         return;
       }
       this.log.warn("The Mesh relay control connection went silent", {

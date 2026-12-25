@@ -24,7 +24,7 @@ import { workspaceMcpService } from "./workspace-mcp-service";
 import { workspaceSecretService } from "./workspace-secret-service";
 import { workspaceMcpEventEmitter, harnessEventEmitter } from "./event-emitter";
 import type { WorkspaceSecretResolver } from "@/shared/harness-secrets";
-import { WorkerMcpProxy } from "./worker-mcp-proxy";
+import { toHarnessMcpStdioEndpoint, WorkerMcpProxy } from "./worker-mcp-proxy";
 import { computeWorkspaceMcpSignature, type HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
 import { MeshHarnessBackend } from "../backends/mesh-harness-backend";
 import { createLogger } from "@pablozaiden/webapp/server";
@@ -501,16 +501,7 @@ export class ChatSessionService implements ChatSessionPort {
                 endpoints.push(...localProxy.getEndpoints());
               }
               for (const target of stdioTargets) {
-                endpoints.push({
-                  transport: "stdio",
-                  serverId: target.serverId,
-                  serverKey: target.serverKey,
-                  name: target.name,
-                  command: target.command,
-                  args: target.args,
-                  ...(target.cwd ? { cwd: target.cwd } : {}),
-                  env: target.env,
-                });
+                endpoints.push(toHarnessMcpStdioEndpoint(target));
               }
               mcpServers = endpoints;
             }

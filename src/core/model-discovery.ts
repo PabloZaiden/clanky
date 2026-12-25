@@ -75,20 +75,16 @@ export function invalidateModelsForExecutionHost(
   const targetAdapter = provider ? getHarnessAdapterForProvider(provider) : undefined;
   const invalidateCache = <T>(cache: Map<string, TimedCacheEntry<T>>): void => {
     for (const key of cache.keys()) {
-      try {
-        const parsed = JSON.parse(key) as unknown[];
-        if (!Array.isArray(parsed) || parsed[0] !== ownerUserId) continue;
-        const scope = parsed[2];
-        const keyBinding = scope === "workspace" ? parsed[4] : scope === "execution-host" ? parsed[3] : null;
-        const keyAgent = scope === "workspace" ? parsed[5] : scope === "execution-host" ? parsed[4] : null;
-        if (!sameExecutionHostBinding(keyBinding, binding)) continue;
-        if (targetAdapter && (!keyAgent || typeof keyAgent !== "object" || (keyAgent as Record<string, unknown>)["adapter"] !== targetAdapter)) {
-          continue;
-        }
-        cache.delete(key);
-      } catch {
-        // Ignore unparseable keys.
+      const parsed = JSON.parse(key) as unknown[];
+      if (parsed[0] !== ownerUserId) continue;
+      const scope = parsed[2];
+      const keyBinding = scope === "workspace" ? parsed[4] : scope === "execution-host" ? parsed[3] : null;
+      const keyAgent = scope === "workspace" ? parsed[5] : scope === "execution-host" ? parsed[4] : null;
+      if (!sameExecutionHostBinding(keyBinding, binding)) continue;
+      if (targetAdapter && (!keyAgent || typeof keyAgent !== "object" || (keyAgent as Record<string, unknown>)["adapter"] !== targetAdapter)) {
+        continue;
       }
+      cache.delete(key);
     }
   };
   invalidateCache(modelListCache);
@@ -123,20 +119,6 @@ export interface ModelValidationResult {
   errorCode?: "model_not_enabled" | "model_not_found" | "provider_not_found" | "validation_failed";
 }
 
-export async function getModelsForWorkspace(
-  workspaceId: string,
-  workspaceOverride?: Workspace,
-): Promise<ModelInfo[]> {
-  const workspace = workspaceOverride ?? await workspaceManager.getWorkspace(workspaceId);
-  if (!workspace) {
-    throw new DomainError("workspace_not_found", `Workspace not found: ${workspaceId}`, {
-      details: { workspaceId },
-    });
-  }
-
-  return await getModelsForDirectory(workspace, workspace.directory);
-}
-
 export async function getModelsForExecutionHost(
   binding: ExecutionHostBinding,
   directory: string,
@@ -159,10 +141,17 @@ export async function getModelsForExecutionHost(
   return models;
 }
 
-export async function getModelsForDirectory(
-  workspace: Workspace,
-  directory: string,
+export async function getModelsForWorkspace(
+  workspaceId: string,
+  workspaceOverride?: Workspace,
 ): Promise<ModelInfo[]> {
+  const workspace = workspaceOverride ?? await workspaceManager.getWorkspace(workspaceId);
+  if (!workspace) {
+    throw new DomainError("workspace_not_found", `Workspace not found: ${workspaceId}`, {
+      details: { workspaceId },
+    });
+  }
+  const directory = workspace.directory;
   const cacheKey = await getWorkspaceCatalogCacheKey(workspace, directory);
   const cached = getCacheValue(modelListCache, cacheKey);
   if (cached) {
@@ -185,17 +174,9 @@ export async function getModelsForDirectory(
 }
 
 export async function getModelVariantsForWorkspace(
-  workspaceId: string,
+  workspace: Workspace,
   modelID: string,
-  workspaceOverride?: Workspace,
 ): Promise<string[]> {
-  const workspace = workspaceOverride ?? await workspaceManager.getWorkspace(workspaceId);
-  if (!workspace) {
-    throw new DomainError("workspace_not_found", `Workspace not found: ${workspaceId}`, {
-      details: { workspaceId },
-    });
-  }
-
   const directory = workspace.directory;
   const cacheKey = await getWorkspaceCatalogCacheKey(workspace, directory, modelID);
   const cached = getCacheValue(modelVariantCache, cacheKey);
@@ -205,7 +186,7 @@ export async function getModelVariantsForWorkspace(
 
   const variants = await backendManager.withWorkspaceBackend(
     {
-      workspaceId,
+      workspaceId: workspace.id,
       directory,
       settings: workspace.serverSettings,
       expectedBinding: workspace.executionHostBinding,
