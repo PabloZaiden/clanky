@@ -13,7 +13,7 @@ function shellArg(value: string): string {
 
 export function getPreviewWorkspaceReference(workspace: Workspace, workspaces: Workspace[]): string {
   const workspaceName = workspace.name.trim();
-  if (!workspaceName) {
+  if (!workspaceName || workspaceName.startsWith("--")) {
     return workspace.id;
   }
   const sameNameCount = workspaces.filter((candidate) => candidate.name.trim() === workspaceName).length;
@@ -25,7 +25,7 @@ export function getPreviewServerReference(
   servers: ExecutionHostDescriptor[],
 ): string {
   const serverName = server.name.trim();
-  if (!serverName) {
+  if (!serverName || serverName.startsWith("--")) {
     return getExecutionHostSourceId(server.ref);
   }
   const sameNameCount = servers.filter((candidate) => candidate.name.trim() === serverName).length;

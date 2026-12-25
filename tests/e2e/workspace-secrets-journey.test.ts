@@ -518,15 +518,16 @@ test("workspace secrets API, interactive auto-resolution, multiline PEM, rotatio
 });
 
 test("Mesh worker workspaces list, auto-resolve, and rotate saved secrets over live Mesh RPC", async () => {
-  const directory = await realpath(await mkdtemp(join(tmpdir(), "clanky-e2e-mesh-secrets-")));
-  const home = join(directory, "home");
-  const providerBin = join(directory, "provider-bin");
-  await mkdir(home, { recursive: true });
-  await installExternalNativeCopilotProvider(providerBin);
-  const command = await compiledClankyCommand();
   const nodes: ManagedMeshNode[] = [];
   let failure: unknown;
+  const tempDirectory = await mkdtemp(join(tmpdir(), "clanky-e2e-mesh-secrets-"));
   try {
+    const directory = await realpath(tempDirectory);
+    const home = join(directory, "home");
+    const providerBin = join(directory, "provider-bin");
+    await mkdir(home, { recursive: true });
+    await installExternalNativeCopilotProvider(providerBin);
+    const command = await compiledClankyCommand();
     const controller = await startMeshNode({
       role: "controller",
       command,
@@ -645,6 +646,6 @@ test("Mesh worker workspaces list, auto-resolve, and rotate saved secrets over l
       }
     }
     await Promise.allSettled(nodes.map((node) => stopMeshNode(node)));
-    await rm(directory, { recursive: true, force: true });
+    await rm(tempDirectory, { recursive: true, force: true });
   }
 });

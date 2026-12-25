@@ -92,8 +92,22 @@ function hasSvgSignature(bytes: Uint8Array): boolean {
     return false;
   }
 
-  const text = new TextDecoder().decode(bytes.subarray(0, 4096)).replace(/^\uFEFF/, "").trimStart();
-  return /^(?:<\?xml\b[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg(?:\s|>)/i.test(text);
+  let text = new TextDecoder().decode(bytes.subarray(0, 4096)).trimStart()
+    .replace(/^<\?xml\b[^>]*>\s*/i, "");
+  let seenDoctype = false;
+  while (text.startsWith("<!")) {
+    if (text.startsWith("<!--")) {
+      const end = text.indexOf("-->", 4);
+      if (end === -1) return false;
+      text = text.slice(end + 3).trimStart();
+    } else {
+      const doctype = /^<!DOCTYPE\s+svg(?:\s+[^<>]*)?>/i.exec(text);
+      if (seenDoctype || !doctype) return false;
+      seenDoctype = true;
+      text = text.slice(doctype[0].length).trimStart();
+    }
+  }
+  return /^<svg(?:\s|\/?>)/i.test(text);
 }
 
 export function detectBrowserImageMimeType(

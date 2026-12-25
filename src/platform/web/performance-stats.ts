@@ -173,6 +173,8 @@ export function performanceHttpPhase(url: string, method?: string): HttpPhase | 
   if (path.endsWith("/api/config")) return "config";
   if (path.endsWith("/api/chats")) return "chats";
   if (/\/api\/chats\/[^/]+\/snapshot$/.test(path)) return "chat-snapshot";
+  // Resource timings omit the method, so exclude the import route before matching chat IDs.
+  if (path.endsWith("/api/chats/import-cli-session")) return;
   if (/\/api\/chats\/[^/]+$/.test(path)) return "chat-summary";
   if (path.endsWith("/api/workspaces")) return "workspaces";
   if (path.endsWith("/api/automations")) return "automations";
