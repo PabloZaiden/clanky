@@ -21,9 +21,13 @@ export async function getDiff(
 async function getDiffForBase(
   executor: CommandExecutor,
   directory: string,
-  diffBase: string
+  diffBase: string,
+  replacementPath?: string,
 ): Promise<FileDiff[]> {
-  const args = ["diff", "--no-ext-diff", "--no-textconv", "--find-renames", "--raw", "--numstat", "-z", diffBase, "--"];
+  const args = [
+    "diff", "--no-ext-diff", "--no-textconv", "--find-renames", "--raw", "--numstat", "-z",
+    ...(replacementPath ? replacementTarget(diffBase, replacementPath) : [diffBase, "--"]),
+  ];
   const result = await runGitCommand(executor, directory, args);
   if (!result.success) {
     throw gitError("Failed to get diff", result, args);
@@ -113,6 +117,19 @@ async function getWorkingTreeDiffBase(
   return { repository, base, baseRef };
 }
 
+async function getUntrackedPaths(executor: CommandExecutor, repository: string): Promise<Set<string>> {
+  const args = ["ls-files", "--others", "--exclude-standard", "-z"];
+  const result = await runGitCommand(executor, repository, args);
+  if (!result.success) throw gitError("Failed to read untracked files", result, args);
+  return new Set(result.stdout.split("\0").filter(Boolean));
+}
+
+// After `git rm --cached`, compare the base blob directly with the remaining
+// working copy so the index deletion doesn't hide it or create a second row.
+function replacementTarget(base: string, path: string): string[] {
+  return [`${base}:${path}`, "--", `:(literal)${path}`];
+}
+
 export async function getWorkingTreeDiff(
   executor: CommandExecutor,
   directory: string,
@@ -122,11 +139,17 @@ export async function getWorkingTreeDiff(
   const { repository, base, baseRef } = baseCommit
     ? { repository: directory, base: baseCommit, baseRef: baseBranch }
     : await getWorkingTreeDiffBase(executor, directory, baseBranch);
-  const files = await getDiffForBase(executor, repository, base);
-  const untrackedArgs = ["ls-files", "--others", "--exclude-standard", "-z"];
-  const untracked = await runGitCommand(executor, repository, untrackedArgs);
-  if (!untracked.success) throw gitError("Failed to read untracked files", untracked, untrackedArgs);
-  for (const path of untracked.stdout.split("\0").filter(Boolean)) {
+  const tracked = await getDiffForBase(executor, repository, base);
+  const untracked = await getUntrackedPaths(executor, repository);
+  const files: FileDiff[] = [];
+  for (const file of tracked) {
+    if (file.status === "deleted" && untracked.delete(file.path)) {
+      files.push(...await getDiffForBase(executor, repository, base, file.path));
+    } else {
+      files.push(file);
+    }
+  }
+  for (const path of untracked) {
     files.push({ path, status: "added", additions: null, deletions: null });
   }
   return { files, base, baseRef };
@@ -143,26 +166,30 @@ export async function getWorkingTreeFileDiff(
   if (!root.success) throw gitError("Failed to locate the repository", root, rootArgs);
   const repository = root.stdout.trim();
   const tracked = (await getDiffForBase(executor, repository, base)).find((file) => file.path === path);
+  const untracked = (!tracked || tracked.status === "deleted")
+    && (await getUntrackedPaths(executor, repository)).has(path);
+  if (!tracked && !untracked) return null;
+  let target: string[];
   if (!tracked) {
-    const args = ["ls-files", "--others", "--exclude-standard", "-z"];
-    const untracked = await runGitCommand(executor, repository, args);
-    if (!untracked.success) throw gitError("Failed to read untracked files", untracked, args);
-    if (!untracked.stdout.split("\0").includes(path)) return null;
+    target = ["--", "/dev/null", path];
+  } else if (untracked) {
+    target = replacementTarget(base, path);
+    tracked.status = "modified";
+  } else {
+    target = [base, "--", `:(literal)${path}`];
+    if (tracked.oldPath) target.push(`:(literal)${tracked.oldPath}`);
   }
-  const paths = tracked
-    ? [path, ...(tracked.oldPath ? [tracked.oldPath] : [])].map((name) => `:(literal)${name}`)
-    : ["/dev/null", path];
   const args = [
     "diff",
     ...(!tracked ? ["--no-index"] : ["--find-renames"]),
     "--no-ext-diff", "--no-textconv", "--no-color", "--numstat", "--patch", "-z",
-    ...(tracked ? [base] : []), "--",
-    ...paths,
+    ...target,
   ];
   const result = await runGitCommand(executor, repository, args, { allowFailure: !tracked });
   if (!result.success && !(!tracked && result.exitCode === 1)) {
     throw gitError("Failed to read the file patch", result, args);
   }
+  if (tracked && untracked && !result.stdout) return null;
   const stats = parseNullDelimitedNumstat(result.stdout).get(path);
   if (!stats) throw new Error("The file changed while its patch was being read; refresh the change list.");
   return {

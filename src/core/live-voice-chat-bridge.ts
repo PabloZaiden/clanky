@@ -478,6 +478,7 @@ export class LiveVoiceChatBridge {
   private unsubscribe?: () => void;
   private transcriptSeq = 0;
   private pendingDelegation: PendingDelegation | null = null;
+  private sendingDelegation: PendingDelegation | null = null;
   private pendingSettlement: PendingTurnSettlement | null = null;
   private activeTurnDelegationId: string | null = null;
   private chatActive: boolean;
@@ -671,9 +672,21 @@ export class LiveVoiceChatBridge {
       snapshotPromise: this.options.requestSnapshot?.(),
     };
     this.pendingDelegation = pending;
-    this.currentIntention = "Sending to chat";
-    this.options.onActivity(true, this.currentIntention);
+    this.sendingDelegation = pending;
+    this.options.onActivity(true, "Sending to chat");
     this.rescheduleDelegationSettle(pending);
+  }
+
+  private finishSending(pending: PendingDelegation): void {
+    // Another spoken request can start while this one is still awaiting admission.
+    if (this.disposed || this.sendingDelegation !== pending) return;
+    this.sendingDelegation = null;
+    this.emitChatActivity();
+  }
+
+  private emitChatActivity(): void {
+    if (this.sendingDelegation) return;
+    this.options.onActivity(this.chatActive, this.chatActive ? this.currentIntention ?? "Working" : null);
   }
 
   private rescheduleDelegationSettle(pending: PendingDelegation): void {
@@ -721,16 +734,14 @@ export class LiveVoiceChatBridge {
     const spokenText = this.consumeSpokenTurn(pending.offsetMs);
     if (!spokenText) {
       this.enqueueThinking(pending.id, "No new spoken request was captured. Ask the user to repeat briefly if needed.");
-      if (!this.activeTurnDelegationId) {
-        this.currentIntention = null;
-        this.options.onActivity(false, null);
-      }
+      this.trackOperation(this.dispatchQueue.then(() => this.finishSending(pending)));
       return;
     }
 
     const operation = this.dispatchQueue.then(() =>
       runWithCurrentUser(this.options.user, () =>
-        this.dispatchMessage(pending.id, spokenText, pending.snapshotPromise, { mode: "client" })));
+        this.dispatchMessage(pending.id, spokenText, pending.snapshotPromise, { mode: "client" })))
+      .finally(() => this.finishSending(pending));
     this.dispatchQueue = operation.then(() => undefined, () => undefined);
     this.trackOperation(operation);
   }
@@ -786,7 +797,7 @@ export class LiveVoiceChatBridge {
               this.activeTurnDelegationId = delegationId;
               if (this.chatActive && options.intention) {
                 this.currentIntention = options.intention;
-                this.options.onActivity(true, this.currentIntention);
+                this.emitChatActivity();
               }
               if (options.mode === "client") {
                 this.enqueueThinking(delegationId, "Sent your follow-up into the running chat turn.", { kind: "progress" });
@@ -830,15 +841,10 @@ export class LiveVoiceChatBridge {
           this.activeTurnDelegationId = delegationId;
         }
       }
-      if (isActiveChatStatus(updated.state.status)) {
+      if (isActiveChatStatus(updated.state.status) && (options.mode === "redactor" || this.activeTurnDelegationId === delegationId)) {
         this.chatActive = true;
-      }
-      const turnActive = this.chatActive && isActiveChatStatus(updated.state.status);
-      if (turnActive && (options.mode === "redactor" || this.activeTurnDelegationId === delegationId)) {
-        if (!this.currentIntention || this.currentIntention === "Working" || this.currentIntention === "Sending to chat") {
-          this.currentIntention = options.intention ?? "Thinking";
-        }
-        this.options.onActivity(true, this.currentIntention);
+        this.currentIntention ??= options.intention ?? "Thinking";
+        this.emitChatActivity();
         if (options.mode === "client") {
           this.enqueueThinking(delegationId, "Sent request to the chat agent.", { kind: "progress" });
         }
@@ -862,8 +868,6 @@ export class LiveVoiceChatBridge {
       }
       if (delegationId !== null && this.activeTurnDelegationId === delegationId) {
         this.activeTurnDelegationId = null;
-        this.currentIntention = null;
-        this.options.onActivity(false, null);
       }
       return { ok: false, status: "failed", message: failureMessage };
     }
@@ -953,7 +957,7 @@ export class LiveVoiceChatBridge {
           { groupId },
         );
         this.currentIntention = null;
-        this.options.onActivity(false, null);
+        this.emitChatActivity();
         return;
       }
       case "chat.interrupted": {
@@ -963,7 +967,7 @@ export class LiveVoiceChatBridge {
         this.enqueueAssistantTurn(settled.delegationId, settled.entries, { speakFinal: false, groupId });
         this.enqueueCommentary(settled.delegationId, "The chat turn was interrupted.", { groupId });
         this.currentIntention = null;
-        this.options.onActivity(false, null);
+        this.emitChatActivity();
         return;
       }
       case "chat.updated":
@@ -1014,7 +1018,7 @@ export class LiveVoiceChatBridge {
     // deltas after prompt.complete has already settled the chat to idle.
     if (this.chatActive && this.currentIntention !== "Responding") {
       this.currentIntention = "Responding";
-      this.options.onActivity(true, this.currentIntention);
+      this.emitChatActivity();
     }
     const existing = this.pendingAssistantRawByMessageId.get(messageId) ?? "";
     if (baseLength > existing.length) {
@@ -1161,9 +1165,8 @@ export class LiveVoiceChatBridge {
 
     if (status === "running" || status === "pending") {
       if (this.chatActive) {
-        const intention = summarizeToolIntention(name);
-        this.currentIntention = intention;
-        this.options.onActivity(true, intention);
+        this.currentIntention = summarizeToolIntention(name);
+        this.emitChatActivity();
       }
       const now = Date.now();
       if (now - this.lastToolThinkingAt >= TOOL_THINKING_MIN_INTERVAL_MS) {
@@ -1183,15 +1186,14 @@ export class LiveVoiceChatBridge {
     if (isActiveChatStatus(status)) {
       this.commitPendingSettlement();
       this.chatActive = true;
-      this.currentIntention ??= "Working";
-      this.options.onActivity(true, this.currentIntention);
+      this.emitChatActivity();
       return;
     }
 
     if (status === "waiting") {
       this.chatActive = false;
       this.currentIntention = null;
-      this.options.onActivity(false, null);
+      this.emitChatActivity();
       const settled = this.consumePendingSettlement();
       this.trackOperation(runWithCurrentUser(this.options.user, () =>
         this.reportWaitingInteraction(settled.delegationId, settled.entries)));
@@ -1201,7 +1203,7 @@ export class LiveVoiceChatBridge {
     if (status === "idle" || status === "done" || status === "stopped" || status === "blocked" || status === "failed") {
       this.chatActive = false;
       this.currentIntention = null;
-      this.options.onActivity(false, null);
+      this.emitChatActivity();
       this.schedulePendingSettlement();
     }
   }
@@ -1400,6 +1402,7 @@ export class LiveVoiceChatBridge {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.sendingDelegation = null;
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     if (this.pendingDelegation) {
