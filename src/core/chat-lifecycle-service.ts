@@ -19,7 +19,7 @@ import {
 import { createTimestamp } from "@/shared/events";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { logHarnessFailure } from "../backends/harness-diagnostics";
-import { buildGeneratedChatName } from "./chat-name";
+import { buildGeneratedChatName, generatedChatNamePrefixes } from "./chat-name";
 import { managedContextIdentityResolver } from "./managed-context-identity";
 import { managedCredentialService } from "./managed-credential-service";
 import { createChatLatencyTimer } from "./chat-latency-instrumentation";
@@ -255,11 +255,10 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     }
     const now = createTimestamp();
     const explicitName = options.name?.trim() ?? "";
-    const generatedNamePrefix = (workspace.name.trim() || "Chat").slice(0, 100).trim() || "Chat";
     const chatNameStats = explicitName
       ? null
       : await timer.measure("name_stats", () =>
-          this.state.getWorkspaceChatNameStats(options.workspaceId, generatedNamePrefix)
+          this.state.getWorkspaceChatNameStats(options.workspaceId, generatedChatNamePrefixes(workspace.name))
         );
     const nextGeneratedSuffix = chatNameStats
       ? Math.max(chatNameStats.standaloneChatCount + 1, chatNameStats.maxGeneratedSuffix + 1)

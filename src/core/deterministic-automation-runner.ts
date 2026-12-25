@@ -303,22 +303,23 @@ async function runWorker() {
     if (typeof text !== "string" || text.length === 0 || outputBytes >= MAX_EXPLICIT_OUTPUT_BYTES) {
       return;
     }
-    const remainingBytes = MAX_EXPLICIT_OUTPUT_BYTES - outputBytes;
-    const remainingQueueBytes = MAX_PENDING_OUTPUT_BYTES - outputQueueBytes;
-    const chunkLength = Math.min(
+    const limit = Math.min(
       text.length,
-      MAX_EXPLICIT_OUTPUT_CHUNK,
-      remainingBytes,
-      remainingQueueBytes,
+      MAX_EXPLICIT_OUTPUT_BYTES - outputBytes,
+      MAX_PENDING_OUTPUT_BYTES - outputQueueBytes,
     );
-    if (chunkLength <= 0) {
-      return;
+    for (let offset = 0; offset < limit;) {
+      let end = Math.min(offset + MAX_EXPLICIT_OUTPUT_CHUNK, limit);
+      // Each chunk becomes a separate log entry. Keep surrogate pairs together.
+      if (text.codePointAt(end - 1) > 0xffff) end--;
+      if (end === offset) break;
+      const chunk = text.slice(offset, end);
+      outputBytes += chunk.length;
+      outputQueueBytes += chunk.length;
+      outputQueue.push({ stream: type, text: chunk });
+      offset = end;
     }
-    const chunk = text.slice(0, chunkLength);
-    outputBytes += chunk.length;
-    outputQueueBytes += chunk.length;
-    outputQueue.push({ stream: type, text: chunk });
-    void drainOutputQueue();
+    if (outputQueue.length) void drainOutputQueue();
   };
 
   const context = {

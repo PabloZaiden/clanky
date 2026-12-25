@@ -362,17 +362,16 @@ export class AutomationRunner {
     const observer = new AbortController();
     this.activeRunControllers.set(run.id, { controller: abortController, observer, owner: requireExecutionOwnerUser() });
     let currentRun = run;
-    if (!recoveredChat) {
-      await this.setAutomationRunning(automation, run.id);
-      currentRun = { ...run, status: "starting", startedAt: createTimestamp(), updatedAt: createTimestamp() };
-      await saveAutomationRun(currentRun, { transcriptChanges: createTranscriptChangeSet(currentRun) });
-    }
-
     let chatId: string | null = null;
     let unsubscribeChatEvents: (() => void) | undefined;
     let output: DeterministicAutomationOutput | undefined;
     let streamPersistence: AutomationRunStreamPersistence | undefined;
     try {
+      if (!recoveredChat) {
+        await this.setAutomationRunning(automation, run.id);
+        currentRun = { ...run, status: "starting", startedAt: createTimestamp(), updatedAt: createTimestamp() };
+        await saveAutomationRun(currentRun, { transcriptChanges: createTranscriptChangeSet(currentRun) });
+      }
       if (abortController.signal.aborted) {
         throw new Error("Automation run interrupted");
       }
@@ -408,7 +407,8 @@ export class AutomationRunner {
         const streamPosition = streamPersistence?.streamPosition;
         if (event.type === "chat.message") {
           automationEventEmitter.emit({
-            streamPosition,
+            // A message delta cannot remove merged segments. Refresh from the live snapshot instead.
+            streamPosition: event.removedMessageIds?.length ? undefined : streamPosition,
             type: "automation.run.message",
             automationId: automation.config.id,
             automationRunId: currentRun.id,

@@ -20,7 +20,7 @@ interface Conversation { info: AgentSession; native: NativeSession; admitting?: 
 type ActivitySession = Pick<NativeSession, "id" | "parentID" | "projectID" | "location" | "title" | "agent" | "model" | "time" | "outcome">;
 interface TrackedSession { rootId: string; native: ActivitySession; translator: OpenCodeEventTranslator }
 
-function isSessionNotFoundHttpError(error: unknown): boolean {
+export function isSessionNotFoundHttpError(error: unknown): boolean {
   if (!(error instanceof ClientError) || error.reason !== "UnexpectedStatus") {
     return false;
   }

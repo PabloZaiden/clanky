@@ -61,7 +61,7 @@ export function translateCodexHistoryItems(
 
     const status = "status" in item ? item.status : undefined;
     const itemFailed = typeof status === "string"
-      && ["failed", "cancelled", "canceled", "error"].includes(status);
+      && ["failed", "declined", "cancelled", "canceled", "error"].includes(status);
 
     const scope: HarnessEventScope = {
       kind: "principal",
@@ -173,20 +173,10 @@ export async function readCodexCliSession(
   let runtime: CodexRuntime | undefined;
   try {
     runtime = await CodexRuntime.open({ directory }, signal);
-    let thread: Thread;
-    try {
-      const readResult = await runtime.rpc.request("thread/read", {
-        threadId: operation.sessionId,
-        includeTurns: false,
-      });
-      thread = readResult.thread;
-    } catch (error) {
-      throw new DomainError(
-        "cli_session_not_found",
-        `Codex CLI session "${operation.sessionId}" was not found on this execution host.`,
-        { cause: error },
-      );
-    }
+    const { thread } = await runtime.rpc.request("thread/read", {
+      threadId: operation.sessionId,
+      includeTurns: false,
+    });
 
     if (thread.parentThreadId !== null) {
       throw new DomainError(

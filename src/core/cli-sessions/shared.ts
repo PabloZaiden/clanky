@@ -548,9 +548,6 @@ export function mapCliSessionProviderError(
   provider: AgentProvider,
   error: unknown,
 ): DomainError {
-  if (error instanceof DomainError) {
-    return error;
-  }
   if (error instanceof HarnessError) {
     switch (error.code) {
       case "harness_runtime_unavailable":
@@ -584,6 +581,9 @@ export function mapCliSessionProviderError(
           { cause: error, details: { provider, harnessCode: error.code } },
         );
     }
+  }
+  if (error instanceof DomainError) {
+    return error;
   }
   return new DomainError(
     "cli_session_read_failed",

@@ -4,11 +4,12 @@
  * standard XDG directories and uses client.session.list/get + client.message.list.
  */
 
-import type {
-  SessionInfo,
-  SessionMessageAssistant,
-  SessionMessageInfo,
-  SessionMessageUser,
+import {
+  isSessionNotFoundError,
+  type SessionInfo,
+  type SessionMessageAssistant,
+  type SessionMessageInfo,
+  type SessionMessageUser,
 } from "@opencode/client";
 import type {
   CliSessionSummary,
@@ -18,6 +19,7 @@ import type {
   WorkerCliSessionOperation,
 } from "@/shared/cli-session-import";
 import { OpenCodeRuntime } from "../../backends/opencode2/runtime";
+import { isSessionNotFoundHttpError } from "../../backends/opencode2/session-service";
 import { redactProviderImagePayloads } from "../../backends/provider-image-output";
 import { DomainError } from "../../domain/domain-error";
 import {
@@ -213,6 +215,7 @@ export async function readOpenCodeCliSession(
         { signal },
       );
     } catch (error) {
+      if (!isSessionNotFoundError(error) && !isSessionNotFoundHttpError(error)) throw error;
       throw new DomainError(
         "cli_session_not_found",
         `OpenCode CLI session "${operation.sessionId}" was not found on this execution host.`,

@@ -373,21 +373,22 @@ export async function listAncestorChatIds(chatId: string): Promise<string[]> {
 
 export async function getWorkspaceChatNameStats(
   workspaceId: string,
-  generatedNamePrefix: string,
+  generatedNamePrefixes: readonly string[],
 ): Promise<{ standaloneChatCount: number; maxGeneratedSuffix: number }> {
-  const suffixStart = generatedNamePrefix.length + " - ".length + 1;
   const db = getSqlConnection();
+  // Match the exact prefix for the number of trailing digits, independent of SQL's character units.
+  const prefixCases = generatedNamePrefixes.map((_, index) => `WHEN ${index + 1} THEN $${index + 3}`).join(" ");
   const row = await db.get<{ standalone_chat_count: number; max_generated_suffix: number }>(`
-      WITH generated_names AS (
-        SELECT CASE
-          WHEN substr(name, 1, $1) = $2
-            AND substr(name, $3, 3) = ' - '
-            AND length(name) >= $4
-            AND ltrim(substr(name, $4), '0123456789') = ''
-          THEN CAST(substr(name, $4) AS NUMERIC)
-        END AS suffix
+      WITH names AS (
+        SELECT name, rtrim(name, '0123456789') AS prefix
         FROM chats
-        WHERE workspace_id = $5 AND ${STANDALONE_CHAT_CONDITION} AND user_id = $6
+        WHERE workspace_id = $1 AND ${STANDALONE_CHAT_CONDITION} AND user_id = $2
+      ), generated_names AS (
+        SELECT CASE
+          WHEN prefix = CASE length(name) - length(prefix) WHEN 0 THEN NULL ${prefixCases} END
+          THEN CAST(substr(name, length(prefix) + 1) AS NUMERIC)
+        END AS suffix
+        FROM names
       )
       SELECT
         COUNT(*) AS standalone_chat_count,
@@ -397,12 +398,9 @@ export async function getWorkspaceChatNameStats(
         END), 0) AS DOUBLE PRECISION) AS max_generated_suffix
       FROM generated_names
     `, [
-      generatedNamePrefix.length,
-      generatedNamePrefix,
-      generatedNamePrefix.length + 1,
-      suffixStart,
       workspaceId,
       await requireResourcePersistenceUserId("chat", undefined, workspaceId),
+      ...generatedNamePrefixes,
     ]);
 
   return {

@@ -240,9 +240,9 @@ export class ChatStateService implements ChatStatePort {
 
   async getWorkspaceChatNameStats(
     workspaceId: string,
-    namePrefix: string,
+    namePrefixes: readonly string[],
   ): Promise<{ standaloneChatCount: number; maxGeneratedSuffix: number }> {
-    return getWorkspaceChatNameStats(workspaceId, namePrefix);
+    return getWorkspaceChatNameStats(workspaceId, namePrefixes);
   }
 
   async getMostRecentWorkspaceChatModel(

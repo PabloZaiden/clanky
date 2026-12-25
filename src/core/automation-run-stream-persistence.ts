@@ -68,7 +68,7 @@ export class AutomationRunStreamPersistence {
         shouldCheckpoint = true;
         break;
       case "chat.message":
-        this.upsertMessage(event.message);
+        this.upsertMessage(event.message, event.removedMessageIds);
         shouldCheckpoint = true;
         break;
       case "chat.message.delta":
@@ -219,11 +219,19 @@ export class AutomationRunStreamPersistence {
     this.persistenceQueue.markOperationalPersistenceDirty();
   }
 
-  private upsertMessage(message: MessageData): void {
+  private upsertMessage(message: MessageData, removedMessageIds?: string[]): void {
+    if (removedMessageIds?.length) {
+      const removed = new Set(removedMessageIds);
+      this.transcript.replace({
+        ...this.transcript.state,
+        messages: this.transcript.messages.filter((entry) => !removed.has(entry.id)),
+      });
+      for (const id of removed) this.transcript.changes.recordDelete("message", id);
+    }
     this.transcript.upsertMessage(message);
     this.run = {
       ...this.run,
-      messages: this.transcript.messages,
+      ...this.transcript.state,
       updatedAt: message.timestamp,
     };
   }

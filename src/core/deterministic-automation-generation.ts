@@ -290,10 +290,11 @@ async function waitForGeneratedAutomationSource(
       );
     }
 
-    const source = await executor.readFile(outputFilePath, { signal: options.signal });
-    const normalizedSource = source?.trim() || undefined;
+    // A newly written marker must not certify a source snapshot taken before it.
     const completionMarker = await executor.readFile(completionFilePath, { signal: options.signal });
     const markerComplete = completionMarker?.trim() === GENERATION_COMPLETE_MARKER;
+    const source = await executor.readFile(outputFilePath, { signal: options.signal });
+    const normalizedSource = source?.trim() || undefined;
 
     if (normalizedSource) {
       const diagnostics = validateDeterministicAutomationCode(normalizedSource);
@@ -459,33 +460,12 @@ export async function generateDeterministicAutomationCode(
       throw createAbortError();
     }
 
-    if (isFollowUp) {
-      const source = options.previousCode.trim();
-      if (source) {
-        const written = await awaitWithAbort(executor.writeFile(outputFilePath, source), options.signal);
-        if (!written) {
-          throw new DomainError("automation_code_generation_failed", "Could not prepare the generation source file");
-        }
-      } else {
-        await awaitWithAbort(
-          executor.exec("rm", ["-f", "--", outputFilePath], {
-            cwd: options.directory,
-            timeout: 10_000,
-            logFailures: false,
-            signal: options.signal,
-          }),
-          options.signal,
-        );
+    if (initialSource) {
+      await removeGenerationFileOrThrow(executor, options.directory, completionFilePath, options.signal);
+      const written = await awaitWithAbort(executor.writeFile(outputFilePath, initialSource), options.signal);
+      if (!written) {
+        throw new DomainError("automation_code_generation_failed", "Could not prepare the generation source file");
       }
-      await awaitWithAbort(
-        executor.exec("rm", ["-f", "--", completionFilePath], {
-          cwd: options.directory,
-          timeout: 10_000,
-          logFailures: false,
-          signal: options.signal,
-        }),
-        options.signal,
-      );
     } else {
       const clearResult = await awaitWithAbort(
         executor.exec("rm", ["-f", "--", outputFilePath, completionFilePath], {

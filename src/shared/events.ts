@@ -125,6 +125,7 @@ export interface ChatMessageEvent {
   chatId: string;
   scope: ChatConfig["scope"];
   message: MessageData;
+  removedMessageIds?: string[];
   timestamp: string;
 }
 
