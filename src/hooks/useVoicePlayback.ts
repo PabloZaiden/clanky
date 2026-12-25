@@ -41,10 +41,6 @@ function getErrorName(error: unknown): string | undefined {
   return undefined;
 }
 
-function isAbortError(error: unknown): boolean {
-  return getErrorName(error) === "AbortError";
-}
-
 function getPlaybackErrorMessage(error: unknown): string {
   if (getErrorName(error) === "NotAllowedError") {
     return "The browser blocked audio playback. Tap Play to try again.";
@@ -217,7 +213,7 @@ export function useVoicePlayback(): UseVoicePlaybackResult {
       setStatus("playing");
       await audio.play();
     } catch (playbackError) {
-      if (generationRef.current !== generation || isAbortError(playbackError)) {
+      if (generationRef.current !== generation) {
         return;
       }
       setPlaybackRecovery({
@@ -279,19 +275,19 @@ export function useVoicePlayback(): UseVoicePlaybackResult {
       setStatus("playing");
       await audio.play();
     } catch (playbackError) {
-      if (controller.signal.aborted || isAbortError(playbackError)) {
+      if (controller.signal.aborted || generationRef.current !== generation) {
         return;
       }
-      if (generationRef.current === generation) {
-        if (generatedAudioReady) {
-          setPlaybackRecovery({
-            key,
-            message: getPlaybackErrorMessage(playbackError),
-          });
-        } else {
-          releaseAudio(generation);
-          notifyError(String(playbackError));
-        }
+      if (generatedAudioReady) {
+        setPlaybackRecovery({
+          key,
+          message: getPlaybackErrorMessage(playbackError),
+        });
+      } else {
+        releaseAudio(generation);
+        notifyError(getErrorName(playbackError) === "AbortError"
+          ? "Speech generation was interrupted. Try again."
+          : String(playbackError));
       }
     } finally {
       if (requestControllerRef.current === controller) {

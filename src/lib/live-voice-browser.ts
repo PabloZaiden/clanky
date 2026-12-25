@@ -367,7 +367,7 @@ export class LiveVoiceBrowser {
       try {
         microphone = await this.acquireMicrophone(signal);
       } catch (error) {
-        if (isMissingMicrophoneError(error) && isAppAudioCapable().native) {
+        if (isMissingMicrophoneError(error) && isAppAudioCapable().supported) {
           this.miclessMode = true;
           this.peer.close();
           this.peer = this.createPeer();
@@ -603,9 +603,11 @@ export class LiveVoiceBrowser {
   }
 
   private async refreshVideoDevices(): Promise<void> {
-    if (this.stopped || !this.cameraState.active) return;
-    this.videoDevices = await this.listVideoDevices();
-    const canSwitch = this.videoDevices.length > 1;
+    if (this.stopped || this.cameraState.source !== "camera") return;
+    const devices = await this.listVideoDevices();
+    if (this.stopped || this.cameraState.source !== "camera") return;
+    this.videoDevices = devices;
+    const canSwitch = devices.length > 1;
     if (canSwitch !== this.cameraState.canSwitch) {
       this.emitCameraState({ canSwitch });
     }

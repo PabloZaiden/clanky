@@ -70,12 +70,15 @@ const countedResponseSql = (db: SqlExecutor) => db.dialect === "sqlite"
   ? `CASE WHEN json_valid(payload) = 1 THEN
       json_extract(payload, '$.role') = 'assistant'
       AND json_type(payload, '$.content') = 'text'
-      AND json_extract(payload, '$.content') <> ''
+      AND (json_extract(payload, '$.content') <> ''
+        OR json_array_length(payload, '$.attachments') > 0)
     ELSE 0 END`
   : `CASE WHEN pg_input_is_valid(payload, 'jsonb') THEN
       CAST(payload AS jsonb)->>'role' = 'assistant'
       AND jsonb_typeof(CAST(payload AS jsonb)->'content') = 'string'
-      AND CAST(payload AS jsonb)->>'content' <> ''
+      AND (CAST(payload AS jsonb)->>'content' <> ''
+        OR (jsonb_typeof(CAST(payload AS jsonb)->'attachments') = 'array'
+          AND CAST(payload AS jsonb)->'attachments'->0 IS NOT NULL))
     ELSE FALSE END`;
 
 function allocateLiveTranscriptSequence(): number {
