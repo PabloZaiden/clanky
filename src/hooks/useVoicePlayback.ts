@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useToast } from "@pablozaiden/webapp/web";
 import { apiRequest } from "../lib/api-client";
+import { getErrorName, isAbortError } from "../lib/request-lifecycle";
 import { acquireVoiceAudio } from "../lib/voice-audio-ownership";
 
 function createSilentAudioUrl(): string {
@@ -28,17 +29,6 @@ function createSilentAudioUrl(): string {
   writeAscii(36, "data");
   view.setUint32(40, dataSize, true);
   return URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
-}
-
-function getErrorName(error: unknown): string | undefined {
-  if (error instanceof Error) {
-    return error.name;
-  }
-  if (typeof error === "object" && error !== null && "name" in error) {
-    const name = error.name;
-    return typeof name === "string" ? name : undefined;
-  }
-  return undefined;
 }
 
 function getPlaybackErrorMessage(error: unknown): string {
@@ -113,13 +103,10 @@ export function useVoicePlayback(): UseVoicePlaybackResult {
   }, []);
 
   const releaseAudio = useCallback((
-    generation?: number,
+    generation: number,
     expectedAudio?: HTMLAudioElement,
   ): void => {
-    if (
-      generation !== undefined
-      && generationRef.current !== generation
-    ) {
+    if (generationRef.current !== generation) {
       return;
     }
     const audio = audioRef.current;
@@ -273,7 +260,7 @@ export function useVoicePlayback(): UseVoicePlaybackResult {
         });
       } else {
         releaseAudio(generation);
-        notifyError(getErrorName(playbackError) === "AbortError"
+        notifyError(isAbortError(playbackError)
           ? "Speech generation was interrupted. Try again."
           : String(playbackError));
       }

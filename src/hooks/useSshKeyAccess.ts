@@ -3,13 +3,12 @@ import { useLiveQuery } from "@pablozaiden/webapp/web";
 import type { WorkspaceSshKeyAccess } from "@/shared/ssh-key-access";
 import { apiRequest } from "../lib/api-client";
 
-export function useSshKeyAccess(path: string, enabled = true) {
+export function useSshKeyAccess(path: string) {
   const [saving, setSaving] = useState(false);
   const query = useLiveQuery<WorkspaceSshKeyAccess>({
-    enabled,
     deps: [path],
     load: (signal) => apiRequest(path, { signal, action: "Load shared SSH keys", fallbackMessage: "Failed to load shared SSH keys" }),
-    realtime: { resources: ["ssh-key-access"], enabled },
+    realtime: { resources: ["ssh-key-access"] },
   });
   return {
     ...query,

@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef } from "react";
 import type { FileExplorerTarget } from "./workspaceFileActions";
 
 export interface FileExplorerRequestOperation {
-  requestId: number;
   channel: string | null;
   signal: AbortSignal;
   isCurrent: () => boolean;
@@ -12,7 +11,6 @@ export interface FileExplorerRequestOperation {
 export interface FileExplorerRequestScope {
   target: FileExplorerTarget;
   targetKey: string;
-  signal: AbortSignal;
   isCurrent: () => boolean;
   createOperation: (
     signal?: AbortSignal,
@@ -27,49 +25,26 @@ export function getFileExplorerTargetKey(target: FileExplorerTarget): string {
 
 export function createFileExplorerRequestScope(
   target: FileExplorerTarget,
-  targetKey = getFileExplorerTargetKey(target),
-  isTargetCurrent: () => boolean = () => true,
+  targetKey: string,
+  isTargetCurrent: () => boolean,
 ): FileExplorerRequestScope {
   const controller = new AbortController();
-  let nextRequestId = 0;
-  const channelOwners = new Map<string, {
-    requestId: number;
-    controller: AbortController;
-  }>();
 
   const isCurrent = (): boolean => (
     isTargetCurrent()
     && !controller.signal.aborted
   );
 
-  const dispose = (): void => {
-    controller.abort();
-    for (const owner of channelOwners.values()) {
-      owner.controller.abort();
-    }
-    channelOwners.clear();
-  };
-
   return {
     target,
     targetKey,
-    signal: controller.signal,
     isCurrent,
-    dispose,
+    dispose: () => controller.abort(),
     createOperation: (
       operationSignal?: AbortSignal,
       channel?: string,
     ): FileExplorerRequestOperation => {
-      const requestId = nextRequestId + 1;
-      nextRequestId = requestId;
       const channelController = channel ? new AbortController() : null;
-      if (channelController && channel) {
-        channelOwners.get(channel)?.controller.abort();
-        channelOwners.set(channel, {
-          requestId,
-          controller: channelController,
-        });
-      }
       const operationSignalWithChannel = channelController
         ? combineFileExplorerAbortSignals(channelController.signal, operationSignal)
         : operationSignal;
@@ -78,27 +53,19 @@ export function createFileExplorerRequestScope(
         : controller.signal;
       let released = false;
       return {
-        requestId,
         channel: channel ?? null,
         signal,
         isCurrent: () => (
           !released
           && isCurrent()
           && !signal.aborted
-          && (
-            !channel
-            || channelOwners.get(channel)?.requestId === requestId
-          )
         ),
         release: () => {
           if (released) {
             return;
           }
           released = true;
-          if (channel && channelOwners.get(channel)?.requestId === requestId) {
-            channelOwners.delete(channel);
-            channelController?.abort();
-          }
+          channelController?.abort();
         },
       };
     },
@@ -112,7 +79,7 @@ export function isFileExplorerAbortError(requestError: unknown): boolean {
   );
 }
 
-export function combineFileExplorerAbortSignals(
+function combineFileExplorerAbortSignals(
   primarySignal: AbortSignal,
   secondarySignal?: AbortSignal,
 ): AbortSignal {
@@ -124,7 +91,7 @@ export function combineFileExplorerAbortSignals(
 
 export function useFileExplorerRequestScope(
   target: FileExplorerTarget,
-  lifecycleKey = "",
+  lifecycleKey: string,
 ): FileExplorerRequestScope {
   const targetKey = JSON.stringify([getFileExplorerTargetKey(target), lifecycleKey]);
   const activeTargetKeyRef = useRef(targetKey);

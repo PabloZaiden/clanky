@@ -356,7 +356,6 @@ function LiveVideoSourceMenu({ voice }: { voice: UseLiveVoiceResult }) {
                               windowId: win.id,
                               bundleId: win.bundleId,
                               appName: win.appName,
-                              title: win.title,
                               label: `${win.appName} — ${win.title}`,
                               iconDataUrl: win.iconDataUrl,
                             },

@@ -16,14 +16,9 @@ export interface UseTerminalSessionsResult {
   createSession: (request: CreateTerminalSessionRequest) => Promise<TerminalSession>;
   updateSession: (id: string, request: UpdateTerminalSessionRequest) => Promise<TerminalSession>;
   deleteSession: (id: string) => Promise<boolean>;
-  getSession: (id: string) => TerminalSession | undefined;
 }
 
-export interface UseTerminalSessionsOptions {
-  realtime?: boolean;
-}
-
-export function useTerminalSessions({ realtime = true }: UseTerminalSessionsOptions = {}): UseTerminalSessionsResult {
+export function useTerminalSessions(): UseTerminalSessionsResult {
   const log = createLogger("useTerminalSessions");
   const [error, setError] = useState<string | null>(null);
   const query = useLiveQuery<TerminalSession[]>({
@@ -34,7 +29,6 @@ export function useTerminalSessions({ realtime = true }: UseTerminalSessionsOpti
     }),
     realtime: {
       resources: ["terminal-sessions"],
-      enabled: realtime,
       onError: (refreshError) => log.error("Failed to fetch terminal sessions", { error: String(refreshError) }),
     },
   });
@@ -108,6 +102,5 @@ export function useTerminalSessions({ realtime = true }: UseTerminalSessionsOpti
     createSession,
     updateSession,
     deleteSession,
-    getSession: (id: string) => sessions.find((session) => session.config.id === id),
   };
 }

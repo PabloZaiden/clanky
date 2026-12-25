@@ -17,7 +17,6 @@ export interface DismissAllWorkerUpdateJobsResult {
 
 export interface UseWorkerUpdateJobsResult {
   jobs: WorkerUpdateJob[];
-  jobsLoading: boolean;
   jobsError: string | null;
   enabled: boolean;
   activeJobId: string | null;
@@ -29,12 +28,9 @@ export interface UseWorkerUpdateJobsResult {
   startUpdates: (channel: WorkerUpdateMode) => Promise<StartWorkerUpdatesResponse | null>;
   startWorkerUpdate: (workerNodeId: string, channel: WorkerUpdateMode) => Promise<StartWorkerUpdatesResponse>;
   openJob: (jobId: string) => void;
-  refreshJobs: () => Promise<void>;
-  refreshJob: () => Promise<void>;
   dismissJob: (jobId?: string) => Promise<boolean>;
   dismissAllJobs: () => Promise<DismissAllWorkerUpdateJobsResult>;
   dismissingAllJobs: boolean;
-  clearActiveJob: () => void;
 }
 
 async function dismissWorkerUpdateJobRequest(jobId: string, signal: AbortSignal): Promise<void> {
@@ -228,7 +224,6 @@ export function useWorkerUpdateJobs(
 
   return {
     jobs,
-    jobsLoading: enabled && jobsQuery.data === undefined && jobsQuery.loading,
     jobsError: enabled && jobsQuery.error ? String(jobsQuery.error) : null,
     enabled,
     activeJobId: enabled ? activeJobId : null,
@@ -240,11 +235,8 @@ export function useWorkerUpdateJobs(
     startUpdates,
     startWorkerUpdate,
     openJob,
-    refreshJobs: jobsQuery.refresh,
-    refreshJob: jobQuery.refresh,
     dismissJob,
     dismissAllJobs,
     dismissingAllJobs,
-    clearActiveJob,
   };
 }

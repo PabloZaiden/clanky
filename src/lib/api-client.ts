@@ -7,7 +7,7 @@ import { parseApiError } from "./api-error";
 import { appFetch } from "./public-path";
 import { isAbortError, isTimeoutError } from "./request-lifecycle";
 
-export type ApiResponseMode = "json" | "text" | "blob" | "empty";
+export type ApiResponseMode = "json" | "text" | "blob";
 
 export interface ApiRequestOptions extends RequestInit {
   action?: string;
@@ -118,27 +118,20 @@ export function readApiResponse(
   responseType: "blob",
 ): Promise<Blob>;
 
-export function readApiResponse(
-  response: Response,
-  responseType: "empty",
-): Promise<void>;
-
 export function readApiResponse<T>(
   response: Response,
   responseType: ApiResponseMode,
-): Promise<T | string | Blob | void>;
+): Promise<T | string | Blob>;
 
 export async function readApiResponse<T>(
   response: Response,
   responseType: ApiResponseMode = "json",
-): Promise<T | string | Blob | void> {
+): Promise<T | string | Blob> {
   switch (responseType) {
     case "text":
       return await response.text();
     case "blob":
       return await response.blob();
-    case "empty":
-      return;
     case "json":
       return await response.json() as T;
   }
@@ -159,15 +152,10 @@ export function apiRequest(
   options: TypedApiRequestOptions & { responseType: "blob" },
 ): Promise<Blob>;
 
-export function apiRequest(
-  path: string,
-  options: TypedApiRequestOptions & { responseType: "empty" },
-): Promise<void>;
-
 export async function apiRequest<T>(
   path: string,
   options: TypedApiRequestOptions = {},
-): Promise<T | string | Blob | void> {
+): Promise<T | string | Blob> {
   const {
     responseType = "json",
     ...requestOptions

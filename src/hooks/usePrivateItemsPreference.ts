@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { clientScopedStorageKey } from "@/platform/web/client-session";
 import { createLogger } from "@pablozaiden/webapp/web";
 import { getDemoStorage } from "@/client-sdk/demo/storage";
@@ -55,7 +55,7 @@ function saveShowPrivateItems(showPrivateItems: boolean): void {
 }
 
 export function usePrivateItemsPreference(): PrivateItemsPreference {
-  const [showPrivateItems, setShowPrivateItemsState] = useState(loadShowPrivateItems);
+  const [showPrivateItems, setShowPrivateItems] = useState(loadShowPrivateItems);
 
   useEffect(() => {
     saveShowPrivateItems(showPrivateItems);
@@ -71,15 +71,11 @@ export function usePrivateItemsPreference(): PrivateItemsPreference {
       if (event.key !== clientScopedStorageKey(PRIVATE_ITEMS_STORAGE_KEY)) {
         return;
       }
-      setShowPrivateItemsState(event.newValue === "true");
+      setShowPrivateItems(event.newValue === "true");
     };
 
     window.addEventListener("storage", handleStorage);
     return () => window.removeEventListener("storage", handleStorage);
-  }, []);
-
-  const setShowPrivateItems = useCallback((nextShowPrivateItems: boolean) => {
-    setShowPrivateItemsState(nextShowPrivateItems);
   }, []);
 
   return useMemo(() => ({

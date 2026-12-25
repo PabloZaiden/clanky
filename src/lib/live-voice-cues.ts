@@ -234,14 +234,6 @@ export function playLiveVoiceCue(kind: LiveVoiceCueKind): void {
   }
 }
 
-export function playLiveVoiceStartCue(): void {
-  playLiveVoiceCue("start");
-}
-
-export function playLiveVoiceCloseCue(): void {
-  playLiveVoiceCue("close");
-}
-
 /**
  * Invalidates pending cues, stops scheduled cue audio, and suspends the cue
  * AudioContext for silent teardown paths such as pagehide or unmount.

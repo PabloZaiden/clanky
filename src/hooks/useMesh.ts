@@ -14,19 +14,15 @@ interface MeshMutationResult {
   status: MeshControllerStatus | null;
 }
 
-export interface MeshEnrollmentTokenSummary {
-  id: string;
-  name: string;
-  createdAt: string;
-  expiresAt: string;
-  consumedAt: string | null;
-  controllerNodeId: string;
-  controllerFingerprint: string;
+function loadMeshStatus(signal: AbortSignal) {
+  return apiRequest<MeshControllerStatus>("/api/mesh/status", {
+    signal,
+    action: "Load Mesh status",
+    fallbackMessage: "Failed to load Mesh status",
+  });
 }
 
 export interface CreatedMeshEnrollment {
-  token: string;
-  enrollment: MeshEnrollmentTokenSummary;
   workerJoinCommand: string;
 }
 
@@ -34,7 +30,6 @@ export interface UseMeshResult {
   status: MeshControllerStatus | null;
   relayStatus: ControllerRelayPairingStatus | null;
   relayStatusLoading: boolean;
-  enrollmentTokens: MeshEnrollmentTokenSummary[];
   saving: boolean;
   error: string | null;
   mutationError: string | null;
@@ -59,28 +54,18 @@ export function useMesh({ enabled = true }: { enabled?: boolean } = {}): UseMesh
   const query = useLiveQuery<{
     status: MeshControllerStatus;
     relayStatus: ControllerRelayPairingStatus;
-    enrollmentTokens: MeshEnrollmentTokenSummary[];
   }>({
     enabled,
     load: async (signal) => {
-      const [status, enrollmentTokens, relayStatus] = await Promise.all([
-        apiRequest<MeshControllerStatus>("/api/mesh/status", {
-          signal,
-          action: "Load Mesh status",
-          fallbackMessage: "Failed to load Mesh status",
-        }),
-        apiRequest<MeshEnrollmentTokenSummary[]>("/api/mesh/enrollment-tokens", {
-          signal,
-          action: "Load Mesh enrollment tokens",
-          fallbackMessage: "Failed to load Mesh enrollment tokens",
-        }),
+      const [status, relayStatus] = await Promise.all([
+        loadMeshStatus(signal),
         apiRequest<ControllerRelayPairingStatus>("/api/mesh/relay", {
           signal,
           action: "Load Mesh relay status",
           fallbackMessage: "Failed to load Mesh relay status",
         }),
       ]);
-      return { status, enrollmentTokens, relayStatus };
+      return { status, relayStatus };
     },
     realtime: { resources: ["mesh"] },
   });
@@ -102,11 +87,7 @@ export function useMesh({ enabled = true }: { enabled?: boolean } = {}): UseMesh
           action: "Update Mesh",
           fallbackMessage: "Failed to update Mesh",
         });
-        return response.status ?? await apiRequest<MeshControllerStatus>("/api/mesh/status", {
-          signal,
-          action: "Load Mesh status",
-          fallbackMessage: "Failed to load Mesh status",
-        });
+        return response.status ?? await loadMeshStatus(signal);
       }, (previous, status) => previous ? { ...previous, status } : undefined);
       return { succeeded: true, status };
     } catch (mutationError) {
@@ -139,10 +120,7 @@ export function useMesh({ enabled = true }: { enabled?: boolean } = {}): UseMesh
         }),
         action: "Create Mesh enrollment token",
         fallbackMessage: "Failed to create Mesh enrollment token",
-      }), (previous, created) => previous ? {
-        ...previous,
-        enrollmentTokens: [...previous.enrollmentTokens, created.enrollment],
-      } : undefined);
+      }), (previous) => previous);
     } catch (mutationError) {
       setMutationError(mutationError instanceof Error ? mutationError.message : String(mutationError));
       return null;
@@ -170,11 +148,7 @@ export function useMesh({ enabled = true }: { enabled?: boolean } = {}): UseMesh
             fallbackMessage: "Failed to rename worker",
           },
         );
-        return response.status ?? await apiRequest<MeshControllerStatus>("/api/mesh/status", {
-          signal,
-          action: "Load Mesh status",
-          fallbackMessage: "Failed to load Mesh status",
-        });
+        return response.status ?? await loadMeshStatus(signal);
       }, (previous, status) => previous ? { ...previous, status } : undefined);
     } finally {
       setSaving(false);
@@ -185,7 +159,6 @@ export function useMesh({ enabled = true }: { enabled?: boolean } = {}): UseMesh
     status: query.data?.status ?? null,
     relayStatus: query.data?.relayStatus ?? null,
     relayStatusLoading: query.data === undefined && query.loading,
-    enrollmentTokens: query.data?.enrollmentTokens ?? [],
     saving,
     error: query.error ? String(query.error) : null,
     mutationError,

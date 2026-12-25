@@ -1,5 +1,5 @@
 import type { WebAppRoute } from "@pablozaiden/webapp/web";
-import { useWorkspaceServerSettings, type UseWorkspaceServerSettingsResult } from "../../hooks/useWorkspaceServerSettings";
+import { useWorkspaceServerSettings, type UseWorkspaceServerSettingsResult } from "../../hooks/workspace-server-settings";
 import { getRouteString } from "./route-fields";
 
 export interface UseWorkspaceSettingsShellResult extends UseWorkspaceServerSettingsResult {

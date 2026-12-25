@@ -26,7 +26,6 @@ import { getClankyClientCapabilities } from "../client-sdk/capabilities";
 export const LARGE_FILE_WARNING_THRESHOLD_BYTES = 1 * 1024 * 1024;
 
 export interface UseFileExplorerDocumentOptions {
-  pollIntervalMs: number;
   savingFileRef: React.MutableRefObject<boolean>;
   conflicts: FileExplorerConflictController;
   onError: (requestError: unknown) => void;
@@ -45,7 +44,7 @@ export interface UseFileExplorerDocumentResult {
   largeFileWarning: WorkspaceLargeFileWarningState | null;
   autoReloadedAt: string | null;
   openFile: (path: string, options?: { allowLargeFile?: boolean }) => Promise<void>;
-  openLargeFileInEditor: (path?: string) => Promise<boolean>;
+  openLargeFileInEditor: (path: string) => Promise<boolean>;
   setEditorContent: (value: string) => void;
   refreshCurrentFile: (options?: { force?: boolean }) => Promise<boolean>;
   renewVideoPreviewUrl: () => Promise<boolean>;
@@ -60,7 +59,6 @@ export function useFileExplorerDocument(
   options: UseFileExplorerDocumentOptions,
 ): UseFileExplorerDocumentResult {
   const {
-    pollIntervalMs,
     savingFileRef,
     conflicts,
     onError,
@@ -131,6 +129,20 @@ export function useFileExplorerDocument(
     const operation = scope.createOperation(abortController.signal);
     fileLoadAbortControllerRef.current = abortController;
 
+    const commitFile = (
+      file: WorkspaceFileEntry,
+      content: string,
+      warning: WorkspaceLargeFileWarningState | null = null,
+    ) => {
+      tree.setCurrentDirectoryForOperation(getParentDirectory(file.path), operation.isCurrent);
+      setCurrentFile(file);
+      tree.selectNode(file);
+      setEditorContentState(content);
+      setSavedContent(content);
+      setAutoReloadedAt(null);
+      setLargeFileWarning(warning);
+    };
+
     try {
       if (!operation.isCurrent()) {
         return;
@@ -145,107 +157,76 @@ export function useFileExplorerDocument(
         return;
       }
 
-      if (!isBrowserRenderableImage(path)) {
-        replaceImagePreviewUrl(null);
-        const metadataResponse = await getFileExplorerFileMetadataApi(scope.target, path, {
-          signal: operation.signal,
-        });
-        if (!operation.isCurrent() || fileLoadRequestIdRef.current !== localRequestId) {
-          return;
-        }
-        const metadata = metadataResponse.file;
-        if (metadata.isVideo) {
-          replacePdfPreviewUrl(null);
-          const nextVideoPreviewUrl = getClankyClientCapabilities().inlineVideo ? await getFileExplorerVideoPreviewUrl(
-            scope.target,
-            path,
-            {
-              signal: operation.signal,
-            },
-          ) : null;
-          if (!operation.isCurrent() || fileLoadRequestIdRef.current !== localRequestId) {
-            return;
-          }
-          tree.setCurrentDirectoryForOperation(getParentDirectory(metadata.path), operation.isCurrent);
-          setCurrentFile(metadata);
-          tree.selectNode(metadata);
-          setVideoPreviewUrl(nextVideoPreviewUrl);
-          setEditorContentState("");
-          setSavedContent("");
-          setAutoReloadedAt(null);
-          setLargeFileWarning(null);
-          return;
-        }
-        if (metadata.isPdf) {
-          const pdfResource = await getFileExplorerPdfPreviewResource(scope.target, path, {
-            signal: operation.signal,
-          });
-          if (!operation.isCurrent() || fileLoadRequestIdRef.current !== localRequestId) {
-            pdfResource.dispose?.();
-            return;
-          }
-          tree.setCurrentDirectoryForOperation(getParentDirectory(metadata.path), operation.isCurrent);
-          setCurrentFile(metadata);
-          tree.selectNode(metadata);
-          replacePdfPreviewUrl(pdfResource);
-          setEditorContentState("");
-          setSavedContent("");
-          setAutoReloadedAt(null);
-          setLargeFileWarning(null);
-          return;
-        }
+      const renderImage = isBrowserRenderableImage(path);
+      if (renderImage) {
         replacePdfPreviewUrl(null);
-        if (metadata.size > LARGE_FILE_WARNING_THRESHOLD_BYTES && !openOptions?.allowLargeFile) {
-          tree.setCurrentDirectoryForOperation(getParentDirectory(metadata.path), operation.isCurrent);
-          setCurrentFile(metadata);
-          tree.selectNode(metadata);
-          setEditorContentState("");
-          setSavedContent("");
-          setAutoReloadedAt(null);
-          setLargeFileWarning({ file: metadata });
-          return;
-        }
+      } else {
+        replaceImagePreviewUrl(null);
+      }
+      const metadataResponse = await getFileExplorerFileMetadataApi(scope.target, path, {
+        signal: operation.signal,
+      });
+      if (!operation.isCurrent() || fileLoadRequestIdRef.current !== localRequestId) {
+        return;
+      }
 
-        const response = await readFileExplorerFileApi(scope.target, path, {
+      const metadata = metadataResponse.file;
+      if (renderImage) {
+        const imageResource = await getFileExplorerImagePreviewResource(scope.target, path, {
           signal: operation.signal,
         });
         if (!operation.isCurrent() || fileLoadRequestIdRef.current !== localRequestId) {
+          imageResource.dispose?.();
           return;
         }
-        tree.setCurrentDirectoryForOperation(getParentDirectory(response.file.path), operation.isCurrent);
-        setCurrentFile(response.file);
-        tree.selectNode(response.file);
-        setEditorContentState(response.content);
-        setSavedContent(response.content);
-        setAutoReloadedAt(null);
-        setLargeFileWarning(null);
+        commitFile(metadata, "");
+        replaceImagePreviewUrl(imageResource);
+        return;
+      }
+
+      if (metadata.isVideo) {
+        replacePdfPreviewUrl(null);
+        const nextVideoPreviewUrl = getClankyClientCapabilities().inlineVideo ? await getFileExplorerVideoPreviewUrl(
+          scope.target,
+          path,
+          {
+            signal: operation.signal,
+          },
+        ) : null;
+        if (!operation.isCurrent() || fileLoadRequestIdRef.current !== localRequestId) {
+          return;
+        }
+        commitFile(metadata, "");
+        setVideoPreviewUrl(nextVideoPreviewUrl);
+        return;
+      }
+
+      if (metadata.isPdf) {
+        const pdfResource = await getFileExplorerPdfPreviewResource(scope.target, path, {
+          signal: operation.signal,
+        });
+        if (!operation.isCurrent() || fileLoadRequestIdRef.current !== localRequestId) {
+          pdfResource.dispose?.();
+          return;
+        }
+        commitFile(metadata, "");
+        replacePdfPreviewUrl(pdfResource);
         return;
       }
 
       replacePdfPreviewUrl(null);
-      const metadataResponse = await getFileExplorerFileMetadataApi(scope.target, path, {
-        startDirectory: scope.target.startDirectory,
+      if (metadata.size > LARGE_FILE_WARNING_THRESHOLD_BYTES && !openOptions?.allowLargeFile) {
+        commitFile(metadata, "", { file: metadata });
+        return;
+      }
+
+      const response = await readFileExplorerFileApi(scope.target, path, {
         signal: operation.signal,
       });
       if (!operation.isCurrent() || fileLoadRequestIdRef.current !== localRequestId) {
         return;
       }
-      const metadata = metadataResponse.file;
-      const imageResource = await getFileExplorerImagePreviewResource(scope.target, path, {
-        signal: operation.signal,
-      });
-      if (!operation.isCurrent() || fileLoadRequestIdRef.current !== localRequestId) {
-        imageResource.dispose?.();
-        return;
-      }
-      tree.setCurrentDirectoryForOperation(getParentDirectory(metadata.path), operation.isCurrent);
-      setCurrentFile(metadata);
-      tree.selectNode(metadata);
-      setAutoReloadedAt(null);
-      setLargeFileWarning(null);
-      replaceImagePreviewUrl(imageResource);
-      setEditorContentState("");
-      setSavedContent("");
+      commitFile(response.file, response.content);
     } catch (requestError) {
       if (
         isFileExplorerAbortError(requestError)
@@ -284,13 +265,11 @@ export function useFileExplorerDocument(
     tree,
   ]);
 
-  const openLargeFileInEditor = useCallback(async (path?: string) => {
-    const warning = largeFileWarningRef.current;
-    const pathToOpen = path ?? warning?.file.path;
-    if (!pathToOpen || !scope.isCurrent()) {
+  const openLargeFileInEditor = useCallback(async (path: string) => {
+    if (!path || !scope.isCurrent()) {
       return false;
     }
-    await openFile(pathToOpen, { allowLargeFile: true });
+    await openFile(path, { allowLargeFile: true });
     return true;
   }, [openFile, scope]);
 
@@ -384,23 +363,24 @@ export function useFileExplorerDocument(
     const abortController = new AbortController();
     externalChangeCheckAbortControllerRef.current = abortController;
     const operation = scope.createOperation(abortController.signal);
+    const isCurrentFile = () => {
+      const latestFile = currentFileRef.current;
+      return operation.isCurrent()
+        && fileLoadRequestIdRef.current === localRequestId
+        && latestFile?.path === activeFile.path
+        && latestFile.versionToken === activeFile.versionToken;
+    };
 
     try {
       const response = await getFileExplorerFileMetadataApi(scope.target, activeFile.path, {
         signal: operation.signal,
       });
-      const latestCurrentFile = currentFileRef.current;
-      if (
-        !operation.isCurrent()
-        || fileLoadRequestIdRef.current !== localRequestId
-        || latestCurrentFile?.path !== activeFile.path
-        || latestCurrentFile.versionToken !== activeFile.versionToken
-      ) {
+      if (!isCurrentFile()) {
         return;
       }
 
       const metadata = response.file;
-      if (metadata.versionToken === latestCurrentFile.versionToken) {
+      if (metadata.versionToken === activeFile.versionToken) {
         return;
       }
 
@@ -408,13 +388,7 @@ export function useFileExplorerDocument(
         const imageResource = await getFileExplorerImagePreviewResource(scope.target, activeFile.path, {
           signal: operation.signal,
         });
-        const latestFileBeforeApply = currentFileRef.current;
-        if (
-          !operation.isCurrent()
-          || fileLoadRequestIdRef.current !== localRequestId
-          || latestFileBeforeApply?.path !== activeFile.path
-          || latestFileBeforeApply.versionToken !== activeFile.versionToken
-        ) {
+        if (!isCurrentFile()) {
           imageResource.dispose?.();
           return;
         }
@@ -438,13 +412,7 @@ export function useFileExplorerDocument(
             signal: operation.signal,
           },
         );
-        const latestFileBeforeApply = currentFileRef.current;
-        if (
-          !operation.isCurrent()
-          || fileLoadRequestIdRef.current !== localRequestId
-          || latestFileBeforeApply?.path !== activeFile.path
-          || latestFileBeforeApply.versionToken !== activeFile.versionToken
-        ) {
+        if (!isCurrentFile()) {
           return;
         }
 
@@ -463,13 +431,7 @@ export function useFileExplorerDocument(
         const pdfResource = await getFileExplorerPdfPreviewResource(scope.target, activeFile.path, {
           signal: operation.signal,
         });
-        const latestFileBeforeApply = currentFileRef.current;
-        if (
-          !operation.isCurrent()
-          || fileLoadRequestIdRef.current !== localRequestId
-          || latestFileBeforeApply?.path !== activeFile.path
-          || latestFileBeforeApply.versionToken !== activeFile.versionToken
-        ) {
+        if (!isCurrentFile()) {
           pdfResource.dispose?.();
           return;
         }
@@ -496,14 +458,7 @@ export function useFileExplorerDocument(
       const readResponse = await readFileExplorerFileApi(scope.target, activeFile.path, {
         signal: operation.signal,
       });
-      const latestFileBeforeApply = currentFileRef.current;
-      if (
-        !operation.isCurrent()
-        || fileLoadRequestIdRef.current !== localRequestId
-        || latestFileBeforeApply?.path !== activeFile.path
-        || latestFileBeforeApply.versionToken !== activeFile.versionToken
-        || isDirtyRef.current
-      ) {
+      if (!isCurrentFile() || isDirtyRef.current) {
         return;
       }
 
@@ -574,12 +529,6 @@ export function useFileExplorerDocument(
     dismissConflictState();
   }, [dismissConflictState, invalidateFileLoad, replaceImagePreviewUrl, replacePdfPreviewUrl, scope, tree]);
 
-  const dismissConflict = useCallback(() => {
-    if (scope.isCurrent()) {
-      dismissConflictState();
-    }
-  }, [dismissConflictState, scope]);
-
   useEffect(() => {
     stateTargetKeyRef.current = scope.targetKey;
     invalidateFileLoad();
@@ -606,16 +555,16 @@ export function useFileExplorerDocument(
   }, [invalidateFileLoad]);
 
   useEffect(() => {
-    if (pollIntervalMs <= 0 || !currentFile || !hasCurrentTargetState || !scope.isCurrent()) {
+    if (!currentFile || !hasCurrentTargetState || !scope.isCurrent()) {
       return;
     }
     const pollTimer = window.setInterval(() => {
       void checkForExternalChanges();
-    }, pollIntervalMs);
+    }, 5000);
     return () => {
       window.clearInterval(pollTimer);
     };
-  }, [checkForExternalChanges, currentFile, hasCurrentTargetState, pollIntervalMs, scope]);
+  }, [checkForExternalChanges, currentFile, hasCurrentTargetState, scope]);
 
   return {
     currentFile: hasCurrentTargetState ? currentFile : null,
@@ -634,7 +583,7 @@ export function useFileExplorerDocument(
     refreshCurrentFile,
     renewVideoPreviewUrl,
     discardLocalChangesAndReload: async () => {
-      dismissConflict();
+      dismissConflictState();
       return await refreshCurrentFile({ force: true });
     },
     applySavedFile,

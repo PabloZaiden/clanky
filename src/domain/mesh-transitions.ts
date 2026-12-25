@@ -28,12 +28,8 @@ export function decideEnrollWorker(
       "A node cannot enroll itself as a worker.",
     );
   }
-  if (input.existingRegistration) {
-    if (input.existingRegistration.grantStatus === "active") {
-      return { kind: "idempotent" };
-    }
-    // Re-enroll a revoked worker
-    return { kind: "apply" };
+  if (input.existingRegistration?.grantStatus === "active") {
+    return { kind: "idempotent" };
   }
   return { kind: "apply" };
 }
@@ -57,12 +53,8 @@ export function decideAcceptEnrollment(
       "A node cannot enroll with itself as a controller.",
     );
   }
-  if (input.existingGrant) {
-    if (input.existingGrant.grantStatus === "active") {
-      return { kind: "idempotent" };
-    }
-    // Re-accept from a previously revoked controller
-    return { kind: "apply" };
+  if (input.existingGrant?.grantStatus === "active") {
+    return { kind: "idempotent" };
   }
   return { kind: "apply" };
 }

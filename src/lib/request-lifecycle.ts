@@ -1,24 +1,21 @@
 export const SNAPSHOT_REQUEST_TIMEOUT_MS = 10_000;
 
+export function getErrorName(error: unknown): string | undefined {
+  if (typeof error !== "object" || error === null || !("name" in error)) return undefined;
+  const name = error.name;
+  return typeof name === "string" ? name : undefined;
+}
+
 export function isAbortError(error: unknown): boolean {
-  return typeof error === "object"
-    && error !== null
-    && "name" in error
-    && error.name === "AbortError";
+  return getErrorName(error) === "AbortError";
 }
 
 export function isTimeoutError(error: unknown): boolean {
-  return typeof error === "object"
-    && error !== null
-    && "name" in error
-    && error.name === "TimeoutError";
+  return getErrorName(error) === "TimeoutError";
 }
 
 export function isNetworkError(error: unknown): boolean {
-  return typeof error === "object"
-    && error !== null
-    && "name" in error
-    && error.name === "NetworkError";
+  return getErrorName(error) === "NetworkError";
 }
 
 /**

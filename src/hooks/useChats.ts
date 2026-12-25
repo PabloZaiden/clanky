@@ -6,8 +6,6 @@ import type {
   CreateChatRequest,
   CreateExecutionHostChatRequest,
   ImportCliSessionRequest,
-  InterruptChatRequest,
-  SendChatMessageRequest,
   UpdateChatRequest,
 } from "@/contracts";
 import { importCliSession as importCliSessionRequest } from "../lib/cli-session-import-api";
@@ -15,11 +13,10 @@ import {
   getExecutionHostSourceId,
   type ExecutionHostRef,
 } from "@/shared/execution-host";
-import { DEFAULT_CHAT_INTERRUPT_REASON, isStandaloneChat } from "@/shared";
+import { isStandaloneChat } from "@/shared";
 import { CLANKY_REALTIME_RESOURCES } from "@/shared/realtime";
 import { mergeChatSummarySnapshot, toChatSummarySnapshot } from "../utils/chat-snapshot";
 import { SNAPSHOT_REQUEST_TIMEOUT_MS } from "../lib/request-lifecycle";
-import { getClankyClientId } from "../lib/clanky-client-id";
 import { useChatActivityState } from "./chat-state-context";
 
 const log = createLogger("useChats");
@@ -51,8 +48,6 @@ export interface UseChatsResult {
   loading: boolean;
   error: string | null;
   refresh: () => Promise<void>;
-  refreshChat: (id: string) => Promise<void>;
-  getChat: (id: string) => Chat | undefined;
   createChat: (request: CreateChatRequest) => Promise<Chat>;
   createChatHere: (sourceChatId: string) => Promise<Chat>;
   createExecutionHostChat: (
@@ -63,14 +58,11 @@ export interface UseChatsResult {
   updateChat: (id: string, request: UpdateChatRequest) => Promise<Chat | null>;
   markChatDone: (id: string) => Promise<Chat | null>;
   deleteChat: (id: string) => Promise<boolean>;
-  sendMessage: (id: string, request: SendChatMessageRequest) => Promise<boolean>;
-  interruptChat: (id: string, request?: InterruptChatRequest) => Promise<Chat | null>;
-  reconnectChat: (id: string) => Promise<Chat | null>;
 }
 
 export function useChats(includePrivatePullRequests: boolean): UseChatsResult {
   const [error, setError] = useState<string | null>(null);
-  const { chats: allChats, setChats: setAllChats, getChat, recordActivity } = useChatActivityState();
+  const { chats: allChats, setChats: setAllChats, recordActivity } = useChatActivityState();
   const chats = useMemo(() => allChats.filter(isStandaloneChat), [allChats]);
   const query = useLiveQuery<Chat[]>({
     load: async (signal) => sortChats((await apiRequest<Chat[]>(
@@ -105,10 +97,6 @@ export function useChats(includePrivatePullRequests: boolean): UseChatsResult {
       return [...current.filter((chat) => !isStandaloneChat(chat)), ...standalone];
     });
   }, [query.data, setAllChats]);
-
-  const refreshChat = useCallback(async (_id: string) => {
-    await query.refresh();
-  }, [query.refresh]);
 
   const createChat = useCallback(async (request: CreateChatRequest): Promise<Chat> => {
     try {
@@ -228,60 +216,6 @@ export function useChats(includePrivatePullRequests: boolean): UseChatsResult {
     }
   }, [chats, mutate]);
 
-  const sendMessage = useCallback(async (id: string, request: SendChatMessageRequest): Promise<boolean> => {
-    try {
-      setError(null);
-      await mutate((signal) => apiRequest<{ chat: Chat }>(`/api/chats/${id}/messages`, {
-        signal,
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...request, clientId: request.clientId ?? getClankyClientId() }),
-        action: "Send chat message",
-        fallbackMessage: "Failed to send chat message",
-      }), (previous, result) => reconcileChat(previous, result.chat));
-      return true;
-    } catch (sendError) {
-      log.error("Failed to send chat message", { chatId: id, error: String(sendError) });
-      setError(String(sendError));
-      return false;
-    }
-  }, [mutate]);
-
-  const interruptChat = useCallback(async (id: string, request?: InterruptChatRequest): Promise<Chat | null> => {
-    try {
-      setError(null);
-      return await mutate((signal) => apiRequest<Chat>(`/api/chats/${id}/interrupt`, {
-        signal,
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          reason: request?.reason ?? DEFAULT_CHAT_INTERRUPT_REASON,
-        }),
-        action: "Interrupt chat",
-        fallbackMessage: "Failed to interrupt chat",
-      }), reconcileChat);
-    } catch (interruptError) {
-      log.error("Failed to interrupt chat", { chatId: id, error: String(interruptError) });
-      setError(String(interruptError));
-      return null;
-    }
-  }, [mutate]);
-
-  const reconnectChat = useCallback(async (id: string): Promise<Chat | null> => {
-    try {
-      setError(null);
-      return await mutate((signal) => apiRequest<Chat>(`/api/chats/${id}/reconnect`, {
-        signal,
-        method: "POST",
-        action: "Reconnect chat",
-        fallbackMessage: "Failed to reconnect chat",
-      }), reconcileChat);
-    } catch (reconnectError) {
-      log.error("Failed to reconnect chat", { chatId: id, error: String(reconnectError) });
-      setError(String(reconnectError));
-      return null;
-    }
-  }, [mutate]);
   useRealtime<ResourceRealtimeEvent<ChatActivityUpdate>>({
     resources: ["chat-activity"],
     trackLastEvent: false,
@@ -295,8 +229,6 @@ export function useChats(includePrivatePullRequests: boolean): UseChatsResult {
     loading: query.data === undefined && query.loading,
     error: error ?? (query.error ? String(query.error) : null),
     refresh,
-    refreshChat,
-    getChat,
     createChat,
     createChatHere,
     createExecutionHostChat,
@@ -304,8 +236,5 @@ export function useChats(includePrivatePullRequests: boolean): UseChatsResult {
     updateChat,
     markChatDone,
     deleteChat,
-    sendMessage,
-    interruptChat,
-    reconnectChat,
   };
 }

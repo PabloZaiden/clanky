@@ -87,11 +87,7 @@ function AutomationForm({
   workspacesLoading: boolean;
   workspaceError: string | null;
   dashboardData: AutomationDashboardData;
-  onWorkspaceChange: (
-    workspaceId: string | null,
-    directory: string,
-    workspaceType?: Workspace["workspaceType"],
-  ) => void;
+  onWorkspaceChange: UseDashboardDataResult["handleWorkspaceChange"];
   onCreateAutomation: UseAutomationsResult["createAutomation"];
   onImportAutomation?: (workspaceId: string) => void;
   onUpdateAutomation: UseAutomationsResult["updateAutomation"];
@@ -435,7 +431,7 @@ function AutomationDetail({
   workspaceError: string | null;
   dashboardData: AutomationDashboardData;
   editing: boolean;
-  onWorkspaceChange: (workspaceId: string | null, directory: string) => void;
+  onWorkspaceChange: UseDashboardDataResult["handleWorkspaceChange"];
   onUpdateAutomation: UseAutomationsResult["updateAutomation"];
   onPrepareGenerateAutomationCode: UseAutomationsResult["prepareGenerateAutomationCode"];
   onGenerateAutomationCode: UseAutomationsResult["generateAutomationCode"];
@@ -653,7 +649,7 @@ export function AutomationComposer({
   workspacesLoading: boolean;
   workspaceError: string | null;
   dashboardData: AutomationDashboardData;
-  onWorkspaceChange: (workspaceId: string | null, directory: string) => void;
+  onWorkspaceChange: UseDashboardDataResult["handleWorkspaceChange"];
   onCreateAutomation: UseAutomationsResult["createAutomation"];
   onImportAutomation: (workspaceId: string) => void;
   onPrepareGenerateAutomationCode: UseAutomationsResult["prepareGenerateAutomationCode"];
@@ -702,7 +698,7 @@ export function AutomationsView({
   automations: Automation[];
   workspaces: Workspace[];
   dashboardData: AutomationDashboardData;
-  onWorkspaceChange: (workspaceId: string | null, directory: string) => void;
+  onWorkspaceChange: UseDashboardDataResult["handleWorkspaceChange"];
   onUpdateAutomation: UseAutomationsResult["updateAutomation"];
   onPrepareGenerateAutomationCode: UseAutomationsResult["prepareGenerateAutomationCode"];
   onGenerateAutomationCode: UseAutomationsResult["generateAutomationCode"];

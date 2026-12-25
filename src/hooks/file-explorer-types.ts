@@ -45,13 +45,13 @@ export interface UseFileExplorerResult {
   toggleShowHiddenFiles: () => Promise<void>;
   toggleDirectory: (path: string) => Promise<void>;
   openFile: (path: string) => Promise<void>;
-  renameNode: (node: WorkspaceFileNode, newName: string, options?: { overwrite?: boolean }) => Promise<WorkspaceFileEntry | null>;
+  renameNode: (node: WorkspaceFileNode, newName: string) => Promise<WorkspaceFileEntry | null>;
   deleteNode: (node: WorkspaceFileNode) => Promise<boolean>;
   uploadFileToSelectedDirectory: (
     file: File,
-    options?: { overwrite?: boolean; signal?: AbortSignal; targetDirectory?: string },
+    options?: { targetDirectory?: string },
   ) => Promise<WorkspaceFileEntry | null>;
-  openLargeFileInEditor: (path?: string) => Promise<boolean>;
+  openLargeFileInEditor: (path: string) => Promise<boolean>;
   setEditorContent: (value: string) => void;
   saveCurrentFile: (options?: { overwrite?: boolean }) => Promise<boolean>;
   refreshCurrentFile: (options?: { force?: boolean }) => Promise<boolean>;

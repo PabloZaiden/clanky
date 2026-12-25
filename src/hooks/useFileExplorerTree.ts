@@ -62,11 +62,11 @@ export interface UseFileExplorerTreeResult {
   selectNode: (node: WorkspaceFileNode | null) => void;
   ensureFilePathVisible: (
     path: string,
-    operation?: FileExplorerRequestOperation,
+    operation: FileExplorerRequestOperation,
   ) => Promise<void>;
   setCurrentDirectoryForOperation: (
     directory: string,
-    isCurrent?: () => boolean,
+    isCurrent: () => boolean,
   ) => void;
   updateDirectoryEntry: (
     entry: WorkspaceFileNode,
@@ -249,9 +249,8 @@ export function useFileExplorerTree(
 
   const ensureFilePathVisible = useCallback(async (
     path: string,
-    providedOperation?: FileExplorerRequestOperation,
+    operation: FileExplorerRequestOperation,
   ) => {
-    const operation = providedOperation ?? scope.createOperation();
     const ancestorDirectories = getAncestorDirectories(path);
     if (ancestorDirectories.length === 0 || !operation.isCurrent()) {
       return;
@@ -310,7 +309,6 @@ export function useFileExplorerTree(
     finishTreeLoad,
     lazySubtreeRoots,
     loadDirectory,
-    scope,
   ]);
 
   const toggleDirectory = useCallback(async (path: string) => {
@@ -350,12 +348,12 @@ export function useFileExplorerTree(
 
   const setCurrentDirectoryForOperation = useCallback((
     directory: string,
-    isCurrent: () => boolean = scope.isCurrent,
+    isCurrent: () => boolean,
   ) => {
     if (isCurrent()) {
       setCurrentDirectory(directory);
     }
-  }, [scope]);
+  }, []);
 
   const updateDirectoryEntry = useCallback((
     entry: WorkspaceFileNode,

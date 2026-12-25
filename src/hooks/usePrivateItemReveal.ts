@@ -32,7 +32,6 @@ function clearTimer(timer: { current: ReturnType<typeof setTimeout> | null }): v
 export function usePrivateItemReveal(privateHidden: boolean): PrivateItemReveal {
   const [phase, setPhase] = useState<PrivateItemRevealPhase>("obscured");
   const phaseRef = useRef<PrivateItemRevealPhase>("obscured");
-  const mouseInsideRef = useRef(false);
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const revealTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reblurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -49,7 +48,6 @@ export function usePrivateItemReveal(privateHidden: boolean): PrivateItemReveal 
   }, []);
 
   useEffect(() => {
-    mouseInsideRef.current = false;
     clearTimers();
     updatePhase("obscured");
     return clearTimers;
@@ -60,7 +58,6 @@ export function usePrivateItemReveal(privateHidden: boolean): PrivateItemReveal 
       return;
     }
 
-    mouseInsideRef.current = true;
     clearTimer(hoverTimerRef);
     if (phaseRef.current === "unblurring" || phaseRef.current === "revealed") {
       return;
@@ -68,9 +65,6 @@ export function usePrivateItemReveal(privateHidden: boolean): PrivateItemReveal 
 
     hoverTimerRef.current = setTimeout(() => {
       hoverTimerRef.current = null;
-      if (!mouseInsideRef.current) {
-        return;
-      }
 
       if (prefersReducedMotion()) {
         updatePhase("revealed");
@@ -80,9 +74,7 @@ export function usePrivateItemReveal(privateHidden: boolean): PrivateItemReveal 
       updatePhase("unblurring");
       revealTimerRef.current = setTimeout(() => {
         revealTimerRef.current = null;
-        if (mouseInsideRef.current) {
-          updatePhase("revealed");
-        }
+        updatePhase("revealed");
       }, PRIVATE_ITEM_REVEAL_DURATION_MS + PRIVATE_ITEM_TRANSITION_BUFFER_MS);
     }, PRIVATE_ITEM_HOVER_DELAY_MS);
   }, [privateHidden, updatePhase]);
@@ -92,7 +84,6 @@ export function usePrivateItemReveal(privateHidden: boolean): PrivateItemReveal 
       return;
     }
 
-    mouseInsideRef.current = false;
     clearTimer(hoverTimerRef);
     clearTimer(revealTimerRef);
 

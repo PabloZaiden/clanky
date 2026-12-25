@@ -54,10 +54,8 @@ export function usePreferenceLifecycle<T>({
   const [errorOperation, setErrorOperation] = useState<PreferenceOperation | null>(null);
   const isMountedRef = useRef(true);
   const loadControllerRef = useRef<AbortController | null>(null);
-  const loadRequestIdRef = useRef(0);
   const loadRefreshCoordinatorRef = useRef(createRefreshCoordinator<void>());
   const saveControllerRef = useRef<AbortController | null>(null);
-  const saveRequestIdRef = useRef(0);
 
   const refresh = useCallback(() => {
     return loadRefreshCoordinatorRef.current.run(async () => {
@@ -65,13 +63,9 @@ export function usePreferenceLifecycle<T>({
         return;
       }
 
-      const requestId = ++loadRequestIdRef.current;
       const controller = new AbortController();
       loadControllerRef.current = controller;
-      const isActiveRequest = () =>
-        isMountedRef.current
-        && loadControllerRef.current === controller
-        && loadRequestIdRef.current === requestId;
+      const isActiveRequest = () => isMountedRef.current && loadControllerRef.current === controller;
 
       setLoading(true);
       setError(null);
@@ -108,14 +102,10 @@ export function usePreferenceLifecycle<T>({
       return;
     }
 
-    const requestId = ++saveRequestIdRef.current;
     saveControllerRef.current?.abort();
     const controller = new AbortController();
     saveControllerRef.current = controller;
-    const isActiveRequest = () =>
-      isMountedRef.current
-      && saveControllerRef.current === controller
-      && saveRequestIdRef.current === requestId;
+    const isActiveRequest = () => isMountedRef.current && saveControllerRef.current === controller;
 
     setSaving(true);
     setError(null);
@@ -151,8 +141,6 @@ export function usePreferenceLifecycle<T>({
 
     return () => {
       isMountedRef.current = false;
-      loadRequestIdRef.current += 1;
-      saveRequestIdRef.current += 1;
       loadControllerRef.current?.abort();
       saveControllerRef.current?.abort();
       loadControllerRef.current = null;

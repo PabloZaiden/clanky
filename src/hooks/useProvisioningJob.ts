@@ -45,7 +45,6 @@ export interface DismissAllProvisioningJobsResult {
 
 export interface UseProvisioningJobResult {
   jobs: PublicProvisioningJob[];
-  jobsLoading: boolean;
   jobsError: string | null;
   activeJobId: string | null;
   snapshot: PublicProvisioningJobSnapshot | null;
@@ -57,8 +56,6 @@ export interface UseProvisioningJobResult {
   websocketStatus: RealtimeStatus;
   startJob: (request: StartProvisioningJobRequest) => Promise<PublicProvisioningJobSnapshot | null>;
   openJob: (jobId: string) => void;
-  refreshJobs: () => Promise<void>;
-  refreshJob: () => Promise<void>;
   cancelJob: () => Promise<boolean>;
   dismissJob: (jobId?: string) => Promise<boolean>;
   dismissAllJobs: () => Promise<DismissAllProvisioningJobsResult>;
@@ -73,36 +70,32 @@ function isDismissibleProvisioningJob(job: PublicProvisioningJob): boolean {
   return isProvisioningJobTerminal(job.state.status);
 }
 
-function waitForDismissRetry(signal?: AbortSignal): Promise<void> {
+function waitForDismissRetry(signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
+    if (signal.aborted) {
       reject(new DOMException("Dismissal retry was aborted", "AbortError"));
       return;
     }
 
-    let timeout: ReturnType<typeof setTimeout> | undefined;
     const handleAbort = () => {
-      if (timeout !== undefined) {
-        clearTimeout(timeout);
-      }
-      signal?.removeEventListener("abort", handleAbort);
+      clearTimeout(timeout);
       reject(new DOMException("Dismissal retry was aborted", "AbortError"));
     };
 
-    timeout = setTimeout(() => {
-      signal?.removeEventListener("abort", handleAbort);
+    const timeout = setTimeout(() => {
+      signal.removeEventListener("abort", handleAbort);
       resolve();
     }, DISMISS_RETRY_DELAY_MS);
-    signal?.addEventListener("abort", handleAbort, { once: true });
+    signal.addEventListener("abort", handleAbort, { once: true });
   });
 }
 
 async function dismissProvisioningJobRequest(
   jobId: string,
   options: {
-    signal?: AbortSignal;
+    signal: AbortSignal;
     retryOnReadiness?: boolean;
-  } = {},
+  },
 ): Promise<void> {
   for (let retry = 0; ; retry += 1) {
     try {
@@ -137,7 +130,7 @@ export function useProvisioningJob({ enabled = true }: { enabled?: boolean } = {
     realtime: { resources: ["provisioning-jobs"] },
   });
   const jobs = jobsQuery.data ?? [];
-  const { refresh: refreshJobs, mutate } = jobsQuery;
+  const { mutate } = jobsQuery;
   const [activeJobId, setJobId] = useState<string | null>(null);
   const [initialSnapshot, setInitialSnapshot] = useState<PublicProvisioningJobSnapshot | null>(null);
   const [notFoundJobId, setNotFoundJobId] = useState<string | null>(null);
@@ -341,7 +334,6 @@ export function useProvisioningJob({ enabled = true }: { enabled?: boolean } = {
 
   return {
     jobs,
-    jobsLoading: jobsQuery.loading,
     jobsError: jobsQuery.error ? String(jobsQuery.error) : null,
     activeJobId,
     snapshot,
@@ -353,8 +345,6 @@ export function useProvisioningJob({ enabled = true }: { enabled?: boolean } = {
     websocketStatus,
     startJob,
     openJob,
-    refreshJobs,
-    refreshJob,
     cancelJob,
     dismissJob,
     dismissAllJobs,

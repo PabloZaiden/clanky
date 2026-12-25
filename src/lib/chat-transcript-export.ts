@@ -8,13 +8,11 @@ type TranscriptEntry =
       type: "message";
       message: PersistedMessage;
       timestamp: string;
-      sequence: number;
     }
   | {
       type: "tool";
       toolCall: PersistedToolCall;
       timestamp: string;
-      sequence: number;
     };
 
 export interface ChatTranscriptMarkdown {
@@ -96,7 +94,6 @@ function formatMessageContent(message: PersistedMessage): string {
 
 function buildEntries(chat: Chat): TranscriptEntry[] {
   const entries: TranscriptEntry[] = [];
-  let sequence = 0;
 
   for (const message of chat.state.messages) {
     if (!hasMessageTranscriptContent(message)) {
@@ -106,9 +103,7 @@ function buildEntries(chat: Chat): TranscriptEntry[] {
       type: "message",
       message,
       timestamp: message.timestamp,
-      sequence,
     });
-    sequence += 1;
   }
 
   for (const toolCall of chat.state.toolCalls) {
@@ -116,15 +111,10 @@ function buildEntries(chat: Chat): TranscriptEntry[] {
       type: "tool",
       toolCall,
       timestamp: toolCall.timestamp,
-      sequence,
     });
-    sequence += 1;
   }
 
-  return entries.sort((left, right) => {
-    const byTimestamp = left.timestamp.localeCompare(right.timestamp);
-    return byTimestamp !== 0 ? byTimestamp : left.sequence - right.sequence;
-  });
+  return entries.sort((left, right) => left.timestamp.localeCompare(right.timestamp));
 }
 
 export function getChatTranscriptFilename(chat: Pick<Chat, "config">): string {

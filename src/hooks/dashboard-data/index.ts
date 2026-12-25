@@ -32,7 +32,6 @@ export interface UseDashboardDataResult {
   // Workspace change handler
   handleWorkspaceChange: (
     workspaceId: string | null,
-    directory: string,
     workspaceType?: WorkspaceType,
     onError?: ToastService["error"],
   ) => void;
@@ -67,7 +66,6 @@ export function useDashboardData(config: WebAppConfigState["config"]): UseDashbo
 
   const handleWorkspaceChange = useCallback((
     workspaceId: string | null,
-    _directory: string,
     workspaceType: WorkspaceType = "git",
     onError?: ToastService["error"],
   ) => {

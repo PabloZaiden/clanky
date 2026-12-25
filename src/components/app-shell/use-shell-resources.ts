@@ -62,7 +62,6 @@ export function useShellResources(route: WebAppRoute, isOwner: boolean, config: 
     initialLoadError: workspacesInitialLoadError,
     refresh: refreshWorkspaces,
     createWorkspace,
-    updateWorkspace,
     deleteWorkspace,
     pullLatestChanges,
   } = useWorkspaces();
@@ -189,7 +188,6 @@ export function useShellResources(route: WebAppRoute, isOwner: boolean, config: 
     workspacesInitialLoadError,
     refreshWorkspaces,
     createWorkspace,
-    updateWorkspace,
     deleteWorkspace,
     pullLatestChanges,
     quickChatSettings,

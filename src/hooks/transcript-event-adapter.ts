@@ -33,7 +33,8 @@ export function toTranscriptStreamEvent(
     case "automation.run.log":
       return { type: "transcript.log", log: event.log };
     case "chat.log.delta":
-      if (!shouldIncludeConversationTranscriptLog({
+    case "automation.run.log.delta":
+      if (event.type === "chat.log.delta" && !shouldIncludeConversationTranscriptLog({
         id: event.logId,
         level: event.level,
         message: event.message,
@@ -42,17 +43,6 @@ export function toTranscriptStreamEvent(
       })) {
         return null;
       }
-      return {
-        type: "transcript.log.delta",
-        logId: event.logId,
-        level: event.level,
-        message: event.message,
-        logKind: event.logKind,
-        delta: event.delta,
-        baseLength: event.baseLength,
-        logTimestamp: event.logTimestamp,
-      };
-    case "automation.run.log.delta":
       return {
         type: "transcript.log.delta",
         logId: event.logId,
