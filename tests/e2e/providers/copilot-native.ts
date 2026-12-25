@@ -79,6 +79,31 @@ async function loadAllSessions(): Promise<Session[]> {
   return loaded;
 }
 
+function sessionMetadata(session: Session) {
+  return {
+    sessionId: session.id,
+    startTime: String(session.events[0]?.["timestamp"] ?? new Date().toISOString()),
+    modifiedTime: String(session.events.at(-1)?.["timestamp"] ?? new Date().toISOString()),
+    summary: typeof session.metadata["summary"] === "string" ? session.metadata["summary"] : undefined,
+    isRemote: false,
+    context: { cwd: session.directory },
+  };
+}
+
+function pageEvents(events: Session["events"], params: Record<string, unknown>) {
+  const maximum = typeof params["max"] === "number" ? params["max"] : 200;
+  const forward = params["direction"] !== "backward";
+  const position = params["cursor"] === undefined ? (forward ? 0 : events.length) : Number(params["cursor"]);
+  const start = forward ? position : Math.max(0, position - maximum);
+  const end = forward ? Math.min(events.length, position + maximum) : position;
+  return {
+    events: events.slice(start, end),
+    cursor: String(forward ? end : start),
+    hasMore: forward ? end < events.length : start > 0,
+    cursorStatus: "ok",
+  };
+}
+
 async function save(): Promise<void> {
   await Promise.all([...sessions.values()].map((session) =>
     Bun.write(sessionPath(session.id), JSON.stringify(session)),
@@ -260,7 +285,7 @@ async function sendInput(session: Session | undefined, params: Record<string, un
   if (delegated) {
     finish(session, BACKGROUND_DELEGATED);
     await save();
-    void startBackground(session, delegated);
+    startBackground(session, delegated);
   } else if (prompt.includes("[confirm-implementation]")) {
     const requestId = crypto.randomUUID();
     userQuestions.set(requestId, session);
@@ -309,7 +334,7 @@ async function handleProjectInput(session: Session): Promise<boolean> {
   return false;
 }
 
-function startBackground(session: Session, work: BackgroundWork): Promise<void> {
+function startBackground(session: Session, work: BackgroundWork): void {
   const child = {
     id: crypto.randomUUID(), toolCallId: crypto.randomUUID(), description: "Workspace inventory",
     prompt: "Inspect the reusable modules and report the inventory.", status: "running", startedAt: new Date().toISOString(),
@@ -331,7 +356,6 @@ function startBackground(session: Session, work: BackgroundWork): Promise<void> 
     })
     .finally(() => { background.delete(session.id); });
   background.set(session.id, { controller, operation });
-  return operation;
 }
 
 async function continueBackground(session: Session, work: BackgroundWork, signal: AbortSignal): Promise<void> {
@@ -484,14 +508,7 @@ async function dispatch(frame: JsonRpcMessage): Promise<void> {
       result = {
         sessions: all
           .filter((entry) => !filterCwd || entry.directory === filterCwd)
-          .map((entry) => ({
-            sessionId: entry.id,
-            startTime: String(entry.events[0]?.["timestamp"] ?? new Date().toISOString()),
-            modifiedTime: String(entry.events.at(-1)?.["timestamp"] ?? new Date().toISOString()),
-            summary: typeof entry.metadata["summary"] === "string" ? entry.metadata["summary"] : undefined,
-            isRemote: false,
-            context: { cwd: entry.directory },
-          })),
+          .map(sessionMetadata),
       };
       break;
     }
@@ -519,30 +536,11 @@ async function dispatch(frame: JsonRpcMessage): Promise<void> {
     }
     case "sessions.readPersistedEvents": {
       if (!session) throw new Error("Persisted session not found.");
-      const maximum = typeof params["max"] === "number" ? params["max"] : 200;
-      const forward = params["direction"] !== "backward";
-      const position = params["cursor"] === undefined ? (forward ? 0 : session.events.length) : Number(params["cursor"]);
-      const start = forward ? position : Math.max(0, position - maximum);
-      const end = forward ? Math.min(session.events.length, position + maximum) : position;
-      result = {
-        events: session.events.slice(start, end),
-        cursor: String(forward ? end : start),
-        hasMore: forward ? end < session.events.length : start > 0,
-        cursorStatus: "ok",
-      };
+      result = pageEvents(session.events, params);
       break;
     }
     case "session.getMetadata":
-      result = {
-        session: session ? {
-          sessionId: session.id,
-          startTime: String(session.events[0]?.["timestamp"] ?? new Date().toISOString()),
-          modifiedTime: String(session.events.at(-1)?.["timestamp"] ?? new Date().toISOString()),
-          summary: typeof session.metadata["summary"] === "string" ? session.metadata["summary"] : undefined,
-          isRemote: false,
-          context: { cwd: session.directory },
-        } : null,
-      };
+      result = { session: session ? sessionMetadata(session) : null };
       break;
     case "session.metadata.getClientMetadata":
       result = session!.metadata;
@@ -598,11 +596,11 @@ async function dispatch(frame: JsonRpcMessage): Promise<void> {
               usageAllowedWhenExhausted: false,
             },
           },
-          {
+          ...["chat", "completions"].map((quotaId) => ({
             acquisitionStatus: "succeeded",
             accessState: "allowed",
             capacityState: "unlimited",
-            quotaId: "chat",
+            quotaId,
             unit: "ai_credits",
             quantityKind: "authoritative_budget",
             budgetMetadata: {
@@ -616,26 +614,7 @@ async function dispatch(frame: JsonRpcMessage): Promise<void> {
               overageAllowedWhenExhausted: false,
               usageAllowedWhenExhausted: true,
             },
-          },
-          {
-            acquisitionStatus: "succeeded",
-            accessState: "allowed",
-            capacityState: "unlimited",
-            quotaId: "completions",
-            unit: "ai_credits",
-            quantityKind: "authoritative_budget",
-            budgetMetadata: {
-              consumed: 0,
-              entitlement: 0,
-              overage: 0,
-              remainingPercentage: 100,
-              resetAtEpochMs: Date.now() + 86_400_000 * 10,
-              tokenBasedBilling: true,
-              unlimited: true,
-              overageAllowedWhenExhausted: false,
-              usageAllowedWhenExhausted: true,
-            },
-          },
+          })),
           {
             acquisitionStatus: "succeeded",
             accessState: "allowed",
@@ -682,20 +661,12 @@ async function dispatch(frame: JsonRpcMessage): Promise<void> {
       result = {};
       break;
     case "session.eventLog.read": {
-      const maximum = typeof params["max"] === "number" ? params["max"] : 200;
       const agentIds = Array.isArray(params["agentIds"]) ? params["agentIds"] : undefined;
       const types = Array.isArray(params["types"]) ? params["types"] : undefined;
       const events = session!.events.filter((entry) =>
         (!types || types.includes(entry["type"]))
         && (agentIds ? agentIds.includes(entry["agentId"]) : params["agentScope"] === "primary" ? !entry["agentId"] : true));
-      const forward = params["direction"] !== "backward";
-      const position = params["cursor"] === undefined ? (forward ? 0 : events.length) : Number(params["cursor"]);
-      const start = forward ? position : Math.max(0, position - maximum);
-      const end = forward ? Math.min(events.length, position + maximum) : position;
-      result = {
-        events: events.slice(start, end), cursor: String(forward ? end : start),
-        hasMore: forward ? end < events.length : start > 0, cursorStatus: "ok",
-      };
+      result = pageEvents(events, params);
       break;
     }
     case "session.send":

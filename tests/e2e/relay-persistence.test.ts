@@ -3,7 +3,6 @@ import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  availablePort,
   compiledClankyCommand,
   meshJsonRequest,
   runMeshCleanup,
@@ -15,7 +14,7 @@ import {
 } from "./support/mesh-cluster";
 import { getMeshTestTls } from "./support/mesh-tls";
 import { pollUntil } from "./support/polling";
-import { currentEnvironment, waitForExit } from "./support/process";
+import { currentEnvironment, findFreeLoopbackPort, waitForExit } from "./support/process";
 import { MESH_OPERATION_TIMEOUT_MS } from "./support/timeouts";
 
 interface PairingStatus {
@@ -23,22 +22,60 @@ interface PairingStatus {
   relays: Array<{ name: string; connected: boolean; relayFingerprint: string }>;
 }
 
+interface RelayProcess {
+  child: Bun.Subprocess;
+  stderr: Promise<string>;
+}
+
+function spawnRelay(
+  { command, relayHome, dataDir, port }: { command: string[]; relayHome: string; dataDir: string; port: number },
+  bootstrap: { CLANKY_RELAY_CONTROLLER_FINGERPRINT: string | undefined; CLANKY_RELAY_IDENTITY_BOOTSTRAP?: string | undefined },
+): RelayProcess {
+  const child = Bun.spawn([...command, "relay"], {
+    env: currentEnvironment({
+      HOME: relayHome,
+      CLANKY_DATA_DIR: dataDir,
+      CLANKY_HOST: "127.0.0.1",
+      CLANKY_PORT: String(port),
+      CLANKY_TRUST_PROXY: "true",
+      ...bootstrap,
+      CLANKY_DATABASE_URL: undefined,
+    }),
+    stdin: "ignore",
+    stdout: "ignore",
+    stderr: "pipe",
+  });
+  return { child, stderr: new Response(child.stderr).text() };
+}
+
+async function waitForRelay({ child, stderr }: RelayProcess, port: number): Promise<void> {
+  await pollUntil(async () => {
+    if (child.exitCode !== null) throw new Error(`Relay startup failed: ${await stderr}`);
+    const response = await fetch(`http://127.0.0.1:${port}/api/health`, {
+      signal: AbortSignal.timeout(1_000),
+    }).catch(() => undefined);
+    await response?.body?.cancel();
+    return response?.ok === true;
+  }, Boolean, { description: "relay to listen" });
+}
+
+async function stopRelay(relay: RelayProcess | undefined): Promise<void> {
+  if (!relay) return;
+  if (relay.child.exitCode === null) {
+    relay.child.kill();
+    if (!await waitForExit(relay.child, 3_000)) relay.child.kill("SIGKILL");
+  }
+  await Promise.all([relay.child.exited, relay.stderr]);
+}
+
 test("an upgraded relay reconnects to its paired controller without the legacy identity file", async () => {
   const directory = join(process.cwd(), ".cache", `relay-persistence-${randomUUID()}`);
   const dataDir = join(directory, "relay-data");
   const legacyFile = join(dataDir, "relay-identity.json");
   const proxy: Pick<ManagedMeshNode, "dataDir" | "meshEndpoint" | "tlsProxy"> = { dataDir };
-  let relay: { child: Bun.Subprocess; stderr: Promise<string> } | undefined;
+  let relay: RelayProcess | undefined;
   let controller: ManagedMeshNode | undefined;
   let failure: unknown;
-  async function stopRelay(): Promise<void> {
-    if (!relay) return;
-    if (relay.child.exitCode === null) {
-      relay.child.kill();
-      if (!await waitForExit(relay.child, 3_000)) relay.child.kill("SIGKILL");
-    }
-    await Promise.all([relay.child.exited, relay.stderr]);
-  }
   try {
     const relayHome = join(directory, "relay-home");
     const controllerHome = join(directory, "controller-home");
@@ -64,36 +101,16 @@ test("an upgraded relay reconnects to its paired controller without the legacy i
       command,
       environment: { HOME: controllerHome, CLANKY_DATABASE_URL: undefined },
     });
-    const port = await availablePort();
+    const port = await findFreeLoopbackPort();
     const status = await meshJsonRequest<PairingStatus>(controller, "/api/mesh/relay");
     expect(status.status).toBe(200);
-    async function startRelay(includeBootstrapEnv = true): Promise<void> {
-      const child = Bun.spawn([...command, "relay"], {
-        env: currentEnvironment({
-          HOME: relayHome,
-          CLANKY_DATA_DIR: dataDir,
-          CLANKY_HOST: "127.0.0.1",
-          CLANKY_PORT: String(port),
-          CLANKY_TRUST_PROXY: "true",
-          CLANKY_RELAY_CONTROLLER_FINGERPRINT: includeBootstrapEnv ? status.body.controllerFingerprint : undefined,
-          CLANKY_RELAY_IDENTITY_BOOTSTRAP: includeBootstrapEnv ? fingerprint : undefined,
-          CLANKY_DATABASE_URL: undefined,
-        }),
-        stdin: "ignore",
-        stdout: "ignore",
-        stderr: "pipe",
-      });
-      relay = { child, stderr: new Response(child.stderr).text() };
-      await pollUntil(async () => {
-        if (child.exitCode !== null) throw new Error(`Relay startup failed: ${await relay!.stderr}`);
-        const response = await fetch(`http://127.0.0.1:${port}/api/health`, {
-          signal: AbortSignal.timeout(1_000),
-        }).catch(() => undefined);
-        await response?.body?.cancel();
-        return response?.ok === true;
-      }, Boolean, { description: "relay to listen" });
-    }
-    await startRelay(true);
+    const relayOptions = { command, relayHome, dataDir, port };
+    const bootstrap = {
+      CLANKY_RELAY_CONTROLLER_FINGERPRINT: status.body.controllerFingerprint,
+      CLANKY_RELAY_IDENTITY_BOOTSTRAP: fingerprint,
+    };
+    relay = spawnRelay(relayOptions, bootstrap);
+    await waitForRelay(relay, port);
     await startTlsProxy(proxy, port);
     const relayUrl = proxy.meshEndpoint!;
     const paired = await meshJsonRequest<PairingStatus>(controller, "/api/mesh/relay", {
@@ -122,7 +139,7 @@ test("an upgraded relay reconnects to its paired controller without the legacy i
       );
     }
     await waitForConnection(true);
-    await stopRelay();
+    await stopRelay(relay);
     await waitForConnection(false);
     const backup = join(directory, "relay-identity.backup.json");
     await rename(legacyFile, backup);
@@ -130,7 +147,11 @@ test("an upgraded relay reconnects to its paired controller without the legacy i
 
     // After initial pairing is persisted in the relay DB, restarting without the legacy
     // file or bootstrap env vars keeps the migrated P-384 identity and reconnects.
-    await startRelay(false);
+    relay = spawnRelay(relayOptions, {
+      CLANKY_RELAY_CONTROLLER_FINGERPRINT: undefined,
+      CLANKY_RELAY_IDENTITY_BOOTSTRAP: undefined,
+    });
+    await waitForRelay(relay, port);
     const tls = await getMeshTestTls();
     const descriptor = await meshJsonRequest<{
       fingerprint: string;
@@ -176,28 +197,17 @@ test("an upgraded relay reconnects to its paired controller without the legacy i
     expect(v8Descriptor.body.controllerSupportedProtocolVersions).toEqual([9, 8]);
 
     // Restarting with the original pre-migration bootstrap env vars still set also succeeds.
-    await stopRelay();
+    await stopRelay(relay);
     await waitForConnection(false);
-    await startRelay(true);
+    relay = spawnRelay(relayOptions, bootstrap);
+    await waitForRelay(relay, port);
     await waitForConnection(true);
 
     // Starting with an unrelated third controller fingerprint fails closed.
-    await stopRelay();
-    const mismatch = Bun.spawn([...command, "relay"], {
-      env: currentEnvironment({
-        HOME: relayHome,
-        CLANKY_DATA_DIR: dataDir,
-        CLANKY_HOST: "127.0.0.1",
-        CLANKY_PORT: String(port),
-        CLANKY_TRUST_PROXY: "true",
-        CLANKY_RELAY_CONTROLLER_FINGERPRINT: `sha256:${"0".repeat(64)}`,
-        CLANKY_DATABASE_URL: undefined,
-      }),
-      stdin: "ignore",
-      stdout: "ignore",
-      stderr: "pipe",
+    await stopRelay(relay);
+    const { child: mismatch, stderr } = spawnRelay(relayOptions, {
+      CLANKY_RELAY_CONTROLLER_FINGERPRINT: `sha256:${"0".repeat(64)}`,
     });
-    const stderr = new Response(mismatch.stderr).text();
     try {
       expect(await waitForExit(mismatch, 5_000), "Relay must reject an unrelated controller on its own").toBe(true);
       expect(mismatch.signalCode).toBeNull();
@@ -210,7 +220,7 @@ test("an upgraded relay reconnects to its paired controller without the legacy i
     failure = error;
   } finally {
     await runMeshCleanup([
-      () => stopTlsProxy(proxy), stopRelay, () => controller && stopMeshNode(controller),
+      () => stopTlsProxy(proxy), () => stopRelay(relay), () => controller && stopMeshNode(controller),
       () => rm(directory, { recursive: true, force: true }),
     ], failure);
   }
@@ -220,7 +230,7 @@ test("relay preserves migrated P-384 worker across stale Ed25519 authorization s
   const directory = join(process.cwd(), ".cache", `relay-migration-auth-${randomUUID()}`);
   const dataDir = join(directory, "relay-data");
   const relayHome = join(directory, "relay-home");
-  let relay: { child: Bun.Subprocess; stderr: Promise<string> } | undefined;
+  let relay: RelayProcess | undefined;
   const sockets: WebSocket[] = [];
   let failure: unknown;
 
@@ -447,39 +457,21 @@ test("relay preserves migrated P-384 worker across stale Ed25519 authorization s
     const worker2Old = makeSigningKey("ed25519");
     const worker2New = makeSigningKey("p384");
 
-    const port = await availablePort();
+    const port = await findFreeLoopbackPort();
     const command = await compiledClankyCommand();
-    const child = Bun.spawn([...command, "relay"], {
-      env: currentEnvironment({
-        HOME: relayHome,
-        CLANKY_DATA_DIR: dataDir,
-        CLANKY_HOST: "127.0.0.1",
-        CLANKY_PORT: String(port),
-        CLANKY_TRUST_PROXY: "true",
-        CLANKY_RELAY_CONTROLLER_FINGERPRINT: controllerKey.fingerprint,
-        CLANKY_RELAY_IDENTITY_BOOTSTRAP: "new",
-        CLANKY_DATABASE_URL: undefined,
-      }),
-      stdin: "ignore",
-      stdout: "ignore",
-      stderr: "pipe",
+    relay = spawnRelay({ command, relayHome, dataDir, port }, {
+      CLANKY_RELAY_CONTROLLER_FINGERPRINT: controllerKey.fingerprint,
+      CLANKY_RELAY_IDENTITY_BOOTSTRAP: "new",
     });
-    relay = { child, stderr: new Response(child.stderr).text() };
-    await pollUntil(async () => {
-      if (child.exitCode !== null) throw new Error(`Relay startup failed: ${await relay!.stderr}`);
-      const response = await fetch(`http://127.0.0.1:${port}/api/health`, {
-        signal: AbortSignal.timeout(1_000),
-      }).catch(() => undefined);
-      await response?.body?.cancel();
-      return response?.ok === true;
-    }, Boolean, { description: "relay to listen" });
+    await waitForRelay(relay, port);
 
     const controllerPeer = openControl(port);
     await authenticatePeer(controllerPeer, "controller", controllerNodeId, controllerKey);
-    await replaceAuthorization(controllerPeer, [
+    const originalWorkers = [
       { nodeId: worker1NodeId, publicKey: worker1Old.publicKey, fingerprint: worker1Old.fingerprint },
       { nodeId: worker2NodeId, publicKey: worker2Old.publicKey, fingerprint: worker2Old.fingerprint },
-    ]);
+    ];
+    await replaceAuthorization(controllerPeer, originalWorkers);
 
     const worker1Peer = openControl(port);
     await authenticatePeer(
@@ -500,10 +492,7 @@ test("relay preserves migrated P-384 worker across stale Ed25519 authorization s
 
     // Controller pushes a stale Ed25519 snapshot before finishing worker key discovery.
     // Both migrated P-384 workers must stay connected and routable.
-    await replaceAuthorization(controllerPeer, [
-      { nodeId: worker1NodeId, publicKey: worker1Old.publicKey, fingerprint: worker1Old.fingerprint },
-      { nodeId: worker2NodeId, publicKey: worker2Old.publicKey, fingerprint: worker2Old.fingerprint },
-    ]);
+    await replaceAuthorization(controllerPeer, originalWorkers);
     for (const [targetNodeId, peer] of [[worker1NodeId, worker1Peer], [worker2NodeId, worker2Peer]] as const) {
       const requestId = randomUUID();
       controllerPeer.ws.send(JSON.stringify({
@@ -551,14 +540,7 @@ test("relay preserves migrated P-384 worker across stale Ed25519 authorization s
   } finally {
     await runMeshCleanup([
       ...sockets.map((socket) => () => socket.close()),
-      async () => {
-        if (!relay) return;
-        if (relay.child.exitCode === null) {
-          relay.child.kill();
-          if (!await waitForExit(relay.child, 3_000)) relay.child.kill("SIGKILL");
-        }
-        await Promise.all([relay.child.exited, relay.stderr]);
-      },
+      () => stopRelay(relay),
       () => rm(directory, { recursive: true, force: true }),
     ], failure);
   }

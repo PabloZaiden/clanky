@@ -1,13 +1,11 @@
+import { isRecord } from "./is-record";
+
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const JPEG_SIGNATURE = Buffer.from([0xff, 0xd8, 0xff]);
 
 export const E2E_IMAGE_DATA = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
 export const IMAGE_RECEIPT = "E2E image received: image/png; PNG signature OK";
 export const JPEG_IMAGE_RECEIPT = "E2E image received: image/jpeg; JPEG signature OK";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function validateImage(mimeType: unknown, data: unknown): string {
   if ((mimeType !== "image/png" && mimeType !== "image/jpeg") || typeof data !== "string") {

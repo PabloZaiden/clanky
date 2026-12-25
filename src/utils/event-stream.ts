@@ -32,21 +32,6 @@ export interface EventStream<T> {
   close(): void;
 }
 
-/**
- * Options for creating an event stream.
- */
-export interface EventStreamOptions {
-  /** Protocol consumers must fail rather than silently lose execution events. */
-  overflow?: "drop-oldest" | "fail";
-  /**
-   * Maximum number of items to buffer before dropping oldest items.
-   * When the buffer exceeds this limit, the oldest items are evicted
-   * to make room for new ones. Omit for an unbounded queue.
-   * Values less than 1 are clamped to 1; non-integer values are floored.
-   */
-  maxBufferSize?: number;
-}
-
 type EventStreamTerminalState =
   | { status: "ended" }
   | { status: "failed"; error: Error }
@@ -56,40 +41,25 @@ type EventStreamState =
   | { status: "open" }
   | EventStreamTerminalState;
 
-export class EventStreamOverflowError extends Error {
-  constructor(
-    readonly streamId: string,
-    readonly queuedEvents: number,
-    readonly limitEvents: number,
-  ) {
-    super("Event stream buffer overflow");
-    this.name = "EventStreamOverflowError";
-  }
-}
-
 /**
  * Create an EventStream from a source that pushes events.
  * The producer calls `push()` for each event and `end()` when done.
  */
-export function createEventStream<T>(options?: EventStreamOptions): {
+export function createEventStream<T>(): {
   stream: EventStream<T>;
   push: (item: T) => void;
   end: () => void;
   fail: (error: Error) => void;
 } {
-  const maxBufferSize = options?.maxBufferSize === undefined
-    ? undefined
-    : Math.max(1, Math.floor(options.maxBufferSize));
   const items: T[] = [];
   const waiters: Array<{
     resolve: (value: T | null) => void;
     reject: (error: Error) => void;
   }> = [];
   let state: EventStreamState = { status: "open" };
-  let droppedCount = 0;
 
   const streamId = Math.random().toString(36).substring(2, 8);
-  log.trace("Creating new event stream", { streamId, maxBufferSize });
+  log.trace("Creating new event stream", { streamId });
 
   function transition(nextState: EventStreamTerminalState): boolean {
     if (state.status !== "open") {
@@ -122,30 +92,6 @@ export function createEventStream<T>(options?: EventStreamOptions): {
       log.trace("Push: resolving waiting consumer", { streamId });
       waiter.resolve(item);
     } else {
-      // Evict oldest items if buffer is full
-      if (maxBufferSize !== undefined && items.length >= maxBufferSize) {
-        if (options?.overflow === "fail") {
-          const error = new EventStreamOverflowError(streamId, items.length, maxBufferSize);
-          log.warn("Event stream queue overflow", {
-            reason: "event_queue_overflow",
-            streamId,
-            queuedEvents: items.length,
-            limitEvents: maxBufferSize,
-            pendingWaiters: waiters.length,
-          });
-          fail(error);
-          return;
-        }
-        const evictCount = Math.max(1, Math.floor(maxBufferSize * 0.1));
-        items.splice(0, evictCount);
-        droppedCount += evictCount;
-        log.debug("Push: buffer full, evicted oldest items", {
-          streamId,
-          evictCount,
-          totalDropped: droppedCount,
-          maxBufferSize,
-        });
-      }
       log.trace("Push: buffering item", { streamId, bufferSize: items.length + 1 });
       items.push(item);
     }
@@ -166,13 +112,13 @@ export function createEventStream<T>(options?: EventStreamOptions): {
       log.trace("Fail ignored (stream already terminal)", { streamId, state: state.status });
       return;
     }
-    log.debug("Stream failing", { streamId, overflow: err instanceof EventStreamOverflowError, pendingWaiters });
+    log.debug("Stream failing", { streamId, pendingWaiters });
   }
 
   const stream: EventStream<T> = {
     async next(): Promise<T | null> {
       if (state.status === "failed") {
-        log.trace("Next: throwing stored error", { streamId, overflow: state.error instanceof EventStreamOverflowError });
+        log.trace("Next: throwing stored error", { streamId });
         throw state.error;
       }
 

@@ -219,27 +219,21 @@ async function checkManifest(manifestUrl: URL): Promise<void> {
     throw new Error(`GET ${manifestUrl.pathname} did not contain a non-empty icons array`);
   }
 
-  const iconUrls = new Map<string, URL>();
+  const sources: string[] = [];
   for (const [index, icon] of manifest["icons"].entries()) {
     if (!isRecord(icon) || typeof icon["src"] !== "string") {
       throw new Error(`GET ${manifestUrl.pathname} has an invalid icon at index ${String(index)}`);
     }
 
-    const iconUrl = resolveSameOriginReference(
-      icon["src"],
-      manifestUrl,
-      "manifest icon",
-    );
-    if (iconUrl !== undefined) {
-      iconUrls.set(iconUrl.href, iconUrl);
-    }
+    sources.push(icon["src"]);
   }
 
-  if (iconUrls.size === 0) {
+  const iconUrls = resolveUniqueReferences(sources, manifestUrl, "manifest icon");
+  if (iconUrls.length === 0) {
     throw new Error(`GET ${manifestUrl.pathname} did not contain a same-origin icon`);
   }
 
-  for (const iconUrl of iconUrls.values()) {
+  for (const iconUrl of iconUrls) {
     await fetchBody(iconUrl, "manifest-icon");
     console.log(`Checked manifest icon: ${iconUrl.pathname}`);
   }
@@ -254,55 +248,30 @@ async function checkDocumentAndAssets(documentUrl: URL): Promise<void> {
     throw new Error(`Unable to parse HTML from GET ${documentUrl.pathname}`, { cause: error });
   }
 
-  const javascriptUrls = resolveUniqueReferences(
-    references.javascript,
-    documentUrl,
-    "JavaScript",
-  );
-  const stylesheetUrls = resolveUniqueReferences(
-    references.stylesheet,
-    documentUrl,
-    "stylesheet",
-  );
-  const manifestUrls = resolveUniqueReferences(
-    references.manifest,
-    documentUrl,
-    "web manifest",
-  );
-  const htmlIconUrls = resolveUniqueReferences(
-    references.htmlIcon,
-    documentUrl,
-    "HTML icon",
-  );
-
-  if (javascriptUrls.length === 0) {
-    throw new Error("HTML document did not contain a same-origin JavaScript asset");
+  const groups = [
+    { kind: "javascript", sources: references.javascript, label: "JavaScript", required: "JavaScript asset" },
+    { kind: "stylesheet", sources: references.stylesheet, label: "stylesheet", required: "stylesheet" },
+    { kind: "manifest", sources: references.manifest, label: "web manifest", required: "web manifest" },
+    { kind: "html-icon", sources: references.htmlIcon, label: "HTML icon", required: "icon" },
+  ] as const;
+  const assets = groups.map((group) => ({
+    ...group, urls: resolveUniqueReferences(group.sources, documentUrl, group.label),
+  }));
+  for (const { urls, required } of assets) {
+    if (!urls.length) throw new Error(`HTML document did not contain a same-origin ${required}`);
   }
-  if (stylesheetUrls.length === 0) {
-    throw new Error("HTML document did not contain a same-origin stylesheet");
+  let manifestUrls: URL[] = [];
+  for (const { kind, label, required, urls } of assets) {
+    if (kind === "manifest") {
+      manifestUrls = urls;
+      continue;
+    }
+    for (const url of urls) {
+      await fetchBody(url, kind);
+      console.log(`Checked ${kind === "javascript" ? required : label}: ${url.pathname}`);
+    }
   }
-  if (manifestUrls.length === 0) {
-    throw new Error("HTML document did not contain a same-origin web manifest");
-  }
-  if (htmlIconUrls.length === 0) {
-    throw new Error("HTML document did not contain a same-origin icon");
-  }
-
-  for (const javascriptUrl of javascriptUrls) {
-    await fetchBody(javascriptUrl, "javascript");
-    console.log(`Checked JavaScript asset: ${javascriptUrl.pathname}`);
-  }
-  for (const stylesheetUrl of stylesheetUrls) {
-    await fetchBody(stylesheetUrl, "stylesheet");
-    console.log(`Checked stylesheet: ${stylesheetUrl.pathname}`);
-  }
-  for (const htmlIconUrl of htmlIconUrls) {
-    await fetchBody(htmlIconUrl, "html-icon");
-    console.log(`Checked HTML icon: ${htmlIconUrl.pathname}`);
-  }
-  for (const manifestUrl of manifestUrls) {
-    await checkManifest(manifestUrl);
-  }
+  for (const url of manifestUrls) await checkManifest(url);
 }
 
 async function checkInitialWorkspaces(baseUrl: URL): Promise<void> {

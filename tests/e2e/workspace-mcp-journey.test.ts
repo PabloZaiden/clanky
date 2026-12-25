@@ -8,17 +8,16 @@ import { z } from "zod";
 import { E2EApplication } from "./support/application";
 import {
   compiledClankyCommand,
-  meshJsonRequest,
   meshNodeDiagnostics,
-  startMeshNode,
+  runMeshCleanup,
   stopMeshNode,
   type ManagedMeshNode,
 } from "./support/mesh-cluster";
-import { bootstrapOwner, CookieJar, requestWithCookies } from "./support/passkey";
+import { createMeshWorkspaceChat, startWorkspaceWorker } from "./support/mesh-workspace";
+import { requestWithCookies, startWithPasskeyOwner } from "./support/passkey";
 import { pollUntil } from "./support/polling";
-import { currentEnvironment, findFreeLoopbackPort, requireCommand } from "./support/process";
 import { installExternalNativeCopilotProvider } from "./support/provider";
-import { LIFECYCLE_TIMEOUT_MS, MESH_OPERATION_TIMEOUT_MS, OPERATION_TIMEOUT_MS, operationSignal } from "./support/timeouts";
+import { LIFECYCLE_TIMEOUT_MS, OPERATION_TIMEOUT_MS, operationSignal } from "./support/timeouts";
 
 interface McpServerView {
   id: string;
@@ -213,22 +212,7 @@ test.concurrent("a workspace connects HTTP and stdio MCP tools and renews OAuth 
   const application = await E2EApplication.create();
   const mock = startMockRemoteMcpAndIdp();
   try {
-    const port = await findFreeLoopbackPort();
-    const env = { CLANKY_PUBLIC_BASE_URL: `http://localhost:${port}` };
-    await application.start({ disablePasskey: false, requestHostname: "localhost", port, env });
-    const cookies = new CookieJar();
-    await bootstrapOwner(application, cookies);
-
-    async function authedJson<T>(path: string, method = "GET", body?: unknown, expected = 200, signal?: AbortSignal): Promise<T> {
-      const response = await requestWithCookies(application, cookies, path, {
-        method, signal, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      });
-      if (response.status !== expected) {
-        await response.body?.cancel().catch(() => {});
-        throw new Error(`${method} ${new URL(path, application.baseUrl).pathname} returned HTTP ${response.status}, expected ${expected}`);
-      }
-      return await response.json() as T;
-    }
+    const { json: authedJson, cookies } = await startWithPasskeyOwner(application);
 
     const host = (await authedJson<Array<{ ref: Record<string, string> }>>("/api/execution-hosts"))
       .find((entry) => entry.ref["kind"] === "local");
@@ -370,60 +354,25 @@ test.concurrent("an existing private Mesh chat picks up a worker-only MCP server
   const providerBin = join(directory, "bin");
   const nodes: ManagedMeshNode[] = [];
   let failure: unknown;
-  const cleanupFailures: unknown[] = [];
   try {
     const workerCommand = "clanky-worker-only-mcp";
     await installExternalNativeCopilotProvider(providerBin);
     await installStdioServer(providerBin, workerCommand);
     const command = await compiledClankyCommand();
-    const controller = await startMeshNode({
-      role: "controller", command, environment: { HOME: home, BASH_ENV: undefined, ENV: undefined },
+    const { request, worker, workspaceWorkerEnrollmentId } = await startWorkspaceWorker({
+      command, directory, home, providerBin, nodes,
+      reservationName: "Dedicated MCP workspace worker", instanceName: "Dedicated MCP worker",
     });
-    nodes.push(controller);
-    async function request<T>(path: string, method = "GET", body?: unknown, expected = 200, signal?: AbortSignal): Promise<T> {
-      const response = await meshJsonRequest<T>(controller, path, { method, body, signal });
-      if (response.status !== expected) {
-        throw new Error(`${method} ${new URL(path, controller.baseUrl).pathname} returned HTTP ${response.status}, expected ${expected}`);
-      }
-      return response.body;
-    }
-
-    const reservation = await request<{ enrollment: { id: string }; token: string }>(
-      "/api/workspace-worker-enrollments", "POST", {
-        name: "Dedicated MCP workspace worker", ttlSeconds: 900, route: "direct",
-      }, 201,
-    );
-    const controllerStatus = await request<{ node: { fingerprint: string } }>("/api/mesh/status");
-    const worker = await startMeshNode({
-      role: "worker", command, instanceName: "Dedicated MCP worker",
-      environment: {
-        HOME: home, PATH: `${providerBin}:${process.env["PATH"] ?? ""}`, BASH_ENV: undefined, ENV: undefined,
-      },
-    });
-    nodes.push(worker);
-    await requireCommand([
-      ...command, "worker", "join", controller.meshEndpoint!, "--token", reservation.token,
-      "--fingerprint", controllerStatus.node.fingerprint,
-    ], { cwd: directory, env: currentEnvironment(worker.environment), timeoutMs: MESH_OPERATION_TIMEOUT_MS });
 
     const workspace = await request<{ id: string }>("/api/workspaces", "POST", {
       name: "Private MCP Workspace", directory: worker.dataDir,
-      workspaceWorkerEnrollmentId: reservation.enrollment.id, workspaceType: "directory",
+      workspaceWorkerEnrollmentId, workspaceType: "directory",
       serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
     }, 201);
     const servers = `/api/workspaces/${workspace.id}/mcp-servers`;
     const listing = await request<{ hostStatus: { available: boolean; supportsWorkspaceMcp: boolean } }>(servers);
     expect(listing.hostStatus).toMatchObject({ available: true, supportsWorkspaceMcp: true });
-    const models = await request<Array<{ providerID: string; modelID: string; connected: boolean }>>(
-      `/api/models?workspaceId=${workspace.id}`,
-    );
-    const model = models.find((entry) => entry.connected && entry.providerID === "copilot");
-    if (!model) throw new Error("Copilot model unavailable on Mesh worker");
-    const chat = await request<{ config: { id: string } }>("/api/chats", "POST", {
-      name: "Existing Mesh MCP Chat", workspaceId: workspace.id, useWorktree: false,
-      model: { providerID: model.providerID, modelID: model.modelID, variant: "" },
-    }, 201);
-    const chatPath = `/api/chats/${chat.config.id}`;
+    const chatPath = await createMeshWorkspaceChat(request, workspace.id, "Existing Mesh MCP Chat");
     let previousReplyId: string | undefined;
     async function readMcpServers(): Promise<string[]> {
       await request(`${chatPath}/messages`, "POST", { message: "[mcp-check]" });
@@ -461,13 +410,9 @@ test.concurrent("an existing private Mesh chat picks up a worker-only MCP server
     failure = error;
     for (const node of nodes) console.error(meshNodeDiagnostics(node));
   } finally {
-    for (const node of nodes.reverse()) {
-      try { await stopMeshNode(node); }
-      catch (error) { cleanupFailures.push(error); }
-    }
-    try { await rm(directory, { recursive: true, force: true }); }
-    catch (error) { cleanupFailures.push(error); }
+    await runMeshCleanup([
+      ...nodes.reverse().map((node) => () => stopMeshNode(node)),
+      () => rm(directory, { recursive: true, force: true }),
+    ], failure);
   }
-  if (failure !== undefined) throw failure;
-  if (cleanupFailures.length > 0) throw new AggregateError(cleanupFailures, "Mesh MCP cleanup failed");
 }, 60_000);

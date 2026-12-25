@@ -3,6 +3,7 @@
  */
 
 import { randomUUID } from "node:crypto";
+import { isRecord } from "./is-record";
 
 export interface PersistedBackgroundTerminal {
   command: string;
@@ -50,10 +51,6 @@ export interface ActiveTurn {
 interface PersistedState {
   threads: Record<string, PersistedThread>;
   quotaExhaustedUntilMs?: number;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function requireString(value: unknown, name: string): string {

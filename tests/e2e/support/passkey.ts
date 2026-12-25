@@ -4,6 +4,7 @@
 
 import { isoCBOR } from "@simplewebauthn/server/helpers";
 import type { E2EApplication } from "./application";
+import { findFreeLoopbackPort } from "./process";
 
 interface RegistrationOptions {
   challenge: string;
@@ -183,6 +184,26 @@ export async function bootstrapOwner(app: E2EApplication, jar: CookieJar): Promi
   const base = "/api/passkey-auth/bootstrap";
   const options = await post(app, jar, `${base}/options`, { username: "e2e-owner" });
   await post(app, jar, `${base}/verify`, await createPasskeyRegistration(await options.json() as RegistrationOptions, app.baseUrl));
+}
+
+export async function startWithPasskeyOwner(application: E2EApplication) {
+  const port = await findFreeLoopbackPort();
+  const env = { CLANKY_PUBLIC_BASE_URL: `http://localhost:${port}` };
+  await application.start({ disablePasskey: false, requestHostname: "localhost", port, env });
+  const cookies = new CookieJar();
+  await bootstrapOwner(application, cookies);
+
+  async function json<T>(path: string, method = "GET", body?: unknown, expected = 200, signal?: AbortSignal): Promise<T> {
+    const response = await requestWithCookies(application, cookies, path, {
+      method, signal, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    if (response.status !== expected) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error(`${method} ${new URL(path, application.baseUrl).pathname} returned HTTP ${response.status}, expected ${expected}`);
+    }
+    return await response.json() as T;
+  }
+  return { json, cookies, port, env };
 }
 
 export async function createMemberAndApiKeys(app: E2EApplication, owner: CookieJar) {

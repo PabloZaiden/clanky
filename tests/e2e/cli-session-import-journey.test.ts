@@ -233,37 +233,24 @@ test.concurrent("discovers external CLI sessions, excludes Clanky sessions, and 
     expect(listed.sessions[0]?.directory).toBe(copilotDir);
     expect(listed.nextCursor).toBeNull();
 
+    const importBody = (sessionId: string) => JSON.stringify({
+      source: { hostKind: "local", hostId: localHost!.ref.nodeId, provider: "copilot", sessionId },
+      workspaceId: codexWorkspace.id,
+      model: { providerID: "codex", modelID: "e2e-codex-model", variant: "" },
+      useWorktree: false,
+    });
+
     // 2. Direct import of a Clanky-owned session is rejected with 409.
     const rejectedOwned = await application.json<{ error: string }>("/api/chats/import-cli-session", {
       method: "POST",
-      body: JSON.stringify({
-        source: {
-          hostKind: "local",
-          hostId: localHost!.ref.nodeId,
-          provider: "copilot",
-          sessionId: "clanky-owned-session-1",
-        },
-        workspaceId: codexWorkspace.id,
-        model: { providerID: "codex", modelID: "e2e-codex-model", variant: "" },
-        useWorktree: false,
-      }),
+      body: importBody("clanky-owned-session-1"),
     }, 409);
     expect(rejectedOwned.data.error).toBe("cli_session_owned_by_clanky");
 
     // 3. Import the external Copilot CLI session into a Codex workspace.
     const imported = (await application.json<ChatSummary>("/api/chats/import-cli-session", {
       method: "POST",
-      body: JSON.stringify({
-        source: {
-          hostKind: "local",
-          hostId: localHost!.ref.nodeId,
-          provider: "copilot",
-          sessionId: "ext-copilot-session-1",
-        },
-        workspaceId: codexWorkspace.id,
-        model: { providerID: "codex", modelID: "e2e-codex-model", variant: "" },
-        useWorktree: false,
-      }),
+      body: importBody("ext-copilot-session-1"),
     }, 201)).data;
 
     expect(imported.config.workspaceId).toBe(codexWorkspace.id);
@@ -306,17 +293,7 @@ test.concurrent("discovers external CLI sessions, excludes Clanky sessions, and 
 
     const importedMultiPage = (await application.json<ChatSummary>("/api/chats/import-cli-session", {
       method: "POST",
-      body: JSON.stringify({
-        source: {
-          hostKind: "local",
-          hostId: localHost!.ref.nodeId,
-          provider: "copilot",
-          sessionId: "ext-copilot-multipage-1",
-        },
-        workspaceId: codexWorkspace.id,
-        model: { providerID: "codex", modelID: "e2e-codex-model", variant: "" },
-        useWorktree: false,
-      }),
+      body: importBody("ext-copilot-multipage-1"),
     }, 201)).data;
 
     const multiPageSnapshot = (await application.json<ChatSnapshot>(

@@ -51,17 +51,18 @@ type BrowserTranscriptEvent<T> = T extends { message: MessageData }
   ? Omit<T, "message"> & { message: TranscriptMessage }
   : T;
 
-export type RetainedChatEvent = BrowserTranscriptEvent<Extract<ChatEvent, {
-  type:
-    | "chat.message" | "chat.message.delta" | "chat.tool_call"
-    | "chat.log" | "chat.log.delta";
-}>>;
+const WORKSPACE_STREAM_TYPES = [
+  "subagent.transcript",
+  "chat.message", "chat.message.delta", "chat.tool_call", "chat.log", "chat.log.delta",
+  "automation.run.message", "automation.run.message.delta", "automation.run.tool_call",
+  "automation.run.log", "automation.run.log.delta",
+] as const;
 
-type RetainedAutomationEvent = BrowserTranscriptEvent<Extract<AutomationEvent, {
-  type:
-    | "automation.run.message" | "automation.run.message.delta" | "automation.run.tool_call"
-    | "automation.run.log" | "automation.run.log.delta";
-}>>;
+type WorkspaceStreamType = typeof WORKSPACE_STREAM_TYPES[number];
+
+export type RetainedChatEvent = BrowserTranscriptEvent<Extract<ChatEvent, { type: WorkspaceStreamType }>>;
+
+type RetainedAutomationEvent = BrowserTranscriptEvent<Extract<AutomationEvent, { type: WorkspaceStreamType }>>;
 
 type RetainedProvisioningEvent = Extract<ProvisioningEvent, {
   type: "provisioning.step" | "provisioning.updated" | "provisioning.output";
@@ -69,7 +70,7 @@ type RetainedProvisioningEvent = Extract<ProvisioningEvent, {
 
 export type TranscriptContentEvent =
   | RetainedChatEvent | RetainedAutomationEvent
-  | Extract<SubagentEvent, { type: "subagent.transcript" }>;
+  | Extract<SubagentEvent, { type: WorkspaceStreamType }>;
 
 export type ClankyStreamEvent =
   | TranscriptContentEvent | RetainedProvisioningEvent
@@ -89,12 +90,7 @@ export const WORKSPACE_REALTIME_RESOURCE_KINDS: Readonly<Record<string, Collabor
   previews: "preview",
 };
 
-const WORKSPACE_STREAM_TYPES = new Set<string>([
-  "subagent.transcript",
-  "chat.message", "chat.message.delta", "chat.tool_call", "chat.log", "chat.log.delta",
-  "automation.run.message", "automation.run.message.delta", "automation.run.tool_call",
-  "automation.run.log", "automation.run.log.delta",
-]);
+const WORKSPACE_STREAM_TYPE_SET = new Set<string>(WORKSPACE_STREAM_TYPES);
 
 export function isWorkspaceRealtimeEvent(value: unknown): value is ClankyRealtimeEvent {
   if (!value || typeof value !== "object" || !("type" in value) || typeof value.type !== "string") return false;
@@ -103,5 +99,5 @@ export function isWorkspaceRealtimeEvent(value: unknown): value is ClankyRealtim
     && "action" in value && (value.action === "changed" || value.action === "deleted")) {
     return value.type === `${value.resource}.${value.action}`;
   }
-  return WORKSPACE_STREAM_TYPES.has(value.type);
+  return WORKSPACE_STREAM_TYPE_SET.has(value.type);
 }

@@ -4,6 +4,7 @@
 import { createInterface } from "node:readline";
 import { appendFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
+import { isRecord as record } from "./is-record";
 import {
   LIST_SECRETS_TOOL,
   SECRET_TOOL,
@@ -15,10 +16,6 @@ import {
 import {
   BACKGROUND_DELEGATED, backgroundControlRequests, backgroundWork, readBackgroundFile, type BackgroundWork,
 } from "./background-work";
-
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function argument(name: string): string | undefined {
   const inline = process.argv.find((value) => value.startsWith(`${name}=`));
@@ -156,17 +153,7 @@ async function execute(frame: Record<string, unknown>): Promise<void> {
   }
   const delegated = backgroundWork(prompt);
   if (delegated) {
-    await event({
-      type: "assistant", message: { id: crypto.randomUUID(), role: "assistant", model, content: [{ type: "text", text: BACKGROUND_DELEGATED }] },
-    }, true);
-    tokens += 10;
-    processing = false;
-    await event({
-      type: "result", subtype: "success", is_error: false, result: BACKGROUND_DELEGATED,
-      queued_turn_count: 0, user_message_uuid: frame["uuid"],
-      modelUsage: { [model]: { inputTokens: tokens, outputTokens: tokens, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } },
-    });
-    await event({ type: "system", subtype: "session_state_changed", state: "idle", sdk_host_only: true });
+    await finishTurn(BACKGROUND_DELEGATED, frame["uuid"]);
     backgroundController?.abort();
     const controller = new AbortController();
     backgroundController = controller;
@@ -222,6 +209,10 @@ async function execute(frame: Record<string, unknown>): Promise<void> {
     for (const entry of requests) outputs.push(await call(entry.name, entry.input));
     answer = requests.length ? JSON.stringify(outputs) : `Agent received: ${prompt}`;
   }
+  await finishTurn(answer, frame["uuid"]);
+}
+
+async function finishTurn(answer: string, userMessageUuid?: unknown): Promise<void> {
   const id = crypto.randomUUID();
   await event({
     type: "assistant", message: { id, role: "assistant", model, content: [{ type: "text", text: answer }] },
@@ -230,7 +221,7 @@ async function execute(frame: Record<string, unknown>): Promise<void> {
   processing = false;
   await event({
     type: "result", subtype: "success", is_error: false, result: answer,
-    queued_turn_count: 0, user_message_uuid: frame["uuid"],
+    queued_turn_count: 0, user_message_uuid: userMessageUuid,
     modelUsage: { [model]: { inputTokens: tokens, outputTokens: tokens, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } },
   });
   await event({ type: "system", subtype: "session_state_changed", state: "idle", sdk_host_only: true });
@@ -248,18 +239,7 @@ async function continueBackground(prompt: string, work: BackgroundWork, signal: 
     outputs.push(await call(entry.name, entry.input, { allowDenied: true }));
   }
   const controlLine = requests.length ? `\nBackground control results: ${JSON.stringify(outputs)}` : "";
-  const answer = `Background report: ${report}${controlLine}`;
-  await event({
-    type: "assistant", message: { id: crypto.randomUUID(), role: "assistant", model, content: [{ type: "text", text: answer }] },
-  }, true);
-  tokens += 10;
-  processing = false;
-  await event({
-    type: "result", subtype: "success", is_error: false, result: answer,
-    queued_turn_count: 0,
-    modelUsage: { [model]: { inputTokens: tokens, outputTokens: tokens, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } },
-  });
-  await event({ type: "system", subtype: "session_state_changed", state: "idle", sdk_host_only: true });
+  await finishTurn(`Background report: ${report}${controlLine}`);
 }
 
 async function dispatch(frame: Record<string, unknown>): Promise<void> {

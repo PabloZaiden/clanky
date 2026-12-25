@@ -11,7 +11,7 @@ import { createLocalHarnessBackend } from "../../backends/harness-factory";
 import { HarnessError } from "../../backends/harness-errors";
 import { getWorkspace } from "../../persistence/workspaces";
 import {
-  getDefaultRuntimeServerSettings,
+  getDefaultServerSettings,
   createAgentSettings,
   getHarnessAdapterForProvider,
   areServerSettingsEqual,
@@ -761,12 +761,11 @@ class BackendManager {
   async getWorkspaceStatus(workspaceId: string): Promise<import("@/shared/settings").ConnectionStatus> {
     const workspace = await getWorkspace(workspaceId);
     const state = this.connections.get(workspaceId);
-    const provider = workspace?.serverSettings.agent.provider
-      ?? getDefaultRuntimeServerSettings().agent.provider;
+    const { provider, adapter } = (workspace?.serverSettings ?? getDefaultServerSettings()).agent;
     const status: import("@/shared/settings").ConnectionStatus = {
       connected: state?.backend.isConnected() ?? false,
       provider,
-      adapter: workspace?.serverSettings.agent.adapter ?? getDefaultRuntimeServerSettings().agent.adapter,
+      adapter,
       transport: workspace?.executionHostBinding.host.kind ?? "local",
       capabilities: state ? this.getAgentCapabilities() : [],
       error: state?.connectionError ?? undefined,

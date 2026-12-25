@@ -98,7 +98,7 @@ export function isCountedAssistantResponse(
     && (message.content.length > 0 || (message.attachments?.length ?? 0) > 0);
 }
 
-function compareTranscriptRecords(
+export function compareTranscriptRecords(
   left: { id: string; timestamp: string },
   right: { id: string; timestamp: string },
 ): number {

@@ -52,6 +52,54 @@ interface ChatSnapshot extends Chat {
   transcript: { messages: Array<{ role: string; content: string }> };
 }
 
+function nodeRegistrar(nodes: ManagedMeshNode[]) {
+  return (node: ManagedMeshNode) => {
+    nodes.push(node);
+    return node;
+  };
+}
+
+function waitForWorkerBranch(controller: ManagedMeshNode, workerNodeId: string, directory: string, description: string) {
+  return pollUntil((signal) => meshJsonRequest<{
+    success: boolean; exitCode: number; stdout: string; stderr: string;
+  }>(controller, `/api/execution-hosts/mesh/${encodeURIComponent(workerNodeId)}/exec`, {
+    method: "POST", signal,
+    body: {
+      command: "git",
+      args: ["branch", "--show-current"],
+      cwd: directory,
+      timeoutMs: MESH_OPERATION_TIMEOUT_MS,
+    },
+  }), (response) => response.status === 200 && response.body.success, {
+    description,
+    timeoutMs: MESH_OPERATION_TIMEOUT_MS,
+    formatLastObserved: ({ status, body }) => `HTTP ${status}, success=${body.success}, exitCode=${body.exitCode}`,
+  });
+}
+
+async function createCopilotWorkspace(
+  controller: ManagedMeshNode, executionHost: ExecutionHost["ref"], directory: string, name: string,
+) {
+  const workspace = await meshJsonRequest<{ id: string }>(controller, "/api/workspaces", {
+    method: "POST",
+    body: {
+      name,
+      directory,
+      executionHost,
+      allowClankyContext: false,
+      serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
+    },
+  });
+  expect(workspace.status, workspace.request).toBe(201);
+  const models = await meshJsonRequest<Array<{
+    providerID: string; modelID: string; connected: boolean;
+  }>>(controller, `/api/models?workspaceId=${workspace.body.id}`);
+  expect(models.status).toBe(200);
+  const connected = models.body.find((entry) => entry.connected && entry.providerID === "copilot");
+  if (!connected) throw new Error("Deterministic Copilot model unavailable");
+  return { workspace, connected };
+}
+
 function describeChat(chat: Chat): string {
   const { status, connectionStatus, harness } = chat.state;
   return `status=${status}, connection=${connectionStatus}, activity=${harness?.activity?.observation}, processing=${harness?.activity?.principalProcessing}`;
@@ -79,6 +127,7 @@ test.concurrent("users enroll a worker, iterate on a plan and implement it in on
   const controllerHome = join(fixtureDirectory, "controller-home");
   const workerHome = join(fixtureDirectory, "worker-home");
   const nodes: ManagedMeshNode[] = [];
+  const registerNode = nodeRegistrar(nodes);
   let failure: unknown;
   try {
     await Promise.all([
@@ -94,10 +143,7 @@ test.concurrent("users enroll a worker, iterate on a plan and implement it in on
         role: "controller",
         command,
         environment: { HOME: controllerHome, BASH_ENV: undefined, ENV: undefined },
-      }).then((node) => {
-        nodes.push(node);
-        return node;
-      }),
+      }).then(registerNode),
       startMeshNode({
         role: "worker",
         command,
@@ -109,10 +155,7 @@ test.concurrent("users enroll a worker, iterate on a plan and implement it in on
           BASH_ENV: undefined,
           ENV: undefined,
         },
-      }).then((node) => {
-        nodes.push(node);
-        return node;
-      }),
+      }).then(registerNode),
     ] as const;
     await Promise.allSettled(startups);
     const [controller, worker] = await Promise.all(startups);
@@ -168,21 +211,9 @@ test.concurrent("users enroll a worker, iterate on a plan and implement it in on
       displayName: "Build Box",
       reportedName: "smoke-worker",
     }));
-    const execution = await pollUntil((signal) => meshJsonRequest<{
-      success: boolean; exitCode: number; stdout: string; stderr: string;
-    }>(controller, `/api/execution-hosts/mesh/${encodeURIComponent(host.ref.nodeId!)}/exec`, {
-      method: "POST", signal,
-      body: {
-        command: "git",
-        args: ["branch", "--show-current"],
-        cwd: git.repositoryDirectory,
-        timeoutMs: MESH_OPERATION_TIMEOUT_MS,
-      },
-    }), (response) => response.status === 200 && response.body.success, {
-      description: "outbound worker connection to execute in its project",
-      timeoutMs: MESH_OPERATION_TIMEOUT_MS,
-      formatLastObserved: ({ status, body }) => `HTTP ${status}, exitCode=${body.exitCode}`,
-    });
+    const execution = await waitForWorkerBranch(
+      controller, workerNodeId, git.repositoryDirectory, "outbound worker connection to execute in its project",
+    );
     expect(execution.body.exitCode).toBe(0);
     const baseBranch = execution.body.stdout.trim();
     expect(baseBranch).toBe(git.branch);
@@ -227,23 +258,9 @@ test.concurrent("users enroll a worker, iterate on a plan and implement it in on
       migrated: true,
     }));
 
-    const workspace = await meshJsonRequest<{ id: string }>(controller, "/api/workspaces", {
-      method: "POST",
-      body: {
-        name: "Everyday project",
-        directory: git.repositoryDirectory,
-        executionHost: host.ref,
-        allowClankyContext: false,
-        serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
-      },
-    });
-    expect(workspace.status, workspace.request).toBe(201);
-    const models = await meshJsonRequest<Array<{
-      providerID: string; modelID: string; connected: boolean;
-    }>>(controller, `/api/models?workspaceId=${workspace.body.id}`);
-    expect(models.status).toBe(200);
-    const connected = models.body.find((entry) => entry.connected && entry.providerID === "copilot");
-    if (!connected) throw new Error("Deterministic Copilot model unavailable");
+    const { workspace, connected } = await createCopilotWorkspace(
+      controller, host.ref, git.repositoryDirectory, "Everyday project",
+    );
     const refreshedWorkspaceLimits = await meshJsonRequest<{
       supported: boolean;
       limits: {
@@ -410,6 +427,7 @@ test.concurrent("worker updates skip active chats and automations and admit idle
   const busyWorkerHome = join(fixtureDirectory, "busy-worker-home");
   const idleWorkerHome = join(fixtureDirectory, "idle-worker-home");
   const nodes: ManagedMeshNode[] = [];
+  const registerNode = nodeRegistrar(nodes);
   let failure: unknown;
   try {
     await Promise.all([
@@ -432,30 +450,21 @@ test.concurrent("worker updates skip active chats and automations and admit idle
         role: "controller",
         command,
         environment: { HOME: controllerHome, BASH_ENV: undefined, ENV: undefined },
-      }).then((node) => {
-        nodes.push(node);
-        return node;
-      }),
+      }).then(registerNode),
       startMeshNode({
         role: "worker",
         command,
         outboundOnly: true,
         instanceName: "busy-worker",
         environment: workerEnv(busyWorkerHome),
-      }).then((node) => {
-        nodes.push(node);
-        return node;
-      }),
+      }).then(registerNode),
       startMeshNode({
         role: "worker",
         command,
         outboundOnly: true,
         instanceName: "idle-worker",
         environment: workerEnv(idleWorkerHome),
-      }).then((node) => {
-        nodes.push(node);
-        return node;
-      }),
+      }).then(registerNode),
     ] as const;
     await Promise.allSettled(startups);
     const [controller, busyWorker, idleWorker] = await Promise.all(startups);
@@ -483,41 +492,12 @@ test.concurrent("worker updates skip active chats and automations and admit idle
         formatLastObserved: ({ status, body }) => `HTTP ${status}, hosts=${body.length}` },
     );
     const busyHost = hosts.body.find((entry) => entry.ref.kind === "mesh" && entry.ref.nodeId === busyNodeId)!;
-    await pollUntil(
-      (signal) => meshJsonRequest<{ success: boolean }>(
-        controller,
-        `/api/execution-hosts/mesh/${encodeURIComponent(busyNodeId)}/exec`,
-        {
-          method: "POST", signal,
-          body: {
-            command: "git",
-            args: ["branch", "--show-current"],
-            cwd: git.repositoryDirectory,
-            timeoutMs: MESH_OPERATION_TIMEOUT_MS,
-          },
-        },
-      ),
-      (response) => response.status === 200 && response.body.success,
-      { description: "busy-worker outbound connection readiness", timeoutMs: MESH_OPERATION_TIMEOUT_MS,
-        formatLastObserved: ({ status, body }) => `HTTP ${status}, success=${body.success}` },
+    await waitForWorkerBranch(
+      controller, busyNodeId, git.repositoryDirectory, "busy-worker outbound connection readiness",
     );
-    const workspace = await meshJsonRequest<{ id: string }>(controller, "/api/workspaces", {
-      method: "POST",
-      body: {
-        name: "Worker Update Guard",
-        directory: git.repositoryDirectory,
-        executionHost: busyHost.ref,
-        allowClankyContext: false,
-        serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
-      },
-    });
-    expect(workspace.status, workspace.request).toBe(201);
-    const models = await meshJsonRequest<Array<{
-      providerID: string; modelID: string; connected: boolean;
-    }>>(controller, `/api/models?workspaceId=${workspace.body.id}`);
-    expect(models.status).toBe(200);
-    const connected = models.body.find((entry) => entry.connected && entry.providerID === "copilot");
-    if (!connected) throw new Error("Deterministic Copilot model unavailable");
+    const { workspace, connected } = await createCopilotWorkspace(
+      controller, busyHost.ref, git.repositoryDirectory, "Worker Update Guard",
+    );
 
     const chat = await meshJsonRequest<Chat>(controller, "/api/chats", {
       method: "POST",
@@ -556,7 +536,6 @@ test.concurrent("worker updates skip active chats and automations and admit idle
     const streamingBusyResult = streamingUpdate.body.results.find((entry) => entry.workerNodeId === busyNodeId);
     const streamingIdleResult = streamingUpdate.body.results.find((entry) => entry.workerNodeId === idleNodeId);
     expect(streamingBusyResult).toMatchObject({
-      workerNodeId: busyNodeId,
       status: "skipped",
       reason: "worker_active",
     });
@@ -636,36 +615,44 @@ test.concurrent("worker updates skip active chats and automations and admit idle
     };
     await finishBackgroundWork(chatPath, resultPath, "Pipeline complete.");
 
+    const createAndRunAutomation = async (name: string, prompt: string, code?: string) => {
+      const automation = await meshJsonRequest<{ config: { id: string } }>(controller, "/api/automations", {
+        method: "POST",
+        body: {
+          name,
+          workspaceId: workspace.body.id,
+          prompt,
+          code,
+          model: { providerID: connected.providerID, modelID: connected.modelID, variant: "" },
+          useWorktree: false,
+          enabled: false,
+          schedule: { startAtLocal: "2025-01-01T00:00", timezone: "UTC", interval: { value: 1, unit: "days" } },
+        },
+      });
+      expect(automation.status, automation.request).toBe(201);
+      const automationRun = await meshJsonRequest<{ id: string }>(
+        controller,
+        `/api/automations/${encodeURIComponent(automation.body.config.id)}/run`,
+        { method: "POST" },
+      );
+      expect(automationRun.status, automationRun.request).toBe(202);
+      return `/api/automation-runs/${encodeURIComponent(automationRun.body.id)}`;
+    };
+
     // A running code automation can block an update independently of chat activity.
     const autoStartedPath = join(fixtureDirectory, "automation-started.txt");
     const autoReleasePath = join(fixtureDirectory, "automation-release.txt");
-    const automation = await meshJsonRequest<{ config: { id: string } }>(controller, "/api/automations", {
-      method: "POST",
-      body: {
-        name: "Deterministic Sync",
-        workspaceId: workspace.body.id,
-        prompt: "Hold deterministic automation open",
-        code: `import { existsSync, writeFileSync } from "node:fs";
+    const runPath = await createAndRunAutomation(
+      "Deterministic Sync",
+      "Hold deterministic automation open",
+      `import { existsSync, writeFileSync } from "node:fs";
 export default async function run() {
   writeFileSync(${JSON.stringify(autoStartedPath)}, "started");
   while (!existsSync(${JSON.stringify(autoReleasePath)})) {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }`,
-        model: { providerID: connected.providerID, modelID: connected.modelID, variant: "" },
-        useWorktree: false,
-        enabled: false,
-        schedule: { startAtLocal: "2025-01-01T00:00", timezone: "UTC", interval: { value: 1, unit: "days" } },
-      },
-    });
-    expect(automation.status, automation.request).toBe(201);
-    const automationRun = await meshJsonRequest<{ id: string }>(
-      controller,
-      `/api/automations/${encodeURIComponent(automation.body.config.id)}/run`,
-      { method: "POST" },
     );
-    expect(automationRun.status, automationRun.request).toBe(202);
-    const runPath = `/api/automation-runs/${encodeURIComponent(automationRun.body.id)}`;
     const activeRun = await pollUntil(
       async (signal) => ({
         run: await meshJsonRequest<{ status: string }>(controller, runPath, { signal }),
@@ -696,26 +683,11 @@ export default async function run() {
 
     // A completed prompt automation can still have a live background task.
     const promptBgResultPath = join(fixtureDirectory, "prompt-auto-bg-result.txt");
-    const promptAutomation = await meshJsonRequest<{ config: { id: string } }>(controller, "/api/automations", {
-      method: "POST",
-      body: {
-        name: "Completed Newsletter",
-        workspaceId: workspace.body.id,
-        prompt: `Finish with background follow-up. [background-result:${promptBgResultPath}]`,
-        model: { providerID: connected.providerID, modelID: connected.modelID, variant: "" },
-        useWorktree: false,
-        enabled: false,
-        schedule: { startAtLocal: "2025-01-01T00:00", timezone: "UTC", interval: { value: 1, unit: "days" } },
-      },
-    });
-    expect(promptAutomation.status, promptAutomation.request).toBe(201);
-    const promptRun = await meshJsonRequest<{ id: string }>(
-      controller,
-      `/api/automations/${encodeURIComponent(promptAutomation.body.config.id)}/run`,
-      { method: "POST" },
+    const promptRunPath = await createAndRunAutomation(
+      "Completed Newsletter",
+      `Finish with background follow-up. [background-result:${promptBgResultPath}]`,
     );
-    expect(promptRun.status, promptRun.request).toBe(202);
-    const completedPromptRun = await waitForRun(`/api/automation-runs/${encodeURIComponent(promptRun.body.id)}`);
+    const completedPromptRun = await waitForRun(promptRunPath);
     expect(completedPromptRun.chatId).toBeTruthy();
     const promptAutoChatPath = `/api/chats/${encodeURIComponent(completedPromptRun.chatId!)}`;
     await waitForChat(controller, promptAutoChatPath, "completed prompt automation with running background work",

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { E2E_IMAGE_DATA, IMAGE_RECEIPT } from "./providers/image-input";
 import { E2EApplication } from "./support/application";
+import { createLocalChat, createLocalWorkspace } from "./support/local-chat";
 import { pollUntil } from "./support/polling";
 import { LIFECYCLE_TIMEOUT_MS } from "./support/timeouts";
 
@@ -35,13 +36,7 @@ async function uploadAttachmentInChunks(
   mimeType: string,
   bytes: Uint8Array<ArrayBuffer>,
   replayFirstChunk = false,
-): Promise<{
-  id: string;
-  blobId: string;
-  filename: string;
-  mimeType: string;
-  size: number;
-}> {
+) {
   const basePath = `/api/chats/${encodeURIComponent(chatId)}/attachments/upload`;
   const created = (await application.json<{
     uploadId: string;
@@ -103,38 +98,10 @@ test("a user uploads a 25 MiB video and image in binary chunks, downloads them a
   try {
     await application.start();
 
-    const host = (await application.json<Array<{ ref: Record<string, string> }>>("/api/execution-hosts"))
-      .data.find((entry) => entry.ref["kind"] === "local");
-    if (!host) throw new Error("Local execution host unavailable");
-
-    const workspace = (await application.json<{ id: string }>("/api/workspaces", {
-      method: "POST",
-      body: JSON.stringify({
-        name: "Large attachments project",
-        directory: application.runDirectory,
-        executionHost: host.ref,
-        workspaceType: "directory",
-        allowWorktrees: false,
-        allowClankyContext: false,
-        serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
-      }),
-    }, 201)).data;
-
-    const model = (await application.json<Array<{ providerID: string; modelID: string; connected: boolean }>>(
-      `/api/models?workspaceId=${workspace.id}`,
-    )).data.find((entry) => entry.connected);
-    if (!model) throw new Error("Native provider model unavailable");
-
-    const chat = (await application.json<{ config: { id: string } }>("/api/chats", {
-      method: "POST",
-      body: JSON.stringify({
-        name: "Video upload chat",
-        workspaceId: workspace.id,
-        useWorktree: false,
-        model: { providerID: model.providerID, modelID: model.modelID, variant: "" },
-      }),
-    }, 201)).data;
-    const chatId = chat.config.id;
+    const { workspace, connected } = await createLocalWorkspace(application, {
+      name: "Large attachments project", adapter: "copilot", provider: "copilot", allowClankyContext: false,
+    });
+    const { id: chatId } = await createLocalChat(application, workspace.id, connected, "Video upload chat");
 
     // 1. Cancelled upload cannot be completed.
     const cancelBase = `/api/chats/${encodeURIComponent(chatId)}/attachments/upload`;

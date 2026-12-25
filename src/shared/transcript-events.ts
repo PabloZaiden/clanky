@@ -1,7 +1,10 @@
 import type { TranscriptMessage } from "./transcript-attachments";
-import type { ChatTranscript } from "./chat-transcript";
 import type { ConversationLogEntry } from "./conversation";
-import { isCountedAssistantResponse } from "./chat-transcript";
+import {
+  compareTranscriptRecords as compareRecords,
+  isCountedAssistantResponse,
+  type ChatTranscript,
+} from "./chat-transcript";
 import {
   mergeToolCallDisplayData,
   type ToolCallDisplayData,
@@ -42,14 +45,6 @@ export type TranscriptStreamEvent =
 export interface TranscriptStreamUpdate {
   transcript: ChatTranscript;
   gapDetected: boolean;
-}
-
-function compareRecords(
-  left: { id: string; timestamp: string },
-  right: { id: string; timestamp: string },
-): number {
-  const timestampOrder = left.timestamp.localeCompare(right.timestamp);
-  return timestampOrder !== 0 ? timestampOrder : left.id.localeCompare(right.id);
 }
 
 function upsertRecord<T extends { id: string; timestamp: string }>(
@@ -127,17 +122,7 @@ export function applyTranscriptStreamEvent(
           ? event.messageTimestamp
           : current.messages[existingIndex]!.timestamp,
       };
-      const result = upsertRecord(current.messages, message);
-      return {
-        transcript: withCollections(
-          current,
-          { messages: result.records },
-          result.added ? 1 : 0,
-          Number(isCountedAssistantResponse(message))
-            - Number(result.previous !== undefined && isCountedAssistantResponse(result.previous)),
-        ),
-        gapDetected: false,
-      };
+      return applyTranscriptStreamEvent(current, { type: "transcript.message", message });
     }
     case "transcript.tool": {
       const existing = current.toolCalls.find((tool) => tool.id === event.tool.id);
@@ -187,15 +172,7 @@ export function applyTranscriptStreamEvent(
           ? event.logTimestamp
           : current.logs[existingIndex]!.timestamp,
       };
-      const result = upsertRecord(current.logs, log);
-      return {
-        transcript: withCollections(
-          current,
-          { logs: result.records },
-          result.added ? 1 : 0,
-        ),
-        gapDetected: false,
-      };
+      return applyTranscriptStreamEvent(current, { type: "transcript.log", log });
     }
   }
 }

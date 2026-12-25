@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
 import { JPEG_IMAGE_RECEIPT } from "./providers/image-input";
 import { E2EApplication } from "./support/application";
+import { createLocalChat, createLocalWorkspace } from "./support/local-chat";
 import { getMeshTestTls } from "./support/mesh-tls";
 import { pollUntil } from "./support/polling";
 import { LIFECYCLE_TIMEOUT_MS } from "./support/timeouts";
@@ -81,6 +82,27 @@ const FAKE_OFFER_SDP = [
   "",
 ].join("\r\n");
 const FAKE_ANSWER_SDP = FAKE_OFFER_SDP.replace("setup:actpass", "setup:active");
+
+async function startLiveSession(
+  application: E2EApplication,
+  clientId: string,
+  revision: number,
+  route: { view: "home" } | { view: "chat"; chatId: string },
+) {
+  return (await application.json<LiveSessionResponse>("/api/voice/live", {
+    method: "POST",
+    body: JSON.stringify({ sdp: FAKE_OFFER_SDP, clientId, context: { revision, route } }),
+  }, 201)).data;
+}
+
+async function closeLiveSession(application: E2EApplication, callId: string, clientId: string) {
+  const closedCall = (await application.json<{ status: string; error: string | null }>(
+    `/api/voice/live/${callId}/close`,
+    { method: "POST", body: JSON.stringify({ clientId }) },
+  )).data;
+  expect(closedCall.status).toBe("closed");
+  expect(closedCall.error).toBeNull();
+}
 
 async function startFakeLiveVoiceServer() {
   const tls = await getMeshTestTls();
@@ -292,65 +314,31 @@ test("Live Voice runs chat-bound and Quick Chat-backed persistent global session
     expect(blockedGlobal.data.error).toBe("voice_live_quick_chat_required");
 
     // Create a workspace and chat with an existing turn to seed into Live Voice.
-    const host = (await application.json<Array<{ ref: Record<string, string> }>>("/api/execution-hosts"))
-      .data.find((entry) => entry.ref["kind"] === "local");
-    if (!host) throw new Error("Local execution host unavailable");
-
-    const workspace = (await application.json<{ id: string }>("/api/workspaces", {
-      method: "POST",
-      body: JSON.stringify({
-        name: "Voice project",
-        directory: application.runDirectory,
-        executionHost: host.ref,
-        workspaceType: "directory",
-        allowWorktrees: false,
-        allowClankyContext: true,
-        serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
-      }),
-    }, 201)).data;
-
-    const connected = (await application.json<Array<{
-      providerID: string; modelID: string; connected: boolean;
-    }>>(`/api/models?workspaceId=${workspace.id}`)).data.find((entry) => entry.connected);
-    if (!connected) throw new Error("Copilot model unavailable");
-
-    const chat = (await application.json<Chat>("/api/chats", {
-      method: "POST",
-      body: JSON.stringify({
-        name: "Voice test chat",
-        workspaceId: workspace.id,
-        useWorktree: false,
-        model: { providerID: connected.providerID, modelID: connected.modelID, variant: "" },
-      }),
-    }, 201)).data;
+    const { workspace, connected } = await createLocalWorkspace(application, {
+      name: "Voice project", adapter: "copilot", provider: "copilot", allowClankyContext: true,
+    });
+    const { id: chatId, name: chatName } = await createLocalChat(application, workspace.id, connected, "Voice test chat");
 
     const waitChatIdle = async () => {
       const state = await pollUntil(
-        async () => (await application.json<Chat>(`/api/chats/${chat.config.id}`)).data,
+        async () => (await application.json<Chat>(`/api/chats/${chatId}`)).data,
         (value) => ["idle", "failed", "stopped"].includes(value.state.status),
         { description: "chat idle", timeoutMs: LIFECYCLE_TIMEOUT_MS, formatLastObserved: JSON.stringify },
       );
       expect(state.state.status).toBe("idle");
-      return (await application.json<Snapshot>(`/api/chats/${chat.config.id}/snapshot?full=1`)).data;
+      return (await application.json<Snapshot>(`/api/chats/${chatId}/snapshot?full=1`)).data;
     };
 
-    await application.json(`/api/chats/${chat.config.id}/messages`, {
+    await application.json(`/api/chats/${chatId}/messages`, {
       method: "POST",
       body: JSON.stringify({ message: "Initial setup turn before voice." }),
     });
     await waitChatIdle();
 
     // Start chat-bound Live Voice from the chat route (still with blank models.text).
-    const chatSession = (await application.json<LiveSessionResponse>("/api/voice/live", {
-      method: "POST",
-      body: JSON.stringify({
-        sdp: FAKE_OFFER_SDP,
-        clientId,
-        context: { revision: 2, route: { view: "chat", chatId: chat.config.id } },
-      }),
-    }, 201)).data;
+    const chatSession = await startLiveSession(application, clientId, 2, { view: "chat", chatId });
     expect(chatSession.call.mode).toBe("chat");
-    expect(chatSession.call.chatId).toBe(chat.config.id);
+    expect(chatSession.call.chatId).toBe(chatId);
     expect(chatSession.call.chatName).toBe("Voice test chat");
     expect(chatSession.call.paused).toBe(false);
 
@@ -361,7 +349,7 @@ test("Live Voice runs chat-bound and Quick Chat-backed persistent global session
     expect(createdChatCall.session.model).toBe("gpt-live-1.1");
     expect(createdChatCall.session.delegation.type).toBe("client");
     expect(createdChatCall.session.audio?.output.voice).toBe("calandria");
-    expect(createdChatCall.session.instructions).toContain(chat.config.name);
+    expect(createdChatCall.session.instructions).toContain(chatName);
     expect(createdChatCall.session.instructions).toContain("Keep replies crisp.");
 
     await fakeLive.waitForSideband(providerChatCallId);
@@ -380,7 +368,7 @@ test("Live Voice runs chat-bound and Quick Chat-backed persistent global session
       body: JSON.stringify({
         sdp: FAKE_OFFER_SDP,
         clientId,
-        context: { revision: 3, route: { view: "chat", chatId: chat.config.id } },
+        context: { revision: 3, route: { view: "chat", chatId } },
       }),
     }, 409);
 
@@ -527,17 +515,9 @@ test("Live Voice runs chat-bound and Quick Chat-backed persistent global session
     );
 
     // Closing Live Voice leaves the private form pending in chat.
-    const closedCall = (await application.json<{ status: string; error: string | null }>(
-      `/api/voice/live/${chatSession.call.id}/close`,
-      {
-        method: "POST",
-        body: JSON.stringify({ clientId }),
-      },
-    )).data;
-    expect(closedCall.status).toBe("closed");
-    expect(closedCall.error).toBeNull();
+    await closeLiveSession(application, chatSession.call.id, clientId);
     expect(fakeLive.cancelledCallIds).toContain(providerChatCallId);
-    const chatAfterClose = (await application.json<Chat>(`/api/chats/${chat.config.id}`)).data;
+    const chatAfterClose = (await application.json<Chat>(`/api/chats/${chatId}`)).data;
     expect(chatAfterClose.state.status).toBe("waiting");
     expect(chatAfterClose.state.harness?.questions?.some((question) =>
       question.status === "pending" && question.secretIdentifier === "voice-cli-token")).toBe(true);
@@ -553,14 +533,7 @@ test("Live Voice runs chat-bound and Quick Chat-backed persistent global session
     });
 
     // Global Live Voice works even without models.text (using client delegation) and creates a persistent chat.
-    const globalClientSession = (await application.json<LiveSessionResponse>("/api/voice/live", {
-      method: "POST",
-      body: JSON.stringify({
-        sdp: FAKE_OFFER_SDP,
-        clientId,
-        context: { revision: 4, route: { view: "home" } },
-      }),
-    }, 201)).data;
+    const globalClientSession = await startLiveSession(application, clientId, 4, { view: "home" });
     expect(globalClientSession.call.mode).toBe("global");
     expect(typeof globalClientSession.call.chatId).toBe("string");
     expect(globalClientSession.call.paused).toBe(false);
@@ -578,7 +551,7 @@ test("Live Voice runs chat-bound and Quick Chat-backed persistent global session
       "/api/chats?view=compact&excludeLiveVoiceGlobal=true",
     )).data;
     expect(recentWorkChats.items.some((entry) => entry.id === persistentChatId)).toBe(false);
-    expect(recentWorkChats.items.some((entry) => entry.id === chat.config.id)).toBe(true);
+    expect(recentWorkChats.items.some((entry) => entry.id === chatId)).toBe(true);
 
     const createdGlobalClientCall = fakeLive.calls.at(-1)!;
     expect(createdGlobalClientCall.session.delegation.type).toBe("client");
@@ -638,14 +611,7 @@ test("Live Voice runs chat-bound and Quick Chat-backed persistent global session
       }),
     });
 
-    const globalSession = (await application.json<LiveSessionResponse>("/api/voice/live", {
-      method: "POST",
-      body: JSON.stringify({
-        sdp: FAKE_OFFER_SDP,
-        clientId,
-        context: { revision: 5, route: { view: "home" } },
-      }),
-    }, 201)).data;
+    const globalSession = await startLiveSession(application, clientId, 5, { view: "home" });
     expect(globalSession.call.mode).toBe("global");
     expect(globalSession.call.chatId).toBe(persistentChatId);
     expect(globalSession.call.paused).toBe(false);
@@ -702,16 +668,9 @@ test("Live Voice runs chat-bound and Quick Chat-backed persistent global session
 
     // The same user can hold concurrent Live calls on different chats simultaneously.
     const secondClientId = crypto.randomUUID();
-    const concurrentChatSession = (await application.json<LiveSessionResponse>("/api/voice/live", {
-      method: "POST",
-      body: JSON.stringify({
-        sdp: FAKE_OFFER_SDP,
-        clientId: secondClientId,
-        context: { revision: 8, route: { view: "chat", chatId: chat.config.id } },
-      }),
-    }, 201)).data;
+    const concurrentChatSession = await startLiveSession(application, secondClientId, 8, { view: "chat", chatId });
     expect(concurrentChatSession.call.mode).toBe("chat");
-    expect(concurrentChatSession.call.chatId).toBe(chat.config.id);
+    expect(concurrentChatSession.call.chatId).toBe(chatId);
     const concurrentProviderCallId = fakeLive.calls.at(-1)!.callId;
     await fakeLive.waitForSideband(concurrentProviderCallId);
 
@@ -721,23 +680,16 @@ test("Live Voice runs chat-bound and Quick Chat-backed persistent global session
     })).data;
     const activeChatHeartbeat = (await application.json<{ status: string }>(`/api/voice/live/${concurrentChatSession.call.id}/heartbeat`, {
       method: "POST",
-      body: JSON.stringify({ clientId: secondClientId, context: { revision: 8, route: { view: "chat", chatId: chat.config.id } } }),
+      body: JSON.stringify({ clientId: secondClientId, context: { revision: 8, route: { view: "chat", chatId } } }),
     })).data;
     expect(activeGlobalHeartbeat.status).toBe("active");
     expect(activeChatHeartbeat.status).toBe("active");
 
     // Starting a new Live call on the same (user, chat) supersedes and closes the previous call automatically.
     const thirdClientId = crypto.randomUUID();
-    const replacementChatSession = (await application.json<LiveSessionResponse>("/api/voice/live", {
-      method: "POST",
-      body: JSON.stringify({
-        sdp: FAKE_OFFER_SDP,
-        clientId: thirdClientId,
-        context: { revision: 9, route: { view: "chat", chatId: chat.config.id } },
-      }),
-    }, 201)).data;
+    const replacementChatSession = await startLiveSession(application, thirdClientId, 9, { view: "chat", chatId });
     expect(replacementChatSession.call.id).not.toBe(concurrentChatSession.call.id);
-    expect(replacementChatSession.call.chatId).toBe(chat.config.id);
+    expect(replacementChatSession.call.chatId).toBe(chatId);
     expect(replacementChatSession.call.status).toBe("active");
     expect(fakeLive.cancelledCallIds).toContain(concurrentProviderCallId);
 
@@ -745,7 +697,7 @@ test("Live Voice runs chat-bound and Quick Chat-backed persistent global session
       `/api/voice/live/${concurrentChatSession.call.id}/heartbeat`,
       {
         method: "POST",
-        body: JSON.stringify({ clientId: secondClientId, context: { revision: 9, route: { view: "chat", chatId: chat.config.id } } }),
+        body: JSON.stringify({ clientId: secondClientId, context: { revision: 9, route: { view: "chat", chatId } } }),
       },
     )).data;
     expect(supersededHeartbeat.status).toBe("closed");
@@ -804,59 +756,25 @@ test("chat-bound Live Voice uses the intent redactor when models.text is configu
       }),
     });
 
-    const host = (await application.json<Array<{ ref: Record<string, string> }>>("/api/execution-hosts"))
-      .data.find((entry) => entry.ref["kind"] === "local");
-    if (!host) throw new Error("Local execution host unavailable");
-
-    const workspace = (await application.json<{ id: string }>("/api/workspaces", {
-      method: "POST",
-      body: JSON.stringify({
-        name: "Redactor project",
-        directory: application.runDirectory,
-        executionHost: host.ref,
-        workspaceType: "directory",
-        allowWorktrees: false,
-        allowClankyContext: true,
-        serverSettings: { agent: { adapter: "copilot", provider: "copilot" } },
-      }),
-    }, 201)).data;
-
-    const connected = (await application.json<Array<{
-      providerID: string; modelID: string; connected: boolean;
-    }>>(`/api/models?workspaceId=${workspace.id}`)).data.find((entry) => entry.connected);
-    if (!connected) throw new Error("Copilot model unavailable");
-
-    const chat = (await application.json<Chat>("/api/chats", {
-      method: "POST",
-      body: JSON.stringify({
-        name: "Redactor test chat",
-        workspaceId: workspace.id,
-        useWorktree: false,
-        model: { providerID: connected.providerID, modelID: connected.modelID, variant: "" },
-      }),
-    }, 201)).data;
+    const { workspace, connected } = await createLocalWorkspace(application, {
+      name: "Redactor project", adapter: "copilot", provider: "copilot", allowClankyContext: true,
+    });
+    const { id: chatId } = await createLocalChat(application, workspace.id, connected, "Redactor test chat");
 
     const waitChatIdle = async () => {
       const state = await pollUntil(
-        async () => (await application.json<Chat>(`/api/chats/${chat.config.id}`)).data,
+        async () => (await application.json<Chat>(`/api/chats/${chatId}`)).data,
         (value) => ["idle", "failed", "stopped"].includes(value.state.status),
         { description: "chat idle", timeoutMs: LIFECYCLE_TIMEOUT_MS, formatLastObserved: JSON.stringify },
       );
       expect(state.state.status).toBe("idle");
-      return (await application.json<Snapshot>(`/api/chats/${chat.config.id}/snapshot?full=1`)).data;
+      return (await application.json<Snapshot>(`/api/chats/${chatId}/snapshot?full=1`)).data;
     };
 
     const clientId = crypto.randomUUID();
-    const chatSession = (await application.json<LiveSessionResponse>("/api/voice/live", {
-      method: "POST",
-      body: JSON.stringify({
-        sdp: FAKE_OFFER_SDP,
-        clientId,
-        context: { revision: 1, route: { view: "chat", chatId: chat.config.id } },
-      }),
-    }, 201)).data;
+    const chatSession = await startLiveSession(application, clientId, 1, { view: "chat", chatId });
     expect(chatSession.call.mode).toBe("chat");
-    expect(chatSession.call.chatId).toBe(chat.config.id);
+    expect(chatSession.call.chatId).toBe(chatId);
 
     const createdCall = fakeLive.calls.at(-1)!;
     const providerCallId = createdCall.callId;
@@ -869,6 +787,50 @@ test("chat-bound Live Voice uses the intent redactor when models.text is configu
     );
 
     await fakeLive.waitForSideband(providerCallId);
+
+    function sendToolCall({ delegationId, responseId, toolCallId, name, args }: {
+      delegationId: string;
+      responseId: string;
+      toolCallId: string;
+      name: "keep_in_voice" | "send_to_chat";
+      args: Record<string, unknown>;
+    }) {
+      fakeLive.sendToSideband(providerCallId, {
+        type: "session.delegation.created",
+        delegation: { id: delegationId, target: "responses" },
+      });
+      fakeLive.sendToSideband(providerCallId, {
+        type: "response.event",
+        delegation_id: delegationId,
+        event: { type: "response.created", response: { id: responseId } },
+      });
+      fakeLive.sendToSideband(providerCallId, {
+        type: "response.event",
+        delegation_id: delegationId,
+        event: {
+          type: "response.output_item.done",
+          item: { type: "function_call", call_id: toolCallId, name, arguments: JSON.stringify(args) },
+        },
+      });
+      fakeLive.sendToSideband(providerCallId, {
+        type: "response.event",
+        delegation_id: delegationId,
+        event: { type: "response.completed", response: { id: responseId } },
+      });
+    }
+
+    function sendContinuation(delegationId: string, responseId: string) {
+      fakeLive.sendToSideband(providerCallId, {
+        type: "response.event",
+        delegation_id: delegationId,
+        event: { type: "response.created", response: { id: responseId } },
+      });
+      fakeLive.sendToSideband(providerCallId, {
+        type: "response.event",
+        delegation_id: delegationId,
+        event: { type: "response.completed", response: { id: responseId } },
+      });
+    }
 
     const turnEvents = (start: number) => fakeLive.sidebandEvents.slice(start)
       .filter((entry) => entry.callId === providerCallId).map((entry) => entry.event);
@@ -899,52 +861,20 @@ test("chat-bound Live Voice uses the intent redactor when models.text is configu
       start_ms: 100,
       end_ms: 400,
     });
-    fakeLive.sendToSideband(providerCallId, {
-      type: "session.delegation.created",
-      delegation: { id: "del-red-1", target: "responses" },
-    });
-    fakeLive.sendToSideband(providerCallId, {
-      type: "response.event",
-      delegation_id: "del-red-1",
-      event: { type: "response.created", response: { id: "resp-keep-1" } },
-    });
-    fakeLive.sendToSideband(providerCallId, {
-      type: "response.event",
-      delegation_id: "del-red-1",
-      event: {
-        type: "response.output_item.done",
-        item: {
-          type: "function_call",
-          call_id: "call-keep-1",
-          name: "keep_in_voice",
-          arguments: JSON.stringify({
-            reason: "User is setting up a deferred trigger rule and asked not to send yet.",
-            voiceReply: "Got it, I will wait for your wink before sending.",
-          }),
-        },
+    sendToolCall({
+      delegationId: "del-red-1", responseId: "resp-keep-1", toolCallId: "call-keep-1",
+      name: "keep_in_voice",
+      args: {
+        reason: "User is setting up a deferred trigger rule and asked not to send yet.",
+        voiceReply: "Got it, I will wait for your wink before sending.",
       },
-    });
-    fakeLive.sendToSideband(providerCallId, {
-      type: "response.event",
-      delegation_id: "del-red-1",
-      event: { type: "response.completed", response: { id: "resp-keep-1" } },
     });
 
     expect(await waitForContinuation(keepStart, "call-keep-1")).toMatchObject({
       ok: true, keptInVoice: true, replyHint: expect.stringContaining("wait for your wink"),
     });
 
-    // Finish keep_in_voice continuation response.
-    fakeLive.sendToSideband(providerCallId, {
-      type: "response.event",
-      delegation_id: "del-red-1",
-      event: { type: "response.created", response: { id: "resp-keep-2" } },
-    });
-    fakeLive.sendToSideband(providerCallId, {
-      type: "response.event",
-      delegation_id: "del-red-1",
-      event: { type: "response.completed", response: { id: "resp-keep-2" } },
-    });
+    sendContinuation("del-red-1", "resp-keep-2");
 
     const spokenReply = "Understood, I will keep that note in voice until you ask to send it.";
     fakeLive.sendToSideband(providerCallId, {
@@ -955,7 +885,7 @@ test("chat-bound Live Voice uses the intent redactor when models.text is configu
       end_ms: 1400,
     });
 
-    const snapshotAfterKeep = (await application.json<Snapshot>(`/api/chats/${chat.config.id}/snapshot?full=1`)).data;
+    const snapshotAfterKeep = (await application.json<Snapshot>(`/api/chats/${chatId}/snapshot?full=1`)).data;
     expect(snapshotAfterKeep.transcript.messages.length).toBe(0);
 
     {
@@ -969,50 +899,19 @@ test("chat-bound Live Voice uses the intent redactor when models.text is configu
       // Camera is on, but a non-visual request must not capture a frame.
       const nonVisualStart = fakeLive.sidebandEvents.length;
       const nonVisualIntent = "Check git status in the repository.";
-      fakeLive.sendToSideband(providerCallId, {
-        type: "session.delegation.created",
-        delegation: { id: "del-red-novisual", target: "responses" },
-      });
-      fakeLive.sendToSideband(providerCallId, {
-        type: "response.event",
-        delegation_id: "del-red-novisual",
-        event: { type: "response.created", response: { id: "resp-novisual-1" } },
-      });
-      fakeLive.sendToSideband(providerCallId, {
-        type: "response.event",
-        delegation_id: "del-red-novisual",
-        event: {
-          type: "response.output_item.done",
-          item: {
-            type: "function_call",
-            call_id: "call-novisual-1",
-            name: "send_to_chat",
-            arguments: JSON.stringify({
-              message: nonVisualIntent,
-              intention: "Checking git status",
-              includeVisualSnapshot: false,
-            }),
-          },
+      sendToolCall({
+        delegationId: "del-red-novisual", responseId: "resp-novisual-1", toolCallId: "call-novisual-1",
+        name: "send_to_chat",
+        args: {
+          message: nonVisualIntent,
+          intention: "Checking git status",
+          includeVisualSnapshot: false,
         },
-      });
-      fakeLive.sendToSideband(providerCallId, {
-        type: "response.event",
-        delegation_id: "del-red-novisual",
-        event: { type: "response.completed", response: { id: "resp-novisual-1" } },
       });
       expect(await waitForContinuation(nonVisualStart, "call-novisual-1")).toMatchObject({
         ok: true, status: "sent_to_chat",
       });
-      fakeLive.sendToSideband(providerCallId, {
-        type: "response.event",
-        delegation_id: "del-red-novisual",
-        event: { type: "response.created", response: { id: "resp-novisual-2" } },
-      });
-      fakeLive.sendToSideband(providerCallId, {
-        type: "response.event",
-        delegation_id: "del-red-novisual",
-        event: { type: "response.completed", response: { id: "resp-novisual-2" } },
-      });
+      sendContinuation("del-red-novisual", "resp-novisual-2");
       const snapshotAfterNonVisual = await waitChatIdle();
       expect(snapshots.requestIds).toHaveLength(0);
       const nonVisualMessage = snapshotAfterNonVisual.transcript.messages.find(
@@ -1033,36 +932,14 @@ test("chat-bound Live Voice uses the intent redactor when models.text is configu
         "while summarizing the active workspace directory, repository layout, current execution host configuration,",
         "and any notable details we should keep in mind before continuing with the next implementation task.",
       ].join(" ");
-      fakeLive.sendToSideband(providerCallId, {
-        type: "session.delegation.created",
-        delegation: { id: "del-red-2", target: "responses" },
-      });
-      fakeLive.sendToSideband(providerCallId, {
-        type: "response.event",
-        delegation_id: "del-red-2",
-        event: { type: "response.created", response: { id: "resp-send-1" } },
-      });
-      fakeLive.sendToSideband(providerCallId, {
-        type: "response.event",
-        delegation_id: "del-red-2",
-        event: {
-          type: "response.output_item.done",
-          item: {
-            type: "function_call",
-            call_id: "call-send-1",
-            name: "send_to_chat",
-            arguments: JSON.stringify({
-              message: redactedIntent,
-              intention: "Updating homepage title",
-              includeVisualSnapshot: true,
-            }),
-          },
+      sendToolCall({
+        delegationId: "del-red-2", responseId: "resp-send-1", toolCallId: "call-send-1",
+        name: "send_to_chat",
+        args: {
+          message: redactedIntent,
+          intention: "Updating homepage title",
+          includeVisualSnapshot: true,
         },
-      });
-      fakeLive.sendToSideband(providerCallId, {
-        type: "response.event",
-        delegation_id: "del-red-2",
-        event: { type: "response.completed", response: { id: "resp-send-1" } },
       });
 
       await snapshots.submit();
@@ -1087,16 +964,7 @@ test("chat-bound Live Voice uses the intent redactor when models.text is configu
       );
       expect(beforeCompletion.some((event) => event.type === "session.commentary.append")).toBe(false);
 
-      fakeLive.sendToSideband(providerCallId, {
-        type: "response.event",
-        delegation_id: "del-red-2",
-        event: { type: "response.created", response: { id: "resp-send-2" } },
-      });
-      fakeLive.sendToSideband(providerCallId, {
-        type: "response.event",
-        delegation_id: "del-red-2",
-        event: { type: "response.completed", response: { id: "resp-send-2" } },
-      });
+      sendContinuation("del-red-2", "resp-send-2");
 
       const delivered = await pollUntil(
         () => turnEvents(visualStart),
@@ -1110,33 +978,18 @@ test("chat-bound Live Voice uses the intent redactor when models.text is configu
       expect(delivered.some((event) => event.content?.includes(JPEG_IMAGE_RECEIPT))).toBe(true);
     }
 
-    const closedCall = (await application.json<{ status: string; error: string | null }>(
-      `/api/voice/live/${chatSession.call.id}/close`,
-      {
-        method: "POST",
-        body: JSON.stringify({ clientId }),
-      },
-    )).data;
-    expect(closedCall.status).toBe("closed");
-    expect(closedCall.error).toBeNull();
+    await closeLiveSession(application, chatSession.call.id, clientId);
 
     // Voice-only context must precede the follow-up typed while the call was closed.
     const typedFollowUp = "Follow-up typed while voice was closed.";
-    await application.json(`/api/chats/${chat.config.id}/messages`, {
+    await application.json(`/api/chats/${chatId}/messages`, {
       method: "POST",
       body: JSON.stringify({ message: typedFollowUp }),
     });
     await waitChatIdle();
 
-    const resumedSession = (await application.json<LiveSessionResponse>("/api/voice/live", {
-      method: "POST",
-      body: JSON.stringify({
-        sdp: FAKE_OFFER_SDP,
-        clientId,
-        context: { revision: 2, route: { view: "chat", chatId: chat.config.id } },
-      }),
-    }, 201)).data;
-    expect(resumedSession.call.chatId).toBe(chat.config.id);
+    const resumedSession = await startLiveSession(application, clientId, 2, { view: "chat", chatId });
+    expect(resumedSession.call.chatId).toBe(chatId);
     const resumedInput = fakeLive.calls.at(-1)!.session.input;
     const voiceContinuityIndex = resumedInput.findIndex(
       (item) => item.role === "developer"
@@ -1149,44 +1002,21 @@ test("chat-bound Live Voice uses the intent redactor when models.text is configu
     expect(deltaUserIndex).toBeGreaterThan(voiceContinuityIndex);
     expect(resumedInput.at(-1)?.role).toBe("developer");
 
-    const closedResumed = (await application.json<{ status: string; error: string | null }>(
-      `/api/voice/live/${resumedSession.call.id}/close`,
-      {
-        method: "POST",
-        body: JSON.stringify({ clientId }),
-      },
-    )).data;
-    expect(closedResumed.status).toBe("closed");
-    expect(closedResumed.error).toBeNull();
+    await closeLiveSession(application, resumedSession.call.id, clientId);
 
     // Restoring a trashed chat brings back typed history, not private voice context.
-    await application.json(`/api/chats/${chat.config.id}`, { method: "DELETE" });
-    await application.json(`/api/trash/${chat.config.id}/restore`, { method: "POST" });
+    await application.json(`/api/chats/${chatId}`, { method: "DELETE" });
+    await application.json(`/api/trash/${chatId}/restore`, { method: "POST" });
 
-    const postRestoreSession = (await application.json<LiveSessionResponse>("/api/voice/live", {
-      method: "POST",
-      body: JSON.stringify({
-        sdp: FAKE_OFFER_SDP,
-        clientId,
-        context: { revision: 3, route: { view: "chat", chatId: chat.config.id } },
-      }),
-    }, 201)).data;
-    expect(postRestoreSession.call.chatId).toBe(chat.config.id);
+    const postRestoreSession = await startLiveSession(application, clientId, 3, { view: "chat", chatId });
+    expect(postRestoreSession.call.chatId).toBe(chatId);
     const postRestoreInput = fakeLive.calls.at(-1)!.session.input;
     expect(postRestoreInput.some((item) =>
       item.role === "user" && item.content.some((part) => part.text.includes(typedFollowUp)))).toBe(true);
     expect(postRestoreInput.some((item) => item.content.some((part) =>
       part.text.includes(spokenNote) || part.text.includes(spokenReply)))).toBe(false);
 
-    const closedPostRestore = (await application.json<{ status: string; error: string | null }>(
-      `/api/voice/live/${postRestoreSession.call.id}/close`,
-      {
-        method: "POST",
-        body: JSON.stringify({ clientId }),
-      },
-    )).data;
-    expect(closedPostRestore.status).toBe("closed");
-    expect(closedPostRestore.error).toBeNull();
+    await closeLiveSession(application, postRestoreSession.call.id, clientId);
   } catch (error) {
     console.error(await application.diagnostics().catch((cause) => cause));
     throw error;
