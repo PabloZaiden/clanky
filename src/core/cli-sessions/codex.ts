@@ -13,13 +13,16 @@ import type {
 } from "@/shared/cli-session-import";
 import type { HarnessEventScope } from "@/shared/harness-events";
 import { CodexRuntime } from "../../backends/codex/runtime";
+import { CodexRpcError } from "../../backends/codex/rpc-session";
 import { CodexEventTranslator } from "../../backends/codex/event-translator";
 import type { Thread } from "../../backends/codex/generated/v2/Thread";
 import type { ThreadItem } from "../../backends/codex/generated/v2/ThreadItem";
+import type { ThreadListResponse } from "../../backends/codex/generated/v2/ThreadListResponse";
 import { DomainError } from "../../domain/domain-error";
 import {
   buildReadCliSessionResult,
   collectNativePaginatedSessions,
+  DEFAULT_MAX_NATIVE_LIST_PAGES_PER_REQUEST,
   deriveSessionTitle,
   ensureMonotonicTimestamps,
   mapCliSessionProviderError,
@@ -165,6 +168,30 @@ export async function listCodexCliSessions(
   }
 }
 
+// Codex reports a missing thread as a generic invalid request. Only a complete
+// inventory can distinguish deletion from a failed read of an existing thread.
+async function confirmThreadMissing(runtime: CodexRuntime, id: string, signal?: AbortSignal): Promise<boolean> {
+  let remaining = DEFAULT_MAX_NATIVE_LIST_PAGES_PER_REQUEST;
+  for (const archived of [false, true]) {
+    const seen = new Set<string>();
+    let cursor: string | null = null;
+    do {
+      if (signal?.aborted) throw new DomainError("mesh_execution_aborted", "CLI session read was aborted.");
+      if (remaining-- <= 0) return false;
+      const page: ThreadListResponse = await runtime.rpc.request("thread/list", {
+        archived, cursor, limit: 100, modelProviders: [],
+        sourceKinds: ["cli", "vscode", "exec", "appServer", "subAgent", "subAgentReview",
+          "subAgentCompact", "subAgentThreadSpawn", "subAgentOther", "unknown"],
+      });
+      if (page.data.some((thread) => thread.id === id)) return false;
+      cursor = page.nextCursor;
+      if (cursor && seen.has(cursor)) return false;
+      if (cursor) seen.add(cursor);
+    } while (cursor);
+  }
+  return true;
+}
+
 export async function readCodexCliSession(
   operation: Extract<WorkerCliSessionOperation, { operation: "read" }>,
   directory: string,
@@ -173,10 +200,17 @@ export async function readCodexCliSession(
   let runtime: CodexRuntime | undefined;
   try {
     runtime = await CodexRuntime.open({ directory }, signal);
-    const { thread } = await runtime.rpc.request("thread/read", {
-      threadId: operation.sessionId,
-      includeTurns: false,
-    });
+    let thread: Thread;
+    try {
+      ({ thread } = await runtime.rpc.request("thread/read", {
+        threadId: operation.sessionId,
+        includeTurns: false,
+      }));
+    } catch (error) {
+      if (!(error instanceof CodexRpcError) || error.rpcCode !== -32600
+        || !await confirmThreadMissing(runtime, operation.sessionId, signal)) throw error;
+      throw new DomainError("cli_session_not_found", "Codex CLI session was not found on this execution host.", { cause: error });
+    }
 
     if (thread.parentThreadId !== null) {
       throw new DomainError(

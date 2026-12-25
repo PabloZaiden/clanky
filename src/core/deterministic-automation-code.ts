@@ -33,6 +33,7 @@ function maskNonCode(source: string): string {
   const characters = source.split("");
   const regexLiteral = /\/(?:\\.|[^/\\[\r\n]|\[(?:\\.|[^\]\\\r\n])*\])+\/[a-z]*/iy;
   const controlParens: boolean[] = [];
+  const statementBlocks: boolean[] = [];
   let previousToken = "";
   let canStartRegex = true;
   let state: "code" | "line-comment" | "block-comment" | "single-quote" | "double-quote" | "template" = "code";
@@ -123,9 +124,12 @@ function maskNonCode(source: string): string {
       canStartRegex = /^(?:return|throw|case|yield|await|typeof|void|delete|in|of|instanceof|default|else|do)$/.test(previousToken);
       continue;
     }
-    // A statement can start after `if (condition)`, unlike a function call.
+    // A statement can follow a control condition or a block, but not a call or object literal.
     if (character === "(") controlParens.push(/^(?:if|while|for|with)$/.test(previousToken));
-    canStartRegex = character === ")" ? controlParens.pop() === true : /[([{=,:;!?&|~+\-*/%^<>]/.test(character);
+    if (character === "{") statementBlocks.push(/^(?:$|\)|;|\{|\}|else|do|try|catch|finally)$/.test(previousToken));
+    if (character === ")") canStartRegex = controlParens.pop() === true;
+    else if (character === "}") canStartRegex = statementBlocks.pop() === true;
+    else canStartRegex = /[([{=,:;!?&|~+\-*/%^<>]/.test(character);
     previousToken = character;
     if (character === "'") {
       characters[index] = " ";
