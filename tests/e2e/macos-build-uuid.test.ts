@@ -65,8 +65,8 @@ describe("scripts/macos-build-uuid.py", () => {
     try {
       const first = join(dir, "first");
       const second = join(dir, "second");
-      writeFileSync(first, createMachOFixture({ lcUuidHex: STOCK_UUIDV4_HEX, payloadByte: 1 }));
-      writeFileSync(second, createMachOFixture({ lcUuidHex: STOCK_UUIDV4_HEX, payloadByte: 2 }));
+      const original = createMachOFixture({ lcUuidHex: STOCK_UUIDV4_HEX, payloadByte: 1 });
+      writeFileSync(first, original);
 
       const firstRun = runUuidHelper([first]);
       expect(firstRun.exitCode).toBe(0);
@@ -76,6 +76,12 @@ describe("scripts/macos-build-uuid.py", () => {
       expect(repeated.exitCode).toBe(0);
       expect(repeated.stdout).toBe(firstRun.stdout);
 
+      writeFileSync(second, original);
+      const identicalRun = runUuidHelper([second]);
+      expect(identicalRun.exitCode).toBe(0);
+      expect(identicalRun.stdout).toBe(firstRun.stdout);
+
+      writeFileSync(second, createMachOFixture({ lcUuidHex: STOCK_UUIDV4_HEX, payloadByte: 2 }));
       const secondRun = runUuidHelper([second]);
       expect(secondRun.exitCode).toBe(0);
       expect(secondRun.stdout).not.toBe(firstRun.stdout);

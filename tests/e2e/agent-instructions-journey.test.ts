@@ -8,6 +8,7 @@ import {
   compiledClankyCommand,
   meshJsonRequest,
   meshNodeDiagnostics,
+  runMeshCleanup,
   startMeshNode,
   stopMeshNode,
   type ManagedMeshNode,
@@ -23,13 +24,13 @@ import {
 import { currentEnvironment, requireCommand } from "./support/process";
 
 interface Chat {
-  config: { id: string; directory?: string; worktreePath?: string };
-  state: { status: string; error?: string };
+  config: { id: string };
+  state: { status: string; error?: string; worktree?: { worktreePath?: string } };
 }
 
 interface Snapshot {
   state: Chat["state"];
-  transcript: { messages: Array<{ role: string; content: string }> };
+  transcript: { messages: Array<{ id: string; role: string; content: string }> };
 }
 
 interface WorkspaceRecord {
@@ -44,13 +45,19 @@ interface ExecutionHost {
   id?: string;
 }
 
-function parseReportedInstructions(snapshot: Snapshot): string | null {
+function parseReportedInstructions(snapshot: Snapshot, previous?: Snapshot): string | null {
   const prefix = "Agent instructions: ";
-  const assistantMessage = [...snapshot.transcript.messages]
-    .reverse()
-    .find((message) => message.role === "assistant" && message.content.startsWith(prefix));
-  if (!assistantMessage) {
-    throw new Error(`Expected assistant instructions report, observed: ${JSON.stringify(snapshot.transcript.messages)}`);
+  const { messages } = snapshot.transcript;
+  const userIndex = messages.findLastIndex((message) => message.role === "user");
+  const userMessage = messages[userIndex];
+  const assistantMessage = messages.slice(userIndex + 1).findLast((message) => message.role === "assistant");
+  if (!userMessage?.id || !assistantMessage?.id || !assistantMessage.content.startsWith(prefix)) {
+    throw new Error(`Expected assistant instructions report after the last user message, observed: ${JSON.stringify(messages)}`);
+  }
+  if (previous) {
+    const previousIds = previous.transcript.messages.map((message) => message.id);
+    expect(previousIds).not.toContain(userMessage.id);
+    expect(previousIds).not.toContain(assistantMessage.id);
   }
   const parsed: unknown = JSON.parse(assistantMessage.content.slice(prefix.length));
   if (parsed !== null && typeof parsed !== "string") {
@@ -82,13 +89,12 @@ async function queryInstructions(
   application: E2EApplication,
   chatId: string,
   description: string,
-): Promise<string | null> {
+): Promise<Snapshot> {
   await application.json(`/api/chats/${encodeURIComponent(chatId)}/messages`, {
     method: "POST",
     body: JSON.stringify({ message: "[agent-instructions-check]" }),
   });
-  const snapshot = await waitForIdleSnapshot(application, chatId, description);
-  return parseReportedInstructions(snapshot);
+  return await waitForIdleSnapshot(application, chatId, description);
 }
 
 const providers = [
@@ -166,11 +172,12 @@ for (const provider of providers) {
           model,
         }),
       }, 201)).data;
-      const workspaceOnlyReported = await queryInstructions(
+      const workspaceOnlySnapshot = await queryInstructions(
         application,
         workspaceOnlyChat.config.id,
         `${provider.adapter} workspace-only instructions`,
       );
+      const workspaceOnlyReported = parseReportedInstructions(workspaceOnlySnapshot);
       expect(workspaceOnlyReported).toBeTruthy();
       expect(workspaceOnlyReported!).toContain(workspaceMarker);
       expect(workspaceOnlyReported!).not.toContain(userMarker);
@@ -192,11 +199,12 @@ for (const provider of providers) {
           model,
         }),
       }, 201)).data;
-      const combinedReported = await queryInstructions(
+      const combinedSnapshot = await queryInstructions(
         application,
         combinedChat.config.id,
         `${provider.adapter} combined user + workspace instructions`,
       );
+      const combinedReported = parseReportedInstructions(combinedSnapshot);
       expect(combinedReported).toBeTruthy();
       expect(combinedReported!).toContain(userMarker);
       expect(combinedReported!).toContain(workspaceMarker);
@@ -204,11 +212,12 @@ for (const provider of providers) {
 
       // Instructions are preserved across server restart + native session resume.
       await application.restart();
-      const resumedReported = await queryInstructions(
+      const resumedSnapshot = await queryInstructions(
         application,
         combinedChat.config.id,
         `${provider.adapter} resumed instructions after restart`,
       );
+      const resumedReported = parseReportedInstructions(resumedSnapshot, combinedSnapshot);
       expect(resumedReported).toBeTruthy();
       expect(resumedReported!).toContain(userMarker);
       expect(resumedReported!).toContain(workspaceMarker);
@@ -283,22 +292,22 @@ test("worktree chats and automations inherit workspace instructions without modi
         model,
       }),
     }, 201)).data;
-    const worktreeReported = await queryInstructions(
+    const worktreeSnapshot = await queryInstructions(
       application,
       worktreeChat.config.id,
       "worktree chat custom instructions",
     );
+    const worktreeReported = parseReportedInstructions(worktreeSnapshot);
     expect(worktreeReported).toBeTruthy();
     expect(worktreeReported!).toContain(userMarker);
     expect(worktreeReported!).toContain(workspaceMarker);
 
-    const hydratedWorktreeChat = (await application.json<Chat>(`/api/chats/${worktreeChat.config.id}`)).data;
     expect(await gitStatus(gitFixture)).toBe("");
-    const worktreeDir = hydratedWorktreeChat.config.worktreePath ?? hydratedWorktreeChat.config.directory;
-    if (worktreeDir) {
-      const worktreeGitStatus = (await requireCommand(["git", "status", "--short"], { cwd: worktreeDir })).stdout.trim();
-      expect(worktreeGitStatus).toBe("");
-    }
+    const worktreeDir = worktreeSnapshot.state.worktree?.worktreePath;
+    if (!worktreeDir) throw new Error("Missing chat worktree path");
+    expect(worktreeDir).not.toBe(gitFixture.repositoryDirectory);
+    const worktreeGitStatus = (await requireCommand(["git", "status", "--short"], { cwd: worktreeDir })).stdout.trim();
+    expect(worktreeGitStatus).toBe("");
 
     // 2. Workspace automation run receives custom instructions too.
     const automation = (await application.json<{ config: { id: string } }>("/api/automations", {
@@ -358,11 +367,12 @@ test("worktree chats and automations inherit workspace instructions without modi
       },
       201,
     )).data;
-    const directReported = await queryInstructions(
+    const directSnapshot = await queryInstructions(
       application,
       directChat.config.id,
       "direct execution host chat instructions",
     );
+    const directReported = parseReportedInstructions(directSnapshot);
     expect(directReported ?? "").not.toContain(workspaceMarker);
     expect(directReported ?? "").not.toContain(userMarker);
   } finally {
@@ -467,14 +477,9 @@ test("Mesh worker workspaces receive workspace and optional user instructions ov
     failure = error;
     for (const node of nodes) console.error(meshNodeDiagnostics(node));
   } finally {
-    for (const node of nodes.reverse()) {
-      try {
-        await stopMeshNode(node);
-      } catch {
-        // Ignore teardown failures after the test body finishes.
-      }
-    }
-    await rm(directory, { recursive: true, force: true });
+    await runMeshCleanup([
+      ...nodes.reverse().map((node) => () => stopMeshNode(node)),
+      () => rm(directory, { recursive: true, force: true }),
+    ], failure);
   }
-  if (failure) throw failure;
 });

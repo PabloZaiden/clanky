@@ -259,23 +259,25 @@ test("parent-linked subagent chats stay out of standalone listings, appear in pa
       expect.arrayContaining([childAId!, directHostChild.config.id]),
     );
 
-    // Start an active waiting turn in childA.
     const holdFile = join(application.runDirectory, "never-created-release.txt");
-    await application.json(`/api/chats/${childAId!}/messages`, {
-      method: "POST",
-      body: JSON.stringify({ message: `Hold work [wait-for-file:${holdFile}]` }),
-    });
-    await pollUntil(
-      async (signal) => (await application.json<ChatSummary>(`/api/chats/${childAId!}`, { signal })).data.state.status,
-      (status) => status === "streaming" || status === "waiting",
-      { description: "childA active streaming turn", timeoutMs: LIFECYCLE_TIMEOUT_MS },
-    );
+    for (const id of [childAId!, parent.config.id]) {
+      await application.json(`/api/chats/${id}/messages`, {
+        method: "POST",
+        body: JSON.stringify({ message: `Hold work [wait-for-file:${holdFile}]` }),
+      });
+      await pollUntil(
+        async (signal) => (await application.json<ChatSummary>(`/api/chats/${id}`, { signal })).data.state.status,
+        (status) => status === "streaming" || status === "waiting",
+        { description: `active turn in ${id}`, timeoutMs: LIFECYCLE_TIMEOUT_MS },
+      );
+    }
 
     // Interrupting the parent alone does NOT stop childA.
-    await application.json(`/api/chats/${parent.config.id}/interrupt`, {
+    const interrupted = await application.json<ChatSummary>(`/api/chats/${parent.config.id}/interrupt`, {
       method: "POST",
       body: JSON.stringify({}),
     });
+    expect(["idle", "stopped"]).toContain(interrupted.data.state.status);
     const childAStillActive = (await application.json<ChatSummary>(`/api/chats/${childAId!}`)).data;
     expect(["streaming", "waiting"]).toContain(childAStillActive.state.status);
 

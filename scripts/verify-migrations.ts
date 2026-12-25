@@ -1008,7 +1008,7 @@ async function runPopulatedV110Scenario(): Promise<void> {
       upgraded.close();
     }
 
-    // Verify in-place relay signing-key rotation updates all dependent tables cleanly.
+    // Verify the upgraded relay pairing and its collaboration connection rotate together.
     // Pass dataDir and databaseUrl: null explicitly so inherited CLANKY_DATA_DIR or
     // CLANKY_DATABASE_URL cannot redirect this fixture away from the isolated SQLite DB.
     const nextRelayKey = generateKeyPairSync("ec", { namedCurve: "P-384" });

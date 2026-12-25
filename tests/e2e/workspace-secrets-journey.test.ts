@@ -7,6 +7,7 @@ import {
   compiledClankyCommand,
   meshJsonRequest,
   meshNodeDiagnostics,
+  runMeshCleanup,
   startMeshNode,
   stopMeshNode,
   type ManagedMeshNode,
@@ -49,7 +50,7 @@ interface Chat {
 
 interface Snapshot {
   state: Chat["state"];
-  transcript: { messages: Array<{ role: string; content: string }> };
+  transcript: { messages: Array<{ id: string; role: string; content: string }> };
 }
 
 interface ExecutionHost {
@@ -69,19 +70,17 @@ function sha256(value: string): string {
   return new Bun.CryptoHasher("sha256").update(value).digest("hex");
 }
 
-function lastAssistantMessage(snapshot: Snapshot): string {
-  const message = [...snapshot.transcript.messages]
-    .reverse()
-    .find((entry) => entry.role === "assistant");
-  if (!message) {
+function lastAssistantMessage(snapshot: Snapshot) {
+  const message = snapshot.transcript.messages.findLast((entry) => entry.role === "assistant");
+  if (!message?.id) {
     throw new Error(`Expected assistant message, observed: ${JSON.stringify(snapshot.transcript.messages)}`);
   }
-  return message.content;
+  return message;
 }
 
 function parseSecretFileReport(snapshot: Snapshot): SecretFileReport {
   const prefix = "Secret file used: ";
-  const content = lastAssistantMessage(snapshot);
+  const { content } = lastAssistantMessage(snapshot);
   if (!content.startsWith(prefix)) {
     throw new Error(`Expected "${prefix}...", observed: ${content}`);
   }
@@ -90,7 +89,7 @@ function parseSecretFileReport(snapshot: Snapshot): SecretFileReport {
 
 function parseListedSecrets(snapshot: Snapshot): { secrets: string[] } {
   const prefix = "Secrets listed: ";
-  const content = lastAssistantMessage(snapshot);
+  const { content } = lastAssistantMessage(snapshot);
   if (!content.startsWith(prefix)) {
     throw new Error(`Expected "${prefix}...", observed: ${content}`);
   }
@@ -302,6 +301,7 @@ test("workspace secrets API, interactive auto-resolution, multiline PEM, rotatio
       body: JSON.stringify({ message: pemReq }),
     });
     const pemSnapshot2 = await waitForIdleSnapshot(application, chat.config.id, "reuse cached workspace secret");
+    expect(lastAssistantMessage(pemSnapshot2).id).not.toBe(lastAssistantMessage(pemSnapshot1).id);
     const report2 = parseSecretFileReport(pemSnapshot2);
     expect(report2.path).toBe(report1.path);
     expect(report2.expiresAt).toBe(report1.expiresAt);
@@ -355,12 +355,17 @@ test("workspace secrets API, interactive auto-resolution, multiline PEM, rotatio
       body: JSON.stringify({ message: `Control request: ${JSON.stringify(controlCalls)}` }),
     });
     const controlSnapshot = await waitForIdleSnapshot(application, chat.config.id, "clanky control secret reads");
-    const controlText = lastAssistantMessage(controlSnapshot);
+    const controlText = lastAssistantMessage(controlSnapshot).content;
     expect(controlText.startsWith("Control results: ")).toBe(true);
-    const controlResults = JSON.parse(controlText.slice("Control results: ".length)) as unknown[];
-    expect(JSON.stringify(controlResults[0])).toContain("deploy-token");
+    const controlResults = JSON.parse(controlText.slice("Control results: ".length)) as Array<string | Record<string, unknown>>;
     expect(JSON.stringify(controlResults[0])).not.toContain(deployToken);
-    expect(JSON.stringify(controlResults[1])).toContain(deployToken);
+    const [controlList, controlValue] = controlResults.map((entry) => {
+      if (typeof entry === "string") return JSON.parse(entry) as Record<string, unknown>;
+      if (typeof entry["textResultForLlm"] === "string") return JSON.parse(entry["textResultForLlm"]) as Record<string, unknown>;
+      return entry;
+    });
+    expect(controlList).toMatchObject({ ok: true, data: { items: [{ name: "deploy-token" }, { name: "pem-cert" }] } });
+    expect(controlValue).toMatchObject({ ok: true, data: { name: "deploy-token", value: deployToken } });
 
     // 5. Delete pem-cert -> next interactive request falls back to the private user form.
     await application.json(`${secretsPath}/${encodeURIComponent(createdPem.id)}`, { method: "DELETE" });
@@ -422,7 +427,7 @@ test("workspace secrets API, interactive auto-resolution, multiline PEM, rotatio
         reason: "Verify unattended decline.",
       })}`,
     );
-    expect(lastAssistantMessage(autoMissingSnapshot)).toBe("Secret declined.");
+    expect(lastAssistantMessage(autoMissingSnapshot).content).toBe("Secret declined.");
 
     // 7. Direct host chat (outside any workspace) sees an empty secret list.
     const hostId = host.ref.nodeId ?? host.id;
@@ -495,7 +500,7 @@ test("workspace secrets API, interactive auto-resolution, multiline PEM, rotatio
       claudeChat.config.id,
       "claude subagent secret check",
     );
-    const subagentText = lastAssistantMessage(claudeSubagentSnapshot);
+    const subagentText = lastAssistantMessage(claudeSubagentSnapshot).content;
     expect(subagentText.startsWith("Subagent secrets: "), subagentText).toBe(true);
     const subagentResult = JSON.parse(subagentText.slice("Subagent secrets: ".length)) as {
       listed: { secrets: string[] };
@@ -638,14 +643,11 @@ test("Mesh worker workspaces list, auto-resolve, and rotate saved secrets over l
     expect(report2.sha256).toBe(sha256(meshSecretV2));
   } catch (error) {
     failure = error;
-    throw error;
+    for (const node of nodes) console.error(meshNodeDiagnostics(node));
   } finally {
-    if (failure) {
-      for (const node of nodes) {
-        console.error(await meshNodeDiagnostics(node));
-      }
-    }
-    await Promise.allSettled(nodes.map((node) => stopMeshNode(node)));
-    await rm(tempDirectory, { recursive: true, force: true });
+    await runMeshCleanup([
+      ...nodes.reverse().map((node) => () => stopMeshNode(node)),
+      () => rm(tempDirectory, { recursive: true, force: true }),
+    ], failure);
   }
 });

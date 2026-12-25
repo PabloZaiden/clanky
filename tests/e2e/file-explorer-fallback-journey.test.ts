@@ -46,7 +46,7 @@ test("resolves bare and partial transcript file links via metadata fallback in g
     await writeFixtureFile(gitDir, "src/app/[id]/route.ts", "export function GET() {}\n");
     await writeFixtureFile(gitDir, "app/Config.ts", "export const upper = true;\n");
     await writeFixtureFile(gitDir, "src/nested/config.ts", "export const lower = true;\n");
-    await writeFixtureFile(gitDir, "lib/utils.ts", "export const shallow = true;\n");
+    await writeFixtureFile(gitDir, "translations/utils.ts", "export const shallow = true;\n");
     await writeFixtureFile(gitDir, "src/deep/utils.ts", "export const deep = true;\n");
     await writeFixtureFile(gitDir, "ui/index.ts", "export const short = true;\n");
     await writeFixtureFile(gitDir, "src/index.ts", "export const longer = true;\n");
@@ -130,7 +130,7 @@ test("resolves bare and partial transcript file links via metadata fallback in g
 
     const depthRes = await getMetadata(gitWorkspace.id, "utils.ts", true);
     expect(depthRes.status).toBe(200);
-    expect(((await depthRes.json()) as MetadataResponse).file.path).toBe("lib/utils.ts");
+    expect(((await depthRes.json()) as MetadataResponse).file.path).toBe("translations/utils.ts");
 
     const lengthRes = await getMetadata(gitWorkspace.id, "index.ts", true);
     expect(lengthRes.status).toBe(200);

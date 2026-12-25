@@ -746,16 +746,20 @@ export default async function run() {
     });
     expect(interrupted.body.state.connectionStatus).toBe("connected");
 
-    // A follow-up message after a clean interrupt reuses the retained session directly.
+    const followUp = "Confirm retained session after manual interrupt.";
     const followUpSent = await meshJsonRequest(controller, `${chatPath}/messages`, {
       method: "POST",
-      body: { message: "Confirm retained session after manual interrupt." },
+      body: { message: followUp },
     });
     expect(followUpSent.status, followUpSent.request).toBe(200);
-    await waitForChat(controller, chatPath, "idle after post-interrupt follow-up",
-      (state) => state.status === "idle" && state.connectionStatus === "connected"
-        && state.harness?.activity?.observation === "available"
-        && state.harness.activity.principalProcessing === false,
+    await pollUntil(
+      (signal) => meshJsonRequest<ChatSnapshot>(controller, `${chatPath}/snapshot?full=1`, { signal }),
+      ({ status, body }) => status === 200 && body.state.status === "idle" && body.state.connectionStatus === "connected"
+        && body.state.harness?.activity?.observation === "available"
+        && body.state.harness.activity.principalProcessing === false
+        && body.transcript.messages.some((message) => message.role === "assistant" && message.content.includes(followUp)),
+      { description: "reply to post-interrupt follow-up", timeoutMs: 10_000,
+        formatLastObserved: ({ status, body }) => status === 200 ? describeChat(body) : `HTTP ${status}` },
     );
 
     const targetedIdleResult = await targetedUpdate();
