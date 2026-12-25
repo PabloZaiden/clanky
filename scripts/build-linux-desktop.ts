@@ -58,12 +58,29 @@ const stage = await mkdtemp(join(output, ".stage-"));
 try {
   await run(["bun", "--no-env-file", "src/build-pages.ts", "--desktop"]);
   const cargoTarget = join(output, "cargo-target");
-  await run(["cargo", "build", "--release", "--locked"], native, {
-    ...buildEnv,
-    CARGO_TARGET_DIR: cargoTarget,
-    TAURI_CONFIG: JSON.stringify({ version: updateVersion }),
-  });
-  await run(["bun", "--no-env-file", "src/build.ts", `--target=bun-${target}`]);
+  const runtimePath = join(stage, "runtime");
+  const prepareRuntime = async (): Promise<void> => {
+    const url = `https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-${runtime.name}`;
+    const cachedRuntime = process.env["CLANKY_APPIMAGE_RUNTIME_FILE"];
+    if (cachedRuntime) {
+      await copyFile(cachedRuntime, runtimePath);
+    } else {
+      const download = await fetch(url, { signal: AbortSignal.timeout(60_000) });
+      if (!download.ok || !download.body) throw new Error(`AppImage runtime download failed (HTTP ${download.status}).`);
+      await Bun.write(runtimePath, download);
+    }
+    if (await checksum(runtimePath) !== runtime.digest) throw new Error("The AppImage runtime does not match the pinned digest.");
+    await checkElf(runtimePath);
+  };
+  await Promise.all([
+    run(["cargo", "build", "--release", "--locked"], native, {
+      ...buildEnv,
+      CARGO_TARGET_DIR: cargoTarget,
+      TAURI_CONFIG: JSON.stringify({ version: updateVersion }),
+    }),
+    run(["bun", "--no-env-file", "src/build.ts", `--target=bun-${target}`]),
+    prepareRuntime(),
+  ]);
   const shell = join(cargoTarget, "release/clanky-desktop");
   const controller = join(root, `dist/clanky-${target}`);
   await checkElf(shell);
@@ -71,19 +88,6 @@ try {
   if (await run([controller, "version"], stage, {}) !== CLANKY_VERSION) {
     throw new Error("The bundled controller does not report the distribution version.");
   }
-
-  const runtimePath = join(stage, "runtime");
-  const url = `https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-${runtime.name}`;
-  const cachedRuntime = process.env["CLANKY_APPIMAGE_RUNTIME_FILE"];
-  if (cachedRuntime) {
-    await copyFile(cachedRuntime, runtimePath);
-  } else {
-    const download = await fetch(url, { signal: AbortSignal.timeout(60_000) });
-    if (!download.ok || !download.body) throw new Error(`AppImage runtime download failed (HTTP ${download.status}).`);
-    await Bun.write(runtimePath, download);
-  }
-  if (await checksum(runtimePath) !== runtime.digest) throw new Error("The AppImage runtime does not match the pinned digest.");
-  await checkElf(runtimePath);
 
   const appDir = join(stage, "AppDir");
   const bin = join(appDir, "usr/bin");

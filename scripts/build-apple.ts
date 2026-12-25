@@ -110,11 +110,13 @@ async function mergePlist(plistPath: string, updates: Record<string, unknown>, r
 }
 
 // Use the existing two-mode site, including its chooser, without a second frontend.
-await run([process.execPath, "run", "build:pages", ...(frontendVersion ? [frontendVersion] : [])]);
 const directory = resolve("dist/apple");
 await mkdir(directory, { recursive: true });
 const macSettings = platform === "macos" || platform === "macos-linux" ? macOSBuildSettings() : {};
-if (platform === "macos" || platform === "macos-linux") await prepareSparkle();
+await Promise.all([
+  run([process.execPath, "run", "build:pages", ...(frontendVersion ? [frontendVersion] : [])]),
+  platform === "macos" || platform === "macos-linux" ? prepareSparkle() : Promise.resolve(),
+]);
 const web = `${directory}/Web`;
 await rm(web, { recursive: true, force: true });
 await cp(resolve("dist/pages"), web, { recursive: true });
@@ -199,20 +201,22 @@ if (linux) {
     }
     const sources = ["native/Shared", "native/macOS"].flatMap(path =>
       [...new Bun.Glob("*.swift").scanSync({ cwd: resolve(path), absolute: true })].sort());
-    await run([
-      "swiftc", "-parse-as-library", "-swift-version", language, setting("SWIFT_OPTIMIZATION_LEVEL"),
-      "-target", `arm64-apple-macosx${deploymentTarget}`,
-      "-sdk", `${sdk}/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk`,
-      "-resource-dir", `${toolchain}/swift`,
-      "-Xfrontend", "-enable-cross-import-overlays", "-use-ld=lld",
-      "-F", `${directory}/Sparkle`, "-framework", "Sparkle",
-      "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks",
-      `-ld-path=${sdk}/toolset/bin/ld64.lld`,
-      "-Xlinker", "-platform_version", "-Xlinker", "macos",
-      "-Xlinker", deploymentTarget, "-Xlinker", metadata.Version,
-      runtimes[0]!, ...sources, "-o", `${contents}/MacOS/${product}`,
+    await Promise.all([
+      run([
+        "swiftc", "-parse-as-library", "-swift-version", language, setting("SWIFT_OPTIMIZATION_LEVEL"),
+        "-target", `arm64-apple-macosx${deploymentTarget}`,
+        "-sdk", `${sdk}/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk`,
+        "-resource-dir", `${toolchain}/swift`,
+        "-Xfrontend", "-enable-cross-import-overlays", "-use-ld=lld",
+        "-F", `${directory}/Sparkle`, "-framework", "Sparkle",
+        "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks",
+        `-ld-path=${sdk}/toolset/bin/ld64.lld`,
+        "-Xlinker", "-platform_version", "-Xlinker", "macos",
+        "-Xlinker", deploymentTarget, "-Xlinker", metadata.Version,
+        runtimes[0]!, ...sources, "-o", `${contents}/MacOS/${product}`,
+      ]),
+      run([process.execPath, "src/build.ts", "--target=bun-darwin-arm64"]),
     ]);
-    await run([process.execPath, "src/build.ts", "--target=bun-darwin-arm64"]);
     await cp(resolve("dist/clanky-darwin-arm64"), `${contents}/Helpers/clanky`);
     await chmod(`${contents}/Helpers/clanky`, 0o755);
     await cp(web, `${contents}/Resources/Web`, { recursive: true });
