@@ -46,12 +46,6 @@ private final class AudioResamplingAccumulator: @unchecked Sendable {
     private let targetChunkSamples = 960 // 40 ms at 24 kHz
     private var pending: [Int16] = []
 
-    func reset() {
-        lock.lock()
-        pending.removeAll(keepingCapacity: false)
-        lock.unlock()
-    }
-
     func ingest(buffers: [Data], asbd: AudioStreamBasicDescription) -> [String] {
         guard let firstBuf = buffers.first, !firstBuf.isEmpty else { return [] }
 
@@ -920,8 +914,6 @@ final class NativeLiveVoiceMedia: NSObject, WKScriptMessageHandlerWithReply {
 
     private let audioQueue = DispatchQueue(label: "dev.clanky.live-voice.system-audio", qos: .userInteractive)
     private let videoQueue = DispatchQueue(label: "dev.clanky.live-voice.screen-video", qos: .userInitiated)
-    private let audioAccumulator = AudioResamplingAccumulator()
-    private let frameEncoder = ScreenFrameEncoder()
 
     private var systemAudioTap: (any SystemAudioCaptureController)?
     private var audioGeneration: UInt64 = 0
@@ -1044,7 +1036,6 @@ final class NativeLiveVoiceMedia: NSObject, WKScriptMessageHandlerWithReply {
         screenGeneration &+= 1
         if let tap = systemAudioTap {
             systemAudioTap = nil
-            audioAccumulator.reset()
             DispatchQueue.global(qos: .userInitiated).async {
                 tap.stop()
             }
@@ -1294,8 +1285,7 @@ final class NativeLiveVoiceMedia: NSObject, WKScriptMessageHandlerWithReply {
         audioGeneration &+= 1
         let gen = audioGeneration
 
-        audioAccumulator.reset()
-        let accumulator = audioAccumulator
+        let accumulator = AudioResamplingAccumulator()
 
         let tap = try await SystemAudioProcessTap.start(
             audioQueue: audioQueue,
@@ -1335,7 +1325,6 @@ final class NativeLiveVoiceMedia: NSObject, WKScriptMessageHandlerWithReply {
         let stoppedGen = audioGeneration
         let tap = systemAudioTap
         systemAudioTap = nil
-        audioAccumulator.reset()
         if let tap {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 DispatchQueue.global(qos: .userInitiated).async {
@@ -1462,7 +1451,7 @@ final class NativeLiveVoiceMedia: NSObject, WKScriptMessageHandlerWithReply {
         config.minimumFrameInterval = CMTime(value: 1, timescale: 2) // 2 fps for sharp code/UI readability
         config.queueDepth = 3
 
-        let encoder = frameEncoder
+        let encoder = ScreenFrameEncoder()
         let sink = ScreenCaptureStreamSink(
             onVideo: { [weak self] sampleBuffer in
                 guard let encoded = encoder.encode(sampleBuffer) else { return }

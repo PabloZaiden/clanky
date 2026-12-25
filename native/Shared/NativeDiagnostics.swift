@@ -1,5 +1,8 @@
 import Foundation
 import WebKit
+#if os(iOS)
+import UIKit
+#endif
 
 /// iPhone-only lifecycle history kept outside WebKit storage, so it survives
 /// when the page's local storage is lost.
@@ -29,9 +32,12 @@ final class NativeDiagnostics: NSObject, WKScriptMessageHandlerWithReply {
     """
 
     static func record(_ event: String) {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
         var history = UserDefaults.standard.array(forKey: historyKey) as? [[String: Any]] ?? []
         history.append(["at": (Date().timeIntervalSince1970 * 1000).rounded(), "event": event])
         UserDefaults.standard.set(Array(history.suffix(limit)), forKey: historyKey)
+        #endif
     }
 
     func userContentController(_ userContentController: WKUserContentController,

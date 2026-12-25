@@ -164,15 +164,16 @@ For Mesh workers, remote status detection and sign-in require the worker's
 
 ## Private secrets for CLI commands
 
-Interactive native Copilot, Codex, OpenCode 2 and Claude Agent chats on POSIX
+Native Copilot, Codex, OpenCode 2 and Claude Agent chats on POSIX
 execution hosts provide `clanky_request_secret`. It is a host-local native
 tool, not a Control operation, approval or tool-to-tool secret reference.
-It needs no general-access grant. Native subagent calls are unsupported.
-Autonomous scheduled runs and helper conversations do not receive the tool
-and cannot access its cache.
+It needs no general-access grant. When enabled, the tool first resolves any
+matching saved workspace secret, including in unattended Automations and
+native subagents. Without a match, only an interactive root chat can use the
+private prompt or its conversation cache; other calls decline.
 
-The agent supplies a nonsecret `identifier`, `label` and `reason`. On a cache
-miss, the same native invocation waits for the user's private chat form, with
+The agent supplies a nonsecret `identifier`, `label` and `reason`. On an
+interactive cache miss, the invocation waits for the user's private chat form, with
 no human-input deadline. Replies use the same user/resource authorization,
 workspace delegation and browser same-origin protection as ordinary chat
 questions, following the server's configured authentication policy. No
@@ -187,7 +188,7 @@ Call the tool each time the CLI needs that secret, reusing the logical
 identifier. Within the same user, Clanky conversation and execution-host binding,
 a valid cached file returns the same path and expiry without another prompt.
 Files last **24 hours from successful storage**; cache hits do not extend that
-deadline. Missing, invalid or expired files prompt again. Files contain plaintext,
+deadline. A changed saved secret replaces its cached file. Files contain plaintext,
 protected by filesystem permissions rather than vault encryption. They live
 outside the repository and attachment directories, with random names, `0700`
 directories and `0600` files. The execution host checks expiry at lookup, sweeps expired

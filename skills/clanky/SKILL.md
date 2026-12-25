@@ -89,32 +89,35 @@ Storage, download, recovery and cleanup details are in
 
 ## Private CLI secrets
 
-When an interactive native chat provides `clanky_request_secret`, use it instead
+When a native execution provides `clanky_request_secret`, use it instead
 of asking the user to paste a credential into chat. Pass only a logical
 `identifier`, human-readable `label` and `reason`, never the value or a chosen
-path. The user supplies it through the private browser form; do not call its
-private reply API from CLI or another tool.
+path. A matching saved workspace secret resolves automatically, including
+in unattended Automations and native subagents. Without a match, only an
+interactive root chat can prompt the user through the private browser form;
+other calls decline. Never call the private reply API from CLI or another tool.
 
 Call again with the same identifier whenever needed. A valid file in this
-conversation is reused for 24 hours without renewing expiry; otherwise the
-same invocation waits for human input. Use only its returned execution-host
-path with stdin, a CLI file option or a temporary environment variable read
+conversation is reused for up to 24 hours without renewing expiry. Use only
+its returned execution-host path with stdin, a CLI file option or a temporary
+environment variable read
 inside the shell command. Do not print it, use shell tracing, put its bytes in
 arguments or copy it into project files. Respect a declined request.
 The file is readable by agent commands and same-OS-user processes; a CLI may
 print or retain it. Restart invalidates old paths. There is no tool-to-tool
-secret reference or Automation/subagent access.
+secret reference.
 See [the native secret contract](../../docs/harnesses.md#private-secrets-for-cli-commands).
 
 ## Native Control chats
 
-Supported native Codex, Copilot and OpenCode 2 executions receive the shared
-`clanky_*` Control tools for their admitted project; Quick Chat is not an
-authorization gate. OpenCode eligibility follows the `opencode2` adapter,
+Native adapters with Control support, including Claude Agent, provide shared
+`clanky_*` Control tools to the root execution of a workspace chat or managed
+Automation run, not to standalone execution-host chats or native subagents.
+Quick Chat is not an authorization gate. OpenCode eligibility follows the
+`opencode2` adapter,
 regardless of its model's upstream provider. Setup and restart requirements are in
 [`docs/control-chats.md`](../../docs/control-chats.md).
 
-Only native Copilot, Codex and OpenCode 2 adapters are supported.
 Deterministic programs retain trusted-runner `ctx.clanky.call()` independently
 of their prompt model. Do not substitute CLI credentials for execution-owned
 control authority.
@@ -483,13 +486,15 @@ realtime UI, or unrelated APIs. Do not combine worker mode with
    Inspect and revoke existing enrollments from the controller with
    `clanky mesh status` and `clanky mesh revoke <worker-node-id>`.
 
-   Mesh supports only v7. Inspect worker `routeSecurity` in controller status
-   and binary/support metadata in `clanky mesh relay status`. Direct routes
+   Check the supported, preferred and negotiated protocol versions in Mesh
+   status, worker `routeSecurity` in controller status and relay support in
+   `clanky mesh relay status`. Direct routes
    require HTTPS; relay routes require WSS on both hops, including on loopback.
    Incompatible peers and insecure routes are rejected without a protocol
-   fallback. v7 trusts the relay and TLS-terminating proxies with content;
+   fallback. Mesh trusts the relay and TLS-terminating proxies with content;
    it is not end-to-end opaque encryption. Worker status `activeSessions`
-   counts admitted v7 leases. Preserve data directories, identities and grants
+   counts admitted leases by gateway and protocol. Preserve data directories,
+   identities and grants
    during upgrades; never replay an ambiguous dispatched prompt or command.
    See the canonical guide's protocol and transport security section for
    proxy requirements.
