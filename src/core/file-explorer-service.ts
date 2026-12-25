@@ -195,6 +195,8 @@ interface FileExplorerUploadSession {
 const UPLOAD_TEMP_DIRECTORY_NAME = ".clanky-upload-tmp";
 const UPLOAD_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_UPLOAD_SESSIONS = 100;
+const FALLBACK_SEARCH_TIMEOUT_MS = 5_000;
+const FALLBACK_SEARCH_MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 const uploadSessions = new Map<string, FileExplorerUploadSession>();
 
 interface FileExplorerMetadataOptions {
@@ -523,6 +525,192 @@ async function loadFullTree(
   });
 }
 
+function normalizeFallbackQuery(requestedPath: string): string | null {
+  const trimmed = requestedPath.trim();
+  if (
+    !trimmed
+    || trimmed.includes("\0")
+    || trimmed.startsWith("/")
+    || trimmed.endsWith("/")
+    || /^[A-Za-z]:/.test(trimmed)
+  ) {
+    return null;
+  }
+
+  const normalized = pathPosix.normalize(trimmed.replace(/\\/g, "/"));
+  if (
+    !normalized
+    || normalized === "."
+    || normalized === ".."
+    || normalized.startsWith("../")
+    || normalized.startsWith("/")
+  ) {
+    return null;
+  }
+
+  return normalized;
+}
+
+function escapeGitGlobPathspec(value: string): string {
+  return value.replace(/[\\*?[\]]/g, "\\$&");
+}
+
+function normalizeCandidateRelativePath(rawPath: string): string | null {
+  const trimmed = rawPath.trim();
+  if (
+    !trimmed
+    || trimmed.includes("\0")
+    || trimmed.startsWith("/")
+    || trimmed.includes("\\")
+    || /^[A-Za-z]:/.test(trimmed)
+  ) {
+    return null;
+  }
+
+  const segments = trimmed.split("/");
+  if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
+    return null;
+  }
+
+  return trimmed;
+}
+
+function getSuffixMatchRank(candidate: string, query: string, lowerQuery: string): 0 | 1 | null {
+  if (candidate === query || candidate.endsWith(`/${query}`)) {
+    return 0;
+  }
+  const lowerCandidate = candidate.toLowerCase();
+  if (lowerCandidate === lowerQuery || lowerCandidate.endsWith(`/${lowerQuery}`)) {
+    return 1;
+  }
+  return null;
+}
+
+function countPathDepth(relativePath: string): number {
+  let depth = 0;
+  for (let index = 0; index < relativePath.length; index += 1) {
+    if (relativePath[index] === "/") {
+      depth += 1;
+    }
+  }
+  return depth;
+}
+
+function rankFallbackFileCandidates(candidates: Iterable<string>, query: string): string[] {
+  const lowerQuery = query.toLowerCase();
+  const seen = new Set<string>();
+  const ranked: Array<{ path: string; caseRank: 0 | 1; depth: number }> = [];
+
+  for (const rawCandidate of candidates) {
+    const candidate = normalizeCandidateRelativePath(rawCandidate);
+    if (!candidate || seen.has(candidate)) {
+      continue;
+    }
+    const caseRank = getSuffixMatchRank(candidate, query, lowerQuery);
+    if (caseRank === null) {
+      continue;
+    }
+    seen.add(candidate);
+    ranked.push({
+      path: candidate,
+      caseRank,
+      depth: countPathDepth(candidate),
+    });
+  }
+
+  ranked.sort((left, right) => (
+    left.caseRank - right.caseRank
+    || left.depth - right.depth
+    || left.path.length - right.path.length
+    || (left.path < right.path ? -1 : Number(left.path > right.path))
+  ));
+
+  return ranked.map((entry) => entry.path);
+}
+
+async function findFallbackCandidatesWithGit(
+  target: FileExplorerTarget,
+  normalizedQuery: string,
+  signal?: AbortSignal,
+): Promise<string[] | null> {
+  const pathspec = `:(icase,glob)**/${escapeGitGlobPathspec(normalizedQuery)}`;
+  try {
+    const result = await target.executor.execGit(
+      target.rootDirectory,
+      [
+        "ls-files",
+        "-z",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "--",
+        pathspec,
+      ],
+      {
+        scope: "repository",
+        timeout: FALLBACK_SEARCH_TIMEOUT_MS,
+        maxOutputBytes: FALLBACK_SEARCH_MAX_OUTPUT_BYTES,
+        signal,
+        logFailures: false,
+      },
+    );
+    if (!result.success) {
+      return null;
+    }
+    return result.stdout ? result.stdout.split("\0").filter(Boolean) : [];
+  } catch (error) {
+    if (signal?.aborted) {
+      throw error;
+    }
+    return null;
+  }
+}
+
+async function findFallbackCandidatesWithTreeWalk(
+  target: FileExplorerTarget,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const rootMetadata = await getFileMetadata(
+    target.executor,
+    target.rootDirectory,
+    { includeContentHash: false, signal },
+  );
+  if (!rootMetadata || rootMetadata.kind !== "directory") {
+    return [];
+  }
+
+  const options = { ...FULL_TREE_OPTIONS, signal };
+  const entries = await target.executor.walkDirectoryTree?.(target.rootDirectory, options)
+    ?? await walkDirectoryTree(target.executor, target.rootDirectory, options);
+  return entries
+    .filter((entry) => entry.kind === "file")
+    .map((entry) => entry.path);
+}
+
+async function resolveFallbackFileEntry(
+  target: FileExplorerTarget,
+  requestedPath: string,
+  signal?: AbortSignal,
+): Promise<WorkspaceFileEntry | null> {
+  const normalizedQuery = normalizeFallbackQuery(requestedPath);
+  if (!normalizedQuery) {
+    return null;
+  }
+
+  const gitCandidates = await findFallbackCandidatesWithGit(target, normalizedQuery, signal);
+  const rawCandidates = gitCandidates ?? await findFallbackCandidatesWithTreeWalk(target, signal);
+  const rankedCandidates = rankFallbackFileCandidates(rawCandidates, normalizedQuery);
+
+  for (const candidate of rankedCandidates) {
+    const entry = await getFileEntry(target, candidate, { signal });
+    if (entry?.kind === "file") {
+      return entry;
+    }
+  }
+
+  return null;
+}
+
 async function readFileBytes(
   target: FileExplorerTarget,
   absolutePath: string,
@@ -742,8 +930,22 @@ export class FileExplorerService {
     };
   }
 
-  async getMetadata(target: FileExplorerTarget, requestedPath: string): Promise<WorkspaceFileEntry | null> {
-    return await getFileEntry(target, requestedPath);
+  async getMetadata(
+    target: FileExplorerTarget,
+    requestedPath: string,
+    options?: {
+      resolveFallback?: boolean;
+      signal?: AbortSignal;
+    },
+  ): Promise<WorkspaceFileEntry | null> {
+    const directEntry = await getFileEntry(target, requestedPath, {
+      signal: options?.signal,
+    });
+    if (directEntry || !options?.resolveFallback) {
+      return directEntry;
+    }
+
+    return await resolveFallbackFileEntry(target, requestedPath, options.signal);
   }
 
   async writeFile(

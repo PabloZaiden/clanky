@@ -37,6 +37,10 @@ export interface WorkspaceFileRequestOptions {
   startDirectory?: string;
 }
 
+export interface FileExplorerMetadataRequestOptions extends WorkspaceFileRequestOptions {
+  resolveFallback?: boolean;
+}
+
 export interface UploadFileExplorerFileOptions extends WorkspaceFileRequestOptions {
   overwrite?: boolean;
   chunkSizeBytes?: number;
@@ -234,11 +238,12 @@ export async function loadFileExplorerTreeApi(
 export async function getFileExplorerFileMetadataApi(
   target: FileExplorerTarget,
   path: string,
-  options?: WorkspaceFileRequestOptions,
+  options?: FileExplorerMetadataRequestOptions,
 ): Promise<WorkspaceFileMetadataResponse> {
   return await runLimitedMetadataRequest(options?.signal, async () => {
     const searchParams = buildFileExplorerSearchParams(target, {
       path,
+      ...(options?.resolveFallback ? { resolveFallback: "true" } : {}),
     }, options);
     return await requestFileExplorer<WorkspaceFileMetadataResponse>(
       `${getFileExplorerBasePath(target)}/metadata?${searchParams.toString()}`,
