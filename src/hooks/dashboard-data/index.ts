@@ -1,9 +1,3 @@
-/**
- * Aggregator for dashboard data sub-hooks.
- * Composes useAppConfig, useWorkspaceModels, and useWorkspaceBranches
- * into the unified useDashboardData hook.
- */
-
 import { useCallback } from "react";
 import { createLogger, type ToastService } from "@pablozaiden/webapp/web";
 import { type WebAppConfigState } from "@/platform/web/webapp-config";

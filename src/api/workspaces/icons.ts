@@ -1,7 +1,3 @@
-/**
- * Authenticated workspace icon routes.
- */
-
 import { defineRoutes } from "@/platform/server";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { executionAutomation } from "../execution-automation";

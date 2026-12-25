@@ -1,8 +1,6 @@
 /**
  * Schema exports for API request validation.
  *
- * This module re-exports all Zod schemas from a single entry point.
- *
  * @module contracts/schemas
  */
 

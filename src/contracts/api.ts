@@ -1,7 +1,6 @@
 /**
  * API request and response types for Clanky.
  * 
- * These types define the request and response shapes for the REST API.
  * They are used for type safety in both the API route handlers and clients.
  * 
  * Request types for validated endpoints are derived from Zod schemas,
@@ -101,9 +100,7 @@ export interface GitHubRepositoryUrlResponse {
  * A minimal open GitHub issue returned by GET /api/git/github-issues.
  */
 export interface GitHubIssueSummary {
-  /** Issue number */
   number: number;
-  /** Issue title */
   title: string;
 }
 

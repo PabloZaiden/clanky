@@ -1,7 +1,3 @@
-/**
- * Shared SQL persistence for workspace-scoped remote MCP servers.
- */
-
 import type {
   WorkspaceMcpAuthMode,
   WorkspaceMcpOAuthConfig,

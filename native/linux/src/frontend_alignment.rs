@@ -1292,7 +1292,6 @@ mod tests {
             AssetSource::Directory(staged_dir)
         );
 
-        // Already aligned when checking v2.0.0 again with active == staged_dir.
         let roots = &alignment.coordinator.roots;
         assert!(roots.write().unwrap().promote_pending());
         alignment.coordinator.recheck();

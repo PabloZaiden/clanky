@@ -1,8 +1,4 @@
 /**
- * Shared types and error classes for git operations.
- */
-
-/**
  * Error thrown when the current branch doesn't match the expected branch.
  * Used for branch safety verification before git operations.
  */
@@ -52,9 +48,6 @@ export class InvalidBranchNameError extends Error {
   }
 }
 
-/**
- * Result of a git command execution.
- */
 export interface GitCommandResult {
   success: boolean;
   stdout: string;
@@ -62,33 +55,21 @@ export interface GitCommandResult {
   exitCode: number;
 }
 
-/**
- * Result of verifying the current branch.
- */
 export interface BranchVerificationResult {
   /** Whether the current branch matches the expected branch */
   matches: boolean;
-  /** The current branch name */
   currentBranch: string;
-  /** The expected branch name */
   expectedBranch: string;
 }
 
-/**
- * Options for ensureBranch() method.
- */
 export interface EnsureBranchOptions {
   /** If true, checkout the expected branch if mismatch (default: false) */
   autoCheckout?: boolean;
 }
 
-/**
- * Result of ensuring the correct branch.
- */
 export interface EnsureBranchResult {
   /** The current branch name (before any checkout) */
   currentBranch: string;
-  /** The expected branch name */
   expectedBranch: string;
   /** True if auto-checkout was performed */
   checkedOut?: boolean;
@@ -140,9 +121,6 @@ export interface MergeAttemptResult {
   stderr?: string;
 }
 
-/**
- * File diff information.
- */
 export interface FileDiff {
   path: string;
   status: "added" | "modified" | "deleted" | "renamed";

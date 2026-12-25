@@ -1,4 +1,3 @@
-/** SVG icons used in the server settings form. */
 import { CloseIcon, OutlineIcon, PreviewIcon } from "../common/Icons";
 
 export function CheckIcon({ className }: { className?: string }) {

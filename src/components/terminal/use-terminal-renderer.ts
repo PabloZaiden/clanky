@@ -1,7 +1,3 @@
-/**
- * Hook for initializing and managing the xterm.js terminal renderer in the DOM.
- */
-
 import { useEffect } from "react";
 import type React from "react";
 import { createLogger } from "@pablozaiden/webapp/web";

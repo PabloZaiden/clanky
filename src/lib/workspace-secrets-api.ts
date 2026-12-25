@@ -1,7 +1,3 @@
-/**
- * Client API helpers for workspace-scoped saved secrets.
- */
-
 import type {
   CreateWorkspaceSecretRequest,
   UpdateWorkspaceSecretRequest,

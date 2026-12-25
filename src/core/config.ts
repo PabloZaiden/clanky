@@ -21,9 +21,6 @@ export function isRemoteOnlyMode(): boolean {
   return isTruthyEnvFlag("CLANKY_REMOTE_ONLY");
 }
 
-/**
- * Get the current application configuration.
- */
 export function getAppConfig(): AppConfig {
   return {
     remoteOnly: isRemoteOnlyMode(),

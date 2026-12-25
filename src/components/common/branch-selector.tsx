@@ -46,23 +46,19 @@ export function BranchSelector({
         )}
         {!branchesLoading && branches.length > 0 && (
           <>
-            {/* Default branch first (with label) */}
             {defaultBranch && (
               <option value={defaultBranch}>
                 {defaultBranch} (default){defaultBranch === currentBranch ? " (current)" : ""}
               </option>
             )}
-            {/* Current branch if different from default */}
             {currentBranch && currentBranch !== defaultBranch && (
               <option value={currentBranch}>
                 {currentBranch} (current)
               </option>
             )}
-            {/* Separator if we have special branches */}
             {(defaultBranch || currentBranch) && branches.length > 1 && (
               <option disabled>──────────</option>
             )}
-            {/* Other branches sorted by name (excluding default and current) */}
             {branches
               .filter((b) => b.name !== defaultBranch && b.name !== currentBranch)
               .map((branch) => (

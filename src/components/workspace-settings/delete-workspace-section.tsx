@@ -1,7 +1,3 @@
-/**
- * Delete workspace danger panel within workspace settings.
- */
-
 import { useState } from "react";
 import { Button, CheckboxField, ConfirmModal, SettingsFieldRow, useToast } from "@pablozaiden/webapp/web";
 import type { Workspace } from "@/shared/workspace";

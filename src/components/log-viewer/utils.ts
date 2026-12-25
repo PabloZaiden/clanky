@@ -59,9 +59,6 @@ export function getLocalDateKey(date: Date): number {
   return date.getFullYear() * 10_000 + (date.getMonth() + 1) * 100 + date.getDate();
 }
 
-/**
- * Get the color for a log level.
- */
 export function getLogLevelColor(level: LogLevel): string {
   switch (level) {
     case "agent":

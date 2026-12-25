@@ -503,7 +503,6 @@ export class MeshManager {
       );
     }
 
-    // Verify the enrollment signature
     assertMeshPeerIdentity(
       envelope.workerPublicKey,
       envelope.workerFingerprint,
@@ -544,7 +543,6 @@ export class MeshManager {
       );
     }
 
-    // Verify request is not expired
     if (Date.parse(envelope.expiresAt) <= Date.now()) {
       throw new DomainError(
         "mesh_enrollment_expired",
@@ -650,7 +648,6 @@ export class MeshManager {
       throw error;
     }
 
-    // Decide whether to apply enrollment
     const existingRegistration = await getWorkerRegistration(
       envelope.workerNodeId,
       tokenResult.userId,
@@ -1354,7 +1351,6 @@ export class MeshManager {
         "The health check signature is invalid.",
       );
     }
-    // Verify the sender has an active grant
     const grant = await getControllerGrant(envelope.senderNodeId);
     if (!grant || grant.grantStatus !== "active") {
       throw new DomainError(
@@ -1714,7 +1710,6 @@ export class MeshManager {
       );
     }
 
-    // Decide and store the grant
     const existingGrant = await getControllerGrant(body.controllerNodeId);
     const decision = decideAcceptEnrollment({
       existingGrant,
@@ -2025,10 +2020,6 @@ export class MeshManager {
   }
 }
 
-/**
- * Get the worker's local execution configuration.
- * Worker directory is process.cwd() or CLANKY_WORKER_DIRECTORY.
- */
 async function getWorkerExecutionConfig(): Promise<MeshWorkerExecutionConfig> {
   const identity = await ensureLocalMeshNodeIdentity();
   const directory = getMeshWorkerDirectory();

@@ -1,9 +1,4 @@
 import { defineRoutes, type RouteContext } from "@/platform/server";
-/**
- * CRUD route handlers for workspace entities.
- * Covers list, create, get, update, and delete operations.
- */
-
 import { createLogger } from "@pablozaiden/webapp/server";
 import { isDomainError } from "../../domain/domain-error";
 import { workspaceManager } from "../../core/workspace-manager";
@@ -99,10 +94,6 @@ async function updateWorkspace(
 }
 
 export const crudRoutes = defineRoutes({
-  /**
-   * GET /api/workspaces - List all workspaces
-   * POST /api/workspaces - Create a new workspace
-   */
   "/api/workspaces": {
     auth: "user",
     sameOrigin: "mutations",
@@ -193,9 +184,6 @@ export const crudRoutes = defineRoutes({
     },
   },
 
-  /**
-   * GET /PUT /DELETE /api/workspaces/:id - Single workspace operations
-   */
   "/api/workspaces/:id": {
     auth: "user",
     sameOrigin: "mutations",

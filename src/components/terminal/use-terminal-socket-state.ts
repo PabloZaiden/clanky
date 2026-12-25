@@ -1,7 +1,3 @@
-/**
- * Core refs and status state for an application terminal channel.
- */
-
 import { useRef, useState } from "react";
 import type { WebAppDuplex } from "@pablozaiden/webapp/web";
 

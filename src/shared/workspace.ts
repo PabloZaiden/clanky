@@ -1,16 +1,3 @@
-/**
- * Workspace type definitions for Clanky.
- * 
- * Workspaces are identified by UUID and provide the execution context for
- * Clanky. Their directory is the location where workspace operations run.
- * 
- * Request types for validated endpoints are derived from Zod schemas,
- * making the schemas the single source of truth for both runtime validation
- * and TypeScript types.
- * 
- * @module types/workspace
- */
-
 import type { ServerSettings } from "./settings";
 import type { ExecutionHostBinding } from "./execution-host";
 import type { WorkspaceAccessCapability } from "./collaboration";

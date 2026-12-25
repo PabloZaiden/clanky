@@ -1,7 +1,3 @@
-/**
- * Client API helpers for workspace-scoped remote MCP servers and OAuth flows.
- */
-
 import type {
   CompleteWorkspaceMcpOAuthRequest,
   CreateWorkspaceMcpServerRequest,

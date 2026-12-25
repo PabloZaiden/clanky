@@ -1,6 +1,5 @@
 /**
- * Opt-in, receiver-driven flow control for relayed HTTP response bodies.
- * Older peers never receive acknowledgement frames without negotiation.
+ * Relayed HTTP response bodies require receiver-driven flow control.
  */
 
 import {

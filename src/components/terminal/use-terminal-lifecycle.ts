@@ -1,7 +1,3 @@
-/**
- * Application terminal lifecycle and protocol handling over WebAppDuplex.
- */
-
 import { useCallback, useEffect, useRef } from "react";
 import type { Terminal } from "@xterm/xterm";
 import { createLogger, type WebAppDuplex } from "@pablozaiden/webapp/web";

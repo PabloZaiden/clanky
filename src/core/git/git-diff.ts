@@ -1,7 +1,3 @@
-/**
- * Git diff operations.
- */
-
 import type { CommandExecutor } from "../command-executor";
 import { runGitCommand, gitError } from "./git-core";
 import type { FileDiff, FileDiffWithContent } from "./git-types";

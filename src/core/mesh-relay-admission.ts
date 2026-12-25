@@ -1,7 +1,3 @@
-/**
- * Controller-signed admission carried only while an unknown worker enrolls.
- */
-
 import { MeshRelayEnrollmentAdmissionSchema } from "@/contracts/schemas/mesh-relay";
 import {
   MESH_RELAY_ENROLLMENT_ADMISSION_VERSION,

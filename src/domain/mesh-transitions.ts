@@ -2,8 +2,7 @@
  * Pure transition decisions for controller-worker mesh enrollment.
  *
  * This module never reads or writes storage and never performs transport work.
- * The enrollment model is simpler than the old pairing model: there is no
- * multi-step approve/complete flow. A token-based enrollment either succeeds
+ * Token-based enrollment either succeeds
  * atomically or fails.
  */
 

@@ -1,7 +1,3 @@
-/**
- * Scheduled-automation API route aggregation.
- */
-
 import { defineRoutes } from "@/platform/server";
 import { crudRoutes } from "./crud";
 import { generationRoutes } from "./generation";

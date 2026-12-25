@@ -82,7 +82,6 @@ test("resolves bare and partial transcript file links via metadata fallback in g
     // Without resolveFallback, bare filename misses with 404
     expect((await getMetadata(gitWorkspace.id, "markdown-table.tsx")).status).toBe(404);
 
-    // Direct exact path still resolves
     const exactRes = await getMetadata(gitWorkspace.id, "src/components/markdown-table.tsx", true);
     expect(exactRes.status).toBe(200);
     expect(((await exactRes.json()) as MetadataResponse).file.path).toBe("src/components/markdown-table.tsx");

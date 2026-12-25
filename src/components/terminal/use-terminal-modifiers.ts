@@ -1,7 +1,3 @@
-/**
- * Hook for managing terminal modifier key state (Ctrl, Alt, Shift).
- */
-
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   defaultTerminalModifiers,

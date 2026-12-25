@@ -40,8 +40,7 @@ export async function createPendingCollaborationPairing(
 }
 
 export function collaborationPairingRevision(connection: CollaborationConnection): string {
-  // Pairings have immutable identities and only forward status transitions, so
-  // their canonical public state is an ABA-safe CAS token without a schema change.
+  // Use the public snapshot as the compare-and-swap token so key changes invalidate stale writes.
   return JSON.stringify([
     connection.id, connection.protocolVersion, connection.name,
     connection.controller.nodeId, connection.controller.publicKey, connection.controller.fingerprint,

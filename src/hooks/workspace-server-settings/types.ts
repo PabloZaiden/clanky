@@ -9,15 +9,10 @@ export interface UseWorkspaceServerSettingsResult {
   workspace: Workspace | null;
   /** Current server settings for the workspace */
   settings: ServerSettings | null;
-  /** Current connection status for the workspace */
   status: ConnectionStatus | null;
-  /** Whether settings are loading */
   loading: boolean;
-  /** Error message if any */
   error: string | null;
-  /** Whether a save operation is in progress */
   saving: boolean;
-  /** Whether a test operation is in progress */
   testing: boolean;
   /** Refresh settings from the server */
   refresh: () => Promise<void>;
@@ -25,9 +20,7 @@ export interface UseWorkspaceServerSettingsResult {
   updateSettings: (settings: ServerSettings) => Promise<boolean>;
   /** Update workspace name */
   updateName: (name: string) => Promise<boolean>;
-  /** Update workspace settings fields */
   updateWorkspace: (request: UpdateWorkspaceRequest) => Promise<boolean>;
-  /** Test connection with provided settings (uses workspace's current settings if not provided) */
   testConnection: (
     settings: ServerSettings,
     executionHost: ExecutionHostRef | null,

@@ -1,7 +1,3 @@
-/**
- * Sub-hook for workspace model fetching and last-model preference.
- */
-
 import { useState, useCallback, useEffect, useRef } from "react";
 import { createLogger, type ToastService } from "@pablozaiden/webapp/web";
 import type { ModelConfig, RecentWorkspaceChatModel } from "@/shared";

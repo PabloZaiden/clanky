@@ -540,7 +540,6 @@ export function ImportCliSessionModal({
       ),
   );
 
-  // Initialize modal state cleanly each time it opens.
   useEffect(() => {
     if (isOpen && !wasOpenRef.current) {
       wasOpenRef.current = true;
@@ -634,7 +633,6 @@ export function ImportCliSessionModal({
     );
   }, [availableTargetHosts, initialExecutionHost, initialWorkspace, isOpen, targetExecutionHostKey]);
 
-  // Debounce search filter.
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setDebouncedSearch(searchInput.trim());
@@ -642,7 +640,6 @@ export function ImportCliSessionModal({
     return () => window.clearTimeout(timer);
   }, [searchInput]);
 
-  // Fetch CLI sessions whenever source host, provider, search, or refresh changes.
   useEffect(() => {
     listAbortRef.current?.abort();
     if (!isOpen) {
@@ -760,7 +757,6 @@ export function ImportCliSessionModal({
     }
   }, [debouncedSearch, loadingMore, nextCursor, provider, selectedSourceHost, sessionsLoading]);
 
-  // Fetch models and branches whenever the target workspace changes.
   useEffect(() => {
     if (!isOpen) return;
     if (!targetWorkspace) {

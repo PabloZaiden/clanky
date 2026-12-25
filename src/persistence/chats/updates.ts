@@ -1,7 +1,3 @@
-/**
- * Partial update operations for chats persistence.
- */
-
 import type { Chat, ChatConfig, ChatState, ChatStatus, TranscriptChangeSet } from "@/shared";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { getSqlConnection } from "../database";

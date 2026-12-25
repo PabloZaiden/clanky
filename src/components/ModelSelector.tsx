@@ -1,9 +1,3 @@
-/**
- * Shared ModelSelector component for selecting AI models.
- *
- * Centralizes model grouping, sorting, and option rendering.
- */
-
 import { useEffect, useMemo, useState } from "react";
 import type { ModelInfo } from "@/contracts";
 import type { ModelConfig } from "@/shared";
@@ -21,12 +15,10 @@ const REASONING_EFFORT_ORDER = new Map([
   ["xhigh", 3],
 ]);
 
-/** Build a model key string from provider, model, and variant. */
 export function makeModelKey(providerID: string, modelID: string, variant?: string): string {
   return `${providerID}:${modelID}:${variant ?? ""}`;
 }
 
-/** Parse a model key string into its parts. */
 export function parseModelKey(key: string): { providerID: string; modelID: string; variant: string } | null {
   const parts = key.split(":");
   if (parts.length < 2 || !parts[0] || !parts[1]) return null;
@@ -59,7 +51,6 @@ export function getAvailableModelKey(models: ModelInfo[], preference?: ModelConf
   ) : "";
 }
 
-/** Get display name for a model key. */
 export function getModelDisplayName(models: ModelInfo[], modelKey: string): string {
   if (!modelKey) return "Default";
   const parsed = parseModelKey(modelKey);
@@ -105,7 +96,6 @@ export function sortModelVariants(variants: readonly string[]): string[] {
 // ─── Model grouping/sorting ──────────────────────────────────────────────────
 
 interface GroupedModels {
-  /** Models grouped by provider name. */
   modelsByProvider: Record<string, ModelInfo[]>;
   /** Provider names that have at least one connected model, sorted alphabetically. */
   connectedProviders: string[];
@@ -127,7 +117,6 @@ export function groupModelsByProvider(models: ModelInfo[]): GroupedModels {
     {},
   );
 
-  // Sort models within each provider by name
   for (const provider of Object.keys(modelsByProvider)) {
     const providerModels = modelsByProvider[provider];
     if (providerModels) {
@@ -195,13 +184,9 @@ export function renderModelOptions(model: ModelInfo, config: RenderModelOptionsC
 export interface ModelSelectorProps {
   /** Currently selected model key (providerID:modelID:variant). */
   value: string;
-  /** Callback when model selection changes. */
   onChange: (modelKey: string) => void;
-  /** Available models. */
   models: ModelInfo[];
-  /** Whether models are loading. */
   loading?: boolean;
-  /** Whether the selector is disabled. */
   disabled?: boolean;
   /** Show disconnected providers (with disabled options). */
   showDisconnected?: boolean;
@@ -217,11 +202,8 @@ export interface ModelSelectorProps {
   }>;
   /** Text shown while loading. */
   loadingText?: string;
-  /** Text shown when no models are available. */
   emptyText?: string;
-  /** Additional CSS classes for the select element. */
   className?: string;
-  /** HTML id attribute. */
   id?: string;
   /** Accessible name applied directly to the select when no external label is used. */
   ariaLabel?: string;

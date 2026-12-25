@@ -1,9 +1,5 @@
 import { defineRoutes } from "@/platform/server";
 import { z } from "zod";
-/**
- * Route handlers for workspace server settings: CRUD, status, and test connection.
- */
-
 import { createLogger } from "@pablozaiden/webapp/server";
 import { workspaceManager } from "../../core/workspace-manager";
 import { CLANKY_REALTIME_RESOURCES } from "@/shared/realtime";
@@ -30,10 +26,6 @@ import { requireResourceOwnerUserId } from "../../context/user-context";
 const log = createLogger("api:workspaces");
 
 export const serverSettingsRoutes = defineRoutes({
-  /**
-   * GET /api/workspaces/:id/server-settings - Get workspace server settings
-   * PUT /api/workspaces/:id/server-settings - Update workspace server settings
-   */
   "/api/workspaces/:id/server-settings": {
     auth: "user",
     sameOrigin: "mutations",
@@ -125,9 +117,6 @@ export const serverSettingsRoutes = defineRoutes({
     },
   },
 
-  /**
-   * GET /api/workspaces/:id/server-settings/status - Get connection status for workspace
-   */
   "/api/workspaces/:id/server-settings/status": {
     delegation: workspaceAdministrationOperation(),
     auth: "user",
@@ -210,7 +199,6 @@ export const serverSettingsRoutes = defineRoutes({
   /**
    * POST /api/server-settings/test - Test connection without requiring a workspace.
    * Used by the create workspace modal to test connection before creating the workspace.
-   * Expects { settings: ServerSettings, directory: string } in the body.
    */
   "/api/server-settings/test": {
     delegation: workspaceAdministrationOperation("workspace", "workspace-test"),

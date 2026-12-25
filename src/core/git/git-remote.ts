@@ -1,7 +1,3 @@
-/**
- * Git remote operations: fetch, pull.
- */
-
 import type { CommandExecutor } from "../command-executor";
 import { log } from "@pablozaiden/webapp/server";
 import { runGitCommand, gitError } from "./git-core";

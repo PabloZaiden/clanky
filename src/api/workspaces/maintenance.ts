@@ -1,9 +1,5 @@
 import { defineRoutes } from "@/platform/server";
 import { workspaceOperation } from "../workspace-delegation";
-/**
- * Workspace maintenance routes for actions like pulling the default branch.
- */
-
 import { backendManager } from "../../core/backend-manager";
 import { GitCommandError, GitService } from "../../core/git";
 import { createLogger } from "@pablozaiden/webapp/server";

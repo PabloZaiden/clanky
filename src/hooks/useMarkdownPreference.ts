@@ -1,8 +1,3 @@
-/**
- * Hook for managing the markdown rendering preference.
- * Provides access to the global markdown rendering setting.
- */
-
 import { useCallback, useEffect, useRef } from "react";
 import { createLogger } from "@pablozaiden/webapp/web";
 import { apiRequest } from "../lib/api-client";
@@ -14,17 +9,12 @@ import {
 } from "./usePreferenceLifecycle";
 
 export interface UseMarkdownPreferenceResult {
-  /** Whether markdown rendering is enabled */
   enabled: boolean;
-  /** Whether the preference is being loaded */
   loading: boolean;
-  /** Error message if any */
   error: string | null;
-  /** Whether a save operation is in progress */
   saving: boolean;
   /** Toggle the markdown rendering preference */
   toggle: () => Promise<void>;
-  /** Set the markdown rendering preference to a specific value */
   setEnabled: (enabled: boolean) => Promise<void>;
 }
 

@@ -1,7 +1,3 @@
-/**
- * Workspace terminal session persistence layer.
- */
-
 import type { TerminalSession } from "@/shared";
 import { getSqlConnection } from "./database";
 import type { SqlExecutor, SqlParameter } from "./sql-connection";

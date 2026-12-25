@@ -22,7 +22,6 @@ export type {
   CommitInfo,
 } from "./git-types";
 
-// Sub-module imports
 import { isGitRepo, getCommonGitDirectory as getCommonGitDirectoryQuery, getCurrentBranch, getSymbolicBranch as getSymbolicBranchQuery, getBranches, getDefaultBranch, verifyBranch, hasUncommittedChanges, getChangedFiles, branchExists, getBranchUpstream as getBranchUpstreamQuery, hasRemoteTrackingBranch as hasRemoteTrackingBranchQuery, hasStagedChanges, isAncestor, getConflictedFiles } from "./git-repo-query";
 import {
   getRemoteUrl as getRemoteUrlRemote,
@@ -83,18 +82,11 @@ export class GitService {
   private executor: CommandExecutor;
   private readonly managedPaths: ManagedPathService;
 
-  /**
-   * Create a new GitService.
-   * @param executor - The command executor to use (required)
-   */
   constructor(executor: CommandExecutor) {
     this.executor = executor;
     this.managedPaths = new ManagedPathService();
   }
 
-  /**
-   * Create a new GitService with the specified executor.
-   */
   static withExecutor(executor: CommandExecutor): GitService {
     return new GitService(executor);
   }

@@ -1,4 +1,3 @@
-# Build stage
 FROM oven/bun:1 AS builder
 
 WORKDIR /clanky
@@ -44,13 +43,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     openssh-client \
   && rm -rf /var/lib/apt/lists/*
 
-# Create data directory
 RUN mkdir -p /app/data
 
-# Copy the standalone product binary from builder
 COPY --from=builder /tmp/clanky /app/clanky
 
-# Set environment variables
 ENV NODE_ENV=production
 # Optional runtime controls:
 # - CLANKY_HOST limits which interfaces Bun listens on (default: 127.0.0.1; set to 0.0.0.0 for all interfaces)
@@ -65,17 +61,13 @@ ENV CLANKY_TRUST_PROXY_HEADERS=proto,host,prefix
 ENV CLANKY_TRUST_PROXY_CHAIN=first
 ENV TERM=xterm-256color
 
-# Expose port 8080
 EXPOSE 8080
 
-# Health check using the /api/health endpoint
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD curl -f http://localhost:${CLANKY_PORT}/api/health || exit 1
 
-# Use tini as init process for proper signal handling
 ENTRYPOINT ["/usr/bin/tini", "--"]
 
-# Dedicated relay image target.
 FROM runtime AS relay
 CMD ["/app/clanky", "relay"]
 

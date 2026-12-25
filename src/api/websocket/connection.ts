@@ -11,11 +11,9 @@ import { meshTcpTunnelGateway } from "../../core/mesh-tcp-tunnel-gateway";
 
 const log = createLogger("api:websocket");
 
-/** Maximum number of concurrent WebSocket connections allowed */
 export const MAX_CONNECTIONS = 100;
 export const PREVIEW_BRIDGE_KEEPALIVE_INTERVAL_MS = 30000;
 
-/** Set of active WebSocket connections for tracking and limit enforcement */
 export const activeConnections = new Set<ServerWebSocket<WebSocketData>>();
 
 export function checkPreviewDeviceSession(ws: ServerWebSocket<WebSocketData>): boolean {
@@ -55,11 +53,6 @@ function clearPreviewBridgeKeepalive(ws: ServerWebSocket<WebSocketData>): void {
   ws.data.previewBridgeKeepalive = undefined;
 }
 
-/**
- * Called when a WebSocket connection is opened.
- *
- * Attaches the socket to its raw transport and starts any required bridge.
- */
 export function open(ws: ServerWebSocket<WebSocketData>): void {
   const {
     terminalSessionId,
@@ -73,7 +66,6 @@ export function open(ws: ServerWebSocket<WebSocketData>): void {
     meshTcpTunnelSessionToken,
   } = ws.data;
 
-  // Enforce connection limit — close oldest connection if at capacity
   if (activeConnections.size >= MAX_CONNECTIONS) {
     const oldest = activeConnections.values().next().value;
     if (oldest) {
@@ -85,7 +77,6 @@ export function open(ws: ServerWebSocket<WebSocketData>): void {
     }
   }
 
-  // Track this connection
   activeConnections.add(ws);
   log.info("WebSocket connection opened", {
     terminalMode: terminalMode ?? false,
@@ -152,14 +143,8 @@ export function open(ws: ServerWebSocket<WebSocketData>): void {
 
 }
 
-/**
- * Called when the WebSocket connection is closed.
- *
- * Cleans up transport resources to prevent leaks.
- */
 export function close(ws: ServerWebSocket<WebSocketData>): void {
   ws.data.workspaceProxy?.close();
-  // Remove from active connections
   activeConnections.delete(ws);
   log.info("WebSocket connection closed", {
     activeConnections: activeConnections.size,
@@ -187,11 +172,6 @@ export function close(ws: ServerWebSocket<WebSocketData>): void {
   clearPreviewBridgeKeepalive(ws);
 }
 
-/**
- * Called when an error occurs on the WebSocket connection.
- *
- * Logs the error and cleans up transport resources.
- */
 export function error(ws: ServerWebSocket<WebSocketData>, err: Error): void {
   ws.data.workspaceProxy?.close(1011, "Local websocket error");
   log.error("WebSocket error", {
@@ -199,7 +179,6 @@ export function error(ws: ServerWebSocket<WebSocketData>, err: Error): void {
     terminalSessionId: ws.data.terminalSessionId,
     previewBridgeSessionId: ws.data.previewBridgeSessionId,
   });
-  // Remove from active connections
   activeConnections.delete(ws);
   closeTerminalBridge(ws);
   if (ws.data.previewBridgeMode && !ws.data.workspaceProxy && ws.data.user) {

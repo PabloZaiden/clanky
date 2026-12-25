@@ -1,7 +1,3 @@
-/**
- * Shared SQL persistence for workspace-scoped saved secrets.
- */
-
 import type {
   ResolvedWorkspaceSecret,
   WorkspaceSecretMetadata,

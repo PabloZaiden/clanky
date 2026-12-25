@@ -1,7 +1,3 @@
-/**
- * Basic CRUD operations for chats persistence.
- */
-
 import type {
   Chat,
   ChatStreamControlState,

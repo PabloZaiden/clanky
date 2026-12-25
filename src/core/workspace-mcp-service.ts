@@ -1261,7 +1261,6 @@ class WorkspaceMcpService {
     const existingOAuthCreds = record.credentials?.kind === "oauth" ? record.credentials : { kind: "oauth" as const };
     let clientSecret = existingOAuthCreds.clientSecret ?? null;
 
-    // Dynamic Client Registration if no clientId and registrationEndpoint is available
     if (!clientId && oauth.registrationEndpoint) {
       const regResult = await this.runOnWorkspaceExecutionHost<
         WorkerMcpRegisterClientResult | WorkerMcpRegisterClientError

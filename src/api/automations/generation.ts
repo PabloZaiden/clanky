@@ -1,8 +1,4 @@
 import { workspaceOperation } from "../workspace-delegation";
-/**
- * Scheduled-automation code generation API routes.
- */
-
 import { defineRoutes } from "@/platform/server";
 import { createLogger } from "@pablozaiden/webapp/server";
 import type { Automation } from "@/shared/automation";

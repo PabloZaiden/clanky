@@ -52,7 +52,6 @@ export interface ToolCallSummary {
 
 export type ToolCallDisplayData = ToolCallRecord | ToolCallSummary;
 
-/** Keep normal tool inputs complete without allowing pathological payloads into snapshots. */
 export function isToolCallSummary(value: ToolCallDisplayData): value is ToolCallSummary {
   return "detailAvailable" in value && value.detailAvailable === true;
 }

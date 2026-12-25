@@ -7,14 +7,6 @@ import { GitRemoteStatusQuerySchema, WorkspaceGitQuerySchema, WorkspaceQuerySche
  * This module provides git-related endpoints for querying repository information.
  * All git operations use the deterministic CommandExecutor abstraction
  * (local or Mesh execution hosts).
- * 
- * Endpoints:
- * - GET /api/git/branches - List local and cached remote-tracking branches
- * - GET /api/git/default-branch - Detect the repository default branch
- * - GET /api/git/remote-status - Check whether a remote exists
- * - GET /api/git/github-repository-url - Resolve the GitHub repository URL
- * - GET /api/git/github-issues - List open GitHub issues
- * 
  * @module api/git
  */
 
@@ -159,16 +151,6 @@ async function validateGitRequest(req: Request): Promise<
   return { git, executor, directory, workspace: gitWorkspace };
 }
 
-/**
- * Git API routes.
- * 
- * Provides endpoints for git repository and GitHub information:
- * - GET /api/git/branches - List local and cached remote-tracking branches
- * - GET /api/git/default-branch - Detect the default branch
- * - GET /api/git/remote-status - Check for a configured remote
- * - GET /api/git/github-repository-url - Resolve the repository URL
- * - GET /api/git/github-issues - List open issues
- */
 export const gitRoutes = defineRoutes({
   "/api/git/repositories": {
     delegation: workspaceOperation("workspace"),
@@ -198,23 +180,6 @@ export const gitRoutes = defineRoutes({
       }
     },
   },
-  /**
-   * GET /api/git/branches - Get local and cached remote-tracking branches.
-   * 
-   * Returns local branches and remote-tracking branches from the last fetch.
-   * Identifies the currently checked out local branch.
-   * Validates that the directory is a git repository.
-   * 
-   * Query Parameters:
-   * - workspaceId (required): Workspace ID
-   * 
-   * Errors:
-   * - 400: Missing workspaceId or not a git repo
-   * - 404: Workspace not found
-   * - 500: Git command error
-   * 
-   * @returns BranchesResponse with currentBranch and branches array
-   */
   "/api/git/branches": {
     delegation: workspaceOperation("workspace"),
     auth: "user",
@@ -252,22 +217,6 @@ export const gitRoutes = defineRoutes({
     },
   },
 
-  /**
-   * GET /api/git/default-branch - Get the default branch for a workspace.
-   * 
-   * Returns the default branch for the repository (typically "main" or "master").
-   * Uses detection strategy: origin/HEAD → main → master → current branch.
-   * 
-   * Query Parameters:
-   * - workspaceId (required): Workspace ID
-   * 
-   * Errors:
-   * - 400: Missing workspaceId or not a git repo
-   * - 404: Workspace not found
-   * - 500: Git command error
-   * 
-   * @returns DefaultBranchResponse with defaultBranch
-   */
   "/api/git/default-branch": {
     delegation: workspaceOperation("workspace"),
     auth: "user",

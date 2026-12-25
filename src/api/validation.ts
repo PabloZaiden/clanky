@@ -1,20 +1,6 @@
-/**
- * API request validation utilities using Zod.
- *
- * This module provides helpers for validating API request bodies against
- * Zod schemas, with consistent error formatting that matches the existing
- * ErrorResponse format.
- *
- * @module api/validation
- */
-
 import { z, ZodError } from "zod";
 import type { ErrorResponse } from "@/contracts";
 
-/**
- * Result of a validation operation.
- * Either success with parsed data, or failure with a Response to return.
- */
 export type ValidationResult<T> =
   | { success: true; data: T }
   | { success: false; response: Response };
@@ -24,22 +10,6 @@ export interface ParseAndValidateOptions {
   maxBodyBytes?: number;
 }
 
-/**
- * Validate a request body against a Zod schema.
- *
- * @param schema - The Zod schema to validate against
- * @param body - The request body to validate (usually from req.json())
- * @returns ValidationResult with either parsed data or error response
- *
- * @example
- * ```typescript
- * const result = validateRequest(CreateChatRequestSchema, await req.json());
- * if (!result.success) {
- *   return result.response;
- * }
- * const data = result.data; // Typed as CreateChatRequest
- * ```
- */
 export function validateRequest<T>(
   schema: z.ZodType<T>,
   body: unknown
@@ -51,10 +21,6 @@ export function validateRequest<T>(
   return { success: true, data: result.data };
 }
 
-/**
- * Format a Zod error into a human-readable message.
- * Combines multiple errors into a single message.
- */
 function formatZodError(error: ZodError): string {
   return error.issues
     .map((issue) => {
@@ -67,9 +33,6 @@ function formatZodError(error: ZodError): string {
     .join("; ");
 }
 
-/**
- * Create a 400 validation error response in the standard ErrorResponse format.
- */
 function validationErrorResponse(error: ZodError): Response {
   const body: ErrorResponse = {
     error: "validation_error",
@@ -134,23 +97,6 @@ async function readRequestBody(req: Request, maxBodyBytes?: number): Promise<str
   return new TextDecoder().decode(bytes);
 }
 
-/**
- * Parse request body as JSON and validate against a schema.
- * Combines JSON parsing and validation into a single operation.
- *
- * @param schema - The Zod schema to validate against
- * @param req - The Request object to parse body from
- * @returns ValidationResult with either parsed data or error response
- *
- * @example
- * ```typescript
- * const result = await parseAndValidate(CreateChatRequestSchema, req);
- * if (!result.success) {
- *   return result.response;
- * }
- * const data = result.data; // Typed as CreateChatRequest
- * ```
- */
 export async function parseAndValidate<T>(
   schema: z.ZodType<T>,
   req: Request,

@@ -20,9 +20,6 @@ import {
 import { ExecutionHostRefSchema } from "./execution-host";
 import { RepositoryBasesSchema } from "./repository-group";
 
-/**
- * Agent provider options.
- */
 export const AgentProviderSchema = z.enum(AGENT_PROVIDER_IDS);
 
 export const WorkspaceTypeSchema = z.enum(["git", "directory", "multi-git"]);
@@ -35,11 +32,6 @@ export const AgentSettingsSchema = z.object({
   provider: AgentProviderSchema,
 }).strict().refine(isAgentSettings, { message: "The provider does not match the native adapter", path: ["provider"] });
 
-/**
- * Schema for workspace server settings.
- *
- * This schema is the single source of truth. The ServerSettings type is inferred from it.
- */
 export const ServerSettingsSchema = z.object({
   agent: AgentSettingsSchema,
 }).strict();
@@ -85,7 +77,6 @@ export const WorkspaceIconResponseSchema = z.object({
  * Schema for CreateWorkspaceRequest - POST /api/workspaces
  *
  * serverSettings selects the adapter/preset independently of the execution host.
- * The CreateWorkspaceRequest type in types/workspace.ts is derived from this schema.
  */
 export const CreateWorkspaceRequestSchema = z.object({
   name: z.string().min(1, "name is required"),
@@ -119,7 +110,6 @@ export const WorkspaceControllerQuerySchema = z.object({
  * Schema for UpdateWorkspaceRequest - PUT /api/workspaces/:id
  *
  * All fields are optional.
- * The UpdateWorkspaceRequest type in types/workspace.ts is derived from this schema.
  */
 export const UpdateWorkspaceRequestSchema = z.object({
   name: z.string().optional(),
@@ -181,11 +171,6 @@ export const TestWorkspaceConnectionRequestSchema = z.union([
   }).strict().describe("Supply exactly one execution host or dedicated worker enrollment."),
 ]).default({});
 
-// Export inferred types
-/**
- * ServerSettings type - inferred from ServerSettingsSchema.
- * This is the single source of truth for server connection configuration.
- */
 export type AgentProvider = z.infer<typeof AgentProviderSchema>;
 export type AgentSettings = z.infer<typeof AgentSettingsSchema>;
 export type ServerSettings = z.infer<typeof ServerSettingsSchema>;

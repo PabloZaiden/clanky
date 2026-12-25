@@ -1,11 +1,6 @@
 import type { ReactNode } from "react";
 
-/**
- * Reusable SVG icon components.
- */
-
 export interface IconProps {
-  /** CSS class name */
   className?: string;
   /** Icon size in Tailwind format (e.g., "h-4 w-4") */
   size?: string;
@@ -80,9 +75,6 @@ export function PullRequestIcon({
   );
 }
 
-/**
- * Code/code-explorer icon for source browsing actions.
- */
 export function CodeIcon({ className = "", size = "h-4 w-4" }: IconProps) {
   return (
     <OutlineIcon className={`${size} ${className}`.trim()}>
@@ -111,9 +103,6 @@ export function ChatIcon({ className = "", size = "h-4 w-4" }: IconProps) {
   );
 }
 
-/**
- * Microphone icon for voice input actions.
- */
 export function MicrophoneIcon({ className = "", size = "h-4 w-4" }: IconProps) {
   return (
     <OutlineIcon className={`${size} ${className}`.trim()}>
@@ -151,9 +140,6 @@ export function PaperclipIcon({ className = "", size = "h-4 w-4" }: IconProps) {
   );
 }
 
-/**
- * Close/cancel icon for compact action buttons.
- */
 export function CloseIcon({ className = "", size = "h-4 w-4" }: IconProps) {
   return (
     <OutlineIcon className={`${size} ${className}`.trim()}>
@@ -205,9 +191,6 @@ export function InboxClearIcon() {
   );
 }
 
-/**
- * Folder-tree icon for workspace navigation.
- */
 export function FolderTreeIcon({ className = "", size = "h-4 w-4" }: IconProps) {
   return (
     <OutlineIcon className={`${size} ${className}`.trim()}>
@@ -265,9 +248,6 @@ export function EditIcon({ className = "", size = "h-4 w-4" }: IconProps) {
   );
 }
 
-/**
- * Grid icon for card view mode toggle.
- */
 export function GridIcon({ className = "", size = "h-4 w-4" }: IconProps) {
   return (
     <OutlineIcon className={`${size} ${className}`.trim()}>
@@ -276,9 +256,6 @@ export function GridIcon({ className = "", size = "h-4 w-4" }: IconProps) {
   );
 }
 
-/**
- * List icon for row view mode toggle.
- */
 export function ListIcon({ className = "", size = "h-4 w-4" }: IconProps) {
   return (
     <OutlineIcon className={`${size} ${className}`.trim()}>
@@ -287,9 +264,6 @@ export function ListIcon({ className = "", size = "h-4 w-4" }: IconProps) {
   );
 }
 
-/**
- * Gear/settings icon for app settings.
- */
 export function GearIcon({ className = "", size = "h-4 w-4" }: IconProps) {
   return (
     <OutlineIcon className={`${size} ${className}`.trim()}>
@@ -299,9 +273,6 @@ export function GearIcon({ className = "", size = "h-4 w-4" }: IconProps) {
   );
 }
 
-/**
- * Refresh icon for reloading the page.
- */
 export function RefreshIcon({ className = "", size = "h-4 w-4" }: IconProps) {
   return (
     <OutlineIcon className={`${size} ${className}`.trim()}>
@@ -323,9 +294,6 @@ export function SaveIcon({ className = "", size = "h-4 w-4" }: IconProps) {
   );
 }
 
-/**
- * Copy/path icon for copying file or directory paths.
- */
 export function CopyPathIcon({ className = "", size = "h-4 w-4" }: IconProps) {
   return (
     <OutlineIcon className={`${size} ${className}`.trim()}>
@@ -335,9 +303,6 @@ export function CopyPathIcon({ className = "", size = "h-4 w-4" }: IconProps) {
   );
 }
 
-/**
- * Clipboard paste icon for inserting clipboard content.
- */
 export function ClipboardPasteIcon({ className = "", size = "h-4 w-4" }: IconProps) {
   return (
     <OutlineIcon className={`${size} ${className}`.trim()}>
@@ -347,9 +312,6 @@ export function ClipboardPasteIcon({ className = "", size = "h-4 w-4" }: IconPro
   );
 }
 
-/**
- * Text wrap icon for editor wrap controls.
- */
 export function WrapTextIcon({ className = "", size = "h-4 w-4" }: IconProps) {
   return (
     <OutlineIcon className={`${size} ${className}`.trim()}>
@@ -360,9 +322,6 @@ export function WrapTextIcon({ className = "", size = "h-4 w-4" }: IconProps) {
   );
 }
 
-/**
- * Sidebar/panel icon for opening and closing the navigation rail.
- */
 export function SidebarIcon({ className = "", size = "h-4 w-4" }: IconProps) {
   return (
     <OutlineIcon className={`${size} ${className}`.trim()}>

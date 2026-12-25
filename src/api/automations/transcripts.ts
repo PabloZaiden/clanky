@@ -1,8 +1,4 @@
 import { workspaceOperation } from "../workspace-delegation";
-/**
- * Scheduled-automation transcript API routes.
- */
-
 import { defineRoutes } from "@/platform/server";
 import { executionAutomation } from "../execution-automation";
 import { getTranscriptAttachment } from "../../core/transcript-attachment-service";

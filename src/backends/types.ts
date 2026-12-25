@@ -39,7 +39,6 @@ export interface ConnectionInfo {
  * Configuration for connecting to a harness backend.
  */
 export interface BackendConnectionConfig {
-  /** Selected agent provider */
   provider?: AgentProvider;
   /** Environment for the spawned runtime */
   env?: NodeJS.ProcessEnv;
@@ -65,12 +64,8 @@ export interface BackendConnectionConfig {
   };
 }
 
-/**
- * Options for creating a new session.
- */
 export interface CreateSessionOptions {
   ownership?: Omit<HarnessConversationBinding, "adapter" | "nativeId" | "directory">;
-  /** Session title */
   title?: string;
   /** Working directory */
   directory: string;
@@ -98,7 +93,6 @@ export interface ConfigOptionValue {
   value: string;
   /** Human-readable name */
   name: string;
-  /** Optional description */
   description?: string;
 }
 
@@ -110,7 +104,6 @@ export interface ConfigOption {
   id: string;
   /** Human-readable label */
   name: string;
-  /** Optional description */
   description?: string;
   /** Semantic category for UX (e.g. "model", "mode", "thought_level") */
   category?: string;
@@ -122,9 +115,6 @@ export interface ConfigOption {
   options: ConfigOptionValue[];
 }
 
-/**
- * Represents a session in the agent backend.
- */
 export interface AgentSession {
   binding?: HarnessConversationBinding;
   continuity?: "live" | "cold";
@@ -134,9 +124,7 @@ export interface AgentSession {
     permissions: string[];
     resolvedQuestions: Record<string, "answered" | "cancelled" | "expired">;
   };
-  /** Session ID */
   id: string;
-  /** Session title */
   title?: string;
   /** Creation timestamp (ISO) */
   createdAt: string;
@@ -146,11 +134,7 @@ export interface AgentSession {
   configOptions?: ConfigOption[];
 }
 
-/**
- * Part of an agent response.
- */
 export interface AgentPart {
-  /** Part type */
   type: "text" | "tool_call" | "tool_result";
   /** Text content (for text type) */
   text?: string;
@@ -162,17 +146,11 @@ export interface AgentPart {
   toolOutput?: unknown;
 }
 
-/**
- * Response from the agent backend.
- */
 export interface AgentResponse {
-  /** Response ID */
   id: string;
   /** Full response content */
   content: string;
-  /** Response parts */
   parts: AgentPart[];
-  /** Token usage */
   usage?: {
     inputTokens: number;
     outputTokens: number;
@@ -204,17 +182,14 @@ export interface Backend {
    */
   connect(config: BackendConnectionConfig, signal?: AbortSignal): Promise<void>;
 
-  /** Disconnect from the backend server */
   disconnect(): Promise<void>;
   startObservation?(sessionId: string, signal?: AbortSignal): Promise<void>;
   isObservationRecovering?(sessionId: string): boolean;
   acknowledgeEvent?(sessionId: string, event: HarnessEvent, consumer: "conversation" | "activity"): Promise<void>;
   releaseRemoteExecution?(signal?: AbortSignal): Promise<void>;
 
-  /** Check if connected to the backend */
   isConnected(): boolean;
 
-  /** Create a new agent session */
   createSession(options: CreateSessionOptions): Promise<AgentSession>;
   resumeSession(binding: HarnessConversationBinding, options?: ResumeSessionOptions): Promise<AgentSession>;
 
@@ -224,29 +199,23 @@ export interface Backend {
   /** Await prompt admission; execution events arrive through the subscription. */
   sendPromptAsync(sessionId: string, prompt: PromptInput): Promise<void>;
 
-  /** Abort a session */
   abortSession(sessionId: string): Promise<void>;
 
-  /** Subscribe to events from a session */
   subscribeToEvents(sessionId: string): Promise<EventStream<HarnessEvent>>;
 
   /** Read completed native content without replaying inputs or restarting work. */
   readSessionHistory?(sessionId: string, cursor?: string): Promise<HarnessSessionHistory>;
   readSubagentHistory?(sessionId: string, activityId: string, cursor?: string): Promise<HarnessSubagentHistory>;
 
-  /** Reply to a permission request */
   replyToPermission(requestId: string, response: string): Promise<void>;
 
-  /** Reply to a question request */
   replyToQuestion(requestId: string, answers: string[][]): Promise<void>;
 
   /** Private human input; never a normal question answer or a model tool argument. */
   replyToSecret?(requestId: string, value: string | null): Promise<void>;
 
-  /** Set a session configuration option */
   setConfigOption(sessionId: string, configId: string, value: string): Promise<ConfigOption[]>;
 
-  /** Set the session model */
   setSessionModel(sessionId: string, modelId: string): Promise<void>;
 
   // ============================================
@@ -269,13 +238,10 @@ export interface Backend {
   /** Get connection info for WebSocket and other direct connections */
   getConnectionInfo(): ConnectionInfo | null;
 
-  /** Get an existing session by ID */
   getSession(id: string): Promise<AgentSession | null>;
 
-  /** Delete a session */
   deleteSession(id: string): Promise<void>;
 
-  /** Get available models */
   getModels(directory: string): Promise<ModelInfo[]>;
 
   /** Get available variants for one model, when supported by the backend */

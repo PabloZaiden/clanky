@@ -90,7 +90,6 @@
     @apply w-full h-full overflow-hidden;
   }
 
-  /* Prevent text selection on interactive elements */
   button,
   a,
   [role="button"] {
@@ -124,7 +123,6 @@
     opacity: 0.24;
   }
 
-  /* Custom scrollbar for dark backgrounds */
   .dark-scrollbar {
     scrollbar-width: thin;
     scrollbar-color: rgba(107, 114, 128, 0.45) transparent;

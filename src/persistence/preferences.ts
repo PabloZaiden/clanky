@@ -1,7 +1,3 @@
-/**
- * User preferences persistence for Clanky.
- */
-
 import { getSqlConnection } from "./database";
 import type { SqlExecutor } from "./sql-connection";
 import type { SidebarPin } from "@pablozaiden/webapp/contracts";
@@ -223,9 +219,6 @@ export async function rememberWorkerUpdateMode(mode: WorkerUpdateMode): Promise<
   }));
 }
 
-/**
- * Get a preference value by key.
- */
 async function getPreference(key: string, userId = requirePersistenceUserId(), db: SqlExecutor = getSqlConnection()): Promise<string | null> {
   log.trace("Getting preference", { key });
   const row = await db.get<{ value: string }>("SELECT value FROM preferences WHERE key = $1 AND user_id = $2", [key, userId]);
@@ -234,9 +227,6 @@ async function getPreference(key: string, userId = requirePersistenceUserId(), d
   return value;
 }
 
-/**
- * Set a preference value by key.
- */
 async function setPreference(key: string, value: string, userId = requirePersistenceUserId(), db: SqlExecutor = getSqlConnection()): Promise<void> {
   log.debug("Setting preference", { key });
   await db.run(`
@@ -256,9 +246,6 @@ async function deletePreference(key: string, db: SqlExecutor = getSqlConnection(
   log.trace("Preference deleted", { key });
 }
 
-/**
- * Get the last used model.
- */
 export async function getLastModel(): Promise<UserPreferences["lastModel"]> {
   log.debug("Getting last model preference");
   const lastModelJson = await getPreference("lastModel");
@@ -277,9 +264,6 @@ export async function getLastModel(): Promise<UserPreferences["lastModel"]> {
   }
 }
 
-/**
- * Set the last used model.
- */
 export async function setLastModel(model: {
   providerID: string;
   modelID: string;
@@ -289,9 +273,6 @@ export async function setLastModel(model: {
   await setPreference("lastModel", JSON.stringify(model));
 }
 
-/**
- * Get the last used working directory.
- */
 export async function getLastDirectory(): Promise<string | undefined> {
   log.debug("Getting last directory preference");
   const dir = (await getPreference("lastDirectory")) ?? undefined;
@@ -299,9 +280,6 @@ export async function getLastDirectory(): Promise<string | undefined> {
   return dir;
 }
 
-/**
- * Set the last used working directory.
- */
 export async function setLastDirectory(directory: string): Promise<void> {
   log.debug("Setting last directory preference", { directory });
   await setPreference("lastDirectory", directory);
@@ -369,9 +347,6 @@ export async function getMarkdownRenderingEnabled(): Promise<boolean> {
   return enabled;
 }
 
-/**
- * Set whether markdown rendering is enabled.
- */
 export async function setMarkdownRenderingEnabled(enabled: boolean): Promise<void> {
   log.debug("Setting markdown rendering preference", { enabled });
   await setPreference("markdownRenderingEnabled", String(enabled));
@@ -395,9 +370,6 @@ export async function getFileExplorerFullTreeEnabled(): Promise<boolean> {
   return enabled;
 }
 
-/**
- * Set whether the file explorer should load the full tree at once.
- */
 export async function setFileExplorerFullTreeEnabled(enabled: boolean): Promise<void> {
   log.debug("Setting file explorer full-tree preference", { enabled });
   await setPreference("fileExplorerFullTreeEnabled", String(enabled));

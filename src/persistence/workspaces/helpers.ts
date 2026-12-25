@@ -1,7 +1,3 @@
-/**
- * Internal row-conversion helpers for workspace persistence.
- */
-
 import {
   DEFAULT_WORKSPACE_TYPE,
   type Workspace,

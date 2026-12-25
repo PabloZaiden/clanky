@@ -35,15 +35,11 @@ export interface TranscriptFileLinkContext {
 }
 
 export interface ConversationViewerProps {
-  /** Conversation messages to display. */
   messages: TranscriptMessage[];
   /** Tool calls to display. ToolEntry infers the concrete tool kind from the raw payload shape. */
   toolCalls: ToolCallDisplayData[];
-  /** Application logs to display */
   logs?: ConversationLogEntry[];
-  /** Maximum height */
   maxHeight?: string;
-  /** Whether to render conversation content as markdown. */
   markdownEnabled?: boolean;
   /** Whether the conversation is operationally active. Default: false */
   isActive?: boolean;
@@ -61,19 +57,15 @@ export interface ConversationViewerProps {
   fileLinkContext?: TranscriptFileLinkContext;
   /** Fetches one full tool-call payload for expanded details or a visible image. */
   onLoadToolDetails?: (toolCallId: string, signal?: AbortSignal) => Promise<ToolCallData | null>;
-  /** Whether older transcript pages are available. */
   hasOlderTranscript?: boolean;
   /** Load the next older transcript page. */
   onLoadMoreTranscript?: () => Promise<void>;
-  /** Load the complete transcript history. */
   onLoadFullTranscript?: () => Promise<void>;
-  /** Whether a transcript history action is currently loading. */
   loadingTranscript?: boolean;
   /** Start server-side summary playback for an assistant message. */
   onReadAloud?: (messageId: string) => void;
   /** Current message being played, if any. */
   playingReadAloudKey?: string | null;
-  /** Current read-aloud lifecycle state. */
   readAloudStatus?: "generating" | "playing" | null;
 }
 

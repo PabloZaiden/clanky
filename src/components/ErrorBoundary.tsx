@@ -1,8 +1,4 @@
 /**
- * React Error Boundary component.
- * Catches JavaScript errors in child component tree and displays
- * a fallback UI instead of crashing the entire application.
- *
  * Note: Error boundaries must be class components per React's API.
  */
 

@@ -1,7 +1,3 @@
-/**
- * Hook for clipboard and terminal text selection state.
- */
-
 import { useCallback, useState } from "react";
 import type React from "react";
 import type { Terminal } from "@xterm/xterm";

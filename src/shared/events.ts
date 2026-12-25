@@ -4,22 +4,6 @@ import type { ConversationLogEntry, PersistedMessage } from "./conversation";
 import type { ToolCallRecord } from "./tool-call";
 import type { StreamDeltaPosition } from "./stream-position";
 
-/**
- * Message data from the AI agent.
- * 
- * Represents a single message in the conversation between the user prompt
- * and the AI assistant. Messages are streamed during iteration execution.
- * 
- * @example
- * ```typescript
- * const message: MessageData = {
- *   id: "msg_123",
- *   role: "assistant",
- *   content: "I'll start by reading the package.json file...",
- *   timestamp: "2025-01-27T10:30:00.000Z"
- * };
- * ```
- */
 export interface MessageData extends PersistedMessage {}
 
 export interface MessageDeltaData {
@@ -33,31 +17,13 @@ export interface MessageDeltaData {
 }
 
 /**
- * Tool call data from the AI agent.
- * 
- * Represents a tool invocation by the AI during iteration execution.
  * Tool calls go through states: pending -> running -> completed/failed.
  * The same tool call ID is emitted multiple times as its status changes.
  * Persisted backend `name` values may be coarse categories, so UI rendering
  * should prefer inferring the concrete tool kind from the raw `input` shape.
- * 
- * @example
- * ```typescript
- * const toolCall: ToolCallData = {
- *   id: "tool_456",
- *   name: "Write",
- *   input: { filePath: "/src/index.ts", content: "..." },
- *   status: "completed",
- *   output: { success: true },
- *   timestamp: "2025-01-27T10:30:05.000Z"
- * };
- * ```
  */
 export interface ToolCallData extends ToolCallRecord {}
 
-/**
- * Union type of all chat-scoped events streamed to clients.
- */
 export type ChatEvent = (
   | ChatCreatedEvent
   | ChatUpdatedEvent
@@ -74,9 +40,6 @@ export type ChatEvent = (
   | { type: "chat.stats.changed"; chatId: string; timestamp: string }
 ) & { streamPosition?: StreamDeltaPosition };
 
-/**
- * Union type of all automation-scoped events streamed to clients.
- */
 export type AutomationEvent = (
   | AutomationCreatedEvent
   | AutomationUpdatedEvent

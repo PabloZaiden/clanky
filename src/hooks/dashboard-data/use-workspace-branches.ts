@@ -1,7 +1,3 @@
-/**
- * Sub-hook for workspace git branch fetching (current and default branch).
- */
-
 import { useState, useCallback, useRef } from "react";
 import { createLogger, type ToastService } from "@pablozaiden/webapp/web";
 import type { BranchInfo } from "@/contracts";

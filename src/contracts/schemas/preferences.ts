@@ -1,8 +1,6 @@
 /**
  * Zod schemas for preferences-related API requests.
  *
- * These schemas validate request bodies for user preference endpoints.
- *
  * @module contracts/schemas/preferences
  */
 
@@ -29,8 +27,6 @@ export const TranslationSettingsSchema = z.object({
 
 /**
  * Schema for setting last used model - PUT /api/preferences/last-model
- *
- * Uses the same ModelConfigSchema since it's the same structure.
  */
 export const SetLastModelRequestSchema = ModelConfigSchema;
 

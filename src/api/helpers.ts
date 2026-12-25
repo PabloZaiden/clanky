@@ -1,12 +1,3 @@
-/**
- * Shared API helper functions.
- *
- * This module provides common utilities used across API route handlers
- * to reduce code duplication and ensure consistent response formatting.
- *
- * @module api/helpers
- */
-
 import type { ErrorResponse } from "@/contracts";
 import type { Workspace } from "@/shared/workspace";
 import { workspaceManager } from "../core/workspace-manager";
@@ -122,11 +113,6 @@ export function successResponse(data: Record<string, unknown> = {}): Response {
 
 /**
  * Look up a workspace by ID and return it, or return a 404 error response.
- *
- * This helper eliminates the repeated pattern of:
- *   const workspace = await workspaceManager.getWorkspace(id);
- *   if (!workspace) { return Response.json({ message: "Workspace not found" }, { status: 404 }); }
- *
  * @param workspaceId - The workspace ID to look up
  * @returns Either the workspace object, or a 404 Response
  */

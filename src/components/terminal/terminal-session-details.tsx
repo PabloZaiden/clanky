@@ -1,10 +1,3 @@
-/**
- * Terminal session detail view.
- * Reuses the shared xterm terminal infrastructure (renderer, keyboard, clipboard,
- * resize, focus mode) from the terminal module but fetches data through the
- * canonical terminal session API and connects via /api/terminal.
- */
-
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Terminal } from "@xterm/xterm";
 import type { FitAddon } from "@xterm/addon-fit";

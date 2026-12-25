@@ -829,8 +829,7 @@ function resampleLinear(
 
 /**
  * Browser AudioContext mixer that combines the physical mic with an optional
- * external application audio source (native ScreenCaptureKit PCM or web
- * MediaStream audio) behind a single Mute control and reference-aware anti-echo.
+ * app source (native PCM or web MediaStream), with shared mute and reference-aware echo suppression.
  */
 export class LiveVoiceAudioMixer {
   private readonly context: AudioContext;
@@ -988,7 +987,7 @@ export class LiveVoiceAudioMixer {
   }
 
   /**
-   * Feeds one decoded native macOS ScreenCaptureKit PCM chunk into the mixed
+   * Feeds one decoded native PCM chunk into the mixed
    * output after running delay-tracking NLMS echo cancellation + residual suppression.
    */
   pushExternalPcm(samples: Float32Array<ArrayBuffer>, sampleRate: number): void {

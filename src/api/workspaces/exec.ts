@@ -1,7 +1,3 @@
-/**
- * API route for one-shot commands in a workspace execution context.
- */
-
 import { defineRoutes } from "@/platform/server";
 import {
   WorkspaceExecRequestSchema,

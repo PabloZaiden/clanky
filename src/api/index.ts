@@ -3,19 +3,6 @@
  * 
  * Combines API modules into Clanky's authenticated route table.
  * 
- * Route Modules:
- * - models: AI model listing and user preferences
- * - settings: Server configuration and connection management
- * - git: Git repository and GitHub information
- * - workspaces: Workspace CRUD, server settings, previews, and file operations
- * - terminal-sessions: Transport-neutral terminal sessions
- * - provisioning: Remote workspace provisioning jobs
- * - chats: Resumable chat sessions
- * - automations: Scheduled automation management and runs
- * - previews: Workspace and direct server preview management
- * - mesh: Controller-managed worker enrollment and transport
- * - raw websocket upgrades: Realtime, terminal, and preview transports are defined separately
- * 
  * @module api
  */
 

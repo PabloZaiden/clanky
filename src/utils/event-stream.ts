@@ -19,11 +19,6 @@ import { createLogger } from "@pablozaiden/webapp/server";
 
 const log = createLogger("EventStream");
 
-/**
- * A simple async stream interface.
- * - `next()` returns the next item, or null when stream ends
- * - `close()` closes the stream early
- */
 export interface EventStream<T> {
   /**
    * Get the next item from the stream.
@@ -75,8 +70,6 @@ export class EventStreamOverflowError extends Error {
 /**
  * Create an EventStream from a source that pushes events.
  * The producer calls `push()` for each event and `end()` when done.
- *
- * @param options - Optional configuration for the stream
  */
 export function createEventStream<T>(options?: EventStreamOptions): {
   stream: EventStream<T>;
@@ -95,7 +88,6 @@ export function createEventStream<T>(options?: EventStreamOptions): {
   let state: EventStreamState = { status: "open" };
   let droppedCount = 0;
 
-  // Generate a unique ID for this stream instance for tracing
   const streamId = Math.random().toString(36).substring(2, 8);
   log.trace("Creating new event stream", { streamId, maxBufferSize });
 

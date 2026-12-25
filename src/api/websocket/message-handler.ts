@@ -200,7 +200,6 @@ export function createMessageHandler(helpers: TerminalHelpers) {
       return;
     }
 
-    // Parse message if needed for future commands
     try {
       const data = JSON.parse(typeof msg === "string" ? msg : msg.toString());
 
@@ -237,7 +236,6 @@ export function createMessageHandler(helpers: TerminalHelpers) {
         }
       }
 
-      // Handle ping/pong for keep-alive
       if (data.type === "ping") {
         ws.send(JSON.stringify({ type: "pong" }));
       }
