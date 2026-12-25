@@ -28,8 +28,6 @@ export {
 export {
   type RouteAuth,
   type SameOriginMode,
-  type UserOwnedResource,
-  type UserIdSelector,
   type UserScopedRealtimePublisher,
   type RouteContext,
   type WebAppRouteHandler,
@@ -49,12 +47,10 @@ export {
   defineRoutes,
   type CompiledRoute,
   type CompiledRouteTable,
-  type MatchedRoute,
   type MatchedCompiledRoute,
   type CompiledRouteMatch,
   compileRouteTable,
   matchCompiledRouteTable,
-  matchRoute,
   buildCompiledRoutePath,
   compareRoutePatterns,
   compileRoutePatterns,
@@ -121,7 +117,6 @@ export {
   type SetupLinkCompletionResult,
   type PasskeyPersistenceResult,
   type RefreshSessionRotationResult,
-  type AccountDisableResult,
   type ClankyAccountStore,
 } from "./auth/store";
 export {

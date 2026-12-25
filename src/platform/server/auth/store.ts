@@ -134,10 +134,6 @@ export type RefreshSessionRotationResult =
   | { kind: "not_found" | "expired" | "client_mismatch" | "conflict" }
   | { kind: "replayed" | "disabled_user" | "missing_user"; familyId: string; userId?: string };
 
-export type AccountDisableResult =
-  | { kind: "disabled" | "already_disabled"; user: UserRecord }
-  | { kind: "not_found" | "owner_immutable" | "conflict" };
-
 export interface ClankyAccountStore {
   /** Required when OAuth is enabled; credentials must share account-store durability. */
   oauth?: OAuthStore;
@@ -218,6 +214,4 @@ export interface ClankyAccountStore {
   revokeRefreshFamily(familyId: string, revokedAt: string): Promise<void>;
   revokeRefreshSessionsForUser(userId: string, revokedAt: string): Promise<void>;
   deleteExpiredRefreshSessions?(nowIso: string): Promise<void>;
-
-  disableUser(id: string, disabledAt: string): Promise<AccountDisableResult>;
 }

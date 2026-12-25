@@ -51,24 +51,12 @@ function parseUpdateArgs(
       channel = value;
       continue;
     }
-    if (arg === "--version") {
+    if (arg === "--version" || arg.startsWith("--version=")) {
       if (version !== undefined) {
         return { exitCode: 1, error: "--version may only be specified once" };
       }
-      const value = args[index + 1];
-      if (!value || value.startsWith("-")) {
-        return { exitCode: 1, error: "--version requires a value" };
-      }
-      version = value;
-      index += 1;
-      continue;
-    }
-    if (arg.startsWith("--version=")) {
-      if (version !== undefined) {
-        return { exitCode: 1, error: "--version may only be specified once" };
-      }
-      const value = arg.slice("--version=".length);
-      if (!value) {
+      const value = arg === "--version" ? args[++index] : arg.slice("--version=".length);
+      if (!value || (arg === "--version" && value.startsWith("-"))) {
         return { exitCode: 1, error: "--version requires a value" };
       }
       version = value;

@@ -2,9 +2,8 @@
  * Bounded Mesh protocol for interactive terminal streams.
  */
 
-import { MESH_PROTOCOL_VERSION, type MeshProtocolVersion } from "./mesh-protocol";
+import type { MeshProtocolVersion } from "./mesh-protocol";
 
-export const MESH_TERMINAL_PROTOCOL_VERSION = MESH_PROTOCOL_VERSION;
 export type MeshTerminalProtocolVersion = MeshProtocolVersion;
 export const MESH_RETAINED_TERMINAL_CAPABILITY = "terminal-v3" as const;
 export const MESH_TERMINAL_SESSION_TTL_MS = 30 * 60 * 1000;

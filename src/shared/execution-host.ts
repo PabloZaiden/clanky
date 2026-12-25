@@ -173,24 +173,6 @@ export interface ExecutionNodeConfiguration {
   revision: number;
 }
 
-export const POSIX_EXECUTION_HOST_CAPABILITIES: ExecutionHostCapabilities = {
-  commandExecution: 1,
-  claudeHarness: EXECUTION_HOST_CAPABILITY_VERSIONS.claudeHarness,
-  htmlArtifacts: 1,
-  fileOperations: 2,
-  git: 2,
-  managedWorktrees: EXECUTION_HOST_CAPABILITY_VERSIONS.managedWorktrees,
-  interactiveTerminal: INTERACTIVE_TERMINAL_RETENTION_VERSION,
-  provisioning: 1,
-  environmentLifecycle: 1,
-  tcpTunnel: 1,
-  serverHealth: 1,
-  workspaceMcp: WORKSPACE_MCP_STDIO_VERSION,
-  workspaceSecrets: WORKSPACE_SECRETS_BASE_VERSION,
-  providerAuth: PROVIDER_AUTH_BASE_VERSION,
-  cliSessionImport: CLI_SESSION_IMPORT_BASE_VERSION,
-};
-
 export function normalizeExecutionHostPlatform(
   platform: string,
   architecture: string,
@@ -212,15 +194,6 @@ export function normalizeExecutionHostPlatform(
   };
 }
 
-export function getExecutionHostCapabilitiesForPlatform(
-  platform: ExecutionHostPlatform | null,
-): ExecutionHostCapabilities {
-  if (!platform) {
-    return {};
-  }
-  return { ...POSIX_EXECUTION_HOST_CAPABILITIES };
-}
-
 export function createExecutionHostRuntimeSnapshot(
   platform: string,
   architecture: string,
@@ -229,14 +202,11 @@ export function createExecutionHostRuntimeSnapshot(
     platform,
     architecture,
   );
+  // Persistence compares serialized snapshots, so keep directoryTree last.
+  const { directoryTree, ...capabilities } = EXECUTION_HOST_CAPABILITY_VERSIONS;
   return {
     platform: normalizedPlatform,
-    capabilities: {
-      ...getExecutionHostCapabilitiesForPlatform(normalizedPlatform),
-      ...(normalizedPlatform
-        ? { directoryTree: EXECUTION_HOST_CAPABILITY_VERSIONS.directoryTree }
-        : {}),
-    },
+    capabilities: normalizedPlatform ? { ...capabilities, directoryTree } : {},
   };
 }
 
@@ -517,12 +487,11 @@ export function getUnavailableGitCommandCapability(
   if (scope === "repository") {
     return null;
   }
-  const supportsWorktreeRpc = supportsGitRpc
-    && supportsExecutionHostCapability(
-      capabilities,
-      "managedWorktrees",
-      MANAGED_WORKTREES_BASE_VERSION,
-    );
+  const supportsWorktreeRpc = supportsExecutionHostCapability(
+    capabilities,
+    "managedWorktrees",
+    MANAGED_WORKTREES_BASE_VERSION,
+  );
   return supportsWorktreeRpc
     ? null
     : "managedWorktrees";

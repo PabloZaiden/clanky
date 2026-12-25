@@ -2,6 +2,7 @@
  * Session-lifetime observation and control contracts for owned harness work.
  */
 
+import type { SessionInfo } from "./conversation";
 import type { HarnessNativeReferences } from "./harness-events";
 import type { PromptInput } from "./harness-input";
 import type { ExecutionHostBinding } from "./execution-host";
@@ -37,11 +38,7 @@ export interface HarnessHistoryRecovery {
   createdAt: string;
   expiresAt: string;
   status: "exporting" | "pending" | "cleaning" | "complete";
-  previousSession?: {
-    id: string;
-    serverUrl?: string;
-    binding?: HarnessConversationBinding | null;
-  };
+  previousSession?: SessionInfo;
 }
 
 export interface HarnessCapabilities {

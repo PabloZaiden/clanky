@@ -1,4 +1,5 @@
-import { AuthBonusError, createPasswordAuth } from "@pablozaiden/webapp/auth";
+import { createPasswordAuth } from "@pablozaiden/webapp/auth";
+import { ceremonyResult as passwordResult } from "./ceremony-result";
 import type { ClankyAccountStore, UserRecord } from "./store";
 import { AuthError } from "./types";
 import { audit, createUserRecord, normalizeUsername } from "./users";
@@ -35,15 +36,6 @@ function loginVerifier(store: ClankyAccountStore, origin: string) {
     origins.set(origin, verifier);
   }
   return verifier;
-}
-
-async function passwordResult<T>(operation: () => Promise<T>): Promise<T> {
-  try {
-    return await operation();
-  } catch (error) {
-    if (error instanceof AuthBonusError) throw new AuthError(error.code, error.message, error.status);
-    throw error;
-  }
 }
 
 async function currentPasswordUser(store: ClankyAccountStore, id: string, version: number, authVersion: number): Promise<UserRecord> {

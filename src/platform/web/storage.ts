@@ -3,11 +3,8 @@ import { getDemoStorage } from "@/client-sdk/demo/storage";
 
 type StorageOperation = "get" | "set" | "remove";
 
-export type StorageFailureReason = "unavailable" | "error";
-
 export interface StorageFailure {
   ok: false;
-  reason: StorageFailureReason;
   error: Error;
 }
 
@@ -16,7 +13,6 @@ export type StorageWriteResult = { ok: true } | StorageFailure;
 
 export type StorageWarningCode =
   | "invalid-value"
-  | "encoding-failed"
   | "unavailable"
   | "read-failed"
   | "write-failed";
@@ -45,6 +41,10 @@ function reportWarning(key: string, code: StorageWarningCode, error?: Error): vo
     return;
   }
   reportedWarnings.add(signature);
+  if (code === "invalid-value") {
+    storageLogger.warn("Invalid browser storage value ignored.", { key, code });
+    return;
+  }
   storageLogger.warn("Browser storage operation failed.", {
     key,
     code,
@@ -52,25 +52,7 @@ function reportWarning(key: string, code: StorageWarningCode, error?: Error): vo
   });
 }
 
-export function warnStorageIssue(key: string, code: StorageWarningCode): void {
-  if (code === "invalid-value") {
-    const signature = `${code}:${key}`;
-    if (reportedWarnings.has(signature)) {
-      return;
-    }
-    reportedWarnings.add(signature);
-    storageLogger.warn("Invalid browser storage value ignored.", { key, code });
-    return;
-  }
-  if (code === "encoding-failed") {
-    const signature = `${code}:${key}`;
-    if (reportedWarnings.has(signature)) {
-      return;
-    }
-    reportedWarnings.add(signature);
-    storageLogger.warn("Browser storage value could not be encoded.", { key, code });
-    return;
-  }
+export function warnStorageIssue(key: string, code: "invalid-value"): void {
   reportWarning(key, code);
 }
 
@@ -79,7 +61,7 @@ function unavailableFailure(key: string): StorageFailure {
   if (typeof window !== "undefined") {
     reportWarning(key, "unavailable", error);
   }
-  return { ok: false, reason: "unavailable", error };
+  return { ok: false, error };
 }
 
 function resolveStorage(operation: StorageOperation, key: string, persistent = false): Storage | StorageFailure {
@@ -98,7 +80,7 @@ function resolveStorage(operation: StorageOperation, key: string, persistent = f
   } catch (value) {
     const error = toError(value);
     reportWarning(key, warningCodeFor(operation), error);
-    return { ok: false, reason: "error", error };
+    return { ok: false, error };
   }
 }
 
@@ -120,7 +102,7 @@ export function readStorage(key: string): StorageReadResult {
   } catch (value) {
     const error = toError(value);
     reportWarning(key, "read-failed", error);
-    return { ok: false, reason: "error", error };
+    return { ok: false, error };
   }
 }
 
@@ -139,7 +121,7 @@ export function writeStorage(key: string, value: string, options?: { persistent:
   } catch (value) {
     const error = toError(value);
     reportWarning(key, "write-failed", error);
-    return { ok: false, reason: "error", error };
+    return { ok: false, error };
   }
 }
 
@@ -158,6 +140,6 @@ export function removeStorage(key: string): StorageWriteResult {
   } catch (value) {
     const error = toError(value);
     reportWarning(key, "write-failed", error);
-    return { ok: false, reason: "error", error };
+    return { ok: false, error };
   }
 }

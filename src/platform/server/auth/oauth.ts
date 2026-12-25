@@ -51,7 +51,6 @@ function redirectResponse(location: string): Response {
 
 export function createOAuthService(input: OAuthConfig, accounts: ClankyAccountStore, runtime: RuntimeConfig, authentication: Authentication): OAuthService & {
   handleRequest(request: Request): Promise<Response | undefined>;
-  routePaths: readonly string[];
   consentPath: string;
 } {
   const config = validateOAuthConfig(input);
@@ -186,7 +185,7 @@ export function createOAuthService(input: OAuthConfig, accounts: ClankyAccountSt
       const state = parameters.get("state") ?? undefined;
       if (state !== undefined && state.length > 2048) oauthError("invalid_request", "State is too large");
       const scopes = oauthScopes(parameters.get("scope"));
-      const scopeDescriptions = await describeOAuthScopes(config, scopes);
+      const scopeDescriptions = describeOAuthScopes(config, scopes);
       const handle = `oauth_request_${randomToken()}`;
       await store.transaction(async (tx) => {
         await tx.deleteExpired(Date.now());
@@ -517,8 +516,5 @@ export function createOAuthService(input: OAuthConfig, accounts: ClankyAccountSt
   return {
     resource: config.resource, protectedResourceMetadataUrl: config.protectedResourceMetadataUrl,
     authenticate, handleRequest, consentPath: config.consentPath,
-    routePaths: Object.freeze([
-      `${config.prefix}/*`, ...(config.handleResource ? [config.resourcePath] : []),
-    ]),
   };
 }

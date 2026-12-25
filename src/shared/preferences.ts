@@ -8,6 +8,7 @@
  * @module types/preferences
  */
 
+import type { ModelConfig } from "./model";
 import type { VoiceTranslationLanguage } from "./voice";
 
 export interface TranslationSettings {
@@ -33,11 +34,7 @@ export function isValidIanaTimeZone(timezone: string): boolean {
 
 export interface QuickChatSettings {
   workspaceId: string;
-  model: {
-    providerID: string;
-    modelID: string;
-    variant: string;
-  } | null;
+  model: ModelConfig | null;
   useWorktree: boolean;
 }
 

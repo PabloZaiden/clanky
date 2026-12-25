@@ -1,5 +1,5 @@
 import type { ClientTicketRequest, ClientTicketResponse, CurrentUser } from "../contracts";
-import { authenticateApiKey, assertScopes } from "./auth/api-keys";
+import { authenticateApiKey } from "./auth/api-keys";
 import {
   getPasskeySessionUser,
   getPasskeySession,
@@ -11,7 +11,7 @@ import type { ClankyAccountStore } from "./auth/store";
 import { AuthError, type AuthenticatedRequestState } from "./auth/types";
 import { errorResponse, jsonResponse, requestBodyErrorResponse } from "@pablozaiden/webapp/server";
 import type { RuntimeConfig } from "./runtime-config";
-import type { RouteAuth, UserIdSelector, UserOwnedResource } from "./routes";
+import type { RouteAuth } from "./routes";
 
 export interface AuthenticationDependencies {
   store: ClankyAccountStore;
@@ -33,8 +33,6 @@ export interface Authentication {
   requireAdmin(auth: AuthenticatedRequestState): CurrentUser;
   requireOwner(auth: AuthenticatedRequestState): CurrentUser;
   assertUser(auth: AuthenticatedRequestState, userId: string): CurrentUser;
-  createFilterOwned(auth: AuthenticatedRequestState): <TResource extends UserOwnedResource>(resources: readonly TResource[]) => TResource[];
-  createRequireOwned(auth: AuthenticatedRequestState): <TResource extends UserOwnedResource>(resource: TResource | null | undefined) => TResource;
 }
 
 function bearerToken(req: Request): string | undefined {
@@ -48,34 +46,6 @@ function bearerToken(req: Request): string | undefined {
 
 export function scopesFromBearer(claims: { scope: string }): string[] {
   return claims.scope.split(/\s+/).filter(Boolean);
-}
-
-function ownedUserId<TResource>(resource: TResource, getUserId?: UserIdSelector<TResource>): string | undefined {
-  if (getUserId) {
-    return getUserId(resource);
-  }
-  if (typeof resource === "object" && resource !== null && "userId" in resource && typeof resource.userId === "string") {
-    return resource.userId;
-  }
-  throw new AuthError("route_misconfigured", "Owned resource helpers require a string userId field or a getUserId selector", 500);
-}
-
-function requireOwned<TResource extends UserOwnedResource>(auth: AuthenticatedRequestState, resource: TResource | null | undefined): TResource;
-function requireOwned<TResource>(auth: AuthenticatedRequestState, resource: TResource | null | undefined, getUserId: UserIdSelector<TResource>): TResource;
-function requireOwned<TResource>(auth: AuthenticatedRequestState, resource: TResource | null | undefined, getUserId?: UserIdSelector<TResource>): TResource {
-  const user = requireUser(auth);
-  const resourceUserId = resource ? ownedUserId(resource, getUserId) : undefined;
-  if (!resource || resourceUserId !== user.id) {
-    throw new AuthError("not_found", "Resource not found", 404);
-  }
-  return resource;
-}
-
-function filterOwned<TResource extends UserOwnedResource>(auth: AuthenticatedRequestState, resources: readonly TResource[]): TResource[];
-function filterOwned<TResource>(auth: AuthenticatedRequestState, resources: readonly TResource[], getUserId: UserIdSelector<TResource>): TResource[];
-function filterOwned<TResource>(auth: AuthenticatedRequestState, resources: readonly TResource[], getUserId?: UserIdSelector<TResource>): TResource[] {
-  const user = requireUser(auth);
-  return resources.filter((resource) => ownedUserId(resource, getUserId) === user.id);
 }
 
 function currentUser(auth: AuthenticatedRequestState): CurrentUser | undefined {
@@ -114,24 +84,6 @@ function assertUser(auth: AuthenticatedRequestState, userId: string): CurrentUse
   return user;
 }
 
-export function createFilterOwned(auth: AuthenticatedRequestState) {
-  function contextFilterOwned<TResource extends UserOwnedResource>(resources: readonly TResource[]): TResource[];
-  function contextFilterOwned<TResource>(resources: readonly TResource[], getUserId: UserIdSelector<TResource>): TResource[];
-  function contextFilterOwned<TResource>(resources: readonly TResource[], getUserId?: UserIdSelector<TResource>): TResource[] {
-    return filterOwned(auth, resources, getUserId as UserIdSelector<TResource>);
-  }
-  return contextFilterOwned;
-}
-
-export function createRequireOwned(auth: AuthenticatedRequestState) {
-  function contextRequireOwned<TResource extends UserOwnedResource>(resource: TResource | null | undefined): TResource;
-  function contextRequireOwned<TResource>(resource: TResource | null | undefined, getUserId: UserIdSelector<TResource>): TResource;
-  function contextRequireOwned<TResource>(resource: TResource | null | undefined, getUserId?: UserIdSelector<TResource>): TResource {
-    return requireOwned(auth, resource, getUserId as UserIdSelector<TResource>);
-  }
-  return contextRequireOwned;
-}
-
 export function requiresAuth(routeAuth: RouteAuth): boolean {
   return routeAuth !== "public" && routeAuth !== "optional";
 }
@@ -153,7 +105,7 @@ export function tokenError(error: unknown): Response {
   return jsonResponse({ error: "server_error", error_description: "An unexpected auth error occurred" }, { status: 500 });
 }
 
-export function authErrorResponse(error: unknown): Response {
+export function frameworkRouteErrorResponse(error: unknown): Response | undefined {
   const requestBodyFailure = requestBodyErrorResponse(error);
   if (requestBodyFailure) {
     return requestBodyFailure;
@@ -161,7 +113,11 @@ export function authErrorResponse(error: unknown): Response {
   if (error instanceof AuthError) {
     return errorResponse(error.status, error.code, error.message);
   }
-  return errorResponse(500, "request_failed", "Request failed");
+  return undefined;
+}
+
+export function authErrorResponse(error: unknown): Response {
+  return frameworkRouteErrorResponse(error) ?? errorResponse(500, "request_failed", "Request failed");
 }
 
 export function createAuthentication(dependencies: AuthenticationDependencies): Authentication {
@@ -242,9 +198,5 @@ export function createAuthentication(dependencies: AuthenticationDependencies): 
     requireAdmin,
     requireOwner,
     assertUser,
-    createFilterOwned,
-    createRequireOwned,
   };
 }
-
-export { assertScopes };

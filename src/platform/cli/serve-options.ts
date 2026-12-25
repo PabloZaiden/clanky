@@ -39,9 +39,9 @@ function environmentName(envPrefix: string, name: string): string {
 }
 
 function valueMatchesType(
-  value: WebAppServeOptionValue,
+  value: unknown,
   type: WebAppServeOptionType,
-): boolean {
+): value is WebAppServeOptionValue {
   return typeof value === type && (type !== "number" || Number.isFinite(value));
 }
 
@@ -107,15 +107,7 @@ function parsePersistedServeOption(
   definition: WebAppServeOptionDefinition,
   value: unknown,
 ): WebAppServeOptionValue {
-  if (
-    (definition.type === "string" && typeof value === "string")
-    || (definition.type === "boolean" && typeof value === "boolean")
-    || (
-      definition.type === "number"
-      && typeof value === "number"
-      && Number.isFinite(value)
-    )
-  ) {
+  if (valueMatchesType(value, definition.type)) {
     return value;
   }
   throw new Error(

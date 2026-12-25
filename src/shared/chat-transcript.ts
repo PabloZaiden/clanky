@@ -1,4 +1,4 @@
-import type { ChatConfig, ChatState } from "./chat";
+import type { ChatMetadata } from "./chat";
 import type { StreamPosition } from "./stream-position";
 import type { PersistedMessage, ConversationLogEntry } from "./conversation";
 import type { TranscriptMessage } from "./transcript-attachments";
@@ -8,9 +8,7 @@ import {
   type ToolCallRecord,
 } from "./tool-call";
 
-export type ChatTranscriptEntryKind = "message" | "tool" | "log";
-
-export type TranscriptEntryKind = ChatTranscriptEntryKind;
+export type TranscriptEntryKind = "message" | "tool" | "log";
 
 export type TranscriptEntryPayload = PersistedMessage | ConversationLogEntry | ToolCallRecord;
 
@@ -64,7 +62,7 @@ export function createTranscriptChangeSet(
 
 export interface ChatTranscriptStorageEntry {
   id: string;
-  kind: ChatTranscriptEntryKind;
+  kind: TranscriptEntryKind;
   timestamp: string;
   sequence: number;
   payload: unknown;
@@ -89,18 +87,8 @@ export interface ChatTranscript {
   nextCursor?: string;
 }
 
-export type ChatSnapshotState = Omit<ChatState, "messages" | "logs" | "toolCalls">;
-
-export interface ChatSnapshot {
-  config: ChatConfig;
-  state: ChatSnapshotState;
+export interface ChatSnapshot extends ChatMetadata {
   transcript: ChatTranscript;
-}
-
-export type TranscriptSnapshotMergeDirection = "refresh" | "older" | "full";
-
-export interface TranscriptSnapshotMergeOptions {
-  direction?: TranscriptSnapshotMergeDirection;
 }
 
 export function isCountedAssistantResponse(
@@ -120,8 +108,7 @@ function compareTranscriptRecords(
 
 export function mergeTranscriptSnapshot(
   current: ChatTranscript | null | undefined,
-  incoming: ChatTranscript,
-  options: TranscriptSnapshotMergeOptions = {},
+  older: ChatTranscript,
 ): ChatTranscript {
   if (
     !current
@@ -133,35 +120,25 @@ export function mergeTranscriptSnapshot(
       && current.toolCalls.length === 0
     )
   ) {
-    return incoming;
+    return older;
   }
 
-  const direction = options.direction ?? "refresh";
-  const olderPage = direction === "older";
-  const messages = olderPage
-    ? mergeTranscriptRecords(current.messages, incoming.messages)
-    : incoming.messages;
-  const logs = olderPage
-    ? mergeTranscriptRecords(current.logs, incoming.logs)
-    : incoming.logs;
-  const currentTools = new Map(current.toolCalls.map((tool) => [tool.id, tool]));
-  const toolCalls = olderPage
-    ? mergeTranscriptToolCalls(incoming.toolCalls, current.toolCalls)
-    : incoming.toolCalls.map((tool) => mergeToolCallDisplayData(currentTools.get(tool.id), tool));
+  const messages = mergeTranscriptIncomingRecords(older.messages, current.messages);
+  const logs = mergeTranscriptIncomingRecords(older.logs, current.logs);
+  const toolCalls = mergeTranscriptToolCalls(older.toolCalls, current.toolCalls);
   const loadedResponses = countAssistantResponses(messages);
-  const totalResponses = olderPage ? current.totalResponses : incoming.totalResponses;
+  const { totalResponses, openQuestionMessages } = current;
   const isPartial = loadedResponses < totalResponses;
-  const nextCursor = isPartial ? incoming.nextCursor : undefined;
-  const openQuestionMessages = (olderPage ? current : incoming).openQuestionMessages;
+  const nextCursor = isPartial ? older.nextCursor : undefined;
 
   return {
     messages,
     ...(openQuestionMessages?.length ? { openQuestionMessages } : {}),
     logs,
     toolCalls,
-    revision: olderPage ? current.revision : incoming.revision,
-    position: olderPage ? current.position : incoming.position,
-    totalEntries: olderPage ? current.totalEntries : incoming.totalEntries,
+    revision: current.revision,
+    position: current.position,
+    totalEntries: current.totalEntries,
     isPartial,
     loadedResponses,
     totalResponses,
@@ -175,20 +152,6 @@ function countAssistantResponses(messages: TranscriptMessage[]): number {
     (count, message) => count + (isCountedAssistantResponse(message) ? 1 : 0),
     0,
   );
-}
-
-export function mergeTranscriptRecords<T extends { id: string; timestamp: string }>(
-  current: T[],
-  incoming: T[],
-): T[] {
-  const merged = new Map<string, T>();
-  for (const item of incoming) {
-    merged.set(item.id, item);
-  }
-  for (const item of current) {
-    merged.set(item.id, item);
-  }
-  return Array.from(merged.values()).sort(compareTranscriptRecords);
 }
 
 export function mergeTranscriptIncomingRecords<T extends { id: string; timestamp: string }>(

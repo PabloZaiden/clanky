@@ -1,11 +1,11 @@
 import { link, mkdir, readFile, rename, rm } from "node:fs/promises";
-import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
   securePrivateDirectory,
   securePrivateChildFile,
   securePrivateFile,
 } from "@pablozaiden/webapp/server";
+import { errorCode } from "./errors";
 
 export interface JsonFileStoreLockOptions {
   timeoutMs?: number;
@@ -60,11 +60,6 @@ interface OwnedLock {
 
 type LockState = LockMetadata | "invalid" | undefined;
 type ReclaimState = ReclaimMetadata | "invalid" | undefined;
-
-function errorCode(error: unknown): string | undefined {
-  if (!error || typeof error !== "object" || !("code" in error)) return undefined;
-  return typeof error.code === "string" ? error.code : undefined;
-}
 
 function ensureFiniteOption(name: string, value: number, minimum: number): number {
   if (!Number.isFinite(value) || value < minimum) {
@@ -229,58 +224,26 @@ async function publishReclaimGate(
     owner: crypto.randomUUID(),
     expected,
   };
-  const candidate = lockCandidatePath(path);
-  let linked = false;
-  let operationError: unknown;
-  try {
-    await Bun.write(candidate, `${JSON.stringify(metadata)}\n`);
-    securePrivateChildFile(candidate, dirname(candidate));
-    try {
-      await link(candidate, path);
-      linked = true;
-      securePrivateChildFile(path, dirname(path));
-    } catch (error) {
-      if (errorCode(error) !== "EEXIST") operationError = error;
-    }
-  } catch (error) {
-    operationError = error;
-  }
-  let cleanupError: unknown;
-  try {
-    await rm(candidate, { force: true });
-  } catch (error) {
-    cleanupError = error;
-  }
-  if (cleanupError !== undefined) {
-    const errors: unknown[] = [cleanupError];
-    if (operationError !== undefined) errors.unshift(operationError);
-    if (linked) {
-      try {
-        await removeReclaimGate(path, metadata);
-      } catch (error) {
-        errors.push(error);
-      }
-    }
-    throw new AggregateError(errors, "Unable to create credentials lock reclaim gate");
-  }
-  if (operationError !== undefined) {
-    if (linked) {
-      try {
-        await removeReclaimGate(path, metadata);
-      } catch (cleanupPublishedError) {
-        throw new AggregateError(
-          [operationError, cleanupPublishedError],
-          "Unable to create credentials lock reclaim gate",
-        );
-      }
-    }
-    throw operationError;
-  }
+  const linked = await publishLockCandidate(
+    path,
+    metadata,
+    removeReclaimGate,
+    "Unable to create credentials lock reclaim gate",
+  );
   return linked ? metadata : undefined;
 }
 
 async function publishLock(path: string, metadata: LockMetadata): Promise<boolean> {
   if (await readReclaimMetadata(reclaimPathFor(path)) !== undefined) return false;
+  return publishLockCandidate(path, metadata, removePublishedLock, "Unable to create credentials lock");
+}
+
+async function publishLockCandidate<T extends LockMetadata>(
+  path: string,
+  metadata: T,
+  removePublished: (path: string, metadata: T) => Promise<void>,
+  failureMessage: string,
+): Promise<boolean> {
   const candidate = lockCandidatePath(path);
   let linked = false;
   let operationError: unknown;
@@ -308,22 +271,19 @@ async function publishLock(path: string, metadata: LockMetadata): Promise<boolea
     if (operationError !== undefined) errors.unshift(operationError);
     if (linked) {
       try {
-        await removePublishedLock(path, metadata);
+        await removePublished(path, metadata);
       } catch (error) {
         errors.push(error);
       }
     }
-    throw new AggregateError(errors, "Unable to create credentials lock");
+    throw new AggregateError(errors, failureMessage);
   }
   if (operationError !== undefined) {
     if (linked) {
       try {
-        await removePublishedLock(path, metadata);
+        await removePublished(path, metadata);
       } catch (cleanupPublishedError) {
-        throw new AggregateError(
-          [operationError, cleanupPublishedError],
-          "Unable to create credentials lock",
-        );
+        throw new AggregateError([operationError, cleanupPublishedError], failureMessage);
       }
     }
     throw operationError;
@@ -505,30 +465,11 @@ async function withFileLock<T>(
 }
 
 export function createJsonFileStore<T>(input: {
-  appDirectoryName?: string;
   fileName: string;
-  envHome?: string;
   parse(value: unknown): T;
-  home?: string;
-  stateDirectory?: () => string;
+  stateDirectory: () => string;
 }): JsonFileStore<T> {
-  const stateDir = () => {
-    if (input.stateDirectory) {
-      return input.stateDirectory();
-    }
-    const explicit = input.envHome ? process.env[input.envHome]?.trim() : undefined;
-    const home = input.home ?? (
-      process.env["HOME"]?.trim()
-      || homedir()
-    );
-    if (explicit) return explicit;
-    if (!home) throw new Error("HOME is not set");
-    if (!input.appDirectoryName) {
-      throw new Error("appDirectoryName is required when stateDirectory is not configured");
-    }
-    return join(home, input.appDirectoryName);
-  };
-  const filePath = () => join(stateDir(), input.fileName);
+  const filePath = () => join(input.stateDirectory(), input.fileName);
   return {
     async read() {
       try {

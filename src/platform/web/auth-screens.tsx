@@ -34,74 +34,56 @@ export function PasskeyAuthScreen({ status, apiKeysEnabled, refresh }: { status:
     }
   }, [canLogin, canAuthenticateWithPasskey]);
 
-  async function register(endpoint: "bootstrap" | "owner-setup") {
+  async function authenticate(operation: () => Promise<void>) {
     setBusy(true);
     setError(undefined);
     try {
+      await operation();
+      await refresh();
+      window.location.reload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function register(endpoint: "bootstrap" | "owner-setup") {
+    return authenticate(async () => {
       const body = endpoint === "bootstrap" ? JSON.stringify({ username }) : "{}";
       const options = await appJson<RegistrationOptions>(`/api/passkey-auth/${endpoint}/options`, { method: "POST", body });
       const credential = await startRegistration({ optionsJSON: options });
       await appJson(`/api/passkey-auth/${endpoint}/verify`, { method: "POST", body: JSON.stringify(credential) });
-      await refresh();
-      window.location.reload();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
-  async function login() {
-    setBusy(true);
-    setError(undefined);
-    try {
+  function login() {
+    return authenticate(async () => {
       const options = await appJson<AuthenticationOptions>("/api/passkey-auth/authentication/options", { method: "POST", body: "{}" });
       const credential = await startAuthentication({ optionsJSON: options });
       await appJson("/api/passkey-auth/authentication/verify", { method: "POST", body: JSON.stringify(credential) });
-      await refresh();
-      window.location.reload();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
-  async function loginWithApiKey(event: FormEvent<HTMLFormElement>) {
+  function loginWithApiKey(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const normalizedApiKey = apiKey.trim();
     if (!normalizedApiKey) {
       return;
     }
-    setBusy(true);
-    setError(undefined);
-    try {
-      await appJson("/api/passkey-auth/api-key", { method: "POST", body: JSON.stringify({ apiKey: normalizedApiKey }) });
-      await refresh();
-      window.location.reload();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
+    return authenticate(() => appJson<void>("/api/passkey-auth/api-key", {
+      method: "POST", body: JSON.stringify({ apiKey: normalizedApiKey }),
+    }));
   }
 
-  async function loginWithPassword(event: FormEvent<HTMLFormElement>) {
+  function loginWithPassword(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setBusy(true);
-    setError(undefined);
-    try {
+    return authenticate(async () => {
       await appJson("/api/auth/password/login", {
         method: "POST", body: JSON.stringify({ username, password }),
       });
       setPassword("");
-      await refresh();
-      window.location.reload();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
   function chooseMode(next: typeof mode) {

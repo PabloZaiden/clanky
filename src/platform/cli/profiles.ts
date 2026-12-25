@@ -29,10 +29,7 @@ export interface CliProfileStore {
 }
 
 export interface CliProfileStoreOptions {
-  appDirectoryName: string;
-  envHome?: string;
-  home?: string;
-  stateDirectory?: () => string;
+  stateDirectory: () => string;
 }
 
 const DEFAULT_PROFILE = "default";
@@ -67,10 +64,7 @@ function parseProfileIndex(value: unknown): CliProfileIndex {
 
 export function createCliProfileStore(input: CliProfileStoreOptions): CliProfileStore {
   const indexStore = createJsonFileStore<CliProfileIndex>({
-    appDirectoryName: input.appDirectoryName,
     fileName: "profiles.json",
-    envHome: input.envHome,
-    home: input.home,
     stateDirectory: input.stateDirectory,
     parse: parseProfileIndex,
   });
@@ -91,12 +85,7 @@ export function createCliProfileStore(input: CliProfileStoreOptions): CliProfile
     let store = credentialStores.get(profileName);
     if (!store) {
       store = createDeviceCredentialsStore({
-        appDirectoryName: join(input.appDirectoryName, "profiles", profileName),
-        envHome: input.envHome,
-        home: input.home,
-        stateDirectory: input.stateDirectory
-          ? () => join(input.stateDirectory!(), "profiles", profileName)
-          : undefined,
+        stateDirectory: () => join(input.stateDirectory(), "profiles", profileName),
       });
       credentialStores.set(profileName, store);
     }
@@ -115,9 +104,7 @@ export function createCliProfileStore(input: CliProfileStoreOptions): CliProfile
           profiles: [...new Set([...current.profiles, profileName])].sort(),
         }));
       },
-      async clear() {
-        await store.clear();
-      },
+      clear: store.clear,
       withLock: store.withLock,
     };
   }

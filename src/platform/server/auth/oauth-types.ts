@@ -43,9 +43,6 @@ export interface OAuthConfig {
   scopes: Readonly<Record<string, string>>;
   /** Minimal resource-discovery/challenge scopes; defaults to the described scopes. */
   resourceScopes?: readonly string[];
-  /** Resolve application-owned dynamic scope names to human-readable descriptions. */
-  resolveScopes?: (requestedScopes: readonly string[]) =>
-    false | Readonly<Record<string, string>> | Promise<false | Readonly<Record<string, string>>>;
   /** Same-origin UI path, optionally with a canonical #/view route; request is added to URL search, preserving the hash. */
   consentPath: string;
   /** Authenticated presentation data only; authorizeConsent must validate the chosen approval independently. */

@@ -1,5 +1,6 @@
 import { createServer } from "node:net";
 import type { WebAppServerCommand } from "./create-web-app-cli";
+import { errorCode } from "./errors";
 
 interface ProcessCommandResult {
   status: number;
@@ -23,11 +24,6 @@ export interface ServerProcessPlatform {
     environment: Record<string, string | undefined>;
     logFd: number;
   }): ReturnType<typeof Bun.spawn>;
-}
-
-function errorCode(error: unknown): string | undefined {
-  if (!error || typeof error !== "object" || !("code" in error)) return undefined;
-  return typeof error.code === "string" ? error.code : undefined;
 }
 
 async function readProcessStream(

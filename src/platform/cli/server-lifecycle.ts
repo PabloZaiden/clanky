@@ -22,6 +22,7 @@ import type {
 } from "./create-web-app-cli";
 import { createJsonFileStore, type JsonFileStore } from "./credentials";
 import type { CliEnvironment } from "./environment-auth";
+import { errorCode, errorMessage } from "./errors";
 import type { CliCommandResult } from "./runtime";
 import { createServerProcessPlatform } from "./server-process-platform";
 import {
@@ -74,15 +75,6 @@ interface ServerLifecyclePaths {
   dataDir: string;
   pidPath: string;
   logPath: string;
-}
-
-function errorCode(error: unknown): string | undefined {
-  if (!error || typeof error !== "object" || !("code" in error)) return undefined;
-  return typeof error.code === "string" ? error.code : undefined;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -902,14 +894,15 @@ async function runServeUp<TAppContext>(
   });
 }
 
-async function runServeDown<TAppContext>(
+async function resolveDetachedServerConfig<TAppContext>(
   input: CreateWebAppCliOptions<TAppContext>,
   context: WebAppCliCommandContext<TAppContext>,
-): Promise<CliCommandResult> {
-  const parsed = parseServeUpArgs(context.args, undefined, "serve down");
+  commandName: "serve down" | "serve status",
+): Promise<RuntimeConfig | CliCommandResult> {
+  const parsed = parseServeUpArgs(context.args, undefined, commandName);
   if ("exitCode" in parsed) return parsed;
   if (parsed.development) {
-    return { exitCode: 1, error: "serve down does not accept --dev" };
+    return { exitCode: 1, error: `${commandName} does not accept --dev` };
   }
   const environment = overrideEnvironment(context.environment, input.envPrefix, parsed);
   const appDirectoryName = resolveAppDirectoryName(input.envPrefix, input.appDirectoryName);
@@ -920,8 +913,17 @@ async function runServeDown<TAppContext>(
     environment,
   });
   if (config.port === 0) {
-    return { exitCode: 1, error: "serve down requires a fixed configured port" };
+    return { exitCode: 1, error: `${commandName} requires a fixed configured port` };
   }
+  return config;
+}
+
+async function runServeDown<TAppContext>(
+  input: CreateWebAppCliOptions<TAppContext>,
+  context: WebAppCliCommandContext<TAppContext>,
+): Promise<CliCommandResult> {
+  const config = await resolveDetachedServerConfig(input, context, "serve down");
+  if ("exitCode" in config) return config;
   const serverPidStore = pidStore(config.dataDir);
   return await serverPidStore.withLock!(async () => {
     const stored = await serverPidStore.read();
@@ -941,22 +943,8 @@ async function runServeStatus<TAppContext>(
   input: CreateWebAppCliOptions<TAppContext>,
   context: WebAppCliCommandContext<TAppContext>,
 ): Promise<CliCommandResult> {
-  const parsed = parseServeUpArgs(context.args, undefined, "serve status");
-  if ("exitCode" in parsed) return parsed;
-  if (parsed.development) {
-    return { exitCode: 1, error: "serve status does not accept --dev" };
-  }
-  const environment = overrideEnvironment(context.environment, input.envPrefix, parsed);
-  const appDirectoryName = resolveAppDirectoryName(input.envPrefix, input.appDirectoryName);
-  const config = await resolveRuntimeConfig({
-    appName: input.appName,
-    envPrefix: input.envPrefix,
-    appDirectoryName,
-    environment,
-  });
-  if (config.port === 0) {
-    return { exitCode: 1, error: "serve status requires a fixed configured port" };
-  }
+  const config = await resolveDetachedServerConfig(input, context, "serve status");
+  if ("exitCode" in config) return config;
   const paths = lifecyclePaths(config);
   const store = pidStore(config.dataDir);
   return await store.withLock!(async () => {
@@ -1045,10 +1033,6 @@ export async function runServeCommand<TAppContext>(
     exitCode: 1,
     error: `Unknown serve command: ${action}; expected up, down, status, or config`,
   };
-}
-
-export function serveCommandUsage(): string {
-  return "serve [up|down|status|config] [options]";
 }
 
 export { serveCommandDescription };

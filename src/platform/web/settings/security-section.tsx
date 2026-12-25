@@ -15,7 +15,6 @@ import { PasswordSection } from "./password-section";
 export interface SecuritySectionProps {
   config: WebAppConfigResponse;
   refresh: () => Promise<void>;
-  setError: (error: string | undefined) => void;
 }
 
 export function SecuritySection({ config, refresh }: SecuritySectionProps) {

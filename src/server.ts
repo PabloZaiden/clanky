@@ -347,13 +347,10 @@ async function initializeMeshWorkerRuntime(): Promise<void> {
 }
 
 async function completeStartup(
+  appServer: WebAppServer<ClankyRealtimeEvent>,
   server: Server<WebAppWebSocketData>,
-  options: { startBackgroundWorkers?: boolean } = {},
+  startBackgroundWorkers: boolean,
 ): Promise<void> {
-  const appServer = app;
-  if (!appServer) {
-    throw new Error("Clanky web app server is unavailable during startup");
-  }
   const serverUrl = new URL(server.url);
   const localManagedCredentialBaseUrl = getLocalManagedCredentialBaseUrl(
     serverUrl.hostname,
@@ -364,7 +361,7 @@ async function completeStartup(
       localBaseUrl: localManagedCredentialBaseUrl,
     });
   }
-  if (options.startBackgroundWorkers !== false) {
+  if (startBackgroundWorkers) {
     automationScheduler.start();
     startMeshWorkerReconciliation();
     startChatTrashMaintenance();
@@ -784,9 +781,7 @@ export async function getWebAppServer(
           await chatProviderRecovery.start();
           await cleanupRetiredTaskResources();
         }
-        await completeStartup(server, {
-          startBackgroundWorkers: !meshWorker,
-        });
+        await completeStartup(appServer, server, !meshWorker);
         if (!meshWorker) stopPullRequestRefresh = startChatPullRequestRefresh();
       },
       beforeStop: async () => {

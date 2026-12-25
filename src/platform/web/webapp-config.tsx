@@ -20,7 +20,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isLogLevelName(value: unknown): boolean {
+export function isLogLevelName(value: unknown): value is WebAppConfigResponse["logLevel"]["level"] {
   return typeof value === "string" && VALID_LOG_LEVELS.includes(value as WebAppConfigResponse["logLevel"]["level"]);
 }
 
@@ -151,11 +151,10 @@ function ServerWebAppConfigProvider({ children }: { children: ReactNode }) {
   return <WebAppConfigContext.Provider value={state}>{children}</WebAppConfigContext.Provider>;
 }
 
-function useExternalSessionSnapshot(client: WebAppExternalClient): WebAppExternalSession;
-function useExternalSessionSnapshot(client?: WebAppExternalClient): WebAppExternalSession | undefined;
-function useExternalSessionSnapshot(client?: WebAppExternalClient): WebAppExternalSession | undefined {
-  const subscribe = useCallback((listener: () => void) => client?.session.subscribe(listener) ?? (() => {}), [client]);
-  const snapshot = useCallback(() => client ? validateExternalSession(client.session.getSnapshot()) : undefined, [client]);
+/** External state is local presentation state and does not imply a server role. */
+function useExternalSessionSnapshot(client: WebAppExternalClient): WebAppExternalSession {
+  const subscribe = useCallback((listener: () => void) => client.session.subscribe(listener), [client]);
+  const snapshot = useCallback(() => validateExternalSession(client.session.getSnapshot()), [client]);
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
@@ -176,9 +175,4 @@ export function WebAppConfigProvider({ children }: { children: ReactNode }) {
   return client
     ? <ExternalWebAppConfigProvider client={client}>{children}</ExternalWebAppConfigProvider>
     : <ServerWebAppConfigProvider>{children}</ServerWebAppConfigProvider>;
-}
-
-/** External state is local presentation state and does not imply a server role. */
-export function useExternalClientSession(): WebAppExternalSession | undefined {
-  return useExternalSessionSnapshot(getWebAppExternalClient());
 }

@@ -6,20 +6,13 @@ import { SettingsFieldRow } from "@pablozaiden/webapp/web";
 
 const KILL_SERVER_COUNTDOWN_SECONDS = 15;
 
-function computeProgressPercent(countdown: number, total: number): number {
-  return total <= 0 ? 0 : (countdown / total) * 100;
-}
-
-function useCountdownReload(active: boolean, onComplete: () => void, durationSeconds = KILL_SERVER_COUNTDOWN_SECONDS): { countdown: number; progressPercent: number } {
-  const [countdown, setCountdown] = useState(durationSeconds);
+function useCountdownReload(active: boolean, onComplete: () => void): { countdown: number; progressPercent: number } {
+  const [countdown, setCountdown] = useState(KILL_SERVER_COUNTDOWN_SECONDS);
 
   useEffect(() => {
-    if (!active) {
-      setCountdown(durationSeconds);
-      return;
-    }
+    setCountdown(KILL_SERVER_COUNTDOWN_SECONDS);
+    if (!active) return;
 
-    setCountdown(durationSeconds);
     const interval = window.setInterval(() => {
       setCountdown((previous) => {
         const next = previous - 1;
@@ -33,11 +26,11 @@ function useCountdownReload(active: boolean, onComplete: () => void, durationSec
     }, 1000);
 
     return () => window.clearInterval(interval);
-  }, [active, durationSeconds, onComplete]);
+  }, [active, onComplete]);
 
   return {
     countdown,
-    progressPercent: computeProgressPercent(countdown, durationSeconds),
+    progressPercent: (countdown / KILL_SERVER_COUNTDOWN_SECONDS) * 100,
   };
 }
 
