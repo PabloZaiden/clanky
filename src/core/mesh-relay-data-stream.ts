@@ -4,8 +4,7 @@
  * A data stream is one logical Mesh request or socket. It is dialled with a
  * broker-issued ticket, consumes the `stream.ready` handshake frame, and then
  * carries opaque text and binary frames that the relay forwards byte for
- * byte. Everything the stream owns — timers, listeners, and the physical
- * socket — is released exactly once by `dispose()`.
+ * byte.
  */
 
 import { utf8ByteLength } from "@/shared/encoding";
@@ -274,7 +273,7 @@ export class MeshRelayDataStream {
     }
   }
 
-  /** Release listeners and reject any pending read exactly once. */
+  /** Detach listeners and resolve a pending read with the closed item. */
   dispose(): void {
     if (this.disposed) {
       return;

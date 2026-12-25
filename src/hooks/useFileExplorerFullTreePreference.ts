@@ -1,7 +1,3 @@
-/**
- * Hook for managing the file explorer full-tree loading preference.
- */
-
 import { useCallback, useEffect, useRef } from "react";
 import { createLogger } from "@pablozaiden/webapp/web";
 import { apiRequest } from "../lib/api-client";

@@ -1,8 +1,4 @@
 import { workspaceOperation } from "../workspace-delegation";
-/**
- * Scheduled-automation CRUD API routes.
- */
-
 import { defineRoutes } from "@/platform/server";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { CreateAutomationRequestSchema, UpdateAutomationRequestSchema } from "@/contracts/schemas";

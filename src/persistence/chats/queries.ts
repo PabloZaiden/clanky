@@ -1,7 +1,3 @@
-/**
- * Specialized query operations for chats persistence.
- */
-
 import {
   isAutomationRunActiveStatus,
   isChatActiveForWorkerUpdate,

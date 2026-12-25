@@ -1,7 +1,3 @@
-/**
- * Shared hook for fetching available models for a workspace.
- */
-
 import { useEffect, useState } from "react";
 import type { ModelInfo } from "@/contracts";
 import { log } from "@pablozaiden/webapp/web";

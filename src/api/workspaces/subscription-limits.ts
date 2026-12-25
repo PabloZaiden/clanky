@@ -1,7 +1,3 @@
-/**
- * Workspace routes for reading and refreshing standalone provider subscription limits.
- */
-
 import { defineRoutes } from "@/platform/server";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { WorkspaceSubscriptionLimitsResponseSchema } from "@/contracts/schemas/harness-usage";

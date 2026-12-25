@@ -3,19 +3,6 @@ import {
   RestartAutomaticWorkspacesRequestSchema,
   RestartAutomaticWorkspacesResponseSchema,
 } from "@/contracts/schemas";
-/**
- * Settings API endpoints for Clanky.
- * 
- * This module provides endpoints for:
- * - Starting restart jobs for automatic workspaces
- * - Resetting database
- * 
- * Note: Server settings and connection management are now per-workspace.
- * Use the workspace API to get/update server settings and test connections
- * for a specific workspace.
- * 
- * @module api/settings
- */
 
 import { createLogger } from "@pablozaiden/webapp/server";
 import { isDomainError } from "../domain/domain-error";
@@ -25,16 +12,6 @@ import { parseAndValidate } from "./validation";
 
 const log = createLogger("api:settings");
 
-/**
- * Settings API routes.
- * 
- * Provides endpoints for Clanky-specific management:
- * - POST /api/settings/restart-automatic-workspaces - Restart automatic workspaces
- * - POST /api/settings/reset-all - Reset application data
- * 
- * Note: Global server settings and connection reset endpoints have been removed.
- * Server settings and connection management are now per-workspace via the workspace API.
- */
 export const settingsRoutes = defineRoutes({
   "/api/settings/restart-automatic-workspaces": {
     auth: "owner",

@@ -1,18 +1,4 @@
 import { defineRoutes, type RouteContext } from "@/platform/server";
-/**
- * User preferences API routes.
- *
- * - GET/PUT /api/preferences/last-model
- * - GET/PUT /api/preferences/last-directory
- * - GET/PUT /api/preferences/github-username
- * - GET/PUT /api/preferences/markdown-rendering
- * - GET/PUT /api/preferences/file-explorer-full-tree
- * - GET/PUT /api/preferences/quick-chat
- * - GET/PUT /api/preferences/scheduler-timezone
- *
- * @module api/models/preferences-routes
- */
-
 import { createLogger } from "@pablozaiden/webapp/server";
 import { isDomainError } from "../../domain/domain-error";
 import { preferencesManager } from "../../core/preferences-manager";
@@ -51,9 +37,6 @@ function logPreferenceSaveFailure(preference: string, error: unknown): void {
   });
 }
 
-/**
- * Preferences API routes.
- */
 export const preferencesRoutes = defineRoutes({
   "/api/preferences/agent-instructions": {
     auth: "user",
@@ -231,11 +214,6 @@ export const preferencesRoutes = defineRoutes({
       GET: { description: "Read the last-used model.", requestSchema: undefined, querySchema: undefined, automation: { policy: "read" } },
       PUT: { requestSchema: SetLastModelRequestSchema, querySchema: undefined, automation: { policy: "write" } },
     },
-    /**
-     * GET /api/preferences/last-model - Get the last used model.
-     *
-     * @returns ModelConfig object or null if none set
-     */
     async GET(_req: Request, _ctx: RouteContext): Promise<Response> {
       const lastModel = await preferencesManager.getLastModel();
       return Response.json(lastModel ?? null);
@@ -286,24 +264,11 @@ export const preferencesRoutes = defineRoutes({
       GET: { description: "Read the last-selected directory.", requestSchema: undefined, querySchema: undefined, automation: { policy: "read" } },
       PUT: { requestSchema: SetLastDirectoryRequestSchema, querySchema: undefined, automation: { policy: "write" } },
     },
-    /**
-     * GET /api/preferences/last-directory - Get the last used working directory.
-     *
-     * @returns Directory path string or null if none set
-     */
     async GET(_req: Request, _ctx: RouteContext): Promise<Response> {
       const lastDirectory = await preferencesManager.getLastDirectory();
       return Response.json(lastDirectory ?? null);
     },
 
-    /**
-     * PUT /api/preferences/last-directory - Set the last used working directory.
-     *
-     * Request Body:
-     * - directory (required): Absolute path to the directory
-     *
-     * @returns Success response
-     */
     async PUT(req: Request, _ctx): Promise<Response> {
       const result = await parseAndValidate(SetLastDirectoryRequestSchema, req);
       if (!result.success) {
@@ -372,24 +337,11 @@ export const preferencesRoutes = defineRoutes({
       GET: { description: "Read the markdown rendering preference.", requestSchema: undefined, querySchema: undefined, automation: { policy: "read" } },
       PUT: { requestSchema: SetMarkdownRenderingRequestSchema, querySchema: undefined, automation: { policy: "write" } },
     },
-    /**
-     * GET /api/preferences/markdown-rendering - Get markdown rendering preference.
-     *
-     * @returns Boolean indicating if markdown rendering is enabled
-     */
     async GET(_req: Request, _ctx: RouteContext): Promise<Response> {
       const enabled = await preferencesManager.getMarkdownRenderingEnabled();
       return Response.json({ enabled });
     },
 
-    /**
-     * PUT /api/preferences/markdown-rendering - Set markdown rendering preference.
-     *
-     * Request Body:
-     * - enabled (required): Boolean - true to enable, false to disable
-     *
-     * @returns Success response
-     */
     async PUT(req: Request, _ctx): Promise<Response> {
       const result = await parseAndValidate(SetMarkdownRenderingRequestSchema, req);
       if (!result.success) {
@@ -420,24 +372,11 @@ export const preferencesRoutes = defineRoutes({
       GET: { description: "Read the full-tree file explorer preference.", requestSchema: undefined, querySchema: undefined, automation: { policy: "read" } },
       PUT: { requestSchema: SetFileExplorerFullTreeRequestSchema, querySchema: undefined, automation: { policy: "write" } },
     },
-    /**
-     * GET /api/preferences/file-explorer-full-tree - Get file explorer loading preference.
-     *
-     * @returns Boolean indicating if the explorer should load the full tree at once
-     */
     async GET(_req: Request, _ctx: RouteContext): Promise<Response> {
       const enabled = await preferencesManager.getFileExplorerFullTreeEnabled();
       return Response.json({ enabled });
     },
 
-    /**
-     * PUT /api/preferences/file-explorer-full-tree - Set file explorer loading preference.
-     *
-     * Request Body:
-     * - enabled (required): Boolean - true to load the full tree at once, false for lazy loading
-     *
-     * @returns Success response
-     */
     async PUT(req: Request, _ctx): Promise<Response> {
       const result = await parseAndValidate(SetFileExplorerFullTreeRequestSchema, req);
       if (!result.success) {

@@ -37,7 +37,6 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 .DS_Store
 
 # Clanky data directory (Docker volume mountable)
-# Keep .gitkeep files but ignore all data
 data/*
 
 # Clanky planning directory

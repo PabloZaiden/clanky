@@ -90,7 +90,6 @@ test("parent-linked subagent chats stay out of standalone listings, appear in pa
     expect(invalidParentResponse.status).toBe(404);
     await invalidParentResponse.body?.cancel().catch(() => {});
 
-    // Create the standalone parent chat in Workspace A.
     const parent = (await application.json<ChatSummary>("/api/chats", {
       method: "POST",
       body: JSON.stringify({

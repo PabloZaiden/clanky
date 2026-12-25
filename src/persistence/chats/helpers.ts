@@ -1,7 +1,3 @@
-/**
- * Internal helpers for the chats persistence layer.
- */
-
 import type { Chat, ChatConfig, ChatSource, ChatState } from "@/shared";
 import type { PersistedMessage } from "@/shared/conversation";
 import { DEFAULT_CHAT_CONFIG } from "@/shared/chat";

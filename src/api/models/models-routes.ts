@@ -1,16 +1,6 @@
 import { defineRoutes } from "@/platform/server";
 import { RecentWorkspaceModelResponseSchema } from "@/contracts/schemas";
 import { ModelVariantsQuerySchema, WorkspaceQuerySchema } from "../route-schemas";
-/**
- * Models listing API routes.
- *
- * - GET /api/models/variants - Get available variants for one model
- * - GET /api/models/recent - Get most recently used chat model for a workspace (including Trash)
- * - GET /api/models - Get available AI models for a workspace
- *
- * @module api/models/models-routes
- */
-
 import { createLogger } from "@pablozaiden/webapp/server";
 import { chatManager } from "../../core/chat-manager";
 import {
@@ -22,9 +12,6 @@ import { workspaceOperation } from "../workspace-delegation";
 
 const log = createLogger("api:models");
 
-/**
- * Models API routes.
- */
 export const modelsRoutes = defineRoutes({
   "/api/models/variants": {
     delegation: workspaceOperation("workspace"),
@@ -34,16 +21,6 @@ export const modelsRoutes = defineRoutes({
     operations: {
       GET: { requestSchema: undefined, querySchema: ModelVariantsQuerySchema, automation: { policy: "read" } },
     },
-    /**
-     * GET /api/models/variants - Get lazily discovered variants for one model.
-     *
-     * Query Parameters:
-     * - workspaceId (required): Workspace containing the model
-     * - modelID (required): Model ID selected by the client
-     * - providerID (optional, ignored): Provider comes from workspace settings
-     *
-     * @returns Object with variants array
-     */
     async GET(req: Request, _ctx): Promise<Response> {
       const url = new URL(req.url);
       const workspaceId = url.searchParams.get("workspaceId");
@@ -135,16 +112,6 @@ export const modelsRoutes = defineRoutes({
     operations: {
       GET: { requestSchema: undefined, querySchema: WorkspaceQuerySchema, automation: { policy: "read" } },
     },
-    /**
-     * GET /api/models - Get available AI models.
-     *
-     * Fetches the list of available AI models using provider-aware discovery.
-     *
-     * Query Parameters:
-     * - workspaceId (required): Workspace to query
-     *
-     * @returns Array of ModelInfo objects with provider and model details
-     */
     async GET(req: Request, _ctx): Promise<Response> {
       const url = new URL(req.url);
       const workspaceId = url.searchParams.get("workspaceId");
@@ -153,7 +120,6 @@ export const modelsRoutes = defineRoutes({
         return errorResponse("missing_workspace_id", "workspaceId query parameter is required");
       }
 
-      // Get workspace-specific server settings
       const workspace = await requireWorkspace(workspaceId);
       if (workspace instanceof Response) {
         return workspace;

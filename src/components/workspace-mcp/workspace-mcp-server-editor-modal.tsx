@@ -1,7 +1,3 @@
-/**
- * Modal form for adding or editing a workspace-scoped remote MCP server.
- */
-
 import { useEffect, useState, type FormEvent } from "react";
 import {
   CheckboxField,

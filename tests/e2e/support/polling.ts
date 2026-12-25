@@ -13,9 +13,6 @@ export interface PollUntilOptions<T> {
   formatLastObserved?: (value: T) => string;
 }
 
-/**
- * Poll an asynchronous observation until its predicate succeeds.
- */
 export function pollUntil<T, U extends T>(
   probe: (signal: AbortSignal) => T | Promise<T>,
   predicate: (value: T) => value is U,

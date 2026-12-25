@@ -1,9 +1,5 @@
 import { workspaceOperation } from "../workspace-delegation";
 import { executionAutomation } from "../execution-automation";
-/**
- * Scheduled-automation run and deterministic code-test API routes.
- */
-
 import { defineRoutes } from "@/platform/server";
 import { createLogger } from "@pablozaiden/webapp/server";
 import type { AutomationRun, AutomationRunStatus } from "@/shared/automation";

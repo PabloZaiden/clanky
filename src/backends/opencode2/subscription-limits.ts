@@ -1,7 +1,3 @@
-/**
- * Maps OpenCode Console usage limits into normalized subscription limits.
- */
-
 import type { UsageLimitsInfo } from "@opencode/client";
 import type { SubscriptionLimitItem, SubscriptionLimitsSnapshot } from "@/shared/harness-usage";
 import {

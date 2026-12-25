@@ -1,8 +1,3 @@
-/**
- * MarkdownRenderer component for rendering markdown content.
- * Uses react-markdown for client-side rendering with GFM support.
- */
-
 import Markdown, { type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { createContext, memo, useContext, useMemo, type ComponentPropsWithoutRef, type ReactNode } from "react";
@@ -95,9 +90,7 @@ function MarkdownCode({
 }
 
 export interface MarkdownRendererProps {
-  /** Markdown content to render */
   content: string;
-  /** Additional CSS classes for the container */
   className?: string;
   /** Body typography; code blocks retain their technical output size. */
   textSize?: "technical" | "body";
@@ -116,8 +109,6 @@ export interface MarkdownRendererProps {
  * Renders markdown content as React elements using react-markdown.
  * Supports GitHub Flavored Markdown features including tables, strikethrough,
  * task lists, autolinks, and Mermaid fenced code blocks.
- * 
- * When rawMode is true, displays the raw markdown text in a preformatted block.
  */
 export const MarkdownRenderer = memo(function MarkdownRenderer({
   content,
@@ -177,7 +168,6 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
     return null;
   }
 
-  // Raw mode: display raw markdown text in a preformatted block
   if (rawMode) {
       return (
         <div

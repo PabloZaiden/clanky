@@ -1,7 +1,3 @@
-/**
- * OSC 52 clipboard sequence parsing utilities.
- */
-
 import { OSC_52_SEQUENCE_START, OSC_SEQUENCE_BELL, OSC_SEQUENCE_STRING_TERMINATOR } from "./constants";
 
 export interface ClipboardSequenceResult {

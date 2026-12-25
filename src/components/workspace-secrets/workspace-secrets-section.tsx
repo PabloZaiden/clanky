@@ -1,7 +1,3 @@
-/**
- * Workspace Settings section for managing workspace-scoped saved secrets.
- */
-
 import { useState } from "react";
 import {
   ConfirmModal,

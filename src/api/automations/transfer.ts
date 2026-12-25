@@ -1,9 +1,5 @@
 import { workspaceOperation } from "../workspace-delegation";
 import { executionAutomation } from "../execution-automation";
-/**
- * Scheduled-automation transfer API routes.
- */
-
 import { defineRoutes } from "@/platform/server";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { AutomationTransferPayloadSchema } from "@/contracts/schemas";

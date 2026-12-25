@@ -1,8 +1,3 @@
-/**
- * Compositor hook for managing the terminal WebSocket connection and I/O.
- * Delegates to focused sub-hooks for socket state, sending, output, resize, and lifecycle.
- */
-
 import type React from "react";
 import type { Terminal } from "@xterm/xterm";
 import type { FitAddon } from "@xterm/addon-fit";

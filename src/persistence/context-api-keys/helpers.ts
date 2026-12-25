@@ -1,7 +1,3 @@
-/**
- * Row conversion helpers for Clanky's managed context-key associations.
- */
-
 import {
   MANAGED_CONTEXT_TYPES,
   type ManagedContextType,

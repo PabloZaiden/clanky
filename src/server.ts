@@ -1,7 +1,3 @@
-/**
- * Main server startup for the Clanky web application.
- */
-
 import type { Server } from "bun";
 import { writeFile } from "node:fs/promises";
 import { homedir } from "node:os";

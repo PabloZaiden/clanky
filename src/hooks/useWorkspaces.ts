@@ -1,8 +1,3 @@
-/**
- * Hook for managing workspaces.
- * Provides CRUD operations for workspaces and fetches workspace list.
- */
-
 import { useCallback, useState } from "react";
 import type {
   PublicWorkspace,
@@ -17,23 +12,17 @@ import { apiRequest, readApiResponse, requestApiResponse } from "../lib/api-clie
 import { isTransientGatewayError } from "../lib/api-error";
 
 export interface UseWorkspacesResult {
-  /** List of workspaces */
   workspaces: PublicWorkspace[];
-  /** Whether workspaces are being loaded */
   loading: boolean;
-  /** Error message if any */
   error: string | null;
   /** Non-transient error when initial workspace list load failed before any data loaded */
   initialLoadError: string | null;
   /** Whether a create/update/delete operation is in progress */
   saving: boolean;
-  /** Refresh the workspaces list */
   refresh: () => Promise<void>;
-  /** Create a new workspace */
   createWorkspace: (request: CreateWorkspaceRequest, controllerId?: string) => Promise<Workspace | null>;
   /** Update a workspace */
   updateWorkspace: (id: string, request: string | UpdateWorkspaceRequest) => Promise<Workspace | null>;
-  /** Delete a workspace */
   deleteWorkspace: (id: string, options?: DeleteWorkspaceRequest) => Promise<{ success: boolean; error?: string }>;
   /** Pull latest changes for the workspace default branch */
   pullLatestChanges: (
@@ -42,10 +31,6 @@ export interface UseWorkspacesResult {
   ) => Promise<{ success: boolean; defaultBranch?: string; currentBranch?: string; error?: string }>;
 }
 
-/**
- * Hook for managing workspaces.
- * Provides CRUD operations for workspaces.
- */
 export function useWorkspaces(): UseWorkspacesResult {
   const log = createLogger("useWorkspaces");
   const { warning: notifyWarning } = useToast();
@@ -73,7 +58,6 @@ export function useWorkspaces(): UseWorkspacesResult {
     await query.refresh();
   }, [query.refresh]);
 
-  // Create a new workspace
   const createWorkspace = useCallback(async (request: CreateWorkspaceRequest, controllerId?: string): Promise<Workspace | null> => {
     try {
       setSaving(true);
@@ -127,7 +111,6 @@ export function useWorkspaces(): UseWorkspacesResult {
     }
   }, [mutate]);
 
-  // Delete a workspace
   const deleteWorkspace = useCallback(async (
     id: string,
     options: DeleteWorkspaceRequest = {},

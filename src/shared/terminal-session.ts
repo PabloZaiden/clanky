@@ -45,7 +45,6 @@ export interface TerminalSessionConfig {
  * Persistent workspace terminal session runtime state.
  */
 export interface TerminalSessionState {
-  /** Current session status */
   status: TerminalSessionStatus;
   /** Last time a connection was established */
   lastConnectedAt?: string;

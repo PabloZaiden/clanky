@@ -60,7 +60,6 @@ export type MacWorkerPermissionPreflightWorkerMessage =
   | { type: "complete" }
   | { type: "error"; error: string };
 
-/** Options for the worker-owned macOS permission preflight. */
 export interface MacWorkerPermissionPreflightOptions
   extends MacWorkerPermissionPreflightRequest {
   output(message: string): void;

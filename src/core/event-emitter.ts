@@ -1,9 +1,3 @@
-/**
- * Simple event emitter for Clanky.
- * A minimal pub/sub implementation for internal event handling.
- * No external dependencies - uses native patterns.
- */
-
 import type {
   AutomationEvent,
   ChatEvent,
@@ -40,10 +34,6 @@ export type MeshStateEvent = {
 type EventHandler<T> = (event: T, context: EventContext) => void;
 type Unsubscribe = () => void;
 
-/**
- * Simple typed event emitter.
- * Provides basic pub/sub functionality for domain events.
- */
 export class SimpleEventEmitter<T> {
   private handlers = new Set<EventHandler<T>>();
 
@@ -58,9 +48,6 @@ export class SimpleEventEmitter<T> {
     };
   }
 
-  /**
-   * Emit an event to all subscribers.
-   */
   emit(event: T, context: EventContext = { userId: getExecutionOwnerUserId() }): void {
     for (const handler of this.handlers) {
       try {
@@ -78,27 +65,15 @@ export class SimpleEventEmitter<T> {
  */
 export const serverEventEmitter = new SimpleEventEmitter<ServerEvent>();
 
-/**
- * Global event emitter instance for chat events.
- */
 export const chatEventEmitter = new SimpleEventEmitter<ChatEvent>();
 export const clientActionEventEmitter = new SimpleEventEmitter<
   ControlUiActionEvent | LiveVoiceActivityEvent | LiveVoiceSnapshotRequestEvent
 >();
 
-/**
- * Global event emitter instance for scheduled automation events.
- */
 export const automationEventEmitter = new SimpleEventEmitter<AutomationEvent>();
 
-/**
- * Global event emitter instance for terminal session events.
- */
 export const terminalSessionEventEmitter = new SimpleEventEmitter<TerminalSessionEvent>();
 
-/**
- * Global event emitter instance for provisioning job events.
- */
 export const provisioningEventEmitter = new SimpleEventEmitter<ProvisioningEvent>();
 
 /**

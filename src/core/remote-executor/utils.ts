@@ -1,7 +1,3 @@
-/**
- * Internal utility helpers for command execution.
- */
-
 import { CommandOutputLimitError } from "../command-executor";
 
 export function quoteShell(value: string): string {

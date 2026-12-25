@@ -1,7 +1,3 @@
-/**
- * Narrow helpers shared by scheduled-automation API route modules.
- */
-
 import type { ModelConfig } from "@/shared/model";
 import { isModelEnabled } from "../../core/model-discovery";
 import { errorResponse, requireWorkspace } from "../helpers";

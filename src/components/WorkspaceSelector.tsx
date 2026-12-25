@@ -1,23 +1,13 @@
-/**
- * WorkspaceSelector component for selecting existing workspaces.
- * 
- * Provides a dropdown to select an existing workspace.
- * Workspace creation is available from the Dashboard.
- */
-
 import type { ChangeEvent } from "react";
 import type { Workspace } from "@/shared/workspace";
 import { useWorkspaceExecutionTargets } from "../hooks/workspace-server-settings";
 import { getWorkspaceDisplayName, getWorkspaceServerLabel } from "../lib/workspace-label";
 
 export interface WorkspaceSelectorProps {
-  /** List of available workspaces */
   workspaces: Workspace[];
   /** Whether workspaces are loading */
   loading?: boolean;
-  /** Currently selected workspace ID */
   selectedWorkspaceId?: string;
-  /** Callback when workspace selection changes */
   onSelect: (workspaceId: string | null, directory: string) => void;
   /** Error message from workspace operations */
   error?: string | null;
@@ -35,7 +25,6 @@ export function WorkspaceSelector({
 }: WorkspaceSelectorProps) {
   const { targets: executionTargets } = useWorkspaceExecutionTargets();
 
-  // Handle workspace selection from dropdown
   function handleWorkspaceChange(e: ChangeEvent<HTMLSelectElement>) {
     const value = e.target.value;
     

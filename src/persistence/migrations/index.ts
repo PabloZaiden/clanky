@@ -1727,22 +1727,20 @@ export function runMigrations(
   ensureMigrationsTable(db);
 
   const appliedVersions = getAppliedVersions(db);
+  // The immutable baseline recreates retired tables on every startup.
   if (appliedVersions.has(RETIRE_TASKS_MIGRATION_VERSION)) {
     db.transaction(() => dropLegacyTaskTables(db))();
   }
   if (appliedVersions.has(RENAME_AUTOMATIONS_MIGRATION_VERSION)) {
-    // The immutable baseline recreates the old empty tables on every startup.
     db.transaction(() => dropLegacyAutomationTables(db))();
   }
   if (appliedVersions.has(RETIRE_EXECUTION_TRANSPORT_MIGRATION_VERSION)) {
-    // The immutable baseline recreates retired empty tables on startup.
     db.transaction(() => dropRetiredExecutionTables(db))();
   }
   if (
     appliedVersions.has(MULTI_RELAY_PAIRING_MIGRATION_VERSION)
     && tableExists(db, "mesh_controller_relay_pairing")
   ) {
-    // The unchanged baseline schema recreates the retired table on startup.
     db.transaction(() => migrateControllerRelays(db))();
   }
   const pendingMigrations = migrations

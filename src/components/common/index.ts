@@ -1,7 +1,3 @@
-/**
- * Central export for all common components.
- */
-
 export { Button } from "@pablozaiden/webapp/web";
 export { BackBar } from "./BackBar";
 export { StateText } from "./StateText";

@@ -161,7 +161,6 @@ export async function ensureBranch(
     throw new BranchMismatchError(verification.currentBranch, expectedBranch);
   }
 
-  // Auto-checkout requested - check for uncommitted changes first
   const hasChanges = await hasUncommittedChanges(executor, directory);
   if (hasChanges) {
     throw new Error(

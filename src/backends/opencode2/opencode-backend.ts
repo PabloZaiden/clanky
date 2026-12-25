@@ -1,7 +1,3 @@
-/**
- * Native runtime 2 facade.
- */
-
 import type {
   Backend, BackendConnectionConfig, CreateSessionOptions, ResumeSessionOptions, AgentSession, AgentResponse,
   ConfigOption, PromptInput,

@@ -48,7 +48,6 @@ export function useWorkspaceServerSettings(workspaceId: string | null) {
     setError,
   );
 
-  // Fetch when workspace changes
   useEffect(() => {
     if (workspaceId) {
       refresh();

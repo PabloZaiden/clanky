@@ -1,7 +1,3 @@
-/**
- * Read-only git repository query operations.
- */
-
 import type { CommandExecutor } from "../command-executor";
 import { log } from "@pablozaiden/webapp/server";
 import { joinExecutionPath, resolveExecutionPathFromDirectory } from "../execution-path";

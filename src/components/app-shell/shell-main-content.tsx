@@ -114,23 +114,18 @@ export interface ShellMainContentProps {
   pullLatestWorkspaceChanges: (workspaceId: string, repository?: string) => Promise<void>;
   pullingLatestWorkspaceIds: ReadonlySet<string>;
 
-  // Workspace create
   workspaceCreate: UseWorkspaceCreateResult;
 
-  // Workspace settings
   workspaceSettings: UseWorkspaceSettingsShellResult;
 
   // Provisioning
   provisioning: UseProvisioningJobResult;
   workerUpdates: UseWorkerUpdateJobsResult;
 
-  // Toast
   toast: import("@pablozaiden/webapp/web").ToastService;
 
-  // Chat actions
   getChatActions: (chat: Chat) => import("@pablozaiden/webapp/web").ActionMenuItem[];
 
-  // Privacy preference
   showPrivateItems: boolean;
 }
 

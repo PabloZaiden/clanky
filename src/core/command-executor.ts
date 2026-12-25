@@ -4,9 +4,6 @@
  * that works both locally and on Mesh execution hosts.
  */
 
-/**
- * Result of a command execution.
- */
 import {
   isAbsoluteExecutionPath,
   normalizeExecutionRoot,
@@ -45,9 +42,6 @@ export interface CommandResult {
   termination?: CommandTerminationOutcome;
 }
 
-/**
- * Options for command execution.
- */
 export interface CommandOptions {
   /** Working directory for the command */
   cwd?: string;
@@ -280,25 +274,17 @@ export interface CommandExecutor {
   ): Promise<WorkerCliSessionOperationResult>;
 
   /**
-   * Execute a shell command.
-   * @param command - The command to execute (e.g., "git status")
-   * @param args - Arguments to pass to the command
-   * @param options - Execution options (cwd, timeout, env overrides)
-   * @returns The command result with stdout, stderr, and exit code
+   * Pass the executable and arguments separately, e.g. `exec("git", ["status"])`.
    */
   exec(command: string, args: string[], options?: CommandOptions): Promise<CommandResult>;
 
   /**
-   * Check if a file exists.
    * @param path - Absolute path to the file
-   * @returns true if the file exists
    */
   fileExists(path: string): Promise<boolean>;
 
   /**
-   * Check if a directory exists.
    * @param path - Absolute path to the directory
-   * @returns true if the directory exists
    */
   directoryExists(path: string): Promise<boolean>;
 
@@ -312,7 +298,6 @@ export interface CommandExecutor {
   /**
    * Stream a file's raw bytes without buffering the full file in memory.
    * @param path - Absolute path to the file
-   * @param options - Streaming options
    * @returns A byte stream, or null if the file cannot be streamed
    */
   streamFile(path: string, options?: FileStreamOptions): Promise<ReadableStream<Uint8Array> | null>;
@@ -320,8 +305,6 @@ export interface CommandExecutor {
   /**
    * Write raw bytes from a stream without buffering the full content in memory.
    * @param path - Absolute path to the file
-   * @param stream - Byte stream to write
-   * @param options - Streaming write options
    */
   writeFileStream?(
     path: string,
@@ -340,7 +323,6 @@ export interface CommandExecutor {
   /**
    * List files in a directory.
    * @param path - Absolute path to the directory
-   * @param options - Listing options
    * @returns Array of file/directory names in the directory
    */
   listDirectory(path: string, options?: FileSystemListOptions): Promise<string[]>;
@@ -375,7 +357,6 @@ export interface CommandExecutor {
    * Write content to a file on the server.
    * Creates the file if it doesn't exist, overwrites if it does.
    * @param path - Absolute path to the file
-   * @param content - The content to write
    * @returns true if the write was successful
    */
   writeFile(path: string, content: string): Promise<boolean>;

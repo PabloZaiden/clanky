@@ -1,7 +1,3 @@
-/**
- * Hook for sending keyboard input to the terminal.
- */
-
 import { useCallback } from "react";
 import type React from "react";
 import {

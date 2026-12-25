@@ -2,17 +2,12 @@ import type { CurrentUser } from "@/platform/contracts";
 import type { TerminalBridge } from "./terminal";
 import type { CollaborationSocketBridge } from "../../client-sdk/collaboration/socket";
 
-/**
- * WebSocket client data attached to each connection.
- * Stored in the WebSocket's data property for per-connection state.
- */
 export interface WebSocketData {
   workspaceProxy?: CollaborationSocketBridge;
   /** Canonical terminal session ID */
   terminalSessionId?: string;
   /** Client supports flow-controlled screen restoration */
   terminalRestore?: boolean;
-  /** Whether this socket is a terminal transport socket */
   terminalMode?: boolean;
   /** Whether this socket is the CLI live-preview bridge */
   previewBridgeMode?: boolean;
@@ -29,7 +24,6 @@ export interface WebSocketData {
   terminalBridge?: TerminalBridge;
   /** Whether this socket relays a Mesh terminal session on the execution peer */
   meshTerminalMode?: boolean;
-  /** Mesh terminal session identifier */
   meshTerminalSessionId?: string;
   /** Mesh terminal session bearer token */
   meshTerminalSessionToken?: string;

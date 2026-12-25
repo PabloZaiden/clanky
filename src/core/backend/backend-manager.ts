@@ -89,10 +89,6 @@ interface OperationConnection {
   close: () => Promise<void>;
 }
 
-/**
- * Backend manager supporting multiple workspace connections.
- * Each workspace can have its own server settings and connection.
- */
 class BackendManager {
   /** Map of workspace ID to connection state (for workspace-level operations) */
   private connections = new Map<string, WorkspaceConnectionState>();
@@ -101,7 +97,6 @@ class BackendManager {
   /** In-flight teardown results keyed by the conversation backend owner. */
   private readonly conversationDisconnects = new Map<string, PendingConversationDisconnect>();
   private readonly operationConnections = new Map<Backend, OperationConnection>();
-  /** Map of workspace execution key to command executor. */
   private commandExecutors = new Map<string, CachedCommandExecutor>();
   private readonly pendingExecutionHosts = new Set<PendingExecutionHost>();
   private initialized = false;
@@ -175,9 +170,6 @@ class BackendManager {
     };
   }
 
-  /**
-   * Create a backend instance for the configured agent provider.
-   */
   private createBackendForSettings(
     settings: RuntimeServerSettings,
     workspaceOptions?: WorkspaceBackendOptions,
@@ -323,10 +315,6 @@ class BackendManager {
     }
   }
 
-  /**
-   * Initialize the backend manager.
-   * No longer loads global settings - settings are per-workspace.
-   */
   async initialize(): Promise<void> {
     if (this.initialized) {
       return;
@@ -649,7 +637,6 @@ class BackendManager {
     for (const pending of this.pendingExecutionHosts) {
       pending.invalidated = true;
     }
-    // Reset all workspace-level connections
     for (const [workspaceId, state] of this.connections) {
       if (await this.closeWorkspaceBackend(workspaceId, state)) {
         if (this.connections.get(workspaceId) === state) this.connections.delete(workspaceId);
@@ -663,7 +650,6 @@ class BackendManager {
       errors.push(error);
     }
 
-    // Reset all conversation-level connections
     for (const contextId of this.conversationConnections.keys()) {
       const disconnected = await this.disconnectConversation(contextId);
       if (!disconnected) {
@@ -747,10 +733,6 @@ class BackendManager {
   /**
    * Validate that a directory exists and report whether it is a git repository.
    * Workspace creation decides whether the reported Git capability is required.
-   *
-   * @param settings - Server settings to use for connection
-   * @param directory - The directory to validate
-   * @returns Object with success flag, isGitRepo boolean, directoryExists boolean, and optional error message
    */
   async validateRemoteDirectory(
     settings: ServerSettings,
@@ -802,9 +784,6 @@ class BackendManager {
     }
   }
 
-  /**
-   * Get connection status for a specific workspace.
-   */
   async getWorkspaceStatus(workspaceId: string): Promise<import("@/shared/settings").ConnectionStatus> {
     const workspace = await getWorkspace(workspaceId);
     const state = this.connections.get(workspaceId);
@@ -867,10 +846,6 @@ class BackendManager {
   }
 
   /**
-   * Get server settings for a workspace.
-   *
-   * @param workspaceId - The workspace ID
-   * @returns The server settings for the workspace
    * @throws Error if workspace not found
    */
   async getWorkspaceSettings(workspaceId: string): Promise<RuntimeServerSettings> {
@@ -900,10 +875,6 @@ class BackendManager {
    *
    * The actual directory binding happens later when conversation runtime calls
    * backend.connect() in setupSession() with the worktree directory.
-   *
-   * @param contextId - The conversation ID
-   * @param workspaceId - The workspace ID (for settings lookup)
-   * @returns A Backend instance dedicated to this conversation
    */
   getConversationBackend(contextId: string, workspaceId: string): Backend {
     this.assertAcceptingConnections();
@@ -918,7 +889,6 @@ class BackendManager {
       return existing.backend;
     }
 
-    // Create a new dedicated backend for this conversation
     const workspaceState = this.connections.get(workspaceId);
     if (!workspaceState) {
       throw new Error(
@@ -1051,9 +1021,6 @@ class BackendManager {
     return await this.disconnectConversation(chatId);
   }
 
-  /**
-   * Get a CommandExecutor for running deterministic commands/files via execution settings.
-   */
   async getCommandExecutor(workspaceId: string, directory?: string): Promise<CommandExecutor> {
     const state = this.connections.get(workspaceId);
     if (!state) {
@@ -1114,9 +1081,6 @@ class BackendManager {
     return executor;
   }
 
-  /**
-   * Get a CommandExecutor for running commands/files via execution settings.
-   */
   async getCommandExecutorAsync(workspaceId: string, directory: string): Promise<CommandExecutor> {
     await this.ensureWorkspaceState(workspaceId);
 
@@ -1231,7 +1195,4 @@ class BackendManager {
   }
 }
 
-/**
- * Global backend manager singleton.
- */
 export const backendManager = new BackendManager();

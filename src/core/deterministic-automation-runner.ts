@@ -18,7 +18,6 @@ import { promptDeterministicAutomation } from "./deterministic-automation-prompt
 
 const log = createLogger("deterministic-automation-runner");
 
-/** Minimum Node.js major version required on the workspace host. */
 const MIN_NODE_MAJOR_VERSION = 24;
 const RUNNER_CLEANUP_TIMEOUT_MS = 10_000;
 const HOST_TEMP_DIRECTORY_PATTERN = /^\/tmp\/clanky-automation\.[A-Za-z0-9_-]+$/;
@@ -521,10 +520,6 @@ if (CONTROL_MODE) {
 }
 `;
 
-// ---------------------------------------------------------------------------
-// Node.js version validation
-// ---------------------------------------------------------------------------
-
 /**
  * Verify that the workspace host has Node.js >= MIN_NODE_MAJOR_VERSION.
  * Throws if Node.js is absent or too old.
@@ -545,10 +540,6 @@ export async function assertNodeVersionOnHost(executor: CommandExecutor): Promis
     );
   }
 }
-
-// ---------------------------------------------------------------------------
-// Runner launch
-// ---------------------------------------------------------------------------
 
 export interface LaunchRunnerOptions {
   run: AutomationRun;

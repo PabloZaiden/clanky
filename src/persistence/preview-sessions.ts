@@ -1,7 +1,3 @@
-/**
- * Preview session persistence layer.
- */
-
 import type { PreviewSession, PreviewSessionStatus } from "@/shared";
 import type { ExecutionHostBinding } from "@/shared";
 import { createLogger } from "@pablozaiden/webapp/server";

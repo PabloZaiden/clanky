@@ -608,7 +608,6 @@ test.concurrent("private workspace-scoped Mesh worker supports provider auth sta
     }))}`;
     const base = `/api/execution-hosts/mesh/${encodeURIComponent(scopedSourceId)}/provider-auth`;
 
-    // Status works on the private workspace worker and reports Codex sign-in is supported.
     const statusBefore = await meshJsonRequest<ExecutionHostProviderAuthResponse>(
       controller,
       `${base}?providers=codex`,
@@ -619,7 +618,6 @@ test.concurrent("private workspace-scoped Mesh worker supports provider auth sta
     expect(statusBefore.body.providers[0]?.state).toBe("unauthenticated");
     expect(statusBefore.body.providers[0]?.signInSupported).toBe(true);
 
-    // Interactive Codex ChatGPT device-code sign-in completes on the private workspace worker.
     const started = await meshJsonRequest<ProviderAuthSessionSnapshot>(
       controller,
       `${base}/sessions`,

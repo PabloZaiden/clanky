@@ -1,7 +1,3 @@
-/**
- * Git worktree operations.
- */
-
 import type { CommandExecutor } from "../command-executor";
 import { log } from "@pablozaiden/webapp/server";
 import { runGitCommand, gitError, resolveGitDirectory } from "./git-core";

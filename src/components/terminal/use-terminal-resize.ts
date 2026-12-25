@@ -1,7 +1,3 @@
-/**
- * Hooks for sending terminal resize events and syncing the terminal dimensions.
- */
-
 import { useCallback } from "react";
 import type { Terminal } from "@xterm/xterm";
 import type { FitAddon } from "@xterm/addon-fit";

@@ -1,7 +1,3 @@
-/**
- * Hooks for writing terminal output.
- */
-
 import { useCallback } from "react";
 import type { Terminal } from "@xterm/xterm";
 import { createLogger } from "@pablozaiden/webapp/web";

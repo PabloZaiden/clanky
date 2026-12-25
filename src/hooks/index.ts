@@ -1,7 +1,3 @@
-/**
- * Central export for all hooks.
- */
-
 export { useChats, type UseChatsResult } from "./useChats";
 export {
   isDocumentVisible,

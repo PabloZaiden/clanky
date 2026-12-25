@@ -1,7 +1,3 @@
-/**
- * Hooks for sending data over an application terminal channel.
- */
-
 import { useCallback } from "react";
 import { createLogger, type WebAppDuplex } from "@pablozaiden/webapp/web";
 

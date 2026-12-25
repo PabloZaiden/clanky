@@ -246,7 +246,6 @@ test("workspace secrets API, interactive auto-resolution, multiline PEM, rotatio
     expect(afterConcurrent).toEqual({ name: "concurrent-new", value: "value-v2" });
     await application.json<{ deleted: true }>(concurrentPath, { method: "DELETE" });
 
-    // Select a connected Copilot model.
     const models = (await application.json<Array<{ providerID: string; modelID: string; connected: boolean }>>(
       `/api/models?workspaceId=${encodeURIComponent(workspace.id)}`,
     )).data;

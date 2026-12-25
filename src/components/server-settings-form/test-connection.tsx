@@ -1,5 +1,3 @@
-/** Test connection action and result display. */
-
 import { useState } from "react";
 import { Button } from "../common";
 import { FormGroup, SettingsFieldRow } from "@pablozaiden/webapp/web";

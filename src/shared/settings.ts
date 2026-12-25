@@ -134,18 +134,14 @@ export function getServerLabel(
 export interface ConnectionStatus {
   /** Whether workspace connection is healthy */
   connected: boolean;
-  /** Selected agent provider */
   provider: AgentProvider;
   adapter: HarnessAdapter;
-  /** Selected transport */
   transport: ExecutionHostRef["kind"];
   /** Provider capability list */
   capabilities: string[];
   /** Connected server URL, when applicable */
   serverUrl?: string;
-  /** Whether target workspace directory exists */
   directoryExists?: boolean;
-  /** Whether target workspace is a git repository */
   isGitRepo?: boolean;
   /** Error message if connection check failed */
   error?: string;

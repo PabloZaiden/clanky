@@ -58,7 +58,6 @@ export function FocusModeBar({
           <CloseIcon className="text-(--wapp-primary)" />
         </Button>}
 
-        {/* Modifier toggles */}
         <Button preserveFocus
           variant={terminalModifiers.ctrl ? "primary" : "ghost"}
           size="xs"
@@ -99,7 +98,6 @@ export function FocusModeBar({
           </Button>
         )}
 
-        {/* Special keys */}
         <Button preserveFocus variant="ghost" size="xs" className={btnClass} onClick={() => sendEncodedTerminalKey("Escape")}>
           esc
         </Button>
@@ -116,7 +114,6 @@ export function FocusModeBar({
           <ActionIcon name="space" size="size-4" />
         </Button>
 
-        {/* Arrow keys */}
         <Button preserveFocus variant="ghost" size="xs" className={btnClass} aria-label="Arrow left" onClick={() => sendEncodedTerminalKey("ArrowLeft")}>
           <ArrowUpIcon className="-rotate-90 text-(--wapp-primary)" />
         </Button>
@@ -130,7 +127,6 @@ export function FocusModeBar({
           <ArrowUpIcon className="rotate-90 text-(--wapp-primary)" />
         </Button>
 
-        {/* Actions */}
         <Button preserveFocus variant="ghost" size="xs" className={btnClass} onClick={sendCtrlC}>
           ^C
         </Button>

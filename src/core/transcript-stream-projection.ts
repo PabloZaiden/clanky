@@ -43,11 +43,9 @@ export interface TranscriptStreamProjectionLimits {
 }
 
 /**
- * Shared in-memory transcript projection for conversation and automation-run streams.
- *
  * Domain owners still decide when to persist and how to publish state. This
  * class owns only indexed collections, eviction, and incremental change
- * tracking so those two stream consumers cannot drift apart.
+ * tracking.
  */
 export class TranscriptStreamProjection {
   readonly changes = new TranscriptChangeTracker();

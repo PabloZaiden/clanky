@@ -1,7 +1,3 @@
-/**
- * Workspace Settings MCP Servers category panel.
- */
-
 import { useState } from "react";
 import {
   ConfirmModal,

@@ -1,7 +1,3 @@
-/**
- * Shared terminal readiness and output constants.
- */
-
 export const SESSION_READY_POLL_INTERVAL_MS = 100;
 export const DEFAULT_SESSION_READY_TIMEOUT_MS = 15_000;
 export const OSC_52_SEQUENCE_START = "\u001b]52;";

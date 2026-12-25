@@ -16,9 +16,6 @@ import { SELECT_WORKSPACES } from "./queries";
 
 const log = createLogger("persistence:workspaces");
 
-/**
- * Create a new workspace.
- */
 export async function createWorkspace(workspace: Workspace): Promise<void> {
   log.debug("Creating workspace", { id: workspace.id, name: workspace.name, directory: workspace.directory });
   await getSqlConnection().transaction(async (db) => {
@@ -30,9 +27,6 @@ export async function createWorkspace(workspace: Workspace): Promise<void> {
   log.info("Workspace created", { id: workspace.id, name: workspace.name });
 }
 
-/**
- * Get a workspace by ID.
- */
 export async function getWorkspace(id: string, db: SqlExecutor = getSqlConnection()): Promise<Workspace | null> {
   log.debug("Getting workspace", { id });
   const userId = await requireResourcePersistenceUserId("workspace", id, id, db);
@@ -48,9 +42,6 @@ export async function getWorkspace(id: string, db: SqlExecutor = getSqlConnectio
   return workspace;
 }
 
-/**
- * Update a workspace.
- */
 export async function updateWorkspace(
   id: string,
   updates: Partial<Pick<
@@ -165,9 +156,6 @@ async function updateWorkspaceFields(
   return updated;
 }
 
-/**
- * Delete a workspace by ID.
- */
 export async function deleteWorkspace(id: string): Promise<boolean> {
   if (getCollaborationActor()?.kind === "guest") {
     throw new DomainError("collaboration_admin_forbidden", "Collaborators cannot delete workspaces.");
