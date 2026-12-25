@@ -12,10 +12,13 @@ function isNearBottom(element: HTMLElement): boolean {
 
 // A size query around the history makes WebKit restyle every message on every
 // frame of a sidebar toggle. Only the breakpoint and scrollbar affect the CSS.
+// Measure the parent shell for data-narrow so mounting or resizing the sibling
+// minimap rail cannot oscillate the 600px breakpoint.
 function fitTranscript(container: HTMLElement) {
   const width = container.offsetWidth;
+  const shellWidth = container.parentElement?.offsetWidth || width;
   const scrollbar = `${width - container.clientWidth}px`;
-  container.toggleAttribute("data-narrow", width < 600);
+  container.toggleAttribute("data-narrow", shellWidth < 600);
   if (container.style.getPropertyValue("--thread-scrollbar") !== scrollbar) {
     container.style.setProperty("--thread-scrollbar", scrollbar);
   }
@@ -255,6 +258,9 @@ export function useStickyBottomScroll(dependencies: DependencyList, readingWindo
     if (observer && content) {
       observer.observe(content);
       observer.observe(container);
+      if (container.parentElement) {
+        observer.observe(container.parentElement);
+      }
     }
 
     return () => {
