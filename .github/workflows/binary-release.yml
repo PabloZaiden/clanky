@@ -155,20 +155,25 @@ jobs:
           path: /opt/clanky-apple-toolchain
           key: apple-linux-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Configuration/apple-linux-toolchain.json') }}
 
-      - name: Install Apple Linux build toolchain and Darwin SDK
+      - name: Install Apple Linux build toolchain, Darwin SDK, and repo dependencies
         env:
           CLANKY_APPLE_DARWIN_SDK_URL: ${{ secrets.CLANKY_APPLE_DARWIN_SDK_URL }}
-        run: .devcontainer/install-apple-toolchain.sh --install-sdk
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-
-      - name: Set frontend and bundled controller version
         run: |
-          bun -e 'const path = "package.json";
-          const value = await Bun.file(path).json();
-          value.version = process.env.APPLE_BUILD_VERSION;
-          await Bun.write(path, JSON.stringify(value, null, 2) + "\n");'
+          set -euo pipefail
+          .devcontainer/install-apple-toolchain.sh --install-sdk &
+          sdk_pid=$!
+          (
+            bun install --frozen-lockfile
+            bun -e 'const path = "package.json";
+            const value = await Bun.file(path).json();
+            value.version = process.env.APPLE_BUILD_VERSION;
+            await Bun.write(path, JSON.stringify(value, null, 2) + "\n");'
+          ) &
+          deps_pid=$!
+          status=0
+          wait "$sdk_pid" || status=$?
+          wait "$deps_pid" || status=$?
+          exit "$status"
 
       - name: Build macOS app and bundled controller
         run: bun run build:apple:macos:linux --configuration "$APPLE_BUILD_CONFIGURATION"
@@ -310,7 +315,7 @@ jobs:
     outputs:
       published: ${{ steps.publish.outputs.published }}
     concurrency:
-      group: binary-release-${{ github.repository }}-${{ github.event_name == 'release' && 'stable' || 'latest' }}
+      group: binary-release-${{ github.repository }}-macos-${{ github.event_name == 'release' && 'stable' || 'latest' }}
       cancel-in-progress: false
       queue: max
 
@@ -482,13 +487,39 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: latest
-      - name: Install Linux desktop build prerequisites
+      - name: Cache Linux desktop Cargo dependencies
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            dist/linux-desktop/cargo-target/release/deps
+            dist/linux-desktop/cargo-target/release/build
+            dist/linux-desktop/cargo-target/release/.fingerprint
+          key: linux-desktop-cargo-v1-${{ matrix.target }}-1.94.1-${{ hashFiles('native/linux/Cargo.lock') }}
+          restore-keys: |
+            linux-desktop-cargo-v1-${{ matrix.target }}-1.94.1-
+      - name: Install Linux desktop build prerequisites and repo dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libssl-dev libxdo-dev minisign squashfs-tools
-          rustup toolchain install 1.94.1 --profile minimal
+          set -euo pipefail
+          (
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libssl-dev libxdo-dev minisign squashfs-tools
+          ) &
+          apt_pid=$!
+          rustup toolchain install 1.94.1 --profile minimal &
+          rustup_pid=$!
+          bun install --frozen-lockfile &
+          bun_pid=$!
+          status=0
+          wait "$apt_pid" || status=$?
+          wait "$rustup_pid" || status=$?
+          wait "$bun_pid" || status=$?
+          if [[ "$status" -ne 0 ]]; then
+            exit "$status"
+          fi
           rustup override set 1.94.1
-      - run: bun install --frozen-lockfile
       - name: Set exact distribution version
         env:
           DISTRIBUTION_VERSION: ${{ needs.metadata.outputs.version }}
@@ -524,7 +555,7 @@ jobs:
     permissions:
       contents: write
     concurrency:
-      group: binary-release-${{ github.repository }}-${{ github.event_name == 'release' && 'stable' || 'latest' }}
+      group: binary-release-${{ github.repository }}-linux-desktop-${{ github.event_name == 'release' && 'stable' || 'latest' }}
       cancel-in-progress: false
       queue: max
     steps:
@@ -551,16 +582,32 @@ jobs:
           bun --no-env-file scripts/publish-linux-desktop.ts "$RUNNER_TEMP/linux-desktop" "$RELEASE_TAG" \
             "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$DISTRIBUTION_VERSION"
 
+  pages-build:
+    name: Build browser clients
+    needs: metadata
+    if: github.event_name != 'release' && needs.metadata.outputs.publish == 'true'
+    uses: ./.github/workflows/pages.yml
+    permissions:
+      contents: read
+      actions: write
+      pages: write
+      id-token: write
+    with:
+      source_revision: ${{ github.sha }}
+      build_version: ${{ needs.metadata.outputs.version }}
+      skip_deploy: true
+
   pages:
     name: Publish completed main site and feeds
-    needs: [metadata, binaries, docker, publish-apple-apps]
+    needs: [metadata, binaries, docker, publish-apple-apps, pages-build]
     if: >-
-      always()
+      !cancelled()
       && github.event_name != 'release'
       && needs.metadata.result == 'success'
       && needs.metadata.outputs.publish == 'true'
       && needs.binaries.result == 'success'
       && needs.docker.result == 'success'
+      && needs.pages-build.result == 'success'
       && (needs.metadata.outputs.scope == 'linux' || needs.publish-apple-apps.result == 'success')
     uses: ./.github/workflows/pages.yml
     permissions:
@@ -571,6 +618,8 @@ jobs:
     with:
       source_revision: ${{ github.sha }}
       build_version: ${{ needs.metadata.outputs.version }}
+      skip_build: true
+      prebuilt_sources: ${{ needs.pages-build.outputs.sources }}
 
   complete:
     name: Verify complete main publication
