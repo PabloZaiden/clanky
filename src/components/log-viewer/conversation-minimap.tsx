@@ -19,6 +19,8 @@ const PREVIEW_MAX_CHARS = 120;
 const SCRUB_LEFT_TOLERANCE_PX = 64;
 const SCRUB_RIGHT_TOLERANCE_PX = 24;
 const SCRUB_VERTICAL_TOLERANCE_PX = 32;
+const SCRUB_AUTOSCROLL_EDGE_PX = 28;
+const SCRUB_AUTOSCROLL_MAX_SPEED_PX = 8;
 const SYNTHETIC_CLICK_SUPPRESS_MS = 450;
 
 interface MinimapTurn {
@@ -33,6 +35,8 @@ interface TouchScrubState {
   initialTurnId: string;
   targetTurnId: string | null;
   didLiveNavigate: boolean;
+  lastClientX: number;
+  lastClientY: number;
 }
 
 function isFocusVisible(element: HTMLElement): boolean {
@@ -100,6 +104,7 @@ export const ConversationMinimap = memo(function ConversationMinimap({
   const railRef = useRef<HTMLElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
   const touchScrubRef = useRef<TouchScrubState | null>(null);
+  const scrubAutoScrollFrameRef = useRef(0);
   const suppressNextClickRef = useRef<{ turnId: string; until: number } | null>(null);
 
   const computeActiveTurn = useCallback((): void => {
@@ -190,14 +195,47 @@ export const ConversationMinimap = memo(function ConversationMinimap({
     };
   }, [computeActiveTurn, containerRef, contentRef, turns.length]);
 
+  const stopScrubAutoScroll = useCallback(() => {
+    if (scrubAutoScrollFrameRef.current) {
+      cancelAnimationFrame(scrubAutoScrollFrameRef.current);
+      scrubAutoScrollFrameRef.current = 0;
+    }
+  }, []);
+
+  useEffect(() => stopScrubAutoScroll, [stopScrubAutoScroll]);
+
   useEffect(() => {
     if (visible) {
       return;
     }
+    stopScrubAutoScroll();
     touchScrubRef.current = null;
     setIsScrubbing(false);
     setHoveredTurn(null);
-  }, [visible]);
+  }, [stopScrubAutoScroll, visible]);
+
+  useEffect(() => {
+    if (!visible || !activeTurnId || touchScrubRef.current) {
+      return;
+    }
+    const track = trackRef.current;
+    if (!track || track.scrollHeight <= track.clientHeight) {
+      return;
+    }
+    const activeTick = track.querySelector<HTMLButtonElement>(
+      `[data-minimap-turn-id="${CSS.escape(activeTurnId)}"]`,
+    );
+    if (!activeTick) {
+      return;
+    }
+    const trackRect = track.getBoundingClientRect();
+    const tickRect = activeTick.getBoundingClientRect();
+    if (tickRect.top < trackRect.top) {
+      track.scrollTop -= trackRect.top - tickRect.top;
+    } else if (tickRect.bottom > trackRect.bottom) {
+      track.scrollTop += tickRect.bottom - trackRect.bottom;
+    }
+  }, [activeTurnId, visible]);
 
   const scrollToTurn = useCallback((turnId: string, behavior: ScrollBehavior) => {
     const container = containerRef.current;
@@ -264,10 +302,14 @@ export const ConversationMinimap = memo(function ConversationMinimap({
     }
 
     const tickElements = track.querySelectorAll<HTMLButtonElement>("[data-minimap-turn-id]");
+    const trackOverflows = track.scrollHeight > track.clientHeight;
     let closestElement: HTMLButtonElement | null = null;
     let closestDistance = Number.POSITIVE_INFINITY;
     for (const element of tickElements) {
       const rect = element.getBoundingClientRect();
+      if (trackOverflows && (rect.bottom < trackRect.top || rect.top > trackRect.bottom)) {
+        continue;
+      }
       const distance = Math.abs(clientY - (rect.top + rect.height / 2));
       if (distance < closestDistance) {
         closestDistance = distance;
@@ -289,10 +331,94 @@ export const ConversationMinimap = memo(function ConversationMinimap({
   }, [turnsById]);
 
   const clearTouchScrub = useCallback(() => {
+    stopScrubAutoScroll();
     touchScrubRef.current = null;
     setIsScrubbing(false);
     setHoveredTurn(null);
+  }, [stopScrubAutoScroll]);
+
+  const applyTouchScrubPoint = useCallback((scrub: TouchScrubState, clientX: number, clientY: number) => {
+    const hit = resolveTurnAtPoint(clientX, clientY);
+    if (!hit) {
+      scrub.targetTurnId = null;
+      setHoveredTurn(null);
+      return false;
+    }
+
+    const previousTargetId = scrub.targetTurnId;
+    if (hit.turn.id !== previousTargetId) {
+      showTooltipForTick(hit.turn, hit.element);
+      if (scrub.didLiveNavigate || hit.turn.id !== scrub.initialTurnId) {
+        scrub.didLiveNavigate = true;
+        scrollToTurn(hit.turn.id, "auto");
+      }
+      scrub.targetTurnId = hit.turn.id;
+    }
+    return true;
+  }, [resolveTurnAtPoint, scrollToTurn, showTooltipForTick]);
+
+  const computeTrackEdgeAutoScrollDelta = useCallback((clientY: number): number => {
+    const track = trackRef.current;
+    if (!track || track.scrollHeight <= track.clientHeight) {
+      return 0;
+    }
+    const trackRect = track.getBoundingClientRect();
+    const topThreshold = trackRect.top + SCRUB_AUTOSCROLL_EDGE_PX;
+    const bottomThreshold = trackRect.bottom - SCRUB_AUTOSCROLL_EDGE_PX;
+
+    if (clientY < topThreshold && track.scrollTop > 0) {
+      const ratio = Math.min(1, (topThreshold - clientY) / SCRUB_AUTOSCROLL_EDGE_PX);
+      return -Math.max(2, Math.round(ratio * SCRUB_AUTOSCROLL_MAX_SPEED_PX));
+    }
+    if (clientY > bottomThreshold && track.scrollTop + track.clientHeight < track.scrollHeight) {
+      const ratio = Math.min(1, (clientY - bottomThreshold) / SCRUB_AUTOSCROLL_EDGE_PX);
+      return Math.max(2, Math.round(ratio * SCRUB_AUTOSCROLL_MAX_SPEED_PX));
+    }
+    return 0;
   }, []);
+
+  const syncScrubAutoScroll = useCallback(() => {
+    const scrub = touchScrubRef.current;
+    if (!scrub || scrub.targetTurnId === null) {
+      stopScrubAutoScroll();
+      return;
+    }
+    if (computeTrackEdgeAutoScrollDelta(scrub.lastClientY) === 0) {
+      stopScrubAutoScroll();
+      return;
+    }
+    if (scrubAutoScrollFrameRef.current) {
+      return;
+    }
+
+    const step = () => {
+      scrubAutoScrollFrameRef.current = 0;
+      const activeScrub = touchScrubRef.current;
+      const track = trackRef.current;
+      if (!activeScrub || !track || activeScrub.targetTurnId === null) {
+        return;
+      }
+      const delta = computeTrackEdgeAutoScrollDelta(activeScrub.lastClientY);
+      if (delta === 0) {
+        return;
+      }
+      const previousScrollTop = track.scrollTop;
+      track.scrollTop += delta;
+      if (track.scrollTop === previousScrollTop) {
+        return;
+      }
+      applyTouchScrubPoint(activeScrub, activeScrub.lastClientX, activeScrub.lastClientY);
+      if (
+        touchScrubRef.current === activeScrub
+        && activeScrub.targetTurnId !== null
+        && computeTrackEdgeAutoScrollDelta(activeScrub.lastClientY) !== 0
+      ) {
+        scrubAutoScrollFrameRef.current = requestAnimationFrame(step);
+      }
+    };
+
+    scrubAutoScrollFrameRef.current = requestAnimationFrame(step);
+  }, [applyTouchScrubPoint, computeTrackEdgeAutoScrollDelta, stopScrubAutoScroll]);
 
   const handleRailPointerDown = useCallback((event: ReactPointerEvent<HTMLElement>) => {
     if (event.pointerType === "mouse") {
@@ -330,6 +456,8 @@ export const ConversationMinimap = memo(function ConversationMinimap({
       initialTurnId: hit.turn.id,
       targetTurnId: hit.turn.id,
       didLiveNavigate: false,
+      lastClientX: event.clientX,
+      lastClientY: event.clientY,
     };
     setIsScrubbing(true);
     showTooltipForTick(hit.turn, hit.element);
@@ -341,23 +469,11 @@ export const ConversationMinimap = memo(function ConversationMinimap({
       return;
     }
 
-    const hit = resolveTurnAtPoint(event.clientX, event.clientY);
-    if (!hit) {
-      scrub.targetTurnId = null;
-      setHoveredTurn(null);
-      return;
-    }
-
-    const previousTargetId = scrub.targetTurnId;
-    if (hit.turn.id !== previousTargetId) {
-      showTooltipForTick(hit.turn, hit.element);
-      if (scrub.didLiveNavigate || hit.turn.id !== scrub.initialTurnId) {
-        scrub.didLiveNavigate = true;
-        scrollToTurn(hit.turn.id, "auto");
-      }
-      scrub.targetTurnId = hit.turn.id;
-    }
-  }, [resolveTurnAtPoint, scrollToTurn, showTooltipForTick]);
+    scrub.lastClientX = event.clientX;
+    scrub.lastClientY = event.clientY;
+    applyTouchScrubPoint(scrub, event.clientX, event.clientY);
+    syncScrubAutoScroll();
+  }, [applyTouchScrubPoint, syncScrubAutoScroll]);
 
   const handleRailPointerUp = useCallback((event: ReactPointerEvent<HTMLElement>) => {
     const scrub = touchScrubRef.current;
