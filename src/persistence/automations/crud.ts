@@ -78,17 +78,16 @@ function buildUpsertSql(tableName: "automations" | "automation_runs", row: Recor
   };
 }
 
-export async function saveAutomation(automation: Automation): Promise<void> {
-  const db = getSqlConnection();
+export async function saveAutomation(automation: Automation, db: SqlExecutor = getSqlConnection()): Promise<void> {
   const row = await automationToRow(automation, db);
   validateAutomationColumnNames(Object.keys(row));
   const { sql, values } = buildUpsertSql("automations", row);
   await db.run(sql, values);
 }
 
-export async function loadAutomation(automationId: string): Promise<Automation | null> {
-  const userId = await requireResourcePersistenceUserId("automation", automationId);
-  const row = await getSqlConnection().get<Record<string, unknown>>(
+export async function loadAutomation(automationId: string, db: SqlExecutor = getSqlConnection()): Promise<Automation | null> {
+  const userId = await requireResourcePersistenceUserId("automation", automationId, undefined, db);
+  const row = await db.get<Record<string, unknown>>(
     "SELECT * FROM automations WHERE id = $1 AND user_id = $2", [automationId, userId]);
   return row ? rowToAutomation(row) : null;
 }
@@ -155,9 +154,12 @@ export interface SaveAutomationRunOptions {
   beforePersist?: (tx: SqlExecutor, userId: string) => Promise<AutomationRun>;
 }
 
-export async function saveAutomationRun(run: AutomationRun, options: SaveAutomationRunOptions = {}): Promise<void> {
-  const db = getSqlConnection();
-  await db.transaction(async (tx) => {
+export async function saveAutomationRun(
+  run: AutomationRun,
+  options: SaveAutomationRunOptions = {},
+  transaction?: SqlExecutor,
+): Promise<void> {
+  const save = async (tx: SqlExecutor) => {
     const ownerUserId = await requireResourcePersistenceUserId("automation-run", run.id, run.configSnapshot.workspaceId, tx);
     const persistedRun = options.beforePersist
       ? await options.beforePersist(tx, ownerUserId)
@@ -184,7 +186,8 @@ export async function saveAutomationRun(run: AutomationRun, options: SaveAutomat
         persistedRun,
       );
     }
-  });
+  };
+  return transaction ? save(transaction) : getSqlConnection().transaction(save);
 }
 
 export async function loadAutomationRun(runId: string): Promise<AutomationRun | null> {
@@ -327,9 +330,9 @@ export async function listActiveAutomationRunsByMeshWorkerForUser(
 
 const ACTIVE_AUTOMATION_RUN_FILTER = "automation_id = $1 AND user_id = $2 AND status IN ('scheduled', 'starting', 'running')";
 
-export async function hasActiveAutomationRun(automationId: string): Promise<boolean> {
-  const userId = await requireResourcePersistenceUserId("automation", automationId);
-  return await getSqlConnection().get(
+export async function hasActiveAutomationRun(automationId: string, db: SqlExecutor = getSqlConnection()): Promise<boolean> {
+  const userId = await requireResourcePersistenceUserId("automation", automationId, undefined, db);
+  return await db.get(
     `SELECT 1 FROM automation_runs WHERE ${ACTIVE_AUTOMATION_RUN_FILTER} LIMIT 1`, [automationId, userId],
   ) !== null;
 }

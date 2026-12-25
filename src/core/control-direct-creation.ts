@@ -99,7 +99,11 @@ async function afterChatCreation(options: {
     log.error("Chat created but follow-on intent failed", { id, error: String(error) });
     return {
       ...created, ok: false, code: "voice_creation_partial",
-      data: { creation: created.data, message: sent ?? { completion: "outcome_unknown" }, open: opened ?? { completion: "not_executed" } },
+      data: {
+        creation: created.data,
+        message: sent ?? { completion: input.initialMessage ? "outcome_unknown" : "not_executed" },
+        open: opened ?? { completion: "not_executed" },
+      },
     };
   }
 }

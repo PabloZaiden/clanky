@@ -118,8 +118,8 @@ export function translateCopilotPersistedEvents(
     if (event.type === "tool.execution_complete") {
       const started = pendingTools.get(event.data.toolCallId);
       pendingTools.delete(event.data.toolCallId);
-      const failed = event.data.error !== undefined && event.data.error !== null;
-      const rawOutput = failed ? event.data.error : event.data.result;
+      const failed = event.data.success === false || event.data.error != null;
+      const rawOutput = event.data.error ?? event.data.result;
       entries.push({
         kind: "tool_call",
         id: event.data.toolCallId,

@@ -31,7 +31,7 @@ const NATIVE_LIST_CURSOR_PREFIX = "native:";
 const SNAPSHOT_CACHE_MAX_ENTRIES = 8;
 const SNAPSHOT_CACHE_TTL_MS = 120_000;
 const SNAPSHOT_CACHE_MAX_TRANSCRIPT_ENTRIES = 25_000;
-const DEFAULT_MAX_NATIVE_LIST_PAGES_PER_REQUEST = 50;
+export const DEFAULT_MAX_NATIVE_LIST_PAGES_PER_REQUEST = 50;
 
 interface CachedTranscriptSnapshot {
   provider: AgentProvider;
@@ -548,9 +548,6 @@ export function mapCliSessionProviderError(
   provider: AgentProvider,
   error: unknown,
 ): DomainError {
-  if (error instanceof DomainError) {
-    return error;
-  }
   if (error instanceof HarnessError) {
     switch (error.code) {
       case "harness_runtime_unavailable":
@@ -584,6 +581,9 @@ export function mapCliSessionProviderError(
           { cause: error, details: { provider, harnessCode: error.code } },
         );
     }
+  }
+  if (error instanceof DomainError) {
+    return error;
   }
   return new DomainError(
     "cli_session_read_failed",

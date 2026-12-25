@@ -180,7 +180,7 @@ export interface ChatStatePort {
   getChildChatSummaries(parentChatId: string): Promise<Chat[]>;
   getWorkspace(workspaceId: string): Promise<Workspace | null>;
   touchWorkspace(workspaceId: string): Promise<void>;
-  getWorkspaceChatNameStats(workspaceId: string, namePrefix: string): Promise<{
+  getWorkspaceChatNameStats(workspaceId: string, namePrefixes: readonly string[]): Promise<{
     standaloneChatCount: number;
     maxGeneratedSuffix: number;
   }>;

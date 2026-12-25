@@ -29,14 +29,19 @@ function diagnosticsFromError(error: unknown): DeterministicCodeDiagnostic[] {
   });
 }
 
-function maskCommentsAndStrings(source: string): string {
+function maskNonCode(source: string): string {
   const characters = source.split("");
+  const regexLiteral = /\/(?:\\.|[^/\\[\r\n]|\[(?:\\.|[^\]\\\r\n])*\])+\/[a-z]*/iy;
+  const controlParens: boolean[] = [];
+  const statementBlocks: boolean[] = [];
+  let previousToken = "";
+  let canStartRegex = true;
   let state: "code" | "line-comment" | "block-comment" | "single-quote" | "double-quote" | "template" = "code";
   let escaped = false;
 
   for (let index = 0; index < characters.length; index += 1) {
-    const character = characters[index];
-    const nextCharacter = characters[index + 1];
+    const character = source.charAt(index);
+    const nextCharacter = source.charAt(index + 1);
 
     if (state === "line-comment") {
       if (character === "\n") {
@@ -100,6 +105,32 @@ function maskCommentsAndStrings(source: string): string {
       state = "block-comment";
       continue;
     }
+    if (/\s/.test(character)) continue;
+    // Consume regexes before their quotes can open strings, but leave division alone.
+    if (character === "/" && canStartRegex) {
+      regexLiteral.lastIndex = index;
+      if (regexLiteral.test(source)) {
+        characters.fill(" ", index, regexLiteral.lastIndex);
+        index = regexLiteral.lastIndex - 1;
+        previousToken = "/";
+        canStartRegex = false;
+        continue;
+      }
+    }
+    if (/[\w$]/.test(character)) {
+      const start = index;
+      while (/[\w$]/.test(source.charAt(index + 1))) index += 1;
+      previousToken = source.slice(start, index + 1);
+      canStartRegex = /^(?:return|throw|case|yield|await|typeof|void|delete|in|of|instanceof|default|else|do)$/.test(previousToken);
+      continue;
+    }
+    // A statement can follow a control condition or a block, but not a call or object literal.
+    if (character === "(") controlParens.push(/^(?:if|while|for|with)$/.test(previousToken));
+    if (character === "{") statementBlocks.push(/^(?:$|\)|;|\{|\}|else|do|try|catch|finally)$/.test(previousToken));
+    if (character === ")") canStartRegex = controlParens.pop() === true;
+    else if (character === "}") canStartRegex = statementBlocks.pop() === true;
+    else canStartRegex = /[([{=,:;!?&|~+\-*/%^<>]/.test(character);
+    previousToken = character;
     if (character === "'") {
       characters[index] = " ";
       state = "single-quote";
@@ -117,12 +148,6 @@ function maskCommentsAndStrings(source: string): string {
   }
 
   return characters.join("");
-}
-
-function maskRegexLiterals(source: string): string {
-  return source.replace(/\/(?![/*])(?:\\.|[^/\\\n])*\/[a-z]*/gi, (match) =>
-    match.replace(/[^\n]/g, " "),
-  );
 }
 
 function getLineAndColumn(source: string, offset: number): { line: number; column: number } {
@@ -175,7 +200,7 @@ function findParameterPropertyOffset(maskedSource: string): number | undefined {
 }
 
 function nodeRuntimeDiagnostics(source: string): DeterministicCodeDiagnostic[] {
-  const maskedSource = maskRegexLiterals(maskCommentsAndStrings(source));
+  const maskedSource = maskNonCode(source);
   const diagnostics: DeterministicCodeDiagnostic[] = [];
 
   for (const unsupported of NODE_STRIP_ONLY_UNSUPPORTED_PATTERNS) {
@@ -223,7 +248,7 @@ export function validateDeterministicAutomationCode(code: string): Deterministic
     diagnostics.push(...diagnosticsFromError(error));
   }
 
-  if (transpiled && !DEFAULT_EXPORT_PATTERN.test(maskCommentsAndStrings(transpiled))) {
+  if (transpiled && !DEFAULT_EXPORT_PATTERN.test(maskNonCode(transpiled))) {
     diagnostics.push({
       message: "Code must export a default function with signature run(ctx).",
     });

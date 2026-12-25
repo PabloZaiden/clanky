@@ -181,7 +181,7 @@ export class ChatProviderLimitService {
         receipt.admission.status === "unknown" || receipt.admission.status === "accepted")
       || harness.questions?.some(isQuestionOpen)
       || chat.state.pendingPermissionRequests?.some((request) => request.status === "pending")
-      || harness.historyRecovery) {
+      || (harness.historyRecovery && harness.historyRecovery.status !== "complete")) {
       throw new HarnessError("harness_input_unresolved", "Resolve pending inputs and interactions before continuing.");
     }
   }

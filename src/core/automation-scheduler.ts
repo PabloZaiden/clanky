@@ -1,5 +1,6 @@
 import type { Automation, AutomationRun } from "@/shared/automation";
 import { createTimestamp } from "@/shared/events";
+import { getSqlConnection } from "../persistence/database";
 import {
   hasActiveAutomationRun,
   listActiveAutomationRuns,
@@ -88,7 +89,7 @@ export class AutomationScheduler {
       await runForEachActiveUser(async () => {
         const dueAutomations = await listDueAutomations(now.toISOString());
         for (const automation of dueAutomations) {
-          await this.processDueAutomation(automation, now);
+          await this.processDueAutomation(automation.config.id, now);
         }
       });
     } catch (error) {
@@ -152,17 +153,36 @@ export class AutomationScheduler {
     }
   }
 
-  private async processDueAutomation(automation: Automation, now: Date): Promise<void> {
-    const scheduledFor = automation.config.schedule.nextRunAt;
-    const nextRunAt = calculateNextRunAt(automation.config.schedule, now);
-    const latest = await loadAutomation(automation.config.id);
-    if (!latest || !latest.config.enabled) {
-      return;
-    }
-
-    if (latest.state.activeRunId || await hasActiveAutomationRun(latest.config.id)) {
-      const skippedRun = createSkippedRun(latest, scheduledFor, "Previous automation run is still active");
-      await saveAutomationRun(skippedRun);
+  private async processDueAutomation(automationId: string, now: Date): Promise<void> {
+    // The batch can outlive a schedule edit. Recheck and advance the current occurrence together.
+    const occurrence = await getSqlConnection().transaction(async (tx) => {
+      const latest = await loadAutomation(automationId, tx);
+      if (!latest?.config.enabled || !latest.state.nextRunAt || latest.state.nextRunAt > now.toISOString()) {
+        return null;
+      }
+      const scheduledFor = latest.config.schedule.nextRunAt;
+      const nextRunAt = calculateNextRunAt(latest.config.schedule, now);
+      const skippedRun = latest.state.activeRunId || await hasActiveAutomationRun(automationId, tx)
+        ? createSkippedRun(latest, scheduledFor, "Previous automation run is still active")
+        : undefined;
+      if (skippedRun) await saveAutomationRun(skippedRun, {}, tx);
+      await saveAutomation({
+        config: {
+          ...latest.config,
+          schedule: { ...latest.config.schedule, nextRunAt },
+          updatedAt: createTimestamp(),
+        },
+        state: {
+          ...latest.state,
+          nextRunAt,
+          lastSkippedAt: skippedRun?.createdAt ?? latest.state.lastSkippedAt,
+        },
+      }, tx);
+      return { latest, scheduledFor, skippedRun };
+    });
+    if (!occurrence) return;
+    const { latest, scheduledFor, skippedRun } = occurrence;
+    if (skippedRun) {
       automationEventEmitter.emit({
         type: "automation.run.skipped",
         automationId: latest.config.id,
@@ -170,39 +190,9 @@ export class AutomationScheduler {
         reason: skippedRun.skipReason ?? "Previous automation run is still active",
         timestamp: createTimestamp(),
       });
-      await saveAutomation({
-        config: {
-          ...latest.config,
-          schedule: {
-            ...latest.config.schedule,
-            nextRunAt,
-          },
-          updatedAt: createTimestamp(),
-        },
-        state: {
-          ...latest.state,
-          lastSkippedAt: createTimestamp(),
-          nextRunAt,
-        },
-      });
       return;
     }
 
-    const updatedAutomation: Automation = {
-      config: {
-        ...latest.config,
-        schedule: {
-          ...latest.config.schedule,
-          nextRunAt,
-        },
-        updatedAt: createTimestamp(),
-      },
-      state: {
-        ...latest.state,
-        nextRunAt,
-      },
-    };
-    await saveAutomation(updatedAutomation);
     await automationRunner.startAutomationRun(latest, "schedule", { scheduledFor }).catch((error) => {
       log.error("Scheduled automation run failed unexpectedly", {
         automationId: latest.config.id,
