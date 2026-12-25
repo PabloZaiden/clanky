@@ -99,8 +99,6 @@ jobs:
           build-args: |
             CLANKY_VERSION=${{ needs.prepare.outputs.version }}
             CLANKY_REVISION=${{ github.sha }}
-          cache-from: type=gha,scope=clanky-${{ matrix.targetArch }}
-          cache-to: type=gha,mode=max,scope=clanky-${{ matrix.targetArch }}
 
       - name: Build and push relay image by digest
         id: build_relay
@@ -115,7 +113,6 @@ jobs:
           build-args: |
             CLANKY_VERSION=${{ needs.prepare.outputs.version }}
             CLANKY_REVISION=${{ github.sha }}
-          cache-from: type=gha,scope=clanky-${{ matrix.targetArch }}
 
       - name: Export image digests
         run: |

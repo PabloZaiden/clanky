@@ -7,7 +7,7 @@ ARG TARGETARCH
 # Keep dependency installation cacheable when application source changes.
 COPY package.json bun.lock bunfig.toml ./
 
-RUN bun install --frozen-lockfile
+RUN bun install --frozen-lockfile --cache-dir=/tmp/bun-cache && rm -rf /tmp/bun-cache
 
 # Copy only the files needed to build the standalone binary.
 COPY tsconfig.json ./
@@ -20,12 +20,13 @@ COPY .github/release-metadata.json ./.github/release-metadata.json
 # invalidate the dependency layer on every image build.
 ARG CLANKY_VERSION=0.0.0-development
 ARG CLANKY_REVISION=
-RUN CLANKY_VERSION="$CLANKY_VERSION" bun -e 'const version = process.env["CLANKY_VERSION"]; if (!version) throw new Error("CLANKY_VERSION is required"); const path = "package.json"; const packageJson = await Bun.file(path).json(); packageJson.version = version; await Bun.write(path, `${JSON.stringify(packageJson, null, 2)}\n`);'
 
-# Build the standalone product binary
-RUN BUN_TARGET="$(bun scripts/release-metadata.ts docker-bun-target "$TARGETARCH")" && \
+# Set the build version and build the standalone product binary in one layer.
+RUN CLANKY_VERSION="$CLANKY_VERSION" bun -e 'const version = process.env["CLANKY_VERSION"]; if (!version) throw new Error("CLANKY_VERSION is required"); const path = "package.json"; const packageJson = await Bun.file(path).json(); packageJson.version = version; await Bun.write(path, `${JSON.stringify(packageJson, null, 2)}\n`);' && \
+    BUN_TARGET="$(bun scripts/release-metadata.ts docker-bun-target "$TARGETARCH")" && \
     CLANKY_REVISION="$CLANKY_REVISION" bun src/build.ts --target="$BUN_TARGET" && \
-    cp "dist/clanky-${BUN_TARGET#bun-}" /tmp/clanky
+    mv "dist/clanky-${BUN_TARGET#bun-}" /tmp/clanky && \
+    rm -rf dist
 
 # Shared production stage - minimal image
 FROM debian:trixie-slim AS runtime
