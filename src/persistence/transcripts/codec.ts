@@ -8,6 +8,7 @@
  */
 import { createLogger } from "@pablozaiden/webapp/server";
 import { HarnessQuestionMessageSchema } from "@/contracts/schemas/harness";
+import { isReadRecord as isRecord } from "@/shared/record";
 import type {
   ChatTranscriptStorageEntry,
   InlineMessageAttachment,
@@ -24,10 +25,6 @@ import type {
 } from "./types";
 
 const log = createLogger("persistence:transcripts:codec");
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 
 function isString(value: unknown): value is string {
   return typeof value === "string";
@@ -190,7 +187,7 @@ export function getToolPayload(
 function decodePayload(
   row: TranscriptRow,
   resource: TranscriptResource,
-): PersistedMessage | ConversationLogEntry | ToolCallRecord | null {
+): PersistedMessage | ConversationLogEntry | null {
   if (row.kind === "message") {
     return decodeJson(
       row.payload,
@@ -209,13 +206,7 @@ function decodePayload(
       isConversationLogEntry,
     );
   }
-  return decodeJson(
-    row.payload,
-    null,
-    `${resource}_transcript_tool_call`,
-    row.entry_id,
-    isToolCallRecord,
-  );
+  return null;
 }
 
 function decodeToolValue(
@@ -257,13 +248,11 @@ function createNormalizedTool(
     return null;
   }
   const toolId = getEntryId(row);
-  const input = row.tool_input === null
-    ? undefined
-    : decodeToolValue(
-        row.tool_input,
-        `${resource}_transcript_tool_input`,
-        row.entry_id,
-      );
+  const input = decodeToolValue(
+    row.tool_input,
+    `${resource}_transcript_tool_input`,
+    row.entry_id,
+  );
   const output = includeToolPayload && row.tool_output !== null
     ? decodeToolValue(
         row.tool_output,

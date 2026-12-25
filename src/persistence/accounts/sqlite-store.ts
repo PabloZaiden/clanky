@@ -22,7 +22,7 @@ export function initializeSqliteAccounts(db: Database): void {
   }
 
   function hasColumn(table: string, column: string): boolean {
-    return tableExists(table) && tableColumns(table).includes(column);
+    return tableColumns(table).includes(column);
   }
 
   function countRows(table: string, where = ""): number {
@@ -154,9 +154,6 @@ export function initializeSqliteAccounts(db: Database): void {
   }
 
   function migrateApiKeySchema(): void {
-    if (!tableExists("webapp_api_keys")) {
-      return;
-    }
     if (!hasColumn("webapp_api_keys", "kind")) {
       db.exec("ALTER TABLE webapp_api_keys ADD COLUMN kind TEXT NOT NULL DEFAULT 'user';");
     }
@@ -167,9 +164,6 @@ export function initializeSqliteAccounts(db: Database): void {
   }
 
   function migrateSigningKeySchema(): void {
-    if (!tableExists("webapp_signing_keys")) {
-      return;
-    }
     immediateTransaction(() => {
       if (!hasColumn("webapp_signing_keys", "active")) {
         db.exec("ALTER TABLE webapp_signing_keys ADD COLUMN active INTEGER NOT NULL DEFAULT 1;");

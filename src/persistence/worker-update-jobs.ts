@@ -9,9 +9,11 @@ import type {
   WorkerUpdateLogEntry,
   WorkerUpdateStepResult,
 } from "@/shared";
+import { isReadRecord as isRecord } from "@/shared/record";
 import { createLogger } from "@pablozaiden/webapp/server";
 import {
   WorkerUpdateJobSchema,
+  WorkerUpdateJobStatusSchema,
   WorkerUpdateLogEntrySchema,
 } from "../contracts/schemas/worker-update";
 import { getSqlConnection } from "./database";
@@ -19,19 +21,6 @@ import type { SqlExecutor } from "./sql-connection";
 
 const log = createLogger("persistence:worker-update-jobs");
 const MAX_WORKER_UPDATE_LOG_ENTRIES = 500;
-const WORKER_UPDATE_STATUSES = new Set<WorkerUpdateJobStatus>([
-  "pending",
-  "connecting",
-  "running",
-  "verifying",
-  "completed",
-  "not_started",
-  "skipped_active",
-  "connection_failed",
-  "failed",
-  "interrupted",
-  "unconfirmed",
-]);
 
 export interface PersistedWorkerUpdateJob {
   job: WorkerUpdateJob;
@@ -40,7 +29,6 @@ export interface PersistedWorkerUpdateJob {
 
 interface WorkerUpdateJobRow {
   id: string;
-  user_id: string;
   config_json: string;
   state_json: string;
   status: string;
@@ -53,10 +41,6 @@ interface WorkerUpdateLogRow {
   text: string;
   timestamp: string;
   step: string | null;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function parseJson(raw: string, field: string, jobId: string): unknown | null {
@@ -82,7 +66,7 @@ function parseWorkerUpdateJobRow(row: WorkerUpdateJobRow): WorkerUpdateJob | nul
     log.warn("Ignoring worker update row with an invalid config id", { jobId: row.id });
     return null;
   }
-  if (!WORKER_UPDATE_STATUSES.has(row.status as WorkerUpdateJobStatus)) {
+  if (!WorkerUpdateJobStatusSchema.safeParse(row.status).success) {
     log.warn("Ignoring worker update row with an invalid status", {
       jobId: row.id,
       status: row.status,
@@ -182,7 +166,7 @@ function recoverWorkerUpdateJob(job: WorkerUpdateJob): WorkerUpdateJob {
 
 function getJobRow(db: SqlExecutor, userId: string, jobId: string): Promise<WorkerUpdateJobRow | null> {
   return db.get<WorkerUpdateJobRow>(`
-    SELECT id, user_id, config_json, state_json, status, updated_at
+    SELECT id, config_json, state_json, status, updated_at
     FROM worker_update_jobs
     WHERE id = $1 AND user_id = $2
   `, [jobId, userId]);
@@ -326,7 +310,7 @@ export function loadWorkerUpdateJob(
 
 export async function listWorkerUpdateJobs(userId: string): Promise<WorkerUpdateJob[]> {
   const rows = await getSqlConnection().all<WorkerUpdateJobRow>(`
-    SELECT id, user_id, config_json, state_json, status, updated_at
+    SELECT id, config_json, state_json, status, updated_at
     FROM worker_update_jobs
     WHERE user_id = $1
     ORDER BY updated_at DESC, created_at DESC
@@ -351,7 +335,7 @@ export function recoverWorkerUpdateJobs(userId: string): Promise<number> {
 
 async function recoverJobs(db: SqlExecutor, userId: string): Promise<number> {
   const rows = await db.all<WorkerUpdateJobRow>(`
-    SELECT id, user_id, config_json, state_json, status, updated_at
+    SELECT id, config_json, state_json, status, updated_at
     FROM worker_update_jobs
     WHERE user_id = $1 AND status IN ('pending', 'connecting', 'running', 'verifying', 'interrupted')
   `, [userId]);

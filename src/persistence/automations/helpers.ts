@@ -42,7 +42,7 @@ export const ALLOWED_AUTOMATION_COLUMNS = new Set([
   "active_run_id",
 ]);
 
-export const ALLOWED_AUTOMATION_RUN_COLUMNS = new Set([
+const AUTOMATION_RUN_COLUMNS = [
   "id",
   "user_id",
   "automation_id",
@@ -63,11 +63,13 @@ export const ALLOWED_AUTOMATION_RUN_COLUMNS = new Set([
   "worktree_path",
   "worktree_group_json",
   "pending_permission_requests",
-  "attachments",
   "config_snapshot",
   "created_at",
   "updated_at",
-]);
+];
+
+export const ALLOWED_AUTOMATION_RUN_COLUMNS = new Set([...AUTOMATION_RUN_COLUMNS, "attachments"]);
+export const AUTOMATION_RUN_METADATA_COLUMNS = [...AUTOMATION_RUN_COLUMNS, "usage_json"].join(", ");
 
 export function validateAutomationColumnNames(columns: string[]): void {
   for (const column of columns) {

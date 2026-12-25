@@ -3,7 +3,6 @@ import type { SqlExecutor } from "./sql-connection";
 
 interface EnrollmentTokenRow {
   id: string;
-  user_id: string;
   name: string;
   controller_node_id: string;
   controller_fingerprint: string;
@@ -107,7 +106,7 @@ export async function createMeshEnrollmentToken(
 
 export async function listMeshEnrollmentTokens(userId: string): Promise<MeshEnrollmentTokenSummary[]> {
   const rows = await getSqlExecutor().all<EnrollmentTokenRow>(
-    `SELECT id, user_id, name, controller_node_id,
+    `SELECT id, name, controller_node_id,
               controller_fingerprint, purpose, workspace_worker_enrollment_id,
               created_at, expires_at, consumed_at
        FROM mesh_enrollment_tokens
@@ -125,19 +124,15 @@ export async function consumeMeshEnrollmentToken(
     fingerprint: string;
     legacyFingerprint?: string | null;
   },
-  relay?: { relayUrl: string; relayFingerprint: string; legacyRelayFingerprint?: string | null },
+  relay?: { relayUrl: string; relayFingerprint: string },
 ): Promise<{
   userId: string;
-  controllerNodeId: string;
-  controllerFingerprint: string;
   purpose: "global" | "workspace-worker";
   workspaceWorkerEnrollmentId: string | null;
 } | null> {
   const consumedAt = new Date().toISOString();
   const row = await getSqlExecutor().get<{
     user_id: string;
-    controller_node_id: string;
-    controller_fingerprint: string;
     purpose: string;
     workspace_worker_enrollment_id: string | null;
   }>(
@@ -147,11 +142,9 @@ export async function consumeMeshEnrollmentToken(
        AND consumed_at IS NULL
        AND controller_node_id = $3
        AND (controller_fingerprint = $4 OR controller_fingerprint = $7)
-       AND (relay_url IS NULL OR
-         (relay_url = $5 AND (relay_fingerprint = $6 OR relay_fingerprint = $8)))
+       AND (relay_url IS NULL OR (relay_url = $5 AND relay_fingerprint = $6))
        AND expires_at > $1
-     RETURNING user_id, controller_node_id, controller_fingerprint,
-               purpose, workspace_worker_enrollment_id`,
+     RETURNING user_id, purpose, workspace_worker_enrollment_id`,
     [
       consumedAt,
       hashToken(token),
@@ -160,23 +153,19 @@ export async function consumeMeshEnrollmentToken(
       relay?.relayUrl ?? null,
       relay?.relayFingerprint ?? null,
       expectedController.legacyFingerprint ?? expectedController.fingerprint,
-      relay?.legacyRelayFingerprint ?? relay?.relayFingerprint ?? null,
     ],
   );
   return row
     ? {
         userId: row.user_id,
-        controllerNodeId: row.controller_node_id,
-        controllerFingerprint: row.controller_fingerprint,
         purpose: row.purpose as "global" | "workspace-worker",
         workspaceWorkerEnrollmentId: row.workspace_worker_enrollment_id,
       }
     : null;
 }
 
-export async function deleteMeshEnrollmentToken(id: string, userId: string, executor: SqlExecutor = getSqlExecutor()): Promise<boolean> {
-  const result = await executor.run(
+export async function deleteMeshEnrollmentToken(id: string, userId: string, executor: SqlExecutor): Promise<void> {
+  await executor.run(
     "DELETE FROM mesh_enrollment_tokens WHERE id = $1 AND user_id = $2", [id, userId],
   );
-  return result.changes > 0;
 }

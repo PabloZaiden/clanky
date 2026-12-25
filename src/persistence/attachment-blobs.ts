@@ -122,8 +122,9 @@ export async function createAttachmentBlobUpload(input: {
 export async function getAttachmentBlobForUser(
   blobId: string,
   userId: string,
+  executor: SqlExecutor = getSqlExecutor(),
 ): Promise<AttachmentBlobRecord | null> {
-  const row = await getSqlExecutor().get<AttachmentBlobRow>(
+  const row = await executor.get<AttachmentBlobRow>(
     `
       SELECT id, user_id, scope_kind, scope_id, filename, mime_type,
              size, bytes_written, chunk_count, sha256, state,
@@ -140,8 +141,8 @@ export async function hasAttachmentBlobRef(input: {
   blobId: string;
   ownerKind: AttachmentBlobOwnerKind;
   ownerId: string;
-}): Promise<boolean> {
-  const row = await getSqlExecutor().get<{ blob_id: string }>(
+}, executor: SqlExecutor = getSqlExecutor()): Promise<boolean> {
+  const row = await executor.get<{ blob_id: string }>(
     `
       SELECT blob_id
       FROM attachment_blob_refs
@@ -167,20 +168,10 @@ export async function appendAttachmentBlobChunk(input: {
   }
 
   return getSqlConnection().transaction(async (tx) => {
-    const row = await tx.get<AttachmentBlobRow>(
-      `
-        SELECT id, user_id, scope_kind, scope_id, filename, mime_type,
-               size, bytes_written, chunk_count, sha256, state,
-               created_at, updated_at, expires_at
-        FROM attachment_blobs
-        WHERE id = $1 AND user_id = $2
-      `,
-      [input.blobId, input.userId],
-    );
-    if (!row) {
+    const blob = await getAttachmentBlobForUser(input.blobId, input.userId, tx);
+    if (!blob) {
       throw new DomainError("upload_session_not_found", "Upload session not found.");
     }
-    const blob = mapBlobRow(row);
     if (blob.scopeKind !== input.scopeKind || blob.scopeId !== input.scopeId) {
       throw new DomainError("upload_session_target_mismatch", "Upload session does not belong to this resource.");
     }
@@ -191,12 +182,13 @@ export async function appendAttachmentBlobChunk(input: {
     if (nextOffset > blob.size) {
       throw new DomainError("invalid_upload_state", "Upload chunk exceeds declared attachment size.");
     }
+    const offsetMismatch = () => new DomainError(
+      "invalid_upload_state",
+      `Upload chunk offset ${input.offset} does not match expected offset ${blob.bytesWritten}.`,
+    );
     if (input.offset < blob.bytesWritten) {
       if (nextOffset > blob.bytesWritten) {
-        throw new DomainError(
-          "invalid_upload_state",
-          `Upload chunk offset ${input.offset} does not match expected offset ${blob.bytesWritten}.`,
-        );
+        throw offsetMismatch();
       }
       const existingChunks = await tx.all<{ byte_offset: number; data: Uint8Array }>(
         `
@@ -234,10 +226,7 @@ export async function appendAttachmentBlobChunk(input: {
         if (matchedOffset === nextOffset) break;
       }
       if (matchedOffset !== nextOffset) {
-        throw new DomainError(
-          "invalid_upload_state",
-          `Upload chunk offset ${input.offset} does not match expected offset ${blob.bytesWritten}.`,
-        );
+        throw offsetMismatch();
       }
       await tx.run(
         `
@@ -250,10 +239,7 @@ export async function appendAttachmentBlobChunk(input: {
       return { bytesWritten: byteLength, nextOffset };
     }
     if (input.offset !== blob.bytesWritten) {
-      throw new DomainError(
-        "invalid_upload_state",
-        `Upload chunk offset ${input.offset} does not match expected offset ${blob.bytesWritten}.`,
-      );
+      throw offsetMismatch();
     }
 
     let nextChunkIndex = blob.chunkCount;
@@ -408,30 +394,12 @@ export async function claimStagedAttachmentBlobsInTransaction(
 
   const now = new Date().toISOString();
   for (const blobId of uniqueIds) {
-    const row = await tx.get<AttachmentBlobRow>(
-      `
-        SELECT id, user_id, scope_kind, scope_id, filename, mime_type,
-               size, bytes_written, chunk_count, sha256, state,
-               created_at, updated_at, expires_at
-        FROM attachment_blobs
-        WHERE id = $1 AND user_id = $2
-      `,
-      [blobId, input.userId],
-    );
-    if (!row) {
+    const blob = await getAttachmentBlobForUser(blobId, input.userId, tx);
+    if (!blob) {
       throw new DomainError("attachment_data_invalid", "Uploaded attachment was not found or expired.");
     }
-    const blob = mapBlobRow(row);
     if (blob.state === "attached" && blob.bytesWritten === blob.size) {
-      const existingRef = await tx.get<{ blob_id: string }>(
-        `
-          SELECT blob_id
-          FROM attachment_blob_refs
-          WHERE blob_id = $1 AND owner_kind = $2 AND owner_id = $3
-        `,
-        [blobId, input.ownerKind, input.ownerId],
-      );
-      if (existingRef) {
+      if (await hasAttachmentBlobRef({ blobId, ownerKind: input.ownerKind, ownerId: input.ownerId }, tx)) {
         claimed.set(blobId, blob);
         continue;
       }
@@ -498,13 +466,10 @@ export async function revertClaimedAttachmentBlobsInTransaction(
     blobIds: readonly string[];
     expiresAt: string;
   },
-): Promise<number> {
+): Promise<void> {
   const uniqueIds = [...new Set(input.blobIds)];
-  if (uniqueIds.length === 0) {
-    return 0;
-  }
+  if (uniqueIds.length === 0) return;
   const now = new Date().toISOString();
-  let reverted = 0;
   for (const blobId of uniqueIds) {
     await tx.run(
       `
@@ -513,7 +478,7 @@ export async function revertClaimedAttachmentBlobsInTransaction(
       `,
       [blobId, input.ownerKind, input.ownerId],
     );
-    const updated = await tx.run(
+    await tx.run(
       `
         UPDATE attachment_blobs
         SET state = 'staged', expires_at = $1, updated_at = $2
@@ -526,9 +491,7 @@ export async function revertClaimedAttachmentBlobsInTransaction(
       `,
       [input.expiresAt, now, blobId, input.userId],
     );
-    reverted += updated.changes;
   }
-  return reverted;
 }
 
 export async function revertClaimedAttachmentBlobs(input: {
@@ -537,11 +500,8 @@ export async function revertClaimedAttachmentBlobs(input: {
   ownerId: string;
   blobIds: readonly string[];
   expiresAt: string;
-}): Promise<number> {
-  const uniqueIds = [...new Set(input.blobIds)];
-  if (uniqueIds.length === 0) {
-    return 0;
-  }
+}): Promise<void> {
+  if (input.blobIds.length === 0) return;
   return getSqlConnection().transaction((tx) => revertClaimedAttachmentBlobsInTransaction(tx, input));
 }
 
@@ -590,7 +550,7 @@ export async function releaseAttachmentBlobRefs(
   ownerKind: AttachmentBlobOwnerKind,
   ownerId: string,
   blobIds?: readonly string[],
-): Promise<number> {
+): Promise<void> {
   return getSqlConnection().transaction((tx) => releaseAttachmentBlobRefsInTransaction(tx, ownerKind, ownerId, blobIds));
 }
 
@@ -599,7 +559,7 @@ export async function releaseAttachmentBlobRefsInTransaction(
   ownerKind: AttachmentBlobOwnerKind,
   ownerId: string,
   blobIds?: readonly string[],
-): Promise<number> {
+): Promise<void> {
   let candidateIds: string[];
   if (blobIds !== undefined) {
     candidateIds = [...new Set(blobIds)];
@@ -618,9 +578,8 @@ export async function releaseAttachmentBlobRefsInTransaction(
     candidateIds = rows.map((row) => row.blob_id);
   }
 
-  let pruned = 0;
   for (const blobId of candidateIds) {
-    const deleted = await tx.run(`
+    await tx.run(`
       DELETE FROM attachment_blobs
       WHERE id = $1
         AND state = 'attached'
@@ -628,30 +587,27 @@ export async function releaseAttachmentBlobRefsInTransaction(
           SELECT 1 FROM attachment_blob_refs WHERE blob_id = $1
         )
     `, [blobId]);
-    pruned += deleted.changes;
   }
-  return pruned;
 }
 
 export async function deleteUnattachedScopedAttachmentBlobs(
   scopeKind: AttachmentBlobScopeKind,
   scopeId: string,
-): Promise<number> {
-  const deleted = await getSqlExecutor().run(
+): Promise<void> {
+  await getSqlExecutor().run(
     `
       DELETE FROM attachment_blobs
       WHERE scope_kind = $1 AND scope_id = $2 AND state IN ('uploading', 'staged')
     `,
     [scopeKind, scopeId],
   );
-  return deleted.changes;
 }
 
 export async function cleanupExpiredAttachmentBlobs(
   nowIso: string = new Date().toISOString(),
-): Promise<number> {
+): Promise<void> {
   return getSqlConnection().transaction(async (tx) => {
-    const expired = await tx.run(
+    await tx.run(
       `
         DELETE FROM attachment_blobs
         WHERE state IN ('uploading', 'staged')
@@ -660,14 +616,13 @@ export async function cleanupExpiredAttachmentBlobs(
       `,
       [nowIso],
     );
-    const orphaned = await pruneOrphanedAttachmentBlobsInExecutor(tx);
-    return expired.changes + orphaned;
+    await pruneOrphanedAttachmentBlobsInExecutor(tx);
   });
 }
 
 export async function pruneOrphanedAttachmentBlobsInExecutor(
   executor: Pick<ReturnType<typeof getSqlExecutor>, "run">,
-): Promise<number> {
+): Promise<void> {
   await executor.run(`
     DELETE FROM attachment_blob_refs
     WHERE (owner_kind = 'chat' AND NOT EXISTS (SELECT 1 FROM chats WHERE chats.id = attachment_blob_refs.owner_id))
@@ -679,14 +634,13 @@ export async function pruneOrphanedAttachmentBlobsInExecutor(
       AND ((scope_kind = 'chat' AND NOT EXISTS (SELECT 1 FROM chats WHERE chats.id = attachment_blobs.scope_id))
         OR (scope_kind = 'automation' AND NOT EXISTS (SELECT 1 FROM automations WHERE automations.id = attachment_blobs.scope_id)))
   `);
-  const unreferenced = await executor.run(`
+  await executor.run(`
     DELETE FROM attachment_blobs
     WHERE state = 'attached'
       AND NOT EXISTS (
         SELECT 1 FROM attachment_blob_refs WHERE attachment_blob_refs.blob_id = attachment_blobs.id
       )
   `);
-  return unreferenced.changes;
 }
 
 export async function getAttachmentBlobChunk(

@@ -9,44 +9,18 @@ const WORKSPACE_SCRATCHPAD_DRAFT_STORAGE_PREFIX = "clanky.workspaceScratchpadDra
 const WORKSPACE_SCRATCHPAD_DRAFT_VERSION = 1 as const;
 const WORKSPACE_SCRATCHPAD_DRAFT_DEBOUNCE_MS = 400;
 
-type DraftTimeoutHandle = number | ReturnType<typeof setTimeout>;
-type DraftSetTimeout = (callback: () => void, delay: number) => DraftTimeoutHandle;
-type DraftClearTimeout = (timeoutId: DraftTimeoutHandle) => void;
-
 interface StoredWorkspaceScratchpadDraft {
   version: typeof WORKSPACE_SCRATCHPAD_DRAFT_VERSION;
   content: string;
-}
-
-export interface WorkspaceScratchpadDraftStorageLike {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-  removeItem(key: string): void;
-}
-
-export interface WorkspaceScratchpadDraftDependencies {
-  storage?: WorkspaceScratchpadDraftStorageLike;
-}
-
-export interface WorkspaceScratchpadDraftPersistenceDependencies
-  extends WorkspaceScratchpadDraftDependencies {
-  setTimeout?: DraftSetTimeout;
-  clearTimeout?: DraftClearTimeout;
 }
 
 export interface WorkspaceScratchpadDraftPersistence {
   schedule(content: string): void;
   flush(): void;
   clear(): void;
-  cancel(): void;
 }
 
-function resolveStorage(
-  storage?: WorkspaceScratchpadDraftStorageLike,
-): WorkspaceScratchpadDraftStorageLike | null {
-  if (storage) {
-    return storage;
-  }
+function resolveStorage(): Storage | null {
   if (typeof window === "undefined") {
     return null;
   }
@@ -77,10 +51,7 @@ function isStoredWorkspaceScratchpadDraft(
     && typeof candidate["content"] === "string";
 }
 
-function removeStoredDraft(
-  storage: WorkspaceScratchpadDraftStorageLike,
-  storageKey: string,
-): void {
+function removeStoredDraft(storage: Storage, storageKey: string): void {
   try {
     storage.removeItem(storageKey);
   } catch (error) {
@@ -91,19 +62,16 @@ function removeStoredDraft(
   }
 }
 
-export function getStoredWorkspaceScratchpadDraft(
-  workspaceId: string,
-  dependencies: WorkspaceScratchpadDraftDependencies = {},
-): string | null {
+export function getStoredWorkspaceScratchpadDraft(workspaceId: string): string | null {
   if (!workspaceId.trim()) {
     return null;
   }
   if (decodeCollaborationResourceReference(workspaceId)) {
-    clearStoredWorkspaceScratchpadDraft(workspaceId, dependencies);
+    clearStoredWorkspaceScratchpadDraft(workspaceId);
     return null;
   }
 
-  const storage = resolveStorage(dependencies.storage);
+  const storage = resolveStorage();
   if (!storage) {
     return null;
   }
@@ -142,20 +110,16 @@ export function getStoredWorkspaceScratchpadDraft(
   }
 }
 
-export function saveStoredWorkspaceScratchpadDraft(
-  workspaceId: string,
-  content: string,
-  dependencies: WorkspaceScratchpadDraftDependencies = {},
-): void {
+function saveStoredWorkspaceScratchpadDraft(workspaceId: string, content: string): void {
   if (!workspaceId.trim()) {
     return;
   }
   if (decodeCollaborationResourceReference(workspaceId)) {
-    clearStoredWorkspaceScratchpadDraft(workspaceId, dependencies);
+    clearStoredWorkspaceScratchpadDraft(workspaceId);
     return;
   }
 
-  const storage = resolveStorage(dependencies.storage);
+  const storage = resolveStorage();
   if (!storage) {
     return;
   }
@@ -175,15 +139,12 @@ export function saveStoredWorkspaceScratchpadDraft(
   }
 }
 
-export function clearStoredWorkspaceScratchpadDraft(
-  workspaceId: string,
-  dependencies: WorkspaceScratchpadDraftDependencies = {},
-): void {
+function clearStoredWorkspaceScratchpadDraft(workspaceId: string): void {
   if (!workspaceId.trim()) {
     return;
   }
 
-  const storage = resolveStorage(dependencies.storage);
+  const storage = resolveStorage();
   if (!storage) {
     return;
   }
@@ -193,13 +154,10 @@ export function clearStoredWorkspaceScratchpadDraft(
 
 export function createWorkspaceScratchpadDraftPersistence(
   workspaceId: string,
-  dependencies: WorkspaceScratchpadDraftPersistenceDependencies = {},
 ): WorkspaceScratchpadDraftPersistence {
-  const scheduleTimeout = dependencies.setTimeout ?? globalThis.setTimeout;
-  const clearTimeout = dependencies.clearTimeout ?? globalThis.clearTimeout;
   const scope = getClientStorageScope();
   let latestContent = "";
-  let timeoutHandle: DraftTimeoutHandle | null = null;
+  let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
   let dirty = false;
 
   function cancelScheduledWrite(): void {
@@ -218,7 +176,7 @@ export function createWorkspaceScratchpadDraftPersistence(
     }
 
     dirty = false;
-    saveStoredWorkspaceScratchpadDraft(workspaceId, latestContent, dependencies);
+    saveStoredWorkspaceScratchpadDraft(workspaceId, latestContent);
   }
 
   return {
@@ -226,7 +184,7 @@ export function createWorkspaceScratchpadDraftPersistence(
       latestContent = content;
       dirty = true;
       cancelScheduledWrite();
-      timeoutHandle = scheduleTimeout(() => {
+      timeoutHandle = setTimeout(() => {
         timeoutHandle = null;
         flush();
       }, WORKSPACE_SCRATCHPAD_DRAFT_DEBOUNCE_MS);
@@ -236,8 +194,7 @@ export function createWorkspaceScratchpadDraftPersistence(
       cancelScheduledWrite();
       dirty = false;
       latestContent = "";
-      clearStoredWorkspaceScratchpadDraft(workspaceId, dependencies);
+      clearStoredWorkspaceScratchpadDraft(workspaceId);
     },
-    cancel: cancelScheduledWrite,
   };
 }

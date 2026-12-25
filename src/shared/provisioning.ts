@@ -9,17 +9,20 @@ import type { CommandExecutionState } from "./job-execution";
 import type { StreamDeltaPosition, StreamPosition } from "./stream-position";
 import type { WorkerReleaseChannel, WorkerUpdateMode } from "./worker-update";
 
-export type ProvisioningJobStatus =
-  | "pending"
-  | "running"
-  | "verifying"
-  | "completed"
-  | "not_started"
-  | "connection_failed"
-  | "failed"
-  | "cancelled"
-  | "interrupted"
-  | "unconfirmed";
+export const PROVISIONING_JOB_STATUSES = [
+  "pending",
+  "running",
+  "verifying",
+  "completed",
+  "not_started",
+  "connection_failed",
+  "failed",
+  "cancelled",
+  "interrupted",
+  "unconfirmed",
+] as const;
+
+export type ProvisioningJobStatus = typeof PROVISIONING_JOB_STATUSES[number];
 
 export function isProvisioningJobTerminal(status: ProvisioningJobStatus): boolean {
   return status === "completed"

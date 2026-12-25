@@ -4,6 +4,7 @@ import { createLogger } from "@pablozaiden/webapp/server";
 import { getSqlConnection } from "./database";
 import type { SqlExecutor, SqlParameter } from "./sql-connection";
 import {
+  EXECUTION_HOST_JOIN_COLUMNS,
   executionHostBindingFromRow,
   resolveExecutionHostBindingId,
 } from "./execution-hosts";
@@ -116,9 +117,7 @@ function rowToPreview(row: Record<string, unknown>): PreviewSession {
 const PREVIEW_SELECT = `
   SELECT
     preview.*,
-    execution_host.kind AS execution_host_kind,
-    execution_host.source_id AS execution_host_source_id,
-    execution_host.target_key AS execution_host_target_key
+    ${EXECUTION_HOST_JOIN_COLUMNS}
   FROM preview_sessions preview
   JOIN execution_hosts execution_host
     ON execution_host.id = preview.execution_host_id

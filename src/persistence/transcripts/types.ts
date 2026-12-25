@@ -12,7 +12,6 @@ export type TranscriptEntryKind = SharedTranscriptEntryKind;
 export interface TranscriptEntriesPage {
   entries: ChatTranscriptStorageEntry[];
   totalResponses: number;
-  loadedResponses: number;
   hasOlder: boolean;
   nextCursor?: string;
 }
@@ -26,7 +25,6 @@ export interface TranscriptStorageCursor {
 
 export interface TranscriptStoragePage {
   entries: ChatTranscriptStorageEntry[];
-  rowCount: number;
   invalidEntryCount: number;
   nextCursor?: TranscriptStorageCursor;
 }

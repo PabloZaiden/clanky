@@ -15,9 +15,7 @@ const log = createLogger("persistence:chats");
 const STREAM_STATE_FIELDS = new Set<PersistedChatStateField>(["lastActivityAt"]);
 
 export interface UpdateChatStateOptions {
-  preserveQueuedMessages?: boolean;
-  preserveHarnessState?: boolean;
-  previousState?: ChatState;
+  previousState: ChatState;
   transcriptChanges?: TranscriptChangeSet;
   expectedStatus?: ChatStatus;
   statusChangedAt?: string | null;
@@ -82,13 +80,11 @@ export async function updateChatStreamState(
   return saved;
 }
 
-export async function updateChatState(chatId: string, state: ChatState, options: UpdateChatStateOptions = {}): Promise<PersistedChatState | null> {
+export async function updateChatState(chatId: string, state: ChatState, options: UpdateChatStateOptions): Promise<PersistedChatState | null> {
   const db = getSqlConnection();
   const userId = await requireResourcePersistenceUserId("chat", chatId);
-  const writesHarness = !options.preserveHarnessState
-    && (!options.previousState || state.harness !== options.previousState.harness);
-  const mergeHarness = writesHarness && Boolean(state.harness && options.previousState);
-  const needsCurrentState = state.status !== options.previousState?.status || mergeHarness;
+  const mergeHarness = state.harness !== undefined && state.harness !== options.previousState.harness;
+  const needsCurrentState = state.status !== options.previousState.status || mergeHarness;
   const commitCache = beginChatMetadataWrite(db, userId, chatId);
   const selectSql = `SELECT ${chatMetadataColumns(db)} FROM chats WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`;
   const saved = await db.transaction(async (tx) => {
@@ -99,7 +95,7 @@ export async function updateChatState(chatId: string, state: ChatState, options:
     if (needsCurrentState && !row) return null;
     if (row && options.expectedStatus !== undefined && row.status !== options.expectedStatus) return null;
     let nextState = state;
-    if (mergeHarness && state.harness && options.previousState) {
+    if (mergeHarness && state.harness) {
       const previousHarness = parseStoredHarnessState(row!.harness_state_json, chatId);
       nextState = {
         ...state,
@@ -120,7 +116,7 @@ export async function updateChatState(chatId: string, state: ChatState, options:
         },
       };
     }
-    const write = chatStateToRow(nextState, options);
+    const write = chatStateToRow(nextState, options.previousState);
     const columns = Object.keys(write.row);
     validateChatColumnNames(columns);
     const assignments = columns.map((column, index) => `${column} = $${index + 1}`);
@@ -155,10 +151,7 @@ export async function updateChatState(chatId: string, state: ChatState, options:
         options.transcriptChanges,
       );
     } else {
-      const previousState = options.previousState ?? {
-        ...state, ...await chatTranscriptStore.hydrateForUser(chatId, userId, tx),
-      };
-      await syncChatTranscriptEntriesInTransaction(tx, chatId, previousState, state);
+      await syncChatTranscriptEntriesInTransaction(tx, chatId, options.previousState, state);
     }
     if (options.revertAttachmentBlobs && options.revertAttachmentBlobs.blobIds.length > 0) {
       await revertClaimedAttachmentBlobsInTransaction(tx, {

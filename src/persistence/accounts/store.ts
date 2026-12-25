@@ -79,14 +79,6 @@ export function createAccountStore(connection: SqlConnection): ClankyAccountStor
     `, [key, userId ?? "", value, nowIso()]);
   }
 
-  async function deletePreference(key: string, userId?: string): Promise<void> {
-    if (userId) {
-      await db.run("DELETE FROM webapp_preferences WHERE key = $1 AND user_id = $2", [key, userId]);
-      return;
-    }
-    await db.run("DELETE FROM webapp_preferences WHERE key = $1 AND user_id = ''", [key]);
-  }
-
   function mapUser(row: Row): UserRecord {
     return {
       id: text(row["id"]),
@@ -627,7 +619,6 @@ export function createAccountStore(connection: SqlConnection): ClankyAccountStor
       return value;
     },
     setPreference,
-    deletePreference,
     getThemePreference: async (userId) => await getPreference("theme", userId) as ThemePreference | undefined,
     setThemePreference: (value, userId) => setPreference("theme", value, userId),
     getLogLevelPreference: async () => await getPreference("logLevel") as LogLevelName | undefined,
@@ -664,9 +655,6 @@ export function createAccountStore(connection: SqlConnection): ClankyAccountStor
     markUserLogin: async (id, lastLoginAt) => {
       await db.run("UPDATE webapp_users SET last_login_at = $1, updated_at = $2 WHERE id = $3", [lastLoginAt, lastLoginAt, id]);
     },
-    incrementUserAuthVersion: async (id, updatedAt) => {
-      await db.run("UPDATE webapp_users SET auth_version = auth_version + 1, updated_at = $1 WHERE id = $2", [updatedAt, id]);
-    },
     resetUserCredentials: (id, link) => transaction(async (db) => {
       const timestamp = link.createdAt;
       const result = await db.run(`
@@ -691,9 +679,6 @@ export function createAccountStore(connection: SqlConnection): ClankyAccountStor
       return row ? mapSetupLink(row) : undefined;
     },
     completeSetupLink,
-    deletePendingSetupLinksForUser: async (userId, now) => {
-      await db.run("UPDATE webapp_user_setup_links SET consumed_at = $1 WHERE user_id = $2 AND consumed_at IS NULL", [now, userId]);
-    },
 
     saveAuditEvent: async (record) => {
       await db.run(`
@@ -711,7 +696,6 @@ export function createAccountStore(connection: SqlConnection): ClankyAccountStor
       const row = await db.get<Row>("SELECT * FROM webapp_passkeys WHERE credential_id = $1", [credentialId]);
       return row ? mapPasskey(row) : undefined;
     },
-    savePasskey: (passkey) => transaction((db) => savePasskeyRecord(db, passkey)),
     savePasskeyAndIncrementUserAuthVersion,
     recordPasskeyLogin: (passkey, expectedAuthVersion, counter, lastUsedAt) => transaction(async (db) => {
       const updated = await db.run(`
@@ -723,9 +707,6 @@ export function createAccountStore(connection: SqlConnection): ClankyAccountStor
       await db.run("UPDATE webapp_users SET last_login_at = $1, updated_at = $1 WHERE id = $2", [lastUsedAt, passkey.userId]);
       return true;
     }),
-    deletePasskeysForUser: async (userId) => {
-      await db.run("DELETE FROM webapp_passkeys WHERE user_id = $1", [userId]);
-    },
     deletePasskeyAndRevokeSessions: (userId, timestamp) => transaction(async (db) => {
       await db.run("DELETE FROM webapp_passkeys WHERE user_id = $1", [userId]);
       await db.run("UPDATE webapp_users SET auth_version = auth_version + 1, updated_at = $1 WHERE id = $2", [timestamp, userId]);
@@ -736,9 +717,7 @@ export function createAccountStore(connection: SqlConnection): ClankyAccountStor
       transaction((db) => setPassword(db, userId, expectedVersion, credential, expectedAuthVersion)),
     listApiKeys: async (userId) => {
       // Date values have millisecond precision; use insertion order for ties.
-      const rows = userId
-        ? (await db.all<Row>("SELECT * FROM webapp_api_keys WHERE user_id = $1 ORDER BY created_at DESC, rowid DESC", [userId]))
-        : (await db.all<Row>("SELECT * FROM webapp_api_keys ORDER BY created_at DESC, rowid DESC"));
+      const rows = await db.all<Row>("SELECT * FROM webapp_api_keys WHERE user_id = $1 ORDER BY created_at DESC, rowid DESC", [userId]);
       return rows.map(mapApiKey);
     },
     getApiKeyByHash: async (tokenHash) => {
@@ -783,9 +762,6 @@ export function createAccountStore(connection: SqlConnection): ClankyAccountStor
         ? await db.run("DELETE FROM webapp_api_keys WHERE id = $1 AND user_id = $2", [id, userId])
         : await db.run("DELETE FROM webapp_api_keys WHERE id = $1", [id]);
       return result.changes > 0;
-    },
-    deleteApiKeysForUser: async (userId) => {
-      await db.run("DELETE FROM webapp_api_keys WHERE user_id = $1", [userId]);
     },
     deleteExpiredApiKeys: async (now) => {
       // Extended ISO years do not sort chronologically as text.
@@ -890,7 +866,6 @@ export function createAccountStore(connection: SqlConnection): ClankyAccountStor
       });
     },
 
-    saveRefreshSession: (record) => saveRefreshSession(db, record),
     getRefreshSession: async (id, userId) => {
       const row = await db.get<Row>("SELECT * FROM webapp_refresh_sessions WHERE id = $1 AND user_id = $2", [id, userId]);
       return row ? mapRefresh(row) : undefined;
@@ -905,9 +880,7 @@ export function createAccountStore(connection: SqlConnection): ClankyAccountStor
       LIMIT 1
     `, [userId, familyId, nowIso])) !== null,
     listRefreshSessions: async (userId) => {
-      const rows = userId
-        ? (await db.all<Row>("SELECT * FROM webapp_refresh_sessions WHERE user_id = $1 ORDER BY created_at DESC", [userId]))
-        : (await db.all<Row>("SELECT * FROM webapp_refresh_sessions ORDER BY created_at DESC"));
+      const rows = await db.all<Row>("SELECT * FROM webapp_refresh_sessions WHERE user_id = $1 ORDER BY created_at DESC", [userId]);
       return rows.map(mapRefresh);
     },
     rotateRefreshSession,
@@ -916,12 +889,6 @@ export function createAccountStore(connection: SqlConnection): ClankyAccountStor
         ? await db.run("UPDATE webapp_refresh_sessions SET revoked_at = $1, updated_at = $2 WHERE id = $3 AND user_id = $4 AND revoked_at IS NULL", [revokedAt, revokedAt, id, userId])
         : await db.run("UPDATE webapp_refresh_sessions SET revoked_at = $1, updated_at = $2 WHERE id = $3 AND revoked_at IS NULL", [revokedAt, revokedAt, id]);
       return result.changes > 0;
-    },
-    revokeRefreshFamily: async (familyId, revokedAt) => {
-      await db.run("UPDATE webapp_refresh_sessions SET revoked_at = $1, updated_at = $2 WHERE family_id = $3 AND revoked_at IS NULL", [revokedAt, revokedAt, familyId]);
-    },
-    revokeRefreshSessionsForUser: async (userId, revokedAt) => {
-      await db.run("UPDATE webapp_refresh_sessions SET revoked_at = $1, updated_at = $2 WHERE user_id = $3 AND revoked_at IS NULL", [revokedAt, revokedAt, userId]);
     },
     deleteExpiredRefreshSessions: async (now) => {
       await db.run("DELETE FROM webapp_refresh_sessions WHERE expires_at <= $1", [now]);

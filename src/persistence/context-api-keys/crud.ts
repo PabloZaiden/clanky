@@ -24,13 +24,13 @@ export async function createContextApiKeyAssociationForUser(
   userId: string,
   association: NewContextApiKeyAssociation,
 ): Promise<ContextApiKeyAssociation> {
-  const createdAt = association.createdAt ?? new Date().toISOString();
+  const createdAt = new Date().toISOString();
   await getSqlExecutor().run(`
     INSERT INTO clanky_context_api_keys (${COLUMNS})
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
   `, [
     userId, association.workspaceId, association.contextType, association.contextId,
-    association.apiKeyId, association.generation, createdAt, association.revokedAt ?? null,
+    association.apiKeyId, association.generation, createdAt, null,
   ]);
   return {
     userId,
@@ -40,7 +40,6 @@ export async function createContextApiKeyAssociationForUser(
     apiKeyId: association.apiKeyId,
     generation: association.generation,
     createdAt,
-    ...(association.revokedAt !== undefined ? { revokedAt: association.revokedAt } : {}),
   };
 }
 
@@ -75,11 +74,10 @@ export async function getNextContextApiKeyGenerationForUser(
 export async function revokeContextApiKeyAssociationForUser(
   userId: string,
   apiKeyId: string,
-): Promise<boolean> {
-  const result = await getSqlExecutor().run(`
+): Promise<void> {
+  await getSqlExecutor().run(`
     UPDATE clanky_context_api_keys
     SET revoked_at = COALESCE(revoked_at, $1)
     WHERE user_id = $2 AND api_key_id = $3
   `, [new Date().toISOString(), userId, apiKeyId]);
-  return result.changes > 0;
 }

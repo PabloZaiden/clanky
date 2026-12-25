@@ -16,6 +16,8 @@ import type { SqlExecutor } from "./sql-connection";
 import { getCollaborationGuestByNodeInternal } from "./collaboration-guests";
 import { maybeDiscardLocalLegacyMeshSigningKey } from "./mesh-node-identity";
 import {
+  CollaborationRouteRowSchema,
+  decodeCollaborationRoute,
   getCollaborationControllerIdentityInternal,
   parseCollaborationRecord,
   requireCollaborationWorkspaces,
@@ -35,10 +37,7 @@ const InvitationRowSchema = z.object({
   revoked_at: z.string().nullable(),
   workspace_count: z.number().int().nonnegative(),
   all_workspaces_admin: z.union([z.literal(0), z.literal(1)]),
-}).and(z.union([
-  z.object({ controller_url: z.string(), relay_url: z.null(), relay_fingerprint: z.null() }),
-  z.object({ controller_url: z.null(), relay_url: z.string(), relay_fingerprint: z.string() }),
-]));
+}).and(CollaborationRouteRowSchema);
 
 async function decodeInvitation(value: unknown, db: SqlExecutor): Promise<CollaborationInvitation> {
   const row = parseCollaborationRecord(InvitationRowSchema, value);
@@ -56,9 +55,7 @@ async function decodeInvitation(value: unknown, db: SqlExecutor): Promise<Collab
       fingerprint: row.controller_fingerprint },
     id: row.id, name: row.name, workspaceIds, allWorkspacesAdmin: row.all_workspaces_admin === 1,
     workspacePermissions: Object.fromEntries(workspaces.map((entry) => [entry.id, entry.permission])),
-    ...collaborationRoute(row.controller_url === null
-      ? { relayUrl: row.relay_url, relayFingerprint: row.relay_fingerprint }
-      : { controllerUrl: row.controller_url }),
+    ...decodeCollaborationRoute(row),
     createdAt: row.created_at, expiresAt: row.expires_at,
     consumedAt: row.consumed_at, revokedAt: row.revoked_at,
   });

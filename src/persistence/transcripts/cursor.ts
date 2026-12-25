@@ -4,6 +4,7 @@
  * Cursor input is untrusted persisted request data and is accepted only after
  * validating its shape and binding to the requested resource, ID, and user.
  */
+import { isReadRecord as isRecord } from "@/shared/record";
 import { DomainError } from "../../domain/domain-error";
 import type {
   TranscriptCursor,
@@ -17,10 +18,6 @@ export class TranscriptCursorError extends DomainError<"transcript_cursor_invali
   constructor(message: string) {
     super("transcript_cursor_invalid", message);
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 function isTranscriptCursor(
@@ -78,14 +75,11 @@ export function decodeTranscriptCursor(
     const parsed: unknown = JSON.parse(
       Buffer.from(encoded, "base64url").toString("utf8"),
     );
-    if (!isTranscriptCursor(parsed, resource, resourceId, userId)) {
-      throw new TranscriptCursorError("Transcript cursor is invalid");
+    if (isTranscriptCursor(parsed, resource, resourceId, userId)) {
+      return parsed;
     }
-    return parsed;
-  } catch (error) {
-    if (error instanceof TranscriptCursorError) {
-      throw error;
-    }
-    throw new TranscriptCursorError("Transcript cursor is invalid");
+  } catch {
+    // Malformed encodings and invalid cursor bindings share one error.
   }
+  throw new TranscriptCursorError("Transcript cursor is invalid");
 }

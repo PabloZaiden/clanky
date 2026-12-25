@@ -76,7 +76,8 @@ export async function loadRelayIdentityDocument(
   }
 }
 
-export async function saveRelayIdentityDocument(
+async function saveRelayDocument(
+  table: "clanky_relay_identity" | "clanky_relay_controller_trust",
   dataDir: string,
   databaseUrl: string | undefined,
   document: string,
@@ -85,13 +86,13 @@ export async function saveRelayIdentityDocument(
   try {
     await relayDatabaseOperation(databaseUrl, async () => {
       await sql.run(`
-        CREATE TABLE IF NOT EXISTS clanky_relay_identity (
+        CREATE TABLE IF NOT EXISTS ${table} (
           singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
           document TEXT NOT NULL
         )
       `);
       await sql.run(`
-        INSERT INTO clanky_relay_identity (singleton, document)
+        INSERT INTO ${table} (singleton, document)
         VALUES (1, $1)
         ON CONFLICT (singleton) DO UPDATE SET document = excluded.document
       `, [document]);
@@ -99,6 +100,14 @@ export async function saveRelayIdentityDocument(
   } finally {
     await relayDatabaseOperation(databaseUrl, () => sql.close());
   }
+}
+
+export function saveRelayIdentityDocument(
+  dataDir: string,
+  databaseUrl: string | undefined,
+  document: string,
+): Promise<void> {
+  return saveRelayDocument("clanky_relay_identity", dataDir, databaseUrl, document);
 }
 
 export async function loadRelayControllerTrustDocument(
@@ -124,27 +133,10 @@ export async function loadRelayControllerTrustDocument(
   }
 }
 
-export async function saveRelayControllerTrustDocument(
+export function saveRelayControllerTrustDocument(
   dataDir: string,
   databaseUrl: string | undefined,
   document: string,
 ): Promise<void> {
-  const sql = await openRelayIdentityDatabase(dataDir, databaseUrl);
-  try {
-    await relayDatabaseOperation(databaseUrl, async () => {
-      await sql.run(`
-        CREATE TABLE IF NOT EXISTS clanky_relay_controller_trust (
-          singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-          document TEXT NOT NULL
-        )
-      `);
-      await sql.run(`
-        INSERT INTO clanky_relay_controller_trust (singleton, document)
-        VALUES (1, $1)
-        ON CONFLICT (singleton) DO UPDATE SET document = excluded.document
-      `, [document]);
-    });
-  } finally {
-    await relayDatabaseOperation(databaseUrl, () => sql.close());
-  }
+  return saveRelayDocument("clanky_relay_controller_trust", dataDir, databaseUrl, document);
 }

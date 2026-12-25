@@ -140,7 +140,6 @@ export interface ClankyAccountStore {
   getPreference(key: string, userId?: string): Promise<string | undefined>;
   getOrCreateGlobalPreference(key: string, candidate: string): Promise<string>;
   setPreference(key: string, value: string, userId?: string): Promise<void>;
-  deletePreference(key: string, userId?: string): Promise<void>;
 
   getThemePreference(userId?: string): Promise<ThemePreference | undefined>;
   setThemePreference(value: ThemePreference, userId?: string): Promise<void>;
@@ -160,13 +159,11 @@ export interface ClankyAccountStore {
   createOwnerWithCredential(user: UserRecord, credential: StoredPassword | StoredPasskey): Promise<boolean>;
   setUserRole(id: string, role: WebAppUserRole, updatedAt: string): Promise<boolean>;
   markUserLogin(id: string, lastLoginAt: string): Promise<void>;
-  incrementUserAuthVersion(id: string, updatedAt: string): Promise<void>;
   resetUserCredentials(id: string, link: UserSetupLinkRecord): Promise<UserRecord | undefined>;
   deleteUser(id: string): Promise<boolean>;
 
   getSetupLinkByTokenHash(tokenHash: string): Promise<UserSetupLinkRecord | undefined>;
   completeSetupLink(tokenHash: string, userId: string, passkey: StoredPasskey, completedAt: string): Promise<SetupLinkCompletionResult>;
-  deletePendingSetupLinksForUser(userId: string, nowIso: string): Promise<void>;
 
   saveAuditEvent(record: AuditEventRecord): Promise<void>;
   listAuditEvents(limit?: number): Promise<AuditEventRecord[]>;
@@ -174,20 +171,17 @@ export interface ClankyAccountStore {
   listPasskeys(): Promise<StoredPasskey[]>;
   hasPasskeys(userId?: string): Promise<boolean>;
   getPasskeyByCredentialId(credentialId: string): Promise<StoredPasskey | undefined>;
-  savePasskey(passkey: StoredPasskey): Promise<void>;
   savePasskeyAndIncrementUserAuthVersion(passkey: StoredPasskey, updatedAt: string, expectedAuthVersion?: number, requireUninitialized?: boolean): Promise<PasskeyPersistenceResult>;
   recordPasskeyLogin(passkey: StoredPasskey, expectedAuthVersion: number, counter: number, lastUsedAt: string): Promise<boolean>;
-  deletePasskeysForUser(userId: string): Promise<void>;
   deletePasskeyAndRevokeSessions(userId: string, timestamp: string): Promise<void>;
 
   getPassword(userId: string): Promise<StoredPassword | undefined>;
   setPassword(userId: string, expectedVersion: number | undefined, credential: Omit<StoredPassword, "identityId">, expectedAuthVersion: number): Promise<boolean>;
-  listApiKeys(userId?: string): Promise<ApiKeyRecord[]>;
+  listApiKeys(userId: string): Promise<ApiKeyRecord[]>;
   getApiKeyByHash(tokenHash: string): Promise<ApiKeyRecord | undefined>;
   saveApiKey(record: ApiKeyRecord, maxActive?: number): Promise<boolean>;
   touchApiKey(id: string, lastUsedAt: string): Promise<boolean>;
   deleteApiKey(id: string, userId?: string): Promise<boolean>;
-  deleteApiKeysForUser(userId: string): Promise<void>;
   deleteExpiredApiKeys?(nowIso: string): Promise<void>;
 
   saveDeviceAuthRequest(record: DeviceAuthRequestRecord): Promise<boolean>;
@@ -204,14 +198,11 @@ export interface ClankyAccountStore {
   rotateSigningKey?(expectedActiveKid: string, candidate: SigningKeyRecord, retiredAt: string): Promise<SigningKeyRecord>;
   pruneRetiredSigningKeys?(retiredBeforeIso: string): Promise<number>;
 
-  saveRefreshSession(record: RefreshSessionRecord): Promise<void>;
   getRefreshSession(id: string, userId: string): Promise<RefreshSessionRecord | undefined>;
   getRefreshSessionByHash(refreshTokenHash: string): Promise<RefreshSessionRecord | undefined>;
   hasActiveRefreshFamily(userId: string, familyId: string, nowIso: string): Promise<boolean>;
-  listRefreshSessions(userId?: string): Promise<RefreshSessionRecord[]>;
+  listRefreshSessions(userId: string): Promise<RefreshSessionRecord[]>;
   rotateRefreshSession(oldHash: string, next: RefreshSessionRecord, nowIso: string, clientId?: string, resumable?: boolean): Promise<RefreshSessionRotationResult>;
   revokeRefreshSession(id: string, revokedAt: string, userId?: string): Promise<boolean>;
-  revokeRefreshFamily(familyId: string, revokedAt: string): Promise<void>;
-  revokeRefreshSessionsForUser(userId: string, revokedAt: string): Promise<void>;
   deleteExpiredRefreshSessions?(nowIso: string): Promise<void>;
 }

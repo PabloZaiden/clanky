@@ -4,6 +4,7 @@ import { getSqlConnection } from "../database";
 import type { SqlExecutor } from "../sql-connection";
 import { parseStoredHarnessBinding } from "../harness-binding";
 import {
+  AUTOMATION_RUN_METADATA_COLUMNS,
   automationRunToRow,
   automationToRow,
   rowToAutomation,
@@ -19,32 +20,6 @@ import {
 import { automationRunTranscriptStore } from "../transcripts/automation-run-store";
 
 const DELETE_AUTOMATION_RUN_BATCH_SIZE = 500;
-const AUTOMATION_RUN_METADATA_COLUMNS = [
-  "id",
-  "user_id",
-  "automation_id",
-  "chat_id",
-  "status",
-  "trigger",
-  "scheduled_for",
-  "started_at",
-  "completed_at",
-  "skip_reason",
-  "error_message",
-  "error_timestamp",
-  "error_code",
-  "session_id",
-  "session_server_url",
-  "usage_json",
-  "worktree_original_branch",
-  "worktree_working_branch",
-  "worktree_path",
-  "worktree_group_json",
-  "pending_permission_requests",
-  "config_snapshot",
-  "created_at",
-  "updated_at",
-].join(", ");
 const AUTOMATION_RUN_LOAD_COLUMNS = `${AUTOMATION_RUN_METADATA_COLUMNS}, attachments`;
 
 export interface AutomationRunListOptions {
@@ -246,7 +221,6 @@ export async function listAutomationRuns(
 }
 
 export interface ActiveMeshAutomationRun {
-  runId: string;
   automationId: string;
   chatId?: string;
   name: string;
@@ -256,7 +230,6 @@ export async function listActiveAutomationRunsByMeshWorkerForUser(
   userId: string,
 ): Promise<Map<string, ActiveMeshAutomationRun[]>> {
   const rows = await getSqlConnection().all<{
-    run_id: string;
     automation_id: string;
     chat_id: string | null;
     automation_name: string;
@@ -267,7 +240,6 @@ export async function listActiveAutomationRunsByMeshWorkerForUser(
     chat_session_binding_json: string | null;
   }>(`
     SELECT
-      r.id AS run_id,
       r.automation_id,
       r.chat_id,
       a.name AS automation_name,
@@ -301,8 +273,8 @@ export async function listActiveAutomationRunsByMeshWorkerForUser(
     if (chatHost?.kind === "mesh") {
       workerNodeIds.add(chatHost.nodeId);
     }
-    if (row.chat_session_binding_json) {
-      const binding = parseStoredHarnessBinding(row.chat_session_binding_json, row.chat_id ?? row.run_id);
+    if (row.chat_session_binding_json && row.chat_id !== null) {
+      const binding = parseStoredHarnessBinding(row.chat_session_binding_json, row.chat_id);
       if (binding?.executionHost?.host.kind === "mesh") {
         workerNodeIds.add(binding.executionHost.host.nodeId);
       }
@@ -311,7 +283,6 @@ export async function listActiveAutomationRunsByMeshWorkerForUser(
       continue;
     }
     const item: ActiveMeshAutomationRun = {
-      runId: row.run_id,
       automationId: row.automation_id,
       chatId: row.chat_id ?? undefined,
       name: row.automation_name,

@@ -405,6 +405,4 @@ export async function updatePersistedVoiceValidation(
   });
 }
 
-export function getDefaultVoiceValidation(): Record<VoiceCapability, PersistedVoiceValidation> {
-  return defaultValidation();
-}
+export { defaultValidation as getDefaultVoiceValidation };

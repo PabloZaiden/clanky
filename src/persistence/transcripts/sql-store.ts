@@ -7,7 +7,6 @@
 import type { SqlExecutor } from "../sql-connection";
 import {
   hasToolCallImagePreview,
-  isCountedAssistantResponse,
   getMessageAttachmentKind,
   TRANSCRIPT_PAGE_SIZE,
 } from "@/shared";
@@ -65,6 +64,12 @@ const summaryToolInputSql = (db: SqlExecutor) => `CASE
           THEN CAST(CAST(tool_input AS jsonb) - 'html' AS TEXT) END
       END`}
   ELSE tool_input END AS tool_input`;
+
+const transcriptEntryColumns = (db: SqlExecutor, includeToolPayload: boolean) => `
+  entry_id, kind, timestamp, sequence, payload, updated_at, tool_name, tool_status,
+  ${includeToolPayload ? "tool_input, tool_output, tool_extras" : `${summaryToolInputSql(db)}, NULL AS tool_output, NULL AS tool_extras`},
+  CASE WHEN tool_output IS NOT NULL THEN 1 ELSE 0 END AS tool_has_output,
+  tool_has_image_preview`;
 
 const countedResponseSql = (db: SqlExecutor) => db.dialect === "sqlite"
   ? `CASE WHEN json_valid(payload) = 1 THEN
@@ -173,11 +178,10 @@ export async function replaceTranscriptEntriesForUserInTransaction(
   resourceId: string,
   userId: string,
   state: TranscriptStateLike,
-  shouldIncludeLog: (entry: ConversationLogEntry) => boolean = () => true,
 ): Promise<void> {
   await assertResourcePersistenceUser(resource === "automation_run" ? "automation-run" : resource, resourceId, userId, db);
   const config = getTableConfig(resource);
-  const entries = sortStateEntries(getTranscriptStateEntries(state, shouldIncludeLog));
+  const entries = sortStateEntries(getTranscriptStateEntries(state));
   const now = new Date().toISOString();
 
   await db.run(`DELETE FROM ${config.entriesTable} WHERE ${config.resourceColumn} = $1 AND user_id = $2`, [resourceId, userId]);
@@ -192,7 +196,6 @@ export async function replaceTranscriptEntriesForUser(
   resourceId: string,
   userId: string,
   state: TranscriptStateLike,
-  shouldIncludeLog: (entry: ConversationLogEntry) => boolean = () => true,
 ): Promise<void> {
   const db = getSqlConnection();
   await db.transaction((tx) =>
@@ -202,7 +205,6 @@ export async function replaceTranscriptEntriesForUser(
       resourceId,
       userId,
       state,
-      shouldIncludeLog,
     ));
   if (resource === "chat") invalidateChatMetadata(db, userId, resourceId);
 }
@@ -211,14 +213,12 @@ export async function replaceTranscriptEntries(
   resource: TranscriptResource,
   resourceId: string,
   state: TranscriptStateLike,
-  shouldIncludeLog?: (entry: ConversationLogEntry) => boolean,
 ): Promise<void> {
   return replaceTranscriptEntriesForUser(
     resource,
     resourceId,
     await requireResourcePersistenceUserId(resource === "automation_run" ? "automation-run" : resource, resourceId),
     state,
-    shouldIncludeLog,
   );
 }
 
@@ -229,36 +229,33 @@ export async function syncTranscriptEntriesInTransaction(
   userId: string,
   previousState: TranscriptStateLike,
   nextState: TranscriptStateLike,
-  shouldIncludeLog: (entry: ConversationLogEntry) => boolean = () => true,
 ): Promise<void> {
   await assertResourcePersistenceUser(resource === "automation_run" ? "automation-run" : resource, resourceId, userId, db);
   const config = getTableConfig(resource);
   const previousEntries = new Map(
-    getTranscriptStateEntries(previousState, shouldIncludeLog)
+    getTranscriptStateEntries(previousState)
       .map((entry) => [getEntryKey(entry.kind, entry.id), entry]),
   );
-  const nextEntries = sortStateEntries(getTranscriptStateEntries(nextState, shouldIncludeLog));
+  const nextEntries = sortStateEntries(getTranscriptStateEntries(nextState));
   const nextEntryKeys = new Set(nextEntries.map((entry) => getEntryKey(entry.kind, entry.id)));
   const existingSequenceRows = await db.all<{ entry_id: string; sequence: number }>(`
     SELECT entry_id, sequence
     FROM ${config.entriesTable}
     WHERE ${config.resourceColumn} = $1 AND user_id = $2
   `, [resourceId, userId]);
-  const existingSequences = new Map(
-    existingSequenceRows.map((row) => [row.entry_id, row.sequence]),
-  );
+  const existingSequences = new Map<string, number>();
+  let maxSequence = existingSequenceRows[0]?.sequence ?? -1;
+  for (const row of existingSequenceRows) {
+    existingSequences.set(row.entry_id, row.sequence);
+    maxSequence = Math.max(maxSequence, row.sequence);
+  }
   const existingMeta = await db.get<{ revision: string }>(`
     SELECT revision
     FROM ${config.metaTable}
     WHERE ${config.resourceColumn} = $1 AND user_id = $2
   `, [resourceId, userId]);
   let transcriptChanged = existingMeta === null;
-  const maxSequenceRow = await db.get<{ sequence: number }>(`
-    SELECT COALESCE(MAX(sequence), -1) AS sequence
-    FROM ${config.entriesTable}
-    WHERE ${config.resourceColumn} = $1 AND user_id = $2
-  `, [resourceId, userId]);
-  let nextSequence = (maxSequenceRow?.sequence ?? -1) + 1;
+  let nextSequence = maxSequence + 1;
   const now = new Date().toISOString();
 
   for (const entry of nextEntries) {
@@ -373,7 +370,6 @@ export async function syncTranscriptEntries(
   resourceId: string,
   previousState: TranscriptStateLike,
   nextState: TranscriptStateLike,
-  shouldIncludeLog?: (entry: ConversationLogEntry) => boolean,
 ): Promise<void> {
   const db = getSqlConnection();
   const userId = await requireResourcePersistenceUserId(resource === "automation_run" ? "automation-run" : resource, resourceId);
@@ -385,7 +381,6 @@ export async function syncTranscriptEntries(
       userId,
       previousState,
       nextState,
-      shouldIncludeLog,
     ));
   if (resource === "chat") invalidateChatMetadata(db, userId, resourceId);
 }
@@ -492,11 +487,7 @@ export async function listTranscriptEntriesForUser(
   const config = getTableConfig(resource);
 
   const rows = await db.all<TranscriptRow>(`
-    SELECT entry_id, kind, timestamp, sequence, payload,
-      updated_at,
-      tool_name, tool_status, ${includeToolPayload ? "tool_input, tool_output, tool_extras" : `${summaryToolInputSql(db)}, NULL AS tool_output, NULL AS tool_extras`},
-      CASE WHEN tool_output IS NOT NULL THEN 1 ELSE 0 END AS tool_has_output,
-      tool_has_image_preview
+    SELECT ${transcriptEntryColumns(db, includeToolPayload)}
     FROM ${config.entriesTable}
     WHERE ${config.resourceColumn} = $1 AND user_id = $2
     ORDER BY timestamp DESC, sequence DESC, kind DESC, entry_id DESC
@@ -541,12 +532,7 @@ export async function listTranscriptEntriesAfterForUser(
     : [];
   const includeToolPayload = options.includeToolPayload ?? false;
   const rows = await db.all<TranscriptRow>(`
-    SELECT entry_id, kind, timestamp, sequence, payload,
-      updated_at,
-      tool_name, tool_status,
-      ${includeToolPayload ? "tool_input, tool_output, tool_extras" : `${summaryToolInputSql(db)}, NULL AS tool_output, NULL AS tool_extras`},
-      CASE WHEN tool_output IS NOT NULL THEN 1 ELSE 0 END AS tool_has_output,
-      tool_has_image_preview
+    SELECT ${transcriptEntryColumns(db, includeToolPayload)}
     FROM ${config.entriesTable}
     WHERE ${config.resourceColumn} = $1 AND user_id = $2
       ${options.fileAttachmentsOnly ? "AND message_has_files = 1" : ""}
@@ -567,7 +553,6 @@ export async function listTranscriptEntriesAfterForUser(
 
   return {
     entries,
-    rowCount: rows.length,
     invalidEntryCount: rows.length - entries.length,
     ...(rows.length === options.limit && last
       ? {
@@ -611,11 +596,7 @@ async function getEntriesBetween(
 ): Promise<ChatTranscriptStorageEntry[]> {
   const config = getTableConfig(resource);
   const rows = await db.all<TranscriptRow>(`
-    SELECT entry_id, kind, timestamp, sequence, payload,
-      updated_at,
-      tool_name, tool_status, ${summaryToolInputSql(db)}, NULL AS tool_output, NULL AS tool_extras,
-      CASE WHEN tool_output IS NOT NULL THEN 1 ELSE 0 END AS tool_has_output,
-      tool_has_image_preview
+    SELECT ${transcriptEntryColumns(db, false)}
     FROM ${config.entriesTable}
     WHERE ${config.resourceColumn} = $1 AND user_id = $2
       AND (timestamp, sequence, entry_id) >= ($3, $4, $5)
@@ -704,9 +685,6 @@ async function readTranscriptEntriesPage(
     return {
       entries,
       totalResponses,
-      loadedResponses: entries.filter((entry) => (
-        entry.kind === "message" && isPersistedMessage(entry.payload) && isCountedAssistantResponse(entry.payload)
-      )).length,
       hasOlder,
       ...(hasOlder ? { nextCursor: options.since } : {}),
     };
@@ -715,7 +693,6 @@ async function readTranscriptEntriesPage(
     return {
       entries: await listTranscriptEntriesForUser(resource, resourceId, userId, false, db),
       totalResponses,
-      loadedResponses: totalResponses,
       hasOlder: false,
     };
   }
@@ -745,7 +722,6 @@ async function readTranscriptEntriesPage(
     return {
       entries: [],
       totalResponses,
-      loadedResponses: 0,
       hasOlder: false,
     };
   }
@@ -764,7 +740,6 @@ async function readTranscriptEntriesPage(
   return {
     entries: await getEntriesBetween(db, resource, resourceId, userId, lower, upper),
     totalResponses,
-    loadedResponses: responseRows.length,
     hasOlder,
     ...(hasOlder ? { nextCursor: encodeTranscriptCursor(resource, resourceId, userId, oldest) } : {}),
   };
@@ -809,23 +784,32 @@ export async function getTranscriptSnapshot(
   });
 }
 
-export async function getTranscriptToolCallForUser(
+async function getTranscriptRowForUser(
   resource: TranscriptResource,
   resourceId: string,
   userId: string,
-  toolCallId: string,
-): Promise<ToolCallRecord | null> {
+  entryKey: string,
+): Promise<TranscriptRow | null> {
   const db = getSqlConnection();
   await assertResourcePersistenceUser(resource === "automation_run" ? "automation-run" : resource, resourceId, userId, db);
   const config = getTableConfig(resource);
-  const row = await db.get<TranscriptRow>(`
+  return db.get<TranscriptRow>(`
     SELECT entry_id, kind, timestamp, sequence, payload,
       updated_at,
       tool_name, tool_status, tool_input, tool_output, tool_extras
     FROM ${config.entriesTable}
     WHERE ${config.resourceColumn} = $1 AND user_id = $2 AND entry_id = $3
     LIMIT 1
-  `, [resourceId, userId, getEntryKey("tool", toolCallId)]);
+  `, [resourceId, userId, entryKey]);
+}
+
+export async function getTranscriptToolCallForUser(
+  resource: TranscriptResource,
+  resourceId: string,
+  userId: string,
+  toolCallId: string,
+): Promise<ToolCallRecord | null> {
+  const row = await getTranscriptRowForUser(resource, resourceId, userId, getEntryKey("tool", toolCallId));
   if (!row || row.kind !== "tool") {
     return null;
   }
@@ -839,17 +823,7 @@ export async function getTranscriptMessageForUser(
   userId: string,
   messageId: string,
 ): Promise<PersistedMessage | null> {
-  const db = getSqlConnection();
-  await assertResourcePersistenceUser(resource === "automation_run" ? "automation-run" : resource, resourceId, userId, db);
-  const config = getTableConfig(resource);
-  const row = await db.get<TranscriptRow>(`
-    SELECT entry_id, kind, timestamp, sequence, payload,
-      updated_at,
-      tool_name, tool_status, tool_input, tool_output, tool_extras
-    FROM ${config.entriesTable}
-    WHERE ${config.resourceColumn} = $1 AND user_id = $2 AND entry_id = $3
-    LIMIT 1
-  `, [resourceId, userId, getEntryKey("message", messageId)]);
+  const row = await getTranscriptRowForUser(resource, resourceId, userId, getEntryKey("message", messageId));
   if (!row || row.kind !== "message") {
     return null;
   }
@@ -907,11 +881,4 @@ export async function hydrateTranscriptStateForUser(
   }
 
   return { messages, logs, toolCalls };
-}
-
-export async function hydrateTranscriptState(
-  resource: TranscriptResource,
-  resourceId: string,
-): Promise<TranscriptStateLike> {
-  return hydrateTranscriptStateForUser(resource, resourceId, await requireResourcePersistenceUserId(resource === "automation_run" ? "automation-run" : resource, resourceId));
 }

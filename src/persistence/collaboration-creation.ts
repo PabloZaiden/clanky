@@ -8,18 +8,15 @@ import { setCollaborationAuthorshipOnce } from "./collaboration-authorship";
 import { claimCollaborationInteractiveResource } from "./collaboration-interactive";
 import { getCollaborationGuestByNodeInternal } from "./collaboration-guests";
 import { getCollaborationOwner } from "./collaboration-storage";
-import { getSqlConnection } from "./database";
 import type { SqlExecutor } from "./sql-connection";
-import type { CollaborationCreator } from "@/shared/collaboration";
 
 export async function recordWorkspaceResourceCreation(input: {
   kind: "chat" | "terminal" | "preview";
   id: string;
   ownerUserId: string;
   workspaceId: string | null | undefined;
-}, db?: SqlExecutor): Promise<CollaborationCreator | undefined> {
+}, db: SqlExecutor): Promise<void> {
   if (!input.workspaceId) return;
-  if (!db) return getSqlConnection().transaction((tx) => recordWorkspaceResourceCreation(input, tx));
   const actor = getCollaborationActor();
   let membershipId: string | null = null;
   let creator: { kind: "user" | "guest"; id: string; name: string };
@@ -37,8 +34,8 @@ export async function recordWorkspaceResourceCreation(input: {
     creator = { kind: "user", id: owner.id, name: owner.username };
   }
   if (input.kind === "chat") {
-    return (await setCollaborationAuthorshipOnce({ resourceKind: input.kind, resourceId: input.id,
-      ownerUserId: input.ownerUserId, workspaceId: input.workspaceId, creator }, db)).creator;
+    await setCollaborationAuthorshipOnce({ resourceKind: input.kind, resourceId: input.id,
+      ownerUserId: input.ownerUserId, workspaceId: input.workspaceId, creator }, db);
   } else {
     await claimCollaborationInteractiveResource({ kind: input.kind, id: input.id,
       ownerUserId: input.ownerUserId, workspaceId: input.workspaceId, membershipId }, db);

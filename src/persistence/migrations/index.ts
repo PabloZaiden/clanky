@@ -174,80 +174,9 @@ export const migrations: Migration[] = [
     version: BASELINE_SCHEMA_VERSION + 4,
     name: "add_mesh_protocol_v5_metadata",
     up: (db) => {
-      const addColumn = (tableName: string, columnName: string, definition: string): void => {
-        if (
-          tableExists(db, tableName)
-          && !getMigrationTableColumns(db, tableName).includes(columnName)
-        ) {
-          db.run(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${definition}`);
-        }
-      };
-
-      addColumn("mesh_worker_registrations", "worker_binary_version", "TEXT");
-      addColumn(
-        "mesh_worker_registrations",
-        "worker_supported_protocol_versions_json",
-        "TEXT NOT NULL DEFAULT '[1]'",
-      );
-      addColumn(
-        "mesh_worker_registrations",
-        "worker_preferred_protocol_version",
-        "INTEGER NOT NULL DEFAULT 1",
-      );
-      addColumn(
-        "mesh_worker_registrations",
-        "worker_negotiated_protocol_version",
-        "INTEGER NOT NULL DEFAULT 1",
-      );
-      addColumn(
-        "mesh_worker_registrations",
-        "worker_protocol_updated_at",
-        "TEXT",
-      );
-
-      addColumn("mesh_controller_grants", "controller_binary_version", "TEXT");
-      addColumn(
-        "mesh_controller_grants",
-        "controller_supported_protocol_versions_json",
-        "TEXT NOT NULL DEFAULT '[1]'",
-      );
-      addColumn(
-        "mesh_controller_grants",
-        "controller_preferred_protocol_version",
-        "INTEGER NOT NULL DEFAULT 1",
-      );
-      addColumn(
-        "mesh_controller_grants",
-        "controller_negotiated_protocol_version",
-        "INTEGER NOT NULL DEFAULT 1",
-      );
-      addColumn(
-        "mesh_controller_grants",
-        "controller_protocol_updated_at",
-        "TEXT",
-      );
-
-      addColumn("mesh_controller_relay_pairing", "relay_binary_version", "TEXT");
-      addColumn(
-        "mesh_controller_relay_pairing",
-        "relay_supported_protocol_versions_json",
-        "TEXT NOT NULL DEFAULT '[1]'",
-      );
-      addColumn(
-        "mesh_controller_relay_pairing",
-        "relay_preferred_protocol_version",
-        "INTEGER NOT NULL DEFAULT 1",
-      );
-      addColumn(
-        "mesh_controller_relay_pairing",
-        "relay_negotiated_protocol_version",
-        "INTEGER NOT NULL DEFAULT 1",
-      );
-      addColumn(
-        "mesh_controller_relay_pairing",
-        "relay_protocol_updated_at",
-        "TEXT",
-      );
+      addMeshProtocolColumns(db, "mesh_worker_registrations", 1);
+      addMeshProtocolColumns(db, "mesh_controller_grants", 1);
+      addMeshProtocolColumns(db, "mesh_controller_relay_pairing", 1);
 
       const hasRows = (tableName: string): boolean => {
         if (!tableExists(db, tableName)) {
@@ -310,40 +239,8 @@ export const migrations: Migration[] = [
     name: "normalize_mesh_protocol_v5_metadata",
     up: (db) => {
       const now = new Date().toISOString();
-      const addColumn = (
-        tableName: string,
-        columnName: string,
-        definition: string,
-      ): void => {
-        if (
-          tableExists(db, tableName)
-          && !getMigrationTableColumns(db, tableName).includes(columnName)
-        ) {
-          db.run(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${definition}`);
-        }
-      };
       if (tableExists(db, "mesh_worker_registrations")) {
-        addColumn("mesh_worker_registrations", "worker_binary_version", "TEXT");
-        addColumn(
-          "mesh_worker_registrations",
-          "worker_supported_protocol_versions_json",
-          "TEXT NOT NULL DEFAULT '[5]'",
-        );
-        addColumn(
-          "mesh_worker_registrations",
-          "worker_preferred_protocol_version",
-          "INTEGER NOT NULL DEFAULT 5",
-        );
-        addColumn(
-          "mesh_worker_registrations",
-          "worker_negotiated_protocol_version",
-          "INTEGER NOT NULL DEFAULT 5",
-        );
-        addColumn(
-          "mesh_worker_registrations",
-          "worker_protocol_updated_at",
-          "TEXT",
-        );
+        addMeshProtocolColumns(db, "mesh_worker_registrations", 5);
         db.run(`
           UPDATE mesh_worker_registrations
           SET worker_supported_protocol_versions_json = '[5]',
@@ -356,27 +253,7 @@ export const migrations: Migration[] = [
         `, [now]);
       }
       if (tableExists(db, "mesh_controller_grants")) {
-        addColumn("mesh_controller_grants", "controller_binary_version", "TEXT");
-        addColumn(
-          "mesh_controller_grants",
-          "controller_supported_protocol_versions_json",
-          "TEXT NOT NULL DEFAULT '[5]'",
-        );
-        addColumn(
-          "mesh_controller_grants",
-          "controller_preferred_protocol_version",
-          "INTEGER NOT NULL DEFAULT 5",
-        );
-        addColumn(
-          "mesh_controller_grants",
-          "controller_negotiated_protocol_version",
-          "INTEGER NOT NULL DEFAULT 5",
-        );
-        addColumn(
-          "mesh_controller_grants",
-          "controller_protocol_updated_at",
-          "TEXT",
-        );
+        addMeshProtocolColumns(db, "mesh_controller_grants", 5);
         db.run(`
           UPDATE mesh_controller_grants
           SET controller_supported_protocol_versions_json = '[5]',
@@ -389,27 +266,7 @@ export const migrations: Migration[] = [
         `, [now]);
       }
       if (tableExists(db, "mesh_controller_relay_pairing")) {
-        addColumn("mesh_controller_relay_pairing", "relay_binary_version", "TEXT");
-        addColumn(
-          "mesh_controller_relay_pairing",
-          "relay_supported_protocol_versions_json",
-          "TEXT NOT NULL DEFAULT '[5]'",
-        );
-        addColumn(
-          "mesh_controller_relay_pairing",
-          "relay_preferred_protocol_version",
-          "INTEGER NOT NULL DEFAULT 5",
-        );
-        addColumn(
-          "mesh_controller_relay_pairing",
-          "relay_negotiated_protocol_version",
-          "INTEGER NOT NULL DEFAULT 5",
-        );
-        addColumn(
-          "mesh_controller_relay_pairing",
-          "relay_protocol_updated_at",
-          "TEXT",
-        );
+        addMeshProtocolColumns(db, "mesh_controller_relay_pairing", 5);
         db.run(`
           UPDATE mesh_controller_relay_pairing
           SET relay_supported_protocol_versions_json = '[5]',
@@ -664,42 +521,7 @@ export const migrations: Migration[] = [
         "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
       ).get("worker_update_jobs") as { sql: string } | null;
       if (table?.sql.includes("'unconfirmed'")) return;
-      db.exec(`
-        CREATE TABLE worker_update_jobs_outcomes (
-          id TEXT PRIMARY KEY,
-          user_id TEXT NOT NULL,
-          config_json TEXT NOT NULL,
-          state_json TEXT NOT NULL,
-          status TEXT NOT NULL CHECK (
-            status IN ('pending', 'connecting', 'running', 'verifying', 'completed',
-              'not_started', 'connection_failed', 'failed', 'interrupted', 'unconfirmed')
-          ),
-          created_at TEXT NOT NULL,
-          updated_at TEXT NOT NULL
-        );
-        INSERT INTO worker_update_jobs_outcomes
-          SELECT id, user_id, config_json, state_json, status, created_at, updated_at
-          FROM worker_update_jobs;
-        CREATE TABLE worker_update_job_logs_outcomes (
-          id TEXT PRIMARY KEY,
-          job_id TEXT NOT NULL,
-          source TEXT NOT NULL CHECK (source IN ('stdout', 'stderr', 'system')),
-          text TEXT NOT NULL,
-          timestamp TEXT NOT NULL,
-          step TEXT CHECK (step IS NULL OR step IN ('update', 'restart')),
-          FOREIGN KEY (job_id) REFERENCES worker_update_jobs_outcomes(id) ON DELETE CASCADE
-        );
-        INSERT INTO worker_update_job_logs_outcomes
-          SELECT id, job_id, source, text, timestamp, step FROM worker_update_job_logs;
-        DROP TABLE worker_update_job_logs;
-        DROP TABLE worker_update_jobs;
-        ALTER TABLE worker_update_jobs_outcomes RENAME TO worker_update_jobs;
-        ALTER TABLE worker_update_job_logs_outcomes RENAME TO worker_update_job_logs;
-        CREATE INDEX idx_worker_update_jobs_user_updated
-          ON worker_update_jobs(user_id, updated_at DESC, created_at DESC);
-        CREATE INDEX idx_worker_update_job_logs_job_timestamp
-          ON worker_update_job_logs(job_id, timestamp ASC);
-      `);
+      rebuildWorkerUpdateJobs(db, "outcomes");
     },
   },
   {
@@ -1229,50 +1051,13 @@ export const migrations: Migration[] = [
         "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
       ).get("worker_update_jobs") as { sql: string } | null;
       if (!table || table.sql.includes("'skipped_active'")) return;
-      db.exec(`
-        CREATE TABLE worker_update_jobs_skipped_active (
-          id TEXT PRIMARY KEY,
-          user_id TEXT NOT NULL,
-          config_json TEXT NOT NULL,
-          state_json TEXT NOT NULL,
-          status TEXT NOT NULL CHECK (
-            status IN ('pending', 'connecting', 'running', 'verifying', 'completed',
-              'not_started', 'skipped_active', 'connection_failed', 'failed', 'interrupted', 'unconfirmed')
-          ),
-          created_at TEXT NOT NULL,
-          updated_at TEXT NOT NULL
-        );
-        INSERT INTO worker_update_jobs_skipped_active
-          SELECT id, user_id, config_json, state_json, status, created_at, updated_at
-          FROM worker_update_jobs;
-        CREATE TABLE worker_update_job_logs_skipped_active (
-          id TEXT PRIMARY KEY,
-          job_id TEXT NOT NULL,
-          source TEXT NOT NULL CHECK (source IN ('stdout', 'stderr', 'system')),
-          text TEXT NOT NULL,
-          timestamp TEXT NOT NULL,
-          step TEXT CHECK (step IS NULL OR step IN ('update', 'restart')),
-          FOREIGN KEY (job_id) REFERENCES worker_update_jobs_skipped_active(id) ON DELETE CASCADE
-        );
-        INSERT INTO worker_update_job_logs_skipped_active
-          SELECT id, job_id, source, text, timestamp, step FROM worker_update_job_logs;
-        DROP TABLE worker_update_job_logs;
-        DROP TABLE worker_update_jobs;
-        ALTER TABLE worker_update_jobs_skipped_active RENAME TO worker_update_jobs;
-        ALTER TABLE worker_update_job_logs_skipped_active RENAME TO worker_update_job_logs;
-        CREATE INDEX idx_worker_update_jobs_user_updated
-          ON worker_update_jobs(user_id, updated_at DESC, created_at DESC);
-        CREATE INDEX idx_worker_update_job_logs_job_timestamp
-          ON worker_update_job_logs(job_id, timestamp ASC);
-      `);
+      rebuildWorkerUpdateJobs(db, "skipped_active");
     },
   },
   {
     version: 115,
     name: "migrate_provider_limit_pending_input_to_queued_messages",
-    up(db) {
-      migrateProviderLimitPendingInputs(db);
-    },
+    up: migrateProviderLimitPendingInputs,
   },
   {
     version: 116,
@@ -1363,18 +1148,15 @@ export const migrations: Migration[] = [
     version: 120,
     name: "add_chat_parent_chat_id",
     up(db) {
-      if (
-        tableExists(db, "chats")
-        && !getTableColumns(db, "chats").includes("parent_chat_id")
-      ) {
+      if (!tableExists(db, "chats")) return;
+      if (!getTableColumns(db, "chats").includes("parent_chat_id")) {
         db.run("ALTER TABLE chats ADD COLUMN parent_chat_id TEXT REFERENCES chats(id) ON DELETE CASCADE");
       }
-      if (tableExists(db, "chats")) {
-        db.run(`
-          CREATE INDEX IF NOT EXISTS idx_chats_parent_chat_id
+      db.run(
+        `CREATE INDEX IF NOT EXISTS idx_chats_parent_chat_id
           ON chats(user_id, parent_chat_id) WHERE parent_chat_id IS NOT NULL
-        `);
-      }
+        `,
+      );
     },
   },
   {
@@ -1423,6 +1205,74 @@ export const migrations: Migration[] = [
     },
   },
 ];
+
+const MESH_PROTOCOL_PREFIXES = {
+  mesh_worker_registrations: "worker",
+  mesh_controller_grants: "controller",
+  mesh_controller_relay_pairing: "relay",
+} as const;
+
+function addMeshProtocolColumns(
+  db: Database,
+  tableName: keyof typeof MESH_PROTOCOL_PREFIXES,
+  defaultVersion: 1 | 5,
+): void {
+  if (!tableExists(db, tableName)) return;
+  const columns = getMigrationTableColumns(db, tableName);
+  const addColumn = (suffix: string, definition: string): void => {
+    const columnName = `${MESH_PROTOCOL_PREFIXES[tableName]}_${suffix}`;
+    if (!columns.includes(columnName)) {
+      db.run(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${definition}`);
+    }
+  };
+  addColumn("binary_version", "TEXT");
+  addColumn("supported_protocol_versions_json", `TEXT NOT NULL DEFAULT '[${defaultVersion}]'`);
+  addColumn("preferred_protocol_version", `INTEGER NOT NULL DEFAULT ${defaultVersion}`);
+  addColumn("negotiated_protocol_version", `INTEGER NOT NULL DEFAULT ${defaultVersion}`);
+  addColumn("protocol_updated_at", "TEXT");
+}
+
+function rebuildWorkerUpdateJobs(db: Database, variant: "outcomes" | "skipped_active"): void {
+  const jobs = `worker_update_jobs_${variant}`;
+  const logs = `worker_update_job_logs_${variant}`;
+  const skippedActive = variant === "skipped_active" ? "'skipped_active', " : "";
+  db.exec(`
+        CREATE TABLE ${jobs} (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          config_json TEXT NOT NULL,
+          state_json TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (
+            status IN ('pending', 'connecting', 'running', 'verifying', 'completed',
+              'not_started', ${skippedActive}'connection_failed', 'failed', 'interrupted', 'unconfirmed')
+          ),
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        INSERT INTO ${jobs}
+          SELECT id, user_id, config_json, state_json, status, created_at, updated_at
+          FROM worker_update_jobs;
+        CREATE TABLE ${logs} (
+          id TEXT PRIMARY KEY,
+          job_id TEXT NOT NULL,
+          source TEXT NOT NULL CHECK (source IN ('stdout', 'stderr', 'system')),
+          text TEXT NOT NULL,
+          timestamp TEXT NOT NULL,
+          step TEXT CHECK (step IS NULL OR step IN ('update', 'restart')),
+          FOREIGN KEY (job_id) REFERENCES ${jobs}(id) ON DELETE CASCADE
+        );
+        INSERT INTO ${logs}
+          SELECT id, job_id, source, text, timestamp, step FROM worker_update_job_logs;
+        DROP TABLE worker_update_job_logs;
+        DROP TABLE worker_update_jobs;
+        ALTER TABLE ${jobs} RENAME TO worker_update_jobs;
+        ALTER TABLE ${logs} RENAME TO worker_update_job_logs;
+        CREATE INDEX idx_worker_update_jobs_user_updated
+          ON worker_update_jobs(user_id, updated_at DESC, created_at DESC);
+        CREATE INDEX idx_worker_update_job_logs_job_timestamp
+          ON worker_update_job_logs(job_id, timestamp ASC);
+  `);
+}
 
 function parseLegacyPendingInput(value: unknown): QueuedChatMessage | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -1669,9 +1519,6 @@ function assertMigrationDefinitions(): void {
       throw new Error(`Duplicate database migration version: ${migration.version}`);
     }
     versions.add(migration.version);
-  }
-  if (getKnownMaximumVersion() < BASELINE_SCHEMA_VERSION) {
-    throw new Error("The migration list is below the consolidated schema baseline");
   }
 }
 

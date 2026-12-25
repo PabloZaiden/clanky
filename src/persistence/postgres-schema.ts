@@ -3,6 +3,68 @@ import { chatRetentionSchema } from "./chat-retention-schema";
 
 export const CONTROLLER_POSTGRES_SCHEMA_VERSION = 122;
 
+const attachmentSchemaV115 = (guard: "" | " IF NOT EXISTS") => ({
+  blobs: `CREATE TABLE${guard} attachment_blobs (
+    id TEXT COLLATE "C" PRIMARY KEY,
+    user_id TEXT COLLATE "C" NOT NULL
+      REFERENCES webapp_users(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
+    scope_kind TEXT COLLATE "C" NOT NULL CHECK (scope_kind IN ('chat', 'automation')),
+    scope_id TEXT COLLATE "C" NOT NULL,
+    filename TEXT COLLATE "C" NOT NULL,
+    mime_type TEXT COLLATE "C" NOT NULL,
+    size BIGINT NOT NULL CHECK (size >= 0),
+    bytes_written BIGINT NOT NULL DEFAULT 0 CHECK (bytes_written >= 0),
+    chunk_count INTEGER NOT NULL DEFAULT 0 CHECK (chunk_count >= 0),
+    sha256 TEXT COLLATE "C",
+    state TEXT COLLATE "C" NOT NULL CHECK (state IN ('uploading', 'staged', 'attached')),
+    created_at TEXT COLLATE "C" NOT NULL,
+    updated_at TEXT COLLATE "C" NOT NULL,
+    expires_at TEXT COLLATE "C"
+  )`,
+  chunks: `CREATE TABLE${guard} attachment_blob_chunks (
+    blob_id TEXT COLLATE "C" NOT NULL
+      REFERENCES attachment_blobs(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
+    chunk_index INTEGER NOT NULL CHECK (chunk_index >= 0),
+    byte_offset BIGINT NOT NULL CHECK (byte_offset >= 0),
+    data BYTEA NOT NULL,
+    PRIMARY KEY (blob_id, chunk_index)
+  )`,
+  refs: `CREATE TABLE${guard} attachment_blob_refs (
+    blob_id TEXT COLLATE "C" NOT NULL
+      REFERENCES attachment_blobs(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
+    owner_kind TEXT COLLATE "C" NOT NULL CHECK (owner_kind IN ('chat', 'automation_run')),
+    owner_id TEXT COLLATE "C" NOT NULL,
+    created_at TEXT COLLATE "C" NOT NULL,
+    PRIMARY KEY (blob_id, owner_kind, owner_id)
+  )`,
+  byScope: `CREATE INDEX${guard} idx_attachment_blobs_user_scope
+    ON attachment_blobs(user_id, scope_kind, scope_id, state)`,
+  byExpiry: `CREATE INDEX${guard} idx_attachment_blobs_expires
+    ON attachment_blobs(expires_at) WHERE expires_at IS NOT NULL`,
+  byOwner: `CREATE INDEX${guard} idx_attachment_blob_refs_owner
+    ON attachment_blob_refs(owner_kind, owner_id)`,
+});
+
+const workspaceSecretsSchemaV121 = (guard: "" | " IF NOT EXISTS") => ({
+  secrets: `CREATE TABLE${guard} workspace_secrets (
+    id TEXT COLLATE "C" PRIMARY KEY,
+    workspace_id TEXT COLLATE "C" NOT NULL
+      REFERENCES workspaces(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
+    user_id TEXT COLLATE "C" NOT NULL
+      REFERENCES webapp_users(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
+    name TEXT COLLATE "C" NOT NULL,
+    value TEXT COLLATE "C" NOT NULL,
+    created_at TEXT COLLATE "C" NOT NULL,
+    updated_at TEXT COLLATE "C" NOT NULL,
+    UNIQUE(workspace_id, name)
+  )`,
+  byWorkspace: `CREATE INDEX${guard} idx_workspace_secrets_workspace
+    ON workspace_secrets(workspace_id, user_id, name ASC, id ASC)`,
+});
+
+const attachments = attachmentSchemaV115("");
+const workspaceSecrets = workspaceSecretsSchemaV121("");
+
 // Captured from an empty SQLite Controller database upgraded through version 112
 // and initialized by the account store. No historical SQLite DDL runs here.
 // Binary text collation keeps SQLite's ordinary comparisons and ordering;
@@ -856,18 +918,7 @@ const schema = [
     UNIQUE(workspace_id, name)
   )`,
 
-  `CREATE TABLE workspace_secrets (
-    id TEXT COLLATE "C" PRIMARY KEY,
-    workspace_id TEXT COLLATE "C" NOT NULL
-      REFERENCES workspaces(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
-    user_id TEXT COLLATE "C" NOT NULL
-      REFERENCES webapp_users(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
-    name TEXT COLLATE "C" NOT NULL,
-    value TEXT COLLATE "C" NOT NULL,
-    created_at TEXT COLLATE "C" NOT NULL,
-    updated_at TEXT COLLATE "C" NOT NULL,
-    UNIQUE(workspace_id, name)
-  )`,
+  workspaceSecrets.secrets,
 
   `CREATE TABLE collaboration_invitation_workspaces (
     invitation_id TEXT COLLATE "C" NOT NULL,
@@ -981,41 +1032,9 @@ const schema = [
     updated_at TEXT COLLATE "C" NOT NULL
   )`,
 
-  `CREATE TABLE attachment_blobs (
-    id TEXT COLLATE "C" PRIMARY KEY,
-    user_id TEXT COLLATE "C" NOT NULL
-      REFERENCES webapp_users(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
-    scope_kind TEXT COLLATE "C" NOT NULL CHECK (scope_kind IN ('chat', 'automation')),
-    scope_id TEXT COLLATE "C" NOT NULL,
-    filename TEXT COLLATE "C" NOT NULL,
-    mime_type TEXT COLLATE "C" NOT NULL,
-    size BIGINT NOT NULL CHECK (size >= 0),
-    bytes_written BIGINT NOT NULL DEFAULT 0 CHECK (bytes_written >= 0),
-    chunk_count INTEGER NOT NULL DEFAULT 0 CHECK (chunk_count >= 0),
-    sha256 TEXT COLLATE "C",
-    state TEXT COLLATE "C" NOT NULL CHECK (state IN ('uploading', 'staged', 'attached')),
-    created_at TEXT COLLATE "C" NOT NULL,
-    updated_at TEXT COLLATE "C" NOT NULL,
-    expires_at TEXT COLLATE "C"
-  )`,
-
-  `CREATE TABLE attachment_blob_chunks (
-    blob_id TEXT COLLATE "C" NOT NULL
-      REFERENCES attachment_blobs(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
-    chunk_index INTEGER NOT NULL CHECK (chunk_index >= 0),
-    byte_offset BIGINT NOT NULL CHECK (byte_offset >= 0),
-    data BYTEA NOT NULL,
-    PRIMARY KEY (blob_id, chunk_index)
-  )`,
-
-  `CREATE TABLE attachment_blob_refs (
-    blob_id TEXT COLLATE "C" NOT NULL
-      REFERENCES attachment_blobs(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
-    owner_kind TEXT COLLATE "C" NOT NULL CHECK (owner_kind IN ('chat', 'automation_run')),
-    owner_id TEXT COLLATE "C" NOT NULL,
-    created_at TEXT COLLATE "C" NOT NULL,
-    PRIMARY KEY (blob_id, owner_kind, owner_id)
-  )`,
+  attachments.blobs,
+  attachments.chunks,
+  attachments.refs,
 
   // Use the same expression for relay-name lookup, ordering and ON CONFLICT.
   // The C collation makes lower() fold only ASCII, like SQLite NOCASE.
@@ -1122,8 +1141,7 @@ const schema = [
   `CREATE INDEX idx_workspace_mcp_servers_workspace
     ON workspace_mcp_servers(workspace_id, user_id, created_at ASC, id ASC)`,
 
-  `CREATE INDEX idx_workspace_secrets_workspace
-    ON workspace_secrets(workspace_id, user_id, name ASC, id ASC)`,
+  workspaceSecrets.byWorkspace,
 
   `CREATE INDEX idx_chats_trash
     ON chats(user_id, deleted_at DESC, id DESC) WHERE deleted_at IS NOT NULL`,
@@ -1211,14 +1229,9 @@ const schema = [
   `CREATE INDEX html_renders_chat
     ON html_renders(chat_id, user_id)`,
 
-  `CREATE INDEX idx_attachment_blobs_user_scope
-    ON attachment_blobs(user_id, scope_kind, scope_id, state)`,
-
-  `CREATE INDEX idx_attachment_blobs_expires
-    ON attachment_blobs(expires_at) WHERE expires_at IS NOT NULL`,
-
-  `CREATE INDEX idx_attachment_blob_refs_owner
-    ON attachment_blob_refs(owner_kind, owner_id)`,
+  attachments.byScope,
+  attachments.byExpiry,
+  attachments.byOwner,
 
   `CREATE INDEX idx_webapp_audit_created
     ON webapp_audit_events(created_at)`,
@@ -1316,6 +1329,19 @@ export async function applyControllerPostgresSchema(
   );
 }
 
+async function recordPostgresUpgrade(
+  transaction: SqlExecutor,
+  version: number,
+  appliedAt = new Date().toISOString(),
+): Promise<void> {
+  await transaction.run(
+    `INSERT INTO schema_migrations (version, name, applied_at)
+     VALUES ($1, 'controller_postgres_baseline', $2)
+     ON CONFLICT(version) DO NOTHING`,
+    [version, appliedAt],
+  );
+}
+
 export async function upgradeControllerPostgresFrom110(transaction: SqlExecutor): Promise<void> {
   if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
   await transaction.run('ALTER TABLE mesh_worker_registrations ADD COLUMN IF NOT EXISTS controller_key_confirmed_fingerprint TEXT COLLATE "C"');
@@ -1329,12 +1355,7 @@ export async function upgradeControllerPostgresFrom110(transaction: SqlExecutor)
     "UPDATE mesh_protocol_state SET current_version = 9, updated_at = $1 WHERE singleton = 1 AND current_version = 8",
     [now],
   );
-  await transaction.run(
-    `INSERT INTO schema_migrations (version, name, applied_at)
-     VALUES (111, 'controller_postgres_baseline', $1)
-     ON CONFLICT(version) DO NOTHING`,
-    [now],
-  );
+  await recordPostgresUpgrade(transaction, 111, now);
 }
 
 export async function upgradeControllerPostgresFrom111(transaction: SqlExecutor): Promise<void> {
@@ -1367,13 +1388,7 @@ export async function upgradeControllerPostgresFrom111(transaction: SqlExecutor)
     CREATE INDEX IF NOT EXISTS idx_workspace_mcp_servers_workspace
       ON workspace_mcp_servers(workspace_id, user_id, created_at ASC, id ASC)
   `);
-  const now = new Date().toISOString();
-  await transaction.run(
-    `INSERT INTO schema_migrations (version, name, applied_at)
-     VALUES (112, 'controller_postgres_baseline', $1)
-     ON CONFLICT(version) DO NOTHING`,
-    [now],
-  );
+  await recordPostgresUpgrade(transaction, 112);
 }
 
 export async function upgradeControllerPostgresFrom112(transaction: SqlExecutor): Promise<void> {
@@ -1386,13 +1401,7 @@ export async function upgradeControllerPostgresFrom112(transaction: SqlExecutor)
     ALTER TABLE workspace_mcp_servers
       ADD COLUMN IF NOT EXISTS stdio_config_json TEXT COLLATE "C"
   `);
-  const now = new Date().toISOString();
-  await transaction.run(
-    `INSERT INTO schema_migrations (version, name, applied_at)
-     VALUES (113, 'controller_postgres_baseline', $1)
-     ON CONFLICT(version) DO NOTHING`,
-    [now],
-  );
+  await recordPostgresUpgrade(transaction, 113);
 }
 
 export async function upgradeControllerPostgresFrom113(transaction: SqlExecutor): Promise<void> {
@@ -1408,75 +1417,16 @@ export async function upgradeControllerPostgresFrom113(transaction: SqlExecutor)
           'skipped_active', 'connection_failed', 'failed', 'interrupted', 'unconfirmed')
       )
   `);
-  const now = new Date().toISOString();
-  await transaction.run(
-    `INSERT INTO schema_migrations (version, name, applied_at)
-     VALUES (114, 'controller_postgres_baseline', $1)
-     ON CONFLICT(version) DO NOTHING`,
-    [now],
-  );
+  await recordPostgresUpgrade(transaction, 114);
 }
 
 export async function upgradeControllerPostgresFrom114(transaction: SqlExecutor): Promise<void> {
   if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
-  await transaction.run(`
-    CREATE TABLE IF NOT EXISTS attachment_blobs (
-      id TEXT COLLATE "C" PRIMARY KEY,
-      user_id TEXT COLLATE "C" NOT NULL
-        REFERENCES webapp_users(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
-      scope_kind TEXT COLLATE "C" NOT NULL CHECK (scope_kind IN ('chat', 'automation')),
-      scope_id TEXT COLLATE "C" NOT NULL,
-      filename TEXT COLLATE "C" NOT NULL,
-      mime_type TEXT COLLATE "C" NOT NULL,
-      size BIGINT NOT NULL CHECK (size >= 0),
-      bytes_written BIGINT NOT NULL DEFAULT 0 CHECK (bytes_written >= 0),
-      chunk_count INTEGER NOT NULL DEFAULT 0 CHECK (chunk_count >= 0),
-      sha256 TEXT COLLATE "C",
-      state TEXT COLLATE "C" NOT NULL CHECK (state IN ('uploading', 'staged', 'attached')),
-      created_at TEXT COLLATE "C" NOT NULL,
-      updated_at TEXT COLLATE "C" NOT NULL,
-      expires_at TEXT COLLATE "C"
-    )
-  `);
-  await transaction.run(`
-    CREATE INDEX IF NOT EXISTS idx_attachment_blobs_user_scope
-      ON attachment_blobs(user_id, scope_kind, scope_id, state)
-  `);
-  await transaction.run(`
-    CREATE INDEX IF NOT EXISTS idx_attachment_blobs_expires
-      ON attachment_blobs(expires_at) WHERE expires_at IS NOT NULL
-  `);
-  await transaction.run(`
-    CREATE TABLE IF NOT EXISTS attachment_blob_chunks (
-      blob_id TEXT COLLATE "C" NOT NULL
-        REFERENCES attachment_blobs(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
-      chunk_index INTEGER NOT NULL CHECK (chunk_index >= 0),
-      byte_offset BIGINT NOT NULL CHECK (byte_offset >= 0),
-      data BYTEA NOT NULL,
-      PRIMARY KEY (blob_id, chunk_index)
-    )
-  `);
-  await transaction.run(`
-    CREATE TABLE IF NOT EXISTS attachment_blob_refs (
-      blob_id TEXT COLLATE "C" NOT NULL
-        REFERENCES attachment_blobs(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
-      owner_kind TEXT COLLATE "C" NOT NULL CHECK (owner_kind IN ('chat', 'automation_run')),
-      owner_id TEXT COLLATE "C" NOT NULL,
-      created_at TEXT COLLATE "C" NOT NULL,
-      PRIMARY KEY (blob_id, owner_kind, owner_id)
-    )
-  `);
-  await transaction.run(`
-    CREATE INDEX IF NOT EXISTS idx_attachment_blob_refs_owner
-      ON attachment_blob_refs(owner_kind, owner_id)
-  `);
-  const now = new Date().toISOString();
-  await transaction.run(
-    `INSERT INTO schema_migrations (version, name, applied_at)
-     VALUES (115, 'controller_postgres_baseline', $1)
-     ON CONFLICT(version) DO NOTHING`,
-    [now],
-  );
+  const { blobs, byScope, byExpiry, chunks, refs, byOwner } = attachmentSchemaV115(" IF NOT EXISTS");
+  for (const statement of [blobs, byScope, byExpiry, chunks, refs, byOwner]) {
+    await transaction.run(statement);
+  }
+  await recordPostgresUpgrade(transaction, 115);
 }
 
 export async function upgradeControllerPostgresFrom115(transaction: SqlExecutor): Promise<void> {
@@ -1484,13 +1434,7 @@ export async function upgradeControllerPostgresFrom115(transaction: SqlExecutor)
   await transaction.run(
     'ALTER TABLE mesh_worker_registrations ADD COLUMN IF NOT EXISTS display_name TEXT COLLATE "C"',
   );
-  const now = new Date().toISOString();
-  await transaction.run(
-    `INSERT INTO schema_migrations (version, name, applied_at)
-     VALUES (116, 'controller_postgres_baseline', $1)
-     ON CONFLICT(version) DO NOTHING`,
-    [now],
-  );
+  await recordPostgresUpgrade(transaction, 116);
 }
 
 export async function upgradeControllerPostgresFrom116(transaction: SqlExecutor): Promise<void> {
@@ -1498,13 +1442,7 @@ export async function upgradeControllerPostgresFrom116(transaction: SqlExecutor)
   await transaction.run(
     "ALTER TABLE chats ADD COLUMN IF NOT EXISTS worktree_working_branch_created INTEGER NOT NULL DEFAULT 0",
   );
-  const now = new Date().toISOString();
-  await transaction.run(
-    `INSERT INTO schema_migrations (version, name, applied_at)
-     VALUES (117, 'controller_postgres_baseline', $1)
-     ON CONFLICT(version) DO NOTHING`,
-    [now],
-  );
+  await recordPostgresUpgrade(transaction, 117);
 }
 
 export async function upgradeControllerPostgresFrom117(transaction: SqlExecutor): Promise<void> {
@@ -1512,13 +1450,7 @@ export async function upgradeControllerPostgresFrom117(transaction: SqlExecutor)
   await transaction.run(
     "ALTER TABLE chats ADD COLUMN IF NOT EXISTS is_live_voice_global INTEGER NOT NULL DEFAULT 0",
   );
-  const now = new Date().toISOString();
-  await transaction.run(
-    `INSERT INTO schema_migrations (version, name, applied_at)
-     VALUES (118, 'controller_postgres_baseline', $1)
-     ON CONFLICT(version) DO NOTHING`,
-    [now],
-  );
+  await recordPostgresUpgrade(transaction, 118);
 }
 
 export async function upgradeControllerPostgresFrom118(transaction: SqlExecutor): Promise<void> {
@@ -1532,13 +1464,7 @@ export async function upgradeControllerPostgresFrom118(transaction: SqlExecutor)
     CREATE INDEX IF NOT EXISTS idx_chats_parent_chat_id
       ON chats(user_id, parent_chat_id) WHERE parent_chat_id IS NOT NULL
   `);
-  const now = new Date().toISOString();
-  await transaction.run(
-    `INSERT INTO schema_migrations (version, name, applied_at)
-     VALUES (119, 'controller_postgres_baseline', $1)
-     ON CONFLICT(version) DO NOTHING`,
-    [now],
-  );
+  await recordPostgresUpgrade(transaction, 119);
 }
 
 export async function upgradeControllerPostgresFrom119(transaction: SqlExecutor): Promise<void> {
@@ -1549,51 +1475,20 @@ export async function upgradeControllerPostgresFrom119(transaction: SqlExecutor)
   await transaction.run(
     "ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS include_user_instructions INTEGER NOT NULL DEFAULT 0",
   );
-  const now = new Date().toISOString();
-  await transaction.run(
-    `INSERT INTO schema_migrations (version, name, applied_at)
-     VALUES (120, 'controller_postgres_baseline', $1)
-     ON CONFLICT(version) DO NOTHING`,
-    [now],
-  );
+  await recordPostgresUpgrade(transaction, 120);
 }
 
 export async function upgradeControllerPostgresFrom120(transaction: SqlExecutor): Promise<void> {
   if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
-  await transaction.run(`
-    CREATE TABLE IF NOT EXISTS workspace_secrets (
-      id TEXT COLLATE "C" PRIMARY KEY,
-      workspace_id TEXT COLLATE "C" NOT NULL
-        REFERENCES workspaces(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
-      user_id TEXT COLLATE "C" NOT NULL
-        REFERENCES webapp_users(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
-      name TEXT COLLATE "C" NOT NULL,
-      value TEXT COLLATE "C" NOT NULL,
-      created_at TEXT COLLATE "C" NOT NULL,
-      updated_at TEXT COLLATE "C" NOT NULL,
-      UNIQUE(workspace_id, name)
-    )
-  `);
-  await transaction.run(`
-    CREATE INDEX IF NOT EXISTS idx_workspace_secrets_workspace
-      ON workspace_secrets(workspace_id, user_id, name ASC, id ASC)
-  `);
-  await transaction.run(
-    `INSERT INTO schema_migrations (version, name, applied_at)
-     VALUES (121, 'controller_postgres_baseline', $1)
-     ON CONFLICT(version) DO NOTHING`,
-    [new Date().toISOString()],
-  );
+  const { secrets, byWorkspace } = workspaceSecretsSchemaV121(" IF NOT EXISTS");
+  for (const statement of [secrets, byWorkspace]) {
+    await transaction.run(statement);
+  }
+  await recordPostgresUpgrade(transaction, 121);
 }
 
 export async function upgradeControllerPostgresFrom121(transaction: SqlExecutor): Promise<void> {
   if (transaction.dialect !== "postgres") throw new Error("The Controller PostgreSQL schema requires PostgreSQL.");
   for (const statement of chatRetentionSchema("postgres")) await transaction.run(statement);
-  const now = new Date().toISOString();
-  await transaction.run(
-    `INSERT INTO schema_migrations (version, name, applied_at)
-     VALUES ($1, 'controller_postgres_baseline', $2)
-     ON CONFLICT(version) DO NOTHING`,
-    [CONTROLLER_POSTGRES_SCHEMA_VERSION, now],
-  );
+  await recordPostgresUpgrade(transaction, CONTROLLER_POSTGRES_SCHEMA_VERSION);
 }

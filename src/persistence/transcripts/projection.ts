@@ -3,7 +3,6 @@
  */
 import type {
   PersistedMessage,
-  ConversationLogEntry,
   ToolCallRecord,
 } from "@/shared";
 import type {
@@ -27,18 +26,12 @@ export function sortTranscriptStateEntries(
     if (byTimestamp !== 0) {
       return byTimestamp;
     }
-    const byOrder = left.order - right.order;
-    if (byOrder !== 0) {
-      return byOrder;
-    }
-    const byKind = left.kind.localeCompare(right.kind);
-    return byKind !== 0 ? byKind : left.id.localeCompare(right.id);
+    return left.order - right.order;
   });
 }
 
 export function getTranscriptStateEntries(
   state: TranscriptStateLike,
-  shouldIncludeLog: (entry: ConversationLogEntry) => boolean = () => true,
 ): TranscriptStateEntry[] {
   let order = 0;
   return [
@@ -56,7 +49,7 @@ export function getTranscriptStateEntries(
       order: order++,
       payload: toolCall,
     })),
-    ...state.logs.filter(shouldIncludeLog).map((entry) => ({
+    ...state.logs.map((entry) => ({
       id: entry.id,
       timestamp: entry.timestamp,
       kind: "log" as const,
@@ -70,6 +63,5 @@ export function getTranscriptRevision(
   entries: TranscriptStateEntry[],
   updatedAt: string,
 ): string {
-  const sorted = sortTranscriptStateEntries(entries);
-  return `${sorted.length}:${sorted.at(-1)?.timestamp ?? ""}:${updatedAt}`;
+  return `${entries.length}:${entries.at(-1)?.timestamp ?? ""}:${updatedAt}`;
 }

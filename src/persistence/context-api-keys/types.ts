@@ -14,7 +14,4 @@ export interface ContextApiKeyAssociation {
 export type NewContextApiKeyAssociation = Omit<
   ContextApiKeyAssociation,
   "userId" | "createdAt" | "revokedAt"
-> & {
-  createdAt?: string;
-  revokedAt?: string;
-};
+>;

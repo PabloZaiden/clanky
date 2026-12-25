@@ -32,6 +32,13 @@ export function isValidIanaTimeZone(timezone: string): boolean {
   }
 }
 
+export interface LastModelPreference {
+  providerID: string;
+  modelID: string;
+  /** An empty or omitted variant selects the model's default. */
+  variant?: string;
+}
+
 export interface QuickChatSettings {
   workspaceId: string;
   model: ModelConfig | null;

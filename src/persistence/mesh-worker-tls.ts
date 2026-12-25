@@ -6,20 +6,14 @@
  * server.
  */
 
-import {
-  createHash,
-  createPrivateKey,
-  createPublicKey,
-  X509Certificate as NodeX509Certificate,
-} from "node:crypto";
-import { isIP } from "node:net";
+import { createPrivateKey, X509Certificate as NodeX509Certificate } from "node:crypto";
 import { createSelfSignedTlsIdentity } from "../lib/self-signed-tls";
-import { isP384Key } from "../lib/key-algorithms";
+import { assertPrivateMatchesPublicKey, isP384Key } from "../lib/key-algorithms";
 import { createMeshTlsRotation, MeshTlsRotationSchema, type MeshTlsRotation } from "../lib/mesh-tls-rotation";
-import { assertSelfSignedTlsCertificate } from "../lib/tls-certificate";
+import { assertSelfSignedTlsCertificate, getTlsCertificateFingerprint } from "../lib/tls-certificate";
 import { DomainError } from "../domain/domain-error";
 import { assertMeshEndpointAllowed } from "../core/mesh-transport-config";
-import { signMeshPayload, signMeshPayloadLegacy } from "./mesh-node-identity";
+import { createMeshIdentityMutationQueue, signMeshPayload, signMeshPayloadLegacy } from "./mesh-node-identity";
 import { readMeshTlsIdentity, writeMeshTlsIdentity } from "./mesh-tls-store";
 
 const WORKER_TLS_IDENTITY_VERSION = 1;
@@ -39,26 +33,11 @@ interface StoredMeshWorkerTlsIdentity extends MeshWorkerTlsIdentity {
   version: number;
 }
 
-let tlsIdentityMutationTail: Promise<void> = Promise.resolve();
-
-async function withTlsIdentityMutation<T>(operation: () => Promise<T>): Promise<T> {
-  const previousMutation = tlsIdentityMutationTail;
-  let releaseMutation: () => void = () => {};
-  tlsIdentityMutationTail = new Promise<void>((resolve) => {
-    releaseMutation = resolve;
-  });
-  await previousMutation;
-  try {
-    return await operation();
-  } finally {
-    releaseMutation();
-  }
-}
+const withTlsIdentityMutation = createMeshIdentityMutationQueue();
 
 export function getMeshWorkerTlsFingerprint(certificate: string): string {
   try {
-    const parsed = new NodeX509Certificate(certificate);
-    return `sha256:${createHash("sha256").update(parsed.raw).digest("hex")}`;
+    return getTlsCertificateFingerprint(certificate);
   } catch (error) {
     throw new DomainError(
       "mesh_worker_tls_certificate_invalid",
@@ -78,9 +57,9 @@ export function assertMeshWorkerTlsCertificate(
   endpoint: string,
   expectedFingerprint?: string,
 ): string {
-  let parsedCertificate: NodeX509Certificate;
   try {
-    parsedCertificate = new NodeX509Certificate(certificate);
+    // Distinguish malformed certificates from endpoint and pin mismatches.
+    void new NodeX509Certificate(certificate);
   } catch (error) {
     throw new DomainError(
       "mesh_worker_tls_certificate_invalid",
@@ -89,17 +68,7 @@ export function assertMeshWorkerTlsCertificate(
     );
   }
   try {
-    assertSelfSignedTlsCertificate(certificate, endpointHostname(endpoint), expectedFingerprint);
-    if (!parsedCertificate.verify(parsedCertificate.publicKey)) {
-      throw new Error("certificate is not self-signed");
-    }
-    const hostname = endpointHostname(endpoint);
-    const matchesEndpoint = isIP(hostname) > 0
-      ? parsedCertificate.checkIP(hostname)
-      : parsedCertificate.checkHost(hostname);
-    if (!matchesEndpoint) {
-      throw new Error(`certificate does not cover ${hostname}`);
-    }
+    return assertSelfSignedTlsCertificate(certificate, endpointHostname(endpoint), expectedFingerprint);
   } catch (error) {
     throw new DomainError(
       "mesh_worker_tls_certificate_invalid",
@@ -107,14 +76,6 @@ export function assertMeshWorkerTlsCertificate(
       { cause: error },
     );
   }
-  const fingerprint = getMeshWorkerTlsFingerprint(certificate);
-  if (expectedFingerprint !== undefined && fingerprint !== expectedFingerprint) {
-    throw new DomainError(
-      "mesh_worker_tls_certificate_invalid",
-      "The Mesh worker TLS certificate fingerprint does not match the certificate.",
-    );
-  }
-  return fingerprint;
 }
 
 function validateTlsIdentity(identity: StoredMeshWorkerTlsIdentity): StoredMeshWorkerTlsIdentity {
@@ -151,21 +112,8 @@ function validateTlsIdentity(identity: StoredMeshWorkerTlsIdentity): StoredMeshW
     // Parsing the key here makes startup fail before Bun.serve receives a
     // malformed identity.
     const privateKey = createPrivateKey(identity.privateKey);
-    const privatePublicKey = createPublicKey(privateKey).export({
-      format: "der",
-      type: "spki",
-    });
-    const certificatePublicKey = parsedCertificate.publicKey.export({
-      format: "der",
-      type: "spki",
-    });
-    if (!Buffer.from(privatePublicKey).equals(Buffer.from(certificatePublicKey))) {
-      throw new Error("private key does not match certificate");
-    }
+    assertPrivateMatchesPublicKey(privateKey, parsedCertificate.publicKey);
   } catch (error) {
-    if (error instanceof DomainError) {
-      throw error;
-    }
     throw new DomainError(
       "mesh_worker_tls_private_key_invalid",
       "The stored Mesh worker TLS private key is invalid or does not match the certificate.",
