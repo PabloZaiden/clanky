@@ -120,21 +120,12 @@ export function PreviewSessionsView({
     }
   }
 
-  async function copyCommand() {
+  async function copyPreviewText(text: string, label: "command" | "URL") {
     try {
-      await writeTextToClipboard(command);
-      toast.success("Preview command copied");
+      await writeTextToClipboard(text);
+      toast.success(`Preview ${label} copied`);
     } catch (err) {
-      toast.error(`Failed to copy command: ${String(err)}`);
-    }
-  }
-
-  async function copyUrl(url: string) {
-    try {
-      await writeTextToClipboard(url);
-      toast.success("Preview URL copied");
-    } catch (err) {
-      toast.error(`Failed to copy URL: ${String(err)}`);
+      toast.error(`Failed to copy ${label}: ${String(err)}`);
     }
   }
 
@@ -187,7 +178,7 @@ export function PreviewSessionsView({
                     <Button size="sm" disabled={preview.status !== "active"} onClick={() => void localAction("open", preview.id)}>Open</Button>
                     <ActionMenu ariaLabel="Local preview actions" triggerVariant="ghost" triggerSize="compact" items={[
                       ...(preview.status === "active" && preview.url ? [{
-                        id: "copy", label: "Copy URL", onAction: () => void copyUrl(preview.url!),
+                        id: "copy", label: "Copy URL", onAction: () => void copyPreviewText(preview.url!, "URL"),
                       }] : []),
                       { id: "close", label: "Close", destructive: true, onAction: () => setPendingClose({ kind: "native", id: preview.id }) },
                     ] satisfies ActionMenuItem[]} />
@@ -214,7 +205,7 @@ export function PreviewSessionsView({
             <RemotePortField value={port} onChange={setPort} />
             <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3">
               <code className="wrap-anywhere py-2 font-mono text-sm">{command}</code>
-              <Button type="button" size="sm" onClick={() => void copyCommand()}>Copy</Button>
+              <Button type="button" size="sm" onClick={() => void copyPreviewText(command, "command")}>Copy</Button>
             </div>
             <p className="text-xs text-(--wapp-muted)">
               Add <code>--host 0.0.0.0</code> for LAN/mobile testing. The CLI will print a network exposure warning.
@@ -270,7 +261,7 @@ export function PreviewSessionsView({
                         {
                           id: "copy-url",
                           label: "Copy URL",
-                          onAction: () => void copyUrl(preview.config.localUrl),
+                          onAction: () => void copyPreviewText(preview.config.localUrl, "URL"),
                         },
                         {
                           id: "close",

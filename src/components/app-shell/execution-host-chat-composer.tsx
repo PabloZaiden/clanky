@@ -16,11 +16,8 @@ import { getHarnessAdapterForProvider, isAgentProvider } from "@/shared/settings
 import { getExecutionHostSourceId } from "@/shared";
 import { ChatOption } from "./chat-option";
 import { DestinationIcon } from "./destination-section";
-import type {
-  CreateExecutionHostChatRequest,
-  ExecutionHostWorkingDirectory,
-} from "@/contracts";
-import { apiRequest } from "../../lib/api-client";
+import type { CreateExecutionHostChatRequest } from "@/contracts";
+import { resolveExecutionHostWorkingDirectoryApi } from "../../hooks/executionHostActions";
 import { ModelSelector, parseModelKey } from "../ModelSelector";
 import { useExecutionHostModelDiscovery } from "./use-execution-host-model-discovery";
 import { ProviderAuthBanner } from "../provider-auth";
@@ -72,17 +69,7 @@ export function ExecutionHostChatComposer({
     setError(null);
     void (async () => {
       try {
-        const resolved = await apiRequest<ExecutionHostWorkingDirectory>(
-          `${apiPath}/working-directory`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({}),
-            signal: controller.signal,
-            action: "Resolve execution-host working directory",
-            fallbackMessage: "Failed to resolve the server working directory",
-          },
-        );
+        const resolved = await resolveExecutionHostWorkingDirectoryApi(apiPath, controller.signal);
         if (!controller.signal.aborted) {
           setDirectory(resolved.directory);
           setDiscoveryDirectory(resolved.directory);
@@ -108,8 +95,7 @@ export function ExecutionHostChatComposer({
   const handleSubmit = useCallback(async () => {
     const model = parseModelKey(selectedModel);
     if (
-      !directory.trim()
-      || !model
+      !model
       || !discovery.models.some((entry) => entry.connected
         && entry.providerID === model.providerID && entry.modelID === model.modelID)
     ) {

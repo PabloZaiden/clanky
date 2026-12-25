@@ -10,10 +10,10 @@ import {
 } from "@/shared";
 import type { WebAppRoute } from "@pablozaiden/webapp/web";
 import type { CreateTerminalSessionRequest } from "@/contracts";
+import type { FileExplorerTarget } from "../../hooks/workspaceFileActions";
 import type { CodeExplorerTarget } from "./shell-types";
 import { getWorkspaceDisplayName } from "../../lib/workspace-label";
 
-type ExplorerSession = TerminalSession;
 type CodeExplorerOptionKind = "workspace" | "server" | "chat";
 
 export interface CodeExplorerOption {
@@ -43,21 +43,14 @@ const CODE_EXPLORER_OPTION_GROUP_LABELS: Record<CodeExplorerOptionKind, string> 
 };
 
 export interface ResolvedCodeExplorerTarget {
-  routeTarget: CodeExplorerTarget;
-  title: string;
-  description: string;
   defaultRootDirectory: string;
-  backLabel: string;
-  backRoute: WebAppRoute;
-  target:
-    | { type: "workspace"; id: string; startDirectory?: string }
-    | { type: "executionHost"; kind: "local" | "mesh"; id: string; startDirectory?: string };
+  target: FileExplorerTarget;
   buildRoute: (startDirectory?: string) => WebAppRoute;
-  sessions: ExplorerSession[];
+  sessions: TerminalSession[];
   hasTerminal: boolean;
   emptyTerminalMessage: string;
   terminalSelectLabel: string;
-  onCreateTerminal: (startDirectory: string) => Promise<ExplorerSession>;
+  onCreateTerminal: (startDirectory: string) => Promise<TerminalSession>;
   testIdPrefix: "workspace" | "server";
   initialFilePath?: string;
 }
@@ -77,17 +70,6 @@ function trimDirectory(directory: string | null | undefined): string {
 
 export function getChatCodeExplorerRootDirectory(chat: Chat): string {
   return trimDirectory(chat.state.worktree?.worktreePath || chat.config.directory);
-}
-
-export function getCodeExplorerTargetId(target: CodeExplorerTarget): string {
-  switch (target.contentType) {
-    case "workspace":
-      return target.workspaceId;
-    case "execution-host":
-      return `${target.hostKind}:${target.hostId}`;
-    case "chat":
-      return target.chatId;
-  }
 }
 
 export function getCodeExplorerOptions({
@@ -155,47 +137,50 @@ export function resolveCodeExplorerTarget({
     return null;
   }
 
-  const routeTargetId = getCodeExplorerTargetId(target);
+  const workspaceTerminalProps = (workspace: Workspace, defaultRootDirectory: string) => ({
+    sessions: terminalSessions.filter((terminal) => terminal.config.workspaceId === workspace.id),
+    hasTerminal: true,
+    emptyTerminalMessage: "Choose an existing terminal session or create a new one.",
+    terminalSelectLabel: "Select workspace terminal session",
+    onCreateTerminal: async (startDirectory: string) => await createTerminalSession({
+      workspaceId: workspace.id,
+      name: `${workspace.name} terminal`,
+      directory: startDirectory?.trim() || defaultRootDirectory,
+    }),
+    testIdPrefix: "workspace" as const,
+  });
+
+  const hostTerminalProps = (host: ExecutionHostDescriptor, defaultRootDirectory: string) => ({
+    hasTerminal: host.capabilities.interactiveTerminal !== undefined,
+    emptyTerminalMessage: "Create a terminal on this server to open it beside the files.",
+    terminalSelectLabel: "Server terminal",
+    onCreateTerminal: async (startDirectory: string) => await createTerminalSession({
+      executionHost: host.ref,
+      name: `${host.name} terminal`,
+      directory: startDirectory?.trim() || target.startDirectory || defaultRootDirectory,
+    }),
+    testIdPrefix: "server" as const,
+  });
 
   switch (target.contentType) {
     case "workspace": {
-      const workspace = workspaces.find((candidate) => candidate.id === routeTargetId);
+      const workspace = workspaces.find((candidate) => candidate.id === target.workspaceId);
       if (!workspace) {
         return null;
       }
 
       const defaultRootDirectory = trimDirectory(workspace.directory);
-      const workspaceTerminals = terminalSessions.filter((terminal) => terminal.config.workspaceId === workspace.id);
-      const hasTerminal = true;
 
       return {
-        routeTarget: target,
-        title: `${getWorkspaceDisplayName(workspace)} code explorer`,
-        description: workspace.directory,
         defaultRootDirectory,
-        backLabel: "Back to workspace",
-        backRoute: { view: "workspace", workspaceId: workspace.id },
         target: { type: "workspace", id: workspace.id, startDirectory: target.startDirectory },
         buildRoute: (startDirectory?: string) => ({
           view: "code-explorer",
           contentType: "workspace",
           workspaceId: workspace.id,
-          startDirectory: startDirectory?.trim() && startDirectory.trim() !== defaultRootDirectory
-            ? startDirectory.trim()
-            : undefined,
+          startDirectory,
         }),
-        sessions: workspaceTerminals,
-        hasTerminal,
-        emptyTerminalMessage: "Choose an existing terminal session or create a new one.",
-        terminalSelectLabel: "Select workspace terminal session",
-        onCreateTerminal: async (startDirectory) => (
-          await createTerminalSession({
-            workspaceId: workspace.id,
-            name: `${workspace.name} terminal`,
-            directory: startDirectory?.trim() || defaultRootDirectory,
-          })
-        ),
-        testIdPrefix: "workspace",
+        ...workspaceTerminalProps(workspace, defaultRootDirectory),
         initialFilePath: target.filePath,
       };
     }
@@ -220,19 +205,9 @@ export function resolveCodeExplorerTarget({
         return ref?.kind === target.hostKind
           && getExecutionHostSourceId(ref) === target.hostId;
       });
-      const hasTerminal = host.capabilities.interactiveTerminal !== undefined;
 
       return {
-        routeTarget: target,
-        title: `${host.name} code explorer`,
-        description: defaultRootDirectory,
         defaultRootDirectory,
-        backLabel: "Back to server",
-        backRoute: {
-          view: "execution-host",
-          hostKind: target.hostKind,
-          hostId: target.hostId,
-        },
         target: {
           type: "executionHost",
           kind: target.hostKind,
@@ -244,31 +219,27 @@ export function resolveCodeExplorerTarget({
           contentType: "execution-host",
           hostKind: target.hostKind,
           hostId: target.hostId,
-          startDirectory: startDirectory?.trim() && startDirectory.trim() !== defaultRootDirectory
-            ? startDirectory.trim()
-            : undefined,
+          startDirectory,
         }),
         sessions: hostTerminals,
-        hasTerminal,
-        emptyTerminalMessage: "Create a terminal on this server to open it beside the files.",
-        terminalSelectLabel: "Server terminal",
-        onCreateTerminal: async (startDirectory) => (
-          await createTerminalSession({
-            executionHost: host.ref,
-            name: `${host.name} terminal`,
-            directory: startDirectory?.trim() || target.startDirectory || defaultRootDirectory,
-          })
-        ),
-        testIdPrefix: "server",
+        ...hostTerminalProps(host, defaultRootDirectory),
         initialFilePath: target.filePath,
       };
     }
     case "chat": {
-      const chat = chats.find((candidate) => candidate.config.id === routeTargetId);
+      const chat = chats.find((candidate) => candidate.config.id === target.chatId);
       if (!chat || (chat.state.worktree?.group && !chat.state.worktree.worktreePath)) {
         return null;
       }
 
+      const defaultRootDirectory = getChatCodeExplorerRootDirectory(chat);
+      const effectiveStartDirectory = target.startDirectory ?? defaultRootDirectory;
+      const buildRoute = (startDirectory?: string): WebAppRoute => ({
+        view: "code-explorer",
+        contentType: "chat",
+        chatId: chat.config.id,
+        startDirectory,
+      });
       const source = chat.config.source;
       if (source?.kind === "execution_host") {
         const host = executionHosts.find((candidate) => (
@@ -278,44 +249,21 @@ export function resolveCodeExplorerTarget({
           return null;
         }
         const hostId = getExecutionHostSourceId(host.ref);
-        const defaultRootDirectory = getChatCodeExplorerRootDirectory(chat);
         const hostTerminals = terminalSessions.filter((terminal) => (
           !terminal.config.workspaceId
           && terminal.config.executionHostBinding.targetKey === host.targetKey
         ));
         return {
-          routeTarget: target,
-          title: `${chat.config.name} code explorer`,
-          description: defaultRootDirectory,
           defaultRootDirectory,
-          backLabel: "Back to chat",
-          backRoute: { view: "chat", chatId: chat.config.id },
           target: {
             type: "executionHost",
             kind: host.ref.kind,
             id: hostId,
-            startDirectory: target.startDirectory ?? defaultRootDirectory,
+            startDirectory: effectiveStartDirectory,
           },
-          buildRoute: (startDirectory?: string) => ({
-            view: "code-explorer",
-            contentType: "chat",
-            chatId: chat.config.id,
-            startDirectory: startDirectory?.trim() && startDirectory.trim() !== defaultRootDirectory
-              ? startDirectory.trim()
-              : undefined,
-          }),
+          buildRoute,
           sessions: hostTerminals,
-          hasTerminal: host.capabilities.interactiveTerminal !== undefined,
-          emptyTerminalMessage: "Create a terminal on this server to open it beside the files.",
-          terminalSelectLabel: "Server terminal",
-          onCreateTerminal: async (startDirectory) => (
-            await createTerminalSession({
-              executionHost: host.ref,
-              name: `${host.name} terminal`,
-              directory: startDirectory?.trim() || target.startDirectory || defaultRootDirectory,
-            })
-          ),
-          testIdPrefix: "server",
+          ...hostTerminalProps(host, defaultRootDirectory),
           initialFilePath: target.filePath,
         };
       }
@@ -325,39 +273,11 @@ export function resolveCodeExplorerTarget({
         return null;
       }
 
-      const defaultRootDirectory = getChatCodeExplorerRootDirectory(chat);
-      const effectiveStartDirectory = target.startDirectory ?? defaultRootDirectory;
-      const workspaceTerminals = terminalSessions.filter((terminal) => terminal.config.workspaceId === workspace.id);
-      const hasTerminal = true;
-
       return {
-        routeTarget: target,
-        title: `${chat.config.name} code explorer`,
-        description: defaultRootDirectory,
         defaultRootDirectory,
-        backLabel: "Back to chat",
-        backRoute: { view: "chat", chatId: chat.config.id },
         target: { type: "workspace", id: workspace.id, startDirectory: effectiveStartDirectory },
-        buildRoute: (startDirectory?: string) => ({
-          view: "code-explorer",
-          contentType: "chat",
-          chatId: chat.config.id,
-          startDirectory: startDirectory?.trim() && startDirectory.trim() !== defaultRootDirectory
-            ? startDirectory.trim()
-            : undefined,
-        }),
-        sessions: workspaceTerminals,
-        hasTerminal,
-        emptyTerminalMessage: "Choose an existing terminal session or create a new one.",
-        terminalSelectLabel: "Select workspace terminal session",
-        onCreateTerminal: async (startDirectory) => (
-          await createTerminalSession({
-            workspaceId: workspace.id,
-            name: `${workspace.name} terminal`,
-            directory: startDirectory?.trim() || defaultRootDirectory,
-          })
-        ),
-        testIdPrefix: "workspace",
+        buildRoute,
+        ...workspaceTerminalProps(workspace, defaultRootDirectory),
         initialFilePath: target.filePath,
       };
     }

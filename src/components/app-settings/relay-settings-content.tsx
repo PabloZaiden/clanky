@@ -52,9 +52,7 @@ export function RelaySettingsContent() {
           fallbackMessage: "Failed to pair Mesh relay",
         },
       ), (_previous, next) => next);
-      setRelayName("");
-      setRelayUrl("");
-      setPairingOpen(false);
+      resetPairing();
       toast.success("Mesh relay paired.");
     } catch (pairError) {
       setPairingError(pairError instanceof Error ? pairError.message : String(pairError));
@@ -197,7 +195,7 @@ export function RelaySettingsContent() {
         <FormActions>
         <Button disabled={saving} onClick={resetPairing}>Cancel</Button>
         <Button type="submit" size="sm" variant="primary" loading={saving} disabled={loading || !relayName || !relayUrl}>
-          {status?.relays.some((relay) => relay.name === relayName) ? "Re-pair" : "Pair"}
+          {selectedRelay ? "Re-pair" : "Pair"}
         </Button>
         </FormActions>
       </form>

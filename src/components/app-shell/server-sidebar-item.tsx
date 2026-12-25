@@ -14,15 +14,13 @@ export function getServerTransportLabel(transport: ServerTransportKind): string 
 
 export function ServerTransportIcon({
   transport,
-  size = "h-4 w-4",
 }: {
   transport: ServerTransportKind;
-  size?: string;
 }) {
   const label = `${getServerTransportLabel(transport)} transport`;
   const icon = transport === "local"
-    ? <ServerIcon size={size} />
-    : <MeshIcon size={size} />;
+    ? <ServerIcon />
+    : <MeshIcon />;
 
   return (
     <span

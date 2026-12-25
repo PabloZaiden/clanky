@@ -464,6 +464,19 @@ export function LiveVoiceControls({ voice, expanded, onToggleExpanded }: {
     resumeTargets.push(voice.lastSessionVideo.label);
   }
   const resumeLabel = resumeTargets.length > 0 ? `Resume ${resumeTargets.join(" · ")}` : null;
+  const resumeButton = voice.status === "active" && resumeLabel ? (
+    <Button
+      type="button"
+      size="sm"
+      variant="ghost"
+      title={resumeLabel}
+      disabled={voice.appAudioSwitching || voice.cameraSwitching || voice.restarting}
+      onClick={() => void voice.resumeLastSessionMedia()}
+      className={`${expanded ? "max-w-44" : "w-full justify-center"} truncate rounded-full border border-black/15 bg-black/5 px-2.5 text-xs dark:border-white/15 dark:bg-white/10`}
+    >
+      {resumeLabel}
+    </Button>
+  ) : null;
   return (
     <div role="group" aria-label="Live voice controls"
       className={`clanky-live-voice-bar flex min-w-0 flex-wrap items-center gap-1.5 ${expanded
@@ -474,33 +487,9 @@ export function LiveVoiceControls({ voice, expanded, onToggleExpanded }: {
         <span title={title} className="block truncate text-sm font-semibold">{title}</span>
         <span title={status} className={`block truncate text-[13px] ${voice.status === "active" && !voice.muted && !voice.paused && !voice.restarting ? "text-emerald-700 dark:text-emerald-300" : "text-[var(--wapp-muted)]"}`}>{status}</span>
       </div>
-      {!expanded && voice.status === "active" && resumeLabel ? (
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          title={resumeLabel}
-          disabled={voice.appAudioSwitching || voice.cameraSwitching || voice.restarting}
-          onClick={() => void voice.resumeLastSessionMedia()}
-          className="w-full justify-center truncate rounded-full border border-black/15 bg-black/5 px-2.5 text-xs dark:border-white/15 dark:bg-white/10"
-        >
-          {resumeLabel}
-        </Button>
-      ) : null}
+      {!expanded && resumeButton}
       <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1">
-        {expanded && voice.status === "active" && resumeLabel ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            title={resumeLabel}
-            disabled={voice.appAudioSwitching || voice.cameraSwitching || voice.restarting}
-            onClick={() => void voice.resumeLastSessionMedia()}
-            className="max-w-44 truncate rounded-full border border-black/15 bg-black/5 px-2.5 text-xs dark:border-white/15 dark:bg-white/10"
-          >
-            {resumeLabel}
-          </Button>
-        ) : null}
+        {expanded && resumeButton}
         {expanded && voice.mode === "global" && voice.status !== "connecting" ? <button type="button" className={CONTROL_BUTTON_CLASS_NAME}
           title="New Live conversation" aria-label="New Live conversation"
           disabled={voice.status !== "active" || voice.restarting} onClick={() => void voice.startNewConversation()}>

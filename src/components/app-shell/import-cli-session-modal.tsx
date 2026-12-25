@@ -4,15 +4,14 @@ import {
   CLI_SESSION_IMPORT_BASE_VERSION,
   MANAGED_WORKTREES_SELECTED_BRANCH_VERSION,
   executionHostRefsEqual,
-  getChatWorkspaceId,
   getExecutionHostAgentProvider,
   getExecutionHostSourceId,
-  isWorkspaceChat,
   supportsExecutionHostCapability,
   type AgentProvider,
   type Chat,
   type CliSessionSummary,
   type ExecutionHostDescriptor,
+  type ExecutionHostRef,
   type ModelConfig,
   type Workspace,
 } from "@/shared";
@@ -22,10 +21,7 @@ import {
   type HarnessAdapter,
 } from "@/shared/settings";
 import type { ChatRepositoryBaseSelection } from "@/shared/repository-group";
-import type {
-  ExecutionHostWorkingDirectory,
-  ImportCliSessionRequest,
-} from "@/contracts";
+import type { ImportCliSessionRequest } from "@/contracts";
 import {
   EmptyState,
   ErrorState,
@@ -39,6 +35,7 @@ import {
 import { getAgentProviderLabel } from "../../constants/agent-providers";
 import { useWorkspaceBranches } from "../../hooks/dashboard-data/use-workspace-branches";
 import { useWorkspaceModels } from "../../hooks/dashboard-data/use-workspace-models";
+import { resolveExecutionHostWorkingDirectoryApi } from "../../hooks/executionHostActions";
 import { useWorkspaceExecutionTargets } from "../../hooks/workspace-server-settings";
 import { apiRequest } from "../../lib/api-client";
 import { listExecutionHostCliSessions } from "../../lib/cli-session-import-api";
@@ -46,13 +43,13 @@ import { isAbortError } from "../../lib/request-lifecycle";
 import { resolveWorkspaceBranchSelection } from "../../lib/workspace-branch-selection";
 import { getWorkspaceDisplayName } from "../../lib/workspace-label";
 import { formatRelativeTime } from "../../utils/format";
-import { getAvailableModelKey, ModelSelector, parseModelKey } from "../ModelSelector";
+import { ModelSelector, parseModelKey } from "../ModelSelector";
 import { BranchSelector } from "../common/branch-selector";
 import { Button } from "../common";
 import { RepositoryBaseFields } from "../common/repository-base-fields";
 import { ProviderAuthBanner } from "../provider-auth";
-import { getMostRecentChat, getWorkItemLastInteractionAt } from "./shell-types";
 import { useExecutionHostModelDiscovery } from "./use-execution-host-model-discovery";
+import { useWorkspaceModelOptions } from "./use-workspace-model-options";
 
 type ImportDestinationKind = "workspace" | "execution_host";
 
@@ -76,28 +73,23 @@ export interface ImportCliSessionModalProps {
   onImported: (chat: Chat) => void;
 }
 
+function findHostKey(
+  executionHosts: readonly ExecutionHostDescriptor[],
+  ref: ExecutionHostRef | undefined,
+): string | undefined {
+  return ref && executionHosts.find((host) => executionHostRefsEqual(host.ref, ref))?.targetKey;
+}
+
 function defaultHostKey(
   executionHosts: readonly ExecutionHostDescriptor[],
   initialWorkspace: Workspace | null,
   initialExecutionHost?: ExecutionHostDescriptor,
 ): string {
   if (initialExecutionHost) {
-    const matched = executionHosts.find((host) =>
-      executionHostRefsEqual(host.ref, initialExecutionHost.ref),
-    );
-    if (matched) {
-      return matched.targetKey;
-    }
-    return initialExecutionHost.targetKey;
+    return findHostKey(executionHosts, initialExecutionHost.ref) ?? initialExecutionHost.targetKey;
   }
-  if (initialWorkspace) {
-    const matched = executionHosts.find((host) =>
-      executionHostRefsEqual(host.ref, initialWorkspace.executionHostBinding.host),
-    );
-    if (matched) {
-      return matched.targetKey;
-    }
-  }
+  const workspaceKey = findHostKey(executionHosts, initialWorkspace?.executionHostBinding.host);
+  if (workspaceKey !== undefined) return workspaceKey;
   const supportedAvailable = executionHosts.find((host) =>
     host.acceptRemoteExecution
       && supportsExecutionHostCapability(
@@ -139,9 +131,7 @@ function ExecutionHostTargetFields({
 
   const normalizedSuggestedDirectory = suggestedDirectory?.trim() || undefined;
   const effectiveDirectory = manualDirectory ?? normalizedSuggestedDirectory ?? defaultDirectory;
-  const discoveryDirectory = manualDirectory !== null
-    ? (blurredManualDirectory ?? normalizedSuggestedDirectory ?? defaultDirectory)
-    : (normalizedSuggestedDirectory ?? defaultDirectory);
+  const discoveryDirectory = blurredManualDirectory ?? normalizedSuggestedDirectory ?? defaultDirectory;
 
   const discovery = useExecutionHostModelDiscovery(host, discoveryDirectory, chats);
   const { apiPath, selectedModelKey, resetModel } = discovery;
@@ -160,17 +150,7 @@ function ExecutionHostTargetFields({
     }
     void (async () => {
       try {
-        const resolved = await apiRequest<ExecutionHostWorkingDirectory>(
-          `${apiPath}/working-directory`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({}),
-            signal: controller.signal,
-            action: "Resolve execution-host working directory",
-            fallbackMessage: "Failed to resolve the server working directory",
-          },
-        );
+        const resolved = await resolveExecutionHostWorkingDirectoryApi(apiPath, controller.signal);
         if (!controller.signal.aborted) {
           setDefaultDirectory(resolved.directory);
         }
@@ -193,16 +173,10 @@ function ExecutionHostTargetFields({
       entry.connected
       && entry.providerID === parsedModel.providerID
       && entry.modelID === parsedModel.modelID)
-      ? {
-          providerID: parsedModel.providerID,
-          modelID: parsedModel.modelID,
-          variant: parsedModel.variant ?? "",
-        }
+      ? parsedModel
       : null;
     const trimmedDirectory = effectiveDirectory.trim();
-    const awaitingDirectory = directoryLoading && !trimmedDirectory;
     const ready = host.acceptRemoteExecution
-      && !awaitingDirectory
       && !discovery.providersLoading
       && !discovery.modelsLoading
       && Boolean(trimmedDirectory)
@@ -215,7 +189,6 @@ function ExecutionHostTargetFields({
       ready,
     });
   }, [
-    directoryLoading,
     discovery.models,
     discovery.modelsLoading,
     discovery.provider,
@@ -370,14 +343,8 @@ export function ImportCliSessionModal({
   const wasOpenRef = useRef(false);
   const hasUserSelectedHostRef = useRef(false);
 
-  const {
-    models,
-    modelsLoading,
-    modelsWorkspaceId,
-    recentWorkspaceModel,
-    fetchModels,
-    resetModels,
-  } = useWorkspaceModels();
+  const workspaceModels = useWorkspaceModels();
+  const { fetchModels, resetModels } = workspaceModels;
   const {
     branches,
     branchesLoading,
@@ -395,15 +362,6 @@ export function ImportCliSessionModal({
       : null,
     [destinationKind, targetWorkspaceId, workspaces],
   );
-  const targetExecutionHost = useMemo(
-    () => destinationKind === "execution_host"
-      ? (executionHosts.find((host) => host.targetKey === targetExecutionHostKey)
-        ?? (initialExecutionHost && initialExecutionHost.targetKey === targetExecutionHostKey
-          ? initialExecutionHost
-          : null))
-      : null,
-    [destinationKind, executionHosts, initialExecutionHost, targetExecutionHostKey],
-  );
   const availableTargetHosts = useMemo(() => {
     if (
       initialExecutionHost
@@ -413,6 +371,12 @@ export function ImportCliSessionModal({
     }
     return executionHosts;
   }, [executionHosts, initialExecutionHost]);
+  const targetExecutionHost = useMemo(
+    () => destinationKind === "execution_host"
+      ? availableTargetHosts.find((host) => host.targetKey === targetExecutionHostKey) ?? null
+      : null,
+    [availableTargetHosts, destinationKind, targetExecutionHostKey],
+  );
   const multiGit = targetWorkspace?.workspaceType === "multi-git";
   const worktreesAllowed = targetWorkspace?.workspaceType === "git"
     && targetWorkspace.allowWorktrees !== false;
@@ -467,11 +431,10 @@ export function ImportCliSessionModal({
       .then((results) => {
         if (controller.signal.aborted) return;
         const collected: ExecutionHostDescriptor[] = [];
+        // Ignore per-workspace failures so other hosts remain selectable.
         for (const result of results) {
           if (result.status === "fulfilled") {
             collected.push(...result.value);
-          } else if (!isAbortError(result.reason)) {
-            // Ignore per-workspace failures so other hosts remain selectable.
           }
         }
         setWorkspaceScopedHosts(collected);
@@ -495,14 +458,11 @@ export function ImportCliSessionModal({
     for (const host of executionHosts) {
       byKey.set(host.targetKey, host);
     }
-    for (const host of targetExecutionHosts) {
-      if (!byKey.has(host.targetKey)) {
-        byKey.set(host.targetKey, host);
-      }
-    }
-    for (const host of workspaceScopedHosts) {
-      if (!byKey.has(host.targetKey)) {
-        byKey.set(host.targetKey, host);
+    for (const hosts of [targetExecutionHosts, workspaceScopedHosts]) {
+      for (const host of hosts) {
+        if (!byKey.has(host.targetKey)) {
+          byKey.set(host.targetKey, host);
+        }
       }
     }
     return [...byKey.values()];
@@ -597,27 +557,11 @@ export function ImportCliSessionModal({
     if (!isOpen || hasUserSelectedHostRef.current || availableSourceHosts.length === 0) {
       return;
     }
-    if (initialExecutionHost) {
-      const matched = availableSourceHosts.find((host) =>
-        executionHostRefsEqual(host.ref, initialExecutionHost.ref),
-      );
-      if (matched) {
-        if (sourceHostKey !== matched.targetKey) {
-          setSourceHostKey(matched.targetKey);
-        }
-        return;
-      }
-    }
-    if (initialWorkspace) {
-      const matched = availableSourceHosts.find((host) =>
-        executionHostRefsEqual(host.ref, initialWorkspace.executionHostBinding.host),
-      );
-      if (matched) {
-        if (sourceHostKey !== matched.targetKey) {
-          setSourceHostKey(matched.targetKey);
-        }
-        return;
-      }
+    const matchedKey = findHostKey(availableSourceHosts, initialExecutionHost?.ref)
+      ?? findHostKey(availableSourceHosts, initialWorkspace?.executionHostBinding.host);
+    if (matchedKey !== undefined) {
+      if (sourceHostKey !== matchedKey) setSourceHostKey(matchedKey);
+      return;
     }
     if (!sourceHostKey) {
       setSourceHostKey(defaultHostKey(availableSourceHosts, initialWorkspace, initialExecutionHost));
@@ -833,33 +777,9 @@ export function ImportCliSessionModal({
     }
   }, [baseBranch, branchDataReady, resolvedBaseBranch, targetWorkspace]);
 
-  const recentModel = useMemo(() => {
-    if (!targetWorkspaceId) return undefined;
-    const liveRecent = getMostRecentChat(chats, (chat) =>
-      isWorkspaceChat(chat) && getChatWorkspaceId(chat) === targetWorkspaceId,
-    );
-    const serverRecent = modelsWorkspaceId === targetWorkspaceId ? recentWorkspaceModel : null;
-    if (
-      liveRecent
-      && (
-        !serverRecent
-        || liveRecent.config.id === serverRecent.chatId
-        || getWorkItemLastInteractionAt(liveRecent) > serverRecent.lastInteractionAt
-      )
-    ) {
-      return liveRecent.config.model;
-    }
-    return serverRecent?.model;
-  }, [chats, modelsWorkspaceId, recentWorkspaceModel, targetWorkspaceId]);
-
-  const modelOptions = modelsWorkspaceId === targetWorkspaceId ? models : [];
-  const modelOptionsLoading = Boolean(targetWorkspace)
-    && (modelsLoading || modelsWorkspaceId !== targetWorkspaceId);
-  const effectiveSelectedModel = modelOptions.length > 0
-    ? selectedModel
-      || (recentModel && getAvailableModelKey(modelOptions, recentModel))
-      || getAvailableModelKey(modelOptions)
-    : "";
+  const { modelOptions, modelOptionsLoading, effectiveSelectedModel } = useWorkspaceModelOptions(
+    workspaceModels, targetWorkspaceId, Boolean(targetWorkspace), chats, selectedModel,
+  );
 
   const suggestedExecutionHostDirectory = useMemo(() => {
     if (
@@ -882,9 +802,7 @@ export function ImportCliSessionModal({
     && Boolean(effectiveSelectedModel);
 
   const canImportExecutionHost = Boolean(targetExecutionHost)
-    && Boolean(executionHostDestination?.ready)
-    && Boolean(executionHostDestination?.model)
-    && Boolean(executionHostDestination?.directory);
+    && Boolean(executionHostDestination?.ready);
 
   const canImport = !importing
     && Boolean(selectedSourceHost)
@@ -932,11 +850,7 @@ export function ImportCliSessionModal({
         source,
         workspaceId: targetWorkspace.id,
         ...(trimmedName ? { name: trimmedName } : {}),
-        model: {
-          providerID: parsedModel.providerID,
-          modelID: parsedModel.modelID,
-          variant: parsedModel.variant ?? "",
-        },
+        model: parsedModel,
         useWorktree: multiGit || (worktreesAllowed && useWorktree),
         ...(multiGit && repositoryBases.length > 0 ? { repositoryBases } : {}),
         ...(!multiGit && worktreesAllowed && useWorktree && useSelectedBranchForWorktree

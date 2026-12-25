@@ -33,7 +33,6 @@ import { getClankyClientCapabilities } from "../../client-sdk/capabilities";
 import { useWorkspaceReadOnly } from "../../context/workspace-access-context";
 
 type ExplorerPane = "editor" | "terminal";
-type ExplorerSession = TerminalSession;
 
 function getFileExplorerOperationFallback(operation: FileExplorerOperation): string {
   switch (operation) {
@@ -88,14 +87,14 @@ interface FileExplorerViewProps {
   target: FileExplorerTarget;
   backLabel?: string;
   onBack?: () => void;
-  sessions: ExplorerSession[];
+  sessions: TerminalSession[];
   hasTerminal: boolean;
   emptyTerminalMessage: string;
   terminalSelectLabel: string;
-  onCreateTerminal: (startDirectory: string) => Promise<ExplorerSession>;
+  onCreateTerminal: (startDirectory: string) => Promise<TerminalSession>;
   testIdPrefix: "workspace" | "server";
   initialFilePath?: string;
-  buildRoute?: (startDirectory?: string) => WebAppRoute;
+  buildRoute: (startDirectory?: string) => WebAppRoute;
   controlFileOpenRequest?: PendingControlFileOpen;
   onControlFileOpenResult?: (actionId: string, outcome: ControlUiActionOutcome) => void;
 }
@@ -172,17 +171,6 @@ export function FileExplorerView({
     status: "loading" | "complete" | "failed";
     error?: string;
   } | null>(null);
-  const selectableSessions = useMemo(
-    () => sessions.map((session) => ({
-      id: session.config.id,
-      name: session.config.name,
-    })),
-    [sessions],
-  );
-  const selectedSessionName = useMemo(
-    () => selectableSessions.find((session) => session.id === selectedSessionId)?.name ?? "",
-    [selectableSessions, selectedSessionId],
-  );
   const selectedSession = useMemo(
     () => sessions.find((session) => session.config.id === selectedSessionId),
     [selectedSessionId, sessions],
@@ -242,10 +230,10 @@ export function FileExplorerView({
   }
 
   useEffect(() => {
-    if (!selectableSessions.some((session) => session.id === selectedSessionId)) {
-      setSelectedSessionId(selectableSessions[0]?.id ?? "");
+    if (!selectedSession) {
+      setSelectedSessionId(sessions[0]?.config.id ?? "");
     }
-  }, [selectableSessions, selectedSessionId]);
+  }, [selectedSession, selectedSessionId, sessions]);
 
   useEffect(() => {
     setRootInputValue(activeRootDirectory);
@@ -298,11 +286,8 @@ export function FileExplorerView({
     return success;
   }
 
-  async function handleRefreshEditor(): Promise<boolean> {
-    return await explorer.refreshCurrentFile();
-  }
-
   const conflictState = explorer.conflictState;
+  const warningFile = explorer.largeFileWarning?.file;
   const showFiles = activePane === "editor" || readOnly;
   const editingText = explorer.currentFile
     && !explorer.currentFile.isImage && !explorer.currentFile.isVideo
@@ -330,44 +315,22 @@ export function FileExplorerView({
       : "text-(--wapp-muted) hover:bg-(--wapp-surface) hover:text-(--wapp-text)",
     ].join(" ");
 
-  function buildExplorerRoute(startDirectory?: string): WebAppRoute {
-    if (buildRoute) {
-      return buildRoute(startDirectory);
-    }
-    if (target.type === "workspace") {
-      return {
-        view: "workspace-files",
-        workspaceId: target.id,
-        startDirectory,
-      };
-    }
-    return {
-      view: "execution-host-files",
-      hostKind: target.kind,
-      hostId: target.id,
-      startDirectory,
-    };
-  }
-
   const applyRootDirectory = useCallback((directory: string) => {
     const normalizedDirectory = directory.trim();
     const nextStartDirectory = normalizedDirectory && normalizedDirectory !== defaultRootDirectory.trim()
       ? normalizedDirectory
       : undefined;
-    onNavigate(buildExplorerRoute(nextStartDirectory));
-  }, [buildRoute, defaultRootDirectory, onNavigate, target.id, target.type]);
+    onNavigate(buildRoute(nextStartDirectory));
+  }, [buildRoute, defaultRootDirectory, onNavigate]);
 
-  const openRootPicker = useCallback(() => {
+  const resetRootPicker = useCallback((open: boolean) => {
     setRootInputValue(activeRootDirectory);
     setLoadFullTreeInput(fullTreePreference.enabled);
-    setRootPickerOpen(true);
+    setRootPickerOpen(open);
   }, [activeRootDirectory, fullTreePreference.enabled]);
 
-  const closeRootPicker = useCallback(() => {
-    setRootInputValue(activeRootDirectory);
-    setLoadFullTreeInput(fullTreePreference.enabled);
-    setRootPickerOpen(false);
-  }, [activeRootDirectory, fullTreePreference.enabled]);
+  const openRootPicker = useCallback(() => resetRootPicker(true), [resetRootPicker]);
+  const closeRootPicker = useCallback(() => resetRootPicker(false), [resetRootPicker]);
 
   const applyRootAndClose = useCallback(async (directory: string) => {
     const nextRootChanged = directory.trim() !== activeRootDirectory;
@@ -443,12 +406,7 @@ export function FileExplorerView({
     }
   }, [explorer.currentFile, target, toast]);
 
-  const handleOpenLargeFileInEditor = useCallback(async (file: WorkspaceFileEntry | null = explorer.largeFileWarning?.file ?? null) => {
-    if (!file) {
-      toast.error("Large file warning is no longer available.");
-      return;
-    }
-
+  const handleOpenLargeFileInEditor = useCallback(async (file: WorkspaceFileEntry) => {
     try {
       setOpeningLargeFile(true);
       const opened = await explorer.openLargeFileInEditor(file.path);
@@ -610,11 +568,7 @@ export function FileExplorerView({
       return;
     }
 
-    const actionId = controlFileOpenRequest?.workspaceId === target.id
-      && controlFileOpenRequest.filePath === initialFilePath
-      ? controlFileOpenRequest.actionId
-      : undefined;
-    const routeKey = getAutoOpenRouteKey(target, defaultRootDirectory, initialFilePath, actionId);
+    const routeKey = getAutoOpenRouteKey(target, defaultRootDirectory, initialFilePath, controlFileOpenRequest?.actionId);
     if (explorer.currentFile?.path === initialFilePath) {
       lastAutoOpenedFileRef.current = routeKey;
       return;
@@ -867,13 +821,13 @@ export function FileExplorerView({
         <div ref={paneRef} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {(showFiles || editingText) && (
             <div className={showFiles ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
-              {explorer.largeFileWarning ? (
+              {warningFile ? (
                 <LargeFileWarningPanel
-                  file={explorer.largeFileWarning.file}
-                  downloading={downloadingFilePath === explorer.largeFileWarning.file.path}
+                  file={warningFile}
+                  downloading={downloadingFilePath === warningFile.path}
                   opening={openingLargeFile}
-                  onDownload={() => handleDownloadFile(explorer.largeFileWarning?.file ?? null)}
-                  onOpenInCodeExplorer={() => handleOpenLargeFileInEditor(explorer.largeFileWarning?.file ?? null)}
+                  onDownload={() => handleDownloadFile(warningFile)}
+                  onOpenInCodeExplorer={() => handleOpenLargeFileInEditor(warningFile)}
                 />
               ) : explorer.currentFile?.isVideo && !getClankyClientCapabilities().inlineVideo ? (
                 <Panel>
@@ -896,7 +850,7 @@ export function FileExplorerView({
                   videoPreviewUrlExpiresAt={explorer.videoPreviewUrl?.expiresAt ?? null}
                   loading={explorer.loadingFile}
                   autoReloadedAt={explorer.autoReloadedAt}
-                  onRefresh={handleRefreshEditor}
+                  onRefresh={explorer.refreshCurrentFile}
                   onRenewVideoPreviewUrl={explorer.renewVideoPreviewUrl}
                 />
               ) : explorer.currentFile?.isImage ? (
@@ -906,7 +860,7 @@ export function FileExplorerView({
                   imagePreviewUrl={explorer.imagePreviewUrl}
                   loading={explorer.loadingFile}
                   autoReloadedAt={explorer.autoReloadedAt}
-                  onRefresh={handleRefreshEditor}
+                  onRefresh={explorer.refreshCurrentFile}
                 />
               ) : explorer.currentFile?.isPdf ? (
                 <WorkspacePdfPreviewPanel
@@ -915,7 +869,7 @@ export function FileExplorerView({
                   pdfPreviewUrl={explorer.pdfPreviewUrl}
                   loading={explorer.loadingFile}
                   autoReloadedAt={explorer.autoReloadedAt}
-                  onRefresh={handleRefreshEditor}
+                  onRefresh={explorer.refreshCurrentFile}
                 />
               ) : (
                 <WorkspaceEditorPanel
@@ -933,7 +887,7 @@ export function FileExplorerView({
                   dirty={explorer.isDirty}
                   autoReloadedAt={explorer.autoReloadedAt}
                   onChange={explorer.setEditorContent}
-                  onRefresh={handleRefreshEditor}
+                  onRefresh={explorer.refreshCurrentFile}
                   onSave={handleSave}
                 />
               )}
@@ -951,15 +905,15 @@ export function FileExplorerView({
                     data-testid={`${testIdPrefix}-terminal-select`}
                     value={selectedSessionId}
                     onChange={(event) => setSelectedSessionId(event.target.value)}
-                    disabled={!hasTerminal || selectableSessions.length === 0}
+                    disabled={!hasTerminal || sessions.length === 0}
                     className="wapp-input min-w-0 w-full max-w-full md:w-[20rem] lg:w-[24rem]"
                     aria-label={terminalSelectLabel}
-                    title={selectedSessionName || undefined}
+                    title={selectedSession?.config.name || undefined}
                   >
                     <option value="">Select terminal</option>
-                    {selectableSessions.map((session) => (
-                      <option key={session.id} value={session.id}>
-                        {session.name}
+                    {sessions.map(({ config }) => (
+                      <option key={config.id} value={config.id}>
+                        {config.name}
                       </option>
                     ))}
                   </select>

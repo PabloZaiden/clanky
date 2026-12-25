@@ -148,15 +148,10 @@ export function useControlUiActions({
     pending.resolve(outcome);
   }, []);
 
-  const waitForFileOpen = useCallback((event: ControlUiActionEvent): Promise<ControlUiActionOutcome> => {
-    if (event.action.type !== "open_workspace_file") {
-      return Promise.resolve(actionFailure("file_open_failed", "The requested file action is invalid."));
-    }
-    if (pendingFileActionRef.current) {
-      return Promise.resolve(actionFailure("control_action_busy", "Another file-open action is still being applied."));
-    }
-
-    const action = event.action;
+  const waitForFileOpen = useCallback((
+    event: ControlUiActionEvent,
+    action: PendingControlFileOpen["action"],
+  ): Promise<ControlUiActionOutcome> => {
     const remainingTime = event.expiresAt - Date.now();
     if (remainingTime <= 0) {
       return Promise.resolve(actionFailure("control_action_timeout", "The UI action expired before the file could be opened."));
@@ -262,7 +257,7 @@ export function useControlUiActions({
     }
 
     if (action.type === "open_workspace_file") {
-      const fileResult = waitForFileOpen(event);
+      const fileResult = waitForFileOpen(event, action);
       const navigationApplied = await waitForNavigation(expected, event.expiresAt);
       if (!navigationApplied) {
         reportFileOpenResult(
@@ -290,11 +285,7 @@ export function useControlUiActions({
   ): void => {
     recentOutcomesRef.current.set(event.actionId, { event, outcome });
     while (recentOutcomesRef.current.size > MAX_RECENT_ACTIONS) {
-      const oldestActionId = recentOutcomesRef.current.keys().next().value;
-      if (!oldestActionId) {
-        break;
-      }
-      recentOutcomesRef.current.delete(oldestActionId);
+      recentOutcomesRef.current.delete(recentOutcomesRef.current.keys().next().value!);
     }
   }, []);
 

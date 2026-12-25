@@ -27,13 +27,13 @@ import {
   isEffectivelyPrivate,
   shouldObscurePrivateItem,
 } from "../../lib/private-items";
-import { OverviewWorkItem } from "./overview-work-item";
+import { useOverviewWorkItemRenderer } from "./overview-work-item";
 import { apiRequest } from "../../lib/api-client";
 import { DestinationIcon, DestinationSection } from "./destination-section";
 import { ScratchpadContent } from "./scratchpad-content";
 import { normalizeGitHubRepositoryUrl } from "../../lib/github-repository-url";
 import { isWorkspaceReadOnly } from "@/shared/workspace";
-import { buildWorkspaceWorkItems, type SidebarActiveWorkItem } from "./shell-types";
+import { buildWorkspaceWorkItems } from "./shell-types";
 import { WorkspaceEnvironmentPanel } from "../WorkspaceEnvironmentPanel";
 import { SshKeyAccess } from "../SshKeyAccess";
 import { useWorkspaceRepositories } from "../common/repository-base-fields";
@@ -322,7 +322,7 @@ export function WorkspaceView({
   getChatActions: (chat: Chat) => ActionMenuItem[];
   showPrivateItems?: boolean;
 }) {
-  const [openSwipeId, setOpenSwipeId] = useState<string | null>(null);
+  const renderWorkItem = useOverviewWorkItemRenderer({ onNavigate, getChatActions, showPrivateItems }, workspace.id);
   const scratchpadPrivateHidden = shouldObscurePrivateItem(isEffectivelyPrivate(workspace), showPrivateItems);
   const repositoryQuery = useWorkspaceRepositories(workspace, !scratchpadPrivateHidden);
   const [selectedRepository, setSelectedRepository] = useState("");
@@ -361,25 +361,6 @@ export function WorkspaceView({
     },
   });
   const openScratchpad = () => onNavigate({ view: "scratchpad", workspaceId: workspace.id });
-
-  useEffect(() => {
-    setOpenSwipeId(null);
-  }, [workspace.id]);
-
-  function renderWorkItem(item: SidebarActiveWorkItem) {
-    return (
-      <OverviewWorkItem
-        key={item.key}
-        item={item}
-        activity
-        onNavigate={onNavigate}
-        getChatActions={getChatActions}
-        swipeOpen={openSwipeId === item.key}
-        onSwipeOpenChange={(open) => setOpenSwipeId((current) => (open ? item.key : current === item.key ? null : current))}
-        showPrivateItems={showPrivateItems}
-      />
-    );
-  }
 
   return (
     <div className="@container mx-auto min-w-0 max-w-[960px] space-y-5">
@@ -435,12 +416,12 @@ export function WorkspaceView({
         <div className="min-w-0 space-y-5">
           <DestinationSection data-testid="workspace-activity-card" title="Activity" icon={<ActivityIcon />}>
             {activityItems.length > 0 ? (
-              <DataList>{activityItems.map(renderWorkItem)}</DataList>
+              <DataList>{activityItems.map((item) => renderWorkItem(item, { activity: true }))}</DataList>
             ) : <EmptyState title="No active items" />}
           </DestinationSection>
           {historyItems.length > 0 ? (
             <DestinationSection data-testid="workspace-history-card" title="History" icon={<DestinationIcon name="check" />}>
-              <DataList>{historyItems.map(renderWorkItem)}</DataList>
+              <DataList>{historyItems.map((item) => renderWorkItem(item, { activity: true }))}</DataList>
             </DestinationSection>
           ) : null}
         </div>
@@ -498,8 +479,6 @@ export function WorkspaceView({
         automations={relatedAutomations}
         loading={automationsLoading}
         error={automationsError}
-        title="Configured Automations"
-        panelClassName="border-0"
         onSelectAutomation={(automationId) => onNavigate({ view: "automation", automationId })}
         isAutomationPrivateHidden={(automation) => shouldObscurePrivateItem(isEffectivelyPrivate(automation.config, [workspace]), showPrivateItems)}
       />

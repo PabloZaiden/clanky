@@ -17,10 +17,6 @@ interface ExecutionHostFilesViewProps {
   onNavigate: (route: WebAppRoute) => void;
 }
 
-function executionHostId(host: ExecutionHostDescriptor): string {
-  return getExecutionHostSourceId(host.ref);
-}
-
 export function ExecutionHostFilesView({
   host,
   startDirectory,
@@ -28,7 +24,7 @@ export function ExecutionHostFilesView({
   createTerminalSession,
   onNavigate,
 }: ExecutionHostFilesViewProps) {
-  const hostId = executionHostId(host);
+  const hostId = getExecutionHostSourceId(host.ref);
   const sessions = terminalSessions.filter((session) => {
     const ref = session.config.executionHostBinding?.host;
     if (!ref || ref.kind !== host.ref.kind) {

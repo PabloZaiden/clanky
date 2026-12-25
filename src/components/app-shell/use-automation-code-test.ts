@@ -109,9 +109,7 @@ export function useAutomationCodeTest({
     }
     onTestStarted();
     setIsTestingCode(true);
-    setTestResult(null);
-    setTestLogs([]);
-    testLogIdsRef.current.clear();
+    resetOutput();
     const testRunId = crypto.randomUUID();
     setTestStreamId(testRunId);
     const controller = new AbortController();
@@ -168,6 +166,7 @@ export function useAutomationCodeTest({
     onTestAutomationCode,
     onTestStarted,
     prompt,
+    resetOutput,
     selectedWorkspace,
     toastError,
     toastSuccess,

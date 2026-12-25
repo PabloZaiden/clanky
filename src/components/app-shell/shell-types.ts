@@ -14,12 +14,11 @@ import {
   type BadgeVariant,
 } from "../common";
 
-export interface SidebarWorkspaceTerminalNode {
+export interface SidebarTerminalNode {
   session: TerminalSession;
   title: string;
   badge: string;
   badgeVariant: BadgeVariant;
-  createdAt: string;
 }
 
 export interface SidebarChatNode {
@@ -33,24 +32,16 @@ export interface SidebarWorkspaceNode {
   workspace: Workspace;
   chats: SidebarChatNode[];
   historyChats: SidebarChatNode[];
-  terminalSessions: SidebarWorkspaceTerminalNode[];
+  terminalSessions: SidebarTerminalNode[];
 }
 
 export interface SidebarWorkspaceGroupNode {
   workspaces: SidebarWorkspaceNode[];
 }
 
-export interface SidebarExecutionHostTerminalNode {
-  session: TerminalSession;
-  title: string;
-  badge: string;
-  badgeVariant: BadgeVariant;
-  createdAt: string;
-}
-
 export interface SidebarExecutionHostNode {
   host: ExecutionHostDescriptor;
-  terminalSessions: SidebarExecutionHostTerminalNode[];
+  terminalSessions: SidebarTerminalNode[];
   chats: SidebarChatNode[];
   historyChats: SidebarChatNode[];
 }
@@ -60,7 +51,6 @@ export type SidebarActiveWorkItem =
       kind: "chat";
       key: string;
       workspace: Workspace;
-      workspaceName: string;
       chatNode: SidebarChatNode;
     }
   | {
@@ -73,30 +63,16 @@ export type SidebarActiveWorkItem =
       kind: "terminal-session";
       key: string;
       workspace: Workspace;
-      workspaceName: string;
-      sessionNode: SidebarWorkspaceTerminalNode;
+      sessionNode: SidebarTerminalNode;
     }
   | {
       kind: "execution-host-terminal";
       key: string;
       host: ExecutionHostDescriptor;
-      sessionNode: SidebarExecutionHostTerminalNode;
+      sessionNode: SidebarTerminalNode;
     };
 
-export type SidebarChatHistoryItem =
-  | {
-      kind: "chat";
-      key: string;
-      workspace: Workspace;
-      workspaceName: string;
-      chatNode: SidebarChatNode;
-    }
-  | {
-      kind: "execution-host-chat";
-      key: string;
-      host: ExecutionHostDescriptor;
-      chatNode: SidebarChatNode;
-    };
+export type SidebarChatHistoryItem = Extract<SidebarActiveWorkItem, { kind: "chat" | "execution-host-chat" }>;
 
 interface BuildActiveWorkSidebarItemsOptions {
   executionHostNodes?: SidebarExecutionHostNode[];
@@ -133,20 +109,13 @@ function createSidebarChatNode(chat: Chat): SidebarChatNode {
   };
 }
 
-function createWorkspaceTerminalNode(
-  session: TerminalSession,
-): SidebarWorkspaceTerminalNode {
+function createSidebarTerminalNode(session: TerminalSession): SidebarTerminalNode {
   return {
     session,
     title: session.config.name,
     badge: getTerminalSessionStatusLabel(session.state.status),
     badgeVariant: getTerminalSessionStatusBadgeVariant(session.state.status),
-    createdAt: session.config.createdAt,
   };
-}
-
-function sortByDesc<T>(items: T[], getValue: (item: T) => string): T[] {
-  return [...items].sort((left, right) => getValue(right).localeCompare(getValue(left)));
 }
 
 export function sortActiveWorkItems<T extends SidebarActiveWorkItem>(items: T[]): T[] {
@@ -176,7 +145,6 @@ export function buildWorkspaceWorkItems(
       kind: "chat",
       key: `chat:${chat.config.id}`,
       workspace,
-      workspaceName: workspace.name,
       chatNode: createSidebarChatNode(chat),
     };
     if (chat.state.status === "done") {
@@ -191,8 +159,7 @@ export function buildWorkspaceWorkItems(
       kind: "terminal-session",
       key: `terminal-session:${session.config.id}`,
       workspace,
-      workspaceName: workspace.name,
-      sessionNode: createWorkspaceTerminalNode(session),
+      sessionNode: createSidebarTerminalNode(session),
     });
   }
 
@@ -214,7 +181,7 @@ export function buildExecutionHostWorkItems(
     kind: "execution-host-terminal",
     key: `execution-host-terminal:${session.config.id}`,
     host,
-    sessionNode: createExecutionHostTerminalNode(session),
+    sessionNode: createSidebarTerminalNode(session),
   }));
   const chatItems: SidebarActiveWorkItem[] = chats.map((chat) => ({
     kind: "execution-host-chat",
@@ -260,14 +227,7 @@ export function buildWorkspaceSidebarGroups({
   }
 
   const workspaceNodes = workspaces.map((workspace) => {
-    const workspaceChats = [...(chatsByWorkspaceId.get(workspace.id) ?? [])]
-      .sort((left, right) => right.config.updatedAt.localeCompare(left.config.updatedAt));
-    const workspaceTerminals = sortByDesc(
-      terminalsByWorkspaceId.get(workspace.id) ?? [],
-      (terminal) => terminal.config.createdAt,
-    )
-      .map(createWorkspaceTerminalNode);
-    const chatNodes = workspaceChats.map(createSidebarChatNode);
+    const chatNodes = (chatsByWorkspaceId.get(workspace.id) ?? []).map(createSidebarChatNode);
     const activeChatNodes = chatNodes.filter((chatNode) => chatNode.chat.state.status !== "done");
     const historyChatNodes = chatNodes.filter((chatNode) => chatNode.chat.state.status === "done");
 
@@ -275,7 +235,7 @@ export function buildWorkspaceSidebarGroups({
       workspace,
       chats: activeChatNodes,
       historyChats: historyChatNodes,
-      terminalSessions: workspaceTerminals,
+      terminalSessions: (terminalsByWorkspaceId.get(workspace.id) ?? []).map(createSidebarTerminalNode),
     } satisfies SidebarWorkspaceNode;
   });
 
@@ -298,8 +258,6 @@ export function buildActiveWorkSidebarItems(
         continue;
       }
 
-      const workspaceName = workspaceNode.workspace.name;
-
       for (const chatNode of workspaceNode.chats) {
         if (!options.includeLiveVoiceGlobal && chatNode.chat.config.liveVoiceGlobal) {
           continue;
@@ -308,7 +266,6 @@ export function buildActiveWorkSidebarItems(
           kind: "chat",
           key: `chat:${chatNode.chat.config.id}`,
           workspace: workspaceNode.workspace,
-          workspaceName,
           chatNode,
         });
       }
@@ -318,7 +275,6 @@ export function buildActiveWorkSidebarItems(
           kind: "terminal-session",
           key: `terminal-session:${terminalNode.session.config.id}`,
           workspace: workspaceNode.workspace,
-          workspaceName,
           sessionNode: terminalNode,
         });
       }
@@ -398,7 +354,6 @@ export function buildChatHistorySidebarItems(
           kind: "chat",
           key: `chat:${chatNode.chat.config.id}`,
           workspace: workspaceNode.workspace,
-          workspaceName: workspaceNode.workspace.name,
           chatNode,
         });
       }
@@ -417,16 +372,6 @@ export function buildChatHistorySidebarItems(
   }
 
   return historyItems;
-}
-
-function createExecutionHostTerminalNode(session: TerminalSession): SidebarExecutionHostTerminalNode {
-  return {
-    session,
-    title: session.config.name,
-    badge: getTerminalSessionStatusLabel(session.state.status),
-    badgeVariant: getTerminalSessionStatusBadgeVariant(session.state.status),
-    createdAt: session.config.createdAt,
-  };
 }
 
 export function buildExecutionHostSidebarNodes({
@@ -450,14 +395,14 @@ export function buildExecutionHostSidebarNodes({
         !session.config.workspaceId
         && executionHostRefsEqual(session.config.executionHostBinding.host, host.ref)
       ))
-      .map(createExecutionHostTerminalNode);
+      .map(createSidebarTerminalNode);
     return {
       host,
-      terminalSessions: sortByDesc(hostTerminalSessions, (session) => session.createdAt),
-      chats: sortByDesc(hostChats, (chat) => chat.config.updatedAt)
+      terminalSessions: hostTerminalSessions,
+      chats: hostChats
         .filter((chat) => chat.state.status !== "done")
         .map(createSidebarChatNode),
-      historyChats: sortByDesc(hostChats, (chat) => chat.config.updatedAt)
+      historyChats: hostChats
         .filter((chat) => chat.state.status === "done")
         .map(createSidebarChatNode),
     };

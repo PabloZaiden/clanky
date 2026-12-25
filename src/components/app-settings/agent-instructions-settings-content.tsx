@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import {
   Button,
   FormActions,
@@ -16,7 +16,6 @@ import { useAgentInstructions } from "../../hooks";
 import { SettingsError } from "./settings-row-controls";
 
 export function AgentInstructionsSettingsContent() {
-  const formId = useId();
   const toast = useToast();
   const query = useAgentInstructions();
   const saved = query.data?.instructions ?? "";
@@ -66,7 +65,7 @@ export function AgentInstructionsSettingsContent() {
   }
 
   return (
-    <form id={formId} onSubmit={(event) => void handleSubmit(event)} className="space-y-3">
+    <form onSubmit={(event) => void handleSubmit(event)} className="space-y-3">
       <SettingsFieldRow
         settingId="user-agent-instructions"
         title="User instructions"

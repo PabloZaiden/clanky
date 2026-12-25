@@ -101,18 +101,8 @@ export interface UseWorkspaceCreateResult {
 export interface WorkspaceWorkerEnrollmentState {
   enrollment: {
     id: string;
-    name: string;
     status: string;
-    workerNodeId: string | null;
-    workspaceId: string | null;
   };
-  worker: {
-    workerNodeId: string;
-    workerInstanceName: string | null;
-    workerEndpoint: string;
-  } | null;
-  token?: string;
-  workerJoinCommand?: string;
 }
 
 function hasPairedRelay(
@@ -398,10 +388,7 @@ export function useWorkspaceCreate({
           },
         );
         if (!disposed && !controller.signal.aborted) {
-          setWorkspaceWorkerEnrollment((current) => ({
-            ...status,
-            workerJoinCommand: current?.workerJoinCommand,
-          }));
+          setWorkspaceWorkerEnrollment(status);
         }
         return status;
       } finally {

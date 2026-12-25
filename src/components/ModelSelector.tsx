@@ -117,38 +117,21 @@ export function groupModelsByProvider(models: ModelInfo[]): GroupedModels {
     {},
   );
 
-  for (const provider of Object.keys(modelsByProvider)) {
+  const connectedProviders: string[] = [];
+  const disconnectedProviders: string[] = [];
+  for (const provider of Object.keys(modelsByProvider).sort((a, b) => a.localeCompare(b))) {
     const providerModels = modelsByProvider[provider];
     if (providerModels) {
       providerModels.sort((a, b) => a.modelName.localeCompare(b.modelName));
+      const group = providerModels.some((model) => model.connected) ? connectedProviders : disconnectedProviders;
+      group.push(provider);
     }
   }
-
-  const connectedProviders = Object.keys(modelsByProvider)
-    .filter((provider) => {
-      const providerModels = modelsByProvider[provider];
-      return providerModels && providerModels.some((m) => m.connected);
-    })
-    .sort((a, b) => a.localeCompare(b));
-
-  const disconnectedProviders = Object.keys(modelsByProvider)
-    .filter((provider) => {
-      const providerModels = modelsByProvider[provider];
-      return providerModels && !providerModels.some((m) => m.connected);
-    })
-    .sort((a, b) => a.localeCompare(b));
 
   return { modelsByProvider, connectedProviders, disconnectedProviders };
 }
 
 // ─── Option rendering ────────────────────────────────────────────────────────
-
-interface RenderModelOptionsConfig {
-  /** Whether to disable all options in this group (e.g., disconnected provider). */
-  disabled?: boolean;
-  /** Model key to mark as "(current)" and disable. */
-  currentModelKey?: string;
-}
 
 export function getModelOptions(model: ModelInfo) {
   const variants = model.variants?.length ? sortModelVariants(model.variants) : [""];
@@ -167,16 +150,10 @@ export function discoverModelVariants(workspaceId: string, modelID: string, sign
   });
 }
 
-export function renderModelOptions(model: ModelInfo, config: RenderModelOptionsConfig = {}) {
-  return getModelOptions(model).map(({ value, label }) => {
-    const isCurrent = value === config.currentModelKey;
-    return (
-      <option key={value} value={value} disabled={!model.connected || config.disabled || isCurrent}>
-        {label}
-        {isCurrent ? " (current)" : ""}
-      </option>
-    );
-  });
+function renderModelOptions(model: ModelInfo) {
+  return getModelOptions(model).map(({ value, label }) => (
+    <option key={value} value={value} disabled={!model.connected}>{label}</option>
+  ));
 }
 
 // ─── ModelSelector component ─────────────────────────────────────────────────
@@ -190,8 +167,6 @@ export interface ModelSelectorProps {
   disabled?: boolean;
   /** Show disconnected providers (with disabled options). */
   showDisconnected?: boolean;
-  /** Current model key to mark as "(current)" in the list. */
-  currentModelKey?: string;
   /** Placeholder shown when no model is selected. */
   placeholder?: string;
   /** Extra options rendered before provider groups. */
@@ -200,17 +175,11 @@ export interface ModelSelectorProps {
     label: string;
     disabled?: boolean;
   }>;
-  /** Text shown while loading. */
-  loadingText?: string;
   emptyText?: string;
   className?: string;
   id?: string;
   /** Accessible name applied directly to the select when no external label is used. */
   ariaLabel?: string;
-  /** Render the selector as a compact square trigger across breakpoints. */
-  compact?: boolean;
-  /** Label shown inside the compact trigger. */
-  compactLabel?: string;
   /** Workspace context for lazy per-model variant discovery. */
   variantDiscovery?: {
     workspaceId: string;
@@ -228,16 +197,12 @@ function WorkspaceModelSelector({
   loading = false,
   disabled = false,
   showDisconnected = false,
-  currentModelKey,
   placeholder = "Select a model...",
   additionalOptions = [],
-  loadingText = "Loading models...",
   emptyText = "Select a workspace to load models",
   className = "",
   id,
   ariaLabel,
-  compact = false,
-  compactLabel = "AI",
   variantDiscovery,
 }: ModelSelectorProps) {
   const [variantOverrides, setVariantOverrides] = useState<Record<string, string[]>>({});
@@ -342,18 +307,16 @@ function WorkspaceModelSelector({
   const hasOptions = additionalOptions.length > 0 || displayModels.length > 0;
   const isSelectDisabled = disabled || loading || !hasOptions;
 
-  const select = (
+  return (
     <select
       id={id}
       aria-label={ariaLabel}
       value={value}
       onChange={(e) => onChange(e.target.value)}
       disabled={isSelectDisabled}
-      className={compact
-        ? `peer absolute inset-0 h-full w-full opacity-0 ${className}`
-        : className}
+      className={className}
     >
-      {loading && <option value="">{loadingText}</option>}
+      {loading && <option value="">Loading models...</option>}
       {!loading && !hasOptions && <option value="">{emptyText}</option>}
       {!loading && hasOptions && (
         <>
@@ -369,9 +332,7 @@ function WorkspaceModelSelector({
             const providerModels = modelsByProvider[provider] ?? [];
             return (
               <optgroup key={provider} label={provider}>
-                {providerModels.map((model) =>
-                  renderModelOptions(model, { currentModelKey }),
-                )}
+                {providerModels.map(renderModelOptions)}
               </optgroup>
             );
           })}
@@ -383,9 +344,7 @@ function WorkspaceModelSelector({
                   key={provider}
                   label={`${provider} (not connected)`}
                 >
-                  {providerModels.map((model) =>
-                    renderModelOptions(model, { disabled: true, currentModelKey }),
-                  )}
+                  {providerModels.map(renderModelOptions)}
                 </optgroup>
               );
             })}
@@ -397,21 +356,5 @@ function WorkspaceModelSelector({
         </>
       )}
     </select>
-  );
-
-  if (!compact) {
-    return select;
-  }
-
-  return (
-    <div className="relative h-9 w-9 shrink-0">
-      {select}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-md border border-gray-300 bg-white text-[11px] font-semibold text-gray-700 shadow-sm transition peer-disabled:border-gray-200 peer-disabled:bg-gray-100 peer-disabled:text-gray-400 dark:border-gray-600 dark:bg-neutral-700 dark:text-gray-200 dark:peer-disabled:border-gray-700 dark:peer-disabled:bg-neutral-800 dark:peer-disabled:text-gray-500 peer-focus-visible:border-gray-500 peer-focus-visible:ring-2 peer-focus-visible:ring-gray-300 dark:peer-focus-visible:border-gray-500 dark:peer-focus-visible:ring-gray-500"
-      >
-        {compactLabel}
-      </div>
-    </div>
   );
 }

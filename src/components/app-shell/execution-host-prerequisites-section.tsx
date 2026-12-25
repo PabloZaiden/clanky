@@ -1,4 +1,3 @@
-import type { BadgeVariant } from "../common";
 import { Button, StatusBadge } from "../common";
 import type { ExecutionHostPrerequisiteReport } from "@/shared";
 import { ErrorState, Panel } from "@pablozaiden/webapp/web";
@@ -11,52 +10,31 @@ interface ExecutionHostPrerequisitesSectionProps {
   onCheck: () => Promise<void>;
 }
 
-function getSummaryVariant(status: ExecutionHostPrerequisiteReport["summary"]["status"]): BadgeVariant {
+function renderSummaryBadge(status: ExecutionHostPrerequisiteReport["summary"]["status"]) {
   switch (status) {
     case "ready":
-      return "success";
+      return <StatusBadge variant="success">Ready</StatusBadge>;
     case "missing_requirements":
-      return "warning";
+      return <StatusBadge variant="warning">Missing requirements</StatusBadge>;
     case "connection_failed":
-      return "error";
-  }
-}
-
-function getSummaryLabel(status: ExecutionHostPrerequisiteReport["summary"]["status"]): string {
-  switch (status) {
-    case "ready":
-      return "Ready";
-    case "missing_requirements":
-      return "Missing requirements";
-    case "connection_failed":
-      return "Connection failed";
-  }
-}
-
-function getCheckVariant(status: ExecutionHostPrerequisiteReport["checks"][number]["status"]): BadgeVariant {
-  switch (status) {
-    case "available":
-      return "success";
-    case "missing":
-      return "error";
-    case "unknown":
-      return "warning";
-    case "not_applicable":
+      return <StatusBadge variant="error">Connection failed</StatusBadge>;
     default:
-      return "default";
+      return <StatusBadge>{null}</StatusBadge>;
   }
 }
 
-function getCheckLabel(status: ExecutionHostPrerequisiteReport["checks"][number]["status"]): string {
+function renderCheckBadge(status: ExecutionHostPrerequisiteReport["checks"][number]["status"]) {
   switch (status) {
     case "available":
-      return "Available";
+      return <StatusBadge variant="success">Available</StatusBadge>;
     case "missing":
-      return "Missing";
+      return <StatusBadge variant="error">Missing</StatusBadge>;
     case "unknown":
-      return "Unknown";
+      return <StatusBadge variant="warning">Unknown</StatusBadge>;
     case "not_applicable":
-      return "Not applicable";
+      return <StatusBadge variant="default">Not applicable</StatusBadge>;
+    default:
+      return <StatusBadge variant="default">{null}</StatusBadge>;
   }
 }
 
@@ -90,9 +68,7 @@ export function ExecutionHostPrerequisitesSection({
         <div className="space-y-4">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex flex-wrap items-center gap-2">
-              <StatusBadge variant={getSummaryVariant(report.summary.status)}>
-                {getSummaryLabel(report.summary.status)}
-              </StatusBadge>
+              {renderSummaryBadge(report.summary.status)}
               <StatusBadge variant="default">
                 {report.summary.availableCount} available
               </StatusBadge>
@@ -121,7 +97,7 @@ export function ExecutionHostPrerequisitesSection({
                   <div className="space-y-1">
                     <h3 className="text-sm font-medium text-gray-950 dark:text-gray-100">{check.label}</h3>
                   </div>
-                  <StatusBadge variant={getCheckVariant(check.status)}>{getCheckLabel(check.status)}</StatusBadge>
+                  {renderCheckBadge(check.status)}
                 </div>
                 <p className="mt-3 text-sm text-gray-700 dark:text-gray-300">{check.details}</p>
                 {check.installHint && (

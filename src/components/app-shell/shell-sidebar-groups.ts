@@ -2,12 +2,7 @@ import type { SidebarNode } from "@pablozaiden/webapp/web";
 import { createElement } from "react";
 import { ChatIcon, FolderTreeIcon, ServerIcon, TerminalIcon } from "../common";
 import { AutomationIcon, InboxClearIcon } from "../common/Icons";
-import type {
-  Chat,
-  ExecutionHostDescriptor,
-  TerminalSession,
-  Workspace,
-} from "@/shared";
+import type { Workspace } from "@/shared";
 import {
   buildActiveWorkSidebarItems,
   buildChatHistorySidebarItems,
@@ -56,10 +51,7 @@ export interface SidebarDomainBuilderContexts {
 export interface BuildSidebarDomainNodesOptions {
   sidebarWorkspaceGroups: SidebarWorkspaceGroupNode[];
   executionHostNodes: SidebarExecutionHostNode[];
-  executionHosts: ExecutionHostDescriptor[];
   remoteOnly: boolean;
-  chats: Chat[];
-  terminalSessions: TerminalSession[];
   workspaces: Workspace[];
   automations: import("@/shared").Automation[];
   contexts: SidebarDomainBuilderContexts;
@@ -68,10 +60,7 @@ export interface BuildSidebarDomainNodesOptions {
 export function buildSidebarDomainNodes({
   sidebarWorkspaceGroups,
   executionHostNodes,
-  executionHosts,
   remoteOnly,
-  chats,
-  terminalSessions,
   workspaces,
   automations,
   contexts,
@@ -88,10 +77,9 @@ export function buildSidebarDomainNodes({
       const workspace = item.kind === "chat" ? item.workspace : undefined;
       return createChatSidebarNode({
         chatNode: item.chatNode,
-        idPrefix: "chat",
         id: item.key,
         ancestors: item.kind === "chat" ? [item.workspace] : [item.host],
-        subtitle: item.kind === "chat" ? item.workspaceName : item.host.name,
+        subtitle: item.kind === "chat" ? item.workspace.name : item.host.name,
         ...ACTIVE_WORK_ITEM_PRESENTATION,
         render: renderActiveWorkSidebarItem(
           getChatSidebarItemType(item.chatNode.chat),
@@ -100,46 +88,21 @@ export function buildSidebarDomainNodes({
         ),
       }, contexts.chat);
     }
-    if (item.kind === "terminal-session") {
-      const terminalId = item.sessionNode.session.config.id;
-      const terminalSession = item.sessionNode.session;
-      return createTerminalSessionSidebarNode({
-        session: terminalSession,
-        target: {
-          id: terminalId,
-          name: terminalSession.config.name,
-        },
-        id: item.key,
-        pinId: item.key,
-        title: item.sessionNode.title,
-        subtitle: item.workspaceName,
-        ancestors: [item.workspace],
-        badge: item.sessionNode.badge,
-        badgeVariant: item.sessionNode.badgeVariant,
-        ...ACTIVE_WORK_ITEM_PRESENTATION,
-        render: renderActiveWorkSidebarItem(
-          "Terminal",
-          getActiveWorkItemTimestamp(item),
-          item.workspace,
-        ),
-      }, contexts.terminal);
-    }
-    const sessionId = item.sessionNode.session.config.id;
+    const ancestor = item.kind === "terminal-session" ? item.workspace : item.host;
     return createTerminalSessionSidebarNode({
       session: item.sessionNode.session,
-      target: {
-        id: sessionId,
-        name: item.sessionNode.title,
-      },
       id: item.key,
-      pinId: item.key,
       title: item.sessionNode.title,
-      subtitle: item.host.name,
-      ancestors: [item.host],
+      subtitle: ancestor.name,
+      ancestors: [ancestor],
       badge: item.sessionNode.badge,
       badgeVariant: item.sessionNode.badgeVariant,
       ...ACTIVE_WORK_ITEM_PRESENTATION,
-      render: renderActiveWorkSidebarItem("Terminal", getActiveWorkItemTimestamp(item)),
+      render: renderActiveWorkSidebarItem(
+        "Terminal",
+        getActiveWorkItemTimestamp(item),
+        item.kind === "terminal-session" ? item.workspace : undefined,
+      ),
     }, contexts.terminal);
   }
   const activeChats = active.filter((item) => item.kind === "chat" || item.kind === "execution-host-chat");
@@ -189,10 +152,7 @@ export function buildSidebarDomainNodes({
     .filter((workspaceNode) => workspaceNode.workspace.archived === true)
     .map((workspaceNode) => createWorkspaceSidebarNode(workspaceNode, workspaceContext)));
   const unifiedServerNodes = buildServerSidebarNodes({
-    executionHosts,
-    remoteOnly,
-    chats,
-    terminalSessions,
+    executionHostNodes: visibleHosts,
     context: contexts.server,
   });
 

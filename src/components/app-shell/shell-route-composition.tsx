@@ -123,20 +123,16 @@ export function isMissingShellRouteTarget(
   const codeExplorerType = route.view === "code-explorer"
     ? getRouteString(route, "contentType")
     : undefined;
-  const chatId = route.view === "chat"
+  const chatId = route.view === "chat" || codeExplorerType === "chat"
     ? getRouteString(route, "chatId")
-    : codeExplorerType === "chat"
-      ? getRouteString(route, "chatId")
-      : undefined;
+    : undefined;
   if (isMissingFromCollection(chatId, resources.chats, (chat) => chat.config.id)) {
     return true;
   }
 
-  const workspaceId = WORKSPACE_ENTITY_ROUTE_VIEWS.has(route.view)
+  const workspaceId = WORKSPACE_ENTITY_ROUTE_VIEWS.has(route.view) || codeExplorerType === "workspace"
     ? getRouteString(route, "workspaceId")
-    : codeExplorerType === "workspace"
-      ? getRouteString(route, "workspaceId")
-      : undefined;
+    : undefined;
   if (isMissingFromCollection(workspaceId, resources.workspaces, (workspace) => workspace.id)) {
     return true;
   }
@@ -194,12 +190,6 @@ export function getShellRouteSelection(
   }: ShellRouteSelectionData,
 ): ShellRouteSelection {
   const codeExplorerContentType = route.view === "code-explorer" ? route["contentType"] : undefined;
-  const codeExplorerChatId = codeExplorerContentType === "chat"
-    ? getRouteString(route, "chatId") ?? null
-    : null;
-  const codeExplorerWorkspaceId = codeExplorerContentType === "workspace"
-    ? getRouteString(route, "workspaceId") ?? null
-    : null;
   const chatId = getRouteString(route, "chatId");
   const workspaceId = getRouteString(route, "workspaceId");
   const composeKind = route.view === "compose" ? getRouteString(route, "kind") : undefined;
@@ -207,26 +197,14 @@ export function getShellRouteSelection(
   const isExecutionHostCompose = composeKind === "execution-host-chat"
     || composeKind === "execution-host-terminal";
 
-  const selectedChat =
-    route.view === "chat" || route.view === "chat-transcript"
-      ? (chatId ? (chats.find((chat) => chat.config.id === chatId) ?? null) : null)
-      : codeExplorerChatId
-        ? (chats.find((chat) => chat.config.id === codeExplorerChatId) ?? null)
-        : null;
-  const selectedWorkspace =
-    route.view === "workspace"
-      || route.view === "workspace-files"
-      || route.view === "workspace-previews"
-      || route.view === "workspace-settings"
-      || route.view === "scratchpad"
-      || route.view === "rebuild-workspace"
-      || route.view === "restart-workspace"
-      ? (workspaceId ? (workspaces.find((workspace) => workspace.id === workspaceId) ?? null) : null)
-      : codeExplorerWorkspaceId
-        ? (workspaces.find((workspace) => workspace.id === codeExplorerWorkspaceId) ?? null)
-        : codeExplorerChatId
-            ? (workspaces.find((workspace) => workspace.id === selectedChat?.config.workspaceId) ?? null)
-            : null;
+  const selectedChat = chatId && (route.view === "chat" || route.view === "chat-transcript" || codeExplorerContentType === "chat")
+    ? chats.find((chat) => chat.config.id === chatId) ?? null
+    : null;
+  const selectedWorkspace = workspaceId && (WORKSPACE_ENTITY_ROUTE_VIEWS.has(route.view) || codeExplorerContentType === "workspace")
+    ? workspaces.find((workspace) => workspace.id === workspaceId) ?? null
+    : codeExplorerContentType === "chat" && chatId
+      ? workspaces.find((workspace) => workspace.id === selectedChat?.config.workspaceId) ?? null
+      : null;
   const composeWorkspace =
     route.view === "compose"
       && !isExecutionHostCompose

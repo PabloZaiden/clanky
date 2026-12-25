@@ -92,22 +92,6 @@ export function useShellDialogComposition({
     setPurgeAutomationTarget(automation);
   }, []);
 
-  const openRenameTerminalSession = useCallback((target: TerminalSessionActionTarget) => {
-    setRenameTerminalSessionTarget(target);
-  }, []);
-
-  const openDeleteTerminalSession = useCallback((target: TerminalSessionActionTarget) => {
-    setDeleteTerminalSessionTarget(target);
-  }, []);
-
-  const openUpdateWorker = useCallback((target: UpdateWorkerTarget) => {
-    setUpdateWorkerTarget(target);
-  }, []);
-
-  const openRenameWorker = useCallback((target: RenameWorkerTarget) => {
-    setRenameWorkerTarget(target);
-  }, []);
-
   const saveWorkerDisplayName = useCallback(async (
     workerNodeId: string,
     displayName: string | null,
@@ -374,10 +358,10 @@ export function useShellDialogComposition({
     editingAutomationId,
     setEditingAutomationId,
     handleAutomationSaved,
-    openRenameTerminalSession,
-    openDeleteTerminalSession,
-    openUpdateWorker,
-    openRenameWorker,
+    openRenameTerminalSession: setRenameTerminalSessionTarget,
+    openDeleteTerminalSession: setDeleteTerminalSessionTarget,
+    openUpdateWorker: setUpdateWorkerTarget,
+    openRenameWorker: setRenameWorkerTarget,
     setDeleteAutomationTarget,
     setPurgeAutomationTarget: openPurgeAutomation,
     dismissModals,

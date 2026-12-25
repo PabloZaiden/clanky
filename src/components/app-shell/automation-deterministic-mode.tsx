@@ -86,13 +86,7 @@ export function AutomationDeterministicMode({
           />
         </div>
         {/* Monaco owns the editable code surface; keep diagnostics outside its model. */}
-        {generation.codeDiagnostics.length > 0 && (
-          <div className="mt-2 space-y-1 text-xs text-amber-700 dark:text-amber-300">
-            {generation.codeDiagnostics.map((diagnostic, index) => (
-              <CodeDiagnostic key={`${diagnostic.line ?? "code"}-${diagnostic.column ?? "position"}-${index}`} diagnostic={diagnostic} />
-            ))}
-          </div>
-        )}
+        {renderCodeDiagnostics(generation.codeDiagnostics, "mt-2")}
       </div>
       {mode === "edit" && automation && generation.generationChatId ? (
         <div className="h-[min(38rem,70vh)] min-h-[24rem] overflow-hidden rounded-md border border-gray-200 dark:border-gray-700">
@@ -147,11 +141,16 @@ function ContractCodeBlock({ code }: { code: string }) {
   );
 }
 
-function CodeDiagnostic({ diagnostic }: { diagnostic: DeterministicCodeDiagnostic }) {
+function renderCodeDiagnostics(diagnostics: readonly DeterministicCodeDiagnostic[], className = "") {
+  if (!diagnostics.length) return null;
   return (
-    <p>
-      {diagnostic.line ? `Line ${diagnostic.line}: ` : ""}{diagnostic.message}
-    </p>
+    <div className={`${className} space-y-1 text-xs text-amber-700 dark:text-amber-300`.trim()}>
+      {diagnostics.map((diagnostic, index) => (
+        <p key={`${diagnostic.line ?? "code"}-${diagnostic.column ?? "position"}-${index}`}>
+          {diagnostic.line ? `Line ${diagnostic.line}: ` : ""}{diagnostic.message}
+        </p>
+      ))}
+    </div>
   );
 }
 
@@ -186,16 +185,7 @@ function DeterministicTestOutputPanel({
       {result?.error && (
         <p className="whitespace-pre-wrap text-xs text-red-700 dark:text-red-300">{result.error}</p>
       )}
-      {result && result.diagnostics.length > 0 && (
-        <div className="space-y-1 text-xs text-amber-700 dark:text-amber-300">
-          {result.diagnostics.map((diagnostic, index) => (
-            <CodeDiagnostic
-              key={`${diagnostic.line ?? "code"}-${diagnostic.column ?? "position"}-${index}`}
-              diagnostic={diagnostic}
-            />
-          ))}
-        </div>
-      )}
+      {result && renderCodeDiagnostics(result.diagnostics)}
       <DeterministicOutputStreams logs={logs} />
     </section>
   );

@@ -5,12 +5,24 @@ import type {
 } from "@/shared";
 import { getExecutionHostSourceId } from "@/shared";
 import type {
+  ExecutionHostWorkingDirectory,
   GetEnvironmentTemplatesRequest,
 } from "@/contracts";
 import { apiRequest } from "../lib/api-client";
 
-function executionHostApiPath(host: ExecutionHostRef): string {
+export function executionHostApiPath(host: ExecutionHostRef): string {
   return `/api/execution-hosts/${host.kind}/${encodeURIComponent(getExecutionHostSourceId(host))}`;
+}
+
+export function resolveExecutionHostWorkingDirectoryApi(apiPath: string, signal: AbortSignal) {
+  return apiRequest<ExecutionHostWorkingDirectory>(`${apiPath}/working-directory`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+    signal,
+    action: "Resolve execution-host working directory",
+    fallbackMessage: "Failed to resolve the server working directory",
+  });
 }
 
 export async function checkExecutionHostPrerequisitesApi(options: {

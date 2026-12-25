@@ -3,12 +3,11 @@ import type {
   Automation,
   AutomationRun,
   ChatTranscript,
-  ModelConfig,
   Workspace,
 } from "@/shared";
 import { isAutomationCodeEnabled } from "@/shared/automation";
-import type { BranchInfo, ModelInfo } from "@/contracts";
 import type { AutomationHistory, UseAutomationsResult } from "../../hooks/useAutomations";
+import type { UseDashboardDataResult } from "../../hooks/useDashboardData";
 import { useMarkdownPreference, useTranscriptResource } from "../../hooks";
 import { ConversationViewer } from "../log-viewer";
 import {
@@ -25,8 +24,9 @@ import {
   type ActionMenuItem,
   type WebAppRoute,
 } from "@pablozaiden/webapp/web";
-import { ActivityIcon, Button, formatStatusLabel, getAutomationStatusBadgeVariant, StateText, StatusBadge, TrashIcon } from "../common";
+import { ActivityIcon, Button, formatStatusLabel, TrashIcon } from "../common";
 import { AutomationIcon } from "../common/Icons";
+import { AutomationStatusPill, formatDate } from "../ConfiguredAutomationsSection";
 import { DestinationBack, DestinationIcon, DestinationSection } from "./destination-section";
 import { ResultPreview } from "./result-preview";
 import { getRouteString } from "./route-fields";
@@ -39,23 +39,17 @@ import { useAutomationFormState } from "./use-automation-form-state";
 import { DeterministicOutputStreams } from "./deterministic-output-streams";
 import { useWorkspaceReadOnly } from "../../context/workspace-access-context";
 
-function formatDate(value?: string): string {
-  if (!value) {
-    return "Not scheduled";
-  }
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(new Date(value));
-}
-
-function AutomationStatusPill({ status }: { status: string }) {
-  return (
-    <StatusBadge variant={getAutomationStatusBadgeVariant(status)} size="md">
-      <StateText>{formatStatusLabel(status)}</StateText>
-    </StatusBadge>
-  );
-}
+type AutomationDashboardData = Pick<UseDashboardDataResult,
+  | "models"
+  | "modelsLoading"
+  | "modelsWorkspaceId"
+  | "lastModel"
+  | "branches"
+  | "branchesLoading"
+  | "branchesWorkspaceId"
+  | "currentBranch"
+  | "defaultBranch"
+>;
 
 function AutomationForm({
   ref,
@@ -65,15 +59,17 @@ function AutomationForm({
   workspaces,
   workspacesLoading,
   workspaceError,
-  models,
-  modelsLoading,
-  modelsWorkspaceId,
-  lastModel,
-  branches,
-  branchesLoading,
-  branchesWorkspaceId,
-  currentBranch,
-  defaultBranch,
+  dashboardData: {
+    models,
+    modelsLoading,
+    modelsWorkspaceId,
+    lastModel,
+    branches,
+    branchesLoading,
+    branchesWorkspaceId,
+    currentBranch,
+    defaultBranch,
+  },
   onWorkspaceChange,
   onCreateAutomation,
   onImportAutomation,
@@ -90,15 +86,7 @@ function AutomationForm({
   workspaces: Workspace[];
   workspacesLoading: boolean;
   workspaceError: string | null;
-  models: ModelInfo[];
-  modelsLoading: boolean;
-  modelsWorkspaceId: string | null;
-  lastModel: ModelConfig | null;
-  branches: BranchInfo[];
-  branchesLoading: boolean;
-  branchesWorkspaceId: string | null;
-  currentBranch: string;
-  defaultBranch: string;
+  dashboardData: AutomationDashboardData;
   onWorkspaceChange: (
     workspaceId: string | null,
     directory: string,
@@ -156,7 +144,7 @@ function AutomationForm({
     modelKey: form.draft.modelKey,
     baseBranch: form.draft.baseBranch,
     repositoryBases: form.draft.repositoryBases,
-    useWorktree: form.worktreeForNewRun,
+    useWorktree: form.draft.useWorktree,
     workspaceSelectionsReady: form.workspaceSelectionsReady,
     onTestStarted: generation.invalidatePendingDraft,
     onTestAutomationCode,
@@ -361,7 +349,7 @@ function AutomationRunsList({
               {run.error ? <span className="block text-(--wapp-danger)">{run.error.message}</span> : null}
             </span>}
             badge={<span className="flex items-center gap-2">
-              <AutomationStatusPill status={run.status} />
+              <AutomationStatusPill status={run.status} label={formatStatusLabel(run.status)} />
               <DestinationIcon name="next" />
             </span>}
             onClick={() => onNavigate({ view: "automation-run", automationId: automation.config.id, runId: run.id })}
@@ -410,7 +398,7 @@ function AutomationWorkspaceList({
             descriptionClassName="line-clamp-2"
             meta={`Next run: ${formatDate(automation.state.nextRunAt)} · Every ${automation.config.schedule.interval.value} ${automation.config.schedule.interval.unit}`}
             metaPlacement="below"
-            badge={<AutomationStatusPill status={automation.state.status} />}
+            badge={<AutomationStatusPill status={automation.state.status} label={formatStatusLabel(automation.state.status)} />}
             onClick={() => onNavigate({ view: "automation", automationId: automation.config.id })}
           />
         ))}
@@ -428,15 +416,7 @@ function AutomationDetail({
   workspaces,
   workspacesLoading,
   workspaceError,
-  models,
-  modelsLoading,
-  modelsWorkspaceId,
-  lastModel,
-  branches,
-  branchesLoading,
-  branchesWorkspaceId,
-  currentBranch,
-  defaultBranch,
+  dashboardData,
   editing,
   onWorkspaceChange,
   onUpdateAutomation,
@@ -453,15 +433,7 @@ function AutomationDetail({
   workspaces: Workspace[];
   workspacesLoading: boolean;
   workspaceError: string | null;
-  models: ModelInfo[];
-  modelsLoading: boolean;
-  modelsWorkspaceId: string | null;
-  lastModel: ModelConfig | null;
-  branches: BranchInfo[];
-  branchesLoading: boolean;
-  branchesWorkspaceId: string | null;
-  currentBranch: string;
-  defaultBranch: string;
+  dashboardData: AutomationDashboardData;
   editing: boolean;
   onWorkspaceChange: (workspaceId: string | null, directory: string) => void;
   onUpdateAutomation: UseAutomationsResult["updateAutomation"];
@@ -487,24 +459,14 @@ function AutomationDetail({
         workspaces={workspaces}
         workspacesLoading={workspacesLoading}
         workspaceError={workspaceError}
-        models={models}
-        modelsLoading={modelsLoading}
-        modelsWorkspaceId={modelsWorkspaceId}
-        lastModel={lastModel}
-        branches={branches}
-        branchesLoading={branchesLoading}
-        branchesWorkspaceId={branchesWorkspaceId}
-        currentBranch={currentBranch}
-        defaultBranch={defaultBranch}
+        dashboardData={dashboardData}
         onWorkspaceChange={onWorkspaceChange}
         onCreateAutomation={async () => null}
         onUpdateAutomation={onUpdateAutomation}
         onPrepareGenerateAutomationCode={onPrepareGenerateAutomationCode}
         onGenerateAutomationCode={onGenerateAutomationCode}
         onTestAutomationCode={onTestAutomationCode}
-        onSaved={(savedAutomation) => {
-          onSavedEdit(savedAutomation);
-        }}
+        onSaved={onSavedEdit}
       />
     );
   }
@@ -517,7 +479,7 @@ function AutomationDetail({
     <div ref={screenRef} className="mx-auto max-w-[960px] space-y-5">
       <DestinationSection title="Schedule" icon={<DestinationIcon name="history" />}>
         <DataListRow title={schedule} description={`Next run: ${formatDate(automation.state.nextRunAt)}`}
-          badge={<AutomationStatusPill status={automation.state.status} />} />
+          badge={<AutomationStatusPill status={automation.state.status} label={formatStatusLabel(automation.state.status)} />} />
       </DestinationSection>
       <DestinationSection title="Runs" icon={<ActivityIcon />}>
         {runsError && <ErrorState description={runsError} />}
@@ -677,15 +639,7 @@ export function AutomationComposer({
   workspaces,
   workspacesLoading,
   workspaceError,
-  models,
-  modelsLoading,
-  modelsWorkspaceId,
-  lastModel,
-  branches,
-  branchesLoading,
-  branchesWorkspaceId,
-  currentBranch,
-  defaultBranch,
+  dashboardData,
   onWorkspaceChange,
   onCreateAutomation,
   onImportAutomation,
@@ -698,15 +652,7 @@ export function AutomationComposer({
   workspaces: Workspace[];
   workspacesLoading: boolean;
   workspaceError: string | null;
-  models: ModelInfo[];
-  modelsLoading: boolean;
-  modelsWorkspaceId: string | null;
-  lastModel: ModelConfig | null;
-  branches: BranchInfo[];
-  branchesLoading: boolean;
-  branchesWorkspaceId: string | null;
-  currentBranch: string;
-  defaultBranch: string;
+  dashboardData: AutomationDashboardData;
   onWorkspaceChange: (workspaceId: string | null, directory: string) => void;
   onCreateAutomation: UseAutomationsResult["createAutomation"];
   onImportAutomation: (workspaceId: string) => void;
@@ -722,15 +668,7 @@ export function AutomationComposer({
       workspaces={workspaces}
       workspacesLoading={workspacesLoading}
       workspaceError={workspaceError}
-      models={models}
-      modelsLoading={modelsLoading}
-      modelsWorkspaceId={modelsWorkspaceId}
-      lastModel={lastModel}
-      branches={branches}
-      branchesLoading={branchesLoading}
-      branchesWorkspaceId={branchesWorkspaceId}
-      currentBranch={currentBranch}
-      defaultBranch={defaultBranch}
+      dashboardData={dashboardData}
       onWorkspaceChange={onWorkspaceChange}
       onCreateAutomation={onCreateAutomation}
       onImportAutomation={onImportAutomation}
@@ -746,10 +684,7 @@ export function AutomationComposer({
 export function AutomationsView({
   automations,
   workspaces,
-  models,
-  modelsLoading,
-  modelsWorkspaceId,
-  lastModel,
+  dashboardData,
   onWorkspaceChange,
   onUpdateAutomation,
   onPrepareGenerateAutomationCode,
@@ -759,11 +694,6 @@ export function AutomationsView({
   history,
   route,
   navigateWithinShell,
-  branches,
-  branchesLoading,
-  branchesWorkspaceId,
-  currentBranch,
-  defaultBranch,
   loading,
   error,
   editingAutomationId,
@@ -771,10 +701,7 @@ export function AutomationsView({
 }: {
   automations: Automation[];
   workspaces: Workspace[];
-  models: ModelInfo[];
-  modelsLoading: boolean;
-  modelsWorkspaceId: string | null;
-  lastModel: ModelConfig | null;
+  dashboardData: AutomationDashboardData;
   onWorkspaceChange: (workspaceId: string | null, directory: string) => void;
   onUpdateAutomation: UseAutomationsResult["updateAutomation"];
   onPrepareGenerateAutomationCode: UseAutomationsResult["prepareGenerateAutomationCode"];
@@ -784,11 +711,6 @@ export function AutomationsView({
   history: AutomationHistory;
   route: WebAppRoute;
   navigateWithinShell: (route: WebAppRoute) => void;
-  branches: BranchInfo[];
-  branchesLoading: boolean;
-  branchesWorkspaceId: string | null;
-  currentBranch: string;
-  defaultBranch: string;
   loading: boolean;
   error: string | null;
   editingAutomationId: string | null;
@@ -825,15 +747,7 @@ export function AutomationsView({
         workspaces={workspaces}
         workspacesLoading={false}
         workspaceError={null}
-        models={models}
-        modelsLoading={modelsLoading}
-        modelsWorkspaceId={modelsWorkspaceId}
-        lastModel={lastModel}
-        branches={branches}
-        branchesLoading={branchesLoading}
-        branchesWorkspaceId={branchesWorkspaceId}
-        currentBranch={currentBranch}
-        defaultBranch={defaultBranch}
+        dashboardData={dashboardData}
         editing={editingAutomationId === automation.config.id}
         onWorkspaceChange={onWorkspaceChange}
         onUpdateAutomation={onUpdateAutomation}

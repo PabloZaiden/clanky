@@ -29,9 +29,7 @@ export interface ChatSidebarContext {
 export interface ChatSidebarNodeOptions {
   chatNode: SidebarChatNode;
   ancestors: PrivateEntity[];
-  idPrefix: string;
   id?: string;
-  pinId?: string;
   subtitle?: string;
   badgeAppearance?: SidebarNode["badgeAppearance"];
   itemLayout?: SidebarNode["itemLayout"];
@@ -95,9 +93,7 @@ export function createChatSidebarNode(
   {
     chatNode,
     ancestors,
-    idPrefix,
     id,
-    pinId,
     subtitle,
     badgeAppearance,
     itemLayout,
@@ -106,6 +102,7 @@ export function createChatSidebarNode(
   context: ChatSidebarContext,
 ): SidebarNode {
   const { chat } = chatNode;
+  const pinId = `chat:${chat.config.id}`;
   const privateHidden = getPrivateHidden(chat.config, ancestors, context.showPrivateItems);
   const actions = privateActions(
     getChatSidebarActions(chatNode.chat, context),
@@ -114,7 +111,7 @@ export function createChatSidebarNode(
   );
   return privateSidebarPresentation({
     type: "item",
-    id: id ?? `${idPrefix}:${chatNode.chat.config.id}`,
+    id: id ?? pinId,
     title: chatNode.title,
     subtitle,
     badge: chatNode.badge,
@@ -127,6 +124,6 @@ export function createChatSidebarNode(
     swipeActions: privateHidden ? undefined : actions.filter(isChatSwipeAction),
     pinnable: true,
     hidePin: chat.state.status === "done",
-    pinId: pinId ?? `${idPrefix}:${chatNode.chat.config.id}`,
+    pinId,
   }, privateHidden);
 }

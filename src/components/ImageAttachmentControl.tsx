@@ -3,7 +3,6 @@ import {
   forwardRef,
   useCallback,
   useEffect,
-  useId,
   useImperativeHandle,
   useRef,
   useState,
@@ -14,7 +13,6 @@ import { FocusPreservingButton, Modal } from "@pablozaiden/webapp/web";
 import type { ComposerAttachment } from "@/shared/message-attachments";
 import {
   formatAttachmentSize,
-  getMessageAttachmentExtension,
   getMessageAttachmentKind,
   MESSAGE_ATTACHMENT_LIMIT,
   MESSAGE_IMAGE_ACCEPT,
@@ -24,30 +22,19 @@ import {
   getClipboardAttachmentFiles,
   revokeComposerAttachments,
 } from "../lib/image-attachments";
-import { readClipboardContent } from "../utils";
-import { ClipboardPasteIcon, CloseIcon, PaperclipIcon } from "./common";
+import { CloseIcon, PaperclipIcon } from "./common";
 import { ImageViewerModal } from "./ImageViewerModal";
 
 interface ImageAttachmentControlProps {
   attachments: ComposerAttachment[];
   onChange: (attachments: ComposerAttachment[]) => void;
   disabled?: boolean;
-  compact?: boolean;
-  hint?: string;
-  /** When true, render only a small icon button with no text or hint */
-  iconOnly?: boolean;
   /** When false, suppress the attachment preview list. */
   showPreviewList?: boolean;
   /** When false, suppress the inline error text. */
   showErrorText?: boolean;
   /** Optional callback fired whenever the current error text changes. */
   onErrorChange?: (error: string | null) => void;
-  /** When false, keep the input/ref mounted without rendering a visible picker button. */
-  showTrigger?: boolean;
-  /** When true, render a clipboard paste button beside the file picker. */
-  showClipboardTrigger?: boolean;
-  /** Receives ordinary clipboard text when no file is present. */
-  onClipboardText?: (text: string) => void;
   imagesOnly?: boolean;
   otherAttachments?: ComposerAttachment[];
   onProcessingChange?: (processing: boolean) => void;
@@ -137,56 +124,32 @@ export function ImageAttachmentPreviewList({
               </div>
             );
           }
-          const extension = getMessageAttachmentExtension(attachment.filename)
-            .replace(".", "")
-            .toUpperCase();
+          if (!imageAttachment) return null;
           return (
             <div
               key={attachment.id}
               className="group relative flex items-center gap-2 rounded-md border border-gray-200 bg-gray-50 px-2 py-2 dark:border-gray-700 dark:bg-neutral-800"
             >
-              {imageAttachment ? (
-                <button
-                  type="button"
-                  onClick={() => setSelectedId(imageAttachment.id)}
-                  className="flex min-w-0 items-center gap-2 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-400 dark:focus-visible:ring-gray-500"
-                  aria-label={`View ${attachment.filename}`}
-                >
-                  <img
-                    src={attachment.previewUrl}
-                    alt={attachment.filename}
-                    className="h-10 w-10 rounded object-cover"
-                  />
-                  <div className="min-w-0">
-                    <p className="max-w-32 truncate text-xs text-gray-700 dark:text-gray-200">
-                      {attachment.filename}
-                    </p>
-                    <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                      {formatAttachmentSize(attachment.size)}
-                    </p>
-                  </div>
-                </button>
-              ) : (
-                <div className="flex min-w-0 items-center gap-2">
-                  <span
-                    aria-hidden="true"
-                    className="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded bg-gray-200 text-[10px] font-semibold text-gray-600 dark:bg-neutral-700 dark:text-gray-300"
-                  >
-                    {extension || "FILE"}
-                  </span>
-                  <div className="min-w-0">
-                    <p
-                      className="max-w-32 truncate text-xs text-gray-700 dark:text-gray-200"
-                      title={attachment.filename}
-                    >
-                      {attachment.filename}
-                    </p>
-                    <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                      {formatAttachmentSize(attachment.size)}
-                    </p>
-                  </div>
+              <button
+                type="button"
+                onClick={() => setSelectedId(imageAttachment.id)}
+                className="flex min-w-0 items-center gap-2 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-400 dark:focus-visible:ring-gray-500"
+                aria-label={`View ${attachment.filename}`}
+              >
+                <img
+                  src={imageAttachment.previewUrl}
+                  alt={attachment.filename}
+                  className="h-10 w-10 rounded object-cover"
+                />
+                <div className="min-w-0">
+                  <p className="max-w-32 truncate text-xs text-gray-700 dark:text-gray-200">
+                    {attachment.filename}
+                  </p>
+                  <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                    {formatAttachmentSize(attachment.size)}
+                  </p>
                 </div>
-              )}
+              </button>
               <button
                 type="button"
                 onClick={() => onRemoveAttachment(attachment.id)}
@@ -219,29 +182,20 @@ function ImageAttachmentControlInner({
   attachments,
   onChange,
   disabled = false,
-  compact = false,
-  hint,
-  iconOnly = false,
   showPreviewList = true,
   showErrorText = true,
   onErrorChange,
-  showTrigger = true,
-  showClipboardTrigger = false,
-  onClipboardText,
   imagesOnly = false,
   otherAttachments = [],
   onProcessingChange,
 }: ImageAttachmentControlProps, ref: ForwardedRef<ImageAttachmentControlHandle>) {
-  const inputId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   const attachmentsRef = useRef<ComposerAttachment[]>(attachments);
-  const clipboardReadInProgressRef = useRef(false);
   const pendingFileReadsRef = useRef(0);
   const mountedRef = useRef(true);
   const otherAttachmentsRef = useRef(otherAttachments);
   otherAttachmentsRef.current = otherAttachments;
   const [error, setError] = useState<string | null>(null);
-  const [isReadingClipboard, setIsReadingClipboard] = useState(false);
 
   useEffect(() => {
     const previous = attachmentsRef.current;
@@ -333,34 +287,6 @@ function ImageAttachmentControlInner({
     [addFiles, disabled],
   );
 
-  const handleClipboardPaste = useCallback(async () => {
-    if (
-      disabled
-      || attachmentsRef.current.length >= MESSAGE_ATTACHMENT_LIMIT
-      || clipboardReadInProgressRef.current
-    ) {
-      return;
-    }
-
-    clipboardReadInProgressRef.current = true;
-    setIsReadingClipboard(true);
-    setError(null);
-
-    try {
-      const clipboardContent = await readClipboardContent();
-      if (clipboardContent.attachmentFiles.length > 0) {
-        await addFiles(clipboardContent.attachmentFiles);
-      } else if (clipboardContent.text !== null && clipboardContent.text.length > 0) {
-        onClipboardText?.(clipboardContent.text);
-      }
-    } catch (clipboardError) {
-      setError(String(clipboardError));
-    } finally {
-      clipboardReadInProgressRef.current = false;
-      setIsReadingClipboard(false);
-    }
-  }, [addFiles, disabled, onClipboardText]);
-
   const openFilePicker = useCallback(() => {
     if (disabled || attachmentsRef.current.length >= MESSAGE_ATTACHMENT_LIMIT) {
       return;
@@ -376,20 +302,13 @@ function ImageAttachmentControlInner({
     setError(null);
   }
 
-  const buttonLabel = attachments.length > 0
-    ? `Add attachment (${attachments.length}/${MESSAGE_ATTACHMENT_LIMIT})`
-    : "Add attachment";
-  const clipboardButtonLabel = isReadingClipboard
-    ? "Pasting from clipboard..."
-    : "Paste from clipboard";
   const errorText = error ? error.replace(/^Error:\s*/, "") : null;
 
   return (
-    <div className={iconOnly && attachments.length === 0 && !error ? "" : "space-y-2"}>
+    <div className={showPreviewList || attachments.length > 0 || error ? "space-y-2" : ""}>
       <div className="flex items-center gap-2">
         <input
           ref={inputRef}
-          id={inputId}
           type="file"
           accept={imagesOnly ? MESSAGE_IMAGE_ACCEPT : undefined}
           multiple
@@ -397,55 +316,6 @@ function ImageAttachmentControlInner({
           disabled={disabled}
           onChange={(event) => void handleFilesSelected(event.target.files)}
         />
-        {showTrigger && iconOnly ? (
-          <button
-            type="button"
-            onClick={openFilePicker}
-            disabled={disabled || attachments.length >= MESSAGE_ATTACHMENT_LIMIT}
-            className="inline-flex items-center justify-center h-9 w-9 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-neutral-700 text-gray-700 dark:text-gray-200 hover:border-gray-400 dark:hover:border-gray-500 disabled:cursor-not-allowed disabled:opacity-50 flex-shrink-0"
-            aria-label={buttonLabel}
-            title={buttonLabel}
-          >
-            <PaperclipIcon className="text-(--wapp-primary)" size="size-5" />
-          </button>
-        ) : showTrigger ? (
-          <>
-            <button
-              type="button"
-              onClick={openFilePicker}
-              disabled={disabled || attachments.length >= MESSAGE_ATTACHMENT_LIMIT}
-              className={`inline-flex items-center gap-1 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-neutral-700 px-2.5 py-1.5 text-xs text-gray-700 dark:text-gray-200 hover:border-gray-400 dark:hover:border-gray-500 disabled:cursor-not-allowed disabled:opacity-50 ${compact ? "" : "text-sm"}`}
-            >
-              <PaperclipIcon className="text-(--wapp-primary)" />
-              <span>{buttonLabel}</span>
-            </button>
-            {hint && (
-              <span className="text-xs text-gray-500 dark:text-gray-400">
-                {hint}
-              </span>
-            )}
-          </>
-        ) : null}
-        {showClipboardTrigger && (
-          <button
-            type="button"
-            onClick={() => void handleClipboardPaste()}
-            disabled={
-              disabled
-              || isReadingClipboard
-              || attachments.length >= MESSAGE_ATTACHMENT_LIMIT
-            }
-            className={iconOnly
-              ? "inline-flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-md border border-gray-300 bg-white text-gray-700 hover:border-gray-400 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-600 dark:bg-neutral-700 dark:text-gray-200 dark:hover:border-gray-500"
-              : `inline-flex items-center gap-1 rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs text-gray-700 hover:border-gray-400 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-600 dark:bg-neutral-700 dark:text-gray-200 dark:hover:border-gray-500 ${compact ? "" : "text-sm"}`}
-            aria-label={clipboardButtonLabel}
-            title={clipboardButtonLabel}
-            aria-busy={isReadingClipboard}
-          >
-            <ClipboardPasteIcon className="text-(--wapp-primary)" />
-            {!iconOnly && <span>{clipboardButtonLabel}</span>}
-          </button>
-        )}
       </div>
 
       {showErrorText && errorText && (

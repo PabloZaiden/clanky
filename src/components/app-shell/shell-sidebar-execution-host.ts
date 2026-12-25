@@ -27,14 +27,6 @@ export function executionHostId(host: ExecutionHostDescriptor): string {
   return getExecutionHostSourceId(host.ref);
 }
 
-export function executionHostDirectory(host: ExecutionHostDescriptor): string {
-  return getExecutionHostDefaultDirectory(host);
-}
-
-export function executionHostUsable(host: ExecutionHostDescriptor): boolean {
-  return host.acceptRemoteExecution;
-}
-
 export function getExecutionHostWorkspaceRoute(host: ExecutionHostDescriptor): WebAppRoute {
   return {
     view: "compose",
@@ -42,54 +34,27 @@ export function getExecutionHostWorkspaceRoute(host: ExecutionHostDescriptor): W
     workspaceMode: "automatic",
     executionHostKind: host.ref.kind,
     executionHostId: executionHostId(host),
-    basePath: executionHostDirectory(host),
+    basePath: getExecutionHostDefaultDirectory(host),
   };
 }
 
-export function getExecutionHostChatRoute(host: ExecutionHostDescriptor): WebAppRoute {
+function getExecutionHostComposeRoute(
+  host: ExecutionHostDescriptor,
+  kind: "execution-host-chat" | "execution-host-terminal",
+): WebAppRoute {
   return {
     view: "compose",
-    kind: "execution-host-chat",
+    kind,
     hostKind: host.ref.kind,
     hostId: executionHostId(host),
   };
-}
-
-export function getExecutionHostTerminalRoute(host: ExecutionHostDescriptor): WebAppRoute {
-  return {
-    view: "compose",
-    kind: "execution-host-terminal",
-    hostKind: host.ref.kind,
-    hostId: executionHostId(host),
-  };
-}
-
-export function createExecutionHostWorkspace(
-  host: ExecutionHostDescriptor,
-  context: ExecutionHostSidebarContext,
-): void {
-  context.navigateWithinShell(getExecutionHostWorkspaceRoute(host));
-}
-
-export function createExecutionHostChat(
-  host: ExecutionHostDescriptor,
-  context: ExecutionHostSidebarContext,
-): void {
-  context.navigateWithinShell(getExecutionHostChatRoute(host));
-}
-
-export function createExecutionHostTerminal(
-  host: ExecutionHostDescriptor,
-  context: ExecutionHostSidebarContext,
-): void {
-  context.navigateWithinShell(getExecutionHostTerminalRoute(host));
 }
 
 export function getExecutionHostSidebarActions(
   host: ExecutionHostDescriptor,
   context: ExecutionHostSidebarContext,
 ): ActionMenuItem[] {
-  const usable = executionHostUsable(host);
+  const usable = host.acceptRemoteExecution;
   const standaloneMeshWorkerNodeId = host.ref.kind === "mesh" && !("scope" in host.ref)
     ? host.ref.nodeId
     : null;
@@ -103,7 +68,7 @@ export function getExecutionHostSidebarActions(
       groupLabel: "Create",
       quick: true,
       disabled: !usable || !host.capabilities.commandExecution,
-      onClick: () => createExecutionHostChat(host, context),
+      onClick: () => context.navigateWithinShell(getExecutionHostComposeRoute(host, "execution-host-chat")),
     },
     {
       id: "new-terminal",
@@ -114,7 +79,7 @@ export function getExecutionHostSidebarActions(
       groupLabel: "Create",
       quick: true,
       disabled: !usable || !host.capabilities.interactiveTerminal || !getClankyClientCapabilities().terminalManagement,
-      onClick: () => createExecutionHostTerminal(host, context),
+      onClick: () => context.navigateWithinShell(getExecutionHostComposeRoute(host, "execution-host-terminal")),
     },
     {
       id: "new-workspace",
@@ -123,7 +88,7 @@ export function getExecutionHostSidebarActions(
       group: "create",
       groupLabel: "Create",
       disabled: !usable || !host.capabilities.provisioning,
-      onClick: () => createExecutionHostWorkspace(host, context),
+      onClick: () => context.navigateWithinShell(getExecutionHostWorkspaceRoute(host)),
     },
     {
       id: "open-code-explorer",

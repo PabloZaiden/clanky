@@ -1,7 +1,12 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Button, FormActions, FormGroup, SettingsFieldRow, TextField, useHeaderActions, useToast, useUnsavedChanges } from "@pablozaiden/webapp/web";
+import type { MeshNodeIdentity } from "@/shared/mesh";
 import type { UseMeshResult } from "../../hooks";
 import { SettingsError } from "./settings-row-controls";
+
+function controllerSnapshot(node: MeshNodeIdentity): string {
+  return JSON.stringify({ instanceName: node.instanceName ?? "", meshEndpoint: node.meshEndpoint ?? "" });
+}
 
 export function ControllerSettingsContent({ mesh }: { mesh: UseMeshResult }) {
   const formId = useId();
@@ -26,13 +31,9 @@ export function ControllerSettingsContent({ mesh }: { mesh: UseMeshResult }) {
   useEffect(() => {
     if (!mesh.status) return;
     if (synced === undefined || JSON.stringify(identity.current) === synced) {
-      setInstanceName(mesh.status.node.instanceName ?? "");
-      setMeshEndpoint(mesh.status.node.meshEndpoint ?? "");
+      reset();
     }
-    setSynced(JSON.stringify({
-      instanceName: mesh.status.node.instanceName ?? "",
-      meshEndpoint: mesh.status.node.meshEndpoint ?? "",
-    }));
+    setSynced(controllerSnapshot(mesh.status.node));
   }, [mesh.status?.node.instanceName, mesh.status?.node.meshEndpoint]);
   async function save(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
@@ -48,10 +49,7 @@ export function ControllerSettingsContent({ mesh }: { mesh: UseMeshResult }) {
     if (next) {
       setInstanceName(next.node.instanceName ?? "");
       setMeshEndpoint(next.node.meshEndpoint ?? "");
-      setSynced(JSON.stringify({
-        instanceName: next.node.instanceName ?? "",
-        meshEndpoint: next.node.meshEndpoint ?? "",
-      }));
+      setSynced(controllerSnapshot(next.node));
       toast.success("Controller saved.");
     }
   }

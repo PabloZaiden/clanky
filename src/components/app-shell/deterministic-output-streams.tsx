@@ -8,11 +8,7 @@ export function DeterministicOutputStreams({
 }: {
   logs: readonly DeterministicOutputLog[];
 }) {
-  const outputLogs = logs.filter((log) => {
-    const stream = log.details?.["stream"];
-    return stream === "stdout" || stream === "stderr";
-  });
-  const renderStream = (stream: "stdout" | "stderr") => outputLogs
+  const renderStream = (stream: "stdout" | "stderr") => logs
     .filter((log) => log.details?.["stream"] === stream)
     .map((log) => log.message)
     .join("");

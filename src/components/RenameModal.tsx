@@ -33,8 +33,7 @@ export function RenameModal({
     }
   }, [currentName, isOpen]);
 
-  function validateName(value: string): string | null {
-    const trimmed = value.trim();
+  function validateName(trimmed: string): string | null {
     if (!trimmed) {
       return "Name cannot be empty";
     }

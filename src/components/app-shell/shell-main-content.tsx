@@ -431,6 +431,16 @@ function WorkerUpdateJobRouteContent({
   );
 }
 
+function unavailableWorkspace(loading: boolean) {
+  if (loading) return <LoadingState title="Loading workspace" routePending />;
+  return (
+    <ErrorState
+      title="Workspace not found"
+      description="The selected workspace no longer exists. Use the sidebar or home button to continue."
+    />
+  );
+}
+
 function renderMainContent(props: ShellMainContentProps) {
   const {
     route,
@@ -467,10 +477,7 @@ function renderMainContent(props: ShellMainContentProps) {
       <AutomationsView
         automations={automations.automations}
         workspaces={workspaces}
-        models={dashboardData.models}
-        modelsLoading={dashboardData.modelsLoading}
-        modelsWorkspaceId={dashboardData.modelsWorkspaceId}
-        lastModel={dashboardData.lastModel}
+        dashboardData={dashboardData}
         editingAutomationId={props.editingAutomationId}
         onSavedAutomationEdit={props.onSavedAutomationEdit}
         onWorkspaceChange={dashboardData.handleWorkspaceChange}
@@ -482,11 +489,6 @@ function renderMainContent(props: ShellMainContentProps) {
         history={props.automationHistory}
         route={route}
         navigateWithinShell={navigateWithinShell}
-        branches={dashboardData.branches}
-        branchesLoading={dashboardData.branchesLoading}
-        branchesWorkspaceId={dashboardData.branchesWorkspaceId}
-        currentBranch={dashboardData.currentBranch}
-        defaultBranch={dashboardData.defaultBranch}
         loading={automations.loading}
         error={automations.error}
       />
@@ -545,17 +547,7 @@ function renderMainContent(props: ShellMainContentProps) {
   }
 
   if (route.view === "workspace") {
-    if (!selectedWorkspace) {
-      if (workspacesLoading) {
-        return <LoadingState title="Loading workspace" routePending />;
-      }
-      return (
-        <ErrorState
-          title="Workspace not found"
-          description="The selected workspace no longer exists. Use the sidebar or home button to continue."
-        />
-      );
-    }
+    if (!selectedWorkspace) return unavailableWorkspace(workspacesLoading);
     const relatedChats = chats.filter((chat) => chat.config.workspaceId === selectedWorkspace.id);
     const relatedTerminalSessions = terminalSessions.filter(
       (terminal) => terminal.config.workspaceId === selectedWorkspace.id,
@@ -614,17 +606,7 @@ function renderMainContent(props: ShellMainContentProps) {
   }
 
   if (route.view === "workspace-previews") {
-    if (!selectedWorkspace) {
-      if (workspacesLoading) {
-        return <LoadingState title="Loading workspace" routePending />;
-      }
-      return (
-        <ErrorState
-          title="Workspace not found"
-          description="The selected workspace no longer exists. Use the sidebar or home button to continue."
-        />
-      );
-    }
+    if (!selectedWorkspace) return unavailableWorkspace(workspacesLoading);
 
     return (
       <WorkspacePreviewsView
@@ -636,17 +618,7 @@ function renderMainContent(props: ShellMainContentProps) {
 
   if (route.view === "workspace-settings") {
     const workspaceId = getRouteString(route, "workspaceId");
-    if (!selectedWorkspace) {
-      if (workspacesLoading) {
-        return <LoadingState title="Loading workspace" routePending />;
-      }
-      return (
-        <ErrorState
-          title="Workspace not found"
-          description="The selected workspace no longer exists. Use the sidebar or home button to continue."
-        />
-      );
-    }
+    if (!selectedWorkspace) return unavailableWorkspace(workspacesLoading);
     if (workspaceId && decodeCollaborationResourceReference(workspaceId) && selectedWorkspace.access !== "admin") {
       return <ErrorState title="Workspace administration access required" />;
     }
@@ -768,17 +740,7 @@ function renderMainContent(props: ShellMainContentProps) {
   }
 
   if (route.view === "rebuild-workspace" || route.view === "restart-workspace") {
-    if (!selectedWorkspace) {
-      if (workspacesLoading) {
-        return <LoadingState title="Loading workspace" routePending />;
-      }
-      return (
-        <ErrorState
-          title="Workspace not found"
-          description="The selected workspace no longer exists. Use the sidebar or home button to continue."
-        />
-      );
-    }
+    if (!selectedWorkspace) return unavailableWorkspace(workspacesLoading);
     return (
       <RebuildWorkspaceView
         key={`${route.view}:${selectedWorkspace.id}`}

@@ -128,6 +128,14 @@ export function WorkspaceScratchpadView({
     }
   }
 
+  function applySavedContent(savedContent: string): void {
+    serverContentRef.current = savedContent;
+    contentRef.current = savedContent;
+    setServerContent(savedContent);
+    setContent(savedContent);
+    draftPersistence.clear();
+  }
+
   async function reloadFromServer(): Promise<void> {
     setConfirmReloadOpen(false);
     setLoading(true);
@@ -139,12 +147,7 @@ export function WorkspaceScratchpadView({
           fallbackMessage: "Failed to reload workspace Scratchpad",
         },
       );
-      const savedContent = workspace.scratchpad;
-      serverContentRef.current = savedContent;
-      contentRef.current = savedContent;
-      setServerContent(savedContent);
-      setContent(savedContent);
-      draftPersistence.clear();
+      applySavedContent(workspace.scratchpad);
     } catch (error) {
       toast.error(String(error));
     } finally {
@@ -175,12 +178,7 @@ export function WorkspaceScratchpadView({
           fallbackMessage: "Failed to save workspace Scratchpad",
         },
       );
-      const savedContent = workspace.scratchpad;
-      serverContentRef.current = savedContent;
-      contentRef.current = savedContent;
-      setServerContent(savedContent);
-      setContent(savedContent);
-      draftPersistence.clear();
+      applySavedContent(workspace.scratchpad);
     } catch (error) {
       toast.error(String(error));
     } finally {

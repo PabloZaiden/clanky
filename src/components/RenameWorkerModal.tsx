@@ -44,8 +44,7 @@ export function RenameWorkerModal({
     }
   }, [target]);
 
-  function validateName(value: string): string | null {
-    const trimmed = value.trim();
+  function validateName(trimmed: string): string | null {
     if (!trimmed) {
       return "Name cannot be empty";
     }
@@ -79,10 +78,14 @@ export function RenameWorkerModal({
       return;
     }
 
-    setPendingAction("save");
+    await save(target.workerNodeId, trimmedName);
+  }
+
+  async function save(workerNodeId: string, displayName: string | null) {
+    setPendingAction(displayName === null ? "reset" : "save");
     setError(null);
     try {
-      await onSave(target.workerNodeId, trimmedName);
+      await onSave(workerNodeId, displayName);
       onClose();
     } catch (renameError) {
       setError(renameError instanceof Error ? renameError.message : String(renameError));
@@ -96,16 +99,7 @@ export function RenameWorkerModal({
       return;
     }
 
-    setPendingAction("reset");
-    setError(null);
-    try {
-      await onSave(target.workerNodeId, null);
-      onClose();
-    } catch (resetError) {
-      setError(resetError instanceof Error ? resetError.message : String(resetError));
-    } finally {
-      setPendingAction(null);
-    }
+    await save(target.workerNodeId, null);
   }
 
   function handleCancel() {

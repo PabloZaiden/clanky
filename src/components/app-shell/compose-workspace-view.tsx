@@ -141,11 +141,7 @@ export function ComposeWorkspaceView(props: ComposeWorkspaceViewProps) {
       || (channelPreferences.data !== undefined && !channelPreferences.error)) &&
     !workspaceWorkerEnrollmentSelected &&
     workspaceName.trim().length > 0 &&
-    (automaticExecutionHost !== null
-      || (
-        workspaceWorkerEnrollmentSelected
-        && workspaceWorkerEnrollment?.enrollment.status === "connected"
-      )) &&
+    automaticExecutionHost !== null &&
     (automaticCreateNewRepository || (
       automaticRepoUrl.trim().length > 0
       && !isIncompleteGitHubRepositoryUrl(automaticRepoUrl)

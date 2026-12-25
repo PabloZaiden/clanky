@@ -97,15 +97,7 @@ export function ComposeView(props: ComposeViewProps) {
         workspaces={workspaces}
         workspacesLoading={workspacesLoading}
         workspaceError={workspaceError}
-        models={dashboardData.models}
-        modelsLoading={dashboardData.modelsLoading}
-        modelsWorkspaceId={dashboardData.modelsWorkspaceId}
-        lastModel={dashboardData.lastModel}
-        branches={dashboardData.branches}
-        branchesLoading={dashboardData.branchesLoading}
-        branchesWorkspaceId={dashboardData.branchesWorkspaceId}
-        currentBranch={dashboardData.currentBranch}
-        defaultBranch={dashboardData.defaultBranch}
+        dashboardData={dashboardData}
         onWorkspaceChange={dashboardData.handleWorkspaceChange}
         onCreateAutomation={automations.createAutomation}
         onImportAutomation={props.startAutomationImport}
