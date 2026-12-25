@@ -3,13 +3,48 @@ import { useToast } from "@pablozaiden/webapp/web";
 import { Button, CopyPathIcon } from "./common";
 import { writeTextToClipboard } from "../utils";
 
+function escapeMarkdownTableText(value: string): string {
+  return value.replace(/([\\|`*_~[\]<>])/g, "\\$1");
+}
+
+function serializeInlineCode(value: string): string {
+  const normalized = value.replace(/\r?\n+/g, " ").replace(/\|/g, "\\|");
+  if (!normalized) {
+    return "";
+  }
+  const longestBackticks = Math.max(
+    0,
+    ...Array.from(normalized.matchAll(/`+/g), (match) => match[0].length),
+  );
+  const fence = "`".repeat(longestBackticks + 1);
+  const needsPadding =
+    normalized.startsWith("`")
+    || normalized.endsWith("`")
+    || (normalized.startsWith(" ") && normalized.endsWith(" ") && /\S/.test(normalized));
+  return needsPadding ? `${fence} ${normalized} ${fence}` : `${fence}${normalized}${fence}`;
+}
+
+function serializeCellNode(node: Node): string {
+  if (node.nodeType === Node.TEXT_NODE) {
+    return escapeMarkdownTableText((node.textContent ?? "").replace(/\r?\n+/g, " "));
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) {
+    return "";
+  }
+  const element = node as HTMLElement;
+  const tagName = element.tagName.toUpperCase();
+  if (tagName === "BR") {
+    return " ";
+  }
+  if (tagName === "CODE") {
+    return serializeInlineCode(element.textContent ?? "");
+  }
+  return Array.from(element.childNodes).map(serializeCellNode).join("");
+}
+
 function formatMarkdownTableCell(cell: HTMLTableCellElement): string {
-  const raw = cell.innerText || cell.textContent || "";
-  return raw
-    .replace(/\r?\n+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/\|/g, "\\|");
+  const serialized = Array.from(cell.childNodes).map(serializeCellNode).join("");
+  return serialized.replace(/\s+/g, " ").trim();
 }
 
 function getColumnAlignment(cell: HTMLTableCellElement | undefined): string {

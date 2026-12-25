@@ -47,41 +47,97 @@ const LANGUAGES = [
   ["yaml", yaml],
 ] as const;
 
-const LANGUAGE_ALIASES: Record<string, string> = {
-  "c++": "cpp",
-  cc: "cpp",
-  cjs: "javascript",
-  conf: "ini",
-  console: "shell",
-  cxx: "cpp",
-  docker: "dockerfile",
-  env: "ini",
-  h: "c",
-  hpp: "cpp",
-  htm: "xml",
-  html: "xml",
-  js: "javascript",
-  json5: "json",
-  jsonc: "json",
-  jsx: "javascript",
-  less: "css",
-  md: "markdown",
-  mjs: "javascript",
-  patch: "diff",
-  plain: "plaintext",
-  py: "python",
-  rs: "rust",
-  scss: "css",
-  sh: "bash",
-  svg: "xml",
-  text: "plaintext",
-  toml: "ini",
-  ts: "typescript",
-  tsx: "typescript",
-  txt: "plaintext",
-  yml: "yaml",
-  zsh: "bash",
-};
+const LANGUAGE_ALIASES = new Map<string, string>([
+  ["c++", "cpp"],
+  ["cc", "cpp"],
+  ["cjs", "javascript"],
+  ["conf", "ini"],
+  ["console", "shell"],
+  ["cxx", "cpp"],
+  ["docker", "dockerfile"],
+  ["env", "ini"],
+  ["h", "c"],
+  ["hpp", "cpp"],
+  ["htm", "xml"],
+  ["html", "xml"],
+  ["js", "javascript"],
+  ["json5", "json"],
+  ["jsonc", "json"],
+  ["jsx", "javascript"],
+  ["less", "css"],
+  ["md", "markdown"],
+  ["mjs", "javascript"],
+  ["patch", "diff"],
+  ["plain", "plaintext"],
+  ["py", "python"],
+  ["rs", "rust"],
+  ["scss", "css"],
+  ["sh", "bash"],
+  ["svg", "xml"],
+  ["text", "plaintext"],
+  ["toml", "ini"],
+  ["ts", "typescript"],
+  ["tsx", "typescript"],
+  ["txt", "plaintext"],
+  ["yml", "yaml"],
+  ["zsh", "bash"],
+]);
+
+export type HighlightedCodeNode =
+  | string
+  | { className: string; children: HighlightedCodeNode[] };
+
+const HTML_ENTITY_PATTERN = /&(?:amp|lt|gt|quot|#x27|#39);/g;
+const HLJS_TAG_PATTERN = /<span class="([^"]*)">|<\/span>/g;
+
+function decodeHljsEntities(text: string): string {
+  return text.replace(HTML_ENTITY_PATTERN, (entity) => {
+    switch (entity) {
+      case "&amp;":
+        return "&";
+      case "&lt;":
+        return "<";
+      case "&gt;":
+        return ">";
+      case "&quot;":
+        return "\"";
+      case "&#x27;":
+      case "&#39;":
+        return "'";
+      default:
+        return entity;
+    }
+  });
+}
+
+function parseHighlightedHtml(html: string): HighlightedCodeNode[] {
+  const root: HighlightedCodeNode[] = [];
+  const stack: HighlightedCodeNode[][] = [root];
+  let lastIndex = 0;
+
+  for (const match of html.matchAll(HLJS_TAG_PATTERN)) {
+    const matchIndex = match.index ?? 0;
+    const current = stack[stack.length - 1] ?? root;
+    if (matchIndex > lastIndex) {
+      current.push(decodeHljsEntities(html.slice(lastIndex, matchIndex)));
+    }
+    const className = match[1];
+    if (className !== undefined) {
+      const children: HighlightedCodeNode[] = [];
+      current.push({ className, children });
+      stack.push(children);
+    } else if (stack.length > 1) {
+      stack.pop();
+    }
+    lastIndex = matchIndex + match[0].length;
+  }
+
+  if (lastIndex < html.length) {
+    (stack[stack.length - 1] ?? root).push(decodeHljsEntities(html.slice(lastIndex)));
+  }
+
+  return root;
+}
 
 let languagesRegistered = false;
 
@@ -120,7 +176,7 @@ export function resolveHighlightLanguage(rawLanguage: string | null): string | n
   if (!normalized) {
     return null;
   }
-  const canonical = LANGUAGE_ALIASES[normalized] ?? normalized;
+  const canonical = LANGUAGE_ALIASES.get(normalized) ?? normalized;
   if (canonical === "plaintext") {
     return null;
   }
@@ -131,7 +187,7 @@ export function resolveHighlightLanguage(rawLanguage: string | null): string | n
 export function highlightMarkdownCode(
   code: string,
   rawLanguage: string | null,
-): { html: string; language: string } | null {
+): { nodes: HighlightedCodeNode[]; language: string } | null {
   if (!code || code.length > MAX_HIGHLIGHT_CHARS) {
     return null;
   }
@@ -145,7 +201,7 @@ export function highlightMarkdownCode(
       language,
       ignoreIllegals: true,
     }).value;
-    return { html, language };
+    return { nodes: parseHighlightedHtml(html), language };
   } catch {
     return null;
   }

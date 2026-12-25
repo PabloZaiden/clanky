@@ -235,6 +235,7 @@ export const ToolEntry = memo(function ToolEntry({
       data-tool-summary="true"
     >
       <ToolKindIcon kind={meta.kind} failed={isFailed} className={iconClassName} />
+      {isFailed && <span className="sr-only">Failed: </span>}
       <span className={summaryTextClassName} title={meta.summary}>{meta.summary}</span>
     </ActivityIndicator>
   );

@@ -235,7 +235,7 @@ function isSafePathCharacterString(value: string, allowSpaces = false): boolean 
   if (!allowSpaces && /\s/.test(value)) {
     return false;
   }
-  return !/[<>"'|;&$*?={}(),:!\\]/.test(value);
+  return !/[<>"'|;&$*?={},:!\\]/.test(value);
 }
 
 function isRecognizedExtension(extension: string, hasDirectorySeparator: boolean): boolean {

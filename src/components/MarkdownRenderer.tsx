@@ -36,7 +36,11 @@ function isTruncatedCodeBlock(node: ExtraProps["node"], content: string | null):
   return !opening || !new RegExp(`^${opening[0]}{${opening.length},}\\s*$`).test(lastLine);
 }
 
-function MarkdownPre({ children, node }: ComponentPropsWithoutRef<"pre"> & ExtraProps) {
+function MarkdownPre({
+  children,
+  node,
+  fileLinkContext,
+}: ComponentPropsWithoutRef<"pre"> & ExtraProps & { fileLinkContext?: TranscriptFileLinkContext }) {
   const truncatedContent = useContext(TruncatedMarkdownContext);
   const truncated = isTruncatedCodeBlock(node, truncatedContent);
   const code = node?.children.find((child) => child.type === "element" && child.tagName === "code");
@@ -56,6 +60,7 @@ function MarkdownPre({ children, node }: ComponentPropsWithoutRef<"pre"> & Extra
         codeText={codeText}
         language={language}
         truncated={truncated}
+        fileLinkContext={fileLinkContext}
       >
         {children}
       </MarkdownCodeBlock>
@@ -151,7 +156,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
     code: ({ children, className }) => (
       <MarkdownCode className={className} fileLinkContext={fileLinkContext}>{children}</MarkdownCode>
     ),
-    pre: MarkdownPre,
+    pre: (props) => <MarkdownPre {...props} fileLinkContext={fileLinkContext} />,
     table: ({ children, className, ...props }) => (
       <MarkdownTable {...props} className={className}>
         {children}

@@ -2,17 +2,41 @@ import { useMemo, useState, type ReactNode } from "react";
 import { useToast } from "@pablozaiden/webapp/web";
 import { Button, CopyPathIcon, WrapTextIcon } from "./common";
 import { writeTextToClipboard } from "../utils";
-import { highlightMarkdownCode } from "./markdown-code-highlight";
+import { highlightMarkdownCode, type HighlightedCodeNode } from "./markdown-code-highlight";
+import { TranscriptInlineTextContent } from "./log-viewer/transcript-file-links";
+import type { TranscriptFileLinkContext } from "./log-viewer/types";
+
+function renderHighlightedNodes(
+  nodes: HighlightedCodeNode[],
+  fileLinkContext?: TranscriptFileLinkContext,
+  keyPrefix = "h",
+): ReactNode[] {
+  return nodes.map((node, index) => {
+    const key = `${keyPrefix}-${index}`;
+    if (typeof node === "string") {
+      return fileLinkContext
+        ? <TranscriptInlineTextContent key={key} content={node} fileLinkContext={fileLinkContext} />
+        : node;
+    }
+    return (
+      <span key={key} className={node.className}>
+        {renderHighlightedNodes(node.children, fileLinkContext, key)}
+      </span>
+    );
+  });
+}
 
 export function MarkdownCodeBlock({
   codeText,
   language,
   truncated,
+  fileLinkContext,
   children,
 }: {
   codeText: string | null;
   language: string | null;
   truncated: boolean;
+  fileLinkContext?: TranscriptFileLinkContext;
   children: ReactNode;
 }) {
   const toast = useToast();
@@ -24,6 +48,11 @@ export function MarkdownCodeBlock({
     }
     return highlightMarkdownCode(codeText, language);
   }, [codeText, language, truncated]);
+
+  const highlightedContent = useMemo(
+    () => (highlighted ? renderHighlightedNodes(highlighted.nodes, fileLinkContext) : null),
+    [highlighted, fileLinkContext],
+  );
 
   const showActions = codeText !== null && !truncated;
   const showHeader = Boolean(language) || showActions;
@@ -92,8 +121,9 @@ export function MarkdownCodeBlock({
               wrapped ? "whitespace-pre-wrap break-words [overflow-wrap:anywhere]" : "whitespace-pre"
             }`}
             data-code-highlighted="true"
-            dangerouslySetInnerHTML={{ __html: highlighted.html }}
-          />
+          >
+            {highlightedContent}
+          </code>
         ) : (
           children
         )}
