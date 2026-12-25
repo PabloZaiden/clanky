@@ -25,12 +25,7 @@ export function ActivityIndicator({
       ref={ref}
       className={`inline-flex max-w-full items-center gap-2 ${active ? "clanky-activity-active" : ""} ${active && visible ? "clanky-activity-breathing" : ""} ${className}`.trim()}
     >
-      {active && (
-        <>
-          <span aria-hidden="true" className="h-[0.45rem] w-[0.45rem] shrink-0 rounded-full bg-current" />
-          {label && <span className="sr-only">{label}</span>}
-        </>
-      )}
+      {active && label && <span className="sr-only">{label}</span>}
       {children}
     </span>
   );

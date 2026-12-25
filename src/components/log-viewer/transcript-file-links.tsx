@@ -8,17 +8,138 @@ import { renderRevealedText } from "./streaming-text";
 const log = createLogger("transcript-file-links");
 
 const EXTENSIONLESS_FILE_NAME_SET = new Set([
+  "Appfile",
   "Brewfile",
+  "Caddyfile",
+  "Containerfile",
   "Dockerfile",
+  "Fastfile",
   "Gemfile",
   "Jenkinsfile",
+  "Justfile",
   "LICENSE",
   "Makefile",
+  "Matchfile",
+  "Podfile",
   "Procfile",
   "README",
   "Rakefile",
   "Vagrantfile",
+  "justfile",
 ]);
+
+const KNOWN_DOTFILE_NAME_SET = new Set([
+  ".babelrc",
+  ".bashrc",
+  ".browserslistrc",
+  ".clang-format",
+  ".clang-tidy",
+  ".dockerignore",
+  ".editorconfig",
+  ".env",
+  ".eslintignore",
+  ".eslintrc",
+  ".gitattributes",
+  ".gitconfig",
+  ".gitignore",
+  ".gitkeep",
+  ".gitmodules",
+  ".htaccess",
+  ".mailmap",
+  ".node-version",
+  ".npmignore",
+  ".npmrc",
+  ".nvmrc",
+  ".oxlintrc",
+  ".prettierignore",
+  ".prettierrc",
+  ".profile",
+  ".python-version",
+  ".ruby-version",
+  ".swift-version",
+  ".swcrc",
+  ".tool-versions",
+  ".vimrc",
+  ".yarnrc",
+  ".zshrc",
+]);
+
+const KNOWN_FILE_EXTENSION_SET = new Set([
+  "adoc", "apk", "astro", "bak", "bash", "bat", "bib", "bin", "bz2",
+  "c", "cc", "cer", "cfg", "cjs", "clj", "cljs", "cmake", "cmd", "conf", "cpp", "crt", "cs", "css", "csv", "cxx",
+  "dart", "dat", "db", "deb", "diff", "dmg", "dockerfile",
+  "ejs", "entitlements", "env", "erl", "ex", "example", "exe", "exs",
+  "fish",
+  "gif", "go", "gql", "gradle", "graphql", "gz",
+  "h", "hbs", "hcl", "hh", "hpp", "hrl", "hs", "htm", "html",
+  "ico", "ini", "ipa",
+  "j2", "java", "jinja", "jl", "jpeg", "jpg", "js", "json", "jsonc", "jsonl", "jsx",
+  "kt", "kts",
+  "less", "lock", "lockb", "log", "lua",
+  "m4a", "map", "md", "mdx", "mjs", "mk", "ml", "mli", "mobileprovision", "mod", "mov", "mp3", "mp4", "msi",
+  "nim", "nix",
+  "p12", "patch", "pbxproj", "pdf", "pem", "php", "pkg", "plist", "png", "prisma", "properties", "proto", "ps1", "pub", "pug", "py",
+  "r", "rb", "rmd", "rpm", "rs", "rst",
+  "sample", "scala", "scss", "service", "sh", "socket", "sql", "sqlite", "storyboard", "sum", "svelte", "svg", "swift",
+  "tar", "template", "tex", "tf", "tfvars", "tgz", "timer", "tmpl", "toml", "ts", "tsv", "tsx", "txt",
+  "vue",
+  "wasm", "wav", "webm", "webp",
+  "xcconfig", "xib", "xml", "xz",
+  "yaml", "yml",
+  "zig", "zip", "zsh",
+]);
+
+const PATH_ONLY_EXTENSION_SET = new Set([
+  "app",
+  "desktop",
+  "xcodeproj",
+  "xcworkspace",
+]);
+
+const NON_FILE_BARE_NAME_SET = new Set([
+  "bun.env",
+  "bun.sh",
+  "chart.js",
+  "console.log",
+  "d3.js",
+  "docs.rs",
+  "e.json",
+  "highlight.js",
+  "import.meta",
+  "math.log",
+  "next.js",
+  "node.env",
+  "node.js",
+  "nuxt.js",
+  "process.env",
+  "r.json",
+  "react.js",
+  "req.json",
+  "request.json",
+  "res.json",
+  "response.json",
+  "three.js",
+  "vue.js",
+]);
+
+const KNOWN_ABSOLUTE_DIRECTORY_ROOTS = [
+  "/Applications/",
+  "/Library/",
+  "/Users/",
+  "/Volumes/",
+  "/etc/",
+  "/home/",
+  "/mnt/",
+  "/opt/",
+  "/private/",
+  "/root/",
+  "/srv/",
+  "/tmp/",
+  "/usr/",
+  "/var/",
+  "/workspace/",
+  "/workspaces/",
+];
 
 function collapseSlashes(value: string): string {
   return value.replace(/\/{2,}/g, "/");
@@ -110,34 +231,87 @@ function relativePath(from: string, to: string): string {
   return relativeSegments.length > 0 ? relativeSegments.join("/") : ".";
 }
 
-function isSafePathCharacterString(value: string): boolean {
-  return !/[<>"'|;&$]/.test(value);
+function isSafePathCharacterString(value: string, allowSpaces = false): boolean {
+  if (!allowSpaces && /\s/.test(value)) {
+    return false;
+  }
+  return !/[<>"'|;&$*?={}(),:!\\]/.test(value);
 }
 
-function hasFileNameShape(value: string): boolean {
+function isRecognizedExtension(extension: string, hasDirectorySeparator: boolean): boolean {
+  if (extension === "AppImage") {
+    return true;
+  }
+  const isUniformCase = /^[a-z\d]+$/.test(extension) || /^[A-Z\d]+$/.test(extension);
+  if (!isUniformCase) {
+    return false;
+  }
+  const normalizedExtension = extension.toLowerCase();
+  if (KNOWN_FILE_EXTENSION_SET.has(normalizedExtension)) {
+    return true;
+  }
+  return hasDirectorySeparator && PATH_ONLY_EXTENSION_SET.has(normalizedExtension);
+}
+
+function hasFileNameShape(value: string, hasDirectorySeparator = value.includes("/")): boolean {
   const fileName = basename(value);
   if (!fileName || fileName === "." || fileName === "..") {
     return false;
   }
-  if (fileName.startsWith(".") && fileName.length > 1) {
-    return true;
-  }
   if (EXTENSIONLESS_FILE_NAME_SET.has(fileName)) {
     return true;
   }
+  if (fileName.startsWith(".")) {
+    if (KNOWN_DOTFILE_NAME_SET.has(fileName) || /^\.env\.[a-z\d_-]+$/i.test(fileName)) {
+      return true;
+    }
+    const dotfileBody = fileName.slice(1);
+    const dotIndex = dotfileBody.lastIndexOf(".");
+    if (dotIndex <= 0 || dotIndex >= dotfileBody.length - 1) {
+      return false;
+    }
+    return isRecognizedExtension(dotfileBody.slice(dotIndex + 1), hasDirectorySeparator);
+  }
   const dotIndex = fileName.lastIndexOf(".");
-  return dotIndex > 0 && dotIndex < fileName.length - 1;
+  if (dotIndex <= 0 || dotIndex >= fileName.length - 1) {
+    return false;
+  }
+  const stem = fileName.slice(0, dotIndex);
+  const extension = fileName.slice(dotIndex + 1);
+  if (stem.endsWith(".")) {
+    return false;
+  }
+  if (!hasDirectorySeparator && NON_FILE_BARE_NAME_SET.has(fileName.toLowerCase())) {
+    return false;
+  }
+  return isRecognizedExtension(extension, hasDirectorySeparator);
 }
 
-function hasAbsolutePathShape(value: string): boolean {
+function hasKnownAbsoluteDirectoryRoot(value: string, rootDirectory?: string): boolean {
+  if (rootDirectory) {
+    const normalizedRoot = normalizePath(rootDirectory);
+    if (normalizedRoot !== "/" && (value === normalizedRoot || value.startsWith(`${normalizedRoot}/`))) {
+      return true;
+    }
+  }
+  return KNOWN_ABSOLUTE_DIRECTORY_ROOTS.some((prefix) => value.startsWith(prefix));
+}
+
+function hasAbsolutePathShape(value: string, rootDirectory?: string): boolean {
   if (!isAbsolutePath(value) || value.endsWith("/")) {
     return false;
   }
   const segments = value.split("/").filter(Boolean);
-  return segments.length >= 2;
+  if (segments.length < 2) {
+    return false;
+  }
+  return hasFileNameShape(value, true) || hasKnownAbsoluteDirectoryRoot(value, rootDirectory);
 }
 
-export function looksLikeFileLinkCandidate(value: string): boolean {
+export function looksLikeFileLinkCandidate(
+  value: string,
+  options?: { allowSpaces?: boolean; rootDirectory?: string },
+): boolean {
   const trimmedValue = value.trim();
   if (
     !trimmedValue
@@ -147,9 +321,10 @@ export function looksLikeFileLinkCandidate(value: string): boolean {
     || trimmedValue.includes("\r")
     || trimmedValue.includes("`")
     || trimmedValue.startsWith("-")
+    || trimmedValue.startsWith("@")
     || trimmedValue.startsWith("//")
     || /^[A-Za-z][A-Za-z\d+.-]*:/.test(trimmedValue)
-    || !isSafePathCharacterString(trimmedValue)
+    || !isSafePathCharacterString(trimmedValue, options?.allowSpaces)
   ) {
     return false;
   }
@@ -160,14 +335,10 @@ export function looksLikeFileLinkCandidate(value: string): boolean {
   }
 
   if (isAbsolutePath(normalizedValue)) {
-    return hasAbsolutePathShape(normalizedValue);
+    return hasAbsolutePathShape(normalizedValue, options?.rootDirectory);
   }
 
-  if (normalizedValue.includes("/")) {
-    return hasFileNameShape(normalizedValue);
-  }
-
-  return hasFileNameShape(normalizedValue);
+  return hasFileNameShape(normalizedValue, normalizedValue.includes("/"));
 }
 
 function getMarkdownPathCandidate(value: string): string | null {
@@ -197,8 +368,12 @@ function getMarkdownPathCandidate(value: string): string | null {
   }
 }
 
-function resolveCandidateTarget(candidate: string, context: TranscriptFileLinkContext): TranscriptFileLinkTarget | null {
-  if (!looksLikeFileLinkCandidate(candidate)) {
+function resolveCandidateTarget(
+  candidate: string,
+  context: TranscriptFileLinkContext,
+  options?: { allowSpaces?: boolean },
+): TranscriptFileLinkTarget | null {
+  if (!looksLikeFileLinkCandidate(candidate, { allowSpaces: options?.allowSpaces, rootDirectory: context.rootDirectory })) {
     return null;
   }
 
@@ -209,7 +384,7 @@ function resolveCandidateTarget(candidate: string, context: TranscriptFileLinkCo
   }
 
   if (isAbsolutePath(normalizedCandidate)) {
-    const isDirectoryShapedCandidate = !hasFileNameShape(normalizedCandidate);
+    const isDirectoryShapedCandidate = !hasFileNameShape(normalizedCandidate, true);
     if (normalizedCandidate === normalizedRoot) {
       return null;
     }
@@ -268,7 +443,7 @@ export function resolveMarkdownFileLinkTarget(
   context: TranscriptFileLinkContext,
 ): TranscriptFileLinkTarget | null {
   const candidate = getMarkdownPathCandidate(href);
-  return candidate ? resolveTranscriptFileLinkTarget(candidate, context) : null;
+  return candidate ? resolveCandidateTarget(candidate, context, { allowSpaces: true }) : null;
 }
 
 interface ValidatedTranscriptFileLink {
@@ -533,8 +708,8 @@ export function renderTranscriptTextNodes(children: ReactNode, fileLinkContext?:
     if (child.type === "a" || child.type === "code" || child.type === "pre" || child.type === TranscriptInlineCode) {
       return child;
     }
-    const props = child.props as { children?: ReactNode };
-    if (props.children === undefined) {
+    const props = child.props as { children?: ReactNode; href?: unknown };
+    if (typeof props.href === "string" || props.children === undefined) {
       return child;
     }
     return cloneElement(child as ReactElement<{ children?: ReactNode }>, {

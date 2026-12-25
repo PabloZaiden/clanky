@@ -1,0 +1,152 @@
+import hljs from "highlight.js/lib/core";
+import bash from "highlight.js/lib/languages/bash";
+import c from "highlight.js/lib/languages/c";
+import cpp from "highlight.js/lib/languages/cpp";
+import css from "highlight.js/lib/languages/css";
+import diff from "highlight.js/lib/languages/diff";
+import dockerfile from "highlight.js/lib/languages/dockerfile";
+import go from "highlight.js/lib/languages/go";
+import ini from "highlight.js/lib/languages/ini";
+import java from "highlight.js/lib/languages/java";
+import javascript from "highlight.js/lib/languages/javascript";
+import json from "highlight.js/lib/languages/json";
+import markdown from "highlight.js/lib/languages/markdown";
+import plaintext from "highlight.js/lib/languages/plaintext";
+import python from "highlight.js/lib/languages/python";
+import rust from "highlight.js/lib/languages/rust";
+import shell from "highlight.js/lib/languages/shell";
+import sql from "highlight.js/lib/languages/sql";
+import swift from "highlight.js/lib/languages/swift";
+import typescript from "highlight.js/lib/languages/typescript";
+import xml from "highlight.js/lib/languages/xml";
+import yaml from "highlight.js/lib/languages/yaml";
+
+const MAX_HIGHLIGHT_CHARS = 200_000;
+
+const LANGUAGES = [
+  ["bash", bash],
+  ["c", c],
+  ["cpp", cpp],
+  ["css", css],
+  ["diff", diff],
+  ["dockerfile", dockerfile],
+  ["go", go],
+  ["ini", ini],
+  ["java", java],
+  ["javascript", javascript],
+  ["json", json],
+  ["markdown", markdown],
+  ["plaintext", plaintext],
+  ["python", python],
+  ["rust", rust],
+  ["shell", shell],
+  ["sql", sql],
+  ["swift", swift],
+  ["typescript", typescript],
+  ["xml", xml],
+  ["yaml", yaml],
+] as const;
+
+const LANGUAGE_ALIASES: Record<string, string> = {
+  "c++": "cpp",
+  cc: "cpp",
+  cjs: "javascript",
+  conf: "ini",
+  console: "shell",
+  cxx: "cpp",
+  docker: "dockerfile",
+  env: "ini",
+  h: "c",
+  hpp: "cpp",
+  htm: "xml",
+  html: "xml",
+  js: "javascript",
+  json5: "json",
+  jsonc: "json",
+  jsx: "javascript",
+  less: "css",
+  md: "markdown",
+  mjs: "javascript",
+  patch: "diff",
+  plain: "plaintext",
+  py: "python",
+  rs: "rust",
+  scss: "css",
+  sh: "bash",
+  svg: "xml",
+  text: "plaintext",
+  toml: "ini",
+  ts: "typescript",
+  tsx: "typescript",
+  txt: "plaintext",
+  yml: "yaml",
+  zsh: "bash",
+};
+
+let languagesRegistered = false;
+
+function ensureLanguagesRegistered(): void {
+  if (languagesRegistered) {
+    return;
+  }
+  for (const [name, definition] of LANGUAGES) {
+    if (!hljs.getLanguage(name)) {
+      hljs.registerLanguage(name, definition);
+    }
+  }
+  languagesRegistered = true;
+}
+
+export function extractCodeLanguage(className: unknown): string | null {
+  const tokens = Array.isArray(className)
+    ? className.filter((item): item is string => typeof item === "string")
+    : typeof className === "string"
+      ? className.split(/\s+/)
+      : [];
+
+  for (const token of tokens) {
+    if (token.startsWith("language-") && token.length > "language-".length) {
+      return token.slice("language-".length).trim().toLowerCase() || null;
+    }
+  }
+  return null;
+}
+
+export function resolveHighlightLanguage(rawLanguage: string | null): string | null {
+  if (!rawLanguage) {
+    return null;
+  }
+  const normalized = rawLanguage.trim().toLowerCase();
+  if (!normalized) {
+    return null;
+  }
+  const canonical = LANGUAGE_ALIASES[normalized] ?? normalized;
+  if (canonical === "plaintext") {
+    return null;
+  }
+  ensureLanguagesRegistered();
+  return hljs.getLanguage(canonical) ? canonical : null;
+}
+
+export function highlightMarkdownCode(
+  code: string,
+  rawLanguage: string | null,
+): { html: string; language: string } | null {
+  if (!code || code.length > MAX_HIGHLIGHT_CHARS) {
+    return null;
+  }
+  const language = resolveHighlightLanguage(rawLanguage);
+  if (!language) {
+    return null;
+  }
+  try {
+    const trimmed = code.endsWith("\n") ? code.slice(0, -1) : code;
+    const html = hljs.highlight(trimmed, {
+      language,
+      ignoreIllegals: true,
+    }).value;
+    return { html, language };
+  } catch {
+    return null;
+  }
+}

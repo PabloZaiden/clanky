@@ -33,6 +33,7 @@ import { useTranscriptImagePreview } from "./use-transcript-image-preview";
 import { useLocalDayKey } from "./use-local-day-key";
 import { useTranslationSettings } from "../../hooks/useTranslationSettings";
 import { ActivityIndicator } from "./activity-indicator";
+import { ConversationMinimap } from "./conversation-minimap";
 import "./conversation.css";
 
 const EMPTY_TRANSLATION_LANGUAGES: VoiceTranslationLanguage[] = [];
@@ -258,16 +259,19 @@ const ConversationPresentation = memo(function ConversationPresentation({
   return (
     <>
       <div
-        ref={containerRef}
-        id={id}
-        className={`clanky-thread dark-scrollbar min-w-0 overflow-x-hidden overflow-y-auto ${!maxHeight ? "flex-1 min-h-0" : ""}`}
+        className={`clanky-thread-shell relative flex min-w-0 ${!maxHeight ? "flex-1 min-h-0" : ""}`}
         style={maxHeight ? { maxHeight } : undefined}
       >
         <div
-          ref={contentRef}
-          className={`clanky-thread-history flex w-full flex-col ${isEmpty ? "min-h-full" : ""}`}
-          data-testid="conversation-transcript"
+          ref={containerRef}
+          id={id}
+          className="clanky-thread dark-scrollbar min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
         >
+          <div
+            ref={contentRef}
+            className={`clanky-thread-history flex w-full flex-col ${isEmpty ? "min-h-full" : ""}`}
+            data-testid="conversation-transcript"
+          >
           {isEmpty ? (
             <div className="flex h-32 shrink-0 items-center justify-center text-gray-500 text-xs sm:text-sm">
               {hasActiveWork ? (
@@ -368,6 +372,13 @@ const ConversationPresentation = memo(function ConversationPresentation({
           )}
           {scrollContentFooter?.(renderMessage)}
         </div>
+        </div>
+        <ConversationMinimap
+          messages={messages}
+          containerRef={containerRef}
+          contentRef={contentRef}
+          onBeforeJump={releaseBottomPin}
+        />
       </div>
       {fileLinkContext && (
         <ImageViewerModal

@@ -7,9 +7,11 @@ import Markdown, { type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { createContext, memo, useContext, useMemo, type ComponentPropsWithoutRef, type ReactNode } from "react";
 import type { Components } from "react-markdown";
-import { useToast } from "@pablozaiden/webapp/web";
 import { MermaidDiagram } from "./MermaidDiagram";
-import { Button, CopyPathIcon } from "./common";
+import { MarkdownCodeBlock } from "./markdown-code-block";
+import { extractCodeLanguage } from "./markdown-code-highlight";
+import { MarkdownExternalLink } from "./markdown-links";
+import { MarkdownTable } from "./markdown-table";
 import type { TranscriptFileLinkContext } from "./log-viewer/types";
 import {
   renderTranscriptTextNodes,
@@ -17,7 +19,6 @@ import {
   TranscriptInlineCode,
   TranscriptPathLink,
 } from "./log-viewer/transcript-file-links";
-import { writeTextToClipboard } from "../utils";
 import { rehypeStreamingText } from "./log-viewer/streaming-text";
 
 // react-markdown 10 no longer passes the legacy `inline` renderer prop, so
@@ -39,12 +40,10 @@ function MarkdownPre({ children, node }: ComponentPropsWithoutRef<"pre"> & Extra
   const truncatedContent = useContext(TruncatedMarkdownContext);
   const truncated = isTruncatedCodeBlock(node, truncatedContent);
   const code = node?.children.find((child) => child.type === "element" && child.tagName === "code");
-  if (
-    code?.type === "element"
-    && Array.isArray(code.properties["className"])
-    && code.properties["className"].includes("language-mermaid")
-    && !truncated
-  ) {
+  const language = code?.type === "element"
+    ? extractCodeLanguage(code.properties["className"])
+    : null;
+  if (language === "mermaid" && !truncated && code?.type === "element") {
     const source = code.children.map((child) => child.type === "text" ? child.value : "").join("");
     return <MermaidDiagram source={source} />;
   }
@@ -53,44 +52,14 @@ function MarkdownPre({ children, node }: ComponentPropsWithoutRef<"pre"> & Extra
     : null;
   return (
     <MarkdownCodeBlockContext.Provider value={true}>
-      <div className="relative my-6 min-w-0 max-w-full">
-        {codeText !== null && !truncated && (
-          <div className="absolute right-2 top-2 z-10">
-            <MarkdownCodeBlockCopyButton codeText={codeText} />
-          </div>
-        )}
-        <pre className="m-0 max-w-full overflow-x-auto rounded-lg bg-gray-100 px-4 pb-4 pt-10 text-base text-gray-900 dark:bg-neutral-800 dark:text-gray-100">
-          {children}
-        </pre>
-      </div>
+      <MarkdownCodeBlock
+        codeText={codeText}
+        language={language}
+        truncated={truncated}
+      >
+        {children}
+      </MarkdownCodeBlock>
     </MarkdownCodeBlockContext.Provider>
-  );
-}
-
-function MarkdownCodeBlockCopyButton({ codeText }: { codeText: string }) {
-  const toast = useToast();
-
-  async function handleCopyCode(): Promise<void> {
-    try {
-      await writeTextToClipboard(codeText.trimEnd());
-    } catch (error) {
-      toast.error(`Failed to copy code to the clipboard: ${String(error)}`);
-      return;
-    }
-    toast.success("Copied code to the clipboard");
-  }
-
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="xs"
-      className="!h-7 !w-7 !min-h-7 !min-w-7 !p-1"
-      aria-label="Copy code block"
-      title="Copy code"
-      onClick={() => void handleCopyCode()}
-      icon={<CopyPathIcon />}
-    />
   );
 }
 
@@ -171,11 +140,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
           </TranscriptPathLink>
         );
       }
-      return (
-        <a href={href} target="_blank" rel="noopener noreferrer" className="text-blue-600 dark:text-blue-400 hover:underline">
-          {children}
-        </a>
-      );
+      return <MarkdownExternalLink href={href}>{children}</MarkdownExternalLink>;
     },
     p: ({ children, className, ...props }) => (
       <p {...props} className={className}>{renderTranscriptTextNodes(children, fileLinkContext)}</p>
@@ -188,11 +153,9 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
     ),
     pre: MarkdownPre,
     table: ({ children, className, ...props }) => (
-      <div className="min-w-0 max-w-full overflow-x-auto">
-        <table {...props} className={`markdown-table min-w-full w-fit max-w-none table-auto ${className ?? ""}`.trim()}>
-          {children}
-        </table>
-      </div>
+      <MarkdownTable {...props} className={className}>
+        {children}
+      </MarkdownTable>
     ),
     th: ({ children, className, ...props }) => (
       <th {...props} className={`markdown-table-cell whitespace-normal break-words ${className ?? ""}`.trim()}>
