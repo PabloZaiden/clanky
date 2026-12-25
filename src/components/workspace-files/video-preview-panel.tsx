@@ -34,6 +34,7 @@ export function WorkspaceVideoPreviewPanel({
   const [failedStream, setFailedStream] = useState<{ url: string | null; message: string } | null>(null);
   const playbackError = failedStream?.url === videoPreviewUrl ? failedStream.message : null;
   const setPlaybackError = useCallback((message: string | null) => {
+    if (activeVideoUrlRef.current !== videoPreviewUrl) return;
     setFailedStream(message === null ? null : { url: videoPreviewUrl, message });
   }, [videoPreviewUrl]);
   const [renewing, setRenewing] = useState(false);
