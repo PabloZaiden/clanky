@@ -14,6 +14,7 @@ import type {
 } from "@/shared/provider-auth";
 import { OpenCodeRuntime, resolveOpenCodeExecutable } from "../../backends/opencode2/runtime";
 import { DomainError } from "../../domain/domain-error";
+import { readProviderAuthStatus } from "./status-read";
 import type { ActiveProviderAuthSession } from "./types";
 
 const OPENCODE_AUTH_STATUS_TIMEOUT_MS = 20_000;
@@ -86,21 +87,22 @@ export async function checkOpenCodeAuthStatus(
     };
   }
 
-  const timeoutController = new AbortController();
-  const timer = setTimeout(() => timeoutController.abort(), OPENCODE_AUTH_STATUS_TIMEOUT_MS);
-  const combinedSignal = signal
-    ? AbortSignal.any([signal, timeoutController.signal])
-    : timeoutController.signal;
-
-  let runtime: OpenCodeRuntime | undefined;
   try {
-    runtime = await OpenCodeRuntime.open({ directory, executable }, combinedSignal);
-    await runtime.ensureLocationReady(combinedSignal);
-    const location = { directory };
-    const [response, modelsResponse] = await Promise.all([
-      runtime.client.integration.list({ location }),
-      runtime.client.model.list({ location }),
-    ]);
+    const [response, modelsResponse] = await readProviderAuthStatus({
+      timeoutMs: OPENCODE_AUTH_STATUS_TIMEOUT_MS,
+      signal,
+      open: (signal) => OpenCodeRuntime.open({ directory, executable }, signal),
+      read: async (runtime, signal) => {
+        await runtime.ensureLocationReady(signal);
+        signal.throwIfAborted();
+        const location = { directory };
+        return Promise.all([
+          runtime.client.integration.list({ location }, { signal }),
+          runtime.client.model.list({ location }, { signal }),
+        ]);
+      },
+      close: (runtime) => runtime.close(),
+    });
     const integrations = summarizeIntegrations(response.data);
     const connected = integrations.filter((entry) => entry.connected);
     const hasEnabledModels = modelsResponse.data.some((entry) => entry.enabled);
@@ -130,11 +132,6 @@ export async function checkOpenCodeAuthStatus(
       error: error instanceof Error ? error.message : String(error),
       checkedAt,
     };
-  } finally {
-    clearTimeout(timer);
-    if (runtime) {
-      await runtime.close().catch(() => {});
-    }
   }
 }
 

@@ -104,10 +104,12 @@ async function recordResult(
     );
   }
   if (!result.success) {
-    const detail = result.stderr.trim() || result.stdout.trim() || options.errorMessage || "Command failed";
+    const detail = result.stderr.trim() || result.stdout.trim();
     throw new ProvisioningFailedError(
       options.errorCode ?? "command_failed", options.step,
-      options.errorMessage ? `${options.errorMessage}: ${detail}` : detail,
+      options.errorMessage && detail
+        ? `${options.errorMessage}: ${detail}`
+        : detail || options.errorMessage || "Command failed",
     );
   }
 }

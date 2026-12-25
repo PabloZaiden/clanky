@@ -323,8 +323,6 @@ export class ProviderAuthService {
     if (!tracked || tracked.ownerUserId !== userId || tracked.hostKey !== hostRefKey(ref)) {
       return { cancelled: true };
     }
-    this.trackedSessions.delete(sessionId);
-
     await this.resolveHostAccess(ref, userId, true);
 
     await this.runOnHost(
@@ -341,6 +339,9 @@ export class ProviderAuthService {
         ),
     );
 
+    if (this.trackedSessions.get(sessionId) === tracked) {
+      this.trackedSessions.delete(sessionId);
+    }
     return { cancelled: true };
   }
 }

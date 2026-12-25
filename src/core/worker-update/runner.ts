@@ -598,6 +598,11 @@ export class WorkerUpdateJobRunner {
         );
         return;
       }
+      const restartExecution = current.state.steps.restart.execution;
+      if (restartExecution !== undefined && restartExecution !== "not_started") {
+        await this.markCommandUnconfirmed(userId, current, "restart", error);
+        return;
+      }
       if (current.state.steps.update.status === "succeeded") {
         await this.failPipelineBeforeRestart(userId, current, error);
         return;

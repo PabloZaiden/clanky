@@ -954,6 +954,10 @@ export class MeshCommandExecutorClient {
           && error.details["executionRequestDispatched"] === true;
         const status = error instanceof DomainError ? error.details["status"] : undefined;
         resultReceived = typeof status === "number" && ![502, 503, 504].includes(status);
+        if (!startDispatched && options.signal?.aborted) {
+          terminationConfirmed = true;
+          throw error;
+        }
         if (options.preserveOnDisconnect || options.retryStart === false || !options.signal?.aborted) {
           throw error;
         }
@@ -1426,7 +1430,8 @@ export class MeshCommandExecutorClient {
       const abortHandler = () => controller.abort();
       options?.signal?.addEventListener("abort", abortHandler, { once: true });
       if (options?.signal?.aborted) controller.abort();
-      this.activeRequestControllers.add(controller);
+      this.activeOperationControllers.add(controller);
+      this.updateOperationSessionRenewal();
       try {
         const query = new URLSearchParams({
           path,
@@ -1488,6 +1493,9 @@ export class MeshCommandExecutorClient {
           ...(body.errorCode === "size_limit" ? { errorCode: body.errorCode } : {}),
         };
       } catch (error) {
+        if (controller.signal.aborted && controller.signal.reason instanceof DomainError) {
+          throw controller.signal.reason;
+        }
         if (error instanceof DomainError) {
           if (
             error.code === "mesh_execution_session_invalid"
@@ -1501,18 +1509,14 @@ export class MeshCommandExecutorClient {
         if (options?.signal?.aborted) {
           throw new DomainError("mesh_execution_aborted", "The mesh execution request was aborted.", { cause: error });
         }
-        if (controller.signal.aborted) {
-          throw new DomainError("mesh_execution_unreachable", "The selected mesh execution peer could not be reached.", {
-            cause: error,
-          });
-        }
         throw new DomainError("mesh_execution_unreachable", "The selected mesh execution peer could not be reached.", {
           cause: error,
         });
       } finally {
         clearTimeout(timeoutId);
         options?.signal?.removeEventListener("abort", abortHandler);
-        this.activeRequestControllers.delete(controller);
+        this.activeOperationControllers.delete(controller);
+        this.updateOperationSessionRenewal();
       }
     } finally {
       releaseSlot();

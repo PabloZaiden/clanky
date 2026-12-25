@@ -397,64 +397,36 @@ async function verifyTools(
       // Some stateless MCP servers ignore or reject notifications; continue to tools/list.
     }
 
-    const listResponse = await sendMcpJsonRpc(
-      url,
-      sessionHeaders,
-      { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
-      signal,
-    );
-    if (listResponse.status === 401 || listResponse.status === 403) {
-      return {
-        ok: false,
-        authRequired: true,
-        statusCode: listResponse.status,
-        error: `MCP server rejected credentials during tools/list (HTTP ${listResponse.status}).`,
-      };
+    // All pages share the original tools/list request budget.
+    const listDeadline = mergeAbortSignal(signal);
+    try {
+      return await listTools(serverInfo, async (request) => {
+        const { status, messages } = await sendMcpJsonRpc(url, sessionHeaders, request, listDeadline.signal);
+        if (status < 200 || status >= 300) {
+          const authRequired = status === 401 || status === 403;
+          return {
+            ok: false,
+            authRequired,
+            statusCode: status,
+            error: authRequired
+              ? `MCP server rejected credentials during tools/list (HTTP ${status}).`
+              : `MCP tools/list failed with HTTP ${status}.`,
+          };
+        }
+        const message = messages.find((m) => m["id"] === request.id);
+        if (!message) {
+          return {
+            ok: false,
+            authRequired: false,
+            statusCode: status,
+            error: "Endpoint did not return a valid MCP tools/list JSON-RPC response.",
+          };
+        }
+        return { ok: true, message, statusCode: status };
+      });
+    } finally {
+      listDeadline.cleanup();
     }
-    if (listResponse.status < 200 || listResponse.status >= 300) {
-      return {
-        ok: false,
-        authRequired: false,
-        statusCode: listResponse.status,
-        error: `MCP tools/list failed with HTTP ${listResponse.status}.`,
-      };
-    }
-    const listMsg = listResponse.messages.find((m) => m["id"] === 2);
-    if (!listMsg) {
-      return {
-        ok: false,
-        authRequired: false,
-        statusCode: listResponse.status,
-        error: "Endpoint did not return a valid MCP tools/list JSON-RPC response.",
-      };
-    }
-    if (listMsg["error"] && typeof listMsg["error"] === "object") {
-      const errObj = listMsg["error"] as Record<string, unknown>;
-      return {
-        ok: false,
-        authRequired: false,
-        statusCode: listResponse.status,
-        error: asNonEmptyString(errObj["message"]) ?? "MCP tools/list returned an error.",
-      };
-    }
-    const listResult = (listMsg["result"] && typeof listMsg["result"] === "object" && !Array.isArray(listMsg["result"]))
-      ? (listMsg["result"] as Record<string, unknown>)
-      : null;
-    if (!listResult || !Array.isArray(listResult["tools"])) {
-      return {
-        ok: false,
-        authRequired: false,
-        statusCode: listResponse.status,
-        error: "MCP tools/list response is missing a valid tools array.",
-      };
-    }
-    const tools = parseToolSummaries(listResult["tools"]);
-    return {
-      ok: true,
-      tools,
-      serverName: asNonEmptyString(serverInfo?.["name"]),
-      serverVersion: asNonEmptyString(serverInfo?.["version"]),
-    };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return {
@@ -465,8 +437,64 @@ async function verifyTools(
   }
 }
 
-function parseToolSummaries(rawTools: unknown[]): WorkspaceMcpToolSummary[] {
+async function listTools(
+  serverInfo: Record<string, unknown> | null,
+  requestPage: (request: {
+    jsonrpc: "2.0";
+    id: number;
+    method: "tools/list";
+    params: { cursor?: string };
+  }) => Promise<{ ok: true; message: Record<string, unknown>; statusCode?: number } | WorkerMcpVerifyToolsError>,
+): Promise<WorkerMcpVerifyToolsResult | WorkerMcpVerifyToolsError> {
   const tools: WorkspaceMcpToolSummary[] = [];
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  for (let id = 2; ; id++) {
+    const page = await requestPage({
+      jsonrpc: "2.0",
+      id,
+      method: "tools/list",
+      params: cursor === undefined ? {} : { cursor },
+    });
+    if (!page.ok) return page;
+    const { message, statusCode } = page;
+    const label = statusCode === undefined ? "Local MCP tools/list" : "MCP tools/list";
+    const fail = (error: string): WorkerMcpVerifyToolsError => ({
+      ok: false,
+      authRequired: false,
+      ...(statusCode !== undefined ? { statusCode } : {}),
+      error,
+    });
+    if (message["error"] && typeof message["error"] === "object") {
+      const errObj = message["error"] as Record<string, unknown>;
+      return fail(asNonEmptyString(errObj["message"]) ?? `${label} returned an error.`);
+    }
+    const result = message["result"] as Record<string, unknown> | undefined;
+    if (!Array.isArray(result?.["tools"])) {
+      return fail(`${label} response is missing a valid tools array.`);
+    }
+    appendToolSummaries(tools, result["tools"]);
+    const next = result["nextCursor"];
+    if (tools.length >= MAX_TOOL_COUNT || next == null) break;
+    if (typeof next !== "string" || seen.has(next)) {
+      return fail(`${label} returned an invalid or repeated cursor.`);
+    }
+    // Bound requests even if the server keeps returning empty pages with fresh cursors.
+    if (seen.size + 1 >= MAX_TOOL_COUNT) {
+      return fail(`${label} exceeded the page limit.`);
+    }
+    seen.add(next);
+    cursor = next;
+  }
+  return {
+    ok: true,
+    tools,
+    serverName: asNonEmptyString(serverInfo?.["name"]),
+    serverVersion: asNonEmptyString(serverInfo?.["version"]),
+  };
+}
+
+function appendToolSummaries(tools: WorkspaceMcpToolSummary[], rawTools: unknown[]): void {
   for (const item of rawTools) {
     if (tools.length >= MAX_TOOL_COUNT) break;
     if (!item || typeof item !== "object") continue;
@@ -479,7 +507,6 @@ function parseToolSummaries(rawTools: unknown[]): WorkspaceMcpToolSummary[] {
       ...(description ? { description } : {}),
     });
   }
-  return tools;
 }
 
 function resolveStdioSpawnCommand(
@@ -754,10 +781,11 @@ async function verifyStdioTools(
       : null;
 
     writeJsonRpc({ jsonrpc: "2.0", method: "notifications/initialized" });
-    writeJsonRpc({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
-
-    const listMsg = await readNextJsonRpcResponse(2);
-    if (!listMsg) {
+    return await listTools(serverInfo, async (request) => {
+      if (merged.signal.aborted) throw abortError();
+      writeJsonRpc(request);
+      const message = await readNextJsonRpcResponse(request.id);
+      if (message) return { ok: true, message };
       await Promise.race([exitedPromise, new Promise<void>((r) => setTimeout(r, 200))]);
       const stderrText = getStderrSnippet();
       return {
@@ -767,32 +795,7 @@ async function verifyStdioTools(
           ? `Local MCP server exited before responding to tools/list: ${stderrText}`
           : "Local MCP server exited before responding to tools/list.",
       };
-    }
-    if (listMsg["error"] && typeof listMsg["error"] === "object") {
-      const errObj = listMsg["error"] as Record<string, unknown>;
-      return {
-        ok: false,
-        authRequired: false,
-        error: asNonEmptyString(errObj["message"]) ?? "Local MCP tools/list returned an error.",
-      };
-    }
-    const listResult = (listMsg["result"] && typeof listMsg["result"] === "object" && !Array.isArray(listMsg["result"]))
-      ? (listMsg["result"] as Record<string, unknown>)
-      : null;
-    if (!listResult || !Array.isArray(listResult["tools"])) {
-      return {
-        ok: false,
-        authRequired: false,
-        error: "Local MCP tools/list response is missing a valid tools array.",
-      };
-    }
-
-    return {
-      ok: true,
-      tools: parseToolSummaries(listResult["tools"]),
-      serverName: asNonEmptyString(serverInfo?.["name"]),
-      serverVersion: asNonEmptyString(serverInfo?.["version"]),
-    };
+    });
   } catch (error) {
     const stderrText = getStderrSnippet();
     const message = error instanceof Error ? error.message : String(error);

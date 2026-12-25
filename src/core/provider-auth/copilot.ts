@@ -15,6 +15,7 @@ import type {
   SubmitProviderAuthSessionInputRequest,
 } from "@/shared/provider-auth";
 import { DomainError } from "../../domain/domain-error";
+import { readProviderAuthStatus } from "./status-read";
 import type { ActiveProviderAuthSession } from "./types";
 
 const COPILOT_AUTH_STATUS_TIMEOUT_MS = 15_000;
@@ -79,16 +80,14 @@ export async function checkCopilotAuthStatus(
     };
   }
 
-  const timeoutController = new AbortController();
-  const timer = setTimeout(() => timeoutController.abort(), COPILOT_AUTH_STATUS_TIMEOUT_MS);
-  const combinedSignal = signal
-    ? AbortSignal.any([signal, timeoutController.signal])
-    : timeoutController.signal;
-
-  let client: CopilotClient | undefined;
   try {
-    client = await openUnauthenticatedCopilotClient(directory, combinedSignal);
-    const status = await client.getAuthStatus();
+    const status = await readProviderAuthStatus({
+      timeoutMs: COPILOT_AUTH_STATUS_TIMEOUT_MS,
+      signal,
+      open: (signal) => openUnauthenticatedCopilotClient(directory, signal),
+      read: (client) => client.getAuthStatus(),
+      close: (client) => client.stop(),
+    });
     return {
       providerID: "copilot",
       state: status.isAuthenticated ? "authenticated" : "unauthenticated",
@@ -114,11 +113,6 @@ export async function checkCopilotAuthStatus(
       error: error instanceof Error ? error.message : String(error),
       checkedAt,
     };
-  } finally {
-    clearTimeout(timer);
-    if (client) {
-      await client.stop().catch(() => {});
-    }
   }
 }
 
