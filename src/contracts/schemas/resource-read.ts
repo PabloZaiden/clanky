@@ -47,7 +47,6 @@ export const ResourcePageSchema = z.object({
 
 export type ResourceReadOptions = z.infer<typeof ConversationReadOptionsSchema>
   & Partial<Omit<z.infer<typeof WorkCollectionReadOptionsSchema>, "view">>;
-export type ReadSection = z.infer<typeof ReadSectionSchema>;
 
 export interface Page<T> {
   items: T[];

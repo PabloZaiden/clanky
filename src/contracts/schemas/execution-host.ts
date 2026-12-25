@@ -5,7 +5,6 @@
 import { z } from "zod";
 import {
   EXECUTION_HOST_ARCHITECTURES,
-  EXECUTION_HOST_CAPABILITY_IDS,
   EXECUTION_HOST_KINDS,
   EXECUTION_HOST_OPERATING_SYSTEMS,
 } from "@/shared/execution-host";
@@ -47,10 +46,6 @@ export const ExecutionHostRefSchema = z.union([
     nodeId: RequiredIdSchema,
   }).strict(),
 ]);
-
-export const ExecutionHostCapabilityIdSchema = z.enum(
-  EXECUTION_HOST_CAPABILITY_IDS,
-);
 
 /**
  * Capability maps are validated as versioned records rather than strict
@@ -124,11 +119,6 @@ export const ResolveExecutionHostWorkingDirectoryRequestSchema = z.object({}).st
 
 export const DiscoverExecutionHostAddressesRequestSchema = z.object({}).strict();
 
-export type ExecutionHostRefInput = z.infer<typeof ExecutionHostRefSchema>;
-export type ExecutionNodeConfigurationInput = z.infer<
-  typeof ExecutionNodeConfigurationSchema
->;
-export type ExecutionHostBindingInput = z.infer<typeof ExecutionHostBindingSchema>;
 export const RecentExecutionHostChatModelSchema = z.object({
   chatId: z.string().min(1),
   provider: z.enum(AGENT_PROVIDER_IDS),
@@ -141,9 +131,6 @@ export const RecentExecutionHostModelResponseSchema = z.object({
 });
 
 export type ExecutionHostDescriptorInput = z.infer<typeof ExecutionHostDescriptorSchema>;
-export type UpdateExecutionHostConfigurationRequest = z.infer<
-  typeof UpdateExecutionHostConfigurationSchema
->;
 export type ExecutionHostWorkingDirectory = z.infer<
   typeof ExecutionHostWorkingDirectorySchema
 >;

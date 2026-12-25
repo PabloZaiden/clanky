@@ -136,12 +136,9 @@ export const SchedulerTimezoneRequestSchema = z.object({
 
 export type CreateAutomationRequest = z.infer<typeof CreateAutomationRequestSchema>;
 export type UpdateAutomationRequest = z.infer<typeof UpdateAutomationRequestSchema>;
-export type AutomationTransferConfig = z.infer<typeof AutomationTransferConfigSchema>;
 export type AutomationTransferPayload = z.infer<typeof AutomationTransferPayloadSchema>;
 export type GenerateAutomationCodeRequest = z.infer<typeof GenerateAutomationCodeRequestSchema>;
 export type PrepareGenerateAutomationCodeRequest = z.infer<typeof PrepareGenerateAutomationCodeRequestSchema>;
 export type TestAutomationCodeRequest = z.infer<typeof TestAutomationCodeRequestSchema>;
 export type RunAutomationRequest = z.infer<typeof RunAutomationRequestSchema>;
 export type DeleteAutomationRunsRequest = z.infer<typeof DeleteAutomationRunsRequestSchema>;
-export type AutomationRunsQuery = z.infer<typeof AutomationRunsQuerySchema>;
-export type SchedulerTimezoneRequest = z.infer<typeof SchedulerTimezoneRequestSchema>;

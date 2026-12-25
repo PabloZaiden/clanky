@@ -41,8 +41,6 @@ export class FileExplorerError<
 }
 
 export class FileExplorerConflictError extends FileExplorerError<"conflict"> {
-  readonly currentFile: WorkspaceFileEntry | null;
-
   constructor(message: string, currentFile: WorkspaceFileEntry | null) {
     super("conflict", message, {
       details: {
@@ -52,14 +50,7 @@ export class FileExplorerConflictError extends FileExplorerError<"conflict"> {
       },
     });
     this.name = "FileExplorerConflictError";
-    this.currentFile = currentFile;
   }
-}
-
-export function isFileExplorerConflictError(
-  error: unknown,
-): error is FileExplorerConflictError {
-  return error instanceof FileExplorerConflictError;
 }
 
 export function fileExplorerOperationError(

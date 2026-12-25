@@ -1,11 +1,8 @@
 /**
- * Barrel re-export for the models API sub-modules.
+ * Combined model and preference routes.
  *
  * @module api/models
  */
-
-export * from "./models-routes";
-export * from "./preferences-routes";
 
 import { modelsRoutes } from "./models-routes";
 import { preferencesRoutes } from "./preferences-routes";

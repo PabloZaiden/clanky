@@ -15,8 +15,6 @@ export { CodePreviewOptionsSchema, CodePreviewHelloSchema, PreviewUpstreamOption
 export {
   RequestControlUiActionSchema,
   AcknowledgeControlUiActionSchema,
-  type RequestControlUiAction,
-  type AcknowledgeControlUiAction,
 } from "./clanky-control";
 export { HarnessConversationBindingSchema, HarnessConversationStateSchema } from "./harness";
 export {
@@ -41,7 +39,6 @@ export {
 export {
   ExecutionHostKindSchema,
   ExecutionHostRefSchema,
-  ExecutionHostCapabilityIdSchema,
   ExecutionHostCapabilitiesSchema,
   ExecutionHostPlatformSchema,
   ExecutionNodeConfigurationSchema,
@@ -55,11 +52,7 @@ export {
   DiscoverExecutionHostAddressesRequestSchema,
   RecentExecutionHostChatModelSchema,
   RecentExecutionHostModelResponseSchema,
-  type ExecutionHostRefInput,
-  type ExecutionNodeConfigurationInput,
-  type ExecutionHostBindingInput,
   type ExecutionHostDescriptorInput,
-  type UpdateExecutionHostConfigurationRequest,
   type ExecutionHostWorkingDirectory,
 } from "./execution-host";
 
@@ -97,15 +90,12 @@ export {
   SchedulerTimezoneRequestSchema,
   type CreateAutomationRequest,
   type UpdateAutomationRequest,
-  type AutomationTransferConfig,
   type AutomationTransferPayload,
   type GenerateAutomationCodeRequest,
   type PrepareGenerateAutomationCodeRequest,
   type TestAutomationCodeRequest,
   type RunAutomationRequest,
   type DeleteAutomationRunsRequest,
-  type AutomationRunsQuery,
-  type SchedulerTimezoneRequest,
 } from "./automation";
 
 // Workspace schemas
@@ -164,7 +154,6 @@ export {
 
 export {
   VoiceSettingsUpdateSchema,
-  VoiceCapabilitySchema,
   VoiceCapabilityStatusSchema,
   VoiceSettingsResponseSchema,
   VoiceApiKeyResponseSchema,

@@ -21,6 +21,3 @@ export const AcknowledgeControlUiActionSchema = z.object({
   source: ControlUiSourceSchema,
   outcome: ControlUiActionOutcomeSchema,
 }).strict();
-
-export type RequestControlUiAction = z.infer<typeof RequestControlUiActionSchema>;
-export type AcknowledgeControlUiAction = z.infer<typeof AcknowledgeControlUiActionSchema>;

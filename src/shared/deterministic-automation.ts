@@ -1,5 +1,4 @@
 import type { ConversationLogEntry } from "./conversation";
-import type { ControlToolInput, ControlToolName } from "@/core/control-tool-contracts";
 import { AGENT_NOTIFICATION_INSTRUCTIONS } from "./agent-notifications";
 
 export const DETERMINISTIC_AUTOMATION_CODE_CONTRACT = {
@@ -135,48 +134,6 @@ export const DETERMINISTIC_AUTOMATION_CODE_CONTRACT = {
     },
   ],
 } as const;
-
-export const DETERMINISTIC_AUTOMATION_CODE_EXAMPLE = DETERMINISTIC_AUTOMATION_CODE_CONTRACT.examples[0].code;
-
-export interface DeterministicExecOptions {
-  cwd?: string;
-  timeout?: number;
-}
-
-export interface DeterministicCommandResult {
-  success: boolean;
-  stdout: string;
-  stderr: string;
-  exitCode: number;
-}
-
-export interface DeterministicWorkspace {
-  exec(
-    command: string,
-    args?: string[],
-    options?: DeterministicExecOptions,
-  ): Promise<DeterministicCommandResult>;
-  prompt(input: string): Promise<string>;
-}
-
-export interface DeterministicOutputWriter {
-  write(text: string): void;
-}
-
-export interface DeterministicClanky {
-  call<K extends ControlToolName>(
-    name: K,
-    input: ControlToolInput<K>,
-  ): Promise<unknown>;
-}
-
-export interface DeterministicAutomationContext {
-  workspace: DeterministicWorkspace;
-  clanky: DeterministicClanky;
-  stdout: DeterministicOutputWriter;
-  stderr: DeterministicOutputWriter;
-  signal: AbortSignal;
-}
 
 export interface DeterministicCodeDiagnostic {
   message: string;

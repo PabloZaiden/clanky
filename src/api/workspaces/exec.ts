@@ -24,8 +24,6 @@ export const workspaceExecRoutes = defineRoutes({
     requestSchema: WorkspaceExecRequestSchema,
     operations: {
       POST: {
-        requestSchema: WorkspaceExecRequestSchema,
-        querySchema: undefined,
         automation: { policy: "confirm", reason: "Runs an arbitrary command with the selected execution host's account permissions." },
       },
     },

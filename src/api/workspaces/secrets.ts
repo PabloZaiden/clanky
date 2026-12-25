@@ -181,8 +181,6 @@ export const workspaceSecretsRoutes = defineRoutes({
       GET: {
         description: "Read only the saved value for a single workspace secret. Returns JSON { \"name\", \"value\" } inline.",
         delegation: workspaceAdministrationOperation("workspace"),
-        requestSchema: undefined,
-        querySchema: undefined,
         responseSchema: WorkspaceSecretValueResponseSchema,
         automation: { policy: "read" },
       },

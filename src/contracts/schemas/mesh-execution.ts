@@ -288,4 +288,3 @@ export type MeshExecutionSessionCloseRequest = z.infer<typeof MeshExecutionSessi
 export type MeshExecutionSessionRenewalRequest = z.infer<typeof MeshExecutionSessionRenewalRequestSchema>;
 export type MeshExecutionRpcRequest = z.infer<typeof MeshExecutionRpcRequestSchema>;
 export type MeshExecutionAsyncCommandRequest = z.infer<typeof MeshExecutionAsyncCommandRequestSchema>;
-export type MeshExecutionFileWriteQuery = z.infer<typeof MeshExecutionFileWriteQuerySchema>;

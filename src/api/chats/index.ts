@@ -9,15 +9,6 @@ import { createSubagentRoutes } from "../subagents";
 import { chatAttachmentUploadRoutes } from "../attachment-upload-routes";
 import { chatsHtmlRenderRoutes } from "./html-renders";
 
-export {
-  chatsCrudRoutes,
-  chatsLifecycleRoutes,
-  chatsMessagingRoutes,
-  chatsTranscriptRoutes,
-  chatsActivityRoutes,
-  chatsDirectoryRoutes,
-};
-
 export const chatsRoutes = defineRoutes({
   ...chatsCrudRoutes,
   ...chatsLifecycleRoutes,

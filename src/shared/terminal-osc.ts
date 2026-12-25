@@ -1,5 +1,4 @@
 import {
-  MAX_PENDING_OSC_COLOR_QUERY_BYTES,
   TERMINAL_ANSI_PALETTE,
   TERMINAL_OSC_BELL_TERMINATOR,
   TERMINAL_OSC_C1_TERMINATOR,
@@ -126,14 +125,6 @@ function findTerminalOscQueryTerminator(buffer: string, cursor: number): { index
 }
 
 function getTerminalOscQueryCarryoverLength(buffer: string): number {
-  const query = findTerminalOscColorQuery(buffer, 0);
-  if (query) {
-    const terminator = findTerminalOscQueryTerminator(buffer, query.index + query.length);
-    if (!terminator) {
-      return buffer.length - query.index;
-    }
-  }
-
   const queryPrefixes = [
     `${TERMINAL_OSC_QUERY_SEQUENCE_START}4;`,
     `${TERMINAL_OSC_QUERY_SEQUENCE_START}10;?`,
@@ -204,6 +195,3 @@ export function parseTerminalOscColorQueries(buffer: string): ParsedTerminalOscC
     remainder: "",
   };
 }
-
-// Re-export for consumers that need this constant
-export { MAX_PENDING_OSC_COLOR_QUERY_BYTES };

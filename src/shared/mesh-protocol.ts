@@ -77,7 +77,6 @@ export function negotiateMeshProtocolVersion(
   const negotiated = negotiateMeshProtocolGeneration(localVersions, remoteVersions);
   return negotiated !== null
     && isSupportedMeshProtocolVersion(negotiated)
-    && localVersions.includes(negotiated)
     ? negotiated
     : null;
 }

@@ -30,10 +30,6 @@ const RelayRoute = {
   relayUrl: ControllerRelayUrlSchema,
   relayFingerprint: z.string().regex(/^sha256:[a-f0-9]{64}$/),
 };
-export const CollaborationRouteSchema = z.union([
-  z.object({ controllerUrl: ControllerRelayUrlSchema }).strict(),
-  z.object(RelayRoute).strict(),
-]);
 const DirectRoute = { controllerUrl: ControllerRelayUrlSchema };
 const TimestampSchema = z.string().datetime();
 export const CollaborationWorkspacePermissionSchema = z.enum(["read", "work"]);

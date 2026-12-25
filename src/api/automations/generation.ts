@@ -12,9 +12,7 @@ import { GenerateAutomationCodeRequestSchema, PrepareGenerateAutomationCodeReque
 import type { GenerateAutomationCodeRequest, PrepareGenerateAutomationCodeRequest } from "@/contracts/schemas";
 import { automationManager } from "../../core/automation-manager";
 import { generateDeterministicAutomationCode } from "../../core/deterministic-automation-generation";
-import { isDomainError } from "../../domain/domain-error";
 import { domainErrorResponse, errorResponse, requireWorkspace } from "../helpers";
-import { resolveDomainErrorHttpMapping } from "../domain-error-policy";
 import { parseAndValidate } from "../validation";
 import { validateAutomationModel } from "./helpers";
 import { excludeFromAllAutomation } from "../execution-automation";
@@ -41,7 +39,6 @@ interface PreparedGenerateAutomationCode {
 interface GenerateAutomationCodeErrorPayload {
   error: string;
   message: string;
-  diagnostics?: unknown;
   status?: number;
 }
 
@@ -200,23 +197,6 @@ async function mapGenerateAutomationCodeError(
   error: unknown,
   automationId?: string,
 ): Promise<{ status: number; payload: GenerateAutomationCodeErrorPayload }> {
-  if (isDomainError(error) && error.code === "automation_code_invalid") {
-    const mapping = resolveDomainErrorHttpMapping(error, {
-      policy: "automations",
-      fallback: {
-        message: "Automation code is invalid",
-      },
-    });
-    return {
-      status: mapping?.status ?? 400,
-      payload: {
-        error: mapping?.error ?? "automation_code_invalid",
-        message: mapping?.message ?? "Automation code is invalid",
-        diagnostics: mapping?.extra?.["diagnostics"] ?? [],
-      },
-    };
-  }
-
   const response = domainErrorResponse(error, {
     policy: "automations",
     fallback: {

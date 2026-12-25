@@ -22,8 +22,6 @@ export interface StartProvisioningJobOptions {
   workspaceWorkerEnrollmentId?: string;
   workerEnrollmentRoute?: ProvisioningWorkerEnrollmentRoute;
   workerRelayName?: string;
-  workerHostAddress?: string;
-  workerHostAddressManual?: boolean;
   repoUrl?: string;
   basePath: string;
   devcontainerSubpath?: string;

@@ -361,8 +361,6 @@ export const workspaceMcpRoutes = defineRoutes({
       GET: {
         description: "Read only the saved credentials for a workspace MCP server (bearer token, basic PAT, custom headers, stdio env values, or OAuth tokens/client secret). Returns JSON { \"authMode\", \"transport\", \"credentials\" }.",
         delegation: workspaceAdministrationOperation("workspace"),
-        requestSchema: undefined,
-        querySchema: undefined,
         responseSchema: WorkspaceMcpCredentialsResponseSchema,
         automation: { policy: "read" },
       },

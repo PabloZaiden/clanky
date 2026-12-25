@@ -485,13 +485,6 @@ export function supportsExecutionHostCapability(
   return (capabilities[capability] ?? 0) >= minimumVersion;
 }
 
-export function supportsGitCommandScope(
-  capabilities: ExecutionHostCapabilities,
-  scope: GitCommandScope,
-): boolean {
-  return getUnavailableGitCommandCapability(capabilities, scope) === null;
-}
-
 export function getManagedWorktreesCommandMinimumVersion(
   args: readonly string[],
 ): number {

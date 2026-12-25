@@ -8,7 +8,6 @@ import {
   DEFAULT_VOICE_LANGUAGE_HINTS,
   LIVE_VOICE_IDS,
   LIVE_VOICE_MAX_PERSONAL_INSTRUCTIONS_CHARS,
-  VOICE_CAPABILITIES,
   VOICE_LANGUAGE_HINTS,
   VOICE_MAX_TEXT_CHARS,
   VOICE_TRANSLATION_LANGUAGES,
@@ -76,8 +75,6 @@ export const VoiceSettingsUpdateSchema = z.object({
   }).strict().optional(),
 });
 
-export const VoiceCapabilitySchema = z.enum(VOICE_CAPABILITIES);
-
 export const VoiceTranslationRequestSchema = z.object({
   text: z.string().trim().min(1, "Text is required").max(VOICE_MAX_TEXT_CHARS, "Text is too long"),
   targetLanguage: z.enum(VOICE_TRANSLATION_LANGUAGES),
@@ -125,7 +122,6 @@ export const LiveVoiceMediaStateSchema = z.object({
 }).strict();
 
 export type LiveVoiceVideoSource = z.infer<typeof LiveVoiceVideoSourceSchema>;
-export type LiveVoiceMediaStateUpdate = Omit<z.infer<typeof LiveVoiceMediaStateSchema>, "clientId">;
 export const LiveVoiceSnapshotSchema = z.object({
   clientId: z.string().uuid(),
   requestId: z.string().uuid(),

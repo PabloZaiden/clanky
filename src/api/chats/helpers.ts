@@ -37,7 +37,7 @@ export function chatActionErrorResponse(error: unknown): Response | null {
     return errorResponse(error.code, error.message, 409);
   }
 
-  const response = domainErrorResponse(error, {
+  return domainErrorResponse(error, {
     policy: "chats",
     fallback: {
       error: "chat_action_failed",
@@ -45,11 +45,6 @@ export function chatActionErrorResponse(error: unknown): Response | null {
       status: 500,
     },
   });
-  if (response.status !== 500) {
-    return response;
-  }
-
-  return response;
 }
 
 export async function toLightweightChat(chat: Chat): Promise<Chat> {
