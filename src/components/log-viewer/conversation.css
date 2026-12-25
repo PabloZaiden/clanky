@@ -244,6 +244,9 @@ button.clanky-work-row:focus-visible {
   width: 24px;
   padding: 12px 2px;
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: none;
 }
 
 :root[data-wapp-mobile] .clanky-minimap,
@@ -259,10 +262,12 @@ button.clanky-work-row:focus-visible {
   overflow-y: auto;
   padding: 6px 3px;
   border-radius: 9999px;
+  touch-action: none;
   transition: background-color 140ms ease;
 }
 
-.clanky-minimap:hover .clanky-minimap-track {
+.clanky-minimap.is-scrubbing .clanky-minimap-track,
+:where(:root:not([data-wapp-touch])) .clanky-minimap:hover .clanky-minimap-track {
   background: color-mix(in srgb, var(--wapp-surface) 88%, transparent);
 }
 
@@ -275,6 +280,7 @@ button.clanky-work-row:focus-visible {
   background: transparent;
   border: 0;
   cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .clanky-minimap-tick-dense {
@@ -290,8 +296,9 @@ button.clanky-work-row:focus-visible {
   transition: width 120ms ease, background-color 120ms ease, opacity 120ms ease;
 }
 
-.clanky-minimap-tick:hover .clanky-minimap-bar,
-.clanky-minimap-tick:focus-visible .clanky-minimap-bar {
+.clanky-minimap-tick.is-preview .clanky-minimap-bar,
+.clanky-minimap-tick:focus-visible .clanky-minimap-bar,
+:where(:root:not([data-wapp-touch])) .clanky-minimap-tick:hover .clanky-minimap-bar {
   width: 16px;
   background: var(--wapp-text);
 }
