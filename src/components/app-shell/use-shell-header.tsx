@@ -36,7 +36,6 @@ export interface HeaderModel {
   detailSubtitle?: string;
   badge?: string;
   badgeVariant?: SidebarNode["badgeVariant"];
-  badgeIsStatus?: boolean;
   typeBadge?: string;
   detailSubtitleMobileHidden?: boolean;
 }
@@ -65,8 +64,7 @@ export function RouteHeaderTitle({ model, defaultTitle, onInfo }: {
   defaultTitle: string;
   onInfo?: () => void;
 }) {
-  const statusBadge = model.badgeIsStatus === false ? undefined : model.badge;
-  const metadataBadge = model.badgeIsStatus === false ? model.badge : undefined;
+  const statusBadge = model.badge;
 
   const title = model.title ?? defaultTitle;
   const content = (
@@ -91,11 +89,6 @@ export function RouteHeaderTitle({ model, defaultTitle, onInfo }: {
         <span className="min-w-0 flex-shrink truncate whitespace-nowrap text-lg leading-tight font-semibold tracking-[-0.015em] text-[var(--wapp-text)] sm:text-xl">
           {title}
         </span>
-        {metadataBadge ? (
-          <Badge variant={model.badgeVariant} size="sm" className="shrink-0">
-            {metadataBadge}
-          </Badge>
-        ) : null}
         {model.typeBadge ? (
           <Badge variant="info" size="sm" className="shrink-0">
             {model.typeBadge}
@@ -290,19 +283,12 @@ export function useShellHeader({
         if (chatId && !selectedChat && !chatsLoading) {
           return { title: "Chat not found" };
         }
-        return nodeModel
-          ? {
-              ...nodeModel,
-              scopeSubtitle,
-              scopeWorkspace: getChatScopeWorkspace(selectedChat, workspaces),
-              ...(selectedChat?.config.liveVoiceGlobal ? { typeBadge: "Live Voice" } : {}),
-            }
-          : {
-              title: selectedChat?.config.name ?? "Chat",
-              scopeSubtitle,
-              scopeWorkspace: getChatScopeWorkspace(selectedChat, workspaces),
-              ...(selectedChat?.config.liveVoiceGlobal ? { typeBadge: "Live Voice" } : {}),
-            };
+        return {
+          ...(nodeModel ?? { title: selectedChat?.config.name ?? "Chat" }),
+          scopeSubtitle,
+          scopeWorkspace: getChatScopeWorkspace(selectedChat, workspaces),
+          ...(selectedChat?.config.liveVoiceGlobal ? { typeBadge: "Live Voice" } : {}),
+        };
       case "chat-transcript":
         return nodeModel
           ? { title: nodeModel.title, scopeSubtitle, detailSubtitle: "Transcript" }

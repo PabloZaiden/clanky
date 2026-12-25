@@ -27,8 +27,8 @@ import {
   isWorkspaceChat,
   supportsExecutionHostCapability,
 } from "@/shared";
-import type { ExecutionHostWorkingDirectory } from "@/contracts";
 import { getHarnessAdapterForProvider } from "@/shared/settings";
+import { resolveExecutionHostWorkingDirectoryApi } from "../../hooks/executionHostActions";
 import { apiRequest } from "../../lib/api-client";
 import { Button, ChatIcon, SlidersIcon, TerminalIcon, WorkspaceIdentity } from "../common";
 import { useChatActivityState } from "../../hooks/chat-state-context";
@@ -44,8 +44,8 @@ import { useExecutionHostModelDiscovery } from "./use-execution-host-model-disco
 import { ExecutionHostPrerequisitesSection } from "./execution-host-prerequisites-section";
 import { useExecutionHostPrerequisites } from "./use-execution-host-prerequisites";
 import { ClankyListRow } from "./clanky-list-row";
-import { OverviewWorkItem } from "./overview-work-item";
-import { buildExecutionHostWorkItems, type SidebarActiveWorkItem } from "./shell-types";
+import { useOverviewWorkItemRenderer } from "./overview-work-item";
+import { buildExecutionHostWorkItems } from "./shell-types";
 import { PreviewSessionsView } from "./preview-sessions-view";
 import { SshKeyAccess } from "../SshKeyAccess";
 import { ExecutionHostProviderAuthPanel } from "../provider-auth";
@@ -62,11 +62,6 @@ interface ExecutionHostViewProps {
   onRefresh: () => Promise<void>;
   getChatActions: (chat: Chat) => ActionMenuItem[];
   showPrivateItems?: boolean;
-}
-
-function hostApiPath(host: ExecutionHostDescriptor): string {
-  const id = getExecutionHostSourceId(host.ref);
-  return `/api/execution-hosts/${host.ref.kind}/${encodeURIComponent(id)}`;
 }
 
 export function ExecutionHostView({
@@ -93,28 +88,12 @@ export function ExecutionHostView({
     }
     return counts;
   }, [allChats, host.targetKey]);
-  const [openSwipeId, setOpenSwipeId] = useState<string | null>(null);
-  useEffect(() => {
-    setOpenSwipeId(null);
-  }, [host.targetKey]);
+  const renderWorkItem = useOverviewWorkItemRenderer({ onNavigate, getChatActions, showPrivateItems }, host.targetKey);
   const { terminalItems, chatItems } = useMemo(
     () => buildExecutionHostWorkItems(host, chats, sessions),
     [chats, host, sessions],
   );
 
-  function renderWorkItem(item: SidebarActiveWorkItem) {
-    return (
-      <OverviewWorkItem
-        key={item.key}
-        item={item}
-        onNavigate={onNavigate}
-        getChatActions={getChatActions}
-        swipeOpen={openSwipeId === item.key}
-        onSwipeOpenChange={(open) => setOpenSwipeId((current) => (open ? item.key : current === item.key ? null : current))}
-        showPrivateItems={showPrivateItems}
-      />
-    );
-  }
   const [directory, setDirectory] = useState(host.repositoriesBasePath ?? "");
   const [directoryConfigured, setDirectoryConfigured] = useState(
     host.repositoriesBasePath !== null,
@@ -148,7 +127,7 @@ export function ExecutionHostView({
   const prerequisites = useExecutionHostPrerequisites({
     executionHost: host.ref,
   });
-  const apiPath = hostApiPath(host);
+  const { apiPath } = discovery;
   const headerMenuActions = useMemo<ActionMenuItem[]>(() => [
     {
       id: "run-arise",
@@ -186,17 +165,7 @@ export function ExecutionHostView({
     }
     void (async () => {
       try {
-        const resolved = await apiRequest<ExecutionHostWorkingDirectory>(
-          `${apiPath}/working-directory`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({}),
-            signal: controller.signal,
-            action: "Resolve execution-host working directory",
-            fallbackMessage: "Failed to resolve the server working directory",
-          },
-        );
+        const resolved = await resolveExecutionHostWorkingDirectoryApi(apiPath, controller.signal);
         if (!controller.signal.aborted) {
           setDirectory(resolved.directory);
           setDiscoveryDirectory(resolved.directory);
@@ -350,7 +319,7 @@ export function ExecutionHostView({
       {terminalItems.length > 0 ? (
         <DestinationSection title="Terminals" icon={<TerminalIcon />}>
           <DataList>
-            {terminalItems.map(renderWorkItem)}
+            {terminalItems.map((item) => renderWorkItem(item))}
           </DataList>
         </DestinationSection>
       ) : null}
@@ -358,7 +327,7 @@ export function ExecutionHostView({
       {chatItems.length > 0 ? (
         <DestinationSection title="Chats" icon={<ChatIcon />}>
           <DataList>
-            {chatItems.map(renderWorkItem)}
+            {chatItems.map((item) => renderWorkItem(item))}
           </DataList>
         </DestinationSection>
       ) : null}

@@ -23,11 +23,9 @@ export interface TerminalSessionSidebarContext {
 
 export interface TerminalSessionSidebarNodeOptions {
   session: TerminalSession;
-  target: TerminalSessionActionTarget;
   id: string;
   title: string;
   ancestors: Array<PrivateEntity | null | undefined>;
-  pinId: string;
   subtitle?: string;
   badge?: string;
   badgeVariant?: SidebarNode["badgeVariant"];
@@ -67,11 +65,9 @@ export function getTerminalSessionSidebarActions(
 export function createTerminalSessionSidebarNode(
   {
     session,
-    target,
     id,
     title,
     ancestors,
-    pinId,
     subtitle,
     badge,
     badgeVariant,
@@ -82,6 +78,7 @@ export function createTerminalSessionSidebarNode(
   context: TerminalSessionSidebarContext,
 ): SidebarNode {
   const privateHidden = getPrivateHidden(session.config, ancestors, context.showPrivateItems);
+  const target = { id: session.config.id, name: session.config.name };
   const actions = getTerminalSessionSidebarActions(target, session, context);
   return privateSidebarPresentation({
     type: "item",
@@ -96,6 +93,6 @@ export function createTerminalSessionSidebarNode(
     route: { view: "terminal", terminalSessionId: session.config.id },
     actions,
     pinnable: getClankyClientCapabilities().terminalManagement,
-    pinId,
+    pinId: id,
   }, privateHidden, privateActions(actions, privateHidden, session.config.isPrivate === true));
 }

@@ -1,7 +1,7 @@
 import { isQuestionOpen } from "@/shared/harness-questions";
 import { providerLimitLabel } from "@/shared/provider-limit";
 import type { BadgeVariant } from "../common";
-import { getActiveWorkItemTimestamp, type SidebarActiveWorkItem } from "./shell-types";
+import type { SidebarActiveWorkItem } from "./shell-types";
 
 export interface OverviewAttention {
   label: string;
@@ -32,8 +32,4 @@ export function getOverviewAttention(item: SidebarActiveWorkItem): OverviewAtten
   }
   if (state.status === "failed" || state.error) return ATTENTION.error;
   return null;
-}
-
-export function getOverviewActivityTimestamp(item: SidebarActiveWorkItem): string {
-  return getActiveWorkItemTimestamp(item);
 }

@@ -3,7 +3,7 @@ import type { BranchInfo, ModelInfo } from "@/contracts";
 import type { Automation, ModelConfig, Workspace } from "@/shared";
 import type { CreateAutomationRequest, UpdateAutomationRequest } from "@/contracts/schemas";
 import { useToast } from "@pablozaiden/webapp/web";
-import { makeModelKey, modelVariantExists, parseModelKey } from "../ModelSelector";
+import { getAvailableModelKey, makeModelKey, modelVariantExists, parseModelKey } from "../ModelSelector";
 import type { UseAutomationsResult } from "../../hooks/useAutomations";
 import { useWorkspaceSchedulerTimezone } from "../../hooks/useWorkspaceSchedulerTimezone";
 import {
@@ -87,8 +87,7 @@ function getDefaultModelKey(models: ModelInfo[], lastModel: ModelConfig | null):
       return lastModelKey;
     }
   }
-  const connected = models.find((model) => model.connected);
-  return connected ? makeModelKey(connected.providerID, connected.modelID, connected.variants?.[0] ?? "") : "";
+  return getAvailableModelKey(models);
 }
 
 function createInitialDraft({
@@ -179,7 +178,6 @@ export interface UseAutomationFormStateResult {
   canSubmit: boolean;
   workspaceSelectionsReady: boolean;
   worktreeControlDisabled: boolean;
-  worktreeForNewRun: boolean;
   schedulerTimezone: string | null;
   schedulerError: Error | null;
   refreshScheduler: () => Promise<void>;
@@ -284,23 +282,11 @@ export function useAutomationFormState({
   const workspaceSelectionsReady = modelSelectionValid && branchSelectionValid;
 
   useEffect(() => {
-    if (!workspaceSelectionResolved) {
-      return;
-    }
-    if (!worktreeControlDisabled && worktreesAllowed) {
-      return;
-    }
-    if (preserveExistingWorktree || !draft.useWorktree) {
+    if (!worktreeControlDisabled || !draft.useWorktree) {
       return;
     }
     dispatch({ type: "set-use-worktree", value: false });
-  }, [
-    draft.useWorktree,
-    preserveExistingWorktree,
-    worktreeControlDisabled,
-    worktreesAllowed,
-    workspaceSelectionResolved,
-  ]);
+  }, [draft.useWorktree, worktreeControlDisabled]);
 
   useEffect(() => {
     if (!gitBackedWorkspace || !branchesReady) {
@@ -363,15 +349,16 @@ export function useAutomationFormState({
     dispatch({ type: "set-interval-unit", value });
   }, []);
 
-  const canSubmit = !isSubmitting
-    && Boolean(schedulerTimezone)
-    && !scheduling.error
-    && workspaceSelectionsReady
-    && Boolean(draft.name.trim())
+  const draftComplete = Boolean(draft.name.trim())
     && Boolean(draft.prompt.trim())
     && Boolean(draft.startAtLocal.trim())
     && Number.isInteger(draft.intervalValue)
     && draft.intervalValue >= 1;
+  const canSubmit = !isSubmitting
+    && Boolean(schedulerTimezone)
+    && !scheduling.error
+    && workspaceSelectionsReady
+    && draftComplete;
 
   const submit = useCallback(async (code: string): Promise<void> => {
     if (!schedulerTimezone || scheduling.error) {
@@ -382,27 +369,17 @@ export function useAutomationFormState({
       toastError("Select a workspace first");
       return;
     }
-    if (!modelsReady || !modelSelectionValid) {
+    const model = modelSelectionValid ? parseModelKey(draft.modelKey) : null;
+    if (!model) {
       toastError("Select a valid model for the selected workspace");
       return;
     }
-    if (!branchesReady || !branchSelectionValid) {
+    if (!branchSelectionValid) {
       toastError("Select a valid base branch for the selected workspace");
       return;
     }
-    if (
-      !draft.name.trim()
-      || !draft.prompt.trim()
-      || !draft.startAtLocal.trim()
-      || !Number.isInteger(draft.intervalValue)
-      || draft.intervalValue < 1
-    ) {
+    if (!draftComplete) {
       toastError("Complete the automation name, prompt, and schedule");
-      return;
-    }
-    const parsedModel = parseModelKey(draft.modelKey);
-    if (!parsedModel) {
-      toastError("Select a model first");
       return;
     }
     const schedule = {
@@ -417,11 +394,7 @@ export function useAutomationFormState({
       name: draft.name.trim(),
       prompt: draft.prompt.trim(),
       code: code.trim() || null,
-      model: {
-        providerID: parsedModel.providerID,
-        modelID: parsedModel.modelID,
-        variant: parsedModel.variant ?? "",
-      },
+      model,
       ...(gitBackedWorkspace
         ? {
             baseBranch: draft.baseBranch.trim() || undefined,
@@ -458,11 +431,10 @@ export function useAutomationFormState({
   }, [
     automation,
     branchSelectionValid,
-    branchesReady,
     draft,
+    draftComplete,
     gitBackedWorkspace,
     modelSelectionValid,
-    modelsReady,
     mode,
     onCreateAutomation,
     onSaved,
@@ -482,7 +454,6 @@ export function useAutomationFormState({
     canSubmit,
     workspaceSelectionsReady,
     worktreeControlDisabled,
-    worktreeForNewRun: selectedWorkspace?.workspaceType === "multi-git" || draft.useWorktree,
     schedulerTimezone,
     schedulerError: scheduling.error,
     refreshScheduler: scheduling.refresh,

@@ -18,11 +18,7 @@ function waitForNextPaint(): Promise<void> {
   });
 }
 
-type AutomationGenerationOperationKind = "initial" | "follow-up";
-
 interface ActiveAutomationGenerationOperation {
-  id: number;
-  kind: AutomationGenerationOperationKind;
   controller: AbortController;
 }
 
@@ -82,7 +78,6 @@ export function useAutomationCodeGeneration({
   );
   const [isGeneratingCode, setIsGeneratingCode] = useState(false);
   const activeGenerationOperationRef = useRef<ActiveAutomationGenerationOperation | null>(null);
-  const nextGenerationOperationIdRef = useRef(0);
   const codeRevisionRef = useRef(0);
   const localCodeEditRef = useRef(false);
 
@@ -145,25 +140,18 @@ export function useAutomationCodeGeneration({
     onCodeChanged();
   }, [onCodeChanged]);
 
-  const acquireGenerationOperation = useCallback((
-    kind: AutomationGenerationOperationKind,
-  ): ActiveAutomationGenerationOperation | null => {
+  const acquireGenerationOperation = useCallback((): ActiveAutomationGenerationOperation | null => {
     if (activeGenerationOperationRef.current) {
       return null;
     }
-    const operation: ActiveAutomationGenerationOperation = {
-      id: nextGenerationOperationIdRef.current + 1,
-      kind,
-      controller: new AbortController(),
-    };
-    nextGenerationOperationIdRef.current = operation.id;
+    const operation = { controller: new AbortController() };
     activeGenerationOperationRef.current = operation;
     setIsGeneratingCode(true);
     return operation;
   }, []);
 
   const releaseGenerationOperation = useCallback((operation: ActiveAutomationGenerationOperation): void => {
-    if (activeGenerationOperationRef.current?.id !== operation.id) {
+    if (activeGenerationOperationRef.current !== operation) {
       return;
     }
     activeGenerationOperationRef.current = null;
@@ -180,7 +168,7 @@ export function useAutomationCodeGeneration({
       toastError("Select a workspace, then wait for its models and branches to finish loading and choose valid options before generating code");
       return;
     }
-    const operation = acquireGenerationOperation("initial");
+    const operation = acquireGenerationOperation();
     if (!operation) {
       toastError("Code generation is already in progress");
       return;
@@ -277,7 +265,7 @@ export function useAutomationCodeGeneration({
     if (!parsedGenerationModel) {
       throw new Error("Select a model before continuing the generation conversation");
     }
-    const operation = acquireGenerationOperation("follow-up");
+    const operation = acquireGenerationOperation();
     if (!operation) {
       throw new Error("Code generation is already in progress");
     }

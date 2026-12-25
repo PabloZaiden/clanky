@@ -1,6 +1,10 @@
 import type { Chat } from "@/shared";
 import { mergeToolCallRecords } from "@/shared/tool-call";
 
+export function toChatSummarySnapshot(chat: Chat): Chat {
+  return { ...chat, state: { ...chat.state, messages: [], logs: [], toolCalls: [] } };
+}
+
 export function mergeChatSummarySnapshot(current: Chat, incoming: Chat): Chat {
   if (
     current.config.id !== incoming.config.id

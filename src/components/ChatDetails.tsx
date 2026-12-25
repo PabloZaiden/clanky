@@ -76,14 +76,13 @@ export function ChatDetails({
   chatId,
   inspectionView,
   onCloseInspection,
-  embedded = false,
+  embedded: isEmbedded = false,
   isExternallyBusy = false,
   onSendMessage,
   showActivity = false,
   onCloseActivity,
   onOpenActivity,
   onMissingEntity,
-  isVisible = true,
   previewWorkspace,
   workspaces,
   executionHosts = [],
@@ -98,14 +97,12 @@ export function ChatDetails({
   onCloseActivity?: () => void;
   onOpenActivity?: () => void;
   onMissingEntity?: () => void;
-  isVisible?: boolean;
   previewWorkspace?: Workspace;
   workspaces?: readonly Workspace[];
   executionHosts?: readonly ExecutionHostDescriptor[];
 }) {
   const { error: notifyError } = useToast();
   const readOnly = useWorkspaceReadOnly();
-  const isEmbedded = embedded;
   const [embeddedActivity, setEmbeddedActivity] = useState(false);
   const [embeddedInspectionView, setEmbeddedInspectionView] = useState<ChatInspectionView>();
   const inspection = isEmbedded ? embeddedInspectionView : inspectionView;
@@ -118,17 +115,9 @@ export function ChatDetails({
   }, [contentView]);
   const [questionAnswerInputFocused, setQuestionAnswerInputFocused] = useState(false);
   const composerRef = useRef<ConversationComposerHandle>(null);
-  const activeChatIdRef = useRef(chatId);
-  activeChatIdRef.current = chatId;
   const editingQueuedMessageRef = useRef<{ chatId: string; queuedMessageId: string } | null>(null);
   const [editingQueuedMessageId, setEditingQueuedMessageId] = useState<string | null>(null);
   const [pendingEditQueuedMessageId, setPendingEditQueuedMessageId] = useState<string | null>(null);
-  useEffect(() => {
-    setQuestionAnswerInputFocused(false);
-    setPendingEditQueuedMessageId(null);
-    setEditingQueuedMessageId(null);
-    editingQueuedMessageRef.current = null;
-  }, [chatId]);
   const {
     chat,
     transcript,
@@ -147,7 +136,7 @@ export function ChatDetails({
     isContinuingFromHistory,
   } = useChatLifecycle(chatId, !isEmbedded);
   const noteChatPaint = useCallback(() => notePerformanceChatOpenPaint(chatId), [chatId]);
-  usePerformanceContent("chat", !isEmbedded && isVisible !== false && contentView === "conversation"
+  usePerformanceContent("chat", !isEmbedded && contentView === "conversation"
     && Boolean(chat && transcript.revision) && !showActivity, transcript.position, transcriptPositionRevision, { onPaint: noteChatPaint });
   useEffect(() => {
     if (!isEmbedded && notFound) {
@@ -166,14 +155,13 @@ export function ChatDetails({
   const embeddedWorkspaceId = isEmbedded ? getChatInspectionWorkspaceId(chat) : undefined;
   const chatCapabilities = chat?.state.harness?.capabilities;
   const nativeActivityAvailable = Boolean(chatCapabilities && chatCapabilities.activity !== "unavailable");
-  const activityVisible = isVisible && (showActivity || (isEmbedded && embeddedActivity));
-  const conversationVisible = isVisible && contentView === "conversation" && !activityVisible;
+  const activityVisible = showActivity || (isEmbedded && embeddedActivity);
+  const conversationVisible = contentView === "conversation" && !activityVisible;
   const saved = useSavedSubagents("chat", chatId, {
-    enabled: Boolean(isVisible && chat && (!nativeActivityAvailable || activityVisible)),
+    enabled: Boolean(chat && (!nativeActivityAvailable || activityVisible)),
   });
   const hasSubagentChats = saved.childChats.length > 0 || saved.items.length > 0;
   const headerActions = useMemo(() => {
-    if (!isVisible) return {};
     const activity = harnessActivityActions({
       route: { view: "chat", chatId },
       capabilities: chatCapabilities,
@@ -193,7 +181,6 @@ export function ChatDetails({
       ],
     };
   }, [
-    isVisible,
     isEmbedded,
     chatId,
     embeddedWorkspaceId,
@@ -205,10 +192,6 @@ export function ChatDetails({
   useHeaderActions(headerActions);
   const voice = useConversationVoice();
   const liveVoiceBusy = useLiveVoiceBusy();
-  const refreshInput = useCallback(
-    () => refreshChat(),
-    [refreshChat],
-  );
   const voicePlayback = useVoicePlayback();
   const playReadAloud = voicePlayback.play;
   const handleReadAloud = useCallback((messageId: string): void => {
@@ -294,10 +277,6 @@ export function ChatDetails({
         attachments: restoredRawAttachments,
       });
 
-      if (activeChatIdRef.current !== editChatId) {
-        return;
-      }
-
       applyChatSnapshot(response.chat);
       const restoredAttachments = createRestoredComposerAttachments(restoredRawAttachments);
       if (!composerRef.current) {
@@ -309,10 +288,8 @@ export function ChatDetails({
         attachments: restoredAttachments,
       });
     } catch (editError) {
-      if (activeChatIdRef.current === editChatId) {
-        notifyError(getChatErrorMessage(editError));
-        void refreshChat();
-      }
+      notifyError(getChatErrorMessage(editError));
+      void refreshChat();
     } finally {
       if (editingQueuedMessageRef.current === editToken) {
         editingQueuedMessageRef.current = null;
@@ -383,9 +360,7 @@ export function ChatDetails({
       openFile: (target: TranscriptFileLinkTarget) => {
         replaceWebAppRoute(getCodeExplorerRoute(target));
       },
-      onFileOpenError: (message: string) => {
-        notifyError(message);
-      },
+      onFileOpenError: notifyError,
     };
   }, [linkedChatId, fileExplorerTargetId, executionHostKind, chatWorkingDirectory, notifyError]);
 
@@ -456,7 +431,7 @@ export function ChatDetails({
       inputs={chat.state.harness?.inputs}
       binding={chat.state.session?.binding}
       fileLinkContext={fileLinkContext}
-      onInputUpdated={refreshInput}
+      onInputUpdated={refreshChat}
       onBack={() => {
         setEmbeddedActivity(false);
         onCloseActivity?.();
@@ -498,7 +473,7 @@ export function ChatDetails({
           editDisabled={voice.composer.status !== "idle"}
           planningKickoffMessageId={chat.config.planningKickoffMessageId}
           transcriptMessageIds={transcriptMessageIds}
-          onRefresh={refreshInput}
+          onRefresh={refreshChat}
           onChatSnapshot={applyChatSnapshot}
           readOnly={readOnly}
         />
@@ -532,7 +507,7 @@ export function ChatDetails({
         />
       </>}
     >
-      <Modal isOpen={isVisible && inspection === "info"} title="Chat info" className="clanky-chat-sheet"
+      <Modal isOpen={inspection === "info"} title="Chat info" className="clanky-chat-sheet"
         onClose={isEmbedded ? () => showEmbeddedInspection() : () => onCloseInspection?.()}>
         <ChatInfo
           chat={chat}
@@ -590,7 +565,7 @@ export function ChatDetails({
             aria-hidden={contentView !== "plan" || undefined}
             data-testid="chat-plan-view"
           >
-            <ChatPlanView chatId={chatId} visible={isVisible && contentView === "plan" && !showActivity && !embeddedActivity} active={isActive} />
+            <ChatPlanView chatId={chatId} visible={contentView === "plan" && !showActivity && !embeddedActivity} active={isActive} />
           </div>
         ) : null}
         {visitedViews.diff || contentView === "diff" ? (
@@ -600,7 +575,7 @@ export function ChatDetails({
             aria-hidden={contentView !== "diff" || undefined}
             data-testid="chat-diff-view"
           >
-            <ChatDiffView chatId={chatId} visible={isVisible && contentView === "diff" && !showActivity && !embeddedActivity}
+            <ChatDiffView chatId={chatId} visible={contentView === "diff" && !showActivity && !embeddedActivity}
               active={isActive} group={chat?.state.worktree?.group} groupReady={Boolean(chat?.state.worktree?.worktreePath)} />
           </div>
         ) : null}

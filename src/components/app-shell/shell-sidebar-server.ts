@@ -1,16 +1,4 @@
 import type { SidebarNode } from "@pablozaiden/webapp/web";
-import type {
-  Chat,
-  ExecutionHostDescriptor,
-  TerminalSession,
-} from "@/shared";
-import { getChatDisplayStatus, getExecutionHostSourceId, isStandaloneChat } from "@/shared";
-import {
-  getChatStatusBadgeVariant,
-  getChatStatusLabel,
-  getTerminalSessionStatusBadgeVariant,
-  getTerminalSessionStatusLabel,
-} from "../common";
 import { getServerTransportLabel } from "./server-sidebar-item";
 import {
   createChatSidebarNode,
@@ -21,6 +9,7 @@ import {
   type TerminalSessionSidebarContext,
 } from "./shell-sidebar-terminal-session";
 import {
+  ACTIVE_WORK_ITEM_PRESENTATION,
   getPrivateHidden,
   privateSidebarPresentation,
   renderActiveWorkSidebarItem,
@@ -30,6 +19,7 @@ import {
 import {
   getTerminalLastInteractionAt,
   getWorkItemLastInteractionAt,
+  type SidebarExecutionHostNode,
 } from "./shell-types";
 import {
   executionHostId,
@@ -45,38 +35,17 @@ export interface ServerSidebarContext {
 }
 
 export interface BuildServerSidebarNodesOptions {
-  executionHosts: ExecutionHostDescriptor[];
-  remoteOnly: boolean;
-  chats: Chat[];
-  terminalSessions: TerminalSession[];
+  executionHostNodes: SidebarExecutionHostNode[];
   context: ServerSidebarContext;
 }
 
 export function buildServerSidebarNodes({
-  executionHosts,
-  remoteOnly,
-  chats,
-  terminalSessions,
+  executionHostNodes,
   context,
 }: BuildServerSidebarNodesOptions): SidebarNode[] {
-  return executionHosts
-    .filter((host) => !remoteOnly || host.ref.kind !== "local")
-    .map((host): SidebarNode => {
+  return executionHostNodes
+    .map(({ host, terminalSessions, chats, historyChats }): SidebarNode => {
       const hostId = executionHostId(host);
-      const belongsToHost = (ref: import("@/shared").ExecutionHostRef | undefined) => {
-        if (!ref || ref.kind !== host.ref.kind) {
-          return false;
-        }
-        return getExecutionHostSourceId(ref) === hostId;
-      };
-      const hostChats = chats.filter((chat) => {
-        const source = chat.config.source;
-        return isStandaloneChat(chat) && source?.kind === "execution_host"
-          && belongsToHost(source.executionHost.host);
-      });
-      const hostTerminals = terminalSessions.filter((session) => (
-        !session.config.workspaceId && belongsToHost(session.config.executionHostBinding.host)
-      ));
       const hostPrivateHidden = getPrivateHidden(
         host,
         [],
@@ -105,47 +74,34 @@ export function buildServerSidebarNodes({
         pinnable: true,
         pinId: `execution-host:${host.ref.kind}:${hostId}`,
         children: sortSidebarNodesByActivity([
-          ...hostTerminals.map((session) => ({
+          ...terminalSessions.map(({ session, title, badge, badgeVariant }) => ({
             lastActivityAt: getTerminalLastInteractionAt(session),
             node: createTerminalSessionSidebarNode({
               session,
-              target: {
-                id: session.config.id,
-                name: session.config.name,
-              },
               id: `terminal-session:${session.config.id}`,
-              title: session.config.name,
+              title,
               subtitle: host.name,
-              badge: getTerminalSessionStatusLabel(session.state.status),
-              badgeVariant: getTerminalSessionStatusBadgeVariant(session.state.status),
-              badgeAppearance: "text",
-              itemLayout: "subtitle-above-title",
+              badge,
+              badgeVariant,
+              ...ACTIVE_WORK_ITEM_PRESENTATION,
               render: renderActiveWorkSidebarItem(
                 "Terminal",
                 getTerminalLastInteractionAt(session),
               ),
               ancestors: [host],
-              pinId: `terminal-session:${session.config.id}`,
             }, context.terminal),
           })),
-          ...hostChats.map((chat) => ({
-            lastActivityAt: getWorkItemLastInteractionAt(chat),
+          ...[...chats, ...historyChats].map((chatNode) => ({
+            lastActivityAt: getWorkItemLastInteractionAt(chatNode.chat),
             node: createChatSidebarNode({
-              chatNode: {
-                chat,
-                title: chat.config.name,
-                badge: getChatStatusLabel(chat.state),
-                badgeVariant: getChatStatusBadgeVariant(getChatDisplayStatus(chat.state)),
-              },
+              chatNode,
               subtitle: host.name,
-              badgeAppearance: "text",
-              itemLayout: "subtitle-above-title",
+              ...ACTIVE_WORK_ITEM_PRESENTATION,
               render: renderActiveWorkSidebarItem(
                 "Chat",
-                getWorkItemLastInteractionAt(chat),
+                getWorkItemLastInteractionAt(chatNode.chat),
               ),
               ancestors: [host],
-              idPrefix: "chat",
             }, context.chat),
           })),
         ]),

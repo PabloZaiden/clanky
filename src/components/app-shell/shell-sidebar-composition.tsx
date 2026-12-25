@@ -32,50 +32,15 @@ function pinPresentation(node: SidebarNode) {
 
 function buildSidebarNodes(options: ShellSidebarCompositionOptions): SidebarNode[] {
   const { handlers } = options;
-  const chatContext = {
-    openHarnessActivity: handlers.openHarnessActivity,
-    getChatActions: handlers.getChatActions,
-    toggleChatPrivate: handlers.toggleChatPrivate,
-    showPrivateItems: handlers.showPrivateItems,
-  };
-  const terminalContext = {
-    toggleTerminalSessionPrivate: handlers.toggleTerminalSessionPrivate,
-    openRenameTerminalSession: handlers.openRenameTerminalSession,
-    openDeleteTerminalSession: handlers.openDeleteTerminalSession,
-    showPrivateItems: handlers.showPrivateItems,
-  };
-  const agentContext = {
-    setEditingAutomationId: handlers.setEditingAutomationId,
-    setDeleteAutomationTarget: handlers.setDeleteAutomationTarget,
-    setPurgeAutomationTarget: handlers.setPurgeAutomationTarget,
-    exportAutomation: handlers.exportAutomation,
-    automations: handlers.automations,
-    onError: handlers.onError,
-    toggleAutomationPrivate: handlers.toggleAutomationPrivate,
-    showPrivateItems: handlers.showPrivateItems,
-  };
-  const executionContext = {
-    navigateWithinShell: handlers.navigateWithinShell,
-    canUpdateWorkers: handlers.canUpdateWorkers,
-    openUpdateWorker: handlers.openUpdateWorker,
-    canRenameWorkers: handlers.canRenameWorkers,
-    openRenameWorker: handlers.openRenameWorker,
-  };
-  const workspaceContext = {
-    navigateWithinShell: handlers.navigateWithinShell,
-    canUpdateWorkers: handlers.canUpdateWorkers,
-    openUpdateWorker: handlers.openUpdateWorker,
-    showPrivateItems: handlers.showPrivateItems,
-  };
   const contexts: SidebarDomainBuilderContexts = {
-    chat: chatContext,
-    terminal: terminalContext,
-    automation: agentContext,
-    workspace: workspaceContext,
+    chat: handlers,
+    terminal: handlers,
+    automation: handlers,
+    workspace: handlers,
     server: {
-      execution: executionContext,
-      chat: chatContext,
-      terminal: terminalContext,
+      execution: handlers,
+      chat: handlers,
+      terminal: handlers,
       showPrivateItems: handlers.showPrivateItems,
     },
   };
@@ -83,10 +48,7 @@ function buildSidebarNodes(options: ShellSidebarCompositionOptions): SidebarNode
   const nodes = buildSidebarDomainNodes({
     sidebarWorkspaceGroups: options.sidebarWorkspaceGroups,
     executionHostNodes: options.executionHostNodes,
-    executionHosts: options.executionHosts,
     remoteOnly: options.remoteOnly,
-    chats: options.chats,
-    terminalSessions: options.terminalSessions,
     workspaces: options.workspaces,
     automations: options.automations,
     contexts,

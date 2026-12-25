@@ -79,18 +79,7 @@ export function CodeExplorerView({
                     <button
                       key={option.id}
                       type="button"
-                      onClick={() => onNavigate({
-                        view: "code-explorer",
-                        contentType: option.target.contentType,
-                        ...(option.target.contentType === "workspace"
-                          ? { workspaceId: option.target.workspaceId }
-                            : option.target.contentType === "execution-host"
-                                ? {
-                                    hostKind: option.target.hostKind,
-                                    hostId: option.target.hostId,
-                                  }
-                              : { chatId: option.target.chatId }),
-                      })}
+                      onClick={() => onNavigate({ view: "code-explorer", ...option.target })}
                       className="rounded-2xl border border-gray-200 bg-white px-4 py-3 text-left transition hover:border-gray-300 hover:bg-gray-100 dark:border-gray-800 dark:bg-neutral-900 dark:hover:border-gray-700 dark:hover:bg-neutral-800"
                     >
                       <div className="text-sm font-medium text-gray-950 dark:text-gray-100">{option.label}</div>
@@ -109,7 +98,7 @@ export function CodeExplorerView({
     );
   }
 
-  const isChatTarget = resolvedTarget.routeTarget.contentType === "chat";
+  const isChatTarget = routeTarget.contentType === "chat";
 
   return (
     <FileExplorerView
@@ -118,8 +107,8 @@ export function CodeExplorerView({
       onNavigate={onNavigate}
       target={resolvedTarget.target}
       buildRoute={resolvedTarget.buildRoute}
-      backLabel={isChatTarget ? resolvedTarget.backLabel : undefined}
-      onBack={isChatTarget ? () => onNavigate(resolvedTarget.backRoute) : undefined}
+      backLabel={isChatTarget ? "Back to chat" : undefined}
+      onBack={isChatTarget ? () => onNavigate({ view: "chat", chatId: routeTarget.chatId }) : undefined}
       sessions={resolvedTarget.sessions}
       hasTerminal={resolvedTarget.hasTerminal}
       emptyTerminalMessage={resolvedTarget.emptyTerminalMessage}

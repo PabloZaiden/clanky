@@ -5,41 +5,23 @@ import { getWorkspaceDisplayName, getWorkspaceServerLabel } from "../lib/workspa
 
 export interface WorkspaceSelectorProps {
   workspaces: Workspace[];
-  /** Whether workspaces are loading */
-  loading?: boolean;
   selectedWorkspaceId?: string;
-  onSelect: (workspaceId: string | null, directory: string) => void;
-  /** Error message from workspace operations */
-  error?: string | null;
-  /** Whether to append server details to each workspace label */
-  showServerDetails?: boolean;
+  onSelect: (workspaceId: string | null) => void;
 }
 
 export function WorkspaceSelector({
   workspaces,
-  loading = false,
   selectedWorkspaceId,
   onSelect,
-  error,
-  showServerDetails = true,
 }: WorkspaceSelectorProps) {
   const { targets: executionTargets } = useWorkspaceExecutionTargets();
 
   function handleWorkspaceChange(e: ChangeEvent<HTMLSelectElement>) {
     const value = e.target.value;
-    
-    if (value === "") {
-      onSelect(null, "");
-      return;
-    }
-    
-    const workspace = workspaces.find((w) => w.id === value);
-    if (workspace) {
-      onSelect(workspace.id, workspace.directory);
-    }
+    if (!value || workspaces.some((workspace) => workspace.id === value)) onSelect(value || null);
   }
 
-  const hasNoWorkspaces = !loading && workspaces.length === 0;
+  const hasNoWorkspaces = workspaces.length === 0;
 
   return (
     <div>
@@ -53,20 +35,16 @@ export function WorkspaceSelector({
         id="workspace"
         value={selectedWorkspaceId || ""}
         onChange={handleWorkspaceChange}
-        disabled={loading || hasNoWorkspaces}
+        disabled={hasNoWorkspaces}
         className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-gray-900 shadow-sm focus:border-gray-500 focus:outline-none focus:ring-1 focus:ring-gray-300 dark:border-gray-600 dark:bg-neutral-700 dark:text-gray-100 dark:focus:ring-gray-600 text-sm disabled:opacity-50"
       >
         <option value="">
-          {loading 
-            ? "Loading workspaces..." 
-            : hasNoWorkspaces 
-              ? "No workspaces available" 
-              : "Select a workspace..."}
+          {hasNoWorkspaces ? "No workspaces available" : "Select a workspace..."}
         </option>
         
         {workspaces.map((workspace) => (
           <option key={workspace.id} value={workspace.id} disabled={workspace.access === "read"}>
-            {showServerDetails && !workspace.collaboration
+            {!workspace.collaboration
               ? `${getWorkspaceDisplayName(workspace)} — ${getWorkspaceServerLabel(workspace, executionTargets)}`
               : getWorkspaceDisplayName(workspace)}{workspace.access === "read" ? " (Read only)" : ""}
           </option>
@@ -76,12 +54,6 @@ export function WorkspaceSelector({
       {hasNoWorkspaces && (
         <p className="mt-1 text-sm text-amber-600 dark:text-amber-400">
           Create a workspace from the dashboard first.
-        </p>
-      )}
-      
-      {error && (
-        <p className="mt-1 text-sm text-red-600 dark:text-red-400">
-          {error}
         </p>
       )}
     </div>

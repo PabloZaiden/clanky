@@ -1,4 +1,4 @@
-import { AppShell } from "./components/AppShell";
+import { AppShell } from "./components/app-shell";
 import { ChatStateProvider } from "./hooks/chat-state-context";
 import "@xterm/xterm/css/xterm.css";
 import "./index.css";

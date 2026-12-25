@@ -13,7 +13,7 @@ function summarizeAutomationPrompt(prompt: string): string {
   return `${words.slice(0, MAX_CONFIGURED_AUTOMATION_PROMPT_WORDS).join(" ")}…`;
 }
 
-function formatDate(value?: string): string {
+export function formatDate(value?: string): string {
   if (!value) {
     return "Not scheduled";
   }
@@ -23,10 +23,10 @@ function formatDate(value?: string): string {
   }).format(new Date(value));
 }
 
-function AutomationStatusPill({ status }: { status: string }) {
+export function AutomationStatusPill({ status, label = status }: { status: string; label?: string }) {
   return (
     <StatusBadge variant={getAutomationStatusBadgeVariant(status)} size="md">
-      <StateText>{status}</StateText>
+      <StateText>{label}</StateText>
     </StatusBadge>
   );
 }
@@ -41,24 +41,16 @@ export interface ConfiguredAutomationsSectionProps {
   automations: Automation[];
   loading: boolean;
   error: string | null;
-  title?: string;
-  description?: string;
-  workspaceNamesById?: Record<string, string>;
-  onSelectAutomation?: (automationId: string) => void;
-  isAutomationPrivateHidden?: (automation: Automation) => boolean;
-  panelClassName?: string;
+  onSelectAutomation: (automationId: string) => void;
+  isAutomationPrivateHidden: (automation: Automation) => boolean;
 }
 
 export function ConfiguredAutomationsSection({
   automations,
   loading,
   error,
-  title = "Configured Automations",
-  description,
-  workspaceNamesById = {},
   onSelectAutomation,
-  isAutomationPrivateHidden = () => false,
-  panelClassName,
+  isAutomationPrivateHidden,
 }: ConfiguredAutomationsSectionProps) {
   if (!loading && !error && automations.length === 0) {
     return null;
@@ -67,16 +59,14 @@ export function ConfiguredAutomationsSection({
   return (
     <Panel
       data-testid="configured-automations-section"
-      title={title}
-      description={description}
-      className={panelClassName}
+      title="Configured Automations"
+      className="border-0"
     >
       {error ? <ErrorState title="Unable to load automations" description={error} /> : null}
       {loading ? <LoadingState title="Loading automations" /> : null}
       {automations.length > 0 ? (
         <DataList>
           {automations.map((automation) => {
-            const workspaceName = workspaceNamesById[automation.config.workspaceId];
             const privateHidden = isAutomationPrivateHidden(automation);
             return (
               <ClankyListRow
@@ -84,10 +74,10 @@ export function ConfiguredAutomationsSection({
                 title={automation.config.name}
                 description={summarizeAutomationPrompt(automation.config.prompt)}
                 descriptionClassName="!mt-0 line-clamp-2"
-                meta={`${workspaceName ? `${workspaceName} · ` : ""}Next run: ${formatDate(automation.state.nextRunAt)} · ${getScheduleText(automation)}`}
+                meta={`Next run: ${formatDate(automation.state.nextRunAt)} · ${getScheduleText(automation)}`}
                 metaPlacement="below"
                 badge={<AutomationStatusPill status={automation.state.status} />}
-                onClick={onSelectAutomation ? () => onSelectAutomation(automation.config.id) : undefined}
+                onClick={() => onSelectAutomation(automation.config.id)}
                 privateHidden={privateHidden}
               />
             );

@@ -134,26 +134,22 @@ function ApiWorkspaceCollaborationContent({ workspaces }: { workspaces: Workspac
       setSaving(false);
     }
   }
-  async function recover(id: string): Promise<void> {
+  async function runAction(...args: Parameters<typeof mutate>): Promise<void> {
     setSaving(true);
     try {
-      await mutate(`/api/collaboration/connections/${encodeURIComponent(id)}/recover`, "POST");
+      await mutate(...args);
     } catch (failure) {
       toast.error(failure instanceof Error ? failure.message : String(failure));
     } finally {
       setSaving(false);
     }
   }
-  async function changePermission(guestId: string, workspaceId: string, permission: CollaborationWorkspacePermission): Promise<void> {
-    setSaving(true);
-    try {
-      await mutate(`/api/collaboration/guests/${encodeURIComponent(guestId)}/workspaces/${encodeURIComponent(workspaceId)}`,
-        "PUT", { permission });
-    } catch (failure) {
-      toast.error(failure instanceof Error ? failure.message : String(failure));
-    } finally {
-      setSaving(false);
-    }
+  function recover(id: string): Promise<void> {
+    return runAction(`/api/collaboration/connections/${encodeURIComponent(id)}/recover`, "POST");
+  }
+  function changePermission(guestId: string, workspaceId: string, permission: CollaborationWorkspacePermission): Promise<void> {
+    return runAction(`/api/collaboration/guests/${encodeURIComponent(guestId)}/workspaces/${encodeURIComponent(workspaceId)}`,
+      "PUT", { permission });
   }
   const workspaceName = (id: string): string => workspaces.find((workspace) => workspace.id === id)?.name ?? "Workspace unavailable";
   return (

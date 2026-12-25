@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo } from "react";
 import type { PublicWorkspace } from "@/shared";
-import type { ModelInfo } from "@/contracts";
 import type { QuickChatSettings } from "@/shared/preferences";
 import { createLogger } from "@pablozaiden/webapp/web";
 import { fetchQuickChatModels } from "../../hooks/quick-chat-api";
+import { useAvailableModels } from "../../hooks/useAvailableModels";
 import {
   makeModelKey,
   ModelSelector,
@@ -13,6 +13,10 @@ import {
 import { SettingsError } from "./settings-row-controls";
 
 const log = createLogger("QuickChatModelRowContent");
+
+function warnModelLoadFailure(workspaceId: string, error: string): void {
+  log.warn("Failed to load quick chat models", { workspaceId, error });
+}
 
 function getModelKey(settings: QuickChatSettings): string {
   if (!settings.model) {
@@ -34,10 +38,14 @@ export function QuickChatModelRowContent({
   saving: boolean;
   onUpdate: (settings: QuickChatSettings) => Promise<QuickChatSettings | null>;
 }) {
-  const [models, setModels] = useState<ModelInfo[]>([]);
-  const [modelsLoading, setModelsLoading] = useState(false);
-  const [modelsError, setModelsError] = useState<string | null>(null);
-  const abortControllerRef = useRef<AbortController | null>(null);
+  const request = useMemo(() => workspace
+    ? (signal: AbortSignal) => fetchQuickChatModels(workspace, { signal })
+    : undefined, [workspace?.directory, workspace?.id, workspace?.workspaceType]);
+  const { models, modelsLoading, modelsError } = useAvailableModels({
+    workspaceId: workspace?.id,
+    request,
+    onError: warnModelLoadFailure,
+  });
 
   const selectedModelKey = getModelKey(settings);
   const savedModelUnavailable = Boolean(
@@ -51,50 +59,6 @@ export function QuickChatModelRowContent({
       settings.model.variant,
     ),
   );
-
-  useEffect(() => {
-    abortControllerRef.current?.abort();
-
-    if (!workspace) {
-      setModels([]);
-      setModelsLoading(false);
-      setModelsError(null);
-      return;
-    }
-
-    const selectedWorkspace = workspace;
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-
-    async function fetchModels(): Promise<void> {
-      setModelsLoading(true);
-      setModelsError(null);
-      try {
-        const nextModels = await fetchQuickChatModels(selectedWorkspace, { signal: controller.signal });
-        if (controller.signal.aborted) {
-          return;
-        }
-        setModels(nextModels);
-      } catch (fetchError) {
-        if (fetchError instanceof DOMException && fetchError.name === "AbortError") {
-          return;
-        }
-        log.warn("Failed to load quick chat models", {
-          workspaceId: selectedWorkspace.id,
-          error: String(fetchError),
-        });
-        setModels([]);
-        setModelsError(String(fetchError));
-      } finally {
-        if (!controller.signal.aborted) {
-          setModelsLoading(false);
-        }
-      }
-    }
-
-    void fetchModels();
-    return () => controller.abort();
-  }, [workspace?.directory, workspace?.id, workspace?.workspaceType]);
 
   const modelOptions = useMemo(() => ({
     showDisconnected: true,
@@ -112,25 +76,10 @@ export function QuickChatModelRowContent({
 
   async function handleModelChange(modelKey: string): Promise<void> {
     const parsedModel = parseModelKey(modelKey);
-    if (!workspace || !parsedModel) {
-      await onUpdate({
-        workspaceId: workspace?.id ?? "",
-        model: null,
-        useWorktree: workspace?.workspaceType === "git" && workspace.allowWorktrees !== false
-          ? settings.useWorktree
-          : false,
-      });
-      return;
-    }
-
     await onUpdate({
-      workspaceId: workspace.id,
-      model: {
-        providerID: parsedModel.providerID,
-        modelID: parsedModel.modelID,
-        variant: parsedModel.variant,
-      },
-      useWorktree: workspace.workspaceType === "git" && workspace.allowWorktrees !== false
+      workspaceId: workspace?.id ?? "",
+      model: workspace ? parsedModel : null,
+      useWorktree: workspace?.workspaceType === "git" && workspace.allowWorktrees !== false
         ? settings.useWorktree
         : false,
     });

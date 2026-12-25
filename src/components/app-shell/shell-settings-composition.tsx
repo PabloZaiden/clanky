@@ -519,38 +519,32 @@ export function buildShellSettingsSections({
         {
           id: "markdown-rendering",
           title: "Render markdown",
-          labelFor: "markdown-rendering",
           keywords: ["formatting", "messages"],
-          content: (
-            <SettingsCheckbox
-              id="markdown-rendering"
-              ariaLabel="Render markdown"
-              checked={markdownPreference.enabled}
-              disabled={markdownPreference.loading || markdownPreference.saving}
-              error={markdownPreference.error}
-              onChange={(event) => void markdownPreference.setEnabled(event.currentTarget.checked)}
-            />
-          ),
-          contentPlacement: "inline",
+          preference: markdownPreference,
         },
         {
           id: "file-explorer-full-tree",
           title: "Load full file tree",
-          labelFor: "file-explorer-full-tree",
           keywords: ["files", "explorer", "directory", "tree"],
-          content: (
-            <SettingsCheckbox
-              id="file-explorer-full-tree"
-              ariaLabel="Load full file tree"
-              checked={fullTreePreference.enabled}
-              disabled={fullTreePreference.loading || fullTreePreference.saving}
-              error={fullTreePreference.error}
-              onChange={(event) => void fullTreePreference.setEnabled(event.currentTarget.checked)}
-            />
-          ),
-          contentPlacement: "inline",
+          preference: fullTreePreference,
         },
-      ],
+      ].map(({ id, title, keywords, preference }) => ({
+        id,
+        title,
+        labelFor: id,
+        keywords,
+        content: (
+          <SettingsCheckbox
+            id={id}
+            ariaLabel={title}
+            checked={preference.enabled}
+            disabled={preference.loading || preference.saving}
+            error={preference.error}
+            onChange={(event) => void preference.setEnabled(event.currentTarget.checked)}
+          />
+        ),
+        contentPlacement: "inline" as const,
+      })),
     },
     {
       id: "clanky-danger-zone",
@@ -566,9 +560,7 @@ export function buildShellSettingsSections({
         },
       ],
       // Domain actions own async confirmation/results, using shared field rows.
-      render: () => <>
-            <WorkerUpdateAction workerUpdates={workerUpdates} />
-      </>,
+      render: () => <WorkerUpdateAction workerUpdates={workerUpdates} />,
     },
   ];
   const capabilities = getClankyClientCapabilities();

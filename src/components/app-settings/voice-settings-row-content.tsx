@@ -96,7 +96,6 @@ function ApiKeyField({
   revealed,
   disabled,
   error,
-  retrying,
   onChange,
   onToggleReveal,
   onRetry,
@@ -106,7 +105,6 @@ function ApiKeyField({
   revealed: boolean;
   disabled: boolean;
   error: string | null;
-  retrying: boolean;
   onChange: (value: string) => void;
   onToggleReveal: () => void;
   onRetry: () => void;
@@ -144,7 +142,7 @@ function ApiKeyField({
       {error ? (
         <div className="mt-1.5 flex items-center gap-2">
           <SettingsError>{error}</SettingsError>
-          <Button type="button" size="sm" loading={retrying} disabled={disabled} onClick={onRetry}>Retry</Button>
+          <Button type="button" size="sm" disabled={disabled} onClick={onRetry}>Retry</Button>
         </div>
       ) : null}
     </div>
@@ -322,7 +320,6 @@ export function VoiceSettingsRowContent({ voiceSettings }: { voiceSettings: UseV
             revealed={showApiKey}
             disabled={busy}
             error={keyStates.apiKey.error}
-            retrying={keyStates.apiKey.loading}
             onChange={(apiKey) => updateDraft({ apiKey })}
             onToggleReveal={() => setShowApiKey((visible) => !visible)}
             onRetry={() => loadKey("apiKey")}
@@ -368,7 +365,6 @@ export function VoiceSettingsRowContent({ voiceSettings }: { voiceSettings: UseV
               revealed={showLiveApiKey}
               disabled={busy}
               error={keyStates.liveApiKey.error}
-              retrying={keyStates.liveApiKey.loading}
               onChange={(liveApiKey) => updateDraft({ liveApiKey })}
               onToggleReveal={() => setShowLiveApiKey((visible) => !visible)}
               onRetry={() => loadKey("liveApiKey")}

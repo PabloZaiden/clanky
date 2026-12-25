@@ -1,13 +1,7 @@
-import type { InputHTMLAttributes, ReactNode, SelectHTMLAttributes } from "react";
-import { CheckboxField, Input, Select } from "@pablozaiden/webapp/web";
+import type { InputHTMLAttributes, ReactNode } from "react";
+import { CheckboxField } from "@pablozaiden/webapp/web";
 
-export function SettingsSelect(props: SelectHTMLAttributes<HTMLSelectElement>) {
-  return <Select {...props} />;
-}
-
-export function SettingsInput(props: InputHTMLAttributes<HTMLInputElement>) {
-  return <Input {...props} />;
-}
+export { Input as SettingsInput, Select as SettingsSelect } from "@pablozaiden/webapp/web";
 
 export function SettingsCheckbox({
   ariaLabel,

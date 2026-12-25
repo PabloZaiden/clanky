@@ -193,7 +193,6 @@ function QuestionField({
           }}
           onProcessingChange={onProcessingChange}
           disabled={disabled || !!voice}
-          showTrigger={false}
         />
       )}
     </fieldset>

@@ -148,11 +148,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
       <MarkdownCode className={className} fileLinkContext={fileLinkContext}>{children}</MarkdownCode>
     ),
     pre: (props) => <MarkdownPre {...props} fileLinkContext={fileLinkContext} />,
-    table: ({ children, className, ...props }) => (
-      <MarkdownTable {...props} className={className}>
-        {children}
-      </MarkdownTable>
-    ),
+    table: MarkdownTable,
     th: ({ children, className, ...props }) => (
       <th {...props} className={`markdown-table-cell whitespace-normal break-words ${className ?? ""}`.trim()}>
         {renderTranscriptTextNodes(children, fileLinkContext)}

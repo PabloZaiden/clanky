@@ -17,7 +17,7 @@ import {
 } from "@/shared/execution-host";
 import { DEFAULT_CHAT_INTERRUPT_REASON, isStandaloneChat } from "@/shared";
 import { CLANKY_REALTIME_RESOURCES } from "@/shared/realtime";
-import { mergeChatSummarySnapshot } from "../utils/chat-snapshot";
+import { mergeChatSummarySnapshot, toChatSummarySnapshot } from "../utils/chat-snapshot";
 import { SNAPSHOT_REQUEST_TIMEOUT_MS } from "../lib/request-lifecycle";
 import { getClankyClientId } from "../lib/clanky-client-id";
 import { useChatActivityState } from "./chat-state-context";
@@ -41,9 +41,8 @@ function upsertChat(chats: Chat[], chat: Chat): Chat[] {
 }
 
 function reconcileChat(chats: Chat[] | undefined, chat: Chat, allowInsert = false): Chat[] | undefined {
-  const summary = { ...chat, state: { ...chat.state, messages: [], logs: [], toolCalls: [] } };
   return allowInsert || chats?.some((entry) => entry.config.id === chat.config.id)
-    ? upsertChat(chats ?? [], summary)
+    ? upsertChat(chats ?? [], toChatSummarySnapshot(chat))
     : chats;
 }
 

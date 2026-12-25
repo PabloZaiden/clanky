@@ -5,7 +5,7 @@ import { appSaveResource } from "../lib/public-path";
 
 interface StandaloneChatTranscriptViewerProps {
   chatId: string;
-  onMissingEntity?: () => void;
+  onMissingEntity: () => void;
 }
 
 type LoadState =
@@ -66,13 +66,8 @@ export function StandaloneChatTranscriptViewer({
           acceptedStatuses: [404],
         });
         if (response.status === 404) {
-          const handleMissingEntity = onMissingEntityRef.current;
-          if (handleMissingEntity) {
-            setLoadState({ status: "not-found" });
-            handleMissingEntity();
-          } else {
-            setLoadState({ status: "error", message: "Chat not found" });
-          }
+          setLoadState({ status: "not-found" });
+          onMissingEntityRef.current();
           return;
         }
         const markdown = await readApiResponse(response, "text");
@@ -145,7 +140,6 @@ export function StandaloneChatTranscriptViewer({
         {loadState.status === "loading" && (
           <LoadingState title="Loading transcript..." routePending />
         )}
-        {loadState.status === "not-found" && null}
         {loadState.status === "error" && (
           <p>
             {loadState.message}

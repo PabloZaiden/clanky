@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { getChatWorkspaceId, isWorkspaceChat, type Chat, type ExecutionHostDescriptor, type Workspace } from "@/shared";
+import type { Chat, ExecutionHostDescriptor, Workspace } from "@/shared";
 import { getWorkspaceDisplayName } from "../../lib/workspace-label";
 import {
   executionHostRefsEqual,
@@ -10,12 +10,8 @@ import type { CreateChatRequest, ImportCliSessionRequest } from "@/contracts";
 import type { UseDashboardDataResult } from "../../hooks/useDashboardData";
 import { useWorkspaceExecutionTargets } from "../../hooks/workspace-server-settings";
 import { resolveWorkspaceBranchSelection } from "../../lib/workspace-branch-selection";
-import {
-  getAvailableModelKey,
-  ModelSelector,
-  parseModelKey,
-} from "../ModelSelector";
-import { getMostRecentChat, getWorkItemLastInteractionAt } from "./shell-types";
+import { ModelSelector, parseModelKey } from "../ModelSelector";
+import { useWorkspaceModelOptions } from "./use-workspace-model-options";
 import { BranchOption, ChatOption } from "./chat-option";
 import { DestinationIcon } from "./destination-section";
 import { RepositoryBaseFields } from "../common/repository-base-fields";
@@ -65,10 +61,6 @@ export function ComposeChatView({
     currentBranch,
     defaultBranch,
     handleWorkspaceChange,
-    models,
-    modelsLoading,
-    modelsWorkspaceId,
-    recentWorkspaceModel,
     resetCreateModalState,
     setLastModel,
   } = dashboardData;
@@ -94,23 +86,9 @@ export function ComposeChatView({
     () => workspaces.find((workspace) => workspace.id === selectedWorkspaceId) ?? null,
     [selectedWorkspaceId, workspaces],
   );
-  const recentModel = useMemo(() => {
-    if (!selectedWorkspaceId) return undefined;
-    const liveRecent = getMostRecentChat(chats, (chat) =>
-      isWorkspaceChat(chat) && getChatWorkspaceId(chat) === selectedWorkspaceId);
-    const serverRecent = modelsWorkspaceId === selectedWorkspaceId ? recentWorkspaceModel : null;
-    if (
-      liveRecent
-      && (
-        !serverRecent
-        || liveRecent.config.id === serverRecent.chatId
-        || getWorkItemLastInteractionAt(liveRecent) > serverRecent.lastInteractionAt
-      )
-    ) {
-      return liveRecent.config.model;
-    }
-    return serverRecent?.model;
-  }, [chats, modelsWorkspaceId, recentWorkspaceModel, selectedWorkspaceId]);
+  const { modelOptions, modelOptionsLoading, effectiveSelectedModel } = useWorkspaceModelOptions(
+    dashboardData, selectedWorkspaceId, Boolean(selectedWorkspace), chats, selectedModel,
+  );
   const multiGit = selectedWorkspace?.workspaceType === "multi-git";
   const repositoryBases = groupBases && groupBases.workspaceId === selectedWorkspace?.id ? groupBases.value : [];
   const directRepositoryBranchCount = repositoryBases.filter((base) => base.useSelectedBranch === true).length;
@@ -195,21 +173,14 @@ export function ComposeChatView({
     );
   }, [handleWorkspaceChange, resetCreateModalState, selectedWorkspace?.directory, selectedWorkspace?.id, showError]);
 
-  useEffect(() => {
-    if (!selectedWorkspace) {
-      setUseWorktree(false);
-      return;
-    }
-    if (selectedWorkspace.workspaceType !== "git" || selectedWorkspace.allowWorktrees === false) {
-      setUseWorktree(false);
-      return;
-    }
-    setUseWorktree(true);
-  }, [selectedWorkspace?.id]);
-
   const worktreesAllowed = selectedWorkspace?.workspaceType === "git"
     && selectedWorkspace.allowWorktrees !== false;
   const worktreeControlDisabled = !worktreesAllowed;
+
+  // Only initialize on workspace changes; lifting a restriction must not opt the user in.
+  useEffect(() => {
+    setUseWorktree(worktreesAllowed);
+  }, [selectedWorkspace?.id]);
 
   useEffect(() => {
     if (!worktreesAllowed || !useWorktree) {
@@ -241,50 +212,26 @@ export function ComposeChatView({
   }, [selectedWorkspace?.id, worktreesAllowed]);
 
   useEffect(() => {
-    if (!selectedWorkspace || selectedWorkspace.workspaceType !== "git") {
+    if (selectedWorkspace?.workspaceType !== "git") {
       setBaseBranch("");
       return;
     }
     if (!branchDataReady) {
       return;
     }
-    const nextBranch = resolveWorkspaceBranchSelection(
-      baseBranch,
-      selectedWorkspaceBranches,
-      selectedWorkspaceCurrentBranch,
-      selectedWorkspaceDefaultBranch,
-    );
-    if (baseBranch !== nextBranch) {
-      setBaseBranch(nextBranch);
+    if (baseBranch !== selectedWorkspaceBaseBranch) {
+      setBaseBranch(selectedWorkspaceBaseBranch);
     }
   }, [
     baseBranch,
     branchDataReady,
     selectedWorkspace?.id,
     selectedWorkspace?.workspaceType,
-    selectedWorkspaceBranches,
-    selectedWorkspaceCurrentBranch,
-    selectedWorkspaceDefaultBranch,
+    selectedWorkspaceBaseBranch,
     setBaseBranch,
   ]);
 
-  async function handleSubmit(): Promise<void> {
-    if (!selectedWorkspace) {
-      showError("Select a workspace first");
-      return;
-    }
-    if (selectedWorkspace.workspaceType === "git" && !branchDataReady) {
-      showError("Wait for branches to load for the selected workspace");
-      return;
-    }
-    if (useSelectedBranchForWorktree && !selectedWorkspaceBaseBranch) {
-      showError("Select a branch first");
-      return;
-    }
-    if ((useSelectedBranchForWorktree || usesDirectRepositoryBranch) && !selectedBranchSupported) {
-      showError("Using the selected branch directly requires managed worktrees v3 on the execution host");
-      return;
-    }
+  async function handleSubmit(workspace: Workspace): Promise<void> {
     const parsedModel = parseModelKey(effectiveSelectedModel);
     if (!parsedModel) {
       showError("Select a model first");
@@ -295,12 +242,8 @@ export function ComposeChatView({
     try {
       const chat = await createChat({
         name: name.trim(),
-        workspaceId: selectedWorkspace.id,
-        model: {
-          providerID: parsedModel.providerID,
-          modelID: parsedModel.modelID,
-          variant: parsedModel.variant ?? "",
-        },
+        workspaceId: workspace.id,
+        model: parsedModel,
         useWorktree: multiGit || (worktreesAllowed && useWorktree),
         ...(multiGit && repositoryBases.length ? { repositoryBases } : {}),
         ...(!multiGit && worktreesAllowed && useWorktree && useSelectedBranchForWorktree
@@ -309,17 +252,13 @@ export function ComposeChatView({
         ...(!multiGit && worktreesAllowed && useWorktree && !useSelectedBranchForWorktree && useChatNameAsBranch
           ? { useChatNameAsBranch: true }
           : {}),
-        ...(selectedWorkspace.workspaceType === "git"
+        ...(workspace.workspaceType === "git"
           ? { baseBranch: selectedWorkspaceBaseBranch }
           : {}),
         quick: false,
         ...(startWithPlan ? { startWithPlan: true } : {}),
       });
-      setLastModel({
-        providerID: parsedModel.providerID,
-        modelID: parsedModel.modelID,
-        variant: parsedModel.variant,
-      });
+      setLastModel(parsedModel);
       navigateWithinShell({ view: "chat", chatId: chat.config.id });
     } catch (error) {
       showError(error instanceof Error ? error.message : "Failed to create chat");
@@ -328,21 +267,13 @@ export function ComposeChatView({
     }
   }
 
-  const modelOptions = modelsWorkspaceId === selectedWorkspaceId ? models : [];
-  const modelOptionsLoading = Boolean(selectedWorkspace) && (
-    modelsLoading || modelsWorkspaceId !== selectedWorkspaceId
-  );
-  const effectiveSelectedModel = modelOptions.length > 0
-    ? selectedModel || (recentModel && getAvailableModelKey(modelOptions, recentModel))
-      || getAvailableModelKey(modelOptions)
-    : "";
   const canSubmit = !isSubmitting
-    && (!multiGit || selectedWorkspace?.allowWorktrees !== false)
-    && (selectedWorkspace?.workspaceType !== "git" || branchDataReady)
+    && selectedWorkspace !== null
+    && (!multiGit || selectedWorkspace.allowWorktrees !== false)
+    && (selectedWorkspace.workspaceType !== "git" || branchDataReady)
     && (!useSelectedBranchForWorktree || Boolean(selectedWorkspaceBaseBranch))
     && (!(useSelectedBranchForWorktree || usesDirectRepositoryBranch) || selectedBranchSupported)
     && !modelOptionsLoading
-    && Boolean(selectedWorkspace)
     && Boolean(effectiveSelectedModel);
   const formId = useId();
   const headerActions = useMemo(() => [{
@@ -376,7 +307,7 @@ export function ComposeChatView({
         onSubmit={(event) => {
           if (event.target !== event.currentTarget) return;
           event.preventDefault();
-          if (canSubmit) void handleSubmit();
+          if (canSubmit) void handleSubmit(selectedWorkspace);
         }}
         className="mx-auto flex max-w-[690px] flex-col gap-6 pt-2 sm:pt-5"
       >

@@ -146,13 +146,9 @@ export function OverviewView({
     () => automations.filter((automation) => visibleWorkspaceIds.has(automation.config.workspaceId)),
     [automations, visibleWorkspaceIds],
   );
-  const terminalProvisioningJobs = useMemo(
-    () => provisioningJobs.filter((job) => isProvisioningJobTerminal(job.state.status)),
-    [provisioningJobs],
-  );
   const failedJobs = provisioningJobs.filter(({ state }) => state.status === "failed" || state.status === "connection_failed");
   const otherJobs = provisioningJobs.filter((job) => !failedJobs.includes(job));
-  const dismissJobs = terminalProvisioningJobs.length > 0 ? (
+  const dismissJobs = provisioningJobs.some((job) => isProvisioningJobTerminal(job.state.status)) ? (
     <Button type="button" variant="ghost" size="xs" loading={dismissingAllProvisioningJobs}
       onClick={() => setDismissConfirmOpen(true)} data-testid="dismiss-all-provisioning-jobs">
       Dismiss all

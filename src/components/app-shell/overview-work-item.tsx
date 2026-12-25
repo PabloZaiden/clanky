@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import {
   SidebarItemButton,
   SwipeActions,
@@ -9,9 +10,9 @@ import type { Chat } from "@/shared/chat";
 import { usePrivateItemReveal } from "../../hooks/usePrivateItemReveal";
 import { PRIVATE_SIDEBAR_BADGE } from "../../lib/private-items";
 import { ActiveWorkSidebarItem, getChatSidebarItemType, useActiveWorkClock } from "./active-work-sidebar-item";
-import { getOverviewActivityTimestamp, type OverviewAttention } from "./overview-activity";
+import type { OverviewAttention } from "./overview-activity";
 import { getChatSwipeActions } from "./shell-sidebar-chat";
-import type { SidebarActiveWorkItem } from "./shell-types";
+import { getActiveWorkItemTimestamp, type SidebarActiveWorkItem } from "./shell-types";
 import { ACTIVE_WORK_ITEM_PRESENTATION, getPrivateHidden } from "./shell-sidebar-utils";
 import { decodeCollaborationResourceReference } from "@/shared/collaboration-reference";
 import { formatSidebarRelativeTime } from "../../utils";
@@ -49,7 +50,36 @@ function CompactWorkItemContent({ node, visibleChat, timestamp }: {
   );
 }
 
-export function OverviewWorkItem({
+interface OverviewWorkActions {
+  onNavigate: (route: WebAppRoute) => void;
+  getChatActions: (chat: Chat) => ActionMenuItem[];
+  showPrivateItems: boolean;
+}
+
+interface WorkItemPresentation {
+  attention?: OverviewAttention;
+  activity?: boolean;
+}
+
+export function useOverviewWorkItemRenderer(actions: OverviewWorkActions, scopeKey?: string) {
+  const [openSwipeId, setOpenSwipeId] = useState<string | null>(null);
+  useEffect(() => {
+    setOpenSwipeId(null);
+  }, [scopeKey]);
+
+  return (item: SidebarActiveWorkItem, presentation?: WorkItemPresentation) => (
+    <OverviewWorkItem
+      key={item.key}
+      item={item}
+      {...actions}
+      {...presentation}
+      swipeOpen={openSwipeId === item.key}
+      onSwipeOpenChange={(open) => setOpenSwipeId((current) => (open ? item.key : current === item.key ? null : current))}
+    />
+  );
+}
+
+function OverviewWorkItem({
   item,
   onNavigate,
   getChatActions,
@@ -58,15 +88,10 @@ export function OverviewWorkItem({
   showPrivateItems,
   attention,
   activity = false,
-}: {
+}: OverviewWorkActions & WorkItemPresentation & {
   item: SidebarActiveWorkItem;
-  onNavigate: (route: WebAppRoute) => void;
-  getChatActions: (chat: Chat) => ActionMenuItem[];
   swipeOpen: boolean;
   onSwipeOpenChange: (open: boolean) => void;
-  showPrivateItems: boolean;
-  attention?: OverviewAttention;
-  activity?: boolean;
 }) {
   const isChat = item.kind === "chat" || item.kind === "execution-host-chat";
   const workspace = "workspace" in item ? item.workspace : undefined;
@@ -80,7 +105,7 @@ export function OverviewWorkItem({
   const route: WebAppRoute = isChat
     ? { view: "chat", chatId: config.id }
     : { view: "terminal", terminalSessionId: config.id };
-  const timestamp = getOverviewActivityTimestamp(item);
+  const timestamp = getActiveWorkItemTimestamp(item);
   const node: SidebarNode = {
     type: "item",
     id: item.key,

@@ -123,8 +123,6 @@ function ConversationComposerInner(
           attachments={attachments}
           onChange={setAttachments}
           disabled={controlsDisabled || showVoicePanel}
-          iconOnly
-          showTrigger={false}
           showPreviewList={false}
           showErrorText={false}
           onErrorChange={setAttachmentError}

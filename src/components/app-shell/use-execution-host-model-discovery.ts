@@ -8,7 +8,6 @@ import type {
 } from "@/shared";
 import {
   getExecutionHostAgentProvider,
-  getExecutionHostSourceId,
   supportsExecutionHostCapability,
 } from "@/shared";
 import {
@@ -17,6 +16,7 @@ import {
   type AgentProvider,
 } from "@/shared/settings";
 import { AGENT_PROVIDER_OPTIONS } from "../../constants/agent-providers";
+import { executionHostApiPath } from "../../hooks/executionHostActions";
 import { apiRequest } from "../../lib/api-client";
 import { getAvailableModelKey, parseModelKey } from "../ModelSelector";
 import { getMostRecentChat, getWorkItemLastInteractionAt } from "./shell-types";
@@ -28,11 +28,6 @@ interface ProviderAvailability {
 
 const log = createLogger("executionHostModelDiscovery");
 const EMPTY_MODELS: ModelInfo[] = [];
-
-function executionHostApiPath(host: ExecutionHostDescriptor): string {
-  const id = getExecutionHostSourceId(host.ref);
-  return `/api/execution-hosts/${host.ref.kind}/${encodeURIComponent(id)}`;
-}
 
 function recentHostModel(chats: readonly Chat[], targetKey: string): RecentExecutionHostChatModel | undefined {
   const chat = getMostRecentChat(chats, (item) =>
@@ -71,7 +66,7 @@ export function useExecutionHostModelDiscovery(
   const [providersError, setProvidersError] = useState<string | null>(null);
   const [refreshToken, setRefreshToken] = useState(0);
   const refreshModels = () => setRefreshToken((value) => value + 1);
-  const apiPath = executionHostApiPath(host);
+  const apiPath = executionHostApiPath(host.ref);
 
   useEffect(() => {
     const controller = new AbortController();

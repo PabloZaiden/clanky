@@ -12,6 +12,7 @@ import { ChatIcon, FolderTreeIcon, TerminalIcon, WorkspaceIconMark } from "../co
 import type { UpdateWorkerTarget } from "../UpdateWorkerModal";
 import { getChatSidebarItemType } from "./active-work-sidebar-item";
 import {
+  ACTIVE_WORK_ITEM_PRESENTATION,
   getPrivateHidden,
   privateActions,
   privateSidebarPresentation,
@@ -181,15 +182,10 @@ function getWorkspaceSidebarActions(
         }),
       },
     ]);
-  if (decodeCollaborationResourceReference(workspaceId) && workspaceNode.workspace.access !== "admin") {
-    const administrative = new Set(["workspace-settings", "restart-workspace", "rebuild-workspace", "update-workspace"]);
-    return actions.filter((action) => action.id === undefined || !administrative.has(action.id));
-  }
-  if (decodeCollaborationResourceReference(workspaceId)) {
-    return actions.filter((action) =>
-      action.id !== "restart-workspace" && action.id !== "rebuild-workspace" && action.id !== "update-workspace");
-  }
-  return actions;
+  if (!decodeCollaborationResourceReference(workspaceId)) return actions;
+  const excluded = new Set(["restart-workspace", "rebuild-workspace", "update-workspace"]);
+  if (workspaceNode.workspace.access !== "admin") excluded.add("workspace-settings");
+  return actions.filter((action) => action.id === undefined || !excluded.has(action.id));
 }
 
 export function createWorkspaceSidebarNode(
@@ -209,9 +205,7 @@ export function createWorkspaceSidebarNode(
         chatNode,
         subtitle: workspaceNode.workspace.name,
         ancestors: [workspaceNode.workspace],
-        idPrefix: "chat",
-        badgeAppearance: "text",
-        itemLayout: "subtitle-above-title",
+        ...ACTIVE_WORK_ITEM_PRESENTATION,
         render: renderActiveWorkSidebarItem(
           getChatSidebarItemType(chatNode.chat),
           getWorkItemLastInteractionAt(chatNode.chat),
@@ -223,24 +217,18 @@ export function createWorkspaceSidebarNode(
       lastActivityAt: getTerminalLastInteractionAt(terminalNode.session),
       node: createTerminalSessionSidebarNode({
         session: terminalNode.session,
-        target: {
-          id: terminalNode.session.config.id,
-          name: terminalNode.session.config.name,
-        },
         id: `terminal-session:${terminalNode.session.config.id}`,
         title: terminalNode.title,
         subtitle: workspaceNode.workspace.name,
         badge: terminalNode.session.state.status === "ready" ? undefined : terminalNode.badge,
         badgeVariant: terminalNode.badgeVariant,
-        badgeAppearance: "text",
-        itemLayout: "subtitle-above-title",
+        ...ACTIVE_WORK_ITEM_PRESENTATION,
         render: renderActiveWorkSidebarItem(
           "Terminal",
           getTerminalLastInteractionAt(terminalNode.session),
           workspaceNode.workspace,
         ),
         ancestors: [workspaceNode.workspace],
-        pinId: `terminal-session:${terminalNode.session.config.id}`,
       }, context.terminal),
     })),
   ]);

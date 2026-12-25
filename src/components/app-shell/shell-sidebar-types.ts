@@ -6,7 +6,6 @@ import type { ChatTrashActions } from "./use-chat-trash-actions";
 import type {
   Automation,
   Chat,
-  ExecutionHostDescriptor,
   TerminalSession,
   Workspace,
 } from "@/shared";
@@ -55,7 +54,6 @@ export interface ShellSidebarCompositionOptions {
   trashActions: ChatTrashActions;
   sidebarWorkspaceGroups: SidebarWorkspaceGroupNode[];
   executionHostNodes: SidebarExecutionHostNode[];
-  executionHosts: ExecutionHostDescriptor[];
   remoteOnly: boolean;
   chats: Chat[];
   terminalSessions: TerminalSession[];

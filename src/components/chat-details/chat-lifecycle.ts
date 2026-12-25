@@ -11,6 +11,7 @@ import {
   hasSameChatPresentation,
   mergeChatSummarySnapshot,
   reuseChatSnapshotPresentation,
+  toChatSummarySnapshot,
 } from "../../utils/chat-snapshot";
 import type { ChatLifecycleResult } from "./types";
 
@@ -42,15 +43,7 @@ function mergeOperationalChatSnapshot(current: Chat | null, incoming: Chat): Cha
     return incoming;
   }
   const merged = mergeChatSummarySnapshot(current, incoming);
-  return reuseChatSnapshotPresentation(current, {
-    ...merged,
-    state: {
-      ...merged.state,
-      messages: [],
-      logs: [],
-      toolCalls: [],
-    },
-  });
+  return reuseChatSnapshotPresentation(current, toChatSummarySnapshot(merged));
 }
 
 export function useChatLifecycle(chatId: string, performanceDiagnostics: boolean): ChatLifecycleResult {
@@ -92,15 +85,7 @@ export function useChatLifecycle(chatId: string, performanceDiagnostics: boolean
     if (mountedChatIdRef.current !== chatId || nextChat.config.id !== chatId) {
       return;
     }
-    setChat((current) => mergeOperationalChatSnapshot(current, {
-      ...nextChat,
-      state: {
-        ...nextChat.state,
-        messages: [],
-        logs: [],
-        toolCalls: [],
-      },
-    }));
+    setChat((current) => mergeOperationalChatSnapshot(current, toChatSummarySnapshot(nextChat)));
   }, [chatId, setChat]);
 
   const markChatStarting = useCallback((): void => {
