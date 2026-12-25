@@ -143,16 +143,14 @@ export async function discoverMeshEnrollmentTarget(
         { details: { status: response.status } },
       );
     }
+    const body = await readBoundedDescriptor(
+      response,
+      options.maxBytes ?? MESH_TARGET_DISCOVERY_MAX_BYTES,
+    );
     let raw: unknown;
     try {
-      raw = JSON.parse(await readBoundedDescriptor(
-        response,
-        options.maxBytes ?? MESH_TARGET_DISCOVERY_MAX_BYTES,
-      )) as unknown;
+      raw = JSON.parse(body) as unknown;
     } catch (error) {
-      if (error instanceof DomainError) {
-        throw error;
-      }
       throw new DomainError(
         "mesh_enrollment_discovery_invalid",
         "The Mesh target descriptor is not valid JSON.",

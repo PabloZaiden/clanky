@@ -82,7 +82,8 @@ export function streamFileRange(
       await active?.catch((error: unknown) => {
         if (error === abort.signal.reason) return;
         if (error instanceof DomainError && error.code === "mesh_execution_aborted"
-          && (error.cause === undefined || error.cause === abort.signal.reason)) return;
+          && (error.details["terminationConfirmed"] === true
+            || error.cause === undefined || error.cause === abort.signal.reason)) return;
         throw error;
       });
     },

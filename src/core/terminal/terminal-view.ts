@@ -20,6 +20,7 @@ function* terminalChunks(data: string): Iterable<string> {
 
 export class TerminalView {
   private readonly viewer: TerminalViewer;
+  private attaching?: Promise<void>;
   private pendingAck?: { sequence: number; resolve: () => void };
   private readonly abort = new AbortController();
   private readonly pendingOutput: string[] = [];
@@ -48,12 +49,25 @@ export class TerminalView {
         if (this.ready) this.send({ type: "terminal.clipboard", text });
       },
       onError: (error) => this.transport.fail(error),
-      onExit: (code, signal) => this.send({ type: "terminal.exit", code, signal }),
+      onExit: async (code, signal) => {
+        // Replay ACKs gate both the snapshot and any output queued behind it.
+        try {
+          await this.attaching;
+        } catch {
+          // The attach caller handles cancellation and replay failures.
+          return;
+        }
+        this.send({ type: "terminal.exit", code, signal });
+      },
       onDetach: () => this.transport.close(),
     };
   }
 
-  async attach(restore: boolean): Promise<void> {
+  attach(restore: boolean): Promise<void> {
+    return this.attaching = this.start(restore);
+  }
+
+  private async start(restore: boolean): Promise<void> {
     let snapshot: TerminalSnapshot | undefined;
     if (restore) await this.runtime.connect();
     this.abort.signal.throwIfAborted();

@@ -12,6 +12,7 @@ const log = createLogger("core:terminal:runtime");
 const MAX_PENDING_WRITE_BYTES = 8 * 1024 * 1024;
 
 export interface TerminalViewer extends InteractiveTerminalCallbacks {
+  onExit(code: number | null, signal: string | null): Promise<void>;
   onDetach(): void;
 }
 
@@ -98,13 +99,13 @@ export class TerminalRuntime {
       onExit: (code, signal) => {
         this.ended = true;
         if (!this.connected) return;
-        void this.afterWrites().then(async () => {
-          this.viewer?.onExit?.(code, signal);
-          await this.dispose();
-        }).catch((error: unknown) => log.error("Terminal exit cleanup failed", {
-          sessionId: this.sessionId,
-          error: String(error),
-        }));
+        void this.afterWrites()
+          .then(() => this.viewer?.onExit(code, signal))
+          .finally(() => this.dispose())
+          .catch((error: unknown) => log.error("Terminal exit cleanup failed", {
+            sessionId: this.sessionId,
+            error: String(error),
+          }));
       },
     }));
     this.connection = connection;

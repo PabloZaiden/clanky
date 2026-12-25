@@ -12,6 +12,7 @@ import type {
 } from "@/shared/provider-auth";
 import { CodexRuntime } from "../../backends/codex/runtime";
 import { DomainError } from "../../domain/domain-error";
+import { readProviderAuthStatus } from "./status-read";
 import type { ActiveProviderAuthSession } from "./types";
 
 const CODEX_AUTH_STATUS_TIMEOUT_MS = 15_000;
@@ -45,16 +46,14 @@ export async function checkCodexAuthStatus(
     };
   }
 
-  const timeoutController = new AbortController();
-  const timer = setTimeout(() => timeoutController.abort(), CODEX_AUTH_STATUS_TIMEOUT_MS);
-  const combinedSignal = signal
-    ? AbortSignal.any([signal, timeoutController.signal])
-    : timeoutController.signal;
-
-  let runtime: CodexRuntime | undefined;
   try {
-    runtime = await CodexRuntime.open({ directory }, combinedSignal);
-    const result = await runtime.rpc.request("account/read", { refreshToken: false });
+    const result = await readProviderAuthStatus({
+      timeoutMs: CODEX_AUTH_STATUS_TIMEOUT_MS,
+      signal,
+      open: (signal) => CodexRuntime.open({ directory }, signal),
+      read: (runtime) => runtime.rpc.request("account/read", { refreshToken: false }),
+      close: (runtime) => runtime.close(),
+    });
     const authenticated = result.account !== null || result.requiresOpenaiAuth === false;
     return {
       providerID: "codex",
@@ -75,11 +74,6 @@ export async function checkCodexAuthStatus(
       error: error instanceof Error ? error.message : String(error),
       checkedAt,
     };
-  } finally {
-    clearTimeout(timer);
-    if (runtime) {
-      await runtime.close().catch(() => {});
-    }
   }
 }
 

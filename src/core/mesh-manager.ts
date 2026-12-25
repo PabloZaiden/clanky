@@ -226,7 +226,7 @@ function workerSnapshotImpact(
 }
 
 export class MeshManager {
-  private readonly revocationDeliveries = new Map<string, Promise<void>>();
+  private readonly revocationDeliveries = new Map<string, Promise<boolean>>();
   private readonly workerHealth = new Map<string, {
     worker: MeshWorkerRegistration;
     startedAt: number;
@@ -272,7 +272,8 @@ export class MeshManager {
     }));
   }
 
-  private async deliverWorkerRevocation(notice: PendingWorkerRevocation, signal?: AbortSignal): Promise<void> {
+  /** Returns whether the shared delivery published the revocation. */
+  private async deliverWorkerRevocation(notice: PendingWorkerRevocation, signal?: AbortSignal): Promise<boolean> {
     const target = notice.registration;
     const key = JSON.stringify([target.localUserId, target.workerNodeId]);
     const existing = this.revocationDeliveries.get(key);
@@ -295,7 +296,7 @@ export class MeshManager {
       if ((await getWorkerRegistration(target.workerNodeId, target.localUserId))?.grantStatus === "active") {
         await acknowledgeWorkerRevocation(notice.id, target.localUserId);
         await maybeDiscardLocalLegacyMeshSigningKey();
-        return;
+        return false;
       }
       const response = await postMeshControlMessage(target.route, "api/mesh/internal/revocation",
         { ...envelope, signature }, signing.nodeId, {
@@ -312,13 +313,15 @@ export class MeshManager {
           type: "mesh.changed", reason: "revoked", impact: "resources",
           scope: { userId: target.localUserId, workerNodeIds: [target.workerNodeId] },
         }, { userId: target.localUserId });
+        return true;
       }
+      return false;
     })();
     const tracked = delivery.finally(() => {
       if (this.revocationDeliveries.get(key) === tracked) this.revocationDeliveries.delete(key);
     });
     this.revocationDeliveries.set(key, tracked);
-    await tracked;
+    return await tracked;
   }
 
   // --- Controller: enrollment token management ---
@@ -902,10 +905,11 @@ export class MeshManager {
     this.workerHealth.delete(this.workerHealthKey(userId, workerNodeId));
     // The controller is authoritative. A worker may be offline, so failure to
     // prepare or deliver the signed notice must not undo the local revocation.
+    let published = false;
     try {
       const notice = (await listPendingWorkerRevocations(userId))
         .find((pending) => pending.registration.workerNodeId === workerNodeId);
-      if (notice) await this.deliverWorkerRevocation(notice);
+      if (notice) published = await this.deliverWorkerRevocation(notice);
     } catch (error) {
       if (isDomainError(error)) {
         log.warn("Worker remote revocation notice could not be prepared or delivered", {
@@ -922,10 +926,12 @@ export class MeshManager {
       }
     } finally {
       // Broker authorization cleanup must not close the notice's transport first.
-      meshStateEventEmitter.emit(
-        { type: "mesh.changed", reason: "revoked", impact: "resources", scope: { userId, workerNodeIds: [workerNodeId] } },
-        { userId },
-      );
+      if (!published) {
+        meshStateEventEmitter.emit(
+          { type: "mesh.changed", reason: "revoked", impact: "resources", scope: { userId, workerNodeIds: [workerNodeId] } },
+          { userId },
+        );
+      }
     }
     await closeTerminalAttachmentsForMeshWorker(userId, workerNodeId);
   }

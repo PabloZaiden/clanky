@@ -145,11 +145,10 @@ function emptySettings(): PersistedVoiceSettings {
 function capabilityConfigured(
   settings: PersistedVoiceSettings,
   capability: Exclude<VoiceCapability, "live">,
-  apiKey: string | null,
 ): boolean {
   return Boolean(
     settings.baseUrl
-    && apiKey
+    && settings.apiKey
     && settings.models[capability],
   );
 }
@@ -172,11 +171,10 @@ function publicCapabilityStatus(
 
 function buildPublicSettings(
   settings: PersistedVoiceSettings,
-  apiKey: string | null,
   piper: PiperSpeechStatus,
 ): VoiceSettings {
   const liveApiKeyConfigured = settings.live.useVoiceProvider
-    ? Boolean(apiKey)
+    ? Boolean(settings.apiKey)
     : Boolean(settings.live.apiKey);
   const liveConfigured = Boolean(
     (settings.live.useVoiceProvider ? settings.baseUrl : settings.live.baseUrl)
@@ -185,7 +183,7 @@ function buildPublicSettings(
   );
   return {
     baseUrl: settings.baseUrl,
-    apiKeyConfigured: Boolean(apiKey),
+    apiKeyConfigured: Boolean(settings.apiKey),
     models: settings.models,
     languageHints: settings.languageHints,
     piper,
@@ -202,11 +200,11 @@ function buildPublicSettings(
     capabilities: {
       transcription: publicCapabilityStatus(
         settings.validation.transcription,
-        capabilityConfigured(settings, "transcription", apiKey),
+        capabilityConfigured(settings, "transcription"),
       ),
       text: publicCapabilityStatus(
         settings.validation.text,
-        capabilityConfigured(settings, "text", apiKey),
+        capabilityConfigured(settings, "text"),
       ),
       live: publicCapabilityStatus(settings.validation.live, liveConfigured),
     },
@@ -277,8 +275,7 @@ export class VoiceManager {
 
   async getSettings(): Promise<VoiceSettings> {
     const settings = await getPersistedVoiceSettings() ?? emptySettings();
-    const apiKey = settings.apiKey;
-    return buildPublicSettings(settings, apiKey, await this.piper.getStatus());
+    return buildPublicSettings(settings, await this.piper.getStatus());
   }
 
   async getApiKey(): Promise<string | null> {
@@ -310,8 +307,7 @@ export class VoiceManager {
       } : {}),
     };
     const next = await updatePersistedVoiceSettings(normalized);
-    const apiKey = next.apiKey;
-    return buildPublicSettings(next, apiKey, await this.piper.getStatus());
+    return buildPublicSettings(next, await this.piper.getStatus());
   }
 
   async validateCapability(
@@ -343,7 +339,7 @@ export class VoiceManager {
         });
       };
     } else {
-      if (!apiKey || !capabilityConfigured(settings, capability, apiKey)) {
+      if (!apiKey || !capabilityConfigured(settings, capability)) {
         throw new DomainError(
           "voice_capability_not_configured",
           "Configure the provider URL, API key, and model before validating this capability.",
@@ -411,7 +407,7 @@ export class VoiceManager {
         "The voice settings changed while validation was running.",
       );
     }
-    return buildPublicSettings(persisted, apiKey, await this.piper.getStatus());
+    return buildPublicSettings(persisted, await this.piper.getStatus());
   }
 
   async transcribe(
