@@ -29,8 +29,18 @@ type ReconciliationError = {
 
 export interface HarnessInputReconciliationStatus {
   admission?: HarnessInputAdmission;
-  checking: boolean;
   error?: ReconciliationError;
+}
+
+export function formatReconciliationError(error: ReconciliationError, delivered: boolean): string {
+  if (error.kind === "refresh") {
+    return delivered
+      ? `Delivery confirmed; entity refresh failed: ${error.message}`
+      : `Entity refresh failed; delivery reconciliation continues: ${error.message}`;
+  }
+  return error.retrying
+    ? `Delivery check failed; retrying automatically: ${error.message}`
+    : `Delivery check failed; automatic retries stopped: ${error.message}`;
 }
 
 export function preserveDeliveredHarnessInputAdmission(
@@ -58,7 +68,6 @@ interface HarnessInputReconciliationContextValue {
 }
 
 interface HarnessInputReconciliationProviderProps {
-  kind: "chat";
   entityId: string;
   inputs?: readonly HarnessInputReceipt[];
   onUpdated?: () => Promise<void>;
@@ -110,7 +119,6 @@ class HarnessInputReconciliationController {
   private disposed = false;
 
   constructor(
-    private readonly kind: "chat",
     private readonly entityId: string,
     private readonly publish: StatusPublisher,
   ) {}
@@ -128,15 +136,7 @@ class HarnessInputReconciliationController {
       if (!receipt) {
         this.setStatus(inputId, undefined);
       } else {
-        const status = this.statuses.get(inputId);
-        this.setStatus(inputId, {
-          ...status,
-          admission: receipt.admission,
-          checking: false,
-          ...(receipt.admission.status === "delivered" || receipt.admission.status === "rejected"
-            ? { error: undefined }
-            : {}),
-        });
+        this.setStatus(inputId, { admission: receipt.admission, error: undefined });
       }
     }
 
@@ -145,7 +145,7 @@ class HarnessInputReconciliationController {
       if (!receipt) {
         this.setStatus(inputId, undefined);
       } else if (status.error?.kind === "reconciliation" && !this.isUnresolved(inputId)) {
-        this.setStatus(inputId, { admission: receipt.admission, checking: false });
+        this.setStatus(inputId, { admission: receipt.admission });
       }
     }
 
@@ -176,7 +176,7 @@ class HarnessInputReconciliationController {
       || this.disposed
     ) return;
 
-    this.setStatus(inputId, { admission: this.getAdmission(inputId), checking: false });
+    this.setStatus(inputId, { admission: this.getAdmission(inputId) });
     this.start(inputId);
   }
 
@@ -291,10 +291,10 @@ class HarnessInputReconciliationController {
 
     this.processing = true;
     this.lastRequestStartedAt = Date.now();
-    const attempted = await this.reconcile(next[0], next[1]);
+    await this.reconcile(next[0], next[1]);
     this.processing = false;
     if (this.disposed) return;
-    if (attempted) this.requestsSinceRefresh += 1;
+    this.requestsSinceRefresh += 1;
 
     const hasDueInput = [...this.active].some(([inputId, entry]) =>
       !entry.controller && entry.nextAttemptAt <= Date.now() && this.isUnresolved(inputId));
@@ -311,18 +311,15 @@ class HarnessInputReconciliationController {
     this.scheduleNextPump();
   }
 
-  private async reconcile(inputId: string, entry: ActiveReconciliation): Promise<boolean> {
-    if (this.disposed || this.active.get(inputId) !== entry || !this.isUnresolved(inputId)) return false;
+  private async reconcile(inputId: string, entry: ActiveReconciliation): Promise<void> {
     const controller = new AbortController();
     entry.controller = controller;
     const currentStatus = this.statuses.get(inputId);
     this.setStatus(inputId, {
       admission: this.getAdmission(inputId),
-      checking: true,
       error: currentStatus?.error,
     });
-    const collection = this.kind === "chat" ? "queued-messages" : "pending-inputs";
-    const path = `/api/${this.kind}s/${encodeURIComponent(this.entityId)}/${collection}/${encodeURIComponent(inputId)}/reconcile`;
+    const path = `/api/chats/${encodeURIComponent(this.entityId)}/queued-messages/${encodeURIComponent(inputId)}/reconcile`;
 
     try {
       const { admission } = await apiRequest<{ admission: HarnessInputAdmission }>(path, {
@@ -330,7 +327,7 @@ class HarnessInputReconciliationController {
         signal: controller.signal,
         action: "Check native input delivery",
       });
-      if (controller.signal.aborted || this.disposed) return true;
+      if (controller.signal.aborted || this.disposed) return;
       if (admission.inputId !== inputId) {
         throw new Error("Input reconciliation returned an unrelated receipt.");
       }
@@ -339,7 +336,7 @@ class HarnessInputReconciliationController {
       const nextAdmission = admission.status === "unknown" && previousAdmission?.status === "accepted"
         ? previousAdmission
         : admission;
-      this.setStatus(inputId, { admission: nextAdmission, checking: false });
+      this.setStatus(inputId, { admission: nextAdmission });
       if (admission.status !== "unknown") this.refreshInputs.add(inputId);
       entry.failedAttempts = 0;
       entry.unresolvedAttempts = admission.status === "unknown"
@@ -347,11 +344,10 @@ class HarnessInputReconciliationController {
         : 0;
       entry.nextAttemptAt = Date.now() + getRetryInterval(Math.max(entry.failedAttempts, entry.unresolvedAttempts));
     } catch (error) {
-      if (controller.signal.aborted || this.disposed) return true;
+      if (controller.signal.aborted || this.disposed) return;
       const retrying = isTransientReconciliationError(error);
       this.setStatus(inputId, {
         admission: this.getAdmission(inputId),
-        checking: false,
         error: { kind: "reconciliation", message: String(error), retrying },
       });
       if (retrying) {
@@ -366,7 +362,6 @@ class HarnessInputReconciliationController {
         if (!this.isUnresolved(inputId)) this.active.delete(inputId);
       }
     }
-    return true;
   }
 
   private async refreshEntity(): Promise<void> {
@@ -411,12 +406,25 @@ export function useResetHarnessInputReconciliation(): (inputId: string) => void 
   return useContext(HarnessInputReconciliationContext).reset;
 }
 
-export function useRetryHarnessInputReconciliation(): (inputId: string) => void {
+function useRetryHarnessInputReconciliation(): (inputId: string) => void {
   return useContext(HarnessInputReconciliationContext).retry;
 }
 
+export function RetryReconciliationButton({ inputId, error }: { inputId: string; error?: ReconciliationError }) {
+  const retry = useRetryHarnessInputReconciliation();
+  if (error?.kind !== "reconciliation" || error.retrying) return null;
+  return (
+    <button
+      type="button"
+      onClick={() => retry(inputId)}
+      className="font-medium text-gray-500 underline decoration-dotted underline-offset-2 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100"
+    >
+      Retry check
+    </button>
+  );
+}
+
 export function HarnessInputReconciliationProvider({
-  kind,
   entityId,
   inputs,
   onUpdated,
@@ -426,25 +434,20 @@ export function HarnessInputReconciliationProvider({
     () => new Map(),
   );
   const controllerRef = useRef<HarnessInputReconciliationController | null>(null);
-  const inputsRef = useRef(inputs);
-  const onUpdatedRef = useRef(onUpdated);
-  inputsRef.current = inputs;
-  onUpdatedRef.current = onUpdated;
 
   useEffect(() => {
     setStatuses(new Map());
-    const controller = new HarnessInputReconciliationController(kind, entityId, setStatuses);
+    const controller = new HarnessInputReconciliationController(entityId, setStatuses);
     controllerRef.current = controller;
-    controller.update(inputsRef.current ?? [], onUpdatedRef.current);
     return () => {
       controller.dispose();
       if (controllerRef.current === controller) controllerRef.current = null;
     };
-  }, [entityId, kind]);
+  }, [entityId]);
 
   useEffect(() => {
     controllerRef.current?.update(inputs ?? [], onUpdated);
-  }, [inputs, onUpdated]);
+  }, [entityId, inputs, onUpdated]);
 
   const reset = useCallback((inputId: string) => {
     controllerRef.current?.reset(inputId);

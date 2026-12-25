@@ -172,17 +172,7 @@ export function WorkspaceSecretEditorModal({
       if (nameChanged) payload.name = trimmedName;
       if (valueChanged) payload.value = value;
 
-      setSaving(true);
-      setError(null);
-      try {
-        const saved = await updateWorkspaceSecret(workspaceId, secret.id, payload);
-        toast.success("Secret updated.");
-        onSaved(saved);
-      } catch (failure) {
-        setError(failure instanceof Error ? failure.message : String(failure));
-      } finally {
-        setSaving(false);
-      }
+      await save(() => updateWorkspaceSecret(workspaceId, secret.id, payload), "Secret updated.");
       return;
     }
 
@@ -190,12 +180,15 @@ export function WorkspaceSecretEditorModal({
       name: trimmedName,
       value,
     };
+    await save(() => createWorkspaceSecret(workspaceId, payload), "Secret added.");
+  }
 
+  async function save(mutate: () => Promise<WorkspaceSecretMetadata>, message: string): Promise<void> {
     setSaving(true);
     setError(null);
     try {
-      const saved = await createWorkspaceSecret(workspaceId, payload);
-      toast.success("Secret added.");
+      const saved = await mutate();
+      toast.success(message);
       onSaved(saved);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));

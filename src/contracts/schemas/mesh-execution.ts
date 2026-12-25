@@ -6,6 +6,7 @@ import {
   MESH_EXECUTION_MAX_RPC_TIMEOUT_MS,
   MESH_EXECUTION_MAX_RESULT_BYTES,
   MESH_EXECUTION_CONTROL_VERSION,
+  type MeshExecutionOperation,
 } from "@/shared/mesh-execution";
 import { MeshProtocolVersionSchema } from "./mesh-protocol";
 import { AgentProviderSchema } from "./workspace";
@@ -91,18 +92,26 @@ export const MeshExecutionSessionPostRequestSchema = z.union([
   MeshExecutionSessionRenewalRequestSchema,
 ]);
 
-export const MeshExecutionRpcRequestSchema = z.object({
-  protocolVersion: MeshExecutionProtocolVersionSchema,
-  sessionId: z.string().trim().min(1).max(200),
-  sessionToken: z.string().trim().min(32).max(256),
-  requestId: z.string().trim().min(1).max(200),
-  operation: z.enum(MESH_EXECUTION_OPERATIONS),
+const commandFields = {
   command: z.string().min(1).max(4_096).optional(),
   args: z.array(z.string().max(16_384)).max(256).optional(),
   cwd: MeshExecutionPathSchema.optional(),
   timeout: z.number().int().min(1).max(MESH_EXECUTION_MAX_RPC_TIMEOUT_MS).nullable().optional(),
   maxOutputBytes: z.number().int().min(1).max(MESH_EXECUTION_MAX_RESULT_BYTES).optional(),
   env: z.record(z.string().max(1_024), z.string().max(32_768)).optional(),
+};
+
+const commandInputErrors: Partial<Record<MeshExecutionOperation, string>> = {
+  agentProviderAvailability: "Agent provider availability does not accept command inputs.",
+  mcp: "MCP operations do not accept command inputs.",
+  providerAuth: "Provider auth operations do not accept command inputs.",
+  cliSession: "CLI session operations do not accept command inputs.",
+};
+
+export const MeshExecutionRpcRequestSchema = z.object({
+  ...MeshExecutionSessionCloseRequestSchema.shape,
+  operation: z.enum(MESH_EXECUTION_OPERATIONS),
+  ...commandFields,
   gitScope: z.enum(GIT_COMMAND_SCOPES).optional(),
   gitEnvironmentName: z.literal("GIT_SSH_COMMAND").optional(),
   agentProvider: AgentProviderSchema.optional(),
@@ -165,39 +174,11 @@ export const MeshExecutionRpcRequestSchema = z.object({
       message: "Agent provider availability requires agentProvider.",
     });
   }
-  if (
-    value.operation === "agentProviderAvailability"
-    && (
-      value.command !== undefined
-      || value.args !== undefined
-      || value.env !== undefined
-    )
-  ) {
-    context.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ["operation"],
-      message: "Agent provider availability does not accept command inputs.",
-    });
-  }
   if (value.operation === "mcp" && !value.mcpOperation) {
     context.addIssue({
       code: z.ZodIssueCode.custom,
       path: ["mcpOperation"],
       message: "MCP operations require mcpOperation.",
-    });
-  }
-  if (
-    value.operation === "mcp"
-    && (
-      value.command !== undefined
-      || value.args !== undefined
-      || value.env !== undefined
-    )
-  ) {
-    context.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ["operation"],
-      message: "MCP operations do not accept command inputs.",
     });
   }
   if (value.operation === "providerAuth" && !value.providerAuthOperation) {
@@ -207,20 +188,6 @@ export const MeshExecutionRpcRequestSchema = z.object({
       message: "Provider auth operations require providerAuthOperation.",
     });
   }
-  if (
-    value.operation === "providerAuth"
-    && (
-      value.command !== undefined
-      || value.args !== undefined
-      || value.env !== undefined
-    )
-  ) {
-    context.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ["operation"],
-      message: "Provider auth operations do not accept command inputs.",
-    });
-  }
   if (value.operation === "cliSession" && !value.cliSessionOperation) {
     context.addIssue({
       code: z.ZodIssueCode.custom,
@@ -228,18 +195,12 @@ export const MeshExecutionRpcRequestSchema = z.object({
       message: "CLI session operations require cliSessionOperation.",
     });
   }
-  if (
-    value.operation === "cliSession"
-    && (
-      value.command !== undefined
-      || value.args !== undefined
-      || value.env !== undefined
-    )
-  ) {
+  const commandInputError = commandInputErrors[value.operation];
+  if (commandInputError && (value.command !== undefined || value.args !== undefined || value.env !== undefined)) {
     context.addIssue({
       code: z.ZodIssueCode.custom,
       path: ["operation"],
-      message: "CLI session operations do not accept command inputs.",
+      message: commandInputError,
     });
   }
 });
@@ -251,12 +212,7 @@ export const MeshExecutionAsyncCommandRequestSchema = z.object({
   sessionToken: z.string().trim().min(32).max(256),
   requestId: z.string().trim().min(1).max(200),
   jobId: z.string().trim().min(1).max(200).optional(),
-  command: z.string().min(1).max(4_096).optional(),
-  args: z.array(z.string().max(16_384)).max(256).optional(),
-  cwd: MeshExecutionPathSchema.optional(),
-  timeout: z.number().int().min(1).max(MESH_EXECUTION_MAX_RPC_TIMEOUT_MS).nullable().optional(),
-  maxOutputBytes: z.number().int().min(1).max(MESH_EXECUTION_MAX_RESULT_BYTES).optional(),
-  env: z.record(z.string().max(1_024), z.string().max(32_768)).optional(),
+  ...commandFields,
   stdoutOffset: z.number().int().min(0).max(MESH_EXECUTION_MAX_RESULT_BYTES).optional(),
   stderrOffset: z.number().int().min(0).max(MESH_EXECUTION_MAX_RESULT_BYTES).optional(),
 }).superRefine((value, context) => {

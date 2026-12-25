@@ -25,7 +25,7 @@ interface UseTerminalRendererParams {
   sendTerminalResize: (cols: number, rows: number) => Promise<void>;
   sendTerminalInput: (data: string, options?: { focusTerminal?: boolean; notifyOnFailure?: boolean }) => Promise<boolean>;
   syncTerminalSelectionState: () => void;
-  syncTerminalSize: (options?: { fit?: boolean }) => void;
+  syncTerminalSize: () => void;
   flushPendingOutput: () => void;
   showErrorToast: (message: string) => void;
 }
@@ -60,7 +60,7 @@ export function useTerminalRenderer({
 
     function queueFit() {
       if (typeof window === "undefined" || typeof window.requestAnimationFrame !== "function") {
-        syncTerminalSize({ fit: true });
+        syncTerminalSize();
         return;
       }
       if (resizeAnimationFrame !== null) {
@@ -69,7 +69,7 @@ export function useTerminalRenderer({
       resizeAnimationFrame = window.requestAnimationFrame(() => {
         resizeAnimationFrame = null;
         if (!disposed && terminalRef.current === terminal) {
-          syncTerminalSize({ fit: true });
+          syncTerminalSize();
         }
       });
     }
@@ -132,9 +132,7 @@ export function useTerminalRenderer({
         resizeDisposable = terminal.onResize(({ cols, rows }: { cols: number; rows: number }) => {
           void sendTerminalResize(cols, rows);
         });
-        selectionDisposable = terminal.onSelectionChange(() => {
-          syncTerminalSelectionState();
-        });
+        selectionDisposable = terminal.onSelectionChange(syncTerminalSelectionState);
         terminal.attachCustomKeyEventHandler((event: KeyboardEvent) => {
           if (
             event.type !== "keydown"
@@ -157,12 +155,12 @@ export function useTerminalRenderer({
           resizeObserver.observe(terminalContainerRef.current);
         }
 
-        syncTerminalSize({ fit: true });
+        syncTerminalSize();
         if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
           window.requestAnimationFrame(() => {
             window.requestAnimationFrame(() => {
               if (!disposed && terminalRef.current === terminal) {
-                syncTerminalSize({ fit: true });
+                syncTerminalSize();
               }
             });
           });

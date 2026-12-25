@@ -55,21 +55,10 @@ export const LogEntryItem = memo(function LogEntryItem({
     if (parsed.success) return <HtmlRenderEntry reference={parsed.data} />;
   }
 
-  if (isReasoning && !hasResponseContent && !hasOtherDetails) {
-    return null;
-  }
-
-  const showMessageLabel = showGroupHeader && !isReasoning;
   const textColorClassName = isReasoning
     ? "text-gray-500 dark:text-gray-400"
-    : log.level === "agent"
-      ? "text-gray-900 dark:text-white"
-      : getLogLevelColor(log.level);
-  const logTone = isReasoning
-    ? "reasoning"
-    : log.level === "agent"
-      ? "agent"
-      : log.level;
+    : getLogLevelColor(log.level);
+  const logTone = isReasoning ? "reasoning" : log.level;
   const widthClassName = isReasoning
     ? "min-w-0 w-full"
     : "min-w-0 max-w-[min(96%,72rem)]";
@@ -85,11 +74,11 @@ export const LogEntryItem = memo(function LogEntryItem({
         className={`${widthClassName} ${textColorClassName}`}
         data-log-tone={logTone}
       >
-        {showMessageLabel && (
+        {showGroupHeader && (
           <span className="break-words text-lg leading-7">{log.message}</span>
         )}
         {hasResponseContent && (
-          <div className={showMessageLabel ? "mt-2" : ""}>
+          <div className={showGroupHeader ? "mt-2" : ""}>
             {markdownEnabled ? (
               <MarkdownRenderer
                 content={responseContent as string}

@@ -9,6 +9,7 @@ import {
   CLI_SESSION_READ_MAX_LIMIT,
 } from "@/shared";
 import { HARNESS_ADAPTER_IDS } from "@/shared/harness-events";
+import { validateSelectedWorktreeBranch } from "./chat";
 import { ExecutionHostKindSchema, ExecutionHostRefSchema } from "./execution-host";
 import { ModelConfigSchema } from "./model";
 import { ChatRepositoryBasesSchema } from "./repository-group";
@@ -132,39 +133,18 @@ export const ImportCliSessionRequestSchema = z.object({
         path: ["directory"],
       });
     }
-    if (value.useWorktree !== undefined) {
+    for (const key of [
+      "useWorktree",
+      "useSelectedBranchForWorktree",
+      "useChatNameAsBranch",
+      "baseBranch",
+      "repositoryBases",
+    ] as const) {
+      if (value[key] === undefined) continue;
       context.addIssue({
         code: z.ZodIssueCode.custom,
-        message: "useWorktree is not supported when importing into an execution host",
-        path: ["useWorktree"],
-      });
-    }
-    if (value.useSelectedBranchForWorktree !== undefined) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "useSelectedBranchForWorktree is not supported when importing into an execution host",
-        path: ["useSelectedBranchForWorktree"],
-      });
-    }
-    if (value.useChatNameAsBranch !== undefined) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "useChatNameAsBranch is not supported when importing into an execution host",
-        path: ["useChatNameAsBranch"],
-      });
-    }
-    if (value.baseBranch !== undefined) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "baseBranch is not supported when importing into an execution host",
-        path: ["baseBranch"],
-      });
-    }
-    if (value.repositoryBases !== undefined) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "repositoryBases is not supported when importing into an execution host",
-        path: ["repositoryBases"],
+        message: `${key} is not supported when importing into an execution host`,
+        path: [key],
       });
     }
     return;
@@ -184,30 +164,7 @@ export const ImportCliSessionRequestSchema = z.object({
       path: ["useWorktree"],
     });
   }
-  if (!value.useSelectedBranchForWorktree) {
-    return;
-  }
-  if (!value.useWorktree) {
-    context.addIssue({
-      code: z.ZodIssueCode.custom,
-      message: "useSelectedBranchForWorktree requires useWorktree to be true",
-      path: ["useWorktree"],
-    });
-  }
-  if (!value.baseBranch?.trim()) {
-    context.addIssue({
-      code: z.ZodIssueCode.custom,
-      message: "baseBranch is required when using the selected branch in a worktree",
-      path: ["baseBranch"],
-    });
-  }
-  if (value.useChatNameAsBranch) {
-    context.addIssue({
-      code: z.ZodIssueCode.custom,
-      message: "useChatNameAsBranch cannot be combined with useSelectedBranchForWorktree",
-      path: ["useChatNameAsBranch"],
-    });
-  }
+  validateSelectedWorktreeBranch(value, context);
 });
 
 export type ListCliSessionsQuery = z.infer<typeof ListCliSessionsQuerySchema>;

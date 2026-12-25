@@ -6,6 +6,7 @@ import { VOICE_TRANSLATION_LANGUAGE_NAMES, type VoiceTranslationLanguage } from 
 import { hasToolCallImagePreview } from "@/shared/tool-call";
 import { useForegroundPresentation } from "../../hooks/useForegroundPresentation";
 import { apiRequest } from "../../lib/api-client";
+import { isAbortError } from "../../lib/request-lifecycle";
 import {
   isCountedAssistantResponse,
   shouldIncludeConversationTranscriptLog,
@@ -19,10 +20,8 @@ import {
   groupConsecutiveEntries,
   hasActiveWorkEntry,
   isReasoningLogEntry,
-  isToolCallInProgress,
 } from "./utils";
 import { MessageEntry } from "./message-entry";
-import { ToolEntry } from "./tool-entry";
 import { ToolImageEntry } from "./tool-image-entry";
 import { ToolGroupEntry } from "./tool-group-entry";
 import { ReasoningGroupEntry } from "./reasoning-group-entry";
@@ -37,13 +36,6 @@ import { ConversationMinimap } from "./conversation-minimap";
 import "./conversation.css";
 
 const EMPTY_TRANSLATION_LANGUAGES: VoiceTranslationLanguage[] = [];
-
-function isAbortError(error: unknown): boolean {
-  return typeof error === "object"
-    && error !== null
-    && "name" in error
-    && error.name === "AbortError";
-}
 
 export const ConversationViewer = memo(function ConversationViewer(props: ConversationViewerProps) {
   const presentation = useForegroundPresentation(props);
@@ -123,57 +115,26 @@ const ConversationPresentation = memo(function ConversationPresentation({
     });
 
     toolCalls.forEach((tool) => {
-      sourceEntries.push({ type: "tool", data: tool, timestamp: tool.timestamp });
-    });
-    logs.filter(shouldIncludeConversationTranscriptLog).forEach((logEntry) => {
-      sourceEntries.push({ type: "log", data: logEntry, timestamp: logEntry.timestamp });
-    });
-    sourceEntries.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
-    const annotatedSourceEntries = annotateReasoningBoundaries(sourceEntries);
-    const reasoningEntriesById = new Map<string, Extract<EntryBase, { type: "log" }>>();
-    annotatedSourceEntries.forEach((sourceEntry) => {
-      if (sourceEntry.type === "log" && isReasoningLogEntry(sourceEntry.data)) {
-        reasoningEntriesById.set(sourceEntry.data.id, sourceEntry);
-      }
-    });
-
-    const result: EntryBase[] = [];
-
-    messages.forEach((msg) => {
-      if (msg.role === "assistant" && !isCountedAssistantResponse(msg)) {
-        return;
-      }
-      result.push({ type: "message", data: msg, timestamp: msg.timestamp });
-    });
-
-    toolCalls.forEach((tool) => {
-      result.push({
+      sourceEntries.push({
         type: hasToolCallImagePreview(tool) ? "tool-image" : "tool",
         data: tool,
         timestamp: tool.timestamp,
       });
     });
-
     logs.filter(shouldIncludeConversationTranscriptLog).forEach((logEntry) => {
-      if (isReasoningLogEntry(logEntry)) {
-        const content = logEntry.details?.["responseContent"];
-        if (typeof content === "string" && content.length > 0) {
-          const reasoningEntry = reasoningEntriesById.get(logEntry.id);
-          result.push({
-            type: "log",
-            data: logEntry,
-            timestamp: logEntry.timestamp,
-            reasoningGroupId: reasoningEntry?.reasoningGroupId,
-            reasoningEndTimestamp: reasoningEntry?.reasoningEndTimestamp,
-          });
-        }
-        return;
-      }
-
-      result.push({ type: "log", data: logEntry, timestamp: logEntry.timestamp });
+      sourceEntries.push({ type: "log", data: logEntry, timestamp: logEntry.timestamp });
     });
-
-    result.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+    sourceEntries.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+    const result = annotateReasoningBoundaries(sourceEntries).filter((entry) => {
+      if (entry.type === "message" && entry.data.role === "assistant") {
+        return isCountedAssistantResponse(entry.data);
+      }
+      if (entry.type === "log" && isReasoningLogEntry(entry.data)) {
+        const content = entry.data.details?.["responseContent"];
+        return typeof content === "string" && content.length > 0;
+      }
+      return true;
+    });
     return groupConsecutiveEntries(result, hasActiveWork);
   }, [hasActiveWork, logs, messages, toolCalls]);
 
@@ -297,21 +258,6 @@ const ConversationPresentation = memo(function ConversationPresentation({
                     showTimestamp={entry.showTimestamp}
                     showDate={entry.showDate}
                     spacingClass={spacingClass}
-                    toolPathDisplayRoot={toolPathDisplayRoot}
-                    onLoadToolDetails={onLoadToolDetails}
-                  />
-                );
-              } else if (entry.type === "tool") {
-                return (
-                  <ToolEntry
-                    key={`tool-${entry.data.id}`}
-                    data={entry.data}
-                    timestamp={entry.timestamp}
-                    showTimestamp={entry.showTimestamp}
-                    showDate={entry.showDate}
-                    spacingClass={spacingClass}
-                    isActive={hasActiveWork && index === visibleEntries.length - 1 && isToolCallInProgress(entry.data)}
-                    toolPathDisplayRoot={toolPathDisplayRoot}
                     onLoadToolDetails={onLoadToolDetails}
                   />
                 );

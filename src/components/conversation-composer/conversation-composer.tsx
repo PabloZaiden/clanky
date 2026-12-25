@@ -37,7 +37,6 @@ function ConversationComposerInner(
 ) {
   const {
     active,
-    attachmentsEnabled = true,
     modelEnabled = true,
     modelWorkspaceId,
     status,
@@ -87,13 +86,13 @@ function ConversationComposerInner(
     isBusy,
     restoreDraft,
   }), [hasDraft, isBusy, restoreDraft]);
-  const showVoicePanel = Boolean(voice && voice.status !== "idle");
+  const showVoicePanel = voice.status !== "idle";
   const hideForQuestionAnswer = questionAnswerInputFocused && isKeyboardVisible;
   const { surfaceRef, measureRef } = useComposerLayout(
     composerTextareaRef, message, !showVoicePanel && !hideForQuestionAnswer,
   );
   const audioOwner = useVoiceAudioOwner();
-  const canDictate = voice?.available && !audioOwner && !controlsDisabled;
+  const canDictate = voice.available && !audioOwner && !controlsDisabled;
   const voicePanelWasVisibleRef = useRef(false);
 
   useEffect(() => {
@@ -117,18 +116,16 @@ function ConversationComposerInner(
       data-short={viewportHeight < 235 || undefined}
     >
       {/* Keep preview URLs alive while dictation replaces the editor. */}
-      {attachmentsEnabled && (
-        <ImageAttachmentControl
-          ref={attachmentControlRef}
-          attachments={attachments}
-          onChange={setAttachments}
-          disabled={controlsDisabled || showVoicePanel}
-          showPreviewList={false}
-          showErrorText={false}
-          onErrorChange={setAttachmentError}
-        />
-      )}
-      {showVoicePanel && voice ? (
+      <ImageAttachmentControl
+        ref={attachmentControlRef}
+        attachments={attachments}
+        onChange={setAttachments}
+        disabled={controlsDisabled || showVoicePanel}
+        showPreviewList={false}
+        showErrorText={false}
+        onErrorChange={setAttachmentError}
+      />
+      {showVoicePanel ? (
         <VoiceListeningPanel voice={voice} />
       ) : (
         <form
@@ -193,13 +190,11 @@ function ConversationComposerInner(
                 <textarea ref={measureRef} readOnly aria-hidden="true" tabIndex={-1} />
               </div>
               <div className="clanky-composer-actions">
-                {attachmentsEnabled && (
-                  <button type="button" aria-label="Attach" title={attachmentLimitReached ? "Attachment limit reached" : "Attach"}
-                    disabled={controlsDisabled || attachmentLimitReached}
-                    onClick={() => attachmentControlRef.current?.openFilePicker()}>
-                    <PaperclipIcon size="h-5 w-5" />
-                  </button>
-                )}
+                <button type="button" aria-label="Attach" title={attachmentLimitReached ? "Attachment limit reached" : "Attach"}
+                  disabled={controlsDisabled || attachmentLimitReached}
+                  onClick={() => attachmentControlRef.current?.openFilePicker()}>
+                  <PaperclipIcon size="h-5 w-5" />
+                </button>
                 <ConversationTemplateSelector
                   selectedTemplate={selectedTemplate}
                   onChange={setSelectedTemplate}
@@ -226,13 +221,11 @@ function ConversationComposerInner(
                   />
                 )}
                 <div className="flex-1" />
-                {voice && (
-                  <button type="button" aria-label="Dictate" title="Dictate" disabled={!canDictate}
-                    onClick={() => void voice.start()}>
-                    <MicrophoneIcon size="h-5 w-5" />
-                  </button>
-                )}
-                {active && !hasContent && props.onInterrupt ? (
+                <button type="button" aria-label="Dictate" title="Dictate" disabled={!canDictate}
+                  onClick={() => void voice.start()}>
+                  <MicrophoneIcon size="h-5 w-5" />
+                </button>
+                {active && !hasContent ? (
                   <FocusPreservingButton
                     type="button"
                     onClick={() => void handleInterrupt()}

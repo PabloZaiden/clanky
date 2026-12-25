@@ -133,7 +133,7 @@ export interface WorkingGroupEntryBase {
 }
 
 export type GroupedEntryBase =
-  | EntryBase
+  | Exclude<EntryBase, { type: "tool" }>
   | ToolGroupEntryBase
   | ReasoningGroupEntryBase
   | WorkingGroupEntryBase;

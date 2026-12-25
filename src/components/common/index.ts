@@ -5,7 +5,6 @@ export {
   Badge,
   StatusBadge,
   formatStatusLabel,
-  type BadgeProps,
   type BadgeVariant,
 } from "@pablozaiden/webapp/web";
 export {
@@ -55,9 +54,7 @@ export {
   UploadIcon,
   VideoCameraIcon,
   WrapTextIcon,
-  type IconProps,
 } from "./Icons";
-export { ProviderIcon, getProviderIconKind, type ProviderIconKind } from "./ProviderIcon";
+export { ProviderIcon } from "./ProviderIcon";
 export { WorkspaceIconMark, WorkspaceIdentity } from "./WorkspaceIdentity";
-export { CollapsibleSection, type CollapsibleSectionProps } from "./CollapsibleSection";
 export { PASSWORD_INPUT_PROPS } from "./passwordInputProps";

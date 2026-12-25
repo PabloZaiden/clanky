@@ -5,7 +5,6 @@ import { getDiffFileStatusPresentation } from "../common/diff-file-status";
 import { DiffPatchViewer } from "../common/diff-patch-viewer";
 import { HighlightedJsonBlock } from "./highlighted-json-block";
 import { LazyDetails } from "./lazy-details";
-import { formatTime } from "./utils";
 import { ActivityIndicator } from "./activity-indicator";
 import { HarnessToolActivity } from "../harness-activity";
 import { ToolKindIcon } from "./tool-kind-icon";
@@ -19,10 +18,6 @@ import {
 
 interface ToolEntryProps {
   data: ToolCallDisplayData;
-  timestamp: string;
-  showTimestamp: boolean;
-  showDate: boolean;
-  spacingClass: string;
   isActive?: boolean;
   toolPathDisplayRoot?: string;
   onLoadToolDetails?: (toolCallId: string) => Promise<ToolCallData | null>;
@@ -52,12 +47,9 @@ function hasMeaningfulToolValue(value: unknown): boolean {
   return true;
 }
 
-function ApplyPatchBlockView({ block }: { block: Extract<ToolDetailBlock, { type: "patch" }> }) {
-  return (
-    <div className="space-y-2" data-tool-block="patch">
-      {block.title && (
-        <div className="text-[11px] uppercase tracking-[0.22em] text-gray-500">{block.title}</div>
-      )}
+function ToolDetailBlockBody({ block }: { block: ToolDetailBlock }) {
+  if (block.type === "patch") {
+    return (
       <div className="space-y-2">
         {block.files.map((file, index) => {
           const statusPresentation = getDiffFileStatusPresentation(file.status);
@@ -91,76 +83,46 @@ function ApplyPatchBlockView({ block }: { block: Extract<ToolDetailBlock, { type
           );
         })}
       </div>
-    </div>
-  );
-}
+    );
+  }
 
-function ToolDetailBlockView({ block }: { block: ToolDetailBlock }) {
   if (block.type === "rows") {
     return (
-      <div className="space-y-2" data-tool-block="rows">
-        {block.title && (
-          <div className="text-[11px] uppercase tracking-[0.22em] text-gray-500">{block.title}</div>
-        )}
-        <dl className="space-y-2">
-          {block.rows.map((row, index) => (
-            <div key={`${row.label}-${row.value}-${index}`} className="grid gap-1 sm:grid-cols-[9rem,minmax(0,1fr)] sm:gap-3">
-              <dt className="text-[11px] uppercase tracking-[0.18em] text-gray-500">{row.label}</dt>
-              <dd className="min-w-0 break-words text-base leading-6 text-gray-900 dark:text-gray-100">{row.value}</dd>
-            </div>
-          ))}
-        </dl>
-      </div>
+      <dl className="space-y-2">
+        {block.rows.map((row, index) => (
+          <div key={`${row.label}-${row.value}-${index}`} className="grid gap-1 sm:grid-cols-[9rem,minmax(0,1fr)] sm:gap-3">
+            <dt className="text-[11px] uppercase tracking-[0.18em] text-gray-500">{row.label}</dt>
+            <dd className="min-w-0 break-words text-base leading-6 text-gray-900 dark:text-gray-100">{row.value}</dd>
+          </div>
+        ))}
+      </dl>
     );
   }
 
   if (block.type === "list") {
     return (
-      <div className="space-y-2" data-tool-block="list">
-        {block.title && (
-          <div className="text-[11px] uppercase tracking-[0.22em] text-gray-500">{block.title}</div>
-        )}
-        <ul className="space-y-1 rounded-md border border-gray-200 bg-gray-50/80 p-3 text-base leading-6 text-gray-900 dark:border-white/10 dark:bg-white/[0.03] dark:text-gray-100">
-          {block.items.map((item, index) => (
-            <li key={`${item}-${index}`} className="break-words">{item}</li>
-          ))}
-        </ul>
-      </div>
+      <ul className="space-y-1 rounded-md border border-gray-200 bg-gray-50/80 p-3 text-base leading-6 text-gray-900 dark:border-white/10 dark:bg-white/[0.03] dark:text-gray-100">
+        {block.items.map((item, index) => (
+          <li key={`${item}-${index}`} className="break-words">{item}</li>
+        ))}
+      </ul>
     );
   }
 
   if (block.type === "json") {
-    return (
-      <div className="space-y-2" data-tool-block="json">
-        {block.title && (
-          <div className="text-[11px] uppercase tracking-[0.22em] text-gray-500">{block.title}</div>
-        )}
-        <HighlightedJsonBlock value={block.value} />
-      </div>
-    );
+    return <HighlightedJsonBlock value={block.value} />;
   }
 
-  if (block.type === "text") {
-    return (
-      <div className="space-y-2" data-tool-block="text">
-        {block.title && (
-          <div className="text-[11px] uppercase tracking-[0.22em] text-gray-500">{block.title}</div>
-        )}
-        <RenderedContent output={block.content} />
-      </div>
-    );
-  }
+  return <HighlightedJsonBlock value={block.content} />;
+}
 
-  if (block.type === "patch") {
-    return <ApplyPatchBlockView block={block} />;
-  }
-
+function ToolDetailBlockView({ block }: { block: ToolDetailBlock }) {
   return (
-    <div className="space-y-2" data-tool-block="code">
+    <div className="space-y-2" data-tool-block={block.type}>
       {block.title && (
         <div className="text-[11px] uppercase tracking-[0.22em] text-gray-500">{block.title}</div>
       )}
-      <HighlightedJsonBlock value={block.content} />
+      <ToolDetailBlockBody block={block} />
     </div>
   );
 }
@@ -177,10 +139,6 @@ function ToolDetailSection({ blocks }: { blocks: ToolDetailBlock[] }) {
 
 export const ToolEntry = memo(function ToolEntry({
   data: tool,
-  timestamp,
-  showTimestamp,
-  showDate,
-  spacingClass,
   isActive = false,
   toolPathDisplayRoot,
   onLoadToolDetails,
@@ -331,17 +289,12 @@ export const ToolEntry = memo(function ToolEntry({
 
   return (
     <div
-      className={`group ${spacingClass}`.trim()}
+      className="group"
       data-entry-type="tool"
       data-tool-kind={meta.kind}
       data-tool-status={tool.status}
     >
       <HarnessToolActivity toolIds={[tool.id]} />
-      {showTimestamp && (
-        <time className="mb-0.5 block text-[11px] text-[var(--wapp-muted)]" dateTime={timestamp}>
-          {formatTime(timestamp, showDate)}
-        </time>
-      )}
       <div className="min-w-0 w-full">
         {canExpand ? (
           <LazyDetails

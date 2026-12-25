@@ -22,8 +22,6 @@ interface RuntimeFieldsProps {
   unavailableInitialTarget?: ExecutionHostDescriptor;
   initialExecutionHost: ExecutionHostRef | null;
   initialDedicatedWorker: boolean;
-  dedicatedWorkerSelected: boolean;
-  dedicatedWorkerActive: boolean;
   updateAdapter: (adapter: HarnessAdapter) => void;
   updateExecutionHost: (host: string) => void;
 }
@@ -31,7 +29,7 @@ interface RuntimeFieldsProps {
 export function RuntimeFields({
   children, layout, adapter, supportedAdapters, adapterAvailabilityError, executionHost,
   loading, selectableTargets, unavailableInitialTarget, initialExecutionHost,
-  initialDedicatedWorker, dedicatedWorkerSelected, dedicatedWorkerActive,
+  initialDedicatedWorker,
   updateAdapter, updateExecutionHost,
 }: RuntimeFieldsProps) {
   const unavailable = unavailableInitialTarget && executionHost
@@ -44,14 +42,13 @@ export function RuntimeFields({
   const hostProps = {
     id: "execution-host",
     required: true,
-    value: executionHost ? serializeExecutionHostRef(executionHost) : dedicatedWorkerActive ? "workspace-worker" : "",
+    value: executionHost ? serializeExecutionHostRef(executionHost) : "",
     disabled: loading,
     onChange: (event: ChangeEvent<HTMLSelectElement>) => updateExecutionHost(event.currentTarget.value),
   };
   const hostOptions = (
     <>
       <option value="" disabled>{loading ? "Loading execution hosts..." : "Select an execution host"}</option>
-      {dedicatedWorkerSelected && !initialDedicatedWorker ? <option value="workspace-worker">Dedicated worker</option> : null}
       {initialDedicatedWorker && initialExecutionHost ? <option value={serializeExecutionHostRef(initialExecutionHost)}>Dedicated worker</option> : null}
       {unavailableInitialTarget ? <option value={serializeExecutionHostRef(unavailableInitialTarget.ref)} disabled>{unavailableInitialTarget.name} - unavailable</option> : null}
       {selectableTargets.map((target) => <option key={serializeExecutionHostRef(target.ref)} value={serializeExecutionHostRef(target.ref)}>{target.name}</option>)}

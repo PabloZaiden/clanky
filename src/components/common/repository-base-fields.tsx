@@ -52,21 +52,21 @@ export function RepositoryBaseFields({ workspace, value, onChange, preferences =
         const directDisabled = !directBranch
           || directBranch.checking
           || (!useSelectedBranch && (!directBranch.supported || !effectiveRef));
+        const setBase = (nextRef: string, direct: boolean) => {
+          const other = value.filter((base) => base.repository !== repository.name);
+          onChange(nextRef
+            ? [...other, {
+              repository: repository.name,
+              identity: repository.identity,
+              ref: nextRef,
+              ...(direct ? { useSelectedBranch: true } : {}),
+            }]
+            : other);
+        };
         return (
           <div key={repository.name} className="space-y-2">
             <SelectField id={`${id}-${index}`} label={repository.name} value={ref}
-              onChange={(event) => {
-                const next = event.currentTarget.value;
-                const other = value.filter((base) => base.repository !== repository.name);
-                onChange(next
-                  ? [...other, {
-                    repository: repository.name,
-                    identity: repository.identity,
-                    ref: next,
-                    ...(useSelectedBranch ? { useSelectedBranch: true } : {}),
-                  }]
-                  : other);
-              }}>
+              onChange={(event) => setBase(event.currentTarget.value, useSelectedBranch)}>
               <option value="">{inheritedRef ? `Inherit (${branchLabel(inheritedRef)})` : "Inherit (no default branch found)"}</option>
               {ref && !repository.refs.includes(ref) ? <option value={ref}>{branchLabel(ref)} (unavailable)</option> : null}
               {repository.refs.map((branch) => (
@@ -83,24 +83,8 @@ export function RepositoryBaseFields({ workspace, value, onChange, preferences =
                   disabled={directDisabled}
                   onChange={(event) => {
                     const checked = event.currentTarget.checked;
-                    const other = value.filter((base) => base.repository !== repository.name);
-                    if (checked) {
-                      if (!effectiveRef) return;
-                      onChange([...other, {
-                        repository: repository.name,
-                        identity: repository.identity,
-                        ref: effectiveRef,
-                        useSelectedBranch: true,
-                      }]);
-                    } else if (ref) {
-                      onChange([...other, {
-                        repository: repository.name,
-                        identity: repository.identity,
-                        ref,
-                      }]);
-                    } else {
-                      onChange(other);
-                    }
+                    if (checked && !effectiveRef) return;
+                    setBase(checked ? effectiveRef : ref, checked);
                   }}
                   className="h-4 w-4 rounded border-gray-300 text-gray-700 focus:ring-gray-500 disabled:opacity-60 dark:border-gray-600 dark:bg-neutral-700"
                 />

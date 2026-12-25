@@ -96,31 +96,16 @@ export function getTerminalSessionStatusLabel(status: TerminalSessionStatus): st
 
 export function getProvisioningStatusBadgeVariant(status: ProvisioningJobStatus): BadgeVariant {
   switch (status) {
-    case "running":
-    case "verifying":
-    case "pending": return "running";
-    case "completed": return "completed";
-    case "failed":
-    case "connection_failed": return "failed";
-    case "not_started":
-    case "unconfirmed":
     case "cancelled": return "warning";
-    case "interrupted": return "warning";
+    default: return getWorkerUpdateStatusBadgeVariant(status);
   }
 }
 
 export function getProvisioningStatusLabel(status: ProvisioningJobStatus): string {
   switch (status) {
-    case "pending": return "Pending";
-    case "running": return "Running";
     case "verifying": return "Verifying recovery";
-    case "completed": return "Completed";
-    case "failed": return "Failed";
-    case "connection_failed": return "Could not connect";
-    case "not_started": return "Not started";
-    case "unconfirmed": return "Outcome unconfirmed";
     case "cancelled": return "Cancelled";
-    case "interrupted": return "Interrupted";
+    default: return getWorkerUpdateStatusLabel(status);
   }
 }
 
@@ -162,37 +147,18 @@ export function getWorkerUpdateStatusLabel(status: WorkerUpdateJobStatus): strin
 
 export function getWorkerUpdateStepStatusBadgeVariant(status: WorkerUpdateStepStatus): BadgeVariant {
   switch (status) {
-    case "pending":
-      return "default";
-    case "running":
-    case "connecting":
-    case "verifying":
-      return "running";
-    case "succeeded":
-      return "completed";
-    case "connection_failed":
-    case "failed":
-      return "failed";
-    case "skipped":
-    case "not_started":
-    case "interrupted":
-    case "unconfirmed":
-      return "warning";
+    case "pending": return "default";
+    case "succeeded": return "completed";
+    case "skipped": return "warning";
+    default: return getWorkerUpdateStatusBadgeVariant(status);
   }
 }
 
 export function getWorkerUpdateStepStatusLabel(status: WorkerUpdateStepStatus): string {
   switch (status) {
-    case "pending": return "Pending";
-    case "connecting": return "Connecting";
-    case "running": return "Running";
     case "verifying": return "Verifying";
     case "succeeded": return "Succeeded";
-    case "not_started": return "Not started";
-    case "connection_failed": return "Could not connect";
-    case "failed": return "Failed";
-    case "interrupted": return "Interrupted";
     case "skipped": return "Skipped";
-    case "unconfirmed": return "Outcome unconfirmed";
+    default: return getWorkerUpdateStatusLabel(status);
   }
 }

@@ -1,19 +1,18 @@
 import { useCallback, useState } from "react";
 import type React from "react";
 import type { Terminal } from "@xterm/xterm";
+import { writeTextToClipboard } from "../../utils";
 
 interface UseClipboardParams {
   terminalRef: React.MutableRefObject<Terminal | null>;
   focusTerminal: () => void;
   showErrorToast: (message: string) => void;
-  copyTextToClipboard: (text: string) => Promise<void>;
 }
 
 export function useClipboard({
   terminalRef,
   focusTerminal,
   showErrorToast,
-  copyTextToClipboard,
 }: UseClipboardParams) {
   const [hasSelectedTerminalText, setHasSelectedTerminalText] = useState(false);
   const [pendingTerminalClipboardText, setPendingTerminalClipboardText] = useState<string | null>(null);
@@ -22,10 +21,8 @@ export function useClipboard({
     setHasSelectedTerminalText(Boolean(terminalRef.current?.hasSelection()));
   }, [terminalRef]);
 
-  const clearSelectedTerminalText = useCallback((options?: { clearTerminalSelection?: boolean }) => {
-    if (options?.clearTerminalSelection ?? true) {
-      terminalRef.current?.clearSelection();
-    }
+  const clearSelectedTerminalText = useCallback(() => {
+    terminalRef.current?.clearSelection();
     setHasSelectedTerminalText(false);
   }, [terminalRef]);
 
@@ -34,7 +31,7 @@ export function useClipboard({
     options?: { userInitiated?: boolean },
   ) => {
     try {
-      await copyTextToClipboard(text);
+      await writeTextToClipboard(text);
       setPendingTerminalClipboardText(null);
     } catch (error) {
       setPendingTerminalClipboardText(text);
@@ -44,7 +41,7 @@ export function useClipboard({
     } finally {
       focusTerminal();
     }
-  }, [copyTextToClipboard, focusTerminal, showErrorToast]);
+  }, [focusTerminal, showErrorToast]);
 
   const retryPendingTerminalClipboardCopy = useCallback(() => {
     if (!pendingTerminalClipboardText) {
@@ -65,7 +62,6 @@ export function useClipboard({
 
   return {
     hasSelectedTerminalText,
-    setHasSelectedTerminalText,
     pendingTerminalClipboardText,
     setPendingTerminalClipboardText,
     syncTerminalSelectionState,

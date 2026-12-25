@@ -20,10 +20,6 @@ function savedIconUrl(workspace: Workspace, icon: WorkspaceIconMetadataResponse)
   }`;
 }
 
-function candidatePreviewUrl(workspaceId: string, path: string): string {
-  return workspaceIconCandidatePath(workspaceId, path);
-}
-
 export function WorkspaceIconSection({ workspace, icon, change, onChange, onLoadingChange }: WorkspaceIconSectionProps) {
   const uploadInputRef = useRef<HTMLInputElement>(null);
   const discoveryControllerRef = useRef<AbortController | null>(null);
@@ -231,7 +227,7 @@ export function WorkspaceIconSection({ workspace, icon, change, onChange, onLoad
             {candidates.candidates.map((candidate) => (
               <DataListRow key={candidate.path} title={<span className="flex min-w-0 items-center gap-3">
                 <ResourceImage className="h-8 w-8 shrink-0 rounded object-contain"
-                  src={candidatePreviewUrl(workspace.id, candidate.path)}
+                  src={workspaceIconCandidatePath(workspace.id, candidate.path)}
                   alt=""
                   loading="lazy"
                   decoding="async"

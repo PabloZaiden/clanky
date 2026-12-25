@@ -1,22 +1,25 @@
 import type { ToolCallRecord } from "./tool-call";
 
-export type ToolCallKind =
-  | "view"
-  | "edit"
-  | "glob"
-  | "rg"
-  | "apply_patch"
-  | "bash"
-  | "read_bash"
-  | "write_bash"
-  | "sql"
-  | "github_mcp"
-  | "web_fetch"
-  | "web_search"
-  | "todo"
-  | "skill"
-  | "rubber_duck"
-  | "unknown";
+export const TOOL_CALL_KINDS = [
+  "view",
+  "edit",
+  "glob",
+  "rg",
+  "apply_patch",
+  "bash",
+  "read_bash",
+  "write_bash",
+  "sql",
+  "github_mcp",
+  "web_fetch",
+  "web_search",
+  "todo",
+  "skill",
+  "rubber_duck",
+  "unknown",
+] as const;
+
+export type ToolCallKind = typeof TOOL_CALL_KINDS[number];
 
 export interface ToolCallPresentationContext {
   pathDisplayRoot?: string;
@@ -58,14 +61,14 @@ function getFileTargetField(input: Record<string, unknown>): string | undefined 
   return getStringField(input, "path") ?? getStringField(input, "filePath");
 }
 
-function isViewRange(value: unknown): value is [number, number] {
+export function isViewRange(value: unknown): value is [number, number] {
   return Array.isArray(value)
     && value.length === 2
     && typeof value[0] === "number"
     && typeof value[1] === "number";
 }
 
-function getPathsField(input: Record<string, unknown>): string[] | undefined {
+export function getPathsField(input: Record<string, unknown>): string[] | undefined {
   const value = input["paths"];
   if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string")) {
     return undefined;
@@ -317,7 +320,7 @@ function parsePatchFileLabels(input: string): PatchFileLabel[] {
   return files;
 }
 
-function getPatchInput(tool: ToolCallRecord): string | undefined {
+export function getPatchInput(tool: ToolCallRecord): string | undefined {
   if (typeof tool.input === "string" && tool.input.startsWith("*** Begin Patch")) {
     return tool.input;
   }
@@ -426,7 +429,7 @@ export function inferToolCallKind(tool: ToolCallRecord): ToolCallKind {
   return "unknown";
 }
 
-function getOptionalPath(path: string | undefined, context: ToolCallPresentationContext): string | undefined {
+export function getOptionalPath(path: string | undefined, context: ToolCallPresentationContext): string | undefined {
   return path ? formatToolPathForDisplay(path, context.pathDisplayRoot) : undefined;
 }
 

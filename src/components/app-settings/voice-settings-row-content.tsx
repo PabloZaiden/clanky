@@ -29,8 +29,8 @@ import {
 } from "@/shared";
 import type { UseVoiceSettingsResult } from "../../hooks";
 import { apiRequest } from "../../lib/api-client";
-import { PASSWORD_INPUT_PROPS } from "../common";
-import { EyeIcon, EyeOffIcon } from "../server-settings-form/icons";
+import { PASSWORD_INPUT_PROPS, PreviewIcon } from "../common";
+import { EyeOffIcon } from "../server-settings-form/icons";
 import { SettingsError } from "./settings-row-controls";
 
 const LIVE_VOICE_GROUPS: ReadonlyArray<{ language: string; options: readonly LiveVoiceOption[] }> = (() => {
@@ -136,7 +136,7 @@ function ApiKeyField({
           title={toggleLabel}
           onClick={onToggleReveal}
         >
-          {revealed ? <EyeOffIcon className="h-4 w-4" /> : <EyeIcon className="h-4 w-4" />}
+          {revealed ? <EyeOffIcon className="h-4 w-4" /> : <PreviewIcon />}
         </IconButton>
       </div>
       {error ? (

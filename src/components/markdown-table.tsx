@@ -59,22 +59,7 @@ function getColumnAlignment(cell: HTMLTableCellElement | undefined): string {
 }
 
 export function tableElementToMarkdown(table: HTMLTableElement): string {
-  const headRows = Array.from(table.tHead?.rows ?? []);
-  const bodyRows = Array.from(table.tBodies).flatMap((section) => Array.from(section.rows));
-  const footRows = Array.from(table.tFoot?.rows ?? []);
-
-  let headerRow = headRows[0];
-  let dataRows: HTMLTableRowElement[] = [
-    ...headRows.slice(1),
-    ...bodyRows,
-    ...footRows,
-  ];
-
-  if (!headerRow) {
-    const allRows = Array.from(table.rows);
-    headerRow = allRows[0];
-    dataRows = allRows.slice(1);
-  }
+  const [headerRow, ...dataRows] = Array.from(table.rows);
 
   if (!headerRow) {
     return "";

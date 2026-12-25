@@ -96,10 +96,7 @@ export function getPublicFaviconUrl(url: URL, size = 32): string | null {
   return `https://t2.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&nfrp=2&url=${encodeURIComponent(`http://${url.hostname}`)}&size=${size}`;
 }
 
-export function parseGitHubUrl(url: URL): ParsedGitHubLink | null {
-  if (!isGitHubHost(url.hostname)) {
-    return null;
-  }
+function parseGitHubUrl(url: URL): ParsedGitHubLink | null {
   const segments = url.pathname.split("/").filter(Boolean).map((segment) => {
     try {
       return decodeURIComponent(segment);
@@ -107,10 +104,6 @@ export function parseGitHubUrl(url: URL): ParsedGitHubLink | null {
       return segment;
     }
   });
-
-  if (segments.length < 2) {
-    return null;
-  }
 
   const [owner, repo, section, fourth, fifth, ...rest] = segments;
   if (!owner || !repo || GITHUB_RESERVED_ROOTS.has(owner.toLowerCase())) {

@@ -50,6 +50,19 @@ function makeHeaderRow(name = "", value = ""): CustomHeaderRow {
   return { id: nextHeaderRowId++, name, value };
 }
 
+function collectCredentials(rows: CustomHeaderRow[], originalNames: string[] = []) {
+  const values: Record<string, string> = {};
+  const keptNames = new Set<string>();
+  for (const row of rows) {
+    const key = row.name.trim();
+    if (!key) continue;
+    keptNames.add(key);
+    if (row.value.length > 0) values[key] = row.value;
+  }
+  const removed = originalNames.filter((name) => !keptNames.has(name));
+  return { values, removed };
+}
+
 function parseScopes(raw: string): string[] | undefined {
   const scopes = raw
     .split(/[\s,]+/)
@@ -299,11 +312,7 @@ export function WorkspaceMcpServerEditorModal({
     if (authMode !== "oauth") return undefined;
     const oauth: NonNullable<CreateWorkspaceMcpServerRequest["oauth"]> = {};
     if (clientId.trim()) oauth.clientId = clientId.trim();
-    if (clearClientSecret) {
-      oauth.clientSecret = null;
-    } else if (clientSecret.length > 0) {
-      oauth.clientSecret = clientSecret;
-    }
+    if (clientSecret.length > 0) oauth.clientSecret = clientSecret;
     const scopes = parseScopes(scopesText);
     if (scopes) oauth.scopes = scopes;
     if (issuer.trim()) oauth.issuer = issuer.trim();
@@ -345,19 +354,9 @@ export function WorkspaceMcpServerEditorModal({
 
   function buildCredentialsPayload(): UpdateWorkspaceMcpServerRequest["credentials"] {
     if (transport === "stdio") {
-      const env: Record<string, string> = {};
-      const keptNames = new Set<string>();
-      for (const row of envRows) {
-        const key = row.name.trim();
-        if (!key) continue;
-        keptNames.add(key);
-        if (row.value.length > 0) {
-          env[key] = row.value;
-        }
-      }
-      const removeEnvVarNames = isEditing && server.transport === "stdio"
-        ? (server.stdio?.envVarNames ?? []).filter((existingName) => !keptNames.has(existingName))
-        : [];
+      const { values: env, removed: removeEnvVarNames } = collectCredentials(
+        envRows, server?.transport === "stdio" ? server.stdio?.envVarNames : undefined,
+      );
       const hasEnv = Object.keys(env).length > 0;
       const hasRemovals = removeEnvVarNames.length > 0;
       if (!hasEnv && !hasRemovals) return undefined;
@@ -387,19 +386,9 @@ export function WorkspaceMcpServerEditorModal({
       return undefined;
     }
     if (authMode === "custom_headers") {
-      const headers: Record<string, string> = {};
-      const keptNames = new Set<string>();
-      for (const row of headerRows) {
-        const key = row.name.trim();
-        if (!key) continue;
-        keptNames.add(key);
-        if (row.value.length > 0) {
-          headers[key] = row.value;
-        }
-      }
-      const removeHeaderNames = isEditing && server.authMode === "custom_headers"
-        ? (server.customHeaderNames ?? []).filter((existingName) => !keptNames.has(existingName))
-        : [];
+      const { values: headers, removed: removeHeaderNames } = collectCredentials(
+        headerRows, server?.authMode === "custom_headers" ? server.customHeaderNames : undefined,
+      );
       const hasHeaders = Object.keys(headers).length > 0;
       const hasRemovals = removeHeaderNames.length > 0;
       if (!hasHeaders && !hasRemovals) return undefined;
@@ -544,7 +533,98 @@ export function WorkspaceMcpServerEditorModal({
     void save(false);
   }
 
+  function renderCredentialRows(kind: "env" | "header") {
+    const isEnv = kind === "env";
+    const rows = isEnv ? envRows : headerRows;
+    const setRows = isEnv ? setEnvRows : setHeaderRows;
+
+    function updateRow(id: number, field: "name" | "value", value: string): void {
+      setRows((current) => current.map((item) => item.id === id ? { ...item, [field]: value } : item));
+    }
+
+    return (
+      <div className="space-y-2">
+        {rows.map((row) => {
+          const canKeepValue = isEnv
+            ? server?.transport === "stdio" && server.stdio?.envVarNames?.includes(row.name.trim())
+            : canKeepCredentials;
+          return (
+            <div key={row.id} className="flex flex-wrap items-end gap-2">
+              <div className="min-w-0 flex-1">
+                <TextField
+                  label={isEnv ? "Env Variable" : "Header"}
+                  placeholder={isEnv ? "API_TOKEN" : "X-Api-Key"}
+                  value={row.name}
+                  onChange={(event) => updateRow(row.id, "name", event.currentTarget.value)}
+                  disabled={saving}
+                />
+              </div>
+              <div className="min-w-0 flex-1">
+                <TextField
+                  label={canKeepValue ? "Value (leave blank to keep)" : "Value"}
+                  type="password"
+                  value={row.value}
+                  onChange={(event) => updateRow(row.id, "value", event.currentTarget.value)}
+                  disabled={saving}
+                  {...PASSWORD_INPUT_PROPS}
+                />
+              </div>
+              {isEnv || rows.length > 1 ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setRows((current) => current.filter((item) => item.id !== row.id))}
+                  disabled={saving}
+                >
+                  Remove
+                </Button>
+              ) : null}
+            </div>
+          );
+        })}
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          onClick={() => setRows((current) => [...current, makeHeaderRow()])}
+          disabled={saving}
+        >
+          {isEnv ? "Add Environment Variable" : "Add Header"}
+        </Button>
+      </div>
+    );
+  }
+
   const formId = "workspace-mcp-server-editor-form";
+  const nameField = (
+    <TextField
+      id="mcp-server-name"
+      label="Name"
+      required
+      maxLength={100}
+      placeholder="My MCP Server"
+      value={name}
+      onChange={(event) => setName(event.currentTarget.value)}
+      disabled={saving}
+    />
+  );
+  const enabledField = (
+    <SettingsFieldRow
+      title="Enabled"
+      labelFor="mcp-server-enabled"
+      content={
+        <CheckboxField
+          id="mcp-server-enabled"
+          label=""
+          aria-label="Enable MCP server"
+          checked={enabled}
+          onChange={(event) => setEnabled(event.currentTarget.checked)}
+          disabled={saving}
+        />
+      }
+    />
+  );
 
   return (
     <Modal
@@ -591,16 +671,7 @@ export function WorkspaceMcpServerEditorModal({
 
         {transport === "stdio" ? (
           <>
-            <TextField
-              id="mcp-server-name"
-              label="Name"
-              required
-              maxLength={100}
-              placeholder="My MCP Server"
-              value={name}
-              onChange={(event) => setName(event.currentTarget.value)}
-              disabled={saving}
-            />
+            {nameField}
 
             <TextField
               id="mcp-stdio-command"
@@ -630,73 +701,8 @@ export function WorkspaceMcpServerEditorModal({
               disabled={saving}
             />
 
-            <SettingsFieldRow
-              title="Enabled"
-              labelFor="mcp-server-enabled"
-              content={
-                <CheckboxField
-                  id="mcp-server-enabled"
-                  label=""
-                  aria-label="Enable MCP server"
-                  checked={enabled}
-                  onChange={(event) => setEnabled(event.currentTarget.checked)}
-                  disabled={saving}
-                />
-              }
-            />
-
-            <div className="space-y-2">
-              {envRows.map((row) => {
-                const isExistingEnv = isEditing
-                  && server.transport === "stdio"
-                  && Boolean(server.stdio?.envVarNames?.includes(row.name.trim()));
-                return (
-                  <div key={row.id} className="flex flex-wrap items-end gap-2">
-                    <div className="min-w-0 flex-1">
-                      <TextField
-                        label="Env Variable"
-                        placeholder="API_TOKEN"
-                        value={row.name}
-                        onChange={(event) => setEnvRows((current) => current.map((item) => (
-                          item.id === row.id ? { ...item, name: event.currentTarget.value } : item
-                        )))}
-                        disabled={saving}
-                      />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <TextField
-                        label={isExistingEnv ? "Value (leave blank to keep)" : "Value"}
-                        type="password"
-                        value={row.value}
-                        onChange={(event) => setEnvRows((current) => current.map((item) => (
-                          item.id === row.id ? { ...item, value: event.currentTarget.value } : item
-                        )))}
-                        disabled={saving}
-                        {...PASSWORD_INPUT_PROPS}
-                      />
-                    </div>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => setEnvRows((current) => current.filter((item) => item.id !== row.id))}
-                      disabled={saving}
-                    >
-                      Remove
-                    </Button>
-                  </div>
-                );
-              })}
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                onClick={() => setEnvRows((current) => [...current, makeHeaderRow()])}
-                disabled={saving}
-              >
-                Add Environment Variable
-              </Button>
-            </div>
+            {enabledField}
+            {renderCredentialRows("env")}
           </>
         ) : (
           <>
@@ -749,31 +755,8 @@ export function WorkspaceMcpServerEditorModal({
               </div>
             ) : null}
 
-            <TextField
-              id="mcp-server-name"
-              label="Name"
-              required
-              maxLength={100}
-              placeholder="My MCP Server"
-              value={name}
-              onChange={(event) => setName(event.currentTarget.value)}
-              disabled={saving}
-            />
-
-            <SettingsFieldRow
-              title="Enabled"
-              labelFor="mcp-server-enabled"
-              content={
-                <CheckboxField
-                  id="mcp-server-enabled"
-                  label=""
-                  aria-label="Enable MCP server"
-                  checked={enabled}
-                  onChange={(event) => setEnabled(event.currentTarget.checked)}
-                  disabled={saving}
-                />
-              }
-            />
+            {nameField}
+            {enabledField}
 
             <SelectField
               id="mcp-server-auth-mode"
@@ -825,57 +808,7 @@ export function WorkspaceMcpServerEditorModal({
               />
             ) : null}
 
-            {authMode === "custom_headers" ? (
-              <div className="space-y-2">
-                {headerRows.map((row) => (
-                  <div key={row.id} className="flex flex-wrap items-end gap-2">
-                    <div className="min-w-0 flex-1">
-                      <TextField
-                        label="Header"
-                        placeholder="X-Api-Key"
-                        value={row.name}
-                        onChange={(event) => setHeaderRows((current) => current.map((item) => (
-                          item.id === row.id ? { ...item, name: event.currentTarget.value } : item
-                        )))}
-                        disabled={saving}
-                      />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <TextField
-                        label={canKeepCredentials ? "Value (leave blank to keep)" : "Value"}
-                        type="password"
-                        value={row.value}
-                        onChange={(event) => setHeaderRows((current) => current.map((item) => (
-                          item.id === row.id ? { ...item, value: event.currentTarget.value } : item
-                        )))}
-                        disabled={saving}
-                        {...PASSWORD_INPUT_PROPS}
-                      />
-                    </div>
-                    {headerRows.length > 1 ? (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => setHeaderRows((current) => current.filter((item) => item.id !== row.id))}
-                        disabled={saving}
-                      >
-                        Remove
-                      </Button>
-                    ) : null}
-                  </div>
-                ))}
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => setHeaderRows((current) => [...current, makeHeaderRow()])}
-                  disabled={saving}
-                >
-                  Add Header
-                </Button>
-              </div>
-            ) : null}
+            {authMode === "custom_headers" ? renderCredentialRows("header") : null}
 
             {authMode === "oauth" ? (
               <div className="space-y-2">

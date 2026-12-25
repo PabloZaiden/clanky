@@ -69,7 +69,4 @@ export const CompleteFileExplorerUploadRequestSchema = z.object({
   startDirectory: FileExplorerStartDirectorySchema.nullable().optional(),
 });
 
-export const CancelFileExplorerUploadRequestSchema = z.object({
-  uploadId: z.string().trim().min(1, "uploadId is required"),
-  startDirectory: FileExplorerStartDirectorySchema.nullable().optional(),
-});
+export const CancelFileExplorerUploadRequestSchema = CompleteFileExplorerUploadRequestSchema;

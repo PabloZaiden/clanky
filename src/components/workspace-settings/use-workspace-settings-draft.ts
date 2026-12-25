@@ -33,17 +33,9 @@ function readDraft(workspace: Workspace): WorkspaceSettingsDraft {
   };
 }
 
-function runtimeSeed(draft: WorkspaceSettingsDraft) {
-  return {
-    settings: draft.settings,
-    executionHost: draft.executionHost,
-  };
-}
-
 export function useWorkspaceSettingsDraft(workspace: Workspace) {
   const [baseline, setBaseline] = useState(() => readDraft(workspace));
   const [draft, setDraft] = useState(baseline);
-  const [seed, setSeed] = useState(() => runtimeSeed(baseline));
   const [revision, setRevision] = useState(0);
   const [runtimeValid, setRuntimeValid] = useState(false);
   const [icon, setIcon] = useState(workspace.workspaceIcon);
@@ -60,7 +52,6 @@ export function useWorkspaceSettingsDraft(workspace: Workspace) {
   function replace(next: WorkspaceSettingsDraft): void {
     setBaseline(next);
     setDraft(next);
-    setSeed(runtimeSeed(next));
     setRevision((current) => current + 1);
     setRuntimeValid(false);
   }
@@ -111,7 +102,7 @@ export function useWorkspaceSettingsDraft(workspace: Workspace) {
   }
 
   return {
-    draft, dirty, settingsDirty, runtimeDirty, seed, revision, runtimeValid, patch, updateRuntime, reset, markSaved,
+    draft, dirty, settingsDirty, runtimeDirty, seed: baseline, revision, runtimeValid, patch, updateRuntime, reset, markSaved,
     icon, iconChange, setIconChange, markIconSaved,
   };
 }

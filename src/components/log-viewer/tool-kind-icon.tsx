@@ -1,7 +1,7 @@
 import { OutlineIcon } from "../common/Icons";
-import type { InferredToolKind } from "./tool-inference";
+import type { ToolCallKind } from "@/shared/tool-call-presentation";
 
-export type WorkRowIconKind = InferredToolKind | "reasoning";
+export type WorkRowIconKind = ToolCallKind | "reasoning";
 
 interface ToolKindIconProps {
   kind: WorkRowIconKind;

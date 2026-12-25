@@ -11,7 +11,6 @@ export interface TerminalScrollBuffer {
 export interface TerminalWheelInput {
   deltaY: number;
   deltaMode: number;
-  shiftKey: boolean;
 }
 
 export function hasTerminalScrollback(buffer: TerminalScrollBuffer): boolean {
@@ -79,13 +78,9 @@ export function attachTerminalScrollBehavior(terminal: Terminal): () => void {
       return true;
     }
 
-    const buffer = terminal.buffer.active;
     if (
       !shouldCaptureTerminalWheel({
-        buffer: {
-          type: buffer.type,
-          baseY: buffer.baseY,
-        },
+        buffer: terminal.buffer.active,
         mouseTrackingMode: terminal.modes.mouseTrackingMode,
         shiftKey: event.shiftKey,
       })
@@ -112,8 +107,7 @@ export function attachTerminalScrollBehavior(terminal: Terminal): () => void {
       return;
     }
 
-    const buffer = terminal.buffer.active;
-    if (!hasTerminalScrollback({ type: buffer.type, baseY: buffer.baseY })) {
+    if (!hasTerminalScrollback(terminal.buffer.active)) {
       touchScrollState = null;
       return;
     }
@@ -143,8 +137,7 @@ export function attachTerminalScrollBehavior(terminal: Terminal): () => void {
       return;
     }
 
-    const buffer = terminal.buffer.active;
-    if (!hasTerminalScrollback({ type: buffer.type, baseY: buffer.baseY })) {
+    if (!hasTerminalScrollback(terminal.buffer.active)) {
       touchScrollState = null;
       return;
     }
