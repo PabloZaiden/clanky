@@ -1,3 +1,7 @@
+import { createLogger } from "@pablozaiden/webapp/server";
+
+const log = createLogger("core:provider-auth:status-read");
+
 export async function readProviderAuthStatus<Runtime, Result>(options: {
   timeoutMs: number;
   signal?: AbortSignal;
@@ -25,6 +29,14 @@ export async function readProviderAuthStatus<Runtime, Result>(options: {
   } finally {
     clearTimeout(timer);
     signal.removeEventListener("abort", onAbort);
-    if (runtime !== undefined) await options.close(runtime);
+    if (runtime !== undefined) {
+      try {
+        await options.close(runtime);
+      } catch (error) {
+        log.warn("Provider status runtime cleanup failed", {
+          error: error instanceof Error ? error.name : "unexpected_error",
+        });
+      }
+    }
   }
 }
