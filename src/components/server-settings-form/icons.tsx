@@ -1,20 +1,4 @@
-import { CloseIcon, OutlineIcon, PreviewIcon } from "../common/Icons";
-
-export function CheckIcon({ className }: { className?: string }) {
-  return (
-    <OutlineIcon className={className ?? "size-4"}>
-      <path d="M4 12l5 5L20 6" />
-    </OutlineIcon>
-  );
-}
-
-export function XIcon({ className }: { className?: string }) {
-  return <CloseIcon size={className} />;
-}
-
-export function EyeIcon({ className }: { className?: string }) {
-  return <PreviewIcon size={className} />;
-}
+import { OutlineIcon } from "../common/Icons";
 
 export function EyeOffIcon({ className }: { className?: string }) {
   return (

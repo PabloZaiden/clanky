@@ -75,7 +75,7 @@ export function WorkspaceMcpSignInModal({
   const [completing, setCompleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [session, setSession] = useState<WorkspaceMcpOAuthStartResult | null>(null);
-  const [status, setStatus] = useState<WorkspaceMcpOAuthTransactionStatus | null>(null);
+  const [status, setStatus] = useState<WorkspaceMcpOAuthTransactionStatus["state"] | null>(null);
   const [manualInput, setManualInput] = useState("");
   const activeTxRef = useRef<{ serverId: string; transactionId: string } | null>(null);
   const completedRef = useRef(false);
@@ -116,14 +116,7 @@ export function WorkspaceMcpSignInModal({
       }
       activeTxRef.current = { serverId: targetServer.id, transactionId: started.transactionId };
       setSession(started);
-      setStatus({
-        transactionId: started.transactionId,
-        serverId: targetServer.id,
-        workspaceId,
-        mode: started.mode,
-        state: "pending",
-        expiresAt: started.expiresAt,
-      });
+      setStatus("pending");
     } catch (failure) {
       if (startSeqRef.current !== seq) return;
       setError(failure instanceof Error ? failure.message : String(failure));
@@ -154,7 +147,7 @@ export function WorkspaceMcpSignInModal({
 
   useEffect(() => {
     if (!server || !session) return;
-    if (status && (status.state === "completed" || status.state === "failed" || status.state === "expired" || status.state === "cancelled")) {
+    if (status === "completed" || status === "failed" || status === "expired" || status === "cancelled") {
       return;
     }
     const intervalMs = Math.max(2000, Math.min((session.intervalSeconds ?? 2) * 1000, 5000));
@@ -174,7 +167,7 @@ export function WorkspaceMcpSignInModal({
           session.transactionId,
         );
         if (cancelled || activeTxRef.current?.transactionId !== session.transactionId) return;
-        setStatus(next);
+        setStatus(next.state);
         if (next.state === "completed") {
           completedRef.current = true;
           activeTxRef.current = null;
@@ -197,7 +190,7 @@ export function WorkspaceMcpSignInModal({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [workspaceId, server, session, status?.state, onConnected, onClose, toast]);
+  }, [workspaceId, server, session, status, onConnected, onClose, toast]);
 
   async function handleCopy(value: string, label: string): Promise<void> {
     try {
@@ -216,7 +209,7 @@ export function WorkspaceMcpSignInModal({
     setCompleting(true);
     setError(null);
     try {
-      const payload = classifyManualInput(trimmed, status?.state);
+      const payload = classifyManualInput(trimmed, status ?? undefined);
       const updated = await completeWorkspaceMcpOAuth(workspaceId, server.id, {
         transactionId: session.transactionId,
         ...payload,
@@ -277,10 +270,10 @@ export function WorkspaceMcpSignInModal({
               title="Status"
               content={
                 <Badge
-                  variant={status?.state === "awaiting_confirmation" ? "warning" : "info"}
+                  variant={status === "awaiting_confirmation" ? "warning" : "info"}
                   appearance="text"
                 >
-                  {status?.state === "awaiting_confirmation" ? "Enter confirmation code" : "Waiting for sign-in"}
+                  {status === "awaiting_confirmation" ? "Enter confirmation code" : "Waiting for sign-in"}
                 </Badge>
               }
             />
@@ -312,12 +305,12 @@ export function WorkspaceMcpSignInModal({
             >
               <div className="min-w-0 flex-1">
                 <TextField
-                  label={status?.state === "awaiting_confirmation"
+                  label={status === "awaiting_confirmation"
                     ? "Confirmation code"
                     : "Confirmation code, redirect URL, or code"}
                   value={manualInput}
                   onChange={(event) => setManualInput(event.target.value)}
-                  placeholder={status?.state === "awaiting_confirmation"
+                  placeholder={status === "awaiting_confirmation"
                     ? "XXXX-XXXX"
                     : "XXXX-XXXX or https://..."}
                   disabled={completing}

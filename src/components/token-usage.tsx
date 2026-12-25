@@ -8,7 +8,6 @@ import type {
 const exactNumber = new Intl.NumberFormat("en-US");
 const compactNumber = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
 const percentage = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 1 });
-const limitPercent = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
 
 export function formatTokens(value: number): string {
   const units = [
@@ -51,7 +50,7 @@ function SubscriptionLimitRow({
     ? Math.round(Math.min(100, Math.max(0, 100 - item.usedPercent)) * 10) / 10
     : undefined;
   const value = remainingPercent !== undefined
-    ? `${limitPercent.format(remainingPercent)}% left`
+    ? `${compactNumber.format(remainingPercent)}% left`
     : (item.valueText ?? "\u2014");
   const resetLabel = formatResetTime(item.resetsAt, nowMs);
   const valueTone = windowExpired

@@ -29,10 +29,7 @@ export function parseModelKey(key: string): { providerID: string; modelID: strin
   };
 }
 
-/** Check if a model with the given key is connected. */
-export function isModelEnabled(models: ModelInfo[], modelKey: string): boolean {
-  if (!modelKey) return false;
-  const parsed = parseModelKey(modelKey);
+export function isModelEnabled(models: ModelInfo[], parsed: ModelConfig | null): boolean {
   if (!parsed) return false;
   const model = models.find((m) => m.providerID === parsed.providerID && m.modelID === parsed.modelID);
   return model?.connected ?? false;

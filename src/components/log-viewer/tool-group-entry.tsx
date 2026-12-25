@@ -1,12 +1,13 @@
 import { memo, useId, useMemo, useState } from "react";
 import type { ToolGroupEntryBase } from "./types";
 import type { ToolCallData } from "@/shared";
+import type { ToolCallKind } from "@/shared/tool-call-presentation";
 import {
   formatTime,
   isToolCallInProgress,
 } from "./utils";
 import { ToolEntry } from "./tool-entry";
-import { getToolMeta, type InferredToolKind } from "./tool-inference";
+import { getToolMeta } from "./tool-inference";
 import { HarnessToolActivity } from "../harness-activity";
 
 interface ToolGroupEntryProps {
@@ -26,7 +27,7 @@ interface ToolCategoryLabels {
   plural: string;
 }
 
-function getToolCategoryLabels(kind: InferredToolKind): ToolCategoryLabels {
+function getToolCategoryLabels(kind: ToolCallKind): ToolCategoryLabels {
   switch (kind) {
     case "view":
       return { singular: "read", plural: "reads" };
@@ -111,6 +112,15 @@ export const ToolGroupEntry = memo(function ToolGroupEntry({
     () => getToolGroupHeader(entry, toolPathDisplayRoot),
     [entry, toolPathDisplayRoot]
   );
+  const rows = entry.tools.map((tool) => (
+    <ToolEntry
+      key={`tool-${tool.id}`}
+      data={tool}
+      isActive={isToolCallInProgress(tool)}
+      toolPathDisplayRoot={toolPathDisplayRoot}
+      onLoadToolDetails={onLoadToolDetails}
+    />
+  ));
 
   if (entry.tools.length < INLINE_TOOL_GROUP_THRESHOLD) {
     return (
@@ -126,19 +136,7 @@ export const ToolGroupEntry = memo(function ToolGroupEntry({
             </time>
           )}
           <div className="clanky-work-list">
-            {entry.tools.map((tool) => (
-              <ToolEntry
-                key={`tool-${tool.id}`}
-                data={tool}
-                timestamp={tool.timestamp}
-                showTimestamp={false}
-                showDate={false}
-                spacingClass=""
-                isActive={isToolCallInProgress(tool)}
-                toolPathDisplayRoot={toolPathDisplayRoot}
-                onLoadToolDetails={onLoadToolDetails}
-              />
-            ))}
+            {rows}
           </div>
         </div>
       </div>
@@ -176,19 +174,7 @@ export const ToolGroupEntry = memo(function ToolGroupEntry({
           className="clanky-work-list clanky-work-list-scroll mt-1"
           data-tool-group-panel="true"
         >
-          {entry.tools.map((tool) => (
-            <ToolEntry
-              key={`tool-${tool.id}`}
-              data={tool}
-              timestamp={tool.timestamp}
-              showTimestamp={false}
-              showDate={false}
-              spacingClass=""
-              isActive={isToolCallInProgress(tool)}
-              toolPathDisplayRoot={toolPathDisplayRoot}
-              onLoadToolDetails={onLoadToolDetails}
-            />
-          ))}
+          {rows}
         </div>
       </div>
     </div>

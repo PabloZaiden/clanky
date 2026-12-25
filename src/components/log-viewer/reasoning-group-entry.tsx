@@ -72,7 +72,6 @@ export const ReasoningGroupEntry = memo(function ReasoningGroupEntry({
             <span className="min-w-0 truncate">{summary}</span>
           </ActivityIndicator>
         }
-        defaultOpen={false}
         renderContent={renderContent}
         className="w-full"
         triggerClassName={compact ? "clanky-work-row" : "clanky-work-disclosure"}

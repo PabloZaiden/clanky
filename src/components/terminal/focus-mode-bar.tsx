@@ -58,33 +58,18 @@ export function FocusModeBar({
           <CloseIcon className="text-(--wapp-primary)" />
         </Button>}
 
-        <Button preserveFocus
-          variant={terminalModifiers.ctrl ? "primary" : "ghost"}
-          size="xs"
-          className={btnClass}
-          aria-pressed={terminalModifiers.ctrl}
-          onClick={() => toggleTerminalModifier("ctrl")}
-        >
-          ctrl
-        </Button>
-        <Button preserveFocus
-          variant={terminalModifiers.alt ? "primary" : "ghost"}
-          size="xs"
-          className={btnClass}
-          aria-pressed={terminalModifiers.alt}
-          onClick={() => toggleTerminalModifier("alt")}
-        >
-          alt
-        </Button>
-        <Button preserveFocus
-          variant={terminalModifiers.shift ? "primary" : "ghost"}
-          size="xs"
-          className={btnClass}
-          aria-pressed={terminalModifiers.shift}
-          onClick={() => toggleTerminalModifier("shift")}
-        >
-          shift
-        </Button>
+        {(["ctrl", "alt", "shift"] as const).map((modifier) => (
+          <Button preserveFocus
+            key={modifier}
+            variant={terminalModifiers[modifier] ? "primary" : "ghost"}
+            size="xs"
+            className={btnClass}
+            aria-pressed={terminalModifiers[modifier]}
+            onClick={() => toggleTerminalModifier(modifier)}
+          >
+            {modifier}
+          </Button>
+        ))}
         {hasModifiers && (
           <Button preserveFocus
             variant="ghost"

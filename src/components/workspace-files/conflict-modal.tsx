@@ -6,7 +6,6 @@ interface WorkspaceFileConflictModalProps {
   title: string;
   message: string;
   confirmLabel: string;
-  cancelLabel?: string;
   onCancel: () => void;
   onConfirm: () => void;
 }
@@ -16,7 +15,6 @@ export function WorkspaceFileConflictModal({
   title,
   message,
   confirmLabel,
-  cancelLabel = "Cancel",
   onCancel,
   onConfirm,
 }: WorkspaceFileConflictModalProps) {
@@ -28,7 +26,7 @@ export function WorkspaceFileConflictModal({
       size="sm"
       footer={(
         <>
-          <Button variant="ghost" onClick={onCancel}>{cancelLabel}</Button>
+          <Button variant="ghost" onClick={onCancel}>Cancel</Button>
           <Button variant="primary" onClick={onConfirm}>{confirmLabel}</Button>
         </>
       )}

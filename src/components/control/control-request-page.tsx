@@ -21,11 +21,11 @@ function Result({ value }: { value: unknown }) {
   </Panel>;
 }
 
-export function ControlRequestPage({ requestId }: { requestId: string | undefined }) {
+export function ControlRequestPage({ requestId }: { requestId: string }) {
   const query = useLiveQuery({
-    enabled: Boolean(requestId), deps: [requestId],
-    load: (signal) => apiRequest<ControlRequestSnapshot>(`/api/control/requests/${encodeURIComponent(requestId!)}`, { signal }),
-    realtime: { resources: ["control-requests"], ids: requestId ? [requestId] : undefined },
+    deps: [requestId],
+    load: (signal) => apiRequest<ControlRequestSnapshot>(`/api/control/requests/${encodeURIComponent(requestId)}`, { signal }),
+    realtime: { resources: ["control-requests"], ids: [requestId] },
   });
   const request = query.data;
   const expired = useControlExpiry(request?.expiresAt);
@@ -75,7 +75,6 @@ export function ControlRequestPage({ requestId }: { requestId: string | undefine
 
   return <Page>
     <FormActions><a href={routeToHash({ view: "settings", category: "integrations" })}>All approvals</a></FormActions>
-    {!requestId ? <ErrorState title="Request not found" description="This link is missing a request identifier." /> : null}
     {query.error ? <ErrorState title="Request unavailable" description={String(query.error)}
       action={<Button disabled={submitting || query.loading} onClick={() => void query.refresh()}>Refresh status</Button>} /> : null}
     {!request && query.loading ? <LoadingState title="Loading control request" routePending={!query.error} /> : null}

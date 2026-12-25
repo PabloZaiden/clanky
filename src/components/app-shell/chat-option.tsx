@@ -2,7 +2,7 @@ import type { ComponentProps, ReactNode } from "react";
 import { BranchSelector } from "../common/branch-selector";
 import { DestinationIcon } from "./destination-section";
 
-export function BranchOption({ label = "Base branch", ...props }: Omit<ComponentProps<typeof BranchSelector>, "helpText">) {
+export function BranchOption({ label = "Base branch", ...props }: ComponentProps<typeof BranchSelector>) {
   return (
     <div className="relative flex min-h-[57px] items-center gap-3.5 rounded-lg px-2.5 py-2 focus-within:outline-2 focus-within:outline-(--wapp-primary)">
       <DestinationIcon name="branch" />

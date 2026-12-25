@@ -140,16 +140,12 @@ const KNOWN_ABSOLUTE_DIRECTORY_ROOTS = [
   "/workspaces/",
 ];
 
-function collapseSlashes(value: string): string {
-  return value.replace(/\/{2,}/g, "/");
-}
-
 function isAbsolutePath(value: string): boolean {
   return value.startsWith("/");
 }
 
 function normalizePath(value: string): string {
-  const normalizedValue = collapseSlashes(value.trim());
+  const normalizedValue = value.trim();
   const isAbsolute = normalizedValue.startsWith("/");
   const segments = normalizedValue.split("/");
   const resolvedSegments: string[] = [];
@@ -294,9 +290,6 @@ function hasKnownAbsoluteDirectoryRoot(value: string, rootDirectory?: string): b
 }
 
 function hasAbsolutePathShape(value: string, rootDirectory?: string): boolean {
-  if (!isAbsolutePath(value) || value.endsWith("/")) {
-    return false;
-  }
   const segments = value.split("/").filter(Boolean);
   if (segments.length < 2) {
     return false;
@@ -324,7 +317,7 @@ export function looksLikeFileLinkCandidate(
   }
 
   const normalizedValue = normalizePath(trimmedValue);
-  if (normalizedValue === "." || normalizedValue === "/" || normalizedValue.endsWith("/")) {
+  if (normalizedValue === "." || normalizedValue === "/") {
     return false;
   }
 
@@ -370,9 +363,6 @@ function resolveCandidateTarget(
 
   const normalizedRoot = normalizePath(context.rootDirectory);
   const normalizedCandidate = normalizePath(candidate);
-  if (normalizedCandidate === "." || normalizedCandidate === "/" || normalizedCandidate.endsWith("/")) {
-    return null;
-  }
 
   if (isAbsolutePath(normalizedCandidate)) {
     const isDirectoryShapedCandidate = !hasFileNameShape(normalizedCandidate, true);
@@ -414,13 +404,6 @@ function resolveCandidateTarget(
     startDirectory: normalizedRoot,
     allowFallback: true,
   };
-}
-
-export function resolveTranscriptFileLinkTarget(
-  candidate: string,
-  context: TranscriptFileLinkContext,
-): TranscriptFileLinkTarget | null {
-  return resolveCandidateTarget(candidate, context);
 }
 
 export function resolveMarkdownFileLinkTarget(
@@ -516,7 +499,7 @@ export function TranscriptInlineCode({
     if (!fileLinkContext) {
       return null;
     }
-    return resolveTranscriptFileLinkTarget(textContent, fileLinkContext);
+    return resolveCandidateTarget(textContent, fileLinkContext);
   }, [fileLinkContext, textContent]);
 
   if (!target || !fileLinkContext) {
@@ -587,13 +570,9 @@ function trimTrailingPathPunctuation(value: string): { candidate: string; traili
 
   while (candidate.length > 0) {
     const lastCharacter = candidate[candidate.length - 1];
-    if (lastCharacter && /[.,;:!?]/.test(lastCharacter)) {
-      candidate = candidate.slice(0, -1);
-      trailing = `${lastCharacter}${trailing}`;
-      continue;
-    }
     if (
-      (lastCharacter === ")" && candidate.split(")").length > candidate.split("(").length)
+      (lastCharacter && /[.,;:!?]/.test(lastCharacter))
+      || (lastCharacter === ")" && candidate.split(")").length > candidate.split("(").length)
       || (lastCharacter === "]" && candidate.split("]").length > candidate.split("[").length)
       || (lastCharacter === "}" && candidate.split("}").length > candidate.split("{").length)
     ) {
@@ -631,7 +610,7 @@ function splitPlainTextPathParts({
     const matchIndex = match.index ?? 0;
     const candidateStartIndex = matchIndex + prefix.length + leadingDelimiters.length;
     const { candidate, trailing } = trimTrailingPathPunctuation(rawCandidate);
-    const target = resolveTranscriptFileLinkTarget(candidate, fileLinkContext);
+    const target = resolveCandidateTarget(candidate, fileLinkContext);
 
     if (!target) {
       continue;

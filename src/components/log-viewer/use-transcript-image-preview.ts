@@ -7,10 +7,6 @@ import type { TranscriptFileLinkContext, TranscriptFileLinkTarget } from "./type
 
 const log = createLogger("transcript-image-preview");
 
-interface PendingImagePreview {
-  title: string;
-}
-
 export interface TranscriptImagePreviewState {
   image: ImageViewerModalImage | null;
   loading: boolean;
@@ -39,7 +35,7 @@ export function useTranscriptImagePreview(
   fileLinkContext?: TranscriptFileLinkContext,
 ): TranscriptImagePreviewState {
   const [image, setImage] = useState<ImageViewerModalImage | null>(null);
-  const [pendingPreview, setPendingPreview] = useState<PendingImagePreview | null>(null);
+  const [pendingTitle, setPendingTitle] = useState<string | null>(null);
   const requestIdRef = useRef(0);
   const abortControllerRef = useRef<AbortController | null>(null);
   const resourceRef = useRef<WebAppResourceUrl | null>(null);
@@ -60,7 +56,7 @@ export function useTranscriptImagePreview(
   const closeImagePreview = useCallback(() => {
     cancelImageLoad();
     setImage(null);
-    setPendingPreview(null);
+    setPendingTitle(null);
   }, [cancelImageLoad]);
 
   const openImagePreview = useCallback((
@@ -71,18 +67,15 @@ export function useTranscriptImagePreview(
       return;
     }
 
-    abortControllerRef.current?.abort();
-    abortControllerRef.current = null;
-    requestIdRef.current += 1;
+    cancelImageLoad();
     const requestId = requestIdRef.current;
-    revokeObjectUrl();
 
     const title = getImageTitle(target, file);
     const onFileOpenError = fileLinkContext.onFileOpenError;
     const abortController = new AbortController();
     abortControllerRef.current = abortController;
     setImage(null);
-    setPendingPreview({ title });
+    setPendingTitle(title);
 
     void (async () => {
       try {
@@ -108,14 +101,14 @@ export function useTranscriptImagePreview(
           ...(mimeType ? { mimeType } : {}),
           description: getImageDescription(target, file),
         });
-        setPendingPreview(null);
+        setPendingTitle(null);
       } catch (error: unknown) {
         if (isAbortError(error, abortController.signal) || requestIdRef.current !== requestId) {
           return;
         }
 
         setImage(null);
-        setPendingPreview(null);
+        setPendingTitle(null);
         const message = error instanceof Error ? error.message : String(error);
         const fallbackMessage = message || `Could not preview "${target.path}".`;
         if (onFileOpenError) {
@@ -129,7 +122,7 @@ export function useTranscriptImagePreview(
         }
       }
     })();
-  }, [fileLinkContext, revokeObjectUrl]);
+  }, [fileLinkContext, cancelImageLoad]);
 
   const previewContextKey = fileLinkContext
     ? [
@@ -145,7 +138,7 @@ export function useTranscriptImagePreview(
     previousContextKeyRef.current = previewContextKey;
     if (previousContextKey !== null && previousContextKey !== previewContextKey) {
       setImage(null);
-      setPendingPreview(null);
+      setPendingTitle(null);
     }
 
     return cancelImageLoad;
@@ -153,8 +146,8 @@ export function useTranscriptImagePreview(
 
   return {
     image,
-    loading: pendingPreview !== null,
-    title: pendingPreview?.title ?? image?.title ?? "Image preview",
+    loading: pendingTitle !== null,
+    title: pendingTitle ?? image?.title ?? "Image preview",
     openImagePreview,
     closeImagePreview,
   };

@@ -29,14 +29,13 @@ interface UseTerminalLifecycleParams {
   pendingOutputRef: React.MutableRefObject<string[]>;
   lastSentResizeRef: React.MutableRefObject<{ cols: number; rows: number } | null>;
   terminalConnectInFlightRef: React.MutableRefObject<boolean>;
-  setSocketStatus: (status: "connecting" | "open" | "closed") => void;
-  syncTerminalSize: (options?: { fit?: boolean }) => void;
+  syncTerminalSize: () => void;
   flushPendingOutput: () => void;
   writeTerminalOutput: (chunk: string) => void;
   refresh: () => Promise<void>;
   showErrorToast: (message: string) => void;
   copyTerminalClipboardText: (text: string) => Promise<void>;
-  clearSelectedTerminalText: (options?: { clearTerminalSelection?: boolean }) => void;
+  clearSelectedTerminalText: () => void;
 }
 
 export function useTerminalLifecycle({
@@ -47,7 +46,6 @@ export function useTerminalLifecycle({
   pendingOutputRef,
   lastSentResizeRef,
   terminalConnectInFlightRef,
-  setSocketStatus,
   syncTerminalSize,
   flushPendingOutput,
   writeTerminalOutput,
@@ -63,8 +61,7 @@ export function useTerminalLifecycle({
     terminalReadyRef.current = false;
     lastSentResizeRef.current = null;
     clearSelectedTerminalText();
-    setSocketStatus("closed");
-  }, [clearSelectedTerminalText, lastSentResizeRef, setSocketStatus, terminalReadyRef, terminalSocketRef]);
+  }, [clearSelectedTerminalText, lastSentResizeRef, terminalReadyRef, terminalSocketRef]);
   const closeTerminal = useCallback((): Promise<void> => {
     const previous = currentRef.current;
     currentRef.current = null;
@@ -84,18 +81,16 @@ export function useTerminalLifecycle({
     }
     terminalReadyRef.current = true;
     lastSentResizeRef.current = null;
-    setSocketStatus("open");
     flushPendingOutput();
     const terminal = terminalRef.current;
     terminal?.write("", () => {
-      if (terminalReadyRef.current && terminalRef.current === terminal) syncTerminalSize({ fit: true });
+      if (terminalReadyRef.current && terminalRef.current === terminal) syncTerminalSize();
     });
     void refresh();
   }, [
     flushPendingOutput,
     lastSentResizeRef,
     refresh,
-    setSocketStatus,
     syncTerminalSize,
     terminalReadyRef,
     terminalRef,
@@ -167,9 +162,8 @@ export function useTerminalLifecycle({
     const fail = (error: unknown): void => {
       if (currentRef.current !== owner || reported) return;
       reported = true;
-      resetTerminal();
-      showErrorToast(`Terminal connection failed: ${String(error)}`);
       void closeTerminal().catch(reportCleanupFailure);
+      showErrorToast(`Terminal connection failed: ${String(error)}`);
     };
     const messages: TerminalMessageContext = {
       isCurrent: () => currentRef.current === owner,
@@ -192,7 +186,6 @@ export function useTerminalLifecycle({
       pendingOutputRef.current = [];
       lastSentResizeRef.current = null;
       clearSelectedTerminalText();
-      setSocketStatus("connecting");
 
       await owner.start();
     } catch (error) {
@@ -207,8 +200,6 @@ export function useTerminalLifecycle({
     lastSentResizeRef,
     pendingOutputRef,
     reportCleanupFailure,
-    resetTerminal,
-    setSocketStatus,
     showErrorToast,
     terminalConnectInFlightRef,
     terminalReadyRef,
@@ -245,24 +236,19 @@ export function useTerminalLifecycle({
       return;
     }
 
-    const handleWindowFocus = () => {
-      recoverTerminalOnForeground();
-    };
     const handleVisibilityChange = () => {
       if (document.visibilityState === "visible") {
         recoverTerminalOnForeground();
       }
     };
 
-    window.addEventListener("focus", handleWindowFocus);
+    window.addEventListener("focus", recoverTerminalOnForeground);
     window.addEventListener("online", recoverTerminalOnForeground);
     document.addEventListener("visibilitychange", handleVisibilityChange);
     return () => {
-      window.removeEventListener("focus", handleWindowFocus);
+      window.removeEventListener("focus", recoverTerminalOnForeground);
       window.removeEventListener("online", recoverTerminalOnForeground);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, [recoverTerminalOnForeground, terminalUrl]);
-
-  return { markTerminalReady, connectTerminal, recoverTerminalOnForeground };
 }

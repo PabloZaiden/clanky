@@ -2,7 +2,16 @@ import type { Terminal } from "@xterm/xterm";
 import type { FitAddon } from "@xterm/addon-fit";
 
 export const TERMINAL_FONT_SIZE_PX = 16;
-export const TERMINAL_SYMBOL_FONT_FAMILIES = [
+const TERMINAL_FONT_FAMILIES = [
+  "Clanky Terminal Nerd Font",
+  "JetBrainsMono Nerd Font Mono",
+  "JetBrainsMono Nerd Font",
+  "SFMono-Regular",
+  "SF Mono",
+  "Menlo",
+  "Monaco",
+  "Consolas",
+  "Liberation Mono",
   "Liga SFMono Nerd Font",
   "MesloLGS NF",
   "MonaspiceNe Nerd Font Mono",
@@ -13,24 +22,10 @@ export const TERMINAL_SYMBOL_FONT_FAMILIES = [
   "FiraCode Nerd Font Mono",
   "CaskaydiaMono Nerd Font Mono",
   "CaskaydiaCove Nerd Font Mono",
-  "JetBrainsMono Nerd Font Mono",
-  "JetBrainsMono Nerd Font",
   "Hack Nerd Font Mono",
   "SauceCodePro Nerd Font Mono",
   "Symbols Nerd Font Mono",
   "Symbols Nerd Font",
-] as const;
-export const TERMINAL_BUNDLED_NERD_FONT_FAMILIES = ["Clanky Terminal Nerd Font"] as const;
-export const TERMINAL_TEXT_FONT_FAMILIES = [
-  "Clanky Terminal Nerd Font",
-  "JetBrainsMono Nerd Font Mono",
-  "JetBrainsMono Nerd Font",
-  "SFMono-Regular",
-  "SF Mono",
-  "Menlo",
-  "Monaco",
-  "Consolas",
-  "Liberation Mono",
 ] as const;
 export const TERMINAL_GLYPH_SAMPLE = "\ue62b\uf07b\uf15b\uf002";
 
@@ -39,15 +34,13 @@ function formatTerminalFontFamily(fontFamily: string) {
 }
 
 export function buildTerminalFontFamily(fontFamilies: readonly string[]) {
-  return [...new Set(fontFamilies)].map((fontFamily) => formatTerminalFontFamily(fontFamily)).join(", ");
+  return [...new Set(fontFamilies)].map(formatTerminalFontFamily).join(", ");
 }
 
 // Use one patched mono font for both text and symbols whenever possible. Mixing
 // system text fonts with Nerd Font fallbacks creates uneven cell metrics in TUIs.
 export const TERMINAL_FONT_FAMILY = buildTerminalFontFamily([
-  ...TERMINAL_TEXT_FONT_FAMILIES,
-  ...TERMINAL_SYMBOL_FONT_FAMILIES,
-  ...TERMINAL_BUNDLED_NERD_FONT_FAMILIES,
+  ...TERMINAL_FONT_FAMILIES,
   "monospace",
 ]);
 export const TERMINAL_PADDING_X_PX = 2;
@@ -62,7 +55,7 @@ export async function resolveTerminalFontFamily() {
   }
 
   await Promise.allSettled(
-    [...TERMINAL_TEXT_FONT_FAMILIES, ...TERMINAL_SYMBOL_FONT_FAMILIES, ...TERMINAL_BUNDLED_NERD_FONT_FAMILIES].map((fontFamily) =>
+    TERMINAL_FONT_FAMILIES.map((fontFamily) =>
       document.fonts.load(
         `${TERMINAL_FONT_SIZE_PX}px ${buildTerminalFontFamily([fontFamily])}`,
         TERMINAL_GLYPH_SAMPLE,
@@ -71,7 +64,7 @@ export async function resolveTerminalFontFamily() {
   );
   await document.fonts.ready;
 
-  const availableFonts = [...TERMINAL_TEXT_FONT_FAMILIES, ...TERMINAL_SYMBOL_FONT_FAMILIES, ...TERMINAL_BUNDLED_NERD_FONT_FAMILIES]
+  const availableFonts = TERMINAL_FONT_FAMILIES
     .filter((fontFamily) =>
       document.fonts.check(
         `${TERMINAL_FONT_SIZE_PX}px ${buildTerminalFontFamily([fontFamily])}`,

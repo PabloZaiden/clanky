@@ -35,14 +35,12 @@ export function useTerminalResize({
     }
   }, [lastSentResizeRef, sendTerminalPayload]);
 
-  const syncTerminalSize = useCallback((options?: { fit?: boolean }) => {
+  const syncTerminalSize = useCallback(() => {
     const terminal = terminalRef.current;
     if (!terminal || !terminalReadyRef.current) {
       return;
     }
-    if (options?.fit) {
-      fitAddonRef.current?.fit();
-    }
+    fitAddonRef.current?.fit();
     void sendTerminalResize(terminal.cols, terminal.rows);
   }, [fitAddonRef, sendTerminalResize, terminalReadyRef, terminalRef]);
 

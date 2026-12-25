@@ -45,14 +45,6 @@ export interface ProviderSignInModalProps {
 
 const TERMINAL_STATES = new Set(["completed", "failed", "expired", "cancelled"]);
 
-function defaultMethodForProvider(
-  status: ProviderAuthStatus,
-): ProviderAuthSignInMethod | null {
-  if (status.providerID === "copilot") return "copilot_github_device_code";
-  if (status.providerID === "codex") return "codex_chatgpt_device_code";
-  return null;
-}
-
 export function ProviderSignInModal({
   host,
   hostName,
@@ -77,6 +69,22 @@ export function ProviderSignInModal({
   const completedRef = useRef(false);
   const startSeqRef = useRef(0);
   const hostSourceId = getExecutionHostSourceId(host);
+
+  const signInChoice = providerStatus?.providerID === "copilot"
+    ? {
+        device: { providerID: "copilot", method: "copilot_github_device_code" },
+        deviceLabel: "GitHub.com",
+        alternateMethod: "copilot_ghec_device_code",
+        alternateLabel: "GitHub Enterprise Cloud",
+      } as const
+    : providerStatus?.providerID === "codex"
+      ? {
+          device: { providerID: "codex", method: "codex_chatgpt_device_code" },
+          deviceLabel: "ChatGPT Device Code",
+          alternateMethod: "codex_api_key",
+          alternateLabel: "OpenAI API Key",
+        } as const
+      : null;
 
   const openCodeIntegrations = useMemo(
     () => (providerStatus?.integrations ?? []).filter((entry) => entry.methods.length > 0),
@@ -172,39 +180,24 @@ export function ProviderSignInModal({
   }
 
   useEffect(() => {
-    if (!providerStatus) {
-      void cancelActiveSession();
-      setMethod(null);
-      setSnapshot(null);
-      setError(null);
-      setApiKey("");
-      setGhecHost("");
-      setStepInput("");
-      return;
-    }
-
-    const initialMethod = defaultMethodForProvider(providerStatus);
-    setMethod(initialMethod);
-    setStarting(false);
-    setError(null);
+    setMethod(signInChoice?.device.method ?? null);
     setSnapshot(null);
+    setError(null);
     setApiKey("");
     setGhecHost("");
     setStepInput("");
-
-    if (providerStatus.providerID === "opencode") {
-      const first = (providerStatus.integrations ?? []).find((entry) => entry.methods.length > 0);
-      setIntegrationId(first?.id ?? "");
-      setIntegrationMethodId(first?.methods[0]?.id ?? "");
-      return () => {
-        void cancelActiveSession();
-      };
+    if (!providerStatus) {
+      void cancelActiveSession();
+      return;
     }
 
-    if (initialMethod === "copilot_github_device_code") {
-      void launchSession({ providerID: "copilot", method: "copilot_github_device_code" });
-    } else if (initialMethod === "codex_chatgpt_device_code") {
-      void launchSession({ providerID: "codex", method: "codex_chatgpt_device_code" });
+    setStarting(false);
+    if (providerStatus.providerID === "opencode") {
+      const first = openCodeIntegrations[0];
+      setIntegrationId(first?.id ?? "");
+      setIntegrationMethodId(first?.methods[0]?.id ?? "");
+    } else if (signInChoice) {
+      void launchSession(signInChoice.device);
     }
 
     return () => {
@@ -374,71 +367,50 @@ export function ProviderSignInModal({
   const providerLabel = providerStatus ? getAgentProviderLabel(providerStatus.providerID) : "";
   const title = hostName ? `Sign in to ${providerLabel} on ${hostName}` : `Sign in to ${providerLabel}`;
 
+  function handleCancel(): void {
+    void cancelActiveSession();
+    onClose();
+  }
+
+  const cancelButton = (
+    <Button type="button" variant="ghost" onClick={handleCancel}>
+      Cancel
+    </Button>
+  );
+
   return (
     <Modal
       isOpen={Boolean(providerStatus)}
-      onClose={() => {
-        void cancelActiveSession();
-        onClose();
-      }}
+      onClose={handleCancel}
       title={title}
     >
       {providerStatus ? (
         <div className="space-y-4">
-          {providerStatus.providerID === "copilot" ? (
+          {signInChoice ? (
             <div className="flex flex-wrap gap-2">
               <Button
                 type="button"
                 size="sm"
-                variant={method === "copilot_github_device_code" ? "primary" : "ghost"}
+                variant={method === signInChoice.device.method ? "primary" : "ghost"}
                 onClick={() => {
-                  setMethod("copilot_github_device_code");
-                  void launchSession({ providerID: "copilot", method: "copilot_github_device_code" });
+                  setMethod(signInChoice.device.method);
+                  void launchSession(signInChoice.device);
                 }}
               >
-                GitHub.com
+                {signInChoice.deviceLabel}
               </Button>
               <Button
                 type="button"
                 size="sm"
-                variant={method === "copilot_ghec_device_code" ? "primary" : "ghost"}
+                variant={method === signInChoice.alternateMethod ? "primary" : "ghost"}
                 onClick={() => {
                   void cancelActiveSession();
                   setSnapshot(null);
                   setError(null);
-                  setMethod("copilot_ghec_device_code");
+                  setMethod(signInChoice.alternateMethod);
                 }}
               >
-                GitHub Enterprise Cloud
-              </Button>
-            </div>
-          ) : null}
-
-          {providerStatus.providerID === "codex" ? (
-            <div className="flex flex-wrap gap-2">
-              <Button
-                type="button"
-                size="sm"
-                variant={method === "codex_chatgpt_device_code" ? "primary" : "ghost"}
-                onClick={() => {
-                  setMethod("codex_chatgpt_device_code");
-                  void launchSession({ providerID: "codex", method: "codex_chatgpt_device_code" });
-                }}
-              >
-                ChatGPT Device Code
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant={method === "codex_api_key" ? "primary" : "ghost"}
-                onClick={() => {
-                  void cancelActiveSession();
-                  setSnapshot(null);
-                  setError(null);
-                  setMethod("codex_api_key");
-                }}
-              >
-                OpenAI API Key
+                {signInChoice.alternateLabel}
               </Button>
             </div>
           ) : null}
@@ -580,16 +552,7 @@ export function ProviderSignInModal({
                 </div>
               ) : null}
               <FormActions>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  onClick={() => {
-                    void cancelActiveSession();
-                    onClose();
-                  }}
-                >
-                  Cancel
-                </Button>
+                {cancelButton}
               </FormActions>
             </div>
           ) : null}
@@ -618,16 +581,7 @@ export function ProviderSignInModal({
                 required
               />
               <FormActions>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  onClick={() => {
-                    void cancelActiveSession();
-                    onClose();
-                  }}
-                >
-                  Cancel
-                </Button>
+                {cancelButton}
                 <Button type="submit" loading={submitting} disabled={!stepInput.trim()}>
                   Submit
                 </Button>
@@ -675,16 +629,7 @@ export function ProviderSignInModal({
                 ))}
               </SelectField>
               <FormActions>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  onClick={() => {
-                    void cancelActiveSession();
-                    onClose();
-                  }}
-                >
-                  Cancel
-                </Button>
+                {cancelButton}
                 <Button type="submit" loading={submitting} disabled={!selectedAccountId}>
                   Continue
                 </Button>

@@ -36,14 +36,13 @@ export interface ConversationComposerProps {
   currentModel: ModelConfig;
   modelWorkspaceId?: string;
   modelEnabled?: boolean;
-  attachmentsEnabled?: boolean;
   active: boolean;
   externallyBusy?: boolean;
   disabled?: boolean;
   status?: ConversationComposerStatus;
   attachmentPreviewChatId?: string;
   questionAnswerInputFocused?: boolean;
-  voice?: ConversationComposerVoice;
+  voice: ConversationComposerVoice;
   onSubmit: (submission: ConversationComposerSubmission) => Promise<boolean | void>;
-  onInterrupt?: () => Promise<boolean | void>;
+  onInterrupt: () => Promise<boolean | void>;
 }

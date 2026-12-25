@@ -74,9 +74,7 @@ export const CompleteAttachmentUploadRequestSchema = z.object({
   uploadId: z.string().min(1, "uploadId is required"),
 });
 
-export const CancelAttachmentUploadRequestSchema = z.object({
-  uploadId: z.string().min(1, "uploadId is required"),
-});
+export const CancelAttachmentUploadRequestSchema = CompleteAttachmentUploadRequestSchema;
 
 export const EntityNameSchema = z
   .string()

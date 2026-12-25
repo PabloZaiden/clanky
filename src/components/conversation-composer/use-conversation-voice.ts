@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef } from "react";
+import { useCallback, useRef } from "react";
 import { useVoiceRecorder } from "../../hooks/useVoiceRecorder";
 import { useVoiceSettings } from "../../hooks/useVoiceSettings";
 import type { ConversationComposerVoice } from "./types";
@@ -27,33 +27,11 @@ export function useConversationVoice(): ConversationVoiceController {
     onTranscript: (text) => appendTranscriptRef.current?.(text),
   });
 
-  const composer = useMemo<ConversationComposerVoice>(() => ({
+  const composer: ConversationComposerVoice = {
+    ...recorder,
     available: voiceSettings.settings.capabilities.transcription.validated,
-    status: recorder.status,
-    stream: recorder.stream,
-    elapsedMs: recorder.elapsedMs,
-    error: recorder.error,
-    canRetryTranscription: recorder.canRetryTranscription,
-    start: recorder.start,
-    retry: recorder.retry,
-    stop: recorder.stop,
-    cancel: recorder.cancel,
-    dismissError: recorder.dismissError,
     registerDraft,
-  }), [
-    recorder.cancel,
-    recorder.canRetryTranscription,
-    recorder.dismissError,
-    recorder.elapsedMs,
-    recorder.error,
-    recorder.start,
-    recorder.status,
-    recorder.stream,
-    recorder.stop,
-    recorder.retry,
-    registerDraft,
-    voiceSettings.settings.capabilities.transcription.validated,
-  ]);
+  };
 
   return {
     composer,

@@ -5,7 +5,6 @@ import { useTerminalSession } from "../../hooks/useTerminalSession";
 import { ErrorState, isVisualViewportReduced, LoadingState, Modal, useHeaderActions, useToast, useVisualViewport } from "@pablozaiden/webapp/web";
 import { TERMINAL_THEME } from "@/shared/terminal-palette";
 import { ActionIcon } from "../common/Icons";
-import { writeTextToClipboard } from "../../utils";
 import {
   TERMINAL_PADDING_BOTTOM_PX,
   TERMINAL_PADDING_TOP_PX,
@@ -25,7 +24,6 @@ import { getFocusModeViewportStyle } from "./use-visual-viewport";
 export interface TerminalSessionDetailsProps {
   terminalSessionId: string;
   onMissingEntity?: () => void;
-  copyTextToClipboard?: (text: string) => Promise<void>;
   forcedFocusMode?: boolean;
   routePending?: boolean;
   showHeaderAction?: boolean;
@@ -34,7 +32,6 @@ export interface TerminalSessionDetailsProps {
 export function TerminalSessionDetails({
   terminalSessionId,
   onMissingEntity,
-  copyTextToClipboard: copyClipboardFn = writeTextToClipboard,
   forcedFocusMode = false,
   routePending,
   showHeaderAction = false,
@@ -72,7 +69,7 @@ export function TerminalSessionDetails({
     return `/api/terminal?terminalSessionId=${encodeURIComponent(terminalSessionId)}&restore=1`;
   }, [rendererSessionId, session, terminalSessionId]);
 
-  const clipboard = useClipboard({ terminalRef, focusTerminal, showErrorToast, copyTextToClipboard: copyClipboardFn });
+  const clipboard = useClipboard({ terminalRef, focusTerminal, showErrorToast });
 
   const connection = useTerminalConnection({
     terminalUrl,
@@ -166,7 +163,7 @@ export function TerminalSessionDetails({
     prevViewportHeightRef.current = viewport.height;
     const raf1 = requestAnimationFrame(() => {
       const raf2 = requestAnimationFrame(() => {
-        connection.syncTerminalSize({ fit: true });
+        connection.syncTerminalSize();
       });
       rafCleanup.current = raf2;
     });
@@ -179,7 +176,7 @@ export function TerminalSessionDetails({
     };
   }, [viewport?.height, connection.syncTerminalSize]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const focusModeContainerStyle = getFocusModeViewportStyle(usesFullscreenLayer, viewport);
+  const focusModeContainerStyle = getFocusModeViewportStyle(viewport);
 
   useTerminalRenderer({
     sessionConfigId: session?.config.id,

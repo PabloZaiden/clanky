@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, type DependencyList } from "react";
+import { useCallback, useContext, useLayoutEffect, useRef, type DependencyList } from "react";
 import { ChatReadingPositions } from "../../hooks/chat-state-context";
 import type { ConversationViewerProps } from "./types";
 import { isDocumentVisible, useDocumentVisibility } from "../../hooks/useDocumentVisibility";
@@ -300,8 +300,6 @@ export function useStickyBottomScroll(dependencies: DependencyList, readingWindo
     scrollToBottomIfPinned();
     return cancelScheduledScroll;
   }, [...dependencies, visible, scrollToBottomIfPinned, cancelScheduledScroll]);
-
-  useEffect(() => cancelScheduledScroll, [cancelScheduledScroll]);
 
   return {
     containerRef,

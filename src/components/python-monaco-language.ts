@@ -20,25 +20,13 @@ interface MonacoPythonLanguageEntry {
 function createTripleQuotedFStringRules(
   quote: '"' | "'",
 ): languages.IMonarchLanguageRule[] {
-  if (quote === '"') {
-    return [
-      [/"""/, "string.escape", "@pop"],
-      [/\{\{|\}\}/, "string"],
-      [/[^\\\"\{\}]+/, "string"],
-      [/\{[^\}':!=]+/, "identifier", "@fStringDetail"],
-      [/\\./, "string"],
-      [/"/, "string"],
-      [/\\$/, "string"],
-    ];
-  }
-
   return [
-    [/'''/, "string.escape", "@pop"],
+    [quote === '"' ? /"""/ : /'''/, "string.escape", "@pop"],
     [/\{\{|\}\}/, "string"],
-    [/[^\\'\{\}]+/, "string"],
+    [quote === '"' ? /[^\\"{}]+/ : /[^\\'{}]+/, "string"],
     [/\{[^\}':!=]+/, "identifier", "@fStringDetail"],
     [/\\./, "string"],
-    [/'/, "string"],
+    [quote === '"' ? /"/ : /'/, "string"],
     [/\\$/, "string"],
   ];
 }

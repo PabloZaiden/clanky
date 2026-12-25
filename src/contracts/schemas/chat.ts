@@ -30,7 +30,14 @@ export const CreateChatRequestSchema = z.object({
   baseBranch: z.string().min(1, "baseBranch must be non-empty when provided").optional(),
   repositoryBases: ChatRepositoryBasesSchema.optional(),
   quick: z.boolean().default(false),
-}).strict().superRefine((value, context) => {
+}).strict().superRefine(validateSelectedWorktreeBranch);
+
+export function validateSelectedWorktreeBranch(value: {
+  useSelectedBranchForWorktree?: boolean;
+  useWorktree?: boolean;
+  baseBranch?: string;
+  useChatNameAsBranch?: boolean;
+}, context: z.RefinementCtx): void {
   if (!value.useSelectedBranchForWorktree) {
     return;
   }
@@ -56,7 +63,7 @@ export const CreateChatRequestSchema = z.object({
       path: ["useChatNameAsBranch"],
     });
   }
-});
+}
 
 export const CreateExecutionHostChatRequestSchema = z.object({
   name: z.string().trim().max(100, "name cannot exceed 100 characters").optional(),

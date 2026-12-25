@@ -16,23 +16,6 @@ function isWithinElement(target: EventTarget | null, element: HTMLElement | null
 export function useFileTreeDrop({ canUploadFile, onDropFiles }: UseFileTreeDropOptions) {
   const [dropTargetDirectory, setDropTargetDirectory] = useState<string | null>(null);
   const dropZoneRef = useRef<HTMLDivElement>(null);
-  const handleTreeDragEnter = useCallback((event: DragEvent<HTMLDivElement>) => {
-    if (!isFileDragEvent(event)) {
-      return;
-    }
-    event.preventDefault();
-    if (canUploadFile) {
-      setDropTargetDirectory("");
-    }
-  }, [canUploadFile]);
-  const handleTreeDragOver = useCallback((event: DragEvent<HTMLDivElement>) => {
-    if (!isFileDragEvent(event)) {
-      return;
-    }
-    event.preventDefault();
-    event.dataTransfer.dropEffect = canUploadFile ? "copy" : "none";
-    setDropTargetDirectory(canUploadFile ? "" : null);
-  }, [canUploadFile]);
   const handleTreeDragLeave = useCallback((event: DragEvent<HTMLDivElement>) => {
     if (!isFileDragEvent(event)) {
       return;
@@ -44,28 +27,28 @@ export function useFileTreeDrop({ canUploadFile, onDropFiles }: UseFileTreeDropO
   }, []);
   const handleDirectoryDragEnter = useCallback((
     event: DragEvent<HTMLDivElement>,
-    path: string,
+    path?: string,
   ) => {
     if (!isFileDragEvent(event)) {
       return;
     }
     event.preventDefault();
-    event.stopPropagation();
+    if (path !== undefined) event.stopPropagation();
     if (canUploadFile) {
-      setDropTargetDirectory(path);
+      setDropTargetDirectory(path ?? "");
     }
   }, [canUploadFile]);
   const handleDirectoryDragOver = useCallback((
     event: DragEvent<HTMLDivElement>,
-    path: string,
+    path?: string,
   ) => {
     if (!isFileDragEvent(event)) {
       return;
     }
     event.preventDefault();
-    event.stopPropagation();
+    if (path !== undefined) event.stopPropagation();
     event.dataTransfer.dropEffect = canUploadFile ? "copy" : "none";
-    setDropTargetDirectory(canUploadFile ? path : null);
+    setDropTargetDirectory(canUploadFile ? path ?? "" : null);
   }, [canUploadFile]);
   const handleDirectoryDragLeave = useCallback((
     event: DragEvent<HTMLDivElement>,
@@ -100,12 +83,6 @@ export function useFileTreeDrop({ canUploadFile, onDropFiles }: UseFileTreeDropO
   const handleTreeDrop = useCallback((event: DragEvent<HTMLDivElement>) => {
     handleDropFile(event, "");
   }, [handleDropFile]);
-  const handleDirectoryDrop = useCallback((
-    event: DragEvent<HTMLDivElement>,
-    path: string,
-  ) => {
-    handleDropFile(event, path);
-  }, [handleDropFile]);
 
   return {
     dropTargetDirectory,
@@ -113,10 +90,10 @@ export function useFileTreeDrop({ canUploadFile, onDropFiles }: UseFileTreeDropO
     handleDirectoryDragEnter,
     handleDirectoryDragLeave,
     handleDirectoryDragOver,
-    handleDirectoryDrop,
-    handleTreeDragEnter,
+    handleDirectoryDrop: handleDropFile,
+    handleTreeDragEnter: handleDirectoryDragEnter,
     handleTreeDragLeave,
-    handleTreeDragOver,
+    handleTreeDragOver: handleDirectoryDragOver,
     handleTreeDrop,
   };
 }

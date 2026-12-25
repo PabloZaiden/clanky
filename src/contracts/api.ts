@@ -18,16 +18,9 @@ import type {
 import {
   CreateChatRequestSchema,
   CreateExecutionHostChatRequestSchema,
-  ExecutionHostWorkingDirectorySchema,
   InterruptChatRequestSchema,
   SendChatMessageRequestSchema,
   UpdateChatRequestSchema,
-  CheckExecutionHostPrerequisitesRequestSchema,
-  GetEnvironmentTemplatesRequestSchema,
-  CreateWorkspaceRequestSchema,
-  UpdateWorkspaceRequestSchema,
-  DeleteWorkspaceRequestSchema,
-  CreateProvisioningJobRequestSchema,
   StartWorkerUpdatesResponseSchema,
   WorkerUpdateJobsResponseSchema,
   WorkerUpdateJobSnapshotSchema,
@@ -40,10 +33,6 @@ import {
   RenameFileExplorerRequestSchema,
   DeleteFileExplorerRequestSchema,
   CreateFileExplorerUploadRequestSchema,
-  ExecutionHostExecRequestSchema,
-  ExecutionHostExecResponseSchema,
-  WorkspaceExecRequestSchema,
-  WorkspaceExecResponseSchema,
 } from "./schemas";
 import type { z } from "zod";
 import type { ReplyToChatQuestionRequestSchema } from "./schemas/harness";
@@ -147,24 +136,27 @@ export interface ModelInfo {
 
 export type CreateChatRequest = z.infer<typeof CreateChatRequestSchema>;
 export type CreateExecutionHostChatRequest = z.infer<typeof CreateExecutionHostChatRequestSchema>;
-export type ExecutionHostWorkingDirectory = z.infer<typeof ExecutionHostWorkingDirectorySchema>;
 
 export type UpdateChatRequest = z.infer<typeof UpdateChatRequestSchema>;
 export type SendChatMessageRequest = z.infer<typeof SendChatMessageRequestSchema>;
 export type InterruptChatRequest = z.infer<typeof InterruptChatRequestSchema>;
 export type ReplyToChatQuestionRequest = z.infer<typeof ReplyToChatQuestionRequestSchema>;
-export type CreateWorkspaceRequest = z.infer<typeof CreateWorkspaceRequestSchema>;
-export type UpdateWorkspaceRequest = z.infer<typeof UpdateWorkspaceRequestSchema>;
-export type DeleteWorkspaceRequest = z.infer<typeof DeleteWorkspaceRequestSchema>;
+export type {
+  ExecutionHostWorkingDirectory,
+  CreateWorkspaceRequest,
+  UpdateWorkspaceRequest,
+  DeleteWorkspaceRequest,
+  CreateProvisioningJobRequest,
+  WorkspaceExecRequest,
+  WorkspaceExecResponse,
+  ExecutionHostExecRequest,
+  ExecutionHostExecResponse,
+} from "./schemas";
+
 export interface DeleteWorkspaceResponse {
   success: true;
   warnings?: string[];
 }
-export type CreateProvisioningJobRequest = z.infer<typeof CreateProvisioningJobRequestSchema>;
-export type WorkspaceExecRequest = z.infer<typeof WorkspaceExecRequestSchema>;
-export type WorkspaceExecResponse = z.infer<typeof WorkspaceExecResponseSchema>;
-export type ExecutionHostExecRequest = z.infer<typeof ExecutionHostExecRequestSchema>;
-export type ExecutionHostExecResponse = z.infer<typeof ExecutionHostExecResponseSchema>;
 
 export type WriteFileExplorerRequest = z.input<typeof WriteFileExplorerRequestSchema>;
 export type RenameFileExplorerRequest = z.input<typeof RenameFileExplorerRequestSchema>;
@@ -223,11 +215,7 @@ export interface FileExplorerUploadChunkData {
   nextOffset: number;
 }
 
-export interface FileExplorerUploadCompleteData {
-  success: true;
-  file: WorkspaceFileEntry;
-  overwritten: boolean;
-}
+export type FileExplorerUploadCompleteData = FileExplorerWriteData;
 
 export interface FileExplorerUploadCancelData {
   uploadId: string;
@@ -299,12 +287,12 @@ export type UpdateTerminalSessionRequest = z.infer<typeof UpdateTerminalSessionR
 /**
  * Request body for POST /api/execution-hosts/:kind/:id/prerequisites.
  */
-export type CheckExecutionHostPrerequisitesRequest = z.infer<typeof CheckExecutionHostPrerequisitesRequestSchema>;
+export type { CheckExecutionHostPrerequisitesRequest } from "./schemas";
 
 /**
  * Request body for POST /api/execution-hosts/:kind/:id/environment-templates.
  */
-export type GetEnvironmentTemplatesRequest = z.infer<typeof GetEnvironmentTemplatesRequestSchema>;
+export type { GetEnvironmentTemplatesRequest } from "./schemas";
 
 /**
  * Generic error response format used by all API endpoints.

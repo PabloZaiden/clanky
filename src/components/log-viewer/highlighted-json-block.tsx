@@ -28,12 +28,7 @@ function getRenderableJson(value: unknown): { text: string; canHighlight: boolea
     return { text: formatToolValue(value), canHighlight: true };
   }
 
-  const trimmedValue = value.trim();
-  if (trimmedValue.length === 0) {
-    return { text: value, canHighlight: false };
-  }
-
-  const formattedJson = formatJsonString(trimmedValue);
+  const formattedJson = formatJsonString(value);
   if (!formattedJson) {
     return { text: value, canHighlight: false };
   }

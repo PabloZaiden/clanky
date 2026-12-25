@@ -206,16 +206,6 @@ export const ConversationMinimap = memo(function ConversationMinimap({
   useEffect(() => stopScrubAutoScroll, [stopScrubAutoScroll]);
 
   useEffect(() => {
-    if (visible) {
-      return;
-    }
-    stopScrubAutoScroll();
-    touchScrubRef.current = null;
-    setIsScrubbing(false);
-    setHoveredTurn(null);
-  }, [stopScrubAutoScroll, visible]);
-
-  useEffect(() => {
     if (!visible || !activeTurnId || touchScrubRef.current) {
       return;
     }
@@ -264,10 +254,6 @@ export const ConversationMinimap = memo(function ConversationMinimap({
       behavior: behavior === "smooth" && prefersReducedMotion ? "auto" : behavior,
     });
   }, [containerRef, onBeforeJump]);
-
-  const handleSelectTurn = useCallback((turnId: string) => {
-    scrollToTurn(turnId, "smooth");
-  }, [scrollToTurn]);
 
   const showTooltipForTick = useCallback((turn: MinimapTurn, element: HTMLButtonElement) => {
     const rail = railRef.current;
@@ -338,12 +324,18 @@ export const ConversationMinimap = memo(function ConversationMinimap({
     setHoveredTurn(null);
   }, [stopScrubAutoScroll]);
 
+  useEffect(() => {
+    if (!visible) {
+      clearTouchScrub();
+    }
+  }, [clearTouchScrub, visible]);
+
   const applyTouchScrubPoint = useCallback((scrub: TouchScrubState, clientX: number, clientY: number) => {
     const hit = resolveTurnAtPoint(clientX, clientY);
     if (!hit) {
       scrub.targetTurnId = null;
       setHoveredTurn(null);
-      return false;
+      return;
     }
 
     const previousTargetId = scrub.targetTurnId;
@@ -355,7 +347,6 @@ export const ConversationMinimap = memo(function ConversationMinimap({
       }
       scrub.targetTurnId = hit.turn.id;
     }
-    return true;
   }, [resolveTurnAtPoint, scrollToTurn, showTooltipForTick]);
 
   const computeTrackEdgeAutoScrollDelta = useCallback((clientY: number): number => {
@@ -558,7 +549,7 @@ export const ConversationMinimap = memo(function ConversationMinimap({
                   return;
                 }
                 suppressNextClickRef.current = null;
-                handleSelectTurn(turn.id);
+                scrollToTurn(turn.id, "smooth");
               }}
               onKeyDown={(event) => {
                 if (event.key === "Enter" || event.key === " ") {

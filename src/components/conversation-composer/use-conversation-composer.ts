@@ -15,7 +15,6 @@ import {
   isRestoredComposerAttachment,
   type ComposerAttachment,
   type MessageAttachment,
-  type ModelConfig,
 } from "@/shared";
 import type { ImageAttachmentControlHandle } from "../ImageAttachmentControl";
 import {
@@ -64,7 +63,6 @@ export function useConversationComposer({
   currentModel,
   modelWorkspaceId,
   modelEnabled = true,
-  attachmentsEnabled = true,
   attachmentPreviewChatId,
   active,
   externallyBusy = false,
@@ -133,7 +131,7 @@ export function useConversationComposer({
 
   messageRef.current = message;
   attachmentsRef.current = attachments;
-  const isVoiceActive = Boolean(voice && voice.status !== "idle");
+  const isVoiceActive = voice.status !== "idle";
   isBusyRef.current = isSubmitting || externallyBusy || disabled || isVoiceActive;
 
   const hasDraft = useCallback((): boolean => (
@@ -307,9 +305,8 @@ export function useConversationComposer({
     currentModel.modelID,
     currentModel.variant,
   );
-  const selectedModelEnabled = selectedModel
-    ? isModelEnabled(models, selectedModel)
-    : true;
+  const parsedModel = selectedModel ? parseModelKey(selectedModel) : null;
+  const selectedModelEnabled = !selectedModel || isModelEnabled(models, parsedModel);
   const hasModelChange = modelEnabled
     && selectedModel.length > 0
     && selectedModel !== currentModelKey;
@@ -332,25 +329,13 @@ export function useConversationComposer({
       return;
     }
 
-    let nextModel: ModelConfig | null = null;
-    if (hasModelChange) {
-      const parsedModel = parseModelKey(selectedModel);
-      if (!parsedModel) {
-        setSubmissionError("Failed to parse the selected model.");
-        return;
-      }
-      nextModel = parsedModel;
-    }
-
     setIsSubmitting(true);
     setSubmissionError(null);
     try {
       const succeeded = await onSubmit({
         message: trimmedMessage.length > 0 ? trimmedMessage : null,
-        model: nextModel,
-        attachments: attachmentsEnabled && currentAttachments.length > 0
-          ? currentAttachments
-          : [],
+        model: hasModelChange ? parsedModel : null,
+        attachments: currentAttachments,
       });
       if (succeeded === false) {
         return;
@@ -372,9 +357,8 @@ export function useConversationComposer({
     }
   }
 
-  const registerDraft = voice?.registerDraft;
-  const cancelVoice = voice?.cancel;
-  useEffect(() => registerDraft?.((text) => {
+  const { registerDraft, cancel: cancelVoice } = voice;
+  useEffect(() => registerDraft((text) => {
     const current = messageRef.current;
     const separator = current.endsWith("\n\n") ? "" : current.endsWith("\n") ? "\n" : "\n\n";
     setMessage(current.trim() ? `${current}${separator}${text}` : text);
@@ -388,7 +372,7 @@ export function useConversationComposer({
   }
 
   async function handleInterrupt(): Promise<void> {
-    if (!active || !onInterrupt || isSubmitting || externallyBusy || disabled) {
+    if (!active || isSubmitting || externallyBusy || disabled) {
       return;
     }
 
@@ -406,9 +390,7 @@ export function useConversationComposer({
   }
 
   function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>): void {
-    if (attachmentsEnabled) {
-      attachmentControlRef.current?.handlePaste(event);
-    }
+    attachmentControlRef.current?.handlePaste(event);
   }
 
   function handleComposerKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): void {

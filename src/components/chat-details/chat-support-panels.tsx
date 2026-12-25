@@ -232,14 +232,12 @@ function QueuedMessageCard({
       )}
       <div className="clanky-queued-actions">
         <HarnessInputActions
-          kind="chat"
           entityId={chatId}
           inputId={queuedMessage.id}
           receipt={receipt}
           canSteer={canSteer}
           onUpdated={onRefresh}
           onChatSnapshot={onChatSnapshot}
-          className="flex flex-wrap items-center gap-2"
         />
         {canEdit && (
           <button

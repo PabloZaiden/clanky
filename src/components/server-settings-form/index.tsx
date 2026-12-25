@@ -42,8 +42,6 @@ export interface ServerSettingsFormProps {
   testDirectory?: string;
   testing?: boolean;
   remoteOnly?: boolean;
-  dedicatedWorkerSelected?: boolean;
-  workspaceWorkerEnrollmentId?: string;
 }
 
 export function ServerSettingsForm({
@@ -58,14 +56,10 @@ export function ServerSettingsForm({
   testDirectory,
   testing = false,
   remoteOnly = false,
-  dedicatedWorkerSelected = false,
-  workspaceWorkerEnrollmentId,
 }: ServerSettingsFormProps) {
-  const enrollmentId = dedicatedWorkerSelected
-    ? workspaceWorkerEnrollmentId
-    : initialExecutionHost && isEnrollmentMeshExecutionHostRef(initialExecutionHost)
-      ? initialExecutionHost.enrollmentId
-      : undefined;
+  const enrollmentId = initialExecutionHost && isEnrollmentMeshExecutionHostRef(initialExecutionHost)
+    ? initialExecutionHost.enrollmentId
+    : undefined;
   const { targets, loading } = useWorkspaceExecutionTargets({
     controllerId,
     workspaceId: workspaceId ?? (initialExecutionHost && isWorkspaceMeshExecutionHostRef(initialExecutionHost)
@@ -104,7 +98,6 @@ export function ServerSettingsForm({
   const initialDedicatedWorker = Boolean(
     initialExecutionHost && isPrivateMeshExecutionHostRef(initialExecutionHost),
   );
-  const dedicatedWorkerActive = dedicatedWorkerSelected || initialDedicatedWorker;
   const supportedAdapters = getSupportedAdapters(executionHost);
   const isValid = isSelectionValid(adapter, executionHost);
 
@@ -131,7 +124,7 @@ export function ServerSettingsForm({
   function isSelectionValid(nextAdapter: HarnessAdapter, host: ExecutionHostRef | null): boolean {
     return !loading
       && getSupportedAdapters(host).includes(nextAdapter)
-      && (host !== null || dedicatedWorkerSelected);
+      && host !== null;
   }
 
   function updateSelection(change: {
@@ -155,17 +148,14 @@ export function ServerSettingsForm({
 
   useEffect(() => {
     const nextAdapter = initialSettings?.agent.adapter ?? getDefaultServerSettings().agent.adapter;
-    const nextExecutionHost = dedicatedWorkerSelected
-      ? null
-      : initialExecutionHost;
-    updateSelection({ adapter: nextAdapter, executionHost: nextExecutionHost });
-  }, [dedicatedWorkerSelected, initialExecutionHost, initialSettings]);
+    updateSelection({ adapter: nextAdapter, executionHost: initialExecutionHost });
+  }, [initialExecutionHost, initialSettings]);
 
   useEffect(() => {
     if (
       loading
       || executionHost
-      || dedicatedWorkerActive
+      || initialDedicatedWorker
       || selectableTargets.length === 0
     ) {
       return;
@@ -173,7 +163,7 @@ export function ServerSettingsForm({
     const nextHost = selectableTargets[0]!.ref;
     updateSelection({ executionHost: nextHost });
   }, [
-    dedicatedWorkerActive,
+    initialDedicatedWorker,
     adapter,
     executionHost,
     loading,
@@ -185,10 +175,6 @@ export function ServerSettingsForm({
   }
 
   function updateExecutionHost(serialized: string): void {
-    if (serialized === "workspace-worker") {
-      updateSelection({ executionHost: null });
-      return;
-    }
     const nextHost = serialized ? parseExecutionHostRef(serialized) : null;
     updateSelection({ executionHost: nextHost });
   }
@@ -206,8 +192,6 @@ export function ServerSettingsForm({
         unavailableInitialTarget={unavailableInitialTarget}
         initialExecutionHost={initialExecutionHost}
         initialDedicatedWorker={initialDedicatedWorker}
-        dedicatedWorkerSelected={dedicatedWorkerSelected}
-        dedicatedWorkerActive={dedicatedWorkerActive}
         updateAdapter={updateAdapter}
         updateExecutionHost={updateExecutionHost}
       >

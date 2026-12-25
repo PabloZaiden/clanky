@@ -15,7 +15,7 @@ interface UseTerminalConnectionParams {
   refresh: () => Promise<void>;
   showErrorToast: (message: string) => void;
   copyTerminalClipboardText: (text: string) => Promise<void>;
-  clearSelectedTerminalText: (options?: { clearTerminalSelection?: boolean }) => void;
+  clearSelectedTerminalText: () => void;
 }
 
 export function useTerminalConnection({
@@ -51,7 +51,7 @@ export function useTerminalConnection({
     sendTerminalPayload,
   });
 
-  const { markTerminalReady, connectTerminal, recoverTerminalOnForeground } = useTerminalLifecycle({
+  useTerminalLifecycle({
     terminalUrl,
     terminalRef,
     terminalSocketRef: socketState.terminalSocketRef,
@@ -59,7 +59,6 @@ export function useTerminalConnection({
     pendingOutputRef: socketState.pendingOutputRef,
     lastSentResizeRef: socketState.lastSentResizeRef,
     terminalConnectInFlightRef: socketState.terminalConnectInFlightRef,
-    setSocketStatus: socketState.setSocketStatus,
     syncTerminalSize,
     flushPendingOutput,
     writeTerminalOutput,
@@ -70,15 +69,9 @@ export function useTerminalConnection({
   });
 
   return {
-    socketStatus: socketState.socketStatus,
-    sendTerminalPayload,
     sendTerminalInput,
     sendTerminalResize,
     syncTerminalSize,
-    writeTerminalOutput,
     flushPendingOutput,
-    markTerminalReady,
-    connectTerminal,
-    recoverTerminalOnForeground,
   };
 }

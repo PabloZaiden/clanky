@@ -13,10 +13,9 @@ function getViewportBottomClearancePx() {
 }
 
 export function getFocusModeViewportStyle(
-  enabled: boolean,
   viewport: VisualViewportState | null,
 ): CSSProperties | undefined {
-  if (!enabled || !viewport) {
+  if (!viewport) {
     return undefined;
   }
 

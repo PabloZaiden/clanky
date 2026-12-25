@@ -22,9 +22,10 @@ import { NameMark } from "./common/WorkspaceIdentity";
 import type { Workspace } from "@/shared";
 import "./chat-details/chat-sheet.css";
 import {
+  formatReconciliationError,
   getEffectiveHarnessInputAdmission,
   HarnessInputReconciliationProvider,
-  useRetryHarnessInputReconciliation,
+  RetryReconciliationButton,
   useHarnessInputReconciliation,
 } from "./harness-input-reconciliation";
 import { useHarnessActivity } from "./use-harness-activity";
@@ -52,7 +53,7 @@ interface HarnessActivityProps {
 }
 
 const ToolActivityContext = createContext<{
-  byTool: ReadonlyMap<string, HarnessActivity[]>;
+  runningToolIds: ReadonlySet<string>;
   onOpenActivity?: () => void;
   inputs: ReadonlyMap<string, HarnessInputReceipt>;
 } | null>(null);
@@ -60,14 +61,11 @@ const ToolActivityContext = createContext<{
 export function HarnessMessageAdmission({ inputId }: { inputId: string }) {
   const context = useContext(ToolActivityContext);
   const reconciliation = useHarnessInputReconciliation(inputId);
-  const retryReconciliation = useRetryHarnessInputReconciliation();
   const receipt = context?.inputs.get(inputId);
   const admission = getEffectiveHarnessInputAdmission(reconciliation?.admission, receipt?.admission);
   if (!context || !admission) return null;
   const delivered = admission.status === "delivered";
   const rejected = admission.status === "rejected";
-  const permanentReconciliationError = reconciliation?.error?.kind === "reconciliation"
-    && !reconciliation.error.retrying;
   return (
     <div className="flex flex-wrap items-center gap-x-2 pt-1 text-xs">
       <span role="status" aria-live="polite" aria-atomic="true" className="flex flex-wrap items-center gap-x-2">
@@ -78,33 +76,18 @@ export function HarnessMessageAdmission({ inputId }: { inputId: string }) {
         </span>
         {reconciliation?.error && (
           <span className="break-words text-amber-700 dark:text-amber-300">
-            {reconciliation.error.kind === "refresh"
-              ? delivered
-                ? `Delivery confirmed; entity refresh failed: ${reconciliation.error.message}`
-                : `Entity refresh failed; delivery reconciliation continues: ${reconciliation.error.message}`
-              : reconciliation.error.retrying
-                ? `Delivery check failed; retrying automatically: ${reconciliation.error.message}`
-                : `Delivery check failed; automatic retries stopped: ${reconciliation.error.message}`}
+            {formatReconciliationError(reconciliation.error, delivered)}
           </span>
         )}
       </span>
-      {permanentReconciliationError && (
-        <button
-          type="button"
-          onClick={() => retryReconciliation(inputId)}
-          className="font-medium text-gray-500 underline decoration-dotted underline-offset-2 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100"
-        >
-          Retry check
-        </button>
-      )}
+      <RetryReconciliationButton inputId={inputId} error={reconciliation?.error} />
     </div>
   );
 }
 
 export function HarnessToolActivity({ toolIds }: { toolIds: readonly string[] }) {
   const context = useContext(ToolActivityContext);
-  const activities = useMemo(() => toolIds.flatMap((id) => context?.byTool.get(id) ?? []), [context, toolIds]);
-  const hasRunningActivity = activities.some((activity) => activity.status === "running");
+  const hasRunningActivity = toolIds.some((id) => context?.runningToolIds.has(id));
   const onOpenActivity = context?.onOpenActivity;
   if (!hasRunningActivity || !onOpenActivity) return null;
   return (
@@ -227,14 +210,13 @@ function HarnessActivityPage({ kind, entityId, snapshot, capabilities, binding, 
     && (item.kind === "process" ? capabilities?.stopScopes.includes("command") === true
       : item.kind === "subagent" && capabilities?.stopScopes.includes("child-execution") === true);
   const childToolContext = useMemo(() => {
-    const byTool = new Map<string, HarnessActivity[]>();
+    const runningToolIds = new Set<string>();
     for (const item of saved.items) {
       if (!selected || item.binding.nativeId !== selected.binding.nativeId || item.activity.parentId !== selected.activity.id
         || !item.activity.spawningToolCallId) continue;
-      const key = item.activity.spawningToolCallId;
-      byTool.set(key, [...(byTool.get(key) ?? []), item.activity]);
+      if (item.activity.status === "running") runningToolIds.add(item.activity.spawningToolCallId);
     }
-    return { byTool, inputs: new Map<string, HarnessInputReceipt>(), onOpenActivity: () => setSelected(null) };
+    return { runningToolIds, inputs: new Map<string, HarnessInputReceipt>(), onOpenActivity: () => setSelected(null) };
   }, [saved.items, selected]);
   const hasOverlay = Boolean(selected || selectedChildChat);
   const activityRef = useScreenFade(hasOverlay);
@@ -395,27 +377,24 @@ export function HarnessEntityView({
   ...props
 }: HarnessActivityProps & { showActivity: boolean; children: ReactNode; footer?: ReactNode }) {
   const readOnly = useWorkspaceReadOnly();
-  const byTool = useMemo(() => {
-    const result = new Map<string, HarnessActivity[]>();
+  const runningToolIds = useMemo(() => {
+    const result = new Set<string>();
     if (props.snapshot?.observation === "available") {
       for (const activity of props.snapshot.activities) {
         if (!activity.spawningToolCallId) continue;
-        const siblings = result.get(activity.spawningToolCallId) ?? [];
-        siblings.push(activity);
-        result.set(activity.spawningToolCallId, siblings);
+        if (activity.status === "running") result.add(activity.spawningToolCallId);
       }
     }
     return result;
   }, [props.snapshot]);
   const inputs = useMemo(() => new Map(props.inputs?.map((receipt) => [receipt.admission.inputId, receipt])), [props.inputs]);
   const toolActivity = useMemo(() => ({
-    byTool,
+    runningToolIds,
     inputs,
     onOpenActivity: props.onOpenActivity,
-  }), [byTool, inputs, props.onOpenActivity]);
+  }), [runningToolIds, inputs, props.onOpenActivity]);
   return (
     <HarnessInputReconciliationProvider
-      kind={props.kind}
       entityId={props.entityId}
       inputs={readOnly ? undefined : props.inputs}
       onUpdated={props.onInputUpdated}

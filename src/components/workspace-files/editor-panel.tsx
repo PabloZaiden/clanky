@@ -4,6 +4,7 @@ import { MonacoCodeEditor } from "../MonacoCodeEditor";
 import { MarkdownRenderer } from "../MarkdownRenderer";
 import { detectEditorLanguage, type EditorLanguageSelection } from "./editor-language";
 import { WorkspaceEditorToolbar } from "./editor-toolbar";
+import { PendingFile } from "./image-preview-panel";
 import { useWorkspaceReadOnly } from "../../context/workspace-access-context";
 
 interface WorkspaceEditorPanelProps {
@@ -74,13 +75,7 @@ export function WorkspaceEditorPanel({
       />
       <div className="min-h-0 flex-1 overflow-hidden">
         {loading && pendingFilePath ? (
-          <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-sm text-gray-500 dark:text-gray-400">
-            <div className="h-6 w-6 animate-spin rounded-full border-2 border-gray-400 border-t-transparent dark:border-gray-500" />
-            <div>
-              <p className="font-medium text-gray-700 dark:text-gray-200">Loading selected file</p>
-              <p className="mt-1 break-all">{pendingFilePath}</p>
-            </div>
-          </div>
+          <PendingFile path={pendingFilePath} noun="file" />
         ) : filePath ? (
           <>
             {/* Keep Monaco's model, undo history and view state while previewing. */}

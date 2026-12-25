@@ -1,29 +1,30 @@
 import type { ToolCallData, ToolCallSummary } from "@/shared";
+import { isReadRecord as isRecord } from "@/shared/record";
 import { isToolCallSummary } from "@/shared/tool-call";
 import {
+  TOOL_CALL_KINDS,
+  formatToolPathForDisplay,
+  getOptionalPath as formatOptionalPath,
+  getPatchInput,
+  getPathsField,
   getToolCallOutputLabel,
-  getToolCallSummary as getSharedToolCallSummary,
-  inferToolCallKind,
+  getToolCallSummary as getToolSummary,
+  inferToolCallKind as inferToolKind,
+  isViewRange,
   type ToolCallKind,
+  type ToolCallPresentationContext as ToolMetaContext,
 } from "@/shared/tool-call-presentation";
 import type { FileDiff } from "@/contracts";
-import { formatToolPathForDisplay } from "./tool-paths";
-
-export type InferredToolKind = ToolCallKind;
 
 export interface ToolMeta {
   /** Inferred tool kind derived from the raw persisted payload shape. */
-  kind: InferredToolKind;
+  kind: ToolCallKind;
   /** Human-readable one-line summary of what the tool is doing. */
   summary: string;
   /** Label for the output section (e.g. "Output", "Result", "Done"). */
   outputLabel: string;
   /** Preferred output rendering mode. */
   outputType: "text" | "json";
-}
-
-export interface ToolMetaContext {
-  pathDisplayRoot?: string;
 }
 
 export interface ToolDetailRow {
@@ -53,10 +54,6 @@ export interface StructuredToolDetails {
   outputBlocks: ToolDetailBlock[];
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 function getStringField(input: Record<string, unknown>, key: string): string | undefined {
   const value = input[key];
   return typeof value === "string" ? value : undefined;
@@ -75,25 +72,6 @@ function getFileTargetField(input: Record<string, unknown>): string | undefined 
   return getStringField(input, "path") ?? getStringField(input, "filePath");
 }
 
-function isViewRange(value: unknown): value is [number, number] {
-  return Array.isArray(value)
-    && value.length === 2
-    && typeof value[0] === "number"
-    && typeof value[1] === "number";
-}
-
-function getPathsField(input: Record<string, unknown>): string[] | undefined {
-  const value = input["paths"];
-  if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string")) {
-    return undefined;
-  }
-  return value;
-}
-
-function isEmptyRecord(value: unknown): value is Record<string, never> {
-  return isRecord(value) && Object.keys(value).length === 0;
-}
-
 function formatScalarValue(value: unknown): string | undefined {
   if (typeof value === "string" && value.length > 0) {
     return value;
@@ -102,10 +80,6 @@ function formatScalarValue(value: unknown): string | undefined {
     return String(value);
   }
   return undefined;
-}
-
-function formatOptionalPath(path: string | undefined, context: ToolMetaContext): string | undefined {
-  return path ? formatToolPathForDisplay(path, context.pathDisplayRoot) : undefined;
 }
 
 function formatOptionalPaths(paths: string[] | undefined, context: ToolMetaContext): string | undefined {
@@ -273,15 +247,7 @@ export function getTextFromOutput(output: unknown): string | undefined {
   return typeof rawOutput === "string" ? rawOutput : undefined;
 }
 
-export function inferToolKind(tool: ToolCallData): InferredToolKind {
-  return inferToolCallKind(tool);
-}
-
-export function getToolSummary(tool: ToolCallData, kind: InferredToolKind, context: ToolMetaContext = {}): string {
-  return getSharedToolCallSummary(tool, kind, context);
-}
-
-export function getToolOutputType(tool: ToolCallData, kind: InferredToolKind): "text" | "json" {
+export function getToolOutputType(tool: ToolCallData, kind: ToolCallKind): "text" | "json" {
   const textOutput = getTextFromOutput(tool.output);
   if (textOutput !== undefined) {
     if (kind === "unknown" && isValidJsonString(textOutput)) {
@@ -317,27 +283,7 @@ export function getToolMeta(
   context: ToolMetaContext = {},
 ): ToolMeta {
   if (isToolCallSummary(tool)) {
-    const knownKinds: InferredToolKind[] = [
-      "view",
-      "edit",
-      "glob",
-      "rg",
-      "apply_patch",
-      "bash",
-      "read_bash",
-      "write_bash",
-      "sql",
-      "github_mcp",
-      "web_fetch",
-      "web_search",
-      "todo",
-      "skill",
-      "rubber_duck",
-      "unknown",
-    ];
-    const kind = knownKinds.includes(tool.kind as InferredToolKind)
-      ? tool.kind as InferredToolKind
-      : "unknown";
+    const kind = TOOL_CALL_KINDS.includes(tool.kind) ? tool.kind : "unknown";
     return {
       kind,
       summary: tool.input !== undefined
@@ -395,19 +341,19 @@ export function formatJsonString(value: string): string | null {
   }
 }
 
-function buildViewDetails(input: Record<string, unknown>, tool: ToolCallData, context: ToolMetaContext): StructuredToolDetails {
+function buildViewDetails(input: Record<string, unknown> | undefined, tool: ToolCallData, context: ToolMetaContext): StructuredToolDetails {
   const rows: ToolDetailRow[] = [];
-  const path = formatOptionalPath(getFileTargetField(input), context);
-  const range = input["view_range"];
-  appendRow(rows, "Path", path);
+  const textOutput = getTextFromOutput(tool.output);
+  const path = input ? getFileTargetField(input) : textOutput ? extractTaggedBlock(textOutput, "path") : undefined;
+  const range = input?.["view_range"];
+  appendRow(rows, "Path", formatOptionalPath(path, context));
   if (isViewRange(range)) {
     appendRow(rows, "Lines", `${range[0]}-${range[1]}`);
   }
-  if (getBooleanField(input, "forceReadLargeFiles")) {
+  if (input && getBooleanField(input, "forceReadLargeFiles")) {
     appendRow(rows, "Large file mode", "Enabled");
   }
 
-  const textOutput = getTextFromOutput(tool.output);
   const contentOutput = textOutput ? extractTaggedBlock(textOutput, "content") ?? textOutput : undefined;
   const outputBlocks = textOutput
     ? [{ type: "text", title: "Contents", content: contentOutput! } satisfies ToolDetailBlock]
@@ -416,19 +362,6 @@ function buildViewDetails(input: Record<string, unknown>, tool: ToolCallData, co
   return {
     inputBlocks: rows.length > 0 ? [{ type: "rows", rows }] : [],
     outputBlocks,
-  };
-}
-
-function buildFallbackViewDetails(tool: ToolCallData, context: ToolMetaContext): StructuredToolDetails {
-  const outputText = getTextFromOutput(tool.output);
-  const path = outputText ? extractTaggedBlock(outputText, "path") : undefined;
-  const contentOutput = outputText ? extractTaggedBlock(outputText, "content") ?? outputText : undefined;
-  const rows: ToolDetailRow[] = [];
-  appendRow(rows, "Path", formatOptionalPath(path, context));
-
-  return {
-    inputBlocks: rows.length > 0 ? [{ type: "rows", rows }] : [],
-    outputBlocks: contentOutput ? [{ type: "text", title: "Contents", content: contentOutput }] : [],
   };
 }
 
@@ -506,17 +439,7 @@ function buildFallbackSearchDetails(tool: ToolCallData, context: ToolMetaContext
   };
 }
 
-function buildApplyPatchDetails(tool: ToolCallData): StructuredToolDetails {
-  const patchText = typeof tool.input === "string"
-    ? tool.input
-    : isRecord(tool.input) && typeof tool.input["patchText"] === "string"
-      ? tool.input["patchText"]
-      : undefined;
-
-  if (!patchText) {
-    return { inputBlocks: [], outputBlocks: [] };
-  }
-
+function buildApplyPatchDetails(patchText: string, tool: ToolCallData): StructuredToolDetails {
   const { sections, fileLabels } = parseApplyPatchDetails(patchText);
   const rows: ToolDetailRow[] = [];
   if (fileLabels.length === 1) {
@@ -557,17 +480,7 @@ function buildBashDetails(input: Record<string, unknown>, tool: ToolCallData): S
   };
 }
 
-function buildReadBashDetails(input: Record<string, unknown>, tool: ToolCallData): StructuredToolDetails {
-  const rows: ToolDetailRow[] = [];
-  appendRow(rows, "Shell", getStringField(input, "shellId"));
-  appendRow(rows, "Delay", formatScalarValue(input["delay"]));
-  return {
-    inputBlocks: rows.length > 0 ? [{ type: "rows", rows }] : [],
-    outputBlocks: getTextFromOutput(tool.output) ? [{ type: "text", title: "Output", content: getTextFromOutput(tool.output)! }] : [],
-  };
-}
-
-function buildWriteBashDetails(input: Record<string, unknown>, tool: ToolCallData): StructuredToolDetails {
+function buildShellIoDetails(input: Record<string, unknown>, tool: ToolCallData): StructuredToolDetails {
   const rows: ToolDetailRow[] = [];
   appendRow(rows, "Shell", getStringField(input, "shellId"));
   appendRow(rows, "Delay", formatScalarValue(input["delay"]));
@@ -680,13 +593,14 @@ export function getStructuredToolDetails(tool: ToolCallData, context: ToolMetaCo
   const kind = inferToolKind(tool);
 
   if (kind === "apply_patch") {
-    return buildApplyPatchDetails(tool);
+    const patchText = getPatchInput(tool);
+    return patchText ? buildApplyPatchDetails(patchText, tool) : null;
   }
 
-  if (!isRecord(tool.input) || isEmptyRecord(tool.input)) {
+  if (!isRecord(tool.input) || Object.keys(tool.input).length === 0) {
     switch (kind) {
       case "view":
-        return buildFallbackViewDetails(tool, context);
+        return buildViewDetails(undefined, tool, context);
       case "glob":
       case "rg":
         return buildFallbackSearchDetails(tool, context);
@@ -707,9 +621,8 @@ export function getStructuredToolDetails(tool: ToolCallData, context: ToolMetaCo
     case "bash":
       return buildBashDetails(tool.input, tool);
     case "read_bash":
-      return buildReadBashDetails(tool.input, tool);
     case "write_bash":
-      return buildWriteBashDetails(tool.input, tool);
+      return buildShellIoDetails(tool.input, tool);
     case "sql":
       return buildSqlDetails(tool.input, tool);
     case "github_mcp":

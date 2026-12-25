@@ -6,8 +6,6 @@ interface LazyDetailsProps {
   /** Summary content shown in the collapsed header (accepts ReactNode for rich content). */
   summary: ReactNode;
   renderContent: () => ReactNode;
-  /** Whether the details element starts open. Defaults to false. */
-  defaultOpen?: boolean;
   /** Runs when the details are opened for the first time or reopened. */
   onOpen?: () => void;
   /** Re-loads open content when its server-side detail revision changes. */
@@ -23,15 +21,14 @@ interface LazyDetailsProps {
 export const LazyDetails = memo(function LazyDetails({
   summary,
   renderContent,
-  defaultOpen = false,
   onOpen,
   contentRevision,
   className,
   triggerClassName,
   panelClassName,
 }: LazyDetailsProps) {
-  const [isOpen, setIsOpen] = useState(defaultOpen);
-  const [hasOpened, setHasOpened] = useState(defaultOpen);
+  const [isOpen, setIsOpen] = useState(false);
+  const [hasOpened, setHasOpened] = useState(false);
   const contentRevisionRef = useRef(contentRevision);
   const reactId = useId();
   const triggerId = `lazy-details-trigger-${reactId}`;

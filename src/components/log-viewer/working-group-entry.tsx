@@ -8,7 +8,6 @@ import type { ToolCallData, ToolCallDisplayData } from "@/shared";
 import {
   formatThoughtDuration,
   formatTime,
-  getWorkingGroupToolSummary,
   isToolCallInProgress,
 } from "./utils";
 import type {
@@ -41,10 +40,6 @@ export const WorkingGroupEntry = memo(function WorkingGroupEntry({
   toolPathDisplayRoot,
   onLoadToolDetails,
 }: WorkingGroupEntryProps) {
-  const toolSummary = getWorkingGroupToolSummary(entry.entries);
-  const summary = entry.isActive
-    ? `Thinking and using ${toolSummary}…`
-    : `Worked for ${formatThoughtDuration(entry.timestamp, entry.endedAt ?? entry.lastTimestamp)} · thought and used ${toolSummary}`;
   const flatItems = useMemo<FlatWorkingItem[]>(() => {
     const items: FlatWorkingItem[] = [];
     for (const child of entry.entries) {
@@ -62,6 +57,11 @@ export const WorkingGroupEntry = memo(function WorkingGroupEntry({
     () => flatItems.flatMap((item) => item.type === "tool" ? [item.tool.id] : []),
     [flatItems],
   );
+  const toolCount = allToolIds.length;
+  const toolSummary = `${toolCount} tool${toolCount === 1 ? "" : "s"}`;
+  const summary = entry.isActive
+    ? `Thinking and using ${toolSummary}…`
+    : `Worked for ${formatThoughtDuration(entry.timestamp, entry.endedAt ?? entry.lastTimestamp)} · thought and used ${toolSummary}`;
   const renderContent = useCallback(
     () => (
       <div className="clanky-work-list clanky-work-list-scroll" data-working-group-panel="true">
@@ -71,10 +71,6 @@ export const WorkingGroupEntry = memo(function WorkingGroupEntry({
               <ToolEntry
                 key={item.key}
                 data={item.tool}
-                timestamp={item.tool.timestamp}
-                showTimestamp={false}
-                showDate={false}
-                spacingClass=""
                 isActive={isToolCallInProgress(item.tool)}
                 toolPathDisplayRoot={toolPathDisplayRoot}
                 onLoadToolDetails={onLoadToolDetails}
@@ -131,7 +127,6 @@ export const WorkingGroupEntry = memo(function WorkingGroupEntry({
             {summary}
           </ActivityIndicator>
         }
-        defaultOpen={false}
         renderContent={renderContent}
         className="w-full"
         triggerClassName="clanky-work-disclosure"

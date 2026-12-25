@@ -29,16 +29,6 @@ export function isToolCallInProgress(tool: ToolCallDisplayData): boolean {
   return tool.status === "pending" || tool.status === "running";
 }
 
-export function getWorkingGroupToolSummary(
-  entries: WorkingGroupEntryBase["entries"],
-): string {
-  const toolCount = entries.reduce(
-    (count, entry) => count + (entry.type === "tool-group" ? entry.tools.length : 0),
-    0,
-  );
-  return `${toolCount} tool${toolCount === 1 ? "" : "s"}`;
-}
-
 /**
  * Format a timestamp label, including its local date when requested.
  */
@@ -114,15 +104,13 @@ export function annotateReasoningBoundaries(sorted: EntryBase[]): EntryBase[] {
  * keys are equal.
  *
  * - Messages group by role: "message|user" or "message|assistant"
- * - Tool calls group by tool name: "tool|Write", "tool|Read"
+ * - Tool groups and image previews each have their own key.
  * - Log entries keep their own labels.
  */
 export function getEntryGroupKey(entry: GroupedEntryBase): string {
   switch (entry.type) {
     case "message":
       return `message|${entry.data.role}`;
-    case "tool":
-      return `tool|${entry.data.name}`;
     case "tool-image":
       return "tool-image";
     case "tool-group":
@@ -180,15 +168,13 @@ function isMatchingReasoningEntry(
     && entry.reasoningEndTimestamp === reasoningEndTimestamp;
 }
 
-type GroupingEntry = GroupedEntryBase;
-
-function isWorkingGroupChild(entry: GroupingEntry): entry is WorkingGroupChildEntry {
+function isWorkingGroupChild(entry: GroupedEntryBase): entry is WorkingGroupChildEntry {
   return entry.type === "tool-group" || entry.type === "reasoning-group";
 }
 
 function createWorkingGroupEntry(
   entries: WorkingGroupChildEntry[],
-  nextEntry: GroupingEntry | undefined,
+  nextEntry: GroupedEntryBase | undefined,
   isActive: boolean,
 ): WorkingGroupEntryBase {
   const firstEntry = entries[0]!;
@@ -206,7 +192,7 @@ function createWorkingGroupEntry(
 }
 
 function groupMixedWorkingEntries(
-  entries: GroupingEntry[],
+  entries: GroupedEntryBase[],
   isActive: boolean,
 ): GroupedEntryBase[] {
   const groupedEntries: GroupedEntryBase[] = [];
@@ -253,7 +239,7 @@ export function groupConsecutiveEntries(
   sorted: EntryBase[],
   isActive: boolean,
 ): GroupedEntryBase[] {
-  const groupedEntries: GroupingEntry[] = [];
+  const groupedEntries: GroupedEntryBase[] = [];
 
   for (let index = 0; index < sorted.length; index += 1) {
     const entry = sorted[index]!;
@@ -328,11 +314,8 @@ export function isReasoningLogEntry(logEntry: ConversationLogEntry): boolean {
 
 
 export function hasActiveWorkEntry(entries: DisplayEntry[]): boolean {
-  const lastIndex = entries.length - 1;
-  return entries.some((entry, index) => {
+  return entries.some((entry) => {
     switch (entry.type) {
-      case "tool":
-        return index === lastIndex && isToolCallInProgress(entry.data);
       case "reasoning-group":
       case "working-group":
         return entry.isActive;
@@ -344,8 +327,7 @@ export function hasActiveWorkEntry(entries: DisplayEntry[]): boolean {
 
 /**
  * Annotate a sorted array of entries with derived render metadata in one pass.
- * Timestamps remain minute-based, while historical date labels are set when
- * the local calendar day changes.
+ * Timestamps remain minute-based and include the date for prior local days.
  */
 export function annotateDisplayEntries(
   sorted: GroupedEntryBase[],
@@ -353,8 +335,6 @@ export function annotateDisplayEntries(
 ): DisplayEntry[] {
   let previousGroupKey: string | undefined;
   let previousMinuteBucket: number | undefined;
-  let previousDateKey: number | undefined;
-  let showDate = false;
 
   return sorted.map((entry, index) => {
     const date = new Date(entry.timestamp);
@@ -362,19 +342,14 @@ export function annotateDisplayEntries(
     const groupKey = getEntryGroupKey(entry);
     const minuteBucket = getTimestampMinuteBucket(date);
 
-    if (index === 0 || dateKey !== previousDateKey) {
-      showDate = dateKey < todayDateKey;
-    }
-
     const displayEntry = {
       ...entry,
       showTimestamp: index === 0 || minuteBucket !== previousMinuteBucket,
       showGroupHeader: index === 0 || groupKey !== previousGroupKey,
-      showDate,
+      showDate: dateKey < todayDateKey,
     };
     previousGroupKey = groupKey;
     previousMinuteBucket = minuteBucket;
-    previousDateKey = dateKey;
     return displayEntry;
   });
 }
@@ -398,10 +373,6 @@ export function getEntrySpacingClass(entry: DisplayEntry, previousEntry?: Displa
     || previousEntry.type === "working-group"
   ) {
     return "";
-  }
-
-  if (previousEntry.type === "tool" && entry.type === "tool") {
-    return "mt-1";
   }
 
   return entry.showTimestamp || entry.showGroupHeader

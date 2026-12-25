@@ -1,9 +1,8 @@
 import { memo, useEffect, useState } from "react";
 import { Button, ErrorState } from "@pablozaiden/webapp/web";
 import type { MessageAttachment, ToolCallData, ToolCallDisplayData } from "@/shared";
-import { hasToolCallImagePreview, isToolCallDetailsStale, isToolCallSummary } from "@/shared/tool-call";
+import { isToolCallDetailsStale, isToolCallSummary } from "@/shared/tool-call";
 import { ImageViewerModal } from "../ImageViewerModal";
-import { ToolEntry } from "./tool-entry";
 import type { ConversationViewerProps } from "./types";
 import { formatTime } from "./utils";
 import { useViewportVisibility } from "./use-viewport-visibility";
@@ -14,7 +13,6 @@ interface ToolImageEntryProps {
   showTimestamp: boolean;
   showDate: boolean;
   spacingClass: string;
-  toolPathDisplayRoot?: string;
   onLoadToolDetails: ConversationViewerProps["onLoadToolDetails"];
 }
 
@@ -24,7 +22,6 @@ export const ToolImageEntry = memo(function ToolImageEntry({
   showTimestamp,
   showDate,
   spacingClass,
-  toolPathDisplayRoot,
   onLoadToolDetails,
 }: ToolImageEntryProps) {
   const { ref, visible } = useViewportVisibility<HTMLDivElement>();
@@ -36,7 +33,6 @@ export const ToolImageEntry = memo(function ToolImageEntry({
   const { id: toolId, status, detailRevision } = tool;
   const hasInput = isSummary && tool.hasInput;
   const hasOutput = isSummary && tool.hasOutput;
-  const hasImagePreview = hasToolCallImagePreview(tool);
   const activeTool = !isSummary ? tool
     : details?.id === tool.id && !isToolCallDetailsStale(tool, details) ? details : null;
 
@@ -66,21 +62,7 @@ export const ToolImageEntry = memo(function ToolImageEntry({
       }
     })();
     return () => controller.abort();
-  }, [detailRevision, hasImagePreview, hasInput, hasOutput, isSummary, onLoadToolDetails, retry, status, toolId, visible]);
-
-  if (activeTool && !hasToolCallImagePreview(activeTool)) {
-    return (
-      <ToolEntry
-        data={activeTool}
-        timestamp={timestamp}
-        showTimestamp={showTimestamp}
-        showDate={showDate}
-        spacingClass={spacingClass}
-        toolPathDisplayRoot={toolPathDisplayRoot}
-        onLoadToolDetails={onLoadToolDetails}
-      />
-    );
-  }
+  }, [detailRevision, hasInput, hasOutput, isSummary, onLoadToolDetails, retry, status, toolId, visible]);
 
   return (
     <div ref={ref} className={`group ${spacingClass}`.trim()} data-entry-type="tool-image" data-message-role="assistant">
