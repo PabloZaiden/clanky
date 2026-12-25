@@ -161,11 +161,7 @@ export function isMissingShellRouteTarget(
 
   const executionHostRoute = route.view === "execution-host"
     || route.view === "execution-host-files"
-    || codeExplorerType === "execution-host"
-    || (route.view === "compose"
-      && ["execution-host-chat", "execution-host-terminal"].includes(
-        getRouteString(route, "kind") ?? "",
-      ));
+    || codeExplorerType === "execution-host";
   if (executionHostRoute) {
     const hostKind = getRouteString(route, "hostKind");
     const hostId = getRouteString(route, "hostId");

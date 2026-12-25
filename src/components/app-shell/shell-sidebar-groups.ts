@@ -17,6 +17,7 @@ import {
   type SidebarExecutionHostNode,
   type SidebarWorkspaceGroupNode,
 } from "./shell-types";
+import { getChatSidebarItemType } from "./active-work-sidebar-item";
 import {
   ACTIVE_WORK_ITEM_PRESENTATION,
   renderActiveWorkSidebarItem,
@@ -92,7 +93,11 @@ export function buildSidebarDomainNodes({
         ancestors: item.kind === "chat" ? [item.workspace] : [item.host],
         subtitle: item.kind === "chat" ? item.workspaceName : item.host.name,
         ...ACTIVE_WORK_ITEM_PRESENTATION,
-        render: renderActiveWorkSidebarItem("Chat", getActiveWorkItemTimestamp(item), workspace),
+        render: renderActiveWorkSidebarItem(
+          getChatSidebarItemType(item.chatNode.chat),
+          getActiveWorkItemTimestamp(item),
+          workspace,
+        ),
       }, contexts.chat);
     }
     if (item.kind === "terminal-session") {
