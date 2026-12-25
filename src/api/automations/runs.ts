@@ -109,6 +109,7 @@ function createDeterministicAutomationTestJsonResponse(
   prepared: PreparedDeterministicAutomationTest,
   userId: string,
 ): Response {
+  if (req.signal.aborted) return new Response(null, { status: 499 });
   const encoder = new TextEncoder();
   const executionController = new AbortController();
   let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
@@ -193,6 +194,7 @@ function createDeterministicAutomationTestStream(
   prepared: PreparedDeterministicAutomationTest,
   userId: string,
 ): Response {
+  if (req.signal.aborted) return new Response(null, { status: 499 });
   const encoder = new TextEncoder();
   const executionController = new AbortController();
   let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;

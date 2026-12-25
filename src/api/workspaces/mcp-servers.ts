@@ -137,11 +137,6 @@ function renderOAuthCallbackHtml(outcome: PublicOAuthCallbackOutcome): Response 
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     background: #0f1115; color: #f3f4f6;
   }
-  @media (prefers-color-scheme: light) {
-    body { background: #f8fafc; color: #0f172a; }
-    .card { background: #ffffff; border-color: #e2e8f0; }
-    .code { background: #f1f5f9; border-color: #cbd5e1; }
-  }
   .card {
     max-width: 440px; width: 100%; padding: 28px; border-radius: 14px;
     background: #171a21; border: 1px solid #2a303c; box-sizing: border-box;
@@ -160,6 +155,14 @@ function renderOAuthCallbackHtml(outcome: PublicOAuthCallbackOutcome): Response 
     background: #0f172a; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     font-size: 26px; font-weight: 700; letter-spacing: .16em; text-align: center;
     user-select: all;
+  }
+  @media (prefers-color-scheme: light) {
+    body { background: #f8fafc; color: #0f172a; }
+    .card { background: #ffffff; border-color: #e2e8f0; }
+    .ok { color: #166534; }
+    .warn { color: #92400e; }
+    .err { color: #991b1b; }
+    .code { background: #f1f5f9; border-color: #cbd5e1; }
   }
 </style>
 </head>

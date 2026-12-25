@@ -272,7 +272,7 @@ export function contentReadPage(input: {
     if (text !== undefined) part.value = text;
     items.push(part);
     if (readBytes({ items, nextCursor: encodeReadCursor({ ...cursor, position: position + 1, offset: 0 }) }) > maxBytes) {
-      if (text === undefined) {
+      if (!text) {
         items.pop();
         if (!items.length) throw new DomainError("read_budget_too_small", "Increase maxBytes for this content.");
         break;
@@ -285,7 +285,7 @@ export function contentReadPage(input: {
           offset: part.complete ? 0 : offset + chunk.length,
         }) }) <= maxBytes;
       });
-      if (!fitted.length && text.length) {
+      if (!fitted.length) {
         items.pop();
         if (!items.length) throw new DomainError("read_budget_too_small", "Increase maxBytes for this content.");
         break;

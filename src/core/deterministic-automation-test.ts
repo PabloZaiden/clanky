@@ -103,6 +103,7 @@ export async function testDeterministicAutomationCode(
       }
       assertWorktreesAllowed(workspace);
     }
+    signal.throwIfAborted();
     const chat = await chatManager.createAutomationRunChat({
       name: `Test code: ${options.name}`,
       workspaceId: options.workspaceId,
@@ -117,13 +118,12 @@ export async function testDeterministicAutomationCode(
       prepareWorktreeOnCreate: true,
     });
     chatId = chat.config.id;
-    if (signal.aborted) {
-      throw new Error("Deterministic automation run interrupted", { cause: "aborted" });
-    }
+    signal.throwIfAborted();
     const managedContextIdentity = await managedContextIdentityResolver.forChat(
       chatId,
       options.workspaceId,
     );
+    signal.throwIfAborted();
 
     const completed = await executeDeterministicAutomation({
       run,

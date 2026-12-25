@@ -111,7 +111,7 @@ async function runServerExec(
   output: WebAppCliCommandContext<ClankyCliContext>,
   signal?: AbortSignal,
 ): Promise<CliCommandResult> {
-  const auth = await resolveCliApiAuth(input);
+  const auth = await resolveCliApiAuth(input, signal);
   const hosts = await listExecutionHosts(input, auth, signal);
   const host = findExecutionHost(hosts, command.server);
   return await runCliExecRequest(

@@ -8,13 +8,40 @@ import type {
   HarnessCleanupResult, HarnessControl, HarnessInputAdmission, HarnessInputRecoveryRequest, HarnessSteerRequest,
 } from "@/shared/harness-control";
 import { HarnessError } from "../harness-errors";
-import { CodexRpcError } from "./rpc-session";
+import type { ThreadBackgroundTerminal } from "./generated/v2/ThreadBackgroundTerminal";
+import { CodexRpcError, type CodexRpcSession } from "./rpc-session";
 import type { CodexRuntime } from "./runtime";
 import type { CodexSessionService } from "./session-service";
 import { toCodexInput } from "./prompt";
 import type { HarnessUsageSnapshot } from "@/shared/harness-usage";
 
 const STOP_SETTLE_WAIT_MS = 5_000;
+
+async function listTerminals(rpc: CodexRpcSession, threadId: string): Promise<ThreadBackgroundTerminal[]> {
+  // Finish paging before terminating anything, since termination changes the inventory.
+  const terminals: ThreadBackgroundTerminal[] = [];
+  const cursors = new Set<string>();
+  let cursor: string | undefined;
+  for (;;) {
+    const page = await rpc.request("thread/backgroundTerminals/list", { threadId, cursor });
+    terminals.push(...page.data);
+    if (page.nextCursor == null) return terminals;
+    if (cursors.has(page.nextCursor)) throw new HarnessError("harness_event_gap", "Native terminal pagination made no progress.");
+    cursors.add(page.nextCursor);
+    cursor = page.nextCursor;
+  }
+}
+
+function threadSubtree(threadId: string, activities: HarnessActivity[]): Set<string> {
+  const children = Map.groupBy(activities, (entry) => entry.parentId);
+  const subtree = new Set([threadId]);
+  for (const parentId of subtree) {
+    for (const child of children.get(parentId) ?? []) {
+      if (child.kind === "subagent") subtree.add(child.id);
+    }
+  }
+  return subtree;
+}
 
 export class CodexControl implements HarnessControl {
   readonly capabilities: HarnessCapabilities = {
@@ -64,8 +91,8 @@ export class CodexControl implements HarnessControl {
         native: { adapter: "codex", conversationId: thread.id, activityId: thread.id },
       });
       if (thread.status.type === "notLoaded") continue;
-      const terminals = await runtime.rpc.request("thread/backgroundTerminals/list", { threadId: thread.id });
-      for (const terminal of terminals.data) activities.push({
+      const terminals = await listTerminals(runtime.rpc, thread.id);
+      for (const terminal of terminals) activities.push({
         id: `terminal:${thread.id}:${terminal.processId}`,
         parentId: thread.id === rootId ? undefined : thread.id,
         kind: "process", description: terminal.command.slice(0, 4096), status: "running",
@@ -97,7 +124,8 @@ export class CodexControl implements HarnessControl {
 
   async stopActivity(rootId: string, activityId: string): Promise<HarnessActivityStopResult> {
     const snapshot = await this.getActivity(rootId);
-    const activity = snapshot.observation === "available" ? snapshot.activities.find((entry) => entry.id === activityId) : undefined;
+    const activities = snapshot.observation === "available" ? snapshot.activities : [];
+    const activity = activities.find((entry) => entry.id === activityId);
     if (!activity || activity.ownership !== "owned") throw new HarnessError("harness_activity_not_owned", "The activity is outside this owned native conversation.");
     const { runtime } = this.resolve();
     const threadId = activity.native.conversationId!;
@@ -105,16 +133,7 @@ export class CodexControl implements HarnessControl {
       await runtime.rpc.request("thread/backgroundTerminals/terminate", { threadId, processId: activity.native.commandId! });
     } else {
       if (threadId === rootId) throw new HarnessError("harness_activity_not_owned", "Individual child Stop cannot target the principal.");
-      await this.stopThread(threadId);
-      const subtree = new Set([threadId]);
-      let previousSize = 0;
-      while (subtree.size !== previousSize) {
-        previousSize = subtree.size;
-        for (const candidate of snapshot.observation === "available" ? snapshot.activities : []) {
-          if (candidate.kind === "subagent" && candidate.parentId && subtree.has(candidate.parentId)) subtree.add(candidate.id);
-        }
-      }
-      for (const descendantId of subtree) if (descendantId !== threadId) await this.stopThread(descendantId);
+      for (const id of threadSubtree(threadId, activities)) await this.stopThread(id);
     }
     const deadline = Date.now() + 15_000;
     while (Date.now() < deadline) {
@@ -124,8 +143,13 @@ export class CodexControl implements HarnessControl {
         if (!current.activities.some((entry) => entry.id === activityId)) return { status: "stopped", activityId };
       } else {
         const child = current.activities.find((entry) => entry.id === activityId);
-        if (child?.status === "idle" && !current.activities.some((entry) => entry.parentId === activityId && entry.status === "running")) return { status: "stopped", activityId };
         if (!child || child.status === "unknown") return { status: "unknown", activityId };
+        if (child.status === "idle") {
+          const subtree = threadSubtree(threadId, current.activities);
+          const pending = current.activities.some((entry) => entry.parentId && subtree.has(entry.parentId)
+            && (entry.status === "running" || entry.status === "waiting"));
+          if (!pending) return { status: "stopped", activityId };
+        }
       }
       await Bun.sleep(100);
     }
@@ -207,7 +231,7 @@ export class CodexControl implements HarnessControl {
     const turns = await runtime.rpc.request("thread/turns/list", { threadId, limit: 20, sortDirection: "desc" });
     const active = turns.data.find((turn) => turn.status === "inProgress");
     if (active) await runtime.rpc.request("turn/interrupt", { threadId, turnId: active.id });
-    const terminals = await runtime.rpc.request("thread/backgroundTerminals/list", { threadId });
-    for (const terminal of terminals.data) await runtime.rpc.request("thread/backgroundTerminals/terminate", { threadId, processId: terminal.processId });
+    const terminals = await listTerminals(runtime.rpc, threadId);
+    for (const terminal of terminals) await runtime.rpc.request("thread/backgroundTerminals/terminate", { threadId, processId: terminal.processId });
   }
 }

@@ -62,7 +62,7 @@ export class OpenCodeSessionService {
         (options.ownership.controlTools || options.ownership.questionPolicy === "interactive" || options.ownership.secretFiles === 1)
           ? this.dependencies.controlTools.requireAvailable(this.dependencies.client, this.dependencies.directory, this.dependencies.ensureLocationReady)
           : Promise.resolve(),
-        options.model ? this.dependencies.catalog.requireModel(options.model) : Promise.resolve(undefined),
+        options.model ? this.dependencies.catalog.requireModel(options.model, undefined, options.providerID) : Promise.resolve(undefined),
       ]);
       const native = await this.dependencies.client.session.create({
         title: options.title, location: { directory: options.directory },
@@ -344,7 +344,8 @@ export class OpenCodeSessionService {
       id: "model", name: "Model", category: "model", type: "select",
       currentValue: session.native.model?.id ?? "", options: models.filter((model) => model.connected).map((model) => ({ value: model.modelID, name: model.modelName })),
     }];
-    const variants = models.find((model) => model.modelID === session.native.model?.id)?.variants;
+    const variants = models.find((model) => model.modelID === session.native.model?.id
+      && model.providerID === session.native.model?.providerID)?.variants;
     if (variants?.length) session.info.configOptions.push({
       id: "variant", name: "Variant", category: "thought_level", type: "select",
       currentValue: session.native.model?.variant ?? "", options: variants.map((value) => ({ value, name: value || "Default" })),

@@ -52,8 +52,9 @@ function parseOptions(
       positionals.push(arg);
       continue;
     }
-    const [rawName, inlineValue] = arg.split("=", 2);
-    const name = rawName ?? arg;
+    const equalsIndex = arg.indexOf("=");
+    const name = equalsIndex < 0 ? arg : arg.slice(0, equalsIndex);
+    const inlineValue = equalsIndex < 0 ? undefined : arg.slice(equalsIndex + 1);
     if (!allowedOptions.includes(name)) {
       throw usageError(`Unknown mesh option: ${name}`);
     }
@@ -116,10 +117,9 @@ export function parseMeshCommandArgs(args: readonly string[]): MeshCommand {
       ["--name", "--ttl-seconds", "--route", "--relay"],
     );
     if (positionals.length > 0) throw usageError(`Unexpected argument: ${positionals[0]}`);
-    const ttlSeconds = options["--ttl-seconds"]
-      ? Number.parseInt(options["--ttl-seconds"], 10)
-      : undefined;
-    if (ttlSeconds !== undefined && !Number.isInteger(ttlSeconds)) {
+    const ttl = options["--ttl-seconds"];
+    const ttlSeconds = ttl === undefined ? undefined : Number(ttl);
+    if (ttl !== undefined && (!/^\d+$/.test(ttl) || !Number.isSafeInteger(ttlSeconds))) {
       throw usageError("--ttl-seconds must be an integer");
     }
     const route = options["--route"];

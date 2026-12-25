@@ -154,12 +154,8 @@ export const DeleteWorkspaceRequestSchema = z.object({
   deleteServerDirectory: z.boolean().optional(),
 });
 
-/**
- * Schema for testing connection without a workspace - POST /api/server-settings/test
- */
-export const TestConnectionRequestSchema = z.object({
+const ProposedConnectionSchema = z.object({
   settings: ServerSettingsSchema,
-  directory: z.string().min(1, "directory is required"),
   executionHost: ExecutionHostRefSchema.optional(),
   workspaceWorkerEnrollmentId: z.string().trim().min(1).optional(),
 }).refine(
@@ -172,6 +168,18 @@ export const TestConnectionRequestSchema = z.object({
     path: ["executionHost"],
   },
 );
+
+export const TestConnectionRequestSchema = ProposedConnectionSchema.safeExtend({
+  directory: z.string().min(1, "directory is required"),
+});
+
+export const TestWorkspaceConnectionRequestSchema = z.union([
+  z.object({}).strict(),
+  ServerSettingsSchema,
+  ProposedConnectionSchema.safeExtend({
+    directory: TestConnectionRequestSchema.shape.directory.optional().describe("Ignored; the workspace directory is always used."),
+  }).strict().describe("Supply exactly one execution host or dedicated worker enrollment."),
+]).default({});
 
 // Export inferred types
 /**

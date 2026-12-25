@@ -24,7 +24,7 @@ import {
 } from "@/contracts/schemas";
 import { SensitiveQuerySchema } from "../route-schemas";
 import { workspaceAdministrationOperation } from "../workspace-delegation";
-import { WorkspaceControllerQuerySchema } from "@/contracts/schemas/workspace";
+import { TestWorkspaceConnectionRequestSchema, WorkspaceControllerQuerySchema } from "@/contracts/schemas/workspace";
 import { requireResourceOwnerUserId } from "../../context/user-context";
 
 const log = createLogger("api:workspaces");
@@ -165,10 +165,9 @@ export const serverSettingsRoutes = defineRoutes({
     auth: "user",
     sameOrigin: "mutations",
     description: "Test the configured workspace connection using workspace settings.",
-    requestSchema: TestConnectionRequestSchema,
+    requestSchema: TestWorkspaceConnectionRequestSchema,
     operations: {
       POST: {
-        requestSchema: TestConnectionRequestSchema,
         automation: { policy: "read" },
       },
     },
@@ -178,51 +177,16 @@ export const serverSettingsRoutes = defineRoutes({
         const workspace = await requireWorkspace(id);
         if (workspace instanceof Response) return workspace;
 
-        // Optionally accept settings in the body to test proposed settings
-        // If no body, use the workspace's current settings
-        let settings = workspace.serverSettings;
-        let executionHost: typeof workspace.executionHostBinding.host | undefined =
-          workspace.executionHostBinding.host;
-        let workspaceWorkerEnrollmentId: string | undefined;
-
-        const bodyText = await req.text();
-        if (bodyText.trim()) {
-          let bodyJson: unknown;
-          try {
-            bodyJson = JSON.parse(bodyText);
-          } catch {
-            return errorResponse("invalid_json", "Request body must be valid JSON", 400);
-          }
-
-          // Allow "{}" as shorthand for "use current settings".
-          if (
-            typeof bodyJson === "object"
-            && bodyJson !== null
-            && !Array.isArray(bodyJson)
-            && Object.keys(bodyJson).length === 0
-          ) {
-            settings = workspace.serverSettings;
-          } else {
-            const proposed = TestConnectionRequestSchema.safeParse({
-              ...(typeof bodyJson === "object" && bodyJson !== null ? bodyJson : {}),
-              directory: workspace.directory,
-            });
-            if (proposed.success && "settings" in (bodyJson as object)) {
-              settings = proposed.data.settings;
-              executionHost = proposed.data.executionHost;
-              workspaceWorkerEnrollmentId = proposed.data.workspaceWorkerEnrollmentId;
-            } else {
-              const parsedSettings = ServerSettingsSchema.safeParse(bodyJson);
-              if (!parsedSettings.success) {
-                const firstIssue = proposed.error?.issues[0]?.message
-                  ?? parsedSettings.error.issues[0]?.message
-                  ?? "Invalid server settings";
-                return errorResponse("validation_error", firstIssue, 400);
-              }
-              settings = parsedSettings.data;
-            }
-          }
-        }
+        const parsed = await parseAndValidate(TestWorkspaceConnectionRequestSchema, req, { allowEmptyBody: true });
+        if (!parsed.success) return parsed.response;
+        const body = parsed.data;
+        const { settings, executionHost, workspaceWorkerEnrollmentId } = "settings" in body
+          ? body
+          : {
+            settings: "agent" in body ? { agent: body.agent } : workspace.serverSettings,
+            executionHost: workspace.executionHostBinding.host,
+            workspaceWorkerEnrollmentId: undefined,
+          };
 
         const result = await workspaceManager.testWorkspaceConnection(
           id,
