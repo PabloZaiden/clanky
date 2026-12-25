@@ -67,6 +67,8 @@ export function useSavedSubagents(
   }), [coordinator, enabled, entityId, kind, pages]);
   useEffect(() => {
     loadedRef.current = false;
+  }, [kind, entityId, enabled]);
+  useEffect(() => {
     if (!enabled) {
       setItems([]);
       setChildChats([]);

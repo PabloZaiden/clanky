@@ -99,6 +99,21 @@ export function createEmptyTranscript(): ChatTranscript {
   };
 }
 
+function waitForRetry(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 function buildSnapshotUrl(baseUrl: string, options: TranscriptSnapshotOptions = {}): string {
   const params = new URLSearchParams();
   if (options.full) params.set("full", "1");
@@ -262,9 +277,15 @@ export function useTranscriptResource<TResource, TSnapshot>(
           if (response.status === 404) return { epoch: `deleted:${resourceId}`, revision: 0, data: null };
           body = await readApiResponse<TSnapshot>(response);
         } catch (failure) {
-          if (!signal.aborted && isTransientTransportError(failure, signal) && resumeRetries < 1 && realtimeStatusRef.current === "open") {
-            resumeRetries++;
-            throw new RealtimeResyncRequiredError("Transient snapshot transport interruption");
+          const transient = isTransientTransportError(failure, signal) || isTransientGatewayError(failure);
+          if (!signal.aborted && transient && realtimeStatusRef.current === "open") {
+            if (resumeRetries === 1) {
+              await waitForRetry(300, signal);
+            }
+            if (!signal.aborted && realtimeStatusRef.current === "open") {
+              resumeRetries++;
+              throw new RealtimeResyncRequiredError("Transient snapshot refresh failed");
+            }
           }
           throw failure;
         }
@@ -292,7 +313,7 @@ export function useTranscriptResource<TResource, TSnapshot>(
             notePerformanceChatOpenFailure(resourceId, performanceFailure(state.error));
           }
           const transient = isTransientTransportError(state.error) || isTransientGatewayError(state.error);
-          if (!transient || (!committedTranscript && realtimeStatusRef.current === "open")) {
+          if (!transient || realtimeStatusRef.current === "open") {
             setError(String(state.error));
           }
           setLoading(false);
