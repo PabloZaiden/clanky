@@ -109,6 +109,7 @@ export const WorkspaceDirectReadySchema = z.object({
   signature: Signature,
   signingKeyMigration: SigningKeyMigrationProofSchema.optional(),
 }).strict();
+export type WorkspaceDirectReady = z.infer<typeof WorkspaceDirectReadySchema>;
 export function workspaceDirectReadyPayload(value: {
   protocolVersion?: MeshProtocolVersion;
   requestId: string;
