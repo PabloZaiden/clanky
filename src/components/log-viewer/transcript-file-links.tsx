@@ -428,6 +428,7 @@ function resolveCandidateTarget(
     kind: "file",
     path: normalizedCandidate,
     startDirectory: normalizedRoot,
+    allowFallback: true,
   };
 }
 
@@ -458,7 +459,10 @@ async function validateFileLinkTarget(
   const response = await getFileExplorerFileMetadataApi(
     context.fileExplorerTarget,
     target.path,
-    { startDirectory: target.startDirectory },
+    {
+      startDirectory: target.startDirectory,
+      resolveFallback: target.allowFallback === true,
+    },
   );
   if (response.file.kind === "directory") {
     return {

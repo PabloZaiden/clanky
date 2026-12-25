@@ -43,6 +43,13 @@ function isMissingFileError(error: unknown): boolean {
     && (error as NodeJS.ErrnoException).code === "ENOENT";
 }
 
+function isMissingMetadataPathError(error: unknown): boolean {
+  return error instanceof Error
+    && "code" in error
+    && ((error as NodeJS.ErrnoException).code === "ENOENT"
+      || (error as NodeJS.ErrnoException).code === "ENOTDIR");
+}
+
 async function hashFile(path: string): Promise<string> {
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(path)) {
@@ -218,7 +225,7 @@ export class LocalFileSystem {
     try {
       linkStats = await lstat(path);
     } catch (error) {
-      if (isMissingFileError(error)) {
+      if (isMissingMetadataPathError(error)) {
         return null;
       }
       throw error;

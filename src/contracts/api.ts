@@ -45,6 +45,7 @@ import {
   ListFileExplorerRequestSchema,
   GetFileExplorerTreeRequestSchema,
   GetFileExplorerFileRequestSchema,
+  GetFileExplorerMetadataRequestSchema,
   WriteFileExplorerRequestSchema,
   RenameFileExplorerRequestSchema,
   DeleteFileExplorerRequestSchema,
@@ -212,6 +213,7 @@ export type ListChatsResponse = Chat[];
 export type ListFileExplorerRequest = z.input<typeof ListFileExplorerRequestSchema>;
 export type GetFileExplorerTreeRequest = z.input<typeof GetFileExplorerTreeRequestSchema>;
 export type GetFileExplorerFileRequest = z.input<typeof GetFileExplorerFileRequestSchema>;
+export type GetFileExplorerMetadataRequest = z.input<typeof GetFileExplorerMetadataRequestSchema>;
 export type WriteFileExplorerRequest = z.input<typeof WriteFileExplorerRequestSchema>;
 export type RenameFileExplorerRequest = z.input<typeof RenameFileExplorerRequestSchema>;
 export type DeleteFileExplorerRequest = z.input<typeof DeleteFileExplorerRequestSchema>;

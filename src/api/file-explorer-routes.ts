@@ -15,6 +15,7 @@ import {
   CreateFileExplorerUploadRequestSchema,
   DeleteFileExplorerRequestSchema,
   GetFileExplorerFileRequestSchema,
+  GetFileExplorerMetadataRequestSchema,
   GetFileExplorerTreeRequestSchema,
   ListFileExplorerRequestSchema,
   RenameFileExplorerRequestSchema,
@@ -451,16 +452,16 @@ export function createFileExplorerRoutes(
       sameOrigin: "mutations",
       delegation: config.workspaceCollaboration ? workspaceOperation("workspace") : false,
       description: `Read ${resourceDescription} file metadata.`,
-      querySchema: GetFileExplorerFileRequestSchema,
+      querySchema: GetFileExplorerMetadataRequestSchema,
       operations: {
         GET: {
           requestSchema: undefined,
-          querySchema: GetFileExplorerFileRequestSchema,
+          querySchema: GetFileExplorerMetadataRequestSchema,
           automation: { policy: "read" },
         },
       },
       async GET(req: Request, ctx: RouteContext): Promise<Response> {
-        const validation = parseSearchParams(GetFileExplorerFileRequestSchema, req);
+        const validation = parseSearchParams(GetFileExplorerMetadataRequestSchema, req);
         if (!validation.success) {
           return validation.response;
         }
@@ -472,7 +473,10 @@ export function createFileExplorerRoutes(
             resourceId,
             getStartDirectory(validation.data.startDirectory),
           );
-          const file = await fileExplorerService.getMetadata(target, validation.data.path);
+          const file = await fileExplorerService.getMetadata(target, validation.data.path, {
+            resolveFallback: validation.data.resolveFallback === "true",
+            signal: req.signal,
+          });
           if (!file) {
             return errorResponse("file_not_found", "Requested file does not exist", 404);
           }

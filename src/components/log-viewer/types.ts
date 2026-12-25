@@ -15,6 +15,8 @@ export interface TranscriptFileLinkTarget {
   startDirectory: string;
   /** Whether the target should open as a file or navigate to a directory root. */
   kind?: "file" | "directory";
+  /** Allow click-time filename/suffix fallback search when exact lookup misses. */
+  allowFallback?: boolean;
 }
 
 export interface TranscriptFileLinkContext {

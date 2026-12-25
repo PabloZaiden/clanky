@@ -21,6 +21,10 @@ export const GetFileExplorerFileRequestSchema = z.object({
   startDirectory: FileExplorerStartDirectorySchema.optional(),
 });
 
+export const GetFileExplorerMetadataRequestSchema = GetFileExplorerFileRequestSchema.extend({
+  resolveFallback: z.enum(["true", "false"]).optional(),
+});
+
 export const WriteFileExplorerRequestSchema = z.object({
   path: FileExplorerRelativePathSchema.min(1, "path is required"),
   content: z.string(),
