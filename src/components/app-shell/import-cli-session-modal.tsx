@@ -568,6 +568,7 @@ export function ImportCliSessionModal({
       setBaseBranch("");
       setUseChatNameAsBranch(false);
       setUseSelectedBranchForWorktree(false);
+      setGroupBases(undefined);
       setCustomizeBases(false);
       setImportError(null);
     } else if (!isOpen && wasOpenRef.current) {
@@ -587,6 +588,10 @@ export function ImportCliSessionModal({
     resetBranches,
     resetModels,
   ]);
+
+  useEffect(() => () => {
+    wasOpenRef.current = false;
+  }, []);
 
   // Pick or refine the default host once global or workspace-scoped hosts finish loading.
   useEffect(() => {
@@ -640,10 +645,10 @@ export function ImportCliSessionModal({
   // Fetch CLI sessions whenever source host, provider, search, or refresh changes.
   useEffect(() => {
     listAbortRef.current?.abort();
-    if (!isOpen || !selectedSourceHost) {
+    if (!isOpen) {
       return;
     }
-    if (!selectedSourceHost.acceptRemoteExecution || !sourceHostSupportsImport) {
+    if (!selectedSourceHost?.acceptRemoteExecution || !sourceHostSupportsImport) {
       setSessions([]);
       setNextCursor(null);
       setSessionsLoading(false);
@@ -958,8 +963,11 @@ export function ImportCliSessionModal({
       onImported(chat);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Failed to import CLI session";
-      setImportError(message);
-      showError(message);
+      if (wasOpenRef.current) {
+        setImportError(message);
+      } else {
+        showError(message);
+      }
     } finally {
       setImporting(false);
     }

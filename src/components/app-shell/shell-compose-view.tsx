@@ -3,7 +3,8 @@ import type {
   Workspace,
   TerminalSession,
 } from "@/shared";
-import type { WebAppRoute } from "@pablozaiden/webapp/web";
+import { ErrorState, LoadingState, type WebAppRoute } from "@pablozaiden/webapp/web";
+import { Button } from "../common";
 import type { CreateTerminalSessionRequest } from "@/contracts";
 import type { UseDashboardDataResult } from "../../hooks/useDashboardData";
 import type { UseProvisioningJobResult } from "../../hooks/useProvisioningJob";
@@ -41,6 +42,8 @@ interface ComposeViewProps {
   importCliSession: UseChatsResult["importCliSession"];
   executionHosts: ExecutionHostDescriptor[];
   executionHostsLoading: boolean;
+  executionHostsError: string | null;
+  refreshExecutionHosts: () => Promise<void>;
   startAutomationImport: (workspaceId: string) => void;
   dashboardData: UseDashboardDataResult;
   automations: UseAutomationsResult;
@@ -133,8 +136,18 @@ export function ComposeView(props: ComposeViewProps) {
     );
   }
 
-  if (kind === "execution-host-chat") {
-    return composeExecutionHost ? (
+  if (kind === "execution-host-chat" || kind === "execution-host-terminal") {
+    if (!composeExecutionHost) {
+      if (executionHostsLoading) return <LoadingState title="Loading server" routePending />;
+      return props.executionHostsError ? (
+        <ErrorState
+          title="Server unavailable"
+          description={props.executionHostsError}
+          action={<Button onClick={() => void props.refreshExecutionHosts()}>Retry</Button>}
+        />
+      ) : <ErrorState title="Server not found" />;
+    }
+    return kind === "execution-host-chat" ? (
       <ExecutionHostChatComposer
         key={composeExecutionHost.targetKey}
         host={composeExecutionHost}
@@ -146,17 +159,13 @@ export function ComposeView(props: ComposeViewProps) {
         importCliSession={importCliSession}
         navigateWithinShell={navigateWithinShell}
       />
-    ) : null;
-  }
-
-  if (kind === "execution-host-terminal") {
-    return composeExecutionHost ? (
+    ) : (
       <ExecutionHostTerminalComposer
         host={composeExecutionHost}
         navigateWithinShell={navigateWithinShell}
         onCreateTerminalSession={createTerminalSession}
       />
-    ) : null;
+    );
   }
 
   if (kind === "terminal-session") {

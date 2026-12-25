@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ConfirmModal,
   Modal,
@@ -43,7 +43,6 @@ interface ShellDialogCompositionOptions {
 export interface ShellDialogComposition {
   editingAutomationId: string | null;
   setEditingAutomationId: (automationId: string) => void;
-  cancelAutomationEdit: () => void;
   handleAutomationSaved: (automation: Automation) => void;
   openRenameTerminalSession: (target: TerminalSessionActionTarget) => void;
   openDeleteTerminalSession: (target: TerminalSessionActionTarget) => void;
@@ -185,9 +184,10 @@ export function useShellDialogComposition({
     }
   }, [deleteTerminalSession, deleteTerminalSessionTarget, navigateWithinShell, onError, route]);
 
-  const cancelAutomationEdit = useCallback(() => {
-    setEditingAutomationId(null);
-  }, []);
+  const activeAutomationId = route.view === "automation" ? getRouteString(route, "automationId") : undefined;
+  useEffect(() => {
+    setEditingAutomationId((current) => current === activeAutomationId ? current : null);
+  }, [activeAutomationId]);
 
   const handleAutomationSaved = useCallback((savedAutomation: Automation) => {
     setEditingAutomationId(null);
@@ -373,7 +373,6 @@ export function useShellDialogComposition({
   return {
     editingAutomationId,
     setEditingAutomationId,
-    cancelAutomationEdit,
     handleAutomationSaved,
     openRenameTerminalSession,
     openDeleteTerminalSession,

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   ErrorState,
   SelectField,
@@ -49,6 +49,7 @@ export function ExecutionHostChatComposer({
   const [name, setName] = useState("");
   const [startWithPlan, setStartWithPlan] = useState(false);
   const [directory, setDirectory] = useState(host.repositoriesBasePath ?? "");
+  const directoryRequest = useRef<AbortController | null>(null);
   const [directoryLoading, setDirectoryLoading] = useState(
     host.repositoriesBasePath === null,
   );
@@ -63,6 +64,7 @@ export function ExecutionHostChatComposer({
 
   useEffect(() => {
     const controller = new AbortController();
+    directoryRequest.current = controller;
     setDirectory(host.repositoriesBasePath ?? "");
     setDiscoveryDirectory(host.repositoriesBasePath ?? "");
     setDirectoryLoading(host.repositoriesBasePath === null);
@@ -86,12 +88,12 @@ export function ExecutionHostChatComposer({
           setDiscoveryDirectory(resolved.directory);
         }
       } catch (directoryError) {
-        if (directoryError instanceof DOMException && directoryError.name === "AbortError") {
-          return;
+        if (!controller.signal.aborted) {
+          setError(String(directoryError));
         }
-        setError(String(directoryError));
       } finally {
         if (!controller.signal.aborted) {
+          directoryRequest.current = null;
           setDirectoryLoading(false);
         }
       }
@@ -204,7 +206,10 @@ export function ExecutionHostChatComposer({
           label="Directory"
           fieldWidth="full"
           value={directory}
-          onChange={(event) => setDirectory(event.target.value)}
+          onChange={(event) => {
+            directoryRequest.current?.abort();
+            setDirectory(event.target.value);
+          }}
           onBlur={() => {
             if (directory.trim()) {
               setDiscoveryDirectory(directory.trim());

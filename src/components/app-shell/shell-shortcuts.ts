@@ -60,7 +60,7 @@ export function getShellShortcutForKeyboardEvent(event: KeyboardEvent): ShellSho
     return null;
   }
 
-  const eventKey = event.key.toLowerCase();
+  const eventKey = event.code === "Comma" && event.key === "<" ? "," : event.key.toLowerCase();
   return Object.values(SHELL_SHORTCUTS).find((shortcut) => shortcut.key === eventKey) ?? null;
 }
 

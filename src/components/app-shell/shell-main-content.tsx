@@ -79,6 +79,7 @@ export interface ShellMainContentProps {
   terminalSessions: import("@/shared").TerminalSession[];
   executionHosts: ExecutionHostDescriptor[];
   executionHostsLoading: boolean;
+  executionHostsError: string | null;
   executionHostNodes: SidebarExecutionHostNode[];
   workspaceGroups: { workspace: Workspace }[];
   sidebarWorkspaceGroups: SidebarWorkspaceGroupNode[];
@@ -823,6 +824,8 @@ function renderMainContent(props: ShellMainContentProps) {
         importCliSession={props.importCliSession}
         executionHosts={executionHosts}
         executionHostsLoading={props.executionHostsLoading}
+        executionHostsError={props.executionHostsError}
+        refreshExecutionHosts={props.refreshExecutionHosts}
         startAutomationImport={props.startAutomationImport}
         dashboardData={dashboardData}
         automations={automations}

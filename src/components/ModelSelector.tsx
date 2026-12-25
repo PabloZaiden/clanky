@@ -182,7 +182,7 @@ export function renderModelOptions(model: ModelInfo, config: RenderModelOptionsC
   return getModelOptions(model).map(({ value, label }) => {
     const isCurrent = value === config.currentModelKey;
     return (
-      <option key={value} value={value} disabled={config.disabled || isCurrent}>
+      <option key={value} value={value} disabled={!model.connected || config.disabled || isCurrent}>
         {label}
         {isCurrent ? " (current)" : ""}
       </option>
@@ -235,7 +235,11 @@ export interface ModelSelectorProps {
   };
 }
 
-export function ModelSelector({
+export function ModelSelector(props: ModelSelectorProps) {
+  return <WorkspaceModelSelector key={props.variantDiscovery?.workspaceId} {...props} />;
+}
+
+function WorkspaceModelSelector({
   value,
   onChange,
   models,
@@ -369,9 +373,11 @@ export function ModelSelector({
     >
       {loading && <option value="">{loadingText}</option>}
       {!loading && !hasOptions && <option value="">{emptyText}</option>}
-      {!loading && displayModels.length > 0 && (
+      {!loading && hasOptions && (
         <>
-          <option value="">{placeholder}</option>
+          {!additionalOptions.some((option) => option.value === "") && (
+            <option value="">{placeholder}</option>
+          )}
           {additionalOptions.map((option) => (
             <option key={option.value} value={option.value} disabled={option.disabled}>
               {option.label}
@@ -401,21 +407,11 @@ export function ModelSelector({
                 </optgroup>
               );
             })}
-          {connectedProviders.length === 0 && (
-            <option value="" disabled>
+          {displayModels.length > 0 && connectedProviders.length === 0 && (
+            <option disabled>
               No connected providers available
             </option>
           )}
-        </>
-      )}
-      {!loading && displayModels.length === 0 && additionalOptions.length > 0 && (
-        <>
-          <option value="">{placeholder}</option>
-          {additionalOptions.map((option) => (
-            <option key={option.value} value={option.value} disabled={option.disabled}>
-              {option.label}
-            </option>
-          ))}
         </>
       )}
     </select>

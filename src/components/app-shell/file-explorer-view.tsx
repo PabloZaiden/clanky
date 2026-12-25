@@ -683,6 +683,10 @@ export function FileExplorerView({
       && !explorer.loadingFile
       && explorer.pendingFilePath !== request.filePath
     ) {
+      if (activePane !== "editor") {
+        setActivePane("editor");
+        return;
+      }
       report({ status: "opened", action: request.action });
       return;
     }
@@ -716,12 +720,9 @@ export function FileExplorerView({
       ));
       return;
     }
-    if (explorer.currentFile?.path === request.filePath) {
-      report({ status: "opened", action: request.action });
-      return;
-    }
     report(actionFailureForControlFile("file_not_loaded", "The requested file did not become the active editor file."));
   }, [
+    activePane,
     autoOpenAttempt,
     controlFileOpenRequest,
     defaultRootDirectory,
