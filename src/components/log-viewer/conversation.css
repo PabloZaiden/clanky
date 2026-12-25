@@ -6,7 +6,7 @@
 }
 
 .clanky-thread-history {
-  --thread-gutter: 14px;
+  --thread-gutter: 20px;
   padding: 4px var(--thread-gutter) 10px;
 }
 
@@ -139,9 +139,73 @@
   transform: rotate(135deg);
 }
 
+.clanky-work-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+[data-tool-group-inline="true"] > .clanky-work-list {
+  margin-bottom: 6px;
+}
+
+[data-tool-group-inline="true"] .clanky-work-row {
+  margin-left: -6px;
+  width: calc(100% + 6px);
+}
+
+.clanky-work-list-scroll {
+  margin-left: 7px;
+  margin-bottom: 10px;
+  padding-left: 11px;
+  padding-right: 4px;
+  padding-block: 2px;
+  border-left: 1px solid color-mix(in srgb, var(--wapp-border) 75%, transparent);
+  max-height: min(20rem, 50dvh);
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.clanky-work-row {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  min-height: 26px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  text-align: left;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--wapp-muted);
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+button.clanky-work-row {
+  cursor: pointer;
+}
+
+:where(:root:not([data-wapp-touch])) button.clanky-work-row:hover {
+  color: var(--wapp-text);
+  background: color-mix(in srgb, var(--wapp-text) 5%, transparent);
+}
+
+button.clanky-work-row:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--wapp-primary) 70%, transparent);
+}
+
+:root[data-wapp-touch] .clanky-work-row {
+  min-height: 32px;
+  padding: 5px 6px;
+}
+
 .clanky-thread[data-narrow] {
   .clanky-thread-history {
-    --thread-gutter: 10px;
+    --thread-gutter: 12px;
     line-height: 1.41;
   }
 
@@ -168,4 +232,120 @@
 
 .clanky-chat-sheet .clanky-thread-history {
   padding-inline: 0;
+}
+
+.clanky-minimap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  flex: none;
+  width: 24px;
+  padding: 12px 2px;
+  user-select: none;
+}
+
+:root[data-wapp-mobile] .clanky-minimap,
+.clanky-thread[data-narrow] + .clanky-minimap {
+  display: none;
+}
+
+.clanky-minimap-track {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  max-height: min(72%, 440px);
+  overflow-y: auto;
+  padding: 6px 3px;
+  border-radius: 9999px;
+  transition: background-color 140ms ease;
+}
+
+.clanky-minimap:hover .clanky-minimap-track {
+  background: color-mix(in srgb, var(--wapp-surface) 88%, transparent);
+}
+
+.clanky-minimap-tick {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: 18px;
+  padding: 4px 0;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+.clanky-minimap-tick-dense {
+  padding: 2px 0;
+}
+
+.clanky-minimap-bar {
+  display: block;
+  height: 2.5px;
+  width: 10px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--wapp-muted) 42%, transparent);
+  transition: width 120ms ease, background-color 120ms ease, opacity 120ms ease;
+}
+
+.clanky-minimap-tick:hover .clanky-minimap-bar,
+.clanky-minimap-tick:focus-visible .clanky-minimap-bar {
+  width: 16px;
+  background: var(--wapp-text);
+}
+
+.clanky-minimap-tick.is-active .clanky-minimap-bar {
+  width: 16px;
+  background: var(--wapp-primary);
+}
+
+.clanky-minimap-tick:focus-visible {
+  outline: none;
+}
+
+.clanky-minimap-tooltip {
+  position: absolute;
+  right: calc(100% + 8px);
+  z-index: 30;
+  width: 240px;
+  max-width: min(240px, 50vw);
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--wapp-border-soft);
+  background: var(--wapp-surface);
+  color: var(--wapp-text);
+  box-shadow: var(--wapp-shadow);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.clanky-minimap-tooltip-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+  font-size: 11px;
+  color: var(--wapp-muted);
+}
+
+.clanky-minimap-tooltip-preview {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--wapp-text);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .clanky-minimap-track,
+  .clanky-minimap-bar {
+    transition: none;
+  }
 }

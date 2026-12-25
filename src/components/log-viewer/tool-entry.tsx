@@ -2,13 +2,13 @@ import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import type { ToolCallData, ToolCallDisplayData } from "@/shared";
 import { isToolCallDetailsStale, isToolCallSummary } from "@/shared/tool-call";
 import { getDiffFileStatusPresentation } from "../common/diff-file-status";
-import { StateText } from "../common";
 import { DiffPatchViewer } from "../common/diff-patch-viewer";
 import { HighlightedJsonBlock } from "./highlighted-json-block";
 import { LazyDetails } from "./lazy-details";
 import { formatTime } from "./utils";
 import { ActivityIndicator } from "./activity-indicator";
 import { HarnessToolActivity } from "../harness-activity";
+import { ToolKindIcon } from "./tool-kind-icon";
 import {
   formatToolValue,
   getStructuredToolDetails,
@@ -218,35 +218,32 @@ export const ToolEntry = memo(function ToolEntry({
 
     return [{ ...block, title: undefined } satisfies ToolDetailBlock];
   }, [structuredDetails, meta.outputLabel]);
-  const statusClassName = tool.status === "failed"
+  const isFailed = tool.status === "failed";
+  const iconClassName = isFailed
     ? "text-red-600 dark:text-red-400"
-    : tool.status === "completed"
-      ? "text-green-600 dark:text-green-400"
-      : isActive
-        ? "text-amber-950 dark:text-amber-200"
-        : "text-amber-600 dark:text-amber-400";
-  const shouldShowStatus = tool.status !== "completed";
-  const toolSummaryClassName = "rounded-md py-0.5 text-base leading-6 text-[var(--wapp-muted)]";
+    : "text-[var(--wapp-muted)] opacity-80";
+  const summaryTextClassName = isFailed
+    ? "min-w-0 truncate text-red-600 dark:text-red-400"
+    : "min-w-0 truncate";
 
   const inputSummary = (
     <ActivityIndicator
       active={isActive}
       label="Working"
       transitionValue={meta.summary}
-      className={toolSummaryClassName}
+      className="min-w-0 flex-1 gap-2"
       data-tool-summary="true"
     >
-      {shouldShowStatus && (
-        <>
-          <StateText className={`shrink-0 font-medium ${statusClassName}`}>{tool.status}</StateText>
-          <span className={`shrink-0 ${isActive ? "text-inherit" : "text-gray-300 dark:text-gray-600"}`}>/</span>
-        </>
-      )}
-      <span className="min-w-0 truncate">{meta.summary}</span>
+      <ToolKindIcon kind={meta.kind} failed={isFailed} className={iconClassName} />
+      {isFailed && <span className="sr-only">Failed: </span>}
+      <span className={summaryTextClassName} title={meta.summary}>{meta.summary}</span>
     </ActivityIndicator>
   );
   const hasMeaningfulInput = activeTool ? hasMeaningfulToolValue(activeTool.input) : false;
   const hasOutput = activeTool ? hasMeaningfulToolValue(activeTool.output) : false;
+  const canExpand = isSummary
+    ? tool.hasInput || tool.hasOutput
+    : hasMeaningfulInput || hasOutput;
 
   const inputContent = activeTool
     ? structuredDetails && structuredDetails.inputBlocks.length > 0
@@ -333,25 +330,34 @@ export const ToolEntry = memo(function ToolEntry({
   );
 
   return (
-    <div className={`group ${spacingClass}`.trim()} data-entry-type="tool" data-tool-kind={meta.kind}>
+    <div
+      className={`group ${spacingClass}`.trim()}
+      data-entry-type="tool"
+      data-tool-kind={meta.kind}
+      data-tool-status={tool.status}
+    >
       <HarnessToolActivity toolIds={[tool.id]} />
       {showTimestamp && (
-        <time className="mb-1 block text-[11px] text-gray-500" dateTime={timestamp}>
+        <time className="mb-0.5 block text-[11px] text-[var(--wapp-muted)]" dateTime={timestamp}>
           {formatTime(timestamp, showDate)}
         </time>
       )}
       <div className="min-w-0 w-full">
-        {isSummary || hasMeaningfulInput || hasOutput ? (
+        {canExpand ? (
           <LazyDetails
             summary={inputSummary}
             renderContent={renderDetailsContent}
             onOpen={() => void loadDetails()}
             contentRevision={tool.detailRevision}
             className="w-full"
-            triggerClassName="w-full text-left"
-            panelClassName="mt-2"
+            triggerClassName="clanky-work-row"
+            panelClassName="mt-1.5 pl-6 pb-1"
           />
-        ) : inputSummary}
+        ) : (
+          <div className="clanky-work-row" data-interactive="false">
+            {inputSummary}
+          </div>
+        )}
       </div>
     </div>
   );

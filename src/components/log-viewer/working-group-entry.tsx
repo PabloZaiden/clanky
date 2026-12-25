@@ -1,27 +1,25 @@
 import { memo, useCallback, useMemo } from "react";
 import { LazyDetails } from "./lazy-details";
 import { ReasoningGroupEntry } from "./reasoning-group-entry";
-import { ToolGroupEntry } from "./tool-group-entry";
+import { ToolEntry } from "./tool-entry";
 import { ActivityIndicator } from "./activity-indicator";
 import { HarnessToolActivity } from "../harness-activity";
-import type { ToolCallData } from "@/shared";
+import type { ToolCallData, ToolCallDisplayData } from "@/shared";
 import {
-  annotateDisplayEntries,
   formatThoughtDuration,
   formatTime,
-  getEntrySpacingClass,
   getWorkingGroupToolSummary,
+  isToolCallInProgress,
 } from "./utils";
 import type {
-  DisplayEntry,
+  ReasoningGroupEntryBase,
   TranscriptFileLinkContext,
   WorkingGroupEntryBase,
 } from "./types";
 
-type WorkingChildDisplayEntry = Extract<
-  DisplayEntry,
-  { type: "tool-group" | "reasoning-group" }
->;
+type FlatWorkingItem =
+  | { type: "tool"; key: string; tool: ToolCallDisplayData }
+  | { type: "reasoning"; key: string; entry: ReasoningGroupEntryBase };
 
 interface WorkingGroupEntryProps {
   entry: WorkingGroupEntryBase & {
@@ -39,44 +37,47 @@ interface WorkingGroupEntryProps {
 
 export const WorkingGroupEntry = memo(function WorkingGroupEntry({
   entry,
-  localDayKey,
   spacingClass,
   markdownEnabled,
   fileLinkContext,
   toolPathDisplayRoot,
   onLoadToolDetails,
 }: WorkingGroupEntryProps) {
-  const toolSummary = getWorkingGroupToolSummary(entry.entries, toolPathDisplayRoot);
+  const toolSummary = getWorkingGroupToolSummary(entry.entries);
   const summary = entry.isActive
     ? `Thinking and using ${toolSummary}…`
-    : `Worked for ${formatThoughtDuration(entry.timestamp, entry.endedAt ?? entry.lastTimestamp)} - thought and used ${toolSummary}`;
-  const groupedChildEntries = useMemo(
-    () => annotateDisplayEntries(entry.entries, localDayKey).filter(
-      (childEntry): childEntry is WorkingChildDisplayEntry =>
-        childEntry.type === "tool-group" || childEntry.type === "reasoning-group",
-    ),
-    [entry.entries, localDayKey],
+    : `Worked for ${formatThoughtDuration(entry.timestamp, entry.endedAt ?? entry.lastTimestamp)} · thought and used ${toolSummary}`;
+  const flatItems = useMemo<FlatWorkingItem[]>(() => {
+    const items: FlatWorkingItem[] = [];
+    for (const child of entry.entries) {
+      if (child.type === "tool-group") {
+        for (const tool of child.tools) {
+          items.push({ type: "tool", key: `working-tool-${tool.id}`, tool });
+        }
+      } else if (child.type === "reasoning-group") {
+        items.push({ type: "reasoning", key: `working-reasoning-${child.id}`, entry: child });
+      }
+    }
+    return items;
+  }, [entry.entries]);
+  const allToolIds = useMemo(
+    () => flatItems.flatMap((item) => item.type === "tool" ? [item.tool.id] : []),
+    [flatItems],
   );
   const renderContent = useCallback(
     () => (
-      <div data-working-group-panel="true">
-        {groupedChildEntries.map((childEntry, index) => {
-          const spacingClass = getEntrySpacingClass(
-            childEntry,
-            groupedChildEntries[index - 1],
-          );
-          const childEntryForRender =
-            index === 0 && entry.showTimestamp
-              ? { ...childEntry, showTimestamp: false }
-              : childEntry;
-
-          if (childEntryForRender.type === "tool-group") {
+      <div className="clanky-work-list clanky-work-list-scroll" data-working-group-panel="true">
+        {flatItems.map((item) => {
+          if (item.type === "tool") {
             return (
-              <ToolGroupEntry
-                key={`working-tool-group-${childEntryForRender.id}`}
-                entry={childEntryForRender}
-                localDayKey={localDayKey}
-                spacingClass={spacingClass}
+              <ToolEntry
+                key={item.key}
+                data={item.tool}
+                timestamp={item.tool.timestamp}
+                showTimestamp={false}
+                showDate={false}
+                spacingClass=""
+                isActive={isToolCallInProgress(item.tool)}
                 toolPathDisplayRoot={toolPathDisplayRoot}
                 onLoadToolDetails={onLoadToolDetails}
               />
@@ -85,10 +86,16 @@ export const WorkingGroupEntry = memo(function WorkingGroupEntry({
 
           return (
             <ReasoningGroupEntry
-              key={`working-reasoning-group-${childEntryForRender.id}`}
-              entry={childEntryForRender}
-              spacingClass={spacingClass}
+              key={item.key}
+              entry={{
+                ...item.entry,
+                showTimestamp: false,
+                showDate: false,
+                showGroupHeader: false,
+              }}
+              spacingClass=""
               showActivityIndicator={false}
+              compact
               markdownEnabled={markdownEnabled}
               fileLinkContext={fileLinkContext}
             />
@@ -98,8 +105,7 @@ export const WorkingGroupEntry = memo(function WorkingGroupEntry({
     ),
     [
       fileLinkContext,
-      groupedChildEntries,
-      localDayKey,
+      flatItems,
       markdownEnabled,
       onLoadToolDetails,
       toolPathDisplayRoot,
@@ -113,7 +119,7 @@ export const WorkingGroupEntry = memo(function WorkingGroupEntry({
       data-working-active={entry.isActive ? "true" : "false"}
     >
       {entry.showTimestamp && (
-        <time className="mb-1 block text-[11px] text-gray-500" dateTime={entry.timestamp}>
+        <time className="mb-1 block text-[11px] text-[var(--wapp-muted)]" dateTime={entry.timestamp}>
           {formatTime(entry.timestamp, entry.showDate)}
         </time>
       )}
@@ -132,9 +138,9 @@ export const WorkingGroupEntry = memo(function WorkingGroupEntry({
         renderContent={renderContent}
         className="w-full"
         triggerClassName="clanky-work-disclosure"
-        panelClassName="mt-2"
+        panelClassName="mt-1"
       />
-      <HarnessToolActivity toolIds={groupedChildEntries.flatMap((child) => child.type === "tool-group" ? child.tools.map((tool) => tool.id) : [])} />
+      <HarnessToolActivity toolIds={allToolIds} />
     </div>
   );
 });

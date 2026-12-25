@@ -2,7 +2,7 @@
 .clanky-queued-messages {
   container-type: inline-size;
   min-width: 0;
-  --composer-gutter: 14px;
+  --composer-gutter: 20px;
 }
 
 .clanky-conversation-composer-surface {
@@ -15,7 +15,7 @@
 }
 
 .clanky-composer-dock {
-  padding: 4px var(--composer-gutter) max(var(--composer-gutter), var(--composer-safe));
+  padding: 4px var(--composer-gutter) max(min(14px, var(--composer-gutter)), var(--composer-safe));
 }
 
 .clanky-composer-box {
@@ -291,7 +291,7 @@
 
 @container (width < 600px) {
   .clanky-composer-dock, .clanky-queued-list {
-    --composer-gutter: 10px;
+    --composer-gutter: 12px;
   }
 }
 
