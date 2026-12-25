@@ -105,7 +105,7 @@ The build produces the standalone `dist/clanky` and relocatable `dist/client/`.
 `bun run build:client` builds just the frontend;
 `CLANKY_CLIENT_API_URL` can supply its initial API default. See
 [Static frontend and remote API](static-client.md) for separate hosting and
-`serve --api-only`.
+`serve --api-only true`.
 
 The optional [Apple app shell](apple-apps.md) packages the same frontend in
 Swift + WKWebView for macOS and iPhone/iPad. Use `bun run build:apple:macos`

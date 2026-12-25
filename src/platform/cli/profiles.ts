@@ -132,18 +132,19 @@ export function createCliProfileStore(input: CliProfileStoreOptions): CliProfile
       const index = await readIndex();
       const summaries = await Promise.all(index.profiles.map(async (name) => ({
         name,
-        current: name === index.currentProfile,
+        current: name === (index.currentProfile ?? DEFAULT_PROFILE),
         baseUrl: (await rawCredentials(name).read())?.baseUrl,
       })));
       return summaries.sort((left, right) => left.name.localeCompare(right.name));
     },
     async use(name) {
       const profileName = validateCliProfileName(name);
-      const index = await readIndex();
-      if (!index.profiles.includes(profileName)) {
-        throw new Error(`Unknown profile: ${profileName}`);
-      }
-      await updateIndex((current) => ({ ...current, currentProfile: profileName }));
+      await updateIndex((current) => {
+        if (!current.profiles.includes(profileName)) {
+          throw new Error(`Unknown profile: ${profileName}`);
+        }
+        return { ...current, currentProfile: profileName };
+      });
     },
     async remove(name) {
       const profileName = validateCliProfileName(name);

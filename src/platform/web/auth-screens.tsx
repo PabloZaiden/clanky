@@ -13,8 +13,9 @@ export function PasskeyAuthScreen({ status, apiKeysEnabled, refresh }: { status:
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [username, setUsername] = useState("");
+  const canAuthenticateWithPasskey = status.passkeyAvailable && status.passkeyConfigured;
   const [mode, setMode] = useState<"passkey" | "api-key" | "password">(
-    status.passkeyAvailable ? "passkey" : "password",
+    canAuthenticateWithPasskey ? "passkey" : "password",
   );
   const [apiKey, setApiKey] = useState("");
   const [password, setPassword] = useState("");
@@ -26,12 +27,12 @@ export function PasskeyAuthScreen({ status, apiKeysEnabled, refresh }: { status:
   const canAuthenticateWithPassword = status.passwordEnabled && canLogin;
   useEffect(() => {
     if (!canLogin) {
-      setMode(status.passkeyAvailable ? "passkey" : "password");
+      setMode(canAuthenticateWithPasskey ? "passkey" : "password");
       setApiKey("");
       setPassword("");
       setError(undefined);
     }
-  }, [canLogin, status.passkeyAvailable]);
+  }, [canLogin, canAuthenticateWithPasskey]);
 
   async function register(endpoint: "bootstrap" | "owner-setup") {
     setBusy(true);
@@ -111,7 +112,7 @@ export function PasskeyAuthScreen({ status, apiKeysEnabled, refresh }: { status:
   }
 
   const alternatives = <>
-    {status.passkeyAvailable && mode !== "passkey" ? <Button type="button" variant="ghost" disabled={busy} onClick={() => chooseMode("passkey")}>Use Passkey instead</Button> : null}
+    {canAuthenticateWithPasskey && mode !== "passkey" ? <Button type="button" variant="ghost" disabled={busy} onClick={() => chooseMode("passkey")}>Use Passkey instead</Button> : null}
     {canAuthenticateWithPassword && mode !== "password" ? <Button type="button" variant="ghost" disabled={busy} onClick={() => chooseMode("password")}>Use Password instead</Button> : null}
     {canAuthenticateWithApiKey && mode !== "api-key" ? <Button type="button" variant="ghost" disabled={busy} onClick={() => chooseMode("api-key")}>Use API Key instead</Button> : null}
   </>;
@@ -138,12 +139,13 @@ export function PasskeyAuthScreen({ status, apiKeysEnabled, refresh }: { status:
         ) : (
           <>
             {alternatives}
-            {status.passkeyAvailable ? <Button type="button" variant="primary" loading={busy} onClick={() => void login()}>Authenticate</Button> : null}
+            {canAuthenticateWithPasskey ? <Button type="button" variant="primary" loading={busy} onClick={() => void login()}>Authenticate</Button> : null}
           </>
         )}
       >
         {error ? <p className="wapp-error">{error}</p> : null}
-        {(status.bootstrapRequired || status.ownerPasskeySetupRequired) && !status.passkeyAvailable ? <p>Initialize the owner locally with <code>clanky auth setup --username &lt;name&gt; --password-stdin</code>.</p> : null}
+        {status.bootstrapRequired && !status.passkeyAvailable ? <p>Initialize the owner locally with <code>clanky auth setup --username &lt;name&gt; --password-stdin</code>.</p> : null}
+        {status.ownerPasskeySetupRequired && !status.passkeyAvailable ? <p>Open Clanky over HTTPS using a hostname instead of an IP address.</p> : null}
         {status.bootstrapRequired && status.passkeyAvailable ? <TextField label="Username" value={username} onChange={(event) => setUsername(event.currentTarget.value)} placeholder="owner" /> : null}
         {canAuthenticateWithPassword && mode === "password" ? (
           <form id="wapp-password-auth-form" onSubmit={(event) => void loginWithPassword(event)}>
@@ -211,7 +213,7 @@ export function UserSetupScreen({ refresh }: { refresh: () => Promise<void> }) {
         title={details?.kind === "reset" ? "Reset passkey" : "Finish user setup"}
         actions={<Button type="button" variant="primary" loading={busy} disabled={!details} onClick={() => void setup()}>Set up passkey</Button>}
       >
-        <p>{details ? `Username: ${details.username}` : "Loading setup link..."}</p>
+        {details ? <p>Username: {details.username}</p> : token && error === undefined ? <p>Loading setup link...</p> : null}
         {details ? <p className="wapp-muted">Role: {details.role} · Expires <DateTimeValue value={details.expiresAt} /></p> : null}
         {error ? <p className="wapp-error">{error}</p> : null}
       </Dialog>

@@ -129,7 +129,7 @@ clanky serve
 To serve only the API and API-origin sign-in/account pages:
 
 ```bash
-clanky serve --api-only
+clanky serve --api-only true
 ```
 
 `CLANKY_API_ONLY=true` is the equivalent persisted/environment serve option.
@@ -143,7 +143,7 @@ clients provide their API key or device token explicitly instead of relying on
 cross-origin cookies. Normal cookie-backed browser mutations retain their
 existing same-origin/CSRF checks.
 
-You can omit `--api-only` and serve the integrated UI and independent clients
+You can omit `--api-only true` and serve the integrated UI and independent clients
 simultaneously. Authentication, scopes and user ownership determine access,
 not the client's hosting URL. Do not disable authentication or same-origin
 protection to enable a detached client.
@@ -158,7 +158,7 @@ For an isolated local trial:
 
 ```bash
 CLANKY_DATA_DIR=/tmp/clanky-static-demo \
-clanky serve --api-only
+clanky serve --api-only true
 
 bunx http-server dist/client -a localhost -p 4173
 ```

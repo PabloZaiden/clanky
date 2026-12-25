@@ -103,14 +103,24 @@ export function SecuritySection({ config, refresh }: SecuritySectionProps) {
   }
 
   async function logout() {
-    await appJson("/api/passkey-auth/logout", { method: "POST", body: "{}" });
-    await refresh();
+    try {
+      setError(undefined);
+      await appJson("/api/passkey-auth/logout", { method: "POST", body: "{}" });
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
   }
 
   async function deleteConfiguredPasskey() {
-    await appJson("/api/passkey-auth/passkey", { method: "DELETE" });
     setConfirmDeletePasskey(false);
-    await refresh();
+    try {
+      setError(undefined);
+      await appJson("/api/passkey-auth/passkey", { method: "DELETE" });
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
   }
 
   return (

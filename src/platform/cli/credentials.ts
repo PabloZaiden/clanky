@@ -332,17 +332,17 @@ async function publishLock(path: string, metadata: LockMetadata): Promise<boolea
   return linked;
 }
 
-async function reclaimStaleLock(path: string, expected: LockMetadata): Promise<void> {
+async function reclaimStaleLock(path: string, expected: LockMetadata): Promise<boolean> {
   const reclaimPath = reclaimPathFor(path);
   const existing = await readReclaimMetadata(reclaimPath);
   if (existing !== undefined) {
-    if (existing === "invalid" || !sameOwner(existing.expected, expected) || isProcessAlive(existing.pid)) return;
+    if (existing === "invalid" || !sameOwner(existing.expected, expected) || isProcessAlive(existing.pid)) return false;
     await removeReclaimGate(reclaimPath, existing);
-    return;
+    return true;
   }
 
   const gate = await publishReclaimGate(path, expected);
-  if (!gate) return;
+  if (!gate) return false;
 
   const claimPath = lockCandidatePath(path);
   let claimed = false;
@@ -352,7 +352,7 @@ async function reclaimStaleLock(path: string, expected: LockMetadata): Promise<v
       claimed = true;
       securePrivateChildFile(claimPath, dirname(claimPath));
     } catch (error) {
-      if (errorCode(error) === "ENOENT") return;
+      if (errorCode(error) === "ENOENT") return false;
       throw error;
     }
     const claimedMetadata = await readLockMetadata(claimPath);
@@ -362,7 +362,7 @@ async function reclaimStaleLock(path: string, expected: LockMetadata): Promise<v
       !sameOwner(claimedMetadata, expected) ||
       isProcessAlive(claimedMetadata.pid)
     ) {
-      return;
+      return false;
     }
     const current = await readLockMetadata(path);
     if (
@@ -371,13 +371,14 @@ async function reclaimStaleLock(path: string, expected: LockMetadata): Promise<v
       !sameOwner(current, expected) ||
       isProcessAlive(current.pid)
     ) {
-      return;
+      return false;
     }
     try {
       await rm(path);
     } catch (error) {
       if (errorCode(error) !== "ENOENT") throw error;
     }
+    return true;
   } finally {
     if (claimed) await rm(claimPath, { force: true });
     await removeReclaimGate(reclaimPath, gate);
@@ -435,20 +436,20 @@ async function acquireFileLock(target: string, options?: JsonFileStoreLockOption
     if (await clearAbandonedReclaimGate(path)) continue;
 
     const current = await readLockMetadata(path);
-    const now = Date.now();
     if (
       current &&
       current !== "invalid" &&
-      current.createdAt <= now - resolved.staleAfterMs &&
-      !isProcessAlive(current.pid)
+      current.createdAt <= Date.now() - resolved.staleAfterMs &&
+      !isProcessAlive(current.pid) &&
+      await reclaimStaleLock(path, current)
     ) {
-      await reclaimStaleLock(path, current);
       continue;
     }
-    if (now >= deadline) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
       throw new JsonFileStoreLockError("timeout", "Timed out acquiring credentials lock");
     }
-    await waitForLock(Math.min(resolved.pollIntervalMs, Math.max(1, deadline - now)));
+    await waitForLock(Math.min(resolved.pollIntervalMs, Math.max(1, remaining)));
   }
 }
 
