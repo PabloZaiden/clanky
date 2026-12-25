@@ -21,27 +21,20 @@ function createUploadAbortError(signal: AbortSignal): unknown {
 
 export async function retryFileUploadChunk<T>(
   upload: () => Promise<T>,
-  options?: {
-    signal?: AbortSignal;
-    attempts?: number;
-  },
+  options?: { signal?: AbortSignal },
 ): Promise<T> {
-  const attempts = options?.attempts ?? FILE_UPLOAD_MAX_CHUNK_ATTEMPTS;
-  let lastError: unknown = null;
-  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+  for (let attempt = 1; ; attempt += 1) {
     if (options?.signal?.aborted) {
       throw createUploadAbortError(options.signal);
     }
     try {
       return await upload();
     } catch (error) {
-      lastError = error;
-      if (options?.signal?.aborted || attempt === attempts) {
+      if (options?.signal?.aborted || attempt === FILE_UPLOAD_MAX_CHUNK_ATTEMPTS) {
         throw error;
       }
     }
   }
-  throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
 
 export async function uploadFileInChunks(

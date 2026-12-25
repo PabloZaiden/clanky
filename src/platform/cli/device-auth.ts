@@ -16,7 +16,7 @@ type DeviceCredentialsStoreWrite = {
   write(value: StoredDeviceCredentials): Promise<void>;
 };
 
-type ReadableDeviceCredentialsStore = DeviceCredentialsStoreWrite & {
+export type ReadableDeviceCredentialsStore = DeviceCredentialsStoreWrite & {
   read(): Promise<StoredDeviceCredentials | undefined>;
   withLock?: <T>(callback: () => Promise<T>, options?: JsonFileStoreLockOptions) => Promise<T>;
 };
@@ -63,17 +63,10 @@ export function parseStoredDeviceCredentials(value: unknown): StoredDeviceCreden
 }
 
 export function createDeviceCredentialsStore(input: {
-  appDirectoryName: string;
-  envHome?: string;
-  fileName?: string;
-  home?: string;
-  stateDirectory?: () => string;
+  stateDirectory: () => string;
 }): JsonFileStore<StoredDeviceCredentials> {
   return createJsonFileStore({
-    appDirectoryName: input.appDirectoryName,
-    fileName: input.fileName ?? "device-auth.json",
-    envHome: input.envHome,
-    home: input.home,
+    fileName: "device-auth.json",
     stateDirectory: input.stateDirectory,
     parse: parseStoredDeviceCredentials,
   });

@@ -75,18 +75,13 @@ export function initializeFrontendAlignment(): void {
   }
 }
 
-export function reportFrontendAlignmentEndpoint(
-  endpoint: string | undefined,
-  options?: { demo?: boolean },
-): void {
+export function reportFrontendAlignmentEndpoint(endpoint: string | undefined): void {
   if (typeof window === "undefined") return;
   initializeFrontendAlignment();
   const bridge = window.clankyFrontendAlignment;
   if (!bridge) return;
 
-  const target = !options?.demo && endpoint && !isDemoControllerEndpoint(endpoint)
-    ? endpoint
-    : null;
+  const target = endpoint && !isDemoControllerEndpoint(endpoint) ? endpoint : null;
   if (target === lastReportedEndpoint) return;
   lastReportedEndpoint = target;
 

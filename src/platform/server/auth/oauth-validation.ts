@@ -65,7 +65,6 @@ export function validateOAuthConfig(input: OAuthConfig) {
   }
   if (typeof input.authorizeConsent !== "function"
     || (input.getConsentContext !== undefined && typeof input.getConsentContext !== "function")
-    || (input.resolveScopes !== undefined && typeof input.resolveScopes !== "function")
     || (input.validateAuthorization !== undefined && typeof input.validateAuthorization !== "function")) {
     throw new Error("OAuth requires an application consent callback");
   }
@@ -97,7 +96,6 @@ export function validateOAuthConfig(input: OAuthConfig) {
     registrationEndpoint: `${base}/api/oauth/register`,
     authorizeConsent: input.authorizeConsent,
     getConsentContext: input.getConsentContext,
-    resolveScopes: input.resolveScopes,
     validateAuthorization: input.validateAuthorization,
     handleResource: input.handleResource,
     admitResource: input.admitResource,
@@ -131,15 +129,10 @@ export function oauthScopes(value: string | null): string[] {
   return [...new Set(scopes)];
 }
 
-export async function describeOAuthScopes(config: ValidatedOAuthConfig, scopes: readonly string[]): Promise<Record<string, string>> {
-  const resolved = config.resolveScopes ? await config.resolveScopes(Object.freeze([...scopes])) : {};
-  if (resolved === false) oauthError("invalid_scope", "Requested scopes are not available");
-  const descriptions = z.record(scopeSchema, z.string().min(1).max(1000)).parse(resolved);
+export function describeOAuthScopes(config: ValidatedOAuthConfig, scopes: readonly string[]): Record<string, string> {
   const result: [string, string][] = [];
   for (const scope of scopes) {
-    const description = Object.hasOwn(config.scopes, scope)
-      ? config.scopes[scope]
-      : Object.hasOwn(descriptions, scope) ? descriptions[scope] : undefined;
+    const description = Object.hasOwn(config.scopes, scope) ? config.scopes[scope] : undefined;
     if (!description) oauthError("invalid_scope", "Requested scopes are not available");
     result.push([scope, description]);
   }

@@ -3,6 +3,7 @@ import type { RouteCatalogEntry } from "../server/route-catalog";
 import { resolveAppDataDir } from "../server/runtime-config";
 import { createBuiltInCommands } from "./built-in-commands";
 import type { CliEnvironment } from "./environment-auth";
+import { errorMessage } from "./errors";
 import {
   createCliProfileStore,
   type CliProfileStore,
@@ -84,9 +85,7 @@ export interface CreateWebAppCliOptions<TAppContext = undefined> {
   version: string;
   appDirectoryName?: string;
   realtimePath?: string;
-  routeCatalog?:
-    | readonly RouteCatalogEntry[]
-    | (() => readonly RouteCatalogEntry[] | Promise<readonly RouteCatalogEntry[]>);
+  routeCatalog(): Promise<readonly RouteCatalogEntry[]>;
   profileStore?: CliProfileStore;
   environment?: CliEnvironment;
   fetchFn?: typeof fetch;
@@ -97,7 +96,6 @@ export interface CreateWebAppCliOptions<TAppContext = undefined> {
   signals?: CliSignalSource;
   start?: (context: WebAppServeStartContext<TAppContext>) => unknown | Promise<unknown>;
   serve?: WebAppServeOptions<TAppContext>;
-  config?: () => unknown | Promise<unknown>;
   update?: UpdaterConfig;
   commands?: WebAppCliCommandMap<TAppContext>;
   appContext?: TAppContext;
@@ -164,10 +162,6 @@ function parseArgs(args: string[]): ParsedCliArgs | CliCommandResult {
   return { command, args: rest, profile: global.profile };
 }
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 export function createClankyCommandRuntime<TAppContext = undefined>(
   input: CreateWebAppCliOptions<TAppContext>,
 ): WebAppCli<TAppContext> {
@@ -189,8 +183,6 @@ export function createClankyCommandRuntime<TAppContext = undefined>(
     })
   );
   const profiles = input.profileStore ?? createCliProfileStore({
-    appDirectoryName,
-    envHome: `${input.envPrefix}_CLI_HOME`,
     stateDirectory: profileStateDirectory,
   });
   const realtimePath = input.realtimePath ?? "/api/ws";
@@ -216,13 +208,6 @@ export function createClankyCommandRuntime<TAppContext = undefined>(
     };
   }
 
-  async function routeCatalog(): Promise<readonly RouteCatalogEntry[]> {
-    if (typeof input.routeCatalog === "function") {
-      return await input.routeCatalog();
-    }
-    return input.routeCatalog ?? [];
-  }
-
   const builtIns = createBuiltInCommands({
     input: normalizedInput,
     profiles,
@@ -232,7 +217,7 @@ export function createClankyCommandRuntime<TAppContext = undefined>(
     stdout,
     stderr,
     realtimePath,
-    routeCatalog,
+    routeCatalog: input.routeCatalog,
     help: (command) => help(command),
     commandExists: (command) => Boolean(commands[command]),
   });

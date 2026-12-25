@@ -1,4 +1,5 @@
 import { resolveCliAuth, type ResolveCliAuthOptions } from "./auth-resolution";
+import { errorMessage } from "./errors";
 import type { CliCommandResult } from "./runtime";
 import { realtimeClientMessageSchema, realtimeServerMessageSchema } from "@pablozaiden/webapp/contracts";
 
@@ -55,10 +56,6 @@ function defaultSignals(): CliSignalSource {
     on: (signal, listener) => process.on(signal, listener),
     off: (signal, listener) => process.off(signal, listener),
   };
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 export async function runWebSocketCliCommand(

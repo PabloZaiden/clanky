@@ -1,6 +1,5 @@
 import type { SqlConnection, SqlExecutor } from "../sql-connection";
 import type {
-  AccountDisableResult,
   ApiKeyRecord,
   AuditEventRecord,
   DeviceAuthExchangeCandidate,
@@ -601,32 +600,6 @@ export function createAccountStore(connection: SqlConnection): ClankyAccountStor
     });
   }
 
-  async function disableUser(id: string, disabledAt: string): Promise<AccountDisableResult> {
-    return transaction(async (db) => {
-      const existing = await readUserById(db, id);
-      if (!existing) {
-        return { kind: "not_found" };
-      }
-      if (existing.role === "owner") {
-        return { kind: "owner_immutable" };
-      }
-      if (existing.disabledAt) {
-        return { kind: "already_disabled", user: existing };
-      }
-      const result = await db.run(`
-        UPDATE webapp_users
-        SET disabled_at = $1, auth_version = auth_version + 1, updated_at = $2
-        WHERE id = $3 AND disabled_at IS NULL AND role != 'owner'
-      `, [disabledAt, disabledAt, id]);
-      if (result.changes === 0) {
-        return { kind: "conflict" };
-      }
-      await db.run("UPDATE webapp_refresh_sessions SET revoked_at = $1, updated_at = $2 WHERE user_id = $3 AND revoked_at IS NULL", [disabledAt, disabledAt, id]);
-      const user = await readUserById(db, id);
-      return user ? { kind: "disabled", user } : { kind: "conflict" };
-    });
-  }
-
   const oauth = createOAuthQueries(db);
   return {
     oauth: {
@@ -953,6 +926,5 @@ export function createAccountStore(connection: SqlConnection): ClankyAccountStor
     deleteExpiredRefreshSessions: async (now) => {
       await db.run("DELETE FROM webapp_refresh_sessions WHERE expires_at <= $1", [now]);
     },
-    disableUser,
   };
 }

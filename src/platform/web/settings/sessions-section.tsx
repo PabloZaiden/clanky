@@ -9,7 +9,6 @@ import { ResourceState } from "./resource-state";
 
 export interface SessionsSectionProps {
   config: WebAppConfigResponse;
-  setError: (error: string | undefined) => void;
 }
 
 export function SessionsSection({ config }: SessionsSectionProps) {

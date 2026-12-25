@@ -8,8 +8,7 @@ import {
   refreshDeviceCredentials,
   resolveEnvironmentApiKeyAuth,
   type CliEnvironment,
-  type DeviceCredentialsStore,
-  type StoredDeviceCredentials,
+  type ReadableDeviceCredentialsStore,
 } from "@/platform/cli";
 import { z } from "zod";
 
@@ -18,9 +17,7 @@ export interface CliApiContext {
   environment: CliEnvironment;
   envPrefix: string;
   validateBaseUrl?: (baseUrl: string) => void;
-  credentials: DeviceCredentialsStore & {
-    read(): Promise<StoredDeviceCredentials | undefined>;
-  };
+  credentials: ReadableDeviceCredentialsStore;
 }
 
 export interface CliApiAuth {

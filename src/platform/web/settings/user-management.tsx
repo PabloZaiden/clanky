@@ -29,24 +29,28 @@ export function UserManagement({ config }: { config: WebAppConfigResponse }) {
   );
   const { data: users, error: usersLoadError, loading: usersLoading, refresh: refreshUsers } = useLiveQuery<WebAppUserSummary[]>({ load: loadUsers, realtime: false });
 
-  async function createUser() {
+  async function createSetupLink(resetTarget?: WebAppUserSummary) {
     const operationToken = startSetupLinkMutation();
     if (!operationToken) {
       return;
     }
     setError(undefined);
     try {
-      const result = await appJson<CreatedUserResponse>("/api/users", {
+      const url = resetTarget ? `/api/users/${encodeURIComponent(resetTarget.id)}/reset` : "/api/users";
+      const result = await appJson<CreatedUserResponse>(url, {
         method: "POST",
-        body: JSON.stringify({ username, role }),
+        body: resetTarget ? "{}" : JSON.stringify({ username, role }),
         signal: operationToken.signal,
       });
       if (!isSetupLinkMutationCurrent(operationToken)) {
         return;
       }
-      setUsername("");
-      setRole("user");
+      if (!resetTarget) {
+        setUsername("");
+        setRole("user");
+      }
       setSetupLink(result.setupLink.url);
+      if (resetTarget) setUserToReset(undefined);
       await refreshUsers();
     } catch (err) {
       if (isSetupLinkMutationCurrent(operationToken)) {
@@ -64,33 +68,6 @@ export function UserManagement({ config }: { config: WebAppConfigResponse }) {
       await refreshUsers();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
-    }
-  }
-
-  async function resetUser(user: WebAppUserSummary) {
-    const operationToken = startSetupLinkMutation();
-    if (!operationToken) {
-      return;
-    }
-    setError(undefined);
-    try {
-      const result = await appJson<CreatedUserResponse>(`/api/users/${encodeURIComponent(user.id)}/reset`, {
-        method: "POST",
-        body: "{}",
-        signal: operationToken.signal,
-      });
-      if (!isSetupLinkMutationCurrent(operationToken)) {
-        return;
-      }
-      setSetupLink(result.setupLink.url);
-      setUserToReset(undefined);
-      await refreshUsers();
-    } catch (err) {
-      if (isSetupLinkMutationCurrent(operationToken)) {
-        setError(err instanceof Error ? err.message : String(err));
-      }
-    } finally {
-      finishSetupLinkMutation(operationToken);
     }
   }
 
@@ -117,7 +94,7 @@ export function UserManagement({ config }: { config: WebAppConfigResponse }) {
             <option value="user">User</option>
             <option value="admin">Admin</option>
           </SelectField>
-        <div className="wapp-row-actions"><Button type="button" variant="primary" loading={setupLinkPending} disabled={!username.trim()} onClick={() => void createUser()}>Create setup link</Button></div>
+        <div className="wapp-row-actions"><Button type="button" variant="primary" loading={setupLinkPending} disabled={!username.trim()} onClick={() => void createSetupLink()}>Create setup link</Button></div>
         {setupLink ? <CodeValue label="Setup link" value={setupLink} /> : null}
       </FormGroup>
       <ResourceState loading={usersLoading} error={usersLoadError} hasData={users !== undefined} refresh={refreshUsers} />
@@ -153,7 +130,7 @@ export function UserManagement({ config }: { config: WebAppConfigResponse }) {
         danger
         loading={setupLinkPending}
         onCancel={() => setUserToReset(undefined)}
-        onConfirm={() => userToReset && void resetUser(userToReset)}
+        onConfirm={() => userToReset && void createSetupLink(userToReset)}
       />
       <ConfirmDialog
         open={Boolean(userToDelete)}

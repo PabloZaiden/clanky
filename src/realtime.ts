@@ -157,15 +157,6 @@ function publishDeleted(
   });
 }
 
-function publishStream(
-  publisher: ClankyRealtimePublisher,
-  owner: RealtimeOwner,
-  event: ClankyStreamEvent,
-  target: Omit<RealtimeTarget, "userId">,
-): void {
-  publisher.publishStream(owner, event, target);
-}
-
 function publishChatActivity(
   publisher: ClankyRealtimePublisher,
   owner: RealtimeOwner,
@@ -201,7 +192,7 @@ export function publishClankyDomainEvent(
       });
       return;
     case "subagent.transcript":
-      publishStream(publisher, owner, {
+      publisher.publishStream(owner, {
         ...event,
         event: event.event.type === "transcript.message" ? {
           ...event.event,
@@ -224,9 +215,6 @@ export function publishClankyDomainEvent(
       publishChanged(publisher, owner, CLANKY_REALTIME_RESOURCES.mesh);
       publishChanged(publisher, owner, CLANKY_REALTIME_RESOURCES.executionHosts);
       return;
-    case "chat.created":
-      publishChanged(publisher, owner, CLANKY_REALTIME_RESOURCES.chats, event.chatId);
-      return;
     case "chat.deleted":
       publishDeleted(publisher, owner, CLANKY_REALTIME_RESOURCES.chats, event.chatId, undefined, { workspaceId: event.workspaceId });
       return;
@@ -245,7 +233,7 @@ export function publishClankyDomainEvent(
         publishChanged(publisher, owner, CLANKY_REALTIME_RESOURCES.chats, event.chatId);
       }
       publishChatActivity(publisher, owner, event);
-      publishStream(publisher, owner, {
+      publisher.publishStream(owner, {
         ...event,
         message: projectTranscriptMessage(event.message, `/api/chats/${encodeURIComponent(event.chatId)}`),
       }, { chatId: event.chatId });
@@ -254,12 +242,11 @@ export function publishClankyDomainEvent(
     case "chat.log":
     case "chat.log.delta":
       publishChatActivity(publisher, owner, event);
-      publishStream(publisher, owner, event, { chatId: event.chatId });
+      publisher.publishStream(owner, event, { chatId: event.chatId });
       return;
     case "chat.tool_call":
       publishChatActivity(publisher, owner, event);
-      publishStream(
-        publisher,
+      publisher.publishStream(
         owner,
         {
           ...event,
@@ -273,16 +260,15 @@ export function publishClankyDomainEvent(
         resource: CLANKY_REALTIME_RESOURCES.chatPullRequests, action: "changed", id: event.chatId, chatId: event.chatId,
       });
       return;
+    case "chat.created":
     case "chat.status":
-      publishChanged(publisher, owner, CLANKY_REALTIME_RESOURCES.chats, event.chatId);
-      return;
     case "chat.updated":
     case "chat.interrupted":
     case "chat.error":
       publishChanged(publisher, owner, CLANKY_REALTIME_RESOURCES.chats, event.chatId);
       return;
     case "control.ui_action":
-      publishStream(publisher, owner, event, {
+      publisher.publishStream(owner, event, {
         ...(event.source.kind === "chat_turn"
           ? { chatId: event.source.chatId, workspaceId: event.source.workspaceId } : {}),
         clientId: event.clientId,
@@ -290,7 +276,7 @@ export function publishClankyDomainEvent(
       return;
     case "voice.activity":
     case "voice.snapshot_request":
-      publishStream(publisher, owner, event, { clientId: event.clientId });
+      publisher.publishStream(owner, event, { clientId: event.clientId });
       return;
 
     case "automation.created":
@@ -301,7 +287,7 @@ export function publishClankyDomainEvent(
       publishDeleted(publisher, owner, CLANKY_REALTIME_RESOURCES.automations, event.automationId, undefined, { workspaceId: event.workspaceId });
       return;
     case "automation.run.message":
-      publishStream(publisher, owner, {
+      publisher.publishStream(owner, {
         ...event,
         message: projectTranscriptMessage(event.message, `/api/automation-runs/${encodeURIComponent(event.automationRunId)}`),
       }, { automationId: event.automationId, automationRunId: event.automationRunId });
@@ -309,14 +295,13 @@ export function publishClankyDomainEvent(
     case "automation.run.message.delta":
     case "automation.run.log":
     case "automation.run.log.delta":
-      publishStream(publisher, owner, event, {
+      publisher.publishStream(owner, event, {
         automationId: event.automationId,
         automationRunId: event.automationRunId,
       });
       return;
     case "automation.run.tool_call":
-      publishStream(
-        publisher,
+      publisher.publishStream(
         owner,
         {
           ...event,
@@ -370,12 +355,12 @@ export function publishClankyDomainEvent(
     case "provisioning.step":
     case "provisioning.updated":
       publishChanged(publisher, owner, CLANKY_REALTIME_RESOURCES.provisioningJobs, event.provisioningJobId);
-      publishStream(publisher, owner, sanitizeProvisioningEvent(event), {
+      publisher.publishStream(owner, sanitizeProvisioningEvent(event), {
         provisioningJobId: event.provisioningJobId,
       });
       return;
     case "provisioning.output":
-      publishStream(publisher, owner, event, {
+      publisher.publishStream(owner, event, {
         provisioningJobId: event.provisioningJobId,
       });
       return;
@@ -407,27 +392,14 @@ export function publishClankyDomainEvent(
       return;
 
     case "preview.created":
-      {
-        const binding = event.executionHostBinding
-          ?? event.preview.config.executionHostBinding;
-        const scope = event.workspaceId
-          ?? (binding ? serializeExecutionHostRef(binding.host) : undefined);
-      publishChanged(
-        publisher,
-        owner,
-        CLANKY_REALTIME_RESOURCES.previews,
-        event.previewId,
-        scope,
-      );
-      return;
-      }
     case "preview.closed":
-    case "preview.failed":
-      {
-        const binding = event.executionHostBinding
-          ?? event.preview?.config.executionHostBinding;
-        const scope = event.workspaceId
-          ?? (binding ? serializeExecutionHostRef(binding.host) : undefined);
+    case "preview.failed": {
+      const binding = event.executionHostBinding ?? event.preview?.config.executionHostBinding;
+      const scope = event.workspaceId ?? (binding ? serializeExecutionHostRef(binding.host) : undefined);
+      if (event.type === "preview.created") {
+        publishChanged(publisher, owner, CLANKY_REALTIME_RESOURCES.previews, event.previewId, scope);
+        return;
+      }
       publishDeleted(
         publisher,
         owner,
@@ -437,7 +409,7 @@ export function publishClankyDomainEvent(
         { workspaceId: event.workspaceId, membershipId: event.membershipId },
       );
       return;
-      }
+    }
     default:
       assertNever(event);
   }

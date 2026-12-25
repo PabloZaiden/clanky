@@ -15,10 +15,7 @@ import type {
   WebAppCliCommandDefinition,
   WebAppCliCommandMap,
 } from "./create-web-app-cli";
-import {
-  normalizeBaseUrl,
-  runDeviceAuthCommand,
-} from "./device-auth";
+import { runDeviceAuthCommand } from "./device-auth";
 import {
   cliAuthEnvironmentNames,
   type CliEnvironment,
@@ -26,7 +23,7 @@ import {
 import type { CliProfileStore } from "./profiles";
 import { readOption, type CliCommandResult } from "./runtime";
 import { runServerLogsCliCommand } from "./server-logs-command";
-import { runServeCommand, serveCommandDescription, serveCommandUsage } from "./server-lifecycle";
+import { runServeCommand, serveCommandDescription } from "./server-lifecycle";
 import { updateCommand } from "./update-command";
 import {
   runWebSocketCliCommand,
@@ -134,7 +131,7 @@ function serveCommand<TAppContext>(
 ): WebAppCliCommandDefinition<TAppContext> {
   return {
     description: serveCommandDescription(input.serve?.options),
-    usage: serveCommandUsage(),
+    usage: "serve [up|down|status|config] [options]",
     handler: async (context) => await runServeCommand(input, context),
   };
 }
@@ -161,14 +158,12 @@ function configCommand<TAppContext>(
     handler: async ({ args, environment }) => {
       const invalid = unexpectedArguments("config", args);
       if (invalid) return invalid;
-      const value = input.config
-        ? await input.config()
-        : safeRuntimeConfig(await resolveRuntimeConfig({
-            appName: input.appName,
-            envPrefix: input.envPrefix,
-            appDirectoryName: input.appDirectoryName,
-            environment,
-          }));
+      const value = safeRuntimeConfig(await resolveRuntimeConfig({
+        appName: input.appName,
+        envPrefix: input.envPrefix,
+        appDirectoryName: input.appDirectoryName,
+        environment,
+      }));
       return { exitCode: 0, output: jsonOutput(value) };
     },
   };
@@ -243,7 +238,7 @@ export function createDeviceAuthCliCommand<TAppContext>(
         };
       }
       await runDeviceAuthCommand({
-        baseUrl: normalizeBaseUrl(baseUrl),
+        baseUrl,
         clientId: readOption(args, ["--client-id"])
           ?? input.clientId
           ?? defaultDeviceClientId(input.commandName),

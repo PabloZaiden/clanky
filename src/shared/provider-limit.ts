@@ -69,12 +69,11 @@ function subscriptionLimitAppliesToModel(item: SubscriptionLimitItem, modelId?: 
   if (item.id === "seven_day_opus") return modelTokenSet.has("opus");
   if (item.id.startsWith("model:")) {
     const itemTokens = tokenizeModelIdentifier(item.id.slice("model:".length)).filter((token) => token !== "claude");
-    if (itemTokens.length === 0) return true;
     const modelHasVersion = modelTokens.some((token) => /^\d+$/.test(token));
     const relevantTokens = modelHasVersion
       ? itemTokens
       : itemTokens.filter((token) => !/^\d+$/.test(token));
-    return relevantTokens.length === 0 || relevantTokens.every((token) => modelTokenSet.has(token));
+    return relevantTokens.every((token) => modelTokenSet.has(token));
   }
   return true;
 }
@@ -105,19 +104,16 @@ export function readSubscriptionLimitRecovery(
     return hasExpiredReached ? { status: "unknown" } : { status: "available" };
   }
 
-  let latestFutureMs: number | undefined;
   let latestAnyMs: number | undefined;
   for (const item of reached) {
     if (!item.resetsAt) continue;
     const ms = Date.parse(item.resetsAt);
     if (!Number.isFinite(ms)) continue;
     if (latestAnyMs === undefined || ms > latestAnyMs) latestAnyMs = ms;
-    if (ms > now && (latestFutureMs === undefined || ms > latestFutureMs)) latestFutureMs = ms;
   }
-  const retryMs = latestFutureMs ?? latestAnyMs;
   return {
     status: "exhausted",
-    ...(retryMs !== undefined ? { retryAt: new Date(retryMs).toISOString() } : {}),
+    ...(latestAnyMs !== undefined ? { retryAt: new Date(latestAnyMs).toISOString() } : {}),
   };
 }
 

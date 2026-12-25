@@ -114,10 +114,13 @@ export interface ChatLogEvent {
   timestamp: string;
 }
 
-export interface ChatLogDeltaEvent {
+export interface ChatLogDeltaEvent extends LogDeltaData {
   type: "chat.log.delta";
   chatId: string;
   scope: ChatConfig["scope"];
+}
+
+interface LogDeltaData {
   logId: string;
   level: ConversationLogEntry["level"];
   message: string;
@@ -228,19 +231,10 @@ export interface AutomationRunLogEvent {
   timestamp: string;
 }
 
-export interface AutomationRunLogDeltaEvent {
+export interface AutomationRunLogDeltaEvent extends LogDeltaData {
   type: "automation.run.log.delta";
   automationId: string;
   automationRunId: string;
-  logId: string;
-  level: ConversationLogEntry["level"];
-  message: string;
-  logKind: string;
-  delta: string;
-  baseLength: number;
-  contentLength: number;
-  logTimestamp: string;
-  timestamp: string;
 }
 
 export interface AutomationRunSkippedEvent {

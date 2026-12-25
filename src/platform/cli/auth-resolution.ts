@@ -1,8 +1,7 @@
 import {
   getAuthorizedHeaders,
   refreshDeviceCredentials,
-  type DeviceCredentialsStore,
-  type StoredDeviceCredentials,
+  type ReadableDeviceCredentialsStore,
 } from "./device-auth";
 import {
   resolveEnvironmentApiKeyAuth,
@@ -19,9 +18,7 @@ export interface ResolvedCliAuth {
 }
 
 export interface ResolveCliAuthOptions {
-  credentials?: DeviceCredentialsStore & {
-    read(): Promise<StoredDeviceCredentials | undefined>;
-  };
+  credentials?: ReadableDeviceCredentialsStore;
   envPrefix?: string;
   environment?: CliEnvironment;
   explicitBaseUrl?: string;
@@ -79,9 +76,7 @@ export async function forceRefreshCliAuth(
   const stored = await input.credentials?.read();
   if (!stored) return undefined;
   const refreshed = await refreshDeviceCredentials({
-    credentials: {
-      ...stored,
-    },
+    credentials: stored,
     store: input.credentials,
     forceRefresh: {
       rejectedAccessToken: input.rejectedAccessToken,

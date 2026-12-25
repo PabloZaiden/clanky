@@ -13,13 +13,7 @@ export const NOTIFICATION_EVENT_LABELS = {
 
 export type NotificationEventKind = keyof typeof NOTIFICATION_EVENT_LABELS;
 
-export interface NotificationEventPreferences {
-  error: boolean;
-  question: boolean;
-  secret: boolean;
-  approval: boolean;
-  completed: boolean;
-}
+export type NotificationEventPreferences = Record<NotificationEventKind, boolean>;
 
 export const DEFAULT_NOTIFICATION_PREFERENCES = {
   enabled: false,

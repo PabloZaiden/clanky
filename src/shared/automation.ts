@@ -93,12 +93,6 @@ export type AutomationRunStatus =
 
 export type AutomationRunTrigger = "schedule" | "manual";
 
-export interface AutomationRunError {
-  message: string;
-  timestamp: string;
-  code?: string;
-}
-
 export interface AutomationRun {
   id: string;
   automationId: string;
@@ -109,7 +103,7 @@ export interface AutomationRun {
   startedAt?: string;
   completedAt?: string;
   skipReason?: string;
-  error?: AutomationRunError;
+  error?: AutomationError;
   session?: SessionInfo;
   usage?: TokenUsageSummary;
   worktree?: ChatWorktreeState;

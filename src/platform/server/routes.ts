@@ -10,15 +10,10 @@ import type { DelegatedInvocation, MatchedRouteOperation, RouteDelegationMetadat
 
 export type RouteAuth = "required" | "user" | "admin" | "owner" | "public" | "optional";
 export type SameOriginMode = "mutations" | "always" | "never";
-export type UserOwnedResource = { userId: string };
-export type UserIdSelector<TResource> = (resource: TResource) => string | undefined;
 
 export interface UserScopedRealtimePublisher<TEvent = unknown> {
   readonly _eventType?: TEvent;
   publishChanged<TPayload = unknown>(resource: string, options?: Omit<ResourceRealtimeEvent<TPayload>, "type" | "resource" | "action"> & { target?: RealtimeTarget }): void;
-  publishEntityChanged<TPayload = unknown>(resource: string, id: string, options?: Omit<ResourceRealtimeEvent<TPayload>, "type" | "resource" | "action" | "id"> & { target?: RealtimeTarget }): void;
-  publishDeleted<TPayload = unknown>(resource: string, id: string, options?: Omit<ResourceRealtimeEvent<TPayload>, "type" | "resource" | "action" | "id"> & { target?: RealtimeTarget }): void;
-  publishSettingsChanged<TPayload = unknown>(options?: Omit<ResourceRealtimeEvent<TPayload>, "type" | "resource" | "action"> & { target?: RealtimeTarget }): void;
 }
 
 export interface RouteContext<TParams extends Record<string, string> = Record<string, string>, TEvent = unknown> {
@@ -30,10 +25,6 @@ export interface RouteContext<TParams extends Record<string, string> = Record<st
   requireAdmin(): CurrentUser;
   requireOwner(): CurrentUser;
   assertUser(userId: string): CurrentUser;
-  filterOwned<TResource extends UserOwnedResource>(resources: readonly TResource[]): TResource[];
-  filterOwned<TResource>(resources: readonly TResource[], getUserId: UserIdSelector<TResource>): TResource[];
-  requireOwned<TResource extends UserOwnedResource>(resource: TResource | null | undefined): TResource;
-  requireOwned<TResource>(resource: TResource | null | undefined, getUserId: UserIdSelector<TResource>): TResource;
   realtime: RealtimeBus<TEvent>;
   userRealtime: UserScopedRealtimePublisher<TEvent>;
   server?: Server<unknown>;
@@ -191,12 +182,6 @@ export interface CompiledRouteTable<TEvent = unknown> {
   readonly routes: readonly CompiledRoute<TEvent>[];
 }
 
-export interface MatchedRoute<TEvent = unknown> {
-  pattern: string;
-  route: RouteDefinition<TEvent>;
-  params: Record<string, string>;
-}
-
 export interface MatchedCompiledRoute<TEvent = unknown> {
   readonly compiled: CompiledRoute<TEvent>;
   readonly pattern: string;
@@ -260,16 +245,4 @@ export function matchCompiledRouteTable<TEvent>(
   pathname: string,
 ): CompiledRouteMatch<TEvent> {
   return matchCoreRouteTable(compiledRoutes as never, pathname) as unknown as CompiledRouteMatch<TEvent>;
-}
-
-export function matchRoute<TEvent>(routes: RouteTable<TEvent>, pathname: string): MatchedRoute<TEvent> | undefined {
-  const result = matchCompiledRouteTable(compileRouteTable(routes), pathname);
-  if (result.kind !== "matched") {
-    return undefined;
-  }
-  return {
-    pattern: result.match.pattern,
-    route: result.match.route,
-    params: result.match.params,
-  };
 }

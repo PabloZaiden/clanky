@@ -65,7 +65,7 @@ export interface SettingsViewProps {
   navigate: (route: WebAppRoute) => void;
 }
 
-function AccountPanels({ config, refresh, category }: Pick<SettingsViewProps, "refresh"> & {
+export function AccountPanels({ config, refresh, category }: Pick<SettingsViewProps, "refresh"> & {
   config: WebAppConfigResponse;
   category: "account" | "administration";
 }) {
@@ -74,8 +74,8 @@ function AccountPanels({ config, refresh, category }: Pick<SettingsViewProps, "r
     {error ? <p className="wapp-error" role="alert">{error}</p> : null}
     <AccountSection config={config} refresh={refresh} setError={setError} category={category} />
     {category === "account" ? <FormSection title="Security">
-      <SecuritySection config={config} refresh={refresh} setError={setError} />
-      <SessionsSection config={config} setError={setError} />
+      <SecuritySection config={config} refresh={refresh} />
+      <SessionsSection config={config} />
     </FormSection> : <UserManagement config={config} />}
   </>;
 }

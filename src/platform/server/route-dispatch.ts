@@ -5,12 +5,12 @@ import type { AuthenticatedRequestState } from "./auth/types";
 import type { DelegatedDispatchOptions, DelegatedInvocation, DelegatedOperation, MatchedRouteOperation } from "./delegation";
 import type { AuthenticatedDispatchOptions, AuthenticatedInvocation } from "./authenticated-dispatch";
 import type { CurrentUser } from "../contracts";
-import { authErrorResponse, enforceRouteAuth, requiresAuth, scopesFromBearer, type Authentication } from "./authentication";
+import { authErrorResponse, enforceRouteAuth, frameworkRouteErrorResponse, requiresAuth, scopesFromBearer, type Authentication } from "./authentication";
 import type { RuntimeConfig } from "./runtime-config";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { checkSameOrigin } from "./same-origin";
 import type { RealtimeBus } from "@pablozaiden/webapp/server";
-import { invalidPath, errorResponse, requestBodyErrorResponse, methodNotAllowed, responseForRequest, withSecurityHeaders } from "@pablozaiden/webapp/server";
+import { invalidPath, errorResponse, methodNotAllowed, responseForRequest, withSecurityHeaders } from "@pablozaiden/webapp/server";
 import { matchCompiledRouteTable, resolveRouteOperationMetadata, type CompiledRouteTable, type HttpMethod, type RouteContext, type UserScopedRealtimePublisher, type WebAppRouteMiddleware } from "./routes";
 import type { WebAppWebSocketData } from "./server-types";
 
@@ -31,6 +31,7 @@ const log = createLogger("webapp:routes");
 
 function method(req: Request): HttpMethod | undefined {
   switch (req.method.toUpperCase()) {
+    case "HEAD":
     case "GET":
       return "GET";
     case "POST":
@@ -44,17 +45,6 @@ function method(req: Request): HttpMethod | undefined {
     default:
       return undefined;
   }
-}
-
-function frameworkRouteErrorResponse(error: unknown): Response | undefined {
-  const requestBodyFailure = requestBodyErrorResponse(error);
-  if (requestBodyFailure) {
-    return requestBodyFailure;
-  }
-  if (error instanceof AuthError) {
-    return errorResponse(error.status, error.code, error.message);
-  }
-  return undefined;
 }
 
 function failedRequest(): Response {
@@ -109,23 +99,19 @@ export function createRouteDispatcher<TEvent = unknown>(dependencies: RouteDispa
         return { matched: true, response: routeResponse(req, invalidPath()) };
       }
       const matched = routeMatch.match;
-      const requestMethod = req.method.toUpperCase() === "HEAD" ? "GET" : method(req);
-      const handler = req.method.toUpperCase() === "HEAD"
-        ? matched.route.GET
-        : requestMethod
-          ? matched.route[requestMethod]
-          : undefined;
-      if (!handler) {
+      const requestMethod = method(req);
+      const handler = requestMethod && matched.route[requestMethod];
+      if (!requestMethod || !handler) {
         return { matched: true, response: routeResponse(req, methodNotAllowed(matched.compiled.methods)) };
       }
       const routeAuth = matched.route.auth ?? "required";
       const operation: MatchedRouteOperation = Object.freeze({
         path: matched.pattern,
-        method: requestMethod!,
+        method: requestMethod,
         params: Object.freeze({ ...matched.params }),
         auth: routeAuth,
         scopes: Object.freeze([...(matched.route.scopes ?? [])]),
-        metadata: Object.freeze(resolveRouteOperationMetadata(matched.route, requestMethod!)),
+        metadata: Object.freeze(resolveRouteOperationMetadata(matched.route, requestMethod)),
       });
       const auth: AuthenticatedRequestState | Response = delegated
         ? { kind: "delegated", user: Object.freeze({ ...delegated.actor }) }
@@ -194,9 +180,6 @@ export function createRouteDispatcher<TEvent = unknown>(dependencies: RouteDispa
       const current = () => authentication.requireUser(auth);
       const userRealtime = {
         publishChanged: (resource, options = {}) => realtime.publishChanged(resource, { ...options, target: { ...options.target, userId: current().id } }),
-        publishEntityChanged: (resource, id, options = {}) => realtime.publishEntityChanged(resource, id, { ...options, target: { ...options.target, userId: current().id } }),
-        publishDeleted: (resource, id, options = {}) => realtime.publishDeleted(resource, id, { ...options, target: { ...options.target, userId: current().id } }),
-        publishSettingsChanged: (options = {}) => realtime.publishSettingsChanged({ ...options, target: { ...options.target, userId: current().id } }),
       } satisfies UserScopedRealtimePublisher<TEvent>;
       // Trusted transport admission is a server-code capability, not browser credentials.
       // The verified transport replaces the browser origin check only on this path.
@@ -210,12 +193,10 @@ export function createRouteDispatcher<TEvent = unknown>(dependencies: RouteDispa
           auth,
           user: authentication.currentUser(auth),
           delegation,
-          requireUser: () => authentication.requireUser(auth),
+          requireUser: current,
           requireAdmin: () => authentication.requireAdmin(auth),
           requireOwner: () => authentication.requireOwner(auth),
           assertUser: (userId) => authentication.assertUser(auth, userId),
-          filterOwned: authentication.createFilterOwned(auth),
-          requireOwned: authentication.createRequireOwned(auth),
           realtime,
           userRealtime,
           server,

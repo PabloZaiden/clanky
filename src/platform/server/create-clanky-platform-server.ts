@@ -13,7 +13,6 @@ import {
   setServerLogStorageEnabled,
   withClientCors,
   withSecurityHeaders,
-  type ServerLogStorage,
 } from "@pablozaiden/webapp/server";
 import { compareSpecificity, compileRoutePatterns, patternsOverlap } from "@pablozaiden/webapp/routing";
 import type { AuthenticatedDispatchOptions } from "./authenticated-dispatch";
@@ -58,12 +57,6 @@ export async function createClankyPlatformServer<TEvent = unknown>(
   const wsPath = input.realtime?.path ?? "/api/ws";
   const version = input.version ?? "0.0.0-development";
   restoreServerLogs(await store.getServerLogsEnabledPreference() ?? false, true);
-  const serverLogs: ServerLogStorage = {
-    ...serverLogStorage,
-    setEnabled(enabled) {
-      serverLogStorage.setEnabled(enabled);
-    },
-  };
   const level = resolveEffectiveLogLevel(config, await store.getLogLevelPreference());
   setLogLevel(level);
   input.logLevel?.onChange?.(level);
@@ -77,7 +70,7 @@ export async function createClankyPlatformServer<TEvent = unknown>(
     webMode: input.web === false ? "disabled" : input.web?.mode === "auth" ? "auth" : "app",
     configResponse: input.configResponse,
     onLogLevelChange: input.logLevel?.onChange,
-    serverLogs,
+    serverLogs: serverLogStorage,
   });
   const applicationRoutes = compileRouteTable(input.routes ?? {});
   const accountRoutes = Object.fromEntries(compileRouteTable(endpoints.routes).routes.map(account => {

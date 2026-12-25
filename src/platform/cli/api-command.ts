@@ -4,19 +4,14 @@ import type { HttpMethod, RouteOperationMetadata } from "../server/routes";
 import {
   forceRefreshCliAuth,
   resolveCliAuth,
-  type CliAuthSource,
+  type ResolvedCliAuth,
 } from "./auth-resolution";
-import type {
-  DeviceCredentialsStore,
-  StoredDeviceCredentials,
-} from "./device-auth";
+import type { ReadableDeviceCredentialsStore } from "./device-auth";
 import type { CliEnvironment } from "./environment-auth";
 import { readOption, type CliCommandResult } from "./runtime";
 import { readResponseMetadata } from "@pablozaiden/webapp/contracts";
 
-export type ApiCliCredentialsStore = DeviceCredentialsStore & {
-  read(): Promise<StoredDeviceCredentials | undefined>;
-};
+export type ApiCliCredentialsStore = ReadableDeviceCredentialsStore;
 
 export interface ApiCliCommandOptions {
   catalog: readonly RouteCatalogEntry[];
@@ -91,14 +86,7 @@ function hasMissingOptionValue(args: readonly string[], names: readonly string[]
   return false;
 }
 
-interface ResolvedApiCliAuth {
-  headers: Headers;
-  source: CliAuthSource;
-  baseUrl?: string;
-  accessToken?: string;
-}
-
-async function resolveAuth(input: ApiCliCommandOptions): Promise<ResolvedApiCliAuth> {
+async function resolveAuth(input: ApiCliCommandOptions): Promise<ResolvedCliAuth> {
   const auth = await resolveCliAuth({
     credentials: input.credentials,
     envPrefix: input.envPrefix,

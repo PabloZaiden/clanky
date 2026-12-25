@@ -86,18 +86,8 @@ export type PreviewEvent =
   | ({ type: "preview.closed"; previewId: string; preview: PreviewSession } & PreviewEventTarget & { timestamp: string })
   | ({ type: "preview.failed"; previewId: string; error: string; preview?: PreviewSession } & PreviewEventTarget & { timestamp: string });
 
-export interface PreviewBridgeHelloMessage extends PreviewUpstreamOptions {
+export interface PreviewBridgeHelloMessage extends RegisterCliPreviewOptions {
   type: "hello";
-  code?: CodePreviewOptions;
-  target: PreviewTarget;
-  remoteHost: string;
-  remotePort: number;
-  localHost: string;
-  localPort: number;
-  localUrl: string;
-  initialPath: string;
-  cliClientId?: string;
-  cliHostname?: string;
 }
 
 export interface PreviewBridgeReadyMessage {

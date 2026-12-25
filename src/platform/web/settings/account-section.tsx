@@ -1,13 +1,8 @@
 import { useId, useState } from "react";
-import { VALID_LOG_LEVELS, type LogLevelName, type WebAppConfigResponse } from "@/platform/contracts";
+import { VALID_LOG_LEVELS, type WebAppConfigResponse } from "@/platform/contracts";
 import { appJson } from "../api-client";
-import { Badge, Button, CheckboxField, ErrorState, FormSection, LoadingState, Select } from "@pablozaiden/webapp/web";
-import { useLogLevel } from "../log-level";
-import { SettingsFieldRow } from "@pablozaiden/webapp/web";
-
-function isLogLevelName(value: string): value is LogLevelName {
-  return VALID_LOG_LEVELS.some((level) => level === value);
-}
+import { Badge, Button, CheckboxField, ErrorState, FormSection, Select, SettingsFieldRow } from "@pablozaiden/webapp/web";
+import { isLogLevelName, useWebAppConfig } from "../webapp-config";
 
 export interface AccountSectionProps {
   config: WebAppConfigResponse;
@@ -18,7 +13,8 @@ export interface AccountSectionProps {
 
 export function AccountSection({ config, refresh, setError, category }: AccountSectionProps) {
   const logLevelId = useId();
-  const logLevel = useLogLevel();
+  const { loading, error } = useWebAppConfig();
+  const { logLevel } = config;
   const [logLevelSaving, setLogLevelSaving] = useState(false);
   const [serverLogsSaving, setServerLogsSaving] = useState(false);
 
@@ -64,29 +60,26 @@ export function AccountSection({ config, refresh, setError, category }: AccountS
       ) : null}
       {category === "administration" && config.currentUser?.isAdmin ? (
         <FormSection title="Logging" settingId="clanky-admin-logging">
-          {logLevel.error ? (
+          {error ? (
             <ErrorState
-              description={logLevel.error.message}
-              action={<Button type="button" loading={logLevel.loading} onClick={() => void logLevel.retry()}>Retry</Button>}
+              description={error.message}
+              action={<Button type="button" loading={loading} onClick={() => void refresh()}>Retry</Button>}
             />
           ) : null}
-          {logLevel.loading && logLevel.level === undefined ? <LoadingState title="Loading log level" /> : null}
-          {logLevel.level !== undefined ? (
-            <SettingsFieldRow
-              settingId="clanky-admin-log-level"
-              title="Log level"
-              description={logLevel.fromEnv ? "Controlled by environment." : undefined}
-              labelFor={logLevelId}
-              content={<Select
-                id={logLevelId}
-                value={logLevel.level}
-                disabled={logLevel.fromEnv === true || logLevel.loading || logLevelSaving}
-                onChange={(event) => void updateLogLevel(event.currentTarget.value)}
-              >
-                {VALID_LOG_LEVELS.map((level) => <option key={level} value={level}>{level}</option>)}
-              </Select>}
-            />
-          ) : null}
+          <SettingsFieldRow
+            settingId="clanky-admin-log-level"
+            title="Log level"
+            description={logLevel.fromEnv ? "Controlled by environment." : undefined}
+            labelFor={logLevelId}
+            content={<Select
+              id={logLevelId}
+              value={logLevel.level}
+              disabled={logLevel.fromEnv || loading || logLevelSaving}
+              onChange={(event) => void updateLogLevel(event.currentTarget.value)}
+            >
+              {VALID_LOG_LEVELS.map((level) => <option key={level} value={level}>{level}</option>)}
+            </Select>}
+          />
           <div data-wapp-setting-id="clanky-admin-preserve-logs">
             <CheckboxField
               label="Preserve logs"

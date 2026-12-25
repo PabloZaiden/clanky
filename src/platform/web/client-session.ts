@@ -46,7 +46,7 @@ const listeners = new Set<() => void>();
 function update(change: Partial<WebAppClientSession>): void {
   state = { ...state, ...change };
   if (state.enabled) {
-    reportFrontendAlignmentEndpoint(state.endpoint, { demo: state.demo });
+    reportFrontendAlignmentEndpoint(state.endpoint);
   }
   for (const listener of listeners) listener();
 }

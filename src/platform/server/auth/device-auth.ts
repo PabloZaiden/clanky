@@ -42,10 +42,6 @@ function generateUserCode(): string {
   return `${chars.slice(0, 4).join("")}-${chars.slice(4).join("")}`;
 }
 
-function getPublicBaseUrl(req: Request, config: RuntimeConfig): string {
-  return getRequestBaseUrl(req, config);
-}
-
 function deviceVerificationDetails(record: {
   userCode: string;
   clientId: string;
@@ -128,23 +124,6 @@ async function listVerificationSigningKeys(store: ClankyAccountStore): Promise<S
   return pairs.length > 0 ? pairs : [active];
 }
 
-export async function getDeviceAuthSigningKeyStatus(store: ClankyAccountStore): Promise<{
-  activeAlgorithm: string | null;
-  legacyKeyRetained: boolean;
-}> {
-  await pruneExpiredRetiredSigningKeys(store);
-  const existing = await store.getSigningKey();
-  if (!existing) {
-    return { activeAlgorithm: null, legacyKeyRetained: false };
-  }
-  const active = existing.alg === TARGET_JWT_SIGNING_ALG ? existing : await getSigningKey(store);
-  const keys = store.listSigningKeys ? await store.listSigningKeys() : [existing];
-  return {
-    activeAlgorithm: active.alg,
-    legacyKeyRetained: keys.some((key) => key.alg !== TARGET_JWT_SIGNING_ALG),
-  };
-}
-
 function issuer(config: RuntimeConfig): string {
   return config.authIssuer || `urn:${config.envPrefix.toLowerCase()}:webapp`;
 }
@@ -188,7 +167,7 @@ function tokenSet(accessToken: string, refreshToken: string, scope: string): Tok
 export async function createDeviceAuthorization(req: Request, store: ClankyAccountStore, config: RuntimeConfig, input: { clientId?: string; scope?: string } = {}): Promise<DeviceAuthorizationResponse> {
   await store.deleteExpiredDeviceAuthRequests(nowIso());
   const deviceCode = randomToken(32);
-  const baseUrl = getPublicBaseUrl(req, config);
+  const baseUrl = getRequestBaseUrl(req, config);
   const record = {
     deviceCodeHash: sha256(deviceCode),
     userCode: generateUserCode(),
@@ -488,7 +467,7 @@ export async function jwks(store: ClankyAccountStore) {
 }
 
 export function discovery(req: Request, config: RuntimeConfig) {
-  const base = getPublicBaseUrl(req, config);
+  const base = getRequestBaseUrl(req, config);
   return {
     issuer: issuer(config),
     jwks_uri: `${base}/.well-known/jwks.json`,

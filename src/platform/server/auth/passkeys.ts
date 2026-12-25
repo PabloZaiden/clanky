@@ -1,5 +1,4 @@
 import {
-  AuthBonusError,
   createPasskeyCeremonies,
   type AuthenticationResponseJSON,
   type RegistrationResponseJSON,
@@ -8,6 +7,7 @@ import { isIP } from "node:net";
 import type { CurrentUser, PasskeyAuthStatusResponse } from "../../contracts";
 import type { RuntimeConfig } from "../runtime-config";
 import type { StoredPasskey, UserRecord, ClankyAccountStore } from "./store";
+import { ceremonyResult } from "./ceremony-result";
 import { hmacSha256, isExpired, nowIso, randomToken, secureEqual, sha256 } from "./crypto";
 import { getCookiePath, getRequestOriginInfo } from "@pablozaiden/webapp/server";
 import { AuthError } from "./types";
@@ -149,23 +149,17 @@ function passkeyCeremonies(req: Request, config: RuntimeConfig) {
   });
 }
 
-async function ceremonyResult<T>(operation: () => Promise<T>): Promise<T> {
-  try {
-    return await operation();
-  } catch (error) {
-    if (error instanceof AuthBonusError) {
-      throw new AuthError(error.code, error.message, error.status);
-    }
-    throw error;
-  }
-}
+type RegistrationBinding =
+  | { type: "bootstrap" }
+  | { type: "setup"; setupTokenHash: string }
+  | { type: "owner-reset"; authVersion: number };
 
-async function beginRegistrationForUser(req: Request, store: ClankyAccountStore, config: RuntimeConfig, user: { id: string; username: string }, type: ChallengePayload["type"], setupTokenHash?: string) {
+async function beginRegistrationForUser(req: Request, store: ClankyAccountStore, config: RuntimeConfig, user: { id: string; username: string }, binding: RegistrationBinding) {
   const options = await ceremonyResult(() => passkeyCeremonies(req, config).beginRegistration({
     userHandle: registrationUserId(user.id),
     username: user.username,
   }));
-  return { options, headers: await setChallengeHeaders(req, store, config, { challenge: options.challenge, type, userId: user.id, username: user.username, setupTokenHash }) };
+  return { options, headers: await setChallengeHeaders(req, store, config, { challenge: options.challenge, ...binding, userId: user.id, username: user.username }) };
 }
 
 async function verifyPasskey(req: Request, config: RuntimeConfig, response: RegistrationResponseJSON, user: UserRecord, challenge: ChallengePayload): Promise<StoredPasskey> {
@@ -256,7 +250,7 @@ export async function beginBootstrapRegistration(req: Request, store: ClankyAcco
     throw new AuthError("owner_exists", "Owner user is already configured", 409);
   }
   const normalized = assertValidUsername(username);
-  return beginRegistrationForUser(req, store, config, { id: crypto.randomUUID(), username: normalized }, "bootstrap");
+  return beginRegistrationForUser(req, store, config, { id: crypto.randomUUID(), username: normalized }, { type: "bootstrap" });
 }
 
 export async function completeBootstrapRegistration(req: Request, store: ClankyAccountStore, config: RuntimeConfig, response: RegistrationResponseJSON) {
@@ -284,13 +278,7 @@ export async function beginOwnerPasskeySetup(req: Request, store: ClankyAccountS
   if (!owner || owner.disabledAt || owner.passkeyConfigured || (owner.authInitialized && authorizedOwnerId !== owner.id)) {
     throw new AuthError("owner_setup_unavailable", "Owner passkey setup is not available", 409);
   }
-  const options = await ceremonyResult(() => passkeyCeremonies(req, config).beginRegistration({
-    userHandle: registrationUserId(owner.id),
-    username: owner.username,
-  }));
-  return { options, headers: await setChallengeHeaders(req, store, config, {
-    challenge: options.challenge, type: "owner-reset", userId: owner.id, username: owner.username, authVersion: owner.authVersion,
-  }) };
+  return beginRegistrationForUser(req, store, config, owner, { type: "owner-reset", authVersion: owner.authVersion });
 }
 
 export async function completeOwnerPasskeySetup(req: Request, store: ClankyAccountStore, config: RuntimeConfig, response: RegistrationResponseJSON, authorizedOwnerId?: string) {
@@ -306,8 +294,8 @@ export async function completeOwnerPasskeySetup(req: Request, store: ClankyAccou
   return headers;
 }
 
-export async function getSetupDetails(store: ClankyAccountStore, token: string) {
-  const link = await store.getSetupLinkByTokenHash(sha256(token));
+async function loadSetupLink(store: ClankyAccountStore, tokenHash: string) {
+  const link = await store.getSetupLinkByTokenHash(tokenHash);
   if (!link || link.consumedAt || isExpired(link.expiresAt)) {
     throw new AuthError("setup_link_invalid", "Setup link is invalid or expired", 404);
   }
@@ -315,6 +303,11 @@ export async function getSetupDetails(store: ClankyAccountStore, token: string) 
   if (!user) {
     throw new AuthError("setup_link_invalid", "Setup link is invalid or expired", 404);
   }
+  return { link, user };
+}
+
+export async function getSetupDetails(store: ClankyAccountStore, token: string) {
+  const { link, user } = await loadSetupLink(store, sha256(token));
   return {
     username: user.username,
     role: user.role,
@@ -325,15 +318,8 @@ export async function getSetupDetails(store: ClankyAccountStore, token: string) 
 
 export async function beginSetupRegistration(req: Request, store: ClankyAccountStore, config: RuntimeConfig, token: string) {
   const tokenHash = sha256(token);
-  const link = await store.getSetupLinkByTokenHash(tokenHash);
-  if (!link || link.consumedAt || isExpired(link.expiresAt)) {
-    throw new AuthError("setup_link_invalid", "Setup link is invalid or expired", 404);
-  }
-  const user = await store.getUserById(link.userId);
-  if (!user) {
-    throw new AuthError("setup_link_invalid", "Setup link is invalid or expired", 404);
-  }
-  return beginRegistrationForUser(req, store, config, user, "setup", tokenHash);
+  const { user } = await loadSetupLink(store, tokenHash);
+  return beginRegistrationForUser(req, store, config, user, { type: "setup", setupTokenHash: tokenHash });
 }
 
 export async function completeSetupRegistration(req: Request, store: ClankyAccountStore, config: RuntimeConfig, token: string, response: RegistrationResponseJSON) {
@@ -365,19 +351,16 @@ export async function completeSetupRegistration(req: Request, store: ClankyAccou
   return headers;
 }
 
+function ceremonyCredential({ credentialId, publicKey, counter, transports }: StoredPasskey) {
+  return { credentialId, publicKey, counter, transports };
+}
+
 export async function beginAuthentication(req: Request, store: ClankyAccountStore, config: RuntimeConfig) {
   const passkeys = await store.listPasskeys();
   if (passkeys.length === 0) {
     throw new AuthError("passkey_missing", "No passkey is configured", 409);
   }
-  const options = await ceremonyResult(() => passkeyCeremonies(req, config).beginAuthentication(
-    passkeys.map(passkey => ({
-      credentialId: passkey.credentialId,
-      publicKey: passkey.publicKey,
-      counter: passkey.counter,
-      transports: passkey.transports,
-    })),
-  ));
+  const options = await ceremonyResult(() => passkeyCeremonies(req, config).beginAuthentication(passkeys.map(ceremonyCredential)));
   return { options, headers: await setChallengeHeaders(req, store, config, { challenge: options.challenge, type: "authentication" }) };
 }
 
@@ -391,12 +374,7 @@ export async function completeAuthentication(req: Request, store: ClankyAccountS
   const verification = await ceremonyResult(() => passkeyCeremonies(req, config).verifyAuthentication(
     response,
     challenge.challenge,
-    {
-      credentialId: passkey.credentialId,
-      publicKey: passkey.publicKey,
-      counter: passkey.counter,
-      transports: passkey.transports,
-    },
+    ceremonyCredential(passkey),
   ));
   const timestamp = nowIso();
   if (!await store.recordPasskeyLogin(passkey, user.authVersion, verification.counter, timestamp)) {

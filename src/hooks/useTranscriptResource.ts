@@ -343,7 +343,7 @@ export function useTranscriptResource<TResource, TSnapshot>(
           const latest = snapshot.transcript;
           if (snapshot.replacesHistory) historyRef.current = latest;
           setTranscript(withToolDetails(historyRef.current && !snapshot.replacesHistory
-            ? mergeTranscriptSnapshot(latest, historyRef.current, { direction: "older" })
+            ? mergeTranscriptSnapshot(latest, historyRef.current)
             : latest));
         }
       },
@@ -425,10 +425,8 @@ export function useTranscriptResource<TResource, TSnapshot>(
       });
       const decoded = settings.current.decodeSnapshot(await readApiResponse<TSnapshot>(response));
       if (controller.signal.aborted) return;
-      historyRef.current = historyRef.current
-        ? mergeTranscriptSnapshot(historyRef.current, decoded.transcript, { direction: "older" })
-        : decoded.transcript;
-      setTranscript((current) => withToolDetails(mergeTranscriptSnapshot(current, decoded.transcript, { direction: "older" })));
+      historyRef.current = mergeTranscriptSnapshot(historyRef.current, decoded.transcript);
+      setTranscript((current) => withToolDetails(mergeTranscriptSnapshot(current, decoded.transcript)));
     } catch (failure) {
       if (!controller.signal.aborted && !isAbortError(failure)) setError(String(failure));
     } finally {
