@@ -307,7 +307,7 @@
 
 [data-clanky-composer][data-compact] {
   .clanky-composer-dock { padding-block: 0 max(4px, var(--composer-safe)); }
-  .clanky-composer-box { padding-block: 5px 0; }
+  .clanky-composer-box { padding-bottom: 0; }
   .clanky-composer-strip { padding-bottom: 3px; }
   .clanky-composer-strip img { width: 28px; height: 28px; }
   .clanky-composer-strip button { min-height: 32px; }
@@ -321,6 +321,5 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: none;
-  .clanky-composer-box { padding-top: 3px; }
   .clanky-composer-editor textarea { font-size: 16px; }
 }
