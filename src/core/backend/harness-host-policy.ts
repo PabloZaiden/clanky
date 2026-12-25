@@ -3,7 +3,6 @@
  */
 
 import { isAgentSettings, type AgentSettings } from "@/shared/settings";
-import type { HarnessAdapter } from "@/shared/settings";
 import { isSupportedMeshProtocolVersion } from "@/shared/mesh-protocol";
 import type { ExecutionHostRef } from "@/shared/execution-host";
 import { HarnessError } from "../../backends/harness-errors";
@@ -15,7 +14,7 @@ export function assertHarnessHostPolicy(agent: AgentSettings, host: ExecutionHos
   }
 }
 
-export function assertHarnessMeshProtocol(_adapter: HarnessAdapter, generation: number): void {
+export function assertHarnessMeshProtocol(generation: number): void {
   if (!isSupportedMeshProtocolVersion(generation)) {
     throw new HarnessError("harness_unsupported_feature", "Native harnesses require a supported Mesh generation on the controller, worker and relay.");
   }

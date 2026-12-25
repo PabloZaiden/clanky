@@ -34,10 +34,7 @@ import {
 } from "@/shared/chat";
 import type { ChatEvent } from "@/shared/events";
 import { createTimestamp } from "@/shared/events";
-import {
-  AgentStreamCheckpointPolicy,
-  type AgentStreamEventResult,
-} from "./agent-stream-controller";
+import type { AgentStreamEventResult } from "./agent-stream-controller";
 import { chatEventEmitter, SimpleEventEmitter } from "./event-emitter";
 import { TranscriptMemoryIndex } from "./transcript-memory-index";
 import { StreamVersion } from "./stream-version";
@@ -133,12 +130,10 @@ function isTurnProgressEvent(event: AgentEvent): boolean {
 interface ActiveChatStream {
   owner: CurrentUser;
   execution?: WorkspaceExecutionContext;
-  handle: { close(): void };
-  generation: number;
   completion: Promise<void>;
-  streamState?: ChatStreamConsumptionState;
+  streamState: ChatStreamConsumptionState;
   stopTranscriptSynchronization?: () => void;
-  native?: {
+  native: {
     observer: NativeChatObserver;
     freshSession: boolean;
     binding: HarnessConversationBinding;
@@ -250,13 +245,11 @@ export interface ChatConversationServiceDependencies {
   historyExport: ChatHistoryExportService;
   emitter?: SimpleEventEmitter<ChatEvent>;
   scheduleQueuedMessageDrain?: (chatId: string) => void;
-  permissionHandler?: ChatPermissionHandler;
 }
 
 export class ChatConversationService implements ChatConversationPort {
   private shuttingDown = false;
   private readonly activeStreams = new Map<string, ActiveChatStream>();
-  private readonly activeStreamGenerations = new Map<string, number>();
   private readonly startupOperations = new Map<string, StartupOperation>();
   private readonly interruptingChats = new Set<string>();
   private readonly state: ChatStatePort;
@@ -277,7 +270,6 @@ export class ChatConversationService implements ChatConversationPort {
     this.attachments = dependencies.attachments;
     this.emitter = dependencies.emitter ?? chatEventEmitter;
     this.scheduleQueuedMessageDrain = dependencies.scheduleQueuedMessageDrain ?? (() => {});
-    this.permissionHandler = dependencies.permissionHandler;
   }
 
   setPermissionHandler(handler: ChatPermissionHandler): void {
@@ -445,7 +437,7 @@ export class ChatConversationService implements ChatConversationPort {
         : this.appendMessage(chat, userMessage, startingState, chat.state.status));
       activeTurn.persistedInTranscript = !deferInitialAppend;
       if (options.clearQueuedMessageIds) {
-        this.emitChatUpdated(current);
+        this.state.emitChatUpdated(current);
       }
 
       let workingDirectory: ChatDirectoryResolution | undefined;
@@ -611,7 +603,7 @@ export class ChatConversationService implements ChatConversationPort {
               activeTurn.persistedInTranscript = true;
               this.emitMessage(updated, userMessage);
             }
-            this.emitChatUpdated(updated);
+            this.state.emitChatUpdated(updated);
           },
         });
       });
@@ -869,8 +861,7 @@ export class ChatConversationService implements ChatConversationPort {
       }
 
       if (!retained) {
-        if (activeStream?.native) await this.stopNativeObservation(chatId);
-        else if (activeStream) this.closeActiveStream(chatId);
+        if (activeStream) await this.stopNativeObservation(chatId);
 
         if (!abortAttempted && backend?.isConnected() && chat.state.session?.id) {
           try {
@@ -965,16 +956,15 @@ export class ChatConversationService implements ChatConversationPort {
 
   closeActiveStream(chatId: string): void {
     const active = this.activeStreams.get(chatId);
-    active?.handle.close();
+    active?.native.observer.close();
     active?.stopTranscriptSynchronization?.();
-    active?.native?.historyPromptContext?.close();
+    active?.native.historyPromptContext?.close();
     this.activeStreams.delete(chatId);
-    this.activeStreamGenerations.delete(chatId);
   }
 
   async stopNativeObservation(chatId: string): Promise<void> {
     const stream = this.activeStreams.get(chatId);
-    if (!stream?.native) return;
+    if (!stream) return;
     if (stream.native.observer.isClosed) {
       await stream.completion;
       return;
@@ -1039,7 +1029,7 @@ export class ChatConversationService implements ChatConversationPort {
 
   hasActiveStream(chatId: string): boolean {
     const stream = this.activeStreams.get(chatId);
-    return stream !== undefined && (!stream.native || stream.native.executing
+    return stream !== undefined && (stream.native.executing
       || stream.native.backend.isObservationRecovering?.(stream.native.binding.nativeId) === true);
   }
 
@@ -1074,14 +1064,13 @@ export class ChatConversationService implements ChatConversationPort {
     await this.stopNativeObservation(chatId);
     this.closeActiveStream(chatId);
     const observer = new NativeChatObserver();
-    const generation = this.nextActiveStreamGeneration(chatId);
     const persistedDeferredTurn = chat.state.harness?.deferredTurn?.nativeId === binding.nativeId
       ? chat.state.harness.deferredTurn
       : undefined;
     const entry: ActiveChatStream = {
       owner: requireExecutionOwnerUser(),
       execution: chat.config.workspaceId ? captureWorkspaceExecutionContext(chat.config.workspaceId) : undefined,
-      handle: observer, generation, completion: Promise.resolve(),
+      completion: Promise.resolve(),
       streamState: this.createChatStreamState(chat, 1000),
       native: {
         observer, backend, binding, executing: false, freshSession: recover === false,
@@ -1101,7 +1090,7 @@ export class ChatConversationService implements ChatConversationPort {
       },
     };
     this.activeStreams.set(chatId, entry);
-    entry.stopTranscriptSynchronization = this.synchronizePersistedMessages(chatId, entry.streamState!);
+    entry.stopTranscriptSynchronization = this.synchronizePersistedMessages(chatId, entry.streamState);
     try {
       await this.runStreamExecution(entry, () => observer.start({
         backend, sessionId: binding.nativeId,
@@ -1290,17 +1279,9 @@ export class ChatConversationService implements ChatConversationPort {
       this.runStreamExecution(stream, async () => {
         try {
           await withTimeout((async () => {
-            if (stream.native) {
-              await this.stopNativeObservation(chatId);
-              if (stream.native.measurement && stream.native.backend.harness.capabilities.remoteContinuity !== 1) {
-                await this.finishTurnMeasurement(stream, "interrupted");
-              }
-            } else {
-              if (stream.streamState) {
-                await this.flushChatStreamBlocksAfterMetadataReload(chatId, stream.streamState, stream.streamState.interpreter.flushActiveBlocks());
-              }
-              this.closeActiveStream(chatId);
-              await stream.completion;
+            await this.stopNativeObservation(chatId);
+            if (stream.native.measurement && stream.native.backend.harness.capabilities.remoteContinuity !== 1) {
+              await this.finishTurnMeasurement(stream, "interrupted");
             }
           })(), CHAT_INTERRUPT_STARTUP_SETTLE_TIMEOUT_MS, "Chat checkpoint shutdown timed out");
         } finally {
@@ -1391,7 +1372,6 @@ export class ChatConversationService implements ChatConversationPort {
         Object.assign(state, {
           activeBlockKind: "reasoning", currentReasoningLogId: id,
           activeReasoningContent: typeof content === "string" ? content : "",
-          currentReasoningLogContent: typeof content === "string" ? content : "",
         });
       }
       const content = reconcileHarnessDelta(event.content, state.activeReasoningContent, event.delivery.offset);
@@ -1444,7 +1424,7 @@ export class ChatConversationService implements ChatConversationPort {
       if (!await this.acceptActiveTurn(chatId, entry, streamState)) return;
     }
     if (event.type !== "message.start") {
-      await this.handleChatStreamEvent(chatId, native.backend, entry.generation, streamState, event, recovered);
+      await this.handleChatStreamEvent(chatId, native.backend, entry, streamState, event, recovered);
     }
     if (event.type === "message.complete") {
       await this.completeNativeMessage(chatId, entry, event, recovered);
@@ -1601,8 +1581,6 @@ export class ChatConversationService implements ChatConversationPort {
           activeResponseContent: last.content,
           currentResponseMessageId: last.id,
           currentResponseTimestamp: last.timestamp,
-          currentResponseLogId: `chat-log-${crypto.randomUUID()}`,
-          currentResponseLogContent: last.content,
         });
       }
       native.retainedMessages.set(event.messageId, interpreter);
@@ -1614,7 +1592,7 @@ export class ChatConversationService implements ChatConversationPort {
       event = { ...event, content };
     }
     const streamState: ChatStreamConsumptionState = { ...entry.streamState!, interpreter, passiveMessage: true };
-    await this.handleChatStreamEvent(chatId, native.backend, entry.generation, streamState, event);
+    await this.handleChatStreamEvent(chatId, native.backend, entry, streamState, event);
     if (event.type === "message.complete") {
       await this.completeNativeMessage(chatId, { ...entry, streamState }, event, false);
     }
@@ -1652,7 +1630,7 @@ export class ChatConversationService implements ChatConversationPort {
     const segments = event.delivery || native.unfinishedMessageIds.has(event.messageId)
       ? await this.getNativeMessageSegments(chatId, event.messageId) : [];
     if (event.delivery && segments.length > 0) interpreter.handle(start);
-    else await this.handleChatStreamEvent(chatId, native.backend, entry.generation, streamState, start, recovered);
+    else await this.handleChatStreamEvent(chatId, native.backend, entry, streamState, start, recovered);
     if (segments.length > 0) {
       interpreter.state.responseContent = segments.map((message) => message.content).join("");
       interpreter.state.totalResponseLength = interpreter.state.responseContent.length;
@@ -1987,11 +1965,10 @@ export class ChatConversationService implements ChatConversationPort {
   private createChatTranscriptInterpreter(toolCalls: readonly PersistedToolCall[]): AgentEventTranscriptInterpreter {
     return new AgentEventTranscriptInterpreter({
       initialToolCalls: toolCalls,
-      checkpointPolicy: new AgentStreamCheckpointPolicy(),
       idFactories: {
         createResponseMessageId: (state) =>
           this.createResponseSegmentMessageId(state.currentMessageId, state.responseSegmentCount),
-        createResponseLogId: () => `chat-log-${crypto.randomUUID()}`,
+        createReasoningLogId: () => `chat-log-${crypto.randomUUID()}`,
         createToolCallId: (event) => event.toolCallId ?? `chat-tool-${crypto.randomUUID()}`,
       },
     });
@@ -2099,7 +2076,7 @@ export class ChatConversationService implements ChatConversationPort {
   private async handleChatStreamEvent(
     chatId: string,
     backend: Backend,
-    generation: number,
+    owner: ActiveChatStream,
     streamState: ChatStreamConsumptionState,
     event: AgentEvent,
     recovered = false,
@@ -2136,17 +2113,9 @@ export class ChatConversationService implements ChatConversationPort {
 
     if (event.type === "message.start") {
       const transcriptResult = streamState.interpreter.handle(event);
-      if (transcriptResult.flushedBlocks.length > 0) {
-        await this.flushChatStreamBlocks(
-          streamState,
-          transcriptResult.flushedBlocks,
-          now,
-        );
-      }
       if (isInterrupted) {
         return;
       }
-      streamState.completedResponse = undefined;
       if (!recovered || streamState.chat.state.activeMessageId !== undefined) {
         streamState.chat = await this.updateState(streamState.chat, {
           ...streamState.chat.state,
@@ -2183,54 +2152,41 @@ export class ChatConversationService implements ChatConversationPort {
     ) {
       return { stop: true };
     }
+    const flushBlocks = () => this.flushChatStreamBlocks(streamState, transcriptResult.flushedBlocks, now);
     switch (event.type) {
       case "user.message":
         break;
 
       case "message.delta": {
-        if (transcriptResult.flushedBlocks.length > 0) {
-          await this.flushChatStreamBlocks(
-            streamState,
-            transcriptResult.flushedBlocks,
-            now,
-          );
-        }
+        if (transcriptResult.flushedBlocks.length > 0) await flushBlocks();
         const delta = transcriptResult.responseDelta;
         if (delta) {
           if (delta.isFirstInBlock && !streamState.passiveMessage && !recovered) {
             const turn = this.activeStreams.get(chatId)?.native?.measurement;
             if (turn) turn.firstResponseAt ??= now;
           }
-          streamState.chat = (
-            await this.updateStreamingAssistantProgress(streamState.chat, {
-              messageId: delta.messageId ?? null,
-              content: delta.content,
-              timestamp: delta.timestamp,
-              activityTimestamp: now,
-              delta: delta.delta,
-              persist: transcriptResult.checkpointRequested,
-              emitDelta: true,
-              emitFullMessage: false,
-              preserveActiveMessageId: streamState.passiveMessage,
-            }, streamState.transcriptMemory)
-          ).chat;
+          streamState.chat = await this.updateStreamingAssistantProgress(streamState.chat, {
+            messageId: delta.messageId ?? null,
+            content: delta.content,
+            timestamp: delta.timestamp,
+            activityTimestamp: now,
+            delta: delta.delta,
+            persist: transcriptResult.checkpointRequested,
+            emitDelta: true,
+            emitFullMessage: false,
+            preserveActiveMessageId: streamState.passiveMessage,
+          }, streamState.transcriptMemory);
         }
         break;
       }
 
       case "reasoning.delta": {
-        if (transcriptResult.flushedBlocks.length > 0) {
-          await this.flushChatStreamBlocks(
-            streamState,
-            transcriptResult.flushedBlocks,
-            now,
-          );
-        }
+        if (transcriptResult.flushedBlocks.length > 0) await flushBlocks();
         const delta = transcriptResult.reasoningDelta;
         if (delta) {
           streamState.chat = await this.emitChatLog(streamState.chat, "agent", "AI reasoning...", {
             logKind: "reasoning",
-            responseContent: delta.logContent,
+            responseContent: delta.content,
           }, delta.logId, now, {
             delta: delta.delta,
             persist: transcriptResult.checkpointRequested,
@@ -2282,8 +2238,7 @@ export class ChatConversationService implements ChatConversationPort {
             streamState.interpreter,
           );
           streamState.interpreter.acknowledgeCheckpoint();
-          if (!this.activeStreams.get(chatId)?.native) {
-            this.clearActiveStream(chatId, generation);
+          if (!this.activeStreams.has(chatId)) {
             return { stop: true };
           }
           break;
@@ -2295,30 +2250,21 @@ export class ChatConversationService implements ChatConversationPort {
           const turn = this.activeStreams.get(chatId)?.native?.measurement;
           if (turn) turn.firstResponseAt ??= now;
         }
-        if (transcriptResult.flushedBlocks.length > 0) {
-          await this.flushChatStreamBlocks(
-            streamState,
-            transcriptResult.flushedBlocks,
-            now,
-          );
-        }
+        if (transcriptResult.flushedBlocks.length > 0) await flushBlocks();
         const completedMessage = transcriptResult.completedMessage;
         if (completedMessage?.message.attachments?.length) {
-          streamState.chat = (
-            await this.updateStreamingAssistantProgress(streamState.chat, {
-              messageId: completedMessage.message.id,
-              content: completedMessage.message.content,
-              timestamp: completedMessage.message.timestamp,
-              activityTimestamp: now,
-              attachments: completedMessage.message.attachments,
-              persist: true,
-              emitDelta: false,
-              emitFullMessage: true,
-              preserveActiveMessageId: streamState.passiveMessage,
-            }, streamState.transcriptMemory)
-          ).chat;
+          streamState.chat = await this.updateStreamingAssistantProgress(streamState.chat, {
+            messageId: completedMessage.message.id,
+            content: completedMessage.message.content,
+            timestamp: completedMessage.message.timestamp,
+            activityTimestamp: now,
+            attachments: completedMessage.message.attachments,
+            persist: true,
+            emitDelta: false,
+            emitFullMessage: true,
+            preserveActiveMessageId: streamState.passiveMessage,
+          }, streamState.transcriptMemory);
         }
-        streamState.interpreter.acknowledgeCheckpoint();
         streamState.completedResponse = completedMessage && completedMessage.responseLength > 0 ? {
           nativeMessageId: streamState.interpreter.state.currentMessageId,
           transcriptMessageId: completedMessage.message.id,
@@ -2338,7 +2284,6 @@ export class ChatConversationService implements ChatConversationPort {
           );
         }
         if (this.interruptingChats.has(chatId)) {
-          streamState.interpreter.acknowledgeCheckpoint();
           break;
         }
         if (
@@ -2372,8 +2317,7 @@ export class ChatConversationService implements ChatConversationPort {
           });
         }
         streamState.interpreter.acknowledgeCheckpoint();
-        if (!this.activeStreams.get(chatId)?.native) {
-          this.clearActiveStream(chatId, generation);
+        if (!this.activeStreams.has(chatId)) {
           return { stop: true };
         }
         break;
@@ -2400,10 +2344,9 @@ export class ChatConversationService implements ChatConversationPort {
             transcriptResult.flushedBlocks,
             now,
           );
-          streamState.interpreter.acknowledgeCheckpoint();
           break;
         }
-        if (this.shouldSuppressStreamError(chatId, generation)) {
+        if (this.activeStreams.get(chatId) !== owner) {
           await this.flushChatStreamBlocks(
             streamState,
             transcriptResult.flushedBlocks,
@@ -2429,8 +2372,7 @@ export class ChatConversationService implements ChatConversationPort {
             );
           }
           streamState.interpreter.acknowledgeCheckpoint();
-          if (!this.activeStreams.get(chatId)?.native) {
-            this.clearActiveStream(chatId, generation);
+          if (!this.activeStreams.has(chatId)) {
             return { stop: true };
           }
           break;
@@ -2471,8 +2413,7 @@ export class ChatConversationService implements ChatConversationPort {
           errorOptions,
         );
         streamState.interpreter.acknowledgeCheckpoint();
-        if (!this.activeStreams.get(chatId)?.native) {
-          this.clearActiveStream(chatId, generation);
+        if (!this.activeStreams.has(chatId)) {
           return { stop: true };
         }
         break;
@@ -2526,23 +2467,20 @@ export class ChatConversationService implements ChatConversationPort {
   ): Promise<void> {
     for (const block of blocks) {
       if (block.kind === "response" && block.messageId) {
-        streamState.chat = (
-          await this.updateStreamingAssistantProgress(streamState.chat, {
-            messageId: block.messageId,
-            content: block.content,
-            timestamp: block.timestamp,
-            activityTimestamp,
-            delta: "",
-            persist: true,
-            emitDelta: false,
-            emitFullMessage: true,
-            preserveActiveMessageId: streamState.passiveMessage,
-          }, streamState.transcriptMemory)
-        ).chat;
+        streamState.chat = await this.updateStreamingAssistantProgress(streamState.chat, {
+          messageId: block.messageId,
+          content: block.content,
+          timestamp: block.timestamp,
+          activityTimestamp,
+          persist: true,
+          emitDelta: false,
+          emitFullMessage: true,
+          preserveActiveMessageId: streamState.passiveMessage,
+        }, streamState.transcriptMemory);
       } else if (block.kind === "reasoning") {
         streamState.chat = await this.emitChatLog(streamState.chat, "agent", "AI reasoning...", {
           logKind: "reasoning",
-          responseContent: block.logContent,
+          responseContent: block.content,
         }, block.logId, activityTimestamp, {
           persist: true,
           emitFull: true,
@@ -2611,19 +2549,6 @@ export class ChatConversationService implements ChatConversationPort {
     });
   }
 
-  private findMessage(
-    chat: Chat,
-    messageId?: string,
-    memory?: ChatTranscriptMemory,
-  ): MessageData | undefined {
-    if (!messageId) {
-      return undefined;
-    }
-    return memory
-      ? memory.messages.get(messageId)
-      : chat.state.messages.find((message) => message.id === messageId);
-  }
-
   private createResponseSegmentMessageId(turnMessageId: string | null, segmentCount: number): string {
     if (!turnMessageId) {
       return `chat-assistant-${crypto.randomUUID()}`;
@@ -2666,12 +2591,12 @@ export class ChatConversationService implements ChatConversationPort {
       emitFullMessage?: boolean;
       preserveActiveMessageId?: boolean;
     },
-    memory?: ChatTranscriptMemory,
-  ): Promise<{ chat: Chat; messageId: string }> {
+    memory: ChatTranscriptMemory,
+  ): Promise<Chat> {
     const shouldPersist = persist ?? true;
     const shouldEmitDelta = emitDelta ?? false;
     const shouldEmitFullMessage = emitFullMessage ?? true;
-    const existingMessage = this.findMessage(chat, messageId ?? undefined, memory);
+    const existingMessage = messageId ? memory.messages.get(messageId) : undefined;
     const nextMessageId = existingMessage?.id
       ?? messageId
       ?? `chat-assistant-${crypto.randomUUID()}`;
@@ -2685,18 +2610,14 @@ export class ChatConversationService implements ChatConversationPort {
         ? { attachments: attachments ?? existingMessage?.attachments }
         : {}),
     };
-    if (memory && (!shouldPersist || !memory.messages.has(assistantMessage.id))) {
+    if (!shouldPersist || !memory.messages.has(assistantMessage.id)) {
       memory.unpersisted.messages.add(assistantMessage.id);
     }
-    const nextMessages = memory
-      ? (memory.messages.upsert(assistantMessage), memory.messages.values)
-      : chat.state.messages.some((existing) => existing.id === assistantMessage.id)
-        ? chat.state.messages.map((existing) => existing.id === assistantMessage.id ? assistantMessage : existing)
-        : [...chat.state.messages, assistantMessage];
+    memory.messages.upsert(assistantMessage);
     const nextState = {
       ...chat.state,
       activeMessageId: preserveActiveMessageId ? chat.state.activeMessageId : nextMessageId,
-      messages: nextMessages,
+      messages: memory.messages.values,
       lastActivityAt: activityTimestamp,
     };
     const transcriptUpserts: TranscriptChangeSet["upserts"] = [{
@@ -2705,14 +2626,14 @@ export class ChatConversationService implements ChatConversationPort {
       timestamp: assistantMessage.timestamp,
       payload: assistantMessage,
     }];
-    const streamPosition = memory?.version.change;
+    const streamPosition = memory.version.change;
     const updated = shouldPersist
       ? await this.updateState(chat, nextState, {
         transcriptChanges: createTranscriptChangeSet(nextState, transcriptUpserts),
       })
       : { config: chat.config, state: nextState };
     if (shouldPersist) {
-      memory?.unpersisted.messages.delete(assistantMessage.id);
+      memory.unpersisted.messages.delete(assistantMessage.id);
     }
     if (shouldEmitDelta && delta !== undefined) {
       this.emitter.emit({
@@ -2739,10 +2660,7 @@ export class ChatConversationService implements ChatConversationPort {
         timestamp: activityTimestamp,
       });
     }
-    return {
-      chat: updated,
-      messageId: nextMessageId,
-    };
+    return updated;
   }
 
   emitPublishedHtmlRender(chatId: string, scope: Chat["config"]["scope"], log: ConversationLogEntry): void {
@@ -2846,28 +2764,46 @@ export class ChatConversationService implements ChatConversationPort {
     return updated;
   }
 
-  private emitChatUpdated(chat: Chat): void {
-    this.state.emitChatUpdated(chat);
-  }
-
-  private async appendToolCall(
+  private appendToolCall(
     chat: Chat,
     tool: PersistedToolCall,
-    memory?: ChatTranscriptMemory,
+    memory: ChatTranscriptMemory,
   ): Promise<Chat> {
-    if (memory && !memory.toolCalls.has(tool.id)) {
+    if (!memory.toolCalls.has(tool.id)) {
       memory.unpersisted.toolCalls.add(tool.id);
     }
-    const toolCalls = memory
-      ? (
-        memory.toolCalls.upsert(tool),
-        memory.toolCalls.values
-      )
-      : [...chat.state.toolCalls, tool];
+    memory.toolCalls.upsert(tool);
+    return this.persistToolCall(chat, tool, memory.toolCalls.values, tool.timestamp, memory, "stream");
+  }
+
+  private upsertToolCall(
+    chat: Chat,
+    tool: PersistedToolCall,
+    memory: ChatTranscriptMemory,
+  ): Promise<Chat> {
+    const existing = memory.toolCalls.get(tool.id);
+    const persistedTool = existing
+      ? mergeToolCallRecord(existing, tool)
+      : tool;
+    if (!existing) {
+      memory.unpersisted.toolCalls.add(persistedTool.id);
+    }
+    memory.toolCalls.upsert(persistedTool);
+    return this.persistToolCall(chat, persistedTool, memory.toolCalls.values, tool.timestamp, memory, "stream");
+  }
+
+  private async persistToolCall(
+    chat: Chat,
+    tool: PersistedToolCall,
+    toolCalls: PersistedToolCall[],
+    timestamp: string,
+    memory: ChatTranscriptMemory | undefined,
+    source: "stream" | "preview",
+  ): Promise<Chat> {
     const nextState = {
       ...chat.state,
       toolCalls,
-      lastActivityAt: tool.timestamp,
+      lastActivityAt: timestamp,
     };
     const streamPosition = memory?.version.change;
     const updated = await this.updateState(chat, nextState, {
@@ -2879,60 +2815,14 @@ export class ChatConversationService implements ChatConversationPort {
       }]),
       streaming: true,
     });
-    memory?.unpersisted.toolCalls.delete(tool.id);
+    if (source === "stream") memory?.unpersisted.toolCalls.delete(tool.id);
     this.emitter.emit({
       type: "chat.tool_call",
       streamPosition,
       chatId: chat.config.id,
       scope: chat.config.scope,
       tool,
-      timestamp: tool.timestamp,
-    });
-    return updated;
-  }
-
-  private async upsertToolCall(
-    chat: Chat,
-    tool: PersistedToolCall,
-    memory?: ChatTranscriptMemory,
-  ): Promise<Chat> {
-    const existing = memory
-      ? memory.toolCalls.get(tool.id)
-      : chat.state.toolCalls.find((candidate) => candidate.id === tool.id);
-    const persistedTool = existing
-      ? mergeToolCallRecord(existing, tool)
-      : tool;
-    if (memory && !existing) {
-      memory.unpersisted.toolCalls.add(persistedTool.id);
-    }
-    const toolCalls = memory
-      ? (memory.toolCalls.upsert(persistedTool), memory.toolCalls.values)
-      : existing
-        ? chat.state.toolCalls.map((candidate) => candidate.id === persistedTool.id ? persistedTool : candidate)
-        : [...chat.state.toolCalls, tool];
-    const nextState = {
-      ...chat.state,
-      toolCalls,
-      lastActivityAt: tool.timestamp,
-    };
-    const streamPosition = memory?.version.change;
-    const updated = await this.updateState(chat, nextState, {
-      transcriptChanges: createTranscriptChangeSet(nextState, [{
-        id: persistedTool.id,
-        kind: "tool",
-        timestamp: persistedTool.timestamp,
-        payload: persistedTool,
-      }]),
-      streaming: true,
-    });
-    memory?.unpersisted.toolCalls.delete(persistedTool.id);
-    this.emitter.emit({
-      type: "chat.tool_call",
-      streamPosition,
-      chatId: chat.config.id,
-      scope: chat.config.scope,
-      tool: persistedTool,
-      timestamp: tool.timestamp,
+      timestamp,
     });
     return updated;
   }
@@ -2957,30 +2847,7 @@ export class ChatConversationService implements ChatConversationPort {
     const toolCalls = memory
       ? (memory.toolCalls.upsert(updatedTool), memory.toolCalls.values)
       : chat.state.toolCalls.map((toolCall) => toolCall.id === toolId ? updatedTool : toolCall);
-    const nextState = {
-      ...chat.state,
-      toolCalls,
-      lastActivityAt: timestamp,
-    };
-    const streamPosition = memory?.version.change;
-    const updated = await this.updateState(chat, nextState, {
-      transcriptChanges: createTranscriptChangeSet(nextState, [{
-        id: updatedTool.id,
-        kind: "tool",
-        timestamp: updatedTool.timestamp,
-        payload: updatedTool,
-      }]),
-      streaming: true,
-    });
-    this.emitter.emit({
-      type: "chat.tool_call",
-      streamPosition,
-      chatId: chat.config.id,
-      scope: chat.config.scope,
-      tool: updatedTool,
-      timestamp,
-    });
-    return updated;
+    return this.persistToolCall(chat, updatedTool, toolCalls, timestamp, memory, "preview");
   }
 
   private scheduleToolImagePreview(chat: Chat, tool: PersistedToolCall): void {
@@ -3062,14 +2929,7 @@ export class ChatConversationService implements ChatConversationPort {
     const now = createTimestamp();
     const cancelledToolCalls: PersistedToolCall[] = [];
     interpreter?.cancelRunningTools(now);
-    const toolCalls = memory
-      ? this.cancelInFlightToolCallsWithMemory(memory, now, cancelledToolCalls)
-      : this.cancelInFlightToolCalls(chat.state.toolCalls, now);
-    if (!memory) {
-      cancelledToolCalls.push(...toolCalls.filter((toolCall, index) =>
-        toolCall !== chat.state.toolCalls[index]
-      ));
-    }
+    const toolCalls = this.cancelInFlightToolCalls(chat.state.toolCalls, now, cancelledToolCalls, memory);
     const hasLiveObservation = harnessActivityService.hasActiveObservation(
       { kind: "chat", id: chat.config.id },
       requireExecutionOwnerUser().id,
@@ -3129,64 +2989,27 @@ export class ChatConversationService implements ChatConversationPort {
   private cancelInFlightToolCalls(
     toolCalls: PersistedToolCall[],
     timestamp: string,
-    output = "Cancelled by user.",
+    cancelledToolCalls: PersistedToolCall[],
+    memory?: ChatTranscriptMemory,
   ): PersistedToolCall[] {
-    return toolCalls.map((toolCall) => {
+    const cancel = (toolCall: PersistedToolCall): PersistedToolCall => {
       if (toolCall.status !== "pending" && toolCall.status !== "running") {
         return toolCall;
-      }
-
-      return {
-        ...toolCall,
-        status: "failed",
-        output: toolCall.output ?? output,
-        timestamp,
-      };
-    });
-  }
-
-  private cancelInFlightToolCallsWithMemory(
-    memory: ChatTranscriptMemory,
-    timestamp: string,
-    cancelledToolCalls: PersistedToolCall[],
-    output = "Cancelled by user.",
-  ): PersistedToolCall[] {
-    for (const toolCall of memory.toolCalls.values) {
-      if (toolCall.status !== "pending" && toolCall.status !== "running") {
-        continue;
       }
 
       const updatedTool: PersistedToolCall = {
         ...toolCall,
         status: "failed",
-        output: toolCall.output ?? output,
+        output: toolCall.output ?? "Cancelled by user.",
         timestamp,
       };
-      memory.toolCalls.upsert(updatedTool);
+      memory?.toolCalls.upsert(updatedTool);
       cancelledToolCalls.push(updatedTool);
-    }
+      return updatedTool;
+    };
+    if (!memory) return toolCalls.map(cancel);
+    for (const toolCall of memory.toolCalls.values) cancel(toolCall);
     return memory.toolCalls.values;
-  }
-
-  private nextActiveStreamGeneration(chatId: string): number {
-    const generation = (this.activeStreamGenerations.get(chatId) ?? 0) + 1;
-    this.activeStreamGenerations.set(chatId, generation);
-    return generation;
-  }
-
-  private isActiveStreamGeneration(chatId: string, generation: number): boolean {
-    return this.activeStreams.get(chatId)?.generation === generation;
-  }
-
-  private clearActiveStream(chatId: string, generation: number): void {
-    if (this.isActiveStreamGeneration(chatId, generation)) {
-      this.activeStreams.get(chatId)?.stopTranscriptSynchronization?.();
-      this.activeStreams.delete(chatId);
-    }
-  }
-
-  private shouldSuppressStreamError(chatId: string, generation: number): boolean {
-    return !this.isActiveStreamGeneration(chatId, generation);
   }
 
   private async updateState(

@@ -16,6 +16,7 @@ import { executionHostBindingsEqual } from "@/shared/execution-host";
 import { createAgentSettings } from "@/shared/settings";
 import { backendManager, buildConnectionConfig } from "./backend";
 import { raceWithAbort, throwIfAborted } from "./chat-startup-abort";
+import { withTimeout } from "../utils/async-operation";
 import { sshKeyAccessService } from "./ssh-key-access-service";
 import { managedContextIdentityResolver } from "./managed-context-identity";
 import { createExecutionControlConnection } from "./control-tool-transport";
@@ -38,7 +39,6 @@ import { DomainError, isDomainError } from "../domain/domain-error";
 import type { HarnessCapabilities, HarnessConversationBinding, HarnessUsageReadOptions } from "@/shared/harness-control";
 import type { SubscriptionLimitsSnapshot } from "@/shared/harness-usage";
 import { saveHarnessUsage } from "../persistence/harness-usage";
-import type { HarnessEvent } from "@/shared/harness-events";
 import { closeOpenQuestions, isQuestionOpen } from "@/shared/harness-questions";
 import { isAutomationCodeEnabled } from "@/shared/automation";
 import { loadAutomationRunSummaryByChatId } from "../persistence/automations";
@@ -77,11 +77,10 @@ export interface ChatSessionServiceDependencies {
   worktree: ChatWorktreePort;
   backendManager?: Pick<
     typeof backendManager,
-    "getBackendAsync" | "getChatBackend" | "getInitializedContextBackend" | "disconnectChat" | "createBackendForExecutionHost" | "getConnectedExecutionHostBackend" | "getWorkspaceSettings"
+    "getBackendAsync" | "getChatBackend" | "getInitializedContextBackend" | "disconnectConversation" | "createBackendForExecutionHost" | "getConnectedExecutionHostBackend" | "getWorkspaceSettings"
   >;
   hasActiveStream?: (chatId: string) => boolean;
   isLiveObservedSession?: (chatId: string, backend: Backend, binding: HarnessConversationBinding) => boolean;
-  onHarnessEvent?: (chatId: string, binding: HarnessConversationBinding, event: HarnessEvent) => Promise<void>;
   onNativeSession?: (chat: Chat, backend: Backend, binding: HarnessConversationBinding, recover: boolean | "live", signal?: AbortSignal) => Promise<void>;
   onNativeDisconnect?: (chatId: string) => Promise<void>;
 }
@@ -91,7 +90,7 @@ export class ChatSessionService implements ChatSessionPort {
   private readonly worktree: ChatWorktreePort;
   private readonly backendManager: Pick<
     typeof backendManager,
-    "getBackendAsync" | "getChatBackend" | "getInitializedContextBackend" | "disconnectChat" | "createBackendForExecutionHost" | "getConnectedExecutionHostBackend" | "getWorkspaceSettings"
+    "getBackendAsync" | "getChatBackend" | "getInitializedContextBackend" | "disconnectConversation" | "createBackendForExecutionHost" | "getConnectedExecutionHostBackend" | "getWorkspaceSettings"
   >;
   private readonly hasActiveStream: (chatId: string) => boolean;
   private readonly isLiveObservedSession?: (chatId: string, backend: Backend, binding: HarnessConversationBinding) => boolean;
@@ -104,7 +103,6 @@ export class ChatSessionService implements ChatSessionPort {
   private activeBackgroundPrewarms = 0;
   private shuttingDown = false;
   private readonly localMcpProxies = new Map<string, { workspaceId: string; proxy: WorkerMcpProxy }>();
-  private readonly onHarnessEvent: ChatSessionServiceDependencies["onHarnessEvent"];
   private readonly onNativeSession: ChatSessionServiceDependencies["onNativeSession"];
   private readonly onNativeDisconnect: ChatSessionServiceDependencies["onNativeDisconnect"];
 
@@ -114,7 +112,6 @@ export class ChatSessionService implements ChatSessionPort {
     this.backendManager = dependencies.backendManager ?? backendManager;
     this.hasActiveStream = dependencies.hasActiveStream ?? (() => false);
     this.isLiveObservedSession = dependencies.isLiveObservedSession;
-    this.onHarnessEvent = dependencies.onHarnessEvent;
     this.onNativeSession = dependencies.onNativeSession;
     this.onNativeDisconnect = dependencies.onNativeDisconnect;
     workspaceMcpEventEmitter.subscribe((event) => {
@@ -131,9 +128,9 @@ export class ChatSessionService implements ChatSessionPort {
   }
 
   async getChatAdapter(chat: Chat): Promise<HarnessCapabilities["adapter"]> {
-    if (isExecutionHostChat(chat)) {
-      const source = chat.config.source;
-      if (source?.kind !== "execution_host" || !source.adapter) {
+    const source = chat.config.source;
+    if (source?.kind === "execution_host") {
+      if (!source.adapter) {
         throw new HarnessError("harness_model_not_available", "The selected execution-host adapter is unavailable.");
       }
       return source.adapter;
@@ -246,15 +243,14 @@ export class ChatSessionService implements ChatSessionPort {
     }
 
     this.activeBackgroundPrewarms += 1;
-    const controller = new AbortController();
     void runWithExecutionOwner(owner, async () => {
       try {
         await this.ensureBackendConnected(
           chat,
-          { signal: controller.signal, background: true },
+          { background: true },
           resolvedWorking,
         );
-        if (controller.signal.aborted || this.shuttingDown) {
+        if (this.shuttingDown) {
           return;
         }
         const latest = await this.state.getChatSummary(chatId);
@@ -368,11 +364,9 @@ export class ChatSessionService implements ChatSessionPort {
     if (!options.background) {
       this.clearPrewarmTimer(chatId);
     }
-    if (isExecutionHostChat(chat)) {
-      const source = chat.config.source;
-      const directory = source?.kind === "execution_host"
-        ? (source.directory || chat.config.directory)
-        : chat.config.directory;
+    const source = chat.config.source;
+    if (source?.kind === "execution_host") {
+      const directory = source.directory || chat.config.directory;
       const existingInflight = this.inflightConnections.get(chatId);
       if (existingInflight) {
         if (existingInflight.directory === directory) {
@@ -450,9 +444,7 @@ export class ChatSessionService implements ChatSessionPort {
     const canReloadConnectedBackend = (controlModeDiffers || mcpModeDiffers)
       ? await this.canSafelyReloadConnectedBackend(stagedWorking.chat, backend)
       : false;
-    const controlModeChanged = controlModeDiffers && canReloadConnectedBackend;
-    const mcpModeChanged = mcpModeDiffers && canReloadConnectedBackend;
-    if (!backendConnected || directoryChanged || controlModeChanged || mcpModeChanged) {
+    if (!backendConnected || directoryChanged || canReloadConnectedBackend) {
       return await this.runTrackedConnection(
         chatId,
         {
@@ -466,9 +458,7 @@ export class ChatSessionService implements ChatSessionPort {
           await this.onNativeDisconnect?.(chat.config.id);
           await harnessActivityService.close({ kind: "chat", id: chat.config.id });
           await this.stopLocalMcpProxy(chat.config.id);
-          const requiresRemoteReset = backendConnected
-            && (directoryChanged || controlModeChanged || mcpModeChanged);
-          if (requiresRemoteReset && backend.harness.capabilities.remoteContinuity === 1) {
+          if (backendConnected && backend.harness.capabilities.remoteContinuity === 1) {
             if (!backend.releaseRemoteExecution) {
               throw new HarnessError("harness_unsupported_feature", "The retained remote runtime cannot be explicitly released.");
             }
@@ -571,24 +561,11 @@ export class ChatSessionService implements ChatSessionPort {
     if (!options.background && inflight.background) {
       inflight.background = false;
     }
-    const onAbort = options.signal
-      ? () => {
-          inflight.controller.abort(options.signal?.reason);
-        }
-      : undefined;
-    if (options.signal && onAbort) {
-      if (options.signal.aborted) {
-        onAbort();
-      } else {
-        options.signal.addEventListener("abort", onAbort, { once: true });
-      }
-    }
+    const unlink = linkConnectionAbort(options.signal, inflight.controller);
     try {
       return await raceWithAbort(inflight.promise, options.signal);
     } finally {
-      if (options.signal && onAbort) {
-        options.signal.removeEventListener("abort", onAbort);
-      }
+      unlink();
     }
   }
 
@@ -599,26 +576,13 @@ export class ChatSessionService implements ChatSessionPort {
     connect: (signal: AbortSignal) => Promise<Backend>,
   ): Promise<Backend> {
     const controller = new AbortController();
-    const onAbort = externalSignal
-      ? () => {
-          controller.abort(externalSignal.reason);
-        }
-      : undefined;
-    if (externalSignal && onAbort) {
-      if (externalSignal.aborted) {
-        onAbort();
-      } else {
-        externalSignal.addEventListener("abort", onAbort, { once: true });
-      }
-    }
+    const unlink = linkConnectionAbort(externalSignal, controller);
     let entry!: InflightConnection;
     const promise = (async () => {
       try {
         return await connect(controller.signal);
       } finally {
-        if (externalSignal && onAbort) {
-          externalSignal.removeEventListener("abort", onAbort);
-        }
+        unlink();
         if (this.inflightConnections.get(chatId) === entry) {
           this.inflightConnections.delete(chatId);
         }
@@ -693,13 +657,13 @@ export class ChatSessionService implements ChatSessionPort {
         throwIfAborted(options?.signal);
       } catch (error) {
         if (error instanceof HarnessError && error.code === "harness_session_not_found") {
-          await this.failLostSession(chat, error);
+          await this.failChat(chat, error);
         }
         throw error;
       }
       if (!existing) {
         const error = new HarnessError("harness_session_not_found", "The saved harness session is unavailable.");
-        await this.failLostSession(chat, error);
+        await this.failChat(chat, error);
         throw error;
       }
       this.rememberSessionCustomInstructions(backend, existing.id, customInstructions);
@@ -814,6 +778,18 @@ export class ChatSessionService implements ChatSessionPort {
     let reconnectingChat = chat;
     const restoreDoneOnLimit = chat.state.status === "done"
       || chat.state.harness?.providerLimit?.restoreStatus === "done";
+    const doneRestorePatch = (current: Chat) => {
+      const limit = current.state.harness?.providerLimit;
+      if (!limit || limit.restoreStatus === "done" || (!restoreDoneOnLimit && current.state.status !== "done")) {
+        return {};
+      }
+      return {
+        harness: {
+          ...current.state.harness,
+          providerLimit: { ...limit, restoreStatus: "done" as const },
+        },
+      };
+    };
     let cancelRecovery: (() => void) | undefined;
     try {
       const backend = await this.ensureBackendConnected(chat, options);
@@ -831,19 +807,11 @@ export class ChatSessionService implements ChatSessionPort {
       const retainedRemote = backend.harness.capabilities.remoteContinuity === 1;
       reconnectingChat = await this.state.mutateState(chat.config.id, (current) => {
         const currentLimit = current.state.harness?.providerLimit;
-        const preserveDoneOnLimit = Boolean(
-          currentLimit && (restoreDoneOnLimit || current.state.status === "done" || currentLimit.restoreStatus === "done"),
-        );
         return {
           ...current.state,
           status: "reconnecting",
           error: currentLimit ? current.state.error : undefined,
-          ...(preserveDoneOnLimit && currentLimit && currentLimit.restoreStatus !== "done" ? {
-            harness: {
-              ...current.state.harness,
-              providerLimit: { ...currentLimit, restoreStatus: "done" as const },
-            },
-          } : {}),
+          ...doneRestorePatch(current),
           ...(retainedRemote ? { connectionStatus: "connecting" as const } : { lastActivityAt: createTimestamp() }),
         };
       }, { statusChangedAt: retainedRemote || restoreDoneOnLimit ? null : undefined });
@@ -906,24 +874,13 @@ export class ChatSessionService implements ChatSessionPort {
       if (hasRemoteChatContinuity(reconnectingChat) && isDomainError(error)
         && ["harness_transport_closed", "mesh_execution_unreachable", "mesh_execution_endpoint_unavailable",
           "mesh_worker_connection_unavailable", "mesh_relay_unavailable", "mesh_execution_session_invalid"].includes(error.code)) {
-        const disconnected = await this.state.mutateState(chat.config.id, (current) => {
-          const currentLimit = current.state.harness?.providerLimit;
-          const preserveDoneOnLimit = Boolean(
-            currentLimit && (restoreDoneOnLimit || current.state.status === "done" || currentLimit.restoreStatus === "done"),
-          );
-          return {
-            ...current.state,
-            status: "reconnecting",
-            connectionStatus: "disconnected",
-            startupStage: undefined,
-            ...(preserveDoneOnLimit && currentLimit && currentLimit.restoreStatus !== "done" ? {
-              harness: {
-                ...current.state.harness,
-                providerLimit: { ...currentLimit, restoreStatus: "done" as const },
-              },
-            } : {}),
-          };
-        }, { statusChangedAt: null });
+        const disconnected = await this.state.mutateState(chat.config.id, (current) => ({
+          ...current.state,
+          status: "reconnecting",
+          connectionStatus: "disconnected",
+          startupStage: undefined,
+          ...doneRestorePatch(current),
+        }), { statusChangedAt: null });
         this.state.emitChatUpdated(disconnected);
         throw error;
       }
@@ -1110,7 +1067,7 @@ export class ChatSessionService implements ChatSessionPort {
       }
     }
     await this.stopLocalMcpProxy(chatId);
-    const backendDisconnected = await this.backendManager.disconnectChat(chatId);
+    const backendDisconnected = await this.backendManager.disconnectConversation(chatId);
     if (releaseError) throw releaseError;
     if (directDisconnectError) {
       throw directDisconnectError;
@@ -1177,8 +1134,7 @@ export class ChatSessionService implements ChatSessionPort {
       if (!chat) throw new HarnessError("harness_session_not_found", "The chat is unavailable.");
       await this.onNativeSession(chat, backend, binding, recover, signal);
     }
-    await harnessActivityService.observe({ kind: "chat", id: chatId }, binding, backend,
-      this.onHarnessEvent ? (event) => this.onHarnessEvent!(chatId, binding, event) : undefined);
+    await harnessActivityService.observe({ kind: "chat", id: chatId }, binding, backend);
     await backend.startObservation?.(binding.nativeId, signal);
     if (backend.harness.capabilities.remoteContinuity === 1) {
       await this.state.mutateState(chatId, (current) => ({
@@ -1226,10 +1182,6 @@ export class ChatSessionService implements ChatSessionPort {
       continuity: await this.continuityConfig(chat, options.releaseOnly),
     }, options.signal));
     return backend;
-  }
-
-  private async failLostSession(chat: Chat, error: unknown): Promise<Chat> {
-    return this.failChat(chat, error);
   }
 
   private async failChat(chat: Chat, error: unknown): Promise<Chat> {
@@ -1298,22 +1250,10 @@ export class ChatSessionService implements ChatSessionPort {
   }
 }
 
-async function withTimeout<T>(
-  operation: Promise<T>,
-  timeoutMs: number,
-  message: string,
-): Promise<T> {
-  let timeoutId: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      operation,
-      new Promise<never>((_, reject) => {
-        timeoutId = setTimeout(() => reject(new Error(message)), timeoutMs);
-      }),
-    ]);
-  } finally {
-    if (timeoutId) {
-      clearTimeout(timeoutId);
-    }
-  }
+function linkConnectionAbort(signal: AbortSignal | undefined, controller: AbortController): () => void {
+  if (!signal) return () => {};
+  const onAbort = () => controller.abort(signal.reason);
+  if (signal.aborted) onAbort();
+  else signal.addEventListener("abort", onAbort, { once: true });
+  return () => signal.removeEventListener("abort", onAbort);
 }

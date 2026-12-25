@@ -10,7 +10,6 @@ export type ChatLatencyStage =
   | "message_persistence"
   | "backend_connection"
   | "session_creation"
-  | "model_configuration"
   | "prompt_start"
   | "name_generation";
 

@@ -2,7 +2,7 @@
  * Chat creation, configuration, and deletion workflows.
  */
 
-import type { Chat, ChatConfig, ChatStatus, SessionInfo } from "@/shared";
+import type { Chat, ChatConfig } from "@/shared";
 import {
   DEFAULT_CHAT_CONFIG,
   createInitialChatState,
@@ -31,7 +31,6 @@ import {
 import type {
   ChatConfigUpdates,
   ChatConversationPort,
-  DeleteChatOptions,
   ChatLifecyclePort,
   ChatSessionPort,
   ChatStatePort,
@@ -40,8 +39,7 @@ import type {
   CreateChatOptions,
   CreateExecutionHostChatOptions,
 } from "./chat-service-contracts";
-import type { CurrentUser } from "@/platform/contracts";
-import { requireExecutionOwnerUser, runWithExecutionOwner } from "../context/user-context";
+import { requireExecutionOwnerUser } from "../context/user-context";
 import { executionHostService } from "./execution-host-service";
 import { closeCommandExecutor } from "./command-executor";
 import { planRepositoryGroup } from "./repository-group-service";
@@ -54,7 +52,7 @@ import { DomainError } from "../domain/domain-error";
 import { deleteTrashedChat, hasRepositoryGroupDependents } from "../persistence/chats/trash";
 import { isPersistenceError } from "../persistence/errors";
 import { listAllChatsByWorkspace, listAncestorChatIds, listDescendantChats } from "../persistence/chats";
-import { KeyedOperationQueue } from "../utils/keyed-operation-queue";
+import type { KeyedOperationQueue } from "../utils/keyed-operation-queue";
 import type { ChatHistoryExportService } from "./chat-history-export-service";
 import { conversationAttachmentService } from "./conversation-attachment-service";
 import { resourcePrivacyEventEmitter } from "./event-emitter";
@@ -67,8 +65,40 @@ export interface ChatLifecycleServiceDependencies {
   session: ChatSessionPort;
   conversation: ChatConversationPort;
   historyExport: Pick<ChatHistoryExportService, "cleanup">;
-  repositoryGroupOperations?: KeyedOperationQueue;
-  parentLifecycleOperations?: KeyedOperationQueue;
+  repositoryGroupOperations: KeyedOperationQueue;
+  parentLifecycleOperations: KeyedOperationQueue;
+}
+
+function createChatState(id: string, options: CreateChatOptions | CreateExecutionHostChatOptions): Chat["state"] {
+  const state = createInitialChatState(id);
+  if (options.initialStatus !== undefined) state.status = options.initialStatus;
+  if (options.initialStartupStage !== undefined) state.startupStage = options.initialStartupStage;
+  if (options.initialMessages !== undefined) state.messages = options.initialMessages;
+  if (options.initialToolCalls !== undefined) state.toolCalls = options.initialToolCalls;
+  return state;
+}
+
+function sharedChatConfig(
+  options: CreateChatOptions | CreateExecutionHostChatOptions,
+  parentChat: Chat | undefined,
+  now: string,
+) {
+  return {
+    ...(parentChat ? { parentChatId: parentChat.config.id } : {}),
+    model: {
+      providerID: options.modelProviderID,
+      modelID: options.modelID,
+      variant: options.modelVariant ?? "",
+    },
+    startWithPlan: options.startWithPlan === true,
+    autoApprovePermissions: true,
+    ...(options.isPrivate === true || (options.isPrivate === undefined && parentChat?.config.isPrivate === true)
+      ? { isPrivate: true }
+      : {}),
+    createdAt: now,
+    updatedAt: now,
+    mode: DEFAULT_CHAT_CONFIG.mode,
+  } satisfies Partial<ChatConfig>;
 }
 
 export class ChatLifecycleService implements ChatLifecyclePort {
@@ -78,19 +108,16 @@ export class ChatLifecycleService implements ChatLifecyclePort {
   private readonly worktree: ChatWorktreePort;
   private readonly session: ChatSessionPort;
   private readonly conversation: ChatConversationPort;
-  private readonly historyExport?: Pick<ChatHistoryExportService, "cleanup">;
+  private readonly historyExport: Pick<ChatHistoryExportService, "cleanup">;
 
-  constructor(dependencies: Partial<ChatLifecycleServiceDependencies> & Pick<
-    ChatLifecycleServiceDependencies,
-    "state" | "worktree" | "session" | "conversation"
-  >) {
+  constructor(dependencies: ChatLifecycleServiceDependencies) {
     this.state = dependencies.state;
     this.worktree = dependencies.worktree;
     this.session = dependencies.session;
     this.conversation = dependencies.conversation;
     this.historyExport = dependencies.historyExport;
-    this.repositoryGroupOperations = dependencies.repositoryGroupOperations ?? new KeyedOperationQueue();
-    this.parentLifecycleOperations = dependencies.parentLifecycleOperations ?? new KeyedOperationQueue();
+    this.repositoryGroupOperations = dependencies.repositoryGroupOperations;
+    this.parentLifecycleOperations = dependencies.parentLifecycleOperations;
   }
 
   private async runWithParentLifecycleLock<T>(chatId: string, operation: () => Promise<T>): Promise<T> {
@@ -216,19 +243,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
       );
     }
 
-    const state = createInitialChatState(id);
-    if (options.initialStatus !== undefined) {
-      state.status = options.initialStatus;
-    }
-    if (options.initialStartupStage !== undefined) {
-      state.startupStage = options.initialStartupStage;
-    }
-    if (options.initialMessages !== undefined) {
-      state.messages = options.initialMessages;
-    }
-    if (options.initialToolCalls !== undefined) {
-      state.toolCalls = options.initialToolCalls;
-    }
+    const state = createChatState(id, options);
     if (options.sharedGroup) {
       state.worktree = options.sharedGroup;
     } else if (groupExecution) {
@@ -275,28 +290,15 @@ export class ChatLifecycleService implements ChatLifecyclePort {
         },
         executionHostBinding: workspace.executionHostBinding,
         scope,
-        ...(parentChat ? { parentChatId: parentChat.config.id } : {}),
+        ...sharedChatConfig(options, parentChat, now),
         directory: options.directory ?? workspace.directory,
-        model: {
-          providerID: options.modelProviderID,
-          modelID: options.modelID,
-          variant: options.modelVariant ?? "",
-        },
         useWorktree,
-        startWithPlan: options.startWithPlan === true,
         useSelectedBranchForWorktree:
           useWorktree && options.useSelectedBranchForWorktree === true,
         ...(useWorktree && options.useChatNameAsBranch ? { useChatNameAsBranch: true } : {}),
-        autoApprovePermissions: true,
         skipBaseBranchSync: options.syncBaseBranch === false,
         baseBranch: isGitBackedWorkspace(workspace) ? options.baseBranch : undefined,
-        ...(options.isPrivate === true || (options.isPrivate === undefined && parentChat?.config.isPrivate === true)
-          ? { isPrivate: true }
-          : {}),
         ...(options.liveVoiceGlobal === true ? { liveVoiceGlobal: true } : {}),
-        createdAt: now,
-        updatedAt: now,
-        mode: DEFAULT_CHAT_CONFIG.mode,
       },
       state,
     };
@@ -469,21 +471,9 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     const id = options.chatId ?? crypto.randomUUID();
     const parentChat = await this.resolveParentChat(options.parentChatId, id);
     const state = {
-      ...createInitialChatState(id),
+      ...createChatState(id, options),
       connectionStatus: "disconnected" as const,
     };
-    if (options.initialStatus !== undefined) {
-      state.status = options.initialStatus;
-    }
-    if (options.initialStartupStage !== undefined) {
-      state.startupStage = options.initialStartupStage;
-    }
-    if (options.initialMessages !== undefined) {
-      state.messages = options.initialMessages;
-    }
-    if (options.initialToolCalls !== undefined) {
-      state.toolCalls = options.initialToolCalls;
-    }
     const now = createTimestamp();
     const chat: Chat = {
       config: {
@@ -497,22 +487,9 @@ export class ChatLifecycleService implements ChatLifecyclePort {
         },
         executionHostBinding: options.executionHost,
         scope: parentChat ? "subagent" : "workspace",
-        ...(parentChat ? { parentChatId: parentChat.config.id } : {}),
+        ...sharedChatConfig(options, parentChat, now),
         directory: options.directory,
-        model: {
-          providerID: options.modelProviderID,
-          modelID: options.modelID,
-          variant: options.modelVariant ?? "",
-        },
         useWorktree: false,
-        startWithPlan: options.startWithPlan === true,
-        ...(options.isPrivate === true || (options.isPrivate === undefined && parentChat?.config.isPrivate === true)
-          ? { isPrivate: true }
-          : {}),
-        autoApprovePermissions: true,
-        createdAt: now,
-        updatedAt: now,
-        mode: DEFAULT_CHAT_CONFIG.mode,
       },
       state,
     };
@@ -531,29 +508,6 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     return chat;
   }
 
-  async updateChatStatus(chatId: string, status: ChatStatus): Promise<Chat | null> {
-    const chat = await this.state.getChat(chatId);
-    if (!chat) {
-      return null;
-    }
-
-    const state = {
-      ...chat.state,
-      status,
-      lastActivityAt: createTimestamp(),
-    };
-    if (status === "stopped" || status === "failed") {
-      state.completedAt = state.completedAt ?? state.lastActivityAt;
-      state.harness = {
-        ...chat.state.harness,
-        activeTurnAttachmentBytes: 0,
-        providerLimit: undefined,
-      };
-    }
-
-    return this.state.updateState(chat, state);
-  }
-
   async markChatDone(chatId: string): Promise<Chat | null> {
     const chat = await this.state.getChat(chatId);
     if (!chat) {
@@ -570,12 +524,11 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     ) {
       throw new ChatBusyError();
     }
+    await this.session.cancelPrewarm(chatId, { disconnectIfUnused: true });
     if (chat.state.status === "done") {
-      await this.session.cancelPrewarm(chatId, { disconnectIfUnused: true });
       return chat;
     }
 
-    await this.session.cancelPrewarm(chatId, { disconnectIfUnused: true });
     const now = createTimestamp();
     const updated = await this.state.updateState(
       chat,
@@ -617,21 +570,6 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     }
 
     return updated;
-  }
-
-  async attachSession(chatId: string, session: SessionInfo): Promise<Chat | null> {
-    const chat = await this.state.getChat(chatId);
-    if (!chat) {
-      return null;
-    }
-
-    const now = createTimestamp();
-    return this.state.updateState(chat, {
-      ...chat.state,
-      session,
-      startedAt: chat.state.startedAt ?? now,
-      lastActivityAt: now,
-    });
   }
 
   async updateChat(chatId: string, updates: ChatConfigUpdates): Promise<Chat | null> {
@@ -706,7 +644,7 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     return updatedChat;
   }
 
-  async deleteChat(chatId: string, options: DeleteChatOptions = {}): Promise<boolean> {
+  async deleteChat(chatId: string): Promise<boolean> {
     const snapshot = await this.state.getChatSummary(chatId);
     if (!snapshot) return false;
     return await this.runWithParentLifecycleLock(chatId, async () => {
@@ -715,9 +653,9 @@ export class ChatLifecycleService implements ChatLifecyclePort {
       const descendants = await listDescendantChats(chatId, { includeTrashed: true });
       return await this.withPermanentChatRemoval([...descendants, current], async () => {
         for (const descendant of descendants) {
-          await this.deleteSingleChat(descendant, options, { groupLockAlreadyHeld: true });
+          await this.deleteSingleChat(descendant, { groupLockAlreadyHeld: true });
         }
-        return await this.deleteSingleChat(current, options, { groupLockAlreadyHeld: true });
+        return await this.deleteSingleChat(current, { groupLockAlreadyHeld: true });
       });
     });
   }
@@ -756,14 +694,12 @@ export class ChatLifecycleService implements ChatLifecyclePort {
 
   private async deleteSingleChat(
     snapshot: Chat,
-    options: DeleteChatOptions = {},
     internalOptions: { groupLockAlreadyHeld?: boolean } = {},
   ): Promise<boolean> {
     const chatId = snapshot.config.id;
     const group = snapshot.state.worktree?.group;
     const execute = async (): Promise<boolean> => {
       const chat = group ? (await this.state.getChatSummary(chatId) ?? snapshot) : snapshot;
-      if (!chat) return false;
 
       if (hasRemoteChatContinuity(chat) || isChatBusyStatus(chat.state.status) || this.conversation.hasActiveStream(chatId)) {
         try {
@@ -771,10 +707,6 @@ export class ChatLifecycleService implements ChatLifecyclePort {
         } catch (error) {
           log.warn("Failed to interrupt chat before deletion", { chatId, error: String(error) });
         }
-      }
-      if (options.deferCleanup && !group) {
-        const result = await this.deleteChatDeferred(chat);
-        return result.deleted;
       }
       if (group) await this.worktree.waitForPreparation(chatId);
 
@@ -839,14 +771,11 @@ export class ChatLifecycleService implements ChatLifecyclePort {
       historyExports.set(historyRecovery.id, historyRecovery);
     }
     return [
-      ...(this.historyExport
-        ? Array.from(historyExports.values(), (recovery) => ({
-          label: "chat history export",
-          requiresRuntimeCleanup: true,
-          run: () => this.historyExport!.cleanup(
-            chat, recovery, { markComplete: false },
-          ),
-        })) : []),
+      ...Array.from(historyExports.values(), (recovery) => ({
+        label: "chat history export",
+        requiresRuntimeCleanup: true,
+        run: () => this.historyExport.cleanup(chat, recovery, { markComplete: false }),
+      })),
       {
         label: "chat attachments",
         requiresRuntimeCleanup: true,
@@ -947,40 +876,5 @@ export class ChatLifecycleService implements ChatLifecyclePort {
 
   async cleanupTrashArtifacts(chat: Chat): Promise<boolean> {
     return await this.runCleanupSteps(chat.config.id, this.buildArtifactCleanupSteps(chat), true);
-  }
-
-  private async deleteChatDeferred(
-    chat: Chat,
-  ): Promise<{ deleted: boolean; cleanup: Promise<boolean> }> {
-    const user = requireExecutionOwnerUser();
-    this.conversation.closeActiveStream(chat.config.id);
-    const deleted = await this.state.deletePersistedChat(chat.config.id);
-    if (!deleted) {
-      return { deleted: false, cleanup: Promise.resolve(false) };
-    }
-
-    this.state.emitChatDeleted(chat, createTimestamp());
-    return {
-      deleted: true,
-      cleanup: this.scheduleDeferredChatCleanup(chat, user),
-    };
-  }
-
-  private scheduleDeferredChatCleanup(
-    chat: Chat,
-    user: CurrentUser,
-  ): Promise<boolean> {
-    // The persisted chat is already deleted; remote cleanup must not delay the HTTP response.
-    return runWithExecutionOwner(user, async () => {
-      return await this.cleanupChatRuntime(chat, {
-        continueOnError: true,
-      });
-    }).catch((error) => {
-      log.error("Deferred chat cleanup failed", {
-        chatId: chat.config.id,
-        error: String(error),
-      });
-      return false;
-    });
   }
 }

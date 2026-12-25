@@ -5,9 +5,7 @@ import { z } from "zod";
 import { DomainError } from "../domain/domain-error";
 import { CreateChatRequestSchema, CreateExecutionHostChatRequestSchema } from "@/contracts/schemas/chat";
 import { CreateWorkspaceRequestSchema } from "@/contracts/schemas/workspace";
-import { ModelConfigSchema, RecentWorkspaceModelResponseSchema, type ModelConfig } from "@/contracts/schemas/model";
-import { ExecutionHostRefSchema } from "@/contracts/schemas/execution-host";
-import { getExecutionHostSourceId } from "@/shared/execution-host";
+import { ModelConfigSchema, ModelInfoSchema, RecentWorkspaceModelResponseSchema, type ModelConfig } from "@/contracts/schemas/model";
 import { DEFAULT_CHAT_CONFIG } from "@/shared/chat";
 import type { DirectToolInput } from "./control-tool-contracts";
 import { directRecord, ControlToolContext } from "./control-tool-context";
@@ -17,14 +15,7 @@ import { createLogger } from "@pablozaiden/webapp/server";
 import { createAgentSettings, getHarnessAdapterForProvider, isAgentProvider } from "@/shared/settings";
 
 const log = createLogger("core:voice-direct-creation");
-const ModelsSchema = z.array(z.object({
-  providerID: z.string(),
-  providerName: z.string(),
-  modelID: z.string(),
-  modelName: z.string(),
-  connected: z.boolean(),
-  variants: z.array(z.string()).optional(),
-}));
+const ModelsSchema = z.array(ModelInfoSchema);
 type Models = z.infer<typeof ModelsSchema>;
 
 function matchConnectedModel(models: Models, candidate: ModelConfig): ModelConfig | null {
@@ -171,8 +162,7 @@ export async function directCreateChat(context: ControlToolContext, input: Direc
     if (!input.directory) throw new DomainError("voice_directory_required", "Choose the directory on the selected execution host.");
     if (input.useWorktree || input.baseBranch || hasRepositoryBases) throw new DomainError("voice_host_chat_worktree_unsupported", "A direct-host chat has no workspace worktree settings.");
     const host = await context.host(input.host!);
-    const ref = ExecutionHostRefSchema.parse(host["ref"]);
-    parameters = { kind: ref.kind, id: getExecutionHostSourceId(ref) };
+    parameters = { kind: host.ref.kind, id: host.id };
     const preferred = host["preferredModel"] ? ModelConfigSchema.parse(host["preferredModel"]) : null;
     const adapter = input.adapter ?? (preferred && isAgentProvider(preferred.providerID)
       ? getHarnessAdapterForProvider(preferred.providerID) : null);
@@ -210,7 +200,7 @@ export async function directCreateChat(context: ControlToolContext, input: Direc
 export async function directCreateWorkspace(context: ControlToolContext, input: DirectToolInput<"clanky_create_workspace">): Promise<unknown> {
   const host = await context.host(input.host);
   const body = CreateWorkspaceRequestSchema.parse({
-    name: input.name, directory: input.directory, executionHost: host["ref"],
+    name: input.name, directory: input.directory, executionHost: host.ref,
     serverSettings: { agent: input.agent }, workspaceType: input.workspaceType,
     ...(input.allowWorktrees !== null ? { allowWorktrees: input.allowWorktrees } : {}),
     ...(input.allowClankyContext !== null ? { allowClankyContext: input.allowClankyContext } : {}),

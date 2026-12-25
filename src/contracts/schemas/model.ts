@@ -9,6 +9,12 @@
 
 import { z } from "zod";
 
+export const ModelInfoSchema = z.object({
+  providerID: z.string(), providerName: z.string(),
+  modelID: z.string(), modelName: z.string(),
+  connected: z.boolean(), variants: z.array(z.string()).optional(),
+});
+
 /**
  * Schema for ModelConfig - AI model configuration.
  *

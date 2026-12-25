@@ -5,8 +5,6 @@
 import type {
   Chat,
   ChatSnapshot,
-  ChatStatus,
-  SessionInfo,
   TranscriptSnapshotOptions,
   ToolCallRecord,
   ConversationLogEntry,
@@ -31,8 +29,7 @@ import { ChatHistoryExportService } from "./chat-history-export-service";
 import { ChatHistoryRecoveryService } from "./chat-history-recovery-service";
 import {
   CliSessionImportService,
-  type ImportCliSessionOptions,
-  type ListCliSessionsOptions,
+  type CliSessionOptions,
 } from "./cli-session-import-service";
 import type { ExecutionHostRef } from "@/shared/execution-host";
 import type { ListCliSessionsResult } from "@/shared/cli-session-import";
@@ -44,7 +41,6 @@ import { ChatAttachmentService } from "./chat-attachment-service";
 import { ChatDirectoryService } from "./chat-directory-service";
 import type {
   ChatConfigUpdates,
-  DeleteChatOptions,
   ChatInteractionPort,
   ChatMessageOptions,
   ChatServiceBundle,
@@ -53,7 +49,6 @@ import type {
   CreateExecutionHostChatOptions,
   ReconnectChatOptions,
 } from "./chat-service-contracts";
-import type { Backend } from "../backends/types";
 import {
   canServeLiveTranscriptWithoutStorageRead,
   createTranscriptFromLiveState,
@@ -65,7 +60,6 @@ import type { ReplyToChatQuestionRequest } from "@/contracts/api";
 export type {
   ChatConfigUpdates,
   ChatMessageOptions,
-  DeleteChatOptions,
   CreateAutomationRunChatOptions,
   CreateChatOptions,
   CreateExecutionHostChatOptions,
@@ -82,7 +76,6 @@ function createChatServices(emitter: SimpleEventEmitter<ChatEvent>): ChatService
 
   let conversation: ChatConversationService | undefined;
   let interaction: ChatInteractionService | undefined;
-  let questions: ChatQuestionService | undefined;
   const session = new ChatSessionService({
     state,
     worktree,
@@ -115,16 +108,19 @@ function createChatServices(emitter: SimpleEventEmitter<ChatEvent>): ChatService
     },
   });
   conversation = conversationService;
-  questions = new ChatQuestionService({ state, session, attachments,
+  const questions = new ChatQuestionService({
+    state,
+    session,
+    attachments,
     hasActiveStream: (id: string) => conversationService.hasActiveStream(id),
     sendMessage: async (id, options) => {
       if (!interaction) throw new Error("Chat interaction service is not initialized");
       return interaction.sendMessage(id, options);
-    } });
-  const questionService = questions;
+    },
+  });
   conversationService.setQuestionHandler(async (chat, event, questionMessageId) => {
     if (!chat.state.session?.binding) throw new Error("Questions require an owned conversation");
-    await questionService.handle(chat.config.id, chat.state.session.binding, { event, questionMessageId });
+    await questions.handle(chat.config.id, chat.state.session.binding, { event, questionMessageId });
   });
 
   const interactionService = new ChatInteractionService({
@@ -176,13 +172,9 @@ function createChatServices(emitter: SimpleEventEmitter<ChatEvent>): ChatService
   };
 }
 
-function isChatServiceBundle(
-  value: ChatServiceBundle | SimpleEventEmitter<ChatEvent>,
-): value is ChatServiceBundle {
-  return "state" in value;
-}
-
 export class ChatManager {
+  private readonly services: ChatServiceBundle = createChatServices(chatEventEmitter);
+
   emitPublishedHtmlRender(chatId: string, scope: Chat["config"]["scope"], log: ConversationLogEntry): void {
     this.services.conversation.emitPublishedHtmlRender(chatId, scope, log);
   }
@@ -208,17 +200,6 @@ export class ChatManager {
       }
     }
     if (failures.length) throw new AggregateError(failures, "Chat shutdown failed.");
-  }
-  private readonly services: ChatServiceBundle;
-
-  constructor(emitter?: SimpleEventEmitter<ChatEvent>);
-  constructor(services: ChatServiceBundle);
-  constructor(
-    servicesOrEmitter: ChatServiceBundle | SimpleEventEmitter<ChatEvent> = chatEventEmitter,
-  ) {
-    this.services = isChatServiceBundle(servicesOrEmitter)
-      ? servicesOrEmitter
-      : createChatServices(servicesOrEmitter);
   }
 
   async createChat(options: CreateChatOptions): Promise<Chat> {
@@ -262,15 +243,9 @@ export class ChatManager {
     return chat ? this.services.conversation.withLiveActivity(chat) : null;
   }
 
-  getChatAdapter(chat: Chat) { return this.services.session.getChatAdapter(chat); }
-
   getActivity(chatId: string) { return this.services.session.getActivity(chatId); }
 
   stopActivity(chatId: string, activityId: string) { return this.services.session.stopActivity(chatId, activityId); }
-
-  async getAllChats(): Promise<Chat[]> {
-    return this.services.state.getAllChats();
-  }
 
   async getChatSummaries(): Promise<Chat[]> {
     return (await this.services.state.getChatSummaries())
@@ -380,16 +355,8 @@ export class ChatManager {
     return this.services.lifecycle.updateChat(chatId, updates);
   }
 
-  async updateChatStatus(chatId: string, status: ChatStatus): Promise<Chat | null> {
-    return this.services.lifecycle.updateChatStatus(chatId, status);
-  }
-
   async markChatDone(chatId: string): Promise<Chat | null> {
     return this.services.lifecycle.markChatDone(chatId);
-  }
-
-  async attachSession(chatId: string, session: SessionInfo): Promise<Chat | null> {
-    return this.services.lifecycle.attachSession(chatId, session);
   }
 
   async reconnectSession(chatId: string, options: ReconnectChatOptions = {}): Promise<Chat | null> {
@@ -415,14 +382,14 @@ export class ChatManager {
   async listCliSessions(
     ref: ExecutionHostRef,
     query: ListCliSessionsQuery,
-    options?: ListCliSessionsOptions,
+    options?: CliSessionOptions,
   ): Promise<ListCliSessionsResult> {
     return this.services.cliSessionImport.listSessions(ref, query, options);
   }
 
   async importCliSession(
     request: ImportCliSessionRequest,
-    options?: ImportCliSessionOptions,
+    options?: CliSessionOptions,
   ): Promise<Chat> {
     return this.services.cliSessionImport.importSession(request, options);
   }
@@ -471,8 +438,8 @@ export class ChatManager {
     return this.services.interaction.replyToSecret(chatId, requestId, value);
   }
 
-  async deleteChat(chatId: string, options?: DeleteChatOptions): Promise<boolean> {
-    return this.services.lifecycle.deleteChat(chatId, options);
+  async deleteChat(chatId: string): Promise<boolean> {
+    return this.services.lifecycle.deleteChat(chatId);
   }
 
   listUsageStats(options: StatsQuery) { return listUsageStats(options); }
@@ -485,14 +452,6 @@ export class ChatManager {
   }
   emptyTrash(options: Parameters<ChatTrashService["empty"]>[0] = {}) { return this.services.trash.empty(options); }
   expireTrash() { return this.services.trash.expire(); }
-
-  getChatBackend(chatId: string, workspaceId?: string): Backend {
-    return this.services.session.getChatBackend(chatId, workspaceId);
-  }
-
-  async disconnectChat(chatId: string): Promise<boolean> {
-    return this.services.session.disconnectChat(chatId);
-  }
 }
 
 export const chatManager = new ChatManager();

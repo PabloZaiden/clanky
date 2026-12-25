@@ -3,7 +3,6 @@
  */
 
 import type {
-  CollaborationAuthorship,
   WorkspaceAccessAuthority,
   WorkspaceAccessCapability,
   CollaborationGuestAccess,
@@ -21,12 +20,7 @@ import {
   getCollaborationOwnerUser,
 } from "../persistence/collaboration-storage";
 import { getCollaborationGuestByNodeInternal } from "../persistence/collaboration-guests";
-import { getCollaborationAuthorship, setCollaborationAuthorshipOnce } from "../persistence/collaboration-authorship";
-import { getSqlConnection } from "../persistence/database";
-import {
-  CollaborationAuthorshipResourceKindSchema,
-  CollaborationIdSchema,
-} from "@/contracts/schemas/collaboration";
+import { CollaborationIdSchema } from "@/contracts/schemas/collaboration";
 import { parseCollaborationInput, validateCollaborationIdentity } from "./collaboration-identity";
 
 export async function requireCollaborationLocalUserId(): Promise<string> {
@@ -100,45 +94,4 @@ export async function withWorkspaceAccess<T>(
     throw new DomainError("collaboration_user_unavailable", "The workspace owner is unavailable.");
   }
   return await runWithWorkspaceAccessAuthority(authority, () => callback(authority), owner);
-}
-
-export async function recordCollaborationCreator(
-  kind: "chat",
-  resourceId: string,
-  workspaceId: string,
-): Promise<CollaborationAuthorship> {
-  parseCollaborationInput(CollaborationAuthorshipResourceKindSchema, kind);
-  const authority = await requireWorkspaceAccess(workspaceId);
-  parseCollaborationInput(CollaborationIdSchema, resourceId);
-  return getSqlConnection().transaction(async (db) => {
-    let creator: CollaborationAuthorship["creator"];
-    if (authority.actor.kind === "guest") {
-      const guest = await getCollaborationGuestByNodeInternal(authority.actor.nodeId, db);
-      if (!guest || guest.id !== authority.guestId || guest.ownerUserId !== authority.ownerUserId
-        || guest.revokedAt !== null || guest.workspacePermissions[workspaceId] !== "work") {
-        throw new DomainError("collaboration_access_denied", "Guest access is no longer available.");
-      }
-      creator = { kind: "guest", id: guest.id, name: guest.name ?? "Collaborator" };
-    } else {
-      const owner = await getCollaborationOwner(authority.ownerUserId, db);
-      if (!owner) {
-        throw new DomainError("collaboration_user_unavailable", "The resource owner is unavailable.");
-      }
-      creator = { kind: "user", id: owner.id, name: owner.username };
-    }
-    return setCollaborationAuthorshipOnce({
-      resourceKind: kind, resourceId, workspaceId, ownerUserId: authority.ownerUserId, creator,
-    }, db);
-  });
-}
-
-export async function getCollaborationCreator(
-  kind: "chat",
-  resourceId: string,
-  workspaceId: string,
-): Promise<CollaborationAuthorship | undefined> {
-  parseCollaborationInput(CollaborationAuthorshipResourceKindSchema, kind);
-  const authority = await requireWorkspaceAccess(workspaceId, "read");
-  parseCollaborationInput(CollaborationIdSchema, resourceId);
-  return getCollaborationAuthorship(kind, resourceId, authority.ownerUserId, workspaceId);
 }

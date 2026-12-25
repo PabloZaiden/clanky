@@ -2,7 +2,6 @@ import type { AutomationRun } from "@/shared/automation";
 import type { ConversationLogEntry } from "@/shared/conversation";
 import type { StreamDeltaPosition } from "@/shared/stream-position";
 import { createTimestamp } from "@/shared/events";
-import { saveAutomationRun } from "../persistence/automations";
 import { automationEventEmitter } from "./event-emitter";
 import { MAX_PERSISTED_LOGS } from "./conversation-limits";
 
@@ -15,7 +14,6 @@ export interface DeterministicAutomationOutputDetails {
 }
 
 export interface DeterministicAutomationOutputOptions {
-  persist?: boolean;
   emit?: boolean;
   userId?: string;
   eventAutomationRunId?: string;
@@ -34,9 +32,6 @@ function normalizeOutput(text: string): { message: string; truncated: boolean } 
 
 export class DeterministicAutomationOutput {
   private currentRun: AutomationRun;
-  private persistenceQueue = Promise.resolve();
-  private persistenceError: unknown;
-  private readonly persist: boolean;
   private readonly emit: boolean;
   private readonly userId?: string;
   private readonly eventAutomationRunId?: string;
@@ -44,7 +39,6 @@ export class DeterministicAutomationOutput {
 
   constructor(run: AutomationRun, options: DeterministicAutomationOutputOptions = {}) {
     this.currentRun = run;
-    this.persist = options.persist ?? true;
     this.emit = options.emit ?? true;
     this.userId = options.userId;
     this.eventAutomationRunId = options.eventAutomationRunId;
@@ -95,29 +89,5 @@ export class DeterministicAutomationOutput {
         this.userId ? { userId: this.userId } : undefined,
       );
     }
-
-    if (this.persist) {
-      const snapshot = this.currentRun;
-      this.persistenceQueue = this.persistenceQueue
-        .then(async () => {
-          await saveAutomationRun(snapshot);
-        })
-        .catch((error) => {
-          this.persistenceError ??= error;
-        });
-    }
-  }
-
-  async flush(): Promise<AutomationRun> {
-    if (!this.persist) {
-      return this.currentRun;
-    }
-    await this.persistenceQueue;
-    if (this.persistenceError !== undefined) {
-      throw new Error("Failed to persist deterministic automation output", {
-        cause: this.persistenceError,
-      });
-    }
-    return this.currentRun;
   }
 }

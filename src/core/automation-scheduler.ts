@@ -12,7 +12,7 @@ import {
 } from "../persistence/automations";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { automationEventEmitter } from "./event-emitter";
-import { automationRunner } from "./automation-runner";
+import { automationRunner, createRunFromAutomation } from "./automation-runner";
 import { calculateNextRunAt } from "./automation-schedule";
 import { runForEachActiveUser } from "./background-users";
 import { remoteChatRecovery } from "./remote-chat-recovery";
@@ -23,32 +23,14 @@ const log = createLogger("automation-scheduler");
 const POLL_INTERVAL_MS = 5000;
 
 function createSkippedRun(automation: Automation, scheduledFor: string, skipReason: string): AutomationRun {
-  const now = createTimestamp();
+  const base = createRunFromAutomation(automation, "schedule", scheduledFor);
+  delete base.attachments;
+  delete base.configSnapshot.code;
   return {
-    id: crypto.randomUUID(),
-    automationId: automation.config.id,
+    ...base,
     status: "skipped",
-    trigger: "schedule",
-    scheduledFor,
-    completedAt: now,
+    completedAt: base.createdAt,
     skipReason,
-    messages: [],
-    logs: [],
-    toolCalls: [],
-    pendingPermissionRequests: [],
-    configSnapshot: {
-      name: automation.config.name,
-      workspaceId: automation.config.workspaceId,
-      directory: automation.config.directory,
-      prompt: automation.config.prompt,
-      model: automation.config.model,
-      baseBranch: automation.config.baseBranch,
-      repositoryBases: automation.config.repositoryBases,
-      useWorktree: automation.config.useWorktree,
-      schedule: automation.config.schedule,
-    },
-    createdAt: now,
-    updatedAt: now,
   };
 }
 
@@ -102,6 +84,11 @@ export class AutomationScheduler {
   private async reconcileStaleRuns(): Promise<void> {
     const automations = await listAutomations();
     const now = createTimestamp();
+    const restartError = {
+      message: "Automation run was interrupted by server restart",
+      timestamp: now,
+      code: "server_restart",
+    };
     for (const automation of automations) {
       const activeRuns = await listActiveAutomationRuns(automation.config.id);
       if (activeRuns.length === 0 && !automation.state.activeRunId) {
@@ -120,11 +107,7 @@ export class AutomationScheduler {
           ...run,
           status: "failed",
           completedAt: now,
-          error: {
-            message: "Automation run was interrupted by server restart",
-            timestamp: now,
-            code: "server_restart",
-          },
+          error: restartError,
           updatedAt: now,
         });
       }
@@ -138,13 +121,7 @@ export class AutomationScheduler {
           ...automation.state,
           status: automation.config.enabled ? "enabled" : "paused",
           activeRunId: undefined,
-          lastError: activeRuns.length > 0
-            ? {
-                message: "Automation run was interrupted by server restart",
-                timestamp: now,
-                code: "server_restart",
-              }
-            : automation.state.lastError,
+          lastError: activeRuns.length > 0 ? restartError : automation.state.lastError,
         },
       });
     }

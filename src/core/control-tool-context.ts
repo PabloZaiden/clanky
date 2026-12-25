@@ -1,13 +1,14 @@
 /**
  * Authorized composition and bounded resolution of application references.
  */
-import type { ClankyOperationService } from "./clanky-operation-service";
 import type { ControlActions, ConfirmationContinuation, ConfirmedWriteExecutor } from "./control-actions";
 import { isReadRecord, readBytes } from "../client-sdk/collaboration/resource-read";
 import { DomainError } from "../domain/domain-error";
 import { ExecutionHostRefSchema } from "@/contracts/schemas/execution-host";
-import { getExecutionHostSourceId } from "@/shared/execution-host";
+import { getExecutionHostSourceId, type ExecutionHostRef } from "@/shared/execution-host";
 import type { ModelConfig } from "@/contracts/schemas/model";
+
+type DirectHost = Record<string, unknown> & { ref: ExecutionHostRef; id: string };
 
 export interface ControlToolOrigin {
   workspaceId?: string;
@@ -20,8 +21,7 @@ export function directRecord(value: unknown): Record<string, unknown> {
   return value;
 }
 
-export function directItems(value: unknown): Record<string, unknown>[] {
-  const page = directRecord(value);
+export function directItems(page: Record<string, unknown>): Record<string, unknown>[] {
   if (!Array.isArray(page["items"]) || !page["items"].every(isReadRecord)) {
     throw new DomainError("voice_operation_response", "The operation returned an invalid collection.");
   }
@@ -30,7 +30,7 @@ export function directItems(value: unknown): Record<string, unknown>[] {
 
 export class ControlToolContext {
   constructor(readonly options: {
-    service: ClankyOperationService; actions: ControlActions; requestId: string; maxBytes: number;
+    actions: ControlActions; requestId: string; maxBytes: number;
     origin?: ControlToolOrigin;
   }) {}
 
@@ -94,7 +94,7 @@ export class ControlToolContext {
     throw new DomainError("voice_target_lookup_limit", "Narrow the target by ID or workspace; the lookup exceeded its bound.");
   }
 
-  private choose(items: Record<string, unknown>[], target: string): Record<string, unknown> {
+  private choose<T extends Record<string, unknown>>(items: T[], target: string): T {
     const matches = items.filter((item) => item["id"] === target
       || typeof item["name"] === "string" && item["name"].toLocaleLowerCase() === target.toLocaleLowerCase());
     if (matches.length === 1) return matches[0]!;
@@ -133,14 +133,14 @@ export class ControlToolContext {
     return this.choose(items, target);
   }
 
-  async host(target: string): Promise<Record<string, unknown>> {
+  async host(target: string): Promise<DirectHost> {
     const selected = target === "current" ? (await this.uiContext()).route : null;
     if (selected && (selected["view"] !== "execution-host" || !selected["hostKind"] || !selected["hostId"])) {
       throw new DomainError("voice_target_not_found", "The originating client has no selected execution host.");
     }
     const source = await this.readExact("GET /api/execution-hosts");
     if (!Array.isArray(source)) throw new DomainError("voice_operation_response", "The execution hosts are unavailable.");
-    const items = source.map((value: unknown) => {
+    const items = source.map<DirectHost>((value: unknown) => {
       const item = directRecord(value);
       const ref = ExecutionHostRefSchema.parse(item["ref"]);
       return { ...item, ref, id: getExecutionHostSourceId(ref) };

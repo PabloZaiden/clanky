@@ -86,7 +86,6 @@ export async function testDeterministicAutomationCode(
 
   const run = createTestRun(options);
   const output = new DeterministicAutomationOutput(run, {
-    persist: false,
     emit: Boolean(options.userId),
     userId: options.userId,
     eventAutomationRunId: options.testRunId,

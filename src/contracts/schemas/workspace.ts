@@ -73,6 +73,20 @@ export const WorkspaceIconResponseSchema = z.object({
   workspaceIcon: WorkspaceIconMetadataSchema,
 }).strict();
 
+const workspaceTarget = z.object({
+  executionHost: ExecutionHostRefSchema.optional(),
+  workspaceWorkerEnrollmentId: z.string().trim().min(1).optional(),
+});
+
+function hasOneWorkspaceTarget(value: z.infer<typeof workspaceTarget>): boolean {
+  return Boolean(value.executionHost) !== Boolean(value.workspaceWorkerEnrollmentId);
+}
+
+const workspaceTargetError = {
+  message: "Exactly one execution host or dedicated worker enrollment is required",
+  path: ["executionHost"],
+};
+
 /**
  * Schema for CreateWorkspaceRequest - POST /api/workspaces
  *
@@ -82,8 +96,7 @@ export const CreateWorkspaceRequestSchema = z.object({
   name: z.string().min(1, "name is required"),
   directory: z.string().min(1, "directory is required"),
   serverSettings: ServerSettingsSchema,
-  executionHost: ExecutionHostRefSchema.optional(),
-  workspaceWorkerEnrollmentId: z.string().trim().min(1).optional(),
+  ...workspaceTarget.shape,
   allowClankyContext: z.boolean().optional(),
   allowWorktrees: z.boolean().optional(),
   agentInstructions: z.string()
@@ -91,16 +104,7 @@ export const CreateWorkspaceRequestSchema = z.object({
     .optional(),
   includeUserInstructions: z.boolean().optional(),
   workspaceType: WorkspaceTypeSchema.default("git"),
-}).refine(
-  (value) => [
-    Boolean(value.executionHost),
-    Boolean(value.workspaceWorkerEnrollmentId),
-  ].filter(Boolean).length === 1,
-  {
-    message: "Exactly one execution host or dedicated worker enrollment is required",
-    path: ["executionHost"],
-  },
-);
+}).refine(hasOneWorkspaceTarget, workspaceTargetError);
 
 export const WorkspaceControllerQuerySchema = z.object({
   controllerId: z.string().min(1).max(2048).optional(),
@@ -146,18 +150,8 @@ export const DeleteWorkspaceRequestSchema = z.object({
 
 const ProposedConnectionSchema = z.object({
   settings: ServerSettingsSchema,
-  executionHost: ExecutionHostRefSchema.optional(),
-  workspaceWorkerEnrollmentId: z.string().trim().min(1).optional(),
-}).refine(
-  (value) => [
-    Boolean(value.executionHost),
-    Boolean(value.workspaceWorkerEnrollmentId),
-  ].filter(Boolean).length === 1,
-  {
-    message: "Exactly one execution host or dedicated worker enrollment is required",
-    path: ["executionHost"],
-  },
-);
+  ...workspaceTarget.shape,
+}).refine(hasOneWorkspaceTarget, workspaceTargetError);
 
 export const TestConnectionRequestSchema = ProposedConnectionSchema.safeExtend({
   directory: z.string().min(1, "directory is required"),

@@ -18,6 +18,7 @@ import {
 import type { AgentProvider } from "@/shared/settings";
 import { DomainError, isDomainError } from "@/domain/domain-error";
 import { createLogger } from "@pablozaiden/webapp/server";
+import { isConversationLogEntry, isPersistedMessage } from "../persistence/transcripts/codec";
 import {
   closeCommandExecutor,
   resolveCommandExecutorDirectory,
@@ -101,28 +102,6 @@ export interface ChatHistoryPromptContext {
   instruction: string;
   complete(): Promise<void>;
   close(): void;
-}
-
-function isConversationLogEntry(value: unknown): value is ConversationLogEntry {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const entry = value as Record<string, unknown>;
-  return typeof entry["id"] === "string"
-    && typeof entry["timestamp"] === "string"
-    && typeof entry["level"] === "string"
-    && typeof entry["message"] === "string";
-}
-
-function isPersistedMessage(value: unknown): value is PersistedMessage {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const message = value as Record<string, unknown>;
-  return typeof message["id"] === "string"
-    && (message["role"] === "user" || message["role"] === "assistant")
-    && typeof message["content"] === "string"
-    && typeof message["timestamp"] === "string";
 }
 
 function createJsonLinesStream(

@@ -57,9 +57,8 @@ export class ChatProviderLimitService {
     }
     const nowMs = Date.now();
     const resolvedRetryAt = resolveProviderLimitRetryAt(limit, subscriptionLimits, nowMs, modelId);
-    const resolvedLimit = resolvedRetryAt ? { ...limit, retryAt: resolvedRetryAt } : limit;
-    const nextAttemptAt = nextProviderContinuationAt(resolvedLimit, subscriptionLimits, nowMs, { modelId });
-    if (!canAutoContinueProviderLimit(resolvedLimit, subscriptionLimits, nowMs, modelId) || !nextAttemptAt) {
+    const nextAttemptAt = nextProviderContinuationAt(limit, subscriptionLimits, nowMs, { modelId });
+    if (!nextAttemptAt) {
       throw new HarnessError(
         "harness_unsupported_feature",
         "Automatic continuation requires quota reset or availability info from the provider. Continue manually.",
@@ -113,16 +112,8 @@ export class ChatProviderLimitService {
           const nowMs = Date.now();
           const modelId = currentChat.config.model.modelID;
           const currentLimit = currentChat.state.harness.providerLimit;
-          const recovery = readSubscriptionLimitRecovery(liveLimits, nowMs, modelId);
-          if (recovery.status === "exhausted") {
-            const resolvedRetryAt = resolveProviderLimitRetryAt(currentLimit, liveLimits, nowMs, modelId);
-            const nextAttemptAt = nextProviderContinuationAt(
-              resolvedRetryAt ? { ...currentLimit, retryAt: resolvedRetryAt } : currentLimit,
-              liveLimits,
-              nowMs,
-              { modelId },
-            )!;
-            return this.update(chatId, interruptionId, (value) => ({
+          const reschedule = (nextAttemptAt: string, resolvedRetryAt?: string) =>
+            this.update(chatId, interruptionId, (value) => ({
               ...value,
               ...(resolvedRetryAt ? { retryAt: resolvedRetryAt } : {}),
               continuation: value.continuation ? {
@@ -132,17 +123,14 @@ export class ChatProviderLimitService {
                 reason: undefined,
               } : undefined,
             }));
+          const recovery = readSubscriptionLimitRecovery(liveLimits, nowMs, modelId);
+          if (recovery.status === "exhausted") {
+            const resolvedRetryAt = resolveProviderLimitRetryAt(currentLimit, liveLimits, nowMs, modelId);
+            const nextAttemptAt = nextProviderContinuationAt(currentLimit, liveLimits, nowMs, { modelId })!;
+            return reschedule(nextAttemptAt, resolvedRetryAt);
           }
           if (recovery.status === "unknown" && currentLimit.retryAt && Date.parse(currentLimit.retryAt) > nowMs) {
-            return this.update(chatId, interruptionId, (value) => ({
-              ...value,
-              continuation: value.continuation ? {
-                ...value.continuation,
-                status: "scheduled",
-                nextAttemptAt: currentLimit.retryAt,
-                reason: undefined,
-              } : undefined,
-            }));
+            return reschedule(currentLimit.retryAt);
           }
 
           const current = await this.update(chatId, interruptionId, (value) => ({

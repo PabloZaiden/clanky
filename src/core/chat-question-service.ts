@@ -28,7 +28,7 @@ export class ChatQuestionService {
     session: ChatSessionPort;
     attachments: ChatAttachmentService;
     hasActiveStream: (id: string) => boolean;
-    sendMessage?: (chatId: string, options: ChatMessageOptions) => Promise<Chat>;
+    sendMessage: (chatId: string, options: ChatMessageOptions) => Promise<Chat>;
   }) {}
 
   handle(chatId: string, binding: HarnessConversationBinding, { event, questionMessageId }: {
@@ -155,7 +155,6 @@ export class ChatQuestionService {
         : await this.prepareCallbackAnswers({ chat, request: answering, reply: claimedReply, transcriptMessage });
       try {
         if (request.responseMode === "message") {
-          if (!this.dependencies.sendMessage) throw new HarnessError("harness_unsupported_feature", "Asynchronous question responses are unavailable.");
           return await this.dependencies.sendMessage(chatId, {
             message: request.questions.map((question, index) => [
               question.question, answers[index]!.join(", "),

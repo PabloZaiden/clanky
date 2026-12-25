@@ -64,7 +64,7 @@ export class AutomationRunStreamPersistence {
           worktree: event.chat.state.worktree,
           updatedAt: event.timestamp,
         };
-        this.markOperationalPersistenceDirty();
+        this.persistenceQueue.markOperationalPersistenceDirty();
         shouldCheckpoint = true;
         break;
       case "chat.message":
@@ -103,7 +103,7 @@ export class AutomationRunStreamPersistence {
           },
           updatedAt: event.timestamp,
         };
-        this.markOperationalPersistenceDirty();
+        this.persistenceQueue.markOperationalPersistenceDirty();
         shouldCheckpoint = true;
         break;
       case "chat.interrupted":
@@ -113,7 +113,7 @@ export class AutomationRunStreamPersistence {
           completedAt: event.timestamp,
           updatedAt: event.timestamp,
         };
-        this.markOperationalPersistenceDirty();
+        this.persistenceQueue.markOperationalPersistenceDirty();
         shouldCheckpoint = true;
         break;
       case "chat.status":
@@ -121,7 +121,7 @@ export class AutomationRunStreamPersistence {
           ...this.run,
           updatedAt: event.timestamp,
         };
-        this.markOperationalPersistenceDirty();
+        this.persistenceQueue.markOperationalPersistenceDirty();
         shouldCheckpoint = true;
         break;
       default:
@@ -155,7 +155,7 @@ export class AutomationRunStreamPersistence {
     this.reconcileTranscript("tool", this.transcript.toolCalls, run.toolCalls);
     this.run = run;
     this.transcript.replace(run);
-    this.markOperationalPersistenceDirty();
+    this.persistenceQueue.markOperationalPersistenceDirty();
     await this.persistForFinalization();
   }
 
@@ -215,10 +215,6 @@ export class AutomationRunStreamPersistence {
     this.checkpointPolicy.markCheckpoint(checkpointedTextBytes);
   }
 
-  private markOperationalPersistenceDirty(): void {
-    this.persistenceQueue.markOperationalPersistenceDirty();
-  }
-
   private upsertMessage(message: MessageData, removedMessageIds?: string[]): void {
     if (removedMessageIds?.length) {
       const removed = new Set(removedMessageIds);
@@ -239,9 +235,7 @@ export class AutomationRunStreamPersistence {
   private upsertMessageDelta(event: Extract<ChatEvent, { type: "chat.message.delta" }>): void {
     const existing = this.transcript.getMessage(event.messageId);
     const currentContent = existing?.content ?? "";
-    const content = existing && currentContent.length >= event.baseLength
-      ? `${currentContent.slice(0, event.baseLength)}${event.delta}`
-      : `${currentContent}${event.delta}`;
+    const content = currentContent.slice(0, event.baseLength) + event.delta;
     this.upsertMessage({
       id: event.messageId,
       role: event.role,
@@ -265,9 +259,7 @@ export class AutomationRunStreamPersistence {
     const existingContent = typeof existing?.details?.["responseContent"] === "string"
       ? existing.details["responseContent"]
       : "";
-    const responseContent = existing && existingContent.length >= event.baseLength
-      ? `${existingContent.slice(0, event.baseLength)}${event.delta}`
-      : `${existingContent}${event.delta}`;
+    const responseContent = existingContent.slice(0, event.baseLength) + event.delta;
     this.upsertLog({
       id: event.logId,
       level: event.level,

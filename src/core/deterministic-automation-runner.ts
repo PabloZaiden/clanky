@@ -274,7 +274,6 @@ async function runWorker() {
       try {
         while (outputQueue.length > 0) {
           const item = outputQueue.shift();
-          if (!item) continue;
           outputQueueBytes -= item.text.length;
           await sendIpc({ type: "output", stream: item.stream, text: item.text });
         }
@@ -290,7 +289,7 @@ async function runWorker() {
   };
 
   const sendOutput = (type, text) => {
-    if (typeof text !== "string" || text.length === 0 || outputBytes >= MAX_EXPLICIT_OUTPUT_BYTES) {
+    if (text.length === 0 || outputBytes >= MAX_EXPLICIT_OUTPUT_BYTES) {
       return;
     }
     const limit = Math.min(
@@ -385,7 +384,6 @@ async function runController() {
   const abortController = new AbortController();
   const requestAbortController = new AbortController();
   let terminalMessageSeen = false;
-  let workerExitCode = 1;
   let workerStderr = "";
   let abortTimer;
   let promptQueue = Promise.resolve();
@@ -493,7 +491,7 @@ async function runController() {
   process.on("SIGTERM", onAbort);
   process.on("SIGINT", onAbort);
 
-  workerExitCode = await new Promise((resolve) => {
+  const workerExitCode = await new Promise((resolve) => {
     worker.on("close", (code) => resolve(typeof code === "number" ? code : 1));
   });
   requestAbortController.abort();
@@ -553,6 +551,17 @@ export interface LaunchRunnerOptions {
   executor: CommandExecutor;
 }
 
+async function removeHostTempDirectory(executor: CommandExecutor, tempDir: string, cwd?: string): Promise<void> {
+  const result = await executor.exec("rm", ["-rf", tempDir], {
+    ...(cwd !== undefined ? { cwd } : {}),
+    timeout: RUNNER_CLEANUP_TIMEOUT_MS,
+    logFailures: false,
+  });
+  if (!result.success) {
+    throw new Error(result.stderr || result.stdout || `exit code ${result.exitCode}`);
+  }
+}
+
 async function createHostTempDirectory(
   executor: CommandExecutor,
   directory: string,
@@ -597,16 +606,7 @@ async function createHostTempDirectory(
     }
   } catch (error) {
     try {
-      const cleanupResult = await executor.exec("rm", ["-rf", tempDir], {
-        cwd: directory,
-        timeout: RUNNER_CLEANUP_TIMEOUT_MS,
-        logFailures: false,
-      });
-      if (!cleanupResult.success) {
-        throw new Error(
-          cleanupResult.stderr || cleanupResult.stdout || `exit code ${cleanupResult.exitCode}`,
-        );
-      }
+      await removeHostTempDirectory(executor, tempDir, directory);
     } catch (cleanupError) {
       log.error("Failed to clean up deterministic runner directory after setup failure", {
         tempDir,
@@ -796,15 +796,7 @@ export async function launchDeterministicAutomationOnHost(
     await Promise.allSettled([...controlRequests.values()].map((request) => request.operation));
     if (tempDir) {
       try {
-        const cleanupResult = await executor.exec("rm", ["-rf", tempDir], {
-          logFailures: false,
-          timeout: RUNNER_CLEANUP_TIMEOUT_MS,
-        });
-        if (!cleanupResult.success) {
-          cleanupError = new Error(
-            cleanupResult.stderr || cleanupResult.stdout || `exit code ${cleanupResult.exitCode}`,
-          );
-        }
+        await removeHostTempDirectory(executor, tempDir);
       } catch (error) {
         cleanupError = error;
       }

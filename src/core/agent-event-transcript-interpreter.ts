@@ -38,10 +38,7 @@ export interface AgentEventTranscriptState {
   activeReasoningContent: string;
   currentResponseMessageId: string | null;
   currentResponseTimestamp: string | null;
-  currentResponseLogId: string | null;
-  currentResponseLogContent: string;
   currentReasoningLogId: string | null;
-  currentReasoningLogContent: string;
   responseSegmentCount: number;
   totalResponseLength: number;
   toolCalls: Map<string, PersistedToolCall>;
@@ -50,10 +47,7 @@ export interface AgentEventTranscriptState {
 
 export interface AgentEventTranscriptIdFactories {
   createResponseMessageId: (state: AgentEventTranscriptState) => string;
-  createResponseLogId: (
-    kind: AgentTranscriptBlockKind,
-    state: AgentEventTranscriptState,
-  ) => string;
+  createReasoningLogId: () => string;
   createToolCallId: (
     event: Extract<AgentEvent, { type: "tool.start" | "tool.complete" }>,
     state: AgentEventTranscriptState,
@@ -62,37 +56,28 @@ export interface AgentEventTranscriptIdFactories {
 
 export interface AgentEventTranscriptInterpreterOptions {
   initialToolCalls?: readonly PersistedToolCall[];
-  state?: AgentEventTranscriptState;
-  independentMessages?: boolean;
-  checkpointPolicy?: AgentStreamCheckpointPolicy;
-  createTimestamp?: () => string;
-  idFactories?: Partial<AgentEventTranscriptIdFactories>;
+  idFactories: AgentEventTranscriptIdFactories;
 }
 
-export interface AgentEventTranscriptBlock {
-  kind: AgentTranscriptBlockKind;
+export type AgentEventTranscriptBlock = {
   content: string;
   timestamp: string;
-  messageId?: string;
-  logId: string;
-  logContent: string;
-}
+} & (
+  | { kind: "response"; messageId?: string }
+  | { kind: "reasoning"; logId: string }
+);
 
 export interface AgentEventTranscriptTextDelta {
-  kind: AgentTranscriptBlockKind;
   delta: string;
   content: string;
   timestamp: string;
   messageId?: string;
-  logId: string;
-  logContent: string;
   isFirstInBlock: boolean;
 }
 
 export interface AgentEventTranscriptCompletedMessage {
   message: MessageData;
   responseLength: number;
-  hadResponseBlock: boolean;
 }
 
 export interface AgentEventTranscriptToolProjection {
@@ -102,23 +87,13 @@ export interface AgentEventTranscriptToolProjection {
 }
 
 export interface AgentEventTranscriptResult {
-  event: AgentEvent;
-  timestamp: string;
   flushedBlocks: AgentEventTranscriptBlock[];
   responseDelta?: AgentEventTranscriptTextDelta;
-  reasoningDelta?: AgentEventTranscriptTextDelta;
+  reasoningDelta?: AgentEventTranscriptTextDelta & { logId: string };
   completedMessage?: AgentEventTranscriptCompletedMessage;
   tool?: AgentEventTranscriptToolProjection;
   checkpointRequested: boolean;
 }
-
-const defaultIdFactories: AgentEventTranscriptIdFactories = {
-  createResponseMessageId: (state) =>
-    state.currentMessageId ?? `agent-assistant-${crypto.randomUUID()}`,
-  createResponseLogId: (kind) => `agent-${kind}-${crypto.randomUUID()}`,
-  createToolCallId: (event) =>
-    event.toolCallId ?? `agent-tool-${crypto.randomUUID()}`,
-};
 
 export function createAgentEventTranscriptState(
   initialToolCalls: readonly PersistedToolCall[] = [],
@@ -146,10 +121,7 @@ export function createAgentEventTranscriptState(
     activeReasoningContent: "",
     currentResponseMessageId: null,
     currentResponseTimestamp: null,
-    currentResponseLogId: null,
-    currentResponseLogContent: "",
     currentReasoningLogId: null,
-    currentReasoningLogContent: "",
     responseSegmentCount: 0,
     totalResponseLength: 0,
     toolCalls,
@@ -158,60 +130,17 @@ export function createAgentEventTranscriptState(
 }
 
 export class AgentEventTranscriptInterpreter {
-  private currentState: AgentEventTranscriptState;
-  private readonly pendingMessages?: Map<string, AgentEventTranscriptState>;
-  private readonly checkpointPolicy: AgentStreamCheckpointPolicy;
-  private readonly timestamp: () => string;
+  readonly state: AgentEventTranscriptState;
+  private readonly checkpointPolicy = new AgentStreamCheckpointPolicy();
   private readonly idFactories: AgentEventTranscriptIdFactories;
 
-  constructor(options: AgentEventTranscriptInterpreterOptions = {}) {
-    this.currentState = options.state
-      ?? createAgentEventTranscriptState(options.initialToolCalls);
-    if (options.independentMessages) this.pendingMessages = new Map();
-    this.checkpointPolicy = options.checkpointPolicy ?? new AgentStreamCheckpointPolicy();
-    this.timestamp = options.createTimestamp ?? createTimestamp;
-    this.idFactories = {
-      ...defaultIdFactories,
-      ...options.idFactories,
-    };
-  }
-
-  get state(): AgentEventTranscriptState {
-    return this.currentState;
+  constructor(options: AgentEventTranscriptInterpreterOptions) {
+    this.state = createAgentEventTranscriptState(options.initialToolCalls);
+    this.idFactories = options.idFactories;
   }
 
   handle(event: AgentEvent): AgentEventTranscriptResult {
-    const timestamp = event.timestamp ?? this.timestamp();
-    if (this.pendingMessages
-      && (event.type === "message.start" || event.type === "message.delta" || event.type === "message.complete")) {
-      if (!event.messageId) throw new HarnessError("harness_event_gap", "A native message has no observed identity.");
-      const existing = this.pendingMessages.get(event.messageId);
-      this.selectMessageState(event.messageId);
-      if (event.type === "message.start" && existing) return this.createResult(event, timestamp, true);
-    }
-    const result = this.handleEvent(event, timestamp);
-    if (event.type === "message.complete" && event.messageId) this.pendingMessages?.delete(event.messageId);
-    if (event.type === "prompt.complete" || event.type === "request.error" || event.type === "error") {
-      this.pendingMessages?.clear();
-    }
-    return result;
-  }
-
-  private selectMessageState(messageId: string): void {
-    let next = this.pendingMessages!.get(messageId);
-    if (!next) {
-      if (this.pendingMessages!.size >= 1000) {
-        throw new HarnessError("harness_event_gap", "Native execution has too many unfinished messages.");
-      }
-      next = createAgentEventTranscriptState();
-      this.pendingMessages!.set(messageId, next);
-    }
-    // Counters and tool registries belong to the stream; text belongs to its message.
-    next.messageCount = this.state.messageCount;
-    next.toolCallCount = this.state.toolCallCount;
-    next.toolCalls = this.state.toolCalls;
-    next.runningToolIdsByName = this.state.runningToolIdsByName;
-    this.currentState = next;
+    return this.handleEvent(event, event.timestamp ?? createTimestamp());
   }
 
   private handleEvent(event: AgentEvent, timestamp: string): AgentEventTranscriptResult {
@@ -232,12 +161,12 @@ export class AgentEventTranscriptInterpreter {
         const flushedBlocks = this.flushActiveBlock(timestamp);
         this.resetActiveTurn();
         this.state.currentMessageId = null;
-        return { ...this.createResult(event, timestamp, true), flushedBlocks };
+        return { ...this.createResult(true), flushedBlocks };
       }
       case "error":
-        return this.handleTerminalEvent(event, timestamp);
+        return this.handleTerminalEvent(timestamp);
       default:
-        return this.createResult(event, timestamp, true);
+        return this.createResult(true);
     }
   }
 
@@ -249,15 +178,14 @@ export class AgentEventTranscriptInterpreter {
     return this.checkpointPolicy.getPendingTextBytes();
   }
 
-  flushActiveBlocks(timestamp = this.timestamp()): AgentEventTranscriptBlock[] {
+  flushActiveBlocks(timestamp = createTimestamp()): AgentEventTranscriptBlock[] {
     return this.flushActiveBlock(timestamp);
   }
 
   cancelRunningTools(
-    timestamp = this.timestamp(),
+    timestamp = createTimestamp(),
     output = "Cancelled by user.",
-  ): PersistedToolCall[] {
-    const cancelled: PersistedToolCall[] = [];
+  ): void {
     for (const tool of this.state.toolCalls.values()) {
       if (tool.status !== "running") {
         continue;
@@ -270,15 +198,7 @@ export class AgentEventTranscriptInterpreter {
       };
       this.state.toolCalls.set(tool.id, cancelledTool);
       this.removeRunningTool(tool);
-      cancelled.push(cancelledTool);
     }
-    return cancelled;
-  }
-
-  reset(): void {
-    this.pendingMessages?.clear();
-    const nextState = createAgentEventTranscriptState();
-    Object.assign(this.state, nextState);
   }
 
   private handleMessageStart(
@@ -292,7 +212,7 @@ export class AgentEventTranscriptInterpreter {
     this.state.currentMessageId = event.messageId;
     this.state.messageCount += 1;
     return {
-      ...this.createResult(event, timestamp, true),
+      ...this.createResult(true),
       flushedBlocks,
     };
   }
@@ -305,7 +225,7 @@ export class AgentEventTranscriptInterpreter {
     const flushedBlocks = this.startBlock(kind, timestamp);
     if (event.content.length === 0) {
       return {
-        ...this.createResult(event, timestamp, flushedBlocks.length > 0),
+        ...this.createResult(flushedBlocks.length > 0),
         flushedBlocks,
       };
     }
@@ -316,12 +236,10 @@ export class AgentEventTranscriptInterpreter {
 
     if (kind === "response") {
       this.state.activeResponseContent += event.content;
-      this.state.currentResponseLogContent = this.state.activeResponseContent;
       this.state.responseContent += event.content;
       this.state.totalResponseLength += event.content.length;
     } else {
       this.state.activeReasoningContent += event.content;
-      this.state.currentReasoningLogContent = this.state.activeReasoningContent;
       this.state.reasoningContent += event.content;
     }
 
@@ -329,18 +247,11 @@ export class AgentEventTranscriptInterpreter {
       this.checkpointPolicy.recordText(getAgentStreamTextByteLength(event.content))
       || flushedBlocks.length > 0;
     const delta: AgentEventTranscriptTextDelta = {
-      kind,
       delta: event.content,
       content: kind === "response"
         ? this.state.activeResponseContent
         : this.state.activeReasoningContent,
       timestamp,
-      logId: kind === "response"
-        ? this.state.currentResponseLogId!
-        : this.state.currentReasoningLogId!,
-      logContent: kind === "response"
-        ? this.state.currentResponseLogContent
-        : this.state.currentReasoningLogContent,
       isFirstInBlock,
       ...(kind === "response" && this.state.currentResponseMessageId
         ? { messageId: this.state.currentResponseMessageId }
@@ -348,11 +259,11 @@ export class AgentEventTranscriptInterpreter {
     };
 
     return {
-      ...this.createResult(event, timestamp, checkpointRequested),
+      ...this.createResult(checkpointRequested),
       flushedBlocks,
       ...(kind === "response"
         ? { responseDelta: delta }
-        : { reasoningDelta: delta }),
+        : { reasoningDelta: { ...delta, logId: this.state.currentReasoningLogId! } }),
     };
   }
 
@@ -373,7 +284,6 @@ export class AgentEventTranscriptInterpreter {
       this.state.totalResponseLength = event.content.length;
       if (this.state.activeBlockKind === "response") {
         this.state.activeResponseContent = event.content;
-        this.state.currentResponseLogContent = event.content;
       }
     }
 
@@ -384,7 +294,6 @@ export class AgentEventTranscriptInterpreter {
     if (!hadResponseBlock && responseContent.length > 0) {
       this.startBlock("response", timestamp);
       this.state.activeResponseContent = responseContent;
-      this.state.currentResponseLogContent = responseContent;
       messageId = this.state.currentResponseMessageId;
       messageTimestamp = this.state.currentResponseTimestamp ?? timestamp;
       flushedBlocks.push(...this.flushActiveBlock(timestamp));
@@ -402,11 +311,10 @@ export class AgentEventTranscriptInterpreter {
         ...(event.attachments?.length ? { attachments: event.attachments } : {}),
       },
       responseLength: responseContent.length,
-      hadResponseBlock,
     };
 
     return {
-      ...this.createResult(event, timestamp, true),
+      ...this.createResult(true),
       flushedBlocks,
       completedMessage,
     };
@@ -433,7 +341,7 @@ export class AgentEventTranscriptInterpreter {
     this.state.toolCallCount += 1;
 
     return {
-      ...this.createResult(event, timestamp, true),
+      ...this.createResult(true),
       flushedBlocks,
       tool: {
         phase: "start",
@@ -469,7 +377,7 @@ export class AgentEventTranscriptInterpreter {
     this.removeRunningTool(existing);
 
     return {
-      ...this.createResult(event, timestamp, true),
+      ...this.createResult(true),
       flushedBlocks,
       tool: {
         phase: "complete",
@@ -479,12 +387,9 @@ export class AgentEventTranscriptInterpreter {
     };
   }
 
-  private handleTerminalEvent(
-    event: Extract<AgentEvent, { type: "error" }>,
-    timestamp: string,
-  ): AgentEventTranscriptResult {
+  private handleTerminalEvent(timestamp: string): AgentEventTranscriptResult {
     return {
-      ...this.createResult(event, timestamp, true),
+      ...this.createResult(true),
       flushedBlocks: this.flushActiveBlock(timestamp),
     };
   }
@@ -504,14 +409,9 @@ export class AgentEventTranscriptInterpreter {
       this.state.currentResponseMessageId =
         this.idFactories.createResponseMessageId(this.state);
       this.state.currentResponseTimestamp = timestamp;
-      this.state.currentResponseLogId =
-        this.idFactories.createResponseLogId(kind, this.state);
-      this.state.currentResponseLogContent = "";
       this.state.activeResponseContent = "";
     } else {
-      this.state.currentReasoningLogId =
-        this.idFactories.createResponseLogId(kind, this.state);
-      this.state.currentReasoningLogContent = "";
+      this.state.currentReasoningLogId = this.idFactories.createReasoningLogId();
       this.state.activeReasoningContent = "";
     }
     return flushedBlocks;
@@ -523,45 +423,34 @@ export class AgentEventTranscriptInterpreter {
     return blocks;
   }
 
-  snapshotActiveBlocks(timestamp = this.timestamp()): AgentEventTranscriptBlock[] {
+  snapshotActiveBlocks(timestamp = createTimestamp()): AgentEventTranscriptBlock[] {
     if (this.state.activeBlockKind === "response") {
       const content = this.state.activeResponseContent;
-      const logContent = this.state.currentResponseLogContent;
       const block = {
         kind: "response" as const,
         content,
         timestamp: this.state.currentResponseTimestamp ?? timestamp,
         messageId: this.state.currentResponseMessageId ?? undefined,
-        logId: this.state.currentResponseLogId!,
-        logContent,
       };
-      return content.length > 0 || logContent.length > 0 ? [block] : [];
+      return content.length > 0 ? [block] : [];
     }
 
     if (this.state.activeBlockKind === "reasoning") {
       const content = this.state.activeReasoningContent;
-      const logContent = this.state.currentReasoningLogContent;
       const block = {
         kind: "reasoning" as const,
         content,
         timestamp,
         logId: this.state.currentReasoningLogId!,
-        logContent,
       };
-      return content.length > 0 || logContent.length > 0 ? [block] : [];
+      return content.length > 0 ? [block] : [];
     }
 
     return [];
   }
 
-  private createResult(
-    event: AgentEvent,
-    timestamp: string,
-    checkpointRequested: boolean,
-  ): AgentEventTranscriptResult {
+  private createResult(checkpointRequested: boolean): AgentEventTranscriptResult {
     return {
-      event,
-      timestamp,
       flushedBlocks: [],
       checkpointRequested,
     };
@@ -581,10 +470,7 @@ export class AgentEventTranscriptInterpreter {
     this.state.activeReasoningContent = "";
     this.state.currentResponseMessageId = null;
     this.state.currentResponseTimestamp = null;
-    this.state.currentResponseLogId = null;
-    this.state.currentResponseLogContent = "";
     this.state.currentReasoningLogId = null;
-    this.state.currentReasoningLogContent = "";
   }
 
   private addRunningTool(tool: PersistedToolCall): void {

@@ -536,7 +536,7 @@ export async function prepareRepositoryGroup(
   }
 }
 
-async function isBranchCandidateAvailableInRepo(
+export async function isBranchCandidateAvailableInRepo(
   git: GitService,
   directory: string,
   candidate: string,

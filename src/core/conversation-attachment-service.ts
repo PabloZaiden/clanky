@@ -178,10 +178,6 @@ export class ConversationAttachmentService {
     if (existing && (existing.kind !== "file" || existing.isSymbolicLink)) {
       throw new DomainError("attachment_location_invalid", "The attachment staging path is not an owned regular file.");
     }
-    let published = false;
-    let failure: unknown;
-    let hasFailure = false;
-    let cleanupError: unknown;
     try {
       await attachmentUploadService.writeAttachmentToExecutor(
         context.executor,
@@ -193,21 +189,16 @@ export class ConversationAttachmentService {
       await assertAttachmentContextActive(context.context);
       const moved = await context.executor.movePath(temporaryPath, path, { overwrite: false });
       if (!moved.success) throw new DomainError("attachment_write_failed", "The attachment could not be published.", { cause: moved.error });
-      published = true;
     } catch (error) {
-      failure = error;
-      hasFailure = true;
-    } finally {
-      if (!published && await context.executor.getFileMetadata(temporaryPath, { includeContentHash: false })) {
+      if (await context.executor.getFileMetadata(temporaryPath, { includeContentHash: false })) {
         if (!await context.executor.deletePath(temporaryPath, { kind: "file" })) {
-          cleanupError = new DomainError("attachment_cleanup_failed", "An incomplete attachment could not be removed.", {
-            cause: failure,
+          throw new DomainError("attachment_cleanup_failed", "An incomplete attachment could not be removed.", {
+            cause: error,
           });
         }
       }
+      throw error;
     }
-    if (cleanupError !== undefined) throw cleanupError;
-    if (hasFailure) throw failure;
   }
 
   private async assertManagedDirectories(executor: CommandExecutor, path: string, directory: string): Promise<void> {

@@ -21,6 +21,7 @@ import type {
   ReadCliSessionResult,
   WorkerCliSessionOperation,
 } from "@/shared/cli-session-import";
+import { isReadRecord as isRecord } from "@/shared/record";
 import { redactProviderImagePayloads } from "../../backends/provider-image-output";
 import { DomainError } from "../../domain/domain-error";
 import {
@@ -35,10 +36,6 @@ import {
 } from "./shared";
 
 const UUID_PATTERN = /^[0-9a-f-]{36}$/i;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function getClaudeBindingPath(sessionId: string): string | null {
   if (!UUID_PATTERN.test(sessionId)) return null;
@@ -199,7 +196,6 @@ export function translateClaudeSessionMessages(
 
 export async function listClaudeCliSessions(
   operation: Extract<WorkerCliSessionOperation, { operation: "list" }>,
-  _directory: string,
   signal?: AbortSignal,
 ): Promise<ListCliSessionsResult> {
   try {
@@ -228,7 +224,6 @@ export async function listClaudeCliSessions(
 
 export async function readClaudeCliSession(
   operation: Extract<WorkerCliSessionOperation, { operation: "read" }>,
-  _directory: string,
   signal?: AbortSignal,
 ): Promise<ReadCliSessionResult> {
   try {
@@ -269,7 +264,7 @@ export async function readClaudeCliSession(
     const summary = toClaudeSummary(info);
     const fallbackIso = summary.createdAt ?? summary.updatedAt ?? new Date().toISOString();
     const translated = translateClaudeSessionMessages(allMessages, fallbackIso);
-    return buildReadCliSessionResult("claude", summary, translated, operation);
+    return buildReadCliSessionResult(summary, translated, operation);
   } catch (error) {
     throw mapCliSessionProviderError("claude", error);
   }

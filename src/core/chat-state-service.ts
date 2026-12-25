@@ -11,7 +11,6 @@ import {
   listChatSummaries,
   listChatSummariesByWorkspace,
   listChildChatSummaries,
-  listChats,
   listChatsByWorkspace,
   loadChat,
   loadChatMetadata,
@@ -159,20 +158,8 @@ export class ChatStateService implements ChatStatePort {
   }
 
   async getChatToolCall(chatId: string, toolCallId: string): Promise<ToolCallRecord | null> {
-    const chatMeta = await loadChatMetadata(chatId);
-    if (!chatMeta) {
-      return null;
-    }
-
-    const meta = await getChatTranscriptMeta(chatId);
-    if (!meta) {
-      throw new Error(`Chat transcript metadata is unavailable: ${chatId}`);
-    }
-
-    const value = await getChatToolCallFromTranscript(chatId, toolCallId);
-    return value && typeof value === "object" && !Array.isArray(value)
-      ? value as ToolCallRecord
-      : null;
+    if (!await this.getChatSnapshotHeader(chatId)) return null;
+    return getChatToolCallFromTranscript(chatId, toolCallId);
   }
 
   async getChatTranscriptExportMeta(
@@ -212,10 +199,6 @@ export class ChatStateService implements ChatStatePort {
       }
       after = page.nextCursor;
     }
-  }
-
-  async getAllChats(): Promise<Chat[]> {
-    return (await listChats()).filter(isStandaloneChat);
   }
 
   async getChatSummaries(): Promise<Chat[]> {

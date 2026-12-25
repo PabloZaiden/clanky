@@ -104,22 +104,15 @@ async function readConversationPageInTransaction(input: ConversationPageInput, t
         part.complete = chunk.length === text.length;
         return readBytes({ items, nextCursor: next(), ...(context ? { context } : {}) }) <= maxBytes;
       });
-      if (!fitted.length && text.length) {
+      if (!fitted.length) {
         items.pop();
         if (!items.length) throw new DomainError("read_budget_too_small", "Increase maxBytes for this message.");
         return page(true);
       }
       part.content = fitted;
-      part.complete = fitted.length === text.length;
-      if (!part.complete) {
-        offset += fitted.length;
-        return page(true);
-      }
-      if (readBytes({ items, nextCursor: next(), ...(context ? { context } : {}) }) > maxBytes) {
-        items.pop();
-        if (!items.length) throw new DomainError("read_budget_too_small", "Increase maxBytes for this message.");
-        return page(true);
-      }
+      part.complete = false;
+      offset += fitted.length;
+      return page(true);
     }
     position++;
     offset = 0;

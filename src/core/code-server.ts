@@ -4,7 +4,7 @@
 
 import { posix as paths } from "node:path";
 import type { CommandExecutor, CommandResult } from "./command-executor";
-import { DomainError, isDomainError } from "../domain/domain-error";
+import { DomainError } from "../domain/domain-error";
 import { CODE_PROCESS_CLEANUP, CODE_PROCESS_LISTENER, CODE_PROCESS_WRAPPER } from "./code-process-supervision";
 import type { CodePreviewCleanup } from "@/shared/preview";
 import { prepareCodeSession, cleanupCodeSession } from "./code-session-resources";
@@ -87,31 +87,20 @@ async function stopCodeProcess(options: {
   run: Promise<CommandResult> | undefined;
 }): Promise<void> {
   const { executor, directory, pidPath, cleanupPath, controller, run } = options;
-  let stopped = false;
-  if (run) {
-    const result = await executor.exec("bash", [cleanupPath, pidPath], {
-      cwd: directory, timeout: 5_000, logFailures: false,
-    });
-    if (!result.success) {
-      throw new DomainError("code_cleanup_failed", "VS Code process-tree cleanup could not be confirmed.");
-    }
-    stopped = true;
-  } else {
+  if (!run) {
     controller.abort();
+    return;
+  }
+  const result = await executor.exec("bash", [cleanupPath, pidPath], {
+    cwd: directory, timeout: 5_000, logFailures: false,
+  });
+  if (!result.success) {
+    throw new DomainError("code_cleanup_failed", "VS Code process-tree cleanup could not be confirmed.");
   }
   const timer = setTimeout(() => controller.abort(), 5_000);
   try {
-    const result = await run;
-    if (!stopped && result?.termination === "failed") {
-      throw new DomainError("code_cleanup_failed", "VS Code process-tree cleanup could not be confirmed.");
-    }
-  } catch (error) {
-    const confirmedCancellation = isDomainError(error)
-      && error.code === "mesh_execution_aborted"
-      && (stopped || error.details["terminationConfirmed"] === true);
-    if (!stopped && !(controller.signal.aborted && confirmedCancellation)) {
-      throw error;
-    }
+    // Cleanup confirmed the process tree stopped; only wait for the launch command to settle.
+    await run.catch(() => undefined);
   } finally {
     clearTimeout(timer);
   }
