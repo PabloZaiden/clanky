@@ -217,8 +217,6 @@ export const DEFAULT_CHAT_INTERRUPT_REASON = "user requested stop";
 
 export const DEFAULT_CHAT_CONFIG = {
   useWorktree: true,
-  useSelectedBranchForWorktree: false,
-  autoApprovePermissions: true,
   mode: "chat" as const,
   scope: "workspace" as const,
 };
@@ -300,14 +298,6 @@ export function isChatActiveForWorkerUpdate(
 
 export function isChatBusyStatus(status: ChatStatus): boolean {
   return status === "starting" || status === "streaming" || status === "waiting" || status === "interrupting";
-}
-
-export function isChatTerminalStatus(status: ChatStatus): boolean {
-  return status === "idle" || status === "stopped" || status === "blocked" || status === "failed" || status === "done";
-}
-
-export function isAutomationChat(chat: Pick<Chat, "config"> | Pick<ChatConfig, "scope">): boolean {
-  return "config" in chat ? chat.config.scope === "automation" : chat.scope === "automation";
 }
 
 export function isSubagentChat(chat: Pick<Chat, "config"> | Pick<ChatConfig, "scope">): boolean {

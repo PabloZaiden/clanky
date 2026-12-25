@@ -22,7 +22,6 @@ export interface ProvisioningTargetResolution {
   existingWorkerEnrollmentId?: string;
   workerEnrollmentRoute?: ProvisioningWorkerEnrollmentRoute;
   workerRelayName?: string;
-  workerHostAddress?: string;
 }
 
 export interface ProvisioningTargetOwnership {

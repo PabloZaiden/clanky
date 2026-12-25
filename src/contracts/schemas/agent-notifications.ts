@@ -74,7 +74,6 @@ export const AgentNotificationSchema = z.object({
 }).strict();
 
 export type AgentNotificationSettings = z.infer<typeof AgentNotificationSettingsSchema>;
-export type AgentNotificationWebhookUrl = z.infer<typeof AgentNotificationWebhookUrlSchema>;
 export type SetAgentNotificationSettings = z.infer<typeof SetAgentNotificationSettingsSchema>;
 export type NotificationPreferences = z.infer<typeof NotificationPreferencesSchema>;
 export type NotificationDeliveryError = z.infer<typeof NotificationDeliveryErrorSchema>;

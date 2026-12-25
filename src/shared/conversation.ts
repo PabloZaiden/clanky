@@ -28,5 +28,3 @@ export interface SessionInfo {
   /** Null denotes an unsupported or corrupt stored binding; it must never be resumed. */
   binding?: HarnessConversationBinding | null;
 }
-
-export const DEFAULT_ACTIVITY_TIMEOUT_SECONDS = 330;

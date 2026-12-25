@@ -19,8 +19,6 @@ export const workspaceSubscriptionLimitsRoutes = defineRoutes({
     description: "Read the last standalone subscription limits snapshot cached for a workspace.",
     operations: {
       GET: {
-        requestSchema: undefined,
-        querySchema: undefined,
         responseSchema: WorkspaceSubscriptionLimitsResponseSchema,
         automation: { policy: "read" },
       },
@@ -51,8 +49,6 @@ export const workspaceSubscriptionLimitsRoutes = defineRoutes({
     description: "Query live provider subscription limits for a workspace without starting a chat session.",
     operations: {
       POST: {
-        requestSchema: undefined,
-        querySchema: undefined,
         responseSchema: WorkspaceSubscriptionLimitsResponseSchema,
         automation: { policy: "read" },
       },

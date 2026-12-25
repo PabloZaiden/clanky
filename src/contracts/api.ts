@@ -12,7 +12,6 @@
  */
 
 import type {
-  Chat,
   WorkspaceFileEntry,
   WorkspaceFileKind,
   WorkspaceFileNode,
@@ -22,8 +21,6 @@ import {
   CreateExecutionHostChatRequestSchema,
   ExecutionHostWorkingDirectorySchema,
   InterruptChatRequestSchema,
-  ReplyToChatPermissionRequestSchema,
-  ReconnectChatRequestSchema,
   SendChatMessageRequestSchema,
   UpdateChatRequestSchema,
   CheckExecutionHostPrerequisitesRequestSchema,
@@ -33,26 +30,17 @@ import {
   DeleteWorkspaceRequestSchema,
   CreateProvisioningJobRequestSchema,
   StartWorkerUpdatesResponseSchema,
-  StartWorkerUpdatesRequestSchema,
   WorkerUpdateJobsResponseSchema,
   WorkerUpdateJobSnapshotSchema,
   DismissWorkerUpdateJobResponseSchema,
   RestartAutomaticWorkspacesRequestSchema,
   RestartAutomaticWorkspacesResultSchema,
-  RestartAutomaticWorkspacesResponseSchema,
   CreateTerminalSessionRequestSchema,
   UpdateTerminalSessionRequestSchema,
-  ListFileExplorerRequestSchema,
-  GetFileExplorerTreeRequestSchema,
-  GetFileExplorerFileRequestSchema,
-  GetFileExplorerMetadataRequestSchema,
   WriteFileExplorerRequestSchema,
   RenameFileExplorerRequestSchema,
   DeleteFileExplorerRequestSchema,
   CreateFileExplorerUploadRequestSchema,
-  UploadFileExplorerChunkRequestSchema,
-  CompleteFileExplorerUploadRequestSchema,
-  CancelFileExplorerUploadRequestSchema,
   ExecutionHostExecRequestSchema,
   ExecutionHostExecResponseSchema,
   WorkspaceExecRequestSchema,
@@ -72,12 +60,8 @@ export type RestartAutomaticWorkspacesRequest =
   z.infer<typeof RestartAutomaticWorkspacesRequestSchema>;
 export type RestartAutomaticWorkspacesResult =
   z.infer<typeof RestartAutomaticWorkspacesResultSchema>;
-export type RestartAutomaticWorkspacesResponse =
-  z.infer<typeof RestartAutomaticWorkspacesResponseSchema>;
 export type StartWorkerUpdatesResponse =
   z.infer<typeof StartWorkerUpdatesResponseSchema>;
-export type StartWorkerUpdatesRequest =
-  z.infer<typeof StartWorkerUpdatesRequestSchema>;
 export type WorkerUpdateJobsResponse =
   z.infer<typeof WorkerUpdateJobsResponseSchema>;
 export type WorkerUpdateJobSnapshotResponse =
@@ -89,31 +73,10 @@ export type DismissWorkerUpdateJobResponse =
  * Response from GET /api/config.
  */
 export interface AppConfig {
-  appName?: string;
-  version?: string;
   /** Whether remote-only mode is enabled */
   remoteOnly: boolean;
-  /** Current passkey-auth status for the requesting browser */
-  passkeyAuth?: PasskeyAuthStatusResponse;
   /** Public base path inferred from reverse-proxy headers, if any */
   publicBasePath: string | null;
-}
-
-export interface PasskeyAuthStatusResponse {
-  /** Whether passkey auth is enabled */
-  enabled?: boolean;
-  /** Whether a passkey is configured in the app */
-  passkeyConfigured: boolean;
-  /** Whether passkey enforcement is disabled by env */
-  passkeyDisabled: boolean;
-  /** Whether this browser currently needs a passkey session to access protected data */
-  passkeyRequired: boolean;
-  /** Whether the current browser holds a valid passkey session cookie */
-  authenticated: boolean;
-  /** Whether first owner setup is required */
-  bootstrapRequired?: boolean;
-  /** Whether owner passkey setup is required after passkey deletion */
-  ownerPasskeySetupRequired?: boolean;
 }
 
 /**
@@ -192,9 +155,7 @@ export type ExecutionHostWorkingDirectory = z.infer<typeof ExecutionHostWorkingD
 export type UpdateChatRequest = z.infer<typeof UpdateChatRequestSchema>;
 export type SendChatMessageRequest = z.infer<typeof SendChatMessageRequestSchema>;
 export type InterruptChatRequest = z.infer<typeof InterruptChatRequestSchema>;
-export type ReplyToChatPermissionRequest = z.infer<typeof ReplyToChatPermissionRequestSchema>;
 export type ReplyToChatQuestionRequest = z.infer<typeof ReplyToChatQuestionRequestSchema>;
-export type ReconnectChatRequest = z.infer<typeof ReconnectChatRequestSchema>;
 export type CreateWorkspaceRequest = z.infer<typeof CreateWorkspaceRequestSchema>;
 export type UpdateWorkspaceRequest = z.infer<typeof UpdateWorkspaceRequestSchema>;
 export type DeleteWorkspaceRequest = z.infer<typeof DeleteWorkspaceRequestSchema>;
@@ -208,19 +169,10 @@ export type WorkspaceExecResponse = z.infer<typeof WorkspaceExecResponseSchema>;
 export type ExecutionHostExecRequest = z.infer<typeof ExecutionHostExecRequestSchema>;
 export type ExecutionHostExecResponse = z.infer<typeof ExecutionHostExecResponseSchema>;
 
-export type ListChatsResponse = Chat[];
-
-export type ListFileExplorerRequest = z.input<typeof ListFileExplorerRequestSchema>;
-export type GetFileExplorerTreeRequest = z.input<typeof GetFileExplorerTreeRequestSchema>;
-export type GetFileExplorerFileRequest = z.input<typeof GetFileExplorerFileRequestSchema>;
-export type GetFileExplorerMetadataRequest = z.input<typeof GetFileExplorerMetadataRequestSchema>;
 export type WriteFileExplorerRequest = z.input<typeof WriteFileExplorerRequestSchema>;
 export type RenameFileExplorerRequest = z.input<typeof RenameFileExplorerRequestSchema>;
 export type DeleteFileExplorerRequest = z.input<typeof DeleteFileExplorerRequestSchema>;
 export type CreateFileExplorerUploadRequest = z.input<typeof CreateFileExplorerUploadRequestSchema>;
-export type UploadFileExplorerChunkRequest = z.input<typeof UploadFileExplorerChunkRequestSchema>;
-export type CompleteFileExplorerUploadRequest = z.input<typeof CompleteFileExplorerUploadRequestSchema>;
-export type CancelFileExplorerUploadRequest = z.input<typeof CancelFileExplorerUploadRequestSchema>;
 
 export interface FileExplorerListData {
   directory: string;
@@ -329,51 +281,6 @@ export interface WorkspaceFileUploadCancelResponse extends FileExplorerUploadCan
   workspaceId: string;
 }
 
-export interface ExecutionHostFileListResponse extends FileExplorerListData {
-  serverId: string;
-}
-
-export interface ExecutionHostFileTreeResponse extends FileExplorerTreeData {
-  serverId: string;
-}
-
-export interface ExecutionHostFileReadResponse extends FileExplorerReadData {
-  serverId: string;
-}
-
-export interface ExecutionHostFileMetadataResponse extends FileExplorerMetadataData {
-  serverId: string;
-}
-
-export interface ExecutionHostFileWriteResponse extends FileExplorerWriteData {
-  serverId: string;
-}
-
-export interface ExecutionHostFileRenameResponse extends FileExplorerRenameData {
-  serverId: string;
-}
-
-export interface ExecutionHostFileDeleteResponse extends FileExplorerDeleteData {
-  serverId: string;
-}
-
-export interface ExecutionHostFileUploadCreateResponse extends FileExplorerUploadCreateData {
-  serverId: string;
-}
-
-export interface ExecutionHostFileUploadChunkResponse extends FileExplorerUploadChunkData {
-  serverId: string;
-}
-
-export interface ExecutionHostFileUploadCompleteResponse extends FileExplorerUploadCompleteData {
-  serverId: string;
-}
-
-export interface ExecutionHostFileUploadCancelResponse extends FileExplorerUploadCancelData {
-  success: true;
-  serverId: string;
-}
-
 export interface FileExplorerConflictResponse {
   error: "file_conflict";
   message: string;
@@ -410,16 +317,6 @@ export interface ErrorResponse {
   error: string;
   /** Human-readable error description */
   message: string;
-}
-
-/**
- * Response from GET /api/health endpoint.
- */
-export interface HealthResponse {
-  /** Always true when server is responding */
-  healthy: boolean;
-  /** Server version string */
-  version: string;
 }
 
 /**

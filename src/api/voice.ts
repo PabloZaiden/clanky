@@ -137,7 +137,6 @@ const voiceBaseRoutes = defineRoutes({
     description: "Read only the saved shared Voice provider API key. Returns JSON { \"apiKey\": string | null }.",
     operations: {
       GET: {
-        description: "Read only the saved shared Voice provider API key. Returns JSON { \"apiKey\": string | null }.",
         requestSchema: undefined,
         querySchema: undefined,
         responseSchema: VoiceApiKeyResponseSchema,
@@ -160,7 +159,6 @@ const voiceBaseRoutes = defineRoutes({
     description: "Read only the saved dedicated Live Voice API key (used when live.useVoiceProvider is false; otherwise read GET /api/voice/settings/api-key). Returns JSON { \"apiKey\": string | null }.",
     operations: {
       GET: {
-        description: "Read only the saved dedicated Live Voice API key (used when live.useVoiceProvider is false; otherwise read GET /api/voice/settings/api-key). Returns JSON { \"apiKey\": string | null }.",
         requestSchema: undefined,
         querySchema: undefined,
         responseSchema: VoiceApiKeyResponseSchema,

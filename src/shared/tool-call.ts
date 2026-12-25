@@ -299,20 +299,6 @@ export function mergeToolCallDisplayData(
   return toToolCallRecord(mergeToolCallRecord(existing, incoming));
 }
 
-export function upsertToolCallRecord<T extends ToolCallRecord>(
-  toolCalls: T[],
-  incoming: T,
-): T[] {
-  const existingIndex = toolCalls.findIndex((toolCall) => toolCall.id === incoming.id);
-  if (existingIndex === -1) {
-    return sortToolCalls([...toolCalls, incoming]);
-  }
-
-  const nextToolCalls = [...toolCalls];
-  nextToolCalls[existingIndex] = mergeToolCallRecord(nextToolCalls[existingIndex], incoming);
-  return sortToolCalls(nextToolCalls);
-}
-
 export function mergeToolCallRecords<T extends ToolCallRecord>(
   existing: T[],
   incoming: T[],
@@ -322,17 +308,4 @@ export function mergeToolCallRecords<T extends ToolCallRecord>(
     merged.set(toolCall.id, mergeToolCallRecord(merged.get(toolCall.id), toolCall));
   }
   return sortToolCalls(Array.from(merged.values()));
-}
-
-export function reconcileToolCallRecords<T extends ToolCallRecord>(
-  existing: T[],
-  incoming: T[],
-): T[] {
-  const existingById = mergeToolCallRecordMap(existing);
-  const reconciled = new Map<string, T>();
-  for (const toolCall of incoming) {
-    const current = reconciled.get(toolCall.id) ?? existingById.get(toolCall.id);
-    reconciled.set(toolCall.id, mergeToolCallRecord(current, toolCall));
-  }
-  return sortToolCalls(Array.from(reconciled.values()));
 }

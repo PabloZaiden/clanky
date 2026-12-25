@@ -112,9 +112,6 @@ export function applyTranscriptStreamEvent(
       const existingIndex = current.messages.findIndex(
         (message) => message.id === event.messageId,
       );
-      if (existingIndex < 0 && event.baseLength !== 0) {
-        return { transcript: current, gapDetected: true };
-      }
       const existingContent = existingIndex < 0
         ? ""
         : current.messages[existingIndex]!.content;
@@ -170,9 +167,6 @@ export function applyTranscriptStreamEvent(
       const existingIndex = current.logs.findIndex(
         (logEntry) => logEntry.id === event.logId,
       );
-      if (existingIndex < 0 && event.baseLength !== 0) {
-        return { transcript: current, gapDetected: true };
-      }
       const existingContent = existingIndex < 0
         ? ""
         : current.logs[existingIndex]!.details?.["responseContent"];

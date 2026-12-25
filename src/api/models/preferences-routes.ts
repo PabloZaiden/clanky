@@ -181,7 +181,6 @@ export const preferencesRoutes = defineRoutes({
     description: "Read only the saved notification webhook URL. Returns JSON { \"webhookUrl\": string | null }.",
     operations: {
       GET: {
-        description: "Read only the saved notification webhook URL. Returns JSON { \"webhookUrl\": string | null }.",
         requestSchema: undefined, querySchema: undefined,
         responseSchema: AgentNotificationWebhookUrlSchema,
         automation: { policy: "read" },

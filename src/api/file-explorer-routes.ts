@@ -27,7 +27,6 @@ import {
   fileExplorerService,
   type FileExplorerTarget,
 } from "../core/file-explorer-service";
-import { isFileExplorerConflictError } from "../core/file-explorer-errors";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { domainErrorResponse, errorResponse } from "./helpers";
 import {
@@ -99,47 +98,32 @@ function mapFileExplorerError(
     return error;
   }
 
-  if (isFileExplorerConflictError(error)) {
-    return domainErrorResponse(error, {
-      policy: "file-explorer",
-      fallback: {
-        error: "file_conflict",
-        message: "The file changed since it was loaded.",
-        status: 409,
+  return domainErrorResponse(error, {
+    policy: "file-explorer",
+    mappings: {
+      invalid_path: {
+        status: 400,
+        error: config.invalidPathError,
       },
-    });
-  }
-
-  if (isDomainError(error)) {
-    return domainErrorResponse(error, {
-      policy: "file-explorer",
-      mappings: {
-        invalid_path: {
-          status: 400,
-          error: config.invalidPathError,
-        },
-        operation_failed: {
-          status: 500,
-          error: config.internalError,
-        },
-        root_not_mutable: {
-          status: 400,
-          error: config.invalidPathError,
-        },
-        upload_session_target_mismatch: {
-          status: 400,
-          error: "invalid_upload_state",
-        },
-      },
-      fallback: {
-        error: config.internalError,
-        message: "File explorer operation failed",
+      operation_failed: {
         status: 500,
+        error: config.internalError,
       },
-    });
-  }
-
-  return errorResponse(config.internalError, "File explorer operation failed", 500);
+      root_not_mutable: {
+        status: 400,
+        error: config.invalidPathError,
+      },
+      upload_session_target_mismatch: {
+        status: 400,
+        error: "invalid_upload_state",
+      },
+    },
+    fallback: {
+      error: config.internalError,
+      message: "File explorer operation failed",
+      status: 500,
+    },
+  });
 }
 
 function createRouteLogger(config: FileExplorerRouteConfig) {

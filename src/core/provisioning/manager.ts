@@ -78,7 +78,6 @@ export class ProvisioningManager {
       existingWorkerEnrollmentId,
       workerEnrollmentRoute,
       workerRelayName,
-      workerHostAddress,
       workspaceWorkerEnrollmentId,
     } = target;
     const automaticWorker = target.ownership.workerEnrollment === "new"
@@ -123,10 +122,6 @@ export class ProvisioningManager {
             : {}),
           ...(workerEnrollmentRoute ? { workerEnrollmentRoute } : {}),
           ...(workerRelayName ? { workerRelayName } : {}),
-          ...(workerHostAddress ? { workerHostAddress } : {}),
-          ...(workerHostAddress && options.workerHostAddressManual
-            ? { workerHostAddressManual: true }
-            : {}),
           repoUrl: normalizeOptionalValue(options.repoUrl),
           basePath: options.basePath.trim(),
           devcontainerSubpath: normalizeOptionalValue(options.devcontainerSubpath),

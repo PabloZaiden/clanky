@@ -166,15 +166,3 @@ export type WorkerProviderAuthOperationResult =
   | ProviderAuthStatus[]
   | ProviderAuthSessionSnapshot
   | { cancelled: true };
-
-export function isProviderAuthTerminalState(state: ProviderAuthSessionState): boolean {
-  return state === "completed" || state === "failed" || state === "expired" || state === "cancelled";
-}
-
-export function formatProviderAuthAccountLabel(account?: ProviderAuthAccountSummary | null): string | null {
-  if (!account) return null;
-  if (account.login && account.host && account.host !== "github.com") {
-    return `${account.login} (${account.host})`;
-  }
-  return account.login ?? account.email ?? account.authMethod ?? null;
-}

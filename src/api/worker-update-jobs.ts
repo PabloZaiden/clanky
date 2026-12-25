@@ -68,7 +68,6 @@ export const workerUpdateRoutes = defineRoutes({
       try {
         const validation = await parseAndValidate(StartWorkerUpdatesRequestSchema, req, {
           allowEmptyBody: true,
-          emptyBodyValue: {},
         });
         if (!validation.success) return validation.response;
         const result = await workerUpdateManager.startWorkerUpdates({

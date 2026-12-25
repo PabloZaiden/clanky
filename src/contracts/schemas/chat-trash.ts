@@ -41,8 +41,6 @@ export const TrashedChatSchema = z.object({
 
 export const PurgeChatTrashRequestSchema = z.object({}).strict();
 
-export type PurgeChatTrashRequest = z.infer<typeof PurgeChatTrashRequestSchema>;
-
 export const ChatTrashPageSchema = z.object({
   items: z.array(TrashedChatSchema),
   nextCursor: z.string().nullable(),

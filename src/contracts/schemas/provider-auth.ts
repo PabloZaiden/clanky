@@ -79,10 +79,6 @@ export const ProviderAuthSessionSnapshotSchema = z.object({
   error: z.string().max(4_000).nullable().optional(),
 }).strict();
 
-export const CheckExecutionHostProviderAuthRequestSchema = z.object({
-  providers: z.array(ProviderIdSchema).min(1).max(AGENT_PROVIDER_IDS.length).optional(),
-}).strict();
-
 export const StartProviderAuthSessionRequestSchema = z.discriminatedUnion("method", [
   z.object({
     providerID: z.literal("copilot"),

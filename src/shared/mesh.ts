@@ -27,8 +27,6 @@ export type MeshTransport = (typeof MESH_TRANSPORTS)[number];
 export const MESH_DIRECT_TLS_TRUST_MODES = ["none", "system", "pinned"] as const;
 export type MeshDirectTlsTrustMode =
   (typeof MESH_DIRECT_TLS_TRUST_MODES)[number];
-export const MESH_PEER_ROUTE_KINDS = ["direct", "relay"] as const;
-export type MeshPeerRouteKind = (typeof MESH_PEER_ROUTE_KINDS)[number];
 export const MESH_INSTANCE_NAME_MAX_LENGTH = 64;
 export const MESH_WORKER_KILL_REQUEST_TTL_MS = 60_000;
 export const MESH_RUNTIME_SNAPSHOT_HEADER =
@@ -197,16 +195,8 @@ export interface MeshWorkerStatus {
   };
 }
 
-export type MeshStatusRecord = MeshControllerStatus | MeshWorkerStatus;
-
 export function getMeshWorkerDisplayName(
   worker: Pick<MeshWorkerRegistration, "displayName" | "workerInstanceName" | "workerNodeId">,
 ): string {
   return worker.displayName?.trim() || worker.workerInstanceName?.trim() || worker.workerNodeId;
-}
-
-export function isMeshWorkerStatus(
-  status: MeshStatusRecord,
-): status is MeshWorkerStatus {
-  return "controllerCount" in status;
 }

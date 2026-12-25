@@ -3,7 +3,6 @@ import {
   WORKSPACE_MCP_AUTH_MODES,
   WORKSPACE_MCP_OAUTH_MODES,
   WORKSPACE_MCP_STATUSES,
-  WORKSPACE_MCP_TRANSACTION_STATES,
   WORKSPACE_MCP_TRANSPORTS,
 } from "@/shared/workspace-mcp";
 
@@ -182,45 +181,6 @@ export const CompleteWorkspaceMcpOAuthRequestSchema = z.object({
   "Provide a confirmation code, pasted redirect URL, or authorization code.",
 );
 
-export const CompleteWorkspaceMcpOAuthManualRequestSchema = z.object({
-  transactionId: z.string().trim().min(1).max(128),
-  input: z.string().trim().min(1).max(16384),
-}).strict();
-
-export const ConfirmWorkspaceMcpOAuthRequestSchema = z.object({
-  transactionId: z.string().trim().min(1).max(128),
-  confirmationCode: z.string().trim().min(4).max(32),
-}).strict();
-
-export const CancelWorkspaceMcpOAuthRequestSchema = z.object({
-  transactionId: z.string().trim().min(1).max(128),
-}).strict();
-
-export const WorkspaceMcpToolSummarySchema = z.object({
-  name: z.string().min(1),
-  description: z.string().optional(),
-});
-
-export const WorkspaceMcpDiscoveryResultSchema = z.object({
-  reachable: z.boolean(),
-  authRequired: z.boolean(),
-  recommendedAuthMode: z.enum(WORKSPACE_MCP_AUTH_MODES),
-  resource: z.string().optional(),
-  issuer: z.string().optional(),
-  authorizationEndpoint: z.string().optional(),
-  tokenEndpoint: z.string().optional(),
-  deviceAuthorizationEndpoint: z.string().optional(),
-  registrationEndpoint: z.string().optional(),
-  scopesSupported: z.array(z.string()).optional(),
-  supportsDynamicRegistration: z.boolean(),
-  supportsDeviceCode: z.boolean(),
-  tools: z.array(WorkspaceMcpToolSummarySchema).optional(),
-  error: z.string().optional(),
-});
-
-export const WorkspaceMcpStatusSchema = z.enum(WORKSPACE_MCP_STATUSES);
-export const WorkspaceMcpTransactionStateSchema = z.enum(WORKSPACE_MCP_TRANSACTION_STATES);
-
 export const WorkspaceMcpStoredCredentialsSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("none") }).strict(),
   z.object({ kind: z.literal("bearer"), token: z.string() }).strict(),
@@ -243,8 +203,6 @@ export const WorkspaceMcpCredentialsResponseSchema = z.object({
   transport: z.enum(WORKSPACE_MCP_TRANSPORTS),
   credentials: WorkspaceMcpStoredCredentialsSchema.nullable(),
 }).strict();
-
-export type WorkspaceMcpCredentialsResponse = z.infer<typeof WorkspaceMcpCredentialsResponseSchema>;
 
 /**
  * Worker-side remote MCP execution operations (local or signed Mesh worker RPC).
@@ -355,9 +313,5 @@ export const WorkerMcpProxyRefreshResultSchema = z.discriminatedUnion("ok", [
 
 export type CreateWorkspaceMcpServerRequest = z.infer<typeof CreateWorkspaceMcpServerRequestSchema>;
 export type UpdateWorkspaceMcpServerRequest = z.infer<typeof UpdateWorkspaceMcpServerRequestSchema>;
-export type DiscoverWorkspaceMcpRequest = z.infer<typeof DiscoverWorkspaceMcpRequestSchema>;
 export type StartWorkspaceMcpOAuthRequest = z.infer<typeof StartWorkspaceMcpOAuthRequestSchema>;
 export type CompleteWorkspaceMcpOAuthRequest = z.infer<typeof CompleteWorkspaceMcpOAuthRequestSchema>;
-export type CompleteWorkspaceMcpOAuthManualRequest = z.infer<typeof CompleteWorkspaceMcpOAuthManualRequestSchema>;
-export type ConfirmWorkspaceMcpOAuthRequest = z.infer<typeof ConfirmWorkspaceMcpOAuthRequestSchema>;
-export type CancelWorkspaceMcpOAuthRequest = z.infer<typeof CancelWorkspaceMcpOAuthRequestSchema>;

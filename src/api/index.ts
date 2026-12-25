@@ -106,28 +106,3 @@ export const apiRoutes = defineRoutes({
   ...withApiUserContext(withResourceReads(withUnifiedWorkspaceResources(nativeApiRoutes))),
   ...workspaceClientInternalRoutes,
 });
-
-// Re-export individual route modules
-export * from "./helpers";
-export * from "./models";
-export * from "./settings";
-export * from "./git";
-export * from "./workspaces";
-export * from "./terminal-sessions";
-export * from "./websocket";
-export * from "./provisioning";
-export * from "./worker-update-jobs";
-export * from "./chats/index";
-export * from "./trash";
-export * from "./stats";
-export * from "./automations";
-export * from "./previews";
-export * from "./mesh";
-export * from "./mesh-relay";
-export * from "./workspace-worker-enrollments";
-export * from "./execution-hosts";
-export * from "./execution-host-files";
-export * from "./voice";
-export * from "./live-voice";
-export * from "./control-ui-actions";
-export * from "./collaboration";

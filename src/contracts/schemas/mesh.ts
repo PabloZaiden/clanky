@@ -282,11 +282,7 @@ export const UpdateMeshWorkerDisplayNameSchema = z.object({
 }).strict();
 
 export type CreateMeshEnrollmentTokenRequest = z.infer<typeof CreateMeshEnrollmentTokenRequestSchema>;
-export type CreateWorkspaceWorkerEnrollmentRequest = z.infer<
-  typeof CreateWorkspaceWorkerEnrollmentRequestSchema
->;
 export type UpdateMeshInstanceNameRequest = z.infer<typeof UpdateMeshInstanceNameSchema>;
-export type UpdateMeshWorkerDisplayNameRequest = z.infer<typeof UpdateMeshWorkerDisplayNameSchema>;
 export type UpdateMeshEndpointRequest = z.infer<typeof UpdateMeshEndpointSchema>;
 export type RevokeMeshWorkerRequest = z.infer<typeof RevokeMeshWorkerRequestSchema>;
 export type EnrollMeshWorkerRequest = z.infer<typeof EnrollMeshWorkerRequestSchema>;

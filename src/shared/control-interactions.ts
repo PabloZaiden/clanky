@@ -17,7 +17,6 @@ export const ControlConfirmationSchema = z.object({
   description: ControlConfirmationDescriptionSchema,
   expiresAt: z.number().int().positive(),
 }).strict();
-export type ControlConfirmation = z.infer<typeof ControlConfirmationSchema>;
 
 export const ControlClientActionSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("get_context") }).strict(),

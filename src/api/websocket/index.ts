@@ -16,12 +16,6 @@
  */
 
 export type { WebSocketData } from "./types";
-export {
-  startTerminalBridge,
-  sendTerminalAuthError,
-} from "./terminal";
-export { open, close, error, activeConnections, MAX_CONNECTIONS } from "./connection";
-export { createMessageHandler } from "./message-handler";
 
 import { open, close, error } from "./connection";
 import { createMessageHandler } from "./message-handler";

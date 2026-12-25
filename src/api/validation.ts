@@ -21,7 +21,6 @@ export type ValidationResult<T> =
 
 export interface ParseAndValidateOptions {
   allowEmptyBody?: boolean;
-  emptyBodyValue?: unknown;
   maxBodyBytes?: number;
 }
 
@@ -57,19 +56,7 @@ export function validateRequest<T>(
  * Combines multiple errors into a single message.
  */
 function formatZodError(error: ZodError): string {
-  const issues = error.issues;
-
-  if (issues.length === 1 && issues[0]) {
-    const issue = issues[0];
-    const path = issue.path.join(".");
-    if (path) {
-      return `${path}: ${issue.message}`;
-    }
-    return issue.message;
-  }
-
-  // Multiple errors - combine them
-  return issues
+  return error.issues
     .map((issue) => {
       const path = issue.path.join(".");
       if (path) {
@@ -182,7 +169,7 @@ export async function parseAndValidate<T>(
     if (!options?.allowEmptyBody) {
       return { success: false, response: invalidJsonResponse() };
     }
-    return validateRequest(schema, options.emptyBodyValue ?? {});
+    return validateRequest(schema, {});
   }
 
   let body: unknown;

@@ -115,13 +115,11 @@ export const crudRoutes = defineRoutes({
         partialResults: { header: "X-Clanky-Partial" },
         description: "List workspace summaries.",
         requestSchema: undefined,
-        querySchema: SensitiveQuerySchema,
         automation: { policy: "read" },
       },
       POST: {
         delegation: workspaceAdministrationOperation("workspace", "workspace-create"),
         description: "Create a workspace on an explicitly selected execution host or dedicated worker enrollment.",
-        requestSchema: CreateWorkspaceRequestSchema,
         querySchema: WorkspaceControllerQuerySchema,
         automation: { policy: "confirm", reason: "May prepare repositories or grant Clanky context access." },
       },
@@ -209,14 +207,11 @@ export const crudRoutes = defineRoutes({
         delegation: workspaceOperation("workspace"),
         description: "Read workspace details and scratchpad.",
         requestSchema: undefined,
-        querySchema: SensitiveQuerySchema,
         automation: { policy: "read" },
       },
       PUT: {
         delegation: { ...workspaceOperation("workspace"), action: "scratchpad" },
         description: "Update workspace details, execution host, adapter, privacy, or scratchpad.",
-        requestSchema: UpdateWorkspaceRequestSchema,
-        querySchema: SensitiveQuerySchema,
         automation: { policy: "confirm", reason: "May change execution authority or grant Clanky context access." },
       },
       DELETE: {
@@ -271,7 +266,6 @@ export const crudRoutes = defineRoutes({
       log.debug("DELETE /api/workspaces/:id", { workspaceId: id });
       const validation = await parseAndValidate(DeleteWorkspaceRequestSchema, req, {
         allowEmptyBody: true,
-        emptyBodyValue: {},
       });
 
       if (!validation.success) {
