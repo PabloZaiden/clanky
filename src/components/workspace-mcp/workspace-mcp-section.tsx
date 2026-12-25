@@ -233,7 +233,7 @@ export function WorkspaceMcpSection({ workspaceId }: { workspaceId: string }) {
                           type="button"
                           size="sm"
                           variant="ghost"
-                          disabled={rowBusy}
+                          disabled={busyServerId !== null}
                           onClick={() => void handleDisconnect(server)}
                         >
                           Disconnect
@@ -243,7 +243,7 @@ export function WorkspaceMcpSection({ workspaceId }: { workspaceId: string }) {
                         type="button"
                         size="sm"
                         variant="ghost"
-                        disabled={!workerReady || rowBusy}
+                        disabled={!workerReady || busyServerId !== null}
                         loading={rowBusy}
                         onClick={() => void handleVerify(server)}
                       >

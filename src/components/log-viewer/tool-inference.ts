@@ -149,9 +149,9 @@ function getStringArray(value: unknown): string[] | undefined {
 function countPatchLines(lines: string[]): Pick<ApplyPatchFileSection, "additions" | "deletions"> {
   return lines.reduce(
     (counts, line) => {
-      if (line.startsWith("+") && !line.startsWith("+++")) {
+      if (line.startsWith("+")) {
         counts.additions += 1;
-      } else if (line.startsWith("-") && !line.startsWith("---")) {
+      } else if (line.startsWith("-")) {
         counts.deletions += 1;
       }
       return counts;

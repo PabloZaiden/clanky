@@ -259,6 +259,7 @@ export function ComposeWorkspaceView(props: ComposeWorkspaceViewProps) {
                 setWorkspaceServerSettingsValid(isValid);
               }}
               onTest={handleTestWorkspaceConnection}
+              testDirectory={workspaceDirectory.trim()}
               testing={workspaceTesting}
               remoteOnly={workspaceControllerId ? false : dashboardData.remoteOnly}
             >

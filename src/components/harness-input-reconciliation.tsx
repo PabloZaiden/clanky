@@ -140,8 +140,13 @@ class HarnessInputReconciliationController {
       }
     }
 
-    for (const inputId of this.statuses.keys()) {
-      if (!this.inputs.has(inputId)) this.setStatus(inputId, undefined);
+    for (const [inputId, status] of this.statuses) {
+      const receipt = this.inputs.get(inputId);
+      if (!receipt) {
+        this.setStatus(inputId, undefined);
+      } else if (status.error?.kind === "reconciliation" && !this.isUnresolved(inputId)) {
+        this.setStatus(inputId, { admission: receipt.admission, checking: false });
+      }
     }
 
     for (const inputId of this.inputs.keys()) {

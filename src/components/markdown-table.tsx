@@ -24,27 +24,21 @@ function serializeInlineCode(value: string): string {
   return needsPadding ? `${fence} ${normalized} ${fence}` : `${fence}${normalized}${fence}`;
 }
 
-function serializeCellNode(node: Node): string {
-  if (node.nodeType === Node.TEXT_NODE) {
-    return escapeMarkdownTableText((node.textContent ?? "").replace(/\r?\n+/g, " "));
-  }
-  if (node.nodeType !== Node.ELEMENT_NODE) {
-    return "";
-  }
-  const element = node as HTMLElement;
-  const tagName = element.tagName.toUpperCase();
-  if (tagName === "BR") {
-    return " ";
-  }
-  if (tagName === "CODE") {
-    return serializeInlineCode(element.textContent ?? "");
-  }
-  return Array.from(element.childNodes).map(serializeCellNode).join("");
-}
-
 function formatMarkdownTableCell(cell: HTMLTableCellElement): string {
-  const serialized = Array.from(cell.childNodes).map(serializeCellNode).join("");
-  return serialized.replace(/\s+/g, " ").trim();
+  let serialized = "";
+  function append(node: Node) {
+    if (node.nodeName === "CODE") {
+      serialized += serializeInlineCode(node.textContent ?? "");
+    } else if (node.nodeType === Node.TEXT_NODE || node.nodeName === "BR") {
+      const text = node.nodeName === "BR" ? " " : node.textContent ?? "";
+      const normalized = text.replace(/\s+/g, " ");
+      serialized += escapeMarkdownTableText(serialized.endsWith(" ") ? normalized.trimStart() : normalized);
+    } else {
+      node.childNodes.forEach(append);
+    }
+  }
+  append(cell);
+  return serialized.trim();
 }
 
 function getColumnAlignment(cell: HTMLTableCellElement | undefined): string {

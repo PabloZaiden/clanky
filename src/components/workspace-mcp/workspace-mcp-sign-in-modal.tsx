@@ -21,6 +21,7 @@ import type {
   WorkspaceMcpOAuthTransactionStatus,
   WorkspaceMcpServer,
 } from "@/shared/workspace-mcp";
+import { ApiError } from "../../lib/api-error";
 import {
   cancelWorkspaceMcpOAuthTransaction,
   completeWorkspaceMcpOAuth,
@@ -159,6 +160,12 @@ export function WorkspaceMcpSignInModal({
     const intervalMs = Math.max(2000, Math.min((session.intervalSeconds ?? 2) * 1000, 5000));
     let cancelled = false;
 
+    function failSignIn(message: string): void {
+      activeTxRef.current = null;
+      setSession(null);
+      setError(message);
+    }
+
     const timer = window.setInterval(async () => {
       try {
         const next = await getWorkspaceMcpOAuthTransaction(
@@ -166,7 +173,7 @@ export function WorkspaceMcpSignInModal({
           server.id,
           session.transactionId,
         );
-        if (cancelled) return;
+        if (cancelled || activeTxRef.current?.transactionId !== session.transactionId) return;
         setStatus(next);
         if (next.state === "completed") {
           completedRef.current = true;
@@ -175,11 +182,14 @@ export function WorkspaceMcpSignInModal({
           onConnected(next.server);
           onClose();
         } else if (next.state === "failed" || next.state === "expired") {
-          activeTxRef.current = null;
-          setError(next.error ?? (next.state === "expired" ? "Sign-in expired." : "Sign-in failed."));
+          failSignIn(next.error ?? (next.state === "expired" ? "Sign-in expired." : "Sign-in failed."));
         }
-      } catch {
-        // Ignore transient poll errors while waiting for browser/device auth.
+      } catch (failure) {
+        if (cancelled || activeTxRef.current?.transactionId !== session.transactionId) return;
+        if (failure instanceof ApiError && failure.status === 404) {
+          failSignIn(failure.message);
+        }
+        // Transient failures retry on the next poll.
       }
     }, intervalMs);
 

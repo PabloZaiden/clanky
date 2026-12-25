@@ -138,6 +138,8 @@ export function WorkspaceMcpServerEditorModal({
   const [url, setUrl] = useState("");
   const [enabled, setEnabled] = useState(true);
   const [authMode, setAuthMode] = useState<WorkspaceMcpAuthMode>("oauth");
+  const requiresFreshCredentials = !isEditing || server.transport !== "http" || server.authMode !== authMode;
+  const canKeepCredentials = !requiresFreshCredentials && server.hasCredentials;
 
   // Local stdio fields
   const [command, setCommand] = useState("");
@@ -263,10 +265,7 @@ export function WorkspaceMcpServerEditorModal({
     try {
       const result = await discoverWorkspaceMcpServer(workspaceId, trimmedUrl);
       setDiscovery(result);
-      if (!name.trim()) {
-        const inferred = inferServerNameFromUrl(trimmedUrl);
-        if (inferred) setName(inferred);
-      }
+      setName((current) => current.trim() ? current : inferServerNameFromUrl(trimmedUrl));
       if (!result.reachable && result.error) {
         setError(result.error);
         return;
@@ -492,7 +491,6 @@ export function WorkspaceMcpServerEditorModal({
     }
 
     const credentials = buildCredentialsPayload();
-    const requiresFreshCredentials = !isEditing || server.transport !== "http" || server.authMode !== authMode;
     if (requiresFreshCredentials) {
       if (authMode === "bearer" && !credentials?.bearerToken) {
         setError("Enter a bearer token.");
@@ -716,7 +714,11 @@ export function WorkspaceMcpServerEditorModal({
                   required
                   placeholder="https://mcp.example.com/mcp"
                   value={url}
-                  onChange={(event) => setUrl(event.currentTarget.value)}
+                  onChange={(event) => {
+                    setUrl(event.currentTarget.value);
+                    setDiscovery(null);
+                    setError(null);
+                  }}
                   disabled={saving || discovering}
                 />
               </div>
@@ -804,12 +806,12 @@ export function WorkspaceMcpServerEditorModal({
                 />
                 <TextField
                   id="mcp-basic-pat"
-                  label={isEditing && server.hasCredentials ? "Password / Token (leave blank to keep)" : "Password / Token"}
+                  label={canKeepCredentials ? "Password / Token (leave blank to keep)" : "Password / Token"}
                   type="password"
                   value={pat}
                   onChange={(event) => setPat(event.currentTarget.value)}
                   disabled={saving}
-                  required={!isEditing || !server.hasCredentials}
+                  required={!canKeepCredentials}
                   {...PASSWORD_INPUT_PROPS}
                 />
               </div>
@@ -818,12 +820,12 @@ export function WorkspaceMcpServerEditorModal({
             {authMode === "bearer" ? (
               <TextField
                 id="mcp-bearer-token"
-                label={isEditing && server.hasCredentials ? "Bearer Token (leave blank to keep)" : "Bearer Token"}
+                label={canKeepCredentials ? "Bearer Token (leave blank to keep)" : "Bearer Token"}
                 type="password"
                 value={bearerToken}
                 onChange={(event) => setBearerToken(event.currentTarget.value)}
                 disabled={saving}
-                required={!isEditing || !server.hasCredentials}
+                required={!canKeepCredentials}
                 {...PASSWORD_INPUT_PROPS}
               />
             ) : null}
@@ -845,7 +847,7 @@ export function WorkspaceMcpServerEditorModal({
                     </div>
                     <div className="min-w-0 flex-1">
                       <TextField
-                        label={isEditing && server.hasCredentials ? "Value (leave blank to keep)" : "Value"}
+                        label={canKeepCredentials ? "Value (leave blank to keep)" : "Value"}
                         type="password"
                         value={row.value}
                         onChange={(event) => setHeaderRows((current) => current.map((item) => (
