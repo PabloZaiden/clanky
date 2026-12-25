@@ -289,6 +289,11 @@
   width: auto;
 }
 
+/* Align clickable header title text with the main header edge when it is the leading element. */
+.wapp-main-header-title:has(> h1:first-child > .clanky-header-title-button) {
+  margin-left: -6px;
+}
+
 .tool-json-highlight .hljs {
   color: inherit;
 }

@@ -12,7 +12,7 @@ import type { TranscriptMessage } from "@/shared";
 import { formatTime } from "./utils";
 
 const MIN_TURNS_FOR_MINIMAP = 3;
-const MIN_SHELL_WIDTH_PX = 640;
+const MIN_SHELL_WIDTH_PX = 280;
 const MIN_CONTAINER_HEIGHT_PX = 240;
 const MIN_OVERFLOW_PX = 120;
 const PREVIEW_MAX_CHARS = 120;
