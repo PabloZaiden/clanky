@@ -85,6 +85,7 @@ export interface ShellMainContentProps {
   workspacesLoading: boolean;
   workspacesSaving: boolean;
   workspaceError: string | null;
+  workspacesInitialLoadError: string | null;
 
   // Selections
   selectedChat: Chat | null;
@@ -843,6 +844,9 @@ function renderMainContent(props: ShellMainContentProps) {
       automations={automations.automations}
       workspaceGroups={workspaceGroups}
       sidebarWorkspaceGroups={sidebarWorkspaceGroups}
+      workspacesLoading={props.workspacesLoading}
+      workspacesLoadError={props.workspacesInitialLoadError}
+      onRetryWorkspaces={props.refreshWorkspaces}
       onNavigate={navigateWithinShell}
       provisioningJobs={props.provisioning.jobs}
       onDismissAllProvisioningJobs={props.provisioning.dismissAllJobs}
@@ -892,12 +896,6 @@ export function AppRouteContent(props: ShellMainContentProps) {
     <Page layout={fullViewport ? "full" : "padded"}>
       {readOnly ? <p role="status" className="shrink-0 px-3 py-2 text-sm text-gray-500 dark:text-gray-400">Read-only workspace</p> : null}
       <WorkspaceConnectionsNotice />
-      {props.shellErrors.length > 0 && (
-        <ErrorState
-          title="Some app data could not be loaded"
-          description={props.shellErrors.join(" · ")}
-        />
-      )}
       {props.missingRouteTarget ? (
         <LoadingState title="Returning home" />
       ) : fullViewport

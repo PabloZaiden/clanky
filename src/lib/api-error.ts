@@ -31,6 +31,10 @@ export function isApiErrorCode<TCode extends string>(
   return error instanceof ApiError && error.code === code;
 }
 
+export function isTransientGatewayError(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 502 || error.status === 503 || error.status === 504);
+}
+
 export async function parseApiError(response: Response, fallbackMessage: string): Promise<ApiError> {
   let data: ApiErrorResponse = {};
   let parseCause: unknown;

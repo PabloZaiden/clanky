@@ -301,7 +301,6 @@ function ApiConnectionsNotice() {
     realtime: { resources: ["workspace-connections"] },
   });
   const unavailable = query.data?.filter(isControllerUnavailable);
-  if (query.error) return <ErrorState title="Controller connection status unavailable" description={String(query.error)} />;
   if (!unavailable?.length) return null;
   return <ErrorState title="Some shared workspaces are unavailable"
     description={`${unavailable.map((entry) => entry.connection.name ?? "Shared controller").join(", ")}. Results are incomplete. Reconnect in Settings > Collaboration.`} />;

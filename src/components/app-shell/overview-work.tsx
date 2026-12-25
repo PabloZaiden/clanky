@@ -1,6 +1,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { DataList, ErrorState, LoadingState, type ActionMenuItem, type WebAppRoute } from "@pablozaiden/webapp/web";
 import type { Automation, Chat, Workspace } from "@/shared";
+import { isTransientGatewayError } from "../../lib/api-error";
 import {
   buildActiveWorkSidebarItems,
   buildChatHistorySidebarItems,
@@ -35,6 +36,9 @@ export function OverviewWork({
   const [openSwipeId, setOpenSwipeId] = useState<string | null>(null);
   const approvals = usePendingControlRequests();
   const approvalsInitiallyLoading = approvals.loading && approvals.data === undefined;
+  const approvalsInitialLoadError = approvals.data === undefined && approvals.error && !isTransientGatewayError(approvals.error)
+    ? approvals.error
+    : undefined;
   const activeItems = useMemo(
     () => buildActiveWorkSidebarItems(sidebarWorkspaceGroups, {
       executionHostNodes,
@@ -65,9 +69,9 @@ export function OverviewWork({
 
   return (
     <>
-      {hasAttentionItems || approvalsInitiallyLoading || approvals.error ? (
+      {hasAttentionItems || approvalsInitiallyLoading || approvalsInitialLoadError ? (
         <DestinationSection title="Needs attention" icon={<DestinationIcon name="alert" />} actions={attentionAction}>
-          {approvals.error ? <ErrorState title="Could not load approvals" description={String(approvals.error)}
+          {approvalsInitialLoadError ? <ErrorState title="Could not load approvals" description={String(approvalsInitialLoadError)}
             action={<Button disabled={approvals.loading} onClick={() => void approvals.refresh()}>Retry</Button>} /> : null}
           {approvalsInitiallyLoading ? <LoadingState title="Loading approvals" /> : null}
           {hasAttentionItems ? (

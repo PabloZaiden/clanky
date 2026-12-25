@@ -11,6 +11,7 @@ import {
   ConfirmModal,
   DataList,
   EmptyState,
+  ErrorState,
   useHeaderActions,
   useToast,
   type ActionMenuItem,
@@ -75,6 +76,9 @@ export function OverviewView({
   automations,
   workspaceGroups,
   sidebarWorkspaceGroups,
+  workspacesLoading,
+  workspacesLoadError,
+  onRetryWorkspaces,
   onNavigate,
   provisioningJobs,
   onDismissAllProvisioningJobs,
@@ -90,6 +94,9 @@ export function OverviewView({
   automations: Automation[];
   workspaceGroups: { workspace: import("@/shared").Workspace }[];
   sidebarWorkspaceGroups: SidebarWorkspaceGroupNode[];
+  workspacesLoading: boolean;
+  workspacesLoadError: string | null;
+  onRetryWorkspaces: () => Promise<void>;
   onNavigate: (route: WebAppRoute) => void;
   provisioningJobs: PublicProvisioningJob[];
   onDismissAllProvisioningJobs: () => Promise<DismissAllProvisioningJobsResult>;
@@ -232,6 +239,12 @@ export function OverviewView({
                 );
               })}
             </DataList>
+          ) : workspacesLoadError ? (
+            <ErrorState
+              title="Could not load workspaces"
+              description={workspacesLoadError}
+              action={<Button disabled={workspacesLoading} onClick={() => void onRetryWorkspaces()}>Retry</Button>}
+            />
           ) : <EmptyState title="No workspaces" />}
         </DestinationSection>
       </OverviewWork>
