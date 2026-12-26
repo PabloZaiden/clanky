@@ -367,6 +367,7 @@ export class AgentEventTranscriptInterpreter {
       name: event.toolName,
       input: event.input ?? existing?.input,
       output: event.output,
+      ...(event.extras?.length ? { extras: event.extras } : {}),
       status: "completed",
       timestamp,
     };

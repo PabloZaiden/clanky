@@ -104,15 +104,13 @@ export function annotateReasoningBoundaries(sorted: EntryBase[]): EntryBase[] {
  * keys are equal.
  *
  * - Messages group by role: "message|user" or "message|assistant"
- * - Tool groups and image previews each have their own key.
+ * - Tool groups have their own key.
  * - Log entries keep their own labels.
  */
 export function getEntryGroupKey(entry: GroupedEntryBase): string {
   switch (entry.type) {
     case "message":
       return `message|${entry.data.role}`;
-    case "tool-image":
-      return "tool-image";
     case "tool-group":
       return "tool-group";
     case "reasoning-group":

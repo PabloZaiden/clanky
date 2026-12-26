@@ -136,11 +136,7 @@ created PR for that branch is shown. These are passive
 reads; Git changes, publication and review remain ordinary agent instructions
 or your own tools.
 
-Image previews from supported image-reading tools appear directly in chat and automation conversations, with the filename below the image. Select an image to
-open the full-size viewer. Images stay visible between independently collapsible
-tool or thinking groups, including when reopening or loading older conversation
-history. These image entries replace the tool's technical disclosure in the
-transcript; calls without a valid preview keep their ordinary tool details.
+Image previews from supported image-reading tools appear as collapsed **View image** rows inside tool and thinking groups rather than standalone inline images. Expand a row to load and view the image with its filename inside the tool output, and select the image to open the full-size viewer. This works the same when reopening or loading older conversation history.
 
 Conversations update live while connected. Returning to a hidden tab or
 reconnecting refreshes the current state without a page reload, preserving

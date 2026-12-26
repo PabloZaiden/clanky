@@ -11,7 +11,7 @@ import { HarnessError } from "../harness-errors";
 import { OpenCodeEventTranslator, translateOpenCodeFailure } from "./event-translator";
 import { NativeSubagentHistory, type NativeHistoryCollector } from "../native-subagent-history";
 import {
-  projectProviderImageOutput,
+  projectToolOutputImages,
   redactProviderImagePayloads,
 } from "../provider-image-output";
 
@@ -138,7 +138,9 @@ function translatePersistedMessage(message: SessionMessageInfo, scope: HarnessEv
           const { state } = part;
           if (state.status !== "completed" && state.status !== "error") continue;
           const output = state.status === "completed" ? state.content : state.error;
-          const projection = state.status === "completed" ? projectProviderImageOutput(output, `opencode-tool:${part.id}`) : undefined;
+          const projection = state.status === "completed"
+            ? projectToolOutputImages(part.name, output, `opencode-tool:${part.id}`, state.input)
+            : undefined;
           events.push(
             wrap({
               type: "tool.start",
@@ -151,6 +153,7 @@ function translatePersistedMessage(message: SessionMessageInfo, scope: HarnessEv
               toolCallId: part.id,
               toolName: part.name,
               output: projection?.output ?? redactProviderImagePayloads(output),
+              ...(projection?.extras?.length ? { extras: projection.extras } : {}),
             }, `${message.id}:tool-complete:${part.id}`),
             ...(projection?.events ?? []).map((payload, index) => wrap(payload, `${message.id}:tool-image:${part.id}:${index}`)),
           );

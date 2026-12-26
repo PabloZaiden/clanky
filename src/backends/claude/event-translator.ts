@@ -2,7 +2,7 @@ import type { SDKBackgroundTasksChangedMessage, SDKMessage, SDKTaskStartedMessag
 import type { HarnessEvent, HarnessEventPayload, HarnessEventScope } from "@/shared/harness-events";
 import type { HarnessActivity } from "@/shared/harness-control";
 import { isReadRecord as isRecord } from "@/shared/record";
-import { projectProviderImageOutput, redactProviderImagePayloads } from "../provider-image-output";
+import { projectToolOutputImages, redactProviderImagePayloads } from "../provider-image-output";
 import type { ProviderLimit } from "@/shared/provider-limit";
 import { providerFailure, providerRetryAt } from "../provider-limit";
 
@@ -254,10 +254,11 @@ export class ClaudeEventTranslator {
       }
       this.tools.delete(id);
       const output = structured ?? block["content"];
-      const projection = block["is_error"] ? undefined : projectProviderImageOutput(output, `claude-tool:${id}`);
+      const projection = block["is_error"] ? undefined : projectToolOutputImages(tool.name, output, `claude-tool:${id}`, tool.input);
       events.push(wrap({
         type: "tool.complete", toolCallId: id, toolName: tool.name, input: tool.input,
         output: projection?.output ?? redactProviderImagePayloads(output),
+        ...(projection?.extras?.length ? { extras: projection.extras } : {}),
       }));
       events.push(...(projection?.events ?? []).map(wrap));
     }
