@@ -18,6 +18,7 @@ export function chatRetentionSchema(dialect: SqlExecutor["dialect"]): string[] {
       is_private INTEGER NOT NULL,
       created_at ${text} NOT NULL,
       deleted_at ${text} NOT NULL,
+      last_status_changed_at ${text},
       harness_adapter ${text},
       model_provider_id ${text},
       model_model_id ${text},

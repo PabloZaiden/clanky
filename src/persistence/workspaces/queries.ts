@@ -19,7 +19,9 @@ export const SELECT_WORKSPACES = `
         workspace_id,
         MAX(
           CASE
-            WHEN last_status_changed_at IS NOT NULL AND last_status_changed_at > created_at
+            WHEN last_status_changed_at IS NOT NULL
+              AND (deleted_at IS NULL OR last_status_changed_at <> deleted_at)
+              AND last_status_changed_at > created_at
               THEN last_status_changed_at
             ELSE created_at
           END
@@ -53,7 +55,13 @@ export const SELECT_WORKSPACES = `
 
       SELECT
         workspace_id,
-        MAX(created_at) AS used_at
+        MAX(
+          CASE
+            WHEN last_status_changed_at IS NOT NULL AND last_status_changed_at > created_at
+              THEN last_status_changed_at
+            ELSE created_at
+          END
+        ) AS used_at
       FROM retained_chats
       WHERE user_id = $1
         AND source_kind = 'workspace'

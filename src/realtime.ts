@@ -347,6 +347,9 @@ export function publishClankyDomainEvent(
       publishDeleted(publisher, owner, CLANKY_REALTIME_RESOURCES.terminalSessions, event.terminalSessionId, undefined, {
         workspaceId: event.workspaceId, membershipId: event.membershipId,
       });
+      if (event.workspaceId) {
+        publishChanged(publisher, owner, CLANKY_REALTIME_RESOURCES.workspaces, event.workspaceId);
+      }
       return;
 
     case "provisioning.started":
