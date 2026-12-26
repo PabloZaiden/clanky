@@ -16,6 +16,7 @@ async function* projectTurn<TEvent extends HarnessEvent>(options: {
   threadId: string;
   turn: Turn;
   activityId?: string;
+  signal?: AbortSignal;
 }): AsyncGenerator<TEvent[]> {
   const { history, rpc, threadId, turn } = options;
   const translator = new CodexEventTranslator();
@@ -30,7 +31,7 @@ async function* projectTurn<TEvent extends HarnessEvent>(options: {
   for (;;) {
     const result = await rpc.request("thread/items/list", {
       threadId, turnId: turn.id, cursor, limit: 100, sortDirection: "asc",
-    });
+    }, options.signal);
     for (const entry of result.data) {
       if (entry.turnId !== turn.id) throw new HarnessError("harness_event_gap", "Native item history belongs to a different turn.");
       const item = entry.item;
@@ -61,14 +62,15 @@ export async function* readCodexSessionHistory(rpc: CodexRpcSession, threadId: s
   yield* readCodexHistory(rpc, threadId, new NativeSessionHistory());
 }
 
-export async function* readCodexSubagentHistory(rpc: CodexRpcSession, threadId: string): AsyncGenerator<HarnessEvent[]> {
-  yield* readCodexHistory(rpc, threadId, new NativeSubagentHistory(threadId), threadId);
+export async function* readCodexSubagentHistory(rpc: CodexRpcSession, threadId: string, signal?: AbortSignal) {
+  return yield* readCodexHistory(rpc, threadId, new NativeSubagentHistory(threadId), threadId, signal);
 }
 
 async function* readCodexHistory<TEvent extends HarnessEvent>(
-  rpc: CodexRpcSession, threadId: string, history: NativeHistoryCollector<TEvent>, activityId?: string,
-): AsyncGenerator<TEvent[]> {
-  const initial = await rpc.request("thread/read", { threadId, includeTurns: false });
+  rpc: CodexRpcSession, threadId: string, history: NativeHistoryCollector<TEvent>, activityId?: string, signal?: AbortSignal,
+): AsyncGenerator<TEvent[], string | undefined> {
+  const initial = await rpc.request("thread/read", { threadId, includeTurns: false }, signal);
+  let lastCompletedTurn: string | undefined;
   if (initial.thread.id !== threadId) throw new HarnessError("harness_session_not_owned", "Native history belongs to a different conversation.");
   if (initial.thread.historyMode === "paginated" || initial.thread.historyMode === "legacy") {
     let cursor: string | undefined;
@@ -77,11 +79,12 @@ async function* readCodexHistory<TEvent extends HarnessEvent>(
     for (;;) {
       const result = await rpc.request("thread/turns/list", {
         threadId, cursor, limit: 50, sortDirection: "asc", itemsView: "notLoaded",
-      });
+      }, signal);
       for (const turn of result.data) {
         if (seen.has(turn.id)) throw new HarnessError("harness_event_gap", "Native history pages overlap.");
         seen.add(turn.id);
-        yield* projectTurn({ history, rpc, threadId, turn, activityId });
+        yield* projectTurn({ history, rpc, threadId, turn, activityId, signal });
+        lastCompletedTurn = turn.status === "completed" ? turn.id : undefined;
       }
       if (!result.nextCursor) break;
       if (cursors.has(result.nextCursor)) throw new HarnessError("harness_event_gap", "Native history pagination made no progress.");
@@ -91,10 +94,11 @@ async function* readCodexHistory<TEvent extends HarnessEvent>(
   } else {
     throw new HarnessError("harness_event_gap", "The native runtime does not expose a complete history contract.");
   }
+  return lastCompletedTurn;
 }
 
-export async function isCodexSessionProcessing(rpc: CodexRpcSession, threadId: string): Promise<boolean> {
-  const current = await rpc.request("thread/read", { threadId, includeTurns: false });
+export async function isCodexSessionProcessing(rpc: CodexRpcSession, threadId: string, signal?: AbortSignal): Promise<boolean> {
+  const current = await rpc.request("thread/read", { threadId, includeTurns: false }, signal);
   if (current.thread.id !== threadId) throw new HarnessError("harness_session_not_owned", "Native history belongs to a different conversation.");
   if (current.thread.status.type !== "active" && current.thread.status.type !== "idle" && current.thread.status.type !== "systemError") {
     throw new HarnessError("harness_event_gap", "The current native execution state is unavailable.");

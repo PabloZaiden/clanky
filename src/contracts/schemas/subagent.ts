@@ -11,6 +11,7 @@ export const SubagentSchema = z.object({
   observation: z.enum(["connected", "disconnected", "unsupported", "error"]),
   error: z.string().optional(),
   unfinishedMessageIds: z.array(z.string().min(1)).max(1000).optional(),
+  historyCheckpoint: z.string().min(1).max(500).optional(),
   createdAt: z.iso.datetime(),
   updatedAt: z.iso.datetime(),
 }).refine((value) => Boolean(value.chatId), "A subagent requires a parent chat.");

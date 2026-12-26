@@ -17,16 +17,18 @@ export function requireMatchingHarnessBinding(raw: string | undefined, expected:
   }
 }
 
-export function requireMatchingHarnessBindings(actual: HarnessConversationBinding, expected: HarnessConversationBinding): void {
+export function harnessBindingsMatch(actual: HarnessConversationBinding, expected: HarnessConversationBinding): boolean {
   const hostMatches = actual.executionHost && expected.executionHost
     ? executionHostBindingsEqual(actual.executionHost, expected.executionHost)
     : actual.executionHost === undefined && expected.executionHost === undefined;
-  if (
-    actual.adapter !== expected.adapter || actual.nativeId !== expected.nativeId
-    || actual.ownerId !== expected.ownerId || actual.contextId !== expected.contextId
-    || actual.directory !== expected.directory || !hostMatches
-    || (actual.questionPolicy !== undefined && actual.questionPolicy !== expected.questionPolicy)
-  ) {
+  return actual.adapter === expected.adapter && actual.nativeId === expected.nativeId
+    && actual.ownerId === expected.ownerId && actual.contextId === expected.contextId
+    && actual.directory === expected.directory && hostMatches
+    && (actual.questionPolicy === undefined || actual.questionPolicy === expected.questionPolicy);
+}
+
+export function requireMatchingHarnessBindings(actual: HarnessConversationBinding, expected: HarnessConversationBinding): void {
+  if (!harnessBindingsMatch(actual, expected)) {
     throw new HarnessError("harness_session_not_owned", "The native conversation has no matching Clanky ownership binding.", {
       cause: new Error("Native ownership binding mismatch."),
     });

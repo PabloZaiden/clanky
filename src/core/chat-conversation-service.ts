@@ -1101,7 +1101,7 @@ export class ChatConversationService implements ChatConversationPort {
             await this.recoverNativeSession(chatId, entry, signal);
           }
           if (recover === "live") {
-            const activity = await backend.harness.getActivity(binding.nativeId);
+            const activity = await backend.harness.getActivity(binding.nativeId, { principalOnly: true });
             if (activity.observation !== "available") {
               throw new HarnessError(activity.reason === "disconnected" ? "harness_transport_closed" : "harness_event_gap",
                 "The retained native execution state is unavailable.");
@@ -1328,10 +1328,14 @@ export class ChatConversationService implements ChatConversationPort {
     entry.native!.measurement = undefined;
     const finishedAt = createTimestamp();
     const observer = checkpoint ? harnessActivityService.usageFor(binding, backend) : undefined;
-    await observer?.refresh();
+    // A replay or a resumed turn without a baseline has no measurable token delta.
+    // Keep cumulative usage current without holding up the terminal acknowledgement.
+    const measured = (turn?.freshSession || turn?.baseline) && !backend.isObservationRecovering?.(binding.nativeId);
+    if (measured) await observer?.refresh();
+    else void observer?.refresh();
     if (!turn) return;
     try {
-      await saveChatTurnStats(entry.streamState!.chat, binding, turn, outcome, finishedAt, observer?.snapshot);
+      await saveChatTurnStats(entry.streamState!.chat, binding, turn, outcome, finishedAt, measured ? observer?.snapshot : undefined);
       this.state.emit({ type: "chat.stats.changed", chatId: binding.contextId, timestamp: finishedAt });
     } catch (error) {
       // An accounting failure must not turn a completed prompt into a provider failure.

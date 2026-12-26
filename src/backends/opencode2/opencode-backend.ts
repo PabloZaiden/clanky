@@ -12,6 +12,7 @@ import type { SubscriptionLimitsSnapshot } from "@/shared/harness-usage";
 import { readOpenCodeSessionHistory, readOpenCodeSubagentHistory } from "./session-history";
 import { NativeHistoryReader } from "../native-history-reader";
 import type { HarnessEvent } from "@/shared/harness-events";
+import type { SubagentCheckpoint } from "@/shared/subagent";
 
 export class OpenCodeBackend implements Backend {
   readonly name = "opencode2";
@@ -49,18 +50,34 @@ export class OpenCodeBackend implements Backend {
       processing: async () => (await client.session.active())[id] !== undefined,
     });
   }
-  async readSubagentHistory(id: string, activityId: string, cursor?: string) {
+  async unchangedSubagents(id: string, entries: SubagentCheckpoint[], signal?: AbortSignal) {
     const { sessions, client } = this.connection.requireServices();
-    await sessions.reconcileDescendants(id);
+    sessions.get(id);
+    const unchanged: string[] = [];
+    const timeout = AbortSignal.timeout(30_000);
+    const check = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    for (const { activityId, checkpoint } of entries) {
+      if (activityId === id || sessions.getTracked(activityId)?.rootId !== id || !Number.isSafeInteger(Number(checkpoint))) continue;
+      for await (const event of client.session.log({ sessionID: activityId, after: Number(checkpoint), follow: false }, { signal: check })) {
+        if (event.type === "log.synced" && event.aggregateID === activityId && String(event.seq) === checkpoint) unchanged.push(activityId);
+        break;
+      }
+    }
+    return unchanged;
+  }
+  async readSubagentHistory(id: string, activityId: string, cursor?: string, signal?: AbortSignal) {
+    const { sessions, client } = this.connection.requireServices();
+    sessions.get(id);
+    if (!sessions.getTracked(activityId)) await sessions.reconcileDescendants(id, signal);
     if (sessions.getTracked(activityId)?.rootId !== id || activityId === id) {
       throw new HarnessError("harness_activity_not_owned", "The native session is not a child of this conversation.");
     }
     const page = await this.childHistory.read({
-      sessionId: JSON.stringify([id, activityId]), cursor,
-      source: () => readOpenCodeSubagentHistory(client, activityId),
-      processing: async () => (await client.session.active())[activityId] !== undefined,
+      sessionId: JSON.stringify([id, activityId]), cursor, signal,
+      source: () => readOpenCodeSubagentHistory(client, activityId, signal),
+      processing: async () => (await client.session.active({ signal }))[activityId] !== undefined,
     });
-    return { events: page.events, processing: page.principalProcessing, nextCursor: page.nextCursor };
+    return { events: page.events, processing: page.principalProcessing, nextCursor: page.nextCursor, checkpoint: page.checkpoint };
   }
   async replyToPermission(_requestId: string, _response: string): Promise<void> { throw new HarnessError("harness_unsupported_feature", "Native permissions are automatically approved."); }
   replyToQuestion(requestId: string, answers: string[][]): Promise<void> { return this.connection.requireServices().questions.reply(requestId, answers); }

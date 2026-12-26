@@ -3,7 +3,7 @@
  */
 
 import type { AgentSession, ConfigOption, CreateSessionOptions, PromptInput, ResumeSessionOptions } from "../types";
-import type { HarnessConversationBinding } from "@/shared/harness-control";
+import { MAX_NATIVE_ACTIVITIES, type HarnessConversationBinding } from "@/shared/harness-control";
 import type { HarnessEventScope } from "@/shared/harness-events";
 import type { Thread } from "./generated/v2/Thread";
 import type { ReasoningEffort } from "./generated/ReasoningEffort";
@@ -334,15 +334,15 @@ export class CodexSessionService {
       : { kind: "child", activityId: threadId, native: { ...native, activityId: threadId } };
   }
 
-  async reconcileDescendants(rootId: string): Promise<void> {
+  async reconcileDescendants(rootId: string, signal?: AbortSignal): Promise<void> {
     this.get(rootId);
     let cursor: string | null | undefined;
     const discovered: Thread[] = [];
-    for (let page = 0; page < 20; page += 1) {
+    for (let page = 0; page < MAX_NATIVE_ACTIVITIES / 50; page += 1) {
       const result = await this.dependencies.runtime.rpc.request("thread/list", {
         ancestorThreadId: rootId, cursor, limit: 50,
         sourceKinds: ["subAgent", "subAgentThreadSpawn", "subAgentOther", "subAgentReview", "subAgentCompact"],
-      });
+      }, signal);
       discovered.push(...result.data);
       if (!result.nextCursor) {
         const remaining = new Map(discovered.map((thread) => [thread.id, thread]));
@@ -530,7 +530,7 @@ export class CodexSessionService {
 
   private trackThread(thread: Thread, rootId: string): void {
     const previous = this.threads.get(thread.id);
-    if (!previous && this.threads.size >= 1000) throw new HarnessError("harness_event_gap", "The native thread graph limit was exceeded.");
+    if (!previous && this.threads.size > MAX_NATIVE_ACTIVITIES) throw new HarnessError("harness_event_gap", "The native thread graph limit was exceeded.");
     const includeProviderImageFileReference =
       this.conversations.get(rootId)?.info.binding?.executionHost?.host.kind === "mesh";
     this.threads.set(thread.id, previous ? { ...previous, thread } : {

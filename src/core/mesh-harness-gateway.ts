@@ -35,6 +35,27 @@ import type { WorkspaceSecretResolver } from "@/shared/harness-secrets";
 const log = createLogger("core:mesh-harness-gateway");
 const MAX_SUBSCRIBERS = 8;
 
+// Older controllers share the same protocol generation but validate smaller responses.
+const LEGACY_ACTIVITY_LIMIT = 2_000;
+const LEGACY_CHILD_LIMIT = 1_000;
+const LEGACY_CONTRIBUTOR_LIMIT = 1_000;
+
+function legacyActivity(snapshot: HarnessActivitySnapshot): HarnessActivitySnapshot {
+  if (snapshot.observation !== "available" || snapshot.activities.length <= LEGACY_CHILD_LIMIT) return snapshot;
+  const required: typeof snapshot.activities = [];
+  const historical: typeof snapshot.activities = [];
+  for (const entry of snapshot.activities) {
+    if (entry.kind === "subagent" && entry.ownership === "owned"
+      && ["idle", "completed", "failed", "stopped"].includes(entry.status)) historical.push(entry);
+    else required.push(entry);
+  }
+  const children = required.filter((entry) => entry.kind === "subagent" && entry.ownership === "owned").length;
+  const remaining = Math.min(LEGACY_ACTIVITY_LIMIT - required.length, LEGACY_CHILD_LIMIT - children);
+  if (remaining < 0) return { observation: "unavailable", reason: "gap" };
+  if (remaining >= historical.length) return snapshot;
+  return { ...snapshot, coverage: "partial", activities: [...required, ...historical.slice(0, remaining)] };
+}
+
 interface Conversation {
   binding: HarnessConversationBinding;
   source: EventStream<HarnessEvent>;
@@ -621,7 +642,10 @@ export class MeshHarnessGateway {
         ? await backend.sendPrompt(operation.sessionId, operation.prompt)
         : await backend.sendPromptAsync(operation.sessionId, operation.prompt) ?? null;
       case "abort": await backend.abortSession(operation.sessionId); return null;
-      case "activity": return await this.activity(host, conversation, operation.sessionId);
+      case "activity": {
+        const snapshot = await this.activity(host, conversation, operation.sessionId, operation.principalOnly);
+        return operation.expandedInventory ? snapshot : legacyActivity(snapshot);
+      }
       case "ack":
         if (!conversation.backlog) throw new DomainError("harness_unsupported_feature", "Remote event acknowledgement was not negotiated.");
         conversation.backlog.acknowledge(operation.executionId, operation.sequence);
@@ -637,10 +661,13 @@ export class MeshHarnessGateway {
         if (backend.harness.capabilities.usage !== "tokens" || !backend.harness.getUsage) {
           throw new DomainError("harness_unsupported_feature", "This native worker does not report token usage.");
         }
-        return await backend.harness.getUsage(
+        const usage = await backend.harness.getUsage(
           operation.sessionId,
           operation.forceRefreshLimits ? { forceRefreshLimits: true } : undefined,
         );
+        return !operation.expandedInventory && usage.contributors.length > LEGACY_CONTRIBUTOR_LIMIT
+          ? { ...usage, coverage: "partial", contributors: usage.contributors.slice(0, LEGACY_CONTRIBUTOR_LIMIT) }
+          : usage;
       }
       case "history": {
         if (!backend.readSessionHistory || backend.harness.capabilities.history !== "completed") {
@@ -649,6 +676,12 @@ export class MeshHarnessGateway {
         const history = MeshHarnessSessionHistorySchema.safeParse(await backend.readSessionHistory(operation.sessionId, operation.cursor));
         if (!history.success) throw new DomainError("harness_event_gap", "Native history is incomplete or exceeds the recovery limit.", { cause: history.error });
         return history.data;
+      }
+      case "subagent-checkpoints": {
+        if (!backend.unchangedSubagents || backend.harness.capabilities.subagentCheckpoints !== 1) {
+          throw new DomainError("harness_unsupported_feature", "This native worker cannot verify child history.");
+        }
+        return await backend.unchangedSubagents(operation.sessionId, operation.entries);
       }
       case "subagent-history": {
         if (!backend.readSubagentHistory || backend.harness.capabilities.subagentHistory !== "completed") {
@@ -661,10 +694,15 @@ export class MeshHarnessGateway {
         if (history.data.events.some((event) => event.scope.kind !== "child" || event.scope.activityId !== operation.activityId)) {
           throw new DomainError("harness_event_gap", "Native child history does not match the requested activity.");
         }
+        if (!operation.checkpoint) delete history.data.checkpoint;
         return history.data;
       }
       case "stop": return await backend.harness.stopActivity(operation.sessionId, operation.activityId);
-      case "settle": return await backend.harness.settleOwnedWork(operation.sessionId);
+      case "settle": {
+        const cleanup = await backend.harness.settleOwnedWork(operation.sessionId);
+        return !operation.expandedInventory && cleanup.status === "pending" && cleanup.activityIds.length > LEGACY_ACTIVITY_LIMIT
+          ? { status: "unavailable", reason: "gap" } : cleanup;
+      }
       case "steer": return await backend.harness.steer(operation.sessionId, operation.request);
       case "reconcile": return await backend.harness.reconcileInput(operation.sessionId, operation.request);
       case "config": return await backend.setConfigOption(operation.sessionId, operation.configId, operation.value);
@@ -696,9 +734,9 @@ export class MeshHarnessGateway {
     }
   }
 
-  private async activity(host: Host, conversation: Conversation, id: string): Promise<HarnessActivitySnapshot> {
+  private async activity(host: Host, conversation: Conversation, id: string, principalOnly?: boolean): Promise<HarnessActivitySnapshot> {
     if (conversation.observationFailed) return { observation: "unavailable", reason: "gap" };
-    try { return await host.backend.harness.getActivity(id); }
+    try { return await host.backend.harness.getActivity(id, { principalOnly }); }
     catch (error) {
       if (!(error instanceof DomainError) || !["harness_request_failed", "harness_transport_closed", "harness_session_not_found", "harness_event_gap"].includes(error.code)) throw error;
       log.warn("Native Mesh inventory is unavailable", { adapter: host.config.adapter, code: error.code });

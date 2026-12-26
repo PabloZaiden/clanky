@@ -12,6 +12,7 @@ import type { ThreadBackgroundTerminal } from "./generated/v2/ThreadBackgroundTe
 import { CodexRpcError, type CodexRpcSession } from "./rpc-session";
 import type { CodexRuntime } from "./runtime";
 import type { CodexSessionService } from "./session-service";
+import { isCodexSessionProcessing } from "./session-history";
 import { toCodexInput } from "./prompt";
 import type { HarnessUsageSnapshot } from "@/shared/harness-usage";
 
@@ -52,6 +53,7 @@ export class CodexControl implements HarnessControl {
     secretFiles: 1,
     history: "completed",
     subagentHistory: "completed",
+    subagentCheckpoints: 1,
     usage: "tokens",
     subscriptionLimits: 1,
     customInstructions: 1,
@@ -65,13 +67,18 @@ export class CodexControl implements HarnessControl {
     return sessions.getUsage(rootId);
   }
 
-  getActivity(rootId: string): Promise<HarnessActivitySnapshot> {
-    return this.observeActivity(rootId, "all");
+  getActivity(rootId: string, options?: { principalOnly?: boolean }): Promise<HarnessActivitySnapshot> {
+    return this.observeActivity(rootId, options?.principalOnly ? "principal" : "all");
   }
 
-  private async observeActivity(rootId: string, scope: "all" | "loaded"): Promise<HarnessActivitySnapshot> {
+  private async observeActivity(rootId: string, scope: "all" | "loaded" | "principal"): Promise<HarnessActivitySnapshot> {
     const { runtime, sessions } = this.resolve();
     if (!runtime.isOpen()) return { observation: "unavailable", reason: "disconnected" };
+    if (scope === "principal") {
+      sessions.get(rootId);
+      const principalProcessing = await isCodexSessionProcessing(runtime.rpc, rootId);
+      return { observation: "available", coverage: "partial", observedAt: new Date().toISOString(), principalProcessing, activities: [] };
+    }
     await sessions.reconcileDescendants(rootId);
     const root = await runtime.rpc.request("thread/read", { threadId: rootId, includeTurns: false });
     const activities: HarnessActivity[] = [];

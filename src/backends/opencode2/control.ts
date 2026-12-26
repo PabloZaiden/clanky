@@ -9,6 +9,7 @@ import type {
   HarnessControl, HarnessInputAdmission, HarnessInputRecoveryRequest, HarnessSteerRequest,
 } from "@/shared/harness-control";
 import { HarnessError } from "../harness-errors";
+import { MAX_NATIVE_ACTIVITIES } from "@/shared/harness-control";
 import type { OpenCodeSessionService } from "./session-service";
 import { toOpenCodePrompt } from "./prompt";
 import type { OpenCodeControlTools } from "./control-tools";
@@ -28,6 +29,7 @@ export class OpenCodeControl implements HarnessControl {
     secretFiles: 1,
     history: "completed",
     subagentHistory: "completed",
+    subagentCheckpoints: 1,
     usage: "tokens",
     subscriptionLimits: 1,
     customInstructions: 1,
@@ -58,8 +60,8 @@ export class OpenCodeControl implements HarnessControl {
     const { client, sessions } = this.resolve();
     const descendants = await sessions.reconcileDescendants(rootId);
     const contributors: HarnessUsageSnapshot["contributors"] = [];
-    for (const id of [rootId, ...descendants.map((session) => session.id)]) {
-      const { tokens } = await client.session.get({ sessionID: id });
+    const root = await client.session.get({ sessionID: rootId });
+    for (const { id, tokens } of [root, ...descendants]) {
       contributors.push({
         id,
         tokens: {
@@ -80,8 +82,13 @@ export class OpenCodeControl implements HarnessControl {
     };
   }
 
-  async getActivity(rootId: string): Promise<Extract<HarnessActivitySnapshot, { observation: "available" }>> {
+  async getActivity(rootId: string, options?: { principalOnly?: boolean }): Promise<Extract<HarnessActivitySnapshot, { observation: "available" }>> {
     const { client, sessions, directory } = this.resolve();
+    if (options?.principalOnly) {
+      sessions.get(rootId);
+      const active = await client.session.active();
+      return { observation: "available", coverage: "partial", observedAt: new Date().toISOString(), principalProcessing: active[rootId] !== undefined, activities: [] };
+    }
     await sessions.reconcileDescendants(rootId);
     const [active, shells] = await Promise.all([client.session.active(), client.shell.list({ location: { directory } })]);
     const descendants = sessions.descendants(rootId);
@@ -105,7 +112,7 @@ export class OpenCodeControl implements HarnessControl {
         native: { adapter: "opencode2", conversationId: typeof owner === "string" ? owner : undefined, commandId: shell.id },
       });
     }
-    if (activities.length > 2000) throw new HarnessError("harness_event_gap", "Native activity observation capacity reached.");
+    if (activities.length > MAX_NATIVE_ACTIVITIES) throw new HarnessError("harness_event_gap", "Native activity observation capacity reached.");
     return { observation: "available", coverage: "native", observedAt: new Date().toISOString(), principalProcessing: active[rootId] !== undefined, activities };
   }
 

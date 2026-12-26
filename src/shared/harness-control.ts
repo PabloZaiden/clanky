@@ -14,6 +14,9 @@ import type { HarnessDiagnostic } from "./harness-diagnostics";
 
 export type HarnessQuestionPolicy = "interactive" | "unattended";
 
+/** Bounds a single native inventory, not the paginated archive of saved transcripts. */
+export const MAX_NATIVE_ACTIVITIES = 10_000;
+
 export interface HarnessConversationBinding {
   adapter: HarnessNativeReferences["adapter"];
   nativeId: string;
@@ -52,6 +55,7 @@ export interface HarnessCapabilities {
   secretFiles?: 1;
   history?: "completed";
   subagentHistory?: "completed";
+  subagentCheckpoints?: 1;
   usage?: "tokens";
   subscriptionLimits?: 1;
   remoteContinuity?: 1;
@@ -180,7 +184,7 @@ export interface HarnessUsageReadOptions {
 export interface HarnessControl {
   readonly capabilities: HarnessCapabilities;
   getUsage?(sessionId: string, options?: HarnessUsageReadOptions): Promise<HarnessUsageSnapshot>;
-  getActivity(sessionId: string): Promise<HarnessActivitySnapshot>;
+  getActivity(sessionId: string, options?: { principalOnly?: boolean }): Promise<HarnessActivitySnapshot>;
   stopActivity(sessionId: string, activityId: string): Promise<HarnessActivityStopResult>;
   /** Unsupported/model-validation errors are pre-admission; uncertain RPC outcomes return unknown. */
   steer(sessionId: string, request: HarnessSteerRequest): Promise<HarnessInputAdmission>;

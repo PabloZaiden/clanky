@@ -3,6 +3,7 @@
  */
 
 import { z } from "zod";
+import { MAX_NATIVE_ACTIVITIES } from "@/shared/harness-control";
 
 const Count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 export const TokenCountsSchema = z.object({
@@ -43,7 +44,7 @@ export const HarnessUsageSnapshotSchema = z.object({
   contributors: z.array(z.object({
     id: z.string().min(1).max(1000),
     tokens: TokenCountsSchema,
-  })).max(1000),
+  })).max(MAX_NATIVE_ACTIVITIES + 1),
   models: z.array(z.object({
     model: z.string().min(1).max(1000),
     tokens: TokenCountsSchema,

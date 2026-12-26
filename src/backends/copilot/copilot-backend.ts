@@ -13,8 +13,9 @@ import { CopilotConnection } from "./connection";
 import { CopilotControl } from "./control";
 import { mapCopilotAccountQuota } from "./subscription-limits";
 import type { SubscriptionLimitsSnapshot } from "@/shared/harness-usage";
-import { readCopilotSessionHistory, readCopilotSubagentHistory } from "./session-history";
-import { NativeHistoryReader } from "../native-history-reader";
+import { readCopilotSessionHistory, readCopilotSubagentHistory, unchangedCopilotSubagents } from "./session-history";
+import type { SubagentCheckpoint } from "@/shared/subagent";
+import { NativeHistoryReader, readHistoryRequest } from "../native-history-reader";
 import type { HarnessEvent } from "@/shared/harness-events";
 
 export class CopilotBackend implements Backend {
@@ -64,17 +65,20 @@ export class CopilotBackend implements Backend {
       processing: async () => (await session.rpc.metadata.isProcessing()).processing,
     });
   }
-  async readSubagentHistory(sessionId: string, activityId: string, cursor?: string) {
+  unchangedSubagents(id: string, entries: SubagentCheckpoint[], signal?: AbortSignal) {
+    return unchangedCopilotSubagents(this.connection.requireServices().sessions.get(id).native, entries, signal);
+  }
+  async readSubagentHistory(sessionId: string, activityId: string, cursor?: string, signal?: AbortSignal) {
     const session = this.connection.requireServices().sessions.get(sessionId).native;
     const page = await this.childHistory.read({
-      sessionId: JSON.stringify([sessionId, activityId]), cursor,
-      source: () => readCopilotSubagentHistory(session, activityId),
+      sessionId: JSON.stringify([sessionId, activityId]), cursor, signal,
+      source: () => readCopilotSubagentHistory(session, activityId, signal),
       processing: async () => {
-        const current = (await session.rpc.tasks.list()).tasks.find((entry) => entry.id === activityId);
+        const current = (await readHistoryRequest(signal, () => session.rpc.tasks.list())).tasks.find((entry) => entry.id === activityId);
         return current?.status === "running";
       },
     });
-    return { events: page.events, processing: page.principalProcessing, nextCursor: page.nextCursor };
+    return { events: page.events, processing: page.principalProcessing, nextCursor: page.nextCursor, checkpoint: page.checkpoint };
   }
   async replyToPermission(_requestId: string, _response: string): Promise<void> {
     throw new HarnessError("harness_unsupported_feature", "Native permissions are automatically approved.");

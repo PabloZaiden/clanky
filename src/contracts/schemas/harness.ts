@@ -6,6 +6,7 @@ import { z } from "zod";
 import { HarnessDiagnosticSchema } from "./harness-diagnostics";
 import { ExecutionHostBindingSchema } from "./execution-host";
 import { HARNESS_ADAPTER_IDS } from "@/shared/harness-events";
+import { MAX_NATIVE_ACTIVITIES } from "@/shared/harness-control";
 import { MAX_QUESTION_ANSWER_LENGTH } from "@/shared/harness-questions";
 import { getMessageAttachmentKind, MESSAGE_ATTACHMENT_LIMIT } from "@/shared/message-attachments";
 import { MessageAttachmentsSchema } from "./conversation";
@@ -177,6 +178,7 @@ export const HarnessConversationStateSchema = z.object({
     secretFiles: z.literal(1).optional(),
     history: z.literal("completed").optional(),
     subagentHistory: z.literal("completed").optional(),
+    subagentCheckpoints: z.literal(1).optional(),
     usage: z.literal("tokens").optional(),
     subscriptionLimits: z.literal(1).optional(),
     remoteContinuity: z.literal(1).optional(),
@@ -184,20 +186,20 @@ export const HarnessConversationStateSchema = z.object({
   }).optional(),
   gitSafety: z.union([
     z.object({ status: z.literal("safe"), observedAt: z.string() }),
-    z.object({ status: z.literal("blocked"), reason: z.enum(["active-writers", "unavailable"]), activityIds: z.array(z.string()).max(2001) }),
+    z.object({ status: z.literal("blocked"), reason: z.enum(["active-writers", "unavailable"]), activityIds: z.array(z.string()).max(MAX_NATIVE_ACTIVITIES + 1) }),
   ]).optional(),
   gitOutcome: z.object({ status: z.enum(["pending", "succeeded", "failed"]), observedAt: z.string() }).optional(),
   activity: z.union([
     z.object({
       observation: z.literal("available"), coverage: z.enum(["partial", "native"]),
       observedAt: z.string(), principalProcessing: z.boolean(),
-      activities: z.array(HarnessActivitySchema).max(2000),
+      activities: z.array(HarnessActivitySchema).max(MAX_NATIVE_ACTIVITIES),
     }),
     z.object({ observation: z.literal("unavailable"), reason: z.enum(["unsupported", "disconnected", "gap"]) }),
   ]).optional(),
   cleanup: z.union([
     z.object({ status: z.literal("settled"), observedAt: z.string() }),
-    z.object({ status: z.literal("pending"), activityIds: z.array(z.string()).max(2000) }),
+    z.object({ status: z.literal("pending"), activityIds: z.array(z.string()).max(MAX_NATIVE_ACTIVITIES + 1) }),
     z.object({ status: z.literal("unavailable"), reason: z.enum(["unsupported", "disconnected", "gap"]) }),
   ]).optional(),
   inputs: z.array(z.object({

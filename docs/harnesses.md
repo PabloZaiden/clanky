@@ -450,9 +450,14 @@ is unfinished, missing or unavailable from the provider. Disconnected
 observation is separate from execution status and does not imply completion.
 Missing native start boundaries or omitted generated images keep coverage
 partial. Transient recovery failures retry with bounded backoff while the
-parent is observed; no browser is required. Child failures and informational
-question/permission notices remain visible in the conversation, but answers
-and decisions still belong to the parent.
+parent is observed; no browser is required. After a reconnect, saved child
+conversations remain readable. Interactive chats can accept prompts once
+the parent's own recovery is complete, without waiting for the child
+inventory, token totals or child histories. Clanky reuses a complete inactive
+conversation only when the provider confirms its saved history is current.
+Changed or unverified histories catch up in the background.
+Child failures and informational question/permission notices remain visible
+in the conversation, but answers and decisions still belong to the parent.
 Older Mesh workers can still serve content already saved on the controller;
 update the worker to enable native child-history recovery.
 
