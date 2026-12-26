@@ -196,7 +196,7 @@ function ConversationComposerInner(
     () => getEffortVisualMeta(effortOptions, currentEffort),
     [currentEffort, effortOptions],
   );
-  const effortLocked = controlsDisabled || active || !activeModelInfo?.connected;
+  const effortLocked = controlsDisabled || !activeModelInfo?.connected;
 
   useEffect(() => {
     if (!canEditEffort || showVoicePanel || effortLocked) {
@@ -347,7 +347,6 @@ function ConversationComposerInner(
                     onDiscoveredVariants={handleDiscoveredVariants}
                     loading={modelsLoading}
                     disabled={controlsDisabled}
-                    active={active}
                     currentModelKey={currentModelKey}
                   />
                 )}

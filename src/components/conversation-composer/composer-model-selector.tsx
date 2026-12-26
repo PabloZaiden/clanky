@@ -24,7 +24,6 @@ interface ComposerModelSelectorProps {
   onDiscoveredVariants: (baseKey: string, variants: string[]) => void;
   loading: boolean;
   disabled: boolean;
-  active: boolean;
 }
 
 export const ComposerModelSelector = memo(function ComposerModelSelector({
@@ -37,13 +36,12 @@ export const ComposerModelSelector = memo(function ComposerModelSelector({
   onDiscoveredVariants,
   loading,
   disabled,
-  active,
 }: ComposerModelSelectorProps) {
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const request = useRef<AbortController | null>(null);
-  const locked = disabled || active || loading;
+  const locked = disabled || loading;
   const selected = value || currentModelKey;
   const selectedParsed = parseModelKey(selected);
   const currentParsed = parseModelKey(currentModelKey);
