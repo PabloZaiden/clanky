@@ -160,14 +160,17 @@ export function OverviewView({
     systemImage: "plus.bubble",
     onAction: () => {
       const singleWorkspace = writableWorkspaces.length === 1 ? writableWorkspaces[0] : null;
-      if (singleWorkspace) {
+      if (
+        singleWorkspace
+        && !shouldObscurePrivateItem(isEffectivelyPrivate(singleWorkspace), showPrivateItems)
+      ) {
         onNavigate({ view: "compose", kind: "chat", scopeId: singleWorkspace.id, returnView: "home" });
         return;
       }
       setWorkspaceFilter("");
       setNewChatModalOpen(true);
     },
-  }] : [], [onNavigate, writableWorkspaces]);
+  }] : [], [onNavigate, showPrivateItems, writableWorkspaces]);
   useHeaderActions({ primary: newChatAction });
   const visibleWorkspaceIds = useMemo(
     () => new Set(visibleWorkspaces.map((workspace) => workspace.id)),
