@@ -20,7 +20,11 @@ import {
   useWorkspaces,
   useVoiceSettings,
 } from "../../hooks";
-import { buildExecutionHostSidebarNodes, buildWorkspaceSidebarGroups } from "./shell-types";
+import {
+  buildExecutionHostSidebarNodes,
+  buildWorkspaceSidebarGroups,
+  sortWorkspacesByLastUsed,
+} from "./shell-types";
 import {
   getShellRouteSelection,
   isMissingShellRouteTarget,
@@ -55,7 +59,7 @@ export function useShellResources(route: WebAppRoute, isOwner: boolean, config: 
   } = useTerminalSessions();
   const executionHosts = useExecutionHosts({ enabled: capabilities.executionHosts });
   const {
-    workspaces,
+    workspaces: rawWorkspaces,
     loading: workspacesLoading,
     saving: workspacesSaving,
     error: workspaceError,
@@ -65,6 +69,14 @@ export function useShellResources(route: WebAppRoute, isOwner: boolean, config: 
     deleteWorkspace,
     pullLatestChanges,
   } = useWorkspaces();
+  const workspaces = useMemo(
+    () => sortWorkspacesByLastUsed({
+      workspaces: rawWorkspaces,
+      chats,
+      terminalSessions,
+    }),
+    [chats, rawWorkspaces, terminalSessions],
+  );
   const quickChatSettings = useQuickChatSettings();
   const schedulerTimezone = useSchedulerTimezone({ enabled: capabilities.controllerAdministration });
   const githubUsername = useGithubUsername({ enabled: capabilities.controllerAdministration });

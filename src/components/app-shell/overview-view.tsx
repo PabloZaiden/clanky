@@ -28,8 +28,6 @@ import { Button, ChatIcon, StatusBadge, WorkspaceIconMark, WorkspaceIdentity } f
 import { getWorkspaceDisplayName } from "../../lib/workspace-label";
 import { getProvisioningStatusBadgeVariant, getProvisioningStatusLabel } from "../common/status-variants";
 import {
-  getTerminalLastInteractionAt,
-  getWorkItemLastInteractionAt,
   type SidebarExecutionHostNode,
   type SidebarWorkspaceGroupNode,
 } from "./shell-types";
@@ -117,28 +115,17 @@ export function OverviewView({
   const [dismissConfirmOpen, setDismissConfirmOpen] = useState(false);
   const [newChatModalOpen, setNewChatModalOpen] = useState(false);
   const [workspaceFilter, setWorkspaceFilter] = useState("");
-  const workspaceActivity = useMemo(
-    () => new Map(sidebarWorkspaceGroups.flatMap((group) => group.workspaces.map((node) => {
-      const chats = [...node.chats, ...node.historyChats];
-      let lastInteractionAt = "";
-      for (const { chat } of chats) {
-        const timestamp = getWorkItemLastInteractionAt(chat);
-        if (timestamp > lastInteractionAt) lastInteractionAt = timestamp;
-      }
-      for (const { session } of node.terminalSessions) {
-        const timestamp = getTerminalLastInteractionAt(session);
-        if (timestamp > lastInteractionAt) lastInteractionAt = timestamp;
-      }
-      return [node.workspace.id, { sessionCount: chats.length, lastInteractionAt }] as const;
-    }))),
+  const workspaceSessionCounts = useMemo(
+    () => new Map(sidebarWorkspaceGroups.flatMap((group) => group.workspaces.map((node) => [
+      node.workspace.id,
+      node.chats.length + node.historyChats.length,
+    ] as const))),
     [sidebarWorkspaceGroups],
   );
-  const visibleWorkspaces = useMemo(() => {
-    const lastInteractionAt = (id: string) => workspaceActivity.get(id)?.lastInteractionAt ?? "";
-    return workspaceGroups.map((group) => group.workspace).sort((left, right) =>
-      lastInteractionAt(right.id).localeCompare(lastInteractionAt(left.id)),
-    );
-  }, [workspaceActivity, workspaceGroups]);
+  const visibleWorkspaces = useMemo(
+    () => workspaceGroups.map((group) => group.workspace),
+    [workspaceGroups],
+  );
   const writableWorkspaces = useMemo(
     () => visibleWorkspaces.filter((workspace) => !isWorkspaceReadOnly(workspace)),
     [visibleWorkspaces],
@@ -256,7 +243,7 @@ export function OverviewView({
             <DataList>
               {visibleWorkspaces.map((workspace) => {
                 const privateHidden = shouldObscurePrivateItem(isEffectivelyPrivate(workspace), showPrivateItems);
-                const sessionCount = workspaceActivity.get(workspace.id)?.sessionCount ?? 0;
+                const sessionCount = workspaceSessionCounts.get(workspace.id) ?? 0;
                 return (
                   <ClankyListRow
                     key={workspace.id}
@@ -328,7 +315,7 @@ export function OverviewView({
             <DataList>
               {filteredWritableWorkspaces.map((workspace) => {
                 const privateHidden = shouldObscurePrivateItem(isEffectivelyPrivate(workspace), showPrivateItems);
-                const sessionCount = workspaceActivity.get(workspace.id)?.sessionCount ?? 0;
+                const sessionCount = workspaceSessionCounts.get(workspace.id) ?? 0;
                 return (
                   <ClankyListRow
                     key={workspace.id}

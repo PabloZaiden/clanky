@@ -217,6 +217,9 @@ export function publishClankyDomainEvent(
       return;
     case "chat.deleted":
       publishDeleted(publisher, owner, CLANKY_REALTIME_RESOURCES.chats, event.chatId, undefined, { workspaceId: event.workspaceId });
+      if (event.workspaceId) {
+        publishChanged(publisher, owner, CLANKY_REALTIME_RESOURCES.workspaces, event.workspaceId);
+      }
       return;
     case "chat.stats.changed":
       publishChanged(publisher, owner, CLANKY_REALTIME_RESOURCES.stats);
@@ -226,6 +229,9 @@ export function publishClankyDomainEvent(
         publisher.publishResource(owner, {
           resource, action: "changed", id: event.chatId, workspaceId: event.workspaceId,
         });
+      }
+      if (event.workspaceId) {
+        publishChanged(publisher, owner, CLANKY_REALTIME_RESOURCES.workspaces, event.workspaceId);
       }
       return;
     case "chat.message":
