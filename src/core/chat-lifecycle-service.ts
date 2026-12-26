@@ -628,7 +628,12 @@ export class ChatLifecycleService implements ChatLifecyclePort {
     if (updates.model && updatedChat.state.session?.id) {
       try {
         const backend = await this.session.ensureBackendConnected(updatedChat);
-        await this.session.configureSessionModel(backend, updatedChat.state.session.id, updatedChat.config.model.modelID);
+        await this.session.configureSessionModel(
+          backend,
+          updatedChat.state.session.id,
+          updatedChat.config.model.modelID,
+          updatedChat.config.model.variant,
+        );
         updatedChat = await this.state.getChat(chatId) ?? updatedChat;
       } catch (error) {
         const diagnostic = logHarnessFailure(error, {

@@ -2,7 +2,13 @@ import { memo, useEffect, useRef, useState } from "react";
 import { log, Modal } from "@pablozaiden/webapp/web";
 import type { ModelInfo } from "@/contracts";
 import {
-  discoverModelVariants, getModelDisplayName, getModelOptions, groupModelsByProvider, makeModelKey,
+  discoverModelVariants,
+  getBaseModelDisplayName,
+  groupModelsByProvider,
+  makeBaseModelKey,
+  makeModelKey,
+  parseModelKey,
+  resolveModelVariantForSwitch,
 } from "../ModelSelector";
 import { SlidersIcon } from "../common";
 import { ActionIcon } from "../common/Icons";
@@ -14,22 +20,40 @@ interface ComposerModelSelectorProps {
   value: string;
   onChange: (value: string) => void;
   models: ModelInfo[];
+  discoveredVariants: Record<string, string[]>;
+  onDiscoveredVariants: (baseKey: string, variants: string[]) => void;
   loading: boolean;
   disabled: boolean;
   active: boolean;
 }
 
 export const ComposerModelSelector = memo(function ComposerModelSelector({
-  workspaceId, currentModelKey, value, onChange, models, loading, disabled, active,
+  workspaceId,
+  currentModelKey,
+  value,
+  onChange,
+  models,
+  discoveredVariants,
+  onDiscoveredVariants,
+  loading,
+  disabled,
+  active,
 }: ComposerModelSelectorProps) {
   const [open, setOpen] = useState(false);
-  const [variants, setVariants] = useState<Record<string, string[]>>({});
   const [pending, setPending] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const request = useRef<AbortController | null>(null);
   const locked = disabled || active || loading;
   const selected = value || currentModelKey;
-  const label = getModelDisplayName(models, selected);
+  const selectedParsed = parseModelKey(selected);
+  const currentParsed = parseModelKey(currentModelKey);
+  const selectedBaseKey = selectedParsed
+    ? makeBaseModelKey(selectedParsed.providerID, selectedParsed.modelID)
+    : "";
+  const currentBaseKey = currentParsed
+    ? makeBaseModelKey(currentParsed.providerID, currentParsed.modelID)
+    : "";
+  const label = getBaseModelDisplayName(models, selected);
 
   useEffect(() => {
     if (locked) setPending(null);
@@ -43,31 +67,62 @@ export const ComposerModelSelector = memo(function ComposerModelSelector({
     setOpen(false);
   }
 
-  async function choose(model: ModelInfo, key: string) {
+  async function choose(model: ModelInfo) {
     request.current?.abort();
     setFailed(null);
-    if (workspaceId && !model.variants?.length) {
+    const baseKey = makeBaseModelKey(model.providerID, model.modelID);
+    let knownVariants = discoveredVariants[baseKey] ?? model.variants;
+
+    if (workspaceId && !knownVariants?.length) {
       const controller = new AbortController();
       request.current = controller;
-      setPending(key);
+      setPending(baseKey);
       try {
         const result = await discoverModelVariants(workspaceId, model.modelID, controller.signal);
         if (controller.signal.aborted) return;
-        const choices = result.variants?.length ? result.variants : [""];
-        setVariants((current) => ({ ...current, [key]: choices }));
-        if (choices.length > 1) return;
-        key = makeModelKey(model.providerID, model.modelID, choices[0]);
+        knownVariants = result.variants?.length ? result.variants : [""];
+        onDiscoveredVariants(baseKey, knownVariants);
       } catch (error) {
         if (!controller.signal.aborted) {
           log.warn("Failed to load model variants", { error: String(error) });
-          setFailed(key);
+          setFailed(baseKey);
         }
         return;
       } finally {
         if (!controller.signal.aborted) setPending(null);
       }
     }
-    onChange(key === currentModelKey ? "" : key);
+
+    const nextVariant = resolveModelVariantForSwitch(
+      { variants: knownVariants },
+      selectedParsed?.variant ?? "",
+    );
+    const nextKey = makeModelKey(model.providerID, model.modelID, nextVariant);
+    onChange(nextKey === currentModelKey ? "" : nextKey);
+    close();
+  }
+
+  function chooseCurrentBaseModel() {
+    if (!currentParsed) {
+      onChange("");
+      close();
+      return;
+    }
+    const currentEntry = models.find(
+      (entry) => entry.providerID === currentParsed.providerID && entry.modelID === currentParsed.modelID,
+    );
+    const knownVariants = discoveredVariants[currentBaseKey] ?? currentEntry?.variants;
+    if (!currentEntry || !knownVariants?.length) {
+      onChange("");
+      close();
+      return;
+    }
+    const nextVariant = resolveModelVariantForSwitch(
+      { variants: knownVariants },
+      selectedParsed?.variant ?? currentParsed.variant,
+    );
+    const nextKey = makeModelKey(currentParsed.providerID, currentParsed.modelID, nextVariant);
+    onChange(nextKey === currentModelKey ? "" : nextKey);
     close();
   }
 
@@ -81,43 +136,44 @@ export const ComposerModelSelector = memo(function ComposerModelSelector({
       </button>
       <Modal isOpen={open} onClose={close} title="Model" className="clanky-chat-sheet">
         <div className="clanky-composer-choices">
-          <button type="button" aria-pressed={!value} disabled={locked}
-            onClick={() => { onChange(""); close(); }}>
+          <button type="button" aria-pressed={selectedBaseKey === currentBaseKey} disabled={locked}
+            onClick={chooseCurrentBaseModel}>
             <SlidersIcon size="h-5 w-5" />
             <span className="min-w-0 [overflow-wrap:anywhere]">
-              {getModelDisplayName(models, currentModelKey)}
+              {getBaseModelDisplayName(models, currentModelKey)}
               <small>Current model</small>
             </span>
           </button>
           {loading ? <p role="status">Loading models…</p> : models.length === 0 ? (
             <p role="status">No models available</p>
           ) : [...connectedProviders, ...disconnectedProviders].map((provider) => {
-            const options = modelsByProvider[provider]?.flatMap((model) => {
-              const discovered = variants[makeModelKey(model.providerID, model.modelID)];
-              const entry = discovered ? { ...model, variants: discovered } : model;
-              return getModelOptions(entry).filter((option) => option.value !== currentModelKey)
-                .map((option) => ({ ...option, entry }));
-            });
-            if (!options?.length) return null;
+            const entries = (modelsByProvider[provider] ?? []).filter(
+              (model) => makeBaseModelKey(model.providerID, model.modelID) !== currentBaseKey,
+            );
+            if (!entries.length) return null;
             return (
               <fieldset key={provider} className="mt-4 min-w-0">
                 <legend className="mb-1 text-sm text-[var(--wapp-muted)]">
                   {provider}{disconnectedProviders.includes(provider) && " (not connected)"}
                 </legend>
-                {options.map(({ value: key, label: name, entry }) => (
-                  <button key={key} type="button" aria-pressed={key === selected}
-                    disabled={locked || !entry.connected || pending === key}
-                    aria-busy={pending === key || undefined}
-                    onClick={() => void choose(entry, key)}>
-                    <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-                      {name}
-                      {failed === key && <small role="alert">Could not load variants. Try again.</small>}
-                    </span>
-                    {pending === key ? <ActivitySpinner label="Loading variants" /> : key === selected && (
-                      <ActionIcon name="check" size="size-5" />
-                    )}
-                  </button>
-                ))}
+                {entries.map((entry) => {
+                  const baseKey = makeBaseModelKey(entry.providerID, entry.modelID);
+                  const isSelected = baseKey === selectedBaseKey;
+                  return (
+                    <button key={baseKey} type="button" aria-pressed={isSelected}
+                      disabled={locked || !entry.connected || pending === baseKey}
+                      aria-busy={pending === baseKey || undefined}
+                      onClick={() => void choose(entry)}>
+                      <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                        {entry.modelName}
+                        {failed === baseKey && <small role="alert">Could not load variants. Try again.</small>}
+                      </span>
+                      {pending === baseKey ? <ActivitySpinner label="Loading variants" /> : isSelected && (
+                        <ActionIcon name="check" size="size-5" />
+                      )}
+                    </button>
+                  );
+                })}
               </fieldset>
             );
           })}

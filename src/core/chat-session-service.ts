@@ -1134,9 +1134,20 @@ export class ChatSessionService implements ChatSessionPort {
     }
   }
 
-  async configureSessionModel(backend: Backend, sessionId: string, desiredModel: string): Promise<void> {
-    await runHarnessOperation({ adapter: backend.harness.capabilities.adapter, operation: "configure", conversationId: sessionId },
-      () => backend.setSessionModel(sessionId, desiredModel));
+  async configureSessionModel(
+    backend: Backend,
+    sessionId: string,
+    desiredModel: string,
+    desiredVariant?: string,
+  ): Promise<void> {
+    const adapter = backend.harness.capabilities.adapter;
+    await runHarnessOperation({ adapter, operation: "configure", conversationId: sessionId }, async () => {
+      await backend.setSessionModel(sessionId, desiredModel);
+      if (desiredVariant !== undefined) {
+        const optionId = adapter === "opencode2" ? "variant" : "reasoning_effort";
+        await backend.setConfigOption(sessionId, optionId, desiredVariant);
+      }
+    });
   }
 
   private async ensureExecutionHostBackendConnected(

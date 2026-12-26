@@ -276,7 +276,12 @@ export interface ChatSessionPort {
       signal?: AbortSignal;
     },
   ): Promise<Chat>;
-  configureSessionModel(backend: Backend, sessionId: string, desiredModel: string): Promise<void>;
+  configureSessionModel(
+    backend: Backend,
+    sessionId: string,
+    desiredModel: string,
+    desiredVariant?: string,
+  ): Promise<void>;
   reconnectSession(chat: Chat, options?: ReconnectChatOptions): Promise<Chat>;
   disconnectChat(chatId: string, options?: { preserveRemote?: boolean; signal?: AbortSignal }): Promise<boolean>;
 }
