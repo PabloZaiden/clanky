@@ -4,6 +4,7 @@
 import { z } from "zod";
 import { DomainError } from "../domain/domain-error";
 import { CreateChatRequestSchema, CreateExecutionHostChatRequestSchema } from "@/contracts/schemas/chat";
+import { RecentExecutionHostModelResponseSchema } from "@/contracts/schemas/execution-host";
 import { CreateWorkspaceRequestSchema } from "@/contracts/schemas/workspace";
 import { ModelConfigSchema, ModelInfoSchema, RecentWorkspaceModelResponseSchema, type ModelConfig } from "@/contracts/schemas/model";
 import { DEFAULT_CHAT_CONFIG } from "@/shared/chat";
@@ -16,20 +17,43 @@ import { createAgentSettings, getHarnessAdapterForProvider, isAgentProvider } fr
 
 const log = createLogger("core:voice-direct-creation");
 const ModelsSchema = z.array(ModelInfoSchema);
+const HostProvidersSchema = z.object({
+  providers: z.array(z.object({
+    providerID: z.string(),
+    available: z.boolean(),
+  })),
+});
 type Models = z.infer<typeof ModelsSchema>;
 
-function matchConnectedModel(models: Models, candidate: ModelConfig): ModelConfig | null {
+function getDefaultVariant(variants?: readonly string[]): string {
+  if (!variants || variants.length === 0) return "";
+  return variants.includes("") ? "" : (variants[0] ?? "");
+}
+
+function matchConnectedModel(
+  models: Models,
+  candidate: ModelConfig,
+  options?: { allowVariantFallback?: boolean },
+): ModelConfig | null {
   const available = models.find(
     (entry) => entry.providerID === candidate.providerID && entry.modelID === candidate.modelID && entry.connected,
   );
   if (!available) return null;
-  if (candidate.variant && available.variants?.length && !available.variants.includes(candidate.variant)) {
-    return null;
+  const variantSupported = !available.variants?.length
+    ? !candidate.variant
+    : available.variants.includes(candidate.variant);
+  if (!variantSupported) {
+    if (!options?.allowVariantFallback) return null;
+    return {
+      providerID: available.providerID,
+      modelID: available.modelID,
+      variant: getDefaultVariant(available.variants),
+    };
   }
   return {
     providerID: available.providerID,
     modelID: available.modelID,
-    variant: candidate.variant || available.variants?.[0] || "",
+    variant: candidate.variant || getDefaultVariant(available.variants),
   };
 }
 
@@ -46,7 +70,7 @@ function chooseExplicitModel(models: Models, preference: ModelConfig): ModelConf
 function chooseDefaultModel(models: Models, candidates: ReadonlyArray<ModelConfig | null | undefined>): ModelConfig {
   for (const candidate of candidates) {
     if (!candidate) continue;
-    const matched = matchConnectedModel(models, candidate);
+    const matched = matchConnectedModel(models, candidate, { allowVariantFallback: true });
     if (matched) return matched;
   }
   const fallback = models.find((entry) => entry.connected);
@@ -54,7 +78,7 @@ function chooseDefaultModel(models: Models, candidates: ReadonlyArray<ModelConfi
   return {
     providerID: fallback.providerID,
     modelID: fallback.modelID,
-    variant: fallback.variants?.[0] || "",
+    variant: getDefaultVariant(fallback.variants),
   };
 }
 
@@ -164,19 +188,39 @@ export async function directCreateChat(context: ControlToolContext, input: Direc
     const host = await context.host(input.host!);
     parameters = { kind: host.ref.kind, id: host.id };
     const preferred = host["preferredModel"] ? ModelConfigSchema.parse(host["preferredModel"]) : null;
-    const adapter = input.adapter ?? (preferred && isAgentProvider(preferred.providerID)
-      ? getHarnessAdapterForProvider(preferred.providerID) : null);
+    const rawHostRecent = input.model
+      ? null
+      : await context.readExact("GET /api/execution-hosts/:kind/:id/recent-chat-model", parameters).catch(() => null);
+    const hostRecent = rawHostRecent
+      ? RecentExecutionHostModelResponseSchema.parse(rawHostRecent).recent
+      : null;
+    let recentAdapter: ReturnType<typeof getHarnessAdapterForProvider> | null = null;
+    if (!input.adapter && hostRecent && isAgentProvider(hostRecent.provider)) {
+      const rawProviders = await context.readExact("POST /api/execution-hosts/:kind/:id/chat-providers", parameters, {
+        body: {},
+      }).catch(() => null);
+      const providers = rawProviders ? HostProvidersSchema.parse(rawProviders).providers : [];
+      if (providers.some((entry) => entry.providerID === hostRecent.provider && entry.available)) {
+        recentAdapter = getHarnessAdapterForProvider(hostRecent.provider);
+      }
+    }
+    const adapter = input.adapter
+      ?? recentAdapter
+      ?? (preferred && isAgentProvider(preferred.providerID)
+        ? getHarnessAdapterForProvider(preferred.providerID)
+        : null);
     if (!adapter) throw new DomainError("voice_adapter_required", "Choose a native adapter or configure the host's preferred harness.");
     const { provider: providerID } = createAgentSettings(adapter);
     const models = ModelsSchema.parse(await context.readExact("POST /api/execution-hosts/:kind/:id/chat-models", parameters, {
       body: { providerID, directory: input.directory },
     }));
+    const recentModel = hostRecent?.provider === providerID ? hostRecent.model : null;
     const preferredModel = preferred && preferred.providerID === providerID
       ? { ...preferred, providerID: models.find((model) => model.modelID === preferred.modelID)?.providerID ?? preferred.providerID }
       : preferred;
     const model = input.model
       ? chooseExplicitModel(models, input.model)
-      : chooseDefaultModel(models, [preferredModel]);
+      : chooseDefaultModel(models, [recentModel, preferredModel]);
     body = CreateExecutionHostChatRequestSchema.parse({
       adapter, directory: input.directory, model,
       startWithPlan: input.startWithPlan, ...(input.name ? { name: input.name } : {}),

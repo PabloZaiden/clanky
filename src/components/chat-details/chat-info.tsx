@@ -4,7 +4,8 @@ import type { Chat, Workspace } from "@/shared";
 import { useWorkspaceReadOnly } from "../../context/workspace-access-context";
 import { useAvailableModels } from "../../hooks/useAvailableModels";
 import { getChatStatusLabel, StateText, WorkspaceIdentity } from "../common";
-import { getModelDisplayName, makeModelKey } from "../ModelSelector";
+import { formatEffortLabel } from "../effort-control";
+import { getBaseModelDisplayName, getModelEffortOptions, makeModelKey } from "../ModelSelector";
 import { TokenUsage } from "../token-usage";
 import { ChatRepositorySection } from "./chat-repository-section";
 import "./chat-sheet.css";
@@ -48,6 +49,10 @@ export function ChatInfo({ chat, workspace, hostName }: {
   const readOnly = useWorkspaceReadOnly();
   const { models } = useAvailableModels({ workspaceId: readOnly ? undefined : workspace?.id });
   const { providerID, modelID, variant } = chat.config.model;
+  const matchedModel = models.find(
+    (entry) => entry.providerID === providerID && entry.modelID === modelID,
+  );
+  const showEffort = Boolean(variant) || getModelEffortOptions(matchedModel?.variants).length >= 2;
   return (
     <div className="px-1">
       <div className="flex min-w-0 items-center gap-2 text-[13px] text-[var(--wapp-muted)]">
@@ -55,7 +60,8 @@ export function ChatInfo({ chat, workspace, hostName }: {
         <StateText>{getChatStatusLabel(chat.state)}</StateText>
       </div>
       <h3 className="clanky-chat-heading">{chat.config.name}</h3>
-      <ChatInfoValue label="Model" value={getModelDisplayName(models, makeModelKey(providerID, modelID, variant))} />
+      <ChatInfoValue label="Model" value={getBaseModelDisplayName(models, makeModelKey(providerID, modelID, variant))} />
+      {showEffort && <ChatInfoValue label="Effort" value={formatEffortLabel(variant)} />}
       <h3 className="clanky-chat-heading">Repository</h3>
       <ChatRepositoryInfo chat={chat} />
       <h3 className="clanky-chat-heading">Usage</h3>

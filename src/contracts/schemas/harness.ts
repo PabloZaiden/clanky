@@ -93,6 +93,11 @@ export const ReplyToChatQuestionRequestSchema = z.object({
     }
   }).optional(),
   clientId: z.string().uuid().optional(),
+  consumedQueuedMessageIds: z.array(z.string().min(1).max(200)).max(100).superRefine((ids, ctx) => {
+    if (new Set(ids).size !== ids.length) {
+      ctx.addIssue({ code: "custom", message: "Consumed queued message IDs must be unique." });
+    }
+  }).optional(),
 }).strict();
 
 const AcceptedInputSchema = z.object({

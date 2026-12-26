@@ -62,6 +62,8 @@ export function useConversationComposer({
   draftId,
   currentModel,
   modelWorkspaceId,
+  modelCatalogKey,
+  loadModels,
   modelEnabled = true,
   attachmentPreviewChatId,
   active,
@@ -102,7 +104,8 @@ export function useConversationComposer({
   const layoutHeight = typeof window === "undefined" ? 0 : window.innerHeight;
   const isKeyboardVisible = isVisualViewportReduced(visualViewport, layoutHeight);
   const { models, modelsLoading } = useAvailableModels({
-    workspaceId: modelEnabled ? modelWorkspaceId : undefined,
+    workspaceId: modelEnabled ? (modelCatalogKey ?? modelWorkspaceId) : undefined,
+    request: loadModels,
   });
 
   const setMessage = useCallback((nextMessage: string): void => {

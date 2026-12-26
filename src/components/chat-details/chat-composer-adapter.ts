@@ -1,12 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ModelInfo } from "@/contracts";
 import { DEFAULT_CHAT_INTERRUPT_REASON, formatAttachmentSize } from "@/shared";
 import type { Chat, MessageAttachment } from "@/shared";
 import { CHAT_STARTUP_STAGE_LABELS } from "@/shared/chat";
+import { createAgentSettings, isAgentProvider } from "@/shared/settings";
 import type {
   ConversationComposerProps,
   ConversationComposerStatus,
   ConversationComposerSubmission,
 } from "../conversation-composer";
+import { executionHostApiPath } from "../../hooks/executionHostActions";
 import { apiRequest } from "../../lib/api-client";
 import { getClankyClientId } from "../../lib/clanky-client-id";
 import {
@@ -157,6 +160,33 @@ export function useChatComposerAdapter({
     }
   }, [chatId, onChatSnapshot]);
 
+  const hostSource = chat?.config.source?.kind === "execution_host"
+    ? chat.config.source
+    : undefined;
+  const hostApiPath = hostSource ? executionHostApiPath(hostSource.executionHost.host) : undefined;
+  const hostDirectory = hostSource?.directory;
+  const hostProviderID = hostSource
+    ? (hostSource.adapter
+        ? createAgentSettings(hostSource.adapter).provider
+        : (chat && isAgentProvider(chat.config.model.providerID) ? chat.config.model.providerID : undefined))
+    : undefined;
+  const hostModelCatalogKey = !isEmbedded && hostSource && hostProviderID && hostDirectory
+    ? `execution-host:${hostSource.executionHost.targetKey}:${hostProviderID}:${hostDirectory}`
+    : undefined;
+  const loadHostModels = useMemo(() => {
+    if (!hostModelCatalogKey || !hostApiPath || !hostProviderID || !hostDirectory) {
+      return undefined;
+    }
+    return (signal: AbortSignal) => apiRequest<ModelInfo[]>(`${hostApiPath}/chat-models`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ providerID: hostProviderID, directory: hostDirectory }),
+      signal,
+      action: "Discover execution-host models",
+      fallbackMessage: "Failed to discover models on this server",
+    });
+  }, [hostApiPath, hostDirectory, hostModelCatalogKey, hostProviderID]);
+
   if (!chat) {
     return null;
   }
@@ -180,6 +210,8 @@ export function useChatComposerAdapter({
     modelWorkspaceId: isEmbedded || chat.config.source?.kind === "execution_host"
       ? undefined
       : chat.config.workspaceId,
+    modelCatalogKey: hostModelCatalogKey,
+    loadModels: loadHostModels,
     modelEnabled: !isEmbedded,
     active: isActive,
     externallyBusy: isExternallyBusy,

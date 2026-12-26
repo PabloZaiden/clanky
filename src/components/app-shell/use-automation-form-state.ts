@@ -82,13 +82,7 @@ function isModelKeyValid(models: ModelInfo[], modelKey: string): boolean {
 }
 
 function getDefaultModelKey(models: ModelInfo[], lastModel: ModelConfig | null): string {
-  if (lastModel) {
-    const lastModelKey = makeModelKey(lastModel.providerID, lastModel.modelID, lastModel.variant);
-    if (isModelKeyValid(models, lastModelKey)) {
-      return lastModelKey;
-    }
-  }
-  return getAvailableModelKey(models);
+  return (lastModel && getAvailableModelKey(models, lastModel)) || getAvailableModelKey(models);
 }
 
 function createInitialDraft({
