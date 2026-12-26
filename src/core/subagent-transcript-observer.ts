@@ -46,6 +46,7 @@ function inactive(record: Subagent): boolean {
 export class SubagentTranscriptObserver {
   private readonly owner = requireExecutionOwnerUser();
   private readonly children = new Map<string, Child>();
+  private readonly liveChildren = new Set<string>();
   private readonly operations = new KeyedOperationQueue();
   private restored = false;
   private inventory = new Map<string, HarnessActivity>();
@@ -101,7 +102,8 @@ export class SubagentTranscriptObserver {
       if (++count % 32 === 0) await setImmediate();
       if (signal?.aborted) return;
       const saved = this.children.get(activity.id)?.record;
-      if (saved?.observation === "connected" && livePositions.has(saved.id) && Bun.deepEquals(saved.activity, activity)) continue;
+      if (saved?.observation === "connected" && this.liveChildren.has(activity.id)
+        && livePositions.has(saved.id) && Bun.deepEquals(saved.activity, activity)) continue;
       await this.operations.run("capture", () => this.child(activity));
     }
   }
@@ -123,7 +125,8 @@ export class SubagentTranscriptObserver {
         await this.recoverBatch(archived, signal);
         await this.operations.run("capture", async () => {
           for (const child of archived) {
-            if (child.recovered && inactive(child.record) && !this.inventory.has(child.record.activity.id)) {
+            if (child.recovered && inactive(child.record) && !this.inventory.has(child.record.activity.id)
+              && !this.liveChildren.has(child.record.activity.id)) {
               this.children.delete(child.record.activity.id);
               livePositions.delete(child.record.id);
             }
@@ -197,14 +200,22 @@ export class SubagentTranscriptObserver {
       } finally {
         for (const child of this.children.values()) livePositions.delete(child.record.id);
         this.children.clear();
+        this.liveChildren.clear();
       }
     }));
+  }
+
+  private trackLive(id: string): void {
+    if (this.liveChildren.has(id)) return;
+    if (this.liveChildren.size >= MAX_NATIVE_ACTIVITIES) throw new HarnessError("harness_event_gap", "The captured native child graph exceeded its limit.");
+    this.liveChildren.add(id);
   }
 
   private adopt(record: Subagent, notify = true): Child {
     const existing = this.children.get(record.activity.id);
     if (existing) return existing;
-    if (this.children.size >= MAX_NATIVE_ACTIVITIES) throw new HarnessError("harness_event_gap", "The captured native child graph exceeded its limit.");
+    // Records outside the inventory can be verified a page at a time even at live capacity.
+    if (notify || this.inventory.has(record.activity.id)) this.trackLive(record.activity.id);
     const child: Child = { record, version: new StreamVersion(), recovered: false, recoveryFailures: 0, nextRecoveryAt: 0 };
     this.children.set(record.activity.id, child);
     livePositions.set(record.id, { version: child.version, operations: this.operations });
@@ -213,7 +224,9 @@ export class SubagentTranscriptObserver {
   }
 
   private async child(activity: HarnessActivity): Promise<Child> {
-    const child = this.children.get(activity.id) ?? this.adopt(await retainSubagent(this.context, this.binding, activity));
+    let child = this.children.get(activity.id);
+    if (child) this.trackLive(activity.id);
+    else child = this.adopt(await retainSubagent(this.context, this.binding, activity));
     const previous = child.record.activity;
     activity = { ...activity, parentId: activity.parentId ?? previous.parentId,
       spawningToolCallId: activity.spawningToolCallId ?? previous.spawningToolCallId };
@@ -234,7 +247,10 @@ export class SubagentTranscriptObserver {
   private async childForEvent(event: HarnessEvent): Promise<Child> {
     if (event.scope.kind !== "child") throw new HarnessError("harness_event_gap", "Child capture requires an identified native actor.");
     const known = this.children.get(event.scope.activityId);
-    if (known) return known;
+    if (known) {
+      this.trackLive(event.scope.activityId);
+      return known;
+    }
     return this.child({
       id: event.scope.activityId, kind: "subagent", description: "Subagent",
       status: "unknown", ownership: "owned", workspaceWrites: "unknown",
@@ -265,13 +281,15 @@ export class SubagentTranscriptObserver {
       });
       return;
     }
+    const scan = new AbortController();
+    const readSignal = signal ? AbortSignal.any([signal, scan.signal]) : scan.signal;
     try {
       let cursor: string | undefined;
       let incomplete = false;
       const reasoning = new Map<string, string>();
       do {
         if (signal?.aborted) return;
-        const page = await this.backend.readSubagentHistory(this.binding.nativeId, child.record.activity.id, cursor, signal);
+        const page = await this.backend.readSubagentHistory(this.binding.nativeId, child.record.activity.id, cursor, readSignal);
         const applied = await apply(async () => {
           for (let event of page.events) {
             if (event.scope.kind !== "child" || event.scope.activityId !== child.record.activity.id) {
@@ -319,6 +337,9 @@ export class SubagentTranscriptObserver {
         child.nextRecoveryAt = Date.now() + Math.min(30_000, 1000 * 2 ** child.recoveryFailures);
         this.changed(child);
       });
+    } finally {
+      // A live update or failed page write may abandon a paused local cursor.
+      scan.abort();
     }
   }
 

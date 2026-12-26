@@ -65,22 +65,22 @@ export class CodexBackend implements Backend {
       if (activityId === id || tracked?.rootId !== id || tracked.thread.status.type !== "idle") continue;
       const { data } = await runtime.rpc.request("thread/turns/list", {
         threadId: activityId, limit: 1, sortDirection: "desc", itemsView: "notLoaded",
-      });
+      }, signal);
       if (data[0]?.status === "completed" && data[0].id === checkpoint) unchanged.push(activityId);
     }
     return unchanged;
   }
-  async readSubagentHistory(id: string, activityId: string, cursor?: string) {
+  async readSubagentHistory(id: string, activityId: string, cursor?: string, signal?: AbortSignal) {
     const { sessions, runtime } = this.connection.requireServices();
     sessions.get(id);
-    if (!sessions.getThread(activityId)) await sessions.reconcileDescendants(id);
+    if (!sessions.getThread(activityId)) await sessions.reconcileDescendants(id, signal);
     if (sessions.getThread(activityId)?.rootId !== id || activityId === id) {
       throw new HarnessError("harness_activity_not_owned", "The native thread is not a child of this conversation.");
     }
     const page = await this.childHistory.read({
-      sessionId: JSON.stringify([id, activityId]), cursor,
-      source: () => readCodexSubagentHistory(runtime.rpc, activityId),
-      processing: () => isCodexSessionProcessing(runtime.rpc, activityId),
+      sessionId: JSON.stringify([id, activityId]), cursor, signal,
+      source: () => readCodexSubagentHistory(runtime.rpc, activityId, signal),
+      processing: () => isCodexSessionProcessing(runtime.rpc, activityId, signal),
     });
     return { events: page.events, processing: page.principalProcessing, nextCursor: page.nextCursor, checkpoint: page.checkpoint };
   }

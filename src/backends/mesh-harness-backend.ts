@@ -127,6 +127,7 @@ export class MeshHarnessBackend implements Backend {
         }
         return HarnessUsageSnapshotSchema.parse(await owner.rpc({
           operation: "usage",
+          expandedInventory: true,
           sessionId: id,
           ...(options?.forceRefreshLimits ? { forceRefreshLimits: true } : {}),
         }));
@@ -134,7 +135,9 @@ export class MeshHarnessBackend implements Backend {
       stopActivity: (id: string, activityId: string) => this.stop(id, activityId),
       steer: (id: string, request: HarnessSteerRequest) => this.inputAdmission({ operation: "steer", sessionId: id, request }),
       reconcileInput: (id: string, request: HarnessInputRecoveryRequest) => this.inputAdmission({ operation: "reconcile", sessionId: id, request }),
-      settleOwnedWork: async (id: string): Promise<HarnessCleanupResult> => Cleanup.parse(await this.rpc({ operation: "settle", sessionId: id })),
+      settleOwnedWork: async (id: string): Promise<HarnessCleanupResult> => Cleanup.parse(await this.rpc({
+        operation: "settle", sessionId: id, expandedInventory: true,
+      })),
     };
   }
 
@@ -835,7 +838,7 @@ export class MeshHarnessBackend implements Backend {
     };
     if (!this.isConnected()) return { observation: "unavailable", reason: "disconnected" };
     return HarnessConversationStateSchema.shape.activity.unwrap().parse(await this.rpc({
-      operation: "activity", sessionId: id, principalOnly: principalOnly || undefined,
+      operation: "activity", sessionId: id, expandedInventory: true, principalOnly: principalOnly || undefined,
     }));
   }
   private async stop(id: string, activityId: string): Promise<HarnessActivityStopResult> {

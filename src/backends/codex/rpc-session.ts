@@ -54,12 +54,15 @@ export class CodexRpcSession {
 
   isOpen(): boolean { return !this.closed; }
 
-  async request<M extends keyof CodexMethods>(method: M, params: CodexMethods[M][0]): Promise<CodexMethods[M][1]> {
+  async request<M extends keyof CodexMethods>(method: M, params: CodexMethods[M][0], signal?: AbortSignal): Promise<CodexMethods[M][1]> {
+    signal?.throwIfAborted();
     if (this.closed) throw new HarnessError("harness_transport_closed", "The Codex protocol session is closed.");
     if (this.requests.size >= 256) throw new HarnessError("harness_request_failed", "Too many pending Codex protocol requests.");
     const id = ++this.nextId;
     const deferred = Promise.withResolvers<unknown>();
     this.requests.set(id, { method, deferred });
+    const abort = () => deferred.reject(signal?.reason);
+    signal?.addEventListener("abort", abort, { once: true });
     const timer = setTimeout(() => deferred.reject(new HarnessError("harness_request_failed", "The Codex protocol request timed out.")), 30_000);
     try {
       const [, result] = await Promise.all([
@@ -69,6 +72,7 @@ export class CodexRpcSession {
       return result as CodexMethods[M][1];
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
       this.requests.delete(id);
     }
   }

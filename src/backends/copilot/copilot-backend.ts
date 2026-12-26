@@ -15,7 +15,7 @@ import { mapCopilotAccountQuota } from "./subscription-limits";
 import type { SubscriptionLimitsSnapshot } from "@/shared/harness-usage";
 import { readCopilotSessionHistory, readCopilotSubagentHistory, unchangedCopilotSubagents } from "./session-history";
 import type { SubagentCheckpoint } from "@/shared/subagent";
-import { NativeHistoryReader } from "../native-history-reader";
+import { NativeHistoryReader, readHistoryRequest } from "../native-history-reader";
 import type { HarnessEvent } from "@/shared/harness-events";
 
 export class CopilotBackend implements Backend {
@@ -68,13 +68,13 @@ export class CopilotBackend implements Backend {
   unchangedSubagents(id: string, entries: SubagentCheckpoint[], signal?: AbortSignal) {
     return unchangedCopilotSubagents(this.connection.requireServices().sessions.get(id).native, entries, signal);
   }
-  async readSubagentHistory(sessionId: string, activityId: string, cursor?: string) {
+  async readSubagentHistory(sessionId: string, activityId: string, cursor?: string, signal?: AbortSignal) {
     const session = this.connection.requireServices().sessions.get(sessionId).native;
     const page = await this.childHistory.read({
-      sessionId: JSON.stringify([sessionId, activityId]), cursor,
-      source: () => readCopilotSubagentHistory(session, activityId),
+      sessionId: JSON.stringify([sessionId, activityId]), cursor, signal,
+      source: () => readCopilotSubagentHistory(session, activityId, signal),
       processing: async () => {
-        const current = (await session.rpc.tasks.list()).tasks.find((entry) => entry.id === activityId);
+        const current = (await readHistoryRequest(signal, () => session.rpc.tasks.list())).tasks.find((entry) => entry.id === activityId);
         return current?.status === "running";
       },
     });

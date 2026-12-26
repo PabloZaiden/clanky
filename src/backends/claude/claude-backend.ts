@@ -35,7 +35,7 @@ import { logHarnessFailure } from "../harness-diagnostics";
 import { HarnessEventHub } from "../harness-event-hub";
 import { requireMatchingHarnessBinding } from "../harness-binding";
 import { consumeHarnessPrompt } from "../harness-prompt";
-import { NativeHistoryReader } from "../native-history-reader";
+import { NativeHistoryReader, readHistoryRequest } from "../native-history-reader";
 import { NativeSessionHistory } from "../native-session-history";
 import { NativeSubagentHistory, type NativeHistoryCollector } from "../native-subagent-history";
 import { ClankyControlToolService } from "../clanky-control-tools";
@@ -355,7 +355,7 @@ export class ClaudeBackend implements Backend {
 
   async unchangedSubagents(id: string, entries: SubagentCheckpoint[], signal?: AbortSignal) {
     const conversation = this.get(id);
-    const owned = new Set(await listSubagents(id, { dir: this.directory }));
+    const owned = new Set(await readHistoryRequest(signal, () => listSubagents(id, { dir: this.directory })));
     const unchanged: string[] = [];
     for (const { activityId, checkpoint } of entries) {
       signal?.throwIfAborted();
@@ -365,21 +365,22 @@ export class ClaudeBackend implements Backend {
       const offset = Number(index);
       if (!Number.isSafeInteger(offset) || offset < 0 || !uuid) continue;
       // The SDK reconstructs the parent-UUID chain. Require the saved row and no successor.
-      const tail = await getSubagentMessages(id, activityId, { dir: this.directory, offset, limit: 2 });
+      const tail = await readHistoryRequest(signal, () => getSubagentMessages(id, activityId, { dir: this.directory, offset, limit: 2 }));
       if (tail.length === 1 && tail[0]!.uuid === uuid) unchanged.push(activityId);
     }
     return unchanged;
   }
 
-  async readSubagentHistory(id: string, activityId: string, cursor?: string) {
+  async readSubagentHistory(id: string, activityId: string, cursor?: string, signal?: AbortSignal) {
     const conversation = this.get(id);
     const activity = conversation.translator.activities.get(activityId);
-    if ((!activity || activity.kind !== "subagent") && !(await listSubagents(id, { dir: this.directory })).includes(activityId)) {
+    if (activity?.kind !== "subagent"
+      && !(await readHistoryRequest(signal, () => listSubagents(id, { dir: this.directory }))).includes(activityId)) {
       throw new HarnessError("harness_activity_not_owned", "The Claude child transcript does not belong to this conversation.");
     }
     const page = await this.childHistory.read({
-      sessionId: JSON.stringify([id, activityId]), cursor,
-      source: () => this.historySource(conversation, new NativeSubagentHistory(activityId), activityId),
+      sessionId: JSON.stringify([id, activityId]), cursor, signal,
+      source: () => this.historySource(conversation, new NativeSubagentHistory(activityId), activityId, signal),
       processing: async () => conversation.ownedSubagents.has(activityId) || isActiveTask(conversation.translator.activities.get(activityId)),
     });
     return { events: page.events, processing: page.principalProcessing, nextCursor: page.nextCursor, checkpoint: page.checkpoint };
@@ -926,7 +927,7 @@ export class ClaudeBackend implements Backend {
   }
 
   private async *historySource<TEvent extends HarnessEvent>(
-    conversation: Conversation, collector: NativeHistoryCollector<TEvent>, activityId?: string,
+    conversation: Conversation, collector: NativeHistoryCollector<TEvent>, activityId?: string, signal?: AbortSignal,
   ) {
     const translator = new ClaudeEventTranslator(conversation.info.id);
     let hasPrompt = false;
@@ -935,7 +936,7 @@ export class ClaudeBackend implements Backend {
       const page = { dir: this.directory, offset, limit: 200 };
       const messages = activityId === undefined
         ? await getSessionMessages(conversation.info.id, page)
-        : await getSubagentMessages(conversation.info.id, activityId, page);
+        : await readHistoryRequest(signal, () => getSubagentMessages(conversation.info.id, activityId, page));
       if (activityId && messages.length) checkpoint = `${offset + messages.length - 1}:${messages.at(-1)!.uuid}`;
       for (const message of messages) {
         for (const event of translator.history(message, activityId)) {

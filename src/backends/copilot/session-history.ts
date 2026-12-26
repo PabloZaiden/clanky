@@ -7,6 +7,7 @@ import type { HarnessHistoryEvent } from "@/shared/harness-history";
 import { HarnessError } from "../harness-errors";
 import { logHarnessFailure } from "../harness-diagnostics";
 import { NativeSessionHistory } from "../native-session-history";
+import { readHistoryRequest } from "../native-history-reader";
 import { CopilotEventTranslator } from "./event-translator";
 import type { HarnessEvent } from "@/shared/harness-events";
 import type { SubagentCheckpoint } from "@/shared/subagent";
@@ -27,12 +28,11 @@ export async function unchangedCopilotSubagents(session: CopilotSession, entries
   // Backward pages are chronological. Remove resolved actors from the next query so
   // a verbose recent child cannot force a replay of its entire history.
   while (pending.size) {
-    signal?.throwIfAborted();
     const [first, ...rest] = pending.keys();
-    const page = await session.rpc.eventLog.read({
+    const page = await readHistoryRequest(signal, () => session.rpc.eventLog.read({
       agentIds: [first!, ...rest], types: childTypes, direction: "backward", max: 200,
       includeEphemeral: false, binaryReferences: "keep",
-    });
+    }));
     if (page.cursorStatus !== "ok" || page.events.some((event) => !event.agentId || !pending.has(event.agentId))) break;
     for (const event of page.events.reverse()) {
       if (pending.get(event.agentId!) === event.id) unchanged.push(event.agentId!);
@@ -43,18 +43,19 @@ export async function unchangedCopilotSubagents(session: CopilotSession, entries
   return unchanged;
 }
 
-export async function* readCopilotSubagentHistory(session: CopilotSession, activityId: string) {
-  return yield* readCopilotHistory(session, new NativeSubagentHistory(activityId), activityId);
+export async function* readCopilotSubagentHistory(session: CopilotSession, activityId: string, signal?: AbortSignal) {
+  return yield* readCopilotHistory(session, new NativeSubagentHistory(activityId), activityId, signal);
 }
 
 async function* readCopilotHistory<TEvent extends HarnessEvent>(
-  session: CopilotSession, history: NativeHistoryCollector<TEvent>, activityId?: string,
+  session: CopilotSession, history: NativeHistoryCollector<TEvent>, activityId?: string, signal?: AbortSignal,
 ): AsyncGenerator<TEvent[], string | undefined> {
   const translator = new CopilotEventTranslator(session.sessionId);
   let retried = false;
   const readPage = async (request: Parameters<typeof session.rpc.eventLog.read>[0]) => {
+    const read = () => session.rpc.eventLog.read(request);
     try {
-      return await session.rpc.eventLog.read(request);
+      return await readHistoryRequest(signal, read);
     } catch (error) {
       // Only retry a read at the same cursor, before any of its events have been applied.
       if (retried || !(error instanceof Error) || !("code" in error) || error.code !== -32603) throw error;
@@ -62,7 +63,7 @@ async function* readCopilotHistory<TEvent extends HarnessEvent>(
       logHarnessFailure(error, {
         adapter: "copilot", operation: activityId ? "subagent-history" : "history", conversationId: session.sessionId,
       }, "warn");
-      return session.rpc.eventLog.read(request);
+      return readHistoryRequest(signal, read);
     }
   };
   const seen = new Set<string>();

@@ -334,7 +334,7 @@ export class CodexSessionService {
       : { kind: "child", activityId: threadId, native: { ...native, activityId: threadId } };
   }
 
-  async reconcileDescendants(rootId: string): Promise<void> {
+  async reconcileDescendants(rootId: string, signal?: AbortSignal): Promise<void> {
     this.get(rootId);
     let cursor: string | null | undefined;
     const discovered: Thread[] = [];
@@ -342,7 +342,7 @@ export class CodexSessionService {
       const result = await this.dependencies.runtime.rpc.request("thread/list", {
         ancestorThreadId: rootId, cursor, limit: 50,
         sourceKinds: ["subAgent", "subAgentThreadSpawn", "subAgentOther", "subAgentReview", "subAgentCompact"],
-      });
+      }, signal);
       discovered.push(...result.data);
       if (!result.nextCursor) {
         const remaining = new Map(discovered.map((thread) => [thread.id, thread]));
