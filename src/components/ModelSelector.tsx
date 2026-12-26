@@ -3,17 +3,15 @@ import type { ModelInfo } from "@/contracts";
 import type { ModelConfig } from "@/shared";
 import { createLogger } from "@pablozaiden/webapp/web";
 import { apiRequest } from "../lib/api-client";
+import { EffortSlider } from "./effort-control";
 
 // ─── Shared model utilities ───────────────────────────────────────────────────
 
 const log = createLogger("ModelSelector");
 
-const REASONING_EFFORT_ORDER = new Map([
-  ["low", 0],
-  ["medium", 1],
-  ["high", 2],
-  ["xhigh", 3],
-]);
+export function makeBaseModelKey(providerID: string, modelID: string): string {
+  return `${providerID}:${modelID}`;
+}
 
 export function makeModelKey(providerID: string, modelID: string, variant?: string): string {
   return `${providerID}:${modelID}:${variant ?? ""}`;
@@ -35,25 +33,99 @@ export function isModelEnabled(models: ModelInfo[], parsed: ModelConfig | null):
   return model?.connected ?? false;
 }
 
+/**
+ * Deduplicate provider-reported variants while preserving the provider's native
+ * ordering, placing the empty default ("") first when present.
+ */
+export function sortModelVariants(variants: readonly string[]): string[] {
+  const unique: string[] = [];
+  let hasDefault = false;
+  for (const variant of variants) {
+    if (variant === "") {
+      hasDefault = true;
+      continue;
+    }
+    if (!unique.includes(variant)) {
+      unique.push(variant);
+    }
+  }
+  return hasDefault ? ["", ...unique] : unique;
+}
+
+/**
+ * Return selectable effort/variant stops for a model in provider order, or []
+ * when the model does not expose multiple effort levels.
+ */
+export function getModelEffortOptions(variants?: readonly string[] | null): string[] {
+  if (!variants || variants.length === 0) return [];
+  const ordered = sortModelVariants(variants);
+  return ordered.length >= 2 ? ordered : [];
+}
+
+/** Return the model's default variant from its provider-reported variant list. */
+export function getDefaultModelVariant(model: Pick<ModelInfo, "variants">): string {
+  const ordered = model.variants?.length ? sortModelVariants(model.variants) : [];
+  if (ordered.length === 0) return "";
+  return ordered.includes("") ? "" : (ordered[0] ?? "");
+}
+
+/**
+ * Preserve the currently chosen effort when switching models if the target
+ * model supports that exact provider value; otherwise use the target's default.
+ */
+export function resolveModelVariantForSwitch(
+  nextModel: Pick<ModelInfo, "variants">,
+  currentVariant: string,
+): string {
+  const variants = nextModel.variants?.length ? sortModelVariants(nextModel.variants) : [];
+  if (variants.length === 0) return "";
+  if (currentVariant && variants.includes(currentVariant)) {
+    return currentVariant;
+  }
+  return variants.includes("") ? "" : (variants[0] ?? "");
+}
+
 export function getAvailableModelKey(models: ModelInfo[], preference?: ModelConfig | null): string {
-  const model = models.find((entry) => entry.connected && (!preference || (
-    entry.providerID === preference.providerID
+  if (!preference) {
+    const firstConnected = models.find((entry) => entry.connected);
+    return firstConnected
+      ? makeModelKey(firstConnected.providerID, firstConnected.modelID, getDefaultModelVariant(firstConnected))
+      : "";
+  }
+
+  const exactMatch = models.find((entry) => entry.connected
+    && entry.providerID === preference.providerID
     && entry.modelID === preference.modelID
-    && (entry.variants?.length ? entry.variants.includes(preference.variant) : !preference.variant)
-  )));
-  return model ? makeModelKey(
-    model.providerID,
-    model.modelID,
-    preference?.variant ?? model.variants?.[0],
-  ) : "";
+    && (entry.variants?.length ? entry.variants.includes(preference.variant) : !preference.variant));
+  if (exactMatch) {
+    return makeModelKey(exactMatch.providerID, exactMatch.modelID, preference.variant);
+  }
+
+  // If the preferred model is still connected but its saved effort is no longer
+  // offered, keep the same model at its default effort before falling back.
+  const sameModel = models.find((entry) => entry.connected
+    && entry.providerID === preference.providerID
+    && entry.modelID === preference.modelID);
+  if (sameModel) {
+    return makeModelKey(sameModel.providerID, sameModel.modelID, getDefaultModelVariant(sameModel));
+  }
+
+  return "";
+}
+
+export function getBaseModelDisplayName(models: ModelInfo[], modelKey: string): string {
+  if (!modelKey) return "Default";
+  const parsed = parseModelKey(modelKey);
+  if (!parsed) return "Unknown";
+  const model = models.find((m) => m.providerID === parsed.providerID && m.modelID === parsed.modelID);
+  return model?.modelName ?? parsed.modelID ?? "Unknown";
 }
 
 export function getModelDisplayName(models: ModelInfo[], modelKey: string): string {
   if (!modelKey) return "Default";
   const parsed = parseModelKey(modelKey);
   if (!parsed) return "Unknown";
-  const model = models.find((m) => m.providerID === parsed.providerID && m.modelID === parsed.modelID);
-  const baseName = model?.modelName ?? parsed.modelID ?? "Unknown";
+  const baseName = getBaseModelDisplayName(models, modelKey);
   return parsed.variant ? `${baseName} (${parsed.variant})` : baseName;
 }
 
@@ -70,24 +142,6 @@ export function modelVariantExists(
     return true;
   }
   return model.variants.includes(variant);
-}
-
-export function sortModelVariants(variants: readonly string[]): string[] {
-  return [...variants].sort((a, b) => {
-    const aOrder = REASONING_EFFORT_ORDER.get(a);
-    const bOrder = REASONING_EFFORT_ORDER.get(b);
-
-    if (aOrder !== undefined && bOrder !== undefined) {
-      return aOrder - bOrder;
-    }
-    if (aOrder !== undefined) {
-      return -1;
-    }
-    if (bOrder !== undefined) {
-      return 1;
-    }
-    return a.localeCompare(b);
-  });
 }
 
 // ─── Model grouping/sorting ──────────────────────────────────────────────────
@@ -147,10 +201,13 @@ export function discoverModelVariants(workspaceId: string, modelID: string, sign
   });
 }
 
-function renderModelOptions(model: ModelInfo) {
-  return getModelOptions(model).map(({ value, label }) => (
-    <option key={value} value={value} disabled={!model.connected}>{label}</option>
-  ));
+function renderBaseModelOption(model: ModelInfo) {
+  const baseKey = makeBaseModelKey(model.providerID, model.modelID);
+  return (
+    <option key={baseKey} value={baseKey} disabled={!model.connected}>
+      {model.modelName}
+    </option>
+  );
 }
 
 // ─── ModelSelector component ─────────────────────────────────────────────────
@@ -205,7 +262,7 @@ function WorkspaceModelSelector({
   const [variantOverrides, setVariantOverrides] = useState<Record<string, string[]>>({});
   const parsedValue = useMemo(() => parseModelKey(value), [value]);
   const selectedVariantKey = parsedValue
-    ? `${parsedValue.providerID}:${parsedValue.modelID}`
+    ? makeBaseModelKey(parsedValue.providerID, parsedValue.modelID)
     : null;
   const variantWorkspaceId = variantDiscovery?.workspaceId;
 
@@ -280,7 +337,7 @@ function WorkspaceModelSelector({
   ]);
 
   const displayModels = useMemo(() => models.map((model) => {
-    const key = `${model.providerID}:${model.modelID}`;
+    const key = makeBaseModelKey(model.providerID, model.modelID);
     const override = variantOverrides[key];
     const variants = override ?? model.variants;
     if (
@@ -293,7 +350,7 @@ function WorkspaceModelSelector({
     ) {
       return {
         ...model,
-        variants: [parsedValue.variant, ...(variants ?? [])],
+        variants: [...(variants ?? [""]), parsedValue.variant],
       };
     }
     return override ? { ...model, variants: override } : model;
@@ -304,54 +361,100 @@ function WorkspaceModelSelector({
   const hasOptions = additionalOptions.length > 0 || displayModels.length > 0;
   const isSelectDisabled = disabled || loading || !hasOptions;
 
+  const isAdditionalSelection = additionalOptions.some((option) => option.value === value);
+  const selectedModel = !isAdditionalSelection && parsedValue
+    ? displayModels.find((model) =>
+      model.providerID === parsedValue.providerID && model.modelID === parsedValue.modelID)
+    : undefined;
+  const selectValue = isAdditionalSelection
+    ? value
+    : selectedModel
+      ? makeBaseModelKey(selectedModel.providerID, selectedModel.modelID)
+      : "";
+  const effortOptions = !loading && selectedModel
+    ? getModelEffortOptions(selectedModel.variants)
+    : [];
+  const currentEffort = parsedValue?.variant ?? "";
+
+  function handleModelSelectChange(nextSelectValue: string): void {
+    if (!nextSelectValue || additionalOptions.some((option) => option.value === nextSelectValue)) {
+      onChange(nextSelectValue);
+      return;
+    }
+    const nextModel = displayModels.find(
+      (model) => makeBaseModelKey(model.providerID, model.modelID) === nextSelectValue,
+    );
+    if (!nextModel) {
+      onChange("");
+      return;
+    }
+    const nextVariant = resolveModelVariantForSwitch(nextModel, currentEffort);
+    onChange(makeModelKey(nextModel.providerID, nextModel.modelID, nextVariant));
+  }
+
   return (
-    <select
-      id={id}
-      aria-label={ariaLabel}
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      disabled={isSelectDisabled}
-      className={className}
-    >
-      {loading && <option value="">Loading models...</option>}
-      {!loading && !hasOptions && <option value="">{emptyText}</option>}
-      {!loading && hasOptions && (
-        <>
-          {!additionalOptions.some((option) => option.value === "") && (
-            <option value="">{placeholder}</option>
-          )}
-          {additionalOptions.map((option) => (
-            <option key={option.value} value={option.value} disabled={option.disabled}>
-              {option.label}
-            </option>
-          ))}
-          {connectedProviders.map((provider) => {
-            const providerModels = modelsByProvider[provider] ?? [];
-            return (
-              <optgroup key={provider} label={provider}>
-                {providerModels.map(renderModelOptions)}
-              </optgroup>
-            );
-          })}
-          {showDisconnected &&
-            disconnectedProviders.map((provider) => {
+    <>
+      <select
+        id={id}
+        aria-label={ariaLabel}
+        value={selectValue}
+        onChange={(e) => handleModelSelectChange(e.target.value)}
+        disabled={isSelectDisabled}
+        className={className}
+      >
+        {loading && <option value="">Loading models...</option>}
+        {!loading && !hasOptions && <option value="">{emptyText}</option>}
+        {!loading && hasOptions && (
+          <>
+            {!additionalOptions.some((option) => option.value === "") && (
+              <option value="">{placeholder}</option>
+            )}
+            {additionalOptions.map((option) => (
+              <option key={option.value} value={option.value} disabled={option.disabled}>
+                {option.label}
+              </option>
+            ))}
+            {connectedProviders.map((provider) => {
               const providerModels = modelsByProvider[provider] ?? [];
               return (
-                <optgroup
-                  key={provider}
-                  label={`${provider} (not connected)`}
-                >
-                  {providerModels.map(renderModelOptions)}
+                <optgroup key={provider} label={provider}>
+                  {providerModels.map(renderBaseModelOption)}
                 </optgroup>
               );
             })}
-          {displayModels.length > 0 && connectedProviders.length === 0 && (
-            <option disabled>
-              No connected providers available
-            </option>
-          )}
-        </>
-      )}
-    </select>
+            {showDisconnected &&
+              disconnectedProviders.map((provider) => {
+                const providerModels = modelsByProvider[provider] ?? [];
+                return (
+                  <optgroup
+                    key={provider}
+                    label={`${provider} (not connected)`}
+                  >
+                    {providerModels.map(renderBaseModelOption)}
+                  </optgroup>
+                );
+              })}
+            {displayModels.length > 0 && connectedProviders.length === 0 && (
+              <option disabled>
+                No connected providers available
+              </option>
+            )}
+          </>
+        )}
+      </select>
+      {selectedModel && effortOptions.length >= 2 ? (
+        <EffortSlider
+          id={id ? `${id}-effort` : undefined}
+          label="Effort"
+          options={effortOptions}
+          value={currentEffort}
+          disabled={isSelectDisabled || !selectedModel.connected}
+          className="clanky-effort-form-section"
+          onChange={(nextEffort) => {
+            onChange(makeModelKey(selectedModel.providerID, selectedModel.modelID, nextEffort));
+          }}
+        />
+      ) : null}
+    </>
   );
 }

@@ -1,4 +1,13 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef, type ForwardedRef } from "react";
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type ForwardedRef,
+} from "react";
 import { FocusPreservingButton } from "@pablozaiden/webapp/web";
 import { useVoiceAudioOwner } from "../../lib/voice-audio-ownership";
 import {
@@ -11,6 +20,19 @@ import {
   PaperclipIcon,
 } from "../common";
 import { ArrowUpIcon } from "../common/Icons";
+import {
+  EffortRingGauge,
+  EffortSlider,
+  formatEffortLabel,
+  getEffortVisualMeta,
+} from "../effort-control";
+import {
+  discoverModelVariants,
+  getModelEffortOptions,
+  makeBaseModelKey,
+  makeModelKey,
+  parseModelKey,
+} from "../ModelSelector";
 import { VoiceListeningPanel } from "./voice-listening-panel";
 import { ComposerSendButton } from "./composer-send-button";
 import { ComposerModelSelector } from "./composer-model-selector";
@@ -94,6 +116,92 @@ function ConversationComposerInner(
   const audioOwner = useVoiceAudioOwner();
   const canDictate = voice.available && !audioOwner && !controlsDisabled;
   const voicePanelWasVisibleRef = useRef(false);
+  const [effortTrayOpen, setEffortTrayOpen] = useState(false);
+  const [discoveredVariants, setDiscoveredVariants] = useState<Record<string, string[]>>({});
+  const handleDiscoveredVariants = useCallback((baseKey: string, variants: string[]) => {
+    setDiscoveredVariants((current) => ({ ...current, [baseKey]: variants }));
+  }, []);
+
+  useEffect(() => {
+    setDiscoveredVariants({});
+    setEffortTrayOpen(false);
+  }, [modelWorkspaceId]);
+
+  const activeModelKey = selectedModel || currentModelKey;
+  const activeParsedModel = useMemo(() => parseModelKey(activeModelKey), [activeModelKey]);
+  const activeBaseModelKey = activeParsedModel
+    ? makeBaseModelKey(activeParsedModel.providerID, activeParsedModel.modelID)
+    : null;
+  const activeModelInfo = useMemo(
+    () => activeParsedModel
+      ? models.find(
+          (entry) => entry.providerID === activeParsedModel.providerID
+            && entry.modelID === activeParsedModel.modelID,
+        )
+      : undefined,
+    [activeParsedModel, models],
+  );
+
+  // Lazily populate variants for the active model if its provider didn't return them upfront.
+  useEffect(() => {
+    if (!modelEnabled || !modelWorkspaceId || !activeParsedModel || !activeBaseModelKey || !activeModelInfo?.connected) {
+      return;
+    }
+    const knownVariants = discoveredVariants[activeBaseModelKey] ?? activeModelInfo.variants;
+    if (knownVariants && knownVariants.length > 0) {
+      return;
+    }
+    const controller = new AbortController();
+    void discoverModelVariants(modelWorkspaceId, activeParsedModel.modelID, controller.signal)
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        handleDiscoveredVariants(
+          activeBaseModelKey,
+          data.variants && data.variants.length > 0 ? data.variants : [""],
+        );
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          handleDiscoveredVariants(activeBaseModelKey, [""]);
+        }
+      });
+    return () => controller.abort();
+  }, [
+    activeBaseModelKey,
+    activeModelInfo,
+    activeParsedModel,
+    discoveredVariants,
+    handleDiscoveredVariants,
+    modelEnabled,
+    modelWorkspaceId,
+  ]);
+
+  const effortOptions = useMemo(() => {
+    if (!modelEnabled || modelsLoading || !activeModelInfo) return [];
+    const baseVariants = (activeBaseModelKey ? discoveredVariants[activeBaseModelKey] : undefined)
+      ?? activeModelInfo.variants;
+    const mergedVariants = activeParsedModel?.variant
+      && baseVariants
+      && baseVariants.length > 0
+      && !baseVariants.includes(activeParsedModel.variant)
+      ? [...baseVariants, activeParsedModel.variant]
+      : baseVariants;
+    return getModelEffortOptions(mergedVariants);
+  }, [activeBaseModelKey, activeModelInfo, activeParsedModel?.variant, discoveredVariants, modelEnabled, modelsLoading]);
+
+  const currentEffort = activeParsedModel?.variant ?? "";
+  const canEditEffort = effortOptions.length >= 2;
+  const effortMeta = useMemo(
+    () => getEffortVisualMeta(effortOptions, currentEffort),
+    [currentEffort, effortOptions],
+  );
+  const effortLocked = controlsDisabled || active || !activeModelInfo?.connected;
+
+  useEffect(() => {
+    if (!canEditEffort || showVoicePanel || effortLocked) {
+      setEffortTrayOpen(false);
+    }
+  }, [canEditEffort, effortLocked, showVoicePanel]);
 
   useEffect(() => {
     if (voicePanelWasVisibleRef.current && !showVoicePanel) {
@@ -131,6 +239,7 @@ function ConversationComposerInner(
         <form
           ref={composerFormRef}
           onSubmit={(event) => {
+            setEffortTrayOpen(false);
             void handleSubmit(event);
           }}
         >
@@ -189,6 +298,25 @@ function ConversationComposerInner(
                 />
                 <textarea ref={measureRef} readOnly aria-hidden="true" tabIndex={-1} />
               </div>
+              {canEditEffort && effortTrayOpen && (
+                <div className="clanky-composer-effort-tray">
+                  <EffortSlider
+                    options={effortOptions}
+                    value={currentEffort}
+                    disabled={effortLocked}
+                    ariaLabel="Reasoning effort"
+                    onChange={(nextEffort) => {
+                      if (!activeParsedModel) return;
+                      const nextKey = makeModelKey(
+                        activeParsedModel.providerID,
+                        activeParsedModel.modelID,
+                        nextEffort,
+                      );
+                      setSelectedModel(nextKey === currentModelKey ? "" : nextKey);
+                    }}
+                  />
+                </div>
+              )}
               <div className="clanky-composer-actions">
                 <button type="button" aria-label="Attach" title={attachmentLimitReached ? "Attachment limit reached" : "Attach"}
                   disabled={controlsDisabled || attachmentLimitReached}
@@ -214,11 +342,27 @@ function ConversationComposerInner(
                     value={selectedModel}
                     onChange={setSelectedModel}
                     models={models}
+                    discoveredVariants={discoveredVariants}
+                    onDiscoveredVariants={handleDiscoveredVariants}
                     loading={modelsLoading}
                     disabled={controlsDisabled}
                     active={active}
                     currentModelKey={currentModelKey}
                   />
+                )}
+                {canEditEffort && (
+                  <button
+                    type="button"
+                    className="clanky-composer-effort-btn clanky-effort-gauge-btn"
+                    data-tone={effortMeta.tone}
+                    aria-label={`Effort: ${formatEffortLabel(currentEffort)}`}
+                    title={`Effort: ${formatEffortLabel(currentEffort)}`}
+                    aria-expanded={effortTrayOpen}
+                    disabled={effortLocked}
+                    onClick={() => setEffortTrayOpen((open) => !open)}
+                  >
+                    <EffortRingGauge options={effortOptions} value={currentEffort} size={28} />
+                  </button>
                 )}
                 <div className="flex-1" />
                 <button type="button" aria-label="Dictate" title="Dictate" disabled={!canDictate}
