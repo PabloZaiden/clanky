@@ -709,7 +709,7 @@ def await_service(config, health=True):
             endpoint = "/health" if health else "/"
             with urllib.request.urlopen(config["installerURL"] + endpoint, context=context, timeout=1) as response:
                 if health:
-                    require(read_json_response(response)["service"] == config["serviceLabel"], "Unexpected OTA service")
+                    require(json.load(response)["service"] == config["serviceLabel"], "Unexpected OTA service")
                 else:
                     require(response.status == 200, "Restored installer did not respond")
                 return
@@ -717,10 +717,6 @@ def await_service(config, health=True):
             last_error = error
             time.sleep(0.1)
     raise RuntimeError("Managed HTTPS service did not become ready: " + str(last_error))
-
-
-def read_json_response(response):
-    return json.loads(response.read())
 
 
 def setup(config, work, initialize=False):
@@ -825,18 +821,20 @@ def serve(config):
         def do_GET(self):
             self.respond(False)
 
+        def send_content(self, head, content_type, content):
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            if not head:
+                self.wfile.write(content)
+
         def respond(self, head):
             path = urllib.parse.urlsplit(self.path).path
             bootstrap = self.server.bootstrap
             if path == "/health" and not bootstrap:
                 content = json.dumps({"service": config["serviceLabel"]}).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(content)))
-                self.end_headers()
-                if not head:
-                    self.wfile.write(content)
-                return
+                return self.send_content(head, "application/json", content)
             ca_files = {
                 "/clanky-ota-ca.cer": ("clanky-ota-ca.cer", "application/x-x509-ca-cert"),
                 "/clanky-ota.mobileconfig": ("clanky-ota.mobileconfig", "application/x-apple-aspen-config"),
@@ -873,14 +871,7 @@ def serve(config):
                     if path != "/":
                         self.send_error(404)
                         return
-                    content = page_bytes(config, None)
-                    self.send_response(200)
-                    self.send_header("Content-Type", "text/html; charset=utf-8")
-                    self.send_header("Content-Length", str(len(content)))
-                    self.end_headers()
-                    if not head:
-                        self.wfile.write(content)
-                    return
+                    return self.send_content(head, content_type, page_bytes(config, None))
                 source = selected / name
             if source.is_symlink() or not source.is_file():
                 self.send_error(404)
@@ -987,14 +978,6 @@ def requests(config, work, stage, initialize=False):
     ]
     steps = []
 
-    if stage == "download":
-        steps.append({
-            "operationId": "GET /api/execution-hosts/:kind/:id/files/filesystem/content",
-            "parameters": parameters, "query": [{"name": "path", "value": str(remote / "Clanky.ipa")}],
-            "bodyJson": None, "responseFile": {"path": str(work / "Clanky.ipa")},
-            "confirmationDescription": None,
-        })
-
     def execute(command, arguments, description):
         steps.append({
             "operationId": "POST /api/execution-hosts/:kind/:id/exec",
@@ -1047,11 +1030,12 @@ def requests(config, work, stage, initialize=False):
             "/usr/bin/python3", command,
             "Run the " + stage + " stage of the iOS installer on the selected host.",
         )
-        steps.append({
-            "operationId": "GET /api/execution-hosts/:kind/:id/files/filesystem/content",
-            "parameters": parameters, "query": [{"name": "path", "value": str(remote / receipt)}],
-            "bodyJson": None, "responseFile": {"path": str(work / receipt)}, "confirmationDescription": None,
-        })
+    filename = "Clanky.ipa" if stage == "download" else receipt
+    steps.append({
+        "operationId": "GET /api/execution-hosts/:kind/:id/files/filesystem/content",
+        "parameters": parameters, "query": [{"name": "path", "value": str(remote / filename)}],
+        "bodyJson": None, "responseFile": {"path": str(work / filename)}, "confirmationDescription": None,
+    })
     result = {
         "stage": stage, "describeBeforeExecution": sorted({step["operationId"] for step in steps}),
         "stopOnPendingOrUnknown": True, "steps": steps,
@@ -1086,7 +1070,6 @@ def verify(config, work, signed_only=False):
         write_json(work / "verified-signed.json", result)
         return result
     published = read_json(work / "publication.json")
-    require(signed["build"]["configurationSHA256"] == configuration_digest(config), "Verification parameters changed")
     require(published["artifact"] == signed["artifact"], "Publication differs from signed artifact")
     ca = work / "root-ca.cer"
     with urllib.request.urlopen(config["bootstrapURL"] + "/clanky-ota-ca.cer", timeout=10) as response:

@@ -2,6 +2,7 @@ import { chmod, cp, mkdir, readdir, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
+import { readXcodeBuildSettings } from "./apple-build-settings";
 import { embedSparkle, macOSBuildSettings, prepareSparkle } from "./sparkle";
 import appleLinuxToolchainRaw from "../native/Configuration/apple-linux-toolchain.json";
 
@@ -149,17 +150,7 @@ if (linux) {
     throw new Error(`The xtool ${sdkPlatform} SDK has no valid version.`);
   }
 
-  const project = await Bun.file("native/Clanky.xcodeproj/project.pbxproj").text();
-  const configurationPattern = new RegExp(
-    `isa = XCBuildConfiguration;\\s*(?:baseConfigurationReference = [A-F0-9]+;\\s*)?buildSettings = \\{([^{}]*)\\};\\s*name = ${configuration};`,
-    "g",
-  );
-  const configurations = [...project.matchAll(configurationPattern)].map(match => match[1]!);
-  const common = configurations[0];
-  const target = configurations.find(settings => mac
-    ? /\bSDKROOT = macosx;/.test(settings) : /\bSDKROOT = iphoneos;/.test(settings));
-  if (!common || !target) throw new Error(`Unable to read the Xcode ${configuration} Apple configuration.`);
-  const inheritedSettings = `${target}\n${common}`;
+  const projectSetting = await readXcodeBuildSettings(configuration, mac ? "macosx" : "iphoneos");
   const iosOverrides: Record<string, string> = {};
   if (!mac) {
     if (process.env["IOS_MARKETING_VERSION"]?.trim()) {
@@ -172,12 +163,16 @@ if (linux) {
   function setting(name: string): string {
     if (mac && macSettings[name] !== undefined) return macSettings[name]!;
     if (!mac && iosOverrides[name] !== undefined) return iosOverrides[name]!;
-    const pattern = new RegExp(`^\\s*${name} = ([^;]+);`, "m");
-    const value = inheritedSettings.match(pattern)?.[1]?.trim();
-    if (!value) throw new Error(`Missing Xcode build setting: ${name}`);
-    return value.replace(/^"(.*)"$/, "$1");
+    return projectSetting(name);
   }
   const product = setting("PRODUCT_NAME");
+  async function writeInfoPlist(template: string, destination: string) {
+    const plist = (await Bun.file(template).text()).replace(
+      /\$\(([^)]+)\)/g,
+      (_, name: string) => Bun.escapeHTML(name === "EXECUTABLE_NAME" ? product : setting(name)),
+    );
+    await Bun.write(destination, plist);
+  }
   const deploymentTarget = setting(mac ? "MACOSX_DEPLOYMENT_TARGET" : "IPHONEOS_DEPLOYMENT_TARGET");
   const language = setting("SWIFT_VERSION").split(".")[0];
   if (language !== "5" && language !== "6") {
@@ -222,11 +217,7 @@ if (linux) {
     await cp(web, `${contents}/Resources/Web`, { recursive: true });
     await cp(resolve("native/Shared/PrivacyInfo.xcprivacy"), `${contents}/Resources/PrivacyInfo.xcprivacy`);
     await embedSparkle(app);
-    const plist = (await Bun.file(`${directory}/macOS.plist`).text()).replace(
-      /\$\(([^)]+)\)/g,
-      (_, name: string) => Bun.escapeHTML(name === "EXECUTABLE_NAME" ? product : setting(name)),
-    );
-    await Bun.write(`${contents}/Info.plist`, plist);
+    await writeInfoPlist(`${directory}/macOS.plist`, `${contents}/Info.plist`);
     await mergePlist(`${contents}/Info.plist`, {
       CFBundleSupportedPlatforms: ["MacOSX"],
     });
@@ -288,11 +279,7 @@ if (linux) {
     const sdkBuild = await readSdkProductBuildVersion(sdk, sdkPlatform, metadata.Version);
     await rm(`${staging}/Shared`, { recursive: true, force: true });
     await cp(resolve("native/Shared"), `${staging}/Shared`, { recursive: true });
-    const plist = (await Bun.file("native/Configuration/iOS.plist").text()).replace(
-      /\$\(([^)]+)\)/g,
-      (_, name: string) => Bun.escapeHTML(name === "EXECUTABLE_NAME" ? product : setting(name)),
-    );
-    await Bun.write(`${staging}/Info.plist`, plist);
+    await writeInfoPlist("native/Configuration/iOS.plist", `${staging}/Info.plist`);
     // Preserve linked-SDK behavior: xtool otherwise uses the deployment target as the SDK version.
     await Bun.write(`${staging}/Package.swift`, `// swift-tools-version: 6.4
 import PackageDescription

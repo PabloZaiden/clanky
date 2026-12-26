@@ -202,17 +202,11 @@ impl Controller {
         self.process = Some(child);
         if let Err(error) = self.wait_until_ready(&marker, pid, &network) {
             let error = format!("{error}\nLog: {}", self.log_path().display());
-            return match self.stop() {
-                Ok(()) => Err(error),
-                Err(stop) => Err(format!("{error}\n{stop}")),
-            };
+            return self.stop_after_error(error);
         }
         if network.tailscale {
             if let Err(error) = self.publish(&network.endpoint) {
-                return match self.stop() {
-                    Ok(()) => Err(error),
-                    Err(stop) => Err(format!("{error}\n{stop}")),
-                };
+                return self.stop_after_error(error);
             }
         }
         *self.endpoint.write().expect("controller endpoint lock") = Some(network.endpoint);
@@ -278,10 +272,7 @@ impl Controller {
                     "Tailscale Serve ended ({status}).\nLog: {}",
                     self.tailscale_log().display()
                 );
-                return match self.stop() {
-                    Ok(()) => Err(message),
-                    Err(error) => Err(format!("{message}\n{error}")),
-                };
+                return self.stop_after_error(message);
             }
         }
         Ok(())
@@ -366,6 +357,13 @@ impl Controller {
         }
         self.publication = None;
         Ok(())
+    }
+
+    fn stop_after_error(&mut self, error: String) -> DesktopResult<()> {
+        match self.stop() {
+            Ok(()) => Err(error),
+            Err(stop) => Err(format!("{error}\n{stop}")),
+        }
     }
 
     pub fn stop(&mut self) -> DesktopResult<()> {

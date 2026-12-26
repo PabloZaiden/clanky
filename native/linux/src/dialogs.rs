@@ -229,20 +229,23 @@ pub fn save_certificate(app: &AppHandle, contents: Vec<u8>) -> DesktopResult<()>
 }
 
 pub fn notice(app: &AppHandle, message: &'static str) -> DesktopResult<()> {
-    let app = app.clone();
-    app.clone()
-        .run_on_main_thread(move || {
-            let dialog = gtk::MessageDialog::new(
-                parent(&app).as_ref(),
-                DialogFlags::MODAL,
-                gtk::MessageType::Info,
-                gtk::ButtonsType::Close,
-                message,
-            );
-            dialog.connect_response(|dialog, _| dialog.close());
-            dialog.show();
-        })
-        .map_err(|error| error.to_string())
+    show_message(app, gtk::MessageType::Info, message.to_owned())
+}
+
+pub fn show_message(app: &AppHandle, kind: gtk::MessageType, message: String) -> DesktopResult<()> {
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let dialog = gtk::MessageDialog::new(
+            parent(&handle).as_ref(),
+            DialogFlags::MODAL,
+            kind,
+            gtk::ButtonsType::Close,
+            &message,
+        );
+        dialog.connect_response(|dialog, _| dialog.close());
+        dialog.show();
+    })
+    .map_err(|error| error.to_string())
 }
 
 pub fn confirm_update(app: &AppHandle, version: &str) -> DesktopResult<bool> {

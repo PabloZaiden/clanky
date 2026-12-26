@@ -163,13 +163,7 @@ final class NativeContextMenu: NSObject, WKScriptMessageHandlerWithReply {
                 menu.addItem(.separator())
             }
             if let label = section.label {
-                if #available(macOS 14.0, *) {
-                    menu.addItem(.sectionHeader(title: label))
-                } else {
-                    let header = NSMenuItem(title: label, action: nil, keyEquivalent: "")
-                    header.isEnabled = false
-                    menu.addItem(header)
-                }
+                menu.addItem(.sectionHeader(title: label))
             }
             for item in section.items {
                 let menuItem = NSMenuItem(

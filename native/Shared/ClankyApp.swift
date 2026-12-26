@@ -77,18 +77,15 @@ final class ClankySceneDelegate: NSObject, UIWindowSceneDelegate, ObservableObje
     @Published private(set) var pendingHomeLiveVoiceID: UUID?
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
-        switch options.shortcutItem?.type {
-        case Self.safeThemeAction:
-            safeThemeRequested = true
-        case Self.startLiveVoiceAction:
-            requestHomeLiveVoice()
-        default:
-            break
-        }
+        _ = handleShortcut(options.shortcutItem?.type)
     }
 
     func windowScene(_ windowScene: UIWindowScene, performActionFor shortcutItem: UIApplicationShortcutItem) async -> Bool {
-        switch shortcutItem.type {
+        handleShortcut(shortcutItem.type)
+    }
+
+    private func handleShortcut(_ type: String?) -> Bool {
+        switch type {
         case Self.safeThemeAction:
             safeThemeRequested = true
             return true
@@ -230,7 +227,6 @@ private struct BrowserSession: View {
         _browser = StateObject(wrappedValue: BrowserModel(
             origin: origin,
             initialURL: initialURL,
-            controllerTrust: nil,
             onEndpointChanged: { [weak app] endpoint in
                 app?.setConnectedEndpoint(endpoint)
             },
@@ -283,7 +279,6 @@ private struct BrowserSession: View {
             currentAssetRoot: { [weak app] in
                 app?.activeAssetRoot
             },
-            onScreenAwakeChanged: { _, _ in },
             ensureAssets: {
                 try await app.ensureAssets()
                 guard app.origin == origin else { throw CancellationError() }

@@ -3,6 +3,7 @@ import { chmod, cp, mkdir, mkdtemp, open, readFile, readdir, rm, writeFile } fro
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
+import { readXcodeBuildSettings } from "./apple-build-settings";
 import {
   createAppleDistributionCommands,
   createAppStoreConnectClient,
@@ -84,26 +85,6 @@ let installedProfile: string | undefined;
 let ownsProfile = false;
 let profileBytes: Buffer | undefined;
 
-async function readLinuxIosProjectSettings(): Promise<{ bundleId: string; product: string }> {
-  const project = await Bun.file("native/Clanky.xcodeproj/project.pbxproj").text();
-  const configurations = [...project.matchAll(
-    /isa = XCBuildConfiguration;\s*(?:baseConfigurationReference = [A-F0-9]+;\s*)?buildSettings = \{([^{}]*)\};\s*name = Release;/g,
-  )].map((match) => match[1]!);
-  const common = configurations[0];
-  const target = configurations.find((settings) => /\bSDKROOT = iphoneos;/.test(settings));
-  if (!common || !target) throw new Error("Unable to read the Xcode Release iOS configuration.");
-  const combined = `${target}\n${common}`;
-  const getSetting = (name: string) => {
-    const value = combined.match(new RegExp(`^\\s*${name} = ([^;]+);`, "m"))?.[1]?.trim();
-    if (!value) throw new Error(`Missing Xcode iOS build setting: ${name}`);
-    return value.replace(/^"(.*)"$/, "$1");
-  };
-  return {
-    bundleId: getSetting("PRODUCT_BUNDLE_IDENTIFIER"),
-    product: getSetting("PRODUCT_NAME"),
-  };
-}
-
 async function archiveAndUpload(work: string, keychain: string): Promise<UploadReceipt> {
   const sourceRevision = (await run(["git", "rev-parse", "HEAD"], true)).trim();
   if (expectedSource && sourceRevision !== expectedSource) {
@@ -114,7 +95,9 @@ async function archiveAndUpload(work: string, keychain: string): Promise<UploadR
   let bundleId: string;
   let product: string;
   if (isLinux) {
-    ({ bundleId, product } = await readLinuxIosProjectSettings());
+    const setting = await readXcodeBuildSettings("Release", "iphoneos");
+    bundleId = setting("PRODUCT_BUNDLE_IDENTIFIER");
+    product = setting("PRODUCT_NAME");
   } else {
     const settings = z.array(z.object({
       target: z.string(),
@@ -211,6 +194,39 @@ print(json.dumps({k: p[k] for k in keys if k in p}))
     }),
   });
 
+  const infoSchema = z.object({
+    CFBundleIdentifier: z.literal(bundleId),
+    CFBundleShortVersionString: z.literal(version!),
+    CFBundleVersion: z.literal(buildNumber),
+    CFBundleExecutable: z.string().regex(/^[A-Za-z0-9._-]+$/),
+    CFBundleSupportedPlatforms: z.tuple([z.literal("iPhoneOS")]),
+    ITSAppUsesNonExemptEncryption: z.literal(false),
+    ...(isLinux && { TFInternalTestingOnly: appStore ? z.never().optional() : z.literal(true) }),
+  });
+  async function verifyAppMetadata(appPath: string) {
+    const path = join(appPath, "Info.plist");
+    const info = infoSchema.parse(isLinux ? await readPlistJson(path)
+      : JSON.parse(await run(["plutil", "-convert", "json", "-o", "-", path], true)));
+    await run([process.execPath, "scripts/verify-ios-settings.ts", appPath]);
+    await verifyAppleFrontend(join(appPath, "Web"), sourceRevision, frontendVersion);
+    return join(appPath, info.CFBundleExecutable);
+  }
+  async function verifyEmbeddedProfile(appPath: string) {
+    if (!(await readFile(join(appPath, "embedded.mobileprovision"))).equals(profileBytes!)) {
+      throw new Error("The signed app embeds a different provisioning profile.");
+    }
+  }
+  function verifyEntitlements(entitlements: Record<string, unknown>) {
+    if (entitlements["application-identifier"] !== appIdentifier || entitlements["get-task-allow"] !== false
+      || entitlements["beta-reports-active"] !== true
+      || entitlements["com.apple.developer.team-identifier"] !== team) {
+      throw new Error("Invalid App Store Connect distribution entitlements.");
+    }
+    if (Object.entries(entitlements).some(([name, value]) => !isEntitlementPermitted(value, profile.Entitlements[name]))) {
+      throw new Error("The signed app requests entitlements not authorized by the profile.");
+    }
+  }
+
   if (isLinux) {
     const linuxIdentity = await prepareLinuxIdentity(work, "IOS", "Apple Distribution:");
     if (linuxIdentity.sha1 !== identity || linuxIdentity.teamId !== team) {
@@ -245,24 +261,10 @@ print(json.dumps({k: p[k] for k in keys if k in p}))
     ]);
 
     async function verifyLinuxIosApp(appPath: string) {
-      const infoRaw = await readPlistJson(join(appPath, "Info.plist"));
-      const info = z.object({
-        CFBundleIdentifier: z.literal(bundleId),
-        CFBundleShortVersionString: z.literal(version!),
-        CFBundleVersion: z.literal(buildNumber),
-        CFBundleExecutable: z.string().regex(/^[A-Za-z0-9._-]+$/),
-        CFBundleSupportedPlatforms: z.tuple([z.literal("iPhoneOS")]),
-        ITSAppUsesNonExemptEncryption: z.literal(false),
-        TFInternalTestingOnly: appStore ? z.undefined() : z.literal(true),
-      }).parse(infoRaw);
-      await run([process.execPath, "scripts/verify-ios-settings.ts", appPath]);
-      await verifyAppleFrontend(join(appPath, "Web"), sourceRevision, frontendVersion);
-      const binaryPath = join(appPath, info.CFBundleExecutable);
+      const binaryPath = await verifyAppMetadata(appPath);
       const header = new Uint8Array(await Bun.file(binaryPath).slice(0, 8).arrayBuffer());
       assertThinArm64MachO(header, binaryPath);
-      if (!(await readFile(join(appPath, "embedded.mobileprovision"))).equals(profileBytes!)) {
-        throw new Error("The signed app embeds a different provisioning profile.");
-      }
+      await verifyEmbeddedProfile(appPath);
       if (!(await Bun.file(join(appPath, "_CodeSignature/CodeResources")).exists())) {
         throw new Error("The signed iOS app is missing _CodeSignature/CodeResources.");
       }
@@ -287,15 +289,7 @@ print(json.dumps({k: p[k] for k in keys if k in p}))
       }
       const xml = normalizeEntitlementsPlist(sig.entitlements_plist).trim();
       if (!xml) throw new Error(`Missing signed entitlements on ${binaryPath}.`);
-      const entitlements = await parsePlistXmlJson(xml);
-      if (entitlements["application-identifier"] !== appIdentifier || entitlements["get-task-allow"] !== false
-        || entitlements["beta-reports-active"] !== true
-        || entitlements["com.apple.developer.team-identifier"] !== team) {
-        throw new Error("Invalid App Store Connect distribution entitlements.");
-      }
-      if (Object.entries(entitlements).some(([name, value]) => !isEntitlementPermitted(value, profile.Entitlements[name]))) {
-        throw new Error("The signed app requests entitlements not authorized by the profile.");
-      }
+      verifyEntitlements(await parsePlistXmlJson(xml));
     }
 
     await verifyLinuxIosApp(stagedApp);
@@ -351,19 +345,11 @@ print(json.dumps({k: p[k] for k in keys if k in p}))
 
   async function verify(appPath: string) {
     await run(["codesign", "--verify", "--deep", "--strict", appPath]);
-    const info = z.object({
-      CFBundleIdentifier: z.literal(bundleId), CFBundleShortVersionString: z.literal(version!),
-      CFBundleVersion: z.literal(buildNumber), CFBundleExecutable: z.string().regex(/^[A-Za-z0-9._-]+$/),
-      CFBundleSupportedPlatforms: z.tuple([z.literal("iPhoneOS")]), ITSAppUsesNonExemptEncryption: z.literal(false),
-    }).parse(JSON.parse(await run(["plutil", "-convert", "json", "-o", "-", join(appPath, "Info.plist")], true)));
-    await run([process.execPath, "scripts/verify-ios-settings.ts", appPath]);
-    await verifyAppleFrontend(join(appPath, "Web"), sourceRevision, frontendVersion);
-    if ((await run(["lipo", "-archs", join(appPath, info.CFBundleExecutable)], true)).trim() !== "arm64") {
+    const binaryPath = await verifyAppMetadata(appPath);
+    if ((await run(["lipo", "-archs", binaryPath], true)).trim() !== "arm64") {
       throw new Error("The distribution app must contain exactly the arm64 device architecture.");
     }
-    if (!(await readFile(join(appPath, "embedded.mobileprovision"))).equals(profileBytes!)) {
-      throw new Error("The signed app embeds a different provisioning profile.");
-    }
+    await verifyEmbeddedProfile(appPath);
     const prefix = join(work, "verified-certificate-");
     await run(["codesign", "-d", `--extract-certificates=${prefix}`, appPath]);
     if (new X509Certificate(await readFile(`${prefix}0`)).fingerprint.replaceAll(":", "") !== identity) {
@@ -373,14 +359,7 @@ print(json.dumps({k: p[k] for k in keys if k in p}))
     await writeFile(entitlementPath, await run(["codesign", "-d", "--entitlements", "-", "--xml", appPath], true), { mode: 0o600 });
     const entitlements = z.record(z.string(), z.unknown()).parse(
       JSON.parse(await run(["plutil", "-convert", "json", "-o", "-", entitlementPath], true)));
-    if (entitlements["application-identifier"] !== appIdentifier || entitlements["get-task-allow"] !== false
-      || entitlements["beta-reports-active"] !== true
-      || entitlements["com.apple.developer.team-identifier"] !== team) {
-      throw new Error("Invalid App Store Connect distribution entitlements.");
-    }
-    if (Object.entries(entitlements).some(([name, value]) => !isEntitlementPermitted(value, profile.Entitlements[name]))) {
-      throw new Error("The signed app requests entitlements not authorized by the profile.");
-    }
+    verifyEntitlements(entitlements);
   }
   await verify(join(archive, "Products/Applications", `${product}.app`));
   const options = join(work, "ExportOptions.plist");
@@ -433,10 +412,9 @@ async function finishPublication(receipt: UploadReceipt) {
         || build.attributes.usesNonExemptEncryption !== false || build.attributes.expired) {
         throw new Error(`Apple did not confirm an unexpired ${audience} build with the declared OS-only encryption.`);
       }
-      const prerelease = z.object({ data: resourceId.extend({
+      z.object({ data: resourceId.extend({
         attributes: z.object({ version: z.literal(version!), platform: z.literal("IOS") }),
       }) }).parse(await api(`/v1/builds/${build.id}/preReleaseVersion`));
-      if (!prerelease.data.id) throw new Error("Missing processed iOS prerelease version.");
       if (!receipt.internalOnly) {
         const review = await submitAppStoreVersion(client, appId, version!, receipt.draftId, build.id);
         return { appId, bundleId, releaseTag: tag, version, frontendVersion, buildNumber,

@@ -28,20 +28,19 @@ const buildUploadFileResponseSchema = z.object({
   }),
 });
 
+const uploadIssues = z.array(z.object({
+  code: z.string().optional(),
+  description: z.string().optional(),
+})).optional();
+
 const buildUploadStateResponseSchema = z.object({
   data: z.object({
     id: z.string().min(1),
     attributes: z.object({
       state: z.object({
         state: z.enum(["AWAITING_UPLOAD", "PROCESSING", "FAILED", "COMPLETE"]).optional(),
-        errors: z.array(z.object({
-          code: z.string().optional(),
-          description: z.string().optional(),
-        })).optional(),
-        warnings: z.array(z.object({
-          code: z.string().optional(),
-          description: z.string().optional(),
-        })).optional(),
+        errors: uploadIssues,
+        warnings: uploadIssues,
       }).optional(),
     }).optional(),
   }),
@@ -103,17 +102,11 @@ export async function uploadIosIpaToAppStoreConnect(options: {
   buildNumber: string;
   ipaPath: string;
   ipaBytes: Uint8Array;
-  fetchImpl?: typeof fetch;
   sleepImpl?: (ms: number) => Promise<void>;
-  pollTimeoutMs?: number;
-  pollIntervalMs?: number;
 }): Promise<{ buildUploadId: string; buildUploadFileId: string; state: "PROCESSING" | "COMPLETE" }> {
   const {
     client, appId, version, buildNumber, ipaPath, ipaBytes,
-    fetchImpl = fetch,
     sleepImpl = (ms) => Bun.sleep(ms),
-    pollTimeoutMs = 5 * 60_000,
-    pollIntervalMs = 5_000,
   } = options;
   const fileName = basename(ipaPath);
   if (!fileName.endsWith(".ipa") || ipaBytes.byteLength === 0) {
@@ -173,7 +166,7 @@ export async function uploadIosIpaToAppStoreConnect(options: {
     let uploadedChunk = false;
     for (let attempt = 1; attempt <= 3; attempt++) {
       try {
-        const res = await fetchImpl(op.url, {
+        const res = await fetch(op.url, {
           method: op.method,
           headers,
           body: new Uint8Array(chunk),
@@ -216,6 +209,8 @@ export async function uploadIosIpaToAppStoreConnect(options: {
     },
   });
 
+  const pollTimeoutMs = 5 * 60_000;
+  const pollIntervalMs = 5_000;
   const deadline = Date.now() + pollTimeoutMs;
   while (Date.now() < deadline) {
     const status = buildUploadStateResponseSchema.parse(await client.api(`/v1/buildUploads/${buildUploadId}`));

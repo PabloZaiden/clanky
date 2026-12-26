@@ -139,7 +139,6 @@ final class NativePreviews: NSObject, WKScriptMessageHandlerWithReply {
             backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Finish Clanky preview activity") { [weak self] in
                 Task { @MainActor in
                     self?.stopAll("iOS ended background preview activity. Start the preview again in Clanky.", remove: false)
-                    self?.endBackgroundTask()
                 }
             }
             if backgroundTask == .invalid {
@@ -222,12 +221,7 @@ final class NativePreviews: NSObject, WKScriptMessageHandlerWithReply {
     func userContentController(_ userContentController: WKUserContentController,
                                didReceive message: WKScriptMessage,
                                replyHandler: @escaping (Any?, String?) -> Void) {
-        let caller = message.frameInfo.securityOrigin
-        guard let webView, message.webView === webView, message.frameInfo.isMainFrame,
-              caller.protocol == origin.scheme, caller.host == origin.host, caller.port == origin.port,
-              let path = message.frameInfo.request.url?.path,
-              path == "/api" || path.hasPrefix("/api/") ||
-                path == "/local" || path.hasPrefix("/local/"),
+        guard let webView, message.isFromAPIPage(in: webView, origin: origin),
               let body = message.body as? [String: Any], let type = body["type"] as? String,
               let page = body["page"] as? String, UUID(uuidString: page) != nil else {
             replyHandler(nil, "Invalid native preview request.")

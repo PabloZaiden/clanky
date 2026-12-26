@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { z } from "zod";
 import { github, isRollingVersion, parseVersion } from "./release-version";
+import { checksum as hash } from "./linux-desktop-checksum";
 import { linuxDesktopBuildVersion, linuxDesktopUpdateVersion } from "./linux-desktop-version";
 
 const [input, tag, repository, revision, version, ...extra] = Bun.argv.slice(2);
@@ -19,11 +20,6 @@ const expected = new Map<string, string>();
 const platforms: Record<string, { url: string; signature: string }> = {};
 const feedName = "clanky-linux-desktop-update.json";
 const feedPath = join(input, feedName);
-const hash = async (path: string) => {
-  const digest = new Bun.CryptoHasher("sha256");
-  for await (const chunk of Bun.file(path).stream()) digest.update(chunk);
-  return digest.digest("hex");
-};
 for (const [target, arch] of [["linux-x64", "x86_64"], ["linux-arm64", "aarch64"]] as const) {
   const filename = `Clanky-v${version}-${target}.AppImage`;
   const base = join(input, target, filename);
@@ -108,9 +104,10 @@ if (tag !== "latest") {
   await Bun.write(pendingPath, feed);
   await github(["release", "upload", tag, pendingPath, "--clobber", "--repo", repository]);
   const pendingAssets = await releaseAssets();
-  verifyAssets(new Map([[pendingName, feedDigest]]), pendingAssets);
   const pending = pendingAssets.find(asset => asset.name === pendingName);
-  if (!pending) throw new Error("The verified pending Linux update feed is missing.");
+  if (pending?.digest !== feedDigest) {
+    throw new Error(`The uploaded Linux desktop asset ${pendingName} does not match its expected digest.`);
+  }
 
   const rename = (asset: ReleaseAsset, name: string) => github([
     "api", `repos/${repository}/releases/assets/${asset.id}`, "--method", "PATCH", "-f", `name=${name}`,

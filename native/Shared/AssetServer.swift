@@ -25,18 +25,16 @@ final class AssetServer: @unchecked Sendable {
     private let healthToken = UUID().uuidString
     // Set before start; all listener/connection state is confined to queue.
     let onFailure: @Sendable (Error) -> Void
-    let onRootPromoted: (@Sendable (URL) -> Void)?
+    let onRootPromoted: @Sendable (URL) -> Void
 
     init(
         root: URL,
-        pendingRoot: URL? = nil,
-        retainedRoots: [URL] = [],
-        port: UInt16? = nil,
+        pendingRoot: URL?,
+        retainedRoots: [URL],
+        port: UInt16?,
         localAPI: URL? = nil,
-        onRootPromoted: (@Sendable (URL) -> Void)? = nil,
-        onFailure: @escaping @Sendable (Error) -> Void = { error in
-            NSLog("Clanky asset server failed: %@", error.localizedDescription)
-        }
+        onRootPromoted: @escaping @Sendable (URL) -> Void,
+        onFailure: @escaping @Sendable (Error) -> Void
     ) {
         self.root = root.resolvingSymlinksInPath()
         let resolvedPending = pendingRoot?.resolvingSymlinksInPath()
@@ -90,7 +88,6 @@ final class AssetServer: @unchecked Sendable {
             parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: targetPort)
             let listener = try NWListener(using: parameters)
             self.listener = listener
-            var started = false
             var finished = false
             var retired = false
             let timeout = DispatchWorkItem {
@@ -130,7 +127,6 @@ final class AssetServer: @unchecked Sendable {
                         return
                     }
                     self.boundPort = port
-                    started = true
                     finished = true
                     continuation.resume(returning: URL(string: "http://127.0.0.1:\(port)/")!)
                 case .failed(let error), .waiting(let error):
@@ -146,7 +142,7 @@ final class AssetServer: @unchecked Sendable {
                         }
                         finished = true
                         continuation.resume(throwing: error)
-                    } else if started {
+                    } else {
                         self.onFailure(error)
                     }
                 case .cancelled where !finished:
@@ -155,7 +151,7 @@ final class AssetServer: @unchecked Sendable {
                     retired = true
                     if self.listener === listener { self.listener = nil }
                     continuation.resume(throwing: CancellationError())
-                case .cancelled where started:
+                case .cancelled:
                     retired = true
                     if self.listener === listener { self.listener = nil }
                     self.onFailure(CancellationError())
@@ -200,16 +196,6 @@ final class AssetServer: @unchecked Sendable {
                     }
                 }
                 listener.cancel()
-            }
-        }
-    }
-
-    func updateRoot(_ root: URL) async {
-        await withCheckedContinuation { continuation in
-            queue.async {
-                self.root = root.resolvingSymlinksInPath()
-                self.pendingRoot = nil
-                continuation.resume()
             }
         }
     }
@@ -341,13 +327,11 @@ final class AssetServer: @unchecked Sendable {
             let isDocumentEntry = Self.documentEntryPaths.contains(relative)
             if request[0] == "GET", isDocumentEntry, let pending = self.pendingRoot {
                 let previous = self.root
-                if previous != pending {
-                    self.retainedRoots.removeAll { $0 == previous || $0 == pending }
-                    self.retainedRoots.insert(previous, at: 0)
-                }
+                self.retainedRoots.removeAll { $0 == previous || $0 == pending }
+                self.retainedRoots.insert(previous, at: 0)
                 self.root = pending
                 self.pendingRoot = nil
-                self.onRootPromoted?(pending)
+                self.onRootPromoted(pending)
             }
             let body: Data
             let type: String
