@@ -325,10 +325,11 @@ export function useConversationComposer({
     if (active && !hasContent) {
       return;
     }
-    if (!hasContent && !hasModelChange) {
+    const shouldApplyModel = !active && hasModelChange;
+    if (!hasContent && !shouldApplyModel) {
       return;
     }
-    if (hasModelChange && !selectedModelEnabled) {
+    if (shouldApplyModel && !selectedModelEnabled) {
       return;
     }
 
@@ -337,7 +338,7 @@ export function useConversationComposer({
     try {
       const succeeded = await onSubmit({
         message: trimmedMessage.length > 0 ? trimmedMessage : null,
-        model: hasModelChange ? parsedModel : null,
+        model: shouldApplyModel ? parsedModel : null,
         attachments: currentAttachments,
       });
       if (succeeded === false) {
@@ -348,7 +349,9 @@ export function useConversationComposer({
       attachmentsRef.current = [];
       setMessageState("");
       setSelectedTemplate("");
-      setSelectedModel("");
+      if (!active) {
+        setSelectedModel("");
+      }
       setAttachmentsState([]);
       setAttachmentError(null);
     } catch (error) {
