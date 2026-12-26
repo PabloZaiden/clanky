@@ -47,7 +47,17 @@ import {
   getChatInspectionWorkspaceId,
   type ChatInspectionView,
 } from "./chat-details/chat-inspection-actions";
-import type { ChatSendMessageHandler } from "./chat-details/types";
+import {
+  canDirectSubmitQueuedMessageForQuestion,
+  getEligibleQueuedQuestionTargets,
+  type QueuedQuestionAnswerTarget,
+} from "@/shared/harness-questions";
+import { submitQueuedMessageAsQuestionAnswer } from "./chat-details/queued-question-answers";
+import type {
+  ChatSendMessageHandler,
+  LinkedQueuedQuestionTarget,
+  QueuedQuestionFillCommand,
+} from "./chat-details/types";
 import { VoicePlaybackOverlay } from "./chat-details/voice-playback-overlay";
 import { notePerformanceChatOpenPaint } from "@/platform/web/performance-stats";
 import { usePerformanceContent } from "@/platform/web/use-performance-content";
@@ -118,6 +128,17 @@ export function ChatDetails({
   const editingQueuedMessageRef = useRef<{ chatId: string; queuedMessageId: string } | null>(null);
   const [editingQueuedMessageId, setEditingQueuedMessageId] = useState<string | null>(null);
   const [pendingEditQueuedMessageId, setPendingEditQueuedMessageId] = useState<string | null>(null);
+  const submittingQueuedAnswerRef = useRef<{ chatId: string; queuedMessageId: string; requestId: string } | null>(null);
+  const [submittingQueuedAnswer, setSubmittingQueuedAnswer] = useState<{ queuedMessageId: string; requestId: string } | null>(null);
+  const queuedFillSeqRef = useRef(0);
+  const [queuedFillCommand, setQueuedFillCommand] = useState<QueuedQuestionFillCommand | null>(null);
+  const [linkedQueuedByRequest, setLinkedQueuedByRequest] = useState<Record<string, Record<number, string>>>({});
+  useEffect(() => {
+    submittingQueuedAnswerRef.current = null;
+    setSubmittingQueuedAnswer(null);
+    setQueuedFillCommand(null);
+    setLinkedQueuedByRequest({});
+  }, [chatId]);
   const {
     chat,
     transcript,
@@ -249,8 +270,136 @@ export function ChatDetails({
     return ids;
   }, [chat?.state.messages, transcript.messages]);
 
+  const questionTargets = useMemo(
+    () => getEligibleQueuedQuestionTargets(chat?.state.harness?.questions),
+    [chat?.state.harness?.questions],
+  );
+
+  const linkedQuestionTargets = useMemo(() => {
+    const map = new Map<string, LinkedQueuedQuestionTarget>();
+    const targetByKey = new Map(
+      questionTargets.map((target) => [`${target.requestId}:${target.questionIndex}`, target]),
+    );
+    for (const [requestId, byQuestion] of Object.entries(linkedQueuedByRequest)) {
+      for (const [rawIndex, queuedMessageId] of Object.entries(byQuestion)) {
+        const target = targetByKey.get(`${requestId}:${rawIndex}`);
+        if (!target) {
+          continue;
+        }
+        map.set(queuedMessageId, {
+          requestId,
+          questionIndex: target.questionIndex,
+          shortLabel: target.shortLabel,
+        });
+      }
+    }
+    return map;
+  }, [linkedQueuedByRequest, questionTargets]);
+
+  const handleLinkedQueuedMessagesChange = useCallback(
+    (
+      requestId: string,
+      links: ReadonlyArray<{ questionIndex: number; queuedMessageId: string }>,
+    ): void => {
+      setLinkedQueuedByRequest((current) => {
+        const existing = current[requestId];
+        if (links.length === 0) {
+          if (!existing) {
+            return current;
+          }
+          const { [requestId]: _removed, ...rest } = current;
+          return rest;
+        }
+        if (
+          existing
+          && Object.keys(existing).length === links.length
+          && links.every((entry) => existing[entry.questionIndex] === entry.queuedMessageId)
+        ) {
+          return current;
+        }
+        const nextByQuestion: Record<number, string> = {};
+        for (const entry of links) {
+          nextByQuestion[entry.questionIndex] = entry.queuedMessageId;
+        }
+        return {
+          ...current,
+          [requestId]: nextByQuestion,
+        };
+      });
+    },
+    [],
+  );
+
+  const handleDirectSubmitQueuedAnswer = useCallback(async (
+    requestId: string,
+    queuedMessage: QueuedChatMessage,
+  ): Promise<void> => {
+    if (readOnly || submittingQueuedAnswerRef.current || editingQueuedMessageRef.current) {
+      return;
+    }
+
+    const submitChatId = chatId;
+    const token = { chatId: submitChatId, queuedMessageId: queuedMessage.id, requestId };
+    submittingQueuedAnswerRef.current = token;
+    setSubmittingQueuedAnswer({ queuedMessageId: queuedMessage.id, requestId });
+    try {
+      const nextChat = await submitQueuedMessageAsQuestionAnswer({
+        chatId: submitChatId,
+        requestId,
+        queuedMessage,
+      });
+      if (submittingQueuedAnswerRef.current === token) {
+        applyChatSnapshot(nextChat);
+      }
+    } catch (submitError) {
+      notifyError(getChatErrorMessage(submitError));
+      void refreshChat();
+    } finally {
+      if (submittingQueuedAnswerRef.current === token) {
+        submittingQueuedAnswerRef.current = null;
+        setSubmittingQueuedAnswer(null);
+      }
+    }
+  }, [applyChatSnapshot, chatId, notifyError, readOnly, refreshChat]);
+
+  const handleFillQueuedAnswer = useCallback((
+    requestId: string,
+    questionIndex: number,
+    queuedMessage: QueuedChatMessage,
+  ): void => {
+    if (readOnly || submittingQueuedAnswerRef.current || editingQueuedMessageRef.current) {
+      return;
+    }
+    queuedFillSeqRef.current += 1;
+    setQueuedFillCommand({
+      nonce: queuedFillSeqRef.current,
+      requestId,
+      questionIndex,
+      queuedMessage,
+    });
+  }, [readOnly]);
+
+  const handleUseQueuedMessageAsAnswer = useCallback((
+    queuedMessage: QueuedChatMessage,
+    target: QueuedQuestionAnswerTarget,
+  ): void => {
+    if (readOnly || submittingQueuedAnswerRef.current || editingQueuedMessageRef.current) {
+      return;
+    }
+    if (target.directSubmit && canDirectSubmitQueuedMessageForQuestion(queuedMessage, target.question)) {
+      void handleDirectSubmitQueuedAnswer(target.requestId, queuedMessage);
+      return;
+    }
+    handleFillQueuedAnswer(target.requestId, target.questionIndex, queuedMessage);
+  }, [handleDirectSubmitQueuedAnswer, handleFillQueuedAnswer, readOnly]);
+
   const performEditQueuedMessage = useCallback(async (queuedMessageId: string): Promise<void> => {
-    if (readOnly || editingQueuedMessageRef.current || composerRef.current?.isBusy()) {
+    if (
+      readOnly
+      || editingQueuedMessageRef.current
+      || submittingQueuedAnswerRef.current
+      || composerRef.current?.isBusy()
+    ) {
       return;
     }
 
@@ -299,7 +448,12 @@ export function ChatDetails({
   }, [applyChatSnapshot, chatId, notifyError, readOnly, refreshChat]);
 
   const handleRequestEditQueuedMessage = useCallback((queuedMessageId: string): void => {
-    if (readOnly || editingQueuedMessageRef.current || composerRef.current?.isBusy()) {
+    if (
+      readOnly
+      || editingQueuedMessageRef.current
+      || submittingQueuedAnswerRef.current
+      || composerRef.current?.isBusy()
+    ) {
       return;
     }
     if (composerRef.current?.hasDraft()) {
@@ -472,6 +626,10 @@ export function ChatDetails({
           editDisabled={voice.composer.status !== "idle"}
           planningKickoffMessageId={chat.config.planningKickoffMessageId}
           transcriptMessageIds={transcriptMessageIds}
+          questionTargets={questionTargets}
+          linkedQuestionTargets={linkedQuestionTargets}
+          submittingAnswerMessageId={submittingQueuedAnswer?.queuedMessageId ?? null}
+          onUseAsQuestionAnswer={!readOnly ? handleUseQueuedMessageAsAnswer : undefined}
           onRefresh={refreshChat}
           onChatSnapshot={applyChatSnapshot}
           readOnly={readOnly}
@@ -555,6 +713,13 @@ export function ChatDetails({
             }
             playingReadAloudKey={voicePlayback.playingKey}
             readAloudStatus={voicePlayback.status === "idle" ? null : voicePlayback.status}
+            transcriptMessageIds={transcriptMessageIds}
+            queuedFillCommand={queuedFillCommand}
+            linkedQuestionTargets={linkedQuestionTargets}
+            externalSubmittingRequestId={submittingQueuedAnswer?.requestId ?? null}
+            onDirectSubmitQueuedAnswer={!readOnly ? handleDirectSubmitQueuedAnswer : undefined}
+            onFillQueuedAnswer={!readOnly ? handleFillQueuedAnswer : undefined}
+            onLinkedQueuedMessagesChange={handleLinkedQueuedMessagesChange}
           />
         </div>
         {visitedViews.plan || contentView === "plan" ? (

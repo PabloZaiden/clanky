@@ -5,12 +5,31 @@ import type {
   QueuedChatMessage,
   ToolCallData,
 } from "@/shared";
+import type { QueuedQuestionAnswerTarget } from "@/shared/harness-questions";
 import type { MessageAttachment } from "@/shared/message-attachments";
 import type {
   ConversationComposerVoice,
 } from "../conversation-composer";
 import type { TranscriptFileLinkContext } from "../log-viewer";
 import type { ChatPreviewScope } from "./chat-preview-links";
+
+export interface EligibleQueuedQuestionMessage {
+  message: QueuedChatMessage;
+  queueNumber: number;
+}
+
+export interface QueuedQuestionFillCommand {
+  nonce: number;
+  requestId: string;
+  questionIndex: number;
+  queuedMessage: QueuedChatMessage;
+}
+
+export interface LinkedQueuedQuestionTarget {
+  requestId: string;
+  questionIndex: number;
+  shortLabel: string;
+}
 
 export interface ChatLifecycleResult {
   chat: Chat | null;
@@ -50,6 +69,16 @@ export interface ChatTranscriptProps {
   readAloudAvailable: boolean;
   playingReadAloudKey: string | null;
   readAloudStatus: "generating" | "playing" | null;
+  transcriptMessageIds?: ReadonlySet<string>;
+  queuedFillCommand?: QueuedQuestionFillCommand | null;
+  linkedQuestionTargets?: ReadonlyMap<string, LinkedQueuedQuestionTarget>;
+  externalSubmittingRequestId?: string | null;
+  onDirectSubmitQueuedAnswer?: (requestId: string, queuedMessage: QueuedChatMessage) => Promise<void>;
+  onFillQueuedAnswer?: (requestId: string, questionIndex: number, queuedMessage: QueuedChatMessage) => void;
+  onLinkedQueuedMessagesChange?: (
+    requestId: string,
+    links: ReadonlyArray<{ questionIndex: number; queuedMessageId: string }>,
+  ) => void;
 }
 
 export interface ChatPermissionPanelProps {
@@ -71,6 +100,10 @@ export interface ChatQueuedMessagesPanelProps {
   canSteer: boolean;
   onRefresh: () => Promise<void>;
   readOnly?: boolean;
+  questionTargets?: readonly QueuedQuestionAnswerTarget[];
+  linkedQuestionTargets?: ReadonlyMap<string, LinkedQueuedQuestionTarget>;
+  submittingAnswerMessageId?: string | null;
+  onUseAsQuestionAnswer?: (queuedMessage: QueuedChatMessage, target: QueuedQuestionAnswerTarget) => void;
 }
 
 export type ChatSendMessageHandler = (options: {

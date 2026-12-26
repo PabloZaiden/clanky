@@ -28,6 +28,13 @@ export function ChatTranscript({
   readAloudAvailable,
   playingReadAloudKey,
   readAloudStatus,
+  transcriptMessageIds,
+  queuedFillCommand,
+  linkedQuestionTargets,
+  externalSubmittingRequestId,
+  onDirectSubmitQueuedAnswer,
+  onFillQueuedAnswer,
+  onLinkedQueuedMessagesChange,
 }: ChatTranscriptProps) {
   const readOnly = useWorkspaceReadOnly();
   const previewLinks = useChatPreviewLinks(previewScope);
@@ -113,10 +120,20 @@ export function ChatTranscript({
           <ChatQuestions
             chatId={chat.config.id}
             requests={questions ?? []}
+            queuedMessages={chat.state.queuedMessages}
+            harness={chat.state.harness}
+            transcriptMessageIds={transcriptMessageIds}
+            planningKickoffMessageId={chat.config.planningKickoffMessageId}
             questionMessages={questionMessages}
             renderMessage={renderMessage}
             readOnly={readOnly}
             transcriptionAvailable={transcriptionAvailable}
+            queuedFillCommand={queuedFillCommand}
+            linkedQuestionTargets={linkedQuestionTargets}
+            externalSubmittingRequestId={externalSubmittingRequestId}
+            onDirectSubmitQueuedAnswer={onDirectSubmitQueuedAnswer}
+            onFillQueuedAnswer={onFillQueuedAnswer}
+            onLinkedQueuedMessagesChange={onLinkedQueuedMessagesChange}
             onChatSnapshot={onChatSnapshot}
             onAnswerInputFocusChange={onQuestionAnswerFocusChange}
           />
