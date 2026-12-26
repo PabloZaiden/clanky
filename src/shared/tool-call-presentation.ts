@@ -19,6 +19,7 @@ export const TOOL_CALL_KINDS = [
   "todo",
   "skill",
   "subagent",
+  "ask_user",
   "unknown",
 ] as const;
 
@@ -195,6 +196,127 @@ function isCollabAgentToolName(normalized: string | undefined): boolean {
     || normalized === "listagents";
 }
 
+function isAskUserToolName(normalized: string | undefined): boolean {
+  return normalized === "ask_user"
+    || normalized === "askuser"
+    || normalized === "askuserquestion"
+    || normalized === "ask_user_question"
+    || normalized === "request_user_input"
+    || normalized === "request_user_input_async"
+    || normalized === "question";
+}
+
+export interface AskUserQuestionOption {
+  label: string;
+  description?: string;
+}
+
+export interface AskUserQuestionItem {
+  id?: string;
+  header?: string;
+  question: string;
+  options: AskUserQuestionOption[];
+  multiple?: boolean;
+  allowFreeform?: boolean;
+}
+
+const SINGLE_ASK_USER_KEYS = [
+  "question",
+  "choices",
+  "options",
+  "allowFreeform",
+  "allow_freeform",
+  "header",
+  "title",
+  "multiple",
+  "multiSelect",
+  "custom",
+  "isOther",
+];
+
+function getBooleanField(input: Record<string, unknown>, key: string): boolean | undefined {
+  const value = input[key];
+  return typeof value === "boolean" ? value : undefined;
+}
+
+function parseAskUserOptions(value: unknown): AskUserQuestionOption[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const options: AskUserQuestionOption[] = [];
+  for (const entry of value) {
+    if (typeof entry === "string") {
+      const label = entry.trim();
+      if (label.length > 0) {
+        options.push({ label });
+      }
+      continue;
+    }
+    if (!isRecord(entry)) {
+      continue;
+    }
+    const label = getStringField(entry, "label") ?? getStringField(entry, "value");
+    if (!label) {
+      continue;
+    }
+    const description = getStringField(entry, "description");
+    options.push(description && description !== label ? { label, description } : { label });
+  }
+  return options;
+}
+
+function parseAskUserQuestionRecord(entry: Record<string, unknown>): AskUserQuestionItem | undefined {
+  const key = getStringField(entry, "key");
+  const id = getStringField(entry, "id") ?? key;
+  const header = getStringField(entry, "header") ?? getStringField(entry, "title");
+  const question = getStringField(entry, "question") ?? getStringField(entry, "description") ?? header ?? key;
+  if (!question) {
+    return undefined;
+  }
+  const multiple = getBooleanField(entry, "multiSelect")
+    ?? getBooleanField(entry, "multiple")
+    ?? (getStringField(entry, "type") === "multiselect" ? true : undefined);
+  const allowFreeform = getBooleanField(entry, "allowFreeform")
+    ?? getBooleanField(entry, "allow_freeform")
+    ?? getBooleanField(entry, "custom")
+    ?? getBooleanField(entry, "isOther");
+  return {
+    ...(id ? { id } : {}),
+    ...(header ? { header } : {}),
+    question,
+    options: parseAskUserOptions(entry["options"] ?? entry["choices"]),
+    ...(multiple !== undefined ? { multiple } : {}),
+    ...(allowFreeform !== undefined ? { allowFreeform } : {}),
+  };
+}
+
+export function extractAskUserQuestions(input: Record<string, unknown> | undefined): AskUserQuestionItem[] {
+  if (!input) {
+    return [];
+  }
+  if (Array.isArray(input["questions"])) {
+    return input["questions"]
+      .filter(isRecord)
+      .map(parseAskUserQuestionRecord)
+      .filter((item): item is AskUserQuestionItem => item !== undefined);
+  }
+  if (Array.isArray(input["fields"])) {
+    return input["fields"]
+      .filter(isRecord)
+      .map(parseAskUserQuestionRecord)
+      .filter((item): item is AskUserQuestionItem => item !== undefined);
+  }
+  const single = getStringField(input, "question") ? parseAskUserQuestionRecord(input) : undefined;
+  return single ? [single] : [];
+}
+
+function isAskUserInput(input: Record<string, unknown>): boolean {
+  if (Array.isArray(input["questions"]) && input["questions"].length > 0) {
+    return input["questions"].every((entry) => isRecord(entry) && getStringField(entry, "question") !== undefined);
+  }
+  return getStringField(input, "question") !== undefined && hasOnlyKeys(input, SINGLE_ASK_USER_KEYS);
+}
+
 export function isBackgroundCommandTool(
   tool: ToolCallRecord,
   context: ToolCallPresentationContext = {},
@@ -307,6 +429,9 @@ export function getNamedToolKind(name: string | undefined, input?: Record<string
   if (normalized === "todowrite") {
     return "todo";
   }
+  if (isAskUserToolName(normalized)) {
+    return "ask_user";
+  }
   if (normalized === "context7_resolve_library_id" || normalized === "context7_get_library_docs") {
     return "rg";
   }
@@ -328,11 +453,15 @@ export function getNamedToolKind(name: string | undefined, input?: Record<string
 function getInputNamedKind(input: Record<string, unknown>): ToolCallKind | undefined {
   for (const key of ["tool", "tool_name", "toolName", "operation", "action", "type", "name"]) {
     const candidate = getStringField(input, key);
-    if (key === "name") {
-      const normalized = normalizeToolName(candidate);
-      if (normalized === "task" || normalized === "agent") {
-        continue;
-      }
+    const normalized = normalizeToolName(candidate);
+    if (key === "name" && (normalized === "task" || normalized === "agent")) {
+      continue;
+    }
+    if (
+      (key === "name" || key === "type" || key === "action" || key === "operation")
+      && normalized === "question"
+    ) {
+      continue;
     }
     const kind = getNamedToolKind(candidate, input);
     if (kind) {
@@ -533,6 +662,11 @@ export function inferToolCallKind(
     return inputNamedKind;
   }
 
+  const storedNamedKind = getNamedToolKind(storedName, input);
+  if (storedNamedKind === "ask_user") {
+    return "ask_user";
+  }
+
   if (isRecord(input["changes"])) {
     return "edit";
   }
@@ -574,9 +708,12 @@ export function inferToolCallKind(
     return "github_mcp";
   }
 
-  const storedNamedKind = getNamedToolKind(storedName, input);
   if (storedNamedKind) {
     return storedNamedKind;
+  }
+
+  if (isAskUserInput(input)) {
+    return "ask_user";
   }
 
   const fileTarget = getFileTargetField(input);
@@ -860,6 +997,19 @@ export function getToolCallSummary(
       }
       return prefix;
     }
+    case "ask_user": {
+      const questions = extractAskUserQuestions(input);
+      const first = questions[0]?.question;
+      if (questions.length === 1 && first) {
+        return `Ask user: ${truncateSummary(first, 140)}`;
+      }
+      if (questions.length > 1) {
+        return first
+          ? `Ask user (${questions.length} questions): ${truncateSummary(first, 110)}`
+          : `Ask user (${questions.length} questions)`;
+      }
+      return "Ask user";
+    }
     case "unknown": {
       const storedName = getStoredName(tool);
       const inputSummary = input ? getGenericInputSummary(input, context) : undefined;
@@ -874,6 +1024,9 @@ export function getToolCallSummary(
 export function getToolCallOutputLabel(kind: ToolCallKind, status: ToolCallRecord["status"]): string {
   if (status === "failed") {
     return "Error";
+  }
+  if (kind === "ask_user") {
+    return "Answer";
   }
   if (kind === "sql") {
     return "Done";
