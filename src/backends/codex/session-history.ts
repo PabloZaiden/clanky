@@ -6,6 +6,7 @@ import type { HarnessEvent, HarnessEventScope } from "@/shared/harness-events";
 import type { Turn } from "./generated/v2/Turn";
 import type { CodexRpcSession } from "./rpc-session";
 import { NativeSessionHistory } from "../native-session-history";
+import type { HistoryRead } from "../native-history-reader";
 import { HarnessError } from "../harness-errors";
 import { CodexEventTranslator } from "./event-translator";
 import { NativeSubagentHistory, type NativeHistoryCollector } from "../native-subagent-history";
@@ -16,9 +17,9 @@ async function* projectTurn<TEvent extends HarnessEvent>(options: {
   threadId: string;
   turn: Turn;
   activityId?: string;
-  signal?: AbortSignal;
+  read: HistoryRead;
 }): AsyncGenerator<TEvent[]> {
-  const { history, rpc, threadId, turn } = options;
+  const { history, rpc, threadId, turn, read } = options;
   const translator = new CodexEventTranslator();
   const native = { adapter: "codex" as const, conversationId: threadId, turnId: turn.id };
   const scope: HarnessEventScope = options.activityId
@@ -29,9 +30,9 @@ async function* projectTurn<TEvent extends HarnessEvent>(options: {
   const seen = new Set<string>();
   const cursors = new Set<string>();
   for (;;) {
-    const result = await rpc.request("thread/items/list", {
+    const result = await read.request(() => rpc.request("thread/items/list", {
       threadId, turnId: turn.id, cursor, limit: 100, sortDirection: "asc",
-    }, options.signal);
+    }, read.signal));
     for (const entry of result.data) {
       if (entry.turnId !== turn.id) throw new HarnessError("harness_event_gap", "Native item history belongs to a different turn.");
       const item = entry.item;
@@ -58,18 +59,18 @@ async function* projectTurn<TEvent extends HarnessEvent>(options: {
   }
 }
 
-export async function* readCodexSessionHistory(rpc: CodexRpcSession, threadId: string): AsyncGenerator<HarnessHistoryEvent[]> {
-  yield* readCodexHistory(rpc, threadId, new NativeSessionHistory());
+export async function* readCodexSessionHistory(rpc: CodexRpcSession, threadId: string, read: HistoryRead): AsyncGenerator<HarnessHistoryEvent[]> {
+  yield* readCodexHistory(rpc, threadId, new NativeSessionHistory(), read);
 }
 
-export async function* readCodexSubagentHistory(rpc: CodexRpcSession, threadId: string, signal?: AbortSignal) {
-  return yield* readCodexHistory(rpc, threadId, new NativeSubagentHistory(threadId), threadId, signal);
+export async function* readCodexSubagentHistory(rpc: CodexRpcSession, threadId: string, read: HistoryRead) {
+  return yield* readCodexHistory(rpc, threadId, new NativeSubagentHistory(threadId), read, threadId);
 }
 
 async function* readCodexHistory<TEvent extends HarnessEvent>(
-  rpc: CodexRpcSession, threadId: string, history: NativeHistoryCollector<TEvent>, activityId?: string, signal?: AbortSignal,
+  rpc: CodexRpcSession, threadId: string, history: NativeHistoryCollector<TEvent>, read: HistoryRead, activityId?: string,
 ): AsyncGenerator<TEvent[], string | undefined> {
-  const initial = await rpc.request("thread/read", { threadId, includeTurns: false }, signal);
+  const initial = await read.request(() => rpc.request("thread/read", { threadId, includeTurns: false }, read.signal));
   let lastCompletedTurn: string | undefined;
   if (initial.thread.id !== threadId) throw new HarnessError("harness_session_not_owned", "Native history belongs to a different conversation.");
   if (initial.thread.historyMode === "paginated" || initial.thread.historyMode === "legacy") {
@@ -77,13 +78,13 @@ async function* readCodexHistory<TEvent extends HarnessEvent>(
     const seen = new Set<string>();
     const cursors = new Set<string>();
     for (;;) {
-      const result = await rpc.request("thread/turns/list", {
+      const result = await read.request(() => rpc.request("thread/turns/list", {
         threadId, cursor, limit: 50, sortDirection: "asc", itemsView: "notLoaded",
-      }, signal);
+      }, read.signal));
       for (const turn of result.data) {
         if (seen.has(turn.id)) throw new HarnessError("harness_event_gap", "Native history pages overlap.");
         seen.add(turn.id);
-        yield* projectTurn({ history, rpc, threadId, turn, activityId, signal });
+        yield* projectTurn({ history, rpc, threadId, turn, activityId, read });
         lastCompletedTurn = turn.status === "completed" ? turn.id : undefined;
       }
       if (!result.nextCursor) break;

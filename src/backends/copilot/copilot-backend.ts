@@ -15,14 +15,19 @@ import { mapCopilotAccountQuota } from "./subscription-limits";
 import type { SubscriptionLimitsSnapshot } from "@/shared/harness-usage";
 import { readCopilotSessionHistory, readCopilotSubagentHistory, unchangedCopilotSubagents } from "./session-history";
 import type { SubagentCheckpoint } from "@/shared/subagent";
-import { NativeHistoryReader, readHistoryRequest } from "../native-history-reader";
+import { NativeHistoryReader } from "../native-history-reader";
 import type { HarnessEvent } from "@/shared/harness-events";
+
+// Cold-start eviction can invalidate several consecutive page assemblies.
+function retryableHistoryError(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === -32603;
+}
 
 export class CopilotBackend implements Backend {
   readonly name = "copilot";
   private readonly connection = new CopilotConnection();
-  private readonly history = new NativeHistoryReader();
-  private readonly childHistory = new NativeHistoryReader<HarnessEvent>();
+  private readonly history = new NativeHistoryReader("copilot", retryableHistoryError);
+  private readonly childHistory = new NativeHistoryReader<HarnessEvent>("copilot", retryableHistoryError);
   readonly harness = new CopilotControl(this.connection);
 
   async connect(config: BackendConnectionConfig, signal?: AbortSignal): Promise<void> {
@@ -61,7 +66,7 @@ export class CopilotBackend implements Backend {
     const session = this.connection.requireServices().sessions.get(sessionId).native;
     return await this.history.read({
       sessionId, cursor,
-      source: () => readCopilotSessionHistory(session),
+      source: (read) => readCopilotSessionHistory(session, read),
       processing: async () => (await session.rpc.metadata.isProcessing()).processing,
     });
   }
@@ -71,10 +76,10 @@ export class CopilotBackend implements Backend {
   async readSubagentHistory(sessionId: string, activityId: string, cursor?: string, signal?: AbortSignal) {
     const session = this.connection.requireServices().sessions.get(sessionId).native;
     const page = await this.childHistory.read({
-      sessionId: JSON.stringify([sessionId, activityId]), cursor, signal,
-      source: () => readCopilotSubagentHistory(session, activityId, signal),
+      sessionId, activityId, cursor, signal,
+      source: (read) => readCopilotSubagentHistory(session, activityId, read),
       processing: async () => {
-        const current = (await readHistoryRequest(signal, () => session.rpc.tasks.list())).tasks.find((entry) => entry.id === activityId);
+        const current = (await session.rpc.tasks.list()).tasks.find((entry) => entry.id === activityId);
         return current?.status === "running";
       },
     });

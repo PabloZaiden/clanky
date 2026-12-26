@@ -1,3 +1,4 @@
+import { ClientError } from "@opencode/client";
 import type {
   Backend, BackendConnectionConfig, CreateSessionOptions, ResumeSessionOptions, AgentSession, AgentResponse,
   ConfigOption, PromptInput,
@@ -9,16 +10,25 @@ import { OpenCodeConnection } from "./connection";
 import { OpenCodeControl } from "./control";
 import { mapOpenCodeUsageLimits } from "./subscription-limits";
 import type { SubscriptionLimitsSnapshot } from "@/shared/harness-usage";
-import { readOpenCodeSessionHistory, readOpenCodeSubagentHistory } from "./session-history";
+import { PrematureLogEnd, readOpenCodeSessionHistory, readOpenCodeSubagentHistory } from "./session-history";
 import { NativeHistoryReader } from "../native-history-reader";
 import type { HarnessEvent } from "@/shared/harness-events";
 import type { SubagentCheckpoint } from "@/shared/subagent";
 
+function retryableHistoryError(error: unknown): boolean {
+  if (error instanceof PrematureLogEnd) return true;
+  if (!(error instanceof ClientError)) return false;
+  if (error.reason === "Transport") return true;
+  const cause = error.cause;
+  return error.reason === "UnexpectedStatus" && typeof cause === "object" && cause !== null
+    && "status" in cause && typeof cause.status === "number" && [408, 502, 503, 504].includes(cause.status);
+}
+
 export class OpenCodeBackend implements Backend {
   readonly name = "opencode2";
   private readonly connection = new OpenCodeConnection();
-  private readonly history = new NativeHistoryReader();
-  private readonly childHistory = new NativeHistoryReader<HarnessEvent>();
+  private readonly history = new NativeHistoryReader("opencode2", retryableHistoryError);
+  private readonly childHistory = new NativeHistoryReader<HarnessEvent>("opencode2", retryableHistoryError);
   readonly harness = new OpenCodeControl(this.connection.requireServices.bind(this.connection));
 
   async connect(config: BackendConnectionConfig, signal?: AbortSignal): Promise<void> {
@@ -46,8 +56,8 @@ export class OpenCodeBackend implements Backend {
     sessions.get(id);
     return await this.history.read({
       sessionId: id, cursor,
-      source: () => readOpenCodeSessionHistory(client, id),
-      processing: async () => (await client.session.active())[id] !== undefined,
+      source: (read) => readOpenCodeSessionHistory(client, id, read),
+      processing: async (signal) => (await client.session.active({ signal }))[id] !== undefined,
     });
   }
   async unchangedSubagents(id: string, entries: SubagentCheckpoint[], signal?: AbortSignal) {
@@ -73,9 +83,9 @@ export class OpenCodeBackend implements Backend {
       throw new HarnessError("harness_activity_not_owned", "The native session is not a child of this conversation.");
     }
     const page = await this.childHistory.read({
-      sessionId: JSON.stringify([id, activityId]), cursor, signal,
-      source: () => readOpenCodeSubagentHistory(client, activityId, signal),
-      processing: async () => (await client.session.active({ signal }))[activityId] !== undefined,
+      sessionId: id, activityId, cursor, signal,
+      source: (read) => readOpenCodeSubagentHistory(client, activityId, read),
+      processing: async (recovery) => (await client.session.active({ signal: recovery }))[activityId] !== undefined,
     });
     return { events: page.events, processing: page.principalProcessing, nextCursor: page.nextCursor, checkpoint: page.checkpoint };
   }

@@ -5,16 +5,15 @@ import type { CopilotSession, SessionEvent } from "@microsoft/copilot-sdk";
 import { getBase64DecodedByteLength } from "@/shared/message-attachments";
 import type { HarnessHistoryEvent } from "@/shared/harness-history";
 import { HarnessError } from "../harness-errors";
-import { logHarnessFailure } from "../harness-diagnostics";
 import { NativeSessionHistory } from "../native-session-history";
-import { readHistoryRequest } from "../native-history-reader";
+import { readHistoryRequest, type HistoryRead } from "../native-history-reader";
 import { CopilotEventTranslator } from "./event-translator";
 import type { HarnessEvent } from "@/shared/harness-events";
 import type { SubagentCheckpoint } from "@/shared/subagent";
 import { NativeSubagentHistory, type NativeHistoryCollector } from "../native-subagent-history";
 
-export async function* readCopilotSessionHistory(session: CopilotSession): AsyncGenerator<HarnessHistoryEvent[]> {
-  yield* readCopilotHistory(session, new NativeSessionHistory());
+export async function* readCopilotSessionHistory(session: CopilotSession, read: HistoryRead): AsyncGenerator<HarnessHistoryEvent[]> {
+  yield* readCopilotHistory(session, new NativeSessionHistory(), read);
 }
 
 const childTypes: [SessionEvent["type"], ...SessionEvent["type"][]] = [
@@ -43,29 +42,16 @@ export async function unchangedCopilotSubagents(session: CopilotSession, entries
   return unchanged;
 }
 
-export async function* readCopilotSubagentHistory(session: CopilotSession, activityId: string, signal?: AbortSignal) {
-  return yield* readCopilotHistory(session, new NativeSubagentHistory(activityId), activityId, signal);
+export async function* readCopilotSubagentHistory(session: CopilotSession, activityId: string, read: HistoryRead) {
+  return yield* readCopilotHistory(session, new NativeSubagentHistory(activityId), read, activityId);
 }
 
 async function* readCopilotHistory<TEvent extends HarnessEvent>(
-  session: CopilotSession, history: NativeHistoryCollector<TEvent>, activityId?: string, signal?: AbortSignal,
+  session: CopilotSession, history: NativeHistoryCollector<TEvent>, read: HistoryRead, activityId?: string,
 ): AsyncGenerator<TEvent[], string | undefined> {
   const translator = new CopilotEventTranslator(session.sessionId);
-  let retried = false;
-  const readPage = async (request: Parameters<typeof session.rpc.eventLog.read>[0]) => {
-    const read = () => session.rpc.eventLog.read(request);
-    try {
-      return await readHistoryRequest(signal, read);
-    } catch (error) {
-      // Only retry a read at the same cursor, before any of its events have been applied.
-      if (retried || !(error instanceof Error) || !("code" in error) || error.code !== -32603) throw error;
-      retried = true;
-      logHarnessFailure(error, {
-        adapter: "copilot", operation: activityId ? "subagent-history" : "history", conversationId: session.sessionId,
-      }, "warn");
-      return readHistoryRequest(signal, read);
-    }
-  };
+  const readPage = (request: Parameters<typeof session.rpc.eventLog.read>[0]) =>
+    read.request(() => session.rpc.eventLog.read(request));
   const seen = new Set<string>();
   const assets = new Map<string, Extract<SessionEvent, { type: "session.binary_asset" }>["data"]>();
   const assetCursors = new Set<string>();

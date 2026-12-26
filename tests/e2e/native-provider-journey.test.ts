@@ -296,7 +296,7 @@ test("opencode2 reconnects and recovers history via paginated message.list when 
     expect(conversation(await waitForIdle())).toEqual(firstTurn);
 
     // Cold restart forces resumeSession + readSessionHistory via paginated message.list.
-    await application.restart({ env: emptyLogEnv });
+    await application.restart({ env: { ...emptyLogEnv, OPENCODE_E2E_UNAVAILABLE_HISTORY: "1" } });
     const secondPrompt = 'List this project after restart.\nControl request: [{"name":"clanky_list_workspaces","input":{}}]';
     await application.json(`${path}/messages`, {
       method: "POST",

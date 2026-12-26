@@ -27,6 +27,8 @@ function listModels(): Record<string, unknown> {
 }
 
 export class CodexMethodDispatcher {
+  private overloadHistory = process.env["CODEX_E2E_OVERLOAD_HISTORY"] === "1";
+
   constructor(private readonly store: CodexFixtureStore) {}
 
   async dispatch(method: string, rawParams: unknown): Promise<CodexDispatchResult> {
@@ -82,6 +84,10 @@ export class CodexMethodDispatcher {
       case "thread/turns/list":
         return { result: this.listTurns(params) };
       case "thread/items/list":
+        if (this.overloadHistory && params["sortDirection"] === "asc") {
+          this.overloadHistory = false;
+          throw Object.assign(new Error("History unavailable"), { code: -32001 });
+        }
         return { result: this.listItems(params) };
       case "thread/backgroundTerminals/list":
         return {

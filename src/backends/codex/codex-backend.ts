@@ -19,11 +19,15 @@ import { NativeHistoryReader } from "../native-history-reader";
 import type { HarnessEvent } from "@/shared/harness-events";
 import type { SubagentCheckpoint } from "@/shared/subagent";
 
+function retryableHistoryError(error: unknown): boolean {
+  return error instanceof CodexRpcError && (error.rpcCode === -32001 || error.rpcCode === -32603);
+}
+
 export class CodexBackend implements Backend {
   readonly name = "codex";
   private readonly connection = new CodexConnection();
-  private readonly history = new NativeHistoryReader();
-  private readonly childHistory = new NativeHistoryReader<HarnessEvent>();
+  private readonly history = new NativeHistoryReader("codex", retryableHistoryError);
+  private readonly childHistory = new NativeHistoryReader<HarnessEvent>("codex", retryableHistoryError);
   readonly harness = new CodexControl(this.connection.requireServices.bind(this.connection));
 
   async connect(config: BackendConnectionConfig, signal?: AbortSignal): Promise<void> {
@@ -51,8 +55,8 @@ export class CodexBackend implements Backend {
     sessions.get(id);
     return await this.history.read({
       sessionId: id, cursor,
-      source: () => readCodexSessionHistory(runtime.rpc, id),
-      processing: () => isCodexSessionProcessing(runtime.rpc, id),
+      source: (read) => readCodexSessionHistory(runtime.rpc, id, read),
+      processing: (signal) => isCodexSessionProcessing(runtime.rpc, id, signal),
     });
   }
   async unchangedSubagents(id: string, entries: SubagentCheckpoint[], signal?: AbortSignal) {
@@ -78,9 +82,9 @@ export class CodexBackend implements Backend {
       throw new HarnessError("harness_activity_not_owned", "The native thread is not a child of this conversation.");
     }
     const page = await this.childHistory.read({
-      sessionId: JSON.stringify([id, activityId]), cursor, signal,
-      source: () => readCodexSubagentHistory(runtime.rpc, activityId, signal),
-      processing: () => isCodexSessionProcessing(runtime.rpc, activityId, signal),
+      sessionId: id, activityId, cursor, signal,
+      source: (read) => readCodexSubagentHistory(runtime.rpc, activityId, read),
+      processing: (recovery) => isCodexSessionProcessing(runtime.rpc, activityId, recovery),
     });
     return { events: page.events, processing: page.principalProcessing, nextCursor: page.nextCursor, checkpoint: page.checkpoint };
   }

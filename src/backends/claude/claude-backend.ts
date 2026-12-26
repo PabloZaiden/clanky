@@ -35,7 +35,7 @@ import { logHarnessFailure } from "../harness-diagnostics";
 import { HarnessEventHub } from "../harness-event-hub";
 import { requireMatchingHarnessBinding } from "../harness-binding";
 import { consumeHarnessPrompt } from "../harness-prompt";
-import { NativeHistoryReader, readHistoryRequest } from "../native-history-reader";
+import { NativeHistoryReader, readHistoryRequest, type HistoryRead } from "../native-history-reader";
 import { NativeSessionHistory } from "../native-session-history";
 import { NativeSubagentHistory, type NativeHistoryCollector } from "../native-subagent-history";
 import { ClankyControlToolService } from "../clanky-control-tools";
@@ -111,12 +111,18 @@ interface PendingQuestion {
   scope: HarnessEventScope;
 }
 
+function retryableHistoryError(error: unknown): boolean {
+  if (error instanceof HarnessError) return error.code === "harness_session_not_found";
+  return error instanceof Error && "code" in error && typeof error.code === "string"
+    && ["EAGAIN", "EBUSY", "EMFILE", "ENFILE", "ESTALE"].includes(error.code);
+}
+
 export class ClaudeBackend implements Backend {
   readonly name = "claude";
   private readonly events = new HarnessEventHub();
   private readonly secrets = new SecretCoordinator(this.events);
-  private readonly history = new NativeHistoryReader();
-  private readonly childHistory = new NativeHistoryReader<HarnessEvent>();
+  private readonly history = new NativeHistoryReader("claude", retryableHistoryError);
+  private readonly childHistory = new NativeHistoryReader<HarnessEvent>("claude", retryableHistoryError);
   private readonly conversations = new Map<string, Conversation>();
   private readonly questions = new Map<string, PendingQuestion>();
   private readonly operations = new Set<Promise<AgentSession>>();
@@ -348,7 +354,7 @@ export class ClaudeBackend implements Backend {
   async readSessionHistory(id: string, cursor?: string) {
     const conversation = this.get(id);
     return await this.history.read({
-      sessionId: id, cursor, source: () => this.historySource(conversation, new NativeSessionHistory()),
+      sessionId: id, cursor, source: (read) => this.historySource(conversation, new NativeSessionHistory(), read),
       processing: async () => this.processing(conversation),
     });
   }
@@ -379,8 +385,8 @@ export class ClaudeBackend implements Backend {
       throw new HarnessError("harness_activity_not_owned", "The Claude child transcript does not belong to this conversation.");
     }
     const page = await this.childHistory.read({
-      sessionId: JSON.stringify([id, activityId]), cursor, signal,
-      source: () => this.historySource(conversation, new NativeSubagentHistory(activityId), activityId, signal),
+      sessionId: id, activityId, cursor, signal,
+      source: (read) => this.historySource(conversation, new NativeSubagentHistory(activityId), read, activityId),
       processing: async () => conversation.ownedSubagents.has(activityId) || isActiveTask(conversation.translator.activities.get(activityId)),
     });
     return { events: page.events, processing: page.principalProcessing, nextCursor: page.nextCursor, checkpoint: page.checkpoint };
@@ -927,16 +933,22 @@ export class ClaudeBackend implements Backend {
   }
 
   private async *historySource<TEvent extends HarnessEvent>(
-    conversation: Conversation, collector: NativeHistoryCollector<TEvent>, activityId?: string, signal?: AbortSignal,
+    conversation: Conversation, collector: NativeHistoryCollector<TEvent>, read: HistoryRead, activityId?: string,
   ) {
     const translator = new ClaudeEventTranslator(conversation.info.id);
     let hasPrompt = false;
     let checkpoint: string | undefined;
     for (let offset = 0; ; offset += 200) {
       const page = { dir: this.directory, offset, limit: 200 };
-      const messages = activityId === undefined
-        ? await getSessionMessages(conversation.info.id, page)
-        : await readHistoryRequest(signal, () => getSubagentMessages(conversation.info.id, activityId, page));
+      const messages = await read.request(async () => {
+        if (activityId !== undefined) return getSubagentMessages(conversation.info.id, activityId, page);
+        const entries = await getSessionMessages(conversation.info.id, page);
+        // The SDK also returns [] when the transcript verified at resume disappears.
+        if (!entries.length && !await getSessionInfo(conversation.info.id, { dir: page.dir })) {
+          throw new HarnessError("harness_session_not_found", "The native Claude transcript is unavailable.");
+        }
+        return entries;
+      });
       if (activityId && messages.length) checkpoint = `${offset + messages.length - 1}:${messages.at(-1)!.uuid}`;
       for (const message of messages) {
         for (const event of translator.history(message, activityId)) {

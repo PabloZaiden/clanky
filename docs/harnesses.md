@@ -276,6 +276,10 @@ from these structured records. Existing provider-facing messages are separate.
 When reporting a failure, include the diagnostic, build versions and relevant
 correlated log entries, not credentials or conversation payloads.
 
+During reconnect, a history warning can mean Clanky is retrying a temporary
+read failure. These retries do not resend messages. Check the chat's current
+status before intervening.
+
 `lastFailure` is the latest recorded failure, not proof that the chat is still
 failed; it remains available after recovery and controller restart. A diagnostic
 does not confirm input admission, authorize a retry or establish that a later
