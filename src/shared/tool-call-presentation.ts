@@ -1,7 +1,9 @@
 import type { ToolCallRecord } from "./tool-call";
+import { isHtmlToolName } from "./html-render";
 
 export const TOOL_CALL_KINDS = [
   "view",
+  "view_image",
   "edit",
   "glob",
   "rg",
@@ -26,6 +28,8 @@ export interface ToolCallPresentationContext {
   pathDisplayRoot?: string;
   /** Authoritative harness activity kind linked via spawningToolCallId, when observed. */
   activityKind?: "subagent" | "process" | "external";
+  /** Authoritative presence of an image preview extra on a summary or record. */
+  hasImagePreview?: boolean;
 }
 
 const RG_STYLE_KEYS = [
@@ -57,7 +61,9 @@ function getNumberField(input: Record<string, unknown>, key: string): number | u
 }
 
 function getFileTargetField(input: Record<string, unknown>): string | undefined {
-  return getStringField(input, "path") ?? getStringField(input, "filePath");
+  return getStringField(input, "path")
+    ?? getStringField(input, "filePath")
+    ?? getStringField(input, "file_path");
 }
 
 export function isViewRange(value: unknown): value is [number, number] {
@@ -250,6 +256,9 @@ export function getNamedToolKind(name: string | undefined, input?: Record<string
     return undefined;
   }
 
+  if (normalized === "view_image" || normalized === "image_view" || normalized === "imageview") {
+    return "view_image";
+  }
   if (normalized === "read" || normalized === "view" || normalized === "read_file" || normalized === "read_file_range") {
     return "view";
   }
@@ -458,10 +467,26 @@ export function getPatchInput(tool: ToolCallRecord): string | undefined {
   return undefined;
 }
 
+function hasInlineImagePreviewExtra(tool: ToolCallRecord): boolean {
+  if (isHtmlToolName(tool.name) && tool.name.endsWith("_preview")) {
+    return false;
+  }
+  return tool.extras?.some(
+    (extra) => extra.type === "image_preview" && extra.image.data.length > 0,
+  ) === true;
+}
+
 export function inferToolCallKind(
   tool: ToolCallRecord,
   context: ToolCallPresentationContext = {},
 ): ToolCallKind {
+  if (
+    !(isHtmlToolName(tool.name) && tool.name.endsWith("_preview"))
+    && (context.hasImagePreview === true || hasInlineImagePreviewExtra(tool))
+  ) {
+    return "view_image";
+  }
+
   const rawInput = tool.input;
   const patchInput = getPatchInput(tool);
   if (patchInput) {
@@ -600,10 +625,10 @@ function getGenericInputSummary(
   input: Record<string, unknown>,
   context: ToolCallPresentationContext,
 ): string | undefined {
-  for (const key of ["description", "operation", "action", "target", "path", "filePath", "url", "command", "query", "name"]) {
+  for (const key of ["description", "operation", "action", "target", "path", "filePath", "file_path", "url", "command", "query", "name"]) {
     const value = getStringField(input, key);
     if (value) {
-      const isPathField = key === "path" || key === "filePath";
+      const isPathField = key === "path" || key === "filePath" || key === "file_path";
       const isAbsoluteTargetPath = key === "target" && isAbsoluteDisplayPath(normalizeDisplayPath(value));
       const summaryValue = isPathField || isAbsoluteTargetPath
         ? getOptionalPath(value, context) ?? value
@@ -623,6 +648,13 @@ export function getToolCallSummary(
   const input = rawInput ? unwrapToolInput(rawInput) : undefined;
 
   switch (kind) {
+    case "view_image": {
+      const path = input ? getFileTargetField(input) ?? getParsedCommandPath(input) : undefined;
+      const previewExtra = tool.extras?.find((extra) => extra.type === "image_preview");
+      const displayPath = getOptionalPath(path ?? previewExtra?.sourcePath, context)
+        ?? previewExtra?.image.filename;
+      return displayPath ? `View image ${displayPath}` : "View image";
+    }
     case "view": {
       const path = input ? getFileTargetField(input) ?? getParsedCommandPath(input) : undefined;
       const displayPath = getOptionalPath(path, context);
@@ -846,7 +878,7 @@ export function getToolCallOutputLabel(kind: ToolCallKind, status: ToolCallRecor
   if (kind === "sql") {
     return "Done";
   }
-  if (kind === "view" || kind === "glob" || kind === "rg" || kind === "web_search" || kind === "apply_patch") {
+  if (kind === "view" || kind === "view_image" || kind === "glob" || kind === "rg" || kind === "web_search" || kind === "apply_patch") {
     return "Result";
   }
   return "Output";

@@ -2,6 +2,7 @@
  * Provider-neutral execution events, separate from scheduled Clanky Automation events.
  */
 import type { MessageAttachment } from "@/shared/message-attachments";
+import type { ToolCallExtra } from "@/shared/tool-call";
 import type { HarnessActivity } from "./harness-control";
 
 export const HARNESS_ADAPTER_IDS = ["copilot", "codex", "opencode2", "claude"] as const;
@@ -62,7 +63,7 @@ export type HarnessEventPayload =
     }
   | { type: "reasoning.delta"; content: string; reasoningId?: string; complete?: boolean }
   | { type: "tool.start"; toolCallId?: string; toolName: string; input: unknown }
-  | { type: "tool.complete"; toolCallId?: string; toolName: string; input?: unknown; output: unknown }
+  | { type: "tool.complete"; toolCallId?: string; toolName: string; input?: unknown; output: unknown; extras?: ToolCallExtra[] }
   | { type: "request.error"; message: string; code: string; details?: Readonly<Record<string, unknown>> }
   | { type: "error"; message: string; code?: string; details?: Readonly<Record<string, unknown>> }
   | { type: "permission.asked"; requestId: string; sessionId: string; permission: string; patterns: string[] }

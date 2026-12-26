@@ -9,13 +9,13 @@ import { providerFailure, providerRetryAt } from "../provider-limit";
 import { isReadRecord } from "@/shared/record";
 import { createLogger } from "@pablozaiden/webapp/server";
 import {
-  projectProviderImageOutput,
+  projectToolOutputImages,
   redactProviderImagePayloads,
 } from "../provider-image-output";
 
 export class OpenCodeEventTranslator {
   private readonly messages = new Map<string, Map<number, string>>();
-  private readonly tools = new Map<string, string>();
+  private readonly tools = new Map<string, { name: string; input?: unknown }>();
   private lastSequence?: number;
   private readonly childInputs = new Map<string, string>();
 
@@ -98,27 +98,33 @@ export class OpenCodeEventTranslator {
           reasoningId: `${event.data.assistantMessageID}:${event.data.ordinal}`, complete: true })] : [];
       case "session.tool.input.started":
         if (this.tools.size >= 1000) throw new HarnessError("harness_event_gap", "Native tool observation capacity reached.");
-        this.tools.set(event.data.id, event.data.name);
+        this.tools.set(event.data.id, { name: event.data.name });
         return [wrap({ type: "tool.start", toolCallId: event.data.id, toolName: event.data.name, input: {} })];
-      case "session.tool.called":
+      case "session.tool.called": {
+        const tool = this.requireTool(event.data.id);
+        tool.input = event.data.input;
         return [wrap({
           type: "tool.start", toolCallId: event.data.id,
-          toolName: this.requireTool(event.data.id), input: event.data.input,
+          toolName: tool.name, input: event.data.input,
         })];
+      }
       case "session.tool.success":
       case "session.tool.failed": {
-        const toolName = this.requireTool(event.data.id);
+        const tool = this.requireTool(event.data.id);
         this.tools.delete(event.data.id);
         const output = event.type === "session.tool.success" ? event.data.content : event.data.error;
         const projection = event.type === "session.tool.success"
-          ? projectProviderImageOutput(
+          ? projectToolOutputImages(
+              tool.name,
               output,
               `opencode-tool:${event.data.id}`,
+              tool.input,
             )
           : undefined;
         return [wrap({
-          type: "tool.complete", toolCallId: event.data.id, toolName,
+          type: "tool.complete", toolCallId: event.data.id, toolName: tool.name,
           output: projection?.output ?? redactProviderImagePayloads(output),
+          ...(projection?.extras?.length ? { extras: projection.extras } : {}),
         }), ...(projection?.events ?? []).map(wrap)];
       }
       case "session.retry.scheduled":
@@ -137,10 +143,10 @@ export class OpenCodeEventTranslator {
     this.messages.set(id, new Map());
     return [{ type: "message.start", messageId: id }];
   }
-  private requireTool(id: string): string {
-    const name = this.tools.get(id);
-    if (!name) throw new HarnessError("harness_event_gap", "A native tool has no observed identity.");
-    return name;
+  private requireTool(id: string): { name: string; input?: unknown } {
+    const tool = this.tools.get(id);
+    if (!tool) throw new HarnessError("harness_event_gap", "A native tool has no observed identity.");
+    return tool;
   }
 }
 

@@ -8,13 +8,13 @@ import { HarnessError } from "../harness-errors";
 import { providerFailure, providerRetryAt } from "../provider-limit";
 import type { ProviderLimit } from "@/shared/provider-limit";
 import {
-  projectProviderImageOutput,
+  projectToolOutputImages,
   redactProviderImagePayloads,
 } from "../provider-image-output";
 
 export class CopilotEventTranslator {
   private readonly messages = new Set<string>();
-  private readonly tools = new Map<string, string>();
+  private readonly tools = new Map<string, { name: string; input: unknown }>();
   private queryError?: Extract<HarnessEventPayload, { type: "request.error" }>;
   private principalPromptActive = false;
   private quotaRetryAt?: string;
@@ -90,7 +90,7 @@ export class CopilotEventTranslator {
         return [wrap({ type: "activity.changed" })];
       case "tool.execution_start":
         if (this.tools.size >= 1024) throw new HarnessError("harness_request_failed", "Too many active native tool calls.");
-        this.tools.set(event.data.toolCallId, event.data.toolName);
+        this.tools.set(event.data.toolCallId, { name: event.data.toolName, input: event.data.arguments });
         return [wrap({
           type: "tool.start",
           toolCallId: event.data.toolCallId,
@@ -98,9 +98,9 @@ export class CopilotEventTranslator {
           input: event.data.arguments,
         })];
       case "tool.execution_complete": {
-        const name = this.tools.get(event.data.toolCallId);
+        const tool = this.tools.get(event.data.toolCallId);
         this.tools.delete(event.data.toolCallId);
-        if (!name) {
+        if (!tool) {
           return [wrap({
             type: "error",
             code: "harness_event_gap",
@@ -112,16 +112,19 @@ export class CopilotEventTranslator {
         const failed = event.data.error !== undefined && event.data.error !== null;
         const projection = failed
           ? undefined
-          : projectProviderImageOutput(
+          : projectToolOutputImages(
+              tool.name,
               output,
               `copilot-tool:${event.data.toolCallId}`,
+              tool.input,
             );
         return [
           wrap({
             type: "tool.complete",
             toolCallId: event.data.toolCallId,
-            toolName: name,
+            toolName: tool.name,
             output: projection?.output ?? redactProviderImagePayloads(output),
+            ...(projection?.extras?.length ? { extras: projection.extras } : {}),
           }),
           ...(projection?.events ?? []).map(wrap),
         ];

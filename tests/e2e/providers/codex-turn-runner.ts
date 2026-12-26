@@ -199,6 +199,18 @@ export async function runCodexTurn(
   if (prompt.includes("Echo prompt after quota:")) {
     return finishTurn(`Codex received manual message: ${prompt}`);
   }
+  const viewImagePath = /\[codex-view-image:([^\]\r\n]+)\]/.exec(prompt)?.[1];
+  if (viewImagePath) {
+    const callId = randomUUID();
+    const startedAtMs = Date.now();
+    const imageItem = { type: "imageView", id: callId, path: viewImagePath };
+    rpc.notify("item/started", { item: imageItem, threadId: thread.id, turnId: turn.id, startedAtMs });
+    turn.items.push(imageItem);
+    turn.itemTimes[callId] = { startedAtMs, completedAtMs: Date.now() };
+    rpc.notify("item/completed", { item: imageItem, threadId: thread.id, turnId: turn.id, completedAtMs: Date.now() });
+    await finishTurn("Inspected the Codex screenshot.");
+    return;
+  }
   const delegated = backgroundWork(prompt);
   if (delegated) {
     const childThread = await store.createThread({ cwd: thread.cwd, parentThreadId: thread.id }, thread.model);

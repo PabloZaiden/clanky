@@ -12,8 +12,9 @@ import { detectBrowserImageMimeType } from "../utils/workspace-file-images";
 
 const TOOL_CALL_IMAGE_PREVIEW_MAX_BYTES = 20 * 1024 * 1024;
 
-const VIEW_ALLOWED_INPUT_KEYS = new Set(["path", "filePath", "view_range", "forceReadLargeFiles"]);
-const READ_ALLOWED_INPUT_KEYS = new Set(["path", "filePath", "view_range", "forceReadLargeFiles", "offset", "limit", "encoding"]);
+const VIEW_ALLOWED_INPUT_KEYS = new Set(["path", "filePath", "file_path", "view_range", "forceReadLargeFiles"]);
+const READ_ALLOWED_INPUT_KEYS = new Set(["path", "filePath", "file_path", "view_range", "forceReadLargeFiles", "offset", "limit", "encoding", "pages"]);
+const IMAGE_VIEW_ALLOWED_INPUT_KEYS = new Set(["path", "filePath", "file_path", "type", "id"]);
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
@@ -24,23 +25,44 @@ function hasOnlyAllowedKeys(input: Record<string, unknown>, allowedKeys: Set<str
 }
 
 function getFileTargetPath(input: Record<string, unknown>): string | null {
-  const path = input["path"];
-  if (typeof path === "string" && path.length > 0) {
-    return path;
-  }
-
-  const filePath = input["filePath"];
-  if (typeof filePath === "string" && filePath.length > 0) {
-    return filePath;
+  for (const key of ["path", "filePath", "file_path"]) {
+    const value = input[key];
+    if (typeof value === "string" && value.length > 0) {
+      return value;
+    }
   }
 
   return null;
 }
 
+function isImageViewAlias(toolName: string): boolean {
+  return toolName === "view_image" || toolName === "image_view" || toolName === "imageview";
+}
+
+function isReadToolAlias(toolName: string): boolean {
+  return toolName === "read" || toolName === "read_file";
+}
+
 function hasValidImagePreviewInput(toolName: string, input: Record<string, unknown>): boolean {
-  const allowedKeys = toolName === "view" ? VIEW_ALLOWED_INPUT_KEYS : READ_ALLOWED_INPUT_KEYS;
+  const allowedKeys = isImageViewAlias(toolName)
+    ? IMAGE_VIEW_ALLOWED_INPUT_KEYS
+    : toolName === "view"
+      ? VIEW_ALLOWED_INPUT_KEYS
+      : READ_ALLOWED_INPUT_KEYS;
   if (!hasOnlyAllowedKeys(input, allowedKeys)) {
     return false;
+  }
+
+  if (isImageViewAlias(toolName)) {
+    const type = input["type"];
+    if (type !== undefined && typeof type !== "string") {
+      return false;
+    }
+    const id = input["id"];
+    if (id !== undefined && typeof id !== "string") {
+      return false;
+    }
+    return true;
   }
 
   const range = input["view_range"];
@@ -53,7 +75,7 @@ function hasValidImagePreviewInput(toolName: string, input: Record<string, unkno
     return false;
   }
 
-  if (toolName === "read") {
+  if (isReadToolAlias(toolName)) {
     const offset = input["offset"];
     if (offset !== undefined && !isFiniteNumber(offset)) {
       return false;
@@ -66,6 +88,11 @@ function hasValidImagePreviewInput(toolName: string, input: Record<string, unkno
 
     const encoding = input["encoding"];
     if (encoding !== undefined && typeof encoding !== "string") {
+      return false;
+    }
+
+    const pages = input["pages"];
+    if (pages !== undefined && typeof pages !== "string") {
       return false;
     }
   }
@@ -83,8 +110,12 @@ function createStablePreviewToken(toolCallId: string, path: string): string {
 }
 
 export function getImageViewToolPath(toolName: string, input: unknown): string | null {
-  const normalizedToolName = toolName.trim().toLowerCase();
-  if (normalizedToolName !== "view" && normalizedToolName !== "read") {
+  const normalizedToolName = toolName.trim().toLowerCase().replace(/^general tool:\s*/i, "");
+  if (
+    normalizedToolName !== "view"
+    && !isReadToolAlias(normalizedToolName)
+    && !isImageViewAlias(normalizedToolName)
+  ) {
     return null;
   }
   if (!isRecord(input) || !hasValidImagePreviewInput(normalizedToolName, input)) {

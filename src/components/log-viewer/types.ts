@@ -55,7 +55,7 @@ export interface ConversationViewerProps {
   toolPathDisplayRoot?: string;
   /** Optional context for turning inline code paths into code explorer links. */
   fileLinkContext?: TranscriptFileLinkContext;
-  /** Fetches one full tool-call payload for expanded details or a visible image. */
+  /** Fetches one full tool-call payload for expanded details. */
   onLoadToolDetails?: (toolCallId: string, signal?: AbortSignal) => Promise<ToolCallData | null>;
   hasOlderTranscript?: boolean;
   /** Load the next older transcript page. */
@@ -75,7 +75,6 @@ export interface ConversationViewerProps {
 export type EntryBase =
   | { type: "message"; data: TranscriptMessage; timestamp: string }
   | { type: "tool"; data: ToolCallDisplayData; timestamp: string }
-  | { type: "tool-image"; data: ToolCallDisplayData; timestamp: string }
   | {
       type: "log";
       data: ConversationLogEntry;

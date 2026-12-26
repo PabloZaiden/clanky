@@ -1,8 +1,10 @@
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
-import type { ToolCallData, ToolCallDisplayData } from "@/shared";
-import { isToolCallDetailsStale, isToolCallSummary } from "@/shared/tool-call";
+import { Button } from "@pablozaiden/webapp/web";
+import type { MessageAttachment, ToolCallData, ToolCallDisplayData } from "@/shared";
+import { hasToolCallImagePreview, isToolCallDetailsStale, isToolCallSummary } from "@/shared/tool-call";
 import { getDiffFileStatusPresentation } from "../common/diff-file-status";
 import { DiffPatchViewer } from "../common/diff-patch-viewer";
+import { ImageViewerModal } from "../ImageViewerModal";
 import { HighlightedJsonBlock } from "./highlighted-json-block";
 import { LazyDetails } from "./lazy-details";
 import { ActivityIndicator } from "./activity-indicator";
@@ -20,7 +22,7 @@ interface ToolEntryProps {
   data: ToolCallDisplayData;
   isActive?: boolean;
   toolPathDisplayRoot?: string;
-  onLoadToolDetails?: (toolCallId: string) => Promise<ToolCallData | null>;
+  onLoadToolDetails?: (toolCallId: string, signal?: AbortSignal) => Promise<ToolCallData | null>;
 }
 
 const toolPanelClassName = "space-y-3 text-gray-900 dark:text-gray-100";
@@ -147,6 +149,8 @@ export const ToolEntry = memo(function ToolEntry({
   const [details, setDetails] = useState<ToolCallData | null>(() => isSummary ? null : tool);
   const [detailsLoading, setDetailsLoading] = useState(false);
   const [detailsError, setDetailsError] = useState<string | null>(null);
+  const [selectedImage, setSelectedImage] = useState<MessageAttachment | null>(null);
+  const [failedImageIds, setFailedImageIds] = useState<ReadonlySet<string>>(() => new Set());
   const activeTool = details ?? (isSummary ? null : tool);
   useEffect(() => {
     if (!isSummary) {
@@ -157,6 +161,9 @@ export const ToolEntry = memo(function ToolEntry({
       setDetails(null);
     }
   }, [details, isSummary, tool]);
+  useEffect(() => {
+    setFailedImageIds(new Set());
+  }, [activeTool]);
   const harnessActivity = useToolHarnessActivity(tool.id);
   const metaContext = useMemo(
     () => ({
@@ -167,6 +174,14 @@ export const ToolEntry = memo(function ToolEntry({
     [harnessActivity?.effectiveModel, harnessActivity?.kind, harnessActivity?.requestedModel, toolPathDisplayRoot],
   );
   const meta = getToolMeta(activeTool ?? tool, metaContext);
+  const imagePreviews = useMemo(
+    () => activeTool && hasToolCallImagePreview(activeTool)
+      ? (activeTool.extras?.filter(
+          (extra) => extra.type === "image_preview" && extra.image.data.length > 0,
+        ) ?? [])
+      : [],
+    [activeTool],
+  );
   const structuredDetails = useMemo(
     () => activeTool
       ? getStructuredToolDetails(activeTool, metaContext)
@@ -209,10 +224,20 @@ export const ToolEntry = memo(function ToolEntry({
   const hasMeaningfulInput = activeTool ? hasMeaningfulToolValue(activeTool.input) : false;
   const hasStructuredInput = Boolean(structuredDetails && structuredDetails.inputBlocks.length > 0);
   const hasFallbackExecutionType = !hasStructuredInput && Boolean(meta.executionTypeLabel);
-  const hasOutput = activeTool ? hasMeaningfulToolValue(activeTool.output) : false;
+  const hasImagePreviews = imagePreviews.length > 0;
+  const hasTextOrStructuredOutput = activeTool
+    ? normalizedOutputBlocks.length > 0
+      || (hasImagePreviews
+        ? (getTextFromOutput(activeTool.output) ?? "").trim().length > 0
+        : hasMeaningfulToolValue(activeTool.output))
+    : false;
+  const hasOutput = hasTextOrStructuredOutput || hasImagePreviews;
   const canExpand = isSummary
-    ? tool.hasInput || tool.hasOutput
+    ? tool.hasInput || tool.hasOutput || hasToolCallImagePreview(tool)
     : hasMeaningfulInput || hasStructuredInput || hasOutput;
+  const contentRevision = isSummary
+    ? `${tool.detailRevision ?? ""}|${tool.status}|${tool.hasInput ? "1" : "0"}|${tool.hasOutput ? "1" : "0"}|${tool.hasImagePreview ? "1" : "0"}`
+    : tool.detailRevision;
 
   const inputContent = activeTool
     ? hasStructuredInput
@@ -227,13 +252,55 @@ export const ToolEntry = memo(function ToolEntry({
         : <HighlightedJsonBlock value={activeTool.input} />
     : null;
 
-  const outputContent = activeTool
+  const textOutputContent = activeTool && hasTextOrStructuredOutput
     ? normalizedOutputBlocks.length > 0
       ? <ToolDetailSection blocks={normalizedOutputBlocks} />
       : meta.outputType === "text"
         ? <RenderedContent output={activeTool.output} />
         : <HighlightedJsonBlock value={activeTool.output} />
     : null;
+
+  const outputContent = (
+    <div className="space-y-3">
+      {hasImagePreviews && (
+        <div className="space-y-3" data-tool-image-previews="true">
+          {imagePreviews.map((extra) => (
+            <figure key={extra.id} className="w-fit max-w-full space-y-1.5">
+              {failedImageIds.has(extra.id) ? (
+                <div className="rounded-md border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-600 dark:border-white/10 dark:bg-white/[0.03] dark:text-gray-300">
+                  Could not display {extra.image.filename}.
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setSelectedImage(extra.image)}
+                  className="block max-w-full cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-400 dark:focus-visible:ring-gray-500"
+                  aria-label={`View ${extra.image.filename}`}
+                >
+                  <img
+                    src={`data:${extra.image.mimeType};base64,${extra.image.data}`}
+                    alt={extra.image.filename}
+                    className="max-h-80 w-auto max-w-full rounded-lg border border-gray-200/80 object-contain dark:border-white/10"
+                    onError={() => {
+                      setFailedImageIds((current) => {
+                        const next = new Set(current);
+                        next.add(extra.id);
+                        return next;
+                      });
+                    }}
+                  />
+                </button>
+              )}
+              <figcaption className="break-words text-sm leading-5 text-gray-600 dark:text-gray-400">
+                {extra.image.filename}
+              </figcaption>
+            </figure>
+          ))}
+        </div>
+      )}
+      {textOutputContent}
+    </div>
+  );
 
   const loadDetails = useCallback(async () => {
     const detailsAreStale = isSummary && details !== null && isToolCallDetailsStale(tool, details);
@@ -261,14 +328,19 @@ export const ToolEntry = memo(function ToolEntry({
     } finally {
       setDetailsLoading(false);
     }
-  }, [details, detailsLoading, isSummary, onLoadToolDetails, tool.id]);
+  }, [details, detailsLoading, isSummary, onLoadToolDetails, tool]);
 
   const renderDetailsContent = useCallback(
     () => {
       if (!activeTool) {
         return (
-          <div className="text-sm text-gray-500 dark:text-gray-400">
-            {detailsLoading ? "Loading tool details…" : detailsError ?? "Tool details are unavailable"}
+          <div className="space-y-2 text-sm text-gray-500 dark:text-gray-400">
+            <div>{detailsLoading ? "Loading tool details…" : detailsError ?? "Tool details are unavailable"}</div>
+            {detailsError && !detailsLoading && (
+              <Button type="button" size="sm" onClick={() => void loadDetails()}>
+                Retry
+              </Button>
+            )}
           </div>
         );
       }
@@ -304,6 +376,7 @@ export const ToolEntry = memo(function ToolEntry({
       hasOutput,
       hasStructuredInput,
       inputContent,
+      loadDetails,
       meta.outputLabel,
       outputContent,
     ],
@@ -322,7 +395,7 @@ export const ToolEntry = memo(function ToolEntry({
             summary={inputSummary}
             renderContent={renderDetailsContent}
             onOpen={() => void loadDetails()}
-            contentRevision={tool.detailRevision}
+            contentRevision={contentRevision}
             className="w-full"
             triggerClassName="clanky-work-row"
             panelClassName="mt-1.5 pl-6 pb-1"
@@ -333,6 +406,16 @@ export const ToolEntry = memo(function ToolEntry({
           </div>
         )}
       </div>
+      <ImageViewerModal
+        image={selectedImage ? {
+          src: `data:${selectedImage.mimeType};base64,${selectedImage.data}`,
+          alt: selectedImage.filename,
+          title: selectedImage.filename,
+          mimeType: selectedImage.mimeType,
+          description: `${Math.max(1, Math.round(selectedImage.size / 1024))} KB`,
+        } : null}
+        onClose={() => setSelectedImage(null)}
+      />
     </div>
   );
 });
