@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
+import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
+import { E2E_IMAGE_DATA } from "./providers/image-input";
 import { E2EApplication } from "./support/application";
 import { createLocalChat, createLocalWorkspace } from "./support/local-chat";
 import { pollUntil } from "./support/polling";
@@ -304,6 +306,129 @@ test("opencode2 reconnects and recovers history via paginated message.list when 
       ...firstTurn,
       { role: "user", content: secondPrompt },
       { role: "assistant", content: expect.stringContaining(workspace.id) },
+    ]);
+  } catch (error) {
+    console.error(await application.diagnostics());
+    throw error;
+  } finally {
+    await application.cleanup();
+  }
+});
+
+test("image-viewing tools attach previews to tool details without emitting standalone assistant image messages", async () => {
+  const application = await E2EApplication.create();
+  try {
+    await installExternalCodexProvider(application.providerBinDirectory);
+    await application.start();
+
+    const { workspace: copilotWorkspace, connected: copilotConnected } = await createLocalWorkspace(application, {
+      name: "Copilot image tools", adapter: "copilot", provider: "copilot", allowClankyContext: false,
+    });
+    const { id: copilotChatId } = await createLocalChat(application, copilotWorkspace.id, copilotConnected, "Copilot view image");
+    await application.json(`/api/chats/${copilotChatId}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ message: "Inspect this screenshot [view-image:captures/dashboard.png] [generate-image]" }),
+    });
+    const copilotIdle = await pollUntil(
+      async (signal) => (await application.json<Chat>(`/api/chats/${copilotChatId}`, { signal })).data,
+      (value) => ["idle", "failed", "stopped"].includes(value.state.status),
+      { description: "copilot image tool completion", timeoutMs: LIFECYCLE_TIMEOUT_MS, formatLastObserved: describeChat },
+    );
+    expect(copilotIdle.state.status).toBe("idle");
+
+    interface RichSnapshot {
+      transcript: {
+        messages: Array<{ id: string; role: string; content: string; attachments?: Array<{ filename: string; mimeType: string }> }>;
+        toolCalls: Array<{ id: string; name: string; kind: string; summary: string; hasImagePreview?: boolean }>;
+      };
+    }
+    interface ToolDetailResponse {
+      id: string;
+      output: unknown;
+      extras?: Array<{ id: string; type: string; sourcePath?: string; image: { filename: string; mimeType: string; data: string } }>;
+    }
+
+    const copilotSnapshot = (await application.json<RichSnapshot>(`/api/chats/${copilotChatId}/snapshot?full=1`)).data;
+    const viewTool = copilotSnapshot.transcript.toolCalls.find((tool) => tool.name === "view");
+    expect(viewTool).toMatchObject({
+      kind: "view_image",
+      summary: "View image captures/dashboard.png",
+      hasImagePreview: true,
+    });
+    // Non-view tool (`render_chart`) still produces a standalone assistant image message, while `view` does not.
+    const assistantImageMessages = copilotSnapshot.transcript.messages.filter(
+      (message) => message.role === "assistant" && (message.attachments?.length ?? 0) > 0,
+    );
+    expect(assistantImageMessages).toHaveLength(1);
+    expect(assistantImageMessages[0]?.attachments?.[0]).toMatchObject({
+      filename: "generated-image-1.png",
+      mimeType: "image/png",
+    });
+    const copilotDetail = (await application.json<ToolDetailResponse>(
+      `/api/chats/${copilotChatId}/tool-calls/${encodeURIComponent(viewTool!.id)}`,
+    )).data;
+    expect(copilotDetail.extras).toEqual([
+      expect.objectContaining({
+        type: "image_preview",
+        sourcePath: "captures/dashboard.png",
+        image: expect.objectContaining({
+          filename: "dashboard.png",
+          mimeType: "image/png",
+          data: E2E_IMAGE_DATA,
+        }),
+      }),
+    ]);
+    expect(JSON.stringify(copilotDetail.output)).not.toContain(E2E_IMAGE_DATA);
+
+    // Codex `imageView` resolves its preview from disk into tool details without an extra assistant image message.
+    const { workspace: codexWorkspace, connected: codexConnected } = await createLocalWorkspace(application, {
+      name: "Codex image tools", adapter: "codex", provider: "codex", allowClankyContext: false,
+    });
+    const captureDir = join(application.runDirectory, "captures");
+    await mkdir(captureDir, { recursive: true });
+    await Bun.write(join(captureDir, "codex-shot.png"), Buffer.from(E2E_IMAGE_DATA, "base64"));
+
+    const { id: codexChatId } = await createLocalChat(application, codexWorkspace.id, codexConnected, "Codex view image");
+    await application.json(`/api/chats/${codexChatId}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ message: "Inspect [codex-view-image:captures/codex-shot.png]" }),
+    });
+    const codexSnapshot = await pollUntil(
+      async (signal) => {
+        const chat = (await application.json<Chat>(`/api/chats/${codexChatId}`, { signal })).data;
+        if (["failed", "stopped"].includes(chat.state.status)) {
+          throw new Error(`Codex imageView chat ${chat.state.status}`);
+        }
+        const snapshot = (await application.json<RichSnapshot>(`/api/chats/${codexChatId}/snapshot?full=1`, { signal })).data;
+        return { status: chat.state.status, snapshot };
+      },
+      ({ status, snapshot }) => status === "idle"
+        && snapshot.transcript.toolCalls.some((tool) => tool.kind === "view_image" && tool.hasImagePreview === true),
+      { description: "codex imageView disk preview", timeoutMs: LIFECYCLE_TIMEOUT_MS },
+    );
+    const codexViewTool = codexSnapshot.snapshot.transcript.toolCalls.find((tool) => tool.kind === "view_image");
+    expect(codexViewTool).toMatchObject({
+      name: "view_image",
+      kind: "view_image",
+      summary: "View image captures/codex-shot.png",
+      hasImagePreview: true,
+    });
+    expect(codexSnapshot.snapshot.transcript.messages.filter(
+      (message) => message.role === "assistant" && (message.attachments?.length ?? 0) > 0,
+    )).toHaveLength(0);
+    const codexDetail = (await application.json<ToolDetailResponse>(
+      `/api/chats/${codexChatId}/tool-calls/${encodeURIComponent(codexViewTool!.id)}`,
+    )).data;
+    expect(codexDetail.extras).toEqual([
+      expect.objectContaining({
+        type: "image_preview",
+        sourcePath: "captures/codex-shot.png",
+        image: expect.objectContaining({
+          filename: "codex-shot.png",
+          mimeType: "image/png",
+          data: E2E_IMAGE_DATA,
+        }),
+      }),
     ]);
   } catch (error) {
     console.error(await application.diagnostics());

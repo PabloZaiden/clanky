@@ -3,7 +3,6 @@ import { Button, useToast } from "@pablozaiden/webapp/web";
 import type { VoiceTranslationResponse } from "@/contracts/schemas";
 import type { TranscriptMessage } from "@/shared";
 import { VOICE_TRANSLATION_LANGUAGE_NAMES, type VoiceTranslationLanguage } from "@/shared";
-import { hasToolCallImagePreview } from "@/shared/tool-call";
 import { useForegroundPresentation } from "../../hooks/useForegroundPresentation";
 import { apiRequest } from "../../lib/api-client";
 import { isAbortError } from "../../lib/request-lifecycle";
@@ -22,7 +21,6 @@ import {
   isReasoningLogEntry,
 } from "./utils";
 import { MessageEntry } from "./message-entry";
-import { ToolImageEntry } from "./tool-image-entry";
 import { ToolGroupEntry } from "./tool-group-entry";
 import { ReasoningGroupEntry } from "./reasoning-group-entry";
 import { WorkingGroupEntry } from "./working-group-entry";
@@ -116,7 +114,7 @@ const ConversationPresentation = memo(function ConversationPresentation({
 
     toolCalls.forEach((tool) => {
       sourceEntries.push({
-        type: hasToolCallImagePreview(tool) ? "tool-image" : "tool",
+        type: "tool",
         data: tool,
         timestamp: tool.timestamp,
       });
@@ -249,18 +247,6 @@ const ConversationPresentation = memo(function ConversationPresentation({
               const spacingClass = getEntrySpacingClass(entry, visibleEntries[index - 1]);
               if (entry.type === "message") {
                 return renderMessage(entry.data, entry.showTimestamp, entry.showDate, spacingClass);
-              } else if (entry.type === "tool-image") {
-                return (
-                  <ToolImageEntry
-                    key={`tool-image-${entry.data.id}`}
-                    data={entry.data}
-                    timestamp={entry.timestamp}
-                    showTimestamp={entry.showTimestamp}
-                    showDate={entry.showDate}
-                    spacingClass={spacingClass}
-                    onLoadToolDetails={onLoadToolDetails}
-                  />
-                );
               } else if (entry.type === "tool-group") {
                 return (
                   <ToolGroupEntry

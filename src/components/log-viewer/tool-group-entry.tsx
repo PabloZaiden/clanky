@@ -32,6 +32,8 @@ function getToolCategoryLabels(kind: ToolCallKind): ToolCategoryLabels {
   switch (kind) {
     case "view":
       return { singular: "read", plural: "reads" };
+    case "view_image":
+      return { singular: "image view", plural: "image views" };
     case "edit":
       return { singular: "edit", plural: "edits" };
     case "bash":

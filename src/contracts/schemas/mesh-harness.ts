@@ -42,6 +42,21 @@ const ProviderImageAttachmentsSchema = z.array(ProviderImageAttachmentSchema).su
     }
   });
 });
+const ToolCallImagePreviewExtraSchema = z.object({
+  id: Id,
+  type: z.literal("image_preview"),
+  image: ProviderImageAttachmentSchema.superRefine((attachment, ctx) => {
+    if (!(MESSAGE_IMAGE_ALLOWED_MIME_TYPES as readonly string[]).includes(attachment.mimeType)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["mimeType"],
+        message: "tool image previews must be supported images",
+      });
+    }
+  }),
+  sourcePath: Path.optional(),
+});
+const ToolCallExtrasSchema = z.array(ToolCallImagePreviewExtraSchema);
 const ProviderImageFileReferenceSchema = z.object({
   path: Path,
   attachment: z.object({
@@ -146,7 +161,14 @@ export const MeshHarnessEventSchema = z.intersection(z.discriminatedUnion("type"
   }),
   z.object({ type: z.literal("reasoning.delta"), content: z.string(), reasoningId: z.string().min(1).optional(), complete: z.boolean().optional() }),
   z.object({ type: z.literal("tool.start"), toolCallId: Id.optional(), toolName: Id, input: z.unknown() }),
-  z.object({ type: z.literal("tool.complete"), toolCallId: Id.optional(), toolName: Id, input: z.unknown().optional(), output: z.unknown() }),
+  z.object({
+    type: z.literal("tool.complete"),
+    toolCallId: Id.optional(),
+    toolName: Id,
+    input: z.unknown().optional(),
+    output: z.unknown(),
+    extras: ToolCallExtrasSchema.optional(),
+  }),
   z.object({ type: z.literal("request.error"), code: Id, message: z.string(), details: z.record(z.string(), z.unknown()).optional() }),
   z.object({ type: z.literal("error"), code: Id.optional(), message: z.string(), details: z.record(z.string(), z.unknown()).optional() }),
   z.object({ type: z.literal("permission.asked"), requestId: Id, sessionId: Id, permission: Id, patterns: z.array(z.string()).max(1000) }),

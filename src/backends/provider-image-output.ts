@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
+import { basename } from "node:path";
 import type { HarnessEventPayload } from "@/shared/harness-events";
 import {
   getBase64DecodedByteLength,
   isValidAttachmentBase64,
   MESSAGE_IMAGE_ALLOWED_MIME_TYPES,
-  type MessageAttachment,
+  type InlineMessageAttachment,
 } from "@/shared/message-attachments";
+import type { ToolCallExtra } from "@/shared/tool-call";
 import { detectBrowserImageMimeType } from "../utils/workspace-file-images";
 
 const IMAGE_MIME_TYPES: readonly string[] = MESSAGE_IMAGE_ALLOWED_MIME_TYPES;
@@ -23,6 +25,35 @@ type CandidateCollection = {
 export interface ProviderImageOutputProjection {
   output: unknown;
   events: HarnessEventPayload[];
+}
+
+export interface ToolOutputImageProjection {
+  output: unknown;
+  extras?: ToolCallExtra[];
+  events: HarnessEventPayload[];
+}
+
+export function isImageViewingToolName(toolName: string | undefined): boolean {
+  const normalized = toolName?.trim().toLowerCase().replace(/^general tool:\s*/i, "");
+  return normalized === "view"
+    || normalized === "read"
+    || normalized === "read_file"
+    || normalized === "view_image"
+    || normalized === "image_view"
+    || normalized === "imageview";
+}
+
+function getToolSourcePath(input: unknown): string | undefined {
+  if (!isRecord(input)) {
+    return undefined;
+  }
+  for (const key of ["path", "filePath", "file_path"]) {
+    const value = input[key];
+    if (typeof value === "string" && value.trim().length > 0) {
+      return value.trim();
+    }
+  }
+  return undefined;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -223,7 +254,8 @@ function decodeImageAttachment(
   candidate: ImageCandidate,
   sourceId: string,
   candidateIndex: number,
-): MessageAttachment | null {
+  options: { idPrefix?: string; filename?: string } = {},
+): InlineMessageAttachment | null {
   const inlineData = parseInlineImageDataUri(candidate.data);
   const rawBase64 = inlineData?.data ?? candidate.data;
   const data = rawBase64.replace(/\s/g, "");
@@ -248,8 +280,8 @@ function decodeImageAttachment(
 
   const extension = mimeType === "image/jpeg" ? "jpg" : mimeType.slice("image/".length);
   return {
-    id: stableOutputId("provider-image", sourceId, candidateIndex),
-    filename: `generated-image-${candidateIndex + 1}.${extension}`,
+    id: stableOutputId(options.idPrefix ?? "provider-image", sourceId, candidateIndex),
+    filename: options.filename ?? `generated-image-${candidateIndex + 1}.${extension}`,
     mimeType,
     data: base64,
     size,
@@ -310,4 +342,60 @@ export function projectProviderImageOutput(
       : value,
     events,
   };
+}
+
+export function projectToolImageExtras(
+  value: unknown,
+  sourceId: string,
+  sourcePath?: string,
+): ToolOutputImageProjection {
+  const collection = collectImageCandidates(value);
+  const baseFilename = sourcePath ? basename(sourcePath) || undefined : undefined;
+  const extras: ToolCallExtra[] = [];
+  const events: HarnessEventPayload[] = [];
+
+  for (const [candidateIndex, candidate] of collection.candidates.entries()) {
+    const attachment = decodeImageAttachment(
+      candidate,
+      sourceId,
+      candidateIndex,
+      {
+        idPrefix: "tool-image",
+        ...(baseFilename ? { filename: baseFilename } : {}),
+      },
+    );
+    if (!attachment) {
+      collection.rejectedImageCount += 1;
+      continue;
+    }
+    extras.push({
+      id: stableOutputId("tool-extra", sourceId, candidateIndex),
+      type: "image_preview",
+      image: attachment,
+      ...(sourcePath ? { sourcePath } : {}),
+    });
+  }
+  if (collection.rejectedImageCount > 0) {
+    events.push(buildOmissionWarning(collection.rejectedImageCount));
+  }
+
+  return {
+    output: collection.candidates.length > 0 || collection.rejectedImageCount > 0
+      ? redactCollectedProviderImagePayloads(value)
+      : value,
+    ...(extras.length > 0 ? { extras } : {}),
+    events,
+  };
+}
+
+export function projectToolOutputImages(
+  toolName: string,
+  output: unknown,
+  sourceId: string,
+  input?: unknown,
+): ToolOutputImageProjection {
+  if (isImageViewingToolName(toolName)) {
+    return projectToolImageExtras(output, sourceId, getToolSourcePath(input));
+  }
+  return projectProviderImageOutput(output, sourceId);
 }

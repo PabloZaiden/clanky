@@ -313,10 +313,10 @@ the first persisted user message, not hidden prompt context or a synthetic
 system message. A rejected queued dispatch retains that guidance for an
 eligible retry; later messages remain unchanged.
 
-Transcript images load when their entries enter the visible conversation;
+Transcript message images load when their entries enter the visible conversation;
 non-image files load only when downloaded. Keep attachment bytes out of
 snapshot/history/live-message projections and defer
-tool-preview detail reads until visible. Reuse authenticated resource helpers,
+tool-preview detail reads until the user expands the tool call. Reuse authenticated resource helpers,
 retain loaded unchanged images across transcript updates, and preserve the
 existing click-to-enlarge interaction. Originals and provider uploads remain
 unchanged; see [Conversation attachments](../attachments.md).

@@ -47,7 +47,7 @@ import {
 import { createLogger } from "@pablozaiden/webapp/server";
 import { DEFAULT_CHAT_NAME_TIMEOUT_MS, generateChatName } from "../utils/name-generator";
 import { resolveToolCallImagePreview, getImageViewToolPath } from "./tool-call-image-preview";
-import { mergeToolCallRecord, upsertToolCallExtra, type ToolCallExtra } from "@/shared/tool-call";
+import { hasToolCallImagePreview, mergeToolCallRecord, upsertToolCallExtra, type ToolCallExtra } from "@/shared/tool-call";
 import { isPersistenceError } from "../persistence/errors";
 import { saveChatTurnStats, type TurnMeasurement } from "../persistence/chat-turn-stats";
 import { isGeneratedChatName } from "./chat-name";
@@ -2855,6 +2855,9 @@ export class ChatConversationService implements ChatConversationPort {
   }
 
   private scheduleToolImagePreview(chat: Chat, tool: PersistedToolCall): void {
+    if (hasToolCallImagePreview(tool)) {
+      return;
+    }
     const path = getImageViewToolPath(tool.name, tool.input);
     if (!path || !isWorkspaceChat(chat)) {
       return;

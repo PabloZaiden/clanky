@@ -12,6 +12,7 @@ import { formatHarnessQuestions } from "@/shared/harness-questions";
 import { SECRET_TOOL_NAME } from "@/shared/harness-secrets";
 import {
   projectProviderImageOutput,
+  projectToolOutputImages,
   redactProviderImagePayloads,
 } from "../provider-image-output";
 
@@ -202,7 +203,8 @@ export class CodexEventTranslator {
         : item.type === "mcpToolCall" ? `${item.server}/${item.tool}`
           : item.type === "dynamicToolCall" ? item.tool
             : item.type === "collabAgentToolCall" ? item.tool
-              : item.type === "webSearch" ? "web_search" : undefined;
+              : item.type === "webSearch" ? "web_search"
+                : item.type === "imageView" ? "view_image" : undefined;
     if (!toolName) return [];
     if (!completed) {
       return [{ type: "tool.start", toolCallId: item.id, toolName, input: item }];
@@ -213,16 +215,19 @@ export class CodexEventTranslator {
       && ["failed", "cancelled", "canceled", "error"].includes(status);
     const projection = failed
       ? undefined
-      : projectProviderImageOutput(
+      : projectToolOutputImages(
+          toolName,
           item,
           `codex-tool:${item.id}`,
+          item,
         );
     return [
       {
         type: "tool.complete",
         toolCallId: item.id,
         toolName,
-        output: projection?.output ?? redactProviderImagePayloads(item),
+        output: item.type === "imageView" ? null : (projection?.output ?? redactProviderImagePayloads(item)),
+        ...(projection?.extras?.length ? { extras: projection.extras } : {}),
       },
       ...(projection?.events ?? []),
     ];

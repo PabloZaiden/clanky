@@ -588,9 +588,8 @@ uncertain delivery and does not consume queued input.
 
 ## Provider-generated images
 
-Codex image-generation results and inline image blocks returned by providers are
-shown as separate assistant messages with image attachments. The image bytes
-are removed from tool output, so an image is not represented by a tool-call row.
+Codex image-generation results and inline image blocks returned by non-image-viewing tools are
+shown as separate assistant messages with image attachments. Inline images returned by image-viewing tools (`view`, `read`, `read_file`, `view_image`) are attached to the tool call as preview extras so the image stays inside the tool call's expanded output rather than interrupting the chat transcript. In both cases, raw Base64 image bytes are removed from tool output.
 Clanky validates the actual image bytes against the existing PNG, JPEG, WebP and
 GIF allowlist, including Base64 integrity and decoded size. Generated output
 does not inherit user-upload byte, image-count or per-turn quotas. Unsupported

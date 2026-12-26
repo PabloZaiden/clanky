@@ -84,7 +84,9 @@ export function createToolCallSummary(
   metadata: { hasOutput?: boolean; hasImagePreview?: boolean; detailRevision?: string } = {},
 ): ToolCallSummary {
   const summaryTool = { ...tool, input: htmlToolSummaryInput(tool.name, tool.input) };
-  const kind = inferToolCallKind(summaryTool);
+  const hasImagePreview = !(isHtmlToolName(tool.name) && tool.name.endsWith("_preview"))
+    && (metadata.hasImagePreview ?? hasToolCallImagePreview(tool));
+  const kind = inferToolCallKind(summaryTool, { hasImagePreview });
   const detailRevision = metadata.detailRevision ?? tool.detailRevision;
   return {
     id: tool.id,
@@ -92,13 +94,13 @@ export function createToolCallSummary(
     ...(summaryTool.input !== undefined ? { input: summaryTool.input } : {}),
     status: tool.status,
     timestamp: tool.timestamp,
-    summary: getToolCallSummary(summaryTool, kind),
+    summary: getToolCallSummary(summaryTool, kind, { hasImagePreview }),
     kind,
     outputLabel: getToolCallOutputLabel(kind, tool.status),
     outputType: typeof tool.output === "string" ? "text" : "json",
     hasInput: tool.input !== undefined,
     hasOutput: metadata.hasOutput ?? tool.output !== undefined,
-    ...(metadata.hasImagePreview ?? hasToolCallImagePreview(tool) ? { hasImagePreview: true } : {}),
+    ...(hasImagePreview ? { hasImagePreview: true } : {}),
     ...(detailRevision !== undefined ? { detailRevision } : {}),
     detailAvailable: true,
   };
@@ -229,18 +231,20 @@ function mergeToolCallSummaries(
     timestamp: selected.timestamp,
     ...(input !== undefined ? { input } : {}),
   };
-  const kind = inferToolCallKind(displayTool);
+  const hasImagePreview = !(isHtmlToolName(selected.name) && selected.name.endsWith("_preview"))
+    && (existing.hasImagePreview === true || incoming.hasImagePreview === true);
+  const kind = inferToolCallKind(displayTool, { hasImagePreview });
 
   return {
     ...selected,
     ...(input !== undefined ? { input } : {}),
     status,
-    summary: getToolCallSummary(displayTool, kind),
+    summary: getToolCallSummary(displayTool, kind, { hasImagePreview }),
     kind,
     outputLabel: getToolCallOutputLabel(kind, status),
     hasInput: existing.hasInput || incoming.hasInput || input !== undefined,
     hasOutput: existing.hasOutput || incoming.hasOutput,
-    ...(existing.hasImagePreview || incoming.hasImagePreview ? { hasImagePreview: true } : {}),
+    ...(hasImagePreview ? { hasImagePreview: true } : {}),
     ...(selected.detailRevision === undefined
       ? (existing.detailRevision !== undefined
         ? { detailRevision: existing.detailRevision }

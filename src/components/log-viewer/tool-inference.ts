@@ -1,6 +1,6 @@
 import type { ToolCallData, ToolCallSummary } from "@/shared";
 import { isReadRecord as isRecord } from "@/shared/record";
-import { isToolCallSummary } from "@/shared/tool-call";
+import { hasToolCallImagePreview, isToolCallSummary } from "@/shared/tool-call";
 import {
   TOOL_CALL_KINDS,
   formatToolPathForDisplay,
@@ -79,7 +79,9 @@ function getPathField(input: Record<string, unknown>): string | undefined {
 }
 
 function getFileTargetField(input: Record<string, unknown>): string | undefined {
-  return getStringField(input, "path") ?? getStringField(input, "filePath");
+  return getStringField(input, "path")
+    ?? getStringField(input, "filePath")
+    ?? getStringField(input, "file_path");
 }
 
 function formatScalarValue(value: unknown): string | undefined {
@@ -235,9 +237,27 @@ function parseApplyPatchDetails(input: string): ParsedApplyPatchDetails {
   };
 }
 
+function extractTextContentBlocks(value: unknown): string | undefined {
+  if (!Array.isArray(value) || value.length === 0) {
+    return undefined;
+  }
+  const texts: string[] = [];
+  for (const entry of value) {
+    if (!isRecord(entry) || entry["type"] !== "text" || typeof entry["text"] !== "string") {
+      return undefined;
+    }
+    texts.push(entry["text"]);
+  }
+  return texts.join("\n");
+}
+
 export function getTextFromOutput(output: unknown): string | undefined {
   if (typeof output === "string") {
     return output;
+  }
+  const blockText = extractTextContentBlocks(output);
+  if (blockText !== undefined) {
+    return blockText;
   }
   if (!isRecord(output)) {
     return undefined;
@@ -246,6 +266,10 @@ export function getTextFromOutput(output: unknown): string | undefined {
   const content = output["content"];
   if (typeof content === "string") {
     return content;
+  }
+  const contentBlockText = extractTextContentBlocks(content);
+  if (contentBlockText !== undefined) {
+    return contentBlockText;
   }
 
   const detailedContent = output["detailedContent"];
@@ -268,6 +292,7 @@ export function getToolOutputType(tool: ToolCallData, kind: ToolCallKind): "text
 
   switch (kind) {
     case "view":
+    case "view_image":
     case "edit":
     case "glob":
     case "rg":
@@ -293,29 +318,33 @@ export function getToolMeta(
   tool: ToolCallData | ToolCallSummary,
   context: ToolMetaContext = {},
 ): ToolMeta {
+  const hasImagePreview = hasToolCallImagePreview(tool);
+  const metaContext = hasImagePreview ? { ...context, hasImagePreview: true } : context;
   if (isToolCallSummary(tool)) {
     const baseKind = TOOL_CALL_KINDS.includes(tool.kind) ? tool.kind : "unknown";
-    const kind = baseKind === "unknown" && context.activityKind
-      ? inferToolKind(tool, context)
-      : baseKind;
+    const kind = hasImagePreview
+      ? "view_image"
+      : baseKind === "unknown" && context.activityKind
+        ? inferToolKind(tool, metaContext)
+        : baseKind;
     return {
       kind,
-      summary: tool.input !== undefined || kind !== baseKind || context.activityKind !== undefined
-        ? getToolSummary(tool, kind, context)
+      summary: tool.input !== undefined || kind !== baseKind || context.activityKind !== undefined || hasImagePreview
+        ? getToolSummary(tool, kind, metaContext)
         : tool.summary,
-      executionTypeLabel: getToolCallExecutionTypeLabel(tool, kind, context),
-      outputLabel: tool.outputLabel,
+      executionTypeLabel: getToolCallExecutionTypeLabel(tool, kind, metaContext),
+      outputLabel: kind !== baseKind ? getToolCallOutputLabel(kind, tool.status) : tool.outputLabel,
       outputType: tool.outputType,
     };
   }
 
-  const kind = inferToolKind(tool, context);
+  const kind = inferToolKind(tool, metaContext);
   const outputLabel = getToolCallOutputLabel(kind, tool.status);
 
   return {
     kind,
-    summary: getToolSummary(tool, kind, context),
-    executionTypeLabel: getToolCallExecutionTypeLabel(tool, kind, context),
+    summary: getToolSummary(tool, kind, metaContext),
+    executionTypeLabel: getToolCallExecutionTypeLabel(tool, kind, metaContext),
     outputLabel,
     outputType: getToolOutputType(tool, kind),
   };
@@ -785,6 +814,7 @@ export function getStructuredToolDetails(tool: ToolCallData, context: ToolMetaCo
   if (!isRecord(tool.input) || Object.keys(tool.input).length === 0) {
     switch (kind) {
       case "view":
+      case "view_image":
         return buildViewDetails(undefined, tool, context);
       case "glob":
       case "rg":
@@ -800,6 +830,7 @@ export function getStructuredToolDetails(tool: ToolCallData, context: ToolMetaCo
 
   switch (kind) {
     case "view":
+    case "view_image":
       return buildViewDetails(tool.input, tool, context);
     case "edit":
       return null;

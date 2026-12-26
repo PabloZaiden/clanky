@@ -380,6 +380,7 @@ export class SubagentTranscriptObserver {
       const tool: ToolCallRecord = mergeToolCallRecord(previous ?? undefined, {
         id: event.toolCallId, name: event.toolName, input: event.input ?? previous?.input,
         output: event.type === "tool.complete" ? event.output : previous?.output,
+        ...(event.type === "tool.complete" && event.extras?.length ? { extras: event.extras } : {}),
         status: event.type === "tool.complete" ? "completed" : "running", timestamp: previous?.timestamp ?? timestamp,
       });
       await this.write(child, { id: tool.id, kind: "tool", timestamp: tool.timestamp, payload: tool },

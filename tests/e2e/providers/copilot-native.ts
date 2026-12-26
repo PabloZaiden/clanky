@@ -6,7 +6,7 @@ import { mkdir, readdir } from "node:fs/promises";
 import { $ } from "bun";
 import { join } from "node:path";
 import { parseJsonRpcMessage, type JsonRpcId, type JsonRpcMessage } from "./codex-json-rpc";
-import { readCopilotImageReceipts } from "./image-input";
+import { E2E_IMAGE_DATA, readCopilotImageReceipts } from "./image-input";
 import { inspectAttachedFiles } from "./file-input";
 import {
   LIST_SECRETS_TOOL,
@@ -281,6 +281,42 @@ async function sendInput(session: Session | undefined, params: Record<string, un
   event(session, "user.message", { messageId, content: prompt });
   session.processing = true;
   event(session, "assistant.turn_start", { turnId: crypto.randomUUID() });
+  const viewImagePath = /\[view-image:([^\]\r\n]+)\]/.exec(prompt)?.[1];
+  if (viewImagePath) {
+    const toolCallId = crypto.randomUUID();
+    event(session, "tool.execution_start", {
+      toolCallId,
+      toolName: "view",
+      arguments: { path: viewImagePath },
+    });
+    event(session, "tool.execution_complete", {
+      toolCallId,
+      success: true,
+      result: {
+        content: `Image file: ${viewImagePath}`,
+        binaryResultsForLlm: [{ type: "image", mimeType: "image/png", data: E2E_IMAGE_DATA }],
+      },
+    });
+    if (prompt.includes("[generate-image]")) {
+      const generatedToolCallId = crypto.randomUUID();
+      event(session, "tool.execution_start", {
+        toolCallId: generatedToolCallId,
+        toolName: "render_chart",
+        arguments: { title: "Latency" },
+      });
+      event(session, "tool.execution_complete", {
+        toolCallId: generatedToolCallId,
+        success: true,
+        result: {
+          content: "Generated chart",
+          binaryResultsForLlm: [{ type: "image", mimeType: "image/png", data: E2E_IMAGE_DATA }],
+        },
+      });
+    }
+    finish(session, "Inspected the screenshot.");
+    await save();
+    return;
+  }
   const delegated = backgroundWork(prompt);
   const releaseFile = /\[wait-for-file:([^\]\r\n]+)\]/.exec(prompt)?.[1];
   if (delegated) {
