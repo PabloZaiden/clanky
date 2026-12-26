@@ -11,7 +11,7 @@ const publicationRunSchema = z.object({
   id: z.number().int().positive(),
   head_sha: z.string().regex(/^[0-9a-f]{40}$/),
   head_branch: z.string().min(1),
-  event: z.enum(["schedule", "workflow_dispatch"]),
+  event: z.literal("workflow_dispatch"),
   display_title: z.string().optional(),
   status: z.enum(["queued", "requested", "waiting", "pending", "in_progress", "completed"]),
   conclusion: z.string().nullable(),
@@ -41,11 +41,11 @@ async function ensureMainPublication(repository: string, branch: string, commit:
     `repos/${repository}/actions/workflows/${mainPublicationWorkflow}/runs?branch=${encodeURIComponent(branch)}&head_sha=${commit}&per_page=100`,
     "--paginate",
     "--jq",
-    '.workflow_runs[] | select((.event == "schedule" or .event == "workflow_dispatch") and ((.display_title // "") | endswith("(linux)") | not)) | @json',
+    '.workflow_runs[] | select(.event == "workflow_dispatch" and ((.display_title // "") | endswith("(full)"))) | @json',
   ]);
   const runs = history.split("\n").filter(Boolean)
     .map(line => publicationRunSchema.parse(JSON.parse(line)))
-    .filter(run => run.head_sha === commit && run.head_branch === branch && !(run.display_title ?? "").endsWith("(linux)"))
+    .filter(run => run.head_sha === commit && run.head_branch === branch && (run.display_title ?? "").endsWith("(full)"))
     .sort((left, right) => Date.parse(right.updated_at) - Date.parse(left.updated_at) || right.id - left.id);
   const previous = runs.find(run => run.status !== "completed") ?? runs[0];
   if (previous?.status === "completed" && previous.conclusion === "success") {
@@ -58,7 +58,7 @@ async function ensureMainPublication(repository: string, branch: string, commit:
     runId = previous.id;
   } else {
     await assertCurrentMain(repository, branch, commit);
-    console.log("Starting complete main publication (binaries, Docker, Apple apps, and Pages)...");
+    console.log("Starting complete main publication (binaries, Docker, native desktop apps, and Pages)...");
     const dispatch = z.object({ workflow_run_id: z.number().int().positive() }).parse(JSON.parse(await github([
       "api", `repos/${repository}/actions/workflows/${mainPublicationWorkflow}/dispatches`,
       "--method", "POST",

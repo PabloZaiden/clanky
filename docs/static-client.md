@@ -74,8 +74,8 @@ up the new frontend; they do not install the native app's aligned snapshots.
 
 The [Pages workflow](../.github/workflows/pages.yml) builds PRs without
 publishing. Main merges do not deploy: the
-[nightly/manual publication](binary-updates.md) updates both channels after
-Docker and native assets succeed. Stable releases also trigger publication;
+[manual publication](binary-updates.md) updates both channels after
+Docker (and native Mac assets on `full` runs) succeed. Stable releases also trigger publication;
 drafts, prereleases and the rolling `latest` release do not select stable.
 Both channels must be published together from their exact source revisions.
 The stable Mac feed refresh reuses those browser snapshots when both source
