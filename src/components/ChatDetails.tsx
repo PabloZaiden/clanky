@@ -436,7 +436,6 @@ export function ChatDetails({
         setEmbeddedActivity(false);
         onCloseActivity?.();
       }}
-      onOpenActivity={isEmbedded || onOpenActivity ? openActivity : undefined}
       footer={<>
         <fieldset disabled={readOnly} className="min-w-0 shrink-0">
           {authBannerTarget ? (

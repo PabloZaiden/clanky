@@ -3,7 +3,6 @@ import { LazyDetails } from "./lazy-details";
 import { ReasoningGroupEntry } from "./reasoning-group-entry";
 import { ToolEntry } from "./tool-entry";
 import { ActivityIndicator } from "./activity-indicator";
-import { HarnessToolActivity } from "../harness-activity";
 import type { ToolCallData, ToolCallDisplayData } from "@/shared";
 import {
   formatThoughtDuration,
@@ -53,11 +52,10 @@ export const WorkingGroupEntry = memo(function WorkingGroupEntry({
     }
     return items;
   }, [entry.entries]);
-  const allToolIds = useMemo(
-    () => flatItems.flatMap((item) => item.type === "tool" ? [item.tool.id] : []),
+  const toolCount = useMemo(
+    () => flatItems.reduce((count, item) => count + (item.type === "tool" ? 1 : 0), 0),
     [flatItems],
   );
-  const toolCount = allToolIds.length;
   const toolSummary = `${toolCount} tool${toolCount === 1 ? "" : "s"}`;
   const summary = entry.isActive
     ? `Thinking and using ${toolSummary}…`
@@ -132,7 +130,6 @@ export const WorkingGroupEntry = memo(function WorkingGroupEntry({
         triggerClassName="clanky-work-disclosure"
         panelClassName="mt-1"
       />
-      <HarnessToolActivity toolIds={allToolIds} />
     </div>
   );
 });

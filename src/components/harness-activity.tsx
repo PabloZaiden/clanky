@@ -43,7 +43,6 @@ interface HarnessActivityProps {
   snapshot?: HarnessActivitySnapshot;
   capabilities?: HarnessCapabilities;
   onBack: () => void;
-  onOpenActivity?: () => void;
   inputs?: HarnessInputReceipt[];
   onInputUpdated?: () => Promise<void>;
   binding?: HarnessConversationBinding | null;
@@ -52,11 +51,30 @@ interface HarnessActivityProps {
   saved: ReturnType<typeof useSavedSubagents>;
 }
 
+function indexActivityByToolIds(
+  map: Map<string, HarnessActivity>,
+  activity: HarnessActivity,
+): void {
+  if (activity.spawningToolCallId) {
+    map.set(activity.spawningToolCallId, activity);
+  }
+  if (activity.native.toolCallId) {
+    map.set(activity.native.toolCallId, activity);
+  }
+}
+
 const ToolActivityContext = createContext<{
-  runningToolIds: ReadonlySet<string>;
-  onOpenActivity?: () => void;
+  activitiesByToolId: ReadonlyMap<string, HarnessActivity>;
   inputs: ReadonlyMap<string, HarnessInputReceipt>;
 } | null>(null);
+
+export function useToolHarnessActivity(toolCallId: string): HarnessActivity | undefined {
+  return useContext(ToolActivityContext)?.activitiesByToolId.get(toolCallId);
+}
+
+export function useToolHarnessActivityMap(): ReadonlyMap<string, HarnessActivity> | undefined {
+  return useContext(ToolActivityContext)?.activitiesByToolId;
+}
 
 export function HarnessMessageAdmission({ inputId }: { inputId: string }) {
   const context = useContext(ToolActivityContext);
@@ -81,20 +99,6 @@ export function HarnessMessageAdmission({ inputId }: { inputId: string }) {
         )}
       </span>
       <RetryReconciliationButton inputId={inputId} error={reconciliation?.error} />
-    </div>
-  );
-}
-
-export function HarnessToolActivity({ toolIds }: { toolIds: readonly string[] }) {
-  const context = useContext(ToolActivityContext);
-  const hasRunningActivity = toolIds.some((id) => context?.runningToolIds.has(id));
-  const onOpenActivity = context?.onOpenActivity;
-  if (!hasRunningActivity || !onOpenActivity) return null;
-  return (
-    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-gray-500 dark:text-gray-400">
-      <button type="button" className="underline decoration-dotted underline-offset-2 hover:text-gray-900 dark:hover:text-gray-100" onClick={onOpenActivity}>
-        Activity
-      </button>
     </div>
   );
 }
@@ -203,21 +207,32 @@ function HarnessActivityPage({ kind, entityId, snapshot, capabilities, binding, 
       setStoppingChildChatId((current) => current === childChatId ? undefined : current);
     }
   }, [saved]);
-  const nativeItems = activity?.observation === "available" ? activity.activities : [];
+  const nativeItems = useMemo(
+    () => (activity?.observation === "available" ? activity.activities : []),
+    [activity],
+  );
   const savedCurrent = new Set(saved.items.filter((item) => item.binding.nativeId === binding?.nativeId).map((item) => item.activity.id));
   const canStop = (item: HarnessActivity) => !readOnly && item.ownership === "owned"
     && ["queued", "running", "waiting", "unknown"].includes(item.status)
     && (item.kind === "process" ? capabilities?.stopScopes.includes("command") === true
       : item.kind === "subagent" && capabilities?.stopScopes.includes("child-execution") === true);
   const childToolContext = useMemo(() => {
-    const runningToolIds = new Set<string>();
-    for (const item of saved.items) {
-      if (!selected || item.binding.nativeId !== selected.binding.nativeId || item.activity.parentId !== selected.activity.id
-        || !item.activity.spawningToolCallId) continue;
-      if (item.activity.status === "running") runningToolIds.add(item.activity.spawningToolCallId);
+    const activitiesByToolId = new Map<string, HarnessActivity>();
+    if (!selected) {
+      return { activitiesByToolId, inputs: new Map<string, HarnessInputReceipt>() };
     }
-    return { runningToolIds, inputs: new Map<string, HarnessInputReceipt>(), onOpenActivity: () => setSelected(null) };
-  }, [saved.items, selected]);
+    for (const item of saved.items) {
+      if (item.binding.nativeId !== selected.binding.nativeId || item.activity.parentId !== selected.activity.id) continue;
+      indexActivityByToolIds(activitiesByToolId, item.activity);
+    }
+    if (selected.binding.nativeId === binding?.nativeId) {
+      for (const item of nativeItems) {
+        if (item.parentId !== selected.activity.id) continue;
+        indexActivityByToolIds(activitiesByToolId, item);
+      }
+    }
+    return { activitiesByToolId, inputs: new Map<string, HarnessInputReceipt>() };
+  }, [binding?.nativeId, nativeItems, saved.items, selected]);
   const hasOverlay = Boolean(selected || selectedChildChat);
   const activityRef = useScreenFade(hasOverlay);
   const hasAnySubagentConversations = saved.items.length > 0 || saved.childChats.length > 0;
@@ -377,22 +392,23 @@ export function HarnessEntityView({
   ...props
 }: HarnessActivityProps & { showActivity: boolean; children: ReactNode; footer?: ReactNode }) {
   const readOnly = useWorkspaceReadOnly();
-  const runningToolIds = useMemo(() => {
-    const result = new Set<string>();
+  const activitiesByToolId = useMemo(() => {
+    const result = new Map<string, HarnessActivity>();
+    for (const item of props.saved.items) {
+      indexActivityByToolIds(result, item.activity);
+    }
     if (props.snapshot?.observation === "available") {
       for (const activity of props.snapshot.activities) {
-        if (!activity.spawningToolCallId) continue;
-        if (activity.status === "running") result.add(activity.spawningToolCallId);
+        indexActivityByToolIds(result, activity);
       }
     }
     return result;
-  }, [props.snapshot]);
+  }, [props.saved.items, props.snapshot]);
   const inputs = useMemo(() => new Map(props.inputs?.map((receipt) => [receipt.admission.inputId, receipt])), [props.inputs]);
   const toolActivity = useMemo(() => ({
-    runningToolIds,
+    activitiesByToolId,
     inputs,
-    onOpenActivity: props.onOpenActivity,
-  }), [runningToolIds, inputs, props.onOpenActivity]);
+  }), [activitiesByToolId, inputs]);
   return (
     <HarnessInputReconciliationProvider
       entityId={props.entityId}
