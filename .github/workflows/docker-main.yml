@@ -106,12 +106,7 @@ jobs:
           trap 'docker rm -f clanky-test clanky-relay-test 2>/dev/null || true' EXIT
 
           # The production image is intended for reverse-proxy deployments.
-          docker inspect --format='{{range .Config.Env}}{{println .}}{{end}}' clanky-test \
-            | grep -Fx 'CLANKY_TRUST_PROXY=true'
-          docker inspect --format='{{range .Config.Env}}{{println .}}{{end}}' clanky-test \
-            | grep -Fx 'CLANKY_TRUST_PROXY_HEADERS=proto,host,prefix'
-          docker inspect --format='{{range .Config.Env}}{{println .}}{{end}}' clanky-test \
-            | grep -Fx 'CLANKY_TRUST_PROXY_CHAIN=first'
+          bash scripts/verify-docker-proxy.sh clanky-test
 
           wait_for_healthy() {
             name="$1"

@@ -34,7 +34,6 @@ export function buildAppcastXml(options: {
   shortVersion: string;
   buildNumber: string;
   minimumSystemVersion: string;
-  hardwareRequirements?: string;
   downloadUrl: string;
   archiveBytes: Uint8Array;
   privateKeyBase64: string;
@@ -42,7 +41,6 @@ export function buildAppcastXml(options: {
 }): string {
   const signature = signSparkleArchive(options.archiveBytes, options.privateKeyBase64);
   const pubDate = (options.pubDate ?? new Date()).toUTCString();
-  const hardware = options.hardwareRequirements ?? "arm64";
   return [
     '<?xml version="1.0" standalone="yes"?>',
     '<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">',
@@ -55,7 +53,7 @@ export function buildAppcastXml(options: {
     `            <sparkle:version>${escapeXml(options.buildNumber)}</sparkle:version>`,
     `            <sparkle:shortVersionString>${escapeXml(options.shortVersion)}</sparkle:shortVersionString>`,
     `            <sparkle:minimumSystemVersion>${escapeXml(options.minimumSystemVersion)}</sparkle:minimumSystemVersion>`,
-    `            <sparkle:hardwareRequirements>${escapeXml(hardware)}</sparkle:hardwareRequirements>`,
+    "            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>",
     `            <enclosure url="${escapeXml(options.downloadUrl)}" length="${options.archiveBytes.byteLength}" type="application/octet-stream" sparkle:edSignature="${escapeXml(signature)}"/>`,
     "        </item>",
     "    </channel>",

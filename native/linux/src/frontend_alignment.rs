@@ -1,5 +1,5 @@
 use reqwest::{
-    blocking::Client,
+    blocking::{Client, Response},
     header::{HeaderMap, HeaderValue, CACHE_CONTROL},
     redirect::Policy,
     Url,
@@ -55,11 +55,9 @@ impl FrontendRootState {
             return false;
         };
         let previous = std::mem::replace(&mut self.active, pending);
-        if previous != self.active {
-            self.retained
-                .retain(|entry| entry != &previous && entry != &self.active);
-            self.retained.insert(0, previous);
-        }
+        self.retained
+            .retain(|entry| entry != &previous && entry != &self.active);
+        self.retained.insert(0, previous);
         true
     }
 
@@ -179,26 +177,9 @@ impl FrontendAligner {
         let Ok(bundled) = self.load_snapshot(&AssetSource::Embedded) else {
             return AssetSource::Embedded;
         };
-        let selection_path = self.storage.join("selection.json");
-        let Ok(bytes) = read_regular_file(&selection_path, 4096) else {
+        let Some(selection) = self.read_saved_selection(true) else {
             return AssetSource::Embedded;
         };
-        let selection: Selection = match serde_json::from_slice(&bytes) {
-            Ok(selection) => selection,
-            Err(error) => {
-                eprintln!("Clanky could not read saved frontend alignment selection: {error}");
-                return AssetSource::Embedded;
-            }
-        };
-        if !is_hash(&selection.bundled, 64)
-            || !is_hash(&selection.active, 64)
-            || selection
-                .previous
-                .as_deref()
-                .is_some_and(|value| !is_hash(value, 64))
-        {
-            return AssetSource::Embedded;
-        }
         if selection.bundled != bundled.info.update.sha256 {
             return AssetSource::Embedded;
         }
@@ -270,13 +251,14 @@ impl FrontendAligner {
         let Ok(download_client) = build_http_client(&source_url, Duration::from_secs(30)) else {
             return PreparedAlignment::Unavailable;
         };
-        let staged = match self.stage_snapshot(&download_client, &source_url, &info, &active, &bundled) {
-            Ok(snapshot) => snapshot,
-            Err(error) => {
-                eprintln!("Clanky frontend alignment skipped for {endpoint}: {error}");
-                return PreparedAlignment::Unavailable;
-            }
-        };
+        let source =
+            match self.stage_snapshot(&download_client, &source_url, &info, &active, &bundled) {
+                Ok(source) => source,
+                Err(error) => {
+                    eprintln!("Clanky frontend alignment skipped for {endpoint}: {error}");
+                    return PreparedAlignment::Unavailable;
+                }
+            };
         let previous = match active_source {
             AssetSource::Directory(dir)
                 if dir.parent() == Some(self.storage.as_path())
@@ -287,7 +269,7 @@ impl FrontendAligner {
             _ => None,
         };
         PreparedAlignment::Staged {
-            source: staged.source,
+            source,
             bundled_hash: bundled.info.update.sha256,
             active_hash: info.update.sha256,
             previous_hash: previous,
@@ -301,7 +283,7 @@ impl FrontendAligner {
         info: &BuildInfo,
         active: &Snapshot,
         bundled: &Snapshot,
-    ) -> Result<Snapshot, String> {
+    ) -> Result<AssetSource, String> {
         let target = self.storage.join(&info.update.sha256);
         if target.exists() {
             match self.load_verified_saved_snapshot(&info.update.sha256) {
@@ -309,7 +291,7 @@ impl FrontendAligner {
                     if cached.info.revision == info.revision
                         && cached.info.version == info.version =>
                 {
-                    return Ok(cached);
+                    return Ok(cached.source);
                 }
                 Ok(_) => {}
                 Err(error) => {
@@ -376,11 +358,10 @@ impl FrontendAligner {
             if let Some(bytes) = reused {
                 fs::write(&destination, bytes)
                     .map_err(|error| format!("Cannot write reused asset {}: {error}", asset.path))?;
-                verified_files.insert(asset.sha256.clone(), destination);
             } else {
                 download_verified_file(client, source_url, asset, &destination)?;
-                verified_files.insert(asset.sha256.clone(), destination);
             }
+            verified_files.insert(asset.sha256.clone(), destination);
         }
 
         fs::write(staging_dir.join("frontend-update.json"), &manifest_bytes)
@@ -396,17 +377,19 @@ impl FrontendAligner {
         }
         fs::rename(&staging_dir, &target)
             .map_err(|error| format!("Cannot finalize aligned frontend: {error}"))?;
-        Ok(Snapshot {
-            source: AssetSource::Directory(target),
-            info: info.clone(),
-            manifest,
-        })
+        Ok(AssetSource::Directory(target))
     }
 
-    fn read_saved_selection(&self) -> Option<Selection> {
+    fn read_saved_selection(&self, report_parse_error: bool) -> Option<Selection> {
         let path = self.storage.join("selection.json");
         let bytes = read_regular_file(&path, 4096).ok()?;
-        let selection: Selection = serde_json::from_slice(&bytes).ok()?;
+        let selection: Selection = serde_json::from_slice(&bytes)
+            .inspect_err(|error| {
+                if report_parse_error {
+                    eprintln!("Clanky could not read saved frontend alignment selection: {error}");
+                }
+            })
+            .ok()?;
         if !is_hash(&selection.bundled, 64)
             || !is_hash(&selection.active, 64)
             || selection
@@ -439,7 +422,7 @@ impl FrontendAligner {
             .filter(|value| *value != active_hash)
             .map(ToOwned::to_owned);
         if preserve_existing_previous && resolved_previous.is_none() {
-            if let Some(existing) = self.read_saved_selection() {
+            if let Some(existing) = self.read_saved_selection(false) {
                 if existing.bundled == bundled_hash && existing.active == active_hash {
                     resolved_previous = existing
                         .previous
@@ -568,6 +551,18 @@ struct CoordinatorState {
     checking: bool,
 }
 
+impl CoordinatorState {
+    fn begin_recheck(&mut self) -> Option<(Url, u64)> {
+        if self.checking {
+            return None;
+        }
+        let endpoint = self.endpoint.clone()?;
+        self.generation += 1;
+        self.checking = true;
+        Some((endpoint, self.generation))
+    }
+}
+
 pub struct FrontendAlignmentCoordinator {
     aligner: Arc<FrontendAligner>,
     roots: SharedFrontendRoot,
@@ -624,13 +619,7 @@ impl FrontendAlignmentCoordinator {
         let should_check = {
             let mut state = self.state.lock().expect("alignment coordinator lock");
             if state.endpoint == parsed {
-                if parsed.is_some() && !state.checking {
-                    state.generation += 1;
-                    state.checking = true;
-                    Some((parsed.clone().unwrap(), state.generation))
-                } else {
-                    None
-                }
+                state.begin_recheck()
             } else {
                 state.endpoint = parsed.clone();
                 state.generation += 1;
@@ -654,16 +643,11 @@ impl FrontendAlignmentCoordinator {
     }
 
     pub fn recheck(self: &Arc<Self>) {
-        let check = {
-            let mut state = self.state.lock().expect("alignment coordinator lock");
-            if let (Some(endpoint), false) = (state.endpoint.clone(), state.checking) {
-                state.generation += 1;
-                state.checking = true;
-                Some((endpoint, state.generation))
-            } else {
-                None
-            }
-        };
+        let check = self
+            .state
+            .lock()
+            .expect("alignment coordinator lock")
+            .begin_recheck();
         if let Some((endpoint, generation)) = check {
             self.spawn_check(endpoint, generation);
         }
@@ -687,9 +671,6 @@ impl FrontendAlignmentCoordinator {
                         return;
                     }
                     state.checking = false;
-                    if state.endpoint.as_ref() != Some(&endpoint) {
-                        return;
-                    }
                     match prepared {
                         PreparedAlignment::Staged {
                             source: next,
@@ -790,15 +771,10 @@ fn is_aligned(server: &BuildInfo, local: &BuildInfo) -> bool {
 }
 
 fn allows_url(source: &Url, candidate: &Url) -> bool {
-    let prefix = if source.path().ends_with('/') {
-        source.path().to_owned()
-    } else {
-        format!("{}/", source.path())
-    };
     candidate.scheme() == source.scheme()
         && candidate.host_str() == source.host_str()
         && candidate.port_or_known_default() == source.port_or_known_default()
-        && candidate.path().starts_with(&prefix)
+        && candidate.path().starts_with(source.path())
         && candidate.username().is_empty()
         && candidate.password().is_none()
 }
@@ -830,12 +806,12 @@ fn fetch_build_info(client: &Client, source: &Url) -> Result<BuildInfo, String> 
     Ok(info)
 }
 
-fn download_bytes(
+fn request_asset(
     client: &Client,
     source: &Url,
     path: &str,
     limit: u64,
-) -> Result<Vec<u8>, String> {
+) -> Result<Response, String> {
     let url = source
         .join(path)
         .map_err(|error| format!("Invalid asset URL {path}: {error}"))?;
@@ -852,9 +828,22 @@ fn download_bytes(
             response.status().as_u16()
         ));
     }
-    if response.content_length().is_some_and(|length| length > limit) {
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit)
+    {
         return Err(format!("Frontend asset {path} exceeded its expected size."));
     }
+    Ok(response)
+}
+
+fn download_bytes(
+    client: &Client,
+    source: &Url,
+    path: &str,
+    limit: u64,
+) -> Result<Vec<u8>, String> {
+    let response = request_asset(client, source, path, limit)?;
     let mut data = Vec::new();
     response
         .take(limit.saturating_add(1))
@@ -872,32 +861,7 @@ fn download_verified_file(
     asset: &AssetEntry,
     destination: &Path,
 ) -> Result<(), String> {
-    let url = source
-        .join(&asset.path)
-        .map_err(|error| format!("Invalid asset URL {}: {error}", asset.path))?;
-    if !allows_url(source, &url) {
-        return Err(format!("Blocked frontend asset URL {}.", asset.path));
-    }
-    let mut response = client
-        .get(url)
-        .send()
-        .map_err(|error| format!("Request for {} failed: {error}", asset.path))?;
-    if !response.status().is_success() || !allows_url(source, response.url()) {
-        return Err(format!(
-            "Frontend asset {} returned HTTP {}.",
-            asset.path,
-            response.status().as_u16()
-        ));
-    }
-    if response
-        .content_length()
-        .is_some_and(|length| length > asset.bytes)
-    {
-        return Err(format!(
-            "Frontend asset {} exceeded its expected size.",
-            asset.path
-        ));
-    }
+    let mut response = request_asset(client, source, &asset.path, asset.bytes)?;
     let mut file = File::create(destination)
         .map_err(|error| format!("Cannot create staged asset {}: {error}", asset.path))?;
     let mut hasher = Sha256::new();
@@ -1370,7 +1334,9 @@ mod tests {
             });
             assert_eq!(script.as_deref(), Some(r#"console.log("v2");"#));
         }
-        let saved = aligner.read_saved_selection().expect("saved selection");
+        let saved = aligner
+            .read_saved_selection(false)
+            .expect("saved selection");
         assert_eq!(
             saved.previous.as_deref(),
             dir_v2.file_name().and_then(|value| value.to_str())

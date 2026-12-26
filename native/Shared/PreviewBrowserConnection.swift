@@ -445,7 +445,6 @@ final class PreviewBrowserConnection {
         } else if responseStarted {
             close()
         } else {
-            responseStarted = true
             let body = Data(message.utf8)
             var response = Data("HTTP/1.1 \(status) Preview Error\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n".utf8)
             response.append(body)

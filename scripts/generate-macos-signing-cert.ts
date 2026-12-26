@@ -23,7 +23,7 @@ async function runCommand(
   command: string,
   args: readonly string[],
   description: string,
-): Promise<string> {
+): Promise<void> {
   const childProcess = Bun.spawn([command, ...args], {
     stdout: "pipe",
     stderr: "pipe",
@@ -39,22 +39,19 @@ async function runCommand(
       `${description} failed with exit code ${exitCode}${details ? `: ${details}` : "."}`,
     );
   }
-  return stdout.trim();
 }
 
-async function readPassword(passwordPath: string): Promise<string> {
+async function validatePassword(passwordPath: string): Promise<void> {
   const password = (await Bun.file(passwordPath).text()).trim();
   if (!password) {
     throw new Error(`The macOS signing password file is empty: ${passwordPath}`);
   }
-  return password;
 }
 
 async function createCertificate(
   certificatePath: string,
   passwordPath: string,
 ): Promise<void> {
-  await mkdir(dirname(certificatePath), { recursive: true });
   const temporaryDirectory = await mkdtemp(join(CERTIFICATE_DIRECTORY, ".generation-"));
   const privateKeyPath = join(temporaryDirectory, "private-key.pem");
   const certificatePemPath = join(temporaryDirectory, "certificate.pem");
@@ -128,22 +125,18 @@ async function ensureMacOSSigningCertificate(): Promise<MacOSSigningFiles> {
   const certificateExists = await Bun.file(certificatePath).exists();
   const passwordExists = await Bun.file(passwordPath).exists();
 
-  if (certificateExists && passwordExists) {
-    await readPassword(passwordPath);
-    return { certificatePath, passwordPath };
-  }
-  if (certificateExists && !passwordExists) {
+  if (passwordExists) {
+    await validatePassword(passwordPath);
+    if (certificateExists) return { certificatePath, passwordPath };
+  } else if (certificateExists) {
     throw new Error(
       `The macOS signing certificate exists but its password file is missing: ${passwordPath}`,
     );
   }
 
-  const password = passwordExists
-    ? await readPassword(passwordPath)
-    : generatePassword();
   await mkdir(dirname(passwordPath), { recursive: true });
   if (!passwordExists) {
-    await Bun.write(passwordPath, `${password}\n`);
+    await Bun.write(passwordPath, `${generatePassword()}\n`);
     await chmod(passwordPath, 0o600);
   }
   await createCertificate(certificatePath, passwordPath);

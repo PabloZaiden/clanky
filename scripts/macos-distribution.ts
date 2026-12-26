@@ -151,7 +151,6 @@ async function distribute() {
       await importIdentity(keychain, "MACOS");
     }
     signingKeychain = keychain;
-    if (!signingKeychain) throw new Error("Missing prepared signing keychain.");
     const identities = await run(["security", "find-identity", "-v", "-p", "codesigning", signingKeychain]);
     const matches = [...identities.matchAll(/^\s*\d+\)\s+([A-F0-9]{40})\s+"Developer ID Application:/gm)];
     const selectedIdentity = matches.length === 1 ? matches[0]?.[1] : undefined;
@@ -179,6 +178,17 @@ async function distribute() {
   const bundleExecutableMap = new Map<string, string>();
   type Entitlements = Record<string, unknown>;
   const signed: { path: string; expected: Entitlements; identifier?: string }[] = [];
+
+  async function verifyEntitlements(target: string, expected: Entitlements, xml: string) {
+    const location = isLinux ? ` on ${target}.` : `: ${target}.`;
+    if (!xml.trim()) {
+      if (Object.keys(expected).length) throw new Error(`Missing required distribution entitlements${location}`);
+      return;
+    }
+    if (!isDeepStrictEqual(await parsePlistXmlJson(xml), expected)) {
+      throw new Error(`Unexpected distribution entitlements${location}`);
+    }
+  }
 
   async function verifyLinux(target: string, expected: Entitlements, identifier?: string) {
     const inspectTarget = bundleExecutableMap.get(target) ?? target;
@@ -222,16 +232,7 @@ async function distribute() {
       sliceHashes.push(cdhash);
       allCdHashes.add(cdhash);
       const xml = normalizeEntitlementsPlist(sig.entitlements_plist).trim();
-      if (!xml) {
-        if (Object.keys(expected).length) {
-          throw new Error(`Missing required distribution entitlements on ${target}.`);
-        }
-      } else {
-        const entitlements = await parsePlistXmlJson(xml);
-        if (!isDeepStrictEqual(entitlements, expected)) {
-          throw new Error(`Unexpected distribution entitlements on ${target}.`);
-        }
-      }
+      await verifyEntitlements(target, expected, xml);
     }
     const primaryHash = sliceHashes[0]!;
     if (hashes.has(target) && hashes.get(target) !== primaryHash) {
@@ -264,14 +265,7 @@ async function distribute() {
     const actual = fingerprint.split("=")[1]?.trim().replaceAll(":", "").toUpperCase();
     if (actual !== identity) throw new Error(`Unexpected signing certificate: ${target}.`);
     const xml = await run(["codesign", "-d", "--entitlements", "-", "--xml", target], true);
-    if (!xml.trim()) {
-      if (Object.keys(expected).length) throw new Error(`Missing required distribution entitlements: ${target}.`);
-      return;
-    }
-    const entitlements = await parsePlistXmlJson(xml);
-    if (!isDeepStrictEqual(entitlements, expected)) {
-      throw new Error(`Unexpected distribution entitlements: ${target}.`);
-    }
+    await verifyEntitlements(target, expected, xml);
   }
 
   async function verify(target: string, expected: Entitlements, identifier?: string) {
@@ -290,6 +284,17 @@ async function distribute() {
     const entries = await inspectRcodesign(inspectTarget);
     const sig = entries.find((entry) => entry.entity?.mach_o?.signature)?.entity?.mach_o?.signature;
     return normalizeEntitlementsPlist(sig?.entitlements_plist);
+  }
+
+  async function signLinuxBinary(target: string, entitlementsPath: string, identifier?: string) {
+    await run([
+      "rcodesign", "sign",
+      "--pem-file", linuxIdentity!.pemPath,
+      "--for-notarization",
+      ...(identifier ? ["--binary-identifier", identifier] : []),
+      "--entitlements-xml-file", entitlementsPath,
+      target,
+    ]);
   }
 
   async function signLinuxBundle(
@@ -317,14 +322,7 @@ async function distribute() {
       // Sign owned loose Mach-O executables explicitly before --shallow (for newer rcodesign
       // releases where --shallow skips loose files) and also pass scoped settings to --shallow
       // (for rcodesign 0.29.0, which re-signs loose Mach-O files inside the bundle).
-      await run([
-        "rcodesign", "sign",
-        "--pem-file", linuxIdentity!.pemPath,
-        "--for-notarization",
-        ...(childConfig.identifier ? ["--binary-identifier", childConfig.identifier] : []),
-        "--entitlements-xml-file", childConfig.entitlementsPath,
-        child.path,
-      ]);
+      await signLinuxBinary(child.path, childConfig.entitlementsPath, childConfig.identifier);
       scopedArgs.push(
         "--entitlements-xml-file", `${rel}:${childConfig.entitlementsPath}`,
         "--code-signature-flags", `${rel}:runtime`,
@@ -380,14 +378,7 @@ async function distribute() {
     }
     const { entitlementsPath, expected, identifier } = await resolveTargetSigningConfig(target, policy);
     if (isLinux) {
-      await run([
-        "rcodesign", "sign",
-        "--pem-file", linuxIdentity!.pemPath,
-        "--for-notarization",
-        ...(identifier ? ["--binary-identifier", identifier] : []),
-        "--entitlements-xml-file", entitlementsPath,
-        target,
-      ]);
+      await signLinuxBinary(target, entitlementsPath, identifier);
     } else {
       await run(["codesign", "--force", "--sign", identity, "--keychain", signingKeychain,
         ...(identifier ? ["--identifier", identifier] : []),
@@ -431,12 +422,8 @@ async function distribute() {
         for (const bundle of bundles) ownedByBundle.set(bundle, []);
         for (const file of looseFiles) {
           // Bundles are ordered deepest-first; the first bundle containing `file` owns it directly.
-          const owner = bundles.find((bundle) => inside(bundle, file));
-          if (!owner) {
-            await sign(file, policyFor(file));
-          } else {
-            ownedByBundle.get(owner)!.push({ path: file, policy: policyFor(file) });
-          }
+          const owner = bundles.find((bundle) => inside(bundle, file))!;
+          ownedByBundle.get(owner)!.push({ path: file, policy: policyFor(file) });
         }
         for (const bundle of bundles) {
           await signLinuxBundle(bundle, policyFor(bundle), ownedByBundle.get(bundle)!);
@@ -457,15 +444,14 @@ async function distribute() {
     const apiPath = join(work, "notary.p8");
     await writeFile(apiPath, `${apiKey}\n`, { mode: 0o600 });
     const zip = join(work, "submission.zip");
+    const payload = apps[0] ?? join(work, "payload");
+    if (!apps[0]) {
+      await mkdir(payload);
+      for (const target of targets) await copyFile(target, join(payload, basename(target)));
+    }
+    let log: z.infer<typeof logSchema>;
     if (isLinux) {
-      if (apps[0]) {
-        await zipWithSymlinks(apps[0], zip);
-      } else {
-        const payload = join(work, "payload");
-        await mkdir(payload);
-        for (const target of targets) await copyFile(target, join(payload, basename(target)));
-        await zipWithSymlinks(payload, zip);
-      }
+      await zipWithSymlinks(payload, zip);
       const apiKeyJson = join(work, "notary-api-key.json");
       await run(["rcodesign", "encode-app-store-connect-api-key", issuerId, keyId, apiPath, "-o", apiKeyJson]);
       const response = await execute([
@@ -482,35 +468,13 @@ async function distribute() {
       submissionId = match[1];
       const logJson = await run(["rcodesign", "notary-log", "--api-key-file", apiKeyJson, submissionId], true);
       notaryLog = JSON.parse(logJson);
-      const log = logSchema.parse(notaryLog);
+      log = logSchema.parse(notaryLog);
       if (response.code !== 0 || log.status !== "Accepted") {
         throw new Error(`Apple did not accept submission ${submissionId}: ${JSON.stringify(log)}.`);
       }
-      const tickets = new Set((log.ticketContents ?? []).map((ticket) => ticket.cdhash.toLowerCase()));
-      if ([...allCdHashes].some((hash) => !tickets.has(hash))) {
-        throw new Error(`Apple's ticket does not cover every distributed executable: ${submissionId}.`);
-      }
-      for (const issue of log.issues ?? []) {
-        if (issue.severity === "error") throw new Error(`Apple notarization error: ${issue.message}.`);
-        console.warn(`Apple notarization ${issue.severity}: ${issue.path ?? "artifact"}: ${issue.message}`);
-      }
-      if (apps[0]) {
-        await run(["rcodesign", "staple", apps[0]]);
-        if (!(await Bun.file(join(apps[0], "Contents/CodeResources")).exists())) {
-          throw new Error(`Missing stapled notarization ticket in ${apps[0]}.`);
-        }
-      }
-      for (const target of signed) await verify(target.path, target.expected, target.identifier);
     } else {
       const auth = ["--key", apiPath, "--key-id", keyId, "--issuer", issuerId];
-      if (apps[0]) {
-        await run(["ditto", "-c", "-k", "--keepParent", apps[0], zip]);
-      } else {
-        const payload = join(work, "payload");
-        await mkdir(payload);
-        for (const target of targets) await copyFile(target, join(payload, basename(target)));
-        await run(["ditto", "-c", "-k", "--keepParent", payload, zip]);
-      }
+      await run(["ditto", "-c", "-k", "--keepParent", payload, zip]);
       const response = await execute(["xcrun", "notarytool", "submit", zip, ...auth,
         "--wait", "--timeout", "20m", "--output-format", "json"]);
       let data: unknown;
@@ -524,26 +488,33 @@ async function distribute() {
       const logPath = join(work, "notary-log.json");
       await run(["xcrun", "notarytool", "log", submission.id, logPath, ...auth]);
       notaryLog = JSON.parse(await readFile(logPath, "utf8"));
-      const log = logSchema.parse(notaryLog);
+      log = logSchema.parse(notaryLog);
       if (response.code !== 0 || submission.status !== "Accepted" || log.status !== "Accepted") {
         throw new Error(`Apple did not accept submission ${submission.id}: ${JSON.stringify(log)}.`);
       }
-      const tickets = new Set((log.ticketContents ?? []).map((ticket) => ticket.cdhash.toLowerCase()));
-      if ([...allCdHashes].some((hash) => !tickets.has(hash))) {
-        throw new Error(`Apple's ticket does not cover every distributed executable: ${submission.id}.`);
-      }
-      for (const issue of log.issues ?? []) {
-        if (issue.severity === "error") throw new Error(`Apple notarization error: ${issue.message}.`);
-        console.warn(`Apple notarization ${issue.severity}: ${issue.path ?? "artifact"}: ${issue.message}`);
-      }
-      if (apps[0]) {
+    }
+    const tickets = new Set((log.ticketContents ?? []).map((ticket) => ticket.cdhash.toLowerCase()));
+    if ([...allCdHashes].some((hash) => !tickets.has(hash))) {
+      throw new Error(`Apple's ticket does not cover every distributed executable: ${submissionId}.`);
+    }
+    for (const issue of log.issues ?? []) {
+      if (issue.severity === "error") throw new Error(`Apple notarization error: ${issue.message}.`);
+      console.warn(`Apple notarization ${issue.severity}: ${issue.path ?? "artifact"}: ${issue.message}`);
+    }
+    if (apps[0]) {
+      if (isLinux) {
+        await run(["rcodesign", "staple", apps[0]]);
+        if (!(await Bun.file(join(apps[0], "Contents/CodeResources")).exists())) {
+          throw new Error(`Missing stapled notarization ticket in ${apps[0]}.`);
+        }
+      } else {
         await run(["xcrun", "stapler", "staple", apps[0]]);
         await run(["xcrun", "stapler", "validate", apps[0]]);
         await run(["spctl", "--assess", "--type", "execute", "--verbose=2", apps[0]]);
       }
-      for (const target of signed) await verify(target.path, target.expected, target.identifier);
-      for (const app of apps) await run(["codesign", "--verify", "--deep", "--strict", app]);
     }
+    for (const target of signed) await verify(target.path, target.expected, target.identifier);
+    if (!isLinux && apps[0]) await run(["codesign", "--verify", "--deep", "--strict", apps[0]]);
   }
   return {
     distributionSigned: true, notarized: notarize, signingCertificateSHA1: identity,

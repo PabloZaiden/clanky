@@ -60,14 +60,9 @@ struct NativeToolbarSnapshot: Decodable, Equatable {
             + sidebar.filter { !leadingIDs.contains($0.actionID) }
     }
 
-    var primaryItems: [NativeToolbarItem] {
-        var seen = Set<Substring>()
-        return primary.filter { seen.insert($0.actionID).inserted }
-    }
-
     private var uniquePageItems: [NativeToolbarItem] {
         var seen = Set<Substring>()
-        return (primaryItems + menu).filter { seen.insert($0.actionID).inserted }
+        return (primary + menu).filter { seen.insert($0.actionID).inserted }
     }
 
     var quickPageItems: [NativeToolbarItem] {

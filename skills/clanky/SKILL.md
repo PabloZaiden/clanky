@@ -46,17 +46,8 @@ the exact JSON shape before calling an endpoint.
 Broad configuration read endpoints omit sensitive values so routine inspection
 stays clean, while dedicated secret-only `GET` endpoints return each individual
 secret inline as documented JSON (`Cache-Control: no-store`, `policy: "read"`)
-for any authorized caller:
-- Voice settings: `GET /api/voice/settings` omits API keys; read
-  `GET /api/voice/settings/api-key` (`{ "apiKey": string | null }`) or
-  `GET /api/voice/settings/live-api-key` (`{ "apiKey": string | null }`).
-- Notification preferences: `GET /api/preferences/notifications` omits the
-  webhook URL; read `GET /api/preferences/notifications/webhook-url`
-  (`{ "webhookUrl": string | null }`).
-- Workspace MCP servers: `GET /api/workspaces/:id/mcp-servers` and
-  `GET /api/workspaces/:id/mcp-servers/:serverId` omit credential values; read
-  `GET /api/workspaces/:id/mcp-servers/:serverId/credentials`
-  (`{ "authMode": ..., "transport": ..., "credentials": ... }`).
+for authorized callers. Discover the dedicated operation in the instance's
+catalog and inspect its response schema before requesting the value.
 
 Authorized JSON operations accept configuration and credential fields directly
 in `bodyJson` and return JSON inline. Obey `bodyFileRequired`,
@@ -242,7 +233,7 @@ before attributing a slow voice answer to local data access.
    clanky status
    ```
 
-2. Discover available API endpoints:
+2. Discover the endpoints available on this instance:
 
    ```bash
    clanky api
@@ -253,6 +244,7 @@ before attributing a slow voice answer to local data access.
    ```bash
    clanky schema chats
    clanky schema workspaces
+   clanky schema automations
    ```
 
 4. Call the API using endpoint paths relative to `/api`:
@@ -263,7 +255,14 @@ before attributing a slow voice answer to local data access.
    clanky api chats/my-chat-id --method GET
    ```
 
-5. Stream live events when you need progress updates:
+   If `jq` is available, parse the response:
+
+   ```bash
+   clanky api chats --method GET | jq .
+   clanky api workspaces --method GET | jq .
+   ```
+
+5. Stream live events through the JSON-lines bridge when you need progress updates:
 
    ```bash
    clanky ws
@@ -679,26 +678,6 @@ is denied, it reports the fallback and uses a random available port. An explicit
 Use the printed URL for the actual local port. The listener binds to `localhost`
 by default; use `--host 0.0.0.0` only when LAN access is intended.
 
-## Querying Clanky state
-
-Start broad, then narrow down by ID:
-
-```bash
-clanky api
-clanky schema workspaces
-clanky api workspaces --method GET
-clanky schema chats
-clanky api chats --method GET
-clanky api chats/<chat-id> --method GET
-```
-
-If JSON tooling is available, parse the response instead of relying on visual inspection:
-
-```bash
-clanky api chats --method GET | jq .
-clanky api workspaces --method GET | jq .
-```
-
 ## Working with workspace Scratchpads
 
 A Scratchpad is saved on the Clanky workspace record, not as a file on the workspace execution host. Use `clanky api`; there is no dedicated Scratchpad subcommand. The CLI must already be authenticated to the instance.
@@ -762,35 +741,12 @@ Monitor admitted runs through their status and transcript; use the explicit
 automation interrupt operation to cancel them. Keep code-test requests connected
 until completion, since disconnecting cancels the test.
 
-Clanky may expose chats, automations, terminal sessions, previews, provisioning
-jobs, or other entity APIs depending on the instance configuration. Discover
-them first:
+Entity APIs vary by instance. Follow the [core workflow](#core-workflow)
+to discover endpoints and inspect their schemas before making changes:
 
 ```bash
-clanky api
-```
-
-Then inspect relevant schemas before making changes:
-
-```bash
-clanky schema chats
-clanky schema automations
-clanky schema workspaces
-```
-
-If an entity endpoint exists, use the same pattern:
-
-```bash
-clanky api <entity> --method GET
-clanky schema <entity>
 clanky api <entity> --method POST --payload '<json matching the schema>'
 clanky api <entity>/<id> --method GET
-```
-
-For live updates, use the generic JSON-lines realtime bridge:
-
-```bash
-clanky ws
 ```
 
 ### Realtime interests

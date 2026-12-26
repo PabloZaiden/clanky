@@ -15,7 +15,6 @@ final class AppModel: ObservableObject {
     @Published private(set) var activeAssetRoot: URL?
     private var assets: AssetServer?
     private var bundledRoot: URL?
-    private var assetRoot: URL?
     private var pendingAlignmentRoot: URL?
     private var retainedAssetRoots: [URL] = []
     private var aligner: FrontendAligner?
@@ -81,7 +80,6 @@ final class AppModel: ObservableObject {
             } else {
                 initialRoot = bundled.resolvingSymlinksInPath()
             }
-            assetRoot = initialRoot
             activeAssetRoot = initialRoot
             let (server, origin, reassigned) = try await startAssetServer(root: initialRoot, preferredPort: port)
             guard assets === server else { throw CancellationError() }
@@ -127,10 +125,7 @@ final class AppModel: ObservableObject {
                 assets = server
                 do {
                     let origin = try await server.start()
-                    guard assets === server, assetID == attemptID else {
-                        await server.stop()
-                        throw CancellationError()
-                    }
+                    guard assets === server, assetID == attemptID else { throw CancellationError() }
                     return (server, origin, false)
                 } catch {
                     let stillCurrent = assets === server && assetID == attemptID
@@ -152,10 +147,7 @@ final class AppModel: ObservableObject {
         assets = server
         do {
             let origin = try await server.start()
-            guard assets === server, assetID == attemptID else {
-                await server.stop()
-                throw CancellationError()
-            }
+            guard assets === server, assetID == attemptID else { throw CancellationError() }
             return (server, origin, preferredPort != nil)
         } catch {
             await server.stop()
@@ -198,7 +190,7 @@ final class AppModel: ObservableObject {
         if phase == .active {
             activeScenes.insert(scene)
             recoverAssetsIfActive()
-            if alignmentTask == nil, connectedEndpoint != nil {
+            if alignmentTask == nil {
                 checkFrontendAlignment()
             }
         } else {
@@ -263,7 +255,7 @@ final class AppModel: ObservableObject {
         let id = UUID()
         recoveryID = id
         let recovery = Task { @MainActor in
-            guard let origin = self.origin, let root = self.assetRoot,
+            guard let origin = self.origin, let root = self.activeAssetRoot,
                   let port = origin.port.flatMap(UInt16.init(exactly:)) else {
                 throw NWError.posix(.ENOTCONN)
             }
@@ -325,7 +317,7 @@ final class AppModel: ObservableObject {
     func setConnectedEndpoint(_ rawEndpoint: String?) {
         let parsed = Self.normalizeControllerEndpoint(rawEndpoint)
         if parsed == connectedEndpoint {
-            if parsed != nil, alignmentTask == nil {
+            if alignmentTask == nil {
                 checkFrontendAlignment()
             }
             return
@@ -338,15 +330,13 @@ final class AppModel: ObservableObject {
         frontendAlignmentReady = false
         let server = assets
         Task { await server?.stageRoot(nil) }
-        if parsed != nil {
-            checkFrontendAlignment()
-        }
+        checkFrontendAlignment()
     }
 
     func checkFrontendAlignment() {
         guard let endpoint = connectedEndpoint,
               let aligner,
-              let activeRoot = assetRoot,
+              let activeRoot = activeAssetRoot,
               let bundledRoot else {
             return
         }
@@ -372,7 +362,6 @@ final class AppModel: ObservableObject {
             )
             await self?.finishFrontendAlignment(
                 outcome,
-                endpoint: endpoint,
                 generation: generation,
                 aligner: aligner
             )
@@ -381,58 +370,43 @@ final class AppModel: ObservableObject {
 
     private func finishFrontendAlignment(
         _ outcome: FrontendAlignmentOutcome,
-        endpoint: URL,
         generation: Int,
         aligner: FrontendAligner
     ) async {
         guard alignmentGeneration == generation else { return }
         alignmentTask = nil
-        guard connectedEndpoint == endpoint else { return }
+        let selection: (bundled: String, active: String, previous: String?)
+        let pendingRoot: URL?
         switch outcome {
         case .staged(let stagedRoot, let bundledHash, let targetHash, let previousHash):
             let resolved = stagedRoot.resolvingSymlinksInPath()
-            let alreadyActive = resolved == assetRoot
-            if alreadyActive {
-                pendingAlignmentRoot = nil
-                frontendAlignmentReady = false
-                await assets?.stageRoot(nil)
-            } else {
-                pendingAlignmentRoot = resolved
-                frontendAlignmentReady = true
-                await assets?.stageRoot(resolved)
-            }
-            guard alignmentGeneration == generation, connectedEndpoint == endpoint else { return }
-            let liveRoots = await currentLiveRoots()
-            guard alignmentGeneration == generation, connectedEndpoint == endpoint else { return }
-            await aligner.commitSelection(
-                bundledHash: bundledHash,
-                activeHash: targetHash,
-                previousHash: alreadyActive ? nil : previousHash,
-                preserveExistingPrevious: alreadyActive,
-                liveRoots: liveRoots
-            )
+            let alreadyActive = resolved == activeAssetRoot
+            pendingRoot = alreadyActive ? nil : resolved
+            selection = (bundledHash, targetHash, alreadyActive ? nil : previousHash)
         case .alreadyAligned(let bundledHash, let activeHash):
-            pendingAlignmentRoot = nil
-            frontendAlignmentReady = false
-            await assets?.stageRoot(nil)
-            guard alignmentGeneration == generation, connectedEndpoint == endpoint else { return }
-            let liveRoots = await currentLiveRoots()
-            guard alignmentGeneration == generation, connectedEndpoint == endpoint else { return }
-            await aligner.commitSelection(
-                bundledHash: bundledHash,
-                activeHash: activeHash,
-                previousHash: nil,
-                preserveExistingPrevious: true,
-                liveRoots: liveRoots
-            )
+            pendingRoot = nil
+            selection = (bundledHash, activeHash, nil)
         case .unavailable:
-            break
+            return
         }
+        pendingAlignmentRoot = pendingRoot
+        frontendAlignmentReady = pendingRoot != nil
+        await assets?.stageRoot(pendingRoot)
+        guard alignmentGeneration == generation else { return }
+        let liveRoots = await currentLiveRoots()
+        guard alignmentGeneration == generation else { return }
+        await aligner.commitSelection(
+            bundledHash: selection.bundled,
+            activeHash: selection.active,
+            previousHash: selection.previous,
+            preserveExistingPrevious: pendingRoot == nil,
+            liveRoots: liveRoots
+        )
     }
 
     private func currentLiveRoots() async -> Set<URL> {
         var live = await assets?.liveRoots() ?? []
-        if let assetRoot { live.insert(assetRoot) }
+        if let activeAssetRoot { live.insert(activeAssetRoot) }
         if let pendingAlignmentRoot { live.insert(pendingAlignmentRoot) }
         for retained in retainedAssetRoots { live.insert(retained) }
         return live
@@ -440,11 +414,10 @@ final class AppModel: ObservableObject {
 
     private func handleRootPromoted(_ promotedRoot: URL) {
         let resolved = promotedRoot.resolvingSymlinksInPath()
-        if let previous = assetRoot, previous != resolved {
+        if let previous = activeAssetRoot, previous != resolved {
             retainedAssetRoots.removeAll { $0 == previous || $0 == resolved }
             retainedAssetRoots.insert(previous, at: 0)
         }
-        assetRoot = resolved
         activeAssetRoot = resolved
         if pendingAlignmentRoot == resolved {
             pendingAlignmentRoot = nil
@@ -521,6 +494,10 @@ final class BrowserWebView: WKWebView {
 #else
 typealias BrowserWebView = WKWebView
 #endif
+
+private func matchesOrigin(_ url: URL, _ origin: URL) -> Bool {
+    url.scheme == origin.scheme && url.host == origin.host && url.port == origin.port
+}
 
 @MainActor
 final class BrowserModel: ObservableObject {
@@ -639,8 +616,7 @@ final class BrowserModel: ObservableObject {
 
     #if os(macOS)
     func openSettings() {
-        guard let url = webView.url, url.scheme == origin.scheme,
-              url.host == origin.host, url.port == origin.port,
+        guard let url = webView.url, matchesOrigin(url, origin),
               Self.connectionModes.contains(where: { url.path == "/\($0)" || url.path.hasPrefix("/\($0)/") }) else {
             error = "Connect to a Clanky server before opening Settings."
             return
@@ -707,9 +683,8 @@ final class BrowserModel: ObservableObject {
         #if os(iOS)
         let view = webView
         nativeToolbar.install(in: view.configuration.userContentController)
-        nativeToolbar.connect(to: view) { [weak self, weak view] message in
-            guard let self, let view, view === self.webView else { return }
-            self.error = message
+        nativeToolbar.connect(to: view) { [weak self] message in
+            self?.error = message
         }
         nativeToolbar.onHomeActivated = { [weak self] in
             self?.activateFrontendAlignmentAtHome() ?? false
@@ -739,9 +714,7 @@ final class BrowserModel: ObservableObject {
     func activateFrontendAlignmentAtHome() -> Bool {
         guard effectiveAlignmentReady,
               let current = webView.url,
-              current.scheme == origin.scheme,
-              current.host == origin.host,
-              current.port == origin.port,
+              matchesOrigin(current, origin),
               var components = URLComponents(url: current, resolvingAgainstBaseURL: false) else {
             return false
         }
@@ -804,10 +777,7 @@ final class BrowserModel: ObservableObject {
         deliveredHomeLiveVoiceID = id
         closePopup()
         error = nil
-        if let url = webView.url,
-           url.scheme == origin.scheme,
-           url.host == origin.host,
-           url.port == origin.port {
+        if let url = webView.url, matchesOrigin(url, origin) {
             if !webView.isLoading {
                 pushPendingHomeLiveVoice()
             }
@@ -869,10 +839,7 @@ final class BrowserModel: ObservableObject {
         needsReload = false
         failedAssetPage = nil
         assetNavigationRetried = false
-        if let url = webView.url,
-           url.scheme == origin.scheme,
-           url.host == origin.host,
-           url.port == origin.port {
+        if let url = webView.url, matchesOrigin(url, origin) {
             loadedAssetRoot = currentAssetRoot()
         }
         pushFrontendAlignmentReady()
@@ -888,7 +855,7 @@ final class BrowserModel: ObservableObject {
         if native.domain == NSURLErrorDomain,
            [NSURLErrorCannotConnectToHost, NSURLErrorNetworkConnectionLost,
             NSURLErrorTimedOut, NSURLErrorNotConnectedToInternet].contains(native.code),
-           let url, url.scheme == origin.scheme, url.host == origin.host, url.port == origin.port,
+           let url, matchesOrigin(url, origin),
            !assetNavigationRetried {
             NSLog("Clanky local page load was interrupted; checking the UI listener.")
             assetNavigationRetried = true
@@ -908,7 +875,7 @@ final class BrowserModel: ObservableObject {
         error = message
     }
 
-    private func closePopup() {
+    func closePopup() {
         popup?.webView.stopLoading()
         popup?.webView.navigationDelegate = nil
         popup?.webView.uiDelegate = nil
@@ -936,7 +903,7 @@ final class BrowserModel: ObservableObject {
 
     func openWithoutTheme() {
         let page = webView.url.flatMap { url in
-            url.scheme == origin.scheme && url.host == origin.host && url.port == origin.port ? url : nil
+            matchesOrigin(url, origin) ? url : nil
         } ?? homeURL()
         guard var destination = URLComponents(url: page, resolvingAgainstBaseURL: false) else {
             error = "Unable to open Clanky without a theme."
@@ -965,31 +932,28 @@ final class BrowserModel: ObservableObject {
         assetLoad?.cancel()
         let id = UUID()
         assetLoadID = id
-        let view = webView
-        assetLoad = Task { @MainActor [weak self, weak view] in
-            guard let self, let view else { return }
+        assetLoad = Task { @MainActor [weak self] in
+            guard let self else { return }
             defer {
                 if self.assetLoadID == id { self.assetLoad = nil }
             }
             do {
                 try await self.ensureAssets()
                 try Task.checkCancellation()
-                guard self.active, view === self.webView, view.navigationDelegate != nil else { return }
+                guard self.active, self.webView.navigationDelegate != nil else { return }
                 self.pendingAssetAction = nil
-                action(view)
+                action(self.webView)
             } catch is CancellationError {
                 return
             } catch {
-                guard view === self.webView, self.active, !Task.isCancelled else { return }
+                guard self.active, !Task.isCancelled else { return }
                 self.navigationFailed("Unable to restore the local UI: \(error.localizedDescription)")
             }
         }
     }
 
     func rememberConnection(_ url: URL) {
-        guard url.scheme == origin.scheme,
-              url.host == origin.host,
-              url.port == origin.port else { return }
+        guard matchesOrigin(url, origin) else { return }
         initialURL = nil
         if url.path.isEmpty || url.path == "/" || url.path == "/index.html" {
             UserDefaults.standard.removeObject(forKey: Self.connectionKey)
@@ -1042,9 +1006,7 @@ private final class FrontendAlignmentBridge: NSObject, WKScriptMessageHandlerWit
     ) {
         guard message.frameInfo.isMainFrame,
               let url = message.frameInfo.request.url,
-              url.scheme == origin.scheme,
-              url.host == origin.host,
-              url.port == origin.port,
+              matchesOrigin(url, origin),
               let payload = message.body as? [String: Any],
               let action = payload["action"] as? String else {
             replyHandler(nil, "Frontend alignment is only available from the main Clanky app page.")
@@ -1118,9 +1080,7 @@ private final class LaunchActionsBridge: NSObject, WKScriptMessageHandlerWithRep
     ) {
         guard message.frameInfo.isMainFrame,
               let url = message.frameInfo.request.url,
-              url.scheme == origin.scheme,
-              url.host == origin.host,
-              url.port == origin.port,
+              matchesOrigin(url, origin),
               let payload = message.body as? [String: Any],
               let action = payload["action"] as? String else {
             replyHandler(nil, "Launch actions are only available from the main Clanky app page.")

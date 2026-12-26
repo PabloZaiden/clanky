@@ -20,7 +20,6 @@ def require(condition, message):
 def is_content_derived_uuidv8(value):
     return (
         len(value) == 16
-        and any(value)
         and (value[6] & 0xF0) == 0x80
         and (value[8] & 0xC0) == 0x80
     )
@@ -106,8 +105,7 @@ def inspect_macho_slice(image):
     return uuid_offset, bytes(image[uuid_offset:uuid_offset + 16]), replacements
 
 
-def content_uuid(image):
-    uuid_offset, _, replacements = inspect_macho_slice(image)
+def content_uuid(image, replacements):
     digest = hashlib.sha256()
     cursor = 0
     for start, size, replacement in sorted(replacements):
@@ -119,7 +117,7 @@ def content_uuid(image):
     value = bytearray(digest.digest()[:16])
     value[6] = (value[6] & 0x0F) | 0x80  # UUIDv8: content-derived SHA-256.
     value[8] = (value[8] & 0x3F) | 0x80
-    return uuid_offset, bytes(value)
+    return bytes(value)
 
 
 def rewrite_build_uuids(path, explicit_uuid=None):
@@ -134,7 +132,7 @@ def rewrite_build_uuids(path, explicit_uuid=None):
     values = []
     for start, size in image_ranges(data):
         image = memoryview(data)[start:start + size]
-        uuid_offset, current_uuid, _ = inspect_macho_slice(image)
+        uuid_offset, current_uuid, replacements = inspect_macho_slice(image)
         aot_images = find_bun_aot_images(image)
         if explicit_bytes is not None:
             require(
@@ -156,7 +154,7 @@ def rewrite_build_uuids(path, explicit_uuid=None):
             )
             value = current_uuid
         else:
-            _, value = content_uuid(image)
+            value = content_uuid(image, replacements)
         values.append(value)
         if current_uuid != value:
             updates.append((start + uuid_offset, value))

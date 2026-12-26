@@ -81,16 +81,8 @@ actor FrontendAligner {
         guard let bundled = try? loadSnapshot(bundledRoot) else {
             return bundledRoot
         }
-        let selectionFile = storage.appendingPathComponent("selection.json")
-        guard files.fileExists(atPath: selectionFile.path) else {
-            return bundled.root
-        }
         do {
-            let selection = try JSONDecoder().decode(Selection.self, from: read(selectionFile, limit: 4096))
-            guard isHash(selection.bundled), isHash(selection.active),
-                  selection.previous.map({ isHash($0) }) ?? true else {
-                throw AlignmentError(message: "The saved frontend alignment selection is invalid.")
-            }
+            guard let selection = try readSavedSelection() else { return bundled.root }
             guard selection.bundled == bundled.info.update.sha256 else {
                 return bundled.root
             }
@@ -151,11 +143,11 @@ actor FrontendAligner {
                 )
             }
 
+            let previousHash: String? = (
+                active.root != bundled.root
+                && active.root.deletingLastPathComponent().standardizedFileURL == storage.standardizedFileURL
+            ) ? active.info.update.sha256 : nil
             if isAligned(server: info, with: bundled.info) {
-                let previousHash: String? = (
-                    active.root != bundled.root
-                    && active.root.deletingLastPathComponent().standardizedFileURL == storage.standardizedFileURL
-                ) ? active.info.update.sha256 : nil
                 return .staged(
                     root: bundled.root,
                     bundledHash: bundled.info.update.sha256,
@@ -172,16 +164,11 @@ actor FrontendAligner {
             }
             try Task.checkCancellation()
 
-            let previousHash: String? = (
-                active.root != bundled.root
-                && active.root.deletingLastPathComponent().standardizedFileURL == storage.standardizedFileURL
-                && active.info.update.sha256 != info.update.sha256
-            ) ? active.info.update.sha256 : nil
             return .staged(
                 root: aligned.root,
                 bundledHash: bundled.info.update.sha256,
                 activeHash: info.update.sha256,
-                previousHash: previousHash
+                previousHash: previousHash == info.update.sha256 ? nil : previousHash
             )
         } catch is CancellationError {
             return .unavailable
@@ -204,7 +191,7 @@ actor FrontendAligner {
             try files.createDirectory(at: storage, withIntermediateDirectories: true)
             var resolvedPrevious = previousHash == activeHash ? nil : previousHash
             if preserveExistingPrevious, resolvedPrevious == nil,
-               let existing = readSavedSelection(),
+               let existing = try? readSavedSelection(),
                existing.bundled == bundledHash,
                existing.active == activeHash,
                let savedPrevious = existing.previous,
@@ -229,14 +216,13 @@ actor FrontendAligner {
         }
     }
 
-    private func readSavedSelection() -> Selection? {
+    private func readSavedSelection() throws -> Selection? {
         let selectionFile = storage.appendingPathComponent("selection.json")
-        guard files.fileExists(atPath: selectionFile.path),
-              let data = try? read(selectionFile, limit: 4096),
-              let selection = try? JSONDecoder().decode(Selection.self, from: data),
-              isHash(selection.bundled), isHash(selection.active),
+        guard files.fileExists(atPath: selectionFile.path) else { return nil }
+        let selection = try JSONDecoder().decode(Selection.self, from: read(selectionFile, limit: 4096))
+        guard isHash(selection.bundled), isHash(selection.active),
               selection.previous.map({ isHash($0) }) ?? true else {
-            return nil
+            throw AlignmentError(message: "The saved frontend alignment selection is invalid.")
         }
         return selection
     }
