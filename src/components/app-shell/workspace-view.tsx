@@ -365,24 +365,42 @@ export function WorkspaceView({
   return (
     <div className="@container mx-auto min-w-0 max-w-[960px] space-y-5">
       {workspace.workspaceType === "git" && !scratchpadPrivateHidden ? (
-        <div className="flex flex-wrap items-center justify-end gap-x-2">
+        <div className="flex min-w-0 flex-nowrap items-center justify-end gap-x-1 @min-[520px]:gap-x-2">
           {branch.data?.workspaceId === workspace.id && branch.data.name ? (
-            <span className="mr-auto flex min-w-0 max-w-full items-center gap-2.5">
+            <span className="mr-auto flex min-w-0 flex-1 items-center gap-2">
               <DestinationIcon name="branch" />
-              <code className="truncate rounded-md bg-(--wapp-surface) px-1.5 py-0.5 text-sm">{branch.data.name}</code>
+              <code
+                title={branch.data.name}
+                className="min-w-0 truncate rounded-md bg-(--wapp-surface) px-1.5 py-0.5 text-sm"
+              >
+                {branch.data.name}
+              </code>
             </span>
           ) : null}
           {!isWorkspaceReadOnly(workspace) ? (
             <Button
+              className="shrink-0 whitespace-nowrap"
               icon={<DestinationIcon name="down" />}
               onClick={() => void onPullLatestChanges()}
               loading={pullingLatestChanges}
             >
-              {pullingLatestChanges ? "Pulling Latest Changes..." : "Pull Latest Changes"}
+              <span>
+                {pullingLatestChanges ? (
+                  <>Pulling<span className="hidden @min-[520px]:inline"> Latest Changes</span>...</>
+                ) : (
+                  <>Pull<span className="hidden @min-[520px]:inline"> Latest Changes</span></>
+                )}
+              </span>
             </Button>
           ) : null}
-          <Button icon={<DestinationIcon name="open" />} onClick={() => void openWorkspaceGitHubUrl(workspace, onError)}>
-            Open in GitHub
+          <Button
+            className="shrink-0 whitespace-nowrap"
+            icon={<DestinationIcon name="open" />}
+            onClick={() => void openWorkspaceGitHubUrl(workspace, onError)}
+          >
+            <span>
+              <span className="hidden @min-[520px]:inline">Open in </span>GitHub
+            </span>
           </Button>
         </div>
       ) : null}
