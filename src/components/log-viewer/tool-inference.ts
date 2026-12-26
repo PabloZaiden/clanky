@@ -237,9 +237,27 @@ function parseApplyPatchDetails(input: string): ParsedApplyPatchDetails {
   };
 }
 
+function extractTextContentBlocks(value: unknown): string | undefined {
+  if (!Array.isArray(value) || value.length === 0) {
+    return undefined;
+  }
+  const texts: string[] = [];
+  for (const entry of value) {
+    if (!isRecord(entry) || entry["type"] !== "text" || typeof entry["text"] !== "string") {
+      return undefined;
+    }
+    texts.push(entry["text"]);
+  }
+  return texts.join("\n");
+}
+
 export function getTextFromOutput(output: unknown): string | undefined {
   if (typeof output === "string") {
     return output;
+  }
+  const blockText = extractTextContentBlocks(output);
+  if (blockText !== undefined) {
+    return blockText;
   }
   if (!isRecord(output)) {
     return undefined;
@@ -248,6 +266,10 @@ export function getTextFromOutput(output: unknown): string | undefined {
   const content = output["content"];
   if (typeof content === "string") {
     return content;
+  }
+  const contentBlockText = extractTextContentBlocks(content);
+  if (contentBlockText !== undefined) {
+    return contentBlockText;
   }
 
   const detailedContent = output["detailedContent"];

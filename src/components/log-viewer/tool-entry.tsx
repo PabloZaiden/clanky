@@ -49,6 +49,27 @@ function hasMeaningfulToolValue(value: unknown): boolean {
   return true;
 }
 
+function hasMeaningfulRedactedOutput(value: unknown, depth = 0): boolean {
+  if (value == null || depth > 8) {
+    return false;
+  }
+  if (typeof value === "string") {
+    return value.trim().length > 0;
+  }
+  if (Array.isArray(value)) {
+    return value.some((entry) => hasMeaningfulRedactedOutput(entry, depth + 1));
+  }
+  if (typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    if (record["type"] === "text" && typeof record["text"] === "string") {
+      return Object.entries(record).some(([key, entry]) =>
+        key !== "type" && hasMeaningfulRedactedOutput(entry, depth + 1));
+    }
+    return Object.values(record).some((entry) => hasMeaningfulRedactedOutput(entry, depth + 1));
+  }
+  return true;
+}
+
 function ToolDetailBlockBody({ block }: { block: ToolDetailBlock }) {
   if (block.type === "patch") {
     return (
@@ -228,7 +249,7 @@ export const ToolEntry = memo(function ToolEntry({
   const hasTextOrStructuredOutput = activeTool
     ? normalizedOutputBlocks.length > 0
       || (hasImagePreviews
-        ? (getTextFromOutput(activeTool.output) ?? "").trim().length > 0
+        ? hasMeaningfulRedactedOutput(activeTool.output)
         : hasMeaningfulToolValue(activeTool.output))
     : false;
   const hasOutput = hasTextOrStructuredOutput || hasImagePreviews;
