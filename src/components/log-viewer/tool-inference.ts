@@ -518,13 +518,20 @@ function buildBashDetails(rawInput: Record<string, unknown>, tool: ToolCallData,
   appendRow(rows, "Detached", getBooleanField(input, "detach") ? "Yes" : undefined);
 
   const command = getStringField(input, "command");
-  const args = getStringArray(input["args"]);
-  const fullCommand = command && args && args.length > 0 ? `${command} ${args.join(" ")}` : command;
+  const rawArgs = Array.isArray(input["args"]) ? input["args"] : undefined;
+  const hasSeparateArgs = rawArgs !== undefined
+    || isClankyControlToolName(tool.name, "clanky_exec_workspace")
+    || isClankyControlToolName(tool.name, "clanky_exec_server");
   const outputText = getTextFromOutput(tool.output);
   return {
     inputBlocks: [
       ...(rows.length > 0 ? [{ type: "rows", rows } satisfies ToolDetailBlock] : []),
-      ...(fullCommand ? [{ type: "code", title: "Command", content: fullCommand } satisfies ToolDetailBlock] : []),
+      ...(command
+        ? [{ type: "code", title: hasSeparateArgs ? "Executable" : "Command", content: command } satisfies ToolDetailBlock]
+        : []),
+      ...(rawArgs && rawArgs.length > 0
+        ? [{ type: "json", title: "Arguments", value: rawArgs } satisfies ToolDetailBlock]
+        : []),
     ],
     outputBlocks: outputText ? [{ type: "text", title: "Output", content: outputText }] : [],
   };

@@ -51,6 +51,18 @@ interface HarnessActivityProps {
   saved: ReturnType<typeof useSavedSubagents>;
 }
 
+function indexActivityByToolIds(
+  map: Map<string, HarnessActivity>,
+  activity: HarnessActivity,
+): void {
+  if (activity.spawningToolCallId) {
+    map.set(activity.spawningToolCallId, activity);
+  }
+  if (activity.native.toolCallId) {
+    map.set(activity.native.toolCallId, activity);
+  }
+}
+
 const ToolActivityContext = createContext<{
   activitiesByToolId: ReadonlyMap<string, HarnessActivity>;
   inputs: ReadonlyMap<string, HarnessInputReceipt>;
@@ -195,7 +207,10 @@ function HarnessActivityPage({ kind, entityId, snapshot, capabilities, binding, 
       setStoppingChildChatId((current) => current === childChatId ? undefined : current);
     }
   }, [saved]);
-  const nativeItems = activity?.observation === "available" ? activity.activities : [];
+  const nativeItems = useMemo(
+    () => (activity?.observation === "available" ? activity.activities : []),
+    [activity],
+  );
   const savedCurrent = new Set(saved.items.filter((item) => item.binding.nativeId === binding?.nativeId).map((item) => item.activity.id));
   const canStop = (item: HarnessActivity) => !readOnly && item.ownership === "owned"
     && ["queued", "running", "waiting", "unknown"].includes(item.status)
@@ -203,13 +218,21 @@ function HarnessActivityPage({ kind, entityId, snapshot, capabilities, binding, 
       : item.kind === "subagent" && capabilities?.stopScopes.includes("child-execution") === true);
   const childToolContext = useMemo(() => {
     const activitiesByToolId = new Map<string, HarnessActivity>();
+    if (!selected) {
+      return { activitiesByToolId, inputs: new Map<string, HarnessInputReceipt>() };
+    }
     for (const item of saved.items) {
-      if (!selected || item.binding.nativeId !== selected.binding.nativeId || item.activity.parentId !== selected.activity.id
-        || !item.activity.spawningToolCallId) continue;
-      activitiesByToolId.set(item.activity.spawningToolCallId, item.activity);
+      if (item.binding.nativeId !== selected.binding.nativeId || item.activity.parentId !== selected.activity.id) continue;
+      indexActivityByToolIds(activitiesByToolId, item.activity);
+    }
+    if (selected.binding.nativeId === binding?.nativeId) {
+      for (const item of nativeItems) {
+        if (item.parentId !== selected.activity.id) continue;
+        indexActivityByToolIds(activitiesByToolId, item);
+      }
     }
     return { activitiesByToolId, inputs: new Map<string, HarnessInputReceipt>() };
-  }, [saved.items, selected]);
+  }, [binding?.nativeId, nativeItems, saved.items, selected]);
   const hasOverlay = Boolean(selected || selectedChildChat);
   const activityRef = useScreenFade(hasOverlay);
   const hasAnySubagentConversations = saved.items.length > 0 || saved.childChats.length > 0;
@@ -372,15 +395,11 @@ export function HarnessEntityView({
   const activitiesByToolId = useMemo(() => {
     const result = new Map<string, HarnessActivity>();
     for (const item of props.saved.items) {
-      if (item.activity.spawningToolCallId) {
-        result.set(item.activity.spawningToolCallId, item.activity);
-      }
+      indexActivityByToolIds(result, item.activity);
     }
     if (props.snapshot?.observation === "available") {
       for (const activity of props.snapshot.activities) {
-        if (activity.spawningToolCallId) {
-          result.set(activity.spawningToolCallId, activity);
-        }
+        indexActivityByToolIds(result, activity);
       }
     }
     return result;
