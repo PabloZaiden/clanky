@@ -62,6 +62,8 @@ function getToolCategoryLabels(kind: ToolCallKind): ToolCategoryLabels {
       return { singular: "skill", plural: "skills" };
     case "subagent":
       return { singular: "subagent", plural: "subagents" };
+    case "ask_user":
+      return { singular: "question", plural: "questions" };
     case "unknown":
       return { singular: "tool", plural: "tools" };
   }

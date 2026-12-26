@@ -3,6 +3,7 @@ import { isReadRecord as isRecord } from "@/shared/record";
 import { hasToolCallImagePreview, isToolCallSummary } from "@/shared/tool-call";
 import {
   TOOL_CALL_KINDS,
+  extractAskUserQuestions,
   formatToolPathForDisplay,
   getOptionalPath as formatOptionalPath,
   getPatchInput,
@@ -14,6 +15,7 @@ import {
   isViewRange,
   normalizeToolName,
   unwrapToolInput,
+  type AskUserQuestionItem,
   type ToolCallKind,
   type ToolCallPresentationContext,
 } from "@/shared/tool-call-presentation";
@@ -306,6 +308,7 @@ export function getToolOutputType(tool: ToolCallData, kind: ToolCallKind): "text
     case "todo":
     case "skill":
     case "subagent":
+    case "ask_user":
       return "text";
     case "sql":
     case "github_mcp":
@@ -783,6 +786,172 @@ function buildSubagentDetails(
   };
 }
 
+function extractDynamicToolContentText(output: unknown): string | undefined {
+  if (!isRecord(output) || !Array.isArray(output["contentItems"])) {
+    return undefined;
+  }
+  const texts: string[] = [];
+  for (const item of output["contentItems"]) {
+    if (isRecord(item) && typeof item["text"] === "string" && item["text"].length > 0) {
+      texts.push(item["text"]);
+    }
+  }
+  return texts.length > 0 ? texts.join("\n") : undefined;
+}
+
+function parseAskUserStructuredOutput(output: unknown, textOutput: string | undefined): Record<string, unknown> | undefined {
+  if (isRecord(output) && (typeof output["answer"] === "string" || isRecord(output["answers"]))) {
+    return output;
+  }
+  if (!textOutput) {
+    return undefined;
+  }
+  const trimmed = textOutput.trim();
+  if (!trimmed.startsWith("{")) {
+    return undefined;
+  }
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (isRecord(parsed) && (typeof parsed["answer"] === "string" || isRecord(parsed["answers"]))) {
+      return parsed;
+    }
+  } catch {
+    // Plain text output is not JSON.
+  }
+  return undefined;
+}
+
+function formatAskUserAnswerValue(value: unknown): string | undefined {
+  if (typeof value === "string") {
+    return value.trim().length > 0 ? value : undefined;
+  }
+  if (Array.isArray(value)) {
+    const entries = value.filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0);
+    return entries.length > 0 ? entries.join(", ") : undefined;
+  }
+  if (isRecord(value) && Array.isArray(value["answers"])) {
+    const entries = value["answers"].filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0);
+    return entries.length > 0 ? entries.join(", ") : undefined;
+  }
+  return formatScalarValue(value);
+}
+
+function buildAskUserOutputBlocks(
+  output: unknown,
+  questions: AskUserQuestionItem[],
+  status: ToolCallData["status"],
+): ToolDetailBlock[] {
+  const title = status === "failed" ? "Error" : "Answer";
+  const textOutput = getTextFromOutput(output) ?? extractDynamicToolContentText(output);
+  const structured = parseAskUserStructuredOutput(output, textOutput);
+
+  if (structured) {
+    if (typeof structured["answer"] === "string") {
+      const answer = structured["answer"];
+      const wasFreeform = getBooleanField(structured, "wasFreeform");
+      if (wasFreeform !== undefined) {
+        const rows: ToolDetailRow[] = [];
+        appendRow(rows, "Answer", answer);
+        appendRow(rows, "Freeform", wasFreeform ? "Yes" : "No");
+        return rows.length > 0 ? [{ type: "rows", title, rows }] : [];
+      }
+      return answer.length > 0 ? [{ type: "text", title, content: answer }] : [];
+    }
+
+    if (isRecord(structured["answers"])) {
+      const labelByKey = new Map<string, string>();
+      for (const item of questions) {
+        const label = item.header ?? item.question;
+        if (item.id) {
+          labelByKey.set(item.id, label);
+        }
+        labelByKey.set(item.question, label);
+      }
+
+      const rows: ToolDetailRow[] = [];
+      for (const [key, rawValue] of Object.entries(structured["answers"])) {
+        const formatted = formatAskUserAnswerValue(rawValue);
+        const label = labelByKey.get(key) ?? getDisplayIdentifier(key) ?? "Answer";
+        appendRow(rows, label, formatted);
+      }
+      if (rows.length > 0) {
+        return [{ type: "rows", title, rows }];
+      }
+    }
+  }
+
+  if (textOutput !== undefined && textOutput.length > 0) {
+    return [{ type: "text", title, content: textOutput }];
+  }
+  if (output !== undefined && output !== null) {
+    return [{ type: "json", title, value: output }];
+  }
+  return [];
+}
+
+function buildAskUserDetails(
+  rawInput: Record<string, unknown> | undefined,
+  tool: ToolCallData,
+): StructuredToolDetails {
+  const input = rawInput ? unwrapToolInput(rawInput) : undefined;
+  const questions = extractAskUserQuestions(input);
+  const inputBlocks: ToolDetailBlock[] = [];
+
+  if (questions.length === 1 && questions[0]) {
+    const question = questions[0];
+    const rows: ToolDetailRow[] = [];
+    if (question.header && question.header !== question.question) {
+      appendRow(rows, "Header", question.header);
+    }
+    appendRow(rows, "Question", question.question);
+    appendRow(rows, "Selection", question.multiple ? "Multiple" : undefined);
+    if (question.allowFreeform === false) {
+      appendRow(rows, "Freeform", "Not allowed");
+    }
+    if (rows.length > 0) {
+      inputBlocks.push({ type: "rows", rows });
+    }
+    if (question.options.length > 0) {
+      inputBlocks.push({
+        type: "list",
+        title: "Options",
+        items: question.options.map((option) => (
+          option.description ? `${option.label} — ${option.description}` : option.label
+        )),
+      });
+    }
+  } else if (questions.length > 1) {
+    for (const [index, question] of questions.entries()) {
+      const label = question.header && question.header !== question.question
+        ? `${index + 1}. ${question.header}`
+        : `Question ${index + 1}`;
+      const rows: ToolDetailRow[] = [];
+      appendRow(rows, label, question.question);
+      appendRow(rows, "Selection", question.multiple ? "Multiple" : undefined);
+      if (question.allowFreeform === false) {
+        appendRow(rows, "Freeform", "Not allowed");
+      }
+      if (rows.length > 0) {
+        inputBlocks.push({ type: "rows", rows });
+      }
+      if (question.options.length > 0) {
+        inputBlocks.push({
+          type: "list",
+          title: "Options",
+          items: question.options.map((option) => (
+            option.description ? `${option.label} — ${option.description}` : option.label
+          )),
+        });
+      }
+    }
+  }
+
+  return {
+    inputBlocks,
+    outputBlocks: buildAskUserOutputBlocks(tool.output, questions, tool.status),
+  };
+}
+
 function buildTodoDetails(input: Record<string, unknown>, tool: ToolCallData): StructuredToolDetails {
   const todos = Array.isArray(input["todos"]) ? input["todos"] : [];
   const todoItems = todos
@@ -823,6 +992,8 @@ export function getStructuredToolDetails(tool: ToolCallData, context: ToolMetaCo
         return buildSubagentDetails(undefined, tool, context);
       case "background_task":
         return buildBackgroundTaskDetails(undefined, tool, context);
+      case "ask_user":
+        return buildAskUserDetails(undefined, tool);
       default:
         return null;
     }
@@ -859,6 +1030,8 @@ export function getStructuredToolDetails(tool: ToolCallData, context: ToolMetaCo
       return buildSkillDetails(tool.input, tool);
     case "subagent":
       return buildSubagentDetails(tool.input, tool, context);
+    case "ask_user":
+      return buildAskUserDetails(tool.input, tool);
     case "unknown":
       return null;
   }

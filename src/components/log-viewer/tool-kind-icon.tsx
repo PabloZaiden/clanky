@@ -120,6 +120,14 @@ export function ToolKindIcon({ kind, failed = false, className = "" }: ToolKindI
           <circle cx="14.5" cy="14" r="1" fill="currentColor" stroke="none" />
         </OutlineIcon>
       );
+    case "ask_user":
+      return (
+        <OutlineIcon className={iconClassName}>
+          <path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z" />
+          <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+          <path d="M12 17h.01" />
+        </OutlineIcon>
+      );
     case "reasoning":
       return (
         <OutlineIcon className={iconClassName}>
