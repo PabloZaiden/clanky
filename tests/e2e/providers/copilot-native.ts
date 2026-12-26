@@ -44,7 +44,7 @@ interface Session {
 }
 
 const sessions = new Map<string, Session>();
-const recovering = new Map<string, { remainingReadFailures: number; history: PromiseWithResolvers<void> }>();
+const recovering = new Map<string, { remainingReadFailures: number; inventory: PromiseWithResolvers<void> }>();
 const pending = new Map<string, {
   session: Session; name: string; timer?: ReturnType<typeof setTimeout>; resolve?: (value: unknown) => void;
 }>();
@@ -527,15 +527,9 @@ async function dispatch(frame: JsonRpcMessage): Promise<void> {
     }
     case "session.resume": {
       if (!session) throw new Error("Copilot session unavailable.");
-      const child = session.children?.[0];
-      if (child && session.prompt.includes("[delayed-child-history]") && !recovering.has(session.id)) {
+      if (session.prompt.includes("[delayed-inventory]") && !recovering.has(session.id)) {
         // Copilot can reject the same page repeatedly while evicting cold history.
-        recovering.set(session.id, { remainingReadFailures: 3, history: Promise.withResolvers<void>() });
-        session.events.push({
-          id: crypto.randomUUID(), timestamp: new Date().toISOString(), parentId: null,
-          type: "assistant.message", agentId: child.id,
-          data: { messageId: `${child.id}:late`, content: "Final inventory saved offline." },
-        });
+        recovering.set(session.id, { remainingReadFailures: 3, inventory: Promise.withResolvers<void>() });
       }
       const tools = params["tools"] as { definitions?: Session["tools"] } | undefined;
       const systemMessage = params["systemMessage"] as { content?: unknown } | undefined;
@@ -705,7 +699,7 @@ async function dispatch(frame: JsonRpcMessage): Promise<void> {
     case "session.tasks.refresh": {
       const recovery = recovering.get(session!.id);
       if (recovery) {
-        void recovery.history.promise.then(() => write({ id: frame.id, result: {} }));
+        void recovery.inventory.promise.then(() => write({ id: frame.id, result: {} }));
         return;
       }
       result = {};
@@ -729,14 +723,10 @@ async function dispatch(frame: JsonRpcMessage): Promise<void> {
         (!types || types.includes(entry["type"]))
         && (agentIds ? agentIds.includes(entry["agentId"]) : params["agentScope"] === "primary" ? !entry["agentId"] : true));
       result = pageEvents(events, recoveringParent ? { ...params, max: 2 } : params);
-      if (recovery && agentIds) {
-        void recovery.history.promise.then(() => write({ id: frame.id, result }));
-        return;
-      }
       break;
     }
     case "session.send":
-      recovering.get(session!.id)?.history.resolve();
+      recovering.get(session!.id)?.inventory.resolve();
       recovering.delete(session!.id);
       await sendInput(session, params, frame.id);
       return;

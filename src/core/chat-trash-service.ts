@@ -19,7 +19,7 @@ import {
   restoreTrashedChat,
 } from "../persistence/chats/trash";
 import { KeyedOperationQueue } from "../utils/keyed-operation-queue";
-import { withWorkspaceExecutionLock } from "./workspace-execution-lock";
+import { withWorkspaceExecutionLock, withWorkspaceTrashMove } from "./workspace-execution-lock";
 import type { ChatConversationPort, ChatStatePort } from "./chat-service-contracts";
 import type { ChatLifecycleService } from "./chat-lifecycle-service";
 
@@ -160,7 +160,7 @@ export class ChatTrashService {
             (child) => this.disconnectTrashedChat(child))),
         ]);
       });
-    });
+    }, withWorkspaceTrashMove);
     void operation.then(moved.resolve, moved.reject);
     return moved.promise;
   }
@@ -364,11 +364,11 @@ export class ChatTrashService {
     });
   }
 
-  private run<T>(chatId: string, operation: () => Promise<T>): Promise<T> {
+  private run<T>(chatId: string, operation: () => Promise<T>, lock = withWorkspaceExecutionLock): Promise<T> {
     return this.track(async () => {
       const chat = await this.state.getChatSummary(chatId) ?? await loadTrashedChat(chatId);
       const run = () => this.operations.run(chatId, operation);
-      return chat?.config.workspaceId ? await withWorkspaceExecutionLock(chat.config.workspaceId, run) : await run();
+      return chat?.config.workspaceId ? await lock(chat.config.workspaceId, run) : await run();
     });
   }
 
