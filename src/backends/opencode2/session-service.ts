@@ -5,7 +5,7 @@
 import type { SessionInfo as NativeSession, OpenCodeClient, OpenCodeEvent } from "@opencode/client";
 import { ClientError } from "@opencode/client";
 import type { AgentSession, ConfigOption, CreateSessionOptions, PromptInput, ResumeSessionOptions } from "../types";
-import type { HarnessConversationBinding } from "@/shared/harness-control";
+import { MAX_NATIVE_ACTIVITIES, type HarnessConversationBinding } from "@/shared/harness-control";
 import type { HarnessEventScope } from "@/shared/harness-events";
 import type { HarnessEventHub } from "../harness-event-hub";
 import { HarnessError } from "../harness-errors";
@@ -214,26 +214,25 @@ export class OpenCodeSessionService {
     this.get(rootId);
     return [...this.tracked.values()].filter((entry) => entry.rootId === rootId && entry.native.id !== rootId).map((entry) => entry.native);
   }
-  async reconcileDescendants(rootId: string): Promise<ActivitySession[]> {
+  async reconcileDescendants(rootId: string): Promise<NativeSession[]> {
     this.get(rootId);
-    const parents = [rootId];
-    const descendants: ActivitySession[] = [];
-    for (let index = 0; index < parents.length; index += 1) {
+    const parents = new Set([rootId]);
+    const descendants: NativeSession[] = [];
+    for (const parentID of parents) {
       let cursor: string | undefined;
-      for (let page = 0; page < 20; page += 1) {
-        const result = await this.dependencies.client.session.list({ parentID: parents[index]!, cursor, limit: 50 });
+      for (let page = 0; ; page += 1) {
+        if (page >= MAX_NATIVE_ACTIVITIES / 50) throw new HarnessError("harness_event_gap", "The native descendant list exceeded its limit.");
+        const result = await this.dependencies.client.session.list({ parentID, cursor, limit: 50 });
         for (const child of result.data) {
-          if (child.parentID !== parents[index]) throw new HarnessError("harness_session_not_owned", "The native descendant list contains a foreign session.");
-          if (parents.length >= 1000) throw new HarnessError("harness_event_gap", "The native descendant graph exceeded its limit.");
+          if (child.parentID !== parentID) throw new HarnessError("harness_session_not_owned", "The native descendant list contains a foreign session.");
           this.track(child, rootId);
-          if (!parents.includes(child.id)) {
-            parents.push(child.id);
+          if (!parents.has(child.id)) {
+            parents.add(child.id);
             descendants.push(child);
           }
         }
         if (!result.cursor.next) break;
         cursor = result.cursor.next;
-        if (page === 19) throw new HarnessError("harness_event_gap", "The native descendant list exceeded its limit.");
       }
     }
     return descendants;
@@ -353,7 +352,7 @@ export class OpenCodeSessionService {
   }
   private track(native: ActivitySession, rootId: string): void {
     const previous = this.tracked.get(native.id);
-    if (!previous && this.tracked.size >= 1000) throw new HarnessError("harness_event_gap", "The native session graph exceeded its limit.");
+    if (!previous && this.tracked.size > MAX_NATIVE_ACTIVITIES) throw new HarnessError("harness_event_gap", "The native session graph exceeded its limit.");
     this.tracked.set(native.id, { rootId, native, translator: previous?.translator ?? new OpenCodeEventTranslator() });
   }
   private async observe(): Promise<void> {

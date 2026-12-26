@@ -10,7 +10,7 @@ import type { HarnessSessionHistory } from "@/shared/harness-history";
 import type { HarnessControl, HarnessConversationBinding } from "@/shared/harness-control";
 import type { SubscriptionLimitsSnapshot } from "@/shared/harness-usage";
 import type { PromptInput } from "@/shared/harness-input";
-import type { HarnessSubagentHistory } from "@/shared/subagent";
+import type { HarnessSubagentHistory, SubagentCheckpoint } from "@/shared/subagent";
 import type { ControlToolConnection } from "../core/control-tool-transport";
 import type { HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
 import type { WorkspaceSecretResolver } from "@/shared/harness-secrets";
@@ -186,7 +186,8 @@ export interface Backend {
 
   /** Read completed native content without replaying inputs or restarting work. */
   readSessionHistory?(sessionId: string, cursor?: string): Promise<HarnessSessionHistory>;
-  readSubagentHistory?(sessionId: string, activityId: string, cursor?: string): Promise<HarnessSubagentHistory>;
+  readSubagentHistory?(sessionId: string, activityId: string, cursor?: string, signal?: AbortSignal): Promise<HarnessSubagentHistory>;
+  unchangedSubagents?(sessionId: string, entries: SubagentCheckpoint[], signal?: AbortSignal): Promise<string[]>;
 
   replyToPermission(requestId: string, response: string): Promise<void>;
 

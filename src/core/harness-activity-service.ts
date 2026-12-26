@@ -18,16 +18,27 @@ import { SubagentTranscriptObserver } from "./subagent-transcript-observer";
 
 const log = createLogger("harness-activity");
 
+type CloseMode = "detach" | "release" | "settle";
+
+function activityProjection(activity: HarnessActivitySnapshot): HarnessActivitySnapshot {
+  if (activity.observation !== "available" || activity.activities.length <= 1000) return activity;
+  // Keep the chat row small. The complete child list has its own paginated store.
+  const activities = activity.activities.filter((entry) => entry.kind !== "subagent"
+    || entry.ownership !== "owned" || !["completed", "idle", "failed", "stopped"].includes(entry.status));
+  return activities.length === activity.activities.length ? activity : { ...activity, activities, coverage: "partial" };
+}
+
 interface Observation {
   context: HarnessContext;
   binding: HarnessConversationBinding;
-  backend: Pick<Backend, "harness" | "subscribeToEvents" | "isConnected" | "readSubagentHistory" | "acknowledgeEvent" | "isObservationRecovering" | "abortAllSubscriptions">;
+  backend: Pick<Backend, "harness" | "subscribeToEvents" | "isConnected" | "readSubagentHistory" | "unchangedSubagents" | "acknowledgeEvent" | "isObservationRecovering" | "abortAllSubscriptions">;
   stream: EventStream<HarnessEvent>;
   stopped: boolean;
   interval?: ReturnType<typeof setInterval>;
   pending?: ReturnType<typeof setTimeout>;
   reconnect?: { timer: ReturnType<typeof setTimeout>; wake: () => void };
   refresh?: Promise<void>;
+  backfill?: { controller: AbortController; done: Promise<void> };
   loop: Promise<void>;
   onEvent?: (event: HarnessEvent) => Promise<void>;
   failures: number;
@@ -77,8 +88,8 @@ export class HarnessActivityService {
       observation.loop = this.consume(observation).catch((error) => {
         log.error("Unable to persist observation failure", { context, error: String(error) });
       });
-      await observation.usage.start();
-      await this.refresh(observation).catch((error: unknown) => this.failedRefresh(observation, error));
+      observation.usage.start();
+      this.scheduleRefresh(observation);
       if (!observation.stopped) observation.interval = setInterval(() => this.scheduleRefresh(observation), 5_000);
     } catch (error) {
       await this.closeCurrent(context);
@@ -86,8 +97,8 @@ export class HarnessActivityService {
     }
   }
 
-  close(context: HarnessContext, settleWork = true): Promise<void> {
-    return this.operations.run(this.key(context), () => this.closeCurrent(context, settleWork));
+  close(context: HarnessContext, mode: CloseMode = "settle"): Promise<void> {
+    return this.operations.run(this.key(context), () => this.closeCurrent(context, mode));
   }
 
   async closeBackend(backend: Observation["backend"]): Promise<void> {
@@ -95,14 +106,14 @@ export class HarnessActivityService {
     for (const observation of observations) await this.close(observation.context);
   }
 
-  private async closeCurrent(context: HarnessContext, settleWork = false): Promise<void> {
+  private async closeCurrent(context: HarnessContext, mode: CloseMode = "detach"): Promise<void> {
     const observation = this.observations.get(this.key(context));
     if (!observation) return;
     this.stop(observation);
     try {
       await observation.loop;
-      let settled = !settleWork;
-      if (settleWork && observation.backend.isConnected()) {
+      let settled = mode !== "settle";
+      if (mode === "settle" && observation.backend.isConnected()) {
         try {
           const cleanup = await observation.backend.harness.settleOwnedWork(observation.binding.nativeId);
           if (cleanup.status !== "settled") {
@@ -120,10 +131,12 @@ export class HarnessActivityService {
           log.warn("Closing a failed activity refresh", { context, error: String(error) });
         }
       }
+      await observation.backfill?.done;
       try {
-        if (observation.backend.isConnected()) {
+        if (mode !== "detach" && observation.backend.isConnected()) {
           const activity = await observation.backend.harness.getActivity(observation.binding.nativeId);
-          await observation.subagents.reconcile(activity, true);
+          await observation.subagents.reconcile(activity);
+          if (activity.observation === "available") await observation.subagents.recoverPending("final");
         }
       } catch (error) {
         log.warn("Unable to recover final child history", { context, error: String(error) });
@@ -150,7 +163,7 @@ export class HarnessActivityService {
   async getActivity(context: HarnessContext, binding: HarnessConversationBinding, backend: Pick<Backend, "harness">): Promise<HarnessActivitySnapshot> {
     this.assertOwned(context, binding, backend);
     const activity = await backend.harness.getActivity(binding.nativeId);
-    await this.publishCurrent(context, binding, { activity });
+    await this.publishCurrent(context, binding, { activity: activityProjection(activity) });
     return activity;
   }
 
@@ -217,7 +230,7 @@ export class HarnessActivityService {
           await observation.subagents.consume(event);
           // The serialized principal observer takes its own terminal checkpoint before the next prompt.
           if (event.scope.kind !== "principal" && (event.type === "prompt.complete" || event.type === "error")) {
-            await observation.usage.refresh();
+            void observation.usage.refresh();
           }
           if (observation.onEvent) await observation.onEvent(event);
           await observation.backend.acknowledgeEvent?.(observation.binding.nativeId, event, "activity");
@@ -227,6 +240,7 @@ export class HarnessActivityService {
           continue;
         }
         if (!observation.stopped) {
+          observation.backfill?.controller.abort();
           await observation.publish({ activity: { observation: "unavailable", reason: "disconnected" } });
           await observation.subagents.reconcile({ observation: "unavailable", reason: "disconnected" });
         }
@@ -279,8 +293,19 @@ export class HarnessActivityService {
     if (observation.refresh) return observation.refresh;
     const operation = (async () => {
       const activity = await observation.backend.harness.getActivity(observation.binding.nativeId);
+      if (activity.observation !== "available") observation.backfill?.controller.abort();
       await observation.subagents.reconcile(activity);
-      if (!observation.stopped && await observation.publish({ activity }) === "invalid") this.stop(observation);
+      if (!observation.stopped && await observation.publish({ activity: activityProjection(activity) }) === "invalid") this.stop(observation);
+      // Only one sweep owns native child cursors, even across overlapping activity notifications.
+      if (!observation.stopped && activity.observation === "available" && !observation.backfill) {
+        const controller = new AbortController();
+        const done = observation.subagents.recoverPending(controller.signal)
+          .catch((error) => {
+            log.error("Unable to reconcile child history", { context: observation.context, error: String(error) });
+          })
+          .finally(() => { observation.backfill = undefined; });
+        observation.backfill = { controller, done };
+      }
       observation.failures = 0;
       observation.nextRefreshAt = 0;
     })();
@@ -304,6 +329,7 @@ export class HarnessActivityService {
   }
 
   private async publishUnavailable(observation: Observation, error: unknown): Promise<void> {
+    observation.backfill?.controller.abort();
     if (!observation.stopped) {
       let reason: "unsupported" | "disconnected" | "gap" = "gap";
       if (isDomainError(error)) {
@@ -328,6 +354,7 @@ export class HarnessActivityService {
 
   private stop(observation: Observation): void {
     observation.stopped = true;
+    observation.backfill?.controller.abort();
     observation.usage.stop();
     clearInterval(observation.interval);
     clearTimeout(observation.pending);

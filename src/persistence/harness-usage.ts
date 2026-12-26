@@ -3,7 +3,7 @@
  */
 
 import { createLogger } from "@pablozaiden/webapp/server";
-import type { HarnessConversationBinding } from "@/shared/harness-control";
+import { MAX_NATIVE_ACTIVITIES, type HarnessConversationBinding } from "@/shared/harness-control";
 import {
   TOKEN_USAGE_FIELDS,
   type HarnessUsageSnapshot,
@@ -65,7 +65,7 @@ function mergeSnapshot(previous: HarnessUsageSnapshot | undefined, next: Harness
     }
     contributors.set(entry.id, tokens);
   }
-  if (contributors.size > 1000) throw new HarnessError("harness_request_failed", "Token accounting exceeded its contributor limit.");
+  if (contributors.size > MAX_NATIVE_ACTIVITIES + 1) throw new HarnessError("harness_request_failed", "Token accounting exceeded its contributor limit.");
   return { ...next, contributors: [...contributors].map(([id, tokens]) => ({ id, tokens })) };
 }
 

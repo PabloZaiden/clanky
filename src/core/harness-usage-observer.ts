@@ -31,9 +31,9 @@ export class HarnessUsageObserver {
     control: HarnessControl;
   }) {}
 
-  async start(): Promise<void> {
+  start(): void {
     if (this.options.control.capabilities.usage !== "tokens" || !this.options.control.getUsage) return;
-    await this.refresh();
+    void this.refresh();
     if (!this.closed) {
       this.interval = setInterval(() => {
         if (this.pending) return;

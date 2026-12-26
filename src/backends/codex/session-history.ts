@@ -61,14 +61,15 @@ export async function* readCodexSessionHistory(rpc: CodexRpcSession, threadId: s
   yield* readCodexHistory(rpc, threadId, new NativeSessionHistory());
 }
 
-export async function* readCodexSubagentHistory(rpc: CodexRpcSession, threadId: string): AsyncGenerator<HarnessEvent[]> {
-  yield* readCodexHistory(rpc, threadId, new NativeSubagentHistory(threadId), threadId);
+export async function* readCodexSubagentHistory(rpc: CodexRpcSession, threadId: string) {
+  return yield* readCodexHistory(rpc, threadId, new NativeSubagentHistory(threadId), threadId);
 }
 
 async function* readCodexHistory<TEvent extends HarnessEvent>(
   rpc: CodexRpcSession, threadId: string, history: NativeHistoryCollector<TEvent>, activityId?: string,
-): AsyncGenerator<TEvent[]> {
+): AsyncGenerator<TEvent[], string | undefined> {
   const initial = await rpc.request("thread/read", { threadId, includeTurns: false });
+  let lastCompletedTurn: string | undefined;
   if (initial.thread.id !== threadId) throw new HarnessError("harness_session_not_owned", "Native history belongs to a different conversation.");
   if (initial.thread.historyMode === "paginated" || initial.thread.historyMode === "legacy") {
     let cursor: string | undefined;
@@ -82,6 +83,7 @@ async function* readCodexHistory<TEvent extends HarnessEvent>(
         if (seen.has(turn.id)) throw new HarnessError("harness_event_gap", "Native history pages overlap.");
         seen.add(turn.id);
         yield* projectTurn({ history, rpc, threadId, turn, activityId });
+        lastCompletedTurn = turn.status === "completed" ? turn.id : undefined;
       }
       if (!result.nextCursor) break;
       if (cursors.has(result.nextCursor)) throw new HarnessError("harness_event_gap", "Native history pagination made no progress.");
@@ -91,6 +93,7 @@ async function* readCodexHistory<TEvent extends HarnessEvent>(
   } else {
     throw new HarnessError("harness_event_gap", "The native runtime does not expose a complete history contract.");
   }
+  return lastCompletedTurn;
 }
 
 export async function isCodexSessionProcessing(rpc: CodexRpcSession, threadId: string): Promise<boolean> {

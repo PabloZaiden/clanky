@@ -19,13 +19,13 @@ export async function* readOpenCodeSessionHistory(client: OpenCodeClient, sessio
   yield* readOpenCodeHistory(client, sessionId, new NativeSessionHistory());
 }
 
-export async function* readOpenCodeSubagentHistory(client: OpenCodeClient, sessionId: string): AsyncGenerator<HarnessEvent[]> {
-  yield* readOpenCodeHistory(client, sessionId, new NativeSubagentHistory(sessionId), sessionId);
+export async function* readOpenCodeSubagentHistory(client: OpenCodeClient, sessionId: string) {
+  return yield* readOpenCodeHistory(client, sessionId, new NativeSubagentHistory(sessionId), sessionId);
 }
 
 async function* readOpenCodeHistory<TEvent extends HarnessEvent>(
   client: OpenCodeClient, sessionId: string, history: NativeHistoryCollector<TEvent>, activityId?: string,
-): AsyncGenerator<TEvent[]> {
+): AsyncGenerator<TEvent[], string | undefined> {
   const translator = new OpenCodeEventTranslator();
   const native = { adapter: "opencode2" as const, conversationId: sessionId };
   const scope: HarnessEventScope = activityId ? { kind: "child", activityId, native } : { kind: "principal", native };
@@ -40,12 +40,12 @@ async function* readOpenCodeHistory<TEvent extends HarnessEvent>(
         }
         if (!started && translator.sequence === undefined) {
           yield* readOpenCodeMessageHistory(client, sessionId, history, scope, controller.signal);
-          return;
+          return event.seq !== undefined && event.seq > 0 ? String(event.seq) : undefined;
         }
         if (event.seq !== translator.sequence) {
           throw new HarnessError("harness_event_gap", "The native history synchronization boundary is incomplete.");
         }
-        return;
+        return String(event.seq);
       }
       if (event.durable.aggregateID !== sessionId || event.data.sessionID !== sessionId) {
         throw new HarnessError("harness_session_not_owned", "Native history belongs to a different conversation.");

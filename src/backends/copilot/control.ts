@@ -9,6 +9,7 @@ import type {
   HarnessInputRecoveryRequest, HarnessSteerRequest,
 } from "@/shared/harness-control";
 import { HarnessError } from "../harness-errors";
+import { MAX_NATIVE_ACTIVITIES } from "@/shared/harness-control";
 import type { CopilotConnection } from "./connection";
 import { toCopilotMessage } from "./prompt";
 import { settleCopilotWork, stopCopilotActivity } from "./work-service";
@@ -37,6 +38,7 @@ export class CopilotControl implements HarnessControl {
       secretFiles: 1,
       history: "completed",
       subagentHistory: "completed",
+      subagentCheckpoints: 1,
       usage: "tokens",
       subscriptionLimits: 1,
       customInstructions: 1,
@@ -105,19 +107,24 @@ export class CopilotControl implements HarnessControl {
     };
   }
 
-  async getActivity(sessionId: string): Promise<HarnessActivitySnapshot> {
+  async getActivity(sessionId: string, options?: { principalOnly?: boolean }): Promise<HarnessActivitySnapshot> {
     if (!this.connection.isConnected()) return { observation: "unavailable", reason: "disconnected" };
     const session = this.connection.requireServices().sessions.get(sessionId).native;
+    if (options?.principalOnly) {
+      const { processing } = await session.rpc.metadata.isProcessing();
+      return { observation: "available", coverage: "partial", observedAt: new Date().toISOString(), principalProcessing: processing, activities: [] };
+    }
     await session.rpc.tasks.refresh();
     const [listing, processing] = await Promise.all([
       session.rpc.tasks.list(), session.rpc.metadata.isProcessing(),
     ]);
+    if (listing.tasks.length > MAX_NATIVE_ACTIVITIES) throw new HarnessError("harness_event_gap", "Native activity observation capacity reached.");
     return {
       observation: "available",
-      coverage: listing.tasks.length > 1000 || listing.tasks.some((task) => task.type === "client") ? "partial" : "native",
+      coverage: listing.tasks.some((task) => task.type === "client") ? "partial" : "native",
       observedAt: new Date().toISOString(),
       principalProcessing: processing.processing,
-      activities: listing.tasks.slice(0, 1000).map((task) => ({
+      activities: listing.tasks.map((task) => ({
         id: task.id,
         kind: task.type === "agent" ? "subagent" : task.type === "shell" ? "process" : "external",
         description: task.description.slice(0, 4096),

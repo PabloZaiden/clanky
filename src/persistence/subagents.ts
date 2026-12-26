@@ -61,7 +61,7 @@ export async function retainSubagent(context: SubagentContext, binding: HarnessC
   });
 }
 
-export async function updateSubagent(subagent: Subagent, updates: Partial<Pick<Subagent, "activity" | "coverage" | "observation" | "error" | "unfinishedMessageIds">>, db: SqlExecutor = getSqlConnection()): Promise<Subagent> {
+export async function updateSubagent(subagent: Subagent, updates: Partial<Pick<Subagent, "activity" | "coverage" | "observation" | "error" | "unfinishedMessageIds" | "historyCheckpoint">>, db: SqlExecutor = getSqlConnection()): Promise<Subagent> {
   const userId = await requireResourcePersistenceUserId("subagent", subagent.id, undefined, db);
   const next = SubagentSchema.parse({ ...subagent, ...updates, updatedAt: new Date().toISOString() });
   const result = await db.run("UPDATE harness_subagents SET record_json = $1 WHERE id = $2 AND user_id = $3",

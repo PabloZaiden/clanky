@@ -44,6 +44,7 @@ interface Session {
 }
 
 const sessions = new Map<string, Session>();
+const recovering = new Map<string, { rejectRead: boolean; history: PromiseWithResolvers<void> }>();
 const pending = new Map<string, {
   session: Session; name: string; timer?: ReturnType<typeof setTimeout>; resolve?: (value: unknown) => void;
 }>();
@@ -490,6 +491,15 @@ async function dispatch(frame: JsonRpcMessage): Promise<void> {
     }
     case "session.resume": {
       if (!session) throw new Error("Copilot session unavailable.");
+      const child = session.children?.[0];
+      if (child && session.prompt.includes("[delayed-child-history]") && !recovering.has(session.id)) {
+        recovering.set(session.id, { rejectRead: true, history: Promise.withResolvers<void>() });
+        session.events.push({
+          id: crypto.randomUUID(), timestamp: new Date().toISOString(), parentId: null,
+          type: "assistant.message", agentId: child.id,
+          data: { messageId: `${child.id}:late`, content: "Final inventory saved offline." },
+        });
+      }
       const tools = params["tools"] as { definitions?: Session["tools"] } | undefined;
       const systemMessage = params["systemMessage"] as { content?: unknown } | undefined;
       session.tools = tools?.definitions ?? session.tools;
@@ -655,21 +665,42 @@ async function dispatch(frame: JsonRpcMessage): Promise<void> {
       result = {};
       break;
     }
-    case "session.tasks.refresh":
+    case "session.tasks.refresh": {
+      const recovery = recovering.get(session!.id);
+      if (recovery) {
+        void recovery.history.promise.then(() => write({ id: frame.id, result: {} }));
+        return;
+      }
+      result = {};
+      break;
+    }
     case "session.eventLog.registerInterest":
     case "session.options.update":
       result = {};
       break;
     case "session.eventLog.read": {
       const agentIds = Array.isArray(params["agentIds"]) ? params["agentIds"] : undefined;
+      const recovery = recovering.get(session!.id);
+      const recoveringParent = recovery && params["agentScope"] === "primary";
+      if (recoveringParent && recovery.rejectRead && params["cursor"]) {
+        recovery.rejectRead = false;
+        write({ id: frame.id, error: { code: -32603, message: "History read failed" } });
+        return;
+      }
       const types = Array.isArray(params["types"]) ? params["types"] : undefined;
       const events = session!.events.filter((entry) =>
         (!types || types.includes(entry["type"]))
         && (agentIds ? agentIds.includes(entry["agentId"]) : params["agentScope"] === "primary" ? !entry["agentId"] : true));
-      result = pageEvents(events, params);
+      result = pageEvents(events, recoveringParent ? { ...params, max: 2 } : params);
+      if (recovery && agentIds) {
+        void recovery.history.promise.then(() => write({ id: frame.id, result }));
+        return;
+      }
       break;
     }
     case "session.send":
+      recovering.get(session!.id)?.history.resolve();
+      recovering.delete(session!.id);
       await sendInput(session, params, frame.id);
       return;
     case "session.tools.handlePendingToolCall":

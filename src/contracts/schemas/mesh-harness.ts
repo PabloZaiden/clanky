@@ -9,6 +9,7 @@ import { ClankyControlContextSchema } from "@/shared/clanky-control";
 import { ControlToolRequestSchema, ControlToolReplySchema } from "./control-tool-transport";
 import { ReplyToSecretSchema } from "./harness-secret";
 import type { HarnessSessionHistory } from "@/shared/harness-history";
+import { SUBAGENT_CHECKPOINT_BATCH_SIZE } from "@/shared/subagent";
 import {
   MESSAGE_IMAGE_ALLOWED_MIME_TYPES,
 } from "@/shared/message-attachments";
@@ -82,12 +83,15 @@ export const MeshHarnessOperationSchema = z.discriminatedUnion("operation", [
   Session.extend({ operation: z.literal("delete") }),
   Session.extend({ operation: z.literal("prompt"), prompt: Prompt, synchronous: z.boolean().optional() }),
   Session.extend({ operation: z.literal("abort") }),
-  Session.extend({ operation: z.literal("activity") }),
+  Session.extend({ operation: z.literal("activity"), principalOnly: z.literal(true).optional() }),
   Session.extend({ operation: z.literal("ack"), executionId: z.string().uuid(), sequence: z.number().int().nonnegative() }),
   Session.extend({ operation: z.literal("interactions") }),
   Session.extend({ operation: z.literal("usage"), forceRefreshLimits: z.boolean().optional() }),
   Session.extend({ operation: z.literal("history"), cursor: Id.optional() }),
-  Session.extend({ operation: z.literal("subagent-history"), activityId: Id, cursor: Id.optional() }),
+  Session.extend({ operation: z.literal("subagent-history"), activityId: Id, cursor: Id.optional(), checkpoint: z.literal(true).optional() }),
+  Session.extend({ operation: z.literal("subagent-checkpoints"), entries: z.array(z.object({
+    activityId: Id, checkpoint: Id,
+  })).min(1).max(SUBAGENT_CHECKPOINT_BATCH_SIZE) }),
   Session.extend({ operation: z.literal("stop"), activityId: Id }),
   Session.extend({ operation: z.literal("settle") }),
   Session.extend({ operation: z.literal("steer"), request: z.object({
@@ -195,6 +199,7 @@ export const MeshHarnessSessionHistorySchema = z.object({
 }).transform((history) => history as HarnessSessionHistory);
 
 export const MeshHarnessSubagentHistorySchema = z.object({
+  checkpoint: Id.optional(),
   events: z.array(MeshHarnessEventSchema),
   processing: z.boolean(),
   nextCursor: Id.optional(),

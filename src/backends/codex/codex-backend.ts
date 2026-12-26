@@ -17,6 +17,7 @@ import { consumeHarnessPrompt } from "../harness-prompt";
 import { readCodexSessionHistory, readCodexSubagentHistory, isCodexSessionProcessing } from "./session-history";
 import { NativeHistoryReader } from "../native-history-reader";
 import type { HarnessEvent } from "@/shared/harness-events";
+import type { SubagentCheckpoint } from "@/shared/subagent";
 
 export class CodexBackend implements Backend {
   readonly name = "codex";
@@ -54,9 +55,25 @@ export class CodexBackend implements Backend {
       processing: () => isCodexSessionProcessing(runtime.rpc, id),
     });
   }
+  async unchangedSubagents(id: string, entries: SubagentCheckpoint[], signal?: AbortSignal) {
+    const { sessions, runtime } = this.connection.requireServices();
+    sessions.get(id);
+    const unchanged: string[] = [];
+    for (const { activityId, checkpoint } of entries) {
+      signal?.throwIfAborted();
+      const tracked = sessions.getThread(activityId);
+      if (activityId === id || tracked?.rootId !== id || tracked.thread.status.type !== "idle") continue;
+      const { data } = await runtime.rpc.request("thread/turns/list", {
+        threadId: activityId, limit: 1, sortDirection: "desc", itemsView: "notLoaded",
+      });
+      if (data[0]?.status === "completed" && data[0].id === checkpoint) unchanged.push(activityId);
+    }
+    return unchanged;
+  }
   async readSubagentHistory(id: string, activityId: string, cursor?: string) {
     const { sessions, runtime } = this.connection.requireServices();
-    await sessions.reconcileDescendants(id);
+    sessions.get(id);
+    if (!sessions.getThread(activityId)) await sessions.reconcileDescendants(id);
     if (sessions.getThread(activityId)?.rootId !== id || activityId === id) {
       throw new HarnessError("harness_activity_not_owned", "The native thread is not a child of this conversation.");
     }
@@ -65,7 +82,7 @@ export class CodexBackend implements Backend {
       source: () => readCodexSubagentHistory(runtime.rpc, activityId),
       processing: () => isCodexSessionProcessing(runtime.rpc, activityId),
     });
-    return { events: page.events, processing: page.principalProcessing, nextCursor: page.nextCursor };
+    return { events: page.events, processing: page.principalProcessing, nextCursor: page.nextCursor, checkpoint: page.checkpoint };
   }
   async replyToPermission(_requestId: string, _response: string): Promise<void> {
     throw new HarnessError("harness_unsupported_feature", "Native permissions are automatically approved.");

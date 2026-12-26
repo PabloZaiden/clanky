@@ -22,6 +22,7 @@ import type {
 } from "@/shared/harness-control";
 import type { HarnessMcpProxyEndpoint } from "@/shared/workspace-mcp";
 import type { HarnessEvent, HarnessEventScope } from "@/shared/harness-events";
+import type { SubagentCheckpoint } from "@/shared/subagent";
 import type { HarnessUsageSnapshot, SubscriptionLimitsSnapshot, TokenCounts } from "@/shared/harness-usage";
 import type { ClankyControlContext } from "@/shared/clanky-control";
 import type { ControlToolConnection } from "../../core/control-tool-transport";
@@ -135,10 +136,10 @@ export class ClaudeBackend implements Backend {
       adapter: "claude", experimental: true, steering: "active-session", activity: "native",
       stopScopes: ["child-execution", "command"], questionPolicy: "session",
       clankyControlTools: true, secretFiles: 1, history: "completed",
-      subagentHistory: "completed", usage: "tokens", customInstructions: 1,
+      subagentHistory: "completed", subagentCheckpoints: 1, usage: "tokens", customInstructions: 1,
     } satisfies HarnessCapabilities,
     getUsage: (id, options) => this.getUsage(id, options),
-    getActivity: (id) => this.getActivity(id),
+    getActivity: (id, options) => this.getActivity(id, options?.principalOnly),
     stopActivity: (id, activity) => this.stopActivity(id, activity),
     steer: (id, request) => this.steer(id, request),
     reconcileInput: (id, request) => this.reconcileInput(id, request),
@@ -352,6 +353,24 @@ export class ClaudeBackend implements Backend {
     });
   }
 
+  async unchangedSubagents(id: string, entries: SubagentCheckpoint[], signal?: AbortSignal) {
+    const conversation = this.get(id);
+    const owned = new Set(await listSubagents(id, { dir: this.directory }));
+    const unchanged: string[] = [];
+    for (const { activityId, checkpoint } of entries) {
+      signal?.throwIfAborted();
+      if (!owned.has(activityId) || conversation.ownedSubagents.has(activityId)
+        || isActiveTask(conversation.translator.activities.get(activityId))) continue;
+      const [index, uuid] = checkpoint.split(":");
+      const offset = Number(index);
+      if (!Number.isSafeInteger(offset) || offset < 0 || !uuid) continue;
+      // The SDK reconstructs the parent-UUID chain. Require the saved row and no successor.
+      const tail = await getSubagentMessages(id, activityId, { dir: this.directory, offset, limit: 2 });
+      if (tail.length === 1 && tail[0]!.uuid === uuid) unchanged.push(activityId);
+    }
+    return unchanged;
+  }
+
   async readSubagentHistory(id: string, activityId: string, cursor?: string) {
     const conversation = this.get(id);
     const activity = conversation.translator.activities.get(activityId);
@@ -361,9 +380,9 @@ export class ClaudeBackend implements Backend {
     const page = await this.childHistory.read({
       sessionId: JSON.stringify([id, activityId]), cursor,
       source: () => this.historySource(conversation, new NativeSubagentHistory(activityId), activityId),
-      processing: async () => isActiveTask(conversation.translator.activities.get(activityId)),
+      processing: async () => conversation.ownedSubagents.has(activityId) || isActiveTask(conversation.translator.activities.get(activityId)),
     });
-    return { events: page.events, processing: page.principalProcessing, nextCursor: page.nextCursor };
+    return { events: page.events, processing: page.principalProcessing, nextCursor: page.nextCursor, checkpoint: page.checkpoint };
   }
 
   private async attach(
@@ -831,14 +850,14 @@ export class ClaudeBackend implements Backend {
     };
   }
 
-  private async getActivity(id: string): Promise<HarnessActivitySnapshot> {
+  private async getActivity(id: string, principalOnly?: boolean): Promise<HarnessActivitySnapshot> {
     if (!this.isConnected()) return { observation: "unavailable", reason: "disconnected" };
     const conversation = this.get(id);
     if (conversation.faulted) return { observation: "unavailable", reason: "gap" };
     return {
-      observation: "available", coverage: "native",
+      observation: "available", coverage: principalOnly ? "partial" : "native",
       observedAt: new Date().toISOString(), principalProcessing: this.processing(conversation),
-      activities: [...conversation.translator.activities.values()].map((activity) => ({ ...activity })),
+      activities: principalOnly ? [] : [...conversation.translator.activities.values()].map((activity) => ({ ...activity })),
     };
   }
 
@@ -911,11 +930,13 @@ export class ClaudeBackend implements Backend {
   ) {
     const translator = new ClaudeEventTranslator(conversation.info.id);
     let hasPrompt = false;
+    let checkpoint: string | undefined;
     for (let offset = 0; ; offset += 200) {
       const page = { dir: this.directory, offset, limit: 200 };
       const messages = activityId === undefined
         ? await getSessionMessages(conversation.info.id, page)
         : await getSubagentMessages(conversation.info.id, activityId, page);
+      if (activityId && messages.length) checkpoint = `${offset + messages.length - 1}:${messages.at(-1)!.uuid}`;
       for (const message of messages) {
         for (const event of translator.history(message, activityId)) {
           hasPrompt ||= event.type === "user.message";
@@ -929,6 +950,7 @@ export class ClaudeBackend implements Backend {
     if (activityId !== undefined && !hasPrompt && !isActiveTask(conversation.translator.activities.get(activityId))) {
       throw new HarnessError("harness_event_gap", "The native Claude child transcript is not available yet.");
     }
+    return checkpoint;
   }
 
   private bindingPath(id: string): string {

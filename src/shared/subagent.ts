@@ -11,6 +11,8 @@ export interface SubagentContext {
   id: string;
 }
 
+export const SUBAGENT_CHECKPOINT_BATCH_SIZE = 250;
+
 export interface SubagentChatSummary {
   id: string;
   parentChatId: string;
@@ -36,6 +38,7 @@ export interface Subagent {
   observation: "connected" | "disconnected" | "unsupported" | "error";
   error?: string;
   unfinishedMessageIds?: string[];
+  historyCheckpoint?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -51,7 +54,13 @@ export interface SubagentList {
   nextCursor?: string;
 }
 
+export interface SubagentCheckpoint {
+  activityId: string;
+  checkpoint: string;
+}
+
 export interface HarnessSubagentHistory {
+  checkpoint?: string;
   events: HarnessEvent[];
   processing: boolean;
   nextCursor?: string;

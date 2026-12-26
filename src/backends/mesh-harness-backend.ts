@@ -9,6 +9,7 @@ import type { MeshPeerRoute } from "@/shared/mesh";
 import type { HarnessControl, HarnessCapabilities, HarnessConversationBinding, HarnessActivitySnapshot, HarnessActivityStopResult, HarnessInputAdmission, HarnessSteerRequest, HarnessInputRecoveryRequest, HarnessCleanupResult } from "@/shared/harness-control";
 import type { HarnessEvent, ProviderImageFileReference } from "@/shared/harness-events";
 import type { HarnessSessionHistory } from "@/shared/harness-history";
+import type { SubagentCheckpoint } from "@/shared/subagent";
 import type { ModelInfo } from "@/contracts";
 import { ModelInfoSchema } from "@/contracts/schemas/model";
 import type { MeshHarnessOperation, MeshHarnessControlEvent } from "@/contracts/schemas/mesh-harness";
@@ -119,7 +120,7 @@ export class MeshHarnessBackend implements Backend {
     const owner = this;
     this.harness = {
       get capabilities(): HarnessCapabilities { return owner.capabilities; },
-      getActivity: (id: string) => this.activity(id),
+      getActivity: (id, options) => this.activity(id, options?.principalOnly),
       getUsage: async (id: string, options?: { forceRefreshLimits?: boolean }) => {
         if (owner.capabilities.usage !== "tokens") {
           throw new HarnessError("harness_unsupported_feature", "Update the Mesh worker to report native token usage.");
@@ -222,6 +223,7 @@ export class MeshHarnessBackend implements Backend {
       if (body.protocolVersion !== connection.protocolVersion || body.requestId !== requestId) throw new HarnessError("harness_request_failed", "The native Mesh response does not match its request.");
       return readMeshPayload(body) as T;
     } catch (error) {
+      if (signal?.aborted && (operation.operation === "subagent-history" || operation.operation === "subagent-checkpoints")) throw signal.reason;
       const failure = error instanceof DomainError ? error
         : new HarnessError("harness_transport_closed", "The native Mesh request could not be completed.", { cause: error });
       throw withHarnessDiagnostic(failure, {
@@ -298,12 +300,22 @@ export class MeshHarnessBackend implements Backend {
     return parsed.data;
   }
 
-  async readSubagentHistory(id: string, activityId: string, cursor?: string) {
+  async readSubagentHistory(id: string, activityId: string, cursor?: string, signal?: AbortSignal) {
     if (!this.sessions.has(id)) throw new HarnessError("harness_session_not_owned", "The conversation is not owned by this native Mesh proxy.");
     if (this.capabilities.subagentHistory !== "completed") {
       throw new HarnessError("harness_unsupported_feature", "Update the Mesh worker to recover subagent transcripts.");
     }
-    return MeshHarnessSubagentHistorySchema.parse(await this.rpc({ operation: "subagent-history", sessionId: id, activityId, cursor }));
+    return MeshHarnessSubagentHistorySchema.parse(await this.rpc({
+      operation: "subagent-history", sessionId: id, activityId, cursor,
+      checkpoint: this.capabilities.subagentCheckpoints === 1 ? true : undefined,
+    }, signal));
+  }
+
+  async unchangedSubagents(id: string, entries: SubagentCheckpoint[], signal?: AbortSignal) {
+    if (!this.sessions.has(id)) throw new HarnessError("harness_session_not_owned", "The conversation is not owned by this native Mesh proxy.");
+    return z.array(z.string()).max(entries.length).parse(await this.rpc({
+      operation: "subagent-checkpoints", sessionId: id, entries,
+    }, signal));
   }
 
   private async adopt(session: AgentSession): Promise<AgentSession> {
@@ -815,14 +827,16 @@ export class MeshHarnessBackend implements Backend {
     }
   }
 
-  private async activity(id: string): Promise<HarnessActivitySnapshot> {
+  private async activity(id: string, principalOnly?: boolean): Promise<HarnessActivitySnapshot> {
     const failure = this.observationFailures.get(id);
     if (failure) return {
       observation: "unavailable",
       reason: failure instanceof DomainError && failure.code === "harness_transport_closed" ? "disconnected" : "gap",
     };
     if (!this.isConnected()) return { observation: "unavailable", reason: "disconnected" };
-    return HarnessConversationStateSchema.shape.activity.unwrap().parse(await this.rpc({ operation: "activity", sessionId: id }));
+    return HarnessConversationStateSchema.shape.activity.unwrap().parse(await this.rpc({
+      operation: "activity", sessionId: id, principalOnly: principalOnly || undefined,
+    }));
   }
   private async stop(id: string, activityId: string): Promise<HarnessActivityStopResult> {
     const result = Stop.parse(await this.rpc({ operation: "stop", sessionId: id, activityId }));

@@ -13,9 +13,11 @@ const PAGE_EVENTS = 512;
 const PAGE_BYTES = 1024 * 1024;
 const CURSOR_TTL_MS = 60_000;
 
+type HistoryPage<TEvent extends HarnessEvent> = HarnessSessionHistory<TEvent> & { checkpoint?: string };
+
 interface HistoryReader<TEvent extends HarnessEvent> {
   sessionId: string;
-  source: AsyncGenerator<TEvent[]>;
+  source: AsyncGenerator<TEvent[], string | void>;
   processing: () => Promise<boolean>;
   pending?: TEvent[];
   cursor?: string;
@@ -33,9 +35,9 @@ export class NativeHistoryReader<TEvent extends HarnessEvent = HarnessHistoryEve
   async read(options: {
     sessionId: string;
     cursor?: string;
-    source: () => AsyncGenerator<TEvent[]>;
+    source: () => AsyncGenerator<TEvent[], string | void>;
     processing: () => Promise<boolean>;
-  }): Promise<HarnessSessionHistory<TEvent>> {
+  }): Promise<HistoryPage<TEvent>> {
     // A fresh scan replaces a paused cursor, never an in-flight page.
     if (!options.cursor && !this.closing) {
       const previous = this.sessions.get(options.sessionId);
@@ -71,15 +73,20 @@ export class NativeHistoryReader<TEvent extends HarnessEvent = HarnessHistoryEve
     return operation;
   }
 
-  private async page(reader: HistoryReader<TEvent>): Promise<HarnessSessionHistory<TEvent>> {
+  private async page(reader: HistoryReader<TEvent>): Promise<HistoryPage<TEvent>> {
     const events: TEvent[] = [];
     let bytes = 0;
     let done = false;
+    let checkpoint: string | undefined;
     try {
       while (!this.closing) {
-        const next = reader.pending ? { done: false, value: reader.pending } : await reader.source.next();
+        const next = reader.pending ? { done: false as const, value: reader.pending } : await reader.source.next();
         reader.pending = undefined;
-        if (next.done) { done = true; break; }
+        if (next.done) {
+          done = true;
+          if (next.value && next.value.length <= 500) checkpoint = next.value;
+          break;
+        }
         const size = Buffer.byteLength(JSON.stringify(next.value));
         if (events.length && (events.length + next.value.length > PAGE_EVENTS || bytes + size > PAGE_BYTES)) {
           reader.pending = next.value;
@@ -93,7 +100,7 @@ export class NativeHistoryReader<TEvent extends HarnessEvent = HarnessHistoryEve
       const principalProcessing = await reader.processing();
       if (done) {
         await this.retire(reader);
-        return { events, principalProcessing };
+        return { events, principalProcessing, ...(checkpoint ? { checkpoint } : {}) };
       }
       const nextCursor = crypto.randomUUID();
       reader.cursor = nextCursor;
