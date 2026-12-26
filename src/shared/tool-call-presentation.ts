@@ -266,9 +266,10 @@ function parseAskUserOptions(value: unknown): AskUserQuestionOption[] {
 }
 
 function parseAskUserQuestionRecord(entry: Record<string, unknown>): AskUserQuestionItem | undefined {
-  const id = getStringField(entry, "id") ?? getStringField(entry, "key");
+  const key = getStringField(entry, "key");
+  const id = getStringField(entry, "id") ?? key;
   const header = getStringField(entry, "header") ?? getStringField(entry, "title");
-  const question = getStringField(entry, "question") ?? getStringField(entry, "description") ?? header;
+  const question = getStringField(entry, "question") ?? getStringField(entry, "description") ?? header ?? key;
   if (!question) {
     return undefined;
   }
