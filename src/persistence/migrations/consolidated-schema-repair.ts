@@ -12,16 +12,7 @@ import {
 
 const log = createLogger("persistence:migrations:consolidated-schema-repair");
 
-type RepairTableName =
-  | "agent_run_transcript_entries"
-  | "chat_transcript_entries"
-  | "execution_hosts"
-  | "mesh_worker_registrations"
-  | "preview_sessions"
-  | "task_transcript_entries"
-  | "workspaces";
-
-const REPAIR_TABLE_NAMES = new Set<RepairTableName>([
+const REPAIR_TABLE_NAMES = [
   "agent_run_transcript_entries",
   "chat_transcript_entries",
   "execution_hosts",
@@ -29,7 +20,9 @@ const REPAIR_TABLE_NAMES = new Set<RepairTableName>([
   "preview_sessions",
   "task_transcript_entries",
   "workspaces",
-]);
+] as const;
+type RepairTableName = (typeof REPAIR_TABLE_NAMES)[number];
+const REPAIR_TABLE_NAME_SET = new Set(REPAIR_TABLE_NAMES);
 
 interface TableColumn {
   name: string;
@@ -92,7 +85,7 @@ function assertIdentifier(value: string): void {
 function assertRepairTableName(
   tableName: string,
 ): asserts tableName is RepairTableName {
-  if (!REPAIR_TABLE_NAMES.has(tableName as RepairTableName)) {
+  if (!REPAIR_TABLE_NAME_SET.has(tableName as RepairTableName)) {
     throw new Error(`Unknown repair table: "${tableName}"`);
   }
   assertIdentifier(tableName);
@@ -121,7 +114,6 @@ function ensureColumn(
   columnName: string,
   definition: string,
 ): void {
-  assertRepairTableName(tableName);
   assertIdentifier(columnName);
   if (!getTableInfo(db, tableName).some((column) => column.name === columnName)) {
     db.run(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${definition}`);
@@ -262,10 +254,7 @@ function repairTranscriptMessageRoles(db: Database): void {
     ensureColumn(db, repair.tableName, "message_role", "TEXT");
     db.run(`
       UPDATE ${repair.tableName}
-      SET message_role = CASE
-        WHEN json_valid(payload) = 1 THEN json_extract(payload, '$.role')
-        ELSE NULL
-      END
+      SET message_role = json_extract(payload, '$.role')
       WHERE kind = 'message'
         AND message_role IS NULL
         AND CASE

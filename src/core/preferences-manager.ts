@@ -38,19 +38,13 @@ import {
 } from "../persistence/preferences";
 import type { SidebarPin } from "@pablozaiden/webapp/contracts";
 import type { PromptTemplate, PromptTemplatePreferences } from "@/shared/prompt-templates";
-import type { QuickChatSettings, TranslationSettings } from "@/shared/preferences";
+import type { LastModelPreference, QuickChatSettings, TranslationSettings } from "@/shared/preferences";
 import { DomainError } from "../domain/domain-error";
 import { workspaceManager } from "./workspace-manager";
 import { workspaceConnections } from "./workspace-connections";
 import { decodeCollaborationResourceReference } from "@/shared/collaboration-reference";
 import { getCollaborationActor, requireResourceOwnerUserId } from "../context/user-context";
 import type { WorkerUpdateMode, WorkerUpdatePreferences } from "@/shared/worker-update";
-
-export interface LastModelPreference {
-  providerID: string;
-  modelID: string;
-  variant?: string;
-}
 
 export interface QuickChatModelRequest {
   workspaceId: string;

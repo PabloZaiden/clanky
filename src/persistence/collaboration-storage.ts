@@ -5,6 +5,7 @@
 import { z } from "zod";
 import { createLogger } from "@pablozaiden/webapp/server";
 import type { CurrentUser } from "@/platform/contracts";
+import { collaborationRoute } from "@/shared/collaboration";
 import type { MeshRelayPeerIdentity } from "@/shared/mesh-relay";
 import { MeshRelayPeerIdentitySchema } from "@/contracts/schemas/mesh-relay";
 import { DomainError } from "../domain/domain-error";
@@ -12,6 +13,17 @@ import { getSqlConnection } from "./database";
 import type { SqlExecutor } from "./sql-connection";
 
 const log = createLogger("persistence:collaboration");
+
+export const CollaborationRouteRowSchema = z.union([
+  z.object({ controller_url: z.string(), relay_url: z.null(), relay_fingerprint: z.null() }),
+  z.object({ controller_url: z.null(), relay_url: z.string(), relay_fingerprint: z.string() }),
+]);
+
+export function decodeCollaborationRoute(row: z.infer<typeof CollaborationRouteRowSchema>) {
+  return collaborationRoute(row.controller_url === null
+    ? { relayUrl: row.relay_url, relayFingerprint: row.relay_fingerprint }
+    : { controllerUrl: row.controller_url });
+}
 
 export function parseCollaborationRecord<T>(schema: z.ZodType<T>, value: unknown): T {
   const parsed = schema.safeParse(value);

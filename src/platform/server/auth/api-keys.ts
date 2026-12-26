@@ -107,11 +107,11 @@ export async function listManagedApiKeys(store: ClankyAccountStore, userId: stri
     .map(summarizeManaged);
 }
 
-export async function revokeManagedApiKey(store: ClankyAccountStore, id: string, userId?: string): Promise<boolean> {
+export async function revokeManagedApiKey(store: ClankyAccountStore, id: string, userId: string): Promise<boolean> {
   const record = (await store.listApiKeys(userId)).find((candidate) =>
     candidate.id === id
     && candidate.kind === "managed"
-    && (userId === undefined || candidate.userId === userId)
+    && candidate.userId === userId
   );
   if (!record) {
     return false;

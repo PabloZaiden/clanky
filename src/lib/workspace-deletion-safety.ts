@@ -23,16 +23,10 @@ function normalizeAbsolutePath(path: string): string | null {
 export function isSafeProvisionedDirectory(sourceDirectory: string, basePath: string): boolean {
   const normalizedSource = normalizeAbsolutePath(sourceDirectory);
   const normalizedBase = normalizeAbsolutePath(basePath);
-  if (!normalizedSource || !normalizedBase) {
+  if (!normalizedSource || !normalizedBase || normalizedBase === "/") {
     return false;
   }
-  if (normalizedSource === "/" || normalizedBase === "/" || normalizedSource === normalizedBase) {
-    return false;
-  }
-  if (!normalizedSource.startsWith(`${normalizedBase.replace(/\/+$/, "")}/`)) {
-    return false;
-  }
-  return normalizedSource.split("/").filter(Boolean).length >= 2;
+  return normalizedSource.startsWith(`${normalizedBase}/`);
 }
 
 export function isAutoProvisionedWorkspace(workspace: Workspace): boolean {

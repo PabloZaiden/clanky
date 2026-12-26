@@ -47,8 +47,6 @@ interface WorkReadSource {
   options?: ResourceReadOptions;
 }
 
-const TABLES = { chat: "chats", automation_run: "automation_runs" } as const;
-
 async function sourceWhere(source: WorkReadSource, db: SqlExecutor): Promise<{ clause: string; values: string[] }> {
   const kind = source.resource === "automation_run" ? "automation-run" : source.resource;
   const expectedOwner = await requireResourcePersistenceUserId(kind, source.id,
@@ -160,7 +158,7 @@ async function workQuery(source: WorkReadSource, db: SqlExecutor): Promise<{ sql
       THEN 1 ELSE 0 END AS "stateAvailable"
   `;
   const transcript = getTranscriptTableConfig(source.resource);
-  const table = TABLES[source.resource];
+  const table = transcript.parentTable;
   const lastUser = `(SELECT MAX(timestamp) FROM ${transcript.entriesTable} entry
     WHERE entry.${transcript.resourceColumn} = ${table}.id AND entry.user_id = ${table}.user_id
       AND entry.kind = 'message' AND entry.message_role = 'user')`;
@@ -182,7 +180,7 @@ async function workQuery(source: WorkReadSource, db: SqlExecutor): Promise<{ sql
       ${run ? "COALESCE(completed_at, started_at, created_at)" : "COALESCE(last_activity_at, created_at)"} AS "lastActivityAt",
       ${lastUser} AS "lastUserMessageAt",
       ${run ? "NULL AS collaboration_creator_json" : collaborationCreatorProjection("chat", db.dialect)}, ${select}
-    FROM ${TABLES[source.resource]} WHERE ${where.clause}
+    FROM ${table} WHERE ${where.clause}
     )
     SELECT * FROM work ${clauses.length ? `WHERE ${clauses.join(" AND ")}` : ""}
     ORDER BY "${source.options?.order === "activity" ? "lastActivityAt" : "createdAt"}" DESC, id DESC

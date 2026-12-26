@@ -7,7 +7,7 @@ import { recordWorkspaceResourceCreation } from "./collaboration-creation";
 import { getWorkspaceAccessAuthority } from "../context/user-context";
 import {
   EXECUTION_HOST_JOIN_COLUMNS,
-  executionHostBindingFromRow,
+  requireExecutionHostBinding,
   resolveExecutionHostBindingId,
 } from "./execution-hosts";
 
@@ -98,7 +98,7 @@ function rowToTerminalSession(row: Record<string, unknown>): TerminalSession {
       directory: row["directory"] as string,
       workspaceExecutionTargetRevision:
         (row["workspace_execution_target_revision"] as number | null) ?? undefined,
-      executionHostBinding: requireExecutionHostBinding(row),
+      executionHostBinding: requireExecutionHostBinding(row, "Terminal session"),
       createdAt: row["created_at"] as string,
       updatedAt: row["updated_at"] as string,
       isPrivate: row["is_private"] === 1,
@@ -109,16 +109,6 @@ function rowToTerminalSession(row: Record<string, unknown>): TerminalSession {
       error: (row["error_message"] as string | null) ?? undefined,
     },
   };
-}
-
-function requireExecutionHostBinding(
-  row: Record<string, unknown>,
-): TerminalSession["config"]["executionHostBinding"] {
-  const binding = executionHostBindingFromRow(row);
-  if (!binding) {
-    throw new Error(`Terminal session ${String(row["id"])} has no execution-host binding`);
-  }
-  return binding;
 }
 
 export async function saveTerminalSession(session: TerminalSession): Promise<void> {

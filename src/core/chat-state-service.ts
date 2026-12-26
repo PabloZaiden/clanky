@@ -342,7 +342,6 @@ export class ChatStateService implements ChatStatePort {
       };
     } = {},
   ): Promise<Chat> {
-    const preserveQueuedMessages = state.queuedMessages === chat.state.queuedMessages;
     const unchangedCollections = state.messages === chat.state.messages
       && state.logs === chat.state.logs && state.toolCalls === chat.state.toolCalls;
     if (state.harness?.inputs !== chat.state.harness?.inputs) {
@@ -389,8 +388,6 @@ export class ChatStateService implements ChatStatePort {
         expectedStatus: options.expectedStatus,
       })
       : await updateChatState(chat.config.id, state, {
-        preserveQueuedMessages,
-        preserveHarnessState: state.harness === chat.state.harness,
         previousState: chat.state,
         transcriptChanges,
         expectedStatus: options.expectedStatus,

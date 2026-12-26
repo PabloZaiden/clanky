@@ -5,11 +5,12 @@
  * credentials are never written to this store.
  */
 
-import type { ProvisioningJob, ProvisioningJobStatus, ProvisioningLogEntry } from "@/shared";
+import { PROVISIONING_JOB_STATUSES, type ProvisioningJob, type ProvisioningJobStatus, type ProvisioningLogEntry } from "@/shared/provisioning";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { getSqlConnection } from "./database";
 import type { SqlExecutor } from "./sql-connection";
 import {
+  EXECUTION_HOST_JOIN_COLUMNS,
   executionHostBindingFromRow,
   resolveExecutionHostBindingId,
 } from "./execution-hosts";
@@ -23,12 +24,10 @@ export interface PersistedProvisioningJob {
 
 interface ProvisioningJobRow {
   id: string;
-  user_id: string;
   config_json: string;
   state_json: string;
   status: string;
   workspace_id: string | null;
-  created_at: string;
   updated_at: string;
   execution_host_revision: number | null;
   execution_host_kind: "local" | "mesh" | null;
@@ -44,26 +43,16 @@ interface ProvisioningLogRow {
   step: ProvisioningLogEntry["step"] | null;
 }
 
-const PROVISIONING_STATUSES = new Set<ProvisioningJobStatus>([
-  "pending",
-  "running",
-  "verifying",
-  "completed",
-  "not_started",
-  "connection_failed",
-  "failed",
-  "cancelled",
-  "interrupted",
-  "unconfirmed",
-]);
+const PROVISIONING_STATUSES = new Set<string>(PROVISIONING_JOB_STATUSES);
 
-const PROVISIONING_JOB_COLUMNS = `
-  job.id, job.user_id, job.config_json, job.state_json, job.status,
-  job.workspace_id, job.created_at, job.updated_at,
-  job.execution_host_revision,
-  execution_host.kind AS execution_host_kind,
-  execution_host.source_id AS execution_host_source_id,
-  execution_host.target_key AS execution_host_target_key
+const PROVISIONING_JOB_SELECT = `
+  SELECT job.id, job.config_json, job.state_json, job.status,
+    job.workspace_id, job.updated_at, job.execution_host_revision,
+    ${EXECUTION_HOST_JOIN_COLUMNS}
+  FROM provisioning_jobs job
+  LEFT JOIN execution_hosts execution_host
+    ON execution_host.id = job.execution_host_id
+    AND execution_host.user_id = job.user_id
 `;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -84,7 +73,7 @@ function parseJson<T>(raw: string, label: string, jobId: string): T | null {
 }
 
 function isProvisioningStatus(value: unknown): value is ProvisioningJobStatus {
-  return typeof value === "string" && PROVISIONING_STATUSES.has(value as ProvisioningJobStatus);
+  return typeof value === "string" && PROVISIONING_STATUSES.has(value);
 }
 
 function parseJobRow(row: ProvisioningJobRow): ProvisioningJob | null {
@@ -202,11 +191,7 @@ async function getLogs(db: SqlExecutor, userId: string, jobId: string): Promise<
 
 function loadJobRow(db: SqlExecutor, userId: string, jobId: string): Promise<ProvisioningJobRow | null> {
   return db.get<ProvisioningJobRow>(`
-    SELECT ${PROVISIONING_JOB_COLUMNS}
-    FROM provisioning_jobs job
-    LEFT JOIN execution_hosts execution_host
-      ON execution_host.id = job.execution_host_id
-      AND execution_host.user_id = job.user_id
+    ${PROVISIONING_JOB_SELECT}
     WHERE job.id = $1 AND job.user_id = $2
   `, [jobId, userId]);
 }
@@ -303,11 +288,7 @@ export function loadProvisioningJob(userId: string, jobId: string): Promise<Pers
 
 export async function listProvisioningJobs(userId: string): Promise<ProvisioningJob[]> {
   const rows = await getSqlConnection().all<ProvisioningJobRow>(`
-    SELECT ${PROVISIONING_JOB_COLUMNS}
-    FROM provisioning_jobs job
-    LEFT JOIN execution_hosts execution_host
-      ON execution_host.id = job.execution_host_id
-      AND execution_host.user_id = job.user_id
+    ${PROVISIONING_JOB_SELECT}
     WHERE job.user_id = $1
     ORDER BY job.updated_at DESC, job.created_at DESC
   `, [userId]);
@@ -330,11 +311,7 @@ export function recoverProvisioningJobs(userId: string): Promise<number> {
 
 async function recoverJobs(db: SqlExecutor, userId: string): Promise<number> {
   const rows = await db.all<ProvisioningJobRow>(`
-    SELECT ${PROVISIONING_JOB_COLUMNS}
-    FROM provisioning_jobs job
-    LEFT JOIN execution_hosts execution_host
-      ON execution_host.id = job.execution_host_id
-      AND execution_host.user_id = job.user_id
+    ${PROVISIONING_JOB_SELECT}
     WHERE job.user_id = $1 AND job.status IN ('pending', 'running', 'verifying', 'interrupted')
   `, [userId]);
   let updated = 0;

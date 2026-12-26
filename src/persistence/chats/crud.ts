@@ -433,16 +433,18 @@ interface RecentChatModelRow {
   last_interaction_at: string;
 }
 
-/**
- * Returns the model of the most recently active standalone workspace chat,
- * including chats currently in Trash (`deleted_at IS NOT NULL`).
- */
-export async function getMostRecentWorkspaceChatModel(
-  workspaceId: string,
-): Promise<RecentWorkspaceChatModel | null> {
-  const db = getSqlConnection();
-  const userId = await requireResourcePersistenceUserId("chat", undefined, workspaceId, db);
-  const row = await db.get<RecentChatModelRow>(`
+function recentChatModelSql(source: "workspace" | "execution_host"): string {
+  const sourceClause = source === "workspace" ? `
+      WHERE chats.workspace_id = $1
+        AND chats.user_id = $2
+        AND chats.source_kind = 'workspace'` : `
+      JOIN execution_hosts host
+        ON host.id = chats.execution_host_id
+       AND host.user_id = chats.user_id
+      WHERE chats.user_id = $1
+        AND chats.source_kind = 'execution_host'
+        AND host.target_key = $2`;
+  return `
     WITH candidates AS (
       SELECT
         chats.id,
@@ -460,11 +462,8 @@ export async function getMostRecentWorkspaceChatModel(
             AND entry.kind = 'message'
             AND entry.message_role = 'user'
         ) AS last_user_message_at
-      FROM chats
-      WHERE chats.workspace_id = $1
-        AND chats.user_id = $2
+      FROM chats${sourceClause}
         AND chats.scope = 'workspace'
-        AND chats.source_kind = 'workspace'
         AND chats.model_provider_id IS NOT NULL
         AND chats.model_provider_id <> ''
         AND chats.model_model_id IS NOT NULL
@@ -491,9 +490,10 @@ export async function getMostRecentWorkspaceChatModel(
     FROM ranked
     ORDER BY last_interaction_at DESC, created_at DESC, id DESC
     LIMIT 1
-  `, [workspaceId, userId]);
+  `;
+}
 
-  if (!row) return null;
+function mapRecentChatModel(row: RecentChatModelRow): RecentWorkspaceChatModel {
   return {
     chatId: row.id,
     model: {
@@ -506,6 +506,19 @@ export async function getMostRecentWorkspaceChatModel(
 }
 
 /**
+ * Returns the model of the most recently active standalone workspace chat,
+ * including chats currently in Trash (`deleted_at IS NOT NULL`).
+ */
+export async function getMostRecentWorkspaceChatModel(
+  workspaceId: string,
+): Promise<RecentWorkspaceChatModel | null> {
+  const db = getSqlConnection();
+  const userId = await requireResourcePersistenceUserId("chat", undefined, workspaceId, db);
+  const row = await db.get<RecentChatModelRow>(recentChatModelSql("workspace"), [workspaceId, userId]);
+  return row ? mapRecentChatModel(row) : null;
+}
+
+/**
  * Returns the provider and model of the most recently active standalone direct
  * chat on an execution host, including chats currently in Trash.
  */
@@ -514,73 +527,13 @@ export async function getMostRecentExecutionHostChatModel(
 ): Promise<RecentExecutionHostChatModel | null> {
   const db = getSqlConnection();
   const userId = await requireResourcePersistenceUserId("chat", undefined, null, db);
-  const row = await db.get<RecentChatModelRow>(`
-    WITH candidates AS (
-      SELECT
-        chats.id,
-        chats.created_at,
-        chats.harness_adapter,
-        chats.model_provider_id,
-        chats.model_model_id,
-        chats.model_variant,
-        chats.last_status_changed_at,
-        (
-          SELECT MAX(entry.timestamp)
-          FROM chat_transcript_entries entry
-          WHERE entry.chat_id = chats.id
-            AND entry.user_id = chats.user_id
-            AND entry.kind = 'message'
-            AND entry.message_role = 'user'
-        ) AS last_user_message_at
-      FROM chats
-      JOIN execution_hosts host
-        ON host.id = chats.execution_host_id
-       AND host.user_id = chats.user_id
-      WHERE chats.user_id = $1
-        AND chats.scope = 'workspace'
-        AND chats.source_kind = 'execution_host'
-        AND host.target_key = $2
-        AND chats.model_provider_id IS NOT NULL
-        AND chats.model_provider_id <> ''
-        AND chats.model_model_id IS NOT NULL
-        AND chats.model_model_id <> ''
-    ),
-    ranked AS (
-      SELECT
-        id,
-        created_at,
-        harness_adapter,
-        model_provider_id,
-        model_model_id,
-        model_variant,
-        ${RECENT_CHAT_LAST_INTERACTION_SQL} AS last_interaction_at
-      FROM candidates
-    )
-    SELECT
-      id,
-      harness_adapter,
-      model_provider_id,
-      model_model_id,
-      model_variant,
-      last_interaction_at
-    FROM ranked
-    ORDER BY last_interaction_at DESC, created_at DESC, id DESC
-    LIMIT 1
-  `, [userId, targetKey]);
+  const row = await db.get<RecentChatModelRow>(recentChatModelSql("execution_host"), [userId, targetKey]);
 
   if (!row) return null;
   const provider = row.harness_adapter && HARNESS_ADAPTER_IDS.includes(row.harness_adapter as HarnessAdapter)
     ? createAgentSettings(row.harness_adapter as HarnessAdapter).provider
     : row.model_provider_id;
   if (!isAgentProvider(provider)) return null;
-  return {
-    chatId: row.id,
-    provider,
-    model: {
-      providerID: row.model_provider_id,
-      modelID: row.model_model_id,
-      variant: row.model_variant ?? "",
-    },
-    lastInteractionAt: row.last_interaction_at,
-  };
+  const { chatId, model, lastInteractionAt } = mapRecentChatModel(row);
+  return { chatId, provider, model, lastInteractionAt };
 }

@@ -12,7 +12,9 @@ import {
 } from "../client-sdk/collaboration/pairing-state";
 import { getSqlConnection } from "./database";
 import type { SqlExecutor } from "./sql-connection";
-import { getCollaborationOwner, parseCollaborationRecord } from "./collaboration-storage";
+import {
+  CollaborationRouteRowSchema, decodeCollaborationRoute, getCollaborationOwner, parseCollaborationRecord,
+} from "./collaboration-storage";
 
 const ConnectionRowSchema = z.object({
   id: z.string(),
@@ -29,10 +31,7 @@ const ConnectionRowSchema = z.object({
   status: z.enum(["pending", "active", "revoked"]),
   created_at: z.string(),
   pending_expires_at: z.string(),
-}).and(z.union([
-  z.object({ controller_url: z.string(), relay_url: z.null(), relay_fingerprint: z.null() }),
-  z.object({ controller_url: z.null(), relay_url: z.string(), relay_fingerprint: z.string() }),
-]));
+}).and(CollaborationRouteRowSchema);
 
 const CONNECTION_METADATA = `
   connection.id, connection.protocol_version, connection.local_user_id, connection.name,
@@ -51,9 +50,7 @@ function decodeConnection(value: unknown): CollaborationConnection {
     controller: { nodeId: row.controller_node_id, publicKey: row.controller_public_key,
       fingerprint: row.controller_fingerprint },
     identity: { nodeId: row.node_id, publicKey: row.public_key, fingerprint: row.fingerprint },
-    ...collaborationRoute(row.controller_url === null
-      ? { relayUrl: row.relay_url, relayFingerprint: row.relay_fingerprint }
-      : { controllerUrl: row.controller_url }),
+    ...decodeCollaborationRoute(row),
     guestId: row.guest_id,
     status: row.status,
     createdAt: row.created_at,

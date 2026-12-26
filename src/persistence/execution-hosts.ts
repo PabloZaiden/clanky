@@ -112,14 +112,6 @@ async function selectExecutionHost(
   return row ? rowToExecutionHost(row) : null;
 }
 
-export function getExecutionHostById(
-  userId: string,
-  hostId: string,
-  db: SqlExecutor = getSqlConnection(),
-): Promise<PersistedExecutionHost | null> {
-  return selectExecutionHost("id = $1 AND user_id = $2", [hostId, userId], db);
-}
-
 export async function getExecutionHostRefsByIds(
   userId: string,
   hostIds: readonly string[],
@@ -144,17 +136,6 @@ export function getExecutionHostByRef(
   );
 }
 
-export function getExecutionHostByTargetKey(
-  userId: string,
-  targetKey: string,
-  db: SqlExecutor = getSqlConnection(),
-): Promise<PersistedExecutionHost | null> {
-  return selectExecutionHost(
-    "user_id = $1 AND target_key = $2",
-    [userId, targetKey], db,
-  );
-}
-
 export async function listExecutionHosts(userId: string): Promise<PersistedExecutionHost[]> {
   const rows = await getSqlConnection().all<ExecutionHostRow>(`
     SELECT
@@ -172,73 +153,50 @@ export async function ensureExecutionHost(
   userId: string,
   ref: ExecutionHostRef,
   targetKey: string,
-  options: {
-    forceRevision?: boolean;
-    runtime?: ExecutionHostRuntimeSnapshot;
-  } = {},
+  options: { runtime: ExecutionHostRuntimeSnapshot },
   transaction?: SqlExecutor,
 ): Promise<PersistedExecutionHost> {
   if (!transaction) {
     return getSqlConnection().transaction((tx) => ensureExecutionHost(userId, ref, targetKey, options, tx));
   }
   const db = transaction;
+  const { runtime } = options;
   const sourceId = getExecutionHostSourceId(ref);
   const existing = await getExecutionHostByRef(userId, ref, db);
   if (existing) {
-    const runtimeChanged = options.runtime !== undefined
-      && JSON.stringify(existing.runtime) !== JSON.stringify(options.runtime);
-    if (
-      existing.targetKey === targetKey
-      && existing.revokedAt === null
-      && options.forceRevision !== true
-      && !runtimeChanged
-    ) {
+    const targetChanged = existing.targetKey !== targetKey || existing.revokedAt !== null;
+    if (!targetChanged && JSON.stringify(existing.runtime) === JSON.stringify(runtime)) {
       return existing;
     }
     const updatedAt = new Date().toISOString();
-    const targetChanged =
-      existing.targetKey !== targetKey
-      || existing.revokedAt !== null
-      || options.forceRevision === true;
     if (targetChanged) invalidateChatMetadataForUser(getSqlConnection(), userId);
-    let updated: ExecutionHostRow | null;
-    if (options.runtime) {
-      updated = await db.get<ExecutionHostRow>(`
-        UPDATE execution_hosts
-        SET target_key = $1,
-            platform_os = $2,
-            platform_architecture = $3,
-            capabilities_json = $4,
-            revoked_at = NULL,
-            revision = revision + $5,
-            updated_at = $6
-        WHERE id = $7 AND user_id = $8
-        RETURNING *
-      `, [
-        targetKey,
-        options.runtime.platform?.os ?? null,
-        options.runtime.platform?.architecture ?? null,
-        JSON.stringify(options.runtime.capabilities),
-        targetChanged ? 1 : 0,
-        updatedAt,
-        existing.id,
-        userId,
-      ]);
-    } else {
-      updated = await db.get<ExecutionHostRow>(`
-        UPDATE execution_hosts
-        SET target_key = $1, revoked_at = NULL, revision = revision + 1, updated_at = $2
-        WHERE id = $3 AND user_id = $4
-        RETURNING *
-      `, [targetKey, updatedAt, existing.id, userId]);
-    }
+    const updated = await db.get<ExecutionHostRow>(`
+      UPDATE execution_hosts
+      SET target_key = $1,
+          platform_os = $2,
+          platform_architecture = $3,
+          capabilities_json = $4,
+          revoked_at = NULL,
+          revision = revision + $5,
+          updated_at = $6
+      WHERE id = $7 AND user_id = $8
+      RETURNING *
+    `, [
+      targetKey,
+      runtime.platform?.os ?? null,
+      runtime.platform?.architecture ?? null,
+      JSON.stringify(runtime.capabilities),
+      targetChanged ? 1 : 0,
+      updatedAt,
+      existing.id,
+      userId,
+    ]);
     if (!updated) throw new Error("The execution host could not be updated.");
     return rowToExecutionHost(updated);
   }
 
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
-  const runtime = options.runtime ?? { platform: null, capabilities: {} };
   const row = await db.get<ExecutionHostRow>(`
     INSERT INTO execution_hosts (
       id, user_id, kind, source_id, target_key,
@@ -366,6 +324,17 @@ export function executionHostBindingFromRow(
     targetKey,
     revision: Math.max(1, Math.floor(revision)),
   };
+}
+
+export function requireExecutionHostBinding(
+  row: Record<string, unknown>,
+  label: string,
+): ExecutionHostBinding {
+  const binding = executionHostBindingFromRow(row);
+  if (!binding) {
+    throw new Error(`${label} ${String(row["id"])} has no execution-host binding`);
+  }
+  return binding;
 }
 
 export const EXECUTION_HOST_JOIN_COLUMNS = `

@@ -108,23 +108,22 @@ async function updateSummaries(
   db: SqlExecutor,
   context: HarnessContext,
   userId: string,
-  row: Pick<UsageRow, "chat_id">,
   currentSourceKey: string | undefined,
 ): Promise<UsageChange> {
   const contexts: HarnessContext[] = [context];
   const runs: UsageChange["runs"] = [];
-  if (row.chat_id) {
+  if (context.id) {
     const summary = summarize(
-      await db.all<UsageRow>("SELECT * FROM harness_usage WHERE user_id = $1 AND chat_id = $2", [userId, row.chat_id]),
+      await db.all<UsageRow>("SELECT * FROM harness_usage WHERE user_id = $1 AND chat_id = $2", [userId, context.id]),
       currentSourceKey,
     );
     const json = JSON.stringify(summary);
     await db.run("UPDATE chats SET usage_json = $1, state_revision = state_revision + 1 WHERE id = $2 AND user_id = $3",
-      [json, row.chat_id, userId]);
+      [json, context.id, userId]);
     runs.push(...await db.all<{ id: string; automationId: string }>(
       `SELECT id, automation_id AS "automationId" FROM automation_runs WHERE chat_id = $1 AND user_id = $2`,
-      [row.chat_id, userId]));
-    await db.run("UPDATE automation_runs SET usage_json = $1 WHERE chat_id = $2 AND user_id = $3", [json, row.chat_id, userId]);
+      [context.id, userId]));
+    await db.run("UPDATE automation_runs SET usage_json = $1 WHERE chat_id = $2 AND user_id = $3", [json, context.id, userId]);
   }
   return { contexts, runs };
 }
@@ -162,7 +161,7 @@ export async function saveHarnessUsage(
       VALUES ($1, $2, $3, $4, 'current')
       ON CONFLICT(user_id, source_key) DO UPDATE SET snapshot_json = excluded.snapshot_json, status = excluded.status`,
       [userId, key, chatId, JSON.stringify(merged)]);
-    return updateSummaries(tx, context, userId, { chat_id: chatId }, key);
+    return updateSummaries(tx, context, userId, key);
   });
   if (result?.contexts.length) invalidateChatMetadata(db, userId, context.id);
   return result;
@@ -182,7 +181,7 @@ export async function markHarnessUsageStale(context: HarnessContext, binding: Ha
     const owner = await tx.get<{ session_binding_json: string | null }>(
       "SELECT session_binding_json FROM chats WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL", [context.id, userId]);
     const current = owner ? parseStoredHarnessBinding(owner.session_binding_json, context.id) : undefined;
-    return updateSummaries(tx, context, userId, row, current ? sourceKey(current) : undefined);
+    return updateSummaries(tx, context, userId, current ? sourceKey(current) : undefined);
   });
   if (result?.contexts.length) invalidateChatMetadata(db, userId, context.id);
   return result;

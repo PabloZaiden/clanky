@@ -9,7 +9,7 @@ import type {
   WorkspaceMcpTransport,
 } from "@/shared/workspace-mcp";
 import { getSqlConnection } from "./database";
-import type { SqlExecutor, SqlParameter } from "./sql-connection";
+import type { SqlParameter } from "./sql-connection";
 
 export interface StoredWorkspaceMcpStdioConfig {
   command: string;
@@ -168,9 +168,8 @@ export function projectWorkspaceMcpServer(stored: StoredWorkspaceMcpServer): Wor
 export async function listWorkspaceMcpServers(
   userId: string,
   workspaceId: string,
-  db: SqlExecutor = getSqlConnection(),
 ): Promise<StoredWorkspaceMcpServer[]> {
-  const rows = await db.all<WorkspaceMcpRow>(
+  const rows = await getSqlConnection().all<WorkspaceMcpRow>(
     `SELECT * FROM workspace_mcp_servers
      WHERE user_id = $1 AND workspace_id = $2
      ORDER BY created_at ASC, id ASC`,
@@ -183,9 +182,8 @@ export async function getWorkspaceMcpServer(
   userId: string,
   workspaceId: string,
   serverId: string,
-  db: SqlExecutor = getSqlConnection(),
 ): Promise<StoredWorkspaceMcpServer | null> {
-  const row = await db.get<WorkspaceMcpRow>(
+  const row = await getSqlConnection().get<WorkspaceMcpRow>(
     `SELECT * FROM workspace_mcp_servers
      WHERE id = $1 AND workspace_id = $2 AND user_id = $3`,
     [serverId, workspaceId, userId],
@@ -193,11 +191,29 @@ export async function getWorkspaceMcpServer(
   return row ? rowToStored(row) : null;
 }
 
+function serverParameters(record: StoredWorkspaceMcpServer): SqlParameter[] {
+  return [
+    record.name,
+    record.transport,
+    record.url,
+    record.stdioConfig ? JSON.stringify(record.stdioConfig) : null,
+    record.enabled ? 1 : 0,
+    record.authMode,
+    record.oauthConfig ? JSON.stringify(record.oauthConfig) : null,
+    record.credentials ? JSON.stringify(record.credentials) : null,
+    record.tokenVersion,
+    record.tokenExpiresAt ?? null,
+    record.status,
+    record.lastError ?? null,
+    record.lastVerifiedAt ?? null,
+    JSON.stringify(record.tools),
+  ];
+}
+
 export async function createWorkspaceMcpServer(
   record: StoredWorkspaceMcpServer,
-  db: SqlExecutor = getSqlConnection(),
 ): Promise<StoredWorkspaceMcpServer> {
-  const row = await db.get<WorkspaceMcpRow>(
+  const row = await getSqlConnection().get<WorkspaceMcpRow>(
     `INSERT INTO workspace_mcp_servers (
       id, workspace_id, user_id, name, transport, url, stdio_config_json, enabled, auth_mode,
       oauth_config_json, credentials_json, token_version, token_expires_at,
@@ -211,20 +227,7 @@ export async function createWorkspaceMcpServer(
       record.id,
       record.workspaceId,
       record.userId,
-      record.name,
-      record.transport,
-      record.url,
-      record.stdioConfig ? JSON.stringify(record.stdioConfig) : null,
-      record.enabled ? 1 : 0,
-      record.authMode,
-      record.oauthConfig ? JSON.stringify(record.oauthConfig) : null,
-      record.credentials ? JSON.stringify(record.credentials) : null,
-      record.tokenVersion,
-      record.tokenExpiresAt ?? null,
-      record.status,
-      record.lastError ?? null,
-      record.lastVerifiedAt ?? null,
-      JSON.stringify(record.tools),
+      ...serverParameters(record),
       record.createdAt,
       record.updatedAt,
     ],
@@ -248,8 +251,8 @@ export async function updateWorkspaceMcpServerMetadata(params: {
   enabled: boolean;
   oauthConfig?: WorkspaceMcpOAuthConfig;
   updatedAt: string;
-}, db: SqlExecutor = getSqlConnection()): Promise<StoredWorkspaceMcpServer | null> {
-  const row = await db.get<WorkspaceMcpRow>(
+}): Promise<StoredWorkspaceMcpServer | null> {
+  const row = await getSqlConnection().get<WorkspaceMcpRow>(
     `UPDATE workspace_mcp_servers SET
       name = $1,
       transport = $2,
@@ -285,13 +288,12 @@ export async function updateWorkspaceMcpServerOAuthConfig(params: {
   serverId: string;
   oauthConfig?: WorkspaceMcpOAuthConfig;
   updatedAt: string;
-}, db: SqlExecutor = getSqlConnection()): Promise<StoredWorkspaceMcpServer | null> {
-  const row = await db.get<WorkspaceMcpRow>(
+}): Promise<void> {
+  await getSqlConnection().run(
     `UPDATE workspace_mcp_servers SET
       oauth_config_json = $1,
       updated_at = $2
-     WHERE id = $3 AND workspace_id = $4 AND user_id = $5
-     RETURNING *`,
+     WHERE id = $3 AND workspace_id = $4 AND user_id = $5`,
     [
       params.oauthConfig ? JSON.stringify(params.oauthConfig) : null,
       params.updatedAt,
@@ -300,7 +302,6 @@ export async function updateWorkspaceMcpServerOAuthConfig(params: {
       params.userId,
     ],
   );
-  return row ? rowToStored(row) : null;
 }
 
 /**
@@ -318,7 +319,7 @@ export async function updateWorkspaceMcpServerStatus(params: {
   tools?: WorkspaceMcpToolSummary[];
   expectedTokenVersion?: number;
   updatedAt: string;
-}, db: SqlExecutor = getSqlConnection()): Promise<StoredWorkspaceMcpServer | null> {
+}): Promise<StoredWorkspaceMcpServer | null> {
   const setClauses = [
     "status = $1",
     "last_error = $2",
@@ -346,7 +347,7 @@ export async function updateWorkspaceMcpServerStatus(params: {
     values.push(params.expectedTokenVersion);
     where += ` AND token_version = $${values.length}`;
   }
-  const row = await db.get<WorkspaceMcpRow>(
+  const row = await getSqlConnection().get<WorkspaceMcpRow>(
     `UPDATE workspace_mcp_servers SET ${setClauses.join(", ")} WHERE ${where} RETURNING *`,
     values,
   );
@@ -359,9 +360,8 @@ export async function updateWorkspaceMcpServerStatus(params: {
 export async function saveWorkspaceMcpServerWithVersionCheck(
   record: StoredWorkspaceMcpServer,
   expectedTokenVersion: number,
-  db: SqlExecutor = getSqlConnection(),
 ): Promise<StoredWorkspaceMcpServer | null> {
-  const row = await db.get<WorkspaceMcpRow>(
+  const row = await getSqlConnection().get<WorkspaceMcpRow>(
     `UPDATE workspace_mcp_servers SET
       name = $1,
       transport = $2,
@@ -381,20 +381,7 @@ export async function saveWorkspaceMcpServerWithVersionCheck(
      WHERE id = $16 AND workspace_id = $17 AND user_id = $18 AND token_version = $19
      RETURNING *`,
     [
-      record.name,
-      record.transport,
-      record.url,
-      record.stdioConfig ? JSON.stringify(record.stdioConfig) : null,
-      record.enabled ? 1 : 0,
-      record.authMode,
-      record.oauthConfig ? JSON.stringify(record.oauthConfig) : null,
-      record.credentials ? JSON.stringify(record.credentials) : null,
-      record.tokenVersion,
-      record.tokenExpiresAt ?? null,
-      record.status,
-      record.lastError ?? null,
-      record.lastVerifiedAt ?? null,
-      JSON.stringify(record.tools),
+      ...serverParameters(record),
       record.updatedAt,
       record.id,
       record.workspaceId,
@@ -418,8 +405,8 @@ export async function compareAndSwapWorkspaceMcpTokens(params: {
   status: WorkspaceMcpStatus;
   lastError?: string;
   updatedAt: string;
-}, db: SqlExecutor = getSqlConnection()): Promise<StoredWorkspaceMcpServer | null> {
-  const row = await db.get<WorkspaceMcpRow>(
+}): Promise<StoredWorkspaceMcpServer | null> {
+  const row = await getSqlConnection().get<WorkspaceMcpRow>(
     `UPDATE workspace_mcp_servers SET
       credentials_json = $1,
       token_version = token_version + 1,
@@ -448,9 +435,8 @@ export async function deleteWorkspaceMcpServer(
   userId: string,
   workspaceId: string,
   serverId: string,
-  db: SqlExecutor = getSqlConnection(),
 ): Promise<boolean> {
-  const result = await db.run(
+  const result = await getSqlConnection().run(
     `DELETE FROM workspace_mcp_servers
      WHERE id = $1 AND workspace_id = $2 AND user_id = $3`,
     [serverId, workspaceId, userId],

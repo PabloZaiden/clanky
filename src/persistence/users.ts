@@ -1,15 +1,8 @@
 import type { CurrentUser, WebAppUserRole } from "@/platform/contracts";
+import { toCurrentUser } from "@/platform/current-user";
 import { getSqlExecutor } from "./database";
 
-export function toCurrentUser(row: { id: string; username: string; role: WebAppUserRole }): CurrentUser {
-  return {
-    id: row.id,
-    username: row.username,
-    role: row.role,
-    isOwner: row.role === "owner",
-    isAdmin: row.role === "owner" || row.role === "admin",
-  };
-}
+export { toCurrentUser };
 
 export async function listActiveUsers(): Promise<CurrentUser[]> {
   const rows = await getSqlExecutor().all<{ id: string; username: string; role: WebAppUserRole }>(`

@@ -5,7 +5,7 @@ import { SidebarPinsSchema } from "@/contracts/schemas/sidebar-pins";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { requirePersistenceUserId } from "./ownership";
 import { DEFAULT_QUICK_CHAT_SETTINGS, DEFAULT_SCHEDULER_TIMEZONE, isValidIanaTimeZone, type QuickChatSettings } from "@/shared/preferences";
-import { DEFAULT_TRANSLATION_SETTINGS, type TranslationSettings } from "@/shared/preferences";
+import { DEFAULT_TRANSLATION_SETTINGS, type LastModelPreference, type TranslationSettings } from "@/shared/preferences";
 import {
   normalizeQuickChatSettings,
   PromptTemplateListSchema,
@@ -171,37 +171,7 @@ export async function setControlApprovalRequired(required: boolean): Promise<voi
  */
 export const DEFAULT_FILE_EXPLORER_FULL_TREE = true;
 
-/**
- * User preferences structure.
- */
-export interface UserPreferences {
-  /** Last used model selection */
-  lastModel?: {
-    providerID: string;
-    modelID: string;
-    /** Model variant (e.g., "thinking"). Empty string or undefined for default. */
-    variant?: string;
-  };
-  /** Last used working directory */
-  lastDirectory?: string;
-  /** GitHub username used to prefill automatic workspace repository URLs */
-  githubUsername?: string;
-  /** Whether markdown rendering is enabled (defaults to true) */
-  markdownRenderingEnabled?: boolean;
-  /** Whether the file explorer loads the entire tree in one request (defaults to true) */
-  fileExplorerFullTreeEnabled?: boolean;
-  /** Quick chat workspace/model settings */
-  quickChatSettings?: QuickChatSettings;
-  /** IANA timezone used by schedules such as Automations */
-  schedulerTimezone?: string;
-  workerUpdates?: WorkerUpdatePreferences;
-}
-
 export async function getWorkerUpdatePreferences(): Promise<WorkerUpdatePreferences> {
-  return readWorkerUpdatePreferences();
-}
-
-async function readWorkerUpdatePreferences(): Promise<WorkerUpdatePreferences> {
   const raw = await getPreference("workerUpdates");
   if (raw === null) return { mode: "default", defaultChannel: "stable" };
   try {
@@ -212,7 +182,7 @@ async function readWorkerUpdatePreferences(): Promise<WorkerUpdatePreferences> {
 }
 
 export async function rememberWorkerUpdateMode(mode: WorkerUpdateMode): Promise<void> {
-  const previous = await readWorkerUpdatePreferences();
+  const previous = await getWorkerUpdatePreferences();
   await setPreference("workerUpdates", JSON.stringify({
     mode,
     defaultChannel: mode === "default" ? previous.defaultChannel : mode,
@@ -246,7 +216,7 @@ async function deletePreference(key: string, db: SqlExecutor = getSqlConnection(
   log.trace("Preference deleted", { key });
 }
 
-export async function getLastModel(): Promise<UserPreferences["lastModel"]> {
+export async function getLastModel(): Promise<LastModelPreference | undefined> {
   log.debug("Getting last model preference");
   const lastModelJson = await getPreference("lastModel");
   if (!lastModelJson) {
@@ -264,11 +234,7 @@ export async function getLastModel(): Promise<UserPreferences["lastModel"]> {
   }
 }
 
-export async function setLastModel(model: {
-  providerID: string;
-  modelID: string;
-  variant?: string;
-}): Promise<void> {
+export async function setLastModel(model: LastModelPreference): Promise<void> {
   log.debug("Setting last model preference", { providerID: model.providerID, modelID: model.modelID, variant: model.variant });
   await setPreference("lastModel", JSON.stringify(model));
 }

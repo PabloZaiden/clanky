@@ -8,6 +8,7 @@ import { requireResourcePersistenceUserId } from "../ownership";
 import type { SqlExecutor, SqlParameter } from "../sql-connection";
 import {
   executionHostBindingFromRow,
+  requireExecutionHostBinding,
   resolveExecutionHostBindingId,
 } from "../execution-hosts";
 
@@ -51,6 +52,7 @@ export async function workspaceToRow(workspace: Workspace, db: SqlExecutor): Pro
 
 export function rowToWorkspace(row: Record<string, unknown>): Workspace {
   const workspaceIcon = rowToWorkspaceIcon(row);
+  const provisioningHostBinding = executionHostBindingFromRow(row, "provisioning_host");
   return {
     id: row["id"] as string,
     name: row["name"] as string,
@@ -68,10 +70,8 @@ export function rowToWorkspace(row: Record<string, unknown>): Workspace {
     executionTargetRevision: typeof row["execution_target_revision"] === "number"
       ? Math.max(1, Math.floor(row["execution_target_revision"] as number))
       : 1,
-    executionHostBinding: requireExecutionHostBinding(row),
-    ...(executionHostBindingFromRow(row, "provisioning_host")
-      ? { provisioningHostBinding: executionHostBindingFromRow(row, "provisioning_host")! }
-      : {}),
+    executionHostBinding: requireExecutionHostBinding(row, "Workspace"),
+    ...(provisioningHostBinding ? { provisioningHostBinding } : {}),
     serverSettings: parseServerSettings(row["server_settings"] as string | null),
     createdAt: row["created_at"] as string,
     updatedAt: row["updated_at"] as string,
@@ -98,14 +98,4 @@ function rowToWorkspaceIcon(
     return undefined;
   }
   return { mimeType, updatedAt };
-}
-
-function requireExecutionHostBinding(
-  row: Record<string, unknown>,
-): Workspace["executionHostBinding"] {
-  const binding = executionHostBindingFromRow(row);
-  if (!binding) {
-    throw new Error(`Workspace ${String(row["id"])} has no execution-host binding`);
-  }
-  return binding;
 }

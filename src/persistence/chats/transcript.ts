@@ -6,16 +6,31 @@ import type {
   PersistedMessage,
   ToolCallRecord,
 } from "@/shared";
-import type { TranscriptStorageCursor, TranscriptStoragePage } from "../transcripts/types";
+import type { HarnessQuestionRequest } from "@/shared/harness-questions";
+import { projectQuestionMessages } from "@/shared/question-transcript";
+import { createTranscriptChangeSet } from "@/shared/chat-transcript";
+import type { TranscriptMeta, TranscriptStorageCursor, TranscriptStoragePage } from "../transcripts/types";
 import { getSqlConnection } from "../database";
 import { requireResourcePersistenceUserId } from "../ownership";
 import { chatTranscriptStore } from "../transcripts/chat-store";
-import type { TranscriptMeta } from "../transcripts/types";
 
-export type ChatTranscriptMeta = TranscriptMeta;
-
-export function getChatTranscriptMeta(chatId: string): Promise<ChatTranscriptMeta | null> {
+export function getChatTranscriptMeta(chatId: string): Promise<TranscriptMeta | null> {
   return chatTranscriptStore.getMeta(chatId);
+}
+
+export async function syncQuestionMessagesInTransaction(
+  tx: SqlExecutor,
+  chatId: string,
+  userId: string,
+  questions: HarnessQuestionRequest[] | undefined,
+): Promise<void> {
+  if (!questions?.some((question) => question.transcript)) return;
+  const transcript = await chatTranscriptStore.hydrateForUser(chatId, userId, tx);
+  const updates = projectQuestionMessages(transcript.messages, questions);
+  await chatTranscriptStore.applyChangeSetInTransaction(tx, chatId, userId, createTranscriptChangeSet(
+    transcript,
+    updates.map((message) => ({ id: message.id, kind: "message", timestamp: message.timestamp, payload: message })),
+  ));
 }
 
 export async function hasSingleChatUserMessage(chatId: string): Promise<boolean> {

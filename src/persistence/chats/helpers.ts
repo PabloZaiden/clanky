@@ -171,17 +171,14 @@ const CHAT_STATE_ENCODERS = {
   startupStage: (state: ChatState) => ({ startup_stage: state.startupStage ?? null }),
 } satisfies Record<PersistedChatStateField, (state: ChatState) => Record<string, string | number | null>>;
 
-export function chatStateToRow(state: ChatState, options: {
-  previousState?: ChatState;
-  preserveHarnessState?: boolean;
-  preserveQueuedMessages?: boolean;
-} = {}): { row: Record<string, string | number | null>; fields: ReadonlySet<PersistedChatStateField> } {
+export function chatStateToRow(
+  state: ChatState,
+  previousState?: ChatState,
+): { row: Record<string, string | number | null>; fields: ReadonlySet<PersistedChatStateField> } {
   const row: Record<string, string | number | null> = {};
   const fields = new Set<PersistedChatStateField>();
   for (const field of Object.keys(CHAT_STATE_ENCODERS) as PersistedChatStateField[]) {
-    if (field === "harness" && options.preserveHarnessState
-      || field === "queuedMessages" && options.preserveQueuedMessages
-      || options.previousState && state[field] === options.previousState[field]) continue;
+    if (previousState && state[field] === previousState[field]) continue;
     Object.assign(row, CHAT_STATE_ENCODERS[field](state));
     fields.add(field);
   }

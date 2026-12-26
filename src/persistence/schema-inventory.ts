@@ -206,10 +206,6 @@ export function getFreshSchemaTableNames(): readonly string[] {
   return FRESH_SCHEMA_TABLE_NAMES;
 }
 
-export function getIntrospectableTableNames(): readonly string[] {
-  return INTROSPECTABLE_TABLE_NAMES;
-}
-
 export function getResettableTableNames(): readonly string[] {
   return RESETTABLE_TABLE_NAMES;
 }

@@ -4,12 +4,11 @@
 
 import { z } from "zod";
 import type { CollaborationGuestAccess, CollaborationRevocation, CollaborationWorkspacePermission } from "@/shared/collaboration";
-import { collaborationRoute } from "@/shared/collaboration";
 import { CollaborationGuestGrantSchema, CollaborationWorkspacePermissionSchema } from "@/contracts/schemas/collaboration";
 import { DomainError } from "../domain/domain-error";
 import { getSqlConnection } from "./database";
 import type { SqlExecutor } from "./sql-connection";
-import { parseCollaborationRecord } from "./collaboration-storage";
+import { CollaborationRouteRowSchema, decodeCollaborationRoute, parseCollaborationRecord } from "./collaboration-storage";
 import { maybeDiscardLocalLegacyMeshSigningKey } from "./mesh-node-identity";
 
 const GuestRowSchema = z.object({
@@ -23,10 +22,7 @@ const GuestRowSchema = z.object({
   created_at: z.string(),
   revoked_at: z.string().nullable(),
   all_workspaces_admin: z.union([z.literal(0), z.literal(1)]),
-}).and(z.union([
-  z.object({ controller_url: z.string(), relay_url: z.null(), relay_fingerprint: z.null() }),
-  z.object({ controller_url: z.null(), relay_url: z.string(), relay_fingerprint: z.string() }),
-]));
+}).and(CollaborationRouteRowSchema);
 
 async function decodeGuest(value: unknown, db: SqlExecutor): Promise<CollaborationGuestAccess> {
   const row = parseCollaborationRecord(GuestRowSchema, value);
@@ -50,9 +46,7 @@ async function decodeGuest(value: unknown, db: SqlExecutor): Promise<Collaborati
     ownerUsername: row.owner_username,
     identity: { nodeId: row.node_id, publicKey: row.public_key, fingerprint: row.fingerprint },
     name: row.name,
-    ...collaborationRoute(row.controller_url === null
-      ? { relayUrl: row.relay_url, relayFingerprint: row.relay_fingerprint }
-      : { controllerUrl: row.controller_url }),
+    ...decodeCollaborationRoute(row),
     workspaceIds: row.revoked_at ? [] : workspaceIds,
     createdAt: row.created_at,
     revokedAt: row.revoked_at,

@@ -16,8 +16,7 @@ import { chatMetadataColumns } from "./crud";
 import { rowToChat } from "./helpers";
 import { closeOpenQuestions } from "@/shared/harness-questions";
 import { getNamedToolKind } from "@/shared/tool-call-presentation";
-import { projectQuestionMessages } from "@/shared/question-transcript";
-import { createTranscriptChangeSet } from "@/shared/chat-transcript";
+import { syncQuestionMessagesInTransaction } from "./transcript";
 import type { TranscriptChangeSet } from "@/shared/chat-transcript";
 import { chatTranscriptStore } from "../transcripts/chat-store";
 import { invalidateChatMetadata } from "./metadata-cache";
@@ -105,14 +104,11 @@ export async function listChatTrash(options: ChatTrashQuery): Promise<ChatTrashP
     ORDER BY chat.deleted_at DESC, chat.id DESC LIMIT $${values.length}
   `, values);
   const hasMore = rows.length > options.limit;
-  const items = rows.slice(0, options.limit).map((row) => {
-    const item = row;
-    return {
-      ...item,
-      isPrivate: Boolean(item.isPrivate),
-      expiresAt: new Date(Date.parse(item.deletedAt) + CHAT_TRASH_RETENTION_MS).toISOString(),
-    };
-  });
+  const items = rows.slice(0, options.limit).map((item) => ({
+    ...item,
+    isPrivate: Boolean(item.isPrivate),
+    expiresAt: new Date(Date.parse(item.deletedAt) + CHAT_TRASH_RETENTION_MS).toISOString(),
+  }));
   const last = items.at(-1);
   return {
     items,
@@ -141,14 +137,7 @@ export async function markChatTrashed(
     }
     const now = options.deletedAt ?? new Date().toISOString();
     const questions = closeOpenQuestions(chat.state.harness?.questions, "cancelled", { includeQueued: true });
-    if (questions?.some((question) => question.transcript)) {
-      const transcript = await chatTranscriptStore.hydrateForUser(chatId, userId, tx);
-      const updates = projectQuestionMessages(transcript.messages, questions);
-      await chatTranscriptStore.applyChangeSetInTransaction(tx, chatId, userId, createTranscriptChangeSet(
-        transcript,
-        updates.map((message) => ({ id: message.id, kind: "message", timestamp: message.timestamp, payload: message })),
-      ));
-    }
+    await syncQuestionMessagesInTransaction(tx, chatId, userId, questions);
     const harness = chat.state.harness
       ? { ...chat.state.harness, questions, inputs: [], activeTurnAttachmentBytes: 0 }
       : undefined;

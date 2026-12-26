@@ -5,22 +5,19 @@
  * public identity helpers or replicated to another node.
  */
 
-import {
-  createHash,
-  createPrivateKey,
-  createPublicKey,
-  type KeyObject,
-} from "node:crypto";
+import { createPrivateKey, type KeyObject } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createLogger } from "@pablozaiden/webapp/server";
 import { DomainError } from "../domain/domain-error";
 import {
+  assertPrivateMatchesPublicKey,
   createP384KeyPair,
   createSigningKeyMigrationProof,
   getEncryptionKeyAlgorithm,
   getSigningKeyAlgorithm,
+  getSpkiFingerprint,
   SigningKeyMigrationProofSchema,
   signPayloadWithKey,
   verifyPayloadSignatureWithKey,
@@ -47,7 +44,7 @@ import { getSqlExecutor } from "./database";
 const log = createLogger("persistence:mesh-node-identity");
 const IDENTITY_FILE_VERSION = 1;
 const IDENTITY_FILE_NAME = "node-identity.json";
-let identityMutationTail: Promise<void> = Promise.resolve();
+const withIdentityMutation = createMeshIdentityMutationQueue();
 
 function getDefaultExecutionCapabilities(): ExecutionHostCapabilities {
   return createExecutionHostRuntimeSnapshot(
@@ -56,18 +53,19 @@ function getDefaultExecutionCapabilities(): ExecutionHostCapabilities {
   ).capabilities;
 }
 
-async function withIdentityMutation<T>(operation: () => Promise<T>): Promise<T> {
-  const previousMutation = identityMutationTail;
-  let releaseMutation: () => void = () => {};
-  identityMutationTail = new Promise<void>((resolve) => {
-    releaseMutation = resolve;
-  });
-  await previousMutation;
-  try {
-    return await operation();
-  } finally {
-    releaseMutation();
-  }
+export function createMeshIdentityMutationQueue() {
+  let tail = Promise.resolve();
+  return async <T>(operation: () => Promise<T>): Promise<T> => {
+    const previous = tail;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    tail = promise;
+    await previous;
+    try {
+      return await operation();
+    } finally {
+      resolve();
+    }
+  };
 }
 
 interface StoredLegacyMeshSigningIdentity {
@@ -92,13 +90,10 @@ export interface LocalMeshSigningMigrationState {
   legacy: {
     publicKey: string;
     fingerprint: string;
-    algorithm: SigningKeyAlgorithm;
     migrationProof: SigningKeyMigrationProof;
   } | null;
-  encryptionAlgorithm: EncryptionKeyAlgorithm;
   legacyEncryption: {
     publicKey: string;
-    algorithm: EncryptionKeyAlgorithm;
   } | null;
 }
 
@@ -198,7 +193,6 @@ function parseExecutionConfiguration(
       !isAgentProvider(providerID)
       || typeof modelID !== "string"
       || typeof variant !== "string"
-      || !providerID.trim()
       || !modelID.trim()
     ) {
       throw new DomainError(
@@ -238,10 +232,6 @@ function parseExecutionConfiguration(
     capabilities: parseExecutionCapabilities(record["capabilities"]),
     revision: record["revision"],
   };
-}
-
-function asPem(value: string | Buffer): string {
-  return typeof value === "string" ? value : value.toString("utf8");
 }
 
 function createMeshEncryptionKeyPair(): {
@@ -286,9 +276,7 @@ export function getMeshSigningKeyAlgorithm(publicKey: string): SigningKeyAlgorit
 }
 
 export function getMeshNodeFingerprint(publicKey: string): string {
-  const key = createPublicKey(publicKey);
-  const der = key.export({ format: "der", type: "spki" });
-  return `sha256:${createHash("sha256").update(der).digest("hex")}`;
+  return getSpkiFingerprint(publicKey);
 }
 
 export function normalizeMeshInstanceName(value: string): string {
@@ -352,7 +340,7 @@ function parseStoredIdentity(raw: string): StoredMeshNodeIdentity {
     throw new DomainError("mesh_node_identity_invalid", "The stored mesh node encryption keys are invalid.");
   }
 
-  const identity: StoredMeshNodeIdentity = {
+  const base: Omit<StoredMeshNodeIdentity, "execution" | "createdAt" | "updatedAt"> = {
     version: record["version"],
     nodeId: record["nodeId"],
     instanceName: null,
@@ -363,17 +351,6 @@ function parseStoredIdentity(raw: string): StoredMeshNodeIdentity {
     fingerprint: record["fingerprint"],
     encryptionPublicKey: record["encryptionPublicKey"],
     encryptionPrivateKey: record["encryptionPrivateKey"],
-    execution: createDefaultExecutionNodeConfiguration(
-      typeof record["instanceName"] === "string"
-        ? record["instanceName"]
-        : "This Clanky instance",
-      typeof record["meshEndpoint"] === "string"
-        ? record["meshEndpoint"]
-        : null,
-      getDefaultExecutionCapabilities(),
-    ),
-    createdAt: record["createdAt"],
-    updatedAt: record["updatedAt"],
   };
 
   if (
@@ -384,7 +361,7 @@ function parseStoredIdentity(raw: string): StoredMeshNodeIdentity {
     throw new DomainError("mesh_node_identity_invalid", "The stored mesh instance name is invalid.");
   }
   if (typeof record["instanceName"] === "string") {
-    identity.instanceName = normalizeMeshInstanceName(record["instanceName"]);
+    base.instanceName = normalizeMeshInstanceName(record["instanceName"]);
   }
   if (
     record["meshEndpoint"] !== undefined
@@ -394,20 +371,25 @@ function parseStoredIdentity(raw: string): StoredMeshNodeIdentity {
     throw new DomainError("mesh_node_identity_invalid", "The stored Mesh endpoint is invalid.");
   }
   if (typeof record["meshEndpoint"] === "string") {
-    identity.meshEndpoint = record["meshEndpoint"].trim() || null;
+    base.meshEndpoint = record["meshEndpoint"].trim() || null;
   }
   const managedEndpoint = record["managedMeshEndpoint"];
   if (managedEndpoint !== undefined && managedEndpoint !== null) {
-    if (typeof managedEndpoint !== "string" || managedEndpoint !== identity.meshEndpoint) {
+    if (typeof managedEndpoint !== "string" || managedEndpoint !== base.meshEndpoint) {
       throw new DomainError("mesh_node_identity_invalid", "The stored managed Mesh endpoint is invalid.");
     }
-    identity.managedMeshEndpoint = managedEndpoint;
+    base.managedMeshEndpoint = managedEndpoint;
   }
-  identity.execution = parseExecutionConfiguration(
-    record["execution"],
-    identity.instanceName ?? "This Clanky instance",
-    identity.meshEndpoint,
-  );
+  const identity: StoredMeshNodeIdentity = {
+    ...base,
+    execution: parseExecutionConfiguration(
+      record["execution"],
+      base.instanceName ?? "This Clanky instance",
+      base.meshEndpoint,
+    ),
+    createdAt: record["createdAt"],
+    updatedAt: record["updatedAt"],
+  };
 
   if (identity.version !== IDENTITY_FILE_VERSION) {
     throw new DomainError("mesh_node_identity_version_unsupported", "The stored mesh node identity version is unsupported.", {
@@ -418,11 +400,7 @@ function parseStoredIdentity(raw: string): StoredMeshNodeIdentity {
   let derivedFingerprint: string;
   try {
     derivedFingerprint = getMeshNodeFingerprint(identity.publicKey);
-    const privateKey = createPrivateKey(identity.privateKey);
-    const derivedPublicKey = asPem(createPublicKey(privateKey).export({ format: "pem", type: "spki" }));
-    if (getMeshNodeFingerprint(derivedPublicKey) !== derivedFingerprint) {
-      throw new Error("private and public keys do not match");
-    }
+    assertPrivateMatchesPublicKey(identity.privateKey, identity.publicKey);
   } catch (error) {
     throw new DomainError("mesh_node_identity_invalid", "The stored mesh node identity keys are invalid.", {
       cause: error,
@@ -450,11 +428,9 @@ function parseStoredIdentity(raw: string): StoredMeshNodeIdentity {
     }
     try {
       const legacyFp = getMeshNodeFingerprint(legacyRecord["publicKey"]);
-      const legacyPriv = createPrivateKey(legacyRecord["privateKey"]);
-      const legacyDerivedPub = asPem(createPublicKey(legacyPriv).export({ format: "pem", type: "spki" }));
+      assertPrivateMatchesPublicKey(legacyRecord["privateKey"], legacyRecord["publicKey"]);
       if (
         legacyFp !== legacyRecord["fingerprint"]
-        || getMeshNodeFingerprint(legacyDerivedPub) !== legacyFp
         || getMeshSigningKeyAlgorithm(legacyRecord["publicKey"]) !== "ed25519"
         || getMeshSigningKeyAlgorithm(identity.publicKey) !== "p384"
       ) {
@@ -481,15 +457,7 @@ function parseStoredIdentity(raw: string): StoredMeshNodeIdentity {
 
   getMeshEncryptionKeyAlgorithm(identity.encryptionPublicKey);
   try {
-    const privateKey = createPrivateKey(identity.encryptionPrivateKey);
-    const derivedPublicKey = createPublicKey(privateKey).export({ format: "der", type: "spki" });
-    const expectedPublicKey = createPublicKey(identity.encryptionPublicKey).export({
-      format: "der",
-      type: "spki",
-    });
-    if (!Buffer.from(derivedPublicKey).equals(Buffer.from(expectedPublicKey))) {
-      throw new Error("mesh encryption private and public keys do not match");
-    }
+    assertPrivateMatchesPublicKey(identity.encryptionPrivateKey, identity.encryptionPublicKey);
   } catch (error) {
     throw new DomainError(
       "mesh_node_identity_invalid",
@@ -511,12 +479,7 @@ function parseStoredIdentity(raw: string): StoredMeshNodeIdentity {
       if (legacyAlg === "p384" || getMeshEncryptionKeyAlgorithm(identity.encryptionPublicKey) !== "p384") {
         throw new Error("legacy mesh encryption algorithm mismatch");
       }
-      const legacyPriv = createPrivateKey(legacyEnc["privateKey"]);
-      const derivedPub = createPublicKey(legacyPriv).export({ format: "der", type: "spki" });
-      const expectedPub = createPublicKey(legacyEnc["publicKey"]).export({ format: "der", type: "spki" });
-      if (!Buffer.from(derivedPub).equals(Buffer.from(expectedPub))) {
-        throw new Error("legacy mesh encryption private and public keys do not match");
-      }
+      assertPrivateMatchesPublicKey(legacyEnc["privateKey"], legacyEnc["publicKey"]);
     } catch (error) {
       throw new DomainError(
         "mesh_node_identity_invalid",
@@ -544,28 +507,24 @@ async function readStoredIdentity(): Promise<StoredMeshNodeIdentity | null> {
   return identity;
 }
 
-function createStoredIdentity(
-  instanceName: string | null = null,
-  meshEndpoint: string | null = null,
-  execution?: ExecutionNodeConfiguration,
-): StoredMeshNodeIdentity {
+function createStoredIdentity(): StoredMeshNodeIdentity {
   const signingKeys = createP384KeyPair();
   const encryptionKeys = createMeshEncryptionKeyPair();
   const now = new Date().toISOString();
   return {
     version: IDENTITY_FILE_VERSION,
     nodeId: crypto.randomUUID(),
-    instanceName,
-    meshEndpoint,
+    instanceName: null,
+    meshEndpoint: null,
     managedMeshEndpoint: null,
     publicKey: signingKeys.publicKey,
     privateKey: signingKeys.privateKey,
     fingerprint: getMeshNodeFingerprint(signingKeys.publicKey),
     encryptionPublicKey: encryptionKeys.publicKey,
     encryptionPrivateKey: encryptionKeys.privateKey,
-    execution: execution ?? createDefaultExecutionNodeConfiguration(
-      instanceName ?? "This Clanky instance",
-      meshEndpoint,
+    execution: createDefaultExecutionNodeConfiguration(
+      "This Clanky instance",
+      null,
       getDefaultExecutionCapabilities(),
     ),
     createdAt: now,
@@ -790,16 +749,23 @@ async function ensureLocalMeshNodeIdentityUnlocked(): Promise<MeshNodeIdentity> 
  * A revoked worker must be re-enrolled with a fresh identity.
  */
 
-async function setLocalMeshInstanceNameUnlocked(value: string): Promise<MeshNodeIdentity> {
-  const instanceName = normalizeMeshInstanceName(value);
+async function requireStoredIdentityUnlocked(
+  missingMessage = "The mesh node identity is unavailable.",
+): Promise<StoredMeshNodeIdentity> {
   let identity = await readStoredIdentity();
   if (!identity) {
     await ensureLocalMeshNodeIdentityUnlocked();
     identity = await readStoredIdentity();
   }
   if (!identity) {
-    throw new DomainError("mesh_node_identity_missing", "The local mesh node identity is unavailable.");
+    throw new DomainError("mesh_node_identity_missing", missingMessage);
   }
+  return identity;
+}
+
+async function setLocalMeshInstanceNameUnlocked(value: string): Promise<MeshNodeIdentity> {
+  const instanceName = normalizeMeshInstanceName(value);
+  const identity = await requireStoredIdentityUnlocked("The local mesh node identity is unavailable.");
   if (identity.instanceName === instanceName) {
     return publicIdentity(identity);
   }
@@ -822,14 +788,7 @@ export async function setLocalMeshInstanceName(value: string): Promise<MeshNodeI
 }
 
 async function setLocalMeshEndpointUnlocked(meshEndpoint: string | null, managed: boolean): Promise<MeshNodeIdentity> {
-  let identity = await readStoredIdentity();
-  if (!identity) {
-    await ensureLocalMeshNodeIdentityUnlocked();
-    identity = await readStoredIdentity();
-  }
-  if (!identity) {
-    throw new DomainError("mesh_node_identity_missing", "The mesh node identity is unavailable.");
-  }
+  const identity = await requireStoredIdentityUnlocked();
   if (managed && identity.meshEndpoint !== null && identity.managedMeshEndpoint !== identity.meshEndpoint) {
     return publicIdentity(identity);
   }
@@ -868,18 +827,8 @@ async function setLocalMeshExecutionConfigurationUnlocked(
   updates: Pick<ExecutionNodeConfiguration, "acceptRemoteExecution" | "repositoriesBasePath">
     & Partial<Pick<ExecutionNodeConfiguration, "preferredModel">>,
   expectedRevision?: number,
-): Promise<MeshNodeIdentity> {
-  let identity = await readStoredIdentity();
-  if (!identity) {
-    await ensureLocalMeshNodeIdentityUnlocked();
-    identity = await readStoredIdentity();
-  }
-  if (!identity) {
-    throw new DomainError(
-      "mesh_node_identity_missing",
-      "The mesh node identity is unavailable.",
-    );
-  }
+): Promise<void> {
+  const identity = await requireStoredIdentityUnlocked();
   if (
     expectedRevision !== undefined
     && identity.execution.revision !== expectedRevision
@@ -898,7 +847,7 @@ async function setLocalMeshExecutionConfigurationUnlocked(
     && identity.execution.repositoriesBasePath === repositoriesBasePath
     && JSON.stringify(identity.execution.preferredModel) === JSON.stringify(preferredModel)
   ) {
-    return publicIdentity(identity);
+    return;
   }
   const updated: StoredMeshNodeIdentity = {
     ...identity,
@@ -912,15 +861,14 @@ async function setLocalMeshExecutionConfigurationUnlocked(
     updatedAt: new Date().toISOString(),
   };
   await upsertIdentity(updated);
-  return publicIdentity(updated);
 }
 
 export async function setLocalMeshExecutionConfiguration(
   updates: Pick<ExecutionNodeConfiguration, "acceptRemoteExecution" | "repositoriesBasePath">
     & Partial<Pick<ExecutionNodeConfiguration, "preferredModel">>,
   expectedRevision?: number,
-): Promise<MeshNodeIdentity> {
-  return await withIdentityMutation(
+): Promise<void> {
+  await withIdentityMutation(
     () => setLocalMeshExecutionConfigurationUnlocked(updates, expectedRevision),
   );
 }
@@ -928,8 +876,8 @@ export async function setLocalMeshExecutionConfiguration(
 export async function requireLocalMeshExecutionCapability(
   capability: keyof ExecutionHostCapabilities,
   minimumVersion = 1,
-): Promise<ExecutionNodeConfiguration> {
-  return await requireLocalMeshExecutionAnyCapability(
+): Promise<void> {
+  await requireLocalMeshExecutionAnyCapability(
     [capability],
     { [capability]: minimumVersion },
   );
@@ -938,7 +886,7 @@ export async function requireLocalMeshExecutionCapability(
 export async function requireLocalMeshExecutionAnyCapability(
   capabilities: readonly (keyof ExecutionHostCapabilities)[],
   minimumVersions: Partial<Record<keyof ExecutionHostCapabilities, number>> = {},
-): Promise<ExecutionNodeConfiguration> {
+): Promise<void> {
   const identity = await ensureLocalMeshNodeIdentity();
   const execution = identity.execution;
   const runtimeCapabilities = getDefaultExecutionCapabilities();
@@ -968,10 +916,6 @@ export async function requireLocalMeshExecutionAnyCapability(
       },
     );
   }
-  return {
-    ...execution,
-    capabilities: runtimeCapabilities,
-  };
 }
 
 export async function getLocalMeshSigningMigrationState(): Promise<LocalMeshSigningMigrationState> {
@@ -991,15 +935,12 @@ export async function getLocalMeshSigningMigrationState(): Promise<LocalMeshSign
       ? {
           publicKey: identity.legacySigning.publicKey,
           fingerprint: identity.legacySigning.fingerprint,
-          algorithm: getMeshSigningKeyAlgorithm(identity.legacySigning.publicKey),
           migrationProof: identity.legacySigning.migrationProof,
         }
       : null,
-    encryptionAlgorithm: getMeshEncryptionKeyAlgorithm(identity.encryptionPublicKey),
     legacyEncryption: identity.legacyEncryption
       ? {
           publicKey: identity.legacyEncryption.publicKey,
-          algorithm: getMeshEncryptionKeyAlgorithm(identity.legacyEncryption.publicKey),
         }
       : null,
   };
@@ -1039,7 +980,6 @@ export interface ResolvedMeshSigningCredentials {
   publicKey: string;
   fingerprint: string;
   encryptionPublicKey: string;
-  useLegacy: boolean;
   sign(payload: string): Promise<string>;
 }
 
@@ -1068,7 +1008,6 @@ export async function resolveMeshSigningCredentials(
     publicKey,
     fingerprint,
     encryptionPublicKey,
-    useLegacy,
     sign: (payload: string) => signMeshPayload(payload, { useLegacy }),
   };
 }

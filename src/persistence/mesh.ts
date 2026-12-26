@@ -78,7 +78,7 @@ export interface SaveWorkerRegistrationInput {
   workerEncryptionPublicKey: string;
   workerTlsCertificate: string | null;
   workerTlsFingerprint: string | null;
-  route?: MeshPeerRoute;
+  route: MeshPeerRoute;
   workerDirectory: string | null;
   workerPlatform?: ExecutionHostPlatform | null;
   workerCapabilities: ExecutionHostCapabilities | null;
@@ -91,7 +91,6 @@ export interface SaveWorkerRegistrationInput {
   controllerKeyConfirmedFingerprint?: string | null;
   registrationScope?: "global" | "workspace";
   workspaceWorkerEnrollmentId?: string;
-  workspaceId?: string;
 }
 
 export function getWorkerRegistrationExecutionHostRef(
@@ -124,36 +123,21 @@ export function getWorkerRegistrationExecutionHostRef(
 function getWorkerRegistrationTargetKey(
   input: Pick<
     SaveWorkerRegistrationInput,
-    "workerNodeId" | "registrationScope" | "workspaceWorkerEnrollmentId" | "workspaceId"
+    "workerNodeId" | "registrationScope" | "workspaceWorkerEnrollmentId"
   >,
 ): string {
-  if (input.registrationScope === "workspace") {
-    if (input.workspaceId) {
-      return buildMeshWorkspaceTargetKey(input.workspaceId, input.workerNodeId);
-    }
-    if (input.workspaceWorkerEnrollmentId) {
-      return buildMeshEnrollmentTargetKey(
-        input.workspaceWorkerEnrollmentId,
-        input.workerNodeId,
-      );
-    }
+  if (input.registrationScope === "workspace" && input.workspaceWorkerEnrollmentId) {
+    return buildMeshEnrollmentTargetKey(input.workspaceWorkerEnrollmentId, input.workerNodeId);
   }
   return buildMeshTargetKey(input.workerNodeId);
 }
 
 export async function saveWorkerRegistration(
   input: SaveWorkerRegistrationInput,
-): Promise<MeshWorkerRegistration> {
+): Promise<void> {
   const now = new Date().toISOString();
-  const route: MeshPeerRoute = input.route ?? {
-    kind: "direct",
-    endpoint: input.workerEndpoint,
-    transport: input.workerTransport,
-    tlsTrust: input.workerTransport === "https" ? "pinned" : "none",
-    tlsCertificate: input.workerTlsCertificate,
-    tlsFingerprint: input.workerTlsFingerprint,
-  };
-  const reg = await getSqlConnection().transaction(async (transaction) => {
+  const { route } = input;
+  await getSqlConnection().transaction(async (transaction) => {
     await assertActiveControllerWorkerIdentity({
       nodeId: input.workerNodeId,
       publicKey: input.workerPublicKey,
@@ -230,7 +214,7 @@ export async function saveWorkerRegistration(
         input.workerConfigRevision,
         input.registrationScope ?? "global",
         input.workspaceWorkerEnrollmentId ?? null,
-        input.workspaceId ?? null,
+        null,
         input.workerBinaryVersion ?? null,
         JSON.stringify(input.workerSupportedProtocolVersions),
         input.workerPreferredProtocolVersion,
@@ -258,15 +242,12 @@ export async function saveWorkerRegistration(
       },
       transaction,
     );
-    return registration;
   });
 
   log.info("Saved worker registration", {
     workerNodeId: input.workerNodeId,
     instanceName: input.workerInstanceName,
   });
-
-  return reg;
 }
 
 export async function getWorkerRegistration(
@@ -346,13 +327,6 @@ export async function listAllActiveWorkerRegistrations(): Promise<MeshWorkerRegi
     "SELECT * FROM mesh_worker_registrations WHERE grant_status = 'active' ORDER BY created_at ASC",
   );
   return mapValidWorkerRegistrationRows(rows);
-}
-
-export async function countAllPendingWorkerRevocations(): Promise<number> {
-  const row = await getSqlExecutor().get<{ count: number }>(
-    "SELECT COUNT(*) AS count FROM mesh_worker_revocations",
-  );
-  return Number(row?.count ?? 0);
 }
 
 export async function migrateWorkerTlsPin(
@@ -667,10 +641,10 @@ export async function updateWorkerHealthSnapshot(input: {
   capabilities: ExecutionHostCapabilities;
   acceptRemoteExecution: boolean;
   configRevision: number;
-  binaryVersion?: string | null;
-  supportedProtocolVersions?: readonly MeshProtocolGeneration[];
-  preferredProtocolVersion?: MeshProtocolGeneration;
-  negotiatedProtocolVersion?: MeshProtocolVersion | null;
+  binaryVersion: string;
+  supportedProtocolVersions: readonly MeshProtocolGeneration[];
+  preferredProtocolVersion: MeshProtocolGeneration;
+  negotiatedProtocolVersion: MeshProtocolVersion;
 }, executor?: SqlExecutor): Promise<void> {
   const now = new Date().toISOString();
   const update = async (transaction: SqlExecutor): Promise<void> => {
@@ -682,20 +656,11 @@ export async function updateWorkerHealthSnapshot(input: {
         worker_capabilities_json = $4,
         worker_accept_remote_execution = $5,
         worker_config_revision = $6,
-        worker_binary_version = COALESCE($7, worker_binary_version),
-        worker_supported_protocol_versions_json = COALESCE(
-          $8, worker_supported_protocol_versions_json
-        ),
-        worker_preferred_protocol_version = COALESCE(
-          $9, worker_preferred_protocol_version
-        ),
-        worker_negotiated_protocol_version = COALESCE(
-          $10, worker_negotiated_protocol_version
-        ),
-        worker_protocol_updated_at = CASE
-          WHEN CAST($10 AS INTEGER) IS NULL THEN worker_protocol_updated_at
-          ELSE $11
-        END,
+        worker_binary_version = $7,
+        worker_supported_protocol_versions_json = $8,
+        worker_preferred_protocol_version = $9,
+        worker_negotiated_protocol_version = $10,
+        worker_protocol_updated_at = $11,
         last_seen_at = $11,
         updated_at = $11
       WHERE worker_node_id = $12 AND local_user_id = $13
@@ -707,12 +672,10 @@ export async function updateWorkerHealthSnapshot(input: {
         JSON.stringify(input.capabilities),
         input.acceptRemoteExecution ? 1 : 0,
         input.configRevision,
-        input.binaryVersion ?? null,
-        input.supportedProtocolVersions
-          ? JSON.stringify(input.supportedProtocolVersions)
-          : null,
-        input.preferredProtocolVersion ?? null,
-        input.negotiatedProtocolVersion ?? null,
+        input.binaryVersion,
+        JSON.stringify(input.supportedProtocolVersions),
+        input.preferredProtocolVersion,
+        input.negotiatedProtocolVersion,
         now,
         input.workerNodeId,
         input.localUserId,
@@ -739,27 +702,25 @@ export async function updateWorkerNegotiatedProtocolVersion(input: {
   workerNodeId: string;
   localUserId: string;
   negotiatedProtocolVersion: MeshProtocolVersion;
-  preferredProtocolVersion?: MeshProtocolGeneration;
-  binaryVersion?: string;
-  supportedProtocolVersions?: readonly MeshProtocolGeneration[];
+  preferredProtocolVersion: MeshProtocolGeneration;
+  binaryVersion: string;
+  supportedProtocolVersions: readonly MeshProtocolGeneration[];
 }): Promise<void> {
   const now = new Date().toISOString();
   await getSqlExecutor().run(
     `UPDATE mesh_worker_registrations SET
       worker_negotiated_protocol_version = $1,
-      worker_binary_version = COALESCE($2, worker_binary_version),
-      worker_supported_protocol_versions_json = COALESCE($3, worker_supported_protocol_versions_json),
-      worker_preferred_protocol_version = COALESCE(
-        $4, worker_preferred_protocol_version
-      ),
+      worker_binary_version = $2,
+      worker_supported_protocol_versions_json = $3,
+      worker_preferred_protocol_version = $4,
       worker_protocol_updated_at = $5,
       updated_at = $5
     WHERE worker_node_id = $6 AND local_user_id = $7`,
     [
       input.negotiatedProtocolVersion,
-      input.binaryVersion ?? null,
-      input.supportedProtocolVersions ? JSON.stringify(input.supportedProtocolVersions) : null,
-      input.preferredProtocolVersion ?? null,
+      input.binaryVersion,
+      JSON.stringify(input.supportedProtocolVersions),
+      input.preferredProtocolVersion,
       now,
       input.workerNodeId,
       input.localUserId,
@@ -1037,22 +998,6 @@ export async function revokeControllerGrant(
     throw new Error(`Controller grant not found: ${controllerNodeId}`);
   }
   log.info("Revoked controller grant", { controllerNodeId });
-  await notifyControllerGrantsChanged();
-}
-
-export async function deleteRevokedControllerGrant(
-  controllerNodeId: string,
-): Promise<void> {
-  const result = await getSqlExecutor().run(
-    "DELETE FROM mesh_controller_grants WHERE controller_node_id = $1 AND grant_status = 'revoked'",
-    [controllerNodeId],
-  );
-  if (result.changes === 0) {
-    throw new Error(
-      `Revoked controller grant not found: ${controllerNodeId}`,
-    );
-  }
-  log.info("Deleted revoked controller grant", { controllerNodeId });
   await notifyControllerGrantsChanged();
 }
 

@@ -1,4 +1,4 @@
-import type { CurrentUser, WebAppUserRole, WebAppUserSummary } from "../../contracts";
+import type { WebAppUserRole, WebAppUserSummary } from "../../contracts";
 import type { AuditEventRecord, UserRecord, ClankyAccountStore } from "./store";
 import { addSeconds, nowIso, sha256 } from "./crypto";
 import { AuthError } from "./types";
@@ -18,15 +18,7 @@ export function assertValidUsername(username: string): string {
   return normalized;
 }
 
-export function toCurrentUser(user: UserRecord): CurrentUser {
-  return {
-    id: user.id,
-    username: user.username,
-    role: user.role,
-    isOwner: user.role === "owner",
-    isAdmin: user.role === "owner" || user.role === "admin",
-  };
-}
+export { toCurrentUser } from "../../current-user";
 
 export function summarizeUser(user: UserRecord): WebAppUserSummary {
   return {

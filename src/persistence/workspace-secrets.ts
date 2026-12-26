@@ -4,7 +4,6 @@ import type {
   WorkspaceSecretValue,
 } from "@/shared/workspace-secrets";
 import { getSqlConnection } from "./database";
-import type { SqlExecutor } from "./sql-connection";
 
 export interface StoredWorkspaceSecret {
   id: string;
@@ -26,24 +25,20 @@ interface WorkspaceSecretRow {
   updated_at: string;
 }
 
-interface WorkspaceSecretMetadataRow {
-  id: string;
-  workspace_id: string;
-  name: string;
-  created_at: string;
-  updated_at: string;
-}
+type WorkspaceSecretMetadataRow = Pick<WorkspaceSecretRow, "id" | "workspace_id" | "name" | "created_at" | "updated_at">;
 
-function rowToStored(row: WorkspaceSecretRow): StoredWorkspaceSecret {
+function rowToMetadata(row: WorkspaceSecretMetadataRow): WorkspaceSecretMetadata {
   return {
     id: row.id,
     workspaceId: row.workspace_id,
-    userId: row.user_id,
     name: row.name,
-    value: row.value,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+function rowToStored(row: WorkspaceSecretRow): StoredWorkspaceSecret {
+  return { ...rowToMetadata(row), userId: row.user_id, value: row.value };
 }
 
 export function projectWorkspaceSecretMetadata(
@@ -70,30 +65,22 @@ export function projectWorkspaceSecretValue(
 export async function listWorkspaceSecretsMetadata(
   userId: string,
   workspaceId: string,
-  db: SqlExecutor = getSqlConnection(),
 ): Promise<WorkspaceSecretMetadata[]> {
-  const rows = await db.all<WorkspaceSecretMetadataRow>(
+  const rows = await getSqlConnection().all<WorkspaceSecretMetadataRow>(
     `SELECT id, workspace_id, name, created_at, updated_at
      FROM workspace_secrets
      WHERE user_id = $1 AND workspace_id = $2
      ORDER BY name ASC, id ASC`,
     [userId, workspaceId],
   );
-  return rows.map((row) => ({
-    id: row.id,
-    workspaceId: row.workspace_id,
-    name: row.name,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  }));
+  return rows.map(rowToMetadata);
 }
 
 export async function listWorkspaceSecretNames(
   userId: string,
   workspaceId: string,
-  db: SqlExecutor = getSqlConnection(),
 ): Promise<string[]> {
-  const rows = await db.all<{ name: string }>(
+  const rows = await getSqlConnection().all<{ name: string }>(
     `SELECT name
      FROM workspace_secrets
      WHERE user_id = $1 AND workspace_id = $2
@@ -107,9 +94,8 @@ export async function getWorkspaceSecretById(
   userId: string,
   workspaceId: string,
   secretId: string,
-  db: SqlExecutor = getSqlConnection(),
 ): Promise<StoredWorkspaceSecret | null> {
-  const row = await db.get<WorkspaceSecretRow>(
+  const row = await getSqlConnection().get<WorkspaceSecretRow>(
     `SELECT id, workspace_id, user_id, name, value, created_at, updated_at
      FROM workspace_secrets
      WHERE id = $1 AND workspace_id = $2 AND user_id = $3`,
@@ -122,9 +108,8 @@ export async function getWorkspaceSecretByName(
   userId: string,
   workspaceId: string,
   name: string,
-  db: SqlExecutor = getSqlConnection(),
 ): Promise<ResolvedWorkspaceSecret | null> {
-  const row = await db.get<{ name: string; value: string; updated_at: string }>(
+  const row = await getSqlConnection().get<{ name: string; value: string; updated_at: string }>(
     `SELECT name, value, updated_at
      FROM workspace_secrets
      WHERE user_id = $1 AND workspace_id = $2 AND name = $3`,
@@ -140,9 +125,8 @@ export async function getWorkspaceSecretByName(
 
 export async function createWorkspaceSecret(
   record: StoredWorkspaceSecret,
-  db: SqlExecutor = getSqlConnection(),
 ): Promise<StoredWorkspaceSecret> {
-  const row = await db.get<WorkspaceSecretRow>(
+  const row = await getSqlConnection().get<WorkspaceSecretRow>(
     `INSERT INTO workspace_secrets (
       id, workspace_id, user_id, name, value, created_at, updated_at
     ) VALUES (
@@ -169,7 +153,7 @@ export async function updateWorkspaceSecret(params: {
   name?: string;
   value?: string;
   updatedAt: string;
-}, db: SqlExecutor = getSqlConnection()): Promise<StoredWorkspaceSecret | null> {
+}): Promise<StoredWorkspaceSecret | null> {
   const assignments: string[] = [];
   const values: string[] = [];
   if (params.name !== undefined) {
@@ -186,7 +170,7 @@ export async function updateWorkspaceSecret(params: {
   const idIndex = values.length - 2;
   const workspaceIndex = values.length - 1;
   const userIndex = values.length;
-  const row = await db.get<WorkspaceSecretRow>(
+  const row = await getSqlConnection().get<WorkspaceSecretRow>(
     `UPDATE workspace_secrets
      SET ${assignments.join(", ")}
      WHERE id = $${idIndex} AND workspace_id = $${workspaceIndex} AND user_id = $${userIndex}
@@ -200,9 +184,8 @@ export async function deleteWorkspaceSecret(
   userId: string,
   workspaceId: string,
   secretId: string,
-  db: SqlExecutor = getSqlConnection(),
 ): Promise<boolean> {
-  const result = await db.run(
+  const result = await getSqlConnection().run(
     `DELETE FROM workspace_secrets
      WHERE id = $1 AND workspace_id = $2 AND user_id = $3`,
     [secretId, workspaceId, userId],
