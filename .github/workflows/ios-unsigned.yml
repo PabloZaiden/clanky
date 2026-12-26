@@ -51,12 +51,7 @@ jobs:
           app="$root/Clanky.app"
           bun scripts/verify-apple-frontend.ts "$app/Web" "$GITHUB_SHA" "$version"
           bun scripts/verify-ios-settings.ts "$app"
-          bun -e '
-            import { assertThinArm64MachO } from "./scripts/ios-build-upload";
-            const path = "dist/apple/ios-linux/xtool/Clanky.app/Clanky";
-            const header = new Uint8Array(await Bun.file(path).slice(0, 8).arrayBuffer());
-            assertThinArm64MachO(header, path);
-          '
+          bun scripts/verify-arm64-macho.ts "$app/Clanky"
           actual_sdk="$(python3 -c 'import plistlib, sys; p = plistlib.load(open(sys.argv[1], "rb")); print(p["CFBundleSupportedPlatforms"][0])' "$app/Info.plist")"
           if [[ "$actual_sdk" != iPhoneOS ]]; then
             echo "::error::Expected iPhoneOS app, got $actual_sdk." >&2

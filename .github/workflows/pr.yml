@@ -89,10 +89,12 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - &checkout
+        name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Setup Bun
+      - &setup-bun
+        name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: latest
@@ -104,20 +106,18 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - *checkout
 
-      - name: Setup Node.js 24
+      - &setup-node
+        name: Setup Node.js 24
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.x
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: latest
+      - *setup-bun
 
-      - name: Install dependencies
+      - &install-dependencies
+        name: Install dependencies
         run: bun install --frozen-lockfile
 
       - name: Lint
@@ -146,21 +146,10 @@ jobs:
     timeout-minutes: 15
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Node.js 24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24.x
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: latest
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
+      - *checkout
+      - *setup-node
+      - *setup-bun
+      - *install-dependencies
 
       - name: Build native binary
         run: bun run build
@@ -175,13 +164,8 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: latest
+      - *checkout
+      - *setup-bun
 
       - name: Log in to Docker Hub
         # Fork and Dependabot PR workflows do not receive repository secrets.
@@ -204,19 +188,13 @@ jobs:
           docker build --target relay -t "$relay_image" .
           docker run -d --name "$main_name" -P \
             -e CLANKY_DISABLE_PASSKEY=1 \
-            -e CLANKY_DATA_DIR=/app/data \
             "$main_image"
           docker run -d --name "$relay_name" -P \
             -e CLANKY_RELAY_IDENTITY_BOOTSTRAP=new \
             -e CLANKY_RELAY_CONTROLLER_FINGERPRINT=sha256:0000000000000000000000000000000000000000000000000000000000000000 \
             "$relay_image"
 
-          docker inspect --format='{{range .Config.Env}}{{println .}}{{end}}' "$main_name" \
-            | grep -Fx 'CLANKY_TRUST_PROXY=true'
-          docker inspect --format='{{range .Config.Env}}{{println .}}{{end}}' "$main_name" \
-            | grep -Fx 'CLANKY_TRUST_PROXY_HEADERS=proto,host,prefix'
-          docker inspect --format='{{range .Config.Env}}{{println .}}{{end}}' "$main_name" \
-            | grep -Fx 'CLANKY_TRUST_PROXY_CHAIN=first'
+          bash scripts/verify-docker-proxy.sh "$main_name"
 
           main_port="$(docker inspect --format='{{(index (index .NetworkSettings.Ports "8080/tcp") 0).HostPort}}' "$main_name")"
           relay_port="$(docker inspect --format='{{(index (index .NetworkSettings.Ports "8080/tcp") 0).HostPort}}' "$relay_name")"
@@ -251,7 +229,6 @@ jobs:
           fi
           if ! RELAY_URL="$relay_url" bun -e '
               const relayUrl = process.env["RELAY_URL"];
-              if (!relayUrl) throw new Error("RELAY_URL is required");
               const response = await fetch(
                 `${relayUrl}/.well-known/clanky-mesh`,
                 {

@@ -31,13 +31,6 @@ function formatDuration(elapsedMs: number): string {
   return `${(elapsedMs / 1000).toFixed(1)}s`;
 }
 
-async function readStream(stream: ReadableStream<Uint8Array> | null): Promise<string> {
-  if (stream === null) {
-    return "";
-  }
-  return await new Response(stream).text();
-}
-
 function summarizeOutput(output: string): string {
   const lines = output
     .split("\n")
@@ -51,19 +44,18 @@ function summarizeOutput(output: string): string {
   return lines.slice(-4).join("\n");
 }
 
-async function runStep(step: BuildStep, env: NodeJS.ProcessEnv = process.env): Promise<BuildStepResult> {
+async function runStep(step: BuildStep): Promise<BuildStepResult> {
   const start = Date.now();
   const proc = Bun.spawn({
     cmd: step.cmd,
     cwd: rootDir,
     stdout: "pipe",
     stderr: "pipe",
-    env,
   });
 
   const [stdout, stderr, exitCode] = await Promise.all([
-    readStream(proc.stdout),
-    readStream(proc.stderr),
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
     proc.exited,
   ]);
 
@@ -82,7 +74,7 @@ for (const step of buildSteps) {
 console.log("");
 
 const startedAt = Date.now();
-const results = await Promise.all(buildSteps.map((step) => runStep(step)));
+const results = await Promise.all(buildSteps.map(runStep));
 let failed = false;
 
 for (const result of results) {

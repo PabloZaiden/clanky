@@ -91,21 +91,9 @@ function encryptLegacyCredential(key: Buffer, plaintext: string): string {
 
 function createPre111AccountTables(db: Database, options: { includePostV56AccountColumns: boolean }): void {
   if (options.includePostV56AccountColumns) {
-    const userColumns = (db.query("PRAGMA table_info(webapp_users)").all() as Array<{ name: string }>).map(
-      (row) => row.name,
-    );
-    if (!userColumns.includes("auth_initialized")) {
-      db.exec("ALTER TABLE webapp_users ADD COLUMN auth_initialized INTEGER NOT NULL DEFAULT 1");
-    }
-    const apiKeyColumns = (db.query("PRAGMA table_info(webapp_api_keys)").all() as Array<{ name: string }>).map(
-      (row) => row.name,
-    );
-    if (!apiKeyColumns.includes("kind")) {
-      db.exec("ALTER TABLE webapp_api_keys ADD COLUMN kind TEXT NOT NULL DEFAULT 'user'");
-    }
-    if (!apiKeyColumns.includes("managed_by")) {
-      db.exec("ALTER TABLE webapp_api_keys ADD COLUMN managed_by TEXT");
-    }
+    db.exec("ALTER TABLE webapp_users ADD COLUMN auth_initialized INTEGER NOT NULL DEFAULT 1");
+    db.exec("ALTER TABLE webapp_api_keys ADD COLUMN kind TEXT NOT NULL DEFAULT 'user'");
+    db.exec("ALTER TABLE webapp_api_keys ADD COLUMN managed_by TEXT");
   }
 
   db.exec(`
@@ -329,6 +317,27 @@ async function readVoiceSettings(baseUrl: string, suffix = "") {
   }
 }
 
+function insertLegacyMeshPeers(db: Database): void {
+  const workerSigning = generateEd25519KeyPair();
+  const workerEncryption = generateP256KeyPair();
+  const controllerSigning = generateEd25519KeyPair();
+  const controllerEncryption = generateP256KeyPair();
+  db.run(
+    `INSERT INTO mesh_worker_registrations (
+       worker_node_id, local_user_id, worker_instance_name, worker_endpoint,
+       worker_public_key, worker_fingerprint, worker_encryption_public_key, created_at, updated_at
+     ) VALUES ('worker-1', 'owner-1', 'Worker 1', 'https://worker.example.test:8443', ?, ?, ?, ?, ?)`,
+    [workerSigning.publicKey, workerSigning.fingerprint, workerEncryption.publicKey, NOW, NOW],
+  );
+  db.run(
+    `INSERT INTO mesh_controller_grants (
+       controller_node_id, controller_instance_name, controller_public_key,
+       controller_fingerprint, controller_encryption_public_key, created_at, updated_at
+     ) VALUES ('controller-1', 'Controller 1', ?, ?, ?, ?, ?)`,
+    [controllerSigning.publicKey, controllerSigning.fingerprint, controllerEncryption.publicKey, NOW, NOW],
+  );
+}
+
 async function runBaselineV56Scenario(): Promise<void> {
   await runScenario(56, async ({ dataDir, homeDir, logsDir, workspaceDir }) => {
     const installationId = crypto.randomUUID();
@@ -337,10 +346,6 @@ async function runBaselineV56Scenario(): Promise<void> {
     const liveSecret = "sk-migration-v56-live-secret";
     const localSigning = generateEd25519KeyPair();
     const localEncryption = generateP256KeyPair();
-    const workerSigning = generateEd25519KeyPair();
-    const workerEncryption = generateP256KeyPair();
-    const controllerSigning = generateEd25519KeyPair();
-    const controllerEncryption = generateP256KeyPair();
     const relaySigning = generateEd25519KeyPair();
     const jwtSigning = generateP256KeyPair();
     const localNodeId = crypto.randomUUID();
@@ -517,20 +522,7 @@ async function runBaselineV56Scenario(): Promise<void> {
          ) VALUES (1, ?, ?, ?, ?, ?, ?, 'Migration Test Controller')`,
         [localNodeId, localSigning.publicKey, localSigning.fingerprint, NOW, NOW, localEncryption.publicKey],
       );
-      db.run(
-        `INSERT INTO mesh_worker_registrations (
-           worker_node_id, local_user_id, worker_instance_name, worker_endpoint,
-           worker_public_key, worker_fingerprint, worker_encryption_public_key, created_at, updated_at
-         ) VALUES ('worker-1', 'owner-1', 'Worker 1', 'https://worker.example.test:8443', ?, ?, ?, ?, ?)`,
-        [workerSigning.publicKey, workerSigning.fingerprint, workerEncryption.publicKey, NOW, NOW],
-      );
-      db.run(
-        `INSERT INTO mesh_controller_grants (
-           controller_node_id, controller_instance_name, controller_public_key,
-           controller_fingerprint, controller_encryption_public_key, created_at, updated_at
-         ) VALUES ('controller-1', 'Controller 1', ?, ?, ?, ?, ?)`,
-        [controllerSigning.publicKey, controllerSigning.fingerprint, controllerEncryption.publicKey, NOW, NOW],
-      );
+      insertLegacyMeshPeers(db);
       db.run(
         `INSERT INTO mesh_controller_relay_pairing (
            singleton, relay_url, relay_public_key, relay_fingerprint,
@@ -646,10 +638,6 @@ async function runPopulatedV110Scenario(): Promise<void> {
     const installationId = crypto.randomUUID();
     const localSigning = generateEd25519KeyPair();
     const localEncryption = generateP256KeyPair();
-    const workerSigning = generateEd25519KeyPair();
-    const workerEncryption = generateP256KeyPair();
-    const controllerSigning = generateEd25519KeyPair();
-    const controllerEncryption = generateP256KeyPair();
     const relaySigning = generateEd25519KeyPair();
     const guestSigning = generateEd25519KeyPair();
     const remoteCollabController = generateEd25519KeyPair();
@@ -804,20 +792,7 @@ async function runPopulatedV110Scenario(): Promise<void> {
          ) VALUES ('primary', 1, 'https://relay.example.test', ?, ?, ?, ?, ?, ?)`,
         [relaySigning.publicKey, relaySigning.fingerprint, localNodeId, localSigning.fingerprint, NOW, NOW],
       );
-      db.run(
-        `INSERT INTO mesh_worker_registrations (
-           worker_node_id, local_user_id, worker_instance_name, worker_endpoint,
-           worker_public_key, worker_fingerprint, worker_encryption_public_key, created_at, updated_at
-         ) VALUES ('worker-1', 'owner-1', 'Worker 1', 'https://worker.example.test:8443', ?, ?, ?, ?, ?)`,
-        [workerSigning.publicKey, workerSigning.fingerprint, workerEncryption.publicKey, NOW, NOW],
-      );
-      db.run(
-        `INSERT INTO mesh_controller_grants (
-           controller_node_id, controller_instance_name, controller_public_key,
-           controller_fingerprint, controller_encryption_public_key, created_at, updated_at
-         ) VALUES ('controller-1', 'Controller 1', ?, ?, ?, ?, ?)`,
-        [controllerSigning.publicKey, controllerSigning.fingerprint, controllerEncryption.publicKey, NOW, NOW],
-      );
+      insertLegacyMeshPeers(db);
       const revokedWorkerSigning = generateEd25519KeyPair();
       const revokedWorkerEncryption = generateP256KeyPair();
       const workerRegistrationRow = db

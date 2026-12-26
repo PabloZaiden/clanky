@@ -160,6 +160,18 @@ final class WebContentView: UIView {
 }
 #endif
 
+extension WKScriptMessage {
+    @MainActor
+    func isFromAPIPage(in view: WKWebView, origin: URL) -> Bool {
+        let caller = frameInfo.securityOrigin
+        guard webView === view, frameInfo.isMainFrame,
+              caller.protocol == origin.scheme, caller.host == origin.host, caller.port == origin.port,
+              let path = frameInfo.request.url?.path else { return false }
+        return path == "/api" || path.hasPrefix("/api/") ||
+            path == "/local" || path.hasPrefix("/local/")
+    }
+}
+
 @MainActor
 final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandlerWithReply {
     private let browser: BrowserModel
@@ -167,7 +179,6 @@ final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDow
     private var downloads: [ObjectIdentifier: WKDownload] = [:]
     private var requestedNames: [ObjectIdentifier: String] = [:]
     private struct Transfer {
-        let download: WKDownload
         let directory: URL
         let file: URL
         let destination: URL?
@@ -193,13 +204,13 @@ final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDow
         microphoneCaptureObservation?.invalidate()
         microphoneCaptureObservation = webView.observe(\.microphoneCaptureState, options: [.initial, .new]) { [weak self] _, _ in
             Task { @MainActor [weak self] in
-                guard let self, !self.stopped, self.webView === self.browser.webView else { return }
+                guard let self, !self.stopped else { return }
                 self.browser.setMicrophoneCapture(self.webView.microphoneCaptureState != .none)
             }
         }
         #endif
         Task { @MainActor [weak self] in
-            guard let self, !self.stopped, self.webView === self.browser.webView else { return }
+            guard let self, !self.stopped else { return }
             self.browser.loadIfNeeded()
         }
         return webView
@@ -221,6 +232,7 @@ final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDow
         #if os(iOS)
         webView.configuration.userContentController.removeScriptMessageHandler(
             forName: "webappToolbar", contentWorld: .page)
+        browser.nativeToolbar.clear()
         #elseif os(macOS)
         browser.nativeLiveVoiceMedia.stopAllSync()
         webView.configuration.userContentController.removeScriptMessageHandler(
@@ -228,18 +240,7 @@ final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDow
         webView.configuration.userContentController.removeScriptMessageHandler(
             forName: NativeLiveVoiceMedia.handlerName, contentWorld: .page)
         #endif
-        if webView === browser.webView {
-            #if os(iOS)
-            browser.nativeToolbar.clear()
-            #endif
-            if let popup = browser.popup?.webView {
-                popup.stopLoading()
-                popup.navigationDelegate = nil
-                popup.uiDelegate = nil
-            }
-
-            browser.popup = nil
-        }
+        browser.closePopup()
         for (id, download) in downloads {
             let directory = transfers[id]?.directory
             download.cancel { _ in
@@ -268,7 +269,7 @@ final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDow
                  initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
                  decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void) {
         let supportedType = type == .microphone || type == .camera || type == .cameraAndMicrophone
-        guard !stopped, webView === self.webView, webView === browser.webView,
+        guard !stopped, webView === self.webView,
               frame.isMainFrame, frame.webView === webView, supportedType,
               origin.protocol == browser.origin.scheme, origin.host == browser.origin.host,
               origin.port == browser.origin.port,
@@ -298,13 +299,7 @@ final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDow
     func userContentController(_ userContentController: WKUserContentController,
                                didReceive message: WKScriptMessage,
                                replyHandler: @escaping (Any?, String?) -> Void) {
-        let origin = message.frameInfo.securityOrigin
-        guard !stopped, message.webView === browser.webView, message.frameInfo.isMainFrame,
-              origin.protocol == browser.origin.scheme, origin.host == browser.origin.host,
-              origin.port == browser.origin.port,
-              let path = message.frameInfo.request.url?.path,
-              path == "/api" || path.hasPrefix("/api/") ||
-                path == "/local" || path.hasPrefix("/local/"),
+        guard !stopped, message.isFromAPIPage(in: browser.webView, origin: browser.origin),
               let body = message.body as? [String: Any],
               let value = body["url"] as? String, let url = URL(string: value),
               let host = url.host, url.user == nil, url.password == nil, url.fragment == nil,
@@ -327,7 +322,7 @@ final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDow
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        guard !stopped, self.webView === browser.webView else {
+        guard !stopped else {
             decisionHandler(.cancel)
             return
         }
@@ -345,19 +340,15 @@ final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDow
                   url.host == browser.origin.host,
                   url.port == browser.origin.port {
             decisionHandler(.allow)
-        } else if ["http", "https", "mailto", "tel"].contains(url.scheme?.lowercased() ?? "") {
-            decisionHandler(.cancel)
-            openExternal(url)
-            if webView !== browser.webView { self.webViewDidClose(webView) }
         } else {
             decisionHandler(.cancel)
-            browser.error = "This link cannot be opened by Clanky."
+            openExternal(url, from: webView)
         }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
                  decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
-        guard !stopped, self.webView === browser.webView else {
+        guard !stopped else {
             decisionHandler(.cancel)
             return
         }
@@ -368,7 +359,7 @@ final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDow
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        guard !stopped, self.webView === browser.webView, action.targetFrame == nil else { return nil }
+        guard !stopped, action.targetFrame == nil else { return nil }
         if let url = action.request.url, url.absoluteString != "about:blank" {
             openExternal(url)
             return nil
@@ -391,7 +382,7 @@ final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDow
         webView.uiDelegate = nil
     }
 
-    private func openExternal(_ url: URL) {
+    private func openExternal(_ url: URL, from webView: WKWebView? = nil) {
         guard ["http", "https", "mailto", "tel"].contains(url.scheme?.lowercased() ?? "") else {
             browser.error = "This link cannot be opened by Clanky."
             return
@@ -403,6 +394,7 @@ final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDow
             if !opened { self.browser.error = "Unable to open the system browser." }
         }
         #endif
+        if let webView, webView !== browser.webView { webViewDidClose(webView) }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -414,8 +406,7 @@ final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDow
     }
 
     private func reportNavigationError(_ error: Error, in webView: WKWebView) {
-        guard !stopped, self.webView === browser.webView,
-              (error as NSError).code != NSURLErrorCancelled else { return }
+        guard !stopped, (error as NSError).code != NSURLErrorCancelled else { return }
         let message = "Unable to load the page: \(error.localizedDescription)"
         if webView === browser.webView {
             browser.navigationFailed(error)
@@ -425,7 +416,7 @@ final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDow
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        guard !stopped, self.webView === browser.webView else { return }
+        guard !stopped else { return }
         if webView === browser.webView {
             browser.contentProcessTerminated()
         } else if browser.popup?.webView === webView {
@@ -514,7 +505,7 @@ final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKDow
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
             let file = directory.appendingPathComponent(name.isEmpty || name == "." || name == ".." ? "download" : name)
             transfers[ObjectIdentifier(download)] = Transfer(
-                download: download, directory: directory, file: file, destination: destination)
+                directory: directory, file: file, destination: destination)
             completionHandler(file)
         } catch {
             browser.error = "Unable to prepare the download: \(error.localizedDescription)"

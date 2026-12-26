@@ -33,7 +33,6 @@ pub struct NativeContextMenuItem {
     pub destructive: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
 pub struct ContextMenuSection<'a> {
     pub label: Option<&'a str>,
     pub items: Vec<&'a NativeContextMenuItem>,
@@ -45,7 +44,6 @@ pub struct NativeContextMenuRequest {
     pub version: u32,
     pub x: f64,
     pub y: f64,
-    #[serde(default)]
     pub aria_label: Option<String>,
     pub items: Vec<NativeContextMenuItem>,
 }
@@ -89,31 +87,23 @@ pub fn partition_items(items: &[NativeContextMenuItem]) -> Vec<ContextMenuSectio
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty());
-        if let Some(group_key) = group {
-            if let Some(&existing_index) = section_index_by_group.get(group_key) {
-                let section = &mut sections[existing_index].1;
-                if section.label.is_none() {
-                    section.label = label;
-                }
-                section.items.push(item);
-                continue;
+        let existing = match group {
+            Some(key) => section_index_by_group.get(key).copied(),
+            None if matches!(sections.last(), Some((None, _))) => Some(sections.len() - 1),
+            None => None,
+        };
+        if let Some(index) = existing {
+            let section = &mut sections[index].1;
+            if section.label.is_none() {
+                section.label = label;
             }
-            section_index_by_group.insert(group_key, sections.len());
-            sections.push((
-                Some(group_key),
-                ContextMenuSection {
-                    label,
-                    items: vec![item],
-                },
-            ));
-        } else if let Some((None, last)) = sections.last_mut() {
-            if last.label.is_none() {
-                last.label = label;
-            }
-            last.items.push(item);
+            section.items.push(item);
         } else {
+            if let Some(key) = group {
+                section_index_by_group.insert(key, sections.len());
+            }
             sections.push((
-                None,
+                group,
                 ContextMenuSection {
                     label,
                     items: vec![item],
@@ -234,7 +224,6 @@ pub fn show(
         let menu = gtk::Menu::new();
         menu.set_attach_widget(Some(&anchor_widget));
 
-        let selected: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
         let was_mapped: Rc<Cell<bool>> = Rc::new(Cell::new(false));
         let sender: Rc<RefCell<Option<mpsc::Sender<Result<Option<String>, String>>>>> =
             Rc::new(RefCell::new(Some(tx)));
@@ -243,7 +232,6 @@ pub fn show(
         for (section_index, section) in sections.iter().enumerate() {
             if section_index > 0 {
                 let separator = gtk::SeparatorMenuItem::new();
-                separator.show();
                 menu.append(&separator);
             }
             if let Some(label) = section.label {
@@ -252,7 +240,6 @@ pub fn show(
                 header
                     .style_context()
                     .add_class("clanky-section-header-menu-item");
-                header.show();
                 menu.append(&header);
             }
             for item in &section.items {
@@ -265,16 +252,13 @@ pub fn show(
                 }
                 if !item.disabled {
                     let id = item.id.clone();
-                    let selected_ref = Rc::clone(&selected);
                     let sender_ref = Rc::clone(&sender);
                     menu_item.connect_activate(move |_| {
-                        *selected_ref.borrow_mut() = Some(id.clone());
                         if let Some(tx) = sender_ref.borrow_mut().take() {
                             let _ = tx.send(Ok(Some(id.clone())));
                         }
                     });
                 }
-                menu_item.show();
                 menu.append(&menu_item);
             }
         }
@@ -287,20 +271,17 @@ pub fn show(
         // Keep the popup menu alive until GTK finishes dispatching selection/dismiss signals.
         let retained_menu: Rc<RefCell<Option<gtk::Menu>>> = Rc::new(RefCell::new(Some(menu.clone())));
         let finish = {
-            let selected = Rc::clone(&selected);
             let was_mapped = Rc::clone(&was_mapped);
             let sender = Rc::clone(&sender);
             let retained_menu = Rc::clone(&retained_menu);
             move || {
-                let selected_idle = Rc::clone(&selected);
                 let mapped_idle = Rc::clone(&was_mapped);
                 let sender_idle = Rc::clone(&sender);
                 let retained_idle = Rc::clone(&retained_menu);
                 gtk::glib::idle_add_local_once(move || {
                     if let Some(tx) = sender_idle.borrow_mut().take() {
-                        let choice = selected_idle.borrow().clone();
-                        let result = if choice.is_some() || mapped_idle.get() {
-                            Ok(choice)
+                        let result = if mapped_idle.get() {
+                            Ok(None)
                         } else {
                             Err("Unable to present the native context menu.".to_owned())
                         };
@@ -424,6 +405,22 @@ mod tests {
         assert!(!validate_request(&duplicate_ids));
     }
 
+    fn section_summary(items: &[NativeContextMenuItem]) -> Vec<(Option<&str>, Vec<&str>)> {
+        partition_items(items)
+            .into_iter()
+            .map(|section| {
+                (
+                    section.label,
+                    section
+                        .items
+                        .into_iter()
+                        .map(|entry| entry.id.as_str())
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+
     #[test]
     fn partitions_contiguous_groups_with_labels_and_headerless_destructive_last() {
         let items = vec![
@@ -436,22 +433,8 @@ mod tests {
             item("purge", "Purge runs", None, None, true),
         ];
 
-        let sections = partition_items(&items);
-        let summary: Vec<(Option<&str>, Vec<&str>)> = sections
-            .into_iter()
-            .map(|section| {
-                (
-                    section.label,
-                    section
-                        .items
-                        .into_iter()
-                        .map(|entry| entry.id.as_str())
-                        .collect(),
-                )
-            })
-            .collect();
         assert_eq!(
-            summary,
+            section_summary(&items),
             vec![
                 (Some("Inspect"), vec!["plan", "diff"]),
                 (None, vec!["workspace"]),
@@ -472,22 +455,8 @@ mod tests {
             item("delete", "Delete", None, None, true),
         ];
 
-        let sections = partition_items(&items);
-        let summary: Vec<(Option<&str>, Vec<&str>)> = sections
-            .into_iter()
-            .map(|section| {
-                (
-                    section.label,
-                    section
-                        .items
-                        .into_iter()
-                        .map(|entry| entry.id.as_str())
-                        .collect(),
-                )
-            })
-            .collect();
         assert_eq!(
-            summary,
+            section_summary(&items),
             vec![
                 (Some("Navigate"), vec!["new-chat"]),
                 (Some("Manage"), vec!["rename", "private", "pin"]),

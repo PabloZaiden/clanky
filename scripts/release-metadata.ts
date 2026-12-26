@@ -326,9 +326,6 @@ function validateUnique(values: string[], path: string): void {
 }
 
 function validateBinaryDefinitions(binaries: ReleaseBinary[]): void {
-  if (binaries.length === 0) {
-    throw new Error("binaries must not be empty");
-  }
   validateUnique(binaries.map((binary) => binary.id), "binaries.id");
   validateUnique(binaries.map((binary) => binary.name), "binaries.name");
   validateUnique(
@@ -372,6 +369,7 @@ function validateTargets(targets: ReleaseTarget[]): void {
   validateUnique(targets.map((target) => target.id), "targets.id");
   validateUnique(targets.map((target) => target.bunTarget), "targets.bunTarget");
 
+  const supportedRunnerPrefixes = ["ubuntu-", "macos-", "xcode-"];
   for (const [index, target] of targets.entries()) {
     const path = `targets[${index}]`;
     requireSafeToken(target.id, `${path}.id`);
@@ -383,10 +381,6 @@ function validateTargets(targets: ReleaseTarget[]): void {
     if (target.bunTarget !== `bun-${target.os}-${target.architecture}`) {
       throw new Error(`${path}.bunTarget does not match its OS and architecture`);
     }
-    const supportedRunnerPrefixes = {
-      linux: ["ubuntu-", "macos-", "xcode-"],
-      darwin: ["ubuntu-", "macos-", "xcode-"],
-    }[target.os];
     if (!supportedRunnerPrefixes.some((prefix) => target.runner.startsWith(prefix))) {
       throw new Error(`${path}.runner does not support its target OS`);
     }
@@ -417,7 +411,6 @@ function validateDockerMetadata(docker: DockerMetadata, targets: ReleaseTarget[]
   for (const [index, platform] of docker.platforms.entries()) {
     const path = `docker.platforms[${index}]`;
     requireSafeToken(platform.id, `${path}.id`);
-    requireSafeToken(platform.targetArch, `${path}.targetArch`);
     const target = targetById.get(platform.targetId);
     if (target === undefined) {
       throw new Error(`${path}.targetId references an unknown target: ${platform.targetId}`);
@@ -437,9 +430,6 @@ function validateDockerMetadata(docker: DockerMetadata, targets: ReleaseTarget[]
   const platformNames = new Set(docker.platforms.map((platform) => platform.platform));
   for (const channel of dockerChannelNames) {
     const definition = docker.channels[channel];
-    if (definition === undefined) {
-      throw new Error(`docker.channels.${channel} is required`);
-    }
     if (definition.platforms.length === 0 || definition.tags.length === 0) {
       throw new Error(`docker.channels.${channel} must define platforms and tags`);
     }
@@ -578,14 +568,6 @@ export function buildReleaseAssetName(
   return `${binary.assetPrefix}-${tag}-${target.id}`;
 }
 
-export function buildReleaseChecksumName(
-  binary: ReleaseBinary,
-  tag: string,
-  target: ReleaseTarget,
-): string {
-  return `${buildReleaseAssetName(binary, tag, target)}${binary.checksum.extension}`;
-}
-
 function findDockerImage(metadata: ReleaseMetadata, id: "server" | "relay"): DockerImage {
   const image = metadata.docker.images.find((candidate) => candidate.id === id);
   if (image === undefined) {
@@ -712,11 +694,7 @@ export async function runReleaseMetadataCommand(args: string[]): Promise<void> {
     case "installer-targets": {
       let os: ReleaseOs | undefined;
       if (args.length === 3 && args[1] === "--os") {
-        const value = args[2];
-        if (!releaseOsValues.includes(value as ReleaseOs)) {
-          throw new Error(`Unknown release OS: ${value}`);
-        }
-        os = value as ReleaseOs;
+        os = parseReleaseOs(requireArgument(args, 2, "release OS"), "installer-targets --os");
       } else if (args.length > 1) {
         throw new Error("Usage: bun scripts/release-metadata.ts installer-targets [--os <linux|darwin>]");
       }

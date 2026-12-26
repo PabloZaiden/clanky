@@ -35,10 +35,9 @@ export function readAppcast(xml: string): {
   const parser = new SaxesParser();
   const result: ReturnType<typeof readAppcast> = {};
   let items = 0;
-  let current = "";
   let text = "";
   parser.on("opentag", tag => {
-    current = tag.name;
+    const current = tag.name;
     text = "";
     if (current === "item") items++;
     if (current === "enclosure") {
@@ -53,7 +52,6 @@ export function readAppcast(xml: string): {
   parser.on("closetag", tag => {
     if (tag.name === "sparkle:version") result.buildNumber = text.trim();
     if (tag.name === "sparkle:channel") result.channel = text.trim();
-    current = "";
     text = "";
   });
   parser.write(xml).close();

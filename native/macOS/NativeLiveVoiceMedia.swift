@@ -55,80 +55,44 @@ private final class AudioResamplingAccumulator: @unchecked Sendable {
         let isNonInterleaved = (asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
         let bitsPerChannel = Int(asbd.mBitsPerChannel)
 
-        var mono: [Float] = []
-        if isFloat && bitsPerChannel == 32 {
+        guard bitsPerChannel == (isFloat ? 32 : 16) else { return [] }
+        let frameCount = firstBuf.count / (bitsPerChannel / 8) / (isNonInterleaved ? 1 : channels)
+        guard frameCount > 0 else { return [] }
+
+        func downmix<Sample>(_ type: Sample.Type, divisor: Float, convert: (Sample) -> Float) -> [Float] {
+            var mono = [Float](repeating: 0, count: frameCount)
+            let scale = 1.0 / (Float(isNonInterleaved ? buffers.count : channels) * divisor)
             if isNonInterleaved {
-                let frameCount = firstBuf.count / MemoryLayout<Float>.size
-                guard frameCount > 0 else { return [] }
-                mono = [Float](repeating: 0, count: frameCount)
-                let scale = 1.0 / Float(max(1, buffers.count))
                 for buf in buffers {
                     buf.withUnsafeBytes { raw in
-                        let samples = raw.bindMemory(to: Float.self)
+                        let samples = raw.bindMemory(to: type)
                         let count = min(frameCount, samples.count)
                         for i in 0..<count {
-                            let s = samples[i]
+                            let s = convert(samples[i])
                             if s.isFinite { mono[i] += s * scale }
                         }
                     }
                 }
             } else {
-                let totalFloats = firstBuf.count / MemoryLayout<Float>.size
-                let frameCount = totalFloats / channels
-                guard frameCount > 0 else { return [] }
-                mono = [Float](repeating: 0, count: frameCount)
-                let scale = 1.0 / Float(channels)
                 firstBuf.withUnsafeBytes { raw in
-                    let samples = raw.bindMemory(to: Float.self)
+                    let samples = raw.bindMemory(to: type)
                     for f in 0..<frameCount {
                         var sum: Float = 0
                         let base = f * channels
                         for c in 0..<channels {
-                            let s = samples[base + c]
+                            let s = convert(samples[base + c])
                             if s.isFinite { sum += s }
                         }
                         mono[f] = sum * scale
                     }
                 }
             }
-        } else if !isFloat && bitsPerChannel == 16 {
-            if isNonInterleaved {
-                let frameCount = firstBuf.count / MemoryLayout<Int16>.size
-                guard frameCount > 0 else { return [] }
-                mono = [Float](repeating: 0, count: frameCount)
-                let scale = 1.0 / (Float(max(1, buffers.count)) * 32768.0)
-                for buf in buffers {
-                    buf.withUnsafeBytes { raw in
-                        let samples = raw.bindMemory(to: Int16.self)
-                        let count = min(frameCount, samples.count)
-                        for i in 0..<count {
-                            mono[i] += Float(samples[i]) * scale
-                        }
-                    }
-                }
-            } else {
-                let totalSamples = firstBuf.count / MemoryLayout<Int16>.size
-                let frameCount = totalSamples / channels
-                guard frameCount > 0 else { return [] }
-                mono = [Float](repeating: 0, count: frameCount)
-                let scale = 1.0 / (Float(channels) * 32768.0)
-                firstBuf.withUnsafeBytes { raw in
-                    let samples = raw.bindMemory(to: Int16.self)
-                    for f in 0..<frameCount {
-                        var sum: Float = 0
-                        let base = f * channels
-                        for c in 0..<channels {
-                            sum += Float(samples[base + c])
-                        }
-                        mono[f] = sum * scale
-                    }
-                }
-            }
-        } else {
-            return []
+            return mono
         }
 
-        guard !mono.isEmpty else { return [] }
+        let mono = isFloat
+            ? downmix(Float.self, divisor: 1) { $0 }
+            : downmix(Int16.self, divisor: 32768) { Float($0) }
 
         let ratio = sampleRate / Double(targetSampleRate)
         let outCount = max(1, Int((Double(mono.count) / ratio).rounded()))
@@ -158,9 +122,6 @@ private final class AudioResamplingAccumulator: @unchecked Sendable {
                 bytes[i * 2 + 1] = UInt8((u >> 8) & 0xff)
             }
             encodedChunks.append(Data(bytes).base64EncodedString())
-        }
-        if pending.count > targetSampleRate {
-            pending.removeFirst(pending.count - targetChunkSamples)
         }
         lock.unlock()
         return encodedChunks
@@ -196,19 +157,23 @@ private final class SystemAudioProcessTap: SystemAudioCaptureController, @unchec
         32000, 44100, 48000, 88200, 96000, 176400, 192000,
     ]
 
+    private struct FormatListener {
+        let objectID: AudioObjectID
+        var address: AudioObjectPropertyAddress
+        let listener: AudioObjectPropertyListenerBlock
+    }
+
     private let controlQueue = DispatchQueue(label: "dev.clanky.live-voice.tap-control", qos: .userInitiated)
     private let audioQueue: DispatchQueue
     private let onBuffers: ([Data], AudioStreamBasicDescription) -> Void
     private let formatLock = NSLock()
 
-    private var tapUUID = UUID()
+    private let tapUUID = UUID()
     private var tapID: AudioObjectID = kAudioObjectUnknown
     private var aggregateDeviceID: AudioObjectID = kAudioObjectUnknown
     private var ioProcID: AudioDeviceIOProcID?
     private var processListListener: AudioObjectPropertyListenerBlock?
-    private var defaultOutputListener: AudioObjectPropertyListenerBlock?
-    private var tapFormatListener: AudioObjectPropertyListenerBlock?
-    private var sampleRateListener: AudioObjectPropertyListenerBlock?
+    private var formatListeners: [FormatListener] = []
     private var exclusionRetryWorkItem: DispatchWorkItem?
     private var lastExcludedObjectIDs: [AudioObjectID] = []
     private var reportedStreamFormat = AudioStreamBasicDescription()
@@ -297,7 +262,6 @@ private final class SystemAudioProcessTap: SystemAudioCaptureController, @unchec
                 continue
             }
             if byteSize == 0 {
-                objects = []
                 readSucceeded = true
                 break
             }
@@ -392,9 +356,9 @@ private final class SystemAudioProcessTap: SystemAudioCaptureController, @unchec
         return measured.rounded()
     }
 
-    private func resetRateEstimatorLocked() {
-        rateWindowStartSec = nil
-        rateLastCallbackSec = nil
+    private func resetRateEstimatorLocked(start: Double? = nil) {
+        rateWindowStartSec = start
+        rateLastCallbackSec = start
         rateWindowFrames = 0
         rateWindowCallbacks = 0
         pendingMeasuredRate = nil
@@ -412,11 +376,7 @@ private final class SystemAudioProcessTap: SystemAudioCaptureController, @unchec
         if let startSec = rateWindowStartSec, let lastSec = rateLastCallbackSec {
             let callbackDelta = hostSeconds - lastSec
             if callbackDelta <= 0 || callbackDelta > 0.25 {
-                rateWindowStartSec = hostSeconds
-                rateLastCallbackSec = hostSeconds
-                rateWindowFrames = 0
-                rateWindowCallbacks = 0
-                pendingMeasuredRate = nil
+                resetRateEstimatorLocked(start: hostSeconds)
             } else {
                 rateLastCallbackSec = hostSeconds
                 rateWindowFrames += frameCount
@@ -451,10 +411,7 @@ private final class SystemAudioProcessTap: SystemAudioCaptureController, @unchec
                 }
             }
         } else {
-            rateWindowStartSec = hostSeconds
-            rateLastCallbackSec = hostSeconds
-            rateWindowFrames = 0
-            rateWindowCallbacks = 0
+            resetRateEstimatorLocked(start: hostSeconds)
         }
 
         if let overrideRate = inferredSampleRate, overrideRate > 0 {
@@ -545,8 +502,7 @@ private final class SystemAudioProcessTap: SystemAudioCaptureController, @unchec
                     status: error.status
                 )
             }
-            let uuid = UUID()
-            tapUUID = uuid
+            let uuid = tapUUID
 
             let description = CATapDescription(monoGlobalTapButExcludeProcesses: initialExcluded)
             description.uuid = uuid
@@ -576,8 +532,6 @@ private final class SystemAudioProcessTap: SystemAudioCaptureController, @unchec
             }
             formatLock.lock()
             reportedStreamFormat = asbd
-            inferredSampleRate = nil
-            resetRateEstimatorLocked()
             formatLock.unlock()
 
             let aggregateUID = "dev.clanky.live-voice.system-audio.\(uuid.uuidString)"
@@ -650,65 +604,34 @@ private final class SystemAudioProcessTap: SystemAudioCaptureController, @unchec
                 processListListener = procListener
             }
 
-            var tapFormatAddr = AudioObjectPropertyAddress(
-                mSelector: kAudioTapPropertyFormat,
-                mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain
-            )
-            let formatListener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-                self?.refreshStreamFormatOnControlQueue()
-            }
-            if AudioObjectAddPropertyListenerBlock(
-                createdTapID,
-                &tapFormatAddr,
-                controlQueue,
-                formatListener
-            ) == noErr {
-                tapFormatListener = formatListener
-            }
-
-            var sampleRateAddr = AudioObjectPropertyAddress(
-                mSelector: kAudioDevicePropertyNominalSampleRate,
-                mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain
-            )
-            let rateListener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-                self?.refreshStreamFormatOnControlQueue()
-            }
-            if AudioObjectAddPropertyListenerBlock(
-                createdAggregateID,
-                &sampleRateAddr,
-                controlQueue,
-                rateListener
-            ) == noErr {
-                sampleRateListener = rateListener
-            }
-
-            var defaultOutputAddr = AudioObjectPropertyAddress(
-                mSelector: kAudioHardwarePropertyDefaultOutputDevice,
-                mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain
-            )
-            let outputListener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-                self?.refreshStreamFormatOnControlQueue()
-            }
-            if AudioObjectAddPropertyListenerBlock(
+            addFormatListener(createdTapID, selector: kAudioTapPropertyFormat)
+            addFormatListener(createdAggregateID, selector: kAudioDevicePropertyNominalSampleRate)
+            addFormatListener(
                 AudioObjectID(kAudioObjectSystemObject),
-                &defaultOutputAddr,
-                controlQueue,
-                outputListener
-            ) == noErr {
-                defaultOutputListener = outputListener
-            }
+                selector: kAudioHardwarePropertyDefaultOutputDevice
+            )
 
             // Re-check once immediately in case WebKit GPU registered while the tap was starting.
             refreshExcludedProcessesOnControlQueue()
         }
     }
 
+    private func addFormatListener(_ objectID: AudioObjectID, selector: AudioObjectPropertySelector) {
+        var address = AudioObjectPropertyAddress(
+            mSelector: selector,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            self?.refreshStreamFormatOnControlQueue()
+        }
+        if AudioObjectAddPropertyListenerBlock(objectID, &address, controlQueue, listener) == noErr {
+            formatListeners.append(FormatListener(objectID: objectID, address: address, listener: listener))
+        }
+    }
+
     private func scheduleExclusionRefreshRetryOnControlQueue(nextAttempt: Int) {
-        guard active, nextAttempt <= 4 else { return }
-        exclusionRetryWorkItem?.cancel()
+        guard nextAttempt <= 4 else { return }
         let workItem = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.exclusionRetryWorkItem = nil
@@ -787,48 +710,15 @@ private final class SystemAudioProcessTap: SystemAudioCaptureController, @unchec
                 )
                 processListListener = nil
             }
-            if let listener = defaultOutputListener {
-                var defaultOutputAddr = AudioObjectPropertyAddress(
-                    mSelector: kAudioHardwarePropertyDefaultOutputDevice,
-                    mScope: kAudioObjectPropertyScopeGlobal,
-                    mElement: kAudioObjectPropertyElementMain
-                )
+            for var registration in formatListeners {
                 AudioObjectRemovePropertyListenerBlock(
-                    AudioObjectID(kAudioObjectSystemObject),
-                    &defaultOutputAddr,
+                    registration.objectID,
+                    &registration.address,
                     controlQueue,
-                    listener
+                    registration.listener
                 )
-                defaultOutputListener = nil
             }
-            if tapID != kAudioObjectUnknown, let listener = tapFormatListener {
-                var tapFormatAddr = AudioObjectPropertyAddress(
-                    mSelector: kAudioTapPropertyFormat,
-                    mScope: kAudioObjectPropertyScopeGlobal,
-                    mElement: kAudioObjectPropertyElementMain
-                )
-                AudioObjectRemovePropertyListenerBlock(
-                    tapID,
-                    &tapFormatAddr,
-                    controlQueue,
-                    listener
-                )
-                tapFormatListener = nil
-            }
-            if aggregateDeviceID != kAudioObjectUnknown, let listener = sampleRateListener {
-                var sampleRateAddr = AudioObjectPropertyAddress(
-                    mSelector: kAudioDevicePropertyNominalSampleRate,
-                    mScope: kAudioObjectPropertyScopeGlobal,
-                    mElement: kAudioObjectPropertyElementMain
-                )
-                AudioObjectRemovePropertyListenerBlock(
-                    aggregateDeviceID,
-                    &sampleRateAddr,
-                    controlQueue,
-                    listener
-                )
-                sampleRateListener = nil
-            }
+            formatListeners.removeAll()
             if aggregateDeviceID != kAudioObjectUnknown, let procID = ioProcID {
                 AudioDeviceStop(aggregateDeviceID, procID)
                 AudioDeviceDestroyIOProcID(aggregateDeviceID, procID)
@@ -1316,13 +1206,8 @@ final class NativeLiveVoiceMedia: NSObject, WKScriptMessageHandlerWithReply {
         ]
     }
 
-    @discardableResult
-    private func stopSystemAudio(onlyIfGeneration expected: UInt64? = nil) async -> Bool {
-        if let expected, audioGeneration != expected {
-            return false
-        }
+    private func stopSystemAudio() async {
         audioGeneration &+= 1
-        let stoppedGen = audioGeneration
         let tap = systemAudioTap
         systemAudioTap = nil
         if let tap {
@@ -1333,12 +1218,11 @@ final class NativeLiveVoiceMedia: NSObject, WKScriptMessageHandlerWithReply {
                 }
             }
         }
-        return audioGeneration == stoppedGen
     }
 
-    private func startDisplayShare(displayId: CGDirectDisplayID) async throws -> [String: Any] {
+    private func prepareScreenShare(permissionCode: Int) async throws -> (SCShareableContent, UInt64) {
         guard CGPreflightScreenCaptureAccess() else {
-            throw NSError(domain: "NativeLiveVoiceMedia", code: 20, userInfo: [
+            throw NSError(domain: "NativeLiveVoiceMedia", code: permissionCode, userInfo: [
                 NSLocalizedDescriptionKey: "Screen & System Audio Recording permission is required.",
             ])
         }
@@ -1350,6 +1234,11 @@ final class NativeLiveVoiceMedia: NSObject, WKScriptMessageHandlerWithReply {
         guard gen == screenGeneration else {
             throw CancellationError()
         }
+        return (content, gen)
+    }
+
+    private func startDisplayShare(displayId: CGDirectDisplayID) async throws -> [String: Any] {
+        let (content, gen) = try await prepareScreenShare(permissionCode: 20)
         guard let index = content.displays.firstIndex(where: { $0.displayID == displayId }) else {
             throw NSError(domain: "NativeLiveVoiceMedia", code: 21, userInfo: [
                 NSLocalizedDescriptionKey: "The selected display is no longer available.",
@@ -1368,19 +1257,7 @@ final class NativeLiveVoiceMedia: NSObject, WKScriptMessageHandlerWithReply {
     }
 
     private func startWindowShare(windowId: CGWindowID) async throws -> [String: Any] {
-        guard CGPreflightScreenCaptureAccess() else {
-            throw NSError(domain: "NativeLiveVoiceMedia", code: 22, userInfo: [
-                NSLocalizedDescriptionKey: "Screen & System Audio Recording permission is required.",
-            ])
-        }
-        await stopScreenShare()
-        screenGeneration &+= 1
-        let gen = screenGeneration
-
-        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-        guard gen == screenGeneration else {
-            throw CancellationError()
-        }
+        let (content, gen) = try await prepareScreenShare(permissionCode: 22)
         guard let window = content.windows.first(where: { $0.windowID == windowId }) else {
             throw NSError(domain: "NativeLiveVoiceMedia", code: 23, userInfo: [
                 NSLocalizedDescriptionKey: "The selected window is no longer available.",

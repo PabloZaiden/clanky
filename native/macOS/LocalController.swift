@@ -46,6 +46,16 @@ final class LocalController: ObservableObject {
         return directory
     }
 
+    private func openLog(_ log: URL) throws -> FileHandle {
+        if !FileManager.default.fileExists(atPath: log.path) {
+            guard FileManager.default.createFile(atPath: log.path, contents: nil,
+                                                 attributes: [.posixPermissions: 0o600]) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+        }
+        return try FileHandle(forWritingTo: log)
+    }
+
     private func controllerEnvironment() throws -> [String: String] {
         var environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("CLANKY_") }
         environment["CLANKY_DATA_DIR"] = try controllerDirectory().path
@@ -156,13 +166,7 @@ final class LocalController: ObservableObject {
             }
             let directory = try controllerDirectory()
             let log = directory.appendingPathComponent("app-controller.log")
-            if !FileManager.default.fileExists(atPath: log.path) {
-                guard FileManager.default.createFile(atPath: log.path, contents: nil,
-                                                     attributes: [.posixPermissions: 0o600]) else {
-                    throw CocoaError(.fileWriteUnknown)
-                }
-            }
-            let handle = try FileHandle(forWritingTo: log)
+            let handle = try openLog(log)
             try handle.seekToEnd()
             output = handle
             logURL = log
@@ -389,13 +393,7 @@ final class LocalController: ObservableObject {
             throw LocalControllerFailure(message: "The Tailscale session is already running or the app executable is unavailable.")
         }
         let log = try controllerDirectory().appendingPathComponent("app-tailscale.log")
-        if !FileManager.default.fileExists(atPath: log.path) {
-            guard FileManager.default.createFile(atPath: log.path, contents: nil,
-                                                 attributes: [.posixPermissions: 0o600]) else {
-                throw CocoaError(.fileWriteUnknown)
-            }
-        }
-        let handle = try FileHandle(forWritingTo: log)
+        let handle = try openLog(log)
         do {
             try handle.truncate(atOffset: 0)
             let input = Pipe()

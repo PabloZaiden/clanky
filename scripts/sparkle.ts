@@ -22,7 +22,6 @@ export async function prepareSparkle(): Promise<string> {
   ));
   const marker = join(root, "distribution.sha256");
   if (await Bun.file(marker).exists() && await Bun.file(marker).text() === sparkle.sha256) return root;
-  await mkdir(resolve("dist/apple"), { recursive: true });
   const staging = `${root}.preparing`;
   await mkdir(staging, { recursive: false });
   try {

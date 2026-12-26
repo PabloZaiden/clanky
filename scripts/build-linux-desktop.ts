@@ -4,6 +4,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createWriteStream } from "node:fs";
 import { CLANKY_VERSION } from "../src/version";
+import { checksum } from "./linux-desktop-checksum";
 import { linuxDesktopBuildVersion, linuxDesktopUpdateVersion } from "./linux-desktop-version";
 
 const runtimes = {
@@ -45,12 +46,6 @@ async function checkElf(path: string): Promise<void> {
     || header[4] !== 2 || header[5] !== 1 || header.readUInt16LE(18) !== runtime.machine) {
     throw new Error(`${path} is not a ${target} executable.`);
   }
-}
-
-async function checksum(path: string): Promise<string> {
-  const hash = new Bun.CryptoHasher("sha256");
-  for await (const chunk of Bun.file(path).stream()) hash.update(chunk);
-  return hash.digest("hex");
 }
 
 await mkdir(output, { recursive: true });

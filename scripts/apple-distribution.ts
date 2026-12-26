@@ -13,8 +13,6 @@ export type RcodesignCmsCertificate = {
 };
 
 export type RcodesignSignatureEntry = {
-  path?: string;
-  sub_path?: string;
   entity?: {
     mach_o?: {
       signature?: {
@@ -22,7 +20,6 @@ export type RcodesignSignatureEntry = {
         code_directory?: {
           flags?: string;
           identifier?: string;
-          team_name?: string;
         };
         entitlements_plist?: string | string[] | null;
         cms?: {
@@ -55,7 +52,6 @@ export type LinuxSigningIdentity = {
   pemPath: string;
   sha1: string;
   teamId: string;
-  commonName: string;
 };
 
 function parseDistinguishedNameField(subject: string, key: string): string | undefined {
@@ -154,28 +150,7 @@ export function createAppleDistributionCommands() {
     }
     return stdoutOnly ? result.stdout : result.stdout + result.stderr;
   }
-  async function importIdentity(keychain: string, prefix: "MACOS" | "IOS") {
-    const encoded = secret(`${prefix}_SIGNING_CERTIFICATE_BASE64`).replace(/\s/g, "");
-    const certificate = Buffer.from(encoded, "base64");
-    if (!certificate.length || certificate.toString("base64") !== encoded) {
-      throw new Error("Invalid signing certificate Base64.");
-    }
-    const password = secret(`${prefix}_SIGNING_CERTIFICATE_PASSWORD`, true);
-    const keychainPassword = randomBytes(32).toString("hex");
-    redact(keychainPassword);
-    const certificatePath = join(dirname(keychain), "signing.p12");
-    await writeFile(certificatePath, certificate, { mode: 0o600 });
-    await run(["security", "create-keychain", "-p", keychainPassword, keychain]);
-    await run(["security", "set-keychain-settings", "-lut", "21600", keychain]);
-    await run(["security", "unlock-keychain", "-p", keychainPassword, keychain]);
-    await run(["security", "import", certificatePath, "-k", keychain, "-P", password, "-T", "/usr/bin/codesign"]);
-    await run(["security", "set-key-partition-list", "-S", "apple-tool:,apple:,codesign:", "-s", "-k", keychainPassword, keychain]);
-  }
-  async function prepareLinuxIdentity(
-    workDir: string,
-    prefix: "MACOS" | "IOS",
-    expectedCommonNamePrefix: "Developer ID Application:" | "Apple Distribution:",
-  ): Promise<LinuxSigningIdentity> {
+  async function writeSigningCertificate(workDir: string, prefix: "MACOS" | "IOS") {
     const encoded = secret(`${prefix}_SIGNING_CERTIFICATE_BASE64`).replace(/\s/g, "");
     const certificate = Buffer.from(encoded, "base64");
     if (!certificate.length || certificate.toString("base64") !== encoded) {
@@ -183,8 +158,26 @@ export function createAppleDistributionCommands() {
     }
     const password = secret(`${prefix}_SIGNING_CERTIFICATE_PASSWORD`, true);
     const p12Path = join(workDir, "signing.p12");
-    const passwordPath = join(workDir, "signing-p12.pass");
     await writeFile(p12Path, certificate, { mode: 0o600 });
+    return { p12Path, password };
+  }
+  async function importIdentity(keychain: string, prefix: "MACOS" | "IOS") {
+    const { p12Path, password } = await writeSigningCertificate(dirname(keychain), prefix);
+    const keychainPassword = randomBytes(32).toString("hex");
+    redact(keychainPassword);
+    await run(["security", "create-keychain", "-p", keychainPassword, keychain]);
+    await run(["security", "set-keychain-settings", "-lut", "21600", keychain]);
+    await run(["security", "unlock-keychain", "-p", keychainPassword, keychain]);
+    await run(["security", "import", p12Path, "-k", keychain, "-P", password, "-T", "/usr/bin/codesign"]);
+    await run(["security", "set-key-partition-list", "-S", "apple-tool:,apple:,codesign:", "-s", "-k", keychainPassword, keychain]);
+  }
+  async function prepareLinuxIdentity(
+    workDir: string,
+    prefix: "MACOS" | "IOS",
+    expectedCommonNamePrefix: "Developer ID Application:" | "Apple Distribution:",
+  ): Promise<LinuxSigningIdentity> {
+    const { p12Path, password } = await writeSigningCertificate(workDir, prefix);
+    const passwordPath = join(workDir, "signing-p12.pass");
     await writeFile(passwordPath, password, { mode: 0o600 });
     let pemResult = await execute([
       "openssl", "pkcs12", "-in", p12Path, "-clcerts", "-nokeys", "-passin", `file:${passwordPath}`,
@@ -242,7 +235,7 @@ export function createAppleDistributionCommands() {
     });
     const pemPath = join(workDir, "signing-identity.pem");
     await writeFile(pemPath, `${[leafPem, ...otherCerts, keyBlocks[0]!].join("\n")}\n`, { mode: 0o600 });
-    return { pemPath, sha1, teamId, commonName };
+    return { pemPath, sha1, teamId };
   }
   async function readPlistJson(plistPath: string): Promise<Record<string, unknown>> {
     const output = await run([

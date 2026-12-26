@@ -79,7 +79,8 @@ jobs:
         with:
           ref: ${{ github.event_name == 'pull_request' && github.ref || inputs.source_revision || github.sha }}
 
-      - name: Setup Bun
+      - &setup-bun
+        name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: latest
@@ -168,7 +169,7 @@ jobs:
         env:
           SELECTED_SOURCES: ${{ steps.sources.outputs.sources }}
           BUILD_VERSION: ${{ inputs.build_version }}
-        run: |
+        run: &verify-snapshots |
           set -euo pipefail
           snapshots="$(jq -cn \
             --slurpfile stable dist/pages/stable/build-info.json \
@@ -213,10 +214,7 @@ jobs:
         with:
           ref: ${{ fromJSON(inputs.prebuilt_sources || needs.build.outputs.sources).latest.revision }}
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: latest
+      - *setup-bun
 
       - name: Install publication dependencies
         run: |
@@ -320,10 +318,8 @@ jobs:
       - name: Rebuild refreshed stable snapshot and reassemble channels
         if: steps.revision.outputs.publish == 'true' && steps.revision.outputs.rebuild_stable == 'true'
         env:
-          CURRENT_SOURCES: ${{ steps.revision.outputs.sources }}
           STABLE_REVISION: ${{ steps.revision.outputs.stable_revision }}
           STABLE_VERSION: ${{ steps.revision.outputs.stable_version }}
-          BUILD_VERSION: ${{ inputs.build_version }}
         run: |
           set -euo pipefail
           rm -rf "$RUNNER_TEMP/pages"
@@ -336,16 +332,13 @@ jobs:
           )
           cp -R dist/pages-stable-source/dist/pages "$RUNNER_TEMP/pages/stable"
           bun scripts/assemble-pages.ts "$RUNNER_TEMP/pages/stable" "$RUNNER_TEMP/pages/latest"
-          snapshots="$(jq -cn \
-            --slurpfile stable dist/pages/stable/build-info.json \
-            --slurpfile latest dist/pages/latest/build-info.json \
-            '{stable: $stable[0], latest: $latest[0]}')"
-          jq -e --argjson sources "$CURRENT_SOURCES" --arg version "$BUILD_VERSION" '
-            .stable.revision == $sources.stable.revision
-            and .stable.version == $sources.stable.version
-            and .latest.revision == $sources.latest.revision
-            and ($version == "" or .latest.version == $version)
-          ' <<< "$snapshots"
+
+      - name: Verify the refreshed snapshots
+        if: steps.revision.outputs.publish == 'true' && steps.revision.outputs.rebuild_stable == 'true'
+        env:
+          SELECTED_SOURCES: ${{ steps.revision.outputs.sources }}
+          BUILD_VERSION: ${{ inputs.build_version }}
+        run: *verify-snapshots
 
       - name: Add completed Mac update feeds
         if: steps.revision.outputs.publish == 'true'

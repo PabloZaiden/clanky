@@ -137,7 +137,6 @@ struct DesktopMenu {
 
 enum Operation {
     Start,
-    Restore,
     Stop,
     Quit,
     Network(NetworkMode),
@@ -189,25 +188,9 @@ fn dispatch_menu_refresh(app: &AppHandle) {
 }
 
 fn show_error(app: &AppHandle, message: impl Into<String>) {
-    use gtk::prelude::*;
     let message = message.into();
     eprintln!("Clanky: {message}");
-    let app = app.clone();
-    let dispatch = app.clone().run_on_main_thread(move || {
-        let window = app
-            .get_webview_window("main")
-            .and_then(|window| window.gtk_window().ok());
-        let dialog = gtk::MessageDialog::new(
-            window.as_ref(),
-            gtk::DialogFlags::MODAL,
-            gtk::MessageType::Error,
-            gtk::ButtonsType::Close,
-            &message,
-        );
-        dialog.connect_response(|dialog, _| dialog.close());
-        dialog.show();
-    });
-    if let Err(error) = dispatch {
+    if let Err(error) = dialogs::show_message(app, gtk::MessageType::Error, message) {
         eprintln!("Cannot show the Clanky error dialog: {error}");
     }
 }
@@ -252,7 +235,6 @@ fn do_menu(app: &AppHandle, action: &str) {
             }
         }
         "start" => queue(app, Operation::Start),
-        "restore" => queue(app, Operation::Restore),
         "stop" => queue(app, Operation::Stop),
         "quit" => queue(app, Operation::Quit),
         "network" => dialogs::network(app),
@@ -365,7 +347,7 @@ fn controller_action(
     action: Operation,
 ) -> DesktopResult<()> {
     match action {
-        Operation::Start | Operation::Restore => {
+        Operation::Start => {
             let mut preferences = state.preferences.lock().expect("preferences lock");
             let result = controller.start(&mut preferences);
             drop(preferences);
@@ -483,8 +465,7 @@ fn setup(app: &mut tauri::App) -> DesktopResult<()> {
             let _ = notify_app.run_on_main_thread(move || {
                 if let Some(window) = handle.get_webview_window("main") {
                     let _ = window.eval(&format!(
-                        "window.clankySetFrontendAlignmentReady?.({});",
-                        if ready { "true" } else { "false" }
+                        "window.clankySetFrontendAlignmentReady?.({ready});"
                     ));
                 }
             });
@@ -694,7 +675,7 @@ fn setup(app: &mut tauri::App) -> DesktopResult<()> {
         .spawn(move || supervise(supervisor, controller, receive_commands))
         .map_err(|error| format!("Cannot start the controller supervisor: {error}"))?;
     if automatic {
-        do_menu(app.handle(), "restore");
+        queue(app.handle(), Operation::Start);
     }
     Ok(())
 }
