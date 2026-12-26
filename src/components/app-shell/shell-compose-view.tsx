@@ -33,6 +33,7 @@ export function isComposeKind(value: string): value is ComposeKind {
 
 interface ComposeViewProps {
   kind: ComposeKind;
+  returnToHome?: boolean;
   composeWorkspace: Workspace | null;
   composeExecutionHost: ExecutionHostDescriptor | null;
   chats: readonly import("@/shared").Chat[];
@@ -113,6 +114,7 @@ export function ComposeView(props: ComposeViewProps) {
     return (
       <ComposeChatView
         composeWorkspace={composeWorkspace}
+        returnToHome={props.returnToHome}
         chats={chats}
         workspaces={workspaces}
         workspacesLoading={workspacesLoading}

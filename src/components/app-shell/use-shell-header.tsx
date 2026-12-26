@@ -272,7 +272,7 @@ export function useShellHeader({
 
     switch (route.view) {
       case "home":
-        return { title: "Clanky" };
+        return { title: "Home" };
       case "stats":
         return { title: "Stats" };
       case "control-request":
