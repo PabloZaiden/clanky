@@ -17,6 +17,12 @@ import { createAgentSettings, getHarnessAdapterForProvider, isAgentProvider } fr
 
 const log = createLogger("core:voice-direct-creation");
 const ModelsSchema = z.array(ModelInfoSchema);
+const HostProvidersSchema = z.object({
+  providers: z.array(z.object({
+    providerID: z.string(),
+    available: z.boolean(),
+  })),
+});
 type Models = z.infer<typeof ModelsSchema>;
 
 function getDefaultVariant(variants?: readonly string[]): string {
@@ -188,10 +194,18 @@ export async function directCreateChat(context: ControlToolContext, input: Direc
     const hostRecent = rawHostRecent
       ? RecentExecutionHostModelResponseSchema.parse(rawHostRecent).recent
       : null;
+    let recentAdapter: ReturnType<typeof getHarnessAdapterForProvider> | null = null;
+    if (!input.adapter && hostRecent && isAgentProvider(hostRecent.provider)) {
+      const rawProviders = await context.readExact("POST /api/execution-hosts/:kind/:id/chat-providers", parameters, {
+        body: {},
+      }).catch(() => null);
+      const providers = rawProviders ? HostProvidersSchema.parse(rawProviders).providers : [];
+      if (providers.some((entry) => entry.providerID === hostRecent.provider && entry.available)) {
+        recentAdapter = getHarnessAdapterForProvider(hostRecent.provider);
+      }
+    }
     const adapter = input.adapter
-      ?? (hostRecent && isAgentProvider(hostRecent.provider)
-        ? getHarnessAdapterForProvider(hostRecent.provider)
-        : null)
+      ?? recentAdapter
       ?? (preferred && isAgentProvider(preferred.providerID)
         ? getHarnessAdapterForProvider(preferred.providerID)
         : null);

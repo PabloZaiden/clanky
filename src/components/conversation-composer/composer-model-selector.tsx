@@ -112,6 +112,11 @@ export const ComposerModelSelector = memo(function ComposerModelSelector({
       (entry) => entry.providerID === currentParsed.providerID && entry.modelID === currentParsed.modelID,
     );
     const knownVariants = discoveredVariants[currentBaseKey] ?? currentEntry?.variants;
+    if (!currentEntry || !knownVariants?.length) {
+      onChange("");
+      close();
+      return;
+    }
     const nextVariant = resolveModelVariantForSwitch(
       { variants: knownVariants },
       selectedParsed?.variant ?? currentParsed.variant,

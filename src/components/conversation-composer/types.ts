@@ -1,3 +1,4 @@
+import type { ModelInfo } from "@/contracts";
 import type {
   ComposerAttachment,
   ModelConfig,
@@ -35,6 +36,8 @@ export interface ConversationComposerProps {
   draftId: string;
   currentModel: ModelConfig;
   modelWorkspaceId?: string;
+  modelCatalogKey?: string;
+  loadModels?: (signal: AbortSignal) => Promise<ModelInfo[]>;
   modelEnabled?: boolean;
   active: boolean;
   externallyBusy?: boolean;

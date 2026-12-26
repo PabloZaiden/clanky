@@ -61,6 +61,7 @@ function ConversationComposerInner(
     active,
     modelEnabled = true,
     modelWorkspaceId,
+    modelCatalogKey,
     status,
     questionAnswerInputFocused = false,
     voice,
@@ -125,7 +126,7 @@ function ConversationComposerInner(
   useEffect(() => {
     setDiscoveredVariants({});
     setEffortTrayOpen(false);
-  }, [modelWorkspaceId]);
+  }, [modelCatalogKey, modelWorkspaceId]);
 
   const activeModelKey = selectedModel || currentModelKey;
   const activeParsedModel = useMemo(() => parseModelKey(activeModelKey), [activeModelKey]);
@@ -337,7 +338,7 @@ function ConversationComposerInner(
                 />
                 {modelEnabled && (
                   <ComposerModelSelector
-                    key={modelWorkspaceId}
+                    key={modelCatalogKey ?? modelWorkspaceId}
                     workspaceId={modelWorkspaceId}
                     value={selectedModel}
                     onChange={setSelectedModel}
