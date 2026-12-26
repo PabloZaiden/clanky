@@ -7,11 +7,14 @@ import {
   type PublicProvisioningJob,
   type WorkerUpdateJob,
 } from "@/shared";
+import { isWorkspaceReadOnly } from "@/shared/workspace";
 import {
   ConfirmModal,
   DataList,
   EmptyState,
   ErrorState,
+  Input,
+  Modal,
   useHeaderActions,
   useToast,
   type ActionMenuItem,
@@ -21,7 +24,8 @@ import type {
   DismissAllProvisioningJobsResult,
   UseWorkerUpdateJobsResult,
 } from "../../hooks";
-import { Button, StatusBadge, WorkspaceIconMark, WorkspaceIdentity } from "../common";
+import { Button, ChatIcon, StatusBadge, WorkspaceIconMark, WorkspaceIdentity } from "../common";
+import { getWorkspaceDisplayName } from "../../lib/workspace-label";
 import { getProvisioningStatusBadgeVariant, getProvisioningStatusLabel } from "../common/status-variants";
 import {
   getTerminalLastInteractionAt,
@@ -108,14 +112,11 @@ export function OverviewView({
   showPrivateItems?: boolean;
 }) {
   const view = useRef<HTMLDivElement>(null);
-  const statsAction = useMemo(() => getClankyClientCapabilities().stats ? [{
-    id: "stats", label: "Stats", icon: <DestinationIcon name="stats" />, systemImage: "chart.bar",
-    onAction: () => onNavigate({ view: "stats" }),
-  }] : [], [onNavigate]);
-  useHeaderActions({ primary: statsAction });
   usePerformanceContent("home", measurePerformance, view, readHomePresentation, { observe: view });
   const toast = useToast();
   const [dismissConfirmOpen, setDismissConfirmOpen] = useState(false);
+  const [newChatModalOpen, setNewChatModalOpen] = useState(false);
+  const [workspaceFilter, setWorkspaceFilter] = useState("");
   const workspaceActivity = useMemo(
     () => new Map(sidebarWorkspaceGroups.flatMap((group) => group.workspaces.map((node) => {
       const chats = [...node.chats, ...node.historyChats];
@@ -138,6 +139,39 @@ export function OverviewView({
       lastInteractionAt(right.id).localeCompare(lastInteractionAt(left.id)),
     );
   }, [workspaceActivity, workspaceGroups]);
+  const writableWorkspaces = useMemo(
+    () => visibleWorkspaces.filter((workspace) => !isWorkspaceReadOnly(workspace)),
+    [visibleWorkspaces],
+  );
+  const filteredWritableWorkspaces = useMemo(() => {
+    const query = workspaceFilter.trim().toLowerCase();
+    if (!query) return writableWorkspaces;
+    return writableWorkspaces.filter((workspace) => {
+      if (shouldObscurePrivateItem(isEffectivelyPrivate(workspace), showPrivateItems)) {
+        return false;
+      }
+      return getWorkspaceDisplayName(workspace).toLowerCase().includes(query);
+    });
+  }, [showPrivateItems, workspaceFilter, writableWorkspaces]);
+  const newChatAction = useMemo(() => writableWorkspaces.length > 0 ? [{
+    id: "new-chat",
+    label: "New Chat",
+    icon: <ChatIcon />,
+    systemImage: "plus.bubble",
+    onAction: () => {
+      const singleWorkspace = writableWorkspaces.length === 1 ? writableWorkspaces[0] : null;
+      if (
+        singleWorkspace
+        && !shouldObscurePrivateItem(isEffectivelyPrivate(singleWorkspace), showPrivateItems)
+      ) {
+        onNavigate({ view: "compose", kind: "chat", scopeId: singleWorkspace.id, returnView: "home" });
+        return;
+      }
+      setWorkspaceFilter("");
+      setNewChatModalOpen(true);
+    },
+  }] : [], [onNavigate, showPrivateItems, writableWorkspaces]);
+  useHeaderActions({ primary: newChatAction });
   const visibleWorkspaceIds = useMemo(
     () => new Set(visibleWorkspaces.map((workspace) => workspace.id)),
     [visibleWorkspaces],
@@ -272,6 +306,49 @@ export function OverviewView({
         onDismissAll={onDismissAllWorkerUpdateJobs}
         dismissingAll={dismissingAllWorkerUpdateJobs}
       />
+
+      <Modal
+        isOpen={newChatModalOpen}
+        onClose={() => setNewChatModalOpen(false)}
+        title="Choose workspace"
+        size="sm"
+      >
+        <div className="space-y-3">
+          {writableWorkspaces.length > 1 ? (
+            <Input
+              type="search"
+              fieldWidth="full"
+              value={workspaceFilter}
+              onChange={(event) => setWorkspaceFilter(event.target.value)}
+              placeholder="Filter workspaces..."
+              aria-label="Filter workspaces"
+            />
+          ) : null}
+          {filteredWritableWorkspaces.length > 0 ? (
+            <DataList>
+              {filteredWritableWorkspaces.map((workspace) => {
+                const privateHidden = shouldObscurePrivateItem(isEffectivelyPrivate(workspace), showPrivateItems);
+                const sessionCount = workspaceActivity.get(workspace.id)?.sessionCount ?? 0;
+                return (
+                  <ClankyListRow
+                    key={workspace.id}
+                    title={<WorkspaceIdentity workspace={workspace} iconSize="size-[23px]" className="!gap-3" showProviderIcon={false} />}
+                    meta={`${sessionCount} session${sessionCount === 1 ? "" : "s"}`}
+                    badge={<DestinationIcon name="next" />}
+                    onClick={() => {
+                      setNewChatModalOpen(false);
+                      onNavigate({ view: "compose", kind: "chat", scopeId: workspace.id, returnView: "home" });
+                    }}
+                    privateHidden={privateHidden}
+                  />
+                );
+              })}
+            </DataList>
+          ) : (
+            <EmptyState title="No matching workspaces" />
+          )}
+        </div>
+      </Modal>
 
       <ConfirmModal
         isOpen={dismissConfirmOpen}

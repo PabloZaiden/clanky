@@ -763,6 +763,7 @@ function renderMainContent(props: ShellMainContentProps) {
     return (
       <ComposeView
         kind={kind}
+        returnToHome={getRouteString(route, "returnView") === "home"}
         composeWorkspace={props.composeWorkspace}
         composeExecutionHost={props.composeExecutionHost}
         chats={chats}

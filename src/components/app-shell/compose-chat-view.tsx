@@ -30,6 +30,7 @@ import {
 
 export function ComposeChatView({
   composeWorkspace,
+  returnToHome = false,
   chats,
   workspaces,
   workspacesLoading,
@@ -42,6 +43,7 @@ export function ComposeChatView({
   importCliSession,
 }: {
   composeWorkspace: Workspace | null;
+  returnToHome?: boolean;
   chats: readonly Chat[];
   workspaces: Workspace[];
   workspacesLoading: boolean;
@@ -279,7 +281,11 @@ export function ComposeChatView({
     id: "cancel-create-chat",
     label: "Cancel",
     systemImage: "xmark",
-    onAction: () => navigateWithinShell(composeWorkspace ? { view: "workspace", workspaceId: composeWorkspace.id } : { view: "home" }),
+    onAction: () => navigateWithinShell(
+      !returnToHome && composeWorkspace
+        ? { view: "workspace", workspaceId: composeWorkspace.id }
+        : { view: "home" },
+    ),
     disabled: isSubmitting,
   }, {
     id: "create-chat",
@@ -289,7 +295,7 @@ export function ComposeChatView({
     form: formId,
     disabled: !canSubmit,
     loading: isSubmitting,
-  }], [canSubmit, composeWorkspace, formId, isSubmitting, navigateWithinShell]);
+  }], [canSubmit, composeWorkspace, formId, isSubmitting, navigateWithinShell, returnToHome]);
   const headerOverflowActions = useMemo<ActionMenuItem[]>(() => [{
     id: "import-cli-session",
     label: "Import CLI Session",
