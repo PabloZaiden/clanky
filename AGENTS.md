@@ -51,7 +51,7 @@ you found, what remains and what to do next.
 - **Documentation:** Follow the [documentation policy](docs/development.md#documentation-policy).
   Ask before adding sections to the root README or making major changes to it.
 - **Pull requests:** Follow the [review and merge rules](docs/development.md#pull-request-reviews).
-- **GitHub builds and releases:** Use only `bun run build:github <linux|full>`
+- **GitHub builds and releases:** Use only `bun run build:github <core|full>`
   and `bun run release`, respectively. Follow the [release procedure](docs/development.md#creating-a-github-release).
   Ask for `major`, `minor` or `patch` if unspecified. Get user approval of
   the proposed version and target before publishing.

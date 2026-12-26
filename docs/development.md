@@ -188,8 +188,8 @@ The script releases that exact remote commit, regardless of the local branch
 or unpushed changes. Do not publish merely to validate the script.
 
 After confirmation, the script first requires a successful complete main
-publication for the previewed commit. It reuses a successful scheduled/manual
-full `binary-release.yml` run (ignoring fast `scope=linux` runs) unless a later
+publication for the previewed commit. It reuses a successful manual
+full `binary-release.yml` run (ignoring `scope=core` runs) unless a later
 full attempt failed or another full run is active.
 It waits for an active run rather than starting a duplicate, or dispatches the
 complete main workflow once if needed. This includes binaries, Docker images,
@@ -210,15 +210,16 @@ binary and Docker release workflows: rolling artifacts are not promoted into
 stable assets, which need the new version and native Release configuration.
 It does not run public iOS submission.
 
-Main merges do not publish distributions. A daily 03:00 `America/New_York`
-publication updates the rolling `latest` binaries, signed apps, Docker images
-and Pages when main has changed or a later full publication attempt failed.
-Manual execution forces generation from current main and supports `scope=full`
-(default) or `scope=linux` (server Docker, Linux CLIs, and Pages only). The
-rolling version uses `YY.M.N-DD-HH-MM-<short-sha>` (UTC), where `YY.M.N`
-matches the next stable release for the current UTC month (`0` before the first
-release of that month, and one higher than the highest `vYY.M.*` GitHub tag
-afterward). See [Binary installation and update channels](binary-updates.md).
+Main merges do not publish distributions. Rolling `latest` builds are triggered
+manually via `bun run build:github <core|full>` or **Run workflow** on `main`,
+supporting `scope=full` (default: server Docker images, Linux/macOS CLIs,
+macOS/Linux native desktop apps, and Pages) or `scope=core` (server Docker
+images, Linux/macOS CLIs, and Pages only, preserving previously published
+native desktop apps). The rolling version uses `YY.M.N-DD-HH-MM-<short-sha>`
+(UTC), where `YY.M.N` matches the next stable release for the current UTC month
+(`0` before the first release of that month, and one higher than the highest
+`vYY.M.*` GitHub tag afterward). See
+[Binary installation and update channels](binary-updates.md).
 
 ## Release metadata
 

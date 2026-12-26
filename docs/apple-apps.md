@@ -101,10 +101,10 @@ Clanky CLI.
 ## CI builds for main and releases
 
 The [binary build workflow](../.github/workflows/binary-release.yml) builds the
-Mac app and all CLI targets on `ubuntu-24.04` Linux runners during nightly/manual
+Mac app and all CLI targets on `ubuntu-24.04` Linux runners during manual
 main publication and published releases, excluding the rolling `latest` release
 event. Ordinary main merges do not build, sign or publish apps. See the
-[nightly/manual publication entrypoint](binary-updates.md). Darwin CLI builds
+[manual publication entrypoint](binary-updates.md). Darwin CLI builds
 cross-compile with Bun on Ubuntu (`linux-arm64` runs on `ubuntu-24.04-arm`), and
 Mac/iOS native apps cross-compile on Ubuntu using Swift, `xtool`, `rcodesign`,
 and the private Darwin SDK configured in
@@ -114,7 +114,7 @@ with protected CI credentials. The only remaining macOS runner in CI is the
 manual-only `.github/workflows/mesh-e2e-darwin.yml` workflow (`workflow_dispatch`).
 
 The job runs `bun run build:apple:macos:linux`, bundling the standalone
-controller and shared web UI. Nightly/manual main runs use the Debug
+controller and shared web UI. Manual main runs use the Debug
 configuration; published versioned releases use Release. Mac archives embed an
 increasing native build number and their distribution channel/version. Mac and
 CLI builds start independently with one shared version: the release tag without
@@ -139,7 +139,7 @@ ditto -x -k Clanky-macos-arm64-notarized.zip .
 
 Once both Mac and CLI builds succeed, the Mac archive is also attached to the
 rolling [`latest` prerelease](https://github.com/pablozaiden/clanky/releases/tag/latest)
-for nightly/manual main publication and to the exact versioned release for
+for manual main publication and to the exact versioned release for
 published-release events, as `Clanky-v<version>-macos-arm64-notarized.zip`
 with its `.sha256` file and `Clanky-v<version>-macos-arm64-build.json`.
 Download the matching archive and checksum together and verify with
@@ -235,11 +235,12 @@ code hash. Missing credentials, Apple rejection, signature/ticket
 verification or credential-cleanup failures block the relevant publication;
 there is no unsigned or unnotarized fallback.
 
-Both main and versioned releases currently notarize. Each workflow makes two
+Both main and versioned releases currently notarize. A `full` run makes two
 submissions: one Mac app (including its controller) and one batch containing
-both standalone Darwin architectures. Apple recommends limiting submissions
-to 75 per day; nightly/manual main publication and versioned releases consume
-this budget, but ordinary main merges do not. See Apple's
+both standalone Darwin architectures; a `core` run submits only the standalone
+Darwin CLI batch. Apple recommends limiting submissions to 75 per day; manual
+main publication and versioned releases consume this budget, but ordinary main
+merges do not. See Apple's
 [notarization guidance](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow).
 
 ### CI internal TestFlight
