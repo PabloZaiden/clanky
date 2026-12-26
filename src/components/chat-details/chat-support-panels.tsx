@@ -1,6 +1,10 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getMessageAttachmentKind, type Chat, type QueuedChatMessage } from "@/shared";
 import type { HarnessInputAdmission, HarnessInputReceipt } from "@/shared/harness-control";
+import {
+  isQueuedMessageEligibleForQuestionAnswer,
+  type QueuedQuestionAnswerTarget,
+} from "@/shared/harness-questions";
 import { useToast } from "@pablozaiden/webapp/web";
 import { apiRequest } from "../../lib/api-client";
 import { Button, CloseIcon } from "../common";
@@ -8,9 +12,11 @@ import { HarnessInputActions } from "../harness-input-actions";
 import { useHarnessInputReconciliationStatuses } from "../harness-input-reconciliation";
 import { ActivitySpinner } from "../log-viewer/activity-spinner";
 import { getChatErrorMessage } from "./chat-lifecycle";
+import { getVisibleQueuedMessages } from "./queued-question-answers";
 import type {
   ChatPermissionPanelProps,
   ChatQueuedMessagesPanelProps,
+  LinkedQueuedQuestionTarget,
 } from "./types";
 
 export function ChatPermissionPanel({
@@ -135,6 +141,11 @@ function QueuedMessageCard({
   editDisabled,
   isInTranscript,
   isPlanningKickoff,
+  questionTargets,
+  linkedQuestionTarget,
+  isSubmittingAnswer,
+  hasAnswerSubmitting,
+  onUseAsQuestionAnswer,
   onEdit,
   onRemove,
   onRefresh,
@@ -153,6 +164,11 @@ function QueuedMessageCard({
   editDisabled: boolean;
   isInTranscript: boolean;
   isPlanningKickoff: boolean;
+  questionTargets: readonly QueuedQuestionAnswerTarget[];
+  linkedQuestionTarget?: LinkedQueuedQuestionTarget;
+  isSubmittingAnswer: boolean;
+  hasAnswerSubmitting: boolean;
+  onUseAsQuestionAnswer?: (queuedMessage: QueuedChatMessage, target: QueuedQuestionAnswerTarget) => void;
   onEdit?: (queuedMessageId: string) => void;
   onRemove: (queuedMessageId: string) => void;
   onRefresh: () => Promise<void>;
@@ -160,6 +176,7 @@ function QueuedMessageCard({
 }) {
   const [expanded, setExpanded] = useState(false);
   const [isCollapsible, setIsCollapsible] = useState(false);
+  const [choosingTarget, setChoosingTarget] = useState(false);
   const contentRef = useRef<HTMLParagraphElement>(null);
   const contentId = useId();
   const hasText = queuedMessage.content.trim().length > 0;
@@ -177,6 +194,21 @@ function QueuedMessageCard({
     && !isInTranscript
     && !isPlanningKickoff
     && onEdit !== undefined;
+  const canUseAsAnswer = !readOnly
+    && onUseAsQuestionAnswer !== undefined
+    && questionTargets.length > 0
+    && isQueuedMessageEligibleForQuestionAnswer(queuedMessage, {
+      claimed,
+      isInTranscript,
+      isPlanningKickoff,
+    });
+  const answerActionDisabled = isRemoving || isEditing || hasEditingInFlight || hasAnswerSubmitting;
+
+  useEffect(() => {
+    if (!canUseAsAnswer || questionTargets.length <= 1) {
+      setChoosingTarget(false);
+    }
+  }, [canUseAsAnswer, questionTargets.length]);
 
   useLayoutEffect(() => {
     const element = contentRef.current;
@@ -213,11 +245,21 @@ function QueuedMessageCard({
   }
 
   return (
-    <div className="clanky-queued-message">
+    <div
+      className="clanky-queued-message"
+      style={linkedQuestionTarget ? { boxShadow: "inset 0 0 0 1px var(--wapp-primary)" } : undefined}
+    >
       <div className="clanky-queued-label">
         <span>Queue #{index + 1}</span>
         {attachmentCount > 0 && (
           <span> · {attachmentLabel}</span>
+        )}
+        {linkedQuestionTarget && (
+          <span className="font-normal text-[var(--wapp-muted)]">
+            {questionTargets.length > 1
+              ? ` · selected for ${linkedQuestionTarget.shortLabel}`
+              : " · selected"}
+          </span>
         )}
       </div>
       {hasText && (
@@ -239,11 +281,57 @@ function QueuedMessageCard({
           onUpdated={onRefresh}
           onChatSnapshot={onChatSnapshot}
         />
+        {canUseAsAnswer && (
+          questionTargets.length === 1 ? (
+            <button
+              type="button"
+              onClick={() => onUseAsQuestionAnswer(queuedMessage, questionTargets[0]!)}
+              disabled={answerActionDisabled}
+              aria-label={isSubmittingAnswer
+                ? `Sending queued message #${index + 1} as answer`
+                : `Use queued message #${index + 1} as answer`}
+            >
+              {isSubmittingAnswer ? "Sending" : "Use as answer"}
+            </button>
+          ) : choosingTarget ? (
+            <>
+              {questionTargets.map((target) => (
+                <button
+                  key={`${target.requestId}:${target.questionIndex}`}
+                  type="button"
+                  disabled={answerActionDisabled}
+                  onClick={() => {
+                    setChoosingTarget(false);
+                    onUseAsQuestionAnswer(queuedMessage, target);
+                  }}
+                >
+                  {target.actionLabel}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => setChoosingTarget(false)}
+                className="text-[var(--wapp-muted)]"
+              >
+                Cancel
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              aria-expanded={false}
+              disabled={answerActionDisabled}
+              onClick={() => setChoosingTarget(true)}
+            >
+              {linkedQuestionTarget ? `Using for ${linkedQuestionTarget.shortLabel}` : "Use as answer"}
+            </button>
+          )
+        )}
         {canEdit && (
           <button
             type="button"
             onClick={() => onEdit(queuedMessage.id)}
-            disabled={isRemoving || isEditing || hasEditingInFlight || editDisabled}
+            disabled={isRemoving || isEditing || hasEditingInFlight || editDisabled || hasAnswerSubmitting}
             aria-label={isEditing ? `Editing queued message #${index + 1}` : `Edit queued message #${index + 1}`}
           >
             {isEditing ? "Editing" : "Edit"}
@@ -264,7 +352,7 @@ function QueuedMessageCard({
         <button
           type="button"
           onClick={() => onRemove(queuedMessage.id)}
-          disabled={readOnly || isRemoving || isEditing}
+          disabled={readOnly || isRemoving || isEditing || isSubmittingAnswer}
           className="clanky-queued-remove"
           aria-busy={isRemoving || undefined}
           aria-label={isRemoving ? "Removing queued message" : "Remove queued message"}
@@ -290,18 +378,26 @@ export function ChatQueuedMessagesPanel({
   canSteer,
   onRefresh,
   readOnly = false,
+  questionTargets = [],
+  linkedQuestionTargets,
+  submittingAnswerMessageId = null,
+  onUseAsQuestionAnswer,
 }: ChatQueuedMessagesPanelProps) {
   const toast = useToast();
   const [removingIds, setRemovingIds] = useState<string[]>([]);
   const reconciliationStatuses = useHarnessInputReconciliationStatuses();
-  const visibleMessages = useMemo(() => messages.filter((message) => {
-    const admission = reconciliationStatuses.get(message.id)?.admission
-      ?? harness?.inputs?.find((input) => input.admission.inputId === message.id)?.admission;
-    return admission?.status !== "accepted" && admission?.status !== "delivered";
-  }), [harness?.inputs, messages, reconciliationStatuses]);
+  const visibleMessages = useMemo(
+    () => getVisibleQueuedMessages(messages, harness, reconciliationStatuses),
+    [harness, messages, reconciliationStatuses],
+  );
 
   async function handleRemove(queuedMessageId: string): Promise<void> {
-    if (readOnly || removingIds.includes(queuedMessageId) || editingId === queuedMessageId) {
+    if (
+      readOnly
+      || removingIds.includes(queuedMessageId)
+      || editingId === queuedMessageId
+      || submittingAnswerMessageId === queuedMessageId
+    ) {
       return;
     }
 
@@ -353,6 +449,11 @@ export function ChatQueuedMessagesPanel({
                 || planningKickoffMessageId === queuedMessage.transcriptMessage?.id
               ),
             )}
+            questionTargets={questionTargets}
+            linkedQuestionTarget={linkedQuestionTargets?.get(queuedMessage.id)}
+            isSubmittingAnswer={submittingAnswerMessageId === queuedMessage.id}
+            hasAnswerSubmitting={submittingAnswerMessageId !== null}
+            onUseAsQuestionAnswer={onUseAsQuestionAnswer}
             onEdit={onEdit}
             onRemove={(id) => void handleRemove(id)}
             onRefresh={onRefresh}

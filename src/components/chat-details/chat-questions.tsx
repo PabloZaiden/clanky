@@ -1,10 +1,16 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { ErrorState } from "@pablozaiden/webapp/web";
-import type { Chat, TranscriptMessage } from "@/shared";
+import type { Chat, QueuedChatMessage, TranscriptMessage } from "@/shared";
 import type { HarnessQuestionRequest } from "@/shared/harness-questions";
 import type { QuestionInfo } from "@/shared/harness-events";
-import { formatHarnessQuestions, isQuestionOpen, MAX_QUESTION_ANSWER_LENGTH } from "@/shared/harness-questions";
+import {
+  allowsTextQuestionAnswer,
+  canDirectSubmitQueuedMessageForQuestion,
+  formatHarnessQuestions,
+  getQuestionAnswerLimit,
+  isQuestionOpen,
+} from "@/shared/harness-questions";
 import { apiRequest } from "../../lib/api-client";
 import { getClankyClientId } from "../../lib/clanky-client-id";
 import {
@@ -16,10 +22,17 @@ import { useVoiceAudioOwner } from "../../lib/voice-audio-ownership";
 import { useDraftFlush } from "../../hooks/useDraftFlush";
 import { useVoiceRecorder, type UseVoiceRecorderResult } from "../../hooks/useVoiceRecorder";
 import type { ComposerAttachment } from "@/shared/message-attachments";
-import { uploadComposerAttachments } from "../../lib/image-attachments";
+import {
+  createRestoredComposerAttachments,
+  revokeComposerAttachments,
+  uploadComposerAttachments,
+} from "../../lib/image-attachments";
 import { ImageAttachmentControl, type ImageAttachmentControlHandle } from "../ImageAttachmentControl";
 import { MicrophoneIcon } from "../common";
 import { VoiceListeningPanel } from "../conversation-composer/voice-listening-panel";
+import { useHarnessInputReconciliationStatuses } from "../harness-input-reconciliation";
+import { getEligibleQueuedQuestionMessages } from "./queued-question-answers";
+import type { EligibleQueuedQuestionMessage, QueuedQuestionFillCommand } from "./types";
 
 const actionClass = "py-1 text-xs text-gray-500 underline decoration-dotted underline-offset-2 hover:text-gray-900 disabled:opacity-50 dark:text-gray-400 dark:hover:text-gray-100";
 
@@ -96,32 +109,59 @@ function SecretForm({ chatId, request, readOnly, onChatSnapshot }: {
   );
 }
 
-function allowsText(question: QuestionInfo): boolean {
-  return question.custom !== false && question.valueType !== "number" && question.valueType !== "integer";
-}
-
-function answerLimit(question: QuestionInfo): number {
-  return Math.min(question.maxLength ?? MAX_QUESTION_ANSWER_LENGTH, MAX_QUESTION_ANSWER_LENGTH);
+function formatQueuedPreview(message: QueuedChatMessage): string {
+  const text = message.content.trim().replace(/\s+/g, " ");
+  const imageCount = message.attachments?.length ?? 0;
+  const imageSuffix = imageCount > 0 ? `${imageCount} image${imageCount === 1 ? "" : "s"}` : "";
+  if (text && imageSuffix) return `${text} · ${imageSuffix}`;
+  return text || imageSuffix;
 }
 
 function QuestionField({
   question, index, requestId, values, custom, attachments, otherAttachments, disabled, numbered,
-  onValues, onCustom, onAttachments, onProcessingChange, voice, onDictate,
+  directSubmit, availableQueuedMessages, linkedQueuedMessage, focusNonce,
+  onValues, onCustom, onAttachments, onProcessingChange, onSelectQueuedMessage, onUnlinkQueuedMessage,
+  voice, onDictate,
 }: {
   question: QuestionInfo; index: number; requestId: string; values: string[]; custom: string;
-  disabled: boolean; numbered: boolean; onValues: (values: string[]) => void; onCustom: (value: string) => void;
+  disabled: boolean; numbered: boolean;
+  directSubmit: boolean;
+  availableQueuedMessages: readonly EligibleQueuedQuestionMessage[];
+  linkedQueuedMessage?: EligibleQueuedQuestionMessage;
+  focusNonce: number;
+  onValues: (values: string[]) => void; onCustom: (value: string) => void;
   attachments: ComposerAttachment[]; otherAttachments: ComposerAttachment[];
   onAttachments: (attachments: ComposerAttachment[]) => void; onProcessingChange: (processing: boolean) => void;
+  onSelectQueuedMessage: (message: QueuedChatMessage) => void;
+  onUnlinkQueuedMessage: () => void;
   voice?: UseVoiceRecorderResult;
   onDictate?: () => void;
 }) {
   const name = `question-${requestId}-${index}`;
+  const inputId = useId();
   const attachmentControl = useRef<ImageAttachmentControlHandle>(null);
-  const textAnswer = allowsText(question);
-  const limit = answerLimit(question);
+  const textAnswer = allowsTextQuestionAnswer(question);
+  const limit = getQuestionAnswerLimit(question);
   const overLimit = textAnswer && custom.length > limit;
   const textarea = useRef<HTMLTextAreaElement>(null);
   const voiceFocused = useRef(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+
+  useEffect(() => {
+    if (disabled || voice || availableQueuedMessages.length <= 1) {
+      setPickerOpen(false);
+    }
+  }, [availableQueuedMessages.length, disabled, voice]);
+
+  useEffect(() => {
+    if (focusNonce <= 0) return;
+    const field = textarea.current;
+    if (!field) return;
+    field.scrollIntoView({ block: "nearest" });
+    field.focus({ preventScroll: true });
+    field.setSelectionRange(field.value.length, field.value.length);
+  }, [focusNonce]);
+
   useLayoutEffect(() => {
     const field = textarea.current;
     if (!voice && voiceFocused.current && field) {
@@ -133,6 +173,7 @@ function QuestionField({
   const label = question.options.length ? "Other answer" : "Your answer";
   const audioOwner = useVoiceAudioOwner();
   const inputClass = "mt-1 block w-full rounded border border-gray-200 bg-transparent px-2 py-1.5 text-sm text-gray-900 dark:border-gray-700 dark:text-gray-100";
+  const canUseQueued = textAnswer && !disabled && !voice && availableQueuedMessages.length > 0;
 
   return (
     <fieldset disabled={disabled} aria-label={numbered ? `Answer ${index + 1}` : "Answer"} className="min-w-0 space-y-2"
@@ -155,27 +196,92 @@ function QuestionField({
         </label>
       ))}
       {voice ? <VoiceListeningPanel voice={voice} /> : question.custom !== false && (
-        <div className="flex items-end gap-1">
-          <label className="min-w-0 flex-1 text-xs text-gray-500 dark:text-gray-400">
-            {label}
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label htmlFor={inputId} className="text-xs text-gray-500 dark:text-gray-400">
+              {label}
+            </label>
+            {canUseQueued && (
+              <button
+                type="button"
+                className="py-0.5 text-xs font-medium text-[var(--wapp-primary)] underline decoration-dotted underline-offset-2 hover:opacity-80 disabled:opacity-50"
+                aria-expanded={availableQueuedMessages.length > 1 ? pickerOpen : undefined}
+                onClick={() => {
+                  if (availableQueuedMessages.length === 1) {
+                    onSelectQueuedMessage(availableQueuedMessages[0]!.message);
+                  } else {
+                    setPickerOpen((current) => !current);
+                  }
+                }}
+              >
+                {availableQueuedMessages.length === 1
+                  ? `Use Queue #${availableQueuedMessages[0]!.queueNumber}`
+                  : "Use queued"}
+              </button>
+            )}
+          </div>
+          {pickerOpen && availableQueuedMessages.length > 1 && (
+            <div className="space-y-1 rounded border border-gray-200 bg-[var(--wapp-surface)] p-1 dark:border-gray-700">
+              {availableQueuedMessages.map((entry) => {
+                const sendsDirectly = directSubmit && canDirectSubmitQueuedMessageForQuestion(entry.message, question);
+                return (
+                  <button
+                    key={entry.message.id}
+                    type="button"
+                    className="flex w-full items-baseline justify-between gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-[var(--wapp-surface-pill)]"
+                    onClick={() => {
+                      setPickerOpen(false);
+                      onSelectQueuedMessage(entry.message);
+                    }}
+                  >
+                    <span className="min-w-0 truncate text-gray-900 dark:text-gray-100">
+                      <span className="mr-1.5 font-semibold text-[var(--wapp-primary)]">
+                        Queue #{entry.queueNumber}
+                      </span>
+                      {formatQueuedPreview(entry.message)}
+                    </span>
+                    <span className="shrink-0 text-[11px] text-gray-500 dark:text-gray-400">
+                      {sendsDirectly ? "Send" : "Fill"}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {linkedQueuedMessage && (
+            <div className="inline-flex items-center gap-1.5 rounded-full bg-[var(--wapp-surface-pill)] px-2.5 py-0.5 text-xs text-gray-700 dark:text-gray-200">
+              <span>
+                From <strong className="font-semibold text-[var(--wapp-primary)]">Queue #{linkedQueuedMessage.queueNumber}</strong>
+              </span>
+              <button
+                type="button"
+                aria-label="Unlink queued message"
+                className="px-0.5 text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100"
+                onClick={onUnlinkQueuedMessage}
+              >
+                ×
+              </button>
+            </div>
+          )}
+          <div className="flex items-end gap-1">
             {textAnswer ? (
-              <textarea ref={textarea} aria-label={label} rows={3} className={`${inputClass} resize-y`}
+              <textarea id={inputId} ref={textarea} aria-label={label} rows={3} className={`${inputClass} min-w-0 flex-1 resize-y`}
                 minLength={question.minLength} maxLength={limit} aria-invalid={overLimit} value={custom}
                 onPaste={(event) => attachmentControl.current?.handlePaste(event)}
                 onChange={(event) => onCustom(event.target.value)} />
             ) : (
-              <input aria-label={label} type="number" className={inputClass} value={custom}
+              <input id={inputId} aria-label={label} type="number" className={`${inputClass} min-w-0 flex-1`} value={custom}
                 step={question.valueType === "integer" ? 1 : "any"} min={question.minimum} max={question.maximum}
                 onChange={(event) => onCustom(event.target.value)} />
             )}
-          </label>
-          {textAnswer && onDictate && (
-            <button type="button" aria-label="Dictate answer" title="Dictate answer"
-              className="flex size-11 shrink-0 items-center justify-center rounded-lg text-[var(--wapp-primary)] hover:bg-[var(--wapp-surface-pill)] disabled:opacity-50"
-              disabled={!!audioOwner} onClick={onDictate}>
-              <MicrophoneIcon size="h-5 w-5" />
-            </button>
-          )}
+            {textAnswer && onDictate && (
+              <button type="button" aria-label="Dictate answer" title="Dictate answer"
+                className="flex size-11 shrink-0 items-center justify-center rounded-lg text-[var(--wapp-primary)] hover:bg-[var(--wapp-surface-pill)] disabled:opacity-50"
+                disabled={!!audioOwner} onClick={onDictate}>
+                <MicrophoneIcon size="h-5 w-5" />
+              </button>
+            )}
+          </div>
         </div>
       )}
       {overLimit && <p role="alert" className="text-xs text-red-600 dark:text-red-400">
@@ -205,6 +311,11 @@ function QuestionForm({
   prompt,
   readOnly,
   transcriptionAvailable,
+  eligibleQueuedMessages,
+  queuedFillCommand,
+  externalSubmitting,
+  onDirectSubmitQueuedAnswer,
+  onLinkedQueuedMessagesChange,
   onChatSnapshot,
 }: {
   chatId: string;
@@ -212,11 +323,19 @@ function QuestionForm({
   prompt: ReactNode;
   readOnly: boolean;
   transcriptionAvailable: boolean;
+  eligibleQueuedMessages: readonly EligibleQueuedQuestionMessage[];
+  queuedFillCommand?: QueuedQuestionFillCommand | null;
+  externalSubmitting: boolean;
+  onDirectSubmitQueuedAnswer?: (requestId: string, queuedMessage: QueuedChatMessage) => Promise<void>;
+  onLinkedQueuedMessagesChange?: (
+    requestId: string,
+    links: ReadonlyArray<{ questionIndex: number; queuedMessageId: string }>,
+  ) => void;
   onChatSnapshot: (chat: Chat) => void;
 }) {
   const [values, setValues] = useState<string[][]>(() => request.questions.map(() => []));
   const [drafts] = useState(() => request.questions.map((question, index) => {
-    if (!allowsText(question)) return;
+    if (!allowsTextQuestionAnswer(question)) return;
     const id = answerDraftId(chatId, request.requestId, index);
     return createConversationComposerDraftPersistence(id);
   }));
@@ -226,13 +345,20 @@ function QuestionForm({
   }));
   useDraftFlush(useCallback(() => drafts.forEach((draft) => draft?.flush()), [drafts]));
   const [attachments, setAttachments] = useState<ComposerAttachment[][]>(() => request.questions.map(() => []));
+  const attachmentsRef = useRef(attachments);
+  attachmentsRef.current = attachments;
+  useEffect(() => () => {
+    attachmentsRef.current.forEach((group) => revokeComposerAttachments(group));
+  }, []);
+  const [linkedQueuedIds, setLinkedQueuedIds] = useState<(string | null)[]>(() => request.questions.map(() => null));
+  const [focusNonces, setFocusNonces] = useState<number[]>(() => request.questions.map(() => 0));
   const [processing, setProcessing] = useState<boolean[]>(() => request.questions.map(() => false));
   const [submitting, setSubmitting] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState<string>();
   const operation = useRef<AbortController | null>(null);
   useEffect(() => () => operation.current?.abort(), []);
-  const disabled = readOnly || submitting || stopping || request.status !== "pending";
+  const disabled = readOnly || submitting || externalSubmitting || stopping || request.status !== "pending";
   const answers = values.map((selection, index) => custom[index]?.trim() ? [...selection, custom[index]!] : selection);
   const [voiceIndex, setVoiceIndex] = useState(0);
   const canDictate = transcriptionAvailable && !disabled;
@@ -248,13 +374,57 @@ function QuestionForm({
   const dictating = voice.status !== "idle";
   const canSubmit = !disabled && !dictating && !processing.some(Boolean) && answers.every((answer, index) => {
     const question = request.questions[index]!;
-    if (allowsText(question) && custom[index]!.length > answerLimit(question)) return false;
+    if (allowsTextQuestionAnswer(question) && custom[index]!.length > getQuestionAnswerLimit(question)) return false;
     return answer.length > 0 || attachments[index]!.length > 0 || question.required === false;
   });
   const cancelVoice = voice.cancel;
   useEffect(() => {
     if (dictating && !canDictate) cancelVoice();
   }, [canDictate, cancelVoice, dictating]);
+
+  const eligibleQueuedById = useMemo(
+    () => new Map(eligibleQueuedMessages.map((entry) => [entry.message.id, entry])),
+    [eligibleQueuedMessages],
+  );
+
+  // Drop links if a queued message was removed, edited, or admitted elsewhere.
+  useEffect(() => {
+    setLinkedQueuedIds((current) => {
+      let changed = false;
+      const next = current.map((id) => {
+        if (id !== null && !eligibleQueuedById.has(id)) {
+          changed = true;
+          return null;
+        }
+        return id;
+      });
+      return changed ? next : current;
+    });
+  }, [eligibleQueuedById]);
+
+  useEffect(() => {
+    if (!onLinkedQueuedMessagesChange) return;
+    const links: Array<{ questionIndex: number; queuedMessageId: string }> = [];
+    linkedQueuedIds.forEach((queuedMessageId, questionIndex) => {
+      if (queuedMessageId && eligibleQueuedById.has(queuedMessageId)) {
+        links.push({ questionIndex, queuedMessageId });
+      }
+    });
+    onLinkedQueuedMessagesChange(request.requestId, links);
+  }, [eligibleQueuedById, linkedQueuedIds, onLinkedQueuedMessagesChange, request.requestId]);
+
+  useEffect(() => () => {
+    onLinkedQueuedMessagesChange?.(request.requestId, []);
+  }, [onLinkedQueuedMessagesChange, request.requestId]);
+
+  const replaceAttachmentsAt = useCallback((index: number, nextGroup: ComposerAttachment[]): void => {
+    setAttachments((current) => current.map((group, position) => {
+      if (position !== index) return group;
+      const retainedIds = new Set(nextGroup.map((item) => item.id));
+      revokeComposerAttachments(group.filter((item) => !retainedIds.has(item.id)));
+      return nextGroup;
+    }));
+  }, []);
 
   function updateValues(index: number, selection: string[]): void {
     setValues((current) => current.map((value, position) => position === index ? selection : value));
@@ -264,6 +434,89 @@ function QuestionForm({
     setCustom((current) => current.map((value, position) => position === index ? text : value));
     drafts[index]?.schedule(text);
     if (text && !request.questions[index]!.multiple) updateValues(index, []);
+    if (!text.trim() && (attachmentsRef.current[index]?.length ?? 0) === 0) {
+      setLinkedQueuedIds((current) => current[index] === null ? current : current.map((id, pos) => pos === index ? null : id));
+    }
+  }
+
+  const updateAttachments = useCallback((index: number, images: ComposerAttachment[]): void => {
+    replaceAttachmentsAt(index, images);
+    if (images.length === 0 && !custom[index]?.trim()) {
+      setLinkedQueuedIds((current) => current[index] === null ? current : current.map((id, pos) => pos === index ? null : id));
+    }
+  }, [custom, replaceAttachmentsAt]);
+
+  const clearLinkedQuestion = useCallback((index: number): void => {
+    setLinkedQueuedIds((current) => current.map((id, pos) => pos === index ? null : id));
+    setCustom((current) => current.map((value, pos) => pos === index ? "" : value));
+    drafts[index]?.clear();
+    replaceAttachmentsAt(index, []);
+  }, [drafts, replaceAttachmentsAt]);
+
+  const fillFromQueuedMessage = useCallback((index: number, queuedMessage: QueuedChatMessage): void => {
+    const question = request.questions[index];
+    if (!question || !allowsTextQuestionAnswer(question)) return;
+    const restored = createRestoredComposerAttachments(queuedMessage.attachments ?? []);
+    setLinkedQueuedIds((current) => {
+      const previousIndex = current.findIndex((id, pos) => id === queuedMessage.id && pos !== index);
+      if (previousIndex >= 0) {
+        drafts[previousIndex]?.clear();
+      }
+      return current.map((id, pos) => {
+        if (pos === index) return queuedMessage.id;
+        if (id === queuedMessage.id) return null;
+        return id;
+      });
+    });
+    setCustom((current) => current.map((value, pos) => {
+      if (pos === index) return queuedMessage.content;
+      if (linkedQueuedIds[pos] === queuedMessage.id) return "";
+      return value;
+    }));
+    drafts[index]?.schedule(queuedMessage.content);
+    setAttachments((current) => current.map((group, pos) => {
+      if (pos === index) {
+        revokeComposerAttachments(group);
+        return restored;
+      }
+      if (linkedQueuedIds[pos] === queuedMessage.id) {
+        revokeComposerAttachments(group);
+        return [];
+      }
+      return group;
+    }));
+    if (!question.multiple && (queuedMessage.content || restored.length > 0)) {
+      updateValues(index, []);
+    }
+    setFocusNonces((current) => current.map((nonce, pos) => pos === index ? nonce + 1 : nonce));
+  }, [drafts, linkedQueuedIds, request.questions]);
+
+  const lastFillNonceRef = useRef<number>(0);
+  useEffect(() => {
+    if (!queuedFillCommand || queuedFillCommand.nonce === lastFillNonceRef.current) return;
+    lastFillNonceRef.current = queuedFillCommand.nonce;
+    if (queuedFillCommand.requestId === request.requestId) {
+      fillFromQueuedMessage(queuedFillCommand.questionIndex, queuedFillCommand.queuedMessage);
+      return;
+    }
+    // If another open question request claimed this queued message, unlink it here.
+    const conflictIndex = linkedQueuedIds.findIndex((id) => id === queuedFillCommand.queuedMessage.id);
+    if (conflictIndex >= 0) {
+      clearLinkedQuestion(conflictIndex);
+    }
+  }, [clearLinkedQuestion, fillFromQueuedMessage, linkedQueuedIds, queuedFillCommand, request.requestId]);
+
+  function handleSelectQueuedMessage(index: number, queuedMessage: QueuedChatMessage): void {
+    const question = request.questions[index];
+    if (!question) return;
+    const isDirect = request.questions.length === 1
+      && !question.multiple
+      && canDirectSubmitQueuedMessageForQuestion(queuedMessage, question);
+    if (isDirect && onDirectSubmitQueuedAnswer) {
+      void onDirectSubmitQueuedAnswer(request.requestId, queuedMessage);
+      return;
+    }
+    fillFromQueuedMessage(index, queuedMessage);
   }
 
   async function submit(): Promise<void> {
@@ -285,6 +538,11 @@ function QuestionForm({
       const uploadedGroups = attachments.map((group) =>
         group.map(() => uploadedFlat[uploadOffset++]!),
       );
+      const consumedQueuedMessageIds = [
+        ...new Set(
+          linkedQueuedIds.filter((id): id is string => id !== null && eligibleQueuedById.has(id)),
+        ),
+      ];
       const { chat } = await apiRequest<{ chat: Chat }>(
         `/api/chats/${encodeURIComponent(chatId)}/questions/${encodeURIComponent(request.requestId)}`,
         {
@@ -293,14 +551,17 @@ function QuestionForm({
             answers,
             attachments: uploadedGroups,
             clientId: getClankyClientId(),
+            ...(consumedQueuedMessageIds.length > 0 ? { consumedQueuedMessageIds } : {}),
           }),
           headers: { "content-type": "application/json" },
           signal: controller.signal, action: "Answer chat question",
         },
       );
       drafts.forEach((draft) => draft?.clear());
-      onChatSnapshot(chat);
+      setLinkedQueuedIds(request.questions.map(() => null));
+      attachments.forEach((group) => revokeComposerAttachments(group));
       setAttachments(request.questions.map(() => []));
+      onChatSnapshot(chat);
     } catch (failure) {
       if (!controller.signal.aborted) setError(String(failure));
     } finally {
@@ -333,25 +594,38 @@ function QuestionForm({
         {request.blocking ? "Waiting for your answer" : "Question"}
       </div>
       {prompt}
-      {request.questions.map((question, index) => (
-        <QuestionField key={index} question={question} index={index} requestId={request.requestId}
-          numbered={request.questions.length > 1}
-          values={values[index]!} custom={custom[index]!} disabled={disabled || processing[index]!}
-          attachments={attachments[index]!} otherAttachments={attachments.flatMap((group, position) => position === index ? [] : group)}
-          voice={dictating && voiceIndex === index ? voice : undefined}
-          onDictate={canDictate && !dictating ? () => {
-            setVoiceIndex(index);
-            setError(undefined);
-            void voice.start();
-          } : undefined}
-          onValues={(selection) => updateValues(index, selection)}
-          onAttachments={(images) => setAttachments((current) => current.map((value, position) => position === index ? images : value))}
-          onProcessingChange={(busy) => setProcessing((current) => current.map((value, position) => position === index ? busy : value))}
-          onCustom={(text) => updateCustom(index, text)} />
-      ))}
+      {request.questions.map((question, index) => {
+        const currentLinkedId = linkedQueuedIds[index] ?? null;
+        const linkedEntry = currentLinkedId ? eligibleQueuedById.get(currentLinkedId) : undefined;
+        const excludedIds = new Set(linkedQueuedIds.filter((id): id is string => id !== null));
+        const availableQueued = eligibleQueuedMessages.filter((entry) => !excludedIds.has(entry.message.id));
+        const directSubmit = request.questions.length === 1 && !question.multiple && Boolean(onDirectSubmitQueuedAnswer);
+        return (
+          <QuestionField key={index} question={question} index={index} requestId={request.requestId}
+            numbered={request.questions.length > 1}
+            directSubmit={directSubmit}
+            availableQueuedMessages={availableQueued}
+            linkedQueuedMessage={linkedEntry}
+            focusNonce={focusNonces[index]!}
+            values={values[index]!} custom={custom[index]!} disabled={disabled || processing[index]!}
+            attachments={attachments[index]!} otherAttachments={attachments.flatMap((group, position) => position === index ? [] : group)}
+            voice={dictating && voiceIndex === index ? voice : undefined}
+            onDictate={canDictate && !dictating ? () => {
+              setVoiceIndex(index);
+              setError(undefined);
+              void voice.start();
+            } : undefined}
+            onValues={(selection) => updateValues(index, selection)}
+            onAttachments={(images) => updateAttachments(index, images)}
+            onProcessingChange={(busy) => setProcessing((current) => current.map((value, position) => position === index ? busy : value))}
+            onCustom={(text) => updateCustom(index, text)}
+            onSelectQueuedMessage={(message) => handleSelectQueuedMessage(index, message)}
+            onUnlinkQueuedMessage={() => clearLinkedQuestion(index)} />
+        );
+      })}
       {(request.error ?? error) && <ErrorState title="Question could not be updated" description={request.error ?? error} />}
       <button type="button" className={actionClass} disabled={!canSubmit} onClick={() => void submit()}>
-        {submitting || request.status === "submitting" ? "Sending answer"
+        {submitting || externalSubmitting || request.status === "submitting" ? "Sending answer"
           : request.status === "queued" ? "Answer queued" : request.status === "unconfirmed" ? "Delivery unconfirmed" : "Send answer"}
       </button>
       {request.scope.kind === "child" && (
@@ -366,23 +640,55 @@ function QuestionForm({
 export function ChatQuestions({
   chatId,
   requests,
+  queuedMessages,
+  harness,
+  transcriptMessageIds,
+  planningKickoffMessageId,
   questionMessages,
   renderMessage,
   readOnly,
   transcriptionAvailable,
+  queuedFillCommand,
+  externalSubmittingRequestId,
+  onDirectSubmitQueuedAnswer,
+  onLinkedQueuedMessagesChange,
   onChatSnapshot,
   onAnswerInputFocusChange,
 }: {
   chatId: string;
   requests: HarnessQuestionRequest[];
+  queuedMessages?: readonly QueuedChatMessage[];
+  harness?: Chat["state"]["harness"];
+  transcriptMessageIds?: ReadonlySet<string>;
+  planningKickoffMessageId?: string;
   questionMessages: ReadonlyMap<string, TranscriptMessage>;
   renderMessage: (message: TranscriptMessage) => ReactNode;
   readOnly: boolean;
   transcriptionAvailable: boolean;
+  queuedFillCommand?: QueuedQuestionFillCommand | null;
+  externalSubmittingRequestId?: string | null;
+  onDirectSubmitQueuedAnswer?: (requestId: string, queuedMessage: QueuedChatMessage) => Promise<void>;
+  onLinkedQueuedMessagesChange?: (
+    requestId: string,
+    links: ReadonlyArray<{ questionIndex: number; queuedMessageId: string }>,
+  ) => void;
   onChatSnapshot: (chat: Chat) => void;
   onAnswerInputFocusChange: (focused: boolean) => void;
 }) {
   const visible = requests.filter(isQuestionOpen);
+  const reconciliationStatuses = useHarnessInputReconciliationStatuses();
+  const eligibleQueuedMessages = useMemo(
+    () => (readOnly || !queuedMessages?.length
+      ? []
+      : getEligibleQueuedQuestionMessages({
+          messages: queuedMessages,
+          harness,
+          reconciliationStatuses,
+          transcriptMessageIds,
+          planningKickoffMessageId,
+        })),
+    [harness, planningKickoffMessageId, queuedMessages, readOnly, reconciliationStatuses, transcriptMessageIds],
+  );
 
   useEffect(() => {
     if (!visible.length) onAnswerInputFocusChange(false);
@@ -419,6 +725,11 @@ export function ChatQuestions({
         });
         return <QuestionForm key={`${chatId}:${request.requestId}`} chatId={chatId} request={request}
           transcriptionAvailable={transcriptionAvailable}
+          eligibleQueuedMessages={eligibleQueuedMessages}
+          queuedFillCommand={queuedFillCommand}
+          externalSubmitting={externalSubmittingRequestId === request.requestId}
+          onDirectSubmitQueuedAnswer={onDirectSubmitQueuedAnswer}
+          onLinkedQueuedMessagesChange={onLinkedQueuedMessagesChange}
           prompt={prompt} readOnly={readOnly} onChatSnapshot={onChatSnapshot} />;
       })}
     </div>

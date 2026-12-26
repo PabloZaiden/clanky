@@ -7,8 +7,20 @@ import type { ChatStatePort, ChatSessionPort, ChatMessageOptions } from "./chat-
 import type { HarnessEvent } from "@/shared/harness-events";
 import type { HarnessConversationBinding } from "@/shared/harness-control";
 import type { HarnessQuestionRequest } from "@/shared/harness-questions";
-import { formatHarnessAnswers, isQuestionOpen } from "@/shared/harness-questions";
-import { ChatBusyError, hasRemoteChatContinuity, isChatBusyStatus, type Chat } from "@/shared/chat";
+import {
+  allowsTextQuestionAnswer,
+  formatHarnessAnswers,
+  isQuestionOpen,
+  isQueuedMessageEligibleForQuestionAnswer,
+} from "@/shared/harness-questions";
+import {
+  ChatBusyError,
+  hasRemoteChatContinuity,
+  isChatBusyStatus,
+  type Chat,
+  type QueuedChatMessage,
+} from "@/shared/chat";
+import { isBlobMessageAttachment } from "@/shared/message-attachments";
 import { HarnessError } from "../backends/harness-errors";
 import { requireMatchingHarnessBinding } from "../backends/harness-binding";
 import { requireExecutionOwnerUserId } from "../context/user-context";
@@ -19,6 +31,7 @@ import { isHarnessInputValidationError } from "./harness-input-ledger";
 import type { ReplyToChatQuestionRequest } from "@/contracts/api";
 import type { ChatAttachmentService } from "./chat-attachment-service";
 import { attachmentUploadService } from "./attachment-upload-service";
+import { prependQueuedMessages } from "./chat-queued-messages";
 
 export class ChatQuestionService {
   private readonly operations = new KeyedOperationQueue();
@@ -86,7 +99,7 @@ export class ChatQuestionService {
 
   reply(chatId: string, requestId: string, reply: ReplyToChatQuestionRequest): Promise<Chat> {
     return this.operations.run(chatId, async () => {
-      const { answers, attachments = [] } = reply;
+      const { answers, attachments = [], consumedQueuedMessageIds = [] } = reply;
       let chat = await this.dependencies.state.getChatSummary(chatId);
       if (!chat) throw new HarnessError("harness_question_not_found", "The chat question is unavailable.");
       const request = chat.state.harness?.questions?.find((entry) => entry.requestId === requestId);
@@ -98,6 +111,9 @@ export class ChatQuestionService {
       if (!binding || binding.ownerId !== requireExecutionOwnerUserId()) throw new HarnessError("harness_session_not_owned", "The question is not owned by this conversation.");
       requireMatchingHarnessBinding(JSON.stringify(request.conversation), binding);
       validateQuestionAnswers(request.questions, answers, attachments);
+      if (consumedQueuedMessageIds.length > 0 && !request.questions.some(allowsTextQuestionAnswer)) {
+        throw new HarnessError("harness_question_invalid", "Queued messages can only be used for text answers.");
+      }
       if ((request.status === "answered" || request.status === "queued")
         && JSON.stringify(request.answers) === JSON.stringify(answers)
         && JSON.stringify(request.attachmentIds ?? request.questions.map(() => []))
@@ -110,15 +126,16 @@ export class ChatQuestionService {
       const backend: Backend = this.dependencies.session.getChatBackend(chatId, chat.config.workspaceId);
       if (!backend.isConnected()) throw new HarnessError("harness_transport_closed", "Reconnect the conversation before answering.");
       const flatAttachments = attachments.flat();
-      const claimedFlat = flatAttachments.length > 0
-        ? await attachmentUploadService.claimMessageAttachments({
+      const claimResult = flatAttachments.length > 0
+        ? await attachmentUploadService.claimMessageAttachmentsWithOutcome({
             scopeKind: "chat",
             scopeId: chatId,
             ownerKind: "chat",
             ownerId: chatId,
             attachments: flatAttachments,
           })
-        : [];
+        : { attachments: [], newlyClaimedBlobIds: [] };
+      const claimedFlat = claimResult.attachments;
       let claimOffset = 0;
       const claimedAttachments = attachments.map((group) =>
         group.map(() => claimedFlat[claimOffset++]!),
@@ -137,25 +154,40 @@ export class ChatQuestionService {
         } : undefined,
       };
       if (claimedFlat.length && !answering.transcript) {
+        await this.revertUnretainedNewlyClaimedBlobs(chatId, claimResult.newlyClaimedBlobIds);
         throw new HarnessError("harness_unsupported_feature", "This question cannot retain image answers.");
       }
-      // Persist originals and uncertain admission before any native reply.
-      chat = await this.save(chat, (chat.state.harness?.questions ?? []).map((entry) => entry.requestId === requestId ? {
-        ...answering,
-      } : entry), answering.transcript ? {
-        id: answering.transcript.answerMessageId, role: "user",
-        content: formatHarnessAnswers(answering), timestamp: answering.transcript.answerTimestamp!,
-        attachments: claimedFlat.length ? claimedFlat : undefined,
-      } : undefined);
+      const consumed: { messages: QueuedChatMessage[] } = { messages: [] };
+      // Persist originals, queued consumption, and uncertain admission before any native reply.
+      try {
+        chat = await this.save(chat, (chat.state.harness?.questions ?? []).map((entry) => entry.requestId === requestId ? {
+          ...answering,
+        } : entry), answering.transcript ? {
+          id: answering.transcript.answerMessageId, role: "user",
+          content: formatHarnessAnswers(answering), timestamp: answering.transcript.answerTimestamp!,
+          attachments: claimedFlat.length ? claimedFlat : undefined,
+        } : undefined, undefined, {
+          targetRequestId: requestId,
+          consumeQueuedMessageIds: consumedQueuedMessageIds,
+          onConsumedQueuedMessages: (messages) => { consumed.messages = messages; },
+        });
+      } catch (error) {
+        await this.revertUnretainedNewlyClaimedBlobs(chatId, claimResult.newlyClaimedBlobIds);
+        throw error;
+      }
       if (chat.state.harness?.questions?.find((entry) => entry.requestId === requestId)?.status !== "submitting") {
+        await this.revertUnretainedNewlyClaimedBlobs(chatId, claimResult.newlyClaimedBlobIds);
         throw new HarnessError("harness_question_closed", "This question was closed before answer delivery.");
       }
       const transcriptMessage = chat.state.messages.find((message) => message.id === request.transcript?.answerMessageId);
       const nativeAnswers = request.responseMode === "message" ? answers
-        : await this.prepareCallbackAnswers({ chat, request: answering, reply: claimedReply, transcriptMessage });
+        : await this.prepareCallbackAnswers({
+          chat, request: answering, reply: claimedReply, transcriptMessage,
+          restoreQueuedMessages: consumed.messages,
+        });
       try {
         if (request.responseMode === "message") {
-          return await this.dependencies.sendMessage(chatId, {
+          const sent = await this.dependencies.sendMessage(chatId, {
             message: request.questions.map((question, index) => [
               question.question, answers[index]!.join(", "),
               ...(claimedAttachments[index]?.length
@@ -164,6 +196,8 @@ export class ChatQuestionService {
             attachments: claimedFlat, transcriptMessage,
             clientId: reply.clientId,
           });
+          await this.releaseUnretainedQueuedBlobs(sent, consumed.messages);
+          return sent;
         } else await backend.replyToQuestion(requestId, nativeAnswers);
       } catch (error) {
         if (request.responseMode === "message") {
@@ -172,21 +206,28 @@ export class ChatQuestionService {
           if (status === "pending" || status === "unconfirmed" || status === "answered") throw error;
           if (error instanceof ChatBusyError || isHarnessInputValidationError(error)
             || error instanceof HarnessError && error.code === "harness_input_capacity") {
-            await this.replace(latest, requestId, { status: "pending", error: undefined });
+            await this.replace(latest, requestId, { status: "pending", error: undefined }, {
+              restoreQueuedMessages: consumed.messages,
+            });
             throw error;
           }
         }
         const unsupported = error instanceof HarnessError && error.code === "harness_unsupported_feature";
-        await this.replace(await this.requireChat(chatId), requestId, {
+        const updated = await this.replace(await this.requireChat(chatId), requestId, {
           status: unsupported ? "pending" : "unconfirmed",
           error: unsupported ? error.message : "Answer delivery could not be confirmed. Do not submit it again; stop or reconnect the conversation.",
-        });
+        }, unsupported ? { restoreQueuedMessages: consumed.messages } : undefined);
+        if (!unsupported) {
+          await this.releaseUnretainedQueuedBlobs(updated, consumed.messages);
+        }
         throw new HarnessError(unsupported ? "harness_unsupported_feature" : "harness_question_unconfirmed",
           unsupported ? error.message : "Native answer delivery is unconfirmed.", { cause: error });
       }
-      return this.replace(await this.requireChat(chatId), requestId, {
+      const answered = await this.replace(await this.requireChat(chatId), requestId, {
         status: "answered", answers, resolvedAt: new Date().toISOString(), error: undefined,
       });
+      await this.releaseUnretainedQueuedBlobs(answered, consumed.messages);
+      return answered;
     });
   }
 
@@ -229,11 +270,12 @@ export class ChatQuestionService {
     });
   }
 
-  private async prepareCallbackAnswers({ chat, request, reply, transcriptMessage }: {
+  private async prepareCallbackAnswers({ chat, request, reply, transcriptMessage, restoreQueuedMessages }: {
     chat: Chat;
     request: HarnessQuestionRequest;
     reply: ReplyToChatQuestionRequest;
     transcriptMessage?: MessageData;
+    restoreQueuedMessages?: readonly QueuedChatMessage[];
   }): Promise<string[][]> {
     if (!reply.attachments?.some((images) => images.length)) return reply.answers;
     try {
@@ -261,8 +303,63 @@ export class ChatQuestionService {
       validateQuestionAnswers(request.questions, nativeAnswers);
       return nativeAnswers;
     } catch (error) {
-      await this.replace(await this.requireChat(chat.config.id), request.requestId, { status: "pending", error: undefined });
+      await this.replace(await this.requireChat(chat.config.id), request.requestId, { status: "pending", error: undefined }, {
+        restoreQueuedMessages,
+      });
       throw error;
+    }
+  }
+
+  private collectRetainedChatBlobIds(chat: Chat): Set<string> {
+    const retained = new Set<string>();
+    for (const message of chat.state.messages) {
+      for (const attachment of message.attachments ?? []) {
+        if (isBlobMessageAttachment(attachment)) retained.add(attachment.blobId);
+      }
+    }
+    for (const queued of chat.state.queuedMessages ?? []) {
+      for (const attachment of queued.attachments ?? []) {
+        if (isBlobMessageAttachment(attachment)) retained.add(attachment.blobId);
+      }
+      for (const attachment of queued.transcriptMessage?.attachments ?? []) {
+        if (isBlobMessageAttachment(attachment)) retained.add(attachment.blobId);
+      }
+    }
+    return retained;
+  }
+
+  private async revertUnretainedNewlyClaimedBlobs(
+    chatId: string,
+    newlyClaimedBlobIds: readonly string[],
+  ): Promise<void> {
+    if (newlyClaimedBlobIds.length === 0) return;
+    try {
+      const latest = await this.dependencies.state.getChat(chatId);
+      const retained = latest ? this.collectRetainedChatBlobIds(latest) : new Set<string>();
+      const unretained = newlyClaimedBlobIds.filter((blobId) => !retained.has(blobId));
+      if (unretained.length > 0) {
+        await attachmentUploadService.revertClaimedAttachments("chat", chatId, unretained);
+      }
+    } catch {
+      // Best-effort cleanup of newly claimed blobs on rejected reply.
+    }
+  }
+
+  private async releaseUnretainedQueuedBlobs(
+    chat: Chat,
+    removedQueuedMessages: readonly QueuedChatMessage[],
+  ): Promise<void> {
+    if (removedQueuedMessages.length === 0) return;
+    const candidateAttachments = removedQueuedMessages.flatMap((entry) =>
+      entry.transcriptMessage ? [] : (entry.attachments ?? []),
+    );
+    if (candidateAttachments.length === 0) return;
+    const retainedBlobIds = this.collectRetainedChatBlobIds(chat);
+    const releasable = candidateAttachments.filter(
+      (attachment) => isBlobMessageAttachment(attachment) && !retainedBlobIds.has(attachment.blobId),
+    );
+    if (releasable.length > 0) {
+      await attachmentUploadService.releaseOwnerAttachments("chat", chat.config.id, releasable);
     }
   }
 
@@ -272,14 +369,35 @@ export class ChatQuestionService {
     return chat;
   }
 
-  private replace(chat: Chat, requestId: string, updates: Partial<HarnessQuestionRequest>): Promise<Chat> {
+  private replace(
+    chat: Chat,
+    requestId: string,
+    updates: Partial<HarnessQuestionRequest>,
+    queueOptions?: { restoreQueuedMessages?: readonly QueuedChatMessage[] },
+  ): Promise<Chat> {
     return this.save(chat, (chat.state.harness?.questions ?? []).map((request) =>
-      request.requestId === requestId ? { ...request, ...updates } : request));
+      request.requestId === requestId ? { ...request, ...updates } : request), undefined, undefined, queueOptions?.restoreQueuedMessages?.length ? {
+      targetRequestId: requestId,
+      restoreQueuedMessages: queueOptions.restoreQueuedMessages,
+    } : undefined);
   }
 
-  private async save(chat: Chat, questions: HarnessQuestionRequest[], answerMessage?: MessageData, statusChangedAt?: string | null): Promise<Chat> {
+  private async save(
+    chat: Chat,
+    questions: HarnessQuestionRequest[],
+    answerMessage?: MessageData,
+    statusChangedAt?: string | null,
+    queueOptions?: {
+      targetRequestId: string;
+      consumeQueuedMessageIds?: readonly string[];
+      onConsumedQueuedMessages?: (messages: QueuedChatMessage[]) => void;
+      restoreQueuedMessages?: readonly QueuedChatMessage[];
+    },
+  ): Promise<Chat> {
+    let removedQueuedMessages: QueuedChatMessage[] = [];
     // Metadata-only reads do not carry transcript counts or collections.
     const updated = await this.dependencies.state.mutateState(chat.config.id, (current) => {
+      removedQueuedMessages = [];
       if (!current.state.session?.binding || !chat.state.session?.binding) {
         throw new HarnessError("harness_question_closed", "The question conversation is no longer active.");
       }
@@ -288,6 +406,50 @@ export class ChatQuestionService {
         const authoritative = current.state.harness?.questions?.find((entry) => entry.requestId === request.requestId);
         return authoritative && !isQuestionOpen(authoritative) ? authoritative : request;
       });
+      const targetNext = queueOptions
+        ? next.find((request) => request.requestId === queueOptions.targetRequestId)
+        : undefined;
+      let nextQueuedMessages = current.state.queuedMessages;
+      if (queueOptions?.consumeQueuedMessageIds?.length && targetNext?.status === "submitting") {
+        if (current.state.harness?.integrity === "invalid") {
+          throw new HarnessError("harness_request_failed", "Input admission history is corrupt.");
+        }
+        const queuedMessages = current.state.queuedMessages ?? [];
+        const transcriptMessageIds = new Set(current.state.messages.map((message) => message.id));
+        const consumedSet = new Set(queueOptions.consumeQueuedMessageIds);
+        for (const queuedMessageId of consumedSet) {
+          const claimed = Boolean(current.state.harness?.inputs?.some(
+            (receipt) => receipt.admission.inputId === queuedMessageId && receipt.admission.status !== "rejected",
+          ));
+          if (claimed) {
+            throw new HarnessError(
+              "harness_input_unresolved",
+              "This queued message is already being delivered and cannot be used as a question answer.",
+            );
+          }
+          const target = queuedMessages.find((entry) => entry.id === queuedMessageId);
+          if (!target) {
+            throw new HarnessError("harness_input_not_found", "The selected queued message is no longer queued.");
+          }
+          const isInTranscript = Boolean(
+            target.transcriptMessage && transcriptMessageIds.has(target.transcriptMessage.id),
+          );
+          const isPlanningKickoff = Boolean(
+            current.config.planningKickoffMessageId
+            && (
+              current.config.planningKickoffMessageId === target.id
+              || current.config.planningKickoffMessageId === target.transcriptMessage?.id
+            ),
+          );
+          if (!isQueuedMessageEligibleForQuestionAnswer(target, { claimed: false, isInTranscript, isPlanningKickoff })) {
+            throw new HarnessError("harness_question_invalid", "This queued message cannot be used as a question answer.");
+          }
+        }
+        removedQueuedMessages = queuedMessages.filter((entry) => consumedSet.has(entry.id));
+        nextQueuedMessages = queuedMessages.filter((entry) => !consumedSet.has(entry.id));
+      } else if (queueOptions?.restoreQueuedMessages?.length && targetNext?.status === "pending") {
+        nextQueuedMessages = prependQueuedMessages(current.state.queuedMessages, queueOptions.restoreQueuedMessages);
+      }
       const waiting = next.some((request) => request.blocking && isQuestionOpen(request));
       const active = this.dependencies.hasActiveStream(chat.config.id);
       const status = waiting && active && !current.state.startupStage && isChatBusyStatus(current.state.status) ? "waiting"
@@ -299,10 +461,12 @@ export class ChatQuestionService {
           request.transcript?.answerMessageId === answerMessage.id && request.status === "submitting")
           ? current.state.messages.filter((message) => message.id !== answerMessage.id).concat(answerMessage)
           : current.state.messages,
+        queuedMessages: nextQueuedMessages,
         harness: { ...current.state.harness, questions: next },
         lastActivityAt: statusChangedAt === null ? current.state.lastActivityAt : new Date().toISOString(),
       };
     }, { statusChangedAt });
+    queueOptions?.onConsumedQueuedMessages?.(removedQueuedMessages);
     this.dependencies.state.emitChatUpdated(updated);
     return updated;
   }
