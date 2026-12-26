@@ -18,7 +18,7 @@ import { SubagentTranscriptObserver } from "./subagent-transcript-observer";
 
 const log = createLogger("harness-activity");
 
-type CloseMode = "detach" | "release" | "settle";
+type CloseMode = "detach" | "settle";
 
 function activityProjection(activity: HarnessActivitySnapshot): HarnessActivitySnapshot {
   if (activity.observation !== "available" || activity.activities.length <= 1000) return activity;
@@ -31,7 +31,7 @@ function activityProjection(activity: HarnessActivitySnapshot): HarnessActivityS
 interface Observation {
   context: HarnessContext;
   binding: HarnessConversationBinding;
-  backend: Pick<Backend, "harness" | "subscribeToEvents" | "isConnected" | "readSubagentHistory" | "unchangedSubagents" | "acknowledgeEvent" | "isObservationRecovering" | "abortAllSubscriptions">;
+  backend: Pick<Backend, "harness" | "subscribeToEvents" | "isConnected" | "readSubagentHistory" | "acknowledgeEvent" | "isObservationRecovering" | "abortAllSubscriptions">;
   stream: EventStream<HarnessEvent>;
   stopped: boolean;
   interval?: ReturnType<typeof setInterval>;
@@ -132,15 +132,6 @@ export class HarnessActivityService {
         }
       }
       await observation.backfill?.done;
-      try {
-        if (mode !== "detach" && observation.backend.isConnected()) {
-          const activity = await observation.backend.harness.getActivity(observation.binding.nativeId);
-          await observation.subagents.reconcile(activity);
-          if (activity.observation === "available") await observation.subagents.recoverPending("final");
-        }
-      } catch (error) {
-        log.warn("Unable to recover final child history", { context, error: String(error) });
-      }
     } finally {
       try {
         await observation.publish({ activity: { observation: "unavailable", reason: "disconnected" } });
@@ -293,6 +284,7 @@ export class HarnessActivityService {
     if (observation.refresh) return observation.refresh;
     const operation = (async () => {
       const activity = await observation.backend.harness.getActivity(observation.binding.nativeId);
+      if (observation.stopped) return;
       if (activity.observation !== "available") observation.backfill?.controller.abort();
       await observation.subagents.reconcile(activity);
       if (!observation.stopped && await observation.publish({ activity: activityProjection(activity) }) === "invalid") this.stop(observation);

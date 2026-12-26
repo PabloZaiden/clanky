@@ -32,7 +32,7 @@ export async function getSubagentForContext(context: SubagentContext, id: string
   return row ? decode(row) : null;
 }
 
-export async function retainSubagent(context: SubagentContext, binding: HarnessConversationBinding, activity: HarnessActivity): Promise<Subagent> {
+export async function retainSubagent(context: SubagentContext, binding: HarnessConversationBinding, activity: HarnessActivity): Promise<{ record: Subagent; created: boolean }> {
   const db = getSqlConnection();
   const userId = await requireResourcePersistenceUserId(context.kind, context.id);
   if (binding.ownerId !== userId || binding.contextId !== context.id || activity.kind !== "subagent" || activity.ownership !== "owned") {
@@ -42,7 +42,7 @@ export async function retainSubagent(context: SubagentContext, binding: HarnessC
   return db.transaction(async (tx) => {
     const existing = await tx.get<SubagentRow>(
       "SELECT record_json FROM harness_subagents WHERE user_id = $1 AND source_key = $2", [userId, key]);
-    if (existing) return decode(existing);
+    if (existing) return { record: decode(existing), created: false };
     const parent = await tx.get<{ workspace_id: string | null }>(
       "SELECT workspace_id FROM chats WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL", [context.id, userId]);
     if (!parent) throw new DomainError("harness_session_not_found", "The subagent parent is unavailable.");
@@ -57,7 +57,7 @@ export async function retainSubagent(context: SubagentContext, binding: HarnessC
     await tx.run(`INSERT INTO harness_subagents (id, user_id, chat_id, source_key, record_json, created_at)
       VALUES ($1, $2, $3, $4, $5, $6)`, [subagent.id, userId, context.id, key, JSON.stringify(subagent), now]);
     await subagentTranscriptStore.replaceForUserInTransaction(tx, subagent.id, userId, { messages: [], toolCalls: [], logs: [] });
-    return subagent;
+    return { record: subagent, created: true };
   });
 }
 

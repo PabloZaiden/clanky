@@ -457,9 +457,11 @@ partial. Transient recovery failures retry with bounded backoff while the
 parent is observed; no browser is required. After a reconnect, saved child
 conversations remain readable. Interactive chats can accept prompts once
 the parent's own recovery is complete, without waiting for the child
-inventory, token totals or child histories. Clanky reuses a complete inactive
-conversation only when the provider confirms its saved history is current.
-Changed or unverified histories catch up in the background.
+inventory, token totals or child histories. Native subagent transcripts are
+best effort. Clanky reuses saved conversations of inactive children without
+checking them against the provider on reconnect. Closing a session or moving
+it to Trash does not fetch missing child history. Messages sent while
+disconnected may be absent even if no gap was detected.
 Child failures and informational question/permission notices remain visible
 in the conversation, but answers and decisions still belong to the parent.
 Older Mesh workers can still serve content already saved on the controller;

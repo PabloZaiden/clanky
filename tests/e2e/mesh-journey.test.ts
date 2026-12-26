@@ -53,10 +53,7 @@ interface ChatSnapshot extends Chat {
   transcript: { messages: Array<{ role: string; content: string }> };
 }
 
-interface ChildSnapshot {
-  subagent: { coverage: string };
-  transcript: ChatSnapshot["transcript"];
-}
+type ChildSnapshot = Pick<ChatSnapshot, "transcript">;
 
 function nodeRegistrar(nodes: ManagedMeshNode[]) {
   return (node: ManagedMeshNode) => {
@@ -572,7 +569,7 @@ test.concurrent("worker updates skip active chats and automations and admit idle
     const resultPath = join(fixtureDirectory, "background-result.txt");
     const bgSent = await meshJsonRequest(controller, `${chatPath}/messages`, {
       method: "POST",
-      body: { message: `Monitor the background task. [delayed-child-history] [background-result:${resultPath}]` },
+      body: { message: `Monitor the background task. [delayed-inventory] [background-result:${resultPath}]` },
     });
     expect(bgSent.status, bgSent.request).toBe(200);
     const hasRunningOwnedBackgroundActivity = (state: Chat["state"]): boolean => Boolean(
@@ -621,16 +618,16 @@ test.concurrent("worker updates skip active chats and automations and admit idle
     };
     await finishBackgroundWork(chatPath, resultPath, "Pipeline complete.");
 
-    // The provider releases inventory and child history only after accepting the next prompt.
+    // The provider releases inventory only after accepting the next prompt.
     await restartMeshNode(busyWorker);
-    await waitForChat(controller, chatPath, "parent ready before child history",
+    await waitForChat(controller, chatPath, "parent ready before activity inventory",
       (state) => state.status === "idle" && state.connectionStatus === "connected"
         && state.harness?.remoteExecutionLost === true);
     const children = await meshJsonRequest<{ items: Array<{ id: string }> }>(controller, `${chatPath}/subagents`);
     expect(children.body.items).toHaveLength(1);
     const childPath = `${chatPath}/subagents/${children.body.items[0]!.id}/snapshot`;
     const saved = await meshJsonRequest<ChildSnapshot>(controller, childPath);
-    expect(saved.body.transcript.messages.some((entry) => entry.content.includes("Pipeline complete."))).toBe(true);
+    expect(saved.body.transcript.messages.filter((entry) => entry.content.includes("Pipeline complete."))).toHaveLength(1);
     const nextPrompt = "Continue after worker restart.";
     const resumed = await meshJsonRequest(controller, `${chatPath}/messages`, { body: { message: nextPrompt } });
     expect(resumed.status, resumed.request).toBe(200);
@@ -640,14 +637,6 @@ test.concurrent("worker updates skip active chats and automations and admit idle
       && entry.content.includes("Pipeline complete."))).toHaveLength(1);
     expect(parent.body.transcript.messages.filter((entry) => entry.role === "assistant"
       && entry.content.includes(nextPrompt))).toHaveLength(1);
-    const child = await pollUntil(
-      (signal) => meshJsonRequest<ChildSnapshot>(controller, childPath, { signal }),
-      ({ body }) => body.subagent.coverage === "complete"
-        && body.transcript.messages.some((entry) => entry.content === "Final inventory saved offline."),
-      { description: "child history caught up after parent admission", timeoutMs: 10_000,
-        formatLastObserved: ({ status, body }) => `HTTP ${status}, messages=${body.transcript.messages.length}` },
-    );
-    expect(child.body.transcript.messages.filter((entry) => entry.content.includes("Pipeline complete."))).toHaveLength(1);
 
     const createAndRunAutomation = async (name: string, prompt: string, code?: string) => {
       const automation = await meshJsonRequest<{ config: { id: string } }>(controller, "/api/automations", {

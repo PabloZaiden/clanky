@@ -997,7 +997,7 @@ export class ChatSessionService implements ChatSessionPort {
     const preserve = options.preserveRemote && backend?.harness.capabilities.remoteContinuity === 1;
     const retained = backend?.harness.capabilities.remoteContinuity === 1;
     await this.onNativeDisconnect?.(chatId);
-    await harnessActivityService.close({ kind: "chat", id: chatId }, preserve ? "detach" : retained ? "release" : "settle");
+    await harnessActivityService.close({ kind: "chat", id: chatId }, retained ? "detach" : "settle");
     let releaseError: unknown;
     if (backend && retained && !preserve) {
       try {
