@@ -16,6 +16,12 @@ import {
   redactProviderImagePayloads,
 } from "../provider-image-output";
 
+export class PrematureLogEnd extends HarnessError {
+  constructor() {
+    super("harness_event_gap", "The native history stream ended before synchronization.");
+  }
+}
+
 export async function* readOpenCodeSessionHistory(client: OpenCodeClient, sessionId: string, read: HistoryRead): AsyncGenerator<HarnessHistoryEvent[]> {
   yield* readOpenCodeHistory(client, sessionId, new NativeSessionHistory(), read);
 }
@@ -40,20 +46,20 @@ async function* readOpenCodeHistory<TEvent extends HarnessEvent>(
   let started = false;
   try {
     for (;;) {
-      const next = await read.request(async () => {
+      const event = await read.request(async () => {
         signal.throwIfAborted();
         log ??= openLog();
         try {
-          return await log.next();
+          const next = await log.next();
+          if (next.done) throw new PrematureLogEnd();
+          return next.value;
         } catch (error) {
-          // A rejected iterator is spent. Reopen after the last validated event.
+          // Reopen a spent iterator after the last validated event.
           log = undefined;
           signal.throwIfAborted();
           throw error;
         }
       });
-      if (next.done) break;
-      const event = next.value;
       if (event.type === "log.synced") {
         if (event.aggregateID !== sessionId) {
           throw new HarnessError("harness_event_gap", "The native history synchronization boundary is incomplete.");
@@ -81,7 +87,6 @@ async function* readOpenCodeHistory<TEvent extends HarnessEvent>(
       const events = history.takeEvents();
       if (events.length) yield events;
     }
-    throw new HarnessError("harness_event_gap", "The native history stream ended before synchronization.");
   } catch (error) {
     read.signal.throwIfAborted();
     if (error instanceof HarnessError) throw error;

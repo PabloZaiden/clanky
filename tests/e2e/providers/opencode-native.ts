@@ -407,7 +407,11 @@ const server = Bun.serve({
         ? []
         : session.events.filter((event) => (event["durable"] as { seq: number }).seq > after);
       const synced = { type: "log.synced", aggregateID: session.id, seq: session.sequence };
-      return new Response([...events, synced].map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), {
+      // A fresh read ends early; only a continuation can reach log.synced.
+      const stream = process.env["OPENCODE_E2E_TRUNCATE_LOG"] === "1" && after === 0
+        ? events.slice(0, 2)
+        : [...events, synced];
+      return new Response(stream.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), {
         headers: { "content-type": "text/event-stream" },
       });
     }

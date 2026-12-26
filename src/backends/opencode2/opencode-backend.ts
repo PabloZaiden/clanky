@@ -10,12 +10,13 @@ import { OpenCodeConnection } from "./connection";
 import { OpenCodeControl } from "./control";
 import { mapOpenCodeUsageLimits } from "./subscription-limits";
 import type { SubscriptionLimitsSnapshot } from "@/shared/harness-usage";
-import { readOpenCodeSessionHistory, readOpenCodeSubagentHistory } from "./session-history";
+import { PrematureLogEnd, readOpenCodeSessionHistory, readOpenCodeSubagentHistory } from "./session-history";
 import { NativeHistoryReader } from "../native-history-reader";
 import type { HarnessEvent } from "@/shared/harness-events";
 import type { SubagentCheckpoint } from "@/shared/subagent";
 
 function retryableHistoryError(error: unknown): boolean {
+  if (error instanceof PrematureLogEnd) return true;
   if (!(error instanceof ClientError)) return false;
   if (error.reason === "Transport") return true;
   const cause = error.cause;
